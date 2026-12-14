@@ -3,9 +3,10 @@
 //!
 //! ```text
 //! RERAIL_METAL_KERNELS=<dir>|off      the store: ~/Library/Caches/rerail/metal-kernels by default
-//! RERAIL_SHIPPED_KERNELS=<dir>[:<dir>...]|off
+//! RERAIL_SHIPPED_KERNELS=<dir>[<sep><dir>...]|off
 //!                                     the kernels shipped with the engine: rerail-kernels/ beside it, then
-//!                                     the directories listed (`rerail_device::store::shipped_dirs`)
+//!                                     the directories listed, <sep> the system's path separator (`:`, `;` on
+//!                                     Windows) (`rerail_device::store::shipped_dirs`)
 //! RERAIL_METAL_COMPILE=wait|background|defer
 //!                                     what a caller with another form of the work (`ready`) gets while a
 //!                                     kernel is not compiled: `wait` compiles it on the caller's thread (the

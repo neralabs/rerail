@@ -6,19 +6,22 @@
  *
  * npm chooses a package by `os` and `cpu` alone and cannot tell a GPU, so the packages are no dependency of core: the
  * engine names the one the device needs (`kernelsPackage`), and set-up installs it on a first install and on every
- * update's refresh, where the GPU may have changed too. Without it Rerail runs as before, compiling each kernel the
- * first time it is used, so a package that does not install (offline, or a mirror without it) is said and set-up
- * goes on. `RERAIL_GPU_KERNELS_PACKAGE=0` turns the step off (an offline machine; the test suite).
+ * update's refresh, where the GPU may have changed too, and on `rerail setup` run again. Without it Rerail runs as
+ * before, compiling each kernel the first time it is used, so a package that does not install (offline, or a mirror
+ * without it) is said and set-up goes on. `RERAIL_GPU_KERNELS_PACKAGE=0` turns the step off (an offline machine; the test suite).
  */
 import { mkdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { removeWithRetry } from "../engine/file-replace.js";
+import { removeWithRetry, renameWithRetry } from "../engine/file-replace.js";
+import { withHomeLock } from "../engine/native/file-lock.js";
 import { installedKernelsPrefix } from "../engine/native/gpu-kernels.js";
 import { loadNativeBinding } from "../engine/native/native.js";
 import { auditSignatures, prefixInstallNpm, runNpm, type NpmRunner } from "../runtime/npm.js";
 
 /** An install of a package of a few to 50 MB (decision 0651 §1) is stopped past this. */
 const KERNELS_INSTALL_TIMEOUT_MS = 10 * 60_000;
+/** What Rerail does without the package. */
+const COMPILED_INSTEAD = "Rerail compiles its GPU kernels the first time it uses them instead.";
 
 /**
  * Installs the GPU kernels package this machine's GPU needs for Rerail `version` into `home` ({@link installGpuKernels}),
@@ -30,8 +33,7 @@ export async function setUpGpuKernels(home: string, version: string, env: NodeJS
   try {
     return await installGpuKernels(home, version, loadNativeBinding().kernelsPackage?.());
   } catch (error) {
-    const reason = (error instanceof Error ? error.message : String(error)).split("\n")[0];
-    return `GPU kernels: not installed (${reason}). Rerail compiles its GPU kernels the first time it uses them instead.`;
+    return `GPU kernels: not installed (${firstLine(error)}). ${COMPILED_INSTEAD}`;
   }
 }
 
@@ -45,41 +47,64 @@ async function recordedSpecs(prefix: string): Promise<string[]> {
   }
 }
 
+/** The name of every kernels package: the engine's table's (`rerail_ukl::target::PACKAGES`). */
+const KERNELS_PACKAGE_NAME = /^@neralabs\/rerail-kernels-[a-z0-9-]+$/u;
+/** A release's version, as Rerail's own: `<major>.<minor>.<patch>`, then a pre-release such as `-next.1`. */
+const RELEASE_VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/u;
+/** How long to wait for another process installing the kernels package: its install, timeout and all. */
+const KERNELS_LOCK_WAIT_MS = KERNELS_INSTALL_TIMEOUT_MS + 5 * 60_000;
+
 /**
  * Makes `home`'s kernels prefix hold `needed` at `version`, and nothing else: installs it where it is missing or of
- * another version, and empties the prefix where the GPU needs none (`needed` null). `needed` undefined, from an engine
- * built before the kernels packages, changes nothing. Returns the line to say, or undefined where nothing changed.
- * A failed install or signature check leaves the prefix empty and says so: never an error.
+ * another version. `needed` null (no GPU of a shipped target, or a device that did not open) and undefined (an
+ * engine built before the kernels packages) change nothing: a package of another GPU only misses, and a device that
+ * failed to open this once still needs it. Returns the line to say, or undefined where nothing changed. A failed
+ * install or signature check leaves the prefix as it was and says so: never an error.
  */
 export async function installGpuKernels(home: string, version: string, needed: string | null | undefined, runner: NpmRunner = runNpm): Promise<string | undefined> {
-  if (needed === undefined) return undefined;
-  const prefix = installedKernelsPrefix(home);
-  const recorded = await recordedSpecs(prefix);
-  if (needed === null) return recorded.length === 0 ? undefined : await removeKernels(prefix, recorded);
-  const spec = `${needed}@${version}`;
-  if (recorded.length === 1 && recorded[0] === spec) return undefined;
-  return await installKernels(prefix, spec, runner);
-}
-
-/** Empties `prefix`, which holds `recorded`, where the GPU needs no package. */
-async function removeKernels(prefix: string, recorded: readonly string[]): Promise<string> {
-  await removeWithRetry(prefix);
-  return `GPU kernels: removed ${recorded.join(", ")}, as this machine's GPU needs none of them`;
-}
-
-/** Installs `spec` alone into `prefix`, emptied first, and checks its signature; the line to say either way. */
-async function installKernels(prefix: string, spec: string, runner: NpmRunner): Promise<string> {
-  // A clean prefix each time: a package of another GPU or version goes with it.
-  await removeWithRetry(prefix);
-  await mkdir(prefix, { recursive: true, mode: 0o700 });
-  try {
-    await prefixInstallNpm(runner)(["install", "--prefix", prefix, "--ignore-scripts", "--omit=dev", "--no-audit", "--no-fund", "--save-exact", "--", spec], { timeoutMs: KERNELS_INSTALL_TIMEOUT_MS });
-    const audited = await auditSignatures(prefix, runner);
-    const unsigned = audited === "no-signing-keys" ? " (its registry publishes no signing keys, so its signature was not checked)" : "";
-    return `GPU kernels: installed ${spec} for this machine's GPU${unsigned}`;
-  } catch (error) {
-    await removeWithRetry(prefix).catch(() => undefined);
-    const reason = (error instanceof Error ? error.message : String(error)).split("\n")[0];
-    return `GPU kernels: could not install ${spec} (${reason}). Rerail compiles its GPU kernels the first time it uses them instead.`;
+  if (needed === undefined || needed === null) return undefined;
+  // What the engine and the update state name goes to npm as one spec: a name and a version, never a path or a URL.
+  if (!KERNELS_PACKAGE_NAME.test(needed) || !RELEASE_VERSION.test(version)) {
+    return `GPU kernels: not installed (${needed}@${version} is no kernels package at a release's version). ${COMPILED_INSTEAD}`;
   }
+  const spec = `${needed}@${version}`;
+  // One install at a time per home: two set-ups, or a set-up and an update, never replace the prefix under each other.
+  return await withHomeLock(home, {
+    name: "kernels",
+    waitMs: KERNELS_LOCK_WAIT_MS,
+    busy: holder => new Error(`another Rerail process (${holder === undefined ? "starting" : `pid ${holder.pid}`}) is installing the GPU kernels package`),
+  }, async () => {
+    const recorded = await recordedSpecs(installedKernelsPrefix(home));
+    return recorded.length === 1 && recorded[0] === spec ? undefined : await installKernels(home, spec, runner);
+  });
+}
+
+/**
+ * Installs `spec` alone into a staging prefix beside `home`'s kernels prefix, checks its signature, and only then puts
+ * it in the prefix's place: the prefix only ever holds a package whose signature was checked, so its record can be
+ * trusted. The line to say either way.
+ */
+async function installKernels(home: string, spec: string, runner: NpmRunner): Promise<string> {
+  const prefix = installedKernelsPrefix(home);
+  const staging = `${prefix}.staging`;
+  // One a run that was stopped left behind.
+  await removeWithRetry(staging);
+  await mkdir(staging, { recursive: true, mode: 0o700 });
+  let unsigned = "";
+  try {
+    await prefixInstallNpm(runner)(["install", "--prefix", staging, "--ignore-scripts", "--omit=dev", "--no-audit", "--no-fund", "--save-exact", "--", spec], { timeoutMs: KERNELS_INSTALL_TIMEOUT_MS });
+    if (await auditSignatures(staging, runner) === "no-signing-keys") unsigned = " (its registry publishes no signing keys, so its signature was not checked)";
+  } catch (error) {
+    const left = await removeWithRetry(staging).then(() => "", (removal: unknown) => ` ${staging} could not be removed (${firstLine(removal)}); the next set-up removes it.`);
+    return `GPU kernels: could not install ${spec} (${firstLine(error)}). ${COMPILED_INSTEAD}${left}`;
+  }
+  // A package of another GPU or version goes with the prefix it is in.
+  await removeWithRetry(prefix);
+  await renameWithRetry(staging, prefix);
+  return `GPU kernels: installed ${spec} for this machine's GPU${unsigned}`;
+}
+
+/** An error's first line. */
+function firstLine(error: unknown): string {
+  return (error instanceof Error ? error.message : String(error)).split("\n")[0] ?? "";
 }

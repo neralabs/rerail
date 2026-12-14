@@ -34,11 +34,16 @@ compiles them ahead of time instead, as one npm package per generation of GPUs a
 `@neralabs/rerail`: set-up asks the engine which one this computer's GPU needs and installs it into
 `~/.rerail/kernels`, at the installed version.
 
-- **When.** On set-up's install, and on each `rerail update`, where the GPU may have changed too. A computer whose GPU
-  needs no package, or that has no GPU Rerail uses, gets none, and one installed for an earlier GPU is removed.
-- **How.** As rule packs are installed: `npm install --prefix` with no install scripts, then `npm audit signatures`.
+- **When.** On set-up's install, on `rerail setup` run again, and on each `rerail update`, where the GPU may have
+  changed too. A computer whose GPU needs no package, or that has no GPU Rerail uses, gets none. One installed
+  already stays until another package is needed: a package for another GPU only goes unused, and a GPU that failed
+  to open during one run still needs its package.
+- **How.** As rule packs are installed: `npm install --prefix` with no install scripts, then `npm audit signatures`,
+  into a staging folder that replaces `~/.rerail/kernels` only once its signature is checked. One install at a time
+  per Rerail home.
 - **When it fails** (offline, a mirror without the package, a signature that does not verify), set-up says so and
-  goes on: Rerail compiles the kernels the first time it uses them, as without the package.
+  goes on, keeping the package installed before: Rerail compiles the kernels that package lacks the first time it
+  uses them.
 - **`RERAIL_GPU_KERNELS_PACKAGE=0`** set for set-up and `rerail update` turns the step off.
 
 ## Set-up step by step

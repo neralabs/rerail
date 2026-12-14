@@ -18,9 +18,8 @@ function temporaryHome(): string {
   return home;
 }
 
-/** Writes into `home`'s kernels prefix what npm leaves after installing `name@version`: its record, and the package with its `gpu/`. */
-function installed(home: string, name: string, version: string): string {
-  const prefix = installedKernelsPrefix(home);
+/** Writes into `prefix` (`home`'s kernels prefix by default) what npm leaves after installing `name@version`: its record, and the package with its `gpu/`. */
+function installed(home: string, name: string, version: string, prefix: string = installedKernelsPrefix(home)): string {
   const directory = join(prefix, "node_modules", ...name.split("/"));
   mkdirSync(join(directory, "gpu", "apple7"), { recursive: true });
   writeFileSync(join(directory, "package.json"), JSON.stringify({ name, version }));
@@ -37,7 +36,7 @@ function fakeNpm(home: string, fail: { install?: string; audit?: string } = {}):
       if (fail.install !== undefined) throw new Error(fail.install);
       const spec = args.at(-1)!;
       const at = spec.lastIndexOf("@");
-      installed(home, spec.slice(0, at), spec.slice(at + 1));
+      installed(home, spec.slice(0, at), spec.slice(at + 1), args[args.indexOf("--prefix") + 1]);
     }
     if (args[0] === "audit" && fail.audit !== undefined) throw new Error(fail.audit);
     return { stdout: "", stderr: "" };
@@ -53,11 +52,14 @@ describe("the GPU kernels package (decision 0651)", () => {
     const { npm, calls } = fakeNpm(home);
     expect(await installGpuKernels(home, "0.3.0", METAL, npm)).toBe(`GPU kernels: installed ${METAL}@0.3.0 for this machine's GPU`);
     const prefix = installedKernelsPrefix(home);
+    // Into a staging prefix, put in the prefix's place only once its signature is checked.
+    const staging = `${prefix}.staging`;
     expect(calls).toEqual([
-      ["install", "--prefix", prefix, "--ignore-scripts", "--omit=dev", "--no-audit", "--no-fund", "--save-exact", "--", `${METAL}@0.3.0`],
-      ["audit", "signatures", "--prefix", prefix],
+      ["install", "--prefix", staging, "--ignore-scripts", "--omit=dev", "--no-audit", "--no-fund", "--save-exact", "--", `${METAL}@0.3.0`],
+      ["audit", "signatures", "--prefix", staging],
     ]);
     expect(installedKernelsDirectories(home)).toEqual([join(prefix, "node_modules", "@neralabs", "rerail-kernels-metal")]);
+    expect(existsSync(staging)).toBe(false);
   });
 
   it("leaves the package as it is when it is installed at Rerail's version", async () => {
@@ -76,27 +78,46 @@ describe("the GPU kernels package (decision 0651)", () => {
     expect(existsSync(old)).toBe(false);
   });
 
-  it("removes the package where the GPU needs none, and does nothing for an engine that cannot tell", async () => {
+  it("keeps what is installed where the engine names no package: no GPU of a shipped target, a device that did not open, or an engine that cannot tell", async () => {
     const home = temporaryHome();
-    installed(home, METAL, "0.3.0");
+    const metal = installed(home, METAL, "0.3.0");
     const { npm, calls } = fakeNpm(home);
-    expect(await installGpuKernels(home, "0.3.0", undefined, npm)).toBeUndefined();
-    expect(installedKernelsDirectories(home)).toHaveLength(1);
-    expect(await installGpuKernels(home, "0.3.0", null, npm)).toBe(`GPU kernels: removed ${METAL}@0.3.0, as this machine's GPU needs none of them`);
-    expect(existsSync(installedKernelsPrefix(home))).toBe(false);
-    expect(await installGpuKernels(home, "0.3.0", null, npm)).toBeUndefined();
+    for (const needed of [undefined, null]) expect(await installGpuKernels(home, "0.3.0", needed, npm)).toBeUndefined();
+    expect(installedKernelsDirectories(home)).toEqual([metal]);
     expect(calls).toEqual([]);
   });
 
-  it("says so and leaves nothing installed where npm or the signature check fails", async () => {
+  it("says so and keeps what was installed where npm or the signature check fails", async () => {
     for (const fail of [{ install: "npm error 404 Not Found\nmore" }, { audit: "npm error 1 package has an invalid registry signature" }]) {
       const home = temporaryHome();
+      const old = installed(home, METAL, "0.2.9");
       const { npm } = fakeNpm(home, fail);
       const line = await installGpuKernels(home, "0.3.0", METAL, npm);
       expect(line).toMatch(new RegExp(`^GPU kernels: could not install ${METAL}@0\\.3\\.0 \\(.+\\)\\. Rerail compiles its GPU kernels the first time it uses them instead\\.$`, "u"));
       expect(line).not.toContain("more");
-      expect(installedKernelsDirectories(home)).toEqual([]);
+      // The package whose check failed never reaches the prefix, so the next run checks it again.
+      expect(installedKernelsDirectories(home)).toEqual([old]);
+      expect(existsSync(`${installedKernelsPrefix(home)}.staging`)).toBe(false);
     }
+  });
+
+  it("removes a staging prefix a stopped run left before it installs", async () => {
+    const home = temporaryHome();
+    const left = installed(home, "@neralabs/rerail-kernels-cuda-sm8-linux", "0.3.0", `${installedKernelsPrefix(home)}.staging`);
+    const { npm } = fakeNpm(home);
+    expect(await installGpuKernels(home, "0.3.0", METAL, npm)).toContain(`installed ${METAL}@0.3.0`);
+    expect(existsSync(left)).toBe(false);
+    expect(installedKernelsDirectories(home)).toEqual([join(installedKernelsPrefix(home), "node_modules", "@neralabs", "rerail-kernels-metal")]);
+  });
+
+  it("installs nothing for a name that is no kernels package, or a version that is no release's", async () => {
+    const home = temporaryHome();
+    const { npm, calls } = fakeNpm(home);
+    for (const [needed, version] of [["file:/tmp/x", "0.3.0"], ["@neralabs/rerail-pack-node", "0.3.0"], [METAL, "latest"], [METAL, "0.3.0 || git+https://example.com/x"]] as const) {
+      expect(await installGpuKernels(home, version, needed, npm)).toBe(`GPU kernels: not installed (${needed}@${version} is no kernels package at a release's version). Rerail compiles its GPU kernels the first time it uses them instead.`);
+    }
+    expect(calls).toEqual([]);
+    expect(await installGpuKernels(home, "0.3.0-next.1", METAL, npm)).toContain(`installed ${METAL}@0.3.0-next.1`);
   });
 
   it("names to the engine only the kernels packages in the prefix that hold kernels", () => {

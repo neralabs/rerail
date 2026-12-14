@@ -992,7 +992,12 @@ async function activeGpuKernels(context: SetupContext): Promise<string | undefin
 
 /** Prints `line` on stdout, when there is one. */
 function printLine(line: string | undefined): void {
-  if (line !== undefined) process.stdout.write(`${line}\n`);
+  writeLine(process.stdout, line);
+}
+
+/** Writes `line` to `stream`, when there is one. */
+function writeLine(stream: NodeJS.WritableStream, line: string | undefined): void {
+  if (line !== undefined) stream.write(`${line}\n`);
 }
 
 /**
@@ -1647,15 +1652,24 @@ async function install(context: SetupContext, parsed: SetupArguments, cwd: strin
     realpath(context.updater.currentLink).catch(() => undefined),
     realpath(context.packageRoot).catch(() => context.packageRoot),
   ]);
-  if (active === running) return undefined;
   const answering = parsed.answer !== undefined || parsed.repo !== undefined;
+  if (active === running) return await gpuKernelsOnRerun(context, answering, origin);
   if (keepsActiveInstall(active, answering, origin)) return undefined;
   // A line per install step, never redrawn in place: set-up's questions share the terminal.
   await context.updater.install(undefined, streamProgress({ write: text => process.stderr.write(text) }));
-  const kernels = await activeGpuKernels(context);
-  if (kernels !== undefined) process.stderr.write(`${kernels}\n`);
+  writeLine(process.stderr, await activeGpuKernels(context));
   if (answering || workspaceStartState(cwd, parsed.databasePath) === "started") return undefined;
   return renderInstalled(lane, startedRepositories(parsed.databasePath)).replace(/\n$/u, "");
+}
+
+/**
+ * `rerail setup` run again from the active version: the GPU may have changed since the install, so its kernels package
+ * is installed again where it differs. An answer run, one per question, or a step `rerail start --json` began leaves it
+ * to the run that asked. Says nothing on the set-up's own output: undefined.
+ */
+async function gpuKernelsOnRerun(context: SetupContext, answering: boolean, origin: SetupOrigin): Promise<undefined> {
+  if (!answering && origin === "setup") writeLine(process.stderr, await activeGpuKernels(context));
+  return undefined;
 }
 
 /** Whether a run leaves the active install as it is: an answer, or a step `rerail start --json` began, once one is in. */

@@ -124,4 +124,8 @@ Built 2026-12-14 (issue 1674), as §2 to §5 say, except:
 - **The kernels packages are published under core's channel and not promoted:** set-up installs one by exact
   version.
 - **A GPU change** is seen when set-up runs: on `rerail setup` and each `rerail update`, not when the daemon starts.
+  A device that names no package (no GPU of a shipped target, or one that did not open) keeps the installed one:
+  a package for another GPU only misses, and removing it on a failed open would lose a working install.
+- **The install is checked before it is used:** npm installs into a staging prefix, and it replaces `<home>/kernels`
+  only once `npm audit signatures` passes, under a lock of its own in the Rerail home.
 - `RERAIL_GPU_KERNELS_PACKAGE=0` turns set-up's step off.

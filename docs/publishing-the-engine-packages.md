@@ -199,8 +199,9 @@ The trusted publisher setting expires unless a publish uses it within 2 days, an
 <summary>Checking the run, and if the 2 days pass</summary>
 
 - After approval, check that the **Publish to npmjs** job published the six engine packages, the kernels packages and
-  core, and that the
-  **Published dist-tags** job passed: each package's `next` is that version.
+  core, and that the **Published dist-tags** job passed: core's and each engine package's `next` is that version. It
+  does not check the kernels packages, which set-up installs by exact version: `npm view <name>@<version> version`
+  shows one is there.
 - Then check an install: `npm view @neralabs/rerail@next optionalDependencies` lists the six at core's version, and
   after `rerail update --channel next`, `rerail status` shows `Engine: ok`.
 - If the 2 days pass first, delete each setting on npmjs.com and add it again just before you merge.
