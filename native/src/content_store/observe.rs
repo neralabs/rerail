@@ -305,9 +305,9 @@ impl Observer {
     fn open(path: Option<&Path>) -> Observer {
         let (entries, mut aliases, canon) = (BTreeMap::new(), HashMap::new(), BTreeMap::new());
         let db = path.map(|p| {
-            let (reader, meta) = read_open(p, &mut aliases);
+            let (reader, meta, writer) = open_store(p, &mut aliases);
             let stored = meta.iter().filter(|(k, _)| k.starts_with("journal:")).filter_map(|(k, v)| Some((k.clone(), text_cursor(v)?))).collect();
-            Kept { records: HashMap::new(), meta, stored, writer: Writer::open(p), reader, loaded: Vec::new(), deleted: false, asked: HashSet::new() }
+            Kept { records: HashMap::new(), meta, stored, writer, reader, loaded: Vec::new(), deleted: false, asked: HashSet::new() }
         });
         // Each process checks another slice of the trusted files, by the second it opened in: consecutive processes
         // take consecutive slices, as a stored counter's would, and no process writes to say which it took (a warm run
@@ -381,7 +381,7 @@ impl Observer {
     /// Keeps `dir` as an output directory in the store, once (`own_output`).
     fn record_own(&mut self, dir: PathBuf) {
         let Some(k) = self.db.as_mut() else { return };
-        let key = format!("{OWN_OUTPUT}{}", dir.display());
+        let key = format!("{OWN_OUTPUT}{}", store_path(&dir));
         if k.meta.contains_key(&key) {
             return;
         }
@@ -487,8 +487,8 @@ impl Observer {
             k.writer.written();
         }
         let Some(reader) = k.reader.as_ref() else { return };
-        let at = unit.to_string_lossy();
-        if let Ok(mut st) = reader.prepare_cached("SELECT path, kind, dev, ino, size, mtime_ns, ctime_ns, digest, listing, recorded_ns FROM observed WHERE path = ?1 OR (path >= ?2 AND path < ?3) OR (path >= ?4 AND path < ?5)")
+        let at = store_path(unit);
+        if let Ok(mut st) = reader.prepare_cached("SELECT path, kind, dev, ino, size, mtime_ns, ctime_ns, digest, listing, recorded_ns FROM observed WHERE path = ?1 OR (path >= ?2 AND path < ?3)")
             && let Ok(rows) = st.query_map(subtree(&at), |r| {
                 Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, [r.get::<_, i64>(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?], r.get::<_, Option<Vec<u8>>>(7)?, r.get::<_, Option<Vec<u8>>>(8)?, r.get::<_, i64>(9)?))
             })
@@ -503,7 +503,7 @@ impl Observer {
             }
         }
         let key = format!("{CANONICAL}{at}");
-        if let Ok(mut st) = reader.prepare_cached("SELECT key, consulted FROM run_record WHERE key = ?1 OR (key >= ?2 AND key < ?3) OR (key >= ?4 AND key < ?5)")
+        if let Ok(mut st) = reader.prepare_cached("SELECT key, consulted FROM run_record WHERE key = ?1 OR (key >= ?2 AND key < ?3)")
             && let Ok(rows) = st.query_map(subtree(&key), |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
         {
             for (key, consulted) in rows.flatten() {
@@ -962,6 +962,7 @@ impl Observer {
     /// Stores `record` again with `cursors` as its first list (`changed_since`), the rest as it was.
     fn refresh_record(&mut self, record: &str, cursors: &[String]) {
         let Some(k) = self.db.as_mut() else { return };
+        let record = &*record_key(record);
         let Some((consulted, outputs)) = k.records.get(record).cloned() else { return };
         // The record's first list is its cursors (`encode_lists`); the rest stays as it was.
         let Some(mut lists) = decode_lists(&consulted).filter(|l| !l.is_empty()) else { return };
@@ -1066,17 +1067,15 @@ impl Observer {
             k.writer.send(move |db| {
                 let Ok(tx) = db.transaction() else { return };
                 {
-                    let Ok(mut del) = tx.prepare_cached("DELETE FROM observed WHERE path = ?1 OR (path >= ?2 AND path < ?3) OR (path >= ?4 AND path < ?5)") else { return };
+                    let Ok(mut del) = tx.prepare_cached("DELETE FROM observed WHERE path = ?1 OR (path >= ?2 AND path < ?3)") else { return };
+                    let Ok(mut canon) = tx.prepare_cached("DELETE FROM run_record WHERE key = ?1 OR (key >= ?2 AND key < ?3)") else { return };
                     for g in &gone {
-                        let _ = del.execute(subtree(&g.to_string_lossy()));
-                    }
-                    let Ok(mut canon) = tx.prepare_cached("DELETE FROM run_record WHERE key = ?1 OR (key >= ?2 AND key < ?3) OR (key >= ?4 AND key < ?5)") else { return };
-                    for g in &gone {
-                        let _ = canon.execute(subtree(&format!("{CANONICAL}{}", g.display())));
+                        let _ = del.execute(subtree(&store_path(g)));
+                        let _ = canon.execute(subtree(&canonical_key(g)));
                     }
                     let Ok(mut one) = tx.prepare_cached("DELETE FROM observed WHERE path = ?1") else { return };
                     for l in &listings {
-                        let _ = one.execute([l.to_string_lossy()]);
+                        let _ = one.execute([store_path(l)]);
                     }
                     if let Some((key, cursor)) = at {
                         let _ = tx.execute_cached("INSERT OR REPLACE INTO observer_meta VALUES (?1, ?2)", params![key, cursor]);
@@ -1244,6 +1243,7 @@ impl Observer {
     /// The record of the last run under `key`: what it consulted, and its outputs (`corpus::reuse`).
     pub fn run_record(&mut self, key: &str) -> Option<(Vec<u8>, Vec<u8>)> {
         let k = self.db.as_mut()?;
+        let key = &*record_key(key);
         if let Some(r) = k.records.get(key) {
             return Some(r.clone());
         }
@@ -1264,8 +1264,9 @@ impl Observer {
     /// Keeps a run's record under `key`, replacing the last: in memory now, in the store behind the run.
     pub fn put_run_record(&mut self, key: &str, consulted: &[u8], outputs: &[u8]) {
         if let Some(k) = self.db.as_mut() {
-            k.records.insert(key.to_owned(), (consulted.to_owned(), outputs.to_owned()));
-            let (key, consulted, outputs) = (key.to_owned(), consulted.to_owned(), outputs.to_owned());
+            let key = record_key(key).into_owned();
+            k.records.insert(key.clone(), (consulted.to_owned(), outputs.to_owned()));
+            let (consulted, outputs) = (consulted.to_owned(), outputs.to_owned());
             k.writer.send(move |db| {
                 let _ = db.execute_cached("INSERT OR REPLACE INTO run_record VALUES (?1, ?2, ?3)", params![key, consulted, outputs]);
             });
@@ -1320,11 +1321,11 @@ impl Observer {
             .iter()
             .filter_map(|path| {
                 let e = self.entries.get(path)?;
-                Some((path.to_string_lossy().into_owned(), e.kind.code(), e.stat, e.digest.to_vec(), e.listing.as_ref().and_then(|l| encode_listing(l)), e.recorded_ns))
+                Some((store_path(path), e.kind.code(), e.stat, e.digest.to_vec(), e.listing.as_ref().and_then(|l| encode_listing(l)), e.recorded_ns))
             })
             .collect();
         let aliases = std::mem::take(&mut self.new_aliases);
-        let canon: Vec<(String, String)> = std::mem::take(&mut self.new_canon).into_iter().map(|(p, c)| (format!("{CANONICAL}{}", p.display()), c.to_string_lossy().into_owned())).collect();
+        let canon: Vec<(String, String)> = std::mem::take(&mut self.new_canon).into_iter().map(|(p, c)| (canonical_key(&p), store_path(&c))).collect();
         self.dirty.clear();
         super::hazards::warm_fault("the observer recorded answers", || {
             format!("{} paths (first {}), {} git aliases, {} canonical forms ({})", rows.len(), rows.first().map_or("-", |r| r.0.as_str()), aliases.len(), canon.len(), canon.iter().map(|(p, c)| format!("{p} -> {c}")).collect::<Vec<_>>().join(", "))
@@ -1370,8 +1371,8 @@ impl Observer {
         self.write_dirty();
         for (root, volume, cursor, checked, resolved) in roots {
             // Everything kept was read as the observer opened: what memory drops here is what the store drops.
-            let paths: Vec<String> = self.entries.keys().filter(|k| k.starts_with(&root) && !checked.contains(*k)).map(|k| k.to_string_lossy().into_owned()).collect();
-            let keys: Vec<String> = self.canon.keys().filter(|k| k.starts_with(&root) && !resolved.contains(*k)).map(|k| format!("{CANONICAL}{}", k.display())).collect();
+            let paths: Vec<String> = self.entries.keys().filter(|k| k.starts_with(&root) && !checked.contains(*k)).map(|k| store_path(k)).collect();
+            let keys: Vec<String> = self.canon.keys().filter(|k| k.starts_with(&root) && !resolved.contains(*k)).map(|k| canonical_key(k)).collect();
             self.entries.retain(|k, _| !k.starts_with(&root) || checked.contains(k));
             self.canon.retain(|k, _| !k.starts_with(&root) || resolved.contains(k));
             let Some(k) = self.db.as_mut() else { continue };
@@ -1452,6 +1453,22 @@ const UNHELD_GRACE_NS: i64 = 3600 * 1_000_000_000;
 /// cursors and settings, returned, and the Git aliases (blob to sha256), into `aliases`. The rest is read as it is
 /// first needed (`Observer::ensure`, `run_record`).
 type Meta = HashMap<String, rusqlite::types::Value>;
+fn open_store(path: &Path, aliases: &mut HashMap<Vec<u8>, [u8; 32]>) -> (Option<Connection>, Meta, Writer) {
+    let (reader, meta) = read_open(path, aliases);
+    let writer = Writer::open(path);
+    #[cfg(windows)]
+    if reader.is_some() && !meta.contains_key("native-paths") {
+        // Only an old store waits for conversion. If it failed, answer from the filesystem, not an old cursor.
+        writer.written();
+        let (reader, meta) = read_open(path, aliases);
+        if !meta.contains_key("native-paths") {
+            return (None, Meta::new(), writer);
+        }
+        return (reader, meta, writer);
+    }
+    (reader, meta, writer)
+}
+
 fn read_open(path: &Path, aliases: &mut HashMap<Vec<u8>, [u8; 32]>) -> (Option<Connection>, Meta) {
     let mut meta = HashMap::new();
     let Ok(db) = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX) else { return (None, meta) };
@@ -1496,6 +1513,8 @@ impl Writer {
                     db.busy_timeout(std::time::Duration::from_secs(10)).ok()?;
                     db.execute_batch("PRAGMA journal_mode=WAL;").ok()?;
                     db.execute_batch(SCHEMA).ok()?;
+                    #[cfg(windows)]
+                    use_native_keys(&db).ok()?;
                     Some(db)
                 })();
                 let Some(mut db) = db else {
@@ -1575,14 +1594,52 @@ fn owned_by(own: &Path, path: &Path) -> bool {
     first.len() > name.len() && first.starts_with(name) && matches!(first[name.len()], b'.' | b'-')
 }
 
-/// Bind the exact key and the indexed ranges of its children for both reads and invalidations.
-/// Keys keep their original spelling. Windows joins names with `\` but also accepts `/`;
-/// elsewhere a backslash belongs to the name. Strip a root's final separator before adding one.
+/// SQLite compares text, not path components. Give a name from the journal or Git the same separators as a
+/// native walk before binding it as a key, whether for a write, a lookup or a delete. Unix backslashes are data.
+fn store_path(path: &Path) -> String {
+    let text = path.to_string_lossy();
+    if cfg!(windows) && text.contains('/') { text.replace('/', "\\") } else { text.into_owned() }
+}
+
+fn canonical_key(path: &Path) -> String {
+    format!("{CANONICAL}{}", store_path(path))
+}
+
+/// Only a Git file list names a path among the run records asked by key. Other keys and payloads are opaque.
+fn record_key(key: &str) -> std::borrow::Cow<'_, str> {
+    if cfg!(windows) && let Some(root) = key.strip_prefix("git-files:") {
+        return format!("git-files:{}", store_path(Path::new(root))).into();
+    }
+    key.into()
+}
+
+/// Convert old keys once, before a reader can trust them. Two spellings can hold conflicting answers, and even
+/// a lone native row can have survived a missed delete. Retire the cursors so the next run checks what it keeps.
+#[cfg(windows)]
+fn use_native_keys(db: &Connection) -> rusqlite::Result<()> {
+    if db.query_row("SELECT 1 FROM observer_meta WHERE key = 'native-paths'", [], |_| Ok(())).is_ok() {
+        return Ok(());
+    }
+    let tx = db.unchecked_transaction()?;
+    // A concurrent writer may already have done the work while we waited for the write lock.
+    if tx.execute("INSERT OR IGNORE INTO observer_meta VALUES ('native-paths', 1)", [])? != 0 {
+        tx.execute_batch(r"
+            UPDATE OR REPLACE observed SET path = replace(path, '/', '\') WHERE instr(path, '/');
+            UPDATE OR REPLACE run_record SET key = replace(key, '/', '\'), consulted = replace(consulted, '/', '\')
+                WHERE key GLOB 'canonical:*' AND (instr(key, '/') OR instr(consulted, '/'));
+            UPDATE OR REPLACE run_record SET key = replace(key, '/', '\') WHERE key GLOB 'git-files:*/*';
+            UPDATE OR REPLACE observer_meta SET key = replace(key, '/', '\') WHERE key GLOB 'own:*/*';
+            DELETE FROM observer_meta WHERE key GLOB 'journal:*';
+        ")?;
+    }
+    tx.commit()
+}
+
+/// Bind the exact key and its indexed range of children. The byte after the separator ends the range.
 fn subtree(at: &str) -> impl rusqlite::Params + '_ {
-    let dir = at.trim_end_matches(std::path::is_separator);
-    let native = cfg!(windows).then(|| format!("{dir}\\"));
-    let end = native.as_ref().map(|prefix| format!("{prefix}\u{10ffff}"));
-    (at, format!("{dir}/"), format!("{dir}/\u{10ffff}"), native, end)
+    let dir = at.trim_end_matches(std::path::MAIN_SEPARATOR);
+    let (sep, end) = if cfg!(windows) { ('\\', ']') } else { ('/', '0') };
+    (at, format!("{dir}{sep}"), format!("{dir}{end}"))
 }
 
 /// Whether `path` is `root` or under it, as `Path::starts_with` answers, by its bytes: a root's prefix ending at a
@@ -1653,7 +1710,8 @@ fn plain(path: &Path) -> bool {
 
 /// Where a root's journal cursor is kept (`observer_meta`): `journal:<volume>:<root>`.
 fn cursor_key(root: &Path, volume: [u8; 16]) -> String {
-    format!("journal:{}:{}", volume.iter().map(|b| format!("{b:02x}")).collect::<String>(), root.display())
+    let volume = volume.iter().map(|b| format!("{b:02x}")).collect::<String>();
+    format!("journal:{volume}:{}", store_path(root))
 }
 
 /// Where the observer of the store at `path` writes the journal's cookies: `<store>.cookies`, holding nothing else.
@@ -1857,7 +1915,7 @@ const CUTOFF: &str = "cutoff:";
 /// constants (`corpus::constants`) and the cone's rounds (`corpus`, decision 0145).
 const PLANNED: &[&str] = &["constants:", "cone-rounds:"];
 
-/// `cursor_key`, of a volume given as its hex.
+/// Collection deletes the exact key it read, even in an old store not yet opened by an observer.
 fn cursor_key_text(volume: &str, root: &Path) -> String {
     format!("journal:{volume}:{}", root.display())
 }
@@ -2570,6 +2628,81 @@ mod tests {
         let canon: Vec<&str> = o.canon.keys().map(|k| k.to_str().unwrap()).collect();
         assert_eq!(canon, ["/q/a/x", "/r", "/r/a.txt", "/r/a0/x", "/r/b"], "a canonical form goes only under a path named");
         assert_eq!(o.counts.forgotten, 6);
+    }
+
+    /// Watchman joins a slash name to the root. The next process trusts what survived that notification.
+    #[cfg(windows)]
+    #[test]
+    fn a_journal_name_forgets_the_native_path_in_the_next_process() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = dir.path().join("p0.files");
+        let root = dir.path().join("work").join("repo");
+        let pkg = root.join("pkg").join("src");
+        let file = pkg.join("b.py");
+        std::fs::create_dir_all(&pkg).unwrap();
+        std::fs::write(&file, "x = 1\n").unwrap();
+        let mut first = Observer::open(Some(&store));
+        first.digest(&file).unwrap();
+        first.canonical(&file).unwrap();
+        first.listing(&pkg).unwrap();
+        first.flush();
+        drop(first);
+
+        std::fs::remove_file(&file).unwrap();
+        let mut changed = Observer::open(Some(&store));
+        changed.preload(&root);
+        changed.forget(&root, &[root.join("pkg/src/b.py")], Some(*b"rerail-watchman\0"), "c:1:2");
+        drop(changed);
+
+        let mut next = Observer::open(Some(&store));
+        let cursor = next.db.as_ref().unwrap().stored[&cursor_key(&dir.path().join("work/repo"), *b"rerail-watchman\0")].clone();
+        assert_eq!(cursor, "c:1:2");
+        next.roots.push(Root { path: root.clone(), real: root, asked: 0, trusted: true, cursor: Some(cursor), pending: None, checked: Default::default(), resolved: Default::default() });
+        assert_eq!(next.digest(&file), None);
+        assert_eq!(next.canonical(&file), None);
+        assert!(next.listing(&pkg).unwrap().is_empty());
+    }
+
+    /// Older observers kept each spelling separately and could advance a cursor past a missed delete.
+    #[cfg(windows)]
+    #[test]
+    fn old_and_new_spellings_share_one_store_row() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = dir.path().join("p0.files");
+        let db = Connection::open(&store).unwrap();
+        db.execute_batch(SCHEMA).unwrap();
+        db.execute_batch(r"
+            INSERT INTO observed VALUES ('C:\r/pkg/a', 1, 0, 0, 7, 0, 0, x'', NULL, 0);
+            INSERT INTO run_record VALUES ('canonical:C:/r\pkg/a', 'C:/r/old', x''), ('git-files:C:/r', x'', x'61'), ('other:a/b', x'', x'62');
+            INSERT INTO observer_meta VALUES ('journal:vol:C:\r', 'c:1:1'), ('own:C:/r/out', 1);
+        ").unwrap();
+        let mut o = Observer::open(Some(&store));
+        let native = Path::new(r"C:\r\pkg\a");
+        assert_eq!(o.known(native).unwrap().stat.size, 7);
+        assert_eq!(o.kept_canonical(native).unwrap().as_os_str(), r"C:\r\old");
+        assert!(o.db.as_ref().unwrap().stored.is_empty(), "recheck before trusting the old answers");
+        assert!(o.is_own(Path::new(r"C:\r\out")));
+        assert_eq!(o.run_record(r"git-files:C:\r").unwrap().1, b"a");
+        assert_eq!(o.run_record("other:a/b").unwrap().1, b"b");
+
+        let slash = Path::new("C:/r/pkg/a");
+        let mut entry = o.known(slash).unwrap();
+        entry.stat.size = 9;
+        o.remember(slash, entry);
+        o.canonical_resolved(slash.into(), "C:/r/new".into());
+        o.put_run_record("git-files:C:/r", b"", b"c");
+        o.record_own("C:/r/out".into());
+        o.flush();
+        drop(o);
+        let mut next = Observer::open(Some(&store));
+        assert_eq!(next.known(slash).unwrap().stat.size, 9);
+        assert_eq!(next.kept_canonical(native).unwrap().as_os_str(), r"C:\r\new");
+        assert_eq!(next.run_record("git-files:C:/r").unwrap().1, b"c");
+        assert_eq!(next.run_record(r"git-files:C:\r").unwrap().1, b"c");
+        let count = |sql| db.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
+        assert_eq!(count("SELECT count(*) FROM observed"), 1);
+        assert_eq!(count("SELECT count(*) FROM run_record"), 3);
+        assert_eq!(count("SELECT count(*) FROM observer_meta WHERE key LIKE 'own:%'"), 1);
     }
 
     /// A root the journal names nothing under keeps its stored cursor, until the cursor is `CURSOR_AGE` events
