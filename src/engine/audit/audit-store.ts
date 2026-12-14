@@ -1306,10 +1306,12 @@ export class SqliteAuditStore implements AuditRecorder, AuditReader {
   readonly supportsResultPages = true;
   readonly path: string;
   readonly #database: RerailDatabase;
+  readonly #ownsDatabase: boolean;
   readonly #records: RecordWriter;
 
-  constructor(path: string, database?: RerailDatabase) {
+  constructor(path: string, database?: RerailDatabase, ownership: "owned" | "borrowed" = "owned") {
     this.path = path;
+    this.#ownsDatabase = database === undefined || ownership === "owned";
     this.#database = database ?? openRerailDatabase(path);
     this.#records = openRecordWriter(path);
   }
@@ -1477,7 +1479,7 @@ export class SqliteAuditStore implements AuditRecorder, AuditReader {
 
   close(): void {
     this.#records.close();
-    this.#database.$client.close();
+    if (this.#ownsDatabase) this.#database.$client.close();
   }
 }
 
