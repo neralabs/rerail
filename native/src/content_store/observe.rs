@@ -1680,8 +1680,12 @@ fn use_native_keys(db: &Connection, sep: char) -> rusqlite::Result<()> {
 
 /// Bind the exact key and its indexed range of children. The byte after the separator ends the range.
 fn subtree(at: &str) -> impl rusqlite::Params + '_ {
-    let dir = at.trim_end_matches(std::path::MAIN_SEPARATOR);
-    let (sep, end) = if cfg!(windows) { ('\\', ']') } else { ('/', '0') };
+    key_range(at, std::path::MAIN_SEPARATOR)
+}
+
+fn key_range(at: &str, sep: char) -> impl rusqlite::Params + '_ {
+    let dir = at.trim_end_matches(sep);
+    let end = char::from(sep as u8 + 1);
     (at, format!("{dir}{sep}"), format!("{dir}{end}"))
 }
 
@@ -2750,6 +2754,21 @@ mod tests {
         }
     }
 
+    /// Slash input lets every host exercise the Windows store's drive letters and child range.
+    #[test]
+    fn windows_keys_read_only_the_named_directory_and_its_children() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(SCHEMA).unwrap();
+        db.execute_batch("
+            INSERT INTO observed(path, kind) VALUES ('c:/r/', 2), ('C:/r//link/../a', 1), ('c:/r/./link/../a', 1), ('C:/r]next', 2);
+        ").unwrap();
+        use_native_keys(&db, '\\').unwrap();
+        let root = path_key(Path::new("c:/./r"), '\\');
+        let mut read = db.prepare("SELECT path FROM observed WHERE path = ?1 OR (path >= ?2 AND path < ?3) ORDER BY path").unwrap();
+        let paths = read.query_map(key_range(&root, '\\'), |r| r.get(0)).unwrap().collect::<rusqlite::Result<Vec<String>>>().unwrap();
+        assert_eq!(paths, [r"C:\r", r"C:\r\link\..\a"]);
+    }
+
     /// Older observers kept each spelling separately and could advance a cursor past a missed delete.
     #[test]
     fn old_and_new_spellings_share_one_store_row() {
@@ -2892,8 +2911,8 @@ mod tests {
         let store = base.join("store.files");
         let mut o = Observer::open(Some(&store));
         let record = |cursors: &[&str]| encode_lists(&[cursors, &["/r", "/r/.git"], &["/r/.git/HEAD"]]);
-        o.put_run_record("git-files:/r", &record(&["1", "1"]), b"2\na.py");
-        o.refresh_record("git-files:/r", &["9".into(), "9".into()]);
+        o.put_run_record("git-files:/./r/", &record(&["1", "1"]), b"2\na.py");
+        o.refresh_record("git-files:/r/.", &["9".into(), "9".into()]);
         o.written();
         let want = (record(&["9", "9"]), b"2\na.py".to_vec());
         assert_eq!(o.run_record("git-files:/r"), Some(want.clone()));
