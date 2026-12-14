@@ -1,0 +1,1 @@
+The dashboard calls the mode Log everywhere; its choice and History's chip said Log only. It also no longer says violations were logged: a violation is seen in either mode, and the mode decides whether your coding agent is told.

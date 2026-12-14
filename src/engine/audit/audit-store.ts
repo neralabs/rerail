@@ -342,7 +342,21 @@ export interface RuleActivityTotals {
   unattributedViolations: number;
 }
 
+export const VIOLATION_OUTCOMES = ["logged", "steered", "declined"] as const;
+
+/** The runtime supplies the matching (auditId, ruleId) pairs from receipts and notes. */
+export type ViolationHistoryOutcomeFilter =
+  | { kind: "logged" }
+  | { kind: "declined"; declined: SQL }
+  | { kind: "steered"; declined: SQL; delivered: SQL };
+
+interface HistoryIds {
+  readonly ruleId: string | null;
+  readonly sessionId: string | null;
+}
+
 export interface ViolationHistoryQuery {
+  outcomeFilter?: (repositoryId: Repository, ids: HistoryIds) => ViolationHistoryOutcomeFilter;
   /** Epoch milliseconds; audits started at or after this instant. `0` means every audit. */
   since: number;
   ruleId?: string;
@@ -359,6 +373,10 @@ export interface ViolationHistoryQuery {
   /** The previous page's `nextCursor`; the first page without one. */
   cursor?: string;
 }
+
+type NormalizedHistoryQuery = Omit<ViolationHistoryQuery, keyof HistoryIds> & HistoryIds;
+
+const normalizeHistoryId = (id: string | undefined) => id?.trim() || null;
 
 /**
  * One finding of a violation: an audit's record of it (an `audit_violations` row), with the audit's start (`at`) and
@@ -1127,10 +1145,9 @@ function sayHistoryLeftOut({ database, log }: AuditSource, auditId: string): voi
  * audits' and those of the ties it claimed (`audit_claimants`), which no session owns. `since` false leaves the range
  * out, for a row another term already holds within it.
  */
-function historyMatching(query: ViolationHistoryQuery, repositoryId: Repository, row: string, since = true): SQL {
+function historyMatching(query: NormalizedHistoryQuery, repositoryId: Repository, row: string, since = true): SQL {
   const column = (name: string) => sql.raw(`${row}.${name}`);
-  const ruleId = query.ruleId?.trim() || null;
-  const sessionId = query.sessionId?.trim() || null;
+  const { ruleId, sessionId } = query;
   const checkout = query.checkout?.trim() || null;
   const claimed = sql`(${column("session_id")} IS NULL AND ${column("audit_id")} IN (
     SELECT ${auditClaimants.auditId} FROM ${auditClaimants} WHERE ${auditClaimants.sessionId} = ${sessionId}))`;
@@ -1163,7 +1180,7 @@ const newerThan = (newer: string, row: string) => sql.raw(`(${newer}.started_at 
  * agent's is newer, a seek from `shown`'s time on, which `shown` being in range keeps in range; and, for an unattributed
  * one, no agent's finding in range at all.
  */
-const shownFinding = (query: ViolationHistoryQuery, repositoryId: Repository) => sql`NOT EXISTS (
+const shownFinding = (query: NormalizedHistoryQuery, repositoryId: Repository) => sql`NOT EXISTS (
   SELECT 1 FROM ${auditViolations} better INDEXED BY audit_violations_place
   WHERE ${samePlace("better", "shown")} AND ${newerThan("better", "shown")} AND ${sql.raw(`${byAgent("better")} >= ${byAgent("shown")}`)}
     AND ${historyMatching(query, repositoryId, "better", false)})
@@ -1171,14 +1188,33 @@ const shownFinding = (query: ViolationHistoryQuery, repositoryId: Repository) =>
   SELECT 1 FROM ${auditViolations} better INDEXED BY audit_violations_place
   WHERE ${samePlace("better", "shown")} AND ${sql.raw(byAgent("better"))} AND ${historyMatching(query, repositoryId, "better")}))`;
 
+/** Whether any in-range finding of the shown violation meets `condition`. */
+const historyOutcomeHas = (query: NormalizedHistoryQuery, repositoryId: Repository, condition: SQL) => sql`EXISTS (
+  SELECT 1 FROM ${auditViolations} outcome_member INDEXED BY audit_violations_place
+  WHERE ${samePlace("outcome_member", "shown")} AND ${historyMatching(query, repositoryId, "outcome_member")}
+    AND outcome_member.logged = 0 AND ${condition})`;
+
+/** Test the violation's outcome without changing which finding shows it or dropping any of its findings. */
+function historyOutcomeMatching(query: NormalizedHistoryQuery, repositoryId: Repository): SQL {
+  const filter = query.outcomeFilter?.(repositoryId, query);
+  if (filter === undefined) return sql`1 = 1`;
+  const attributed = sql.raw(byAgent("shown"));
+  if (filter.kind === "logged") return sql`${attributed} AND NOT ${historyOutcomeHas(query, repositoryId, sql`1 = 1`)}`;
+  const pair = sql`(outcome_member.audit_id, outcome_member.rule_id)`;
+  const declined = historyOutcomeHas(query, repositoryId, sql`${pair} IN (${filter.declined})`);
+  if (filter.kind === "declined") return sql`${attributed} AND ${declined}`;
+  const delivered = historyOutcomeHas(query, repositoryId, sql`${pair} IN (${filter.delivered})`);
+  return sql`${attributed} AND ${delivered} AND NOT ${declined}`;
+}
+
 /**
  * How many violations `query` matches, each once: the distinct places of its findings, read in place order from the
  * place index alone, or for a session's short history by session; with `attribution`, those whose finding shown has
  * it, as the page shows them.
  */
-function historyTotal(query: ViolationHistoryQuery, repositoryId: Repository): SQL {
-  const matching = historyMatching(query, repositoryId, "shown");
-  const walk = query.sessionId?.trim() ? sql`` : sql.raw("INDEXED BY audit_violations_place");
+function historyTotal(query: NormalizedHistoryQuery, repositoryId: Repository): SQL {
+  const matching = sql`${historyMatching(query, repositoryId, "shown")} AND ${historyOutcomeMatching(query, repositoryId)}`;
+  const walk = query.sessionId !== null ? sql`` : sql.raw("INDEXED BY audit_violations_place");
   if (query.attribution === undefined) {
     return sql`SELECT count(*) AS total FROM (SELECT DISTINCT shown.rule_id, shown.workspace_root, shown.violation_key
       FROM ${auditViolations} shown ${walk} WHERE ${matching})`;
@@ -1211,9 +1247,9 @@ function historyContinuing(cursor: string | undefined): SQL {
  * for the whole history, where the owner test is one of two indexes and would read every finding before sorting.
  * A session's history is short, with a rule or not; the planner reads it by session.
  */
-function historyWalk(query: ViolationHistoryQuery): SQL {
-  if (query.sessionId?.trim()) return sql``;
-  return sql.raw(query.ruleId?.trim() ? "INDEXED BY audit_violations_rule_started" : "INDEXED BY audit_violations_started");
+function historyWalk({ ruleId, sessionId }: HistoryIds): SQL {
+  if (sessionId !== null) return sql``;
+  return sql.raw(ruleId !== null ? "INDEXED BY audit_violations_rule_started" : "INDEXED BY audit_violations_started");
 }
 
 /**
@@ -1240,7 +1276,10 @@ function historyPage(source: AuditSource, rows: readonly HistoryRow[], limit: nu
  * and the total still count it, so a readable violation's page, place and total are those it has with every audit
  * readable.
  */
-function listViolationHistory(source: AuditSource, query: ViolationHistoryQuery, repositoryId?: Repository): ViolationHistoryPage {
+function listViolationHistory(source: AuditSource, input: ViolationHistoryQuery, repositoryId?: Repository): ViolationHistoryPage {
+  const query: NormalizedHistoryQuery = {
+    ...input, ruleId: normalizeHistoryId(input.ruleId), sessionId: normalizeHistoryId(input.sessionId),
+  };
   const { database } = source;
   const { limit } = paging(query);
   const attribution = query.attribution === undefined ? sql`1 = 1` : sql`shown.attribution = ${query.attribution}`;
@@ -1255,7 +1294,7 @@ function listViolationHistory(source: AuditSource, query: ViolationHistoryQuery,
         shown.rule_id, shown.workspace_root, shown.violation_key
       FROM ${auditViolations} shown ${historyWalk(query)}
       WHERE ${historyMatching(query, repositoryId, "shown")} AND ${attribution} AND ${historyContinuing(query.cursor)}
-        AND ${shownFinding(query, repositoryId)}
+        AND ${shownFinding(query, repositoryId)} AND ${historyOutcomeMatching(query, repositoryId)}
       ORDER BY shown.started_at DESC, shown.audit_id DESC, shown.ordinal
       LIMIT ${limit + 1}
     ),

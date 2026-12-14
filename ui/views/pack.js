@@ -4,7 +4,7 @@
  * the checkout's own and the ones kept on this computer) and Search rules (`#search`: every rule of the repository,
  * to find one across packs). The heading leads: the name with Remove pack at its right (an outline button; it asks
  * first, in the counts line), what the pack covers or what the page holds, then how many of its rules steer, log and
- * are off, and its share of the violations logged. Then the search box, the filters and Sort (`rule-controls.js`)
+ * are off, and its share of the violations. Then the search box, the filters and Sort (`rule-controls.js`)
  * with the whole-pack switch at the right end, on the On/off column, and the rule table. No primary button: the
  * switches are the page's action. A page with nothing to list keeps its own.
  *
@@ -141,8 +141,8 @@ function renderHead(all, pack) {
   setClass(page.count, "mix", onN < all.length);
   const total = totalFires(), n = all.reduce((sum, r) => sum + fires(r.rule.id), 0);
   setAttr(page.share, "hidden", total === 0 || searching || language !== null);
-  setText(page.share, `${fmt(n)} of ${fmt(total)} violations logged`);
-  setAttr(page.share, "title", `Violations logged by these rules, of all violations ${rangeLabel()}`);
+  setText(page.share, `${fmt(n)} of ${fmt(total)} violations`);
+  setAttr(page.share, "title", `Violations of these rules, of all violations ${rangeLabel()}`);
   // Remove pack sits at the title's right; once clicked, its question takes the counts line and the button goes. The
   // worktree's own rules are no attachment to remove: the files in its `.rerail/rules` decide them. Nor is a custom
   // pack: the repo's `.rerail/packs.json` lists it.

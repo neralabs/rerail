@@ -162,7 +162,7 @@ describe("the filters", () => {
       ["Custom", [["custom", "Custom rules", 2], ["api-rerail", "api/.rerail", 1]]],
     ]);
     // A filter's own ticks do not narrow its choices.
-    expect(offered.state).toEqual([["", [["steer", "Steer", 5], ["log", "Log only", 1], ["off", "Off", 1]]]]);
+    expect(offered.state).toEqual([["", [["steer", "Steer", 5], ["log", "Log", 1], ["off", "Off", 1]]]]);
     expect(offered.source).toEqual([["", [["rerail", "By Rerail", 1], ["by:@acme", "By @acme", 1], ["repo", "In the repo", 3]]]]);
     expect(offered.tag).toEqual([["", [["database-queries", "Database queries", 0]]]]);
   });
@@ -341,7 +341,7 @@ describe("Search rules", () => {
     expect(rows[3]).toMatchObject({ extra: "group", label: "Python", name: "Python", kind: "Language", hash: "pack/python", n: 2, on: 1, fired: 0, shown: 2 });
   });
 
-  it("puts the place with the most violations logged first, and counts a place's own numbers whatever filter is on", () => {
+  it("puts the place with the most violations first, and counts a place's own numbers whatever filter is on", () => {
     data.activity = { "dj:n-plus-one": { distinctViolations: 4 }, "py:timeout": { distinctViolations: 1 } };
     open("search");
     tick("state:steer");
@@ -500,7 +500,7 @@ describe("the menu", () => {
     expect(labels()[0]).toEqual(["Languages", ["Python", "SQL", "SQL pack"]]);
   });
 
-  it("lists five of a language's packs, the ones with the most violations logged first, then a line to the rest; the pack shown is always listed", () => {
+  it("lists five of a language's packs, the ones with the most violations first, then a line to the rest; the pack shown is always listed", () => {
     for (const [id, name] of [["alembic", "Alembic"], ["celery", "Celery"], ["fastapi", "FastAPI"], ["pydantic", "Pydantic"], ["pytest", "Pytest"]] as Array<[string, string]>) addPack(id, name, 3);
     data.activity = { "pytest:rule-01": { distinctViolations: 9 } };
     expect(first().map(i => i.label)).toEqual(["Python", "Pytest", "Alembic", "Celery", "FastAPI", "Pydantic", "2 more packs"]);

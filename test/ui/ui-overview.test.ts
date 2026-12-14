@@ -27,7 +27,7 @@ describe("Steers tile", () => {
   });
 
   it("reads an older daemon's answer: the rules' steers, and the violations recorded on Steer", () => {
-    // a: 3 on Steer, 2 Log only; b: all Log only; c: 4 on Steer, one steer of them.
+    // a: 3 on Steer, 2 Log; b: all Log; c: 4 on Steer, one steer of them.
     const tally = steerTally({ a: activity(5, 2, 2), b: activity(3, 3), c: activity(4, 0, 1) }, null);
 
     expect(tally).toEqual({ steers: 3, violations: 7 });
@@ -39,7 +39,7 @@ describe("Steers tile", () => {
   });
 });
 
-describe("Most violations logged", () => {
+describe("Most violations", () => {
   const rule = (id: string, title: string, fires: number) => ({ id, title, fires });
 
   it("lists only rules with violations, most first, at most ten", () => {
@@ -73,7 +73,7 @@ describe("Most violations logged", () => {
 });
 
 // #1426: History by rule lists the violations of a rule taken out since; the table lists the repository's rules.
-describe("violations Most violations logged leaves out", () => {
+describe("violations Most violations leaves out", () => {
   const inRange = {
     kept: { violations: 4 },
     demo: { violations: 1 },

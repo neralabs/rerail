@@ -115,9 +115,9 @@ export const sourceName = source => (source === "rerail" ? "By Rerail" : source 
   : source.startsWith("from:") ? `From a ${source.slice(5)}` : `By ${source.slice(3)}`);
 
 const riskOf = stored => dimensionsOf(stored)?.risk;
-/** A rule's state as the State filter names it: steer, log (Log only) or off (not running). */
+/** A rule's state as the State filter names it: steer, log or off (not running). */
 export const stateOf = stored => (!isRunning(stored) ? "off" : isLog(stored) ? "log" : "steer");
-export const STATE_LABELS = [["steer", "Steer"], ["log", "Log only"], ["off", "Off"]];
+export const STATE_LABELS = [["steer", "Steer"], ["log", "Log"], ["off", "Off"]];
 
 /* ---------- the filters ---------- */
 
@@ -371,14 +371,14 @@ function groupRows(head, key, label, rules, whole, fold) {
 }
 /**
  * What a group's heading counts: the group's own numbers, the same as in the menu and on its page, whatever filter is
- * on (rules on, of all its rules, and its violations logged), then how many of its rules are listed here.
+ * on (rules on, of all its rules, and its violations), then how many of its rules are listed here.
  */
 const totals = (whole, shown) => ({ n: whole.length, on: whole.filter(isRunning).length, fired: firedOf(whole), shown: shown.length });
-/** Groups in the order their numbers give: most violations logged, then most rules, then the name. */
+/** Groups in the order their numbers give: most violations, then most rules, then the name. */
 const byWeight = (a, b) => b.fired - a.fired || b.n - a.n || a.label.localeCompare(b.label);
 
 /**
- * `shown` with a heading before each place's rules: the place with the most violations logged first, the pack "See
+ * `shown` with a heading before each place's rules: the place with the most violations first, the pack "See
  * them" came from last. The Sort's order holds within a place.
  */
 function grouped(shown) {
@@ -399,7 +399,7 @@ function grouped(shown) {
 
 /**
  * `shown`, a pack's rules, under the group each rule has in its pack (Python: Ruff and Bandit), so a big pack's rules
- * are easier to find and take in. A pack with one group has no sections. The section with the most violations logged
+ * are easier to find and take in. A pack with one group has no sections. The section with the most violations
  * comes first; the Sort's order holds inside a section.
  */
 function sectioned(shown) {
@@ -475,7 +475,7 @@ function openLanguage(per, offered) {
  * The menu's rows under Rule packs (`items`: the packs added here, each with its `pack`), in groups. The menu has one
  * row per language, not one per pack, so it says what the repository has rules for and does not grow with the packs.
  * A language's row opens its page and counts every rule for the language, in any pack. The open language
- * (`openLanguage`) lists its packs under it (`sub`), the ones with the most violations logged first, five at most,
+ * (`openLanguage`) lists its packs under it (`sub`), the ones with the most violations first, five at most,
  * then a row to the rest on the language's page (`more`); the pack whose page shows is always listed. A pack whose
  * rules run on no language here (a team's own pack, say) keeps a row of its own, under its kind. Custom packs are not here: they sit with
  * Custom rules (`menuCustomPacks`). Without a language to list, the packs are listed under a label per kind.
@@ -494,7 +494,7 @@ export function menuGroups(items) {
       n: { short: `${on}/${total}`, long: `${on} of ${total} rules on, in every rule pack for ${name}` } };
   }).sort(byLabel).flatMap(row => {
     if (row.pack.id !== open) return [row];
-    // The same order as the language's page: most violations logged, then most rules, then the name.
+    // The same order as the language's page: most violations, then most rules, then the name.
     const kids = packs.filter(i => (per.get(i.pack.id) ?? []).includes(open)).map(i => {
       const rules = rulesArray().filter(stored => homeOf(stored).key === i.pack.id);
       return { ...i, label: packLabel(i.pack, open), sub: true, size: rules.length, fired: firedOf(rules) };

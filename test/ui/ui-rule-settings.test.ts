@@ -131,7 +131,7 @@ describe("the page's rule setting writes", () => {
   });
 
   it("sets a rule's mode at every folder it is added at, and puts it back when the write fails", async () => {
-    const saving = page().setMode(["eslint:no-var"], "log", "Log only.");
+    const saving = page().setMode(["eslint:no-var"], "log", "Log.");
 
     expect(stored("eslint:no-var").rule.mode).toBe("log");
     await vi.waitFor(() => expect(writes()).toHaveLength(1));
@@ -143,7 +143,7 @@ describe("the page's rule setting writes", () => {
     expect(writes()[1]!.body).toMatchObject({ folder: "web", targets: [{ kind: "rule", id: "eslint:no-var" }], mode: "log" });
     writes()[1]!.answer(200, {});
     await saving;
-    expect(toast).toHaveBeenCalledWith("Log only.");
+    expect(toast).toHaveBeenCalledWith("Log.");
 
     const failure = vi.fn((_error: unknown, saved: number) => `Couldn’t, after ${saved}.`);
     const failing = page().setMode(["eslint:no-var"], "steer", "Steer.", failure);
@@ -157,7 +157,7 @@ describe("the page's rule setting writes", () => {
   });
 
   it("keeps a later mode when an earlier mode write fails after it was chosen", async () => {
-    const first = page().setMode(["eslint:no-var"], "log", "Log only.");
+    const first = page().setMode(["eslint:no-var"], "log", "Log.");
     const second = page().setMode(["eslint:no-var"], "steer", "Steer.");
     expect(stored("eslint:no-var").rule.mode).toBe("steer");
 

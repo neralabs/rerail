@@ -52,7 +52,7 @@ export const pageModule = (key = pageKey()) => PAGES[key] ?? VIEWS[key];
 
 /**
  * The sidebar lists the repository's languages and packs with how many of their rules are on, and Merge Assist with
- * how many of its conflicts are open, on every view. A language's packs are listed with the most violations logged
+ * how many of its conflicts are open, on every view. A language's packs are listed with the most violations
  * first, from the counts the page already holds: the rule lists and Overview load them (`activity`), and they are
  * kept while another view shows. Until one of those views has shown, the order is by rule count.
  */
