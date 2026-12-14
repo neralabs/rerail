@@ -1456,12 +1456,11 @@ type Meta = HashMap<String, rusqlite::types::Value>;
 fn open_store(path: &Path, aliases: &mut HashMap<Vec<u8>, [u8; 32]>) -> (Option<Connection>, Meta, Writer) {
     let (reader, meta) = read_open(path, aliases);
     let writer = Writer::open(path);
-    #[cfg(windows)]
-    if reader.is_some() && !meta.contains_key("native-paths") {
+    if reader.is_some() && !meta.contains_key(COMPONENT_PATHS) {
         // Only an old store waits for conversion. If it failed, answer from the filesystem, not an old cursor.
         writer.written();
         let (reader, meta) = read_open(path, aliases);
-        if !meta.contains_key("native-paths") {
+        if !meta.contains_key(COMPONENT_PATHS) {
             return (None, Meta::new(), writer);
         }
         return (reader, meta, writer);
@@ -1513,8 +1512,7 @@ impl Writer {
                     db.busy_timeout(std::time::Duration::from_secs(10)).ok()?;
                     db.execute_batch("PRAGMA journal_mode=WAL;").ok()?;
                     db.execute_batch(SCHEMA).ok()?;
-                    #[cfg(windows)]
-                    use_native_keys(&db).ok()?;
+                    use_native_keys(&db, std::path::MAIN_SEPARATOR).ok()?;
                     Some(db)
                 })();
                 let Some(mut db) = db else {
@@ -1649,22 +1647,31 @@ fn record_key(key: &str) -> std::borrow::Cow<'_, str> {
     key.into()
 }
 
+/// The older `native-paths` marker covers separators only. A store with it can still have two rows for one file.
+const COMPONENT_PATHS: &str = "component-paths";
+
 /// Convert old keys once, before a reader can trust them. Two spellings can hold conflicting answers, and even
 /// a lone native row can have survived a missed delete. Retire the cursors so the next run checks what it keeps.
-#[cfg(windows)]
-fn use_native_keys(db: &Connection) -> rusqlite::Result<()> {
-    if db.query_row("SELECT 1 FROM observer_meta WHERE key = 'native-paths'", [], |_| Ok(())).is_ok() {
+fn use_native_keys(db: &Connection, sep: char) -> rusqlite::Result<()> {
+    use rusqlite::functions::FunctionFlags;
+    if db.prepare("SELECT 1 FROM observer_meta WHERE key = ?1")?.exists([COMPONENT_PATHS])? {
         return Ok(());
     }
     let tx = db.unchecked_transaction()?;
     // A concurrent writer may already have done the work while we waited for the write lock.
-    if tx.execute("INSERT OR IGNORE INTO observer_meta VALUES ('native-paths', 1)", [])? != 0 {
-        tx.execute_batch(r"
-            UPDATE OR REPLACE observed SET path = replace(path, '/', '\') WHERE instr(path, '/');
-            UPDATE OR REPLACE run_record SET key = replace(key, '/', '\'), consulted = replace(consulted, '/', '\')
-                WHERE key GLOB 'canonical:*' AND (instr(key, '/') OR instr(consulted, '/'));
-            UPDATE OR REPLACE run_record SET key = replace(key, '/', '\') WHERE key GLOB 'git-files:*/*';
-            UPDATE OR REPLACE observer_meta SET key = replace(key, '/', '\') WHERE key GLOB 'own:*/*';
+    if tx.execute("INSERT OR IGNORE INTO observer_meta VALUES (?1, 1)", [COMPONENT_PATHS])? != 0 {
+        let flags = FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC;
+        db.create_scalar_function(c"observer_path", 1, flags, move |ctx| {
+            Ok(path_key(Path::new(ctx.get_raw(0).as_str()?), sep))
+        })?;
+        tx.execute_batch("
+            UPDATE OR REPLACE observed SET path = observer_path(path) WHERE path != observer_path(path);
+            UPDATE OR REPLACE run_record SET key = 'canonical:' || observer_path(substr(key, instr(key, ':') + 1)),
+                consulted = observer_path(consulted) WHERE key GLOB 'canonical:*';
+            UPDATE OR REPLACE run_record SET key = 'git-files:' || observer_path(substr(key, instr(key, ':') + 1))
+                WHERE key GLOB 'git-files:*';
+            UPDATE OR REPLACE observer_meta SET key = 'own:' || observer_path(substr(key, instr(key, ':') + 1))
+                WHERE key GLOB 'own:*';
             DELETE FROM observer_meta WHERE key GLOB 'journal:*';
         ")?;
     }
@@ -2744,25 +2751,31 @@ mod tests {
     }
 
     /// Older observers kept each spelling separately and could advance a cursor past a missed delete.
-    #[cfg(windows)]
     #[test]
     fn old_and_new_spellings_share_one_store_row() {
         let dir = tempfile::tempdir().unwrap();
         let store = dir.path().join("p0.files");
         let db = Connection::open(&store).unwrap();
         db.execute_batch(SCHEMA).unwrap();
-        db.execute_batch(r"
-            INSERT INTO observed VALUES ('C:\r/pkg/a', 1, 0, 0, 7, 0, 0, x'', NULL, 0);
-            INSERT INTO run_record VALUES ('canonical:C:/r\pkg/a', 'C:/r/old', x''), ('git-files:C:/r', x'', x'61'), ('other:a/b', x'', x'62');
-            INSERT INTO observer_meta VALUES ('journal:vol:C:\r', 'c:1:1'), ('own:C:/r/out', 1);
+        db.execute_batch("
+            INSERT INTO observed VALUES ('C:/r/pkg/a', 1, 0, 0, 7, 0, 0, x'', NULL, 0),
+                ('C:/r//pkg/./a', 1, 0, 0, 7, 0, 0, x'', NULL, 0);
+            INSERT INTO run_record VALUES ('canonical:C:/r/./pkg/a', 'C:/r//old', x''),
+                ('canonical:C:/r//pkg/a', 'C:/r//old', x''), ('git-files:C:/r/', x'', x'61'),
+                ('git-files:C:/./r', x'', x'61'), ('other:a/b', x'', x'62');
+            INSERT INTO observer_meta VALUES ('native-paths', 1), ('journal:vol:C:/r', 'c:1:1'),
+                ('own:C:/r/./out', 1), ('own:C:/r//out', 1);
         ").unwrap();
         let mut o = Observer::open(Some(&store));
-        let native = Path::new(r"C:\r\pkg\a");
-        assert_eq!(o.known(native).unwrap().stat.size, 7);
-        assert_eq!(o.kept_canonical(native).unwrap().as_os_str(), r"C:\r\old");
+        let local = |s: &str| s.replace('/', std::path::MAIN_SEPARATOR_STR);
+        let native = PathBuf::from(local("C:/r/pkg/a"));
+        let keys: String = db.query_row("SELECT group_concat(path) FROM observed", [], |r| r.get(0)).unwrap();
+        assert_eq!(keys, local("C:/r/pkg/a"));
+        assert_eq!(o.known(&native).unwrap().stat.size, 7);
+        assert_eq!(o.kept_canonical(&native).unwrap().as_os_str(), local("C:/r/old").as_str());
         assert!(o.db.as_ref().unwrap().stored.is_empty(), "recheck before trusting the old answers");
-        assert!(o.is_own(Path::new(r"C:\r\out")));
-        assert_eq!(o.run_record(r"git-files:C:\r").unwrap().1, b"a");
+        assert!(o.is_own(&o.abs(Path::new("C:/r/out"))));
+        assert_eq!(o.run_record(&local("git-files:C:/r")).unwrap().1, b"a");
         assert_eq!(o.run_record("other:a/b").unwrap().1, b"b");
 
         let slash = Path::new("C:/r/pkg/a");
@@ -2776,9 +2789,9 @@ mod tests {
         drop(o);
         let mut next = Observer::open(Some(&store));
         assert_eq!(next.known(slash).unwrap().stat.size, 9);
-        assert_eq!(next.kept_canonical(native).unwrap().as_os_str(), r"C:\r\new");
+        assert_eq!(next.kept_canonical(&native).unwrap().as_os_str(), local("C:/r/new").as_str());
         assert_eq!(next.run_record("git-files:C:/r").unwrap().1, b"c");
-        assert_eq!(next.run_record(r"git-files:C:\r").unwrap().1, b"c");
+        assert_eq!(next.run_record(&local("git-files:C:/r")).unwrap().1, b"c");
         let count = |sql| db.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
         assert_eq!(count("SELECT count(*) FROM observed"), 1);
         assert_eq!(count("SELECT count(*) FROM run_record"), 3);
