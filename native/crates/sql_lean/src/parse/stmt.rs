@@ -40,7 +40,7 @@ const PARAM_NAMES: &[K] = &[
     K::KeywordRegtype,
 ];
 
-impl P<'_> {
+impl P<'_, '_> {
     /// `program`: statements, each but the last ended by `;`.
     pub(super) fn program(&mut self) -> R<()> {
         let root = self.open_program();
@@ -88,17 +88,24 @@ impl P<'_> {
         if ws.len() == 1 && ws[0].1 == K::KeywordBegin {
             // A transaction (`begin; …; commit`), which tree-sitter prefers where it holds
             // (`prec_dynamic(1)`): not a statement. Else `begin` alone, a statement.
-            let saved = self.save();
-            if self.transaction().is_ok() {
-                return Ok(());
+            let pos = t.s;
+            if !self.no_tx.contains(&pos) {
+                let saved = self.save();
+                if self.transaction().is_ok() {
+                    return Ok(());
+                }
+                self.restore(saved);
+                self.no_tx.insert(pos);
             }
-            self.restore(saved);
             // A `block` (`begin; …; end`), pushed in the statement's place.
-            let saved = self.save();
-            if self.block().is_ok() {
-                return Ok(());
+            if !self.no_block.contains(&pos) {
+                let saved = self.save();
+                if self.block().is_ok() {
+                    return Ok(());
+                }
+                self.restore(saved);
+                self.no_block.insert(pos);
             }
-            self.restore(saved);
         }
         let m = self.open(K::Statement, 0)?;
         let explained = ws.first().is_some_and(|&(_, k)| k == K::KeywordExplain) && ws.len() == 1;
@@ -329,7 +336,7 @@ impl P<'_> {
             T::Punct => matches!(self.byte(t.s), b';' | b')'),
             T::Word => {
                 let ws = self.words()?;
-                ws.iter().any(|&(_, k)| matches!(k, K::KeywordFrom | K::KeywordWhere | K::KeywordUnion | K::KeywordExcept | K::KeywordIntersect | K::KeywordOrder | K::KeywordLimit | K::KeywordGroup | K::KeywordInto))
+                ws.iter().any(|&(_, k)| matches!(k, K::KeywordFrom | K::KeywordWhere | K::KeywordUnion | K::KeywordExcept | K::KeywordIntersect | K::KeywordOrder | K::KeywordLimit | K::KeywordGroup | K::KeywordInto | K::KeywordFor | K::KeywordCreate | K::KeywordOn))
             }
             _ => false,
         })
@@ -2353,7 +2360,7 @@ impl P<'_> {
         self.take(Tok { e: t.s + 1, ..t });
         self.leaf(if c == b'-' { K::TMinus } else { K::TPlus }, 0, t.s, t.s + 1);
         let n = self.peek()?;
-        if n.t != T::Num {
+        if n.t != T::Num || self.has_extra_in(t.s + 1, n.s) {
             return self.refuse();
         }
         self.take(n);
@@ -2501,6 +2508,11 @@ impl P<'_> {
                         self.kw(K::KeywordTransaction)?;
                     }
                     if self.is(K::KeywordAnd)? {
+                        return self.refuse();
+                    }
+                    // `program` only allows `transaction` before `;` or a send meta-command (`\g`, ...).
+                    let next = self.peek()?;
+                    if !(next.t == T::Punct && matches!(self.byte(next.s), b';' | b'\\')) {
                         return self.refuse();
                     }
                     break;

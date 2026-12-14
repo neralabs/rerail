@@ -9,6 +9,7 @@ import { CURRENT_LINK } from "../engine/storage/rerail-home.js";
 import {
   CODEX_TRUST_NOTE,
   detectHarnesses,
+  HARNESS_RESTART_NOTE,
   HARNESSES,
   isAbsent,
   loadsOmpPluginCopy,
@@ -263,6 +264,8 @@ export interface ConnectResult {
   ompPlugin: boolean;
   /** cmd.exe ran no command, so Claude Code's hooks start with `node` (`NODE_HOOK_FALLBACK_NOTE`). */
   nodeHookFallback: boolean;
+  /** At least one coding agent's hooks or commands changed (`HARNESS_RESTART_NOTE`), so open sessions must restart. */
+  restartRequired: boolean;
 }
 
 /**
@@ -274,11 +277,14 @@ export interface ConnectResult {
  * two copies of Rerail loading in it: Pi is registered again while its settings hold both an entry for `root` and
  * Rerail's npm source (a `pi install npm:@neralabs/rerail` since), which swaps that source for `root`, and OMP's plugin
  * install is looked for whenever OMP is connected. A Pi holding only the gallery entry was never connected by set-up, so
- * one left out of `agents` keeps it; naming Pi or `rerail update` swaps it.
+ * one left out of `agents` keeps it; naming Pi or `rerail update` swaps it. `onlyNamed` (`--agents none`) changes no
+ * agent's config but those in `agents`, so Pi keeps both entries.
  */
-export async function connectCodingAgents(root: string, home: string, agents: readonly Harness[], workspaceDir?: string): Promise<ConnectResult> {
+export async function connectCodingAgents(
+  root: string, home: string, agents: readonly Harness[], workspaceDir?: string, { onlyNamed = false }: { onlyNamed?: boolean } = {},
+): Promise<ConnectResult> {
   const connections: AgentConnection[] = [];
-  for (const id of [...agents, ...await piToSwap(root, home, agents)]) {
+  for (const id of [...agents, ...onlyNamed ? [] : await piToSwap(root, home, agents)]) {
     connections.push(await connectAgent(root, home, id, { named: agents.includes(id), workspaceDir }));
   }
   const notes = connections.flatMap(connection => connection.notes);
@@ -292,6 +298,7 @@ export async function connectCodingAgents(root: string, home: string, agents: re
     codexTrust: notes.includes(CODEX_TRUST_NOTE),
     ompPlugin,
     nodeHookFallback: notes.includes(NODE_HOOK_FALLBACK_NOTE),
+    restartRequired: notes.includes(HARNESS_RESTART_NOTE),
   };
 }
 

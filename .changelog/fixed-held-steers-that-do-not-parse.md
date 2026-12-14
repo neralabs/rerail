@@ -1,1 +1,0 @@
-A coding agent session whose held steers file was damaged, by a hand edit or a system crash just after Rerail wrote it, no longer fails every later hook: the hook goes on, holds new steers in a new file, and names the damaged file in `rerail status` without quoting it. The steers that file held are dropped.

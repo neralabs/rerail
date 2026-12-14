@@ -8,7 +8,31 @@ Fixes #
 
 ## What and why
 
+<!--
+At most 200 words, for a reader who does not read code. First line: Bug fix, Enhancement, New feature or Maintenance.
+Then what happened to a person: what they did, what happened, what they expected instead. Then what it means for
+them (who meets it, what it costs them, how often) and whether it is worth fixing now. No file or function names here.
+Everything above the checklist: at most 800 words, outside folded sections.
+-->
+
+## Before and after
+
+<!--
+What the person sees, before and after: a screenshot or short recording (drag it in here) for the dashboard or a coding
+agent's session; the terminal output or steer text for a command or hook; one number with its run for what no one sees.
+-->
+
+## How it works
+
+<!-- For the reviewer: the root cause and the fix, in a few sentences. Code names belong here. -->
+
+## Options considered
+
+<!-- Each other way a maintainer might expect, and why not, in a sentence or two. "None: there was one way" is fine. -->
+
 ## How you tested it
+
+<!-- A few lines. Put long run logs and tables in a <details> section. -->
 
 ## Checklist
 

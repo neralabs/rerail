@@ -1,4 +1,5 @@
 .policy "react-hooks-error-boundaries" revision 2
+.engine "0.3.0"
 .description "Build JSX outside try blocks in React components and hooks, and catch rendering errors with an error boundary instead; a try/catch never sees them."
 .language typescript
 .mode steer

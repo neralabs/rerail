@@ -1,5 +1,5 @@
 /**
- * What changed in the rules created by you, said after the fact. A rule added or edited from a coding agent's session
+ * What changed in the rules kept on this computer (the library, listed in Custom rules), said after the fact. A rule added or edited from a coding agent's session
  * or a terminal runs as it is set at once, with nothing asked, so the dashboard says so in three places. Overview
  * counts what was added and edited since the notice was last dismissed; a pack's page names its rules whose edited
  * copy runs in their place; a rule's Source says when it was last edited, what it was edited from and what changed.
@@ -8,8 +8,8 @@
  */
 import { h, icon } from "../dom.js";
 import { andList, fmt, whenLabel } from "../format.js";
-import { isLog, messageText } from "../derive.js";
-import { data, attachedPackOf, packOfRule, rulesArray, titleOf } from "../state.js";
+import { CUSTOM_RULES, isLog, isWorktreePack, messageText } from "../derive.js";
+import { data, attachedPackOf, isCustomRule, packOfRule, rulesArray, titleOf } from "../state.js";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** A change older than this is not announced to a browser that has never dismissed the notice. */
@@ -26,10 +26,8 @@ const byTitle = (a, b) => titleOf(a).localeCompare(titleOf(b), undefined, { sens
 const originalOf = copy => data.rules.get(copy.copiedFromRuleId);
 /** The pack a rule is in. */
 const packOf = stored => attachedPackOf(stored) ?? packOfRule(stored);
-/** The name of the list of rules created by you, as the menu has it; said in one place so a rename is one edit. */
-const CREATED = "Created by you";
-/** Where a rule lives, by name: its pack, or the list of rules created by you. */
-const whereOf = stored => packOf(stored)?.name ?? CREATED;
+/** Where a rule lives, by name: its pack, or Custom rules, which holds the checkout's own rules too. */
+const whereOf = stored => (isCustomRule(stored) ? CUSTOM_RULES : packOf(stored)?.name ?? CUSTOM_RULES);
 
 /**
  * Original rule id → its edited copy that runs in its place among `rules`: the newest copy that is on. Making the copy
@@ -126,7 +124,7 @@ export function originalsText(edited, only) {
 /** A link inside a sentence: a rule's title can be long, so it wraps with the sentence, which a button cannot. */
 const inlineLink = (act, target, label) => h("span.textlink.inline", { role: "link", tabindex: "0", "data-act": act, "data-i": target }, label);
 const ruleLink = (stored, label) => inlineLink("detail", stored.rule.id, label);
-const createdLink = () => inlineLink("nav", "created", CREATED);
+const createdLink = () => inlineLink("nav", "created", CUSTOM_RULES);
 /** Links as "A, B and C". */
 const linkList = links => links.flatMap((link, i) => (i === 0 ? [link] : [i === links.length - 1 ? " and " : ", ", link]));
 
@@ -185,14 +183,20 @@ export function dismissPackEdits(packId) {
 }
 
 const quoted = stored => `“${titleOf(stored)}”`;
-const oneEdit = ({ original, copy }) => [
+/*
+ * On Custom rules (the checkout's own rules, `listed`), the edited copies are in the same list, so the notice does not
+ * send the person to it.
+ */
+const oneEdit = ({ original, copy }, listed) => [
   h("b", null, "1 rule here was edited and turned off: ", ruleLink(original, quoted(original)), "."),
-  h("p", null, ruleLink(copy, "The edited copy"), " runs from ", createdLink(), ". To go back, delete it there and turn this one on again."),
+  listed ? h("p", null, ruleLink(copy, "The edited copy"), " runs in its place. To go back, delete it and turn this one on again.")
+    : h("p", null, ruleLink(copy, "The edited copy"), " runs from ", createdLink(), ". To go back, delete it there and turn this one on again."),
 ];
-const manyEdits = edits => [
+const manyEdits = (edits, listed) => [
   h("b", null, `${fmt(edits.length)} rules here were edited and turned off.`),
   h("p", null, linkList(edits.map(({ original }) => ruleLink(original, quoted(original)))), "."),
-  h("p", null, "Their edited copies run from ", createdLink(), ". To go back on one, delete its edited copy there and turn the original on again."),
+  listed ? h("p", null, "Their edited copies run in their place. To go back on one, delete its edited copy and turn the original on again.")
+    : h("p", null, "Their edited copies run from ", createdLink(), ". To go back on one, delete its edited copy there and turn the original on again."),
 ];
 
 /**
@@ -203,7 +207,7 @@ export function packEditsNotice(pack) {
   const edits = packEdits(pack);
   if (edits.length === 0) return null;
   return h("div.welcome.changed", { role: "status" }, icon("pencil", 22),
-    h("div", null, edits.length === 1 ? oneEdit(edits[0]) : manyEdits(edits)),
+    h("div", null, edits.length === 1 ? oneEdit(edits[0], isWorktreePack(pack)) : manyEdits(edits, isWorktreePack(pack))),
     h("button.x", { "data-act": "dismisspackedits", "data-i": pack.id, "aria-label": "Dismiss" }, "✕"));
 }
 export const packEditsKey = pack => JSON.stringify([pack?.id ?? null, packEdits(pack).map(({ original, copy }) => [original.rule.id, copy.rule.id])]);
@@ -244,7 +248,7 @@ function originalRows(stored) {
   if (copy === null) return [];
   const when = whenLabel(copy.addedAt);
   return [["Edited", h("span", null, `${when[0].toUpperCase()}${when.slice(1)}. `,
-    stored.enabled ? `Your edited copy runs too, from ${CREATED}. ` : `Your edited copy runs in its place, from ${CREATED}. `,
+    stored.enabled ? `Your edited copy runs too, from ${CUSTOM_RULES}. ` : `Your edited copy runs in its place, from ${CUSTOM_RULES}. `,
     ruleLink(copy, "See the edited copy"))]];
 }
 

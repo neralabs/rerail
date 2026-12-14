@@ -1,7 +1,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import { existsSync, readFileSync } from "node:fs";
-import { mkdtemp, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -22,6 +22,7 @@ import {
 } from "../../../src/engine/native/main-instance.js";
 import { mainContentStoreDirectory } from "../../../src/engine/native/rerail-build.js";
 import { removeFolder } from "../../support/platform/remove-folder.js";
+import { stubUserHome } from "../../support/user-home.js";
 
 const packageRoot = resolve(import.meta.dirname, "..", "..", "..");
 const mainInstanceModule = pathToFileURL(join(packageRoot, "src", "engine", "native", "main-instance.ts")).href;
@@ -118,16 +119,18 @@ describe("the single main instance", () => {
 
   it("lets only the main instance open a store in the machine-wide store directory", async () => {
     const home = await temporaryDirectory();
-    vi.stubEnv("HOME", home);
-    vi.stubEnv("USERPROFILE", home);
+    stubUserHome(home);
     const mainStore = join(mainContentStoreDirectory(), "content-v1.sqlite");
     const checkoutStore = join(home, "checkout", ".rerail", "content-v1.sqlite");
+    await mkdir(mainContentStoreDirectory(), { recursive: true });
+    if (process.platform !== "win32") await chmod(mainContentStoreDirectory(), 0o755);
 
     expect(() => assertContentStoreOwner(mainStore)).toThrow(/belongs to the main Rerail daemon/);
     assertContentStoreOwner(checkoutStore);
 
     const lease = acquireMainInstance(build);
     leases.push(lease);
+    if (process.platform !== "win32") expect((await stat(mainContentStoreDirectory())).mode & 0o7777).toBe(0o700);
     assertContentStoreOwner(mainStore);
     lease.release();
     expect(() => assertContentStoreOwner(mainStore)).toThrow(/belongs to the main Rerail daemon/);
@@ -135,8 +138,7 @@ describe("the single main instance", () => {
 
   it("names why this process's code rules can open no content store, and nothing once they can", async () => {
     const home = await temporaryDirectory();
-    vi.stubEnv("HOME", home);
-    vi.stubEnv("USERPROFILE", home);
+    stubUserHome(home);
     // No store named: this checkout's tests are a dev build, with the checkout's own store.
     vi.stubEnv("RERAIL_CONTENT_STORE_PATH", "");
     expect(contentStoreProblem()).toBeUndefined();

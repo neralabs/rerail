@@ -1,6 +1,6 @@
 {
   "name": "@neralabs/rerail-pack-pytest",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Rerail rule pack: Rerail's own pytest rules, from the pytest docs and maintainers' review advice, for mocks that check what they claim.",
   "keywords": [
     "rerail",
@@ -34,5 +34,8 @@
   },
   "publishConfig": {
     "access": "public"
+  },
+  "rerail": {
+    "core": "0.3.0"
   }
 }

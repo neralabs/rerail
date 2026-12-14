@@ -6,7 +6,9 @@ description: >-
 
 inputs:
   built:
-    description: Download the `built` artifact (dist/ and the native engine) from the build job.
+    description: >-
+      Download the `built` artifact (dist/ and the native engine) from the build job via a bounded REST download
+      (calling job needs `actions: read`).
     default: "false"
   npm-cache:
     description: >-
@@ -18,7 +20,7 @@ runs:
   using: composite
   steps:
     - name: Set up Node.js v24
-      uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
       with:
         node-version: "24"
         package-manager-cache: false
@@ -45,7 +47,7 @@ runs:
 
     - name: Install dependencies
       shell: bash
-      run: npm ci # NOSONAR githubactions:S6505 -- trusted native dependency lifecycle scripts are required
+      run: npm ci --prefer-offline --no-audit --no-fund # NOSONAR githubactions:S6505 -- trusted native dependency lifecycle scripts are required
 
     # A push to main saves a new lockfile's cache, straight after the install that filled it.
     - name: Save the npm cache
@@ -57,8 +59,11 @@ runs:
         path: ${{ steps.npm-cache.outputs.path }}
         key: ${{ steps.npm-cache.outputs.key }}
 
+    # Bounded download via the REST API (5 min cap, as engine-artifact and pack-test-data): actions/download-artifact v8
+    # intermittently hangs for 180 s after completing downloads when many shards pull the same artifact concurrently.
     - name: Download the built package
       if: inputs.built == 'true'
-      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-      with:
-        name: built
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: node scripts/check/ci/download-artifact.mjs --run "$GITHUB_RUN_ID" --name built --dest . --touch dist

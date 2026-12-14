@@ -14,9 +14,9 @@
  * further pages the person loaded.
  */
 import { ACCESS_KEY, follow, get, madeButUnconfirmed, send } from "./api.js";
-import { data, ui, sinceFor, setScope, pagedList, panelRuleId, keepRestoredDates } from "./state.js";
+import { data, ui, sinceFor, setScope, pagedList, packById, panelRuleId, keepRestoredDates } from "./state.js";
 import { toStoredRules } from "./derive.js";
-import { findingsOwner, historyRuleId } from "./history-model.js";
+import { findingsOutcome, findingsOwner, historyRuleId } from "./history-model.js";
 import { promptText } from "./sessions-model.js";
 import { failed } from "./format.js";
 
@@ -195,10 +195,23 @@ export function queueInScope(scope, method, path, body) {
 
 const scopeQuery = () => new URLSearchParams(scopeTarget()).toString();
 
-/** `&repository=<key>` for the machine-wide reads (activity, violations, sessions), once the key is known. */
+/** `&repository=<key>` for single-session reads, once the key is known. */
 function repositoryFilter() {
   const key = data.repository?.repositoryKey ?? ui.scope?.repository;
   return key === undefined ? "" : `&repository=${encodeURIComponent(key)}`;
+}
+
+/** Whether the scoped repository shows per-checkout controls (more than one accepted checkout on disk). */
+function multiCheckout() {
+  const repo = data.repository ?? data.repositories.find(entry => entry.repositoryKey === ui.scope?.repository);
+  return repo !== undefined && (repo.activeCheckoutCount ?? repo.checkoutCount) > 1;
+}
+
+/** `&repository=<key>` plus `&checkout=<path>` when scoped to one checkout of a multi-checkout repository, for activity, violations and sessions. */
+function historyFilter() {
+  let filter = repositoryFilter();
+  if (ui.scope?.checkout !== undefined && multiCheckout()) filter += `&checkout=${encodeURIComponent(ui.scope.checkout)}`;
+  return filter;
 }
 
 async function loadRepositories() {
@@ -209,10 +222,18 @@ async function loadRepositories() {
 }
 
 async function loadContext() {
+  const hadRepo = data.repository !== null;
+  const before = multiCheckout();
   const body = await fetchFresh(`/api/repository?${scopeQuery()}`, "context");
   if (body === undefined) return false;
   data.repository = body.repository;
   data.checkout = body.checkout;
+  if (hadRepo && multiCheckout() !== before) {
+    for (const slot of ["activity", "activityAll", "recentSessions", "findings", "ruleFindings", "sessions", "sessionFindings"]) {
+      etags.delete(slot);
+    }
+    queued = true;
+  }
   return true;
 }
 
@@ -238,17 +259,41 @@ async function loadRules() {
   // A rule the toast's Undo put back keeps the date it was first added.
   data.rules = keepRestoredDates(toStoredRules(body.rules), scopeTarget().repository ?? "", sentAt);
   data.attachedPacks = attachedPacksOf(body.rules, body.unavailable);
+  data.checkoutBranch = body.checkoutBranch ?? null;
+  data.rulesAnswered = true;
+  if (data.packsAnswered && !data.packsPending) recordMissingPacks();
   return true;
 }
 
-/** The installed packs, and the scoped checkout's own rules (`.rerail/rules`) as the pack `worktree`. */
+/** Pack ids referenced by loaded rules or attachments that are still absent after `/api/rule-packs` settles. */
+function recordMissingPacks() {
+  const referenced = [...data.attachedPacks.keys(), ...[...data.rules.values()].flatMap(r => (r.source?.kind === "pack" ? [r.source.id] : []))];
+  data.missingPacks = new Set(referenced.filter(id => packById(id) === undefined));
+}
+
+/**
+ * The installed packs, and the scoped checkout's own rules (`.rerail/rules`) as the pack `worktree`; with a repository
+ * and no checkout in scope, the rules recorded from the repository's main checkouts as that pack, as
+ * `/api/repository/rules` lists them for it, so they are filed under Custom rules.
+ */
 async function loadPacks() {
-  const checkout = ui.scope?.checkout;
-  const body = await fetchFresh(checkout === undefined ? "/api/rule-packs" : `/api/rule-packs?${new URLSearchParams({ checkout })}`, "packs");
-  if (body === undefined) return false;
-  data.packs = body.packs;
-  data.packsSkipped = body.skipped;
-  return true;
+  const target = scopeTarget();
+  const query = target.checkout !== undefined ? { checkout: target.checkout } : target.repository !== undefined ? { repository: target.repository } : undefined;
+  const started = generation;
+  data.packsPending = true;
+  try {
+    const body = await fetchFresh(query === undefined ? "/api/rule-packs" : `/api/rule-packs?${new URLSearchParams(query)}`, "packs");
+    if (started !== generation) return false;
+    if (body !== undefined) {
+      data.packs = body.packs;
+      data.packsSkipped = body.skipped;
+      data.packsAnswered = true;
+    }
+    if (data.packsAnswered) recordMissingPacks();
+    return body !== undefined;
+  } finally {
+    if (started === generation) data.packsPending = false;
+  }
 }
 
 /** The daemon's health. Its experiment list gates reads and resets that gate when the daemon restarts. */
@@ -338,16 +383,16 @@ export async function publishedPacksFor(scope) {
 }
 
 async function loadActivity(since, target) {
-  const body = await fetchFresh(`/api/rules/activity?since=${since}${repositoryFilter()}`, target);
+  const body = await fetchFresh(`/api/rules/activity?since=${since}${historyFilter()}`, target);
   if (body === undefined) return false;
   data[target] = body.rules;
   data[`${target}Sessions`] = body.sessions;
   return true;
 }
 
-/** Overview's Recent sessions: the range's newest few, and how many started in it. */
+/** Overview's Recent sessions: the range's most recently active few, and how many were active in it. */
 async function loadRecentSessions(since) {
-  const body = await fetchFresh(`/api/sessions?since=${since}&limit=${RECENT_SESSIONS}${repositoryFilter()}`, "recentSessions");
+  const body = await fetchFresh(`/api/sessions?since=${since}&limit=${RECENT_SESSIONS}${historyFilter()}`, "recentSessions");
   if (body === undefined) return false;
   data.recentSessions = { rows: body.sessions, total: body.total };
   return true;
@@ -552,13 +597,25 @@ async function loadFirstPage(name, field, key, owner = null) {
 
 /**
  * The page after `data[name]`'s cursor, appended without duplicates. `false` when there is none, or when the list
- * moved on meanwhile (another key or scope, or this page already appended by an earlier click).
+ * moved on meanwhile (another key or scope, or this page already appended by an earlier click). A cursor the daemon
+ * refuses (`invalid-cursor`: one an older daemon handed out, kept across an upgrade) starts the list over from its
+ * first page, as a fresh visit reads it; the rows already shown stay until that page replaces them.
  */
 async function loadNextPage(name, field) {
-  const { key, next } = data[name];
+  const { key, next, owner } = data[name];
   if (key === null || next === null) return false;
   const started = generation;
-  const { body } = await get(`${key}&cursor=${encodeURIComponent(next)}`);
+  let body;
+  try {
+    ({ body } = await get(`${key}&cursor=${encodeURIComponent(next)}`));
+  } catch (error) {
+    if (error.code !== "invalid-cursor") throw error;
+    if (started !== generation || data[name].key !== key || data[name].next !== next) return false;
+    // One page and no cursor: the first page's answer replaces the rows, and a render meanwhile keeps showing them.
+    etags.delete(name);
+    data[name] = { ...data[name], next: null, pages: 1 };
+    return loadFirstPage(name, field, key, owner);
+  }
   const current = data[name];
   if (started !== generation || current.key !== key || current.next !== next) return false;
   const id = ROW_ID[field], have = new Set(current.rows.map(id));
@@ -567,6 +624,20 @@ async function loadNextPage(name, field) {
     total: body.total, next: body.nextCursor, pages: current.pages + 1,
   };
   return true;
+}
+
+function historyPageKey(id, since, outcome, attribution) {
+  const only = attribution === null ? "" : `&attribution=${encodeURIComponent(attribution)}`;
+  const selected = outcome === null ? "" : `&outcome=${encodeURIComponent(outcome)}`;
+  return `/api/violations?since=${since}&ruleId=${encodeURIComponent(id)}${only}${selected}&limit=${FINDINGS_PAGE}${historyFilter()}`;
+}
+
+/** History: the first page for the selected rule and filter, independent of the rest of a poll. */
+export async function readHistoryRule(since = sinceFor()) {
+  const id = historyRuleId();
+  if (id === null) return false;
+  const key = historyPageKey(id, since, findingsOutcome(), ui.histAttribution), owner = findingsOwner(id);
+  return loadFirstPage("findings", "violations", key, owner);
 }
 
 /** History: the next page of the shown rule's violations. */
@@ -582,7 +653,7 @@ export const loadMoreSessions = () => loadNextPage("sessions", "sessions");
  */
 export async function loadSessionFindings(id) {
   const changed = await loadFirstPage("sessionFindings", "violations",
-    `/api/violations?since=0&sessionId=${encodeURIComponent(id)}&limit=${SESSION_FINDINGS_PAGE}${repositoryFilter()}`, id);
+    `/api/violations?since=0&sessionId=${encodeURIComponent(id)}&limit=${SESSION_FINDINGS_PAGE}${historyFilter()}`, id);
   const slot = data.sessionFindings;
   if (slot.owner === id && slot.pages > 0) patchSessionRow({ sessionId: id, violationCount: slot.total });
   return changed;
@@ -645,7 +716,8 @@ async function refreshSession(id, detail) {
 /** The session's head from the daemon; null when a session already loaded is gone (it is dropped). */
 async function sessionHead(id, detail) {
   try {
-    return (await get(`/api/sessions/${encodeURIComponent(id)}`)).body;
+    // In one repository's dashboard the session's declined count is that repository's, as its row and list are.
+    return (await get(`/api/sessions/${encodeURIComponent(id)}${repositoryFilter().replace(/^&/u, "?")}`)).body;
   } catch (error) {
     if (!detail.loaded || !/answered 404$/u.test(error.message)) throw error;
     dropSession(id);
@@ -765,7 +837,7 @@ function pumpTitles() {
  * - `rules`: the repository's rules (`data.rules`, `attachedPacks`).
  * - `packs`: every rule pack installed on this machine, and the scoped checkout's own rules (`data.packs`).
  * - `activity`: each rule's activity in the range and since install (`data.activity`, `activityAll`, their sessions).
- * - `recentSessions`: the range's five newest sessions and how many started in it (`data.recentSessions`).
+ * - `recentSessions`: the range's five most recently active sessions and how many were active in it (`data.recentSessions`).
  * - `findings`: History's shown rule's violations in the range, only its unattributed ones under that filter
  *   (`data.findings`, owner `findingsOwner`); nothing without a rule.
  * - `ruleFindings`: the open rule sheet's violations in the range (`data.ruleFindings`); nothing without one.
@@ -781,18 +853,13 @@ const NEEDS = {
   packs: () => loadPacks(),
   activity: since => [loadActivity(since, "activity"), since === 0 ? false : loadActivity(0, "activityAll")],
   recentSessions: since => loadRecentSessions(since),
-  findings: since => {
-    const ruleId = historyRuleId();
-    const only = ui.histAttribution === null ? "" : `&attribution=${encodeURIComponent(ui.histAttribution)}`;
-    return ruleId === null ? [] : loadFirstPage("findings", "violations",
-      `/api/violations?since=${since}&ruleId=${encodeURIComponent(ruleId)}${only}&limit=${FINDINGS_PAGE}${repositoryFilter()}`, findingsOwner(ruleId));
-  },
+  findings: readHistoryRule,
   ruleFindings: since => {
     const ruleId = panelRuleId();
     return ruleId === null ? [] : loadFirstPage("ruleFindings", "violations",
-      `/api/violations?since=${since}&ruleId=${encodeURIComponent(ruleId)}&limit=${RULE_FINDINGS_PAGE}${repositoryFilter()}`, ruleId);
+      `/api/violations?since=${since}&ruleId=${encodeURIComponent(ruleId)}&limit=${RULE_FINDINGS_PAGE}${historyFilter()}`, ruleId);
   },
-  sessions: () => loadFirstPage("sessions", "sessions", `/api/sessions?limit=${SESSIONS_PAGE}${repositoryFilter()}`),
+  sessions: () => loadFirstPage("sessions", "sessions", `/api/sessions?limit=${SESSIONS_PAGE}${historyFilter()}`),
   selectedSession: () => (ui.selectedSession ? [loadSession(ui.selectedSession), loadSessionFindings(ui.selectedSession)] : []),
   mergeAssist: () => loadMergeAssist(),
   mergeAssistCount: () => (data.loaded ? loadMergeAssistCount() : false),
@@ -1024,7 +1091,11 @@ function startOver(next) {
   void refresh();
 }
 
-const changesPath = () => (ui.scope?.checkout === undefined ? "/api/changes" : `/api/changes?${new URLSearchParams({ checkout: ui.scope.checkout })}`);
+const changesPath = () => {
+  if (ui.scope?.checkout !== undefined) return `/api/changes?${new URLSearchParams({ checkout: ui.scope.checkout })}`;
+  const repo = data.repository?.repositoryKey ?? ui.scope?.repository;
+  return repo === undefined ? "/api/changes" : `/api/changes?${new URLSearchParams({ repository: repo })}`;
+};
 
 /**
  * Runs `run` holding one of the browser's free stream slots; `false` at once, nothing run, when none is free. Without
@@ -1195,7 +1266,8 @@ export function changeScope(scope) {
   ui.mergeSwitching = false;
   ui.mergeScanning = false;
   Object.assign(data, {
-    repository: null, checkout: null, rules: new Map(), attachedPacks: new Map(), activity: {}, activityAll: {},
+    repository: null, checkout: null, checkoutBranch: null, rules: new Map(), attachedPacks: new Map(), rulesAnswered: false,
+    packs: [], packsSkipped: [], packsAnswered: false, packsPending: false, missingPacks: new Set(), activity: {}, activityAll: {},
     activitySessions: null, activityAllSessions: null, findings: pagedList(), ruleFindings: pagedList(), sessions: pagedList(),
     sessionFindings: pagedList(), recentSessions: null, recommendations: null, publishedPacks: null, followGitignore: null, loaded: false, missing: false,
     mergeAssist: null, mergeAssistError: null, behindSince: 0,

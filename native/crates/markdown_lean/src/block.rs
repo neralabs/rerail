@@ -110,37 +110,66 @@ rerail_simd8::dispatch! {
     fn stage1_best(src: &[u8]) -> Vec<Masks> = stage1, on stage1_on;
 }
 
-/// The text's masks (stage 1), for the scans (stage 2).
-pub struct Blocks<'s> {
-    src: &'s [u8],
-    m: Vec<Masks>,
+const LUT128: [u8; 128] = {
+    let mut t = [0u8; 128];
+    let mut b = 0usize;
+    while b < 128 {
+        let c = LO[b & 15] & HI[b >> 4];
+        let is_eol = b == b'\n' as usize || b == b'\r' as usize;
+        let mut m = 0u8;
+        if b == b' ' as usize || b == b'\t' as usize { m |= 1 << BLANK; }
+        if c & C_STOP != 0 { m |= 1 << STOP; }
+        if is_eol { m |= 1 << EOL; }
+        if is_eol || b == b'`' as usize { m |= 1 << TICK_EOL; }
+        if b == b'\t' as usize { m |= 1 << TAB; }
+        t[b] = m;
+        b += 1;
+    }
+    t
+};
+
+fn stage1_wide(src: &[u8]) -> Vec<Masks> {
+    let n_blocks = src.len() / 64;
+    let total = src.len().div_ceil(64);
+    if n_blocks >= 4 {
+        let mut out = vec![[0u64; MASKS]; total];
+        if rerail_simd8::slice::try_stage1_ascii128_masks_utf8_cont(&mut out[..n_blocks], src, &LUT128, 1 << CONT) {
+            let at = n_blocks * 64;
+            if at < src.len() {
+                let mut b = [0u8; 64];
+                let n = src.len() - at;
+                b[..n].copy_from_slice(&src[at..]);
+                let mut m = unsafe { masks::<rerail_simd8::Vector>(&b) };
+                let past = !0u64 << n;
+                for k in [BLANK, TAB, CONT] {
+                    m[k] &= !past;
+                }
+                for k in [STOP, EOL, TICK_EOL] {
+                    m[k] |= past;
+                }
+                out[n_blocks] = m;
+            }
+            return out;
+        }
+    }
+    stage1_best(src)
 }
 
-impl<'s> Blocks<'s> {
+/// The text's masks (stage 1), for the scans (stage 2).
+pub struct Blocks {
+    m: rerail_simd8::blocks::Masks<MASKS>,
+}
+
+impl Blocks {
     /// Stage 1 over `src`, on the best backend the CPU runs.
-    pub fn of(src: &'s [u8]) -> Self {
-        Blocks { src, m: stage1_best(src) }
+    pub fn of(src: &[u8]) -> Self {
+        Blocks { m: rerail_simd8::blocks::Masks::new(src.len(), stage1_wide(src)) }
     }
 
     /// The first byte from `at` on whose bit in mask `k` is `set`.
     #[inline(always)]
     fn next(&self, at: usize, k: usize, set: bool) -> usize {
-        if at >= self.src.len() {
-            return self.src.len();
-        }
-        let flip = if set { 0 } else { !0 };
-        let mut b = at / 64;
-        let mut m = (self.m[b][k] ^ flip) & (!0u64 << (at % 64));
-        loop {
-            if m != 0 {
-                return (b * 64 + m.trailing_zeros() as usize).min(self.src.len());
-            }
-            b += 1;
-            if b >= self.m.len() {
-                return self.src.len();
-            }
-            m = self.m[b][k] ^ flip;
-        }
+        self.m.next(at, k, set)
     }
 
     /// Mask `k`'s bits in `from..to`, block by block: `f(block, bits)`.
@@ -151,7 +180,7 @@ impl<'s> Blocks<'s> {
         }
         let (first, last) = (from / 64, (to - 1) / 64);
         for b in first..=last {
-            let mut m = self.m[b][k];
+            let mut m = self.m.mask(b, k);
             if b == first {
                 m &= !0u64 << (from % 64);
             }

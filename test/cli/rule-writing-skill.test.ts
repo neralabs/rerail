@@ -41,6 +41,16 @@ const guideDrafts = jsonDrafts(guideBlocks);
 const rerailDrafts = draftBlocks.filter(draft => draft.format === "rerail");
 const guideRerailDrafts = guideBlocks.filter(draft => draft.format === "rerail");
 
+/** The body of SKILL.md's `## <heading>` section, up to the next one. */
+function section(heading: string): string {
+  const skill = texts.get(join(SKILL, "SKILL.md"))!;
+  const start = skill.indexOf(`\n## ${heading}\n`);
+  if (start === -1) throw new Error(`SKILL.md is missing section ## ${heading}`);
+  const bodyStart = start + `\n## ${heading}\n`.length;
+  const next = skill.indexOf("\n## ", bodyStart);
+  return next === -1 ? skill.slice(bodyStart) : skill.slice(bodyStart, next);
+}
+
 let repo = "";
 
 beforeAll(async () => {
@@ -82,6 +92,51 @@ describe("rerail-create skill", () => {
     expect(skill).toContain("rerail rules test <tmp>/<name>.rerail");
     expect(skill).toContain("rerail rules add <tmp>/<name>.rerail");
     expect(skill).toContain("Add this rule?\n     1. Yes, add it\n     2. Change something\n     3. Show me the rule\n     4. Cancel");
+  });
+
+  it("writes new rules from Suggest and Write into .rerail/rules/ only, keeping rules add for Tune and Scope", () => {
+    const skill = texts.get(join(SKILL, "SKILL.md"))!;
+    const suggest = section("Suggest");
+    const write = section("Write");
+    const tune = section("Tune");
+    const scope = section("Scope");
+
+    // Suggest confirms before writing passing rules into .rerail/rules/ (following Write step 7), and never calls `rerail rules add`.
+    expect(suggest).toContain("Add these <N> rules to .rerail/rules/?");
+    expect(suggest).toContain("[Write](#write) step 7");
+    expect(suggest).not.toMatch(/do not ask first/iu);
+    expect(suggest).not.toMatch(/rerail rules add/u);
+    expect(suggest).not.toMatch(/on this computer only/iu);
+
+    // Write puts new rules only in .rerail/rules/, never offers "On this computer only", and never calls `rerail rules add`.
+    expect(write).toContain("Where it lives   In the repo, in .rerail/rules/<file name>\n");
+    expect(write).toContain(".rerail/rules/<short-kebab-name>.rerail");
+    expect(write).toContain("git check-ignore");
+    expect(write).not.toMatch(/rerail rules add/u);
+    expect(write).not.toMatch(/on this computer only/iu);
+
+    // Tune and Scope still save existing on-this-computer rules and By Rerail copies via `rerail rules add`,
+    // and Tune directs the person to run `rerail rules move` in their own terminal rather than running it from the agent.
+    expect(tune).toContain("rerail rules add <tmp>/<name>.rerail");
+    expect(tune).toContain("rerail rules move");
+    expect(tune).toContain("in a terminal of their own");
+    expect(tune).not.toMatch(/run `rerail rules move --rule/u);
+    expect(skill).not.toContain("rerail rules migrate");
+    expect(scope).toContain("rerail rules add <tmp>/<name>.rerail");
+  });
+
+  it("takes a convention being adopted as a reason for the rule, asking once, not as the repo disagreeing", () => {
+    const write = section("Write");
+    expect(write).toContain("Is this a convention you're adopting?");
+    expect(write).toContain("never ask the person to argue for it");
+    expect(write).toContain("they stay as they are until someone edits them.");
+    // That holds for the default ai-output audit scope; a checkout set to touched-files is told of whole edited files.
+    expect(write).toContain('`rerail settings --session "$RERAIL_SESSION_ID" --json` gives this checkout\'s `settings.scope`');
+    expect(write).not.toContain("A rule that matches hundreds of places fights the repo's convention.");
+    // Suggest finds conventions the repo keeps: it leaves out what most of the repo breaks, and asks nothing.
+    expect(section("Suggest")).toContain("question about a convention being adopted is Write's alone");
+    const quality = texts.get(join(SKILL, "references", "rule-quality.md"))!;
+    expect(quality).toMatch(/^\| Repo agreement \| Matches in no more than about 25 files, or the person is adopting this convention \|/mu);
   });
 
   it.each(files.map(file => [file.slice(SKILL.length + 1), file]))("%s links only to files that exist", async (_, file) => {
@@ -144,6 +199,9 @@ const LANGUAGE_NAMES: Record<string, string> = {
   vue: "Vue",
   json: "JSON",
   java: "Java",
+  kotlin: "Kotlin",
+  scala: "Scala",
+  swift: "Swift",
   csharp: "C#",
   html: "HTML",
   css: "CSS",

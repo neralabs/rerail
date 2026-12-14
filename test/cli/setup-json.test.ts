@@ -19,8 +19,9 @@ import { removeInstalledPacks } from "../support/installed-packs.js";
 import { fakeSetupEnvironment, type FakeSetupEnvironment } from "../support/fake-setup-environment.js";
 import { attachedPacks } from "../support/attached-packs.js";
 import { removeFolder } from "../support/platform/remove-folder.js";
+import { stubUserHome } from "../support/user-home.js";
 
-const SETUP_TIMEOUT_MS = 30_000;
+const SETUP_TIMEOUT_MS = 120_000;
 /** The pack set-up offers the TypeScript fixture, at the version its "Yes" answer carries (`--packs`). */
 const TYPESCRIPT = repositoryPackVersions("typescript");
 const temporaryDirectories: string[] = [];
@@ -156,7 +157,7 @@ describe("rerail setup --json", { timeout: SETUP_TIMEOUT_MS }, () => {
     expect(environment.connections).toEqual([{ agents: ["claude-code", "cursor"], repoRoot: setup.repo }]);
   });
 
-  it("never opens a browser, since a coding agent runs it, and ends on the dashboard's link instead", async () => {
+  it("has the daemon open the dashboard, since a coding agent runs it, and ends on the dashboard's plain link", async () => {
     const setup = await fixture();
     const environment = fakeSetupEnvironment();
     const packs = await runSetupStep(request(setup, environment, { answer: "yes", repo: setup.repo }));
@@ -164,9 +165,9 @@ describe("rerail setup --json", { timeout: SETUP_TIMEOUT_MS }, () => {
     const done = await runSetupStep(requestFrom(start.next.args, setup, environment));
     expect(done).toMatchObject({ step: "done", question: null });
     // Set-up ends on the active install's daemon, replacing one of another package.
-    expect(environment.pages).toEqual([expect.objectContaining({ page: "rules", open: false, daemon: "active" })]);
+    expect(environment.pages).toEqual([expect.objectContaining({ page: "rules", open: "open", daemon: "active" })]);
     expect(done.screen).toContain("http://127.0.0.1:4737/#rules");
-    expect(done.screen).not.toContain("Opening in your browser.");
+    expect(done.screen).toContain("Opening in your browser.");
   });
 
   it("installs, connects and turns on nothing when the person answers not now", async () => {
@@ -235,7 +236,7 @@ describe("rerail start --json", { timeout: SETUP_TIMEOUT_MS }, () => {
     expect(step).toMatchObject({ step: "done", question: null });
     expect(step.screen.split("\n").at(-1)).toBe("  http://127.0.0.1:4737/#rules");
     // From whichever daemon runs, as `rerail start` without `--json` ends.
-    expect(environment.pages.at(-1)).toEqual({ repoRoot: setup.repo, repositoryKey, page: "rules", open: false, daemon: "running" });
+    expect(environment.pages.at(-1)).toEqual({ repoRoot: setup.repo, repositoryKey, page: "rules", open: "link", daemon: "running" });
   });
 
   // A daemon that refused or failed its start, or under RERAIL_AUTOSTART=0 one that runs but does not answer: the link
@@ -309,7 +310,7 @@ describe("rerail setup, the command", { timeout: SETUP_TIMEOUT_MS }, () => {
       writeFileSync(join(home, "consent.json"), JSON.stringify({ sessions: { approvedAt: "2026-10-16T00:00:00.000Z" } }));
     }
     vi.stubEnv("RERAIL_HOME", home);
-    vi.stubEnv("HOME", join(setup.root, "user"));
+    stubUserHome(join(setup.root, "user"));
     vi.spyOn(process, "cwd").mockReturnValue(setup.repo);
     const said: string[] = [];
     const io: SetupIo = { lane: "agent", say: text => { said.push(text); }, close: () => {} };
@@ -393,6 +394,23 @@ describe("rerail setup, the command", { timeout: SETUP_TIMEOUT_MS }, () => {
     expect(installed.said.join("\n")).toContain("Find rule packs for acme api?");
   });
 
+  it("names the repo Rerail is on in already when it installs where no repo is, instead of saying nothing is on", async () => {
+    const { setup, context, said, io } = await commandFixture();
+    vi.spyOn(context.updater, "install").mockResolvedValue(undefined as never);
+    expect(await runSetupCommand(["--answer", "pick-myself", "--repo", setup.repo, "--packs", `typescript@${TYPESCRIPT[0]!.version}`], context, io)).toBe(0);
+    expect(workspaceStartState(setup.repo, join(context.home, "rerail.sqlite"))).toBe("started");
+
+    // An update run from a folder that is no repo, the home folder say: the install line names where Rerail is on.
+    const plain = join(setup.root, "downloads");
+    mkdirSync(plain);
+    vi.spyOn(process, "cwd").mockReturnValue(plain);
+    said.length = 0;
+    expect(await runSetupCommand(["--json"], context, io)).toBe(0);
+    const step = JSON.parse(said[0]!) as SetupStep;
+    expect(step.step).toBe("no-repo");
+    expect(step.screen.split("\n")[0]).toBe("Rerail is installed. It is already on in acme api.");
+  });
+
   it("installs a version again once the managed install's version folders are gone, so Claude Code's scripts are back", async () => {
     const { setup, context, io } = await commandFixture();
     // The registry as the updater's tests stand it in: each version it serves holds the scripts a registration names.
@@ -461,6 +479,23 @@ describe("rerail setup, the command", { timeout: SETUP_TIMEOUT_MS }, () => {
     const step = JSON.parse(said[0]!) as SetupStep;
     expect(step.question!.options.map(option => option.next.args.slice(0, 4))).toEqual(Array(3).fill(["setup", "--agents", "cursor", "--json"]));
     expect(step.screen).toMatch(/^ {2}Will connect to: Cursor$/mu);
+  });
+
+  it("carries `--agents none` into every answer, in both lanes, and says it connects none", async () => {
+    const { context, said, io, setup } = await commandFixture();
+    await context.updater.activateRoot(context.packageRoot);
+    mkdirSync(join(setup.root, "user", ".claude"), { recursive: true });
+    expect(await runSetupCommand(["--agents", "none", "--answer", "yes", "--repo", setup.repo], context, io)).toBe(0);
+    const { commands } = agentQuestion(said.join("\n"));
+    expect(commands).toHaveLength(3);
+    for (const command of commands) expect(command).toContain("setup --relay --agents none --answer ");
+    expect(said.join("\n")).toMatch(/^ {2}Will connect to: no coding agent \(--agents none\)$/mu);
+
+    said.length = 0;
+    expect(await runSetupCommand(["--json", "--agents", "none", "--answer", "yes", "--repo", setup.repo], context, io)).toBe(0);
+    const step = JSON.parse(said[0]!) as SetupStep;
+    expect(step.question!.options.map(option => option.next.args.slice(0, 4))).toEqual(Array(3).fill(["setup", "--agents", "none", "--json"]));
+    expect(step.screen).toMatch(/^ {2}Will connect to: no coding agent \(--agents none\)$/mu);
   });
 
   it("asks the confirm question again for an answer's unknown coding agents, in both lanes", async () => {

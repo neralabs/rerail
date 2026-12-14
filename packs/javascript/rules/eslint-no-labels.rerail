@@ -1,4 +1,5 @@
 .policy "eslint-no-labels" revision 4
+.engine "0.3.0"
 .description "Avoid labeled statements and labeled break or continue; restructure the loop or extract a function instead."
 .language typescript
 .mode steer

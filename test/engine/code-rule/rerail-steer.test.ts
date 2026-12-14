@@ -299,7 +299,7 @@ describe("Rerail steer text", () => {
   });
 
   it("names a checkout's own rules, which no installed pack holds", () => {
-    expect(steerOrigin("wt-no-needle", { kind: "pack", packId: "worktree" })).toBe("From this worktree's own rules.");
+    expect(steerOrigin("wt-no-needle", { kind: "pack", packId: "worktree" })).toBe("From this repository's own rules.");
   });
 
   it("says a pack came from a folder, not npm, even one whose package.json names Rerail's scope", () => {

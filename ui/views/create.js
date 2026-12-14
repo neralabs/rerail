@@ -4,7 +4,8 @@
  * repository that are not added yet; with none, the section is left out.
  */
 import { h, setContent, icon } from "../dom.js";
-import { data, ui, repoName } from "../state.js";
+import { CUSTOM_RULES } from "../derive.js";
+import { data, ui, packsAnswer, repoName, rulesAnswer } from "../state.js";
 import { failed } from "../format.js";
 import { loadRecommendations } from "../poll.js";
 import { invalidate, toast } from "../shell.js";
@@ -15,6 +16,7 @@ export const needs = [];
 
 /** The recommended packs not added here, with the name and the reason to show: `[{ packId, name, reason }]`. */
 export function createSuggestions(recommendations, attachedPacks, packs) {
+  if (attachedPacks === null || packs === null) return [];
   const seen = new Set();
   return (recommendations ?? []).flatMap(({ packId, reason }) => {
     const pack = packs.find(p => p.id === packId);
@@ -36,13 +38,16 @@ function placesToStart(suggestions) {
 }
 
 export function render(root) {
-  const suggestions = createSuggestions(data.recommendations, data.attachedPacks, data.packs);
-  setContent(root, JSON.stringify(["create", suggestions]), () => h("div.cpage.pbody", null,
+  const suggestions = createSuggestions(data.recommendations, rulesAnswer() === null ? null : data.attachedPacks, packsAnswer()), repo = repoName();
+  setContent(root, JSON.stringify(["create", suggestions, repo]), () => h("div.cpage.pbody", null,
     h("h1", null, "Create a rule"),
     h("p.pintro", null, "Rules are written with your coding agent. Open a session in this repo and type:"),
     commandBlock(CREATE_COMMAND),
     h("p.pintro", null, "Your coding agent writes a rule in your own words, changes one, or gets rule suggestions for this repo from its sessions and standards. Each is tested on this repo and read back before it’s added."),
-    h("p.pintro", null, "It lands under Created by you, switched on, and its violations show in History."),
+    // Where a new rule goes: the repo's .rerail/rules folder, shared through Git once committed.
+    h("p.pintro", null, `A new rule goes in ${repo ? `${repo}’s` : "the repo’s"} `, h("span.mono", null, ".rerail/rules"),
+      " folder, shared through Git once committed, and is listed in ",
+      h("b", null, CUSTOM_RULES), "."),
     placesToStart(suggestions)));
 }
 

@@ -39,6 +39,31 @@ export function changeTypeSections(entries) {
     .map(([type, group]) => `### ${type}\n\n${group.map(({ entry }) => entry).join("\n")}`);
 }
 
+/**
+ * Each `### ` heading that a `## ` section of the changelog `text` holds more than once, as `{ section, heading, lines
+ * }`: the section's heading without its `## `, the repeated heading as written, and the line of each copy, counted
+ * from 1. A release's notes hold one heading per change type (changeTypeSections), so a second one splits that type's
+ * bullets in two.
+ */
+export function repeatedHeadings(text) {
+  const found = new Map();
+  let section = null;
+  for (const [index, line] of text.split("\n").entries()) {
+    if (line.startsWith("## ")) section = line.slice(3).trim();
+    else if (line.startsWith("### ") && section !== null) {
+      const heading = line.trimEnd();
+      const key = `${section}\n${heading}`;
+      if (!found.has(key)) found.set(key, { section, heading, lines: [] });
+      found.get(key).lines.push(index + 1);
+    }
+  }
+  return [...found.values()].filter(({ lines }) => lines.length > 1);
+}
+
+/** Why the changelog at `path`, whose text is `text`, is refused for a heading a section holds twice (repeatedHeadings), one reason each. */
+export const repeatedHeadingRefusals = (path, text) =>
+  repeatedHeadings(text).map(({ section, heading, lines }) => `${path}: the ${section} section has \`${heading}\` ${lines.length} times (lines ${lines.join(", ")}): keep one, with every bullet of that type under it`);
+
 const wordCount = (text) => text.split(/\s+/u).filter((word) => word !== "").length;
 
 /**

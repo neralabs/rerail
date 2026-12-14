@@ -1,4 +1,5 @@
 .policy "complexity-cyclomatic-blade" revision 2
+.engine "0.3.0"
 .description "Keep functions in Blade templates to 6 or fewer paths (cyclomatic complexity), counting each if, elseif, loop, catch, switch, match, ternary and && or ||, so they stay easy to read and test."
 .language blade
 .mode steer

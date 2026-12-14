@@ -1,1 +1,0 @@
-A rule pack kept in a folder and never published loads without a `license` in its `package.json`, and a field a pack's `package.json` lacks is named as missing rather than as "expected string, received undefined".

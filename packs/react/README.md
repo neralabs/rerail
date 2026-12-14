@@ -1,6 +1,6 @@
 # Rerail rule pack: React
 
-Install it with Rerail ([`@neralabs/rerail`](https://www.npmjs.com/package/@neralabs/rerail)), not with npm: `rerail packs add react`, then add it to a repository in the dashboard.
+Install it with Rerail ([`@neralabs/rerail`](https://www.npmjs.com/package/@neralabs/rerail)), not with npm: `rerail packs add react`, then add it to a repository in the dashboard. It needs Rerail 0.2.4 or newer.
 
 **Linter-equivalent to eslint-plugin-react 7.37.5 and react-hooks 7.1.1.** Each rule flags what the original flags, bar declared differences. Its own practice rules are Rerail's, not ports. [What this means](../../docs/rule-packs.md#linter-equivalent).
 

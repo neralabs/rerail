@@ -1,0 +1,24 @@
+[package]
+name = "rerail-tape-lab"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "The tape access library (AD-001, the page \"Tape access library\"): every way the engine reads a tape and its index, as accessors timed over captured homes in formats 16, 16z, 17 and 17z, apart from the engine."
+
+[features]
+# The tests' variant of the crates below (one compile of each workspace crate: `check_dev_features`).
+test-hooks = ["rerail-tape-format/test-hooks", "rerail-clif/test-hooks"]
+
+[dependencies]
+# The tape's formats and their readers, the auxiliary index (`DocIndex`) and the lines' reads.
+rerail-tape-format = { path = "../tape_format", features = ["ast-grep", "reference"] }
+# As the engine builds them (its `ast-grep` and the reads' IR on), so the lab shares the engine's compiled crates.
+rerail-clif = { path = "../clif" }
+rerail-reads = { path = "../reads" }
+rerail-ukl-lanes = { path = "../ukl_lanes" }
+# A text's search in its source, as the engine's prefilter makes it.
+memchr = "=2.8.3"
+rustc-hash = "=2.1.3"
+
+[dev-dependencies]
+rerail-tape-lab = { path = ".", features = ["test-hooks"] }

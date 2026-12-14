@@ -1,4 +1,5 @@
 .policy "eslint-no-extend-native" revision 5
+.engine "0.3.0"
 .description "Don't add properties to built-in prototypes such as Array or Object; it can clash with other code and future language features."
 .language typescript
 .mode steer

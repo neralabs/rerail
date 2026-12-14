@@ -4,8 +4,8 @@
  * order and the packs suggested for the repository, the sheet's rules, and what adding a pack turns on. Nothing here
  * touches the DOM.
  */
-import { categoryLabel, isLog, isRunning, RISK_LABELS } from "./derive.js";
-import { activityOf, dimensionsOf, fires, isAttached, matches, RISK_FILTER, ruleSections, titleOf, ui } from "./state.js";
+import { categoryLabel, IN_REPO, isLog, isRunning, ON_COMPUTER, RISK_LABELS } from "./derive.js";
+import { activityOf, dimensionsOf, fires, isAttached, isRepoRule, matches, RISK_FILTER, rulesAnswer, ruleSections, titleOf, ui, WHERE_COMPUTER, WHERE_REPO } from "./state.js";
 
 /** The Filter select of a pack page: `ui.filter` values `matches()` reads. */
 export const PAGE_FILTERS = [["all", "All rules"], ["on", "On"], ["steer", "Steer"], ["log", "Log only"], ["off", "Off"], ["fired", "Has violations"]];
@@ -21,10 +21,19 @@ export function pageRiskFilters(rules) {
   }
   return RISK_LABELS.filter(([risk]) => counts.has(risk)).map(([risk, label]) => [`${RISK_FILTER}${risk}`, `${label} (${counts.get(risk)})`]);
 }
+/**
+ * The Filter select's choices for where a page's `rules` live, with how many live there: In the repo and On this
+ * computer. None unless the page has rules in both places (only Custom rules can): a choice that keeps every rule, or
+ * none, tells nothing.
+ */
+export function pageWhereFilters(rules) {
+  const repo = rules.filter(isRepoRule).length, computer = rules.length - repo;
+  return repo > 0 && computer > 0 ? [[WHERE_REPO, `${IN_REPO} (${repo})`], [WHERE_COMPUTER, `${ON_COMPUTER} (${computer})`]] : [];
+}
 /** The Sort select of a pack page: `ui.sort` values `sortPageRules` reads. */
-export const PAGE_SORTS = [["violations", "Most violations logged"], ["recent", "Most recent violations logged"], ["newest", "Newest first"], ["az", "A to Z"]];
+export const PAGE_SORTS = [["violations", "Most violations"], ["recent", "Most recent violation"], ["newest", "Newest first"], ["az", "A to Z"]];
 
-/** The rule list section a pack page shows: Created by you, or the pack's. */
+/** The rule list section a pack page shows: Custom rules, or the pack's. */
 export const pageKey = (view, packId) => (view === "created" ? "mine" : `pack:${packId}`);
 
 /** Every rule of a page's section (`pageKey`); `null` when the section is not here (the pack is not added). */
@@ -36,7 +45,7 @@ export function pageRules(key) {
 const byTitle = (a, b) => titleOf(a).localeCompare(titleOf(b));
 
 /**
- * `rules` in the order `sort` names: most violations logged in range, the most recent violation first, the rule added
+ * `rules` in the order `sort` names: most violations in range, the most recent violation first, the rule added
  * here most recently first (rules without a date last), or A to Z. Ties go A to Z.
  */
 export function sortPageRules(rules, sort) {
@@ -64,10 +73,10 @@ export function packSwitch(rules) {
   return { on, total, state: total > 0 && on === total ? "true" : on > 0 ? "mixed" : "false" };
 }
 
-/** The counts line under a page's name: how many of `rules` steer, log only and are off ("6 steer · 15 log only"). */
+/** The counts line under a pack's name, for example "6 steer · 15 Log only". */
 export function enforcementCounts(rules) {
   const running = rules.filter(isRunning), log = running.filter(isLog).length, steer = running.length - log, off = rules.length - running.length;
-  return [[steer, "steer"], [log, "log only"], [off, "off"]].filter(([n]) => n > 0).map(([n, word]) => `${n.toLocaleString("en-US")} ${word}`).join(" · ");
+  return [[steer, "steer"], [log, "Log only"], [off, "off"]].filter(([n]) => n > 0).map(([n, word]) => `${n.toLocaleString("en-US")} ${word}`).join(" · ");
 }
 
 /** What a click on the whole-pack switch sets: off or mixed turns the rest on; on turns them all off. */
@@ -92,9 +101,11 @@ export function catalogPacks(packs, kind) {
 /**
  * Every pack the catalog lists: the installed ones (`GET /api/rule-packs`), then each pack `published` lists
  * (`GET /api/rule-packs/published`) that is not installed, marked `published: true`. A pack installed since the list was
- * read is the installed one.
+ * read is the installed one. While the installed list is pending (`installed === null`), nothing from `published` is
+ * marked not installed: it could already be installed on this computer.
  */
 export function catalogEntries(installed, published) {
+  if (installed === null) return [];
   const ids = new Set(installed.map(p => p.id));
   return [...installed, ...(published?.packs ?? []).filter(p => !ids.has(p.id)).map(p => ({ ...p, published: true }))];
 }
@@ -137,6 +148,7 @@ export function suggestedSplit(packs, recommendations) {
  * own Add pack. A pack only published on npm is installed first, so it is not counted.
  */
 export function suggestedAddition(suggested) {
+  if (rulesAnswer() === null) return null;
   const packs = suggested.filter(pack => !pack.published && !isAttached(pack));
   if (packs.length < 2) return null;
   return { packs, label: suggested.some(isAttached) ? `Add the other ${packs.length}` : `Add all ${packs.length}` };

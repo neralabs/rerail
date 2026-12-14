@@ -1,4 +1,5 @@
 .policy "ruff-ann202-missing-return-type-private-function" revision 3
+.engine "0.3.0"
 .description "Add a return type annotation to private and nested functions so type checkers can verify what they return."
 .language python
 .mode steer

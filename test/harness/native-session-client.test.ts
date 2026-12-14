@@ -17,7 +17,7 @@ import { join, resolve } from "node:path";
 import superjson from "superjson";
 import { z } from "zod";
 import type { AdapterDelivery } from "../../src/engine/index.js";
-import { AutostartOffError, type DaemonLaunchOptions } from "../../src/runtime/index.js";
+import { AutostartOffError, type DaemonLaunchOptions, SESSION_LAUNCH_VARIABLE } from "../../src/runtime/index.js";
 import { createNativeSession, NativeSessionClient } from "../../src/harness/native-session-client.js";
 import { CodeRuleBridge, codeRuleSchema, defaultRerailDatabasePath } from "../../src/engine/index.js";
 import { EVENTS_DROPPED_ENTRY_TYPE, MUTATION_ENTRY_TYPE, SqliteSessionReader } from "../../src/runtime/index.js";
@@ -101,11 +101,13 @@ describe("daemon native client delivery lifecycle", () => {
     expect(received).toEqual(["startup", "event", "background", "closed"]);
   });
 
-  it("starts and leaves the shared fallback daemon in bundled UI mode", async () => {
+  it("starts and leaves the shared fallback daemon in bundled UI mode, as a launch of the session's", async () => {
     let sharedUi: "bundled" | "dev" | undefined;
+    let marked: string | undefined;
     const active: NativeSessionClient[] = [];
     nativeBoundary.startDaemonForPackage.mockImplementation(async (_control: unknown, options: DaemonLaunchOptions) => {
       sharedUi = options.dev ? "dev" : "bundled";
+      marked = options.env?.[SESSION_LAUNCH_VARIABLE];
       return {
         started: true,
         daemon: {
@@ -132,6 +134,8 @@ describe("daemon native client delivery lifecycle", () => {
     }, false, {})).resolves.toBe("attached");
 
     expect(sharedUi).toBe("bundled");
+    // The daemon it starts runs with the PATH the person's own start recorded, not the session's.
+    expect(marked).toBe("1");
     await active[0]?.close();
     expect(sharedUi).toBe("bundled");
   });
@@ -1196,7 +1200,7 @@ describe("daemon native client polling resilience", () => {
       if (!healthy) throw new TypeError("fetch failed");
       return Response.json({ deliveries: [], entries: [], result: { ok: true } });
     });
-    const reattach = vi.fn(async () => { throw new Error("daemon still starting"); });
+    const reattach = vi.fn(async () => { throw new Error("daemon still starting."); });
     const client = new NativeSessionClient({
       instance: { workspaceRoot: "/workspace", url: new URL("http://127.0.0.1:4737") },
       token: "native-token",
@@ -1221,7 +1225,7 @@ describe("daemon native client polling resilience", () => {
     expect(reattach).toHaveBeenCalledTimes(3);
     expect(stderr).toHaveBeenCalledTimes(2);
     expect(stderr).toHaveBeenLastCalledWith(expect.stringContaining("could not restart its daemon after 3 attempts"));
-    expect(stderr).toHaveBeenLastCalledWith(expect.stringContaining("daemon still starting"));
+    expect(stderr).toHaveBeenLastCalledWith(expect.stringContaining("daemon still starting. Run rerail status"));
     expect(stderr).toHaveBeenLastCalledWith(expect.stringContaining("/rerail-start"));
 
     // Terminal: minutes pass without another spawn or another word, and the stream stays shut, so

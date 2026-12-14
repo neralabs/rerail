@@ -245,6 +245,10 @@ describe("an engine service beside the events hooks left while its daemon did no
 
   it("checks an edit left untaken against what the session last saw of its file, not against the edit already made", async () => {
     const held = await serviceWithUntaken();
+    // What the session last saw of a.py is what its first walk read, so that walk ends before the tool writes. Run beside
+    // the write, it can read the text before it and stamp that read with the write's time (or, on Linux's coarse clock,
+    // with the session's start), so it takes the text before the edit as a change, the late call's once that call begins.
+    await firstView(held);
     const tool = { sessionId: SESSION, toolCallId: "edit-1", toolName: "Edit" } as const;
     // The hook left the call and gave the agent its answer; the tool ran; then the hook left the result.
     const ran = Date.now();
@@ -255,7 +259,7 @@ describe("an engine service beside the events hooks left while its daemon did no
     writeFileSync(join(held.root, "a.py"), "def a():\n    return 2\n");
     await held.leave({ kind: "result", eventId: "edit-1:result", ...tool, output: "ok" }, ran + 60_000);
     await held.send(prompt("next"));
-    const edits = held.batches.flatMap(batch => batch.edits).filter(edit => edit.path === "a.py");
+    const edits = checkedEdits(held, "a.py");
     // A call begun late read its file's "before" from the file as already edited, and found no edit to check. A walk
     // of the session's folder may read the edit once more (seen on Windows); each read is of the edit as made.
     expect(edits.length).toBeGreaterThan(0);
@@ -485,8 +489,18 @@ describe("an engine service beside the events hooks left while its daemon did no
         effect: { kind: "command", command: "ls", shell: "posix", background: false },
       } as const;
       await held.leave(call, 1_000);
-      await held.service.untaken.taken();
-      await vi.waitFor(() => expect(held.passes).toHaveLength(1));
+      // A Claude Code command waits for the session's rules within their bound (`RULES_OPEN_WAIT_MS`); held open here,
+      // it goes on without them once the bound has run out, faked here.
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        await held.service.untaken.taken();
+        await vi.waitFor(async () => {
+          await vi.advanceTimersByTimeAsync(30_000);
+          expect(held.passes).toHaveLength(1);
+        }, { timeout: 10_000 });
+      } finally {
+        vi.useRealTimers();
+      }
       // Before, the boundary's row took the time the daemon checked the call.
       const reader = new SqliteSessionReader(held.databasePath);
       try {

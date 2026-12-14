@@ -4,16 +4,17 @@ import type { RulesDashboardScope } from "../../src/api/index.js";
 import { DatabaseApiStores } from "../../src/api/index.js";
 import type { Harness } from "../../src/setup/index.js";
 import type { ApiCaller } from "../../src/engine/index.js";
-import type { DashboardDaemon, DashboardPage, SetupEnvironment } from "../../src/cli/index.js";
+import type { DashboardDaemon, DashboardOpen, DashboardPage, SetupEnvironment } from "../../src/cli/index.js";
 import type { DashboardLink } from "../../src/harness/index.js";
+import type { Progress } from "../../src/runtime/index.js";
 import type { PackStore } from "../../src/setup/index.js";
 import { directoryPackStore } from "./directory-pack-store.js";
 
 export interface FakeSetupEnvironment extends SetupEnvironment {
-  /** Every `connect` call that connects a coding agent, in order. */
-  readonly connections: Array<{ agents: readonly Harness[]; repoRoot: string | undefined }>;
+  /** Every `connect` call that connects a coding agent or is to change none but those named (`--agents none`), in order. */
+  readonly connections: Array<{ agents: readonly Harness[]; repoRoot: string | undefined; onlyNamed?: true }>;
   /** Every dashboard page set-up asked for, in order, with the checkout it is scoped to and the daemon it keeps. */
-  readonly pages: Array<{ repoRoot: string | null; repositoryKey: string; page: DashboardPage; open: boolean; daemon: DashboardDaemon }>;
+  readonly pages: Array<{ repoRoot: string | null; repositoryKey: string; page: DashboardPage; open: DashboardOpen; daemon: DashboardDaemon }>;
 }
 
 /**
@@ -43,6 +44,8 @@ export function fakeSetupEnvironment(options: {
   onPage?: (scope: RulesDashboardScope, page: DashboardPage) => void | Promise<void>;
   /** Where rule packs come from: this repository's TypeScript pack alone by default, as if no other were published. */
   packs?: PackStore;
+  /** Progress sink for set-up steps that wait on npm (pack discovery); silent by default. */
+  progress?: Progress;
   /** Why no daemon could be had for a link, as `setupEnvironment` says it in `noBrowserReason`; none by default. */
   noDaemon?: string;
   /** The line a link carries where `RERAIL_AUTOSTART` left it no daemon ({@link DashboardLink.notRunning}); none by default. */
@@ -59,10 +62,11 @@ export function fakeSetupEnvironment(options: {
     connections,
     pages,
     packs: options.packs ?? directoryPackStore(undefined, ["typescript"]),
+    ...(options.progress === undefined ? {} : { progress: options.progress }),
     agentsFound: () => found,
     agentsSeen: () => (seen === undefined ? undefined : [...seen]),
-    async connect(agents, repoRoot) {
-      if (agents.length > 0) connections.push({ agents, repoRoot });
+    async connect(agents, repoRoot, { onlyNamed = false } = {}) {
+      if (agents.length > 0 || onlyNamed) connections.push({ agents, repoRoot, ...(onlyNamed ? { onlyNamed } : {}) });
       const unreadable = new Set(options.unreadable ?? []);
       const hookFails = new Set(options.hookFails ?? []);
       const changed = agents.filter(id => !unreadable.has(id) && !connected.has(id));
@@ -79,6 +83,7 @@ export function fakeSetupEnvironment(options: {
         codexTrust: changed.includes("codex"),
         ompPlugin: false,
         nodeHookFallback,
+        restartRequired: changed.length > 0,
       };
     },
     sessionsApproved: () => approved,
@@ -91,7 +96,7 @@ export function fakeSetupEnvironment(options: {
       const url = `http://127.0.0.1:4737/#${page === "rules" ? "rules" : "rule-packs?review=1"}`;
       const withoutDaemon = linkWithoutDaemon(url, options);
       if (withoutDaemon !== undefined) return withoutDaemon;
-      if (!open) return { url, browserOpened: false, linkOnly: true };
+      if (open === "link") return { url, browserOpened: false, linkOnly: true };
       return options.browser === false
         ? { url, browserOpened: false, noBrowserReason: "this looks like a remote session" }
         : { url, browserOpened: true };

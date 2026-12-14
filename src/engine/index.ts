@@ -28,20 +28,22 @@ export {
   UNKNOWN_EFFECT,
   writtenFiles,
 } from "./adapter-contract.js";
-export { trustedPathEntries, trustedProgramOnPath } from "./git.js";
+export { findGit, trustedPathEntries, trustedProgramOnPath } from "./git.js";
+export { LOCATE_ARGS } from "./catalog/checkouts/git-locate.js";
 export { auditRequestSchema } from "./audit/audit-control-schema.js";
 export { SqliteAuditControlStore } from "./audit/audit-control.js";
 export { SqliteAuditReader, SqliteAuditStore } from "./audit/audit-store.js";
 export {
-  AUDIT_ATTRIBUTIONS, type AuditAttribution, type AuditInput, type AuditRecord, type AuditRecorder, type AuditResult, isUnreadFailure,
+  AUDIT_ATTRIBUTIONS, type AuditAttribution, type AuditFailure, type AuditInput, type AuditRecord, type AuditRecorder, type AuditResult, isCoverageGap, isUnreadFailure,
   LOG_REASONS, type LogReason, UNREAD_FAILURE_HEAD,
 } from "./audit/audit.js";
 export { loadPackRuleDocuments } from "./catalog/rule-documents.js";
-export { INSTALLED_PACKS_DIR, installedPackDirectories, installedPacksPrefix, loadRuleCatalog, notRunReason, readRuleCatalog } from "./catalog/rule-catalog.js";
+export { admitsPreBreakingCore, INSTALLED_PACKS_DIR, installedPackDirectories, installedPacksPrefix, loadRuleCatalog, notRunReason, readRuleCatalog, RERAIL_PACK_CORE_FLOOR } from "./catalog/rule-catalog.js";
 export { WORKTREE_PACK_ID, WORKTREE_PUBLISHER, WORKTREE_RULES_FOLDER, worktreeRuleCatalog } from "./catalog/worktree-pack.js";
 export { RULE_PACK_LIST } from "./catalog/pack-list.generated.js";
 export { ConversationRuleRegistry } from "./catalog/registry.js";
 export { repositoryIdentityLocation, resolveCloneId } from "./catalog/repository-identity.js";
+export { isHomeFolder } from "./catalog/checkout-control.js";
 export { parseXml, xmlChildren, type XmlElement } from "./catalog/lint-config/formats/xml-format.js";
 export {
   type RuleCatalog,
@@ -98,9 +100,12 @@ export {
   type RerailDescription,
   type RerailRule,
 } from "./catalog/rerail-rules/rerail-rule.js";
-export { runRerailPolicies, type RrDescription, type RrFinding, type RrRunOutcome, type RrToolCall } from "./rr/rr-runner.js";
+export { describeRerailPolicies, runRerailPolicies, type RrDescription, type RrFinding, type RrRunOutcome, type RrToolCall } from "./rr/rr-runner.js";
+export { describeRuleFiles, READING_IN_BACKGROUND, readRuleFilesInBackground, withRuleFilesRead } from "./rr/rr-rule-reads.js";
 export { RR_CHILDREN_FOLDER, TEMP_CHILD_FOLDER_PREFIX } from "./rr/rr-child-process.js";
 export { rerailToolCallFindings, type RerailToolCallRule } from "./rr/rr-tool-calls.js";
+export { budgetStops, forgetBudgetStops, rememberStop, ruleFingerprint, skippedFor, type BudgetStop } from "./rr/rr-over-budget.js";
+export { rerailRuleFiles } from "./catalog/rerail-rules/rerail-rule.js";
 export { CodeRuleBridge } from "./code-rule/code-rule-bridge.js";
 export { RepositoryWorktreeWalks } from "./code-rule/worktree-walks.js";
 export {
@@ -117,6 +122,7 @@ export {
   CODE_RULE_DIALECTS,
   CODE_RULE_LANGUAGE_FAMILIES,
   codeRuleLanguageEmbedVias,
+  codeRuleLanguageProgramEmbedVias,
   codeRuleLanguageFamily,
   LANGUAGE_REGISTRY,
 } from "./code-rule/code-rule-languages.js";
@@ -127,7 +133,7 @@ export {
   steerRules, type SteerFinding, type SteerTrigger,
 } from "./code-rule/rerail-steer.js";
 export { steerOrigin, steerTitle, type SteerRuleSource } from "./code-rule/steer-origin.js";
-export { parseJsonWithoutDuplicateKeys } from "./json-duplicate-keys.js";
+export { findDuplicateJsonKeys, parseJsonWithoutDuplicateKeys } from "./json-duplicate-keys.js";
 export {
   encodeCodeRuleWorkspaceRequest,
   RESULT_PAGE_BYTES,
@@ -142,12 +148,31 @@ export {
   resolveNativeBindingPath,
 } from "./native/native.js";
 export { LOCKS_DIR } from "./native/file-lock.js";
+export { mainContentStoreDirectory } from "./native/rerail-build.js";
+export {
+  acquireDirectoryAnalysisGeneration, acquireNamedAnalysisRun, analysisScopeHome, collectAnalysisCaches,
+  deleteNamedAnalysisScope, finishNamedAnalysisRegistration, queueAnalysisScopeReleases, readAnalysisScopeGeneration,
+  scanContentStore, settleAnalysisScopeReleases,
+} from "./native/analysis-scope.js";
+export { listAnalysisStores, retireAnalysisStore } from "./native/analysis-store-retirement.js";
 export { NativeSemanticEmbedder, SemanticWorkspace } from "./native/semantic-primitives.js";
 export { type SemanticEmbedder, type Watermark } from "./native/semantic-types.js";
 export { deniedByPathBoundary, sensitiveByName, SENSITIVE_FILE_NAMES } from "./path-boundary.js";
 export { endProcessStartedByPowerShell, ENGINE_READER_ANSWER_MS, processStartedAt } from "./process-liveness.js";
 export { agentTranscriptPayload, callNamesDeniedPath, WITHHELD_INPUT, WITHHELD_OUTPUT, WITHHELD_PAYLOAD } from "./transcript-boundary.js";
-export { leaveUntaken, UNTAKEN_EVENTS_DIR, UNTAKEN_MOST_EVENTS, UNTAKEN_WATCH_MARK, untakenFolderId, type UntakenPass } from "./storage/untaken-events.js";
+export { leaveUntaken, UNTAKEN_EVENTS_DIR, UNTAKEN_MOST_EVENTS, UNTAKEN_WATCH_MARK, untakenFolderId, type UntakenPass } from "./storage/hook-records/untaken-events.js";
+export {
+  HOOK_FAILURES_FILE,
+  hookFailureLines,
+  lateCheckLines,
+  readHookFailures,
+  recordHookFailure,
+  recordLateCheck,
+  sessionHookFailures,
+  untakenWaitingLines,
+  type HookFailure,
+  type HookFailureLog,
+} from "./storage/hook-records/hook-failures.js";
 export { compareDeterministicStrings, ruleDocumentDigest, stableJsonText } from "./stable-json.js";
 export { commandLine, shellWord, type Shell } from "./command-line.js";
 export {
@@ -161,9 +186,14 @@ export {
   resetRepositoryHistoryIn,
 } from "./storage/database.js";
 export { defaultRerailHome, STATUS_LINES_FOLDER } from "./storage/rerail-home.js";
+export { launcherRecordedNode } from "./node/launcher-node.js";
+export { pinnedNodePath } from "./node/node-path.js";
 export { RERAIL_BASELINE_SCHEMA_VERSION, addColumn, type Migration } from "./storage/migrations.js";
 export { AUDIT_HISTORY_TRIGGER_STATEMENTS } from "./storage/audit-history.js";
 export {
+  analysisScopeGeneration,
+  analysisScopeReleaseProbes,
+  analysisScopeReleases,
   auditRequests,
   auditResultPages,
   auditRuleProvenances,
@@ -186,6 +216,7 @@ export {
   presentationPreferences,
   repositories,
   repositoryAudits,
+  checkoutRuleFiles,
   setupReviews,
   ruleAttachments,
   ruleViolationRollup,
@@ -200,7 +231,7 @@ export {
 } from "./storage/schema.js";
 export { bundledModelPath, ENTRY_POINTS, PACKAGE_ROOT, REQUIRED_NODE_MAJOR } from "./package-root.js";
 export { RERAIL_HOSTS, type CodingAgentState } from "./adapter-contract.js";
-export { agentSession } from "./agent-session.js";
+export { agentSession, withoutAgentMarkers } from "./agent-session.js";
 export { type ApiCaller } from "./catalog/repository-model.js";
 export {
   DEFAULT_MERGE_ASSIST_SETTINGS,

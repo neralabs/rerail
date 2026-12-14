@@ -24,6 +24,7 @@ import {
   packIds,
   planPacks,
   planPromotions,
+  promotionOutputs,
   promotePacks,
   privateChangesetFailures,
   promotionRequest,
@@ -327,6 +328,7 @@ describe("planPromotions", () => {
     [name("stale")]: { latest: "0.1.3", held: "0.1.2", next: "0.1.4" },
   };
   const promoted = (plan) => plan.promote.map(({ id, version, latest, hold, release }) => ({ id, version, latest, hold, release }));
+  const putBacks = (plan) => plan.promote.map(({ id, putBack }) => [id, putBack]);
 
   it("sweeps every released version not latest yet, leaving out one held where it was put back, and one npm could not read", () => {
     const asked = [];
@@ -361,6 +363,39 @@ describe("planPromotions", () => {
 
     const after = planPromotions([rollback], [...tags, name("behind@0.1.2")], () => ({ latest: "0.1.2", held: "0.1.2" }), { named: true });
     expect(after.promote).toEqual([]);
+  });
+
+  it("calls a hold a put-back only at or below the pack's latest, so a named version newer than latest still needs the journeys' pass", () => {
+    // package.json at 0.1.14, latest at 0.1.12: naming 0.1.13 holds it, but moves latest forward.
+    const released = [name("react@0.1.12"), name("react@0.1.13"), name("react@0.1.14"), name("react@0.1.10")];
+    const forward = planPromotions([{ ...pack("react", "0.1.13"), hold: true }], released, () => ({ latest: "0.1.12" }), { named: true });
+    const back = planPromotions([{ ...pack("react", "0.1.10"), hold: true }], released, () => ({ latest: "0.1.12" }), { named: true });
+    const sweep = planPromotions([pack("react", "0.1.14")], released, () => ({ latest: "0.1.12" }));
+    // A hold at latest itself only sets the `held` dist-tag: latest does not move, so it needs no pass either.
+    const atLatest = planPromotions([{ ...pack("react", "0.1.12"), hold: true }], released, () => ({ latest: "0.1.12" }), { named: true });
+    expect(putBacks(forward)).toEqual([["react", false]]);
+    expect(putBacks(back)).toEqual([["react", true]]);
+    expect(putBacks(atLatest)).toEqual([["react", true]]);
+    expect(putBacks(sweep)).toEqual([["react", false]]);
+    // What the promote-plan job hands the workflow: only the true put-back skips the journeys.
+    const outputs = (plan) => promotionOutputs(plan.promote.map(({ id, version, hold, putBack }) => ({ id, version, hold, putBack, sweep: false })));
+    expect(outputs(forward)).toMatch(/\njourneys=true\n$/u);
+    expect(outputs(back)).toMatch(/\njourneys=false\n$/u);
+    expect(outputs(atLatest)).toMatch(/\njourneys=false\n$/u);
+  });
+});
+
+describe("promotionOutputs", () => {
+  const entry = (id, version, putBack) => ({ id, version, hold: putBack, putBack, sweep: false });
+
+  it("asks for the journeys unless every promotion puts a pack back below its latest, and lists the promotions as JSON", () => {
+    expect(promotionOutputs([entry("react", "0.1.13", false)])).toBe(`promote=${JSON.stringify([entry("react", "0.1.13", false)])}\njourneys=true\n`);
+    expect(promotionOutputs([entry("react", "0.1.10", true)])).toBe(`promote=${JSON.stringify([entry("react", "0.1.10", true)])}\njourneys=false\n`);
+    expect(promotionOutputs([entry("react", "0.1.10", true), entry("vue", "0.1.9", false)])).toMatch(/\njourneys=true\n$/u);
+    // An entry that does not say it is a put-back is not one.
+    expect(promotionOutputs([{ id: "react", version: "0.1.10", hold: true }])).toMatch(/\njourneys=true\n$/u);
+    // Nothing to promote runs no journeys; the promote job does not run either.
+    expect(promotionOutputs([])).toBe("promote=\njourneys=false\n");
   });
 });
 

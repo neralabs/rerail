@@ -1,11 +1,11 @@
 /**
  * A rule's enforcement: what Rerail does with it on a violation, as it runs now. A tag in the Enforcement column of a
- * rule table (a pack's page, Created by you, Overview) and on the "On a violation" line of the rule's sheet, where
+ * rule table (a pack's page, Custom rules, Overview) and on the "On a violation" line of the rule's sheet, where
  * the Steer · Log only choice under it changes the mode. The tag takes the mode's own outcome colours and icon, as
  * History shows them.
  */
 import { h, icon, setAttr } from "../dom.js";
-import { notRunningReason, ruleMode } from "../derive.js";
+import { isBudgetStopped, notRunningReason, ruleMode } from "../derive.js";
 
 /** Where a table's tag is changed, in its hover. */
 export const MODE_CHANGE_HINT = "Open the rule to change it.";
@@ -18,11 +18,12 @@ export const shownMode = stored => (ruleMode(stored) === "log" ? "log" : "steer"
 
 /**
  * What a rule does as it runs: a rule switched on that runs nowhere (`notRunningReason`) does nothing, and its hover
- * says why; otherwise {@link modeEnforcementOf}.
+ * says why, "Turned off by Rerail" where Rerail turned it off for its budget (decision 0796); otherwise
+ * {@link modeEnforcementOf}.
  */
 export function enforcementOf(stored) {
   const notRunning = notRunningReason(stored);
-  if (notRunning !== null) return { kind: "none", glyph: null, label: "Not running", tip: notRunning };
+  if (notRunning !== null) return { kind: "none", glyph: null, label: isBudgetStopped(stored) ? "Turned off by Rerail" : "Not running", tip: notRunning };
   return modeEnforcementOf(stored);
 }
 

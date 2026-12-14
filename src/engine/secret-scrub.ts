@@ -546,6 +546,25 @@ export function scrubValue<T>(value: T): T {
 }
 
 /**
+ * `record` with every string in it scrubbed as {@link scrubValue} scrubs one, under whatever key and at whatever depth,
+ * keys included, but the values of its own keys in `kept`, which stay as `record` holds them: what a store keeps as
+ * written, such as what identifies a record. `kept` names keys of `record`'s own type, so only a record whose keys it
+ * names is taken: a list or a class instance would come back a plain object. `record` itself when nothing changes.
+ */
+export function scrubValueBut<Item extends object>(record: Item, kept: ReadonlySet<keyof Item & string>): Item {
+  const keeps: ReadonlySet<string> = kept;
+  const entries = Object.entries(record);
+  // Each kept value stands aside as null while the rest is scrubbed, so the copy keeps the record's order of keys.
+  const texts = Object.fromEntries(entries.map(([key, value]) => [key, keeps.has(key) ? null : value]));
+  const scrubbed = scrubValue(texts);
+  if (scrubbed === texts) return record;
+  const values = new Map(entries);
+  const stored = Object.entries(scrubbed).map(([key, value]) => [key, keeps.has(key) ? values.get(key) : value] as const);
+  // `record`'s keys, a kept key being a plain word the scrub leaves as it is, each with its value or a scrubbed copy.
+  return Object.fromEntries(stored) as Item;
+}
+
+/**
  * Makes everything written to `stream` go through {@link scrubSecrets}: the daemon's stdout and stderr are
  * `daemon.log`, so a logged error that quotes a secret is written redacted. Each write is scrubbed on its own: Rerail
  * writes a log line in one call, and a secret split across two writes is not seen whole. Output written to the file

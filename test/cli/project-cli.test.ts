@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtemp } from "node:fs/promises";
@@ -9,13 +9,19 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { preUpdateSnapshotPath, runResetCommand, runRulesCommand, type SnapshotUpdater, updateWithSnapshot } from "../../src/cli/project-cli.js";
 import type { UpdateResult, UpdateStatus } from "../../src/setup/index.js";
 import {
-  defaultRerailDatabasePath, getLibraryRule, loadRuleCatalog, openRerailDatabase, recordCheckout, STATUS_LINES_FOLDER, upsertLibraryRule,
+  createdRulesDirectory, defaultRerailDatabasePath, getLibraryRule, loadRuleCatalog, openRerailDatabase, readCreatedRerailRule, recordCheckout, STATUS_LINES_FOLDER, storeLibraryRule, upsertLibraryRule,
 } from "../../src/engine/index.js";
 import { runRuleDraftCommand } from "../../src/cli/rule-draft.js";
 import { AGENT_SESSION_VARIABLES, agentSession, MOCK_CODE_RULES } from "../../src/cli/index.js";
 import { CLEARED_AGENT_SESSION_VARIABLES } from "../support/environment/agent-session-variables.js";
-import { POSIX_MODES } from "../support/platform/file-mode.js";
+import { watchFileCalls, watchPublication } from "../support/platform/durable-writes.js";
+import { NO_POSIX_MODES, POSIX_MODES } from "../support/platform/file-mode.js";
 import { removeFolder } from "../support/platform/remove-folder.js";
+
+vi.mock("node:fs", async original => {
+  const { observingFs } = await import("../support/platform/durable-writes.js");
+  return observingFs(await original<typeof import("node:fs")>());
+});
 
 /** Set to make `eraseFreedPages` fail as a busy database or a full disk makes it fail. */
 const erase = vi.hoisted(() => ({ failure: undefined as Error | undefined }));
@@ -50,6 +56,71 @@ describe("rerail rules export", () => {
     expect(runRulesCommand(["export", "--output", output], () => "usage")).toBe(0);
     expect(existsSync(output)).toBe(true);
   });
+
+  it.each([
+    { label: "keeps existing conflicting file without --replace and exits 0", flags: [] as string[], setup: "same-file", expectedExit: 0, expectedMode: "log", expectedOutput: "kept existing" },
+    { label: "overwrites conflicting file with --replace and exits 0", flags: ["--replace"], setup: "same-file", expectedExit: 0, expectedMode: "steer", expectedOutput: "wrote" },
+    { label: "exits 1 when another file already holds the imported rule id", flags: [] as string[], setup: "other-file", expectedExit: 1, expectedMode: "log", expectedOutput: "not written" },
+  ])("rerail rules import $label", async ({ flags, setup, expectedExit, expectedMode, expectedOutput }) => {
+    const root = realpathSync(await mkdtemp(join(tmpdir(), "rerail-rules-import-cli-")));
+    directories.push(root);
+    vi.stubEnv("RERAIL_HOME", join(root, "home"));
+    for (const variable of AGENT_SESSION_VARIABLES) vi.stubEnv(variable, "");
+    const repo = join(root, "repo");
+    mkdirSync(join(repo, ".rerail", "rules"), { recursive: true });
+    const rule = (mode: "log" | "steer") => JSON.stringify({ ...MOCK_CODE_RULES[0]!, id: "cli-shared", mode }, null, 2);
+    writeFileSync(join(repo, ".rerail", "rules", "cli-shared.json"), rule("steer"));
+
+    const db = openRerailDatabase(defaultRerailDatabasePath());
+    try {
+      recordCheckout(db, repo, "person");
+    } finally {
+      db.$client.close();
+    }
+
+    const dumpPath = join(root, "dump.json");
+    let stdout = "";
+    const write = vi.spyOn(process.stdout, "write").mockImplementation(chunk => {
+      stdout += String(chunk);
+      return true;
+    });
+    expect(runRulesCommand(["export", "--output", dumpPath], () => "usage")).toBe(0);
+
+    // Prepare conflict before re-importing into the same checkout.
+    stdout = "";
+    if (setup === "same-file") {
+      writeFileSync(join(repo, ".rerail", "rules", "cli-shared.json"), rule("log"));
+    } else {
+      rmSync(join(repo, ".rerail", "rules", "cli-shared.json"), { force: true });
+      writeFileSync(join(repo, ".rerail", "rules", "other-name.json"), rule("log"));
+    }
+
+    expect(runRulesCommand(["import", dumpPath, ...flags], () => "usage")).toBe(expectedExit);
+    expect(stdout).toContain(expectedOutput);
+    const inspected = setup === "same-file" ? "cli-shared.json" : "other-name.json";
+    expect(JSON.parse(readFileSync(join(repo, ".rerail", "rules", inspected), "utf8")).mode).toBe(expectedMode);
+    write.mockRestore();
+  });
+});
+
+describe("a Rerail home a person made with mkdir", () => {
+  it.for(["export", "import"])("is kept private by rules %s, as a daemon start keeps it", async (action, { skip }) => {
+    skip(!POSIX_MODES, NO_POSIX_MODES);
+    const root = await mkdtemp(join(tmpdir(), "rerail-rules-home-"));
+    directories.push(root);
+    const io = { stdout: { write: () => true } };
+    const dump = join(root, "rules.json");
+    vi.stubEnv("RERAIL_HOME", join(root, "other-home"));
+    expect(runRulesCommand(["export", "--output", dump], () => "usage", io)).toBe(0);
+    const home = join(root, "home");
+    mkdirSync(home);
+    chmodSync(home, 0o755);
+    vi.stubEnv("RERAIL_HOME", home);
+
+    expect(runRulesCommand(action === "export" ? ["export", "--output", join(root, "out.json")] : ["import", dump], () => "usage", io)).toBe(0);
+
+    expect(statSync(home).mode & 0o777).toBe(0o700);
+  });
 });
 
 describe("rerail rules import", () => {
@@ -74,6 +145,33 @@ describe("rerail rules import", () => {
     expect(() => runRulesCommand(["import", dump, "--approve"], () => "usage", io)).toThrow("Unknown rules import option: --approve");
   });
 
+  it.each([
+    ["a missing .json dump", "nope.json", "does not exist; pass a rules dump file from rerail rules export", false],
+    ["a missing .rerail path", "nope.rerail", "does not exist; pass a rules dump file from rerail rules export", false],
+    ["a directory", "dumps", "is a directory, not a file; pass a rules dump file from rerail rules export", true],
+  ])("reports %s in Rerail's own words without raw Node errors", async (_label, name, reason, makeDirectory) => {
+    const root = await mkdtemp(join(tmpdir(), "rerail-rules-import-"));
+    directories.push(root);
+    const target = join(root, name);
+    if (makeDirectory) mkdirSync(target);
+
+    expect(() => runRulesCommand(["import", target], () => "usage")).toThrow(`${target} ${reason}`);
+  });
+
+  it("reports an unreadable dump file without Node's raw EACCES error", async ({ skip }) => {
+    skip(!POSIX_MODES || process.getuid?.() === 0, NO_POSIX_MODES);
+    const root = await mkdtemp(join(tmpdir(), "rerail-rules-import-"));
+    directories.push(root);
+    const file = join(root, "unreadable.json");
+    writeFileSync(file, "{}\n");
+    chmodSync(file, 0o000);
+    try {
+      expect(() => runRulesCommand(["import", file], () => "usage")).toThrow(`${file} cannot be read: permission denied`);
+    } finally {
+      chmodSync(file, 0o600);
+    }
+  });
+
   // Reading a `.rerail` rule starts the runner's child, which reads core's library; on a loaded machine that takes seconds.
   it("carries a rule written in .rerail, with the files it includes, to another Rerail home, where it is shown as its file", { timeout: 120_000 }, async () => {
     const root = await mkdtemp(join(tmpdir(), "rerail-rules-import-"));
@@ -88,6 +186,18 @@ describe("rerail rules import", () => {
     mkdirSync(join(repo, "lib"));
     writeFileSync(join(repo, "lib", "calls.rerail"), lib);
     writeFileSync(join(repo, "no-print.rerail"), source);
+    const seedDb = openRerailDatabase(defaultRerailDatabasePath());
+    try {
+      const read = readCreatedRerailRule(createdRulesDirectory(seedDb.$client.name), {
+        id: "local-no-print",
+        source,
+        files: { "lib/calls.rerail": lib },
+      });
+      if (!read.ok) throw new Error(read.reason);
+      storeLibraryRule(seedDb, loadRuleCatalog(), { kind: "rerail", rule: read.rule });
+    } finally {
+      seedDb.$client.close();
+    }
     let stdout = "";
     const io = { stdout: { write: (text: string) => (stdout += text) }, stderr: { write: () => true } };
     expect(await runRuleDraftCommand("add", [join(repo, "no-print.rerail"), "--repo", repo], () => "usage", io)).toBe(0);
@@ -174,7 +284,7 @@ describe("rerail update", () => {
     directories.push(root);
     vi.spyOn(process.stdout, "write").mockReturnValue(true);
     vi.spyOn(process.stderr, "write").mockReturnValue(true);
-    const path = join(root, "rerail.sqlite");
+    const path = join(realpathSync(root), "rerail.sqlite");
     const created = openRerailDatabase(path);
     created.$client.exec("INSERT INTO repositories (repository_key, display_name, created_at, updated_at) VALUES ('before', 'before', 0, 0)");
     created.$client.close();
@@ -212,16 +322,74 @@ describe("rerail update", () => {
     expect(vi.mocked(process.stdout.write)).toHaveBeenCalledWith(`Copied ${path} to ${preUpdateSnapshotPath(path)}\n`);
   });
 
+  // SQLite syncs a VACUUM INTO copy as it commits it, which this watch of node:fs does not see. The copy goes in
+  // through placeFileSync, the one function that puts a file another writer made in place, and that syncs it again.
+  it("syncs the new copy to the disk before it takes the place of the copy from the last version change", async () => {
+    const path = await database();
+    const updater = new FakeUpdater();
+    await updateWithSnapshot(updater, path, "2.0.0");
+    migrate(path);
+    const target = preUpdateSnapshotPath(path);
+    const last = readFileSync(target);
+    const crash = watchPublication(dirname(path), target);
+
+    await updateWithSnapshot(updater, path, "3.0.0");
+
+    const published = crash.publication();
+    expect(published?.old).toEqual(last);
+    expect(published?.recovered).toEqual(readFileSync(target));
+    expect(repositoryKeys(target)).toEqual(["after", "before"]);
+  });
+
+  function isNewSnapshot(path: string, before: ReadonlySet<string>): boolean {
+    if (before.has(path) || !statSync(path, { throwIfNoEntry: false })?.isFile()) return false;
+    return readFileSync(path).subarray(0, 16).toString() === "SQLite format 3\0";
+  }
+
+  /** Refuse opening the staged SQLite copy. The OS decides what access a sync needs. */
+  function refuseSnapshotOpen(databasePath: string): () => boolean {
+    const folder = dirname(databasePath);
+    const before = new Set(readdirSync(folder).map(name => join(folder, name)));
+    before.add(preUpdateSnapshotPath(databasePath));
+    let refused = false;
+    watchFileCalls(folder, call => {
+      if (call.kind !== "open" || !isNewSnapshot(call.path, before)) return;
+      refused = true;
+      throw Object.assign(new Error(`EBUSY: resource busy or locked, open '${call.path}'`), { code: "EBUSY" });
+    });
+    return () => refused;
+  }
+
+  // SQLite synced the copy already, so a sync of it that cannot run must not cost the copy.
+  it("keeps the copy when its sync cannot open it, as Windows refuses a file another program holds", async () => {
+    const path = await database();
+    const refused = refuseSnapshotOpen(path);
+
+    await updateWithSnapshot(new FakeUpdater(), path, "2.0.0");
+
+    expect(refused()).toBe(true);
+    expect(existsSync(preUpdateSnapshotPath(path))).toBe(true);
+    expect(repositoryKeys(preUpdateSnapshotPath(path))).toEqual(["before"]);
+  });
+
+  function filesApartFromLiveJournal(path: string): string[] {
+    const folder = dirname(path);
+    // SQLite can leave these files after reading the live database. They are not staged copies.
+    return readdirSync(folder).map(name => join(folder, name))
+      .filter(file => file !== `${path}-wal` && file !== `${path}-shm`).sort();
+  }
+
   // An update that finds nothing newer, or fails, must not replace the copy taken before the last version change.
   it.each(["2.0.0", "broken"])("keeps the copy of the last version change through a later update to %s", async channel => {
     const path = await database();
     const updater = new FakeUpdater();
     await updateWithSnapshot(updater, path, "2.0.0");
     migrate(path);
+    const before = filesApartFromLiveJournal(path);
     await updateWithSnapshot(updater, path, channel).catch(() => undefined);
     expect(updater.current).toBe("2.0.0");
     expect(repositoryKeys(preUpdateSnapshotPath(path))).toEqual(["before"]);
-    expect(existsSync(`${preUpdateSnapshotPath(path)}.${process.pid}.tmp`)).toBe(false);
+    expect(filesApartFromLiveJournal(path)).toEqual(before);
   });
 
   it("copies nothing when there is no database yet", async () => {
@@ -240,7 +408,7 @@ describe("rerail update", () => {
     const updater = new FakeUpdater();
     await updateWithSnapshot(updater, path, "2.0.0");
     expect(existsSync(preUpdateSnapshotPath(path))).toBe(true);
-    mkdirSync(`${preUpdateSnapshotPath(path)}.${process.pid}.tmp`);
+    writeFileSync(path, "not a SQLite database\n");
     await expect(updateWithSnapshot(updater, path, "3.0.0")).resolves.toMatchObject({ changed: true, current: { version: "3.0.0" } });
     expect(existsSync(preUpdateSnapshotPath(path))).toBe(false);
     expect(vi.mocked(process.stderr.write)).toHaveBeenCalledWith(expect.stringContaining(`rerail: could not copy ${path} before the update:`));

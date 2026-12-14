@@ -14,7 +14,7 @@
 //     # test # TODO: todo     fixme_tag(c, "todo", <the span "TODO">): after the second `#`
 //     # TODOS                 no row: not the whole word
 //     # see todo              no row: not after a `#`
-.decl fixme_tag(c: node, t: symbol, D: span)
+.decl fixme_tag(c: node, t: symbol, D: match)
 fixme_tag(c, @lower(d), D) :- kind(c, "comment"),
     match("[\\s\\S]*?#[#\\s]*(?<D>[tT][oO][dD][oO]|[fF][iI][xX][mM][eE]|[xX][xX][xX]|[hH][aA][cC][kK])(?:[^\\p{Alphabetic}\\p{N}][\\s\\S]*)?", c),
-    text(D, d).
+    match_text(D, d).

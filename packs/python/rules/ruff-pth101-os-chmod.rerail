@@ -1,4 +1,5 @@
 .policy "ruff-pth101-os-chmod" revision 3
+.engine "0.3.0"
 .description "Use Path.chmod() instead of os.chmod(); path objects read better than string-based os calls."
 .language python
 .mode steer

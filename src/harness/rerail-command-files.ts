@@ -56,10 +56,11 @@ const CODEX_APPROVAL = [
 
 /**
  * The dashboard URL a coding agent reads carries no access capability (only the browser `rerail manage` opens gets
- * it), so it shows the dashboard only in a browser already connected to Rerail. Said wherever an agent relays it, so
- * nobody copies it into another browser expecting the same page.
+ * it), so it shows the dashboard only in a browser connected to Rerail since the daemon last started, which makes a new
+ * capability at every start. Said wherever an agent relays it, so nobody copies it into another browser, or keeps it
+ * across a restart, expecting the same page.
  */
-const OTHER_BROWSER = "The URL shows the dashboard only in a browser already connected to Rerail. For another browser, run `rerail manage` in a terminal.";
+const OTHER_BROWSER = "The URL shows the dashboard only in a browser connected to Rerail since its daemon last started. For another browser, run `rerail manage` in a terminal.";
 
 function runOne(command: string, lead: string, shell: Shell): string {
   return [lead, "", "Run exactly this and report its output verbatim:", "", commandFence(shell), command, "```", "", REPORT_VERBATIM].join("\n");
@@ -175,8 +176,9 @@ function createBody(agent: CommandFileAgent, { cli, packageRoot, shell }: AgentC
   return {
     text: createRuleInstructions({ cli, packageRoot, request: typedWords(agent, "rerail-create"), shell }),
     // `rules export --output` writes any path, so Claude Code asks before it runs. `rules evidence`, `rules show` and
-    // `rules test` only read; `rules add` adds or changes a rule that runs at once (a copy turns its original off), and
-    // is pre-approved as the risk the threat model accepts (T1). `rules import` replaces the person's rules and is
+    // `rules test` only read; `rules add` changes a rule kept on this computer or makes an edited copy of a By Rerail
+    // rule, which runs at once (a copy turns its original off), and is pre-approved as the risk the threat model accepts
+    // (T1); it refuses a new rule, which the agent writes as a file in `.rerail/rules/`. `rules import` replaces the person's rules and is
     // refused in a coding agent's session, so it is not listed.
     allowed: [`${cli} rules evidence *`, `${cli} rules show *`, `${cli} rules test *`, `${cli} rules add *`],
   };
@@ -197,7 +199,7 @@ const COMMAND_BODIES: Record<RerailCommandName, BodyBuilder> = {
   // The removal itself is left out of `allowed`, so Claude Code asks the person once more before running it.
   "rerail-uninstall": (agent, { cli, shell }) => ({
     text: uninstallInstructions(cli, ADAPTER_CAPABILITIES[agent].commandSigil, shell),
-    allowed: [`${cli} install --remove --dry-run`, `${cli} install --remove --delete-data --dry-run`, `${cli} stop`],
+    allowed: [`${cli} install --remove --keep-data --dry-run`, `${cli} install --remove --delete-data --dry-run`],
   }),
   // The demo file's write and fix still go through the coding agent's own edit permission.
   "rerail-show-me": (agent, { cli, shell }) => ({
@@ -205,10 +207,10 @@ const COMMAND_BODIES: Record<RerailCommandName, BodyBuilder> = {
     allowed: [`${cli} show-me --json`, `${cli} show-me --cleanup`],
   }),
   // `--output` writes any path and `rules add` changes a rule, so both are left out; reading and editing the bundle, and
-  // filing an issue, go through the agent's own permissions.
+  // filing or commenting on an issue, go through the agent's own permissions.
   "rerail-bug-report": (agent, { cli, packageRoot, shell }) => ({
     text: bugReportInstructions({ cli, packageRoot, request: typedWords(agent, "rerail-bug-report"), shell }),
-    allowed: [`${cli} support-bundle --json`, `${cli} support-bundle --json --session *`, `${cli} update check`, `${cli} rules test *`],
+    allowed: [`${cli} support-bundle --json`, `${cli} support-bundle --json --session *`, `${cli} update check`, `${cli} version`, `${cli} rules test *`],
   }),
 };
 

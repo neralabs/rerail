@@ -1,23 +1,26 @@
 import { createHash, randomUUID } from "node:crypto";
 import { readdirSync, readFileSync, rmSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { deserialize, serialize } from "node:v8";
 import { and, asc, count, desc, eq, gt, gte, inArray, isNull, lt, ne, or, sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
-import type { AdapterSession, AgentRef } from "../engine/adapter-contract.js";
+import type { AdapterSession, AgentRef, RerailHost } from "../engine/adapter-contract.js";
+import type { ViolationHistoryOutcomeFilter, ViolationHistoryQuery } from "../engine/audit/audit-store.js";
 import type { DiscoveryGap, DiscoveryPendingBoundary, IgnoredEdit } from "../engine/code-rule/code-rule-bridge.js";
 import type { IgnoreRulesChange } from "../engine/code-rule/ignore-rule-files.js";
 import { loadRuleCatalog } from "../engine/catalog/rule-catalog.js";
 import { isWorktreePack, WORKTREE_PACK_ID } from "../engine/catalog/worktree-pack.js";
 import { sessionRuleCatalog } from "../engine/catalog/packs-file/checkout-packs.js";
+import { recordedRuleFiles } from "../engine/catalog/repository-rules/recorded-rules.js";
 import { LazyReadonlyRerailDatabase, openRerailDatabase, type RerailDatabase } from "../engine/storage/database.js";
 import { decodeCursor, encodeCursor } from "../engine/storage/page-cursor.js";
 import { flushRecordWrites, openRecordWriter, type RecordWrite, type RecordWriter } from "../engine/storage/record-writes.js";
 import { nameOnce, type StoredListLog } from "../engine/storage/stored-list.js";
 import { ruleConfigurationSignature } from "../engine/catalog/rule-configuration.js";
 import type { RuleCatalog } from "../engine/catalog/repository-model.js";
-import { audits, auditViolations, checkouts, events, ruleViolationRollup, sessions, sessionsOfRepository, steerFeedback, workLinks, type WorkLinkRow } from "../engine/storage/schema.js";
+import { auditClaimants, audits, auditViolations, checkouts, events, inRepositories, ownedByRepository, ruleViolationRollup, sessionInCheckout, sessions, sessionsMatchingScope, steerFeedback, workLinks, type WorkLinkRow } from "../engine/storage/schema.js";
+import { violationIdentity } from "../engine/storage/audit-history.js";
 import { stableJsonText } from "../engine/stable-json.js";
 import { scrubSecrets } from "../engine/secret-scrub.js";
 import type { DroppedEvents, LostEvent, LostEvents } from "./session-state.js";
@@ -136,19 +139,11 @@ export interface DeclineNote {
   auditId: string | null;
 }
 
-/** A rule's declined violations in a range (`SqliteSessionReader.declinedByRule`). */
-export interface DeclinedViolations {
-  /** Distinct violations of a steer the coding agent declined. */
-  declined: number;
-  /** Of those, the ones an audit in range also recorded in Log mode. */
-  alsoLogged: number;
-}
-
 /** A rule's delivered violations in a range (`SqliteSessionReader.deliveredByRule`). */
 export interface DeliveredViolations {
-  /** Distinct violations a steer reached the coding agent for, that no audit in range recorded in Log mode. */
+  /** Violations a steer reached the coding agent for. */
   delivered: number;
-  /** Of those, the ones of a steer the coding agent declined (`DeclinedViolations.declined`). */
+  /** Of those, the ones of a steer the coding agent declined (`SqliteSessionReader.declinedByRule`). */
   alsoDeclined: number;
 }
 
@@ -185,124 +180,241 @@ const LAST_STEER_SENT = sql`(
     AND ${events.observedAt} <= note.recorded_at AND ${RULE_NAMED} AND rule.value = note.rule_id)`;
 
 /**
+ * Every finding of a tie, as a FROM clause naming each `tied` (its `seq`, `auditId`, `ruleId`, `startedAt`, `logged`,
+ * `repositoryId`, and the violation it is a finding of, `violation`: `violationIdentity`). A tie's audit belongs to no session, and each session that claimed it (`audit_claimants`) was steered for
+ * it, so its violations are each such session's too, as `violations_list` lists them (`CLAIMED_TIES` pairs each with
+ * its sessions). They are read through the rollup's rows of no session, which leave the unattributed out, each an
+ * `audit_violations_repository_key` probe, and the few violations stored without a rule through
+ * `audit_violations_rule_started`. A session's claims hold every audit of its own as well, so reading them first would
+ * probe one audit for each check the session ran.
+ */
+const TIED = sql`(
+  SELECT tied.rowid AS seq, tied.audit_id AS auditId, tied.rule_id AS ruleId, tied.started_at AS startedAt, tied.logged AS logged,
+    tied.repository_id AS repositoryId, tied.workspace_root AS workspaceRoot, ${violationIdentity("tied")} AS violation
+  FROM ${ruleViolationRollup} shared
+  CROSS JOIN ${auditViolations} tied ON tied.repository_id = shared.repository_id AND tied.rule_id = shared.rule_id
+    AND tied.violation_key = shared.violation_key
+  WHERE shared.session_id IS NULL AND tied.session_id IS NULL AND tied.attribution IS NOT 'unattributed'
+  UNION ALL
+  SELECT tied.rowid, tied.audit_id, tied.rule_id, tied.started_at, tied.logged, tied.repository_id, tied.workspace_root, ${violationIdentity("tied")}
+  FROM ${auditViolations} tied
+  WHERE tied.rule_id IS NULL AND tied.session_id IS NULL AND tied.attribution IS NOT 'unattributed'
+) tied`;
+
+/**
+ * Every violation of a tie (`TIED`) with each session that claimed it (`sessionId`), as a FROM clause naming each
+ * `tied`: once per session, however many of its agents claimed it. Read once for each use in a statement and looked
+ * up by session, not once for each row, so a page of sessions, or the receipts of many, do not each read every tie again.
+ */
+const CLAIMED_TIES = sql`(
+  SELECT DISTINCT claim.session_id AS sessionId, tied.seq AS seq, tied.auditId AS auditId, tied.ruleId AS ruleId,
+    tied.startedAt AS startedAt, tied.logged AS logged, tied.repositoryId AS repositoryId, tied.workspaceRoot AS workspaceRoot, tied.violation AS violation
+  FROM ${TIED} CROSS JOIN ${auditClaimants} claim ON claim.audit_id = tied.auditId
+) tied`;
+
+/**
+ * In one repository's figures (`scope`), a session's violations count by their session, which the read scopes
+ * already, and a tie's only when that repository recorded it, as `rules_activity` counts them (`ownedByRepository`):
+ * a session of the repository can claim a tie another repository recorded. `violation` names an `audit_violations` row.
+ * Placing a receipt or a note reads every tie its session claimed, as it happened; this decides only what it counts.
+ */
+type Scope = string | readonly string[] | undefined;
+const counted = (violation: "steered" | "violation", scope: Scope) => (scope === undefined ? sql`1 = 1`
+  : sql`(${sql.raw(violation)}.session_id IS NOT NULL OR ${ownedByRepository(sql.raw(`${violation}.session_id`), sql.raw(`${violation}.repository_id`), scope)})`);
+
+/**
+ * The findings of `session`, as a FROM clause naming each `found` (its `violation`, `logged` and `shared`): those of its
+ * own audits, and those of the ties it claimed (`CLAIMED_TIES`) in `scope` (`counted`). `shared` is a finding of a tie
+ * another session claimed too. A session's figures count violations (`violationIdentity`, decision 0793), so each
+ * counts once however many findings of it the session holds.
+ */
+const sessionFindings = (session: SQL, scope: Scope, checkout?: string) => sql`(
+  SELECT ${violationIdentity("own")} AS violation, own.logged AS logged, 0 AS shared
+  FROM ${auditViolations} own
+  WHERE own.session_id = ${session}${checkout === undefined ? sql`` : sql` AND own.workspace_root = ${checkout}`}
+  UNION ALL
+  SELECT tied.violation, tied.logged, EXISTS (
+    SELECT 1 FROM ${auditClaimants} other WHERE other.audit_id = tied.auditId AND other.session_id <> ${session})
+  FROM ${CLAIMED_TIES} WHERE tied.sessionId = ${session}
+    AND ${scope === undefined ? sql`1 = 1` : inRepositories(sql`tied.repositoryId`, scope)}${checkout === undefined ? sql`` : sql` AND tied.workspaceRoot = ${checkout}`}
+) found`;
+
+/**
+ * How many steers the receipts (`steering-delivered`) `where` selects carried to a coding agent, as the status line
+ * counts them (`steeringCount`): one for each rule a receipt names, and one for a receipt naming none. A receipt whose
+ * text is no JSON counts none. Steers are events, not violations: one unfixed violation steered at three edits is three
+ * steers (decision 0793).
+ */
+const steerTotal = (where: SQL) => sql`(
+  SELECT coalesce(sum(CASE WHEN json_valid(${events.payloadJson})
+    THEN max(1, coalesce(json_array_length(${events.payloadJson}, '$.ruleIds'), 0)) ELSE 0 END), 0)
+  FROM ${events} WHERE ${events.kind} = 'steering-delivered' AND ${where})`;
+
+/** How many steers reached `session`'s coding agent (`steerTotal`). */
+const steerCount = (session: SQL) => steerTotal(sql`${events.sessionId} = ${session}`);
+
+/** How many violations of `session`'s findings (`sessionFindings`) `where` holds of some finding. */
+const sessionViolationCount = (session: SQL, scope: Scope, where: SQL = sql`1 = 1`, checkout?: string) => sql`(
+  SELECT count(DISTINCT found.violation) FROM ${sessionFindings(session, scope, checkout)} WHERE ${where})`;
+
+/**
  * The audit whose steer the `steer_feedback` row aliased `note` declined. A note keeps no audit, so the session's
  * receipts place it: it answers the last steer of its rule that reached the agent before it ({@link LAST_STEER_SENT}),
- * read as the latest audit of the note's session to report the rule's violations steered (`logged = 0`) and finish by
- * then, since an audit finishes before its steer goes out. A check still running when that steer reached the agent, or
- * finished after it, takes no note. With no receipt naming the rule, the note's own time bounds the finish. Null when
- * no audit did. The `+` keeps SQLite off `audit_violations_rule_started`, which reads the
- * rule's violations in every session: it walks the session's own back from the note
+ * read as the latest audit of the note's session, or of a tie it claimed (`CLAIMED_TIES`), to report the rule's
+ * violations steered (`logged = 0`) and finish by then, since an audit finishes before its steer goes out. A check
+ * still running when that steer reached the agent, or finished after it, takes no note. With no receipt naming the
+ * rule, the note's own time bounds the finish. Null when no audit did. The session's own and its ties are read apart,
+ * each its latest, and the later of the two wins. The `+` keeps SQLite off `audit_violations_rule_started`, which
+ * reads the rule's violations in every session: it walks the session's own back from the note
  * (`audit_violations_session_started`), probes each row's audit by its key, and stops at the first that finished in
  * time. Two audits that start at the same moment are told apart by rowid, the later row first: the index already
  * orders equal times by rowid, so the tie-break needs no sort.
  */
 const DECLINED_AUDIT = sql`(
-  SELECT steered.audit_id FROM ${auditViolations} steered, ${audits} audit
-  WHERE steered.session_id = note.session_id AND +steered.rule_id = note.rule_id
-    AND steered.logged = 0 AND steered.started_at <= note.recorded_at
-    AND audit.audit_id = steered.audit_id AND audit.finished_at <= coalesce(${LAST_STEER_SENT}, note.recorded_at)
-  ORDER BY steered.started_at DESC, steered.rowid DESC LIMIT 1)`;
+  SELECT auditId FROM (
+    SELECT * FROM (
+      SELECT steered.audit_id AS auditId, steered.started_at AS startedAt, steered.rowid AS seq FROM ${auditViolations} steered, ${audits} audit
+      WHERE steered.session_id = note.session_id AND +steered.rule_id = note.rule_id
+        AND steered.logged = 0 AND steered.started_at <= note.recorded_at
+        AND audit.audit_id = steered.audit_id AND audit.finished_at <= coalesce(${LAST_STEER_SENT}, note.recorded_at)
+      ORDER BY steered.started_at DESC, steered.rowid DESC LIMIT 1)
+    UNION ALL
+    SELECT * FROM (
+      SELECT tied.auditId, tied.startedAt, tied.seq
+      FROM ${CLAIMED_TIES} CROSS JOIN ${audits} audit ON audit.audit_id = tied.auditId
+      WHERE tied.sessionId = note.session_id AND tied.ruleId = note.rule_id AND tied.logged = 0 AND tied.startedAt <= note.recorded_at
+        AND audit.finished_at <= coalesce(${LAST_STEER_SENT}, note.recorded_at)
+      ORDER BY tied.startedAt DESC, tied.seq DESC LIMIT 1)
+  ) ORDER BY startedAt DESC, seq DESC LIMIT 1)`;
 
 /** Each audit and rule (`auditId`, `ruleId`) of `session` whose steer a note declined (`DECLINED_AUDIT`). */
 const declinedSteersOf = (session: SQL) => sql`SELECT ${DECLINED_AUDIT} AS auditId, note.rule_id AS ruleId FROM ${steerFeedback} note WHERE note.session_id = ${session}`;
 
 /**
- * How many steered violations of `session` a note declined: those its audit reported for its rule. An audit belongs to
- * one session, so `(audit_id, rule_id)` alone finds them, an `audit_violations_audit_key` probe per note. Notes are
- * few and only `rerail feedback` writes them, so reading them by session needs no index of its own.
+ * The violations (`violationIdentity`, decision 0793) of the steers `steers` selects (its `auditId`, `ruleId`), as a
+ * FROM clause naming each `steered`'s `violation`: the findings the steer's audit recorded for its rule on Steer, an
+ * `audit_violations_audit_key` probe per steer. An audit belongs to one session, or to none for a tie, so
+ * `(audit_id, rule_id)` alone finds them. `CROSS JOIN` keeps the steers first: as an IN list, a compound one, SQLite
+ * would read every finding and test each against the list. In one repository's figures (`scope`) a tie's count as
+ * `counted` says.
  */
-const declinedViolationCount = (session: SQL) => sql`(
-  SELECT count(*) FROM ${auditViolations} declined
-  WHERE declined.logged = 0 AND (declined.audit_id, declined.rule_id) IN (${declinedSteersOf(session)}))`;
+const violationsOfSteerSet = (steers: SQL, scope: Scope, checkout?: string) => sql`(
+  SELECT ${violationIdentity("steered")} AS violation
+  FROM (${steers}) steer
+  CROSS JOIN ${auditViolations} steered ON steered.audit_id = steer.auditId AND steered.rule_id = steer.ruleId
+  WHERE steered.logged = 0 AND ${counted("steered", scope)}${checkout === undefined ? sql`` : sql` AND steered.workspace_root = ${checkout}`})`;
 
 /**
- * The `declined_steers` and `declined_keys` tables of a read: each rule and distinct violation key in range of a steer a
- * note declined. Notes are few, so they drive the read: each note's steer (`DECLINED_AUDIT`), then that audit's
- * violations of the rule, an `audit_violations_audit_key` probe. `CROSS JOIN` keeps that order, and the `+` keeps SQLite
- * off `audit_violations_rule_started`, which would read every violation of the rule in range. `notes` scopes the notes.
+ * How many steered violations of `session` a note declined: those its audit reported for its rule
+ * (`violationsOfSteerSet`), each once however many notes or findings name it. Notes are few and only `rerail feedback`
+ * writes them, so reading them by session needs no index of its own.
  */
-const declinedKeys = (since: number, notes: SQL) => sql`
+const declinedViolationCount = (session: SQL, scope: Scope, checkout?: string) => sql`(
+  SELECT count(DISTINCT violation) FROM ${violationsOfSteerSet(declinedSteersOf(session), scope, checkout)})`;
+
+/**
+ * The `declined_steers` table of a read: each audit and rule (`auditId`, `ruleId`) of a steer a note declined
+ * (`DECLINED_AUDIT`), once however many notes name it. `notes` scopes the notes. Notes are few, so they drive a read.
+ */
+const declinedSteers = (notes: SQL) => sql`
   declined_steers AS (
     SELECT DISTINCT ${DECLINED_AUDIT} AS auditId, note.rule_id AS ruleId
     FROM ${steerFeedback} note WHERE ${notes}
-  ),
-  declined_keys AS (
-    SELECT DISTINCT sighting.rule_id AS ruleId, sighting.violation_key AS violationKey
-    FROM declined_steers steer
-    CROSS JOIN ${auditViolations} sighting ON sighting.audit_id = steer.auditId AND sighting.rule_id = steer.ruleId
-    WHERE sighting.logged = 0 AND +sighting.started_at >= ${since}
   )`;
 
 /**
- * `logged_keys`: of the rules the CTE `rulesOf` names (its `ruleId`), each violation key `rules_activity` counts in
- * `loggedViolations`: logged in range by some owner in `scope` (a session of it, or the repository's own audits), and
- * steered by none (#1031). A violation steered anywhere is never Log only, so a declined or delivered one never is.
+ * The findings in range of the steers the table `steers` holds (its `auditId`, `ruleId`), as a FROM clause naming each
+ * `violation` finding and its `audit`: those the steer's audit recorded for its rule on Steer, an
+ * `audit_violations_audit_key` probe per steer. `CROSS JOIN` keeps that order, and the `+` keeps SQLite off
+ * `audit_violations_rule_started`, which would read every finding of the rule in range. In one repository's figures
+ * (`scope`) a tie's count as `counted` says. A rule's figures count the violations (`violationIdentity`) they are
+ * findings of.
  */
-const loggedKeys = (since: number, scope: string | readonly string[] | undefined, rulesOf: string) => {
-  const ids = scope === undefined ? undefined : typeof scope === "string" ? [scope] : [...scope];
-  const owned = ids === undefined ? sql`1 = 1` : sql`(${ruleViolationRollup.sessionId} IN (${sessionsOfRepository(ids)})
-    OR (${ruleViolationRollup.sessionId} IS NULL AND ${ids.length === 0 ? sql`0` : inArray(ruleViolationRollup.repositoryId, ids)}))`;
-  return sql`
-  logged_keys AS (
-    SELECT ${ruleViolationRollup.ruleId} AS ruleId, ${ruleViolationRollup.violationKey} AS violationKey
-    FROM ${ruleViolationRollup}
-    WHERE ${ruleViolationRollup.lastSeenAt} >= ${since}
-      AND ${ruleViolationRollup.ruleId} IN (SELECT ruleId FROM ${sql.raw(rulesOf)}) AND ${owned}
-    GROUP BY ${ruleViolationRollup.ruleId}, ${ruleViolationRollup.violationKey}
-    HAVING max(coalesce(${ruleViolationRollup.lastLoggedAt} >= ${since}, 0)) = 1
-      AND max(coalesce(${ruleViolationRollup.lastSteeredAt} >= ${since}, 0)) = 0
-  )`;
-};
+const violationsOfSteers = (steers: string, since: number, scope: Scope, checkout?: string) => sql`
+  ${sql.raw(steers)} steer
+  CROSS JOIN ${auditViolations} violation ON violation.audit_id = steer.auditId AND violation.rule_id = steer.ruleId
+  WHERE violation.logged = 0 AND +violation.started_at >= ${since} AND ${counted("violation", scope)}${checkout === undefined ? sql`` : sql` AND violation.workspace_root = ${checkout}`}`;
 
 /**
  * Each audit and rule (`auditId`, `ruleId`) whose steer reached the coding agent, by the `steering-delivered` rows
- * `receipts` selects: an audit of a receipt's session that reported the rule's violations steered (`logged = 0`) and
+ * `receipts` selects: an audit of a receipt's session, or a tie it claimed (`audit_claimants`; a tie belongs to no
+ * session, and each session that claimed it was steered for it), that reported the rule's violations steered (`logged = 0`) and
  * finished at or before a receipt naming the rule, so at or before the session's latest such receipt. A receipt keeps
  * no audit, and one answer can carry the steers of several checks of a rule (two files edited before it), so it counts
  * for every audit that had finished; an older steer a newer edit of its file dropped counts too, as the mode alone
  * counted it. By finish, not start: a steer goes out once its audit has finished, and the session's next check has
- * often started by then. `valid` is `readPastDamage`'s test.
+ * often started by then. `valid` is `readPastDamage`'s test. A session's ties are read as `CLAIMED_TIES` reads them. The
+ * answer holds each audit and rule once.
  */
-const deliveredAudits = (receipts: SQL | undefined, valid: SQL) => sql`
-  SELECT DISTINCT steered.audit_id AS auditId, steered.rule_id AS ruleId
-  FROM (
+const deliveredAudits = (receipts: SQL | undefined, valid: SQL) => {
+  const latest = sql`(
     SELECT ${events.sessionId} AS sessionId, rule.value AS ruleId, max(${events.observedAt}) AS lastAt
     FROM ${events}, ${receiptRules(valid)}
     WHERE ${receipts} AND ${RULE_NAMED}
     GROUP BY ${events.sessionId}, rule.value
-  ) receipt
-  JOIN ${auditViolations} steered ON steered.session_id = receipt.sessionId AND steered.rule_id = receipt.ruleId AND steered.logged = 0
-  JOIN ${audits} audit ON audit.audit_id = steered.audit_id AND audit.finished_at <= receipt.lastAt`;
+  ) receipt`;
+  return sql`
+    SELECT steered.audit_id AS auditId, steered.rule_id AS ruleId
+    FROM ${latest}
+    JOIN ${auditViolations} steered ON steered.session_id = receipt.sessionId AND steered.rule_id = receipt.ruleId AND steered.logged = 0
+    JOIN ${audits} audit ON audit.audit_id = steered.audit_id AND audit.finished_at <= receipt.lastAt
+    UNION
+    SELECT tied.auditId, tied.ruleId
+    FROM ${latest}
+    CROSS JOIN ${CLAIMED_TIES} ON tied.sessionId = receipt.sessionId AND tied.ruleId = receipt.ruleId
+    CROSS JOIN ${audits} audit ON audit.audit_id = tied.auditId
+    WHERE tied.logged = 0 AND audit.finished_at <= receipt.lastAt`;
+};
 
 /** Each audit and rule of `session` whose steer reached the coding agent (`deliveredAudits`). */
 const deliveredSteersOf = (session: SQL) => deliveredAudits(
   sql`${events.sessionId} = ${session} AND ${events.kind} = 'steering-delivered'`, sql`json_valid(${events.payloadJson})`);
 
 /**
- * How many steered violations of `session` a steer reached the coding agent for: those of each audit and rule the
- * session's receipts delivered (`deliveredAudits`). An audit belongs to one session, so `(audit_id, rule_id)` alone finds
- * them, as `declinedViolationCount` finds a note's. A receipt whose text is no JSON names no rule here.
+ * How many steered violations of `session` a steer reached the coding agent for: the violations of each audit and rule
+ * the session's receipts delivered (`deliveredAudits`, `violationsOfSteerSet`), each once however many steers reached
+ * it. A receipt whose text is no JSON names no rule here.
  */
-const deliveredViolationCount = (session: SQL) => sql`(
-  SELECT count(*) FROM ${auditViolations} delivered
-  WHERE delivered.logged = 0 AND (delivered.audit_id, delivered.rule_id) IN (${deliveredSteersOf(session)}))`;
+const deliveredViolationCount = (session: SQL, scope: Scope, checkout?: string) => sql`(
+  SELECT count(DISTINCT violation) FROM ${violationsOfSteerSet(deliveredSteersOf(session), scope, checkout)})`;
 
 /**
- * How many steered violations of `session` both counts above hold: a note declined their steer and a receipt delivered
- * it. A note and a receipt each find their audit by time, apart, so a declined violation is not always a delivered one.
- * The steers both sets hold come first, each set read once, and then their violations, an `audit_violations_audit_key`
- * probe per steer. Two IN lists on the violations would read one set again for each violation the other finds: a set
- * that reads `session` from the page's row is correlated, and SQLite builds a correlated IN list afresh each time it
- * tests a row with it (#1394).
+ * How many steered violations of `session` both counts above hold: a steer of each reached the agent, and a note
+ * declined a steer of it (the same one or another). A note and a receipt each find their audit by time, apart, so a
+ * declined violation is not always a delivered one. Each set of steers is read once, then their violations.
  */
-const declinedDeliveredViolationCount = (session: SQL) => sql`(
-  SELECT count(*) FROM (${declinedSteersOf(session)} INTERSECT ${deliveredSteersOf(session)}) steer
-  CROSS JOIN ${auditViolations} overlap ON overlap.audit_id = steer.auditId AND overlap.rule_id = steer.ruleId
-  WHERE overlap.logged = 0)`;
+const declinedDeliveredViolationCount = (session: SQL, scope: Scope, checkout?: string) => sql`(
+  SELECT count(*) FROM (
+    SELECT violation FROM ${violationsOfSteerSet(declinedSteersOf(session), scope, checkout)}
+    INTERSECT
+    SELECT violation FROM ${violationsOfSteerSet(deliveredSteersOf(session), scope, checkout)}))`;
+
+/** Match receipts and notes using the same rule and session IDs the audit store uses to select findings. */
+export function violationOutcomeQuery({ outcome }: {
+  outcome?: ViolationHistoryOutcomeFilter["kind"] | undefined;
+}): Pick<ViolationHistoryQuery, "outcomeFilter"> {
+  if (outcome === undefined) return {};
+  if (outcome === "logged") return { outcomeFilter: () => ({ kind: outcome }) };
+  const outcomeFilter: NonNullable<ViolationHistoryQuery["outcomeFilter"]> = (repositoryIds, { ruleId, sessionId }) => {
+    const matchedSessions = sessionsMatchingScope(repositoryIds);
+    const scoped = (session: SQL) => and(
+      sessionId === null ? undefined : sql`${session} = ${sessionId}`,
+      matchedSessions === undefined ? undefined : sql`${session} IN (${matchedSessions})`,
+    );
+    const notes = and(scoped(sql`note.session_id`), ruleId === null ? undefined : sql`note.rule_id = ${ruleId}`) ?? sql`1 = 1`;
+    const declined = sql`SELECT ${DECLINED_AUDIT} AS auditId, note.rule_id AS ruleId FROM ${steerFeedback} note WHERE ${notes}`;
+    if (outcome === "declined") return { kind: outcome, declined };
+    const receipts = and(eq(events.kind, "steering-delivered"), scoped(sql`${events.sessionId}`), ruleId === null ? undefined : sql`rule.value = ${ruleId}`);
+    return { kind: outcome, declined, delivered: deliveredAudits(receipts, sql`json_valid(${events.payloadJson})`) };
+  };
+  return { outcomeFilter };
+}
 
 export interface SessionPageQuery {
-  /** Only sessions started at or after this instant. */
+  /** Only sessions active at or after this instant (`lastActiveAt`). */
   since?: number;
+  /** Restrict to sessions whose `cwd` belongs to this checkout. */
+  checkout?: string;
   limit: number;
   /** The previous page's `nextCursor`; the first page without one. */
   cursor?: string;
@@ -310,9 +422,11 @@ export interface SessionPageQuery {
 
 /** Per page row: its history counts and when it last recorded an event. */
 export interface SessionPageRow extends StoredSessionSummary {
-  /** Violations in the session's history (as `/api/violations?sessionId=` totals it). */
+  /** Violations in the session's history (as `/api/violations?sessionId=` totals it), each once (decision 0793). */
   violationCount: number;
-  /** Of those, the ones no audit recorded in Log mode: steered (or blocked). */
+  /** Steers that reached the session's coding agent (`steerCount`): events, so they can outnumber its violations. */
+  steers: number;
+  /** Of the violations, the ones some audit recorded on Steer: steered (or blocked). */
   steeredViolations: number;
   /** Of the steered, the ones a steer reached the coding agent for (`deliveredViolationCount`). */
   deliveredViolations: number;
@@ -320,20 +434,29 @@ export interface SessionPageRow extends StoredSessionSummary {
   declinedViolations: number;
   /** Of the declined, the ones among the delivered (`declinedDeliveredViolationCount`). */
   declinedDeliveredViolations: number;
+  /**
+   * Of the violations, those with a finding of a tie another session claimed too (`sessionFindings`): they count in each
+   * claiming session's row, so the rows can add up to more than the repository's violations, which count them once.
+   */
+  sharedViolations: number;
   /** `observed_at` of the session's newest event; null when it has none. */
   lastEventAt: number | null;
 }
 
 export interface SessionPage {
-  /** Newest first. */
+  /** Most recently active first (`lastActiveAt`). */
   sessions: SessionPageRow[];
   /** Every session the query matches, on every page. */
   total: number;
   nextCursor: string | null;
 }
 
-/** A session's place in newest-first order: start descending, then id ascending. */
-const sessionCursorSchema = z.tuple([z.number().int(), z.string()]);
+/**
+ * A session's place in the page order: last activity descending, then id ascending. Tagged `active`: a cursor of the
+ * start order an older daemon handed out (`[startedAt, sessionId]`) is refused, so a page open across an upgrade
+ * starts its list over instead of reading a start as a last activity and skipping sessions.
+ */
+const sessionCursorSchema = z.tuple([z.literal("active"), z.number().int(), z.string()]);
 
 export interface SessionHud {
   activeRuleCount: number | null;
@@ -345,6 +468,8 @@ export interface SessionHud {
   overlays: string[];
   /** The footer's Merge Assist segment, present only while the session's checkout has an open conflict that is not quiet. */
   mergeAssist?: ConflictFooter;
+  /** The `.rerail` rules Rerail turned off in the session's repository for their budget (decision 0796), set by the API. */
+  turnedOffRuleCount?: number;
 }
 
 /** What a session's active-rule count was computed from, so the footer can tell whether it is still current. */
@@ -398,54 +523,74 @@ function repositoryFilter(repositoryIds: string | readonly string[] | undefined)
   return ids.length === 0 ? sql`0` : inArray(sessions.repositoryId, ids);
 }
 
-/** The sessions after a page's cursor in newest-first order; every session without one. Refuses a malformed cursor. */
+/**
+ * When a session was last active: its newest event's `observed_at`, else its end, else its start, as the dashboard's
+ * `lastEventAt` reads a row. A session started days ago and still running is active today, so a page lists it with
+ * today's sessions; its start alone would file it under the day it began. One seek of the (session, sequence) index.
+ */
+const lastActiveAt = sql`coalesce((SELECT ${events.observedAt} FROM ${events} WHERE ${events.sessionId} = ${sessions.sessionId}
+  ORDER BY ${events.sequence} DESC LIMIT 1), ${sessions.endedAt}, ${sessions.startedAt})`;
+
+/** The sessions after a page's cursor in the page order; every session without one. Refuses a malformed cursor. */
 function sessionsAfter(cursor: string | undefined): SQL | undefined {
   if (cursor === undefined) return undefined;
-  const [startedAt, sessionId] = decodeCursor(cursor, sessionCursorSchema);
-  return sql`(${sessions.startedAt} < ${startedAt} OR (${sessions.startedAt} = ${startedAt} AND ${sessions.sessionId} > ${sessionId}))`;
+  const [, activeAt, sessionId] = decodeCursor(cursor, sessionCursorSchema);
+  return sql`(${lastActiveAt} < ${activeAt} OR (${lastActiveAt} = ${activeAt} AND ${sessions.sessionId} > ${sessionId}))`;
 }
 
-/** The sessions a page query matches: started at or after `since`, in the repositories given. */
-function sessionsMatching(since: number | undefined, repositoryIds: string | readonly string[] | undefined): SQL | undefined {
-  return and(since === undefined ? undefined : gte(sessions.startedAt, since), repositoryFilter(repositoryIds));
+/** The sessions a page query matches: active at or after `since`, in the repositories and checkout given. */
+function sessionsMatching(
+  since: number | undefined,
+  repositoryIds: string | readonly string[] | undefined,
+  checkout?: string,
+): SQL | undefined {
+  return and(
+    since === undefined ? undefined : sql`${lastActiveAt} >= ${since}`,
+    repositoryFilter(repositoryIds),
+    checkout === undefined ? undefined : sessionInCheckout(checkout),
+  );
 }
 
 /**
- * Up to `limit` sessions matching `where`, newest first, each with its history counts. The page is chosen first and
+ * Up to `limit` sessions matching `where`, most recently active first, each with its history counts. The page is chosen first and
  * counted after: sorting every session with its counts attached would count them all.
  */
-function sessionPageRows(database: RerailDatabase, where: SQL | undefined, limit: number): SessionPageRow[] {
-  return database.all<Omit<SessionPageRow, "dispatchedBy"> & { dispatchedBySessionId: string | null; dispatchedByAgentId: string | null }>(sql`
+function sessionPageRows(database: RerailDatabase, where: SQL | undefined, limit: number, scope: Scope, checkout?: string): PagedSessionRow[] {
+  return database.all<Omit<PagedSessionRow, "dispatchedBy"> & { dispatchedBySessionId: string | null; dispatchedByAgentId: string | null }>(sql`
         SELECT
-          page.session_id AS sessionId, page.host AS host, page.cwd AS cwd, page.repository_id AS repositoryId,
+          page.last_active_at AS lastActiveAt, page.session_id AS sessionId, page.host AS host, page.cwd AS cwd, page.repository_id AS repositoryId,
           page.started_at AS startedAt, page.ended_at AS endedAt,
           page.dispatched_by_session_id AS dispatchedBySessionId, page.dispatched_by_agent_id AS dispatchedByAgentId,
           (SELECT count(*) FROM ${events} WHERE ${events.sessionId} = page.session_id) AS eventCount,
           (SELECT ${events.observedAt} FROM ${events} WHERE ${events.sessionId} = page.session_id
             ORDER BY ${events.sequence} DESC LIMIT 1) AS lastEventAt,
-          (SELECT count(*) FROM ${auditViolations} WHERE ${auditViolations.sessionId} = page.session_id) AS violationCount,
-          -- Steered is everything not logged: counted as total minus logged, both index-only (the logged count reads the
-          -- partial index audit_violations_key_logged); "logged = 0" would read every violation row of the session.
-          (SELECT count(*) FROM ${auditViolations} WHERE ${auditViolations.sessionId} = page.session_id)
-            - (SELECT count(*) FROM ${auditViolations}
-              WHERE ${auditViolations.sessionId} = page.session_id AND ${auditViolations.logged} = 1) AS steeredViolations,
-          ${deliveredViolationCount(sql`page.session_id`)} AS deliveredViolations,
-          ${declinedViolationCount(sql`page.session_id`)} AS declinedViolations,
-          ${declinedDeliveredViolationCount(sql`page.session_id`)} AS declinedDeliveredViolations
+          -- The violations of the session's own audits' findings and of the ties it claimed (sessionFindings), as
+          -- violations_list lists them: steered when a finding of it was on Steer, shared when one is a tie's another
+          -- session claimed too.
+          ${sessionViolationCount(sql`page.session_id`, scope, sql`1 = 1`, checkout)} AS violationCount,
+          ${sessionViolationCount(sql`page.session_id`, scope, sql`found.logged = 0`, checkout)} AS steeredViolations,
+          ${sessionViolationCount(sql`page.session_id`, scope, sql`found.shared`, checkout)} AS sharedViolations,
+          ${steerCount(sql`page.session_id`)} AS steers,
+          ${deliveredViolationCount(sql`page.session_id`, scope, checkout)} AS deliveredViolations,
+          ${declinedViolationCount(sql`page.session_id`, scope, checkout)} AS declinedViolations,
+          ${declinedDeliveredViolationCount(sql`page.session_id`, scope, checkout)} AS declinedDeliveredViolations
         FROM (
-          SELECT * FROM ${sessions}
+          SELECT *, ${lastActiveAt} AS last_active_at FROM ${sessions}
           WHERE ${where ?? sql`1 = 1`}
-          ORDER BY ${sessions.startedAt} DESC, ${sessions.sessionId}
+          ORDER BY last_active_at DESC, ${sessions.sessionId}
           LIMIT ${limit}
         ) page
-        ORDER BY page.started_at DESC, page.session_id
+        ORDER BY page.last_active_at DESC, page.session_id
       `).map(({ dispatchedBySessionId, dispatchedByAgentId, ...row }) => ({ ...row, dispatchedBy: dispatchedRef(dispatchedBySessionId, dispatchedByAgentId) }));
 }
 
+/** A page row with the `lastActiveAt` the page was ordered by, which its cursor carries and the answer leaves out. */
+type PagedSessionRow = SessionPageRow & { lastActiveAt: number };
+
 /** The cursor to the page after `rows`, read with one row past `limit`; null when that row is not there. */
-function nextSessionCursor(rows: readonly SessionPageRow[], limit: number): string | null {
+function nextSessionCursor(rows: readonly PagedSessionRow[], limit: number): string | null {
   const last = rows[limit - 1];
-  return rows.length > limit && last !== undefined ? encodeCursor([last.startedAt, last.sessionId]) : null;
+  return rows.length > limit && last !== undefined ? encodeCursor(["active", last.lastActiveAt, last.sessionId]) : null;
 }
 
 function listSessions(
@@ -644,7 +789,11 @@ function currentCoverage(database: RerailDatabase, catalog: RuleCatalog, coverag
 function hudRules(source: EventSource, sessionId: string): { owners: readonly string[] | null; catalog: RuleCatalog; current: CurrentCoverage | undefined } {
   const coverage = hudCoverage(source, sessionId);
   const owners = coverage?.ownerCheckoutPaths ?? null;
-  const catalog = owners?.[0] === undefined ? loadRuleCatalog() : sessionRuleCatalog(loadRuleCatalog(), owners[0]);
+  const repositoryKey = coverage?.repositoryId;
+  const installed = loadRuleCatalog();
+  const catalog = owners?.[0] === undefined || repositoryKey == null
+    ? installed
+    : sessionRuleCatalog(installed, owners[0], recordedRuleFiles(source.database, installed, { repositoryKey }));
   return { owners, catalog, current: currentCoverage(source.database, catalog, coverage) };
 }
 
@@ -680,6 +829,15 @@ function sessionConflictFooter(database: RerailDatabase, sessionId: string, owne
   return mergeAssist === undefined ? {} : { mergeAssist };
 }
 
+/** Canonical checkout root holding `cwd` (deepest recorded checkout through symlinks, else `physicalPath(cwd)`). */
+function resolveSessionCheckoutPath(database: RerailDatabase, cwd: string): string {
+  const real = physicalPath(cwd);
+  return database.select({ path: checkouts.checkoutPath }).from(checkouts).all()
+    .map(row => row.path)
+    .filter(path => withinCheckout(path, real))
+    .sort((left, right) => right.length - left.length)[0] ?? real;
+}
+
 /** The deepest recorded checkout holding the session's working folder, read through symlinks. */
 function sessionCheckout(database: RerailDatabase, sessionId: string): string | undefined {
   const session = database.select({ cwd: sessions.cwd }).from(sessions).where(eq(sessions.sessionId, sessionId)).get();
@@ -696,6 +854,28 @@ export function decodeEventPayload(payload: Uint8Array): unknown {
   return deserialize(payload);
 }
 
+const runtimeDatabases = new Map<string, { database: RerailDatabase; users: number }>();
+
+/** Each runtime borrows the file's connection until its stores close. The queued record writer keeps its own. */
+export function openRuntimeDatabase(path: string): { database: RerailDatabase; close(): void } {
+  const key = resolve(path);
+  const entry = runtimeDatabases.get(key) ?? { database: openRerailDatabase(key), users: 0 };
+  runtimeDatabases.set(key, entry);
+  entry.users += 1;
+  let closed = false;
+  return {
+    database: entry.database,
+    close() {
+      if (closed) return;
+      closed = true;
+      entry.users -= 1;
+      if (entry.users !== 0) return;
+      runtimeDatabases.delete(key);
+      entry.database.$client.close();
+    },
+  };
+}
+
 /**
  * Append-only, process-safe session and event persistence. Raw event payloads remain local to the
  * configured database. Sessions are attributed to the repository key given when they open, else to the
@@ -706,6 +886,7 @@ export function decodeEventPayload(payload: Uint8Array): unknown {
 export class SqliteSessionStore {
   readonly path: string;
   readonly #database: RerailDatabase;
+  readonly #ownsDatabase: boolean;
   readonly #records: RecordWriter;
   readonly #repositoryId: string | null;
   /**
@@ -722,14 +903,16 @@ export class SqliteSessionStore {
    * `onRowPutBack` is told the session's id each time a write finds the session's row gone and writes it again
    * (`append`), so the process that holds the session can write again what it recorded at the open beside the row.
    */
-  constructor(path: string, { repositoryId, onRowPutBack }: {
+  constructor(path: string, { repositoryId, onRowPutBack, database }: {
     repositoryId?: string | undefined;
     onRowPutBack?: ((sessionId: string) => void) | undefined;
+    database?: RerailDatabase | undefined;
   } = {}) {
     this.path = path;
     this.#repositoryId = repositoryId ?? null;
     this.#onRowPutBack = onRowPutBack;
-    this.#database = openRerailDatabase(path);
+    this.#ownsDatabase = database === undefined;
+    this.#database = database ?? openRerailDatabase(path);
     this.#records = openRecordWriter(path);
   }
 
@@ -746,20 +929,24 @@ export class SqliteSessionStore {
     }
     this.#opened = true;
     this.#sessionRepositories.set(session.sessionId, repositoryKey);
-    this.#records.write(database => database
-      .insert(sessions)
-      .values({ ...session, repositoryId: repositoryKey, startedAt, endedAt: null, ...dispatchedColumns(session) })
-      .onConflictDoUpdate({
-        target: sessions.sessionId,
-        set: {
-          host: session.host,
-          cwd: session.cwd,
-          endedAt: null,
-          ...(repositoryKey === null ? {} : { repositoryId: repositoryKey }),
-          ...dispatchedColumns(session),
-        },
-      })
-      .run());
+    this.#records.write(database => {
+      const checkoutPath = resolveSessionCheckoutPath(database, session.cwd);
+      database
+        .insert(sessions)
+        .values({ ...session, checkoutPath, repositoryId: repositoryKey, startedAt, endedAt: null, ...dispatchedColumns(session) })
+        .onConflictDoUpdate({
+          target: sessions.sessionId,
+          set: {
+            host: session.host,
+            cwd: session.cwd,
+            checkoutPath,
+            endedAt: null,
+            ...(repositoryKey === null ? {} : { repositoryId: repositoryKey }),
+            ...dispatchedColumns(session),
+          },
+        })
+        .run();
+    });
   }
 
   /** A stable identity makes reopen idempotent; missing history can never become complete later. */
@@ -1043,7 +1230,7 @@ export class SqliteSessionStore {
 
   close(): void {
     this.#records.close();
-    this.#database.$client.close();
+    if (this.#ownsDatabase) this.#database.$client.close();
   }
 }
 
@@ -1139,7 +1326,8 @@ function insertEvent(database: RerailDatabase, row: EventRow, restore: typeof se
     return false;
   } catch (error) {
     if (restore === undefined || !isForeignKeyFailure(error)) throw error;
-    database.insert(sessions).values(restore).onConflictDoNothing().run();
+    const checkoutPath = restore.checkoutPath ?? resolveSessionCheckoutPath(database, restore.cwd);
+    database.insert(sessions).values({ ...restore, checkoutPath }).onConflictDoNothing().run();
     database.insert(events).values(row).onConflictDoNothing().run();
     return true;
   }
@@ -1181,25 +1369,25 @@ export class SqliteSessionReader {
   }
 
   /**
-   * The sessions of `host` active at or after `since`, and those among `sessionIds` whatever their activity: what a
-   * surface drawn ahead of time for each session (the Claude Code status files) reads to keep them current. Ended
-   * sessions are among them: a daemon's stop ends every open session, and the session's next event opens it again, so
-   * an ended one may still be running. So may one that never ended, whose end hook did not arrive; its activity alone
-   * says whether anything still reads it.
+   * The open sessions of `host` active at or after `since`, and those among `sessionIds` whatever their activity.
+   * `sessionIds` names existing status files. The daemon's stop ends every open session, so an ended session with
+   * a file may still be running. Its next event opens it again. An open session whose end hook did not arrive
+   * only gets a status line while its activity is recent.
    */
   drawnSessions(host: AdapterSession["host"], since: number, sessionIds: readonly string[]): DrawnSession[] {
     const database = this.#database.open();
     if (database === undefined) return [];
-    const named = sessionIds.length === 0 ? sql`0` : sql`drawn.sessionId IN (${sql.join(sessionIds.map(sessionId => sql`${sessionId}`), sql`, `)})`;
-    // Each session's latest event by sequence, read from the (session, sequence) index.
+    // Bind the file names once for both filters so large status folders stay within SQLite's parameter limit.
+    // Skip ended sessions without a file before looking up their last event.
     return database.all<DrawnSession>(sql`
+      WITH named(session_id) AS MATERIALIZED (SELECT value FROM json_each(${JSON.stringify(sessionIds)}))
       SELECT * FROM (
         SELECT
           session.session_id AS sessionId, session.cwd AS cwd, session.ended_at AS endedAt,
           coalesce((SELECT event.observed_at FROM ${events} AS event WHERE event.session_id = session.session_id
             ORDER BY event.sequence DESC LIMIT 1), session.started_at) AS lastActiveAt
-        FROM ${sessions} AS session WHERE session.host = ${host}
-      ) AS drawn WHERE drawn.lastActiveAt >= ${since} OR ${named}
+        FROM ${sessions} AS session WHERE session.host = ${host} AND (session.ended_at IS NULL OR session.session_id IN named)
+      ) AS drawn WHERE drawn.lastActiveAt >= ${since} OR drawn.sessionId IN named
     `);
   }
 
@@ -1257,13 +1445,15 @@ export class SqliteSessionReader {
   /**
    * The steers the session's coding agent declined, each with the reason it recorded and the audit whose steer it was.
    * Only a note says a steer was declined: an agent can decline one without recording why, so a steer with no note is
-   * not known to be followed either.
+   * not known to be followed either. In one repository's history (`repositoryIds`) the count holds what that repository's
+   * figures do (`counted`); the notes are all the session's.
    */
-  declines(sessionId: string): SessionDeclines {
+  declines(sessionId: string, repositoryIds: readonly string[] | undefined = undefined): SessionDeclines {
     const database = this.#database.open();
     if (database === undefined) return { violations: 0, notes: [] };
+    const scope = repositoryIds ?? this.#repositoryIds;
     return database.transaction(() => ({
-      violations: database.all<{ total: number }>(sql`SELECT ${declinedViolationCount(sql`${sessionId}`)} AS total`)[0]?.total ?? 0,
+      violations: database.all<{ total: number }>(sql`SELECT ${declinedViolationCount(sql`${sessionId}`, scope)} AS total`)[0]?.total ?? 0,
       notes: database.all<DeclineNote>(sql`
         SELECT note.rule_id AS ruleId, note.reason AS reason, note.recorded_at AS recordedAt, ${DECLINED_AUDIT} AS auditId
         FROM ${steerFeedback} note
@@ -1305,60 +1495,52 @@ export class SqliteSessionReader {
   }
 
   /**
-   * Per rule, its violations in range that a steer reached the coding agent for and that `rules_activity` does not count
-   * as Log only (`loggedKeys`), counted as `rules_activity` counts the rule's violations: each distinct violation key
-   * once. Receipts drive the read, as notes drive `declinedByRule`: the audits the receipts in range delivered
-   * (`deliveredAudits`), then each one's violations of the rule. `alsoDeclined` is how many of them a note declined
-   * (`declinedKeys`, as `declinedByRule` counts them): a note and a receipt each find their audit by time, apart, so a
-   * declined violation is not always a delivered one.
+   * Per rule, its violations in range that a steer reached the coding agent for, counted as `rules_activity` counts the
+   * rule's violations (`violationIdentity`, decision 0793): each once however many of its steers reached the agent.
+   * Receipts drive the read, as notes drive `declinedByRule`: the audits the receipts in range delivered
+   * (`deliveredAudits`), then each one's findings of the rule (`violationsOfSteers`). `alsoDeclined` is how many of them
+   * a note declined a steer of, this one or another (`declinedSteers`): a note and a receipt each find their audit by
+   * time, apart, so a declined violation is not always a delivered one.
    */
-  deliveredByRule(since: number, repositoryIds: readonly string[] | undefined = undefined): Map<string, DeliveredViolations> {
+  deliveredByRule(since: number, repositoryIds: readonly string[] | undefined = undefined, checkout?: string): Map<string, DeliveredViolations> {
     const database = this.#database.open();
     if (database === undefined) return new Map();
     const scope = repositoryIds ?? this.#repositoryIds;
-    const scoped = (column: SQL) => (scope === undefined ? sql`1 = 1` : sql`${column} IN (${sessionsOfRepository(scope)})`);
+    const matchedSessions = sessionsMatchingScope(scope, checkout);
+    const scoped = (column: SQL) => (matchedSessions === undefined ? sql`1 = 1` : sql`${column} IN (${matchedSessions})`);
     const receipts = and(eq(events.kind, "steering-delivered"), gte(events.observedAt, since), scoped(sql`${events.sessionId}`));
     const rows = readPastDamage({ database, log: this.#log }, receipts, valid => database.all<DeliveredViolations & { ruleId: string }>(sql`
       WITH delivered_steers AS (${deliveredAudits(receipts, valid)}),
-      delivered_keys AS (
-        SELECT DISTINCT sighting.rule_id AS ruleId, sighting.violation_key AS violationKey
-        FROM delivered_steers steer
-        CROSS JOIN ${auditViolations} sighting ON sighting.audit_id = steer.auditId AND sighting.rule_id = steer.ruleId
-        WHERE sighting.logged = 0 AND +sighting.started_at >= ${since}
-      ),
-      ${declinedKeys(since, scoped(sql`note.session_id`))},
-      ${loggedKeys(since, scope, "delivered_keys")}
-      SELECT delivered.ruleId AS ruleId, count(*) AS delivered, count(declined.ruleId) AS alsoDeclined
-      FROM delivered_keys delivered
-      LEFT JOIN logged_keys logged ON logged.ruleId = delivered.ruleId AND logged.violationKey = delivered.violationKey
-      LEFT JOIN declined_keys declined ON declined.ruleId = delivered.ruleId AND declined.violationKey = delivered.violationKey
-      WHERE logged.ruleId IS NULL
-      GROUP BY delivered.ruleId
+      ${declinedSteers(scoped(sql`note.session_id`))},
+      declined_violations AS MATERIALIZED (
+        SELECT DISTINCT ${violationIdentity("violation")} AS violation FROM ${violationsOfSteers("declined_steers", since, scope, checkout)}
+      )
+      SELECT ruleId, count(*) AS delivered, sum(violation IN (SELECT violation FROM declined_violations)) AS alsoDeclined FROM (
+        SELECT DISTINCT violation.rule_id AS ruleId, ${violationIdentity("violation")} AS violation
+        FROM ${violationsOfSteers("delivered_steers", since, scope, checkout)}
+      ) GROUP BY ruleId
     `));
     return new Map(rows.map(({ ruleId, delivered, alsoDeclined }) => [ruleId, { delivered, alsoDeclined }]));
   }
 
   /**
-   * Per rule, its violations in range whose steer the coding agent declined (`declined`), counted as `rules_activity`
-   * counts the rule's violations: each distinct violation key once, whichever sessions reported it. A declined steer
-   * is in range when its audit started in it. `alsoLogged` is how many of them `rules_activity` counts in
-   * `loggedViolations` (`loggedKeys`): a declined violation counts as declined, never also as Log only. Notes drive the
-   * read (`declinedKeys`).
+   * Per rule, how many of its violations in range the coding agent declined a steer of, counted as `rules_activity`
+   * counts the rule's violations (`violationIdentity`, decision 0793): each once however many of its steers a note
+   * declined. A declined steer is in range when its audit started in it. Each is a violation recorded on Steer, so none is Log only. Notes drive the read (`declinedSteers`).
    */
-  declinedByRule(since: number, repositoryIds: readonly string[] | undefined = undefined): Map<string, DeclinedViolations> {
+  declinedByRule(since: number, repositoryIds: readonly string[] | undefined = undefined, checkout?: string): Map<string, number> {
     const database = this.#database.open();
     if (database === undefined) return new Map();
     const scope = repositoryIds ?? this.#repositoryIds;
-    const scoped = (column: SQL) => (scope === undefined ? sql`1 = 1` : sql`${column} IN (${sessionsOfRepository(scope)})`);
-    const rows = database.all<DeclinedViolations & { ruleId: string }>(sql`
-      WITH ${declinedKeys(since, scoped(sql`note.session_id`))},
-      ${loggedKeys(since, scope, "declined_keys")}
-      SELECT declined.ruleId AS ruleId, count(*) AS declined, count(logged.ruleId) AS alsoLogged
-      FROM declined_keys declined
-      LEFT JOIN logged_keys logged ON logged.ruleId = declined.ruleId AND logged.violationKey = declined.violationKey
-      GROUP BY declined.ruleId
+    const matchedSessions = sessionsMatchingScope(scope, checkout);
+    const scoped = (column: SQL) => (matchedSessions === undefined ? sql`1 = 1` : sql`${column} IN (${matchedSessions})`);
+    const rows = database.all<{ ruleId: string; declined: number }>(sql`
+      WITH ${declinedSteers(scoped(sql`note.session_id`))}
+      SELECT violation.rule_id AS ruleId, count(DISTINCT ${violationIdentity("violation")}) AS declined
+      FROM ${violationsOfSteers("declined_steers", since, scope, checkout)}
+      GROUP BY violation.rule_id
     `);
-    return new Map(rows.map(({ ruleId, declined, alsoLogged }) => [ruleId, { declined, alsoLogged }]));
+    return new Map(rows.map(({ ruleId, declined }) => [ruleId, declined]));
   }
 
   events(sessionId: string, query: SessionEventQuery = {}): readonly SessionEventRecord[] {
@@ -1397,29 +1579,59 @@ export class SqliteSessionReader {
   }
 
   /**
-   * One page of sessions, newest first; counts are computed for the page's rows only, so a page costs the same
-   * however much history the database holds.
+   * One page of sessions, most recently active first (`lastActiveAt`). Counts are computed for the page's rows only,
+   * but the order, the `since` filter, the cursor and the total read `lastActiveAt` for every session in scope: one
+   * seek of the (session, sequence) index each, about 2.5 ms over 300 sessions.
    */
   sessionPage(query: SessionPageQuery, repositoryIds: readonly string[] | undefined = undefined): SessionPage {
     // A malformed cursor is refused whether or not any history exists yet.
     const continuing = sessionsAfter(query.cursor);
     const database = this.#database.open();
     if (database === undefined) return { sessions: [], total: 0, nextCursor: null };
-    const matching = sessionsMatching(query.since, repositoryIds ?? this.#repositoryIds);
+    const scope = repositoryIds ?? this.#repositoryIds;
+    const matching = sessionsMatching(query.since, scope, query.checkout);
     // The page and its total come from one snapshot, so a commit between them cannot make them disagree.
     const { rows, total } = database.transaction(() => ({
-      rows: sessionPageRows(database, and(matching, continuing), query.limit + 1),
+      rows: sessionPageRows(database, and(matching, continuing), query.limit + 1, scope, query.checkout),
       total: database.select({ total: count() }).from(sessions).where(matching).get()?.total ?? 0,
     }));
-    return { sessions: rows.slice(0, query.limit), total, nextCursor: nextSessionCursor(rows, query.limit) };
+    return {
+      sessions: rows.slice(0, query.limit).map(({ lastActiveAt: _ordered, ...row }) => row),
+      total,
+      nextCursor: nextSessionCursor(rows, query.limit),
+    };
   }
 
   /** How many sessions started at or after `since`. */
-  sessionCount(since: number, repositoryIds: readonly string[] | undefined = undefined): number {
+  sessionCount(since: number, repositoryIds: readonly string[] | undefined = undefined, checkout?: string): number {
     const database = this.#database.open();
     if (database === undefined) return 0;
     return database.select({ total: count() }).from(sessions)
-      .where(and(gte(sessions.startedAt, since), repositoryFilter(repositoryIds ?? this.#repositoryIds))).get()?.total ?? 0;
+      .where(and(
+        gte(sessions.startedAt, since),
+        repositoryFilter(repositoryIds ?? this.#repositoryIds),
+        checkout === undefined ? undefined : sessionInCheckout(checkout),
+      )).get()?.total ?? 0;
+  }
+
+  /** How many sessions were active at or after `since` (`lastActiveAt`), however long ago they started. */
+  activeSessionCount(since: number, repositoryIds: readonly string[] | undefined = undefined, checkout?: string): number {
+    const database = this.#database.open();
+    if (database === undefined) return 0;
+    return database.select({ total: count() }).from(sessions)
+      .where(sessionsMatching(since, repositoryIds ?? this.#repositoryIds, checkout)).get()?.total ?? 0;
+  }
+
+  /**
+   * Steers that reached a coding agent at or after `since`, in the sessions of `repositoryIds` (`steerTotal`): the sum
+   * of the sessions' status lines, and events, so they can outnumber the violations they were for.
+   */
+  steerCount(since: number, repositoryIds: readonly string[] | undefined = undefined, checkout?: string): number {
+    const database = this.#database.open();
+    if (database === undefined) return 0;
+    const matchedSessions = sessionsMatchingScope(repositoryIds ?? this.#repositoryIds, checkout);
+    const inRange = and(gte(events.observedAt, since), matchedSessions === undefined ? undefined : sql`${events.sessionId} IN (${matchedSessions})`);
+    return database.get<{ steers: number }>(sql`SELECT ${steerTotal(inRange ?? sql`1 = 1`)} AS steers`)?.steers ?? 0;
   }
 
   /**
@@ -1427,14 +1639,14 @@ export class SqliteSessionReader {
    * named: the strings of its `ruleIds` list. A delivery that named no rule contributes to nothing, nor does one whose
    * text is no JSON, which is named once (`readPastDamage`).
    */
-  steersByRule(since: number, repositoryIds: readonly string[] | undefined = undefined): Map<string, number> {
+  steersByRule(since: number, repositoryIds: readonly string[] | undefined = undefined, checkout?: string): Map<string, number> {
     const database = this.#database.open();
     if (database === undefined) return new Map();
-    const scope = repositoryIds ?? this.#repositoryIds;
+    const matchedSessions = sessionsMatchingScope(repositoryIds ?? this.#repositoryIds, checkout);
     const receipts = and(
       eq(events.kind, "steering-delivered"),
       gte(events.observedAt, since),
-      scope === undefined ? undefined : sql`${events.sessionId} IN (${sessionsOfRepository(scope)})`,
+      matchedSessions === undefined ? undefined : sql`${events.sessionId} IN (${matchedSessions})`,
     );
     const rows = readPastDamage({ database, log: this.#log }, receipts, valid => database.all<{ ruleId: string; deliveries: number }>(sql`
       SELECT rule.value AS ruleId, count(DISTINCT ${events.sequence}) AS deliveries
@@ -1462,6 +1674,24 @@ export function lastObservedEventAt(databasePath: string): number | null {
     return row?.at ?? null;
   } catch {
     return null;
+  } finally {
+    database?.$client.close();
+  }
+}
+
+/**
+ * Which of `hosts` the Rerail database at `databasePath` holds a session of, read without writing in one pass; undefined
+ * when it cannot be read. `rerail status` reads only Rerail's own records to tell that a coding agent's hooks or
+ * extension never reached it.
+ */
+export function hostsWithSessions(databasePath: string, hosts: readonly RerailHost[]): ReadonlySet<RerailHost> | undefined {
+  let database: RerailDatabase | undefined;
+  try {
+    database = openRerailDatabase(databasePath, { readonly: true });
+    const rows = database.selectDistinct({ host: sessions.host }).from(sessions).where(inArray(sessions.host, [...hosts])).all();
+    return new Set(rows.map(row => row.host));
+  } catch {
+    return undefined;
   } finally {
     database?.$client.close();
   }

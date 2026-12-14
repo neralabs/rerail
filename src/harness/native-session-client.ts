@@ -9,12 +9,14 @@ import {
   daemonAccessHeaders,
   daemonFetch,
   sessionDaemonAutostartOff,
+  sessionLaunchEnvironment,
   startDaemonForPackage,
   type RunningDaemon,
 } from "../runtime/daemon-control.js";
 import { isMainRerailBuild } from "../engine/native/rerail-build.js";
 import { defaultRerailHome } from "../engine/storage/rerail-home.js";
 import { RULE_MODES } from "../engine/catalog/rule-mode.js";
+import { sentence } from "../engine/diagnostics/sentence.js";
 import { EVENTS_DROPPED_ENTRY_TYPE, type DroppedEvents } from "../runtime/session-state.js";
 
 /**
@@ -224,13 +226,14 @@ async function activateReplacement<Context>(
 
 /**
  * The daemon a session attaches to: this package's, started where none runs on any free port, and in place of another
- * package's, on the port that one had when it can be had ({@link startDaemonForPackage}). Under `RERAIL_AUTOSTART=0` it
- * is only looked up, as a hook's session start looks it up, and none started or replaced: the attach then fails with
- * the error the extension answers with the hooks' line (`autostartOffLine`).
+ * package's, on the port that one had when it can be had ({@link startDaemonForPackage}), as a launch of the session's
+ * ({@link sessionLaunchEnvironment}). Under `RERAIL_AUTOSTART=0` it is only looked up, as a hook's session start looks
+ * it up, and none started or replaced: the attach then fails with the error the extension answers with the hooks' line
+ * (`autostartOffLine`).
  */
 async function attachedDaemon(cwd: string): Promise<RunningDaemon> {
   if (autostartOff()) return await sessionDaemonAutostartOff();
-  return (await startDaemonForPackage({ home: defaultRerailHome(), packageRoot: PACKAGE_ROOT }, { dev: false, port: 0, cwd })).daemon;
+  return (await startDaemonForPackage({ home: defaultRerailHome(), packageRoot: PACKAGE_ROOT }, { dev: false, port: 0, cwd, env: sessionLaunchEnvironment() })).daemon;
 }
 
 type StreamedOrExplicitOperation = "initialize" | "ingest" | "cosine" | "semantic" | "poll" | "yield" | "close";
@@ -457,7 +460,7 @@ export class NativeSessionClient implements NativeSemanticToolRuntime {
       // rebuilt as often as spawning a daemon is worth, so the breaker stops rather than respawning
       // one every few seconds for the life of the session. The stream stays shut, so events keep
       // being dropped and counted; only an explicit operation reaching the daemon re-opens it.
-      process.stderr.write(`Rerail could not restart its daemon after ${outage.rebuilds} attempts; session events are dropped until it recovers: ${errorText(outage.rebuildError ?? outage.error)}. Run rerail status, or /rerail-start to retry.\n`);
+      process.stderr.write(`${sentence(`Rerail could not restart its daemon after ${outage.rebuilds} attempts; session events are dropped until it recovers: ${errorText(outage.rebuildError ?? outage.error)}`)} Run rerail status, or /rerail-start to retry.\n`);
       return;
     }
     if (!rebuild && unrecoverable(outage.error)) return;

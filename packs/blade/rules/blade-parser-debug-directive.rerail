@@ -1,4 +1,5 @@
 .policy "blade-parser-debug-directive" revision 3
+.engine "0.3.0"
 .description "Remove @dd and @dump directives from Blade templates; they stop rendering or leak debug output to users."
 .language blade
 .mode steer

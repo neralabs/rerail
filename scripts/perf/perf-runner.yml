@@ -1,0 +1,225 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  Rerail's nightly performance measurement (benchmark/README.md, "Every night"): the dedicated runner the
+  perf-nightly workflow measures on, the S3 history its records join, and the GitHub OIDC role that workflow
+  assumes on main to wake the runner and read and append the history. Deployed as the stack rerail-perf in us-east-2;
+  an update keeps the stack's SubnetId and VpcId (UsePreviousValue).
+
+Metadata:
+  AWSToolsMetrics:
+    AWSAgentToolkit: aws-cloudformation@3
+
+Parameters:
+  GitHubSubject:
+    Type: String
+    Default: "repo:neralabs@212055697/rerail@1407757730:ref:refs/heads/main"
+    Description: The OIDC subject the role trusts. The repository uses immutable subjects (owner and repository ids); main only.
+  GitHubWorkflow:
+    Type: String
+    Default: "neralabs/rerail/.github/workflows/perf-nightly.yml@refs/heads/main"
+    Description: The one workflow the role trusts (the token's job_workflow_ref), on main.
+  ImageId:
+    Type: AWS::EC2::Image::Id
+    Default: ami-05ae021d2a6f8d5a2
+    Description: Ubuntu 24.04 amd64. Pinned so an update never replaces the runner and its warm build state.
+  InstanceType:
+    Type: String
+    Default: c8a.4xlarge
+    Description: One vCPU per physical core (no SMT), so pinned runs have no busy sibling threads.
+  SubnetId:
+    Type: AWS::EC2::Subnet::Id
+    Description: A public subnet; the runner needs egress only.
+  VpcId:
+    Type: AWS::EC2::VPC::Id
+    Description: The subnet's VPC.
+
+Resources:
+  HistoryBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: The performance history, one JSONL object per night and slice under rerail/perf/<machine class>/.
+        must: Objects are written create-only by the workflow and never rewritten; keep versioning on.
+    Properties:
+      BucketName: !Sub "${AWS::StackName}-history-${AWS::AccountId}"
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      VersioningConfiguration:
+        Status: Enabled
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+
+  HistoryBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref HistoryBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: DenyInsecureTransport
+            Effect: Deny
+            Principal: "*"
+            Action: "s3:*"
+            Resource:
+              - !GetAtt HistoryBucket.Arn
+              - !Sub "${HistoryBucket.Arn}/*"
+            Condition:
+              Bool:
+                aws:SecureTransport: "false"
+          # Create-only: a write to the history must say If-None-Match: *, so S3 refuses to replace a night's object.
+          - Sid: DenyHistoryOverwrite
+            Effect: Deny
+            Principal: "*"
+            Action: s3:PutObject
+            Resource: !Sub "${HistoryBucket.Arn}/rerail/perf/*"
+            Condition:
+              "Null":
+                s3:if-none-match: "true"
+
+  RunnerSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: The runner reaches GitHub, npm, crates.io and S3 outbound; it is managed through Session Manager.
+        must: No ingress rule, ever.
+    Properties:
+      GroupDescription: Rerail performance runner, egress only
+      VpcId: !Ref VpcId
+      Tags:
+        - Key: Name
+          Value: !Sub "${AWS::StackName}-runner"
+
+  RunnerInstanceRole:
+    Type: AWS::IAM::Role
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: >-
+          Session Manager access, and reading the pack test data (nera-test-fixtures, rerail/) the packs suite pulls
+          for both sides. The history is the workflow's (OIDC), never the machine's.
+        must: Read-only; nothing that writes.
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ec2.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore
+      Policies:
+        - PolicyName: read-pack-test-data
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: s3:GetObject
+                Resource: arn:aws:s3:::nera-test-fixtures/rerail/*
+              - Effect: Allow
+                Action: s3:ListBucket
+                Resource: arn:aws:s3:::nera-test-fixtures
+                Condition:
+                  StringLike:
+                    s3:prefix: "rerail/*"
+
+  RunnerInstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      Roles:
+        - !Ref RunnerInstanceRole
+
+  Runner:
+    Type: AWS::EC2::Instance
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: >-
+          The dedicated measuring machine (GitHub runner label perf-linux), stopped when idle and started by the
+          workflow's wake job. Set up by scripts/perf/runner-setup.sh over Session Manager.
+        must: >-
+          Nothing else runs on it. It takes no pull request's code (REVIEW.md). Replacing it starts a new machine
+          class's series and loses its warm build state.
+    Properties:
+      ImageId: !Ref ImageId
+      InstanceType: !Ref InstanceType
+      SubnetId: !Ref SubnetId
+      SecurityGroupIds:
+        - !Ref RunnerSecurityGroup
+      IamInstanceProfile: !Ref RunnerInstanceProfile
+      InstanceInitiatedShutdownBehavior: stop
+      MetadataOptions:
+        HttpTokens: required
+        HttpEndpoint: enabled
+      BlockDeviceMappings:
+        - DeviceName: /dev/sda1
+          Ebs:
+            VolumeType: gp3
+            VolumeSize: 300
+            Encrypted: true
+            DeleteOnTermination: true
+      Tags:
+        - Key: Name
+          Value: !Sub "${AWS::StackName}-runner"
+
+  GitHubRole:
+    Type: AWS::IAM::Role
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: The perf-nightly workflow on main wakes the runner and reads and appends the history.
+        must: >-
+          Trust only perf-nightly.yml on main (subject and job_workflow_ref). History objects are added, never
+          replaced: the bucket policy refuses a PutObject without If-None-Match.
+    Properties:
+      RoleName: !Sub "github-actions-${AWS::StackName}"
+      MaxSessionDuration: 3600
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Federated: !Sub "arn:aws:iam::${AWS::AccountId}:oidc-provider/token.actions.githubusercontent.com"
+            Action: sts:AssumeRoleWithWebIdentity
+            Condition:
+              StringEquals:
+                token.actions.githubusercontent.com:aud: sts.amazonaws.com
+                token.actions.githubusercontent.com:sub: !Ref GitHubSubject
+                token.actions.githubusercontent.com:job_workflow_ref: !Ref GitHubWorkflow
+      Policies:
+        - PolicyName: perf-history-and-wake
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: ListHistory
+                Effect: Allow
+                Action: s3:ListBucket
+                Resource: !GetAtt HistoryBucket.Arn
+                Condition:
+                  StringLike:
+                    s3:prefix: "rerail/perf/*"
+              - Sid: ReadAndAppendHistory
+                Effect: Allow
+                Action:
+                  - s3:GetObject
+                  - s3:PutObject
+                Resource: !Sub "${HistoryBucket.Arn}/rerail/perf/*"
+              - Sid: WakeRunner
+                Effect: Allow
+                Action: ec2:StartInstances
+                Resource: !Sub "arn:aws:ec2:${AWS::Region}:${AWS::AccountId}:instance/${Runner}"
+
+Outputs:
+  RunnerInstanceId:
+    Value: !Ref Runner
+  HistoryBucketName:
+    Value: !Ref HistoryBucket
+  GitHubRoleArn:
+    Value: !GetAtt GitHubRole.Arn

@@ -1,4 +1,5 @@
 .policy "clippy-allow-attributes-without-reason" revision 3
+.engine "0.3.0"
 .description "Give every #[allow] and #[expect] attribute in Rust a reason; it tells later readers why the lint is silenced."
 .language rust
 .mode steer

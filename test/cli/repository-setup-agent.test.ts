@@ -13,7 +13,7 @@ vi.mock("../../src/engine/catalog/rule-pack-matcher.js", async (importOriginal) 
 });
 import { openRerailDatabase } from "../../src/engine/index.js";
 import { recordCheckout } from "../../src/engine/index.js";
-import { parseCodingAgents, runSetup, startRerail } from "../../src/cli/repository-setup.js";
+import { parseCodingAgents, runSetup, setupAgents, startRerail } from "../../src/cli/repository-setup.js";
 import { workspaceStartState } from "../../src/runtime/index.js";
 import { setUpRepository } from "../../src/engine/index.js";
 import { installedPackVersion } from "../../src/setup/index.js";
@@ -58,7 +58,7 @@ describe("set-up in the coding agent's lane", { timeout: SETUP_TIMEOUT_MS }, () 
     expect(workspaceStartState(setup.repo, setup.databasePath)).toBe("started");
     expect(selected(setup)).toEqual(TS_PACKS);
     expect(environment.connections).toEqual([{ agents: ["claude-code", "cursor"], repoRoot: setup.repo }]);
-    expect(environment.pages).toMatchObject([{ repoRoot: setup.repo, page: "rules", open: false }]);
+    expect(environment.pages).toMatchObject([{ repoRoot: setup.repo, page: "rules", open: "open" }]);
     expect(started.text()).toContain(`Rerail is on in acme-api · 1 rule pack, ${enabledRules(setup)} rules`);
     const firstStart = startRows(setup);
 
@@ -69,18 +69,18 @@ describe("set-up in the coding agent's lane", { timeout: SETUP_TIMEOUT_MS }, () 
     expect(startRows(setup)).toEqual(firstStart);
     expect(selected(setup)).toEqual(TS_PACKS);
     expect(environment.connections).toHaveLength(1);
-    expect(environment.pages.at(-1)).toMatchObject({ repoRoot: setup.repo, page: "rules", open: false });
+    expect(environment.pages.at(-1)).toMatchObject({ repoRoot: setup.repo, page: "rules", open: "link" });
   });
 
-  it("opens no browser when it starts Rerail, and shows the dashboard's link instead", async () => {
+  it("has the daemon open the dashboard when it starts Rerail, and shows the plain link with it", async () => {
     const setup = await fixture();
     const environment = fakeSetupEnvironment();
     const started = agentIo();
-    // A coding agent may run set-up where no one watches the screen, or in a sandbox.
+    // The coding agent reads set-up's output: the daemon opens the page, so the link that connects a browser is not in it.
     expect(await runSetup(started, request(setup, environment, { answer: "start", repo: setup.repo, packs: TYPESCRIPT }))).toMatchObject({ status: "started" });
-    expect(environment.pages).toEqual([expect.objectContaining({ page: "rules", open: false })]);
+    expect(environment.pages).toEqual([expect.objectContaining({ page: "rules", open: "open" })]);
     expect(started.text()).toContain("http://127.0.0.1:4737/#rules");
-    expect(started.text()).not.toContain("Opening in your browser.");
+    expect(started.text()).toContain("Opening in your browser.");
   });
 
   it("goes straight to the confirm question where an earlier set-up offered the review and nothing changed there", async () => {
@@ -204,6 +204,30 @@ describe("set-up in the coding agent's lane", { timeout: SETUP_TIMEOUT_MS }, () 
     expect(later.text()).toContain("Rerail is on in acme-api");
   });
 
+  it("starts with --agents none connecting no coding agent, says how to connect one, and a later plain run connects none", async () => {
+    const setup = await fixture();
+    const environment = fakeSetupEnvironment({ found: ["claude-code", "cursor"] });
+    const io = agentIo();
+    expect(await runSetup(io, request(setup, environment, { answer: "start", repo: setup.repo, packs: TYPESCRIPT, ...setupAgents("none", "start") }))).toMatchObject({ status: "started" });
+    expect(environment.connections).toEqual([{ agents: [], repoRoot: setup.repo, onlyNamed: true }]);
+    expect(workspaceStartState(setup.repo, setup.databasePath)).toBe("started");
+    expect(io.text()).toContain("Rerail is connected to no coding agent.");
+    expect(io.text()).toContain("Connect one with rerail install --agents <id> (omp, pi, claude-code, codex, cursor).");
+    expect(environment.agentsSeen()).toEqual(["claude-code", "cursor"]);
+
+    const later = agentIo();
+    expect(await runSetup(later, request(setup, environment))).toMatchObject({ status: "started" });
+    expect(environment.connections).toHaveLength(1);
+  });
+
+  it("takes none for --agents only as set-up's, and refuses an empty list", () => {
+    expect(setupAgents("none", undefined)).toEqual({ agents: [] });
+    expect(setupAgents(" None ", undefined)).toEqual({ agents: [] });
+    // `rerail install --agents` reads the list with `parseCodingAgents`: connecting none would do nothing.
+    expect(() => parseCodingAgents("none")).toThrow("Unknown coding agent: none.");
+    expect(() => setupAgents("", undefined)).toThrow("Name at least one coding agent");
+  });
+
   it("tells the person when cmd.exe ran no command, so Claude Code's hooks start with node, and how to try again", async () => {
     const setup = await fixture();
     const environment = fakeSetupEnvironment({ found: ["claude-code"], nodeHookFallback: true });
@@ -242,7 +266,7 @@ describe("set-up in the coding agent's lane", { timeout: SETUP_TIMEOUT_MS }, () 
     expect(await runSetup(io, request(setup, later))).toMatchObject({ status: "started" });
     expect(later.connections).toEqual([{ agents: ["codex"], repoRoot: setup.repo }]);
     expect(io.text()).toContain("Now also connected: Codex.");
-    expect(io.text()).toContain("Open Codex and run /hooks once to trust Rerail’s hooks.");
+    expect(io.text()).toContain("Trust Rerail’s hooks once, or Codex runs none of them:");
     expect(workspaceStartState(setup.repo, setup.databasePath)).toBe("started");
   });
 
@@ -351,6 +375,20 @@ describe("set-up in the coding agent's lane", { timeout: SETUP_TIMEOUT_MS }, () 
     expect(environment.connections).toEqual([{ agents: ["claude-code", "cursor"], repoRoot: undefined }]);
     expect(existsSync(setup.databasePath)).toBe(false);
     expect(existsSync(join(plain, ".rerail"))).toBe(false);
+  });
+
+  it("names the repo Rerail is on in already when skipping where there is no repo", async () => {
+    const setup = await fixture();
+    const environment = fakeSetupEnvironment();
+    await runSetup(agentIo(), request(setup, environment, { answer: "start", repo: setup.repo, packs: TYPESCRIPT }));
+    expect(workspaceStartState(setup.repo, setup.databasePath)).toBe("started");
+    const plain = join(setup.root, "downloads");
+    mkdirSync(plain);
+
+    const skipped = agentIo();
+    expect(await runSetup(skipped, request(setup, environment, { cwd: plain, answer: "skip" }))).toEqual({ status: "skipped" });
+    expect(skipped.text()).toContain("Rerail is installed · on in acme-api");
+    expect(skipped.text()).not.toContain("not on in any repo");
   });
 
   it("asks which project again for a relayed pick-myself answer where there is no repo, connecting nothing", async () => {

@@ -1,1 +1,0 @@
-Checks that start at the same moment on a project Rerail has not checked before, such as two sessions beginning together, no longer fail with `a write queued behind the run failed`, which could go on until the daemon restarted.

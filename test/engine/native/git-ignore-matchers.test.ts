@@ -7,6 +7,7 @@ import { GitIgnoreMatchers, type GitIgnoreOpener } from "../../../src/engine/nat
 import { nativeGitAccess } from "../../../src/engine/native/git-access.js";
 import type { NativeGitIgnoreMatcher } from "../../../src/engine/native/native.js";
 import { removeFolder } from "../../support/platform/remove-folder.js";
+import { stubUserHome } from "../../support/user-home.js";
 
 const folders: string[] = [];
 afterEach(async () => {
@@ -35,7 +36,7 @@ async function checkout() {
   git(main, "worktree", "add", "--quiet", "--detach", join(root, "linked"));
   const home = join(root, "home");
   await mkdir(join(home, "config", "git"), { recursive: true });
-  vi.stubEnv("HOME", home);
+  stubUserHome(home);
   vi.stubEnv("XDG_CONFIG_HOME", join(home, "config"));
   // Git and the engine both read the global configuration from here, whatever the host sets up for its own runs.
   vi.stubEnv("GIT_CONFIG_GLOBAL", join(home, ".gitconfig"));

@@ -1,0 +1,14 @@
+{
+  "caught": [
+    {
+      "path": "native/crates/delta_exec/src/files.rs",
+      "content": "fn house(b: &[u8]) -> BlobId {\n    BlobId::of(b)\n}\n"
+    }
+  ],
+  "passed": [
+    {
+      "path": "native/crates/delta_exec/src/files.rs",
+      "content": "fn words(id: BlobId) -> [u64; 4] {\n    id.words()\n}\n"
+    }
+  ]
+}

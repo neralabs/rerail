@@ -3,5 +3,9 @@ Copyright 2026 Nera Software Inc.
 
 This product is licensed under the Apache License, Version 2.0 (see LICENSE).
 
-Its rules are ports of rules from Ruff (MIT) and Bandit (Apache-2.0). Their licences and the record of every file
-copied from them are in licenses/ruff/ and licenses/bandit/.
+Its Ruff and Bandit rules are ports of rules from Ruff (MIT) and Bandit (Apache-2.0). Their licences and the record of
+every file copied from them are in licenses/ruff/ and licenses/bandit/.
+
+Its Python practice and Python security rules are Rerail's own, written for Rerail from the Python documentation,
+OWASP, the frameworks' security docs and CPython core developers' review advice; no other tool's code or data is copied
+into them.

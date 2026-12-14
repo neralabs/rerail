@@ -1,4 +1,5 @@
 .policy "eslint-no-obj-calls" revision 4
+.engine "0.3.0"
 .description "Don't call or construct Math, JSON, Reflect, Atomics, Intl or Temporal in JavaScript, directly or through an alias; these globals are namespaces, not functions."
 .language typescript
 .mode steer

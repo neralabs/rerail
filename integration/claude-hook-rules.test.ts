@@ -29,7 +29,7 @@ import { text } from "node:stream/consumers";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { ENTRY_POINTS } from "../src/engine/index.js";
+import { type AuditRecord, defaultRerailDatabasePath, ENTRY_POINTS, SqliteAuditReader } from "../src/engine/index.js";
 import { DAEMON_STATE_FILE } from "../src/runtime/index.js";
 import { removeFolder } from "../test/support/platform/remove-folder.js";
 import { setUpTestRepository } from "../test/support/repository-rules.js";
@@ -198,10 +198,9 @@ function answersFrom(session: Session, first: HookAnswer, stop: HookAnswer): Hoo
   return answers.slice(from, to + 1).filter(kept => kept.agent === answers[from]!.agent).map(kept => kept.answer);
 }
 
-/** A Write of `file` with a function that breaks the rule: PreToolUse, the write, PostToolUse; the PostToolUse answer. */
-async function writeTooComplex(session: Session, file: string, agent?: string): Promise<HookAnswer> {
+/** A Write of `file` with `content`: PreToolUse, the write, PostToolUse; the PostToolUse answer. */
+async function writePyFile(session: Session, file: string, content: string, agent?: string): Promise<HookAnswer> {
   const name = basename(file, ".py");
-  const content = tooComplex(name);
   const subagent = agent === undefined ? {} : { agent_id: agent, agent_type: "general-purpose" };
   const tool = { tool_name: "Write", tool_use_id: `toolu_${name}`, tool_input: { file_path: file, content }, ...subagent };
   const common = { session_id: session.id, cwd: session.projectDir, ...tool };
@@ -212,16 +211,45 @@ async function writeTooComplex(session: Session, file: string, agent?: string): 
   return await sessionHook(session, { ...common, hook_event_name: "PostToolUse", tool_response: { type: "create", filePath: file, content } });
 }
 
+/** A Write of `file` with a function that breaks the rule: PreToolUse, the write, PostToolUse; the PostToolUse answer. */
+async function writeTooComplex(session: Session, file: string, agent?: string): Promise<HookAnswer> {
+  return await writePyFile(session, file, tooComplex(basename(file, ".py")), agent);
+}
+
+/**
+ * Waits for the checkout's `.rerail` session to have finished its first run of `RULE` (same pattern as
+ * `integration/rerail-pack-rules.test.ts`'s `awaitRerailWarm`): a clean Python file written at `relPath` (POSIX
+ * relative to `session.projectDir`) is audited once the cold run completes, avoiding false misses when a cold run
+ * exceeds the 5s `OPEN_WAIT_MS` / `RULES_CHANGED_WAIT_MS` cap on a loaded runner.
+ */
+async function awaitRerailWarm(session: Session, relPath: string): Promise<void> {
+  const answer = await writePyFile(session, join(session.projectDir, ...relPath.split("/")), "x = 1\n");
+  expect(answer.stderr).toBe("");
+  await vi.waitFor(() => {
+    const reader = new SqliteAuditReader(defaultRerailDatabasePath());
+    let found: AuditRecord | undefined;
+    try {
+      found = reader.list({ limit: 200 }).audits.find(
+        audit => audit.sessionId === session.id && audit.status !== "running" && audit.paths.includes(relPath)
+          && audit.ruleProvenance.some(entry => entry.ruleId === RULE),
+      );
+    } finally {
+      reader.close();
+    }
+    expect(found).toBeDefined();
+  }, { timeout: 90_000, interval: 250 });
+}
+
 async function startSession(session: Session): Promise<void> {
   const common = { session_id: session.id, cwd: session.projectDir };
   const start = await sessionHook(session, { ...common, hook_event_name: "SessionStart", source: "startup" });
   // The session-start note counts the rules on: the session's rules are available.
   expect(contextOf(start)).toMatch(/Rerail is on in this repo: \d+ rules? (?:is|are) on\./u);
   await sessionHook(session, { ...common, hook_event_name: "UserPromptSubmit", prompt_id: "prompt-1", prompt: "Add the classifiers." });
-  // A session's first start answers its tool calls without code rules while they open (the first index of the
-  // checkout, its rules compiled), and the first pass after checks what was edited meanwhile; only an edit made once
-  // they run is steered at its own result. So each session waits for them, through Read calls that edit nothing, sent
-  // to the daemon itself so a slow engine in front of it does not hold the wait.
+  // A session's first edit waits for its code rules to open (the first index of the checkout, its rules compiled) up
+  // to `RULES_OPEN_WAIT_MS`, and the slow engine in front of the daemon holds each event 4 s more. So each session
+  // waits for them first, through Read calls that edit nothing and do not wait, sent to the daemon itself so the slow
+  // engine does not hold the wait.
   await awaitCodeRulesOpenThrough(session.id, async probe => {
     const read = { ...common, tool_name: "Read", tool_use_id: `toolu_open_probe_${probe}`, tool_input: { file_path: join(session.projectDir, "pyproject.toml") } };
     await sessionHook(session, { ...read, hook_event_name: "PreToolUse" }, {});
@@ -404,6 +432,17 @@ async function expectRulesFired(session: Session, files: readonly string[]): Pro
   expect(new Set(logged)).toEqual(new Set(files.map(file => basename(file))));
 }
 
+/** Each audit in the daemon's database that found the rule broken in `file`: the session it is of, and its mode. */
+function auditsOf(file: string): unknown[] {
+  const database = new Database(join(process.env.RERAIL_HOME!, "rerail.sqlite"), { readonly: true });
+  try {
+    return database.prepare(`SELECT audit.session_id AS session, audit.mode AS mode FROM audits audit, json_each(audit.violations_json) violation
+      WHERE json_extract(violation.value, '$.ruleId') = ? AND json_extract(violation.value, '$.path') LIKE ?`).all(RULE, `%${basename(file)}`);
+  } finally {
+    database.close();
+  }
+}
+
 beforeAll(async () => {
   root = await realpath(await mkdtemp(join(tmpdir(), "rerail-claude-rules-")));
   repo = join(root, "app");
@@ -430,6 +469,7 @@ describe("the Claude Code hook against a daemon of this build", () => {
     const session: Session = { id: "rules-fire-session", projectDir: repo };
     const files = [join(repo, "src", "app", "main_edit.py"), join(repo, "src", "app", "subagent_edit.py"), join(worktree, "src", "app", "worktree_edit.py")];
     await startSession(session);
+    await awaitRerailWarm(session, "src/app/warm_probe.py");
     const edits = [await writeTooComplex(session, files[0]!), await writeTooComplex(session, files[1]!, "agent-1")];
     await endSubagent(session, "agent-1");
     edits.push(await writeTooComplex(session, files[2]!));
@@ -520,15 +560,8 @@ describe("the Claude Code hook against a daemon of this build", () => {
     // Once the walks have settled: the writer's history holds what it wrote there, the reader's nothing of either, and
     // the write aimed there from the main checkout is the repository's, recorded once.
     await delay(6_000);
-    const database = new Database(join(process.env.RERAIL_HOME!, "rerail.sqlite"), { readonly: true });
-    try {
-      const recorded = (file: string) => database.prepare(`SELECT audit.session_id AS session, audit.mode AS mode FROM audits audit, json_each(audit.violations_json) violation
-        WHERE json_extract(violation.value, '$.ruleId') = ? AND json_extract(violation.value, '$.path') LIKE ?`).all(RULE, `%${basename(file)}`);
-      expect(recorded(ranThere)).toEqual([expect.objectContaining({ session: writer.id, mode: "steer" })]);
-      expect(recorded(aimedThere)).toEqual([{ session: null, mode: "log" }]);
-    } finally {
-      database.close();
-    }
+    expect(auditsOf(ranThere)).toEqual([expect.objectContaining({ session: writer.id, mode: "steer" })]);
+    expect(auditsOf(aimedThere)).toEqual([{ session: null, mode: "log" }]);
   }, 180_000);
 
   // Two sessions in one checkout whose calls overlap (#1028): the Write names its file, so the session whose command
@@ -548,14 +581,7 @@ describe("the Claude Code hook against a daemon of this build", () => {
     // A slow check's steer rides a later answer of the writer, up to its Stop's (#1336).
     expectSteeredByStop(writer, [written, await endTurn(writer)], [file]);
     expect(told.join("\n")).not.toContain(`[${RULE}]`);
-    const database = new Database(join(process.env.RERAIL_HOME!, "rerail.sqlite"), { readonly: true });
-    try {
-      const recorded = database.prepare(`SELECT audit.session_id AS session, audit.mode AS mode FROM audits audit, json_each(audit.violations_json) violation
-        WHERE json_extract(violation.value, '$.ruleId') = ? AND json_extract(violation.value, '$.path') LIKE ?`).all(RULE, "%named_write.py");
-      expect(recorded).toEqual([expect.objectContaining({ session: writer.id, mode: "steer" })]);
-    } finally {
-      database.close();
-    }
+    expect(auditsOf(file)).toEqual([expect.objectContaining({ session: writer.id, mode: "steer" })]);
   }, 120_000);
 
   // The walk of the other worktrees runs behind the turn's end, which does not wait for it: the last write of a turn
@@ -570,7 +596,10 @@ describe("the Claude Code hook against a daemon of this build", () => {
     await writeFile(file, tooComplex("last_write"));
     told.push(contextOf(await hook({ ...write, hook_event_name: "PostToolUse", tool_response: { stdout: "", stderr: "" } }, repo)));
     told.push(contextOf(await endTurn(writer)));
-    await delay(6_000);
+    // The walk that reads the write starts once the walk before it is `WORKTREE_WALK_GAP_MS` (5 s) past, and its read and
+    // check of the write take seconds more on a slow runner. The steer is queued as that check's audit is recorded, so
+    // the next turn comes once it is.
+    await vi.waitFor(() => expect(auditsOf(file)).toEqual([expect.objectContaining({ session: writer.id, mode: "steer" })]), { timeout: 60_000, interval: 250 });
     await hook({ session_id: writer.id, cwd: worktree, hook_event_name: "UserPromptSubmit", prompt_id: "prompt-2", prompt: "Next." }, repo);
     const next = { session_id: writer.id, cwd: worktree, tool_name: "Bash", tool_use_id: "toolu_last_2", tool_input: { command: "ls" } };
     told.push(contextOf(await hook({ ...next, hook_event_name: "PreToolUse" }, repo)));
@@ -610,6 +639,7 @@ describe("the Claude Code hook against a daemon of this build", () => {
       const { app, replace } = await twoClones("replaced-by-none", { packs: ["complexity"] }, {});
       const session: Session = { id: "replaced-by-none-session", projectDir: app };
       await startSession(session);
+      await awaitRerailWarm(session, "src/a/warm_probe.py");
       const before = join(app, "src", "a", "before_replace.py");
       expectSteeredByStop(session, [await writeTooComplex(session, before), await endTurn(session)], [before]);
 
@@ -626,6 +656,7 @@ describe("the Claude Code hook against a daemon of this build", () => {
 
       await replace();
       await nextPrompt(session, "prompt-2");
+      await awaitRerailWarm(session, "src/b/warm_probe.py");
       const after = join(app, "src", "b", "after_replace.py");
       expectSteeredByStop(session, [await writeTooComplex(session, after), await endTurn(session, "prompt-2")], [after]);
     }, 120_000);

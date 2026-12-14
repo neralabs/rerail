@@ -2,8 +2,9 @@ import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Database from "better-sqlite3";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { SqliteAuditReader, SqliteAuditStore } from "../../../src/engine/audit/audit-store.js";
+import { requireRecordWritesMade } from "../../../src/engine/storage/record-writes.js";
 import { removeFolder } from "../../support/platform/remove-folder.js";
 
 const temporaryDirectories: string[] = [];
@@ -161,12 +162,17 @@ describe("SQLite audit persistence", () => {
     const store = new SqliteAuditStore(path);
     store.finish(store.start(input), { status: "completed" });
     const writer = new Database(path);
+    const statementProto = Object.getPrototypeOf(writer.prepare("SELECT 1")) as Database.Statement;
+    const runSpy = vi.spyOn(statementProto, "run");
     try {
       writer.exec("BEGIN IMMEDIATE");
-      const asked = performance.now();
       store.interrupt("session-a");
-      expect(performance.now() - asked).toBeLessThan(1_000);
+      expect(writer.inTransaction).toBe(true);
+      // No write lock was attempted and no write was queued behind the held lock.
+      expect(runSpy).not.toHaveBeenCalled();
+      expect(() => requireRecordWritesMade(path)).not.toThrow();
     } finally {
+      runSpy.mockRestore();
       if (writer.inTransaction) writer.exec("ROLLBACK");
       writer.close();
       store.close();
@@ -279,6 +285,26 @@ describe("SQLite audit persistence", () => {
         [workspaceRoot, audit?.failureCount, audit?.unlistedFailureCount])).toEqual([["/listed", 3, 0], ["/many", 31, 30]]);
     }
     separate.close();
+    store.close();
+  });
+
+  it("gives the session's latest audit's one failure, and counts the .rerail rules a budget kept from the checkout apart", async () => {
+    const path = await temporaryDatabase();
+    const store = new SqliteAuditStore(path);
+    const one = store.start({ ...input, sessionId: "one" });
+    store.finish(one, { status: "failed", failures: [{ clauseId: "source", code: "source-incomplete", message: "Source exceeds 1000000 byte policy limit", path: "web/openapi.json", stage: "read" }] });
+    expect(store.latestSummary("one")).toMatchObject({ failureCount: 1, onlyFailure: { path: "web/openapi.json", message: "Source exceeds 1000000 byte policy limit" } });
+    // One failure the list leaves out names nothing the summary can read.
+    const unlisted = store.start({ ...input, sessionId: "unlisted" });
+    store.finish(unlisted, { status: "failed", failures: [], unlistedFailureCount: 1 });
+    expect(store.latestSummary("unlisted")).toMatchObject({ failureCount: 1, onlyFailure: null });
+    const gaps = store.start({ ...input, sessionId: "gaps" });
+    const outOfTime = (ruleId: string) => ({ ruleId, clauseId: "run", code: "budget-exceeded" as const, message: "The .rerail run was stopped", stage: "evaluate" as const });
+    store.finish(gaps, {
+      status: "completed",
+      failures: [outOfTime("a"), outOfTime("b"), { ruleId: "c", clauseId: "Found", code: "budget-exceeded", message: "out of work", path: "a.ts", stage: "evaluate" }],
+    });
+    expect(store.latestSummary("gaps")).toMatchObject({ gapCount: 3, outOfWorkRuleCount: 3, outOfBudgetRuleCount: 2, onlyFailure: null });
     store.close();
   });
 });

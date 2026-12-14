@@ -1,4 +1,5 @@
 .policy "rerail-table-probes-in-storage" revision 2
+.engine "0.3.0"
 .description "Keep checks for whether a table or column exists in Rerail's database inside the storage layer; one place then decides what a read-only open can read."
 .language typescript
 .mode log

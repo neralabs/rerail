@@ -10,6 +10,7 @@ import { temporaryDirectories, testEmbedder } from "../support/hook-events.js";
 import { startTestRepository } from "../support/started-repository.js";
 import { resolveSessionPaths } from "../../src/runtime/session-paths.js";
 import { backupPrivilegeSwitch } from "../support/platform/backup-privileges.js";
+import { watchFileCalls } from "../support/platform/durable-writes.js";
 import { NO_POSIX_MODES, POSIX_MODES } from "../support/platform/file-mode.js";
 import { symlinkOrSkip } from "../support/platform/links.js";
 
@@ -36,33 +37,23 @@ vi.mock("../../src/engine/storage/private-files.js", async () => {
   };
 });
 
-/**
- * The paths a rename onto is refused, as Windows refuses one another program holds open for the whole retry: EPERM, in
- * the error that names the program to close.
- */
-const refusedRenames = vi.hoisted(() => new Set<string>());
-vi.mock("../../src/engine/file-replace.js", async () => {
-  const actual = await vi.importActual<typeof import("../../src/engine/file-replace.js")>("../../src/engine/file-replace.js");
-  return {
-    ...actual,
-    renameWithRetry: async (from: string, to: string, options?: Parameters<typeof actual.renameWithRetry>[2]) => {
-      if (!refusedRenames.has(to)) return await actual.renameWithRetry(from, to, options);
-      throw Object.assign(new Error(`EPERM: Windows refused for 2 s to rename ${from} to ${to}, as another program held one of them open.`), { code: "EPERM" });
-    },
-  };
-});
-
 /** The paths whose lstat names another account as their owner, as it does a file that account wrote. */
 const foreignOwned = vi.hoisted(() => new Set<string>());
-vi.mock("node:fs/promises", async importOriginal => {
-  const actual = await importOriginal<typeof FsPromises>();
-  return {
-    ...actual,
-    lstat: async (path: Parameters<typeof actual.lstat>[0], options?: Parameters<typeof actual.lstat>[1]) => {
-      const stats = await actual.lstat(path, options);
+vi.mock("node:fs", async original => {
+  const { observingFs } = await import("../support/platform/durable-writes.js");
+  return observingFs(await original<typeof import("node:fs")>());
+});
+vi.mock("node:fs/promises", async original => {
+  const { observingPromises } = await import("../support/platform/durable-writes.js");
+  const fs = observingPromises(await original<typeof FsPromises>());
+  const calls = {
+    ...fs,
+    lstat: async (path: Parameters<typeof fs.lstat>[0], options?: Parameters<typeof fs.lstat>[1]) => {
+      const stats = await fs.lstat(path, options);
       return foreignOwned.has(String(path)) ? Object.assign(stats, { uid: Number(stats.uid) + 1 }) : stats;
     },
   };
+  return { ...calls, default: calls };
 });
 
 /** A Git checkout with no ignores of its own, and the session storage root where hooks put it by default. */
@@ -215,13 +206,14 @@ describe("session records in a checkout", () => {
     const gitignore = join(storageRoot, ".gitignore");
     await mkdir(storageRoot, { recursive: true });
     await writeFile(gitignore, "!*\n");
-    refusedRenames.add(gitignore);
-    try {
-      await expect(openOneSession(checkout, storageRoot, databasePath)).rejects.toThrow("EPERM: Windows refused");
-    } finally {
-      refusedRenames.delete(gitignore);
-    }
+    watchFileCalls(storageRoot, call => {
+      if (call.kind !== "publish" || call.path !== gitignore) return;
+      throw Object.assign(new Error(`EPERM: operation not permitted, rename '${call.from}' -> '${gitignore}'`), { code: "EPERM" });
+    });
+
+    await expect(openOneSession(checkout, storageRoot, databasePath)).rejects.toMatchObject({ code: "EPERM" });
     expect(await readFile(gitignore, "utf8")).toBe("!*\n");
+    expect(await readdir(storageRoot)).toEqual([".gitignore"]);
   });
 
   it("write the .gitignore readable by every account whose Git reads it, whatever the umask", async ({ skip }) => {

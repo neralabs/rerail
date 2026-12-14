@@ -32,15 +32,19 @@ export default defineConfig({
     // must never spawn a real daemon into ~/.rerail. Subprocess tests inherit this through process.env.
     // RERAIL_DEVICE_SECRET_STORE keeps activation tests, and every CLI they spawn, out of the system keychain.
     // RERAIL_MODIFY_PATH keeps set-up out of the shell startup files and the Windows user Path.
-    // RERAIL_EXPERIMENTAL_TRAY_ICON keeps every daemon a test starts from putting an icon up, whatever the developer's
-    // shell exported.
-    env: { RERAIL_AUTOSTART: "0", RERAIL_DEVICE_SECRET_STORE: "file", RERAIL_MODIFY_PATH: "0", RERAIL_EXPERIMENTAL_TRAY_ICON: "0" },
+    // RERAIL_TRAY keeps every daemon a test starts from putting an icon up, whatever the developer's shell exported.
+    env: { RERAIL_AUTOSTART: "0", RERAIL_DEVICE_SECRET_STORE: "file", RERAIL_MODIFY_PATH: "0", RERAIL_TRAY: "0" },
     // Points the temp folder at one folder per run, which the run removes when it ends and the next run removes if a
-    // kill ended this one first, so no test's temporary folder outlives the run. Then, in CI, reads every shipped
-    // pack's `.rerail` rules once into that folder's image store, so no test pays a pack's cold read in its own time
-    // limit on a slow runner (test/engine/support/warm-pack-descriptions.ts); in that order, since the second needs the
-    // first's folder. A local run, often of one file, reads a pack only when a test asks for it.
-    globalSetup: ["./test/support/temporary/run-folder.ts", ...(process.env.CI ? ["./test/engine/support/warm-pack-descriptions.ts"] : [])],
+    // kill ended this one first, so no test's temporary folder outlives the run. On Windows, the stores' cleanup too.
+    // Then, in CI, reads every shipped pack's `.rerail` rules once into that folder's image store, so no test pays a
+    // pack's cold read in its own time limit on a slow runner (test/engine/support/warm-pack-descriptions.ts); in that
+    // order, since the second needs the first's folder. A local run, often of one file, reads a pack only when a test
+    // asks for it.
+    globalSetup: [
+      "./test/support/temporary/run-folder.ts",
+      ...(process.platform === "win32" ? ["./test/support/temporary/windows-store-cleanup.ts"] : []),
+      ...(process.env.CI ? ["./test/engine/support/warm-pack-descriptions.ts"] : []),
+    ],
     // The setup file mutates process.env to give every test file its own catalog home. Forked
     // workers prevent that environment from racing with concurrently executing test files.
     pool: "forks",
@@ -52,11 +56,11 @@ export default defineConfig({
     // every run starts the longest files first.
     sequence: { sequencer: TimeBalancedSequencer },
     // Not vitest suites: upstream tools' copied tests are fixture data for the expected findings, real-code samples
-    // extracted under .rerail/ include upstream projects' test files, ensure-sqlite's, the SQL profiling and the
-    // transducer design's tests run under `node --test` (`npm run test:scripts`, `npm run test:profiling`), and nested
-    // worktrees under .worktrees/ are other checkouts with their own builds. `npm test` scans with `--dir test`, against
-    // which a pattern that starts with `test/` matches nothing: each pattern here starts with `**/` or a folder outside
-    // test/.
+    // extracted under .rerail/ include upstream projects' test files, ensure-sqlite's, the journeys' pass record's,
+    // the transducer design's and the SQL profiling tests run under `node --test` (`npm run test:scripts`,
+    // `npm run test:profiling`), and nested worktrees under .worktrees/ are other checkouts with their own builds.
+    // `npm test` scans with `--dir test`, against which a pattern that starts with `test/` matches nothing: each pattern
+    // here starts with `**/` or a folder outside test/.
     exclude: [
       "**/node_modules/**",
       "**/dist/**",
@@ -65,12 +69,15 @@ export default defineConfig({
       "packs/*/upstream/**",
       "packs/*/candidates/**",
       "**/scripts/ensure-sqlite.test.mjs",
+      "**/scripts/journeys-record.test.mjs",
       "**/scripts/sql-profile.test.mjs",
       "**/scripts/sql-profile/**",
       "**/scripts/sql-execution-budget.test.mjs",
-      ".worktrees/**",
-      "**/docs/transducer-design.test.mjs",
       ...(process.env.RERAIL_RELATIONAL_TESTS === "1" ? [] : psAddonExclusions),
+      ".worktrees/**",
+      // The release journeys run through vitest.journeys.config.ts; their unit tests (`*.test.ts`) stay collected.
+      "journeys/**/*.journey.ts",
+      "**/docs/transducer-design.test.mjs",
     ],
   },
 });

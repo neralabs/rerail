@@ -19,7 +19,7 @@ const packSchema = z.looseObject({
  * A test's time for runs of a pack rule: each run starts the runner's child, which reads core's library with no kept
  * store; on a loaded machine at two threads that takes seconds, past vitest's default.
  */
-export const PACK_RULE_TIMEOUT = 120_000;
+export const PACK_RULE_TIMEOUT = process.platform === "win32" ? 300_000 : 120_000;
 
 /** A file of the checkout a rule runs over: its checkout-relative path and its text. */
 export interface CheckoutFile {
@@ -148,8 +148,8 @@ async function caseCaught(pack: string, ruleId: string, entry: DraftedCase): Pro
   return findings.length > 0;
 }
 
-/** How many cases run at once: each is a run in a child process of its own. */
-const CASE_RUNS_AT_ONCE = 4;
+/** How many cases run at once: each is a run in a child process of its own (capped on Windows to stay under commit limits). */
+const CASE_RUNS_AT_ONCE = process.platform === "win32" ? 2 : 4;
 
 /**
  * Rule `ruleId` of pack `pack` on the cases it was drafted with (`cases`, a draft's `cases` as `rerail rules test`

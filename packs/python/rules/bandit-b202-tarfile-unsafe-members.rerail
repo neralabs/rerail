@@ -1,4 +1,5 @@
 .policy "bandit-b202-tarfile-unsafe-members" revision 3
+.engine "0.3.0"
 .description "Validate members before calling extractall() on an archive from tarfile.open; crafted entries can write files outside the target directory."
 .language python
 .mode steer
@@ -24,7 +25,7 @@ B202(c) :- call_leaf(c, x), contains("extractall", x), docof(c, d), tarfile_impo
 // tarfile_imported(d, k): document d's first `import tarfile` (security's import_entry "tarfile", which `from . import
 // tarfile` also gives) is at visit index k, in Bandit's walk order; a call after it sees `tarfile` in Bandit's
 // `imports` (its is_module_imported_exact).
-.decl tarfile_imported(d: number, k: number)
+.decl tarfile_imported(d: doc, k: number)
 tarfile_imported(d, k) :- import_entry(i, "tarfile"), docof(i, d),
     k = min j : { import_entry(i2, "tarfile"), docof(i2, d), visit_index(i2, j) }.
 

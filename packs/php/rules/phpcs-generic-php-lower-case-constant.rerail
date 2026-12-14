@@ -1,4 +1,5 @@
 .policy "phpcs-generic-php-lower-case-constant" revision 2
+.engine "0.3.0"
 .description "Write true, false and null in lowercase in PHP, including their fully qualified forms."
 .language php
 .mode steer

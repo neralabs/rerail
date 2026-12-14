@@ -42,3 +42,21 @@ npm run --silent check:reference
 # The engine's `test-hooks` feature carries what its dev-dependencies turn on, so the CLI and the tests build
 # their dependencies once (native/Cargo.toml).
 python3 scripts/check/check_dev_features.py
+# The crate split's graph (docs/final-shape/proposals/crate-split/incremental-plan.md, §5): no dependency up the
+# order in tools/cratify/crate-order.tsv, no core crate on a provider, no new install hook outside the registry.
+python3 scripts/check/check_crate_dag.py
+# No process-global state (decision 0442): a commit that adds a static the list does not hold is refused.
+python3 scripts/check/check_no_global_state.py
+# A job pool per machine (decision 0442): parallel work outside the machine's pool reaches rayon's global one.
+python3 scripts/check/check_machine_pool.py
+# Nor kept beside its block in a thread's or the process's map (decision 0478, R7): a commit that adds one is refused.
+python3 scripts/check/check_no_relation_maps.py
+# Node ids' encodings are defined once (rerail_blocks::located, plan "Chunk node numbers"): a shift by 32 written by
+# hand in a crate that handles ids is refused unless marked as bits that are no id.
+python3 scripts/check/check_node_ids.py
+# Cross-check changed crates containing `#[cfg(windows)]` code against `x86_64-pc-windows-msvc` locally so Windows
+# compile errors never wait for a 20-minute CI runner.
+node scripts/check/check-windows-rust.mjs --changed
+# No address written where a device reads it (decision 0740, step 7): a rule of the engine's own, run by the engine
+# built in this checkout (`$root`), on a commit that changes the engine's Rust.
+python3 scripts/check/check_device_addresses.py --root "$root"

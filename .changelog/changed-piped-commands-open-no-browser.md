@@ -1,1 +1,0 @@
-`rerail manage` and `rerail daemon start --open` no longer open a browser when their output is piped, as a coding agent's shell runs them; run them in a terminal. On macOS and Linux, Rerail no longer takes the browser opener from a repository's own `PATH` entries.

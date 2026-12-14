@@ -1,4 +1,5 @@
 .policy "ruff-f509-percent-format-unsupported-format-character" revision 2
+.engine "0.3.0"
 .description "Use only valid conversion characters in Python %-format strings; an unsupported one raises ValueError at runtime."
 .language python
 .mode steer

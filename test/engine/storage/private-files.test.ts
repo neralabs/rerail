@@ -1,12 +1,13 @@
 import { spawnSync } from "node:child_process";
-import { chmodSync } from "node:fs";
+import { chmodSync, readdirSync } from "node:fs";
 import { chmod, lstat, mkdir, mkdtemp, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import Database from "better-sqlite3";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { openRerailDatabase } from "../../../src/engine/storage/database.js";
 import { makeLedgerFolder } from "../../../src/engine/storage/ledger-paths.js";
+import { RERAIL_MIGRATIONS, type Migration } from "../../../src/engine/storage/migrations.js";
 import { keepFilesPrivate, keepFolderPrivate, makeRerailHome, openToOthers } from "../../../src/engine/storage/private-files.js";
 import { removeFolder } from "../../support/platform/remove-folder.js";
 
@@ -17,6 +18,7 @@ const temporaryDirectories: string[] = [];
 
 afterEach(async () => {
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
   vi.mocked(chmodSync).mockReset();
   await Promise.all(temporaryDirectories.splice(0).map(path => removeFolder(path)));
 });
@@ -29,6 +31,20 @@ async function temporaryDirectory(): Promise<string> {
 
 async function mode(path: string): Promise<number> {
   return (await lstat(path)).mode & 0o777;
+}
+
+/** `folder` as a person makes it by hand: it and its `created-rules/` `0755`, with a `daemon.json` `0644`. */
+async function madeWithMkdir(folder: string): Promise<string> {
+  await mkdir(join(folder, "created-rules"), { recursive: true });
+  for (const made of [folder, join(folder, "created-rules")]) await chmod(made, 0o755);
+  await writeFile(join(folder, "daemon.json"), "{}");
+  await chmod(join(folder, "daemon.json"), 0o644);
+  return folder;
+}
+
+/** The modes of `folder`, its `created-rules/`, its `daemon.json` and its `rerail.sqlite`. */
+async function modesIn(folder: string): Promise<number[]> {
+  return await Promise.all([folder, ...["created-rules", "daemon.json", "rerail.sqlite"].map(name => join(folder, name))].map(mode));
 }
 
 describe.skipIf(process.platform === "win32")("what Rerail keeps private", () => {
@@ -44,6 +60,14 @@ describe.skipIf(process.platform === "win32")("what Rerail keeps private", () =>
     await chmod(join(home, "untaken-events"), 0o755);
     makeRerailHome(home);
     expect(await mode(join(home, "untaken-events"))).toBe(0o700);
+  });
+
+  it("is the folder of the rules created by you written in .rerail, kept private as the home is made", async () => {
+    const home = join(await temporaryDirectory(), "home");
+    await mkdir(join(home, "created-rules"), { recursive: true });
+    await chmod(join(home, "created-rules"), 0o755);
+    makeRerailHome(home);
+    expect(await mode(join(home, "created-rules"))).toBe(0o700);
   });
 
   it("is a folder kept private on every call, made or not, since a chmod starts no program", async () => {
@@ -147,6 +171,92 @@ describe.skipIf(process.platform === "win32")("what Rerail keeps private", () =>
     openRerailDatabase(path).$client.close();
     expect(await mode(path)).toBe(0o600);
     expect(await mode(`${path}.pre-update`)).toBe(0o600);
+  });
+
+  it("is a Rerail home a person made with mkdir, with the private files in it, once a writer opens its database there", async () => {
+    const home = await madeWithMkdir(join(await temporaryDirectory(), "home"));
+    vi.stubEnv("RERAIL_HOME", home);
+
+    openRerailDatabase(join(home, "rerail.sqlite")).$client.close();
+
+    expect(await modesIn(home)).toEqual([0o700, 0o700, 0o600, 0o600]);
+  });
+
+  it("is not a folder --database names that the person made, which others may share, but is Rerail's own files in it", async () => {
+    const shared = await madeWithMkdir(join(await temporaryDirectory(), "team"));
+
+    openRerailDatabase(join(shared, "rerail.sqlite")).$client.close();
+
+    expect(await modesIn(shared)).toEqual([0o755, 0o700, 0o600, 0o600]);
+  });
+
+  it("is every folder a writer's open makes for a path --database names, the missing folders above it included", async () => {
+    const root = await temporaryDirectory();
+    const made = [join(root, "mnt"), join(root, "mnt", "volume"), join(root, "mnt", "volume", "team")];
+
+    openRerailDatabase(join(made[2]!, "rerail.sqlite")).$client.close();
+
+    // Only the database's folder is set 0700 again after mkdir: the folders above it keep the mode mkdir gave them.
+    expect(await Promise.all(made.map(mode))).toEqual([0o700, 0o700, 0o700]);
+  });
+
+  it("is a Rerail home made 0755 when a reader's open runs a pending schema step first, as every writer's open keeps it", async () => {
+    const home = join(await temporaryDirectory(), "home");
+    vi.stubEnv("RERAIL_HOME", home);
+    const path = join(home, "rerail.sqlite");
+    openRerailDatabase(path).$client.close();
+    await chmod(home, 0o755);
+    const pending: Migration = { id: "a-step-that-keeps-the-floor", up: () => undefined };
+
+    openRerailDatabase(path, { readonly: true, migrations: [...RERAIL_MIGRATIONS, pending] }).$client.close();
+
+    expect(await mode(home)).toBe(0o700);
+  });
+
+  it("is each folder and file an earlier build left open under created-rules/, once a writer opens the database beside it", async () => {
+    const home = await temporaryDirectory();
+    const lib = join(home, "created-rules", "sha256-rule", "lib");
+    const left = [join(home, "created-rules"), join(home, "created-rules", "sha256-rule"), lib, join(lib, "calls.rerail")];
+    await mkdir(lib, { recursive: true });
+    await writeFile(left[3]!, "");
+    for (const path of left) await chmod(path, path === left[3] ? 0o644 : 0o755);
+
+    openRerailDatabase(join(home, "rerail.sqlite")).$client.close();
+
+    expect(await Promise.all(left.map(mode))).toEqual([0o700, 0o700, 0o700, 0o600]);
+  });
+
+  it("is a folder beside the database whose name only starts with the file's, as team.sqlite-backups/, but not what it holds", async () => {
+    const shared = await temporaryDirectory();
+    const held = join(shared, "team.sqlite-backups", "monday");
+    await mkdir(held, { recursive: true });
+    await chmod(held, 0o755);
+
+    openRerailDatabase(join(shared, "team.sqlite")).$client.close();
+
+    expect(await Promise.all([dirname(held), held].map(mode))).toEqual([0o700, 0o755]);
+  });
+
+  it("is a folder under created-rules/ its owner may not list, set 0700 without failing the open", async () => {
+    const home = await temporaryDirectory();
+    const unlisted = join(home, "created-rules", "sha256-rule");
+    await mkdir(unlisted, { recursive: true });
+    await chmod(join(home, "created-rules"), 0o755);
+    await chmod(unlisted, 0o311);
+
+    openRerailDatabase(join(home, "rerail.sqlite")).$client.close();
+
+    expect(await mode(unlisted)).toBe(0o700);
+  });
+
+  it("lists the database's folder once when a writer opens it, for the file and the home's other private files alike", async () => {
+    const path = join(await temporaryDirectory(), "home", "rerail.sqlite");
+    openRerailDatabase(path).$client.close();
+    vi.mocked(readdirSync).mockClear();
+
+    openRerailDatabase(path).$client.close();
+
+    expect(vi.mocked(readdirSync).mock.calls.filter(([folder]) => folder === dirname(path))).toHaveLength(1);
   });
 
   it("keeps the locks a connection in this process holds while it tightens that database", async () => {

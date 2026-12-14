@@ -1,4 +1,5 @@
 .policy "clippy-zero-prefixed-literal" revision 3
+.engine "0.3.0"
 .description "Avoid leading zeros on Rust decimal literals; Rust doesn't read them as octal, so use an explicit octal prefix or drop the zero."
 .language rust
 .mode steer

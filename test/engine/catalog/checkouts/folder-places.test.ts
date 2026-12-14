@@ -89,7 +89,8 @@ describe("FolderPlaces with the watch's notices handed over", () => {
     const root = scratch();
     const worktree = folder(join(root, "w1"));
     const watch = new FakeWatch();
-    const places = new FolderPlaces({ watch, platform: "linux" });
+    // A platform whose watch reports a move before the next look-up (macOS keeps nothing: the next case).
+    const places = new FolderPlaces({ watch, platform: process.platform === "win32" ? "win32" : "linux" });
     expect(held(places, worktree)).toEqual(disk(worktree));
     expect([...watch.watched]).toEqual([worktree]);
 

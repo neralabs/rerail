@@ -14,6 +14,9 @@ import {
   installPackVersions,
   newerPackVersions,
   npmPackStore,
+  PACK_DISCOVERY_FETCH_TIMEOUT_MS,
+  PACK_DISCOVERY_PROBE_TIMEOUT_MS,
+  PACK_INSTALL_TIMEOUT_MS,
   packsLeftOutByCore,
   parsePackVersions,
   updatePacks,
@@ -47,17 +50,28 @@ function temporaryHome(): string {
   return home;
 }
 
-/** A fake npm that records each call's arguments and fails a call whose last spec `fail` has an error for. */
-function fakeNpm(fail: (spec: string) => string | undefined = () => undefined): { npm: NpmRunner; calls: string[][] } {
+/** A fake npm that records each call's arguments and timeout, and fails a call whose package spec `fail` has an error for. */
+function fakeNpm(fail: (spec: string, args: readonly string[]) => string | Error | undefined = () => undefined): {
+  npm: NpmRunner;
+  calls: string[][];
+  timeouts: (number | undefined)[];
+} {
   const calls: string[][] = [];
-  const npm: NpmRunner = async args => {
+  const timeouts: (number | undefined)[] = [];
+  const npm: NpmRunner = async (args, options = {}) => {
     calls.push([...args]);
-    const reason = fail(args.at(-1)!);
+    timeouts.push(options.timeoutMs);
+    const spec = args[0] === "view" ? args[1]! : args.at(-1)!;
+    const reason = fail(spec, args);
+    if (reason instanceof Error) throw reason;
     if (reason !== undefined) throw new Error(reason);
     return { stdout: "", stderr: "" };
   };
-  return { npm, calls };
+  return { npm, calls, timeouts };
 }
+
+/** The `install` calls recorded by `fakeNpm`, excluding the leading `view` reachability probe. */
+const installCallsOf = (calls: readonly string[][]): string[][] => calls.filter(args => args[0] === "install");
 
 /** Rerail's own typescript pack at `version`. */
 const typescriptAt = (version: string): PackVersion => ({ packageName: "@neralabs/rerail-pack-typescript", id: "typescript", version });
@@ -67,30 +81,35 @@ const prefixOf = (args: readonly string[]): string => args[args.indexOf("--prefi
 /** What follows `--`: the specs npm reads as packages, never as options. */
 const specsOf = (args: readonly string[]): string[] => args.slice(args.indexOf("--") + 1);
 /** Installs here are checked as the catalog checks them, compiling every rule of the TypeScript pack: slow under load. */
-const COMPILING_TIMEOUT_MS = 30_000;
+const COMPILING_TIMEOUT_MS = 180_000;
 
 describe("npmPackStore", () => {
   it("fetches each pack under the tag into a staging folder of the run's own, without running install scripts, and removes it on release", async () => {
     const home = temporaryHome();
-    const { npm, calls } = fakeNpm();
+    const { npm, calls, timeouts } = fakeNpm();
 
     const fetch = await npmPackStore(home, npm).fetch(["typescript", "complexity"], "latest");
 
     expect(fetch.problems).toEqual([]);
-    const run = dirname(prefixOf(calls[0]!));
+    expect(calls[0]![0]).toBe("view");
+    expect(calls[0]).toEqual(expect.arrayContaining(["--no-update-notifier", `--fetch-timeout=${PACK_DISCOVERY_FETCH_TIMEOUT_MS}`]));
+    expect(timeouts[0]).toBe(PACK_DISCOVERY_PROBE_TIMEOUT_MS);
+    const installs = installCallsOf(calls);
+    const run = dirname(prefixOf(installs[0]!));
     expect(dirname(run)).toBe(join(home, "packs", "staging"));
     expect(fetch.fetched).toEqual([
       { id: "typescript", directory: join(run, "typescript", "node_modules", "@neralabs", "rerail-pack-typescript") },
       { id: "complexity", directory: join(run, "complexity", "node_modules", "@neralabs", "rerail-pack-complexity") },
     ]);
     // The installs run at once, and each reaches npm after its own setup, so they may call it in either order.
-    expect(calls.map(prefixOf).sort()).toEqual([join(run, "complexity"), join(run, "typescript")]);
-    for (const args of calls) {
+    expect(installs.map(prefixOf).sort()).toEqual([join(run, "complexity"), join(run, "typescript")]);
+    for (const args of installs) {
       const id = basename(prefixOf(args));
       expect(args[0]).toBe("install");
-      expect(args).toContain("--ignore-scripts");
+      expect(args).toEqual(expect.arrayContaining(["--ignore-scripts", "--no-update-notifier", `--fetch-timeout=${PACK_DISCOVERY_FETCH_TIMEOUT_MS}`]));
       expect(specsOf(args)).toEqual([`@neralabs/rerail-pack-${id}@latest`]);
     }
+    expect(timeouts.slice(1)).toEqual([PACK_INSTALL_TIMEOUT_MS, PACK_INSTALL_TIMEOUT_MS]);
     expect(existsSync(run)).toBe(true);
     await fetch.release();
     expect(existsSync(run)).toBe(false);
@@ -99,7 +118,7 @@ describe("npmPackStore", () => {
   it("removes the run's staging folder on release while Windows holds a file in it for a moment", async () => {
     const { npm, calls } = fakeNpm();
     const fetch = await npmPackStore(temporaryHome(), npm).fetch(["typescript"], "latest");
-    const run = dirname(prefixOf(calls[0]!));
+    const run = dirname(prefixOf(installCallsOf(calls)[0]!));
     const refused = holdRemovals(vi.mocked(rm), actualRm, 2, path => path === run);
 
     await fetch.release();
@@ -115,7 +134,7 @@ describe("npmPackStore", () => {
 
     await Promise.all([store.fetch(["typescript"], "latest"), store.fetch(["typescript"], "latest")]);
 
-    expect(new Set(calls.map(prefixOf)).size).toBe(2);
+    expect(new Set(installCallsOf(calls).map(prefixOf)).size).toBe(2);
   });
 
   it("fetches a pack again under next when the tag has no version of it", async () => {
@@ -128,29 +147,74 @@ describe("npmPackStore", () => {
 
     expect(problems).toEqual([]);
     expect(fetched.map(pack => pack.id)).toEqual(["typescript"]);
-    expect(calls.map(args => args.at(-1))).toEqual(["@neralabs/rerail-pack-typescript@latest", "@neralabs/rerail-pack-typescript@next"]);
-    expect(prefixOf(calls[1]!)).toBe(prefixOf(calls[0]!));
+    const installs = installCallsOf(calls);
+    expect(installs.map(args => args.at(-1))).toEqual(["@neralabs/rerail-pack-typescript@latest", "@neralabs/rerail-pack-typescript@next"]);
+    expect(prefixOf(installs[1]!)).toBe(prefixOf(installs[0]!));
   });
 
   it("reports a pack npm cannot find as a problem of that pack and still fetches the others", async () => {
     const notFound = "npm error code E404\nnpm error 404 Not Found - GET https://registry.npmjs.org/@neralabs%2frerail-pack-gone";
     const { npm, calls } = fakeNpm(spec => spec.startsWith("@neralabs/rerail-pack-gone@") ? notFound : undefined);
 
-    const { fetched, problems } = await npmPackStore(temporaryHome(), npm).fetch(["typescript", "gone", "complexity"], "latest");
+    // Put the missing pack first to prove a 404 on the reachability probe still fetches every other pack.
+    const { fetched, problems } = await npmPackStore(temporaryHome(), npm).fetch(["gone", "typescript", "complexity"], "latest");
 
     expect(fetched.map(pack => pack.id)).toEqual(["typescript", "complexity"]);
     expect(problems).toEqual([{ packageName: "@neralabs/rerail-pack-gone", reason: "npm cannot read @neralabs/rerail-pack-gone: it is not published, or the registry or token in ~/.npmrc refuses it" }]);
     // A 404 is not a missing version under the tag, so it is not fetched again under next.
-    expect(calls.filter(args => args.at(-1)!.startsWith("@neralabs/rerail-pack-gone@"))).toHaveLength(1);
+    expect(installCallsOf(calls).filter(args => args.at(-1)!.startsWith("@neralabs/rerail-pack-gone@"))).toHaveLength(1);
   });
 
-  it("says in one line when npm cannot reach the registry", async () => {
-    const offline = "npm error code ECONNREFUSED\nnpm error syscall connect\nnpm error FetchError: request to https://registry.npmjs.org/ failed";
-    const { npm } = fakeNpm(() => offline);
+  it.each([
+    {
+      name: "connection refused",
+      failure: "npm error code ECONNREFUSED\nnpm error syscall connect\nnpm error FetchError: request to https://registry.npmjs.org/ failed",
+      expected: "could not reach the npm registry (https://registry.npmjs.org, ECONNREFUSED): nothing accepted the connection: a local proxy or registry may be down, or the registry address (`npm config get registry`) is wrong. `npm ping` checks that npm can reach the registry.",
+    },
+    {
+      name: "network timeout naming the registry",
+      failure: "npm error code FETCH_ERROR\nnpm error network timeout at: http://127.0.0.1:43210/@neralabs%2frerail-pack-typescript",
+      expected: "could not reach the npm registry (http://127.0.0.1:43210, timed out): the registry accepted the connection and never answered. This is usually a passing network problem: try again; if it keeps failing, a VPN, proxy or firewall may be cutting the connection. `npm ping` checks that npm can reach the registry.",
+    },
+    {
+      name: "child-process timeout",
+      failure: new CommandTimeoutError("npm view", PACK_DISCOVERY_PROBE_TIMEOUT_MS),
+      expected: "npm view did not finish within 35 s and was stopped",
+    },
+    {
+      name: "unauthorized registry",
+      failure: "npm error code E401\nnpm error 401 Unauthorized - GET https://registry.npmjs.org/@neralabs%2frerail-pack-typescript",
+      expected: "401 Unauthorized - GET https://registry.npmjs.org/@neralabs%2frerail-pack-typescript",
+    },
+  ])("short-circuits without spawning per-pack installs or touching staging on $name", async ({ failure, expected }) => {
+    const home = temporaryHome();
+    const { npm, calls } = fakeNpm(() => failure);
 
-    const { problems } = await npmPackStore(temporaryHome(), npm).fetch(["typescript"], "latest");
+    const { fetched, problems } = await npmPackStore(home, npm).fetch(["typescript", "complexity"], "latest");
 
-    expect(problems).toEqual([{ packageName: "@neralabs/rerail-pack-typescript", reason: "could not reach the npm registry (https://registry.npmjs.org, ECONNREFUSED): check your network, proxy, or registry in ~/.npmrc" }]);
+    expect(fetched).toEqual([]);
+    expect(problems).toEqual([
+      { packageName: "@neralabs/rerail-pack-typescript", reason: expected },
+      { packageName: "@neralabs/rerail-pack-complexity", reason: expected },
+    ]);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]![0]).toBe("view");
+    expect(existsSync(join(home, "packs", "staging"))).toBe(false);
+  });
+
+  it("reports a per-pack timeout as that pack's problem while still returning the other fetched packs", async () => {
+    const { npm } = fakeNpm((spec, args) =>
+      args[0] === "install" && spec.startsWith("@neralabs/rerail-pack-slow@")
+        ? new CommandTimeoutError("npm install", PACK_INSTALL_TIMEOUT_MS, "npm http fetch GET attempt 2 failed")
+        : undefined);
+
+    const { fetched, problems } = await npmPackStore(temporaryHome(), npm).fetch(["typescript", "slow"], "latest");
+
+    expect(fetched.map(pack => pack.id)).toEqual(["typescript"]);
+    expect(problems).toEqual([{
+      packageName: "@neralabs/rerail-pack-slow",
+      reason: "npm install did not finish within 1 min 20 s and was stopped (its last output: npm http fetch GET attempt 2 failed)",
+    }]);
   });
 
   it("removes a staging folder a run left long ago, and keeps one another run may be using", async () => {
@@ -160,7 +224,7 @@ describe("npmPackStore", () => {
     await store.fetch(["typescript"], "latest");
     await store.fetch(["typescript"], "latest");
     // Each run's folder holds one prefix per pack; neither was released.
-    const [abandoned, current] = calls.map(args => dirname(prefixOf(args)));
+    const [abandoned, current] = installCallsOf(calls).map(args => dirname(prefixOf(args)));
     const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60 * 1000);
     utimesSync(abandoned!, twoHoursAgo, twoHoursAgo);
 
@@ -362,13 +426,35 @@ describe("installPackVersions", { timeout: COMPILING_TIMEOUT_MS }, () => {
     expect(problem).toMatch(/cannot be used: .*\. Then putting back @neralabs\/rerail-pack-typescript@file:.* failed: nospc no space left on device\. `rerail packs list` shows what is installed now\.$/u);
   });
 
+  it("strips npm's trailing period so install and rollback refusals end with one period", async () => {
+    const home = temporaryHome();
+    const copies = copiesStore(home, { "0.1.1": FITS, "9.0.0": ">=9.0.0" });
+    await installPackVersions([typescriptAt("0.1.1")], copies);
+    const installFail: PackStore = {
+      ...copies,
+      install: async () => { throw new Error("npm error code ETARGET\nnpm error notarget No matching version found for @neralabs/rerail-pack-typescript@0.1.9."); },
+    };
+    expect(await installPackVersions([typescriptAt("0.1.9")], installFail))
+      .toBe("notarget No matching version found for @neralabs/rerail-pack-typescript@0.1.9. Nothing was changed.");
+
+    const rollbackFail: PackStore = {
+      ...copies,
+      async install(specs) {
+        if (specs.some(spec => spec.includes("@file:"))) throw new Error("npm error code ETARGET\nnpm error notarget No matching version found for @neralabs/rerail-pack-typescript@0.1.1.");
+        await copies.install(specs);
+      },
+    };
+    expect(await installPackVersions([typescriptAt("9.0.0")], rollbackFail))
+      .toMatch(/Then putting back @neralabs\/rerail-pack-typescript@file:.* failed: notarget No matching version found for @neralabs\/rerail-pack-typescript@0\.1\.1\. `rerail packs list` shows what is installed now\.$/u);
+  });
+
   it("says nothing was changed when npm fails and leaves the packs as they were, putting nothing back", async () => {
     const home = temporaryHome();
     const copies = copiesStore(home, { "0.1.1": FITS });
     await installPackVersions([typescriptAt("0.1.1")], copies);
     const store: PackStore = { ...copies, install: async () => { throw new Error("npm error code ENOTFOUND\nnpm error network request failed"); } };
 
-    expect(await installPackVersions([typescriptAt("0.1.2")], store)).toBe("could not reach the npm registry (ENOTFOUND): check your network, proxy, or registry in ~/.npmrc. Nothing was changed.");
+    expect(await installPackVersions([typescriptAt("0.1.2")], store)).toBe("could not reach the npm registry (ENOTFOUND): its host name did not resolve: check the registry address (`npm config get registry`) and your DNS. `npm ping` checks that npm can reach the registry. Nothing was changed.");
     expect(copies.installs).toHaveLength(1);
     expect(loadRuleCatalog(home).packs.get("typescript")?.version).toBe("0.1.1");
   });
@@ -392,11 +478,141 @@ describe("installPackVersions", { timeout: COMPILING_TIMEOUT_MS }, () => {
 });
 
 describe("addPackSpecs", { timeout: COMPILING_TIMEOUT_MS }, () => {
+  it("quotes a malformed glob ending in a dot before the next refusal", async () => {
+    const home = temporaryHome();
+    const first = thirdPartyPack(join(home, "copies"), "rerail-pack-first", "first");
+    const second = thirdPartyPack(join(home, "copies"), "rerail-pack-second", "second");
+    const manifest = join(first, "pack.json");
+    const pack = JSON.parse(readFileSync(manifest, "utf8"));
+    writeFileSync(manifest, JSON.stringify({ ...pack, match: { any: [{ files: ["**/*{foo."], label: "Bad glob" }] } }));
+    writeFileSync(join(second, "pack.json"), "{}");
+
+    const result = await addPackSpecs([first, second], linkingPackStore(home, {}));
+
+    expect(result).toEqual({ problem: expect.stringContaining('Unclosed { in glob "**/*{foo."; rerail-pack-second@1.0.0 cannot be used: pack.json:') });
+    expect(installedPackVersion("rerail-pack-first", home)).toBeNull();
+    expect(installedPackVersion("rerail-pack-second", home)).toBeNull();
+  });
+
+  it("joins a punctuated schema refusal to the next pack refusal with just a semicolon", async () => {
+    const home = temporaryHome();
+    const first = thirdPartyPack(join(home, "copies"), "rerail-pack-first", "first");
+    const second = thirdPartyPack(join(home, "copies"), "rerail-pack-second", "second");
+    writeFileSync(join(first, "rules", "first-pass-statement.json"), JSON.stringify({
+      format: "rerail.policy/v1", id: "first-pass-statement", revision: 1, mode: "steer", description: "Define an option.",
+      scope: { include: ["**/*"], exclude: [] },
+      clauses: [{ id: "d", define: { options: { a: { type: "boolean", default: false } } } }],
+    }));
+    writeFileSync(join(second, "pack.json"), "{}");
+
+    const result = await addPackSpecs([first, second], linkingPackStore(home, {}));
+
+    expect(result).toEqual({ problem: expect.stringContaining("reports nothing; rerail-pack-second@1.0.0 cannot be used: pack.json:") });
+    expect(installedPackVersion("rerail-pack-first", home)).toBeNull();
+    expect(installedPackVersion("rerail-pack-second", home)).toBeNull();
+  });
+
+  it.each(["pass-statement", "pass  statement."])("refuses duplicate clause ID %s with one period before the rollback advice", async id => {
+    const home = temporaryHome();
+    const name = "rerail-pack-demo";
+    const folder = thirdPartyPack(join(home, "copies"), name, "demo");
+    const clause = {
+      id,
+      forbid: { ast: { language: "python", rule: { kind: "pass_statement" } } },
+      violation: { anchor: "witness.span", code: "PASS", message: "Remove this pass statement." },
+    };
+    writeFileSync(join(folder, "rules", "demo-pass-statement.json"), JSON.stringify({
+      format: "rerail.policy/v1", id: "demo-pass-statement", revision: 1, mode: "steer", description: "Every pass statement.",
+      scope: { include: ["**/*"], exclude: [] }, clauses: [clause, clause],
+    }));
+
+    const result = await addPackSpecs([folder], linkingPackStore(home, {}));
+    const problem = "problem" in result ? result.problem : "";
+    const refusedId = problem.match(/\bduplicate clause id\b\s*:?\s*(["'`])([^"'`\r\n]+)\1\.\s+Nothing was changed\.$/iu)?.[2];
+    expect(refusedId, problem).toBe(id);
+    expect(installedPackVersion(name, home)).toBeNull();
+  });
+
+  it.each([
+    {
+      name: "a define-only rule",
+      clause: { id: "d", define: { options: { a: { type: "boolean", default: false } } } },
+      reason: "reports nothing",
+    },
+    {
+      name: "a clause without a violation",
+      clause: { id: "p", forbid: { ast: { language: "python", rule: { kind: "pass_statement" } } } },
+      reason: "violation is required",
+    },
+  ])("refuses $name with one period before the rollback advice", async ({ clause, reason }) => {
+    const home = temporaryHome();
+    const name = "rerail-pack-demo";
+    const folder = thirdPartyPack(join(home, "copies"), name, "demo");
+    writeFileSync(join(folder, "rules", "demo-pass-statement.json"), JSON.stringify({
+      format: "rerail.policy/v1", id: "demo-pass-statement", revision: 1, mode: "steer", description: "Every pass statement.",
+      scope: { include: ["**/*"], exclude: [] }, clauses: [clause],
+    }));
+
+    const result = await addPackSpecs([folder], linkingPackStore(home, {}));
+    const problem = "problem" in result ? result.problem : "";
+    expect(problem.replace(/\s+/gu, " ")).toContain(`${reason}. Nothing was changed.`);
+    expect(installedPackVersion(name, home)).toBeNull();
+  });
+
+  it.each([
+    {
+      name: "a mismatched rule ID ending in a dot",
+      document: {
+        format: "rerail.policy/v1", id: "demo-pass-statement.", revision: 1, mode: "steer", description: "Every pass statement.",
+        scope: { include: ["**/*"], exclude: [] },
+        clauses: [{
+          id: "p",
+          forbid: { ast: { language: "python", rule: { kind: "pass_statement" } } },
+          violation: { anchor: "witness.span", code: "PASS", message: "Remove this pass statement." },
+        }],
+      },
+      expected: 'has id "demo-pass-statement.". Nothing was changed.',
+    },
+    {
+      name: "a document that is neither a code rule nor a conversation rule",
+      document: { id: "demo-pass-statement", mode: "steer", match: { operator: "gte", threshold: 0.8 }, sample: { source: "assistant-text", boundary: "sentence" }, action: { content: "Avoid this." } },
+      expected: "is required by a similarity match. Nothing was changed.",
+    },
+  ])("distinguishes dots in names and ends once for $name", async ({ document, expected }) => {
+    const home = temporaryHome();
+    const name = "rerail-pack-demo";
+    const folder = thirdPartyPack(join(home, "copies"), name, "demo");
+    writeFileSync(join(folder, "rules", "demo-pass-statement.json"), JSON.stringify(document));
+
+    const result = await addPackSpecs([folder], linkingPackStore(home, {}));
+    const problem = "problem" in result ? result.problem : "";
+    expect(problem).toContain(expected);
+    expect(problem).not.toContain(".. Nothing was changed.");
+    expect(installedPackVersion(name, home)).toBeNull();
+  });
+
+  it("names an invalid pack manifest relative to the pack", async () => {
+    const home = temporaryHome();
+    const name = "rerail-pack-demo";
+    const folder = thirdPartyPack(join(home, "copies"), name, "demo");
+    writeFileSync(join(folder, "pack.json"), JSON.stringify({
+      format: "rerail.rule-pack/v1", id: "bad id", name: "Demo", category: "repository",
+      covers: "Python pass statements.", reason: "Added by hand.",
+      match: { any: [{ files: ["**/*.py"], label: "Python files" }] }, rules: [],
+    }));
+
+    const result = await addPackSpecs([folder], linkingPackStore(home, {}));
+    const problem = "problem" in result ? result.problem : "";
+    expect(problem).toMatch(/(?:^|\s)pack\.json\b/u);
+    expect(problem).toContain("must be lowercase letters, digits and dashes");
+    expect(installedPackVersion(name, home)).toBeNull();
+  });
+
   it("puts back a loaded pack that the install replaced with one its core range leaves out, and says why", async () => {
     const home = temporaryHome();
     // What `rerail packs add typescript` installs once `latest` moves past this core.
     const copies = copiesStore(home, { "0.1.1": FITS, "9.0.0": ">=9.0.0" });
-    expect(await addPackSpecs(["@neralabs/rerail-pack-typescript@0.1.1"], copies)).toEqual({ installed: [typescriptAt("0.1.1")] });
+    expect(await addPackSpecs(["@neralabs/rerail-pack-typescript@0.1.1"], copies)).toEqual({ installed: [typescriptAt("0.1.1")], merged: [] });
 
     const added = await addPackSpecs(["@neralabs/rerail-pack-typescript@9.0.0"], copies);
 
@@ -410,7 +626,7 @@ describe("addPackSpecs", { timeout: COMPILING_TIMEOUT_MS }, () => {
     const home = temporaryHome();
     const store = linkingPackStore(home, { "@acme/rerail-pack-acme-valid": thirdPartyPack(join(home, "copies"), "@acme/rerail-pack-acme-valid", "acme-valid") });
 
-    expect(await addPackSpecs(["@acme/rerail-pack-acme-valid@1.0.0"], store)).toEqual({ installed: [{ packageName: "@acme/rerail-pack-acme-valid", id: "acme-valid", version: "1.0.0" }] });
+    expect(await addPackSpecs(["@acme/rerail-pack-acme-valid@1.0.0"], store)).toEqual({ installed: [{ packageName: "@acme/rerail-pack-acme-valid", id: "acme-valid", version: "1.0.0" }], merged: [] });
     expect(loadRuleCatalog(home).packs.get("acme-valid")).toMatchObject({ packageName: "@acme/rerail-pack-acme-valid", publisher: "@acme" });
     expect(installedPackVersion("@acme/rerail-pack-acme-valid", home)).toBe("1.0.0");
     expect(installedPackVersion("@neralabs/rerail-pack-acme-valid", home)).toBeNull();
@@ -454,13 +670,25 @@ describe("packsLeftOutByCore", () => {
   // A real pack install and three catalog reads: over 4 s on a loaded CI shard, near vitest's 5 s default.
   it("names an installed pack the new core leaves out that the previous one loaded, with why, and nothing else", async () => {
     const home = temporaryHome();
-    await installPackVersions([typescriptAt("0.1.1")], copiesStore(home, { "0.1.1": ">=0.1.0-0 <9.0.0" }));
+    mkdirSync(join(home, "current"), { recursive: true });
+    writeFileSync(join(home, "current", "package.json"), JSON.stringify({ name: "@neralabs/rerail", version: "0.3.0" }));
+    await installPackVersions([typescriptAt("0.1.1")], copiesStore(home, { "0.1.1": ">=0.3.0-0 <9.0.0" }));
 
     expect(packsLeftOutByCore(home, "9.0.5", "8.9.9")).toEqual([expect.stringMatching(/^@neralabs\/rerail-pack-typescript@0\.1\.1: .*9\.0\.5/u)]);
     // Already left out before the change, or still fitting after it: not this change's to name.
     expect(packsLeftOutByCore(home, "9.0.6", "9.0.5")).toEqual([]);
     expect(packsLeftOutByCore(home, "8.9.9", "8.9.8")).toEqual([]);
-  }, 30_000);
+  }, 60_000);
+
+  it("names an installed 0.2.x .rerail pack left out when core moves to 0.3.0", async () => {
+    const home = temporaryHome();
+    await installPackVersions([typescriptAt("0.2.1")], copiesStore(home, { "0.2.1": ">=0.2.3-0" }));
+
+    expect(packsLeftOutByCore(home, "0.3.0", "0.2.4")).toEqual([
+      expect.stringMatching(/^@neralabs\/rerail-pack-typescript@0\.2\.1: .*before 0\.3\.0/u),
+    ]);
+    expect(packsLeftOutByCore(home, "0.3.1", "0.3.0")).toEqual([]);
+  }, 60_000);
 });
 
 /** A package as a fake registry holds it: its dist-tags, and each version's core range (null for none named). */
@@ -571,6 +799,27 @@ describe("newerPackVersions", () => {
       problems: [],
     });
     expect(viewsOf(calls)).toContain("@neralabs/rerail-pack-typescript@0.1.9 || 0.1.8 || 0.1.7 || 0.1.6 name");
+  });
+
+  it("does not offer a pre-0.3.0 Rerail pack version to core 0.3.0+ even when its range is open", async () => {
+    const home = temporaryHome();
+    installBare(home, "@neralabs/rerail-pack-typescript", "0.2.1");
+    installBare(home, "@neralabs/rerail-pack-python", "0.2.1");
+    const { npm } = registryNpm({
+      "@neralabs/rerail-pack-typescript": {
+        tags: { latest: "0.3.0" },
+        versions: { "0.2.1": ">=0.2.3-0", "0.2.2": ">=0.2.3-0", "0.3.0": ">=0.3.0-0" },
+      },
+      "@neralabs/rerail-pack-python": {
+        tags: { latest: "0.2.2" },
+        versions: { "0.2.1": ">=0.2.3-0", "0.2.2": ">=0.2.3-0" },
+      },
+    });
+
+    await expect(newerPackVersions(home, "latest", "0.3.0", npm)).resolves.toEqual({
+      updates: [{ packageName: "@neralabs/rerail-pack-typescript", installed: "0.2.1", available: "0.3.0", tag: "latest" }],
+      problems: [],
+    });
   });
 
   it("keeps every candidate's core range when the oldest names none, which npm would otherwise print as bare versions", async () => {
@@ -802,8 +1051,117 @@ describe("updatePacks", { timeout: COMPILING_TIMEOUT_MS }, () => {
 
     const run = await updatePacks(store, undefined, npm);
 
-    expect(run).toEqual({ updated: [], failed: [], problems: [expect.stringMatching(/^@acme\/rerail-pack-sql: could not reach the npm registry/u)] });
+    expect(run).toEqual({ updated: [], failed: [], merged: [], problems: [expect.stringMatching(/^@acme\/rerail-pack-sql: could not reach the npm registry/u)] });
     expect(store.installs).toEqual([]);
+  });
+
+  describe("a retired pack whose rules moved into another", () => {
+    const PRACTICE = "@neralabs/rerail-pack-python-practice";
+    const PYTHON = "@neralabs/rerail-pack-python";
+
+    /**
+     * Rerail's own python pack at `version` under `home/copies`, where the store installs it from: with the rules of
+     * python-practice 0.2.0, under the same ids, when `merged`, as the pack that replaces it ships them.
+     */
+    function pythonPack(home: string, version: string, merged: boolean): string {
+      const python = thirdPartyPack(join(home, "copies"), PYTHON, "python", version);
+      if (!merged) return python;
+      const practice = thirdPartyPack(join(home, "parts"), PRACTICE, "python-practice", "0.2.0");
+      cpSync(join(practice, "rules"), join(python, "rules"), { recursive: true });
+      const read = (folder: string) => JSON.parse(readFileSync(join(folder, "pack.json"), "utf8")) as { rules: unknown[] };
+      const pack = read(python);
+      writeFileSync(join(python, "pack.json"), JSON.stringify({ ...pack, rules: [...pack.rules, ...read(practice).rules] }));
+      return python;
+    }
+
+    function homeWith(installed: { practice?: true; python?: { version: string; merged: boolean } }): string {
+      const home = temporaryHome();
+      if (installed.practice) installThirdParty(home, PRACTICE, "python-practice", "0.2.0");
+      if (installed.python !== undefined) installPackDirectory(pythonPack(home, installed.python.version, installed.python.merged), PYTHON, home, installed.python.version);
+      return home;
+    }
+
+    const registry = (python: Record<string, null>, latest: string) => registryNpm({
+      [PRACTICE]: { tags: { latest: "0.2.0" }, versions: { "0.2.0": null } },
+      [PYTHON]: { tags: { latest }, versions: python },
+    });
+
+    it("takes it out when the update of the pack its rules moved into brings them", async () => {
+      holdFileClockStill();
+      const home = homeWith({ practice: true, python: { version: "0.2.2", merged: false } });
+      pythonPack(home, "0.3.0", true);
+      const store = versionedStore(home, {});
+      const { npm } = registry({ "0.2.2": null, "0.3.0": null }, "0.3.0");
+
+      const run = await updatePacks(store, undefined, npm);
+
+      expect(run.updated).toEqual([{ packageName: PYTHON, installed: "0.2.2", available: "0.3.0", tag: "latest" }]);
+      expect(run.failed).toEqual([]);
+      expect(run.merged).toEqual([{ packageName: PRACTICE, into: "python" }]);
+      expect(installedPackVersion(PRACTICE, home)).toBeNull();
+      const catalog = loadRuleCatalog(home);
+      expect(catalog.packs.get("python")?.version).toBe("0.3.0");
+      expect(catalog.skipped).toEqual([]);
+    });
+
+    it("takes it out when that pack already holds its rules, and until then names why it is left out", async () => {
+      const home = homeWith({ practice: true, python: { version: "0.3.0", merged: true } });
+      expect(loadRuleCatalog(home).skipped.map(skipped => skipped.reason))
+        .toEqual(["its rules are in the python pack now, which replaces it; `rerail packs update` removes it"]);
+      const store = versionedStore(home, {});
+      const { npm } = registry({ "0.2.2": null, "0.3.0": null }, "0.3.0");
+
+      const run = await updatePacks(store, undefined, npm);
+
+      expect(run).toEqual({ updated: [], failed: [], merged: [{ packageName: PRACTICE, into: "python" }], problems: [] });
+      expect(installedPackVersion(PRACTICE, home)).toBeNull();
+      expect(store.installs).toEqual([]);
+    });
+
+    it("installs that pack in its place when none is installed", async () => {
+      holdFileClockStill();
+      const home = homeWith({ practice: true });
+      pythonPack(home, "0.3.0", true);
+      const store = versionedStore(home, {});
+      const { npm } = registry({ "0.2.2": null, "0.3.0": null }, "0.3.0");
+
+      const run = await updatePacks(store, undefined, npm);
+
+      expect(run).toEqual({ updated: [], failed: [], merged: [{ packageName: PRACTICE, into: "python", installed: "0.3.0" }], problems: [] });
+      expect(installedPackVersion(PYTHON, home)).toBe("0.3.0");
+      expect(installedPackVersion(PRACTICE, home)).toBeNull();
+      expect(loadRuleCatalog(home).packs.get("python")?.rules.map(rule => rule.id)).toEqual(expect.arrayContaining(["python-practice-assert-used", "python-practice-pass-statement"]));
+    });
+
+    it("keeps it, and names why, when npm cannot be asked for that pack", async () => {
+      const home = homeWith({ practice: true });
+      const store = versionedStore(home, {});
+      const { npm } = registryNpm({
+        [PRACTICE]: { tags: { latest: "0.2.0" }, versions: { "0.2.0": null } },
+        [PYTHON]: new Error("npm failed (1): npm error code ECONNRESET\nnpm error network request to https://registry.npmjs.org/x failed"),
+      });
+
+      const run = await updatePacks(store, undefined, npm);
+
+      expect(run).toEqual({ updated: [], failed: [], merged: [], problems: [expect.stringMatching(/^@neralabs\/rerail-pack-python: could not reach the npm registry/u)] });
+      expect(installedPackVersion(PRACTICE, home)).toBe("0.2.0");
+      expect(store.installs).toEqual([]);
+    });
+
+    it("keeps it, and installs nothing in its place, while no version of that pack holds its rules", async () => {
+      holdFileClockStill();
+      const home = homeWith({ practice: true });
+      pythonPack(home, "0.2.2", false);
+      const store = versionedStore(home, {});
+      const { npm } = registry({ "0.2.2": null }, "0.2.2");
+
+      const run = await updatePacks(store, undefined, npm);
+
+      expect(run).toEqual({ updated: [], failed: [], merged: [], problems: [] });
+      expect(installedPackVersion(PRACTICE, home)).toBe("0.2.0");
+      expect(installedPackVersion(PYTHON, home)).toBeNull();
+      expect(loadRuleCatalog(home).packs.has("python-practice")).toBe(true);
+    });
   });
 });
 
@@ -843,6 +1201,17 @@ describe("discoverPacks", () => {
     const discovery = await discoverPacks(undefined, offline);
 
     expect(discovery.available.map(found => [found.pack.id, found.version, found.installed])).toEqual([["typescript", version, version]]);
+  });
+
+  it("reports pack discovery progress while waiting on the store's fetch", async () => {
+    const home = temporaryHome();
+    const steps: string[] = [];
+    const progress: Progress = { step: async (label, run) => { steps.push(label); return await run(); } };
+    const store: PackStore = { home, fetch: async () => ({ fetched: [], problems: [], release: async () => {} }), install: async () => {}, remove: async () => {} };
+
+    await discoverPacks(undefined, store, progress);
+
+    expect(steps).toEqual(["Looking for rule packs on npm"]);
   });
 
   it("keeps offering the installed version when the one npm gives is for a newer Rerail, and names that one with why", { timeout: COMPILING_TIMEOUT_MS }, async () => {

@@ -253,8 +253,9 @@ describe("placeCheckout and placeReached", () => {
 
   it("asks Git nothing while a lookup variable moves Git's lookup, as no placement holds Git's answer then", async () => {
     const { checkouts } = repositoryWithWorktrees(4);
-    const [main] = checkouts as [string];
-    for (const [name, value] of [["GIT_OBJECT_DIRECTORY", join(main, ".git", "objects")], ["GIT_DIR", join(main, ".git")]] as const) {
+    // The variables a hook names a repository by (`GIT_DIR`, `GIT_OBJECT_DIRECTORY`, ...) never reach Rerail's Git, so they
+    // move no lookup (`isRepositoryVariable`); this one still does.
+    for (const [name, value] of [["GIT_TEST_ASSUME_DIFFERENT_OWNER", "1"]] as const) {
       vi.stubEnv(name, value);
       const placing = await gitStarts(async () => {
         await placeCheckout(checkouts[1]!);
@@ -305,8 +306,13 @@ describe("placeCheckout and placeReached", () => {
         const child = result.value as childProcess.ChildProcess;
         return /^git(\.exe)?$/iu.test(basename(String(spawn.mock.calls[before + i]![0]))) && child.exitCode === null && child.signalCode === null;
       });
-      await new Promise(resolve => setTimeout(resolve, 200));
+      await new Promise<void>(resolve => setImmediate(() => setImmediate(resolve)));
       expect({ running: running.length, startedAfter: spawn.mock.calls.length - placedAt }).toEqual({ running: 0, startedAfter: 0 });
+      // The sibling reads beside the failing submodule read finished and cached their answers before placement returned.
+      expect(await gitStarts(() => {
+        worktreeRegistry(main);
+        readRemoteAddress(main);
+      })).toEqual({ blocking: [], notBlocking: [] });
     }, () => undefined);
     // Each checkout placed, the top level and the failing worktree among them.
     expect(learnt).toBe(checkouts.length);

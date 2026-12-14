@@ -78,7 +78,7 @@ describe("the daemon's background reads of rule files", () => {
     expect(reads.READS_AT_ONCE).toBe(3);
     const [a1, a2] = ["a1", "a2"].map(name => ruleFile(name, "a"));
     const [b, c, d] = ["b", "c", "d"].map(name => ruleFile(name, name));
-    for (const path of [a1!, a2!, b!, c!, d!]) expect(reads.describeRuleFiles([path])).toEqual([{ path, ok: false, error: reads.READING_IN_BACKGROUND }]);
+    for (const path of [a1!, a2!, b!, c!, d!]) expect(reads.describeRuleFiles([path])).toEqual([{ path, ok: false, error: reads.READING_IN_BACKGROUND, beingRead: true }]);
     // One of folder a's, then b's and c's: d waits for a child, a2 for a1.
     expect(describes.map(({ paths: asked }) => asked)).toEqual([[a1], [b], [c]]);
 
@@ -155,7 +155,7 @@ describe("the daemon's background reads of rule files", () => {
     expect(describes).toHaveLength(reads.DEADLINE_RETRY_PAUSES_MS.length + 1);
 
     writeFileSync(path, '.policy "hangs" revision 2\n');
-    expect(reads.describeRuleFiles([path])).toEqual([{ path, ok: false, error: reads.READING_IN_BACKGROUND }]);
+    expect(reads.describeRuleFiles([path])).toEqual([{ path, ok: false, error: reads.READING_IN_BACKGROUND, beingRead: true }]);
     expect(describes).toHaveLength(reads.DEADLINE_RETRY_PAUSES_MS.length + 2);
   });
 

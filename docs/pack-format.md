@@ -101,13 +101,15 @@ packs/<id>/
   as for `heldOff` below: they refuse the document, or `pack.json` for `dimensions`, and would drop the whole pack.
   Once core is at that release the pack validation fails a range that admits them, and the Release pull
   request raises the range of each such pack it releases ([release](release.md#release-pull-request)). The Release pull
-  request also has each released core from 0.1.5 check the pack's rules, so a rule an older core refuses for any other
-  reason raises the range too; the pack validation reads only the maps.
-- **`rerail.core`** (optional, `{ "rerail": { "core": "0.2.3" } }`): the first core release whose engine runs the
+  request also has each released core from 0.1.5 load the pack, so a rule an older core refuses for any other reason
+  (a library relation it lacks, say) raises the range too; the pack validation reads only the maps. Before it tags a
+  pack, the release run has every published core the range admits load the tarball, and publishes nothing they refuse.
+- **`rerail.core`** (optional, `{ "rerail": { "core": "0.3.0" } }`): the first core release whose engine runs the
   pack's rules written in `.rerail` as they are written, when that is later than the release that first reads one. A
-  rule that reads a library relation or an engine feature newer than that says so here, and one that offers fixes,
+  rule that reads a library relation or an engine feature newer than that says so here, one that offers fixes,
   names a linter's comments, reads tool calls or has `parts` needs at least 0.2.3 (`RERAIL_RULE_FEATURES_SINCE`;
-  check 5 holds the pack to it). Core never reads the field: it is a floor for the core range, as the releases above
+  check 5 holds the pack to it), and `rerail.core` must be at least as new as the highest `.engine` version declared by
+  any `.rerail` rule in the pack (0.3.0 from Rerail 0.3.0 on; decision 0798). Core never reads the field: it is a floor for the core range, as the releases above
   are, so once core is at that release the pack validation fails a range that admits an older core, and the Release
   pull request raises it. Until then the range stays, so a checkout's own core still loads the pack.
 - **`files`**: the pack and its licence records. Validation material never reaches npm.
@@ -291,8 +293,10 @@ share.
 
 A rule may be a `.rerail` file instead of a JSON document: `"document": "rules/<id>.rerail"`. The file is the
 rule. Its `.policy` id is its file name and the entry's `id`. Core asks the engine to read it, with every file it
-includes, and takes from it what it says: its revision, `.description`, `.mode`, `.language`, `.scope`, the
-violation codes it reports, the options its rules read and each violation's `suppress` and `fix` lines. `pack.json`
+includes, and takes from it what it says: its revision, optional `.engine "<semver>"` target version, `.description`,
+`.mode`, `.language`, `.scope`, the violation codes it reports, the options its rules read and each violation's
+`suppress` and `fix` lines. A `.rerail` file whose `.engine` version is newer than the running engine is refused; one
+written for an older engine warns without blocking. `pack.json`
 restates none of it; `title`, `group`, `mode`, `on`, `heldOff`, `examples` and `dimensions` are given there as for
 every rule. A rule that reads files is a code rule; one that reads the coding agent's tool calls (`.scope
 tool_calls`) is a conversation rule (below).
@@ -398,11 +402,11 @@ Core refuses these in a pack with a message that says they are not supported yet
 
 - `.mode block`, or `"mode": "block"` in `pack.json`; a setting that puts the rule on Block is refused too.
 
-The same limit, with the same words, holds for a rule created by you written in `.rerail` (`rerail rules add
-<rule>.rerail`, an edited copy of a pack's rule among them) and for a worktree's own `.rerail` rule in
+The same limit, with the same words, holds for a custom rule kept on this computer and written in `.rerail` (`rerail rules add
+<rule>.rerail`, an edited copy of a pack's rule among them) and for a repository's own `.rerail` rule in
 `.rerail/rules/` ([testing a draft](writing-rules.md#testing-a-draft), "Adding a rule written in .rerail"). Two more
 hold outside a pack: such a rule reads no tool calls (`.scope tool_calls`) and its findings carry no `fix`. `rules add`
-refuses such a rule; a worktree's is left out with why. Options are given to rules by Rerail only: a setting that gives
+refuses such a rule; a repository's own is left out with why. Options are given to rules by Rerail only: a setting that gives
 your own rule `config` is refused, whether it is written in JSON or in `.rerail`.
 
 </details>
@@ -806,7 +810,10 @@ conformance check (`npm run test:conformance`), not here.
 - **CI:** unit tests set `RERAIL_PACK_FIXTURES_IN_CONFORMANCE=1`, which passes `fixtures: false`, so check 4 skips the
   scoring. The conformance job scores the same fixtures with the same runner and fails on the same failures, so CI
   scores them once.
-- **Publish:** the pack publish gate scores them in check 4, as `npm test` does.
+- **Publish:** the pack publish gate (`scripts/release/packs-pack.ts`) runs the pack tests with `fixtures: false` too,
+  and scores the fixtures apart with check 4's options and failures (`scorePortFixtures`), on the conformance check's
+  pool of worker processes, one per core and per 5 GiB of memory. In the tests, check 4 scores one job at a time under
+  one test's 600-second limit, which Python's fixtures came to fill. `npm test` scores them in check 4.
 
 </details>
 
@@ -1008,8 +1015,8 @@ changesets and bumps each pack, and the Release pull request writes its `CHANGEL
 - **Packs only:** a changeset naming `@neralabs/rerail` is refused. Core, at the repository root, is bumped by the same
   Release pull request when what it ships changes, with notes pending in `.changelog/` ([release](release.md#release)).
 - **New pack:** its first pull request adds it at `0.1.0` with a `patch` changeset for its initial rules, so its first
-  release is `0.1.1`; a pack that needs Rerail 0.2 or newer, such as one with `.rerail` rules, takes a `minor`, so its
-  first release is `0.2.0`.
+  release is `0.1.1`; a pack that needs a newer Rerail line also takes a `minor`, added one minor below that line, so
+  its first release matches it: one with `.rerail` rules for Rerail 0.3 is added at `0.2.0` and first releases `0.3.0`.
 - **Private pack:** never versioned (`privatePackages` in `.changeset/config.json` is pinned to
   `{ "version": false, "tag": false }`), so it needs no changeset and none may name it: one naming only private packs
   stays pending for ever, and one naming a private pack beside a published one makes `changeset version` fail. The
@@ -1069,8 +1076,11 @@ Core's `v*` release (`release.yml`) is separate.
 - Its description lists every package and version it releases, with changelog entries, then the checklist to tick
   before merging ([release.md](release.md#before-merging)). Review it like any pull request.
 - A newer push cancels an older run; with nothing releasable, an open Release pull request is closed.
-- CI runs only licence and lint jobs on it: `release-packs.yml` validates and packs every published pack on it, and
-  `main` runs everything after merge.
+- CI skips ordinary unit test selection but runs the same pack core-range suite as ordinary CI on Linux. The suite
+  checks the private Rerail pack and discovers fixture packs from their checked-in manifests. It reads manifests and
+  rules only. A new test under `test/` joins the Release job when it imports `validatePackCoreRange` by name from
+  `conformance/pack-validation`. Keep these tests independent of the archived test data. `release-packs.yml` validates
+  and packs the published packs, and `main` runs the full suite after merge.
 
 </details>
 
@@ -1080,10 +1090,20 @@ Core's `v*` release (`release.yml`) is separate.
 The publish gate is:
 
 - the pack's whole validation (`test/engine/catalog/packs.test.ts`, or `packs-rerail/` for a pack with rules
-  written in `.rerail`; every check and rule), so a check added to the contract gates publishing with no workflow change;
+  written in `.rerail`; every check and rule, check 4's fixture scoring on a pool of worker processes), so a check added
+  to the contract gates publishing with no workflow change;
 - `npm pack`, and a check that the tarball holds only `package.json` and what `files` publishes, never validation
   material whatever `files` says (`packedFileFailures` in `conformance/pack-validation.ts`);
-- the tag, made as soon as the two checks above pass and before anything is published, so a pack's release never
+- the tarball loaded by every published core its core range admits, with the loader `rerail packs update` runs
+  (`packedPackRefusals` in `scripts/release/core.mjs`). The Release pull request raised the range for its own commit,
+  and a run can pack a later one (one whose run was cancelled is released by the next push's), whose rules a core the
+  range admits may refuse. A range whose oldest core is not on npm yet passes only on the commit that releases that
+  core, whose own engine the validation above ran. Only a release runs it: a push, or the Release pull request's dry run.
+  It runs in a job of its own once the tarballs are packed and their sha256 recorded, and the tag and publish jobs
+  refuse a tarball or manifest that is not the one packed, so within a run attempt a released core's code can't swap
+  what is published. It still holds the run's token, so it can write the run's caches and other artifacts, and a
+  released core is otherwise trusted as Rerail's own releases are;
+- the tag, made as soon as the checks above pass and before anything is published, so a pack's release never
   waits on npm; then, side by side, its GitHub Release and `npm publish --access public --tag next` with npm trusted
   publishing (the `release` environment, so a reviewer approves the run).
 
@@ -1095,7 +1115,9 @@ Packs publish one by one, and a failed publish leaves its tags and Releases stan
 tagged and on npm: every run's plan reads npm for each tagged version and publishes again one npm doesn't have, with a
 warning naming it. So re-running the run (all jobs or only the failed ones) or the next push to `main` finishes it,
 with no time limit, and a run whose plan can't read npm fails rather than call the version released. One the registry
-already has counts as published. A version older than the pack's `latest` or `next` (an old run re-run after a newer one
+already has counts as published. Never re-run the **Collect the pack tarballs** job alone: it would record the digests
+of the validate jobs' artifacts as an earlier attempt's jobs left them, and a released core could have replaced those.
+A version older than the pack's `latest` or `next` (an old run re-run after a newer one
 shipped) is never published, since that would put `next` behind `latest` or move it back; the run fails naming it. The
 **Published dist-tags** job lists each published pack's dist-tags in the run summary, read with no npm login. It fails
 if a pack can't be read that way (it isn't public), if `next` is not the version just published, or if `next` is older
@@ -1109,9 +1131,17 @@ requests touching packs run only the changeset check, since CI's unit tests alre
 <details>
 <summary>Step 3: promotion and holds</summary>
 
-The first job lists in the run summary what will move. After a reviewer approves the `release` environment, the
-promote job points `latest` at each version, and the **Promoted GitHub Releases** job makes each one's Release a full
-release.
+The first job lists in the run summary what will move. The release journeys then run on the candidate set: core's
+`latest`, the core a promoted pack meets, and each published pack's `next` that runs on it; a pack that needs a core
+still only on `next` is left out, so its promotion is refused until core's is approved
+([release.md](release.md#promoting)). After a reviewer approves the
+`release` environment, the promote job refuses unless the journeys passed on the set npm holds then, points `latest`
+at each version, and the **Promoted GitHub Releases** job makes each one's Release a full release. The passing set
+must hold each version the job moves. A put-back to a version at or below the pack's `latest` runs no journeys and needs
+no pass; a named version newer than `latest` is a promotion, and needs both. A promote job refused for want of a pass
+names the set and the run that tests it: run it (`gh workflow run journeys.yml --ref main -f core=latest`), and once it
+passes, re-run the refused job. A pack merged before its first publish is not in the set ("not on npm yet") until it is
+on npm.
 
 - A release's own promotion (the `released` input, set by its **Start the promotion to latest** job) moves exactly the
   versions that release published, less any held. Its run is in a concurrency group of its own, so waiting for

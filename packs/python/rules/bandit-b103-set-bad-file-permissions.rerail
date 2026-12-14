@@ -1,4 +1,5 @@
 .policy "bandit-b103-set-bad-file-permissions" revision 2
+.engine "0.3.0"
 .description "Avoid chmod modes that grant group-write, group-execute, world-write, or world-execute permission; overly broad permissions let other users tamper with files."
 .language python
 .mode steer

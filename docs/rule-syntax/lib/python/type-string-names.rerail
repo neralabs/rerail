@@ -79,7 +79,7 @@ stdio_value(v) :- kind(v, "none").
 stdio_value(v) :- fwdref_qual(v, q), (q = "sys.stdout" ; q = "sys.stderr").
 
 // ---- modules a file imports --------------------------------------------------------------------------------------
-.decl seen_module_or_star(d: number, m: symbol)
+.decl seen_module_or_star(d: doc, m: symbol)
 seen_module_or_star(d, m) :- seen_module(d, m).
 seen_module_or_star(d, m) :- seen_ask(m), kind(i, "import_from_statement"), child(i, w, _), kind(w, "wildcard_import"),
     module_text(i, q), (q = m ; prefix(cat(m, "."), q)), docof(i, d).

@@ -1,4 +1,5 @@
 .policy "clippy-unreadable-literal-no-fractions" revision 3
+.engine "0.3.0"
 .description "Add underscore separators to Rust number literals with runs of more than five digits, fractions excepted; long digit runs are hard to read."
 .language rust
 .mode steer

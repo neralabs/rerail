@@ -33,7 +33,7 @@
 // ---- documents ---------------------------------------------------------------------------------------------------
 // future_annotations(d): `from __future__ import annotations` in the module's leading run: only a docstring and
 // other `__future__` imports come before it, as CPython requires (later, it is a SyntaxError, and Ruff ignores it).
-.decl future_annotations(d: number)
+.decl future_annotations(d: doc)
 future_annotations(d) :- leading_future(i), child(i, n, _), text(n, "annotations"), docof(i, d).
 future_annotations(d) :- leading_future(i), child(i, a, _), kind(a, "aliased_import"), field(a, "name", n),
     text(n, "annotations"), docof(i, d).
@@ -62,8 +62,6 @@ typing_only(n) :- annotation(n).
 //     `from __future__ import annotations`, and from Python 3.14 (PEP 649) everywhere.
 // The first scope that offers a binding wins; with none, the name is the builtin of that name (a star import does
 // not change that). python/names' sym_of instead reads every binding of the first scope that binds the name.
-// A forward reference reads the module first (PEP 563; Ruff's resolve_load and lookup_symbol_in_scope): when the
-// module binds the name after the walk, that binding wins over every scope around the read (up_global below).
 //   from functools import lru_cache
 //   @lru_cache()          sym_at(<lru_cache>, "functools.lru_cache")
 //   def f(): ...
@@ -121,14 +119,6 @@ up_unbound(h) :- up_walk(h), count : { up_offer(h, _, _, _) } = 0, !up_global(h,
 // scopes around the read bind (PEP 563): Ruff asks the module scope first, after the whole walk, so its last
 // binding, unless that binding is unbound (Ruff's is_unbound): an unconditional `del` after it, or an `except … as`
 // target (unbound again after its handler). Then the lookup is the usual one.
-//   from typing import Type                    (a stub)
-//   def f():
-//       from builtins import type as Type
-//       class C:
-//           def __exit__(self, t: Type[BaseException]): ...    sym_at(<Type>, "typing.Type")
-// A typing-only annotation is one Ruff visits with visit_annotation. A deferred annotation of a function registered
-// on a singledispatch function (`@fun.register`) is runtime-required instead: its non-variadic parameters' and its
-// return's annotations read the usual way.
 .decl up_fwd(h: node)
 up_fwd(h) :- head_ref(_, h, _), late_annotation(h), !sd_runtime(h).
 .decl up_global(h: node, site: node)
@@ -137,16 +127,11 @@ up_global(h, site) :- up_fwd(h), head_ref(_, h, x), docof(h, d), modnode(d, m), 
 .decl global_site(m: node, x: symbol, site: node)
 global_site(m, x, site) :- kind(m, "module"), binding(m, x, _, _), k = max i : { binding(m, x, s2, _), visit_index(s2, i) },
     binding(m, x, site, form), visit_index(site, k), form != "except", !global_deleted(m, x, k).
-// global_deleted(m, x, k): an unconditional `del x` in m after the binding at k. Ruff's handle_node_delete makes a
-// Deletion only when on_conditional_branch (an `if`, `while` or `match` around it), in_exception_handler (an `except`
-// of its own function or class body) and in_orelse (an `else` of `for`, `while` or `try`) all fail: exactly
-// python/scopes' del_conditional, so its del_site.
+// global_deleted(m, x, k): an unconditional `del x` in m after the binding at k.
 .decl global_deleted(m: node, x: symbol, k: number)
 global_deleted(m, x, k) :- binding(m, x, s, _), kind(m, "module"), visit_index(s, k), del_site(m, n, st), text(n, x),
     visit_index(st, j), j > k.
-// sd_runtime(h): h is in a runtime-required annotation of a singledispatch implementation (Ruff's
-// is_singledispatch_implementation: a decorator `fun.register`, fun a def decorated by functools.singledispatch or
-// functools.singledispatchmethod).
+// sd_runtime(h): h is in a runtime-required annotation of a singledispatch implementation.
 .decl sd_runtime(h: node)
 sd_runtime(h) :- sd_impl(f), sd_ann(f, r), (h = r ; within(h, r)).
 .decl sd_impl(f: node)
@@ -158,7 +143,6 @@ sd_impl(f) :- decorator(f, e), kind(e, "attribute"), field(e, "attribute", a), t
 sd_ann(f, r) :- field(f, "parameters", ps), child(ps, p, _), (kind(p, "typed_parameter") ;
     kind(p, "typed_default_parameter")), child(p, i, 0), kind(i, "identifier"), field(p, "type", r).
 sd_ann(f, r) :- kind(f, "function_definition"), field(f, "return_type", r).
-
 // site_root(site, r, how): the qualified name a binding site gives its name: an import's target, a def's qualname.
 // Other bindings (`List = list`) give none.
 .decl site_root(site: node, r: symbol, how: symbol)
@@ -175,8 +159,8 @@ sym_at(e, q0) :- up_chain_name(e, q0, "import"), !up_export(e, q0, _).
 // up_export(e, q0, q): q0 ("m.x"), the qualified name e's chain spells, is module m's export x, q (python/names'
 // export_at, for the names up_chain_name spells).
 .decl up_export(e: node, q0: symbol, q: symbol)
-up_export(e, q0, q) :- up_chain_name(e, q0, "import"), split_dot(q0, m, x), docof(e, d), doc(d, p, _),
-    py_names__reads_at(p, m), py_names__exports(m, x, q).
+up_export(e, q0, q) :- up_chain_name(e, q0, "import"), docof(e, d), doc(d, p, _), py_names__asked_at(p, q0),
+    py_names__resolved(q0, q).
 sym_at(e, q) :- up_chain_name(e, q, "def").
 sym_at(e, @dot("builtins", x)) :- ast_name(e, x), up_unbound(e), builtin(x).
 .decl up_chain_name(e: node, q: symbol, how: symbol)
@@ -194,7 +178,7 @@ builtin_at(e, x) :- sym_at(e, q), split_dot(q, "builtins", x).
 // Ruff's Arguments: `args` (positional, `*xs` included) and `keywords` (`x=v` and `**kw`), comments ignored.
 //   f(a, *b, c=1, **d)     up_arg(f, 0, a); up_kwarg(f, "c", <c=1>); up_argc 4
 .decl up_arglist(c: node, a: node, j: number)
-up_arglist(c, a, j) :- kind(c, "call"), field(c, "arguments", l), kind(l, "argument_list"), child(l, a, j),
+up_arglist(c, a, j) :- kind(c, "call"), field(c, "arguments", l), !kind(l, "generator_expression"), child(l, a, j),
     !kind(a, "comment").
 // `f(x for x in y)`: a lone generator is the arguments node itself.
 up_arglist(c, g, 0) :- kind(c, "call"), field(c, "arguments", g), kind(g, "generator_expression").

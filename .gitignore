@@ -56,3 +56,8 @@ packs/*/upstream/*/authored/
 # Written by prepack, removed by postpack (scripts/release/shrinkwrap-pack.mjs); a failed pack leaves it behind.
 /npm-shrinkwrap.json
 
+# Claude Code's local files (launch.json, tmp/, worktrees/). The release-prep skill and its subagents are tracked
+# (.claude/skills/release-prep/SKILL.md).
+/.claude/*
+!/.claude/skills/
+!/.claude/agents/

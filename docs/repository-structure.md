@@ -16,6 +16,7 @@ Each top-level path has one job.
 | `fixtures/<family>/<feature>/` | Engine and host test data; `<feature>` names an engine module (#10) |
 | `fixtures/packs/` | Pack-validator inputs |
 | `test/`, `integration/` | Unit and integration tests; helpers in `support/` |
+| `journeys/` | The release journeys that gate promoting a candidate to `latest`, and the inventories their coverage is checked against (`journeys/README.md`); unit tests in `journeys/*.test.ts` |
 | `e2e/` | The dashboard's Playwright browser specs over seeded scenarios (`e2e/README.md`); helpers in `support/` |
 | `plugins/<agent>/` | Installer plugins for agent plugin directories (`plugins/README.md`) |
 | `scripts/generate/` | Generators of engine, host and pack data, listed in `scripts/generate/README.md` |
@@ -208,9 +209,9 @@ Exemptions `workbench` (an include of `docs/rule-syntax/**`, the `.rerail` libra
 
 </details>
 
-### 5. Test roots — target `test/`, `integration/`, `e2e/`
+### 5. Test roots — target `test/`, `integration/`, `journeys/`, `e2e/`
 
-Every test file is under `test/`, `integration/` or `e2e/`. `e2e/` holds the dashboard's Playwright browser specs,
+Every test file is under `test/`, `integration/`, `journeys/` or `e2e/`. `e2e/` holds the dashboard's Playwright browser specs,
 kept out of `test/` because vitest runs every spec file under it. Exemptions: `data-roots` (upstream projects'
 copied tests and a published pack's cases under `packs/<id>/upstream/`), `workbench-samples` (the workbench explorer's
 sample sources) and `rule-cases` (a workbench rule's cases, `docs/rule-syntax/packs/<pack>/cases/<rule>/`, the small

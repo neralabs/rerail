@@ -1,4 +1,5 @@
 .policy "ruff-up008-super-call-with-parameters" revision 2
+.engine "0.3.0"
 .description "Call super() without arguments inside methods; passing the class and instance explicitly is redundant on Python 3."
 .language python
 .mode steer

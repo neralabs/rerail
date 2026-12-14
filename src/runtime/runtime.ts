@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
-import { constants, type Stats } from "node:fs";
+import { type Stats } from "node:fs";
 import { lstat } from "node:fs/promises";
 import { dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
+import Database from "better-sqlite3";
 import { z } from "zod/v4";
 import {
   ADAPTER_CAPABILITIES,
@@ -23,11 +24,11 @@ import { RerailHostRuntime, type HostRuntimePort, type HostRuntimeSessionState }
 import { autostartDaemon } from "./daemon-control.js";
 import { CallEffectSchema, InactiveSessionError } from "./event-protocol.js";
 import {
-  changedFiles, fileDigest, LedgerDeliverySchema, owedFinding, owedForDisk, OwedEntrySchema, restoredFinding,
+  changedFiles, fileDigest, LedgerDeliverySchema, owedFinding, OwedEntrySchema, restoredFinding,
   type FileDigests, type OwedEntry, type OwedSteer,
 } from "./owed-ledger.js";
 import {
-  BOUNDARY_DISCOVERY_WAIT_MS, CodeRuleBridge, ledgerPreimage, UNSEEN_START, type HeldCall, type Preimage, type RewoundEdit,
+  BOUNDARY_DISCOVERY_WAIT_MS, CodeRuleBridge, UNSEEN_START, filesystemClock, type HeldCall, type Preimage, type RewoundEdit,
   type SessionWalkResume, checkAtResult, type SourceObservationCache,
 } from "../engine/code-rule/code-rule-bridge.js";
 import type { SessionOwner, UnheldSteer } from "../engine/code-rule/attribution/checkout-reader.js";
@@ -49,11 +50,11 @@ import { CheckoutOwners } from "../engine/catalog/checkout-owner.js";
 import { checkoutRealpath, physicalPath } from "../engine/catalog/checkout-control.js";
 import { CheckoutCodeRuleRouter } from "../engine/code-rule/checkout-code-rule-router.js";
 import { defaultRerailDatabasePath, failWhileWriteLocked } from "../engine/storage/database.js";
-import { makeLedgerFolder, openLedgerFile, readLedgerFile, readLedgerLines, writeLedgerFile } from "../engine/storage/ledger-paths.js";
+import { makeLedgerFolder, readLedgerFile, readLedgerLines } from "../engine/storage/ledger-paths.js";
 import { keepFolderPrivate } from "../engine/storage/private-files.js";
 import { openRecordWriter, type RecordWriter } from "../engine/storage/record-writes.js";
 import { callNamesSecretPath, WITHHELD_OUTPUT, type Withheld } from "../engine/transcript-boundary.js";
-import { scrubSecrets, scrubValue } from "../engine/secret-scrub.js";
+import { scrubValue } from "../engine/secret-scrub.js";
 import { AutomaticRecordingRefused, mergeAssistEnabled, recordCheckout } from "../engine/catalog/repository-registry.js";
 import { placeCheckout, placeReached } from "../engine/catalog/checkouts/checkout-placement.js";
 import { GitReads } from "../engine/git.js";
@@ -68,14 +69,16 @@ import type { RuleMode } from "../engine/catalog/rule-mode.js";
 import { rerailToolCallFindings } from "../engine/rr/rr-tool-calls.js";
 import type { RrToolCall } from "../engine/rr/rr-runner.js";
 import { withRuleFilesRead } from "../engine/rr/rr-rule-reads.js";
+import { type EventWaits, waitingFor } from "./daemon/hook-event-timing.js";
 import { parseSampleSource, SAMPLE_BOUNDARIES } from "../engine/catalog/rule-schema.js";
 import { restorableRule, type DroppedEvents, type LostEvent, type RuleMutation } from "./session-state.js";
 import { SessionLanes } from "./session-lanes.js";
 import { asLateSteer, rewoundSteer, steerBlock, steerRules, steerShell, subagentSteer, type SteerShell } from "../engine/code-rule/rerail-steer.js";
 import { steerOrigin, steerTitle } from "../engine/code-rule/steer-origin.js";
 import { checkoutPathBoundary } from "../engine/path-boundary.js";
-import { SqliteSessionStore, type RuleCoverage, type SessionAttribution } from "./session-store.js";
+import { openRuntimeDatabase, SqliteSessionStore, type RuleCoverage, type SessionAttribution } from "./session-store.js";
 import { isDefaultStorageRoot, sessionDirectory } from "./session-paths.js";
+import { appendRecordLine, RECORDS_GITIGNORE, SESSION_LEDGER, WATERMARKS, writeFixedRecord, type JsonlAppendState } from "./session-records.js";
 import type {
   ContentItem,
   ContentSnapshot,
@@ -118,18 +121,17 @@ function noteCallsAwaitingResult(calls: Set<string>, event: AdapterEvent): void 
 }
 
 /**
- * Which code-rule boundaries of a session whose rules are still opening wait for them, within
- * `REOPENED_RULES_WAIT_MS` (`whileRulesOpen`). `none`: a first start, or a host that does not wait. `needed`: a
- * reopened session in a hook host, whose boundaries that need the rules wait (`needsRules`). `turn-end`: such a session
- * after one of them waited the bound out: only its turn ends still wait, since a turn's end is the last boundary whose
- * answer reaches the agent in that turn, and holding every tool call for rules that take longer would cost each one the
- * bound.
+ * Which code-rule boundaries of a session whose rules are still opening wait for them, within `RULES_OPEN_WAIT_MS`
+ * (`whileRulesOpen`). `none`: a host that does not wait (OMP, Pi). `needed`: a session in a hook host, at its first
+ * start or opened again, whose boundaries that need the rules wait (`needsRules`). `turn-end`: such a session after one
+ * of them waited the bound out: only its turn ends still wait, since a turn's end is the last boundary whose answer
+ * reaches the agent in that turn, and holding every tool call for rules that take longer would cost each one the bound.
  */
 type RulesWait = "none" | "needed" | "turn-end";
 
-/** How a session `recorded` before, opening again in `host`, waits for its rules at its boundaries (`RulesWait`). */
-function rulesWaitOnReopen(recorded: boolean, host: RerailHost): RulesWait {
-  return recorded && ADAPTER_CAPABILITIES[host].toolSurface !== "native" ? "needed" : "none";
+/** How a session opening in `host`, first or again, waits for its rules at its boundaries (`RulesWait`). */
+function rulesWaitWhileOpening(host: RerailHost): RulesWait {
+  return ADAPTER_CAPABILITIES[host].toolSurface !== "native" ? "needed" : "none";
 }
 
 /**
@@ -138,7 +140,7 @@ function rulesWaitOnReopen(recorded: boolean, host: RerailHost): RulesWait {
  * that runs longer goes out at the next hook (with the experimental missed-steer digest, in the digest the turn's end
  * carries instead), and the hook never waits past this.
  */
-const HOOK_EDIT_CHECK_MS = 1_000;
+export const HOOK_EDIT_CHECK_MS = 1_000;
 /**
  * How long an OMP or Pi tool result or turn end waits for the audits of the session's generated edits. An edit's audit
  * takes milliseconds, so its steer still reaches the agent before the next model call; a shell command that wrote
@@ -179,19 +181,21 @@ const RUN_END_WAIT_MS = 15_000;
 const RULES_CHANGED_WAIT_MS = 5_000;
 
 /**
- * How long a code-rule boundary of a reopened session waits for its rules to open. A session opens again on its next
- * event after an idle close (`IDLE_SESSION_MS`), a daemon restart or a resume, and its rules may compile again (about
- * 12 s of CPU for a TypeScript repository's five packs on a Windows laptop). Its first edit went unchecked at its own
- * result while they did, and its steer arrived a turn later. The prompt that reopens the session starts the opening, so
- * the first tool call usually finds it nearly done. Inside the 30 s the hook gives the daemon to answer
- * (`ingestEngineEvent`). Only a boundary whose check needs the rules waits (`needsRules`), and once a tool call or
- * result has waited this out only turn ends wait again (`RulesWait`): rules that take longer would hold every tool call
- * for it.
+ * How long a code-rule boundary of a hook host's session waits for its rules to open. They open after the session
+ * starts, or opens again on its next event after an idle close (`IDLE_SESSION_MS`), a daemon restart or a resume: the
+ * storage attach, and the checkout's first `.rerail` run where the pool starts it at once (`OPEN_WAIT_MS`, 5 s at
+ * most), 1.7 to 3.7 s for 67 to 100 rules on an idle Mac, and rules that compile again take longer (about 12 s of CPU
+ * for a TypeScript repository's five packs on a Windows laptop). A first edit made meanwhile went unchecked at its own
+ * result, and its steer arrived a turn later, or never when the session ended first. The session's start or the prompt
+ * that reopens it starts the opening, so the first tool call usually finds it nearly done. Inside the 30 s the hook
+ * gives the daemon to answer (`ingestEngineEvent`). Only a boundary whose check needs the rules waits (`needsRules`),
+ * and once a tool call or result has waited this out only turn ends wait again (`RulesWait`): rules that take longer
+ * would hold every tool call for it.
  */
-const REOPENED_RULES_WAIT_MS = 20_000;
+const RULES_OPEN_WAIT_MS = 20_000;
 
 /**
- * Whether a code-rule boundary of a reopened session needs its rules, so a steer from it rides its own answer: a call
+ * Whether a code-rule boundary of a session whose rules open needs them, so a steer from it rides its own answer: a call
  * the evaluator checks at its result (`checkAtResult`) and that call's result do, and so does a turn's end, whose
  * walk checks what the turn's shell and other tools wrote. A call that writes nothing the evaluator checks, and its
  * result, go on at once, as every boundary does while a session's first index runs.
@@ -204,15 +208,39 @@ function needsRules(event: AdapterEvent, pending: readonly PendingCodeRuleCall[]
 
 /**
  * What the code-rule boundary `event` of a session whose rules are still opening does (`RulesWait`): `wait` for them
- * within `REOPENED_RULES_WAIT_MS`; go on without them, counted in the session's history among the boundaries they were
- * not yet running at (`skip`); or go on with nothing to count (`pass`): a reopened session's call that writes nothing
- * the evaluator checks at its result, and that call's result, which the rules would not have checked. A first start
- * skips every boundary, since its first index is never waited for.
+ * within `RULES_OPEN_WAIT_MS`; go on without them, counted in the session's history among the boundaries they were
+ * not yet running at (`skip`); or go on with nothing to count (`pass`): a hook host's call that writes nothing the
+ * evaluator checks at its result, and that call's result, which the rules would not have checked. A host that does not
+ * wait (OMP, Pi) skips every boundary.
  */
 function whileRulesOpen(wait: RulesWait, event: AdapterEvent, pending: readonly PendingCodeRuleCall[]): "wait" | "skip" | "pass" {
   if (wait === "none") return "skip";
   if (!needsRules(event, pending)) return "pass";
   return wait === "needed" || event.kind === "turn-end" ? "wait" : "skip";
+}
+
+/**
+ * How a boundary's wait for its session's rules (`workspace`, opening) ends: `open` once they have opened, `late` once
+ * `RULES_OPEN_WAIT_MS` has passed, `gone` as soon as its hook gives up (`signal` aborted). Nothing waits for that
+ * boundary's answer any more, and a tool call's tool may run before the rules open: it goes on without them, its window
+ * opened from when it began to wait, as one is while they open (`CodeRuleBridge.unwatchedCall`), so the session's first
+ * walk, which the open starts, takes what that tool writes for the session's own. Begun once the rules opened, it would
+ * have no window until then, and opened as it goes on, none until its hook's give-up has been noticed and the call
+ * recorded, which its tool can beat: a walk that finds its write first would take it for another writer's.
+ */
+async function rulesOpenWithin(workspace: Promise<unknown>, signal: AbortSignal | undefined): Promise<"open" | "late" | "gone"> {
+  if (signal?.aborted === true) return "gone";
+  const { promise: gone, resolve } = Promise.withResolvers<"gone">();
+  const abandon = (): void => resolve("gone");
+  signal?.addEventListener("abort", abandon, { once: true });
+  const { promise: late, resolve: elapse } = Promise.withResolvers<"late">();
+  const timer = setTimeout(() => elapse("late"), RULES_OPEN_WAIT_MS);
+  try {
+    return await Promise.race([workspace.then(() => "open" as const, () => "open" as const), late, gone]);
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", abandon);
+  }
 }
 
 /**
@@ -469,7 +497,7 @@ const MERGE_ASSIST_WAIT_MS = 1_000;
 interface PendingCodeRuleCall {
   id: string;
   /**
-   * Whether its result is checked (`checkAtResult`), and so needs a reopened session's rules (`needsRules`): such a
+   * Whether its result is checked (`checkAtResult`), and so needs the session's rules while they open (`needsRules`): such a
    * result waits for them when its call was held in the ledger across a restart, and is counted among the boundaries
    * they were not yet running at once a tool call waited them out; any other result does neither.
    */
@@ -669,7 +697,7 @@ const LedgerEntrySchema = z.union([
   OwedEntrySchema,
 ]);
 
-type LedgerEntry =
+export type LedgerEntry =
   | { type: "event"; eventId: string; kind?: string; observedAt?: number }
   | { type: "hud-tracking-start" }
   | { type: "sample"; item: ContentItem }
@@ -691,62 +719,17 @@ export function compactValidated<T>(value: unknown): T {
   return JSON.parse(JSON.stringify(value)) as T;
 }
 
-/**
- * A ledger entry as it is written to disk: a sample's text, a delivery's content and a code-rule call's command are
- * scrubbed of secrets (`scrubSecrets`), and a code-rule call's preimages take their ledger form (`ledgerPreimage`). The
- * session keeps the original in memory, so matching and steers see it. Other entries are written as they are; `entry`
- * itself when nothing changed.
- */
-function ledgerEntryForDisk(entry: LedgerEntry): LedgerEntry {
-  if (entry.type === "sample") {
-    const text = scrubSecrets(entry.item.text);
-    return text === entry.item.text ? entry : { ...entry, item: { ...entry.item, text } };
-  }
-  if (entry.type === "delivery") {
-    const content = scrubSecrets(entry.delivery.content);
-    return content === entry.delivery.content ? entry : { ...entry, delivery: { ...entry.delivery, content } };
-  }
-  if (entry.type === "policy-call") return withLedgerPreimages(withScrubbedCommand(entry));
-  return entry;
-}
-
-/** A code-rule call with its command scrubbed of secrets (`scrubSecrets`); `entry` itself when that changed nothing. */
-function withScrubbedCommand(entry: RestoredCall): RestoredCall {
-  const { effect } = entry;
-  if (effect?.kind !== "command") return entry;
-  const command = scrubSecrets(effect.command);
-  return command === effect.command ? entry : { ...entry, effect: { ...effect, command } };
-}
-
-/** A code-rule call with its preimages in their ledger form (`ledgerPreimage`); `entry` itself when that changed nothing. */
-function withLedgerPreimages(entry: RestoredCall): RestoredCall {
-  const { preimages } = entry;
-  if (preimages === undefined) return entry;
-  const stored = Object.entries(preimages).map(([path, preimage]) => [path, ledgerPreimage(preimage)] as const);
-  return stored.every(([path, preimage]) => preimage === preimages[path]) ? entry : { ...entry, preimages: Object.fromEntries(stored) };
-}
-
-/** A ledger entry as it is written to disk: `ledgerEntryForDisk`, or what a closed session owes in `owedForDisk`'s form. */
-function storedLedgerEntry(entry: LedgerEntry): LedgerEntry {
-  return entry.type === "owed" ? owedForDisk(entry) : ledgerEntryForDisk(entry);
+/** Appends `entry` to the session ledger at `path` in the ledger's disk form (`SESSION_LEDGER`). */
+async function appendLedgerEntry(path: string, entry: LedgerEntry, state: JsonlAppendState): Promise<void> {
+  await appendRecordLine(SESSION_LEDGER, path, entry, state);
 }
 
 /**
- * One line of an existing session ledger as `rerail scrub` rewrites it: an entry this build reads, in its disk form
- * (`storedLedgerEntry`); undefined when the line stays as it is (unchanged, or not an entry this build knows).
+ * Appends a snapshot of the session's watermarks, `value`, to `watermarks.jsonl` at `path`, in its store's disk form
+ * (`WATERMARKS`).
  */
-export function scrubbedLedgerLine(line: string): string | undefined {
-  let value: unknown;
-  try {
-    value = JSON.parse(line);
-  } catch {
-    return undefined;
-  }
-  const parsed = LedgerEntrySchema.safeParse(value);
-  if (!parsed.success) return undefined;
-  const entry = compactValidated<LedgerEntry>(parsed.data);
-  const stored = storedLedgerEntry(entry);
-  return stored === entry ? undefined : JSON.stringify(stored);
+async function appendJsonLine(path: string, value: unknown, state: JsonlAppendState): Promise<void> {
+  await appendRecordLine(WATERMARKS, path, value, state);
 }
 
 /**
@@ -775,11 +758,6 @@ class MutableContentSource implements ContentSource {
   async read(): Promise<ContentSnapshot> {
     return { id: `${this.id}@${this.#revision}`, items: [...this.#items.values()] };
   }
-}
-
-interface JsonlAppendState {
-  prefix: "" | "\n";
-  truncateTo: number | null;
 }
 
 /** A line of `watermarks.jsonl`: every assignment as of one revision. */
@@ -856,9 +834,11 @@ interface PendingSteer {
   /**
    * A note, naming no rule. `merge-assist`: the conflict store keeps it until a delivery takes it, so closing the session
    * loses nothing. `changed-file`: a file the agent wrote was changed by no agent's call (`#queueChangedFileNote`); it
-   * rides only an answer of `NOTE_POINTS`, never a background send.
+   * rides only an answer of `NOTE_POINTS`, never a background send. `budget-stop`: `.rerail` rules Rerail turned off
+   * because a run of them passed its budget (decision 0796, `RuleSteerDelivery.requestNote`); it rides any answer, so
+   * the agent can tell the person, who decides what fixes it.
    */
-  note?: "merge-assist" | "changed-file";
+  note?: "merge-assist" | "changed-file" | "budget-stop";
   /** Its delivery is in the ledger already: an answer no client heard took it (`returnUndelivered`). */
   recorded?: true;
 }
@@ -979,9 +959,9 @@ interface RuntimeSessionState {
   /** The evaluator is still opening and owns its own release: closing the session does not wait for it. */
   codeRuleOpening: boolean;
   /**
-   * Which of its code-rule boundaries wait for its rules while they open (`RulesWait`): `needed` once it opened again
-   * (after an idle close, a daemon restart or a resume) in a hook host, `turn-end` once a tool call or result waited
-   * `REOPENED_RULES_WAIT_MS` out, so the opening holds no later tool call.
+   * Which of its code-rule boundaries wait for its rules while they open (`RulesWait`): `needed` in a hook host, as it
+   * starts or opens again (after an idle close, a daemon restart or a resume), `turn-end` once a tool call or result
+   * waited `RULES_OPEN_WAIT_MS` out, so the opening holds no later tool call.
    */
   rulesWait: RulesWait;
   ownerClaim: PolicyOwnerClaim | undefined;
@@ -991,7 +971,7 @@ interface RuntimeSessionState {
    * place reads nothing to find out.
    */
   claimOwed?: true;
-  /** The database's `data_version` this session's settings and audit queue were last read at; undefined to read on the next tick. */
+  /** The version at the last read of this session's settings and audit queue; undefined to read on the next tick. */
   controlsVersion: number | undefined;
   auditRequestWork: Promise<void> | undefined;
   /** The marks of the Merge Assist notes queued for a delivery that has not taken them yet; none is queued twice. */
@@ -1184,7 +1164,7 @@ async function writeOwed(suspension: SessionSuspension, steer: UnheldSteer): Pro
       .map((delivery): OwedSteer => ({ delivery, scope, digests }))
       .filter(added => !kept.some(other => JSON.stringify([other.delivery, other.scope]) === JSON.stringify([added.delivery, added.scope])));
     if (added.length === 0) return;
-    await appendJsonLine(ledgerPath, owedForDisk({ type: "owed", steers: [...kept, ...added], findings: owed?.findings ?? [] }), appendState);
+    await appendLedgerEntry(ledgerPath, { type: "owed", steers: [...kept, ...added], findings: owed?.findings ?? [] }, appendState);
   } catch (error) {
     process.stderr.write(`rerail: could not keep a steer for session ${descriptor.sessionId}: ${error instanceof Error ? error.message : String(error)}\n`);
   }
@@ -1354,34 +1334,6 @@ async function readLines(path: string, take: (value: unknown) => void): Promise<
 }
 
 /**
- * Appends one line through a descriptor that follows no symlink, in a folder checked as `makeLedgerFolder` checks it,
- * first cutting off a last line a write left unfinished (`truncateTo`) through a descriptor of its own: on Windows one
- * opened to append may only append, and its truncate fails with EPERM.
- */
-async function appendJsonLine(path: string, value: unknown, state: JsonlAppendState): Promise<void> {
-  await makeLedgerFolder(dirname(path));
-  if (state.truncateTo !== null) await truncateLedgerFile(path, state.truncateTo);
-  const handle = await openLedgerFile(path, constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT);
-  try {
-    await handle.appendFile(`${state.prefix}${JSON.stringify(value)}\n`, "utf8");
-  } finally {
-    await handle.close();
-  }
-  state.prefix = "";
-  state.truncateTo = null;
-}
-
-/** Cuts the session record file at `path` to its first `bytes` bytes, through a descriptor that follows no symlink. */
-async function truncateLedgerFile(path: string, bytes: number): Promise<void> {
-  const handle = await openLedgerFile(path, constants.O_WRONLY | constants.O_CREAT);
-  try {
-    await handle.truncate(bytes);
-  } finally {
-    await handle.close();
-  }
-}
-
-/**
  * What the session store keeps of `event`: scrubbed of secrets (`scrubValue`), and a result whose call named a
  * secret-like path (`withheld`) without its output. The live event, which rules match, keeps them.
  */
@@ -1408,7 +1360,7 @@ function withheldOutput(output: unknown): Withheld & { bytes?: number } {
   };
 }
 
-const SESSION_RECORDS_GITIGNORE = "# Created by Rerail: session records stay out of Git.\n*\n";
+const SESSION_RECORDS_GITIGNORE = RECORDS_GITIGNORE.text;
 
 /**
  * Session records hold what the person typed, and the storage root defaults to `<checkout>/.rerail/sessions`. A
@@ -1431,7 +1383,7 @@ async function ignoreInGit(storageRoot: string): Promise<void> {
   const path = join(storageRoot, ".gitignore");
   if (keptAsFound(await foundGitignore(path, storageRoot))) return;
   try {
-    await writeLedgerFile(path, storageRoot, SESSION_RECORDS_GITIGNORE, 0o644);
+    await writeFixedRecord(RECORDS_GITIGNORE, path);
   } catch (error) {
     if (!newFileRefused(error) || !leftToAnother(await foundGitignore(path, storageRoot))) throw error;
     process.stderr.write(`rerail: left ${path} to the account that may add files to ${storageRoot}: this account may not, and that account's Rerail writes it\n`);
@@ -1449,6 +1401,16 @@ function keptAsFound(found: FoundGitignore): boolean {
  */
 function leftToAnother({ kind }: FoundGitignore): boolean {
   return kind === "missing" || kind === "another account's" || (kind === "unreadable" && process.platform === "win32");
+}
+
+/**
+ * What makes two errors of the control timer one cause, which the daemon's log names once: the error's class and, for a
+ * SQLite error, its result code (`SQLITE_CORRUPT`, `SQLITE_IOERR`). Never its message, whose text names the row, column
+ * or page it met and is SQLite's or the library's to word.
+ */
+function controlErrorCause(error: unknown): string {
+  if (error instanceof Database.SqliteError) return `${Database.SqliteError.name} ${error.code}`;
+  return error instanceof Error ? error.constructor.name : typeof error;
 }
 
 /** Whether a file operation failed because this account may not do it there (EACCES, or EPERM as Windows reports it). */
@@ -1656,6 +1618,11 @@ export interface IngestOptions extends EventHandover {
    * (`untaken-events.ts`). Its record keeps that time. Without one, the event happens as it is ingested.
    */
   observedAt?: number | undefined;
+  /**
+   * Where the event notes what it waits for (`HookEventTiming`): the engine service's hook events, which leave a line
+   * in the daemon log when they are slow or their hook gives up. Without one nothing is timed.
+   */
+  waits?: EventWaits | undefined;
 }
 
 export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
@@ -1664,6 +1631,7 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
   readonly #storageRootIsDefault: boolean;
   readonly #embedder: SemanticEmbedder;
   readonly #modelPath: string | undefined;
+  readonly #releaseDatabase: () => void;
   readonly #sessionStore: SqliteSessionStore;
   readonly #audits: SqliteAuditStore;
   /** The database's record writer, for the seen time of the checkout a session starts in (`#startingCheckout`). */
@@ -1714,6 +1682,14 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
   readonly #controls: SqliteAuditControlStore;
   /** The control timer (`#pollControlsWhileSessionsOpen`): set only while some session is open here. */
   #controlTimer: NodeJS.Timeout | undefined;
+  /**
+   * The cause (`controlErrorCause`) of each error the control timer met since its last tick in which nothing threw,
+   * each written to the daemon's log once by its writer (`#controlsUnread` for a read, `#controlsNotApplied` for what
+   * applies the settings read): a cause that stands writes one line, not four a second.
+   */
+  readonly #controlErrors = new Set<string>();
+  /** The folder this runtime's sessions work in, which the control timer's lines in the daemon's log name. */
+  readonly #workspaceRoot: string;
   /** Set as `dispose` begins: the sessions it closes start no control timer again. */
   #disposing = false;
   readonly #autostart: boolean;
@@ -1750,7 +1726,6 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
     this.#discoveryWaitMs = options.discoveryWaitMs;
     this.#worktreeWalks = options.worktreeWalks ?? new RepositoryWorktreeWalks();
     this.#gitIgnoreMatchers = options.gitIgnoreMatchers ?? new GitIgnoreMatchers();
-    this.#owners = new CheckoutOwners(() => this.#catalogs.recordedCheckoutsVersion(), this.#worktreeWalks.places);
     this.#timingLog = options.timingLog;
     this.#autostart = options.autostart ?? true;
     this.#createAuditor = options.createAuditor ?? ((auditorOptions) => new CheckoutCodeRuleRouter({
@@ -1768,6 +1743,9 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
     else throw new Error("RerailRuntime requires embedder or modelPath");
     const databasePath = options.databasePath ?? defaultRerailDatabasePath();
     const workspaceRoot = resolve(options.workspaceRoot);
+    this.#workspaceRoot = workspaceRoot;
+    const { database, close } = openRuntimeDatabase(databasePath);
+    this.#releaseDatabase = close;
     let catalogs: CheckoutCatalogs | undefined;
     let sessionStore: SqliteSessionStore | undefined;
     let audits: SqliteAuditStore | undefined;
@@ -1775,32 +1753,37 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
     let startWatch: RepositoryStartWatch | undefined;
     let checkoutRecords: RecordWriter | undefined;
     try {
-      catalogs = new CheckoutCatalogs(databasePath);
-      startWatch = options.startGate === true ? new RepositoryStartWatch(databasePath, workspaceRoot) : undefined;
-      sessionStore = new SqliteSessionStore(databasePath, { onRowPutBack: sessionId => this.#claimAgain(sessionId) });
+      catalogs = new CheckoutCatalogs(databasePath, { database });
+      startWatch = options.startGate === true ? new RepositoryStartWatch(databasePath, workspaceRoot, database) : undefined;
+      sessionStore = new SqliteSessionStore(databasePath, { onRowPutBack: sessionId => this.#claimAgain(sessionId), database });
       checkoutRecords = openRecordWriter(databasePath);
-      audits = new SqliteAuditStore(databasePath);
-      controls = new SqliteAuditControlStore(databasePath);
+      audits = new SqliteAuditStore(databasePath, database, "borrowed");
+      controls = new SqliteAuditControlStore(databasePath, database, "borrowed");
       this.#catalogs = catalogs;
+      // The recorded checkouts' owners, their places on disk the daemon's (`RepositoryWorktreeWalks.places`).
+      this.#owners = new CheckoutOwners(catalogs.database, undefined, this.#worktreeWalks.places);
       this.#checkoutRecords = checkoutRecords;
       this.#sessionStore = sessionStore;
       this.#audits = audits;
       this.#controls = controls;
       this.#startWatch = startWatch;
     } catch (error) {
-      checkoutRecords?.close();
-      sessionStore?.close();
-      audits?.close();
-      controls?.close();
-      startWatch?.close();
-      catalogs?.close();
+      this.#closeStores([checkoutRecords, sessionStore, audits, controls, startWatch, catalogs], () => { /* Keep the startup error. */ });
       throw error;
     }
   }
 
+  /** A failed close must not strand another store's writer or the runtime's share of the connection. */
+  #closeStores(stores: ({ close(): void } | undefined)[], failed: (error: unknown) => void): void {
+    for (const store of stores) {
+      try { store?.close(); } catch (error) { failed(error); }
+    }
+    try { this.#releaseDatabase(); } catch (error) { failed(error); }
+  }
+
   /**
    * Runs the control timer (`#pollAuditControls`, every 250 ms) while some session is open in this runtime, and stops it
-   * once none is: each tick reads the database's `data_version` to find a session whose settings or scans changed, and a
+   * once none is: each tick reads the database version to find a session whose settings or scans changed, and a
    * runtime with no session, which the engine service keeps open for its checkout's next session, has none to find.
    * Asked each time a session enters or leaves the runtime.
    */
@@ -1816,16 +1799,81 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
   }
 
   /**
-   * One tick of the control timer. A session's saved settings and its queued audit requests change only through a
-   * commit by another connection (`rerail settings`, `rerail scan`, the daemon's API), so a session read at the
-   * database's current `data_version` is not read again until it moves: an idle daemon then makes one pragma call per
-   * tick, however many sessions it holds open.
+   * One tick of the control timer. Skip sessions read at the current version. One query per runtime detects writes
+   * through its shared connection as well as commits from other connections, however many sessions are open.
+   *
+   * An error thrown from a timer reaches Node uncaught and ends the daemon, with every session it holds. A read that
+   * throws here (a damaged page, say) goes to the daemon's log instead, and the tick goes on with the next session. That
+   * session keeps the settings it last read and its queued scans, and its `controlsVersion`, left as it was, has the
+   * next tick read it again. A tick in which nothing threw clears every cause the log named (`#controlsReadAgain`).
    */
   #pollAuditControls(): void {
-    const version = this.#controls.dataVersion();
-    for (const [sessionId, state] of this.#sessions) {
-      if (state.controlsVersion !== version) this.#scheduleAuditRequests(sessionId, version);
+    let version: number;
+    try {
+      version = this.#controls.dataVersion();
+    } catch (error) {
+      this.#controlsUnread(error);
+      return;
     }
+    const read = [...this.#sessions]
+      .filter(([, state]) => state.controlsVersion !== version)
+      .map(([sessionId, state]) => this.#readControls(sessionId, state, version));
+    if (read.every(Boolean)) this.#controlsReadAgain();
+  }
+
+  /**
+   * `#scheduleAuditRequests` for the control timer, the read and what applies its settings each under its own catch:
+   * false when either threw, with the error in the daemon's log, else true, for a session that takes none now too.
+   */
+  #readControls(sessionId: string, state: RuntimeSessionState, version: number): boolean {
+    if (state.closed || state.ownerClaim === undefined) return true;
+    let settings: CheckoutAuditSettings;
+    try {
+      settings = this.#workspaceSettings(state);
+    } catch (error) {
+      this.#controlsUnread(error);
+      return false;
+    }
+    try {
+      this.#applyControls(sessionId, state, settings, version);
+      return true;
+    } catch (error) {
+      this.#controlsNotApplied(error);
+      return false;
+    }
+  }
+
+  /** Writes why the control timer could not read to the daemon's log, once for each cause until a tick in which nothing threw. */
+  #controlsUnread(error: unknown): void {
+    const cause = controlErrorCause(error);
+    if (this.#controlErrors.has(cause)) return;
+    this.#controlErrors.add(cause);
+    const message = error instanceof Error ? error.message : String(error);
+    // On one line: a validation error's message spans several.
+    process.stderr.write(`rerail daemon: could not read the scan settings for ${this.#workspaceRoot}: ${message.replace(/\s*\n\s*/gu, " ")}. `
+      + "Its sessions keep the settings they had, and scans asked for there wait; each later check reads them again.\n");
+  }
+
+  /**
+   * Writes an error thrown as a session took the settings it read (its steer strategy, its evaluator's settings) to the
+   * daemon's log in its own words and with its stack, once for each cause until a tick in which nothing threw: the read
+   * worked, so the fault is this build's, and its stack locates it.
+   */
+  #controlsNotApplied(error: unknown): void {
+    const cause = `applying ${controlErrorCause(error)}`;
+    if (this.#controlErrors.has(cause)) return;
+    this.#controlErrors.add(cause);
+    process.stderr.write(`rerail daemon: could not apply the scan settings for ${this.#workspaceRoot}: ${error instanceof Error ? error.stack ?? error.message : String(error)}\n`);
+  }
+
+  /**
+   * After a tick in which nothing threw: clears every cause the daemon's log named, and says once that the scan settings
+   * are read again, so the next failure of any cause is written again.
+   */
+  #controlsReadAgain(): void {
+    if (this.#controlErrors.size === 0) return;
+    this.#controlErrors.clear();
+    process.stderr.write(`rerail daemon: the scan settings for ${this.#workspaceRoot} are read again.\n`);
   }
 
   /** Stopped repositories record and steer nothing, even in sessions that attached before the stop. */
@@ -1836,7 +1884,10 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
   ingest(event: AdapterEvent, options: IngestOptions = {}): Promise<readonly AdapterDelivery[]> {
     const sessionId = event.kind === "session-start" ? event.session.sessionId : event.sessionId;
     if (this.#stopped() && event.kind !== "session-end") return Promise.resolve([]);
+    const { waits } = options;
+    const queued = waits?.begin("earlier-events");
     return this.#ingestLanes.run(sessionId, async () => {
+      queued?.();
       // Checked again in the lane: an event accepted while started can run after a stop committed elsewhere.
       if (this.#stopped()) {
         if (event.kind === "session-end") await this.#endWhileStopped(sessionId);
@@ -1846,7 +1897,7 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
       const deliveries = await this.#ingestOrDropOwed(event, options);
       if (event.kind !== "assistant-delta" || event.final
           || sourceSignature !== this.#sessions.get(sessionId)?.ruleSync?.sourceSignature) {
-        await this.#sessionRulesBuilt(sessionId);
+        await waitingFor(waits, "rules", () => this.#sessionRulesBuilt(sessionId));
         this.recordRuleCoverage(sessionId);
       }
       return deliveries;
@@ -1889,7 +1940,7 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
     try {
       const { entries, appendState } = await readSessionLedger(path, { sampleText: false });
       if (restoredOwed(entries).recorded === 0) return;
-      await appendJsonLine(path, { type: "owed", steers: [], findings: [] } satisfies OwedEntry, appendState);
+      await appendLedgerEntry(path, { type: "owed", steers: [], findings: [] } satisfies OwedEntry, appendState);
     } catch (error) {
       process.stderr.write(`rerail: could not drop what session ${sessionId} owed its agent: ${error instanceof Error ? error.message : String(error)}\n`);
     }
@@ -1931,11 +1982,13 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
   }
 
   /** One event in its session's lane, waited for and timed as `IngestOptions` says. */
-  async #ingest(event: AdapterEvent, { signal, observedAt }: IngestOptions): Promise<readonly AdapterDelivery[]> {
-    if (event.kind === "session-start") return await this.#ingestSessionStart(event, observedAt);
+  async #ingest(event: AdapterEvent, { signal, observedAt, waits }: IngestOptions): Promise<readonly AdapterDelivery[]> {
+    if (event.kind === "session-start") return await this.#ingestSessionStart(event, observedAt, waits);
 
     const { active, descriptor } = this.#resolveEventSession(event);
-    if (active === undefined) await this.#asOf(descriptor.sessionId, observedAt, () => this.#router(descriptor.host).start(descriptor));
+    if (active === undefined) {
+      await waitingFor(waits, "session-open", () => this.#asOf(descriptor.sessionId, observedAt, () => this.#router(descriptor.host).start(descriptor)));
+    }
     const state = this.#session(event.sessionId);
     const agentId = answeringAgent(state.pendingCodeRuleCalls, event);
     // A hook host's stop hook is the end of the agent's run; OMP and Pi end a turn at every model call, and yield later.
@@ -1944,7 +1997,7 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
     // time it happened.
     state.observedAt = observedAt;
     try {
-      await this.#ingestInSession(state, event, yields, signal);
+      await this.#ingestInSession(state, event, yields, signal, waits);
     } finally {
       state.observedAt = undefined;
     }
@@ -1957,19 +2010,25 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
   }
 
   /** The work of `event` in its open session, before what its answer delivers. */
-  async #ingestInSession(state: RuntimeSessionState, event: Exclude<AdapterEvent, { kind: "session-start" }>, yields: boolean, signal: AbortSignal | undefined): Promise<void> {
+  async #ingestInSession(
+    state: RuntimeSessionState, event: Exclude<AdapterEvent, { kind: "session-start" }>, yields: boolean, signal: AbortSignal | undefined, waits: EventWaits | undefined,
+  ): Promise<void> {
     this.#writeOwedClaim(state);
     this.#scheduleAuditRequests(state.descriptor.sessionId);
     // Its conversation rules, the `.rerail` ones that read tool calls among them, wait for their files' readings too.
-    await withRuleFilesRead(() => state.ruleSync?.refresh());
+    await waitingFor(waits, "rules", () => withRuleFilesRead(() => state.ruleSync?.refresh()));
     // A code-rule boundary reached while the session's evaluator is still opening (indexing) goes on without code rules.
-    const bridge = CODE_RULE_BOUNDARIES[event.kind] === true ? await this.#codeRuleWorkspaceNow(state, event) : state.codeRuleBridge;
+    const { bridge, since } = CODE_RULE_BOUNDARIES[event.kind] === true
+      ? await waitingFor(waits, "code-rules", () => this.#codeRuleWorkspaceNow(state, event, signal))
+      : { bridge: state.codeRuleBridge, since: undefined };
     // A rule file the daemon reads off its thread (`withRuleFilesRead`): this event waits for the readings its own
     // checkout's rules asked for, and no other session waits with it.
-    await withRuleFilesRead(() => bridge?.refreshCodeRules());
-    if (event.kind === "user-prompt" && bridge !== undefined) await settledWithin(bridge.settleRulesWarming(), RULES_CHANGED_WAIT_MS);
+    await waitingFor(waits, "rules", async () => {
+      await withRuleFilesRead(() => bridge?.refreshCodeRules());
+      if (event.kind === "user-prompt" && bridge !== undefined) await settledWithin(bridge.settleRulesWarming(), RULES_CHANGED_WAIT_MS);
+    });
     await this.#noteTurnWindow(state, event);
-    await this.#ingestEventWork(state, bridge, event, yields, signal);
+    await this.#ingestEventWork(state, bridge, event, yields, signal, since, waits);
   }
 
   /**
@@ -2008,18 +2067,22 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
 
   /**
    * The event's own work around the host router's: a call's record, a session end's settling of the calls still waiting
-   * (no result comes after it), a result's edit check, a turn end's waits.
+   * (no result comes after it), a result's edit check, a turn end's waits. `since` is when a call that waited for the
+   * rules while its hook gave up was taken up (`#codeRuleWorkspaceNow`).
    */
-  async #ingestEventWork(state: RuntimeSessionState, bridge: CodeRuleBridge | undefined, event: AdapterEvent, yields: boolean, signal: AbortSignal | undefined): Promise<void> {
-    if (event.kind === "call") await this.#recordCall(state, bridge, event, signal);
+  async #ingestEventWork(
+    state: RuntimeSessionState, bridge: CodeRuleBridge | undefined, event: AdapterEvent, yields: boolean, signal: AbortSignal | undefined, since: number | undefined,
+    waits: EventWaits | undefined,
+  ): Promise<void> {
+    if (event.kind === "call") await this.#recordCall(state, bridge, event, signal, since);
     if (event.kind === "agent-start" && state.codeRuleReady) await state.codeRuleBridge?.agentStarted(event.agentId, event.cwd);
     if (event.kind === "background-ended" && state.codeRuleReady) await state.codeRuleBridge?.backgroundEnded(event.toolCallId);
     if (event.kind === "session-end") await this.#settleUnresolvedCalls(state, true);
     await this.#router(state.descriptor.host).ingest(event);
     noteCallsAwaitingResult(state.callsAwaitingResult, event);
-    if (event.kind === "result") await this.#ingestResult(state, bridge, event);
-    if (event.kind === "turn-end") await this.#ingestTurnEnd(state, bridge, yields, signal);
-    if (event.kind === "agent-stop") await this.#ingestAgentStop(state, signal);
+    if (event.kind === "result") await waitingFor(waits, "edit-checks", () => this.#ingestResult(state, bridge, event));
+    if (event.kind === "turn-end") await waitingFor(waits, "edit-checks", () => this.#ingestTurnEnd(state, bridge, yields, signal));
+    if (event.kind === "agent-stop") await waitingFor(waits, "edit-checks", () => this.#ingestAgentStop(state, signal));
   }
 
   /**
@@ -2227,10 +2290,11 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
 
   /**
    * Begins a tool call on the open evaluator. One answered while the evaluator opens is never begun, but what it writes
-   * is the session's own, so it opens only its window, which names the files its effect writes (`CodeRuleBridge.unwatchedCall`).
-   * One no one waited for as it began (`signal` aborted: its hook gave up, or left it while the daemon did not read) may
-   * have run already, so what its files hold now is no "before": it captures none, and its edit is read against the text
-   * it was made on where its own text edits make that certain, else whole (`UNSEEN_START`).
+   * is the session's own, so it opens only its window, which names the files its effect writes (`CodeRuleBridge.unwatchedCall`),
+   * from `since` where it waited for the rules while its hook gave up. One no one waited for as it began (`signal`
+   * aborted: its hook gave up, or left it while the daemon did not read) may have run already, so what its files hold now
+   * is no "before": it captures none, and its edit is read against the text it was made on where its own text edits make
+   * that certain, else whole (`UNSEEN_START`).
    */
   async #beginCall(
     state: RuntimeSessionState,
@@ -2238,10 +2302,11 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
     event: Extract<AdapterEvent, { kind: "call" }>,
     effect: CallEffect,
     signal: AbortSignal | undefined,
+    since: number | undefined,
   ): Promise<Readonly<Record<string, Preimage>> | undefined> {
     const unseen = signal?.aborted === true ? UNSEEN_START : undefined;
     if (bridge !== undefined) return await bridge.begin(event.toolCallId, effect, event.input, unseen, event.cwd, event.agentId);
-    await state.codeRuleBridge?.unwatchedCall(event.toolCallId, { effect, input: event.input, cwd: event.cwd, agentId: event.agentId });
+    await state.codeRuleBridge?.unwatchedCall(event.toolCallId, { effect, input: event.input, cwd: event.cwd, agentId: event.agentId, since });
     return undefined;
   }
 
@@ -2251,11 +2316,13 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
    * An edit is marked for Merge Assist's detection at its result. A call from an adapter that gave no effect may write
    * anything (`UNKNOWN_EFFECT`). The ledger keeps the files it writes as `paths` too, for a daemon that reads no effect.
    */
-  async #recordCall(state: RuntimeSessionState, bridge: CodeRuleBridge | undefined, event: Extract<AdapterEvent, { kind: "call" }>, signal: AbortSignal | undefined): Promise<void> {
+  async #recordCall(
+    state: RuntimeSessionState, bridge: CodeRuleBridge | undefined, event: Extract<AdapterEvent, { kind: "call" }>, signal: AbortSignal | undefined, since: number | undefined,
+  ): Promise<void> {
     const id = event.toolCallId;
     const agent = event.agentId === undefined ? {} : { agentId: event.agentId };
     const effect = event.effect ?? UNKNOWN_EFFECT;
-    const preimages = await this.#beginCall(state, bridge, event, effect, signal);
+    const preimages = await this.#beginCall(state, bridge, event, effect, signal, since);
     const paths = [...writtenFiles(effect)];
     await this.#append(state, {
       type: "policy-call", toolCallId: id, toolName: event.toolName, paths, effect,
@@ -2337,24 +2404,34 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
   }
 
   /**
-   * The session's evaluator for a code-rule boundary. One still opening (indexing the repository, compiling its rules)
-   * is not waited for at a session's first start, so the agent is never held up by a first index: such a boundary is
-   * answered without code rules and recorded in the session's history. The boundary's own check is skipped, but the file
-   * stays checked: the first pass once the evaluator is open finds the edit and checks it, so its steer can arrive a
-   * turn later. A reopened session waits for its rules instead at a boundary that needs them (`whileRulesOpen`), within
-   * `REOPENED_RULES_WAIT_MS`, so its first edit is checked at its own result as every later one is. Once a tool call or
-   * result has waited that out, later ones go on without code rules as at a first start, and only turn ends still wait.
-   * A reopened session's boundary that needs no rules goes on at once and is not recorded: it skipped no check.
+   * The session's evaluator for a code-rule boundary. A hook host's session whose evaluator is still opening (attaching
+   * its storage, compiling its rules, their first `.rerail` run) waits for it at a boundary that needs it
+   * (`whileRulesOpen`), within `RULES_OPEN_WAIT_MS`, at its first start as when it opens again: its first edit is then
+   * begun as every later one is, its file's text read before the tool runs and its call claimed in the repository's
+   * claims, and checked at its own result. The session's first index, its baseline walk, runs behind the open and is
+   * not waited for. Once a tool call or result has waited the bound out, later ones go on without code rules, and only
+   * turn ends still wait. A boundary that goes on without them is answered so and recorded in the session's history; the
+   * file stays checked: the first pass once the evaluator is open finds the edit and checks it, so its steer can arrive
+   * a turn later. OMP and Pi wait at no boundary. A boundary that needs no rules goes on at once and is not recorded: it
+   * skipped no check. A tool call that waits is taken up as it begins to wait (`since`, on the filesystem's clock): where
+   * its hook gives up meanwhile, its tool may write before the call goes on, and its window opens from then.
    */
-  async #codeRuleWorkspaceNow(state: RuntimeSessionState, event: AdapterEvent): Promise<CodeRuleBridge | undefined> {
-    if (!state.codeRuleOpening) return await state.codeRuleWorkspace;
+  async #codeRuleWorkspaceNow(
+    state: RuntimeSessionState, event: AdapterEvent, signal?: AbortSignal,
+  ): Promise<{ bridge: CodeRuleBridge | undefined; since?: number | undefined }> {
+    if (!state.codeRuleOpening) return { bridge: await state.codeRuleWorkspace };
     const step = whileRulesOpen(state.rulesWait, event, state.pendingCodeRuleCalls);
+    let since: number | undefined;
     if (step === "wait") {
-      if (await settledWithin(state.codeRuleWorkspace, REOPENED_RULES_WAIT_MS)) return await state.codeRuleWorkspace;
-      state.rulesWait = "turn-end";
+      // Only a hook that can give up needs it; an event that happened earlier opens its window then (`eventTime`).
+      const takenUp = event.kind === "call" && signal !== undefined && state.observedAt === undefined ? await filesystemClock() : undefined;
+      const waited = await rulesOpenWithin(state.codeRuleWorkspace, signal);
+      if (waited === "open") return { bridge: await state.codeRuleWorkspace };
+      if (waited === "late") state.rulesWait = "turn-end";
+      else since = takenUp;
     }
     if (step !== "pass") this.#recordRulesPending(state, event);
-    return undefined;
+    return { bridge: undefined, since };
   }
 
   /** Records in the session's history that a code-rule boundary was answered without code rules; best-effort. */
@@ -2919,26 +2996,25 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
 
   async dispose(): Promise<void> {
     this.#disposing = true;
-    this.#pollControlsWhileSessionsOpen();
-    const placingEnded = this.#placing.stop();
+    let first: { error: unknown } | undefined;
+    const failed = (error: unknown): void => { first ??= { error }; };
+    try { this.#pollControlsWhileSessionsOpen(); } catch (error) { failed(error); }
+    const placingEnded = this.#placing.stop().catch(failed);
     // No conflict change is offered to a session that is closing.
-    this.#mergeAssistUnlisten?.();
+    try { this.#mergeAssistUnlisten?.(); } catch (error) { failed(error); }
     // The sessions still open did not end: what each owes its agent waits in its ledger for its next event, as across
     // the daemon's own restart at its heap ceiling.
     for (const state of this.#sessions.values()) state.keepsOwed = true;
-    await Promise.all([...this.#sessions.keys()].map(sessionId => this.closeSession(sessionId)));
+    // Catch each rejection so the other sessions finish using the stores before we close them.
+    await Promise.all([...this.#sessions.keys()].map(sessionId => this.closeSession(sessionId).catch(failed)));
     await Promise.allSettled(this.#evaluatorOpens);
     await Promise.allSettled(this.#steersInFlight);
     await placingEnded;
     // A Merge Assist this runtime made works over its database: its hook's late answers stop before that closes.
-    if (this.#ownsMergeAssist) await this.#mergeAssist?.stop();
-    this.#controls.close();
-    this.#audits.close();
-    this.#checkoutRecords.close();
-    this.#sessionStore.close();
+    if (this.#ownsMergeAssist) await this.#mergeAssist?.stop().catch(failed);
     this.#sessionStoreClosed = true;
-    this.#catalogs.close();
-    this.#startWatch?.close();
+    this.#closeStores([this.#controls, this.#audits, this.#checkoutRecords, this.#sessionStore, this.#catalogs, this.#startWatch], failed);
+    if (first !== undefined) throw first.error;
   }
 
   async openSession(session: AdapterSession): Promise<HostRuntimeSessionState> {
@@ -3001,6 +3077,11 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
           }
         }
         return queued ? "queued" : "discarded";
+      },
+      requestNote: (sessionId, content) => {
+        const activeState = this.#sessions.get(sessionId);
+        if (activeState !== opened || activeState.closed || retired || this.#stopped()) return;
+        activeState.pendingSteers.push({ delivery: noteDelivery(activeState.descriptor, content), revision: Number.POSITIVE_INFINITY, scope: [], note: "budget-stop" });
       },
       revised: (sessionId, revision, paths) => {
         const current = this.#sessions.get(sessionId);
@@ -3070,7 +3151,7 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
     const arrived = held.handTo(opened.steerOwner);
     const settings = { ...this.#auditSettings, ...auditSettings };
     opened.codeRuleOpening = true;
-    opened.rulesWait = rulesWaitOnReopen(recordedStart !== undefined, session.host);
+    opened.rulesWait = rulesWaitWhileOpening(session.host);
     opened.codeRuleWorkspace = this.#openCodeRuleWorkspace(opened, bridge, auditor, ledger.entries, settings).then(open => {
       if (open === undefined) {
         retired = true;
@@ -3179,6 +3260,8 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
     // which a session open before the record takes when it opens again.
     const dispatchedBy = session.dispatchedBy ?? this.#sessionStore.storedLineage(session.sessionId);
     return new CodeRuleBridge(checkout.cwd, auditor, {
+      // Its calls are claimed for it from the first, while its rules still open.
+      sessionId: session.sessionId,
       // Every session of the checkout reads it through one reader, whichever of its folders the session opened in.
       readerRoot: checkout.root,
       observations: this.#sourceObservations,
@@ -3361,7 +3444,7 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
     // With no DB, ledger, or native replay history, this is the session's first observed Rerail participation.
     const completeTracking = unrecorded && lines === 0 && (this.#nativeSession?.turn ?? 0) === 0;
     if (!entries.some(entry => entry.type === "hud-tracking-start")) {
-      await appendJsonLine(path, { type: "hud-tracking-start" }, appendState);
+      await appendLedgerEntry(path, { type: "hud-tracking-start" }, appendState);
     }
     return { directory, path, entries, appendState, completeTracking };
   }
@@ -3630,7 +3713,7 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
    * not yet delivered (`ownSteers`) or a finding held for the yield's digest, among them those its ledger gave back as
    * it opened again (`owedNow`: a scan opens a suspended session with no event to take them), or a scan (`#owesScan`).
    * A steer would reach the agent with the next event all the same, but the session that event opened again would hold
-   * the agent's next edit or command while its rules compile again (`REOPENED_RULES_WAIT_MS`), or check its edit only
+   * the agent's next edit or command while its rules compile again (`RULES_OPEN_WAIT_MS`), or check its edit only
    * at the turn end in a host that does not wait: a session left in memory checks it at once. A subagent's steer keeps
    * no session open: one that stopped may never call again, and the ledger keeps the steer for it.
    */
@@ -3871,19 +3954,30 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
     state.eventDeliveries.set(sample.eventId, [...state.eventDeliveries.get(sample.eventId) ?? [], delivery]);
   }
 
-  /**
-   * Internal testing: explicit audit requests, the work behind `rerail scan` and `audit_requests_create`. `version` is
-   * the database's `data_version` the control timer read; the session counts as read at it once its queue is claimed
-   * from, and a session busy with a request is read again on the next tick.
-   */
-  #scheduleAuditRequests(sessionId: string, version?: number): void {
+  /** Internal testing: explicit audit requests, the work behind `rerail scan` and `audit_requests_create`. */
+  #scheduleAuditRequests(sessionId: string): void {
     const state = this.#sessions.get(sessionId);
     if (state === undefined || state.closed || state.ownerClaim === undefined) return;
-    // Read by the folder as the session spelt it and the repository it was recorded in, the facts its row holds, never
-    // through the row: another program can remove a running session's row (a database put back from a copy), and
-    // neither the control timer nor the session's events need it. The session's next recorded event puts the row back,
-    // and this runtime's claim on the session with it (`#claimAgain`).
-    const settings = this.#controls.getWorkspaceSettings(state.descriptor.cwd, this.#repositoryKey(state.checkout)) ?? this.#auditSettings;
+    this.#applyControls(sessionId, state, this.#workspaceSettings(state));
+  }
+
+  /**
+   * The scan settings saved for the session's folder, else the runtime's. Read by the folder as the session spelt it and
+   * the repository it was recorded in, the facts its row holds, never through the row: another program can remove a
+   * running session's row (a database put back from a copy), and neither the control timer nor the session's events
+   * need it. The session's next recorded event puts the row back, and this runtime's claim on the session with it
+   * (`#claimAgain`).
+   */
+  #workspaceSettings(state: RuntimeSessionState): CheckoutAuditSettings {
+    return this.#controls.getWorkspaceSettings(state.descriptor.cwd, this.#repositoryKey(state.checkout)) ?? this.#auditSettings;
+  }
+
+  /**
+   * Hands `settings` to the session and starts its queued audit requests. `version` is the database version the
+   * control timer read; the session counts as read at it once its queue is claimed from, and a session busy with a
+   * request is read again on the next tick.
+   */
+  #applyControls(sessionId: string, state: RuntimeSessionState, settings: CheckoutAuditSettings, version?: number): void {
     state.steerStrategy = effectiveSteerStrategy(settings);
     state.codeRuleBridge?.updateSettings(settings);
     if (state.auditRequestWork !== undefined) return;
@@ -4337,12 +4431,14 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
   }
 
   /** A session's start, which happened at `observedAt` when it reaches the runtime later (`IngestOptions.observedAt`). */
-  async #ingestSessionStart(event: Extract<AdapterEvent, { kind: "session-start" }>, observedAt: number | undefined): Promise<readonly AdapterDelivery[]> {
+  async #ingestSessionStart(
+    event: Extract<AdapterEvent, { kind: "session-start" }>, observedAt: number | undefined, waits: EventWaits | undefined,
+  ): Promise<readonly AdapterDelivery[]> {
     const { session } = event;
-    await withRuleFilesRead(() => this.#sessions.get(session.sessionId)?.ruleSync?.refresh());
+    await waitingFor(waits, "rules", () => withRuleFilesRead(() => this.#sessions.get(session.sessionId)?.ruleSync?.refresh()));
     assertEventHost(session.host);
     if (this.#autostart) autostartDaemon();
-    await this.#asOf(session.sessionId, observedAt, () => this.#router(session.host).ingest(event));
+    await waitingFor(waits, "session-open", () => this.#asOf(session.sessionId, observedAt, () => this.#router(session.host).ingest(event)));
     return [];
   }
 
@@ -4431,6 +4527,6 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
   }
 
   async #append(state: RuntimeSessionState, entry: LedgerEntry): Promise<void> {
-    await appendJsonLine(state.ledgerPath, storedLedgerEntry(entry), state.ledgerAppendState);
+    await appendLedgerEntry(state.ledgerPath, entry, state.ledgerAppendState);
   }
 }

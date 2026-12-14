@@ -3,7 +3,7 @@
  * `sheet.js`, the frame and each view's own actions) write `ui` and optimistic `data`, and `poll.js` writes fetches.
  * Rules are keyed by id so a poll can patch the row that changed and nothing else.
  */
-import { isFromPack, isLog, isRunning, packOriginName, riskLabel, ruleTitle, rulePrefix, scopeText } from "./derive.js";
+import { CUSTOM_RULES, isFromPack, isLog, isRunning, isWorktreePack, packOriginName, riskLabel, ruleTitle, rulePrefix, scopeText, violationsOf } from "./derive.js";
 import { startOfDay } from "./format.js";
 
 /**
@@ -30,10 +30,19 @@ export function setScope(scope) {
 export const pagedList = (key = null, owner = null) => ({ key, owner, rows: [], total: 0, next: null, pages: 0 });
 
 export const data = {
+  /** Whether `/api/repository/rules` and `/api/rule-packs` have answered for the current scope. */
+  rulesAnswered: false,
+  packsAnswered: false,
+  /** Whether a `/api/rule-packs` read is in flight (a refresh may still bring a newly added pack or `.rerail/rules`). */
+  packsPending: false,
+  /** Pack ids referenced by rules or attachments that were already absent when `/api/rule-packs` last settled. */
+  missingPacks: new Set(),
   /** The scoped repository (`repository_context_get`): name, key, set up, started; `null` until loaded. */
   repository: null,
   /** The scoped checkout as the daemon resolved it (`{checkoutPath, folder, state}`), or `null`. */
   checkout: null,
+  /** Current Git branch of the scoped checkout (e.g. "main" or "detached at abc1234"), when the repo has library rules; `null` otherwise. */
+  checkoutBranch: null,
   /** Every repository Rerail knows (`GET /api/repositories`): the picker and Settings. */
   repositories: [],
   /** id → stored rule, insertion order = catalog order. */
@@ -189,22 +198,24 @@ export function sinceFor(range = ui.range) {
 
 const RANGE_LABEL = { 0: "today", 7: "in the last 7 days", 30: "in the last 30 days" };
 export const rangeLabel = () => RANGE_LABEL[ui.range] ?? "since install";
-/** The range on its own, as a count's caption reads it: "last 7 days" under "6 logged". */
-const RANGE_CAPTION = { 0: "today", 7: "last 7 days", 30: "last 30 days" };
-export const rangeCaption = () => RANGE_CAPTION[ui.range] ?? "since install";
 
-const NONE = { measured: true, distinctViolations: 0, sessions: 0, lastSeenAt: null, audits: 0, loggedViolations: 0, declinedViolations: 0, declinedLoggedViolations: 0, unattributedViolations: 0, rerails: 0 };
+const NONE = { measured: true, violations: 0, sessions: 0, lastSeenAt: null, audits: 0, loggedViolations: 0, declinedViolations: 0, declinedLoggedViolations: 0, unattributedViolations: 0, rerails: 0 };
 export const activityOf = id => data.activity[id] ?? NONE;
 export const activityAllOf = id => data.activityAll[id] ?? NONE;
 export const isMeasured = id => activityOf(id).measured !== false;
-/** The number a row shows: distinct violations in range (Q20b). Cosine rules read 0 (Q22a). */
-export const fires = id => (isMeasured(id) ? activityOf(id).distinctViolations : 0);
-export const allFires = id => (isMeasured(id) ? activityAllOf(id).distinctViolations : 0);
+/** The number a row shows: the rule's violations in range (`violationsOf`; Q20b). Cosine rules read 0 (Q22a). */
+export const fires = id => (isMeasured(id) ? violationsOf(activityOf(id)) : 0);
+export const allFires = id => (isMeasured(id) ? violationsOf(activityAllOf(id)) : 0);
 /** Whether any audit since install evaluated or flagged the rule: what makes a zero mean "clean" rather than "never run". */
-export const isAudited = id => isMeasured(id) && (activityAllOf(id).audits > 0 || activityAllOf(id).distinctViolations > 0);
+export const isAudited = id => isMeasured(id) && (activityAllOf(id).audits > 0 || violationsOf(activityAllOf(id)) > 0);
 export const rerails = id => activityOf(id).rerails;
 
 export const rulesArray = () => [...data.rules.values()];
+
+/** Read results use `null` for pending: an empty collection is an answer only after its own read. */
+const answer = (ready, value) => (ready ? value : null);
+export const rulesAnswer = () => answer(data.rulesAnswered, data.rules);
+export const packsAnswer = () => answer(data.packsAnswered, data.packs);
 
 /* ---------- the scoped repository ---------- */
 
@@ -247,6 +258,29 @@ export const packRuleOf = id => packs().rules.get(id);
 export const packOfRule = stored => packRuleOf(stored.rule.id)?.pack;
 /** The added pack a rule is present through; `undefined` for a rule added on its own. */
 export const attachedPackOf = stored => (stored.source?.kind === "pack" ? packById(stored.source.id) : undefined);
+/**
+ * Whether a rule present through a pack is still waiting for its pack definition (`/api/rule-packs`),
+ * which says whether it is the checkout's own (`.rerail/rules`) or an installed pack's. Once `/api/rule-packs`
+ * has answered, a pack id already known missing at the last settled read does not re-enter pending on refreshes.
+ */
+export function packDefinitionPending(stored) {
+  if (stored.source?.kind !== "pack" || attachedPackOf(stored) !== undefined) return false;
+  return !data.packsAnswered || (data.packsPending && !data.missingPacks.has(stored.source.id));
+}
+/** Whether any rule in the repository is still waiting for its pack definition (`/api/rule-packs`). */
+export const hasPendingPackDefinitions = () => [...data.rules.values()].some(packDefinitionPending);
+/** Whether a rule is one of the checkout's own (`.rerail/rules`): in the repo, where everyone who has the file gets it. */
+export const isRepoRule = stored => {
+  const pack = attachedPackOf(stored);
+  return pack !== undefined && isWorktreePack(pack);
+};
+/** Whether Custom rules lists a rule: it comes from no installed pack, so it is the checkout's own or kept on this computer. */
+export const isCustomRule = stored => !isFromPack(stored) || isRepoRule(stored);
+/** Whether the coding agent saves an edit of a rule as the person's edited copy, turning this one off: a pack's rule.
+ * A custom rule is changed in place, the repo's own by writing over its file. `null` while the rule's pack definition is pending. */
+export const editIsCopy = stored => (packDefinitionPending(stored) ? null : !isCustomRule(stored));
+/** Whether the page shown is Custom rules: `#created`, and the address the checkout's own rules had as a pack's page. */
+export const onCustomRules = () => ui.view === "created" || (ui.view === "pack" && isWorktreePack(packById(ui.pack) ?? {}));
 /** A pack is added here when the repository has an attachment for it, at any folder. */
 export const isAttached = pack => data.attachedPacks.has(pack.id);
 export const packGroups = pack => [...new Set(pack.rules.map(r => r.group))];
@@ -286,24 +320,29 @@ const FILTER_KEEPS = {
 };
 /** A Filter choice for one risk (`pageRiskFilters`): `risk:<risk>` keeps the rules its pack gives that risk. */
 export const RISK_FILTER = "risk:";
+/** The Filter's choices for where a custom rule lives (`pageWhereFilters`): the checkout's own rules, or the ones on this computer. */
+export const WHERE_FILTER = "where:";
+export const WHERE_REPO = `${WHERE_FILTER}repo`;
+export const WHERE_COMPUTER = `${WHERE_FILTER}computer`;
 
 export function matches(stored) {
   const kept = ui.filter.startsWith(RISK_FILTER)
     ? dimensionsOf(stored)?.risk === ui.filter.slice(RISK_FILTER.length)
+    : ui.filter.startsWith(WHERE_FILTER) ? (ui.filter === WHERE_REPO) === isRepoRule(stored)
     : FILTER_KEEPS[ui.filter]?.(stored) ?? true;
   return kept && (!ui.query || searchText(stored).includes(ui.query));
 }
 export const filtering = () => ui.filter !== "all" || ui.query !== "";
 
 /**
- * The rule list's sections, in order: Created rules, one per rule pack added here, then every other
- * rule from a pack (added on its own, not through it). Each section holds its groups; a group holds
- * every rule (`all`).
+ * The rule list's sections, in order: Custom rules (the checkout's own and the ones kept on this computer), one per
+ * rule pack added here, then every other rule from a pack (added on its own, not through it). Each section holds its
+ * groups; a group holds every rule (`all`).
  */
 export function ruleSections() {
   const mine = [], byPack = new Map(), other = new Map();
   for (const r of data.rules.values()) {
-    if (!isFromPack(r)) { mine.push(r); continue; }
+    if (isCustomRule(r)) { mine.push(r); continue; }
     const pack = attachedPackOf(r);
     if (pack === undefined) {
       const known = packOfRule(r);
@@ -319,7 +358,7 @@ export function ruleSections() {
     groups.get(group).push(r);
   }
   const group = (name, all) => ({ name, all });
-  const sections = [{ key: "mine", kind: "mine", groups: [group("Created by you", mine)] }];
+  const sections = [{ key: "mine", kind: "mine", groups: [group(CUSTOM_RULES, mine)] }];
   for (const pack of data.packs) {
     const groups = byPack.get(pack.id);
     if (groups === undefined) continue;

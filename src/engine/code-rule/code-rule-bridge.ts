@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import { type BigIntStats, constants, type Dirent, existsSync } from "node:fs";
-import { access, type FileHandle, lstat, mkdtemp, open, opendir, readFile, realpath, unlink } from "node:fs/promises";
+import { access, type FileHandle, lstat, mkdtemp, open, opendir, readFile, realpath, stat, unlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
@@ -52,6 +52,7 @@ import { containsSecret, scrubSecrets } from "../secret-scrub.js";
 import { IgnoreRuleFiles, type IgnoreRulesChange, shownIgnoreFile } from "./ignore-rule-files.js";
 import { leftOutOn, type LinkedFiles, type NoticedRead, SessionNotices, type SessionReads, type WorktreeRead } from "./worktree-notices.js";
 import { WorktreeLooks } from "./worktree-look.js";
+import { type ObservedFiles, shareObservation } from "./attribution/observation-strings.js";
 import { CheckoutReaders, type CheckoutReader } from "./attribution/checkout-reader.js";
 import { FolderPaths, folderAuditor } from "./attribution/folder-auditor.js";
 import { type CallOutcome, type ClaimingCall, RepositoryClaims } from "./attribution/claims.js";
@@ -201,9 +202,8 @@ function sourceLocation(absolute: string, path: string): SourceLocation {
   return { absolute, path, language: language ?? UNLISTED_TEXT_LANGUAGE, unlisted: language === undefined };
 }
 /**
- * `source` as a baseline keeps it: without its text or deletion mark. A source that carries neither is kept as it is, so
- * every session whose walk found it unchanged holds the one object the runtime's shared observations hold, not a copy
- * of every file of the checkout each.
+ * `source` without its text or deletion mark. A source that carries neither is already an observation and needs no copy.
+ * A walk can keep the same observation from this checkout's earlier walk or the runtime's shared baseline.
  */
 function observation(source: Source): ObservedSource {
   if (!("text" in source) && !("deleted" in source)) return source;
@@ -621,9 +621,10 @@ function firstSightIsBaseline(walk: SourceWalk, path: string, previous: Observed
   return previous === undefined && underBaselineRoot(walk.baselineRoots, path);
 }
 /**
- * An unlisted file too large to read is unread, reported once per stamp (`newlyUnread`); any other read error is the walk's.
- * A file seen before in a folder the walk could not list keeps the folder's error (`failFolder`), and the folder's gap
- * stands for it: the walk's gaps are the same whether or not a walk saw the folder's files before.
+ * A file too large to read, whatever its language, is unread, reported once per stamp (`newlyUnread`): no edit stands
+ * for it (`uncapturedEdit`), so no audit fails for it, and the walk's other files are checked. Any other read error is
+ * the walk's. A file seen before in a folder the walk could not list keeps the folder's error (`failFolder`), and the
+ * folder's gap stands for it: the walk's gaps are the same whether or not a walk saw the folder's files before.
  */
 function recordReadError(scan: SourceScan, source: Source): void {
   if (source.readError === undefined || underBaselineRoot(scan.failedRoots, source.path)) return;
@@ -631,7 +632,7 @@ function recordReadError(scan: SourceScan, source: Source): void {
   else scan.errors.push({ path: source.path, readError: source.readError });
 }
 function unreadOversize(source: Source): source is Source & { readonly stamp: string } {
-  return source.readError === OVERSIZE_ERROR && source.stamp !== undefined && sourceLanguageOfPath(source.path) === undefined;
+  return source.readError === OVERSIZE_ERROR && source.stamp !== undefined;
 }
 /**
  * The walk gave up on a path it met (`SourceScan.gaveUp`), whether its failure is a place or not: the one way a walk
@@ -828,7 +829,7 @@ interface WorktreeDiscovery {
   watch: WorktreeWatch | undefined;
   /** What the last walk could not check, reported at each boundary as the session walk's `gaps` are. */
   gaps: readonly WalkGap[];
-  /** The unlisted files the last walk found too large to read, as `SourceDiscovery.unread`. */
+  /** The files the last walk found too large to read, as `SourceDiscovery.unread`. */
   unread: ReadonlyMap<string, { readonly stamp: string; readonly readError: string }>;
   /** Filesystem-clock reading taken as the last finished walk began; undefined until one finishes. */
   walkedFrom: number | undefined;
@@ -1130,6 +1131,8 @@ interface SourceDiscovery {
   /** Filesystem-clock reading taken as the session folder's last finished walk began; `startedAt` until one finishes. */
   walkedFrom: number;
   readonly root: string;
+  /** The physical Git directory shared by this checkout and its linked worktrees. */
+  readonly commonGit: string | undefined;
   /** Set once the last session reading the folder left it. */
   cancelled: boolean;
   /** Resolves once every requested pass has run; undefined while no walk is in flight. */
@@ -1157,6 +1160,8 @@ interface SourceDiscovery {
   /** The other worktrees as the shared walk last showed them to the reader. */
   readonly view: WorktreeView;
   readonly versions: Map<string, number>;
+  /** Refcount of in-flight rollback writes (`#whileRewinding`) per reader-relative path so concurrent walks skip them. */
+  readonly rewinding: Map<string, number>;
   /** Subtrees whose first successful observation must still be a baseline. */
   baselineRoots: Set<string>;
   /** The refusals the session folder's walks withdrew (`SourceWalk.withdrawn`): the session's own, gone with it. */
@@ -1182,11 +1187,11 @@ interface SourceDiscovery {
   /** A boundary answered while the current walk was running; closing before it finishes says so again. */
   pendingReported: boolean;
   /**
-   * The unlisted files the last walk found too large to read, by path, with their stamps. Each is reported as not
-   * checked at one boundary only while its stamp holds (`reported`), not at every turn: it is no listed source.
+   * The files the last walk found too large to read, by path, with their stamps. Each is reported as not checked at one
+   * boundary only while its stamp holds (`reported`), not at every turn: no rule can read it at any turn.
    */
   unread: ReadonlyMap<string, { readonly stamp: string; readonly readError: string }>;
-  /** The stamp each unlisted file in `unread` was last reported with this session. */
+  /** The stamp each file in `unread` was last reported with this session. */
   readonly reported: Map<string, string>;
   /** Each checkout's `HEAD` when the last walk that finished began, by its root: what the next walk's changes followed. */
   readonly heads: Map<string, string>;
@@ -1295,7 +1300,7 @@ export interface SourceScan {
    */
   gaveUp?: true;
   readonly errors: ScanError[];
-  /** Unlisted files too large to read, by path (`SourceDiscovery.unread`); left out of `errors`. */
+  /** Files too large to read, by path (`SourceDiscovery.unread`); left out of `errors`. */
   readonly unread: Map<string, { readonly stamp: string; readonly readError: string }>;
   /**
    * The text of each source the walk saw first that its checkout's Git may not hold, read again after the scan, by path
@@ -1373,6 +1378,8 @@ interface SourceWalk {
    * same repository below the start is a checkout of its own, which the walk leaves out (`linkedWorktreeOf`).
    */
   readonly gitCommon: () => Promise<string | undefined>;
+  /** The root's `.git` entry, from the listing the walk already reads. */
+  readonly rootGitEntry?: (entry: Dirent | undefined) => void;
   /** What the walk asks of each file and folder it finds: the auditor's `walkView` for this walk, or the auditor. */
   readonly view: WalkView;
   /**
@@ -1722,8 +1729,8 @@ function byPath(gaps: WalkGap[]): WalkGap[] {
   return gaps.sort((left, right) => compareDeterministicStrings(left.path ?? "", right.path ?? ""));
 }
 /**
- * Every place the last walks of the session folder and of the other worktrees could not check, each unlisted file too
- * large to read among them, and each worktree marked unchecked, in path order: what the record takes (`#tellGaps`), at
+ * Every place the last walks of the session folder and of the other worktrees could not check, each file too large to
+ * read among them, and each worktree marked unchecked, in path order: what the record takes (`#tellGaps`), at
  * every checkpoint until it holds it.
  */
 function walkGaps(discovery: SourceDiscovery): WalkGap[] {
@@ -1734,7 +1741,7 @@ function worktreeGaps(discovery: SourceDiscovery): WalkGap[] {
   return [...discovery.worktrees.gaps, ...discovery.worktrees.unchecked.values()];
 }
 /**
- * What a checkpoint says the walks could not check (`discoveryGap`): `walkGaps`, but each unlisted file too large to read
+ * What a checkpoint says the walks could not check (`discoveryGap`): `walkGaps`, but each file too large to read
  * only at the first checkpoint that meets it at its stamp (`newlyUnread`).
  */
 function saidGaps(discovery: SourceDiscovery): WalkGap[] {
@@ -2037,7 +2044,9 @@ async function wholeListing(walk: SourceWalk, folder: string, listing: AsyncIter
     if (walk.discovery.cancelled) return [];
     entries.push(entry);
   }
-  walk.view.folderListed?.(folder, entries.some(entry => mayBeGitEntry(entry.name)));
+  const git = entries.find(entry => mayBeGitEntry(entry.name));
+  walk.view.folderListed?.(folder, git !== undefined);
+  if (folder === "") walk.rootGitEntry?.(git);
   return entries;
 }
 
@@ -2061,11 +2070,14 @@ function once<T>(read: () => Promise<T>): () => Promise<T> {
   return () => (kept ??= read());
 }
 
-/** The common Git folder (physical) of the checkout whose top folder is `top`; undefined where it cannot be read. */
-async function gitCommonFolder(top: string): Promise<string | undefined> {
+/** The physical common Git folder, using the root listing's entry type when the walk has already read it. */
+async function gitCommonFolder(top: string, listed?: Dirent): Promise<string | undefined> {
   try {
     const entry = join(top, ".git");
-    if ((await lstat(entry)).isDirectory()) return await realpath(entry);
+    // A case variant in the listing may be a different entry on a case-sensitive volume.
+    const exact = listed?.name === ".git" ? listed : undefined;
+    const type = exact ?? await lstat(entry);
+    if ((type.isSymbolicLink() ? await stat(entry) : type).isDirectory()) return await realpath(entry);
     const named = /^gitdir: (.+)/u.exec(await readFile(entry, "utf8"))?.[1]?.trim();
     if (named === undefined) return undefined;
     const gitFolder = resolve(top, named);
@@ -2244,7 +2256,11 @@ function walkPath(walk: SourceWalk, absolute: string): string {
   const prefix = root.endsWith(sep) ? root : `${root}${sep}`;
   if (!absolute.startsWith(prefix)) return sessionPath(root, absolute);
   const below = absolute.slice(prefix.length);
-  return sep === "/" ? below : below.replaceAll(sep, "/");
+  return ownString(sep === "/" ? below : below.replaceAll(sep, "/"));
+}
+/** Copy the text without keeping the backing string of a V8 slice. A separator replacement with no matches does not copy. */
+function ownString(text: string): string {
+  return [text.slice(0, 1), text.slice(1)].join("");
 }
 /** `configuredPath` (as a tool names it) relative to the session folder `root`, `/`-separated; undefined for the folder itself or another drive. */
 function sessionRelativePath(root: string, configuredPath: string): string | undefined {
@@ -2277,11 +2293,17 @@ function uncapturedPreimage(baselinePath: boolean, before: ObservedSource | unde
   if (before === undefined) return {};
   return { previousReadError: "Source changed outside a tool with a captured preimage" };
 }
+/**
+ * The edit a walk found of `path`, now `after`: its text, or its read error, which fails the edit's audit. A file too
+ * large to read gives none: the walk's unread place stands for it (`recordReadError`), so a generated file past the
+ * limit fails no audit of every rule.
+ */
 function uncapturedEdit(
   path: string,
   after: Source,
   preimage: Pick<CodeRuleEdit, "previousReadError">,
 ): CodeRuleEdit | undefined {
+  if (after.readError === OVERSIZE_ERROR) return undefined;
   if (after.readError !== undefined) return { path, language: after.language, ...preimage, readError: after.readError };
   if (after.text !== undefined) return { path, language: after.language, ...preimage, generatedText: after.text };
   return undefined;
@@ -2450,7 +2472,7 @@ export type DiscoveryPendingBoundary = "turn" | "final" | "command" | "close";
 
 /**
  * One place the walks a checkpoint answered after could not fully check: a folder or file the last walk of the session
- * folder or of the other worktrees could not read, an unlisted file too large to read, or another worktree whose first
+ * folder or of the other worktrees could not read, a file too large to read, or another worktree whose first
  * read found a change no rule checked (`WorktreeDiscovery.unchecked`), where shell writes went unchecked. The
  * checkpoint's `source-incomplete` failure joins each as `path: reason`.
  */
@@ -2591,6 +2613,12 @@ export class CodeRuleBridge {
   #unwatched = new ToolCallWindows();
   #lastResponse = emptyResponse(0);
   #sessionId: string | undefined;
+  /**
+   * The session its calls are claimed for in the repository's claims before `openWorkspace` names it (`sessionId`):
+   * undefined where the bridge was not told, or once it has closed, and its calls made before an open then wait for it
+   * (`#earlyCalls`).
+   */
+  #claimant: string | undefined;
   #revision = 0;
   #queue: Promise<void> = Promise.resolve();
   #discovery: SourceDiscovery | undefined;
@@ -2710,6 +2738,13 @@ export class CodeRuleBridge {
       declaredWriters?: (path: string, stamp: number) => readonly AgentRef[];
       /** The agent that started the session (its lineage): it claims nothing by presence beside the session. */
       dispatchedBy?: AgentRef | undefined;
+      /**
+       * The session the bridge opens for, which `openWorkspace` names. Given, a call made while the evaluator still
+       * opens is claimed for it in the repository's claims at once: another session's reader then attributes the call's
+       * writes to a session still opening, and its steer is owed to it (`steerTied`), where without it that reader
+       * could find the change before `openWorkspace` registers the call, and record it as no agent's.
+       */
+      sessionId?: string;
       /** `FIRST_SIGHT_TEXT_BYTES` by default. */
       firstSightTextBytes?: number;
       /** `MAX_SESSION_TEXT_BYTES` by default. */
@@ -2781,6 +2816,7 @@ export class CodeRuleBridge {
     this.#placeReached = options.placeReached;
     this.#declaredWriters = options.declaredWriters;
     this.#dispatchedBy = options.dispatchedBy;
+    this.#claimant = options.sessionId;
     this.#firstSightTextBytes = options.firstSightTextBytes ?? FIRST_SIGHT_TEXT_BYTES;
     this.#sessionTextBytes = options.sessionTextBytes ?? MAX_SESSION_TEXT_BYTES;
     this.#readers = options.readers ?? new CheckoutReaders();
@@ -2801,19 +2837,12 @@ export class CodeRuleBridge {
       this.#closing = undefined;
       if (this.#sessionId !== undefined) {
         this.#sessionId = undefined;
+        this.#forgetClaims();
         await this.#auditor.close();
       }
       this.#forgetSession();
       await left;
-      const folder = await realpath(this.#cwd);
-      const root = await this.#readerFolder(folder);
-      this.#folderPaths.place(sessionPath(root, folder));
-      this.#folder = folder;
-      this.#rerailState = await Promise.all(this.#rerailStateGiven.map(physicalPath));
-      const held = this.#resume?.held;
-      // Before the evaluator opens, which takes seconds: a shell write the agent makes meanwhile finds the text it left.
-      const from = await this.#takeResume(root, startedAt);
-      await this.#auditor.openWorkspace(sessionId);
+      const { root, folder, held, from } = await this.#openEvaluator(sessionId, startedAt);
       this.#sessionId = sessionId;
       // The session works where it started: its calls in that checkout outrank those of agents that reached in.
       this.#sharedClaims().home({ sessionId }, folder);
@@ -2887,11 +2916,11 @@ export class CodeRuleBridge {
    * What a reader of the folder at `root` holds as the first session there opens it: nothing read yet, from where `from`
    * says the session's walks stood, with what it observed of the sources it held before a suspension.
    */
-  #newReading(root: string, from: Pick<SessionWalkResume, "since" | "gitSeen">): SourceDiscovery {
+  #newReading(root: string, from: Pick<SessionWalkResume, "since" | "gitSeen"> & { readonly commonGit: string | undefined }): SourceDiscovery {
     return {
-      startedAt: from.since, walkedFrom: from.since, root, cancelled: false, idle: undefined, baselineComplete: false, requested: undefined,
-      wholeAsked: false, wholeFrom: undefined, wholeStarting: false, observed: this.#detached.observed, view: this.#detached.view,
-      versions: new Map(), baselineRoots: new Set(), withdrawn: new Set(), worktrees: worktreeDiscovery(), gaps: [], unread: new Map(), reported: new Map(), pendingReported: false,
+      startedAt: from.since, walkedFrom: from.since, root, commonGit: from.commonGit, cancelled: false, idle: undefined, baselineComplete: false, requested: undefined,
+      wholeAsked: false, wholeFrom: undefined, wholeStarting: false, observed: this.#resumedObservations(root, from.commonGit), view: this.#detached.view,
+      versions: new Map(), rewinding: new Map(), baselineRoots: new Set(), withdrawn: new Set(), worktrees: worktreeDiscovery(), gaps: [], unread: new Map(), reported: new Map(), pendingReported: false,
       heads: new Map(from.gitSeen.heads), git: new GitReads(), unmerged: new Map(from.gitSeen.unmerged), passedCheckouts: new Set(from.gitSeen.passedCheckouts),
       readUnmerged: gitUnmergedReader(), toolCalls: this.#unwatched,
       late: new Set(), askingAgain: new Map(), listingsAgain: new Set(), listingSlots: { free: LISTINGS_AGAIN_AT_ONCE, waiting: [] },
@@ -2903,6 +2932,20 @@ export class CodeRuleBridge {
       quiet: new Map(),
       passes: 0,
     };
+  }
+
+  /** Share the saved strings when the reader joins, after any peer that opened during the evaluator's wait. */
+  #resumedObservations(root: string, commonGit: string | undefined): Map<string, ObservedSource> {
+    const saved = this.#detached.observed;
+    if (saved.size === 0 || commonGit === undefined) return saved;
+    const peers = [...this.#peerSources(root, commonGit)];
+    if (peers.length === 0) return saved;
+    const observed = new Map<string, ObservedSource>();
+    for (const source of saved.values()) {
+      const shared = shareObservation(source, undefined, peers);
+      observed.set(shared.path, shared);
+    }
+    return observed;
   }
 
   /**
@@ -2941,8 +2984,6 @@ export class CodeRuleBridge {
     this.#rewindable.clear();
     this.#commands.clear();
     this.#appliedStashes.length = 0;
-    this.#callAgents.clear();
-    this.#elsewhereCalls.clear();
     this.#agentsOfPath.clear();
     this.#adopted.clear();
     this.#background.clear();
@@ -2961,6 +3002,31 @@ export class CodeRuleBridge {
     for (const [path, { text, origin }] of reading.#texts) {
       if (origin !== "first-sight" || this.#texts.has(path)) continue;
       if (this.#firstSightBytes + Buffer.byteLength(text) <= this.#firstSightTextBytes) this.#rememberText(path, text, "first-sight");
+    }
+  }
+
+  /**
+   * Places the session's folder and opens the evaluator for `sessionId`, which takes seconds (the storage attach, the
+   * checkout's first `.rerail` run). The calls claimed for the session meanwhile (`sessionId` option) are let go in the
+   * repository's claims where it fails, as a session's close lets them go: a call left running there would be the window
+   * of every later change.
+   */
+  async #openEvaluator(sessionId: string, startedAt: number) {
+    try {
+      const folder = await realpath(this.#cwd);
+      const root = await this.#readerFolder(folder);
+      this.#folderPaths.place(sessionPath(root, folder));
+      this.#folder = folder;
+      this.#rerailState = await Promise.all(this.#rerailStateGiven.map(physicalPath));
+      const held = this.#resume?.held;
+      // Before the evaluator opens, which takes seconds: a shell write the agent makes meanwhile finds the text it left.
+      const resume = await this.#takeResume(root, startedAt);
+      const from = { ...resume, commonGit: await gitCommonFolder(root) };
+      await this.#auditor.openWorkspace(sessionId);
+      return { root, folder, held, from };
+    } catch (error) {
+      this.#releaseClaims(await this.#toolCallClock());
+      throw error;
     }
   }
 
@@ -3157,7 +3223,9 @@ export class CodeRuleBridge {
    * agent whose edit tool may run with no hook (`ProvenanceCapabilities.editsHooked`) opens one for each turn the same
    * way, as such writes are seen by no call. `effect` is what the call does, none for a turn's window; the files it
    * writes are the window's, so a later call's capture of one of them knows it holds an edit no walk has checked yet
-   * (`#unobservedOpeningEdit`). `cwd` is the folder it runs in, as its adapter named it.
+   * (`#unobservedOpeningEdit`). `cwd` is the folder it runs in, as its adapter named it. `since` is when the runtime took
+   * the call up, where that was before now: a call that waited for the rules while its hook gave up, so its tool may
+   * have written before the call went on. Its window opens then, now without it.
    */
   async unwatchedCall(
     toolCallId: string,
@@ -3166,9 +3234,10 @@ export class CodeRuleBridge {
       readonly input?: unknown;
       readonly cwd?: string | undefined;
       readonly agentId?: string | undefined;
+      readonly since?: number | undefined;
     } = {},
   ): Promise<void> {
-    const at = await this.#toolCallClock();
+    const at = call.since ?? await this.#toolCallClock();
     const { effect } = call;
     const named = effect === undefined ? [] : await this.#sessionPaths(writtenFiles(effect));
     const root = this.#discovery?.root ?? await this.#readerFolderNow() ?? resolve(this.#cwd);
@@ -3186,7 +3255,7 @@ export class CodeRuleBridge {
    * attributes its writes.
    */
   #beginClaim(toolCallId: string, at: number, call: ClaimingCall, agentId: string | undefined): void {
-    if (this.#sessionId === undefined) {
+    if (this.#claimingSession() === undefined) {
       this.#earlyCalls.set(toolCallId, { at, call, agentId, end: undefined });
       return;
     }
@@ -3203,7 +3272,7 @@ export class CodeRuleBridge {
    */
   #claimElsewhere(root: string, toolCallId: string, at: number, call: ClaimingCall): void {
     const claimsOf = this.#claimsOfCheckout;
-    if (claimsOf === undefined || this.#sessionId === undefined || !this.#callAgents.has(toolCallId)) return;
+    if (claimsOf === undefined || this.#claimingSession() === undefined || !this.#callAgents.has(toolCallId)) return;
     const checkouts = new Set([
       ...call.folders.map(folder => this.#checkoutOfFolder(root, folder)),
       ...[...call.targets, ...call.named].flatMap(file => this.#owningCheckout(root, sessionPath(root, file)) ?? []),
@@ -3221,7 +3290,7 @@ export class CodeRuleBridge {
 
   /** Ends the call in the repository's claims, and each other it is recorded in, with `outcome`, as the agent that made it. */
   #finishClaim(toolCallId: string, at: number, outcome: CallOutcome): void {
-    if (this.#sessionId === undefined) {
+    if (this.#claimingSession() === undefined) {
       const early = this.#earlyCalls.get(toolCallId);
       if (early !== undefined) early.end = { at, outcome };
       return;
@@ -3237,8 +3306,9 @@ export class CodeRuleBridge {
    * recorded in, but those of `running` (`RepositoryClaims.interrupt`).
    */
   #interruptClaims(at: number, running: ReadonlySet<string> = new Set()): void {
-    if (this.#sessionId === undefined) return;
-    for (const claims of [this.#sharedClaims(), ...this.#elsewhere]) claims.interrupt(this.#sessionId, at, running);
+    const session = this.#claimingSession();
+    if (session === undefined) return;
+    for (const claims of [this.#sharedClaims(), ...this.#elsewhere]) claims.interrupt(session, at, running);
     for (const toolCallId of [...this.#elsewhereCalls.keys()]) if (!running.has(toolCallId)) this.#elsewhereCalls.delete(toolCallId);
   }
 
@@ -3258,7 +3328,34 @@ export class CodeRuleBridge {
 
   /** This session's agent `agentId`: a subagent, or with none the session's own. */
   #agent(agentId: string | undefined): AgentRef {
-    return { sessionId: this.#sessionId!, ...(agentId === undefined ? {} : { agentId }) };
+    return { sessionId: this.#claimingSession()!, ...(agentId === undefined ? {} : { agentId }) };
+  }
+
+  /**
+   * The session the bridge's calls are claimed for: the open one, else the one it was built for while it opens
+   * (`#claimant`); undefined where neither is known yet, and calls then wait for the open (`#earlyCalls`).
+   */
+  #claimingSession(): string | undefined {
+    return this.#sessionId ?? this.#claimant;
+  }
+
+  /**
+   * The session's calls end at `at`, interrupted, and the session leaves the repository's claims and each other its
+   * calls reached: at its close, or where its evaluator could not open.
+   */
+  #releaseClaims(at: number): void {
+    const session = this.#claimingSession();
+    if (session === undefined) return;
+    this.#interruptClaims(at);
+    for (const claims of [this.#sharedClaims(), ...this.#elsewhere]) claims.release(session, at);
+    this.#elsewhere.clear();
+    this.#forgetClaims();
+  }
+
+  /** Forgets the agents and other repositories of the session's calls (`#callAgents`, `#elsewhereCalls`). */
+  #forgetClaims(): void {
+    this.#callAgents.clear();
+    this.#elsewhereCalls.clear();
   }
 
   /**
@@ -3554,8 +3651,9 @@ export class CodeRuleBridge {
    * unfinished, or still rewindable, covers any of them (rolling back over its write would undo it). Each file is
    * replaced whole, so a failed write leaves it as it was; when putting already rolled-back files back fails too, those
    * files stay rolled back and are reported. The rollback is observed as Rerail's own write, so no walk reports it as an
-   * uncaptured edit, and audited in `log` mode, so the evaluator holds the restored source without a steer for it; that
-   * audit failing is logged, never a reason to lose what was rolled back. Undefined when nothing was rolled back.
+   * uncaptured edit, nor what a file held while it was written or put back after a failure, and audited in `log` mode,
+   * so the evaluator holds the restored source without a steer for it; that audit failing is logged, never a reason to
+   * lose what was rolled back. Undefined when nothing was rolled back.
    */
   async rewind(toolCallId: string, revision: number, scope: readonly string[]): Promise<RewoundEdit | undefined> {
     const rewindable = this.#takeRewindable(toolCallId, revision, scope.map(path => this.#folderPaths.toReader(path)));
@@ -3585,14 +3683,43 @@ export class CodeRuleBridge {
     if (this.#abandoned(discovery) || this.#shared(toolCallId, preimages.keys())) return undefined;
     const root = discovery.root;
     const targets = await this.#rollbackTargets(root, preimages, after);
-    const written = targets === undefined ? undefined : await this.#writeRollback(toolCallId, targets);
-    if (written === undefined) return undefined;
-    await this.#auditRollback(discovery, toolCallId, root, written);
-    return {
-      revision: this.#revision,
-      restored: written.filter(target => target.preimage.text !== undefined).map(target => this.#folderPaths.toSession(target.location.path)),
-      deleted: written.filter(target => target.preimage.text === undefined).map(target => this.#folderPaths.toSession(target.location.path)),
-    };
+    if (targets === undefined) return undefined;
+    // A walk that reads a file while Rerail writes it leaves it alone, and one that began before the writes ended
+    // leaves it to the next walk (`#toolChanges`), which reads it as the rollback left it: put back, or holding the
+    // edit's text again where putting another file back failed. A walk that took the text a file held in between for
+    // another writer's change would audit it at a newer revision, which drops the steer of the edit.
+    const paths = targets.map(target => target.location.path);
+    return await this.#whileRewinding(discovery, paths, async () => {
+      const written = await this.#writeRollback(toolCallId, targets);
+      if (written === undefined) return undefined;
+      await this.#auditRollback(discovery, toolCallId, root, written);
+      return {
+        revision: this.#revision,
+        restored: written.filter(target => target.preimage.text !== undefined).map(target => this.#folderPaths.toSession(target.location.path)),
+        deleted: written.filter(target => target.preimage.text === undefined).map(target => this.#folderPaths.toSession(target.location.path)),
+      };
+    });
+  }
+
+  /**
+   * Brackets rollback writes (including undo on failure and rollback audit) with `discovery.rewinding` and
+   * `#touchSource` bumps so no concurrent background walk observes transient disk states as uncaptured edits.
+   */
+  async #whileRewinding<T>(discovery: SourceDiscovery, paths: readonly string[], work: () => Promise<T>): Promise<T> {
+    for (const path of paths) {
+      discovery.rewinding.set(path, (discovery.rewinding.get(path) ?? 0) + 1);
+      this.#touchSource(discovery, path);
+    }
+    try {
+      return await work();
+    } finally {
+      for (const path of paths) {
+        this.#touchSource(discovery, path);
+        const remaining = (discovery.rewinding.get(path) ?? 1) - 1;
+        if (remaining <= 0) discovery.rewinding.delete(path);
+        else discovery.rewinding.set(path, remaining);
+      }
+    }
   }
 
   /** Each file to put back, or undefined when one may not be: unread, no longer what the edit left, or in a folder outside its checkout. */
@@ -3672,7 +3799,6 @@ export class CodeRuleBridge {
     const edits: CodeRuleEdit[] = [];
     for (const { location, current } of written) {
       const source = await this.#readSource(root, location.path);
-      this.#touchSource(discovery, location.path);
       if (source === undefined) continue;
       this.#updateObservedSource(source);
       const edit = this.#editFromToolSource(source, current.text === undefined ? {} : { text: current.text });
@@ -3852,11 +3978,9 @@ export class CodeRuleBridge {
       if (this.#discovery !== discovery) return;
       if (discovery.cancelled) this.#shareOwnObservations(discovery);
       const at = await this.#toolCallClock();
-      if (this.#sessionId !== undefined) {
-        this.#interruptClaims(at);
-        for (const claims of [this.#sharedClaims(), ...this.#elsewhere]) claims.release(this.#sessionId, at);
-        this.#elsewhere.clear();
-      }
+      if (this.#sessionId !== undefined) this.#releaseClaims(at);
+      // A call that reaches the closed session would begin a claim no close ends.
+      this.#claimant = undefined;
       const left = this.#leaveReader(at);
       this.#sessionId = undefined;
       this.#forgetSession();
@@ -4560,7 +4684,9 @@ export class CodeRuleBridge {
    * which Git ignores, as the session would name them. Paths are relative to the worktree, so every session watching it
    * takes the same snapshot; undefined when this session closed while it read. The session's rules are refreshed once
    * per walk, before its first read (`rules`): every session watching takes what it reads, and its rules, as of its
-   * last event, may predate a rule another session's event already applies.
+   * last event, may predate a rule another session's event already applies. The worktree's rules are built off the
+   * daemon's thread before the read asks which files they read (`prepareRules`): a call into it may still be compiling
+   * them there, and the read's first question would otherwise compile them again on the thread.
    */
   async #scanWorktree(discovery: SourceDiscovery, request: WorktreeScan, rules: { current: boolean }): Promise<WorktreeScanned | undefined> {
     if (this.#abandoned(discovery)) return undefined;
@@ -4568,6 +4694,8 @@ export class CodeRuleBridge {
       rules.current = true;
       this.refreshCodeRules();
     }
+    await this.#auditor.prepareRules?.([join(request.root, CALL_FOLDER_PROBE)]);
+    if (this.#abandoned(discovery)) return undefined;
     const prefix = sessionPath(discovery.root, request.root);
     const named = (path: string): string => (path === "" ? prefix : `${prefix}/${path}`);
     const asked: WalkView = this.#auditor.walkView?.(request.root) ?? this.#auditor;
@@ -4579,16 +4707,27 @@ export class CodeRuleBridge {
     const abandoned = (): boolean => this.#abandoned(discovery);
     const scope: WalkScope = { root: request.root, startedAt: request.startedAt, get cancelled() { return abandoned(); } };
     const seen = { folders: new Set<string>(), leftOut: new Set<string>() };
+    let gitEntry: Dirent | undefined;
+    const gitCommon = once(() => gitCommonFolder(request.root, gitEntry));
     const scan = await this.#observeSources({
       discovery: scope, checkoutOf: path => this.#owningCheckout(discovery.root, named(path)), view,
       observedAt: request.observedAt, previousSources: request.previous, captureChanges: request.captureChanges,
       baselineRoots: request.baselineRoots, buffers: new WalkReadBuffers(MAX_SOURCE_BYTES + 1),
-      scan: { ...emptyScan(), seen }, stack: [request.root], roots: request.skip, gitCommon: once(() => gitCommonFolder(request.root)),
+      scan: { ...emptyScan(), seen }, stack: [request.root], roots: request.skip,
+      gitCommon,
+      rootGitEntry: entry => { gitEntry = entry; },
       // Its findings serve every session watching the worktree, so only the records of them all spare a refusal its look.
       held: request.held,
       withdrawn: request.withdrawn,
     });
-    return abandoned() ? undefined : { ...scan, seen };
+    // The lookup identifies string peers. #checkoutStands checks .git after Git answers so the files of a removed
+    // worktree don't count as edits.
+    const commonGit = gitEntry === undefined ? undefined : await gitCommon();
+    return abandoned() ? undefined : { ...scan, seen, strings: this.#worktreeStringPeers(request.root, commonGit) };
+  }
+
+  #worktreeStringPeers(root: string, commonGit: string | undefined) {
+    return commonGit === undefined ? undefined : { commonGit, peers: () => this.#peerSources(root, commonGit) };
   }
 
   /**
@@ -4986,7 +5125,7 @@ export class CodeRuleBridge {
   #keepToolView(path: string, before: ObservedSource | undefined): void {
     if (this.#observed.has(path) || this.#worktreeView.isHidden(path)) return;
     if (before === undefined) this.#unobserve(path);
-    else this.#observe(before);
+    else this.#keepObservation(before);
   }
 
   /**
@@ -5495,10 +5634,11 @@ export class CodeRuleBridge {
     const commandWriting = (current: Source | undefined) =>
       commandSince !== undefined && (current?.modifiedAt === undefined || commandSince <= current.modifiedAt);
     return (path, current) => discovery.versions.get(path) !== walk.versions.get(path) || pendingPaths.has(path)
+      || discovery.rewinding.has(path)
       || (walk.previous.has(path) && commandWriting(current));
   }
 
-  /** The paths a tool call in progress has captured: its finish, not a walk, reports them. */
+  /** The paths a tool call in progress has captured: its finish, not a walk, reports them (a rollback's are `rewinding`). */
   #pendingPaths(): Set<string> {
     const paths = new Set<string>();
     for (const pending of this.#pending.values())
@@ -5813,17 +5953,43 @@ export class CodeRuleBridge {
     else if (!baselinePath) this.#unobserve(path);
   }
 
-  /**
-   * Keeps `source` as what the session last observed of its path, keyed by the path string the observation holds: an
-   * unchanged source's observation is the one every session sharing baseline observations holds, and so is its path. In
-   * another worktree it is kept only where it differs from the snapshot the session took, so the session holds nothing
-   * of its own for the files no tool call of it saw.
-   */
+  /** Keep a source the reader observed, sharing its strings if it is new to the reader. */
   #observe(source: Source): void {
-    const observed = observation(source);
+    this.#keepObservation(this.#readerObservation(source));
+  }
+
+  /** Key an observation by its own path. In another worktree, keep it only where it differs from the held snapshot. */
+  #keepObservation(observed: ObservedSource): void {
     this.#worktreeView.unhide(observed.path);
     if (this.#worktreeView.holds(observed.path, observed)) this.#observed.delete(observed.path);
     else this.#observed.set(observed.path, observed);
+  }
+
+  #readerObservation(source: Source): ObservedSource {
+    const discovery = this.#discovery;
+    if (discovery?.commonGit === undefined) return observation(source);
+    const earlier = discovery.observed.get(source.path);
+    const cached = earlier === undefined ? this.#observations?.get(discovery.root)?.get(source.path) : undefined;
+    return shareObservation(source, earlier, this.#peerSources(discovery.root, discovery.commonGit), cached);
+  }
+
+  /** Read through the existing holders. The lookup takes no ownership of any observation map. */
+  *#peerSources(root: string, commonGit: string | undefined): Iterable<ObservedFiles> {
+    if (commonGit === undefined) return;
+    for (const reader of this.#readers.active()) {
+      if (reader.root !== root && reader.state.commonGit === commonGit) yield reader.state.observed;
+    }
+    for (const peers of this.#walkPeers()) yield* peers(root, commonGit);
+  }
+
+  *#walkPeers(): Iterable<WorktreeWatch["peerSources"]> {
+    const seen = new Set<WorktreeWatch["peerSources"]>();
+    for (const { state } of this.#readers.active()) {
+      const peers = state.worktrees.watch?.peerSources;
+      if (peers === undefined || seen.has(peers)) continue;
+      seen.add(peers);
+      yield peers;
+    }
   }
 
   /**

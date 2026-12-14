@@ -1,0 +1,14 @@
+{
+  "caught": [
+    {
+      "path": "packs/example/rules/hygiene.rerail",
+      "content": ".decl cf_doc(d: doc, x: symbol) cross_file\ncf_doc(d, x) :- doc(d, _, x).\n.decl cf_use(x: symbol) cross_file\ncf_use(x) :- cf_doc(_, x).\n"
+    }
+  ],
+  "passed": [
+    {
+      "path": "packs/example/rules/hygiene-ok.rerail",
+      "content": ".decl cf_sym(x: symbol) cross_file\ncf_sym(x) :- doc(_, _, x).\n.decl cf_use(x: symbol) cross_file\ncf_use(x) :- cf_sym(x).\n"
+    }
+  ]
+}

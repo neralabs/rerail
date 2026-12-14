@@ -82,7 +82,11 @@ impl<'a> P<'a> {
 
     /// Whether a label ends the statement list ahead (`L:` before `}`).
     fn empty_label_ahead(&mut self) -> bool {
-        self.is_ident() && self.kind_at(1) == T::Colon && self.kind_at(2) == T::RBrace
+        self.is_ident()
+            && !matches!(self.tok().word, w::NIL | w::TRUE | w::FALSE | w::IOTA)
+            && self.kind_at(1) == T::Colon
+            && self.peek_at(1).nl == NO_NL
+            && self.kind_at(2) == T::RBrace
     }
 
     /// A statement in slot `s`.
@@ -97,7 +101,12 @@ impl<'a> P<'a> {
         let t = self.tok();
         match t.kind {
             T::LBrace => return self.block(s),
-            T::Semi => return self.leaf_in(K::EmptyStatement, s),
+            T::Semi => {
+                let n = self.open_in(K::EmptyStatement, s);
+                self.tk(K::EmptyStatement, K::TSemi)?;
+                self.close(n);
+                return Ok(n);
+            }
             T::Name => match t.word {
                 w::CONST | w::VAR | w::TYPE => return self.declaration(s),
                 w::RETURN => {
@@ -149,7 +158,11 @@ impl<'a> P<'a> {
                     self.close(n);
                     return Ok(n);
                 }
-                _ if !reserved(t.word) && self.kind_at(1) == T::Colon => {
+                _ if !reserved(t.word)
+                    && !matches!(t.word, w::NIL | w::TRUE | w::FALSE | w::IOTA)
+                    && self.kind_at(1) == T::Colon
+                    && self.peek_at(1).nl == NO_NL =>
+                {
                     let n = self.open_in(K::LabeledStatement, s);
                     self.leaf(K::LabelName, f::LABEL, C_NONE)?;
                     self.tk(K::LabeledStatement, K::TColon)?;
@@ -181,14 +194,17 @@ impl<'a> P<'a> {
         let first = self.expr(EXPR)?;
         let t = self.tok();
         let nl = self.at_nl();
-        if t.kind == T::Comma || (!nl && (t.kind == T::ColonEq || assignment(t.kind).is_some())) {
+        if !nl && (t.kind == T::Comma || t.kind == T::ColonEq || assignment(t.kind).is_some()) {
             // A list, and what follows it.
             let list = self.wrap(first, K::ExpressionList, slot(f::LEFT, Ctx::Bare), EXPR);
-            while self.peek() == T::Comma {
+            while self.peek() == T::Comma && !self.at_nl() {
                 self.tk(K::ExpressionList, K::TComma)?;
                 self.expr(EXPR)?;
             }
             self.close(list);
+            if self.at_nl() {
+                return self.refuse();
+            }
             let t = self.tok();
             if range && matches!(t.kind, T::ColonEq | T::Eq) && self.is_word_at(1, w::RANGE) {
                 let n = self.wrap(list, K::RangeClause, BARE, slot(f::LEFT, Ctx::Bare));

@@ -1,5 +1,5 @@
 import { inArray, sql, type SQL } from "drizzle-orm";
-import { blob, check, index, integer, primaryKey, sqliteTable, text, unique, uniqueIndex } from "drizzle-orm/sqlite-core";
+import { blob, check, index, integer, primaryKey, sqliteTable, text, unique, uniqueIndex, type SQLiteColumn } from "drizzle-orm/sqlite-core";
 import { ADAPTER_CAPABILITIES, type RerailHost, type SteerStrategy } from "../adapter-contract.js";
 import type { CodeRuleViolation } from "../code-rule/code-rule.js";
 import {
@@ -30,6 +30,7 @@ import {
 import { RULE_MODES } from "../catalog/rule-mode.js";
 import type { ConversationRule } from "../catalog/rule-schema.js";
 import type { RuleDocument, StoredLibraryDocument } from "../catalog/rule-store.js";
+import type { RecordedRuleDocument } from "../catalog/repository-rules/recorded-rules.js";
 import { PRESENTATION_PRESENCES } from "./presentation-presence.js";
 
 /**
@@ -208,9 +209,40 @@ export const checkouts = sqliteTable(
     lastSeenAt: integer("last_seen_at").notNull(),
     accepted: integer("accepted", { mode: "boolean" }).notNull().default(false),
     acceptedByPerson: integer("accepted_by_person", { mode: "boolean" }).notNull().default(false),
+    /**
+     * Whether the checkout is a clone's own checkout (Git's `RepositoryIdentityLocation.main`) or a folder outside Git.
+     * False for a linked worktree. Persisted when recorded and never flipped false -> true without a person's recording,
+     * so a linked worktree cannot promote itself by removing `.git`.
+     */
+    main: integer("main", { mode: "boolean" }).notNull().default(false),
   },
   table => [index("checkouts_clone").on(table.cloneId), index("checkouts_repository").on(table.repositoryKey)],
 );
+
+/** A stop committed before the daemon can release the checkout's cache. */
+export const analysisScopeReleases = sqliteTable("analysis_scope_releases", {
+  id: text("id").primaryKey(),
+  directory: text("directory").notNull(),
+  nextAttemptAt: integer("next_attempt_at").notNull().default(0),
+}, table => [index("analysis_scope_releases_due").on(table.nextAttemptAt, table.id)]);
+
+/** An unproven store can receive a release later, without holding up the stop. */
+export const analysisScopeReleaseProbes = sqliteTable("analysis_scope_release_probes", {
+  releaseId: text("release_id").notNull(),
+  directory: text("directory").notNull(),
+  store: text("store").notNull(),
+  nextAttemptAt: integer("next_attempt_at").notNull(),
+  attempts: integer("attempts").notNull().default(0),
+  lastError: text("last_error"),
+}, table => [
+  primaryKey({ columns: [table.releaseId, table.store] }),
+  index("analysis_scope_release_probes_due").on(table.nextAttemptAt, table.releaseId, table.store),
+]);
+
+export const analysisScopeGeneration = sqliteTable("analysis_scope_generation", {
+  singleton: integer("singleton").primaryKey(),
+  generation: integer("generation").notNull(),
+});
 
 /**
  * Set-up offered the dashboard's review in a repository that was not set up yet. While the row stands, the set-up
@@ -304,6 +336,31 @@ export const libraryRules = sqliteTable(
   ],
 );
 
+/**
+ * The rule files of a repository's own rules (`.rerail/rules/`) as Rerail last read them, one row per checkout and file
+ * (`recorded-rules.ts`): a copy of each checkout's folder, never a choice between checkouts. Which copy runs where is
+ * read from these rows: every checkout runs the main checkouts' (the one recorded first, where two hold a rule id) and
+ * its own files; a linked worktree's rows run nowhere else, and the dashboard lists them as that checkout's. A row
+ * follows its file: written when the file loads, kept with the last copy that loaded while the file is broken, gone with
+ * the file, and gone with its checkout when Rerail forgets it.
+ */
+export const checkoutRuleFiles = sqliteTable(
+  "checkout_rule_files",
+  {
+    /** The checkout whose `.rerail/rules/` holds the file; repository membership and `main` come from `checkouts`. */
+    checkoutPath: text("checkout_path")
+      .notNull()
+      .references(() => checkouts.checkoutPath, { onDelete: "cascade", onUpdate: "cascade" }),
+    /** The file's name in `.rerail/rules/`. */
+    fileName: text("file_name").notNull(),
+    ruleId: text("rule_id").notNull(),
+    document: text("document_json", { mode: "json" }).$type<RecordedRuleDocument>().notNull(),
+    payloadHash: text("payload_hash").notNull(),
+    recordedAt: integer("recorded_at").notNull(),
+  },
+  table => [primaryKey({ columns: [table.checkoutPath, table.fileName] })],
+);
+
 /** What a person approved, while rule approval existed: one rule's content, or one pack's content at one version. */
 export const RULE_APPROVAL_SUBJECTS = ["rule", "pack"] as const;
 
@@ -338,13 +395,18 @@ export const sessions = sqliteTable(
     sessionId: text("session_id").primaryKey(),
     host: text("host").$type<RerailHost>().notNull(),
     cwd: text("cwd").notNull(),
+    /** Canonical checkout root (`checkoutRealpath`) resolved when the session opened; null only for unmigrated/older rows. */
+    checkoutPath: text("checkout_path"),
     repositoryId: text("repository_id"),
     startedAt: integer("started_at").notNull(),
     endedAt: integer("ended_at"),
     dispatchedBySessionId: text("dispatched_by_session_id"),
     dispatchedByAgentId: text("dispatched_by_agent_id"),
   },
-  table => [index("sessions_repository_started").on(table.repositoryId, table.startedAt)],
+  table => [
+    index("sessions_repository_started").on(table.repositoryId, table.startedAt),
+    index("sessions_checkout_started").on(table.checkoutPath, table.startedAt),
+  ],
 );
 
 export const events = sqliteTable(
@@ -600,6 +662,8 @@ export const auditViolations = sqliteTable(
     logged: integer("logged", { mode: "boolean" }).notNull(),
     repositoryId: text("repository_id"),
     attribution: text("attribution").$type<AuditAttribution>(),
+    /** The audit's `workspace_root`: the checkout a violation is in, part of what one violation is (decision 0793). */
+    workspaceRoot: text("workspace_root"),
   },
   table => [
     primaryKey({ columns: [table.auditId, table.ordinal] }),
@@ -614,9 +678,11 @@ export const auditViolations = sqliteTable(
     index("audit_violations_key_logged").on(table.sessionId, table.ruleId, table.violationKey, table.startedAt).where(sql`${table.logged} = 1`),
     // The same maxima for a repository's own audits, whose rows share the null session.
     index("audit_violations_repository_key").on(table.repositoryId, table.ruleId, table.violationKey, table.startedAt).where(sql`${table.sessionId} IS NULL`),
-    // The unattributed violations a rule's activity counts apart, which the rollup leaves out.
-    index("audit_violations_unattributed").on(table.repositoryId, table.ruleId, table.violationKey, table.startedAt)
-      .where(sql`${table.attribution} = 'unattributed'`),
+    // A violation's findings, whatever their owner: one index probe by its rule, checkout and key (decision 0793). It
+    // holds the owner and attribution too, so the history's total, its tests of which finding a violation is shown by,
+    // and a rule's unattributed violations, which the rollup leaves out, read the index alone.
+    index("audit_violations_place").on(table.ruleId, table.workspaceRoot, table.violationKey, table.startedAt, table.sessionId,
+      table.repositoryId, table.attribution),
   ],
 );
 
@@ -694,6 +760,7 @@ export const auditViolationsStaging = sqliteTable(
     logged: integer("logged", { mode: "boolean" }).notNull(),
     repositoryId: text("repository_id"),
     attribution: text("attribution").$type<AuditAttribution>(),
+    workspaceRoot: text("workspace_root"),
   },
   table => [primaryKey({ columns: [table.auditId, table.ordinal] })],
 );
@@ -788,16 +855,96 @@ export const schemaMigrations = sqliteTable("schema_migrations", {
 });
 
 /**
+ * Whether a row with an owning session (`session`) and repository (`repository`) is the repository's own, one no
+ * session owns (the audit of an unattributed or shared violation, and the history derived from it), and that
+ * repository is one of `repositoryIds`. The repository-scoped readers of the audit history (`scopedOwner` in `audit-store.ts`, and
+ * `violationsOfSteers` in `session-store.ts`) share it, so a repository's delivered and declined figures count its
+ * own rows exactly as its violations do. An empty list matches nothing.
+ */
+export function ownedByRepository(session: SQL | SQLiteColumn, repository: SQL | SQLiteColumn, repositoryIds: string | readonly string[]): SQL {
+  return sql`(${session} IS NULL AND ${inRepositories(repository, repositoryIds)})`;
+}
+
+/** Whether `repository` is one of `repositoryIds`; an empty list matches nothing. */
+export function inRepositories(repository: SQL | SQLiteColumn, repositoryIds: string | readonly string[]): SQL {
+  const ids = typeof repositoryIds === "string" ? [repositoryIds] : [...repositoryIds];
+  return ids.length === 0 ? sql`0` : sql`${repository} IN (${sql.join(ids.map(id => sql`${id}`), sql`, `)})`;
+}
+
+/** Scope for history reads (sessions, audits, violations, rule activity): repository ids and/or a canonical checkout path. */
+export interface HistoryScope {
+  readonly repositoryIds?: string | readonly string[] | undefined;
+  readonly checkout?: string | undefined;
+}
+
+/** Whether `column` equals `root` or sits inside it (POSIX `/` or Windows `\`). */
+function pathWithinCheckout(column: SQL | SQLiteColumn, root: string): SQL {
+  const prefixLen = root.length + 1;
+  return sql`(${column} = ${root} OR substr(${column}, 1, ${prefixLen}) IN (${`${root}/`}, ${`${root}\\`}))`;
+}
+
+/**
+ * Whether a session belongs to the checkout at canonical `checkoutPath`:
+ * 1. Its canonical `checkout_path` equals `checkoutPath`, OR
+ * 2. It is a legacy/older-build row with `checkout_path IS NULL` whose `cwd` falls inside `checkoutPath` and not inside
+ *    a deeper recorded checkout nested under `checkoutPath`, OR
+ * 3. It ran an ongoing audit whose canonical `workspace_root` equals `checkoutPath`, OR
+ * 4. It claimed (via `audit_claimants`) a repository-owned ongoing audit whose canonical `workspace_root` equals
+ *    `checkoutPath` (keeping session counts, `sessions_list`, and `sessionsWithViolations` consistent).
+ */
+export function sessionInCheckout(checkoutPath: string): SQL {
+  return sql`(${sessions.checkoutPath} = ${checkoutPath}
+    OR (${sessions.checkoutPath} IS NULL AND ${pathWithinCheckout(sessions.cwd, checkoutPath)} AND NOT EXISTS (
+      SELECT 1 FROM ${checkouts} nested
+      WHERE nested.checkout_path <> ${checkoutPath}
+        AND length(nested.checkout_path) > ${checkoutPath.length}
+        AND ${pathWithinCheckout(sql`nested.checkout_path`, checkoutPath)}
+        AND (${sessions.cwd} = nested.checkout_path
+          OR substr(${sessions.cwd}, 1, length(nested.checkout_path) + 1) IN (nested.checkout_path || '/', nested.checkout_path || '\\'))
+    ))
+    OR EXISTS (
+      SELECT 1 FROM ${audits}
+      WHERE ${audits.sessionId} = ${sessions.sessionId}
+        AND ${audits.origin} = 'ongoing'
+        AND ${audits.workspaceRoot} = ${checkoutPath}
+    )
+    OR EXISTS (
+      SELECT 1 FROM ${auditClaimants} claim
+      JOIN ${audits} claimed_audit ON claimed_audit.audit_id = claim.audit_id
+      WHERE claim.session_id = ${sessions.sessionId}
+        AND claimed_audit.session_id IS NULL
+        AND claimed_audit.origin = 'ongoing'
+        AND claimed_audit.workspace_root = ${checkoutPath}
+    ))`;
+}
+
+/**
  * The ids of the sessions recorded under any of `repositoryIds` (a repository key, its aliases and the
  * clone ids of its checkouts), as a subquery for `session_id IN (...)`; `ended` narrows it to sessions
- * that have finished. An empty list matches nothing.
+ * that have finished, and `checkout` narrows it to sessions belonging to that checkout.
+ * An empty list matches nothing.
  */
-export function sessionsOfRepository(repositoryIds: string | readonly string[], { ended = false }: { ended?: boolean } = {}): SQL {
+export function sessionsOfRepository(
+  repositoryIds: string | readonly string[],
+  { ended = false, checkout }: { ended?: boolean; checkout?: string } = {},
+): SQL {
   const ids = typeof repositoryIds === "string" ? [repositoryIds] : [...repositoryIds];
   const matches = ids.length === 0 ? sql`0` : inArray(sessions.repositoryId, ids);
   return sql`SELECT ${sessions.sessionId} FROM ${sessions} WHERE ${matches}${
     ended ? sql` AND ${sessions.endedAt} IS NOT NULL` : sql``
-  }`;
+  }${checkout === undefined ? sql`` : sql` AND ${sessionInCheckout(checkout)}`}`;
+}
+
+/**
+ * Subquery selecting `session_id`s matching `repositoryIds` and/or `checkout`; undefined when neither filters.
+ */
+export function sessionsMatchingScope(
+  repositoryIds: string | readonly string[] | undefined,
+  checkout?: string,
+): SQL | undefined {
+  if (repositoryIds !== undefined) return sessionsOfRepository(repositoryIds, checkout === undefined ? {} : { checkout });
+  if (checkout === undefined) return undefined;
+  return sql`SELECT ${sessions.sessionId} FROM ${sessions} WHERE ${sessionInCheckout(checkout)}`;
 }
 
 /**

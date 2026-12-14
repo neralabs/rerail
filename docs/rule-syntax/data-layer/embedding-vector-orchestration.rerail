@@ -59,9 +59,9 @@ evo_grandfathered("l5200_vector_index/index_manager.py::get_index").
 evo_grandfathered("l5200_vector_index/index_manager.py::register_index").
 
 // ---- 1. documents ------------------------------------------------------------------------------------------------
-.decl evo_doc(d: number)
-evo_doc(d) :- source(d, sp), text(sp, t), evo_trigger(g), contains(g, t).
-.decl evo_worker(d: number)
+.decl evo_doc(d: doc)
+evo_doc(d) :- document_source(d, sp), line_text(sp, t), evo_trigger(g), contains(g, t).
+.decl evo_worker(d: doc)
 evo_worker(d) :- evo_doc(d), doc(d, "l5200_vector_index/embedding_worker.py", _).
 
 // ---- 2. calls and receivers --------------------------------------------------------------------------------------

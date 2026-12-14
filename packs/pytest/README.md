@@ -1,4 +1,4 @@
-# Rerail rule pack: pytest
+# Rerail rule pack: Pytest
 
 Rerail's own pytest rules, from the pytest docs and maintainers' review advice, for mocks that check what they claim.
 
@@ -12,8 +12,8 @@ rules on state a test changes and does not put back (a class-, module- or sessio
 
 | Rule | Mode | On | Catches |
 |---|---|---|---|
-| `pytest-practice-patch-misses-from-import` | Steer | yes | pytest practice: a mock patch on the defining module of a name its callers imported with from-import |
-| `pytest-practice-patch-decorator-order` | Steer | yes | pytest practice: stacked @patch mock parameters named in decorator order, so each holds the other's mock |
+| `pytest-practice-patch-misses-from-import` | Steer | yes | Pytest practice: a mock patch on the defining module of a name its callers imported with from-import |
+| `pytest-practice-patch-decorator-order` | Steer | yes | Pytest practice: stacked @patch mock parameters named in decorator order, so each holds the other's mock |
 
 ## Rule details
 

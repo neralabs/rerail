@@ -24,6 +24,7 @@ describe("engine service session concurrency", () => {
     const engine = { socketPath };
     startTestRepository(root, join(root, "rerail.sqlite"));
     const blockedOpened = Promise.withResolvers<void>();
+    const independentReady = Promise.withResolvers<void>();
     const gate = Promise.withResolvers<void>();
     const service = await startEngineService({
       socketPath,
@@ -38,6 +39,7 @@ describe("engine service session concurrency", () => {
             await steerDelivery.requestSteer(sessionId, "steer", "blocked-ready", { revision: 0, scope: [], background: true });
           } else {
             await steerDelivery.requestSteer(sessionId, "steer", "independent-ready", { revision: 0, scope: [], background: true });
+            independentReady.resolve();
           }
         },
         acceptsPath: () => true,
@@ -66,6 +68,9 @@ describe("engine service session concurrency", () => {
       });
       requests.push(independentStart);
       await expect(independentStart).resolves.toEqual([]);
+      // The evaluator opens in the background, and a prompt does not wait for it: the prompt carries its steer only once
+      // it is open. It opens while the other session's opening still waits, or this never ends.
+      await independentReady.promise;
       await expect(ingestEngineEvent(engine, {
         kind: "user-prompt",
         eventId: "independent-prompt",
@@ -98,8 +103,9 @@ describe("engine service session concurrency", () => {
     await held.ending;
     // A stop or a restart that arrives while the end runs, which holds on past the close's look 1 s in, the first that
     // can cut a request, so the hook waits through it with its request complete.
+    stepLooks();
     const closing = held.close();
-    await sleep(1_500);
+    await nextLook();
     held.release();
     await closing;
     // The block or steer in that answer reaches the agent only if the hook gets it.
@@ -116,10 +122,11 @@ describe("engine service session concurrency", () => {
     // The server has the waiting hook's whole request before the close begins.
     const request = await arrived;
     await vi.waitFor(() => expect(request.complete).toBe(true), { timeout: 5_000, interval: 10 });
+    stepLooks();
     const closing = held.close();
     // The end holds on past the close's look 1 s in, the first that can cut a request, so both hooks wait through it
     // with their requests complete.
-    await sleep(1_500);
+    await nextLook();
     held.release();
     await closing;
     expect({ end: await end, restart: await restart }).toEqual({ end: "answered", restart: "answered" });
@@ -214,12 +221,15 @@ describe("engine service session concurrency", () => {
     const answered = nextAnswerWritten();
     await kept.send(keptRequest({ kind: "session-end", eventId: "end", sessionId: "busy" }));
     await held.ending;
+    stepLooks();
     const closing = held.close();
     held.release();
     await answered;
     // The client sends its next request whole once two looks for stalled requests have found nothing sent since
     // the answer, as Node's keep-alive timeout lets it.
-    await sleep(2_500);
+    await nextLook();
+    await nextLook();
+    expect(kept.cut()).toBe(false);
     await kept.send(keptRequest({ kind: "session-start", eventId: "restart", session: busySession(held.root) }));
     await vi.waitFor(() => expect(kept.answers()).toEqual(["200", "200"]), { timeout: 5_000, interval: 20 });
     // The connection stays open after its answers, and the close waits for it.
@@ -237,14 +247,14 @@ describe("engine service session concurrency", () => {
     const body = "{}";
     await kept.send(`POST /nope HTTP/1.1\r\nHost: localhost\r\ncontent-length: ${body.length}\r\n\r\n`);
     await answered;
-    const began = performance.now();
+    stepLooks();
     const closing = held.close();
-    await sleep(300);
     await kept.send(body);
     // Two looks for stalled requests find nothing sent since that body, then the client sends its next request
     // whole, as Node's keep-alive timeout lets it: the rest of an answered request is not a next request.
-    await sleep(Math.max(0, began + 3_000 - performance.now()));
-    expect(await whenCut(kept.closed, began, 0)).toBe("still open");
+    await nextLook();
+    await nextLook();
+    expect(kept.cut()).toBe(false);
     await kept.send(keptRequest({ kind: "user-prompt", eventId: "late", sessionId: "busy", text: "continue" }));
     await vi.waitFor(() => expect(kept.answers()).toEqual(["404", "200"]), { timeout: 5_000, interval: 20 });
     // The connection stays open after its answers, and the close waits for it.
@@ -288,10 +298,7 @@ describe("engine service session concurrency", () => {
     await kept.send("POST /events HTTP/1.1\r\nHost: localhost\r\ncontent-type: application/json\r\ncontent-length: 1000\r\n\r\n{");
     await next;
     // The close's looks are stepped one at a time from here, so the case reads which look cuts the connection off.
-    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
-    onTestFinished(() => {
-      vi.useRealTimers();
-    });
+    stepLooks();
     const closing = held.close();
     // Before, the next request took the first one's place in the close's list as its headers arrived, and the look 1 s
     // in cut the connection off with the first answer still owed.
@@ -317,12 +324,14 @@ describe("engine service session concurrency", () => {
     // pipe (64 KB) or a Unix socket holds, so it is still being written while the hook reads none of it.
     const eventId = `restart-${"x".repeat(600_000)}`;
     const big = await handHook(held.engine.socketPath, JSON.stringify({ event: { kind: "session-start", eventId, session: busySession(held.root) } }));
+    stepLooks();
     const closing = held.close();
     held.release();
     // Once the answer begins to arrive the server has ended it; the close looks for stalled requests at least once
     // more before the hook reads the rest.
     await vi.waitFor(() => expect(big.waiting()).toBeGreaterThan(0), { timeout: 10_000, interval: 20 });
-    await sleep(1_200);
+    await nextLook();
+    await nextLook();
     const answer = wholeAnswer(await big.answer(), eventId);
     await closing;
     expect({ end: await end, big: answer }).toEqual({ end: "answered", big: "whole" });
@@ -332,16 +341,20 @@ describe("engine service session concurrency", () => {
     const held = await holdingService();
     const body = JSON.stringify({ event: { kind: "user-prompt", eventId: "late", sessionId: "busy", text: "continue" } });
     const late = await handHook(held.engine.socketPath, body, Math.floor(body.length / 2));
-    const began = performance.now();
+    stepLooks();
     const closing = held.close();
-    // 0.7 s in, a check phase writes the rest and holds the loop to 1.3 s, past the look due at 1 s: no poll phase
-    // has read the rest when that look's timer fires, as when a daemon's loop is held while a hook's bytes arrive.
-    await sleep(700);
-    const wroteAt = await busyFromCheckPhase(() => late.finish(), began + 1_300) - began;
+    // In a timers phase (before poll reads the socket), write the rest and fire the look's interval at once: only
+    // deferring `look` with `setImmediate` lets the poll phase read those bytes first, as when a daemon's loop is held
+    // busy while a hook's bytes arrive.
+    await new Promise<void>(resolve => setTimeout(() => {
+      late.finish();
+      vi.advanceTimersByTime(LOOK_MS);
+      resolve();
+    }, 0));
     held.release();
     const answer = wholeAnswer(await late.answer(), "late");
     await closing;
-    expect({ wroteBeforeTheLook: wroteAt < 1_000, late: answer }).toEqual({ wroteBeforeTheLook: true, late: "whole" });
+    expect(answer).toBe("whole");
     expect(recorded(held.databasePath)).toContain("late");
   }, 20_000);
 
@@ -544,6 +557,14 @@ async function whenCut(closed: Promise<number>, began: number, wait = 5_000): Pr
 /** How far apart the close's looks for stalled requests are: `STALLED_REQUEST_MS` of src/runtime/engine-service.ts. */
 const LOOK_MS = 1_000;
 
+/** Fakes `setInterval`/`clearInterval` so the close's looks for stalled requests can be stepped with {@link nextLook}. */
+function stepLooks(): void {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+}
+
 /**
  * Runs the close's next look for stalled requests, its `setInterval` under fake timers: the interval's turn, then the
  * look that turn queues with `setImmediate`, which runs before this wait's own. A case that steps the looks reads which
@@ -627,21 +648,6 @@ function wholeAnswer(answer: string, eventId: string): string {
     // A body cut short is not JSON.
   }
   return `${head.split("\r\n")[0] || "no answer"}, ${answer.length} characters`;
-}
-
-/**
- * Runs `first` in the next check phase, then keeps the event loop busy until `until` (a `performance.now()` time), as a
- * synchronous call does in a daemon. Resolves with the time `first` ran.
- */
-async function busyFromCheckPhase(first: () => void, until: number): Promise<number> {
-  return await new Promise<number>(done => setImmediate(() => {
-    const at = performance.now();
-    first();
-    while (performance.now() < until) {
-      // The loop stays busy.
-    }
-    done(at);
-  }));
 }
 
 function busySession(root: string): { host: "claude-code"; sessionId: string; cwd: string } {

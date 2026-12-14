@@ -1,4 +1,5 @@
 .policy "ruff-b025-duplicate-try-block-exception" revision 2
+.engine "0.3.0"
 .description "Remove exception types repeated across handlers of the same try block; only the first handler that names one can ever run."
 .language python
 .mode steer

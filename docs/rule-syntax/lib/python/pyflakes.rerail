@@ -38,7 +38,7 @@
 // which is where Ruff reports.
 //   try: f()
 //   except: pass          bare_except(<except clause>, <except>)
-.decl bare_except(x: node, kw: span)
+.decl bare_except(x: node, kw: match)
 bare_except(x, kw) :- kind(x, "except_clause"), !field(x, "value", _), match("(?s)(?<kw>except)\\b.*", x).
 // handler_block(x, b): the body of except clause x.
 .decl handler_block(x: node, b: node)
@@ -110,7 +110,7 @@ open_tuple(t) :- kind(t, "tuple"), child(t, c, _), !kind(c, "comment"), unparen(
     !kind(m, "tuple").
 open_tuple(t) :- kind(t, "tuple"), child(t, c, _), unparen(c, m), kind(m, "tuple"), open_tuple(m).
 .decl singleton(e: node)  // None, True, False or `...`
-singleton(e) :- unparen(e, m), (kind(m, "none") ; kind(m, "true") ; kind(m, "false") ; kind(m, "ellipsis")).
+singleton(e) :- unparen(e, m), kind(m, kk_1), ks_efff96_1(kk_1).
 .decl const_non_singleton(e: node)  // `"abc"`, `1`, `()`, `(None,)`: compared with `is`, it is F632
 const_non_singleton(e) :- py_const(e), !singleton(e).
 .decl mutable_literal(e: node)  // a list, set or dict display or comprehension
@@ -142,6 +142,7 @@ identifier_str(s) :- plain_str(s, x), match("[_\\p{XID_Start}]\\p{XID_Continue}*
 //   later = 1
 .decl unbound_ref(n: node, x: symbol)
 unbound_ref(n, x) :- load_ref(n, x), miss(n, x), !annotated_on_chain(n, x).
+unbound_ref(n, x) :- ann_miss(n, x).   // a name of a string annotation's tree (python/annotation, python/names)
 unbound_ref(n, x) :- load_ref(n, x), look(n, x, s), nearest(n, s, scope), (kind(s, "module") ; kind(s, "class_definition")),
     x != "__qualname__", x != "__module__",
     count : { binding(s, x, b, _), b < n, !within(n, b) } = 0, !outer_bound(s, x),
@@ -213,7 +214,7 @@ all_entry(s, x) :- all_value(s), str(s, x).                                     
 //   ]
 .decl noqa_ask(st: node, code: symbol) extensible
 .decl noqa(st: node, code: symbol)
-noqa(st, c) :- noqa_ask(st, c), line(st, l), docof(st, d), kind(n, "comment"), line(n, l), docof(n, d), comment(n, t),
+noqa(st, c) :- noqa_ask(st, c), node_line_number(st, l), docof(st, d), kind(n, "comment"), node_line_number(n, l), docof(n, d), comment(n, t),
     (match("(?i)\\s*noqa\\s*", t) ; match("(?i)\\s*noqa\\s*:[\\s\\S]*", t), contains(c, t)).
 
 // ---- 7. literal keys ---------------------------------------------------------------------------------------------
@@ -276,3 +277,7 @@ canon_number(e, t, u) :- num_source(e, t), u = @replace_all(t, "_", ""), !match(
 .decl num_source(e: node, t: symbol)
 num_source(e, v) :- kind(e, "float"), (value(e, v) ; !value(e, _), text(e, v)).
 num_source(e, b) :- (kind(e, "integer") ; kind(e, "float")), text(e, t), match("(?<b>[\\s\\S]*)[jJ]", t).
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_efff96_1(k: symbol)
+ks_efff96_1("none"). ks_efff96_1("true"). ks_efff96_1("false"). ks_efff96_1("ellipsis").

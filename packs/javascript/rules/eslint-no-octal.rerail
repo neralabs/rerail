@@ -1,4 +1,5 @@
 .policy "eslint-no-octal" revision 3
+.engine "0.3.0"
 .description "Avoid numeric literals that start with a zero followed by a digit; legacy octal is deprecated and easily misread as decimal."
 .language typescript
 .mode steer

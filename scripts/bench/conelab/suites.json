@@ -1,0 +1,61 @@
+{
+  "refgraph-golden": {
+    "title": "Reference graph (golden, 9 files)",
+    "short": "Refgraph · golden",
+    "description": "python/references.rerail over the 9-file golden Python stdlib corpus.",
+    "program_dir": "scripts/bench/conelab/programs",
+    "corpus": "tmp/conelab/golden_corpus",
+    "max_files": 0,
+    "max_cones": 0,
+    "timeout_s": 45,
+    "souffle_c_max_cones": 45,
+    "stages": {
+      "1": "Phase 0: rule libraries",
+      "6": "Library: sources & languages",
+      "8": "Staged references (rf_*)",
+      "3": "Main: reference_edge / reference_open"
+    }
+  },
+  "refgraph-chunk": {
+    "title": "Reference graph (chunk, 134 files)",
+    "short": "Refgraph · chunk",
+    "description": "python/references.rerail over a 134-file chunk of the data_layer corpus.",
+    "program_dir": "scripts/bench/conelab/programs",
+    "corpus": "tmp/chunk",
+    "max_files": 0,
+    "max_cones": 0,
+    "timeout_s": 60,
+    "souffle_c_max_cones": 30,
+    "stages": {
+      "1": "Phase 0: rule libraries",
+      "6": "Library: sources & languages",
+      "8": "Staged references (rf_*)",
+      "3": "Main: reference_edge / reference_open"
+    }
+  },
+  "python-317": {
+    "title": "Python 317-rule pack (corpus0)",
+    "short": "Python 317",
+    "description": "317 shipped Python pack rules over a deterministic slice of the 300-file corpus0.",
+    "rule_list": "scripts/bench/conelab/python-317.txt",
+    "rule_source_dir": "docs/rule-syntax/packs/python",
+    "corpus": "tmp/corpus0",
+    "max_files": 25,
+    "max_cones": 60,
+    "timeout_s": 30,
+    "souffle_c_max_cones": 30,
+    "stages": {}
+  },
+  "django": {
+    "title": "Django pack (28 rules)",
+    "short": "Django 28",
+    "description": "28 Django practice rules over a deterministic slice of packs/django/cases.",
+    "program_dir": "packs/django/rules",
+    "corpus": "packs/django/cases",
+    "max_files": 40,
+    "max_cones": 60,
+    "timeout_s": 30,
+    "souffle_c_max_cones": 30,
+    "stages": {}
+  }
+}

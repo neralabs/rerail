@@ -1,4 +1,5 @@
 .policy "ruff-b009-get-attr-with-constant" revision 2
+.engine "0.3.0"
 .description "Use plain attribute access instead of getattr() with a constant name only where the object's type declares the attribute; elsewhere getattr() keeps type checkers satisfied."
 .language python
 .mode steer
@@ -18,7 +19,6 @@
     suppress ruff "B009"
 B009(c) :- bb_builtin_call(c, "getattr"), call_nargs(c, 2), call_nkwargs(c, 0), bb_pos(c, 0, o), !kind(o, "list_splat"),
     bb_pos(c, 1, a), identifier_str(a), !bb_mangled(a).
-
 .test a_marker_on_a_function_is_reported exactly
     .fixture "src/example.py" ```
         def patched():

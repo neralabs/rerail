@@ -23,7 +23,7 @@ const WRITE_TIMEOUT = 30_000;
 /** One setting write, given up after `WRITE_TIMEOUT`. */
 async function put(body) {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(new Error(`the daemon did not answer within ${WRITE_TIMEOUT / 1000} s`)), WRITE_TIMEOUT);
+  const timer = setTimeout(() => controller.abort(Object.assign(new Error(`the daemon did not answer within ${WRITE_TIMEOUT / 1000} s`), { name: "WriteTimeout" })), WRITE_TIMEOUT);
   try {
     return await send("PUT", SETTINGS, body, { signal: controller.signal });
   } finally {
@@ -32,17 +32,17 @@ async function put(body) {
 }
 
 /**
- * Send `puts` in order to `scope`'s target for owner `by`, while the page shows that scope. Resolves how many were
- * `saved` and the `failure` that stopped the rest (null when none did). A change the daemon made but could not confirm
+ * Send `puts` in order to `scope`'s target for owner `by` (a put's own `owner`, when it has one), while the page shows
+ * that scope. Resolves how many were `saved` and the `failure` that stopped the rest (null when none did). A change the daemon made but could not confirm
  * on the disk (`madeButUnconfirmed`) stops nothing: the writes after it go out, and it is the `failure` only when no
  * other write failed.
  */
 async function sendAll(scope, by, puts) {
   let saved = 0, unconfirmed = null;
-  for (const { folder, targets, setting } of puts) {
+  for (const { folder, targets, setting, owner = by } of puts) {
     if (!inScope(scope)) break;
     try {
-      await put({ ...scope.target, folder, owner: by, targets, ...setting });
+      await put({ ...scope.target, folder, owner, targets, ...setting });
     } catch (error) {
       if (!madeButUnconfirmed(error)) return { saved, failure: error };
       unconfirmed = error;
@@ -95,11 +95,13 @@ const writing = new Map();
 
 export function settingWrites({ toast, invalidate, owner }) {
   /**
-   * Send `puts` (`{ folder, targets, setting }` each) in order, and show the change on `rules` at once with `show`.
-   * The repository, owner and rows are fixed when the action starts: switching repository mid-save writes nothing there.
+   * Send `puts` (`{ folder, targets, setting }` each, and an `owner` of its own when it has one) in order, and show
+   * the change on `rules` at once with `show`. The repository, owner and rows are fixed when the action starts:
+   * switching repository mid-save writes nothing there.
    * `label` is the toast once saved, the daemon's words once a change was made but not confirmed on the disk
-   * (`sendAll`); `failed` begins the toast when a write fails, before the error. `packId` is the one pack the change is
-   * to, which decides its owner.
+   * (`sendAll`); `failed` begins the toast when a write fails, before the error, or is a function that words the whole
+   * toast from the error and how many writes `saved` before it. `packId` is the one pack the change is to, which decides
+   * its owner.
    */
   async function save(puts, rules, show, label, failed = SAVE_FAILED, packId = undefined) {
     if (puts.length === 0) return;
@@ -129,7 +131,7 @@ export function settingWrites({ toast, invalidate, owner }) {
       // A write that saved may decide folders below it: only the reload says what holds where.
       if (saved === 0) for (const r of rules) undo(r, before.get(r), shown.get(r));
       refetch("rules");
-      toast(failedText(failed, failure));
+      toast(typeof failed === "function" ? failed(failure, saved) : failedText(failed, failure));
     }
     invalidate();
     refreshNow();
@@ -153,7 +155,23 @@ export function settingWrites({ toast, invalidate, owner }) {
     return save(packSwitchWrites(packId, enabled), rules, r => { r.enabled = enabled; }, label, failed, packId);
   }
 
-  return { setEnabled, setMode, setPackEnabled };
+  /**
+   * Switch every rule of Custom rules on or off, as one change: one toast, and every row shown at once. The checkout's
+   * own rules (`packId`, the pack of `.rerail/rules`; none when undefined) follow their pack's setting, written for
+   * whoever owns that pack (`owner(packId)`, this worktree); the rules kept on this computer (`ids`) are written one
+   * by one for the repository. The writes go in that order, and as for any change, a write that fails stops the rest.
+   * The checkout's own rows switch only when there is a write for them: none while their pack's folder is unknown.
+   * `labelOf(n)` is the toast once saved, for the `n` rows that switched.
+   */
+  function setCustomEnabled(packId, ids, enabled, labelOf, failed) {
+    const packPuts = packId === undefined ? [] : packSwitchWrites(packId, enabled).map(p => ({ ...p, owner: owner(packId) }));
+    const own = packPuts.length === 0 ? [] : [...data.rules.values()].filter(r => inPack(r, packId));
+    const kept = storedRules(ids), rows = [...own, ...kept];
+    const puts = [...packPuts, ...writesOf(ruleTargets(kept), { on: enabled }).map(p => ({ ...p, owner: owner() }))];
+    return save(puts, rows, r => { r.enabled = enabled; }, labelOf(rows.length), failed);
+  }
+
+  return { setEnabled, setMode, setPackEnabled, setCustomEnabled };
 }
 
 /** Rules all present through one pack are a change to that pack's rules: that pack, else undefined. */

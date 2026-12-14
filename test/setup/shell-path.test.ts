@@ -179,3 +179,33 @@ describe.skipIf(process.platform === "win32")("launcher on PATH", () => {
     expect(await addLauncherToPath({ ...options, env: { ...env, ZDOTDIR: "" } })).toEqual({ status: "changed", locations: [join(home, ".zshrc")] });
   });
 });
+
+describe.skipIf(process.platform !== "win32")("launcher on the Windows user Path, in the registry", () => {
+  // A scratch key under HKCU stands in for `HKCU\Environment`, so the test never changes the person's Path.
+  const key = String.raw`Software\Rerail test shell-path ${process.pid}`;
+  const powershell = (script: string) => execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], {
+    env: { ...process.env, RERAIL_TEST_KEY: key }, encoding: "utf8",
+  }).trim();
+  const open = "$k = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey($env:RERAIL_TEST_KEY);";
+
+  afterEach(() => {
+    powershell("[Microsoft.Win32.Registry]::CurrentUser.DeleteSubKeyTree($env:RERAIL_TEST_KEY, $false)");
+  });
+
+  it("puts the directory first, keeping the value kind and the unexpanded entries", async () => {
+    const home = await mkdtemp(join(tmpdir(), "rerail-shell-path-"));
+    temporaryDirectories.push(home);
+    const binDir = join(home, ".rerail", "bin");
+    const raw = String.raw`%SystemRoot%\system32;%USERPROFILE%\AppData\Roaming\npm`;
+    powershell(`${open} $k.SetValue('Path', '${raw}', [Microsoft.Win32.RegistryValueKind]::ExpandString)`);
+    const options = { binDir, home, env: { ...process.env, RERAIL_MODIFY_PATH: "1" }, platform: "win32" as const, windowsKey: key };
+    const stored = () => powershell(`${open} "$($k.GetValueKind('Path'))|$($k.GetValue('Path', '', 'DoNotExpandEnvironmentNames'))"`);
+
+    expect((await addLauncherToPath(options)).status).toBe("changed");
+    expect(stored()).toBe(`ExpandString|${binDir};${raw}`);
+    expect((await addLauncherToPath(options)).status).toBe("unchanged");
+
+    expect((await removeLauncherFromPath(options)).status).toBe("changed");
+    expect(stored()).toBe(`ExpandString|${raw}`);
+  });
+});

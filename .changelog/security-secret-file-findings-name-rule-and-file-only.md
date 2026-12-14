@@ -1,1 +1,0 @@
-A finding in a file named like one holding secrets, such as `.env`, now reaches your coding agent as its rule and file only, without its line, clause or text, so no rule can pass on what the file holds.

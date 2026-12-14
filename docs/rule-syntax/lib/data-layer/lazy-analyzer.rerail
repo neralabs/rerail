@@ -41,14 +41,14 @@
 // A module's name is path_module's: the path with `/` as `.`, `__init__` kept (_module_name_for_file).
 
 // la_cls(k, d, q): class k is collected: at module level, or directly in a collected class. q is "Outer.Inner".
-.decl la_cls(k: node, d: number, q: symbol)
+.decl la_cls(k: node, d: doc, q: symbol)
 la_cls(k, d, x) :- kind(k, "class_definition"), ast_parent(k, m), kind(m, "module"), def_name(k, x), docof(k, d).
 la_cls(k, d, @dot(p, x)) :- kind(k, "class_definition"), ast_parent(k, o), la_cls(o, d, p), def_name(k, x).
 
 // la_fact(F, d, sym, q, x): a function the script collects (module level or directly in a collected class), or a
 // side-queue field declared in a collected class body (la_field, a "pseudo fact" the script makes lazy and
 // @pure_lazy, with one bootstrap mutation at its own line).
-.decl la_fact(f: node, d: number, sym: symbol, q: symbol, x: symbol)
+.decl la_fact(f: node, d: doc, sym: symbol, q: symbol, x: symbol)
 la_fact(f, d, @dot(m, x), x, x) :- kind(f, "function_definition"), ast_parent(f, p), kind(p, "module"),
     def_name(f, x), docof(f, d), path_module(d, m).
 la_fact(f, d, @dot(m, q), q, x) :- kind(f, "function_definition"), ast_parent(f, k), la_cls(k, d, p),
@@ -112,12 +112,16 @@ la_ctx_class(k) :- la_cls(k, _, _), field(k, "superclasses", al), child(al, b, _
 la_ctx_class(k) :- la_cls(k, _, _), ast_parent(k, o), la_ctx_class(o).
 // la_base_name(b, s): the method _expr_name: a name through the module's imports, an attribute's name, a call's
 // function; anything else by its text (the script's ast.unparse).
+// Built for the expressions asked (la_ask_bn): a class's bases, and a call's function under one; not every node.
+.decl la_ask_bn(b: node)
+la_ask_bn(b) :- la_cls(k, _, _), field(k, "superclasses", al), child(al, b, _), !kind(b, "keyword_argument").
+la_ask_bn(g) :- la_ask_bn(b), kind(b, "call"), field(b, "function", g).
 .decl la_base_name(b: node, s: symbol)
-la_base_name(b, q) :- kind(b, "identifier"), text(b, x), docof(b, d), la_imp(d, x, q).
-la_base_name(b, x) :- kind(b, "identifier"), text(b, x), docof(b, d), !la_imp(d, x, _).
-la_base_name(b, a) :- attr_of(b, _, a).
-la_base_name(b, s) :- kind(b, "call"), field(b, "function", g), la_base_name(g, s).
-la_base_name(b, s) :- kind(b, k), k != "identifier", k != "attribute", k != "call", text(b, s).
+la_base_name(b, q) :- la_ask_bn(b), kind(b, "identifier"), text(b, x), docof(b, d), la_imp(d, x, q).
+la_base_name(b, x) :- la_ask_bn(b), kind(b, "identifier"), text(b, x), docof(b, d), !la_imp(d, x, _).
+la_base_name(b, a) :- la_ask_bn(b), attr_of(b, _, a).
+la_base_name(b, s) :- la_ask_bn(b), kind(b, "call"), field(b, "function", g), la_base_name(g, s).
+la_base_name(b, s) :- la_ask_bn(b), kind(b, k), k != "identifier", k != "attribute", k != "call", text(b, s).
 // la_native(F, x): parameter x is annotated psycopg.Cursor, psycopg.AsyncCursor or sqlite3.Cursor (subscripted
 // or not), through the module's imports.
 .decl la_native(f: node, x: symbol)
@@ -130,22 +134,22 @@ la_ann_head(t, h) :- kind(t, "generic_type"), child(t, h, 0).
 la_ann_head(t, t) :- kind(t, k), k != "subscript", k != "generic_type".
 // la_ann_q(d, h, q): annotation head h, in document d, names q through d's imports. The document is h's own:
 // without it every identifier of the repository would meet every import of the same name.
-.decl la_ann_q(d: number, h: node, q: symbol)
+.decl la_ann_q(d: doc, h: node, q: symbol)
 la_ann_q(d, h, q) :- kind(h, "identifier"), docof(h, d), text(h, x), la_imp(d, x, q).
 la_ann_q(d, h, cat(m, ".", a)) :- attr_of(h, o, a), kind(o, "identifier"), docof(h, d), text(o, x), la_impmod(d, x, m).
 
 // ---- module-level names -----------------------------------------------------------------------------------------------
 // la_imp(d, x, q): `from m import a as x` at module level gives x -> "m.a" (imported_names). A relative import
 // keeps its module as written without dots; `from . import a` is skipped.
-.decl la_imp(d: number, x: symbol, q: symbol)
+.decl la_imp(d: doc, x: symbol, q: symbol)
 // A later import of the same name overwrites an earlier one (each is a dict).
 la_imp(d, x, cat(m, ".", a)) :- la_imp_at(d, x, i), la_from(i, m, a, x), count : { la_imp_at(d, x, i2), i2 > i } = 0.
-.decl la_imp_at(d: number, x: symbol, i: node)
+.decl la_imp_at(d: doc, x: symbol, i: node)
 la_imp_at(d, x, i) :- modnode(d, mn), child(mn, i, _), la_from(i, _, _, x).
 // la_impmod(d, x, m): `import m as x` at module level (imported_modules); `import a.b` keys "a.b". The last wins.
-.decl la_impmod(d: number, x: symbol, m: symbol)
+.decl la_impmod(d: doc, x: symbol, m: symbol)
 la_impmod(d, x, m) :- la_impmod_at(d, x, i), la_import(i, m, x), count : { la_impmod_at(d, x, i2), i2 > i } = 0.
-.decl la_impmod_at(d: number, x: symbol, i: node)
+.decl la_impmod_at(d: doc, x: symbol, i: node)
 la_impmod_at(d, x, i) :- modnode(d, mn), child(mn, i, _), la_import(i, _, x).
 // la_from(i, m, a, x) / la_import(i, m, x): the aliases of one import statement.
 .decl la_from(i: node, m: symbol, a: symbol, x: symbol)
@@ -157,16 +161,16 @@ la_import(i, m, m) :- kind(i, "import_statement"), field(i, "name", n), kind(n, 
 la_import(i, m, x) :- kind(i, "import_statement"), field(i, "name", n), kind(n, "aliased_import"),
     field(n, "name", mn), text(mn, m), field(n, "alias", xn), text(xn, x).
 // la_grhs(d, x, v): the last module-level `x = v` (module_rhs_bindings; later ones overwrite).
-.decl la_grhs(d: number, x: symbol, v: node)
+.decl la_grhs(d: doc, x: symbol, v: node)
 la_grhs(d, x, v) :- la_gasg(d, s, x, v), count : { la_gasg(d, s2, x, _), s2 > s } = 0.
-.decl la_gasg(d: number, s: node, x: symbol, v: node)
+.decl la_gasg(d: doc, s: node, x: symbol, v: node)
 la_gasg(d, s, x, v) :- modnode(d, mn), child(mn, s, _), asgstmt(a, s), !assign_ann(a, _), assign_target(a, t),
     kind(t, "identifier"), text(t, x), assign_value(a, v0), unparen(v0, v).   // plain Assign only, not `x: T = v`
 // la_gleaf(d, x, s): _resolve_module_global_name: follow `x = y`, `x = y(…)` at module level; `x = o.a` gives "a";
 // then an imported name gives its "m.a"; else x itself. Asked for through la_gneed.
-.decl la_gneed(d: number, x: symbol)
+.decl la_gneed(d: doc, x: symbol)
 la_gneed(d, y) :- la_gneed(d, x), la_grhs(d, x, v), la_name_step(v, y).
-.decl la_gleaf(d: number, x: symbol, s: symbol)
+.decl la_gleaf(d: doc, x: symbol, s: symbol)
 la_gleaf(d, x, s) :- la_gneed(d, x), la_grhs(d, x, v), la_name_step(v, y), la_gleaf(d, y, s).
 la_gleaf(d, x, a) :- la_gneed(d, x), la_grhs(d, x, v), attr_of(v, _, a).
 la_gleaf(d, x, q) :- la_gneed(d, x), la_grhs(d, x, v), !la_name_step(v, _), !kind(v, "attribute"), la_imp(d, x, q).
@@ -266,15 +270,32 @@ la_call(f, c) :- la_scan(f, c), kind(c, "call").
 la_asg(s, x, v, "rhs") :- la_stmt(_, _, s), asgstmt(a, s), assign_target(a, t), kind(t, "identifier"), text(t, x),
     assign_value(a, v0), unparen(v0, v).
 la_asg(s, x, v, "elt") :- la_stmt(_, _, s), asgstmt(a, s), assign_target(a, t),
-    (kind(t, "pattern_list") ; kind(t, "tuple_pattern") ; kind(t, "list_pattern")), child(t, e, _),
+    kind(t, kk_1), ks_f2d5ce_1(kk_1), child(t, e, _),
     kind(e, "identifier"), text(e, x), assign_value(a, v0), unparen(v0, v).
 // la_site(n): where state is read: scanned calls, and assignment statements (aliases are judged there).
 .decl la_site(n: node)
 la_site(c) :- la_call(_, c).
 la_site(s) :- la_asg(s, _, _, _).
-// la_vis(n, x, s, v, how): s comes before n in a walked block that holds n.
+// la_vq(n, e): an expression whose state at site n an ask may read; la_vn(n, x): the names among them. A superset of
+// every ask (la_need and each la_ask_*): its seeds are theirs with their callee tests dropped (la_callee reads la_rhs),
+// and where an ask follows a name's latest value (la_rhs) it follows every visible one (la_vis). So it reads no
+// aggregate, and la_vis, built for its names alone, is whole for each one asked: la_rhs's count over it is exact.
+// A seed of an `extensible` la_ask_* (lazy-architecture.rerail's) has its la_vq rule beside it.
+.decl la_vq(n: node, e: node) extensible
+la_vq(c, f) :- la_call(_, c), field(c, "function", f).
+la_vq(n, g) :- la_vq(n, e), kind(e, "call"), field(e, "function", g).
+la_vq(n, m) :- la_vq(n, e), kind(e, "parenthesized_expression"), unparen(e, m).
+la_vq(n, a) :- la_vq(n, e), la_cb_part(e, a).
+la_vq(n, v) :- la_vn(n, x), la_vis(n, x, _, v, _).
+la_vq(s, v) :- la_vn(n, x), la_vis(n, x, s, v, _).
+.decl la_vn(n: node, x: symbol)
+la_vn(n, x) :- la_vq(n, e), kind(e, "identifier"), text(e, x).
+// Precompute non-recursive block containment for sites so la_vis does not repeat within(n, b) across waves.
+.decl la_site_block(n: node, b: node)
+la_site_block(n, b) :- la_site(n), within(n, b), la_stmt(_, b, _).
+// la_vis(n, x, s, v, how): s comes before n in a walked block that holds n; for the names asked at n (la_vn).
 .decl la_vis(n: node, x: symbol, s: node, v: node, how: symbol)
-la_vis(n, x, s, v, h) :- la_site(n), la_asg(s, x, v, h), la_stmt(_, b, s), within(n, b),
+la_vis(n, x, s, v, h) :- la_site_block(n, b), la_vn(n, x), la_asg(s, x, v, h), la_stmt(_, b, s),
     node(_, s, _, _, e), node(_, n, _, st, _), e <= st.
 // la_rhs(n, x, v): x's value at n: its latest visible plain assignment (local_rhs).
 .decl la_rhs(n: node, x: symbol, v: node)
@@ -320,7 +341,7 @@ la_local_last(f, e, s) :- la_local(f, e, s), !contains(".", s).
 .decl la_func(c: node, g: node)
 la_func(c, g) :- kind(c, "call"), field(c, "function", g0), unparen(g0, g).
 // la_gcstr(d, e, s): the same with no local state (the script passes {} for `vars(…).get`).
-.decl la_gcstr(d: number, e: node, s: symbol)
+.decl la_gcstr(d: doc, e: node, s: symbol)
 la_gcstr(d, e, s) :- la_ask_gcstr(e), kind(e, "identifier"), text(e, x), docof(e, d), la_gleaf(d, x, s).
 la_gcstr(d, e, a) :- la_ask_gcstr(e), attr_of(e, _, a), docof(e, d).
 la_gcstr(d, e, s) :- la_ask_gcstr(e), kind(e, "call"), field(e, "function", g), la_gcstr(d, g, s).
@@ -404,7 +425,7 @@ la_ask_cb(s, v) :- la_ask_cb(n, e), kind(e, "identifier"), text(e, x), la_vis(n,
 la_ask_cb(n, a) :- la_ask_cb(n, e), la_cb_part(e, a).
 .decl la_cb_part(e: node, a: node)
 la_cb_part(e, a) :- kind(e, "call"), (la_arg(e, _, a) ; la_kwv(e, a)).
-la_cb_part(e, a) :- (kind(e, "tuple") ; kind(e, "list") ; kind(e, "set") ; kind(e, "expression_list")),
+la_cb_part(e, a) :- kind(e, kk_2), ks_f2d5ce_2(kk_2),
     child(e, a0, _), !kind(a0, "comment"), unparen(a0, a).
 la_cb_part(e, a) :- kind(e, "dictionary"), child(e, p, _), kind(p, "pair"), (field(p, "key", a0) ; field(p, "value", a0)),
     unparen(a0, a).
@@ -435,7 +456,7 @@ la_dyn(n, e) :- la_ask_dyn(n, e), kind(e, "call"), field(e, "function", g), !la_
 .decl la_getattr_call(n: node, e: node)
 la_getattr_call(n, e) :- la_ask_dyn(n, e), kind(e, "call"), field(e, "function", g), la_cstr(n, g, s), la_getattr(s).
 .decl la_upper_name(t: node)
-la_upper_name(t) :- kind(t, "identifier"), text(t, x), match("[^a-z]*[A-Z][^a-z]*", x).
+la_upper_name(t) :- kind(t, "identifier"), match("[^a-z]*[A-Z][^a-z]*", t).
 .decl la_behavior_part(p: symbol)
 la_behavior_part(p) :- la_set("SERVERPLAN_BEHAVIOR_KEY_PARTS", p).
 .decl la_getattr(s: symbol)
@@ -485,10 +506,13 @@ la_argc(c, k) :- kind(c, "call"), k = count : { la_arg(c, _, _) }.
 la_sarg(c, i, v) :- la_arg(c, i, a), plain_str(a, v).
 // la_ename(e, s): the module-level _expr_name: a dotted chain as written; a broken chain keeps only what follows
 // the break (`f().LazyResult` gives "LazyResult"); anything else "".
+// Built for the expressions asked (la_ask_en, seeded where it is read) and the objects of the attributes among them.
+.decl la_ask_en(e: node) extensible
+la_ask_en(o) :- la_ask_en(e), attr_of(e, o, _).
 .decl la_ename(e: node, s: symbol)
-la_ename(e, x) :- kind(e, "identifier"), text(e, x).
-la_ename(e, s) :- attr_of(e, o, a), la_ename(o, p), (p = "", s = a ; p != "", s = cat(p, ".", a)).
-la_ename(e, "") :- kind(e, k), k != "identifier", k != "attribute".
+la_ename(e, x) :- la_ask_en(e), kind(e, "identifier"), text(e, x).
+la_ename(e, s) :- la_ask_en(e), attr_of(e, o, a), la_ename(o, p), (p = "", s = a ; p != "", s = cat(p, ".", a)).
+la_ename(e, "") :- la_ask_en(e), kind(e, k), k != "identifier", k != "attribute".
 // la_ext(e): rooted at self or cls through attributes, subscripts and calls (_expr_is_external_state).
 .decl la_ext(e: node)
 la_ext(e) :- kind(e, "identifier"), (text(e, "self") ; text(e, "cls")).
@@ -506,3 +530,9 @@ la_conn(e) :- (attr_of(e, o, _) ; kind(e, "call"), field(e, "function", o) ;
 .decl la_set(name: symbol, v: symbol) extensible
 .decl la_side_queue(x: symbol)
 la_side_queue(x) :- la_set("BOOTSTRAP_LAZY_FORBIDDEN_SIDE_QUEUE_ATTRS", x).
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_f2d5ce_1(k: symbol)
+ks_f2d5ce_1("pattern_list"). ks_f2d5ce_1("tuple_pattern"). ks_f2d5ce_1("list_pattern").
+.decl ks_f2d5ce_2(k: symbol)
+ks_f2d5ce_2("tuple"). ks_f2d5ce_2("list"). ks_f2d5ce_2("set"). ks_f2d5ce_2("expression_list").

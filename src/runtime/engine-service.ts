@@ -36,12 +36,13 @@ import { memoryRoom } from "./memory/memory-room.js";
 import { checkoutStatus } from "./repository-start.js";
 import { nativeTreeWatch, type TreeWatch } from "../engine/code-rule/tree-watch.js";
 import { RepositoryWorktreeWalks } from "../engine/code-rule/worktree-walks.js";
-import { NO_UNTAKEN_EVENTS, untakenEventTaker, type UntakenEventTaker, type UntakenPass } from "../engine/storage/untaken-events.js";
+import { NO_UNTAKEN_EVENTS, untakenEventTaker, type UntakenEventTaker, type UntakenPass } from "../engine/storage/hook-records/untaken-events.js";
 import { GitIgnoreMatchers } from "../engine/native/git-ignore-matchers.js";
 import { askGitWithoutBlocking, gitAsksEnded } from "../engine/native/git-access.js";
 import {
   endSuspendedSessions, failQueuedScans, type IngestOptions, RerailRuntime, type RerailRuntimeOptions, type SessionSuspension, type SuspendedSessions,
 } from "./runtime.js";
+import { type EventWaits, HookEventTiming, waitingFor } from "./daemon/hook-event-timing.js";
 import { SessionLanes } from "./session-lanes.js";
 import { keepReceipt, keptReceipts, steerReceiptWrite } from "./session-store.js";
 
@@ -102,7 +103,7 @@ export interface EngineService {
  * asked for it opens it again to run (`resumeSession`), and its next event opens it again from
  * its ledger, where its source walks stood (`RerailRuntime.closeIdleSession`). A session waiting on a tool call, holding
  * a steer or a finding for its agent, or running a check stays as it is for up to a day (`OWING_SESSION_IDLE_MS`). A
- * reopened session's first edit or command waits for its rules to open again (`REOPENED_RULES_WAIT_MS` in runtime.ts),
+ * reopened session's first edit or command waits for its rules to open again (`RULES_OPEN_WAIT_MS` in runtime.ts),
  * so that edit is still steered at its own result.
  */
 export const IDLE_SESSION_MS = 30 * 60_000;
@@ -113,7 +114,7 @@ export const IDLE_SESSION_MS = 30 * 60_000;
  * kept its source walk, its evaluator and its checkout's runtime until the daemon stopped. The bound is a day, not
  * `IDLE_SESSION_MS`, because an agent waiting on a person at a permission prompt can be left for hours while they are
  * away, and the session its next event opened again would hold the agent's next edit or command while its rules compile
- * again (`REOPENED_RULES_WAIT_MS` in runtime.ts), or check its edit a turn later in a host that does not wait. Past the
+ * again (`RULES_OPEN_WAIT_MS` in runtime.ts), or check its edit a turn later in a host that does not wait. Past the
  * bound, the steers and findings the session holds wait in its ledger for its next event, and the edit of the call it
  * waited on is checked once its rules are open again (`#takeOwed`, `#checkWhenOpen` in runtime.ts).
  */
@@ -205,6 +206,15 @@ export async function preparePrivateDirectory(directory: string, uid: number | u
   }
 }
 
+const UNIX_SOCKET_PATH_LIMITS: Partial<Record<NodeJS.Platform, number>> = { linux: 107, android: 107 };
+
+function socketRefusalHeading(tooLong: number, candidates: number, limit: number): string {
+  if (tooLong > 0 && tooLong === candidates) {
+    return `Rerail's engine socket paths are too long. Use a shorter TMPDIR or RERAIL_HOME (the path limit is ${limit} bytes):`;
+  }
+  return "Rerail found nowhere to put its engine socket, which needs a directory only this user can open (mode 700):";
+}
+
 /**
  * The first of `candidates` that can carry the engine socket: a Windows named pipe as it is, a Unix socket path that
  * fits `sun_path` and whose directory `preparePrivateDirectory` accepts (and has made). Anyone can make a directory at a
@@ -217,13 +227,15 @@ export async function chooseEngineSocketPath(
   platform: NodeJS.Platform = process.platform,
 ): Promise<string> {
   const refused: string[] = [];
+  let tooLong = 0;
   // The longest Unix socket path in bytes, the terminating NUL aside: `sun_path` holds 108 on Linux, 104 on macOS and
   // the BSDs. A longer path fails to bind, or on some systems binds a truncated name no client finds.
-  const limit = platform === "linux" || platform === "android" ? 107 : 103;
+  const limit = UNIX_SOCKET_PATH_LIMITS[platform] ?? 103;
   for (const candidate of candidates) {
     if (isNamedPipe(candidate)) return candidate;
     const bytes = Buffer.byteLength(candidate);
     if (bytes > limit) {
+      tooLong++;
       refused.push(`${candidate} is ${bytes} bytes, longer than the ${limit} a socket path may be here. Pointing RERAIL_HOME (or TMPDIR) at a shorter folder shortens it.`);
       continue;
     }
@@ -232,7 +244,7 @@ export async function chooseEngineSocketPath(
     if (refusal === undefined) return candidate;
     refused.push(`${directory}: it ${refusal.problem}. ${refusal.remedy}`);
   }
-  throw new Error(`Rerail found nowhere to put its engine socket, which needs a directory only this user can open (mode 700):\n${refused.map(line => `- ${line}`).join("\n")}`);
+  throw new Error(`${socketRefusalHeading(tooLong, candidates.length, limit)}\n${refused.map(line => `- ${line}`).join("\n")}`);
 }
 
 type EngineServiceOptions = Omit<RerailRuntimeOptions, "workspaceRoot"> & {
@@ -327,6 +339,8 @@ interface EventCaller {
   /** When the event's hook met it (epoch ms), for an event a hook left while the daemon did not read (`untakenTaker`). */
   readonly observedAt?: number | undefined;
   readonly answer?: HookAnswer | undefined;
+  /** Where the event's work notes what it waits for: a hook's event, in a service that writes timing lines (`answerEvent`). */
+  readonly waits?: EventWaits | undefined;
 }
 
 /** An event's deliveries, and the facts of its answer where its caller reads them. */
@@ -385,6 +399,11 @@ interface EngineRoutingState {
   worktreeWalks: RepositoryWorktreeWalks;
   /** Git's ignore rules of each checkout, one matcher shared by the sessions of every runtime (`GitIgnoreMatchers`). */
   gitIgnoreMatchers: GitIgnoreMatchers;
+  /**
+   * Where every runtime writes its timing lines (`RerailRuntimeOptions.timingLog`), whatever configuration its hook's
+   * request carries: the daemon's log; none without one.
+   */
+  timingLog: ((line: string) => void) | undefined;
 }
 
 /**
@@ -542,7 +561,7 @@ async function routeEngineEvent(
   { event, configuration }: EngineRequest,
   options: EngineServiceOptions,
   state: EngineRoutingState,
-  { signal, readFacts, observedAt, answer }: EventCaller = {},
+  { signal, readFacts, observedAt, answer, waits }: EventCaller = {},
 ): Promise<RoutedEvent> {
   const session = eventSession(event);
   const { sessionId } = session;
@@ -557,10 +576,12 @@ async function routeEngineEvent(
     // The event's work holds its runtime until it has ended: nothing closes it for want of use meanwhile, under an end
     // too, which notes no use.
     const release = state.kept.claim(runtimeKey);
+    const queued = waits?.begin("earlier-events");
     const execution = state.lanes.run(lane, async () => {
+      queued?.();
       // Every event, not only a start: a session whose start was lost still uses this runtime until it ends.
       if (event.kind !== "session-end") noteSessionUse(state, sessionId, runtimeKey, (options.now ?? Date.now)());
-      const deliveries = await runtime.ingest(event, { signal, observedAt });
+      const deliveries = await runtime.ingest(event, { signal, observedAt, waits });
       // Read in the session's lane, so the facts are this event's and not those of the session's next one.
       const routed = { deliveries, facts: readFacts === undefined ? undefined : guardedFacts(() => readFacts(runtime, deliveries)) };
       // A hook past its own limit has closed its connection: the steers its answer took go to the session's next
@@ -667,6 +688,7 @@ function runtimeFor(
   const runtime = new RerailRuntime({
     ...runtimeOptions, autostart: false, startGate: true, worktreeWalks: state.worktreeWalks, gitIgnoreMatchers: state.gitIgnoreMatchers,
     suspendedSessions: suspendedSessions(state, runtimeKey), ownerLockId: ownerLockFor(state, runtimeOptions.databasePath),
+    ...(state.timingLog === undefined ? {} : { timingLog: state.timingLog }),
   });
   state.runtimes.set(runtimeKey, runtime);
   state.runtimeOptions.set(runtimeKey, runtimeOptions);
@@ -751,6 +773,14 @@ async function closeIdleSessions(state: EngineRoutingState, idleMs: number, now:
 async function sweepIdle(state: EngineRoutingState, options: EngineServiceOptions, databasePath: string): Promise<void> {
   const idleMs = options.idleSessionMs ?? IDLE_SESSION_MS;
   await Promise.all([state.kept.sweep(), sweepSessions(state, idleMs, options.now ?? Date.now, databasePath)]);
+}
+
+/**
+ * Writes an idle sweep's failure that none of its steps reported to the daemon's log, with its stack: what comes this
+ * far is most likely a fault of this build, which the stack locates. The next sweep runs as ever.
+ */
+function reportIdleSweepFailure(error: unknown): void {
+  process.stderr.write(`rerail daemon: the sweep of idle sessions failed: ${error instanceof Error ? error.stack ?? error.message : String(error)}\n`);
 }
 
 /**
@@ -1231,8 +1261,14 @@ interface EngineAnswers {
    * (`answerEngineEvent`): `signal` aborts once the hook stops waiting, and the answer carries its facts when the hook
    * reads them (`answerFactsReader`).
    */
-  ingest(incoming: IncomingMessage, request: EngineRequest, hook: { readonly signal: AbortSignal; readonly answer: HookAnswer }): Promise<void>;
+  ingest(
+    incoming: IncomingMessage,
+    request: EngineRequest,
+    hook: { readonly signal: AbortSignal; readonly answer: HookAnswer; readonly waits: EventWaits | undefined },
+  ): Promise<void>;
   recordReceipt(receipt: SteerReceipt, configuration: EngineRuntimeConfiguration | undefined): Promise<void>;
+  /** The timing of a hook's event (`HookEventTiming`), which writes its line when it was slow or its hook gave up; none without a timing log. */
+  readonly timeHookEvent: (() => HookEventTiming) | undefined;
 }
 
 const POSTED_ROUTES: ReadonlyMap<string | undefined, EngineRoute> = new Map([[EVENTS_PATH, "event"], [RECEIPTS_PATH, "receipt"]]);
@@ -1294,13 +1330,24 @@ function untakenTaker(options: EngineServiceOptions, route: (request: EngineRequ
  * The hook's request is watched from before its body is read, so the hook giving up at any point before its answer is
  * written counts; the runtime takes it with the event (`IngestOptions.signal`). Its answer is written as the service
  * routes it (`answerEngineEvent`), so what the answer took comes back to the session when the write shows no hook heard it.
+ * The event is timed from then too (`HookEventTiming`): one that takes long, or whose hook gives up, leaves a line in
+ * the service's timing log saying what it waited for.
  */
 async function answerEvent(incoming: IncomingMessage, response: ServerResponse, service: EngineAnswers): Promise<void> {
   const signal = hookRequestSignal(response);
-  const request = parseEngineRequest(await requestBody(incoming));
-  const answer: HookAnswer = ({ deliveries, facts }) =>
-    answered(response, encodeRerailEventResult({ eventId: request.event.eventId, deliveries: [...deliveries], ...facts }));
-  await service.ingest(incoming, request, { signal, answer });
+  const timing = service.timeHookEvent?.();
+  if (timing !== undefined) signal.addEventListener("abort", () => timing.gaveUp(), { once: true });
+  let ran = false;
+  try {
+    const request = parseEngineRequest(await waitingFor(timing, "request", () => requestBody(incoming)));
+    timing?.read(request.event.kind, eventSession(request.event).sessionId);
+    const answer: HookAnswer = ({ deliveries, facts }) =>
+      answered(response, encodeRerailEventResult({ eventId: request.event.eventId, deliveries: [...deliveries], ...facts }));
+    await service.ingest(incoming, request, { signal, answer, waits: timing });
+    ran = true;
+  } finally {
+    timing?.ended(ran ? "answered" : "failed");
+  }
 }
 
 /**
@@ -1450,6 +1497,11 @@ export function engineWorktreeWalks(): RepositoryWorktreeWalks {
   return new RepositoryWorktreeWalks({ treeWatch });
 }
 
+/** A timing for each hook event, writing to `log` (`HookEventTiming`). */
+function timeHookEvent(log: (line: string) => void): () => HookEventTiming {
+  return () => new HookEventTiming(log);
+}
+
 /**
  * Routes a hook's event through `route` and writes its answer (`answer`). Any event but a session's end is answered in
  * its session's lane, so the steers an answer its hook no longer waited for took are the session's again before its next
@@ -1498,6 +1550,7 @@ export async function startEngineService(options: EngineServiceOptions): Promise
     databasePath,
     worktreeWalks: options.worktreeWalks ?? engineWorktreeWalks(),
     gitIgnoreMatchers: new GitIgnoreMatchers(),
+    timingLog: options.timingLog,
   };
   // Walks a caller gave are the caller's to close.
   const closeWalks = options.worktreeWalks === undefined ? () => routing.worktreeWalks.close() : () => undefined;
@@ -1508,13 +1561,14 @@ export async function startEngineService(options: EngineServiceOptions): Promise
     await Promise.all([untaken.taken(), sweepIdle(routing, options, databasePath)]);
   };
   const answers: EngineAnswers = {
-    ingest: async (incoming, request, { signal, answer }) => {
+    ingest: async (incoming, request, { signal, answer, waits }) => {
       // Every event hooks left before this one was sent begins its check first, in its session's queue.
-      await untaken.taken();
-      const caller = { signal, answer, readFacts: answerFactsReader(incoming, request.event, options) };
+      await waitingFor(waits, "left-events", () => untaken.taken());
+      const caller = { signal, answer, waits, readFacts: answerFactsReader(incoming, request.event, options) };
       await answerEngineEvent(request.event, caller, eventCaller => routeEngineEvent(request, options, routing, eventCaller));
     },
     recordReceipt: (receipt, configuration) => recordHandedReceipt(routing, options, receipt, configuration),
+    timeHookEvent: options.timingLog === undefined ? undefined : timeHookEvent(options.timingLog),
   };
   const server = new EngineServer((incoming, response) => void answerEngineRequest(incoming, response, answers, options.accessToken));
   let socketPath = options.socketPath;
@@ -1577,8 +1631,9 @@ export async function startEngineService(options: EngineServiceOptions): Promise
     },
   };
   server.requestTimeout = 30_000;
-  // Never keeps the process alive; `closeIdleSessions` reports its own failures.
-  const idleSweep = setInterval(() => void sweepIdleSessions(), IDLE_SWEEP_MS);
+  // Never keeps the process alive. Each step of a sweep reports its own failures; a rejection that still came out of one
+  // would reach Node unhandled from this timer and end the daemon, so it goes to the daemon's log.
+  const idleSweep = setInterval(() => void sweepIdleSessions().catch(reportIdleSweepFailure), IDLE_SWEEP_MS);
   idleSweep.unref();
   try {
     socketPath = await listenOnSocket(server, options.socketPath, options);

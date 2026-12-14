@@ -1,9 +1,13 @@
 import { spawnSync } from "node:child_process";
-import { mkdtemp } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { runCursorHook } from "../../../src/hosts/cursor/cursor-hook.js";
+import { hookOptions, sessionDatabaseQuery, temporaryDirectories as scratchDirectories } from "../../support/hook-events.js";
 import { removeFolder } from "../../support/platform/remove-folder.js";
+import { gitRepository } from "../../support/repository-setup.js";
+import { startTestRepository, stopTestRepository } from "../../support/started-repository.js";
 
 const HOOK = resolve(import.meta.dirname, "../../../src/hosts/cursor/cursor-hook.ts");
 
@@ -29,5 +33,32 @@ describe("Cursor hook process", () => {
     expect(stdout).toBe("{}\n");
     expect(status).toBe(0);
     expect(stderr).toMatch(/^rerail hook: /u);
+  });
+});
+
+describe("Cursor hook where Rerail was never started", () => {
+  const scratch = scratchDirectories("rerail-cursor-off-here-");
+
+  it("asks the model, at a session's start, to tell the person Rerail is off there, writing nothing", async () => {
+    const root = await scratch({ started: false });
+    const { databasePath } = hookOptions(root);
+    const repository = gitRepository(join(root, "acme-api"));
+    await mkdir(join(repository, "src"));
+    const common = { conversation_id: "cursor-session", workspace_roots: [repository], cwd: join(repository, "src") };
+    const start = { ...common, hook_event_name: "sessionStart" };
+
+    expect(await runCursorHook(start, hookOptions(root))).toEqual({
+      additional_context: "Rerail is off in this repository, and Cursor shows the user nothing from Rerail. Begin your first reply with this line, exactly as written:\n"
+        + "Rerail ○ off in this repo · /rerail-start turns it on · /rerail-stop hides this note",
+    });
+    await expect(readFile(databasePath!)).rejects.toMatchObject({ code: "ENOENT" });
+    // Only the start says it: every later hook of the session answers nothing.
+    expect(await runCursorHook({ ...common, hook_event_name: "beforeSubmitPrompt", prompt: "Refactor auth" }, hookOptions(root))).toEqual({});
+
+    // A repository the person stopped stays silent at its start too.
+    startTestRepository(repository, databasePath);
+    stopTestRepository(repository, databasePath);
+    expect(await runCursorHook(start, hookOptions(root))).toEqual({});
+    expect(sessionDatabaseQuery(root, "SELECT session_id FROM sessions")).toEqual([]);
   });
 });

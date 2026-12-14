@@ -1,4 +1,5 @@
 .policy "n-callback-return" revision 5
+.engine "0.3.0"
 .description "Return right after calling a callback named callback, cb or next; otherwise the function keeps running and the callback can fire twice."
 .language typescript
 .mode steer

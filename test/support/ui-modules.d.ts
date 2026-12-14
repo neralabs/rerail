@@ -61,9 +61,13 @@ declare module "*/ui/sessions-model.js" {
   export function sessionDeclinedTotal(s: SessionRow): number;
   export function loadedFrom(sessionId: string): number;
   export const STALE_MIN: number;
-  export interface SessionRow { sessionId: string; startedAt: number; endedAt: number | null; lastEventAt?: number | null; violationCount?: number; steeredViolations?: number; deliveredViolations?: number; declinedViolations?: number; declinedDeliveredViolations?: number }
+  export function dayKey(daysAgo: number): string;
+  export function groupByDay<T extends SessionRow>(sessions: readonly T[]): Array<{ key: string; name: string; rows: T[] }>;
+  export interface SessionRow { sessionId: string; startedAt: number; endedAt: number | null; lastEventAt?: number | null; violationCount?: number; steers?: number; steeredViolations?: number; deliveredViolations?: number; declinedViolations?: number; declinedDeliveredViolations?: number; sharedViolations?: number }
   export function lastEventAt(s: SessionRow): number;
   export function openState(s: SessionRow, now?: number): "live" | "stale" | null;
+  export function sessionEnd(s: SessionRow): number;
+  export function rowWhen(s: SessionRow, now?: number): { started: string; ended: string };
   export function violationCounts(s: SessionRow): { logged: number; steered: number; declined: number };
 }
 
@@ -118,6 +122,8 @@ declare module "*/ui/poll.js" {
     mixed: boolean;
     /** The rule an edited copy was edited from; `null` for any other rule. */
     copiedFromRuleId: string | null;
+    /** True when a `.rerail/rules/` rule still has a movable local fallback copy in the library. */
+    hasLocalFallback: boolean;
     suppressions: Suppressions;
     suppressionsSource: object;
     config: Record<string, unknown> | null;
@@ -133,23 +139,30 @@ declare module "*/ui/poll.js" {
 declare module "*/ui/derive.js" {
   export function violationOutcome(finding: { mode?: string; logged: boolean; delivered?: boolean }): "logged" | "steered" | "unsent";
   /** A rule's distinct violations in a range, each in one outcome (`rules_activity` counts). */
-  export function violationOutcomes(a: { distinctViolations: number; loggedViolations?: number; declinedViolations?: number; declinedLoggedViolations?: number; deliveredViolations?: number; declinedDeliveredViolations?: number }): { all: number; logged: number; steered: number; unsent: number; declined: number };
+  export function violationsOf(a: { violations?: number; distinctViolations?: number }): number;
+  export function violationOutcomes(a: { violations?: number; distinctViolations?: number; loggedViolations?: number; declinedViolations?: number; declinedLoggedViolations?: number; deliveredViolations?: number; declinedDeliveredViolations?: number }): { all: number; logged: number; steered: number; unsent: number; declined: number };
   export function isRunning(stored: { enabled: boolean; configError?: string | null; inactive?: { reason: string } | null }): boolean;
   export function notRunningReason(stored: { enabled: boolean; configError?: string | null; inactive?: { reason: string } | null }): string | null;
+  export function isBudgetStopped(stored: { inactive?: { code?: string } | null }): boolean;
   export const RISK_LABELS: ReadonlyArray<readonly [string, string]>;
   export function packSuppressions(rules: readonly object[]): string;
   export function inPack(rule: object, packId: string): boolean;
   /** Whether a stored rule came in a rule pack (`origin` "pack"), rather than from the library ("user"). */
   export function isFromPack(stored: { origin: string }): boolean;
   export function publisherLabel(pack: { publisher: string }): string;
-  /** The skipped entries that are files of the worktree at `checkoutPath`'s `.rerail/rules`, by file name, with why. */
-  export function worktreeLeftOut(skipped: ReadonlyArray<{ path: string; reason: string }>, checkoutPath: string | null | undefined): Array<{ file: string; reason: string }>;
+  /** The skipped entries that are files of the worktree at `checkoutPath`'s `.rerail/rules`, by file name, with why; none still being read. */
+  export function worktreeLeftOut(skipped: ReadonlyArray<{ path: string; reason: string; beingRead?: true }>, checkoutPath: string | null | undefined): Array<{ file: string; reason: string }>;
   /** The sentence a rule's row leads with: its title, else its first message (or reference), else its id. */
   export function ruleTitle(stored: { kind: string; rule: object }): string;
 }
 
+declare module "*/ui/frame/sidenav.js" {
+  export function renderSidenav(root: unknown): void;
+}
+
 declare module "*/ui/render/pack-panel.js" {
   export function packKind(pack: { category: string; publisher: string }): string;
+  export function renderPackPanel(root: unknown, pack: object): void;
 }
 
 declare module "*/ui/render/timeline.js" {
@@ -171,6 +184,10 @@ declare module "*/ui/state.js" {
   export interface SessionDetail { head: object | null; gaps: object | null; declined?: { violations: number; notes: Array<{ ruleId: string; auditId: string | null; reason: string; recordedAt: number }> } | null; events: Array<{ sequence: number; observedAt: number; [k: string]: unknown }>; nextAfter: number; loaded: boolean; earlier: boolean; loading: Promise<unknown> | null }
   export type Violation = { id: string; auditId: string; ruleId: string; sessionId: string; mode?: string; at: number; host?: string | null };
   export const data: {
+    rulesAnswered: boolean;
+    packsAnswered: boolean;
+    packsPending: boolean;
+    missingPacks: Set<string>;
     rules: Map<string, unknown>;
     findings: PagedList<Violation>;
     ruleFindings: PagedList<Violation>;
@@ -178,12 +195,15 @@ declare module "*/ui/state.js" {
     sessionFindings: PagedList<Violation>;
     activity: Record<string, unknown>;
     activityAll: Record<string, unknown>;
-    activitySessions: { started: number; withViolations: number } | null;
-    activityAllSessions: { started: number; withViolations: number } | null;
+    activitySessions: { started: number; active?: number; withViolations: number } | null;
+    activityAllSessions: { started: number; active?: number; withViolations: number } | null;
     packs: unknown[];
+    packsSkipped: unknown[];
+    publishedPacks: { packs: unknown[]; unread: string | null } | null;
     attachedPacks: Map<string, string[]>;
     repository: { setUp: boolean; repositoryKey?: string; name?: string; state?: string } | null;
     checkout: { checkoutPath: string; folder: string; state: string } | null;
+    checkoutBranch: string | null;
     recommendations: Array<{ packId: string; folder?: string }> | null;
     followGitignore: boolean | null;
     /** The status line's footer, as Settings shows it. */
@@ -207,9 +227,11 @@ declare module "*/ui/state.js" {
     /** Whether the daemon runs Merge Assist's experiment: `null` until a read answers, `false` after `404 experimental-off`. */
     mergeAssistExperiment: boolean | null;
   };
-  export function setScope(scope: { repository?: string; checkout?: string } | null): void;
+  export function setScope(scope: { repository?: string; checkout?: string | null } | null): void;
   export const ui: {
+    scope: { repository?: string; checkout?: string | null } | null;
     filter: string; query: string; range: number; actRule: string | null; histOutcome: "all" | "logged" | "steered" | "declined"; histAttribution: "unattributed" | null; view: string;
+    pack: string | null; catView: "cards" | "list"; askOpen: boolean; askIntent: string;
     selectedSession: string | null; panel: object | null;
   };
   export function keptPacks(): readonly string[];
@@ -219,10 +241,19 @@ declare module "*/ui/state.js" {
   export function keepRestoredDates<T extends { addedAt: number | null }>(rules: Map<string, T>, repositoryKey: string, readAt: number): Map<string, T>;
   export function isAudited(id: string): boolean;
   export function runningCount(): number;
+  export function rulesAnswer(): Map<string, unknown> | null;
+  export function packsAnswer(): unknown[] | null;
+  export function packDefinitionPending(stored: object): boolean;
+  export function hasPendingPackDefinitions(): boolean;
   export function matches(stored: object): boolean;
+  export function editIsCopy(stored: object): boolean | null;
+  /** Whether Custom rules lists a rule: no installed pack's, so the repository's own or one kept on this computer. */
+  export function isCustomRule(stored: object): boolean;
+  /** The pack the page's pack read (`GET /api/rule-packs` for the scope) lists with id `id`. */
+  export function packById(id: string): { id: string; publisher: string } | undefined;
   /** The row title: the rule's own title, else its pack's title, else `ruleTitle`'s fallback. */
   export function titleOf(stored: { kind: string; rule: object }): string;
-  export interface RuleGroup { name: string; all: Array<{ rule: { id: string } }> }
+  export interface RuleGroup { name: string; all: Array<{ rule: { id: string }; enabled: boolean }> }
   export function ruleSections(): Array<{ key: string; kind: "mine" | "pack" | "legacy"; groups: RuleGroup[] }>;
 }
 
@@ -247,14 +278,24 @@ declare module "*/ui/api.js" {
 }
 
 declare module "*/ui/format.js" {
+  /** "9:02 AM": a list row's end on its start's day. */
+  export function shortClock(t: number): string;
+  /** "Dec 3, 9:02 AM", with the year only when it is not `now`'s (default: the clock's). */
+  export function shortStamp(t: number, now?: number): string;
   /** A failure toast: what did not happen, then the error as a sentence, or a `NotOnDisk` error's words alone. */
   export function failed(what: string, error: unknown): string;
-  /** Who a violation is credited to: its session, which its button opens; no session (`session` null) for an unattributed change, a tie or the repository; a tie's agents in `claimants`. */
+  /** Who a violation is credited to: its session, which its button opens; no session (`session` null) for an unattributed violation, a shared violation or the repository; a shared violation's agents in `claimants`. */
   export interface ViolationOwner { session: string | null; label: string; title: string }
   export function violationOwner(violation: {
     sessionId: string | null; host: string | null; attribution?: "writer" | "tie" | "unattributed" | null;
-    claimants?: ReadonlyArray<{ sessionId: string; agentId?: string }>;
+    claimants?: ReadonlyArray<{ sessionId: string; agentId?: string; host?: string | null }>; claimantsElsewhere?: number;
   }): ViolationOwner & { claimants: ViolationOwner[] };
+  /** What a shared violation is, naming whose edits were in it. */
+  export function sharedTitle(violation: { claimants?: ReadonlyArray<{ sessionId: string; agentId?: string; host?: string | null }>; claimantsElsewhere?: number }): string;
+  /** Why an unattributed violation was told to no one. */
+  export const UNATTRIBUTED_TITLE: string;
+  /** The checkout or worktree a violation's check ran in, by its folder's name; null when not recorded. */
+  export function checkoutOf(violation: { checkout?: string | null }): { name: string; label: string; title: string } | null;
 }
 
 declare module "*/ui/settings-writes.js" {
@@ -265,12 +306,16 @@ declare module "*/ui/settings-writes.js" {
   /** The page's rule setting writes; `toast`, `invalidate` and `owner` (given the one pack a change is to) are the page's. */
   export function settingWrites(page: { toast: (message: string) => void; invalidate: () => void; owner: (packId?: string) => "repository" | "checkout" }): {
     setEnabled(ids: readonly string[], enabled: boolean, label: string, failed?: string): Promise<void>;
-    setMode(ids: readonly string[], mode: "steer" | "log", label: string, failed?: string): Promise<void>;
+    setMode(ids: readonly string[], mode: "steer" | "log", label: string, failed?: string | ((error: unknown, saved: number) => string)): Promise<void>;
     setPackEnabled(packId: string, enabled: boolean, label: string, failed?: string): Promise<void>;
+    setCustomEnabled(packId: string | undefined, ids: readonly string[], enabled: boolean, labelOf: (switched: number) => string, failed?: string): Promise<void>;
   };
 }
 
 declare module "*/ui/shell.js" {
+  export function connectShell(page: { render?: () => void; enter?: (route: import("*/ui/routes.js").Route) => void }): void;
+  export function startRouting(): void;
+  export function syncUrl(): void;
   /** Who a change to pack `packId`'s rules belongs to: this worktree for its own rules, else the repository. */
   export function changeOwner(packId?: string): "repository" | "checkout";
 }
@@ -280,6 +325,48 @@ declare module "*/ui/rule-remove.js" {
   export function removeRule(id: string): Promise<void>;
   /** Undo: add rule `id` back to the repository its delete removed it from. */
   export function restoreRule(id: string): Promise<void>;
+}
+
+declare module "*/ui/render/rule-migrate.js" {
+  export interface MigrateRuleResult {
+    ruleId: string;
+    checkoutPath: string;
+    branch?: string | null;
+    filePath: string;
+    relativePath: string;
+    alreadyInRepo: boolean;
+    warnings: string[];
+  }
+  export interface MoveAllRulesResult {
+    moved: number;
+    alreadyInRepo: number;
+    failed: number;
+    checkoutPath: string | null;
+    branch: string | null;
+  }
+  export interface CleanLocalRuleResult {
+    ruleId: string;
+    cleaned: boolean;
+    waitingForMerge?: { defaultBranch: string | null; reason: string; diverged?: boolean };
+    detachedOnly?: boolean;
+  }
+  /** Write movable library rule `id` into `.rerail/rules/` for the scoped repository/checkout. */
+  export function migrateRule(id: string): Promise<MigrateRuleResult | null>;
+  /** Write all movable library rules in `ids` into `.rerail/rules/` sequentially and show one summary toast. */
+  export function moveAllRules(ids: readonly string[]): Promise<MoveAllRulesResult | null>;
+  /** Remove the local fallback copy of migrated rule `id` for the scoped repository/checkout. */
+  export function cleanLocalRule(id: string, options?: { force?: boolean }): Promise<CleanLocalRuleResult | null>;
+}
+
+declare module "*/ui/views/pack.js" {
+  export function customPitch(repo: string, all: ReadonlyArray<object>): string;
+  export function render(root: unknown): void;
+  export const actions: Record<string, (id?: string, button?: unknown) => unknown>;
+}
+
+declare module "*/ui/views/packs.js" {
+  export function render(root: unknown): void;
+  export const actions: Record<string, (id?: string, button?: unknown) => unknown>;
 }
 
 declare module "*/ui/pack-model.js" {
@@ -295,6 +382,7 @@ declare module "*/ui/pack-model.js" {
   export const PAGE_FILTERS: ReadonlyArray<readonly [string, string]>;
   export const PAGE_SORTS: ReadonlyArray<readonly [string, string]>;
   export function pageRiskFilters(rules: readonly Stored[]): Array<[string, string]>;
+  export function pageWhereFilters(rules: readonly Stored[]): Array<[string, string]>;
   export function pageKey(view: string, packId: string | null): string;
   export function pageRules(key: string): Stored[] | null;
   export function sortPageRules<R extends Stored>(rules: readonly R[], sort: string): R[];
@@ -305,7 +393,7 @@ declare module "*/ui/pack-model.js" {
   export function enforcementCounts(rules: ReadonlyArray<Stored & { rule: { mode: string }; configError?: string | null }>): string;
   export function catalogKinds(packs: readonly Listed[]): Array<[string, string]>;
   export function catalogPacks<P extends Listed>(packs: readonly P[], kind: string): P[];
-  export function catalogEntries<P extends Pack>(installed: readonly P[], published: { packs: readonly PublishedPack[]; unread: string | null } | null): Array<P | (PublishedPack & { published: true })>;
+  export function catalogEntries<P extends Pack>(installed: readonly P[] | null, published: { packs: readonly PublishedPack[]; unread: string | null } | null): Array<P | (PublishedPack & { published: true })>;
   export function catalogSuggestions(recommendations: readonly Recommendation[] | null, entries: ReadonlyArray<Listed & { reason?: string }>): Recommendation[] | null;
   export function installCommand(pack: { id: string; packageName: string; version: string }): string;
   export const SHEET_FILTER_AT: number;
@@ -332,6 +420,21 @@ declare module "*/ui/routes.js" {
   export function bootRoute(search: string, hash: string): Route & { view: ViewName };
   export function urlFor(href: string, route: Partial<Route>, session?: string | null): string;
   export function repositoryUrl(href: string, key: string | null): string;
+  export function checkoutUrl(href: string, key: string, checkoutPath: string): string;
+}
+
+declare module "*/ui/render/repos.js" {
+  /** A checkout as `GET /api/repository/checkouts` lists it. */
+  export interface RepositoryCheckout {
+    checkoutPath: string; main: boolean; branch: string | null; state: "stopped" | "not-set-up" | "started";
+    onlyHere: ReadonlyArray<{ ruleId: string; fileName: string }>;
+  }
+  export interface CheckoutRow { checkoutPath: string; label: string; line: string; selected: boolean }
+  export function checkoutRows(checkouts: readonly RepositoryCheckout[], scopedCheckout: string | null): CheckoutRow[];
+}
+
+declare module "*/ui/views/history.js" {
+  export function enter(route: import("*/ui/routes.js").Route): void;
 }
 
 declare module "*/ui/views/index.js" {
@@ -350,6 +453,10 @@ declare module "*/ui/history-model.js" {
   export function outcomesOf(id: string): Record<Outcome, number>;
   export function inRange(id: string, outcome?: Outcome): number;
   export function unattributedOf(id: string): number;
+  export interface Steer { delivered?: boolean; declinedReasons?: readonly string[] }
+  export function steerOutcome(steer: Steer): "declined" | "steered" | "unsent";
+  export function steerSummary(steers: readonly Steer[]): string;
+  export function foundLabel(findings: number | undefined): string;
   export function findingsOwner(id: string): string;
   export function historyRuleId(ranked?: RankedRule[]): string | null;
   export function historyTitle(id: string): string;
@@ -396,17 +503,59 @@ declare module "*/ui/render/rule-sheet-model.js" {
   export const ASK: ReadonlyArray<[AskIntent, string]>;
   export const ASK_OPEN: Partial<Record<AskIntent, boolean>>;
   export interface AskRule { id: string; title: string; scope: string; mode: string }
+  /** The toast once a rule's mode changed from `from` to `to` (the modes' names, Steer or Log). */
+  export function modeSetText(from: string, to: string): string;
+  /** The toast when a change to mode `to` did not save, given the error and how many of its writes saved before it. */
+  export function modeFailedText(to: string, error: unknown, saved: number): string;
   export function askPrompt(rule: AskRule, intent: AskIntent): string;
   export function agentSeesPrompt(id: string, text: string): string;
   export const LOG_NOTE: string;
-  export function askHint(rule: { fromPack: boolean }): string;
-  export function agentSeesHint(rule: { fromPack: boolean; log: boolean }): string;
+  export function askHint(rule: { copy: boolean | null }): string;
+  export function agentSeesHint(rule: { copy: boolean | null; log: boolean }): string;
   export function fmtDay(t: number | null | undefined): string;
   export interface LibraryAttachment { sourceKind: "library_rule"; sourceId: string; folder: string }
   export function libraryAttachments(stored: object): LibraryAttachment[];
   export function canDelete(stored: object): boolean;
+  export function canMoveToRepo(stored: object, hasCheckout?: boolean): boolean;
+  export function canRemoveLocalCopy(stored: object, hasCheckout?: boolean): boolean;
+  export function editedCopyNote(copiedFromRuleId: string): string;
+  export function checkoutTargetLabel(checkoutPath: string | null | undefined, branch?: string | null): string;
+  export function movePromptNote(checkoutPath: string | null | undefined, branch?: string | null): string;
+  export function moveToRepoText(result: { relativePath?: string; checkoutPath?: string | null; branch?: string | null; alreadyInRepo?: boolean; warnings?: readonly string[] }): string;
+  export function moveAllToRepoText(summary?: { moved?: number; alreadyInRepo?: number; failed?: number; checkoutPath?: string | null; branch?: string | null }): string;
+  export function moveToRepoFailedText(error: unknown): string;
+  export function cleanLocalCopyText(result: { cleaned?: boolean; detachedOnly?: boolean; waitingForMerge?: { defaultBranch: string | null; reason: string; diverged?: boolean } }): string;
+  export function cleanWaitNote(wait: { defaultBranch?: string | null; reason?: string; diverged?: boolean } | null | undefined): string;
+  export function cleanLocalCopyFailedText(error: unknown): string;
   export function deleteConsequences(input: { repo: string; pastViolations: number; on: boolean }): string[];
   export function splitPath(path: string | null | undefined): { file: string; dir: string };
+}
+
+declare module "*/ui/render/panel.js" {
+  export function renderPanel(root: unknown): void;
+  export function resetPanelScroll(): void;
+}
+
+declare module "*/ui/render/rules.js" {
+  export function renderRuleTable(root: unknown, rules: readonly unknown[]): void;
+}
+
+declare module "*/ui/views/overview.js" {
+  /** The Overview's banner of the `.rerail` rules Rerail turned off for their budget (decision 0796). */
+  export function renderBudgetStops(root: unknown): void;
+}
+
+declare module "*/ui/render/rule-sheet-actions.js" {
+  export const sheetState: {
+    ruleId: string | null;
+    agentEdit: boolean;
+    delConfirm: boolean;
+    movingId: string | null;
+    cleaningId: string | null;
+    cleanWait: { ruleId: string; defaultBranch: string | null; reason: string; diverged?: boolean } | null;
+  };
+  export function syncSheetState(id: string): void;
+  export const ruleSheetActions: Record<string, (id?: string, button?: unknown) => unknown>;
 }
 
 declare module "*/ui/views/merge.js" {
@@ -426,9 +575,10 @@ declare module "*/ui/views/create.js" {
   export interface CreateSuggestion { packId: string; name: string; reason: string }
   export function createSuggestions(
     recommendations: ReadonlyArray<{ packId: string; folder: string; reason: string }> | null,
-    attachedPacks: ReadonlyMap<string, unknown>,
-    packs: ReadonlyArray<{ id: string; name: string }>,
+    attachedPacks: ReadonlyMap<string, unknown> | null,
+    packs: ReadonlyArray<{ id: string; name: string }> | null,
   ): CreateSuggestion[];
+  export function render(root: unknown): void;
 }
 
 declare module "*/ui/first-open.js" {
@@ -437,10 +587,14 @@ declare module "*/ui/first-open.js" {
   export function firstOpenState(facts: RepositoryFacts): FirstOpenState;
   export function bannerFor(state: FirstOpenState, welcomeDismissed: boolean): "stopped" | "welcome" | null;
   export function overviewBody(facts: { ruleCount: number; sessionsEver: number; topCount: number }): "no-rules" | "no-sessions" | "no-violations" | "lists";
-  export function steeredTally(activity: Record<string, { measured?: boolean; distinctViolations: number; loggedViolations?: number; declinedViolations?: number; declinedLoggedViolations?: number; deliveredViolations?: number; declinedDeliveredViolations?: number; rerails?: number }>): { steered: number; total: number };
+  export function steerTally(activity: Record<string, { measured?: boolean; violations?: number; distinctViolations?: number; loggedViolations?: number; declinedViolations?: number; declinedLoggedViolations?: number; deliveredViolations?: number; declinedDeliveredViolations?: number; rerails?: number }>, sessions: { steers?: number } | null | undefined): { steers: number; violations: number };
+  export function removedRuleTally(activity: Record<string, { measured?: boolean; violations?: number; distinctViolations?: number }>, has: (id: string) => boolean): { rules: number; violations: number };
+  export function removedRulesNote(tally: { rules: number; violations: number }): string;
   export const TOP_RULES: number;
   export function topRules<R extends { id: string; title: string; fires: number }>(rules: readonly R[], limit?: number): R[];
   export function rulesOnSource(packCount: number, mineCount: number): string;
+  export function welcomeSources<P extends { name: string; publisher: string }>(packs: readonly P[]): { packs: P[]; repoRules: boolean };
+  export function welcomeButton(sources: { packs: readonly { id: string; name: string }[]; repoRules: boolean }): { to: string; label: string };
   export const LIVE_MINUTES: number;
   export function liveState(session: { endedAt: number | null; startedAt: number; lastEventAt: number | null }, now: number): "live" | "stale" | null;
 }

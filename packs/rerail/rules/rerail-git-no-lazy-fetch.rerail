@@ -1,4 +1,5 @@
 .policy "rerail-git-no-lazy-fetch" revision 3
+.engine "0.3.0"
 .description "Start Git in Rerail's source only through the engine's Git module, with lazy fetch off; otherwise a partial clone fetches missing objects from its remote."
 .language typescript
 .mode steer
@@ -73,13 +74,15 @@ GIT_OUTSIDE_GIT_MODULE(c) :- starter(c), !git_module(c), arg(c, a, 0), kind(a, "
     match("(?:[\"']|(?s:.*)[/\\\\])(?:sh|bash|zsh|cmd(?:\\.exe)?)[\"']", a),
     arg(c, l, 1), kind(l, "array"), child(l, s, _), (kind(s, "string") ; kind(s, "template_string")),
     match("[\"'`]\\s*(?:[^\"'`\\s]*[/\\\\])?git(?:\\.exe)?\\s(?s:.*)", s).
+.decl starter_arg0(a: node)
+starter_arg0(a) :- starter(c), !git_module(c), arg(c, a, 0).
 .decl git_program(a: node)
-git_program(a) :- (kind(a, "string") ; kind(a, "template_string")),
+git_program(a) :- starter_arg0(a), (kind(a, "string") ; kind(a, "template_string")),
     match("[\"'`](?:[^\"'`]*[/\\\\])?git(?:\\.exe)?(?:[\"'`]|\\s)(?s:.*)", a).
-git_program(a) :- kind(a, k), git_name_kind(k),
+git_program(a) :- starter_arg0(a), kind(a, k), git_name_kind(k),
     match("(?s:.*)(?:(?:^|[._(])(?:git(?:[A-Z_]|\\b)|GIT(?:_|\\b))|[a-z0-9]Git(?:[A-Z_]|\\b))(?s:.*)", a).
-git_program(a) :- kind(a, "call_expression"), match("String\\.raw`(?:[^`]*[/\\\\])?git(?:\\.exe)?`", a).
-git_program(a) :- kind(a, "call_expression"), match("(?:|(?s:.*)\\.)gitExecutable\\(\\s*\\)", a).
+git_program(a) :- starter_arg0(a), kind(a, "call_expression"), match("String\\.raw`(?:[^`]*[/\\\\])?git(?:\\.exe)?`", a).
+git_program(a) :- starter_arg0(a), kind(a, "call_expression"), match("(?:|(?s:.*)\\.)gitExecutable\\(\\s*\\)", a).
 .decl git_name_kind(k: symbol)
 git_name_kind("identifier"). git_name_kind("member_expression"). git_name_kind("non_null_expression").
 git_name_kind("as_expression"). git_name_kind("parenthesized_expression").

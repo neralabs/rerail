@@ -3,7 +3,8 @@
  *
  * POSIX: a marked block in the startup file the login shell (`$SHELL`, else the account's) reads. The block prepends the directory only
  * when PATH lacks it, so a file sourced twice (`.bash_profile` sourcing `.bashrc`) adds it once. Windows: the user
- * `Path` in `HKCU\Environment`, keeping its registry value kind so `%VAR%` entries stay unexpanded.
+ * `Path` in `HKCU\Environment`, the directory first as on POSIX, keeping its registry value kind so `%VAR%` entries
+ * stay unexpanded.
  *
  * Set-up records in the Rerail home that it handled PATH (`launcherPathMarker`). `rerail update` adds the entry only
  * where no set-up ever did, so a block the person took out by hand stays out; `rerail setup` run again adds it back.
@@ -69,6 +70,11 @@ export interface LauncherPathOptions {
    * has the directory mean the person manages it.
    */
   handledBefore?: boolean;
+  /**
+   * The key under `HKCU` whose `Path` is the Windows user Path: `Environment`. Tests name a scratch key, so they never
+   * change the person's.
+   */
+  windowsKey?: string;
 }
 
 export type LauncherPathChange =
@@ -111,7 +117,7 @@ export async function addLauncherToPath(options: LauncherPathOptions): Promise<L
   const platform = options.platform ?? process.platform;
   if (leftToPerson(options, env, platform)) return { status: "skipped" };
   try {
-    if (platform === "win32") return windowsUserPath(options.binDir, options.dryRun === true ? "check" : "add", env, options.home);
+    if (platform === "win32") return windowsUserPath(options, options.dryRun === true ? "check" : "add", env);
     return await addToStartupFiles(options, env);
   } catch (error) {
     return { status: "failed", reason: error instanceof Error ? error.message : String(error) };
@@ -151,7 +157,7 @@ export async function removeLauncherFromPath(options: LauncherPathOptions): Prom
   const platform = options.platform ?? process.platform;
   if (env.RERAIL_MODIFY_PATH === "0") return { status: "skipped" };
   try {
-    if (platform === "win32") return windowsUserPath(options.binDir, options.dryRun === true ? "check-remove" : "remove", env, options.home);
+    if (platform === "win32") return windowsUserPath(options, options.dryRun === true ? "check-remove" : "remove", env);
     const changed: string[] = [];
     for (const path of allStartupFiles(options.home, env)) {
       const existing = await readText(path);
@@ -287,7 +293,7 @@ const WINDOWS_SCRIPT = String.raw`
 $ErrorActionPreference = 'Stop'
 $entry = $env:RERAIL_PATH_ENTRY
 $mode = $env:RERAIL_PATH_MODE
-$key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Environment')
+$key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey($env:RERAIL_PATH_KEY)
 $hasPath = $key.GetValueNames() -contains 'Path'
 $raw = if ($hasPath) { [string]$key.GetValue('Path', '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames) } else { '' }
 $kind = if ($hasPath) { $key.GetValueKind('Path') } else { [Microsoft.Win32.RegistryValueKind]::ExpandString }
@@ -300,7 +306,7 @@ if ($mode -eq 'check') { if ($present) { 'unchanged' } else { 'changed' }; exit 
 if ($mode -eq 'check-remove') { if ($present) { 'changed' } else { 'unchanged' }; exit 0 }
 if ($mode -eq 'add') {
   if ($present) { 'unchanged'; exit 0 }
-  $next = @($parts + $entry) -join ';'
+  $next = @(@($entry) + $parts) -join ';'
 } else {
   if (-not $present) { 'unchanged'; exit 0 }
   $next = $kept -join ';'
@@ -311,12 +317,22 @@ $key.SetValue('Path', $next, $kind)
 'changed'
 `;
 
-function windowsUserPath(binDir: string, mode: "check" | "add" | "check-remove" | "remove", env: NodeJS.ProcessEnv, home: string): LauncherPathChange {
+/**
+ * A new entry goes first, as POSIX set-up prepends: PowerShell runs the first `rerail` on Path, and npm's global
+ * `rerail.ps1` in `%APPDATA%\npm`, which the default execution policy refuses to load, must not come before Rerail's
+ * `rerail.cmd`. An entry already there stays where the person has it.
+ */
+function windowsUserPath(options: LauncherPathOptions, mode: "check" | "add" | "check-remove" | "remove", env: NodeJS.ProcessEnv): LauncherPathChange {
   // By absolute path, from the home folder: Windows looks in the current folder (the repository) before PATH.
   const result = spawnSync(
     windowsPowerShell(env),
     ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", Buffer.from(WINDOWS_SCRIPT, "utf16le").toString("base64")],
-    { cwd: home, env: { ...env, RERAIL_PATH_ENTRY: binDir, RERAIL_PATH_MODE: mode }, encoding: "utf8", timeout: 30_000 },
+    {
+      cwd: options.home,
+      env: { ...env, RERAIL_PATH_ENTRY: options.binDir, RERAIL_PATH_MODE: mode, RERAIL_PATH_KEY: options.windowsKey ?? "Environment" },
+      encoding: "utf8",
+      timeout: 30_000,
+    },
   );
   const answer = (result.stdout ?? "").trim().split(/\r?\n/u).pop();
   if (result.status !== 0 || (answer !== "changed" && answer !== "unchanged")) {

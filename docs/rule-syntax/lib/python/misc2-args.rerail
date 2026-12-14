@@ -107,8 +107,8 @@ argt_tstr(e) :- kind(e, "concatenated_string"), child(e, p, _), string_form(p, "
 // file's parameter names, joined by name in the cross-file part (decision 0677).
 .decl arg_dummy(nm: node)
 arg_dummy(nm) :- sig_param(_, _, nm, _, _, _, _), text(nm, x), option("dummy-variable-rgx", re), match(re, x).
-arg_dummy(nm) :- sig_param(_, _, nm, _, _, _, _), text(nm, x), !option("dummy-variable-rgx", _),
-    match("_+|_+[a-zA-Z0-9_]*[a-zA-Z0-9]+?", x).
+arg_dummy(nm) :- sig_param(_, _, nm, _, _, _, _), !option("dummy-variable-rgx", _),
+    match("_+|_+[a-zA-Z0-9_]*[a-zA-Z0-9]+?", nm).
 .decl argt_fixed(k: symbol)
 argt_fixed("posonly"). argt_fixed("pos"). argt_fixed("kwonly").
 .decl argt_receiver(f: node, i: number)

@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-const mocks = vi.hoisted(() => ({ summary: vi.fn(), rulesDashboard: vi.fn(), openDashboard: vi.fn() }));
+const mocks = vi.hoisted(() => ({ summary: vi.fn(), rulesDashboard: vi.fn(), openDashboardThroughDaemon: vi.fn() }));
 // `readRerailSummary` stays real unless a test gives its answer once: with an empty Rerail home no daemon answers.
 vi.mock("../../src/presentation/session-presentation.js", async () => {
   const actual = await vi.importActual<typeof import("../../src/presentation/session-presentation.js")>("../../src/presentation/session-presentation.js");
@@ -11,7 +11,7 @@ vi.mock("../../src/presentation/session-presentation.js", async () => {
 });
 vi.mock("../../src/runtime/daemon-control.js", async () => ({
   ...await vi.importActual<Record<string, unknown>>("../../src/runtime/daemon-control.js"),
-  openDashboard: mocks.openDashboard,
+  openDashboardThroughDaemon: mocks.openDashboardThroughDaemon,
 }));
 import { shellWord } from "../../src/engine/index.js";
 import { RERAIL_COMMANDS } from "../../src/harness/rerail-commands.js";
@@ -28,7 +28,7 @@ import { removeFolder } from "../support/platform/remove-folder.js";
 const temporaryDirectories: string[] = [];
 
 beforeEach(() => {
-  mocks.openDashboard.mockResolvedValue("system-browser");
+  mocks.openDashboardThroughDaemon.mockResolvedValue({ opening: "system-browser" });
 });
 
 afterEach(async () => {
@@ -37,7 +37,7 @@ afterEach(async () => {
   await Promise.all(temporaryDirectories.splice(0).map(path => removeFolder(path)));
 });
 
-function commandHarness(options: Partial<HostCommandOptions> = {}, choice?: string, confirmed = false) {
+function commandHarness(options: Partial<HostCommandOptions> = {}, choice?: string, confirmed = false, selecting: (title: string) => void = () => {}) {
   const commands = new Map<string, Parameters<HostCommandHost["registerCommand"]>[1]>();
   const sent: string[] = [];
   registerHostCommands({
@@ -55,7 +55,7 @@ function commandHarness(options: Partial<HostCommandOptions> = {}, choice?: stri
   const ctx: HostCommandContext = {
     ui: {
       notify(message, level) { notices.push({ message, level }); },
-      select: async (_title, labels) => { selections.push(labels); return choice; },
+      select: async (title, labels) => { selecting(title); selections.push(labels); return choice; },
       input: async () => undefined,
       confirm: async (title, message) => { confirmations.push({ title, message }); return confirmed; },
     },
@@ -166,6 +166,17 @@ describe("/rerail", () => {
     ]);
   });
 
+  it("says /rerail-start accepts a checkout no person accepted, since it runs as the person here", async () => {
+    const read = withSession({ status: "not-set-up", repositoryState: "not-set-up" });
+    mocks.summary.mockResolvedValueOnce({ ...read, presentation: { ...read.presentation, accepted: false } });
+    const { run, notices } = commandHarness();
+    await run("rerail");
+    expect(notices[0]?.message.split("\n").slice(0, 2)).toEqual([
+      "○ Rerail is on in acme-web, but no rules are checked: a coding agent's session recorded this checkout, and no person accepted it.",
+      "  Accept it with /rerail-start, or `rerail start` here in a terminal of your own.",
+    ]);
+  });
+
   it("says a daemon that did not answer in time is running, and asks it nothing more", async () => {
     mocks.summary.mockResolvedValueOnce(withSession({ status: "not-answering", repositoryState: null }));
     const session = commandHarness();
@@ -196,18 +207,18 @@ describe("/rerail", () => {
 describe("/rerail-manage", () => {
   const scoped = "http://127.0.0.1:4737/?repository=remote%3Agithub.com%2Facme%2Fapp&checkout=%2Fworkspace#rules";
 
-  it("opens the rules page scoped to this checkout in the browser", async () => {
+  it("has the daemon open the rules page scoped to this checkout in the browser", async () => {
     mocks.rulesDashboard.mockResolvedValue({ url: scoped, reason: null });
     const { run, notices } = commandHarness();
     await run("rerail-manage");
     expect(mocks.rulesDashboard).toHaveBeenCalledWith({ cwd: "/workspace/acme-web" });
-    expect(mocks.openDashboard).toHaveBeenCalledWith(scoped);
+    expect(mocks.openDashboardThroughDaemon).toHaveBeenCalledWith(scoped, expect.any(String));
     expect(notices).toEqual([{ message: "Opening the dashboard in your browser", level: "info" }]);
   });
 
   it("says so when the page opened as a tab in the Orca window", async () => {
     mocks.rulesDashboard.mockResolvedValue({ url: scoped, reason: null });
-    mocks.openDashboard.mockResolvedValue("orca-tab");
+    mocks.openDashboardThroughDaemon.mockResolvedValue({ opening: "orca-tab" });
     const { run, notices } = commandHarness();
     await run("rerail-manage");
     expect(notices).toEqual([{ message: "Opening the dashboard in the Orca window", level: "info" }]);
@@ -215,17 +226,25 @@ describe("/rerail-manage", () => {
 
   it("gives the link to open by hand when BROWSER=none kept the browser shut", async () => {
     mocks.rulesDashboard.mockResolvedValue({ url: scoped, reason: null });
-    mocks.openDashboard.mockResolvedValue("not-opened");
+    mocks.openDashboardThroughDaemon.mockResolvedValue({ opening: "not-opened" });
     const { run, notices } = commandHarness();
     await run("rerail-manage");
     expect(notices).toEqual([{ message: `BROWSER is set to none, so no browser opened. Open ${scoped}`, level: "info" }]);
+  });
+
+  it("says the daemon did not open the page, and how to open it, when it did not answer", async () => {
+    mocks.rulesDashboard.mockResolvedValue({ url: scoped, reason: null });
+    mocks.openDashboardThroughDaemon.mockResolvedValue({ opening: "unanswered" });
+    const { run, notices } = commandHarness();
+    await run("rerail-manage");
+    expect(notices).toEqual([{ message: "The Rerail daemon did not open the dashboard; run rerail manage in a terminal to open it.", level: "info" }]);
   });
 
   it("reports why there is no dashboard instead of opening nothing", async () => {
     mocks.rulesDashboard.mockResolvedValue({ url: null, reason: "daemon unavailable" });
     const { run, notices } = commandHarness();
     await run("rerail-manage");
-    expect(mocks.openDashboard).not.toHaveBeenCalled();
+    expect(mocks.openDashboardThroughDaemon).not.toHaveBeenCalled();
     expect(notices).toEqual([{ message: "/rerail-manage: no dashboard to open: daemon unavailable", level: "error" }]);
   });
 });
@@ -242,6 +261,12 @@ describe("/rerail-create", () => {
     expect(sent[0]).toContain(`${cli} rules test <rule.rerail | draft.json> --json`);
     expect(sent[0]).toContain("Add this rule?");
     expect(sent[0]).toContain(`${cli} rules add <rule.rerail | draft.json>`);
+    // `rules add` refuses a new rule, so a new rule goes into the repo's .rerail/rules/, as the skill's Write and Suggest do.
+    expect(sent[0]).toContain("write it into this repo's `.rerail/rules/` only after they say yes");
+    expect(sent[0]).toContain("A new rule is a file in `.rerail/rules/`, never `rules add`");
+    expect(sent[0]).toContain("Rules from Suggest: list the ones that pass and ask once before writing them there.");
+    expect(sent[0]).toContain("list the ones that pass, and write them into `.rerail/rules/` once the person says yes.");
+    expect(sent[0]).not.toContain("run `rules add` once it passes");
     expect(sent[0]).toContain(`${cli} rules evidence --json`);
     expect(sent[0]).toContain(`Read ${resolve(".")}/skills/rerail-create/SKILL.md and follow it.`);
   });
@@ -290,24 +315,35 @@ describe("/rerail-bug-report", () => {
 });
 
 describe("/rerail-uninstall", () => {
-  it("asks once and changes nothing unless the person says yes", async () => {
+  it("asks the uninstall's one question, with its two answers, and changes nothing when the person picks neither", async () => {
     const detach = vi.fn();
-    const { run, notices, selections } = commandHarness({ detach }, "Cancel");
+    const { run, notices, selections } = commandHarness({ detach });
     await run("rerail-uninstall");
-    expect(selections).toEqual([["Remove, keep a backup", "Remove and delete everything", "Only stop it in this repo", "Cancel"]]);
+    expect(selections).toEqual([["Uninstall and keep my data", "Remove everything"]]);
     expect(detach).not.toHaveBeenCalled();
     expect(notices).toEqual([]);
   });
 
-  it("removes Rerail from this computer after a yes, releasing the session's handles first", async () => {
-    const root = await launcherPackage("[ \"$*\" = 'install --remove' ]\nprintf 'Backup: /home/me/.rerail-clean-20261005\\n'");
+  it("says where the data is kept, in the Rerail home", async () => {
+    const home = resolve("/home/me/.rerail");
+    vi.stubEnv("RERAIL_HOME", home);
+    const titles: string[] = [];
+    const { run } = commandHarness({}, undefined, false, title => titles.push(title));
+    await run("rerail-uninstall");
+    expect(titles[0]).toContain(`Your data is the rules kept on this computer, the history and the settings, in ${home}.\n`);
+    expect(titles[0]).toContain(`Uninstall and keep my data: it stays in ${home}; set Rerail up again to get it back.\n`);
+    expect(titles[0]).toMatch(/\nRemove everything: deletes it too; this cannot be undone\.$/u);
+  });
+
+  it("uninstalls keeping the data when the person answers so, releasing the session's handles first", async () => {
+    const root = await launcherPackage("[ \"$*\" = 'install --remove --keep-data' ]\nprintf 'Kept your data in /home/me/.rerail:\\n'");
     const detach = vi.fn();
     const reattach = vi.fn();
-    const { run, notices } = commandHarness({ packageRoot: root, cwd: () => root, detach, reattach }, "Remove, keep a backup");
+    const { run, notices } = commandHarness({ packageRoot: root, cwd: () => root, detach, reattach }, "Uninstall and keep my data");
     await run("rerail-uninstall");
     expect(detach).toHaveBeenCalledOnce();
     expect(reattach).not.toHaveBeenCalled();
-    expect(notices).toEqual([{ message: "Backup: /home/me/.rerail-clean-20261005", level: "info" }]);
+    expect(notices).toEqual([{ message: "Kept your data in /home/me/.rerail:", level: "info" }]);
   });
 
   /** A launcher that answers the dry run of `--delete-data` with a plan, and its run with what it deleted. */
@@ -322,7 +358,7 @@ describe("/rerail-uninstall", () => {
   it("deletes everything only once the person has seen the dry run and confirmed it", async () => {
     const root = await deletingLauncher();
     const detach = vi.fn();
-    const { run, notices, confirmations } = commandHarness({ packageRoot: root, cwd: () => root, detach }, "Remove and delete everything", true);
+    const { run, notices, confirmations } = commandHarness({ packageRoot: root, cwd: () => root, detach }, "Remove everything", true);
     await run("rerail-uninstall");
     expect(confirmations).toEqual([{ title: "Delete Rerail and everything it kept? This cannot be undone.", message: "Would delete /home/me/.rerail (the Rerail home)." }]);
     expect(detach).toHaveBeenCalledOnce();
@@ -332,7 +368,7 @@ describe("/rerail-uninstall", () => {
   it("changes nothing when the person declines deleting everything after its dry run", async () => {
     const root = await deletingLauncher();
     const detach = vi.fn();
-    const { run, notices, confirmations } = commandHarness({ packageRoot: root, cwd: () => root, detach }, "Remove and delete everything", false);
+    const { run, notices, confirmations } = commandHarness({ packageRoot: root, cwd: () => root, detach }, "Remove everything", false);
     await run("rerail-uninstall");
     expect(confirmations).toHaveLength(1);
     expect(detach).not.toHaveBeenCalled();
@@ -343,7 +379,7 @@ describe("/rerail-uninstall", () => {
     const root = await launcherPackage("printf 'could not write ~/.claude/settings.json\\n' >&2\nexit 1");
     const detach = vi.fn();
     const reattach = vi.fn();
-    const { run, notices } = commandHarness({ packageRoot: root, cwd: () => root, detach, reattach }, "Remove, keep a backup");
+    const { run, notices } = commandHarness({ packageRoot: root, cwd: () => root, detach, reattach }, "Uninstall and keep my data");
     await run("rerail-uninstall");
     expect(reattach).toHaveBeenCalledOnce();
     expect(reattach.mock.invocationCallOrder[0]).toBeGreaterThan(detach.mock.invocationCallOrder[0]!);
@@ -353,7 +389,7 @@ describe("/rerail-uninstall", () => {
   it("says why the removal failed when the session's runtime cannot be given back either", async () => {
     const root = await launcherPackage("printf 'could not write ~/.claude/settings.json\\n' >&2\nexit 1");
     const reattach = vi.fn().mockRejectedValue(new Error("Rerail daemon exited with code 1 before it was ready"));
-    const { run, notices } = commandHarness({ packageRoot: root, cwd: () => root, detach: vi.fn(), reattach }, "Remove, keep a backup");
+    const { run, notices } = commandHarness({ packageRoot: root, cwd: () => root, detach: vi.fn(), reattach }, "Uninstall and keep my data");
     await run("rerail-uninstall");
     expect(notices).toEqual([
       { message: "could not write ~/.claude/settings.json", level: "error" },
@@ -366,7 +402,7 @@ describe("/rerail-uninstall", () => {
     const unlaunchable = join(tmpdir(), "rerail\0checkout");
     const detach = vi.fn();
     const reattach = vi.fn();
-    const { run, notices } = commandHarness({ cwd: () => unlaunchable, detach, reattach }, "Remove, keep a backup");
+    const { run, notices } = commandHarness({ cwd: () => unlaunchable, detach, reattach }, "Uninstall and keep my data");
     await run("rerail-uninstall");
     expect(notices).toEqual([expect.objectContaining({ message: expect.stringMatching(/^\/rerail-uninstall: /u), level: "error" })]);
     expect(detach).toHaveBeenCalledOnce();

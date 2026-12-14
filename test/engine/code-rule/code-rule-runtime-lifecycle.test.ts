@@ -849,9 +849,6 @@ describe("source-scoped steers", () => {
         database.close();
       }
     }
-    /** How long a write waits for another connection's write lock before it fails (`busy_timeout`, database.ts). */
-    const BUSY_TIMEOUT_MS = 5_000;
-
     // The turn end's own event puts a removed row back before the walk. A row removed while the walk runs is first found
     // gone by the first place's write, in the transaction that writes the turn end's places; the claim that the put-back
     // writes again goes through another connection, which would wait out the busy timeout behind that transaction. The
@@ -879,16 +876,15 @@ describe("source-scoped steers", () => {
           removals += 1;
           throw Object.assign(new Error(denial(folder)), { code: "EACCES" });
         });
-        const startedAt = performance.now();
+        // If the claim write ran inside the discovery-gaps write transaction on this same thread, its second connection
+        // would hit SQLITE_BUSY behind the open transaction, log a claim error, and leave `policy_session_owners` empty.
         expect(await turnEnd(runtime, 2)).toEqual([]);
-        const tookMs = performance.now() - startedAt;
         expect({ removed: removals > 0, ...rowAndClaim(store) }).toEqual({ removed: true, ...claimed });
         expect(gapRows(store).map(row => row.payload)).toEqual([
           { boundary: "turn", path: "locked", reason: denial(locked) },
           { boundary: "turn", path: "locked2", reason: denial(locked2) },
         ]);
         expect(stderr.mock.calls.map(([text]) => String(text)).filter(text => text.includes("claim"))).toEqual([]);
-        expect(tookMs).toBeLessThan(BUSY_TIMEOUT_MS);
       } finally {
         stderr.mockRestore();
         await runtime.dispose();
@@ -1509,6 +1505,158 @@ describe("source-scoped steers", () => {
   });
 
 
+  // #623, #1425, #1439, #1458: a new session's rules open after its start (the storage attach, and the checkout's first
+  // `.rerail` run, up to 5 s); its first edits used to go unchecked at their own result and be steered a turn late.
+  describe("a Claude Code session's first start while its rules open", () => {
+    let fixture: { close(): Promise<void> } | undefined;
+    afterEach(async () => {
+      await fixture?.close();
+      fixture = undefined;
+    });
+
+    /** The steer the needle rule gives for `file` at `line`. */
+    const needleAt = (file: string, line: number) => expect.objectContaining({ content: expect.stringContaining(`- \`${file}:${line}:1\` — No needle [`) });
+
+    /** A Claude Code session just started, its rules held in their storage attach until the test releases them. */
+    async function startingFixture() {
+      const root = await realpath(await temporaryDirectory());
+      const databasePath = join(root, "rerail.sqlite");
+      const attachments = gateStorageAttachments();
+      const runtime = new RerailRuntime({
+        storageRoot: join(root, "sessions"), databasePath, workspaceRoot: root, autostart: false, embedder: testEmbedder,
+        createAuditor: options => new NativeCodeRuleEnforcer(needleCatalog(), options),
+      });
+      const reader = new SqliteSessionReader(databasePath);
+      const session = { host: "claude-code" as const, sessionId: "first-start", cwd: root };
+      const ids = { sessionId: session.sessionId, session };
+      const test = {
+        root, attachments, runtime,
+        start: async () => {
+          await runtime.ingest({ kind: "session-start", eventId: "start", session });
+          await vi.waitFor(() => expect(attachments.workspaces).toHaveLength(1));
+        },
+        call: (toolCallId: string, toolName: string, input: unknown, signal?: AbortSignal) => runtime.ingest(
+          { kind: "call", eventId: `call-${toolCallId}`, ...ids, toolCallId, toolName, input, effect: effectOf(toolName, input) },
+          signal === undefined ? {} : { signal },
+        ),
+        result: (toolCallId: string, toolName: string) =>
+          runtime.ingest({ kind: "result", eventId: `result-${toolCallId}`, ...ids, toolCallId, toolName, output: "done" }),
+        write: (toolCallId: string, file: string, content = "NEEDLE\n") => test.call(toolCallId, "Write", { file_path: join(root, file), content }),
+        turnEnd: (eventId: string) => runtime.ingest({ kind: "turn-end", eventId, sessionId: session.sessionId, text: "done" }),
+        /** The boundaries the session's history counts as answered before its code rules were running. */
+        rulesPending: () => reader.events(session.sessionId).filter(event => event.kind === "code-rules-pending").map(event => event.payload),
+        close: async () => {
+          for (const workspace of attachments.workspaces) workspace.release();
+          if (vi.isFakeTimers()) await vi.advanceTimersByTimeAsync(60_000);
+          vi.useRealTimers();
+          attachments.restore();
+          await runtime.dispose();
+          reader.close();
+        },
+      };
+      fixture = test;
+      return test;
+    }
+
+    it("waits at its first edit for its rules, so the edit's steer rides its own result", async () => {
+      const test = await startingFixture();
+      await test.start();
+      const call = test.write("write", "edited.py");
+      test.attachments.workspaces[0]!.release();
+      expect(await call).toEqual([]);
+      await writeFile(join(test.root, "edited.py"), "NEEDLE\n");
+      expect(await test.result("write", "Write")).toEqual([needleAt("edited.py", 1)]);
+      expect(test.rulesPending()).toEqual([]);
+    }, 30_000);
+
+    it("waits at its first shell command, so what the command wrote is steered at the command's own result", async () => {
+      const test = await startingFixture();
+      await test.start();
+      const call = test.call("command", "Bash", { command: "printf 'NEEDLE\\n' > ran.py" });
+      test.attachments.workspaces[0]!.release();
+      expect(await call).toEqual([]);
+      await writeFile(join(test.root, "ran.py"), "NEEDLE\n");
+      expect(await test.result("command", "Bash")).toEqual([needleAt("ran.py", 1)]);
+      expect(test.rulesPending()).toEqual([]);
+    }, 30_000);
+
+    // #1439: the late check of an edit made before the rules opened kept every finding in the file.
+    it("reports only the lines its first edit changed, not a finding the file held before the session", async () => {
+      const test = await startingFixture();
+      await writeFile(join(test.root, "edited.py"), "NEEDLE\nx = 1\n");
+      await test.start();
+      const content = "NEEDLE\nx = 1\nNEEDLE\n";
+      const call = test.write("write", "edited.py", content);
+      test.attachments.workspaces[0]!.release();
+      expect(await call).toEqual([]);
+      await writeFile(join(test.root, "edited.py"), content);
+      const steers = await test.result("write", "Write");
+      expect(steers).toEqual([needleAt("edited.py", 3)]);
+      expect(steers[0]!.content).not.toContain("edited.py:1:1");
+    }, 30_000);
+
+    // The case 05af1bfdf found on #665: a call the daemon takes up only after its tool wrote, as when its hook gave up
+    // while the rules opened. Its files then hold the tool's write, which is no "before". The hook gives up once the call
+    // waits for the rules (the first to listen for it), and the tool writes at once, before the call goes on.
+    it("still checks the edit of a call its hook gave up on while the rules opened, after the tool wrote", async () => {
+      const test = await startingFixture();
+      await test.start();
+      const hook = new AbortController();
+      const waiting = Promise.withResolvers<void>();
+      const listen = hook.signal.addEventListener.bind(hook.signal);
+      vi.spyOn(hook.signal, "addEventListener").mockImplementation((...args) => {
+        listen(...args);
+        if (args[0] === "abort") waiting.resolve();
+      });
+      const call = test.call("write", "Write", { file_path: join(test.root, "made.py"), content: "NEEDLE\r\n" }, hook.signal);
+      await waiting.promise;
+      hook.abort();
+      await writeFile(join(test.root, "made.py"), "NEEDLE\r\n");
+      // The call goes on without the rules, which open seconds later (`RULES_OPEN_WAIT_MS`): their first walk finds the write.
+      expect(await call).toEqual([]);
+      test.attachments.workspaces[0]!.release();
+      const told = [...await test.result("write", "Write"), ...await test.turnEnd("turn")];
+      expect(told).toEqual([needleAt("made.py", 1)]);
+    }, 30_000);
+
+    it("answers a read while its rules open, and still waits at its first edit", async () => {
+      const test = await startingFixture();
+      await test.start();
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      expect([
+        ...await test.call("read", "Read", { file_path: join(test.root, "edited.py") }), ...await test.result("read", "Read"),
+      ]).toEqual([]);
+      vi.useRealTimers();
+      const call = test.write("write", "edited.py");
+      test.attachments.workspaces[0]!.release();
+      expect(await call).toEqual([]);
+      await writeFile(join(test.root, "edited.py"), "NEEDLE\n");
+      expect(await test.result("write", "Write")).toEqual([needleAt("edited.py", 1)]);
+      expect(test.rulesPending()).toEqual([]);
+    }, 30_000);
+
+    it("waits its bound out once, and its turn's end still waits, so the turn's steer reaches the agent in that turn", async () => {
+      const test = await startingFixture();
+      await test.start();
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const first = test.write("first", "first.py");
+      let answered = false;
+      void first.finally(() => { answered = true; });
+      await vi.waitFor(async () => {
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(answered).toBe(true);
+      }, { timeout: 10_000 });
+      expect(await first).toEqual([]);
+      await writeFile(join(test.root, "first.py"), "NEEDLE\n");
+      expect(await test.result("first", "Write")).toEqual([]);
+      vi.useRealTimers();
+      expect(test.rulesPending()).toEqual([{ boundary: "call" }, { boundary: "result" }]);
+      const stop = test.turnEnd("turn");
+      test.attachments.workspaces[0]!.release();
+      expect(await stop).toEqual([needleAt("first.py", 1)]);
+    }, 30_000);
+  });
+
   it("keeps a session whose evaluator cannot open, and records why its code rules are off", async () => {
     const root = await realpath(await temporaryDirectory());
     const databasePath = join(root, "rerail.sqlite");
@@ -1530,6 +1678,8 @@ describe("source-scoped steers", () => {
         kind: "result", eventId: "result", sessionId: session.sessionId,
         toolCallId: "write", toolName: "write", output: "written",
       })).toEqual([]);
+      // No OMP boundary waits for the evaluator (`RulesWait` `none`): its failure is recorded once its open has settled.
+      await runtime.codeRulesOpened(session.sessionId);
       expect(audits.list({ sessionId: session.sessionId }).audits).toEqual([
         expect.objectContaining({
           status: "failed",
@@ -1566,8 +1716,8 @@ describe("source-scoped steers", () => {
     const session = { host: "omp" as const, sessionId: "unrecorded-failure", cwd: root };
     try {
       await runtime.ingest({ kind: "session-start", eventId: "start", session });
-      // A turn boundary waits for the evaluator to have opened or failed.
-      await expect(runtime.ingest({ kind: "turn-end", eventId: "turn", sessionId: session.sessionId, text: "" })).resolves.toEqual([]);
+      // No OMP boundary waits for the evaluator (`RulesWait` `none`): the session ends once its open has failed.
+      await runtime.codeRulesOpened(session.sessionId);
       await expect(runtime.ingest({ kind: "session-end", eventId: "end", sessionId: session.sessionId })).resolves.toEqual([]);
       expect(start).toHaveBeenCalled();
       expect(store.session(session.sessionId)).toMatchObject({ endedAt: expect.any(Number) });

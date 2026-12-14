@@ -1,4 +1,5 @@
 .policy "ruff-c417-unnecessary-map" revision 2
+.engine "0.3.0"
 .description "Use a comprehension or generator expression instead of map with a lambda; it avoids a function call for each item."
 .language python
 .mode steer

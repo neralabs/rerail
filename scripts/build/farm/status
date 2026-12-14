@@ -18,8 +18,24 @@ sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import farm  # noqa: E402
 
 
+def speed(name, base):
+    """`name`'s compile benchmark (`bench`), as a line: its times at each job count, its time at its own
+    cores against this Mac's at its own (`base`, `farm.bench_rating`), and the date; None when it has
+    not been measured."""
+    r = farm.read_json(farm.state("bench", name + ".json"), None)
+    runs = {int(j): x for j, x in (r or {}).get("runs", {}).items() if x.get("s") is not None}
+    if not runs:
+        return None
+    parts = [f"{x['s']:.0f} s at {j} job{'s' if j > 1 else ''}{' (contended)' if x.get('contended') else ''}" for j, x in sorted(runs.items())]
+    j, s = farm.bench_rating(name)
+    top = runs[j]
+    rel = f"; at {j} jobs {s / base:.2f}x this Mac's time" if base and name != "local" else ""
+    return f"compile benchmark (bench): {', '.join(parts)}{rel}; measured {time.strftime('%Y-%m-%d', time.localtime(top['at']))}"
+
+
 def main(argv):
     cfg = farm.config()
+    base = (farm.bench_rating("local") or (None, None))[1]
     path = farm.config_path()
     rows = []
     for host in farm.hosts():
@@ -30,7 +46,8 @@ def main(argv):
     else:
         print(f"configuration: {path}" if path else
               f"configuration: none ({os.path.join(farm.CONFIG, 'farm.json')} missing): no hosts, everything runs here")
-        print(f"limits: {cfg['min_free_gb']} GB free, {cfg['max_rtt_ms']} ms round trip, {cfg['min_mbps']} MB/s")
+        print(f"limits: {cfg['min_free_gb']} GB free (the farm frees its data under it; used down to {cfg['floor_free_gb']}); "
+              "a slow link or round trip only orders the hosts, it never refuses one")
         sock = socket.socket(socket.AF_UNIX)
         try:
             sock.connect(farm.state("mirror.sock"))
@@ -39,19 +56,52 @@ def main(argv):
             daemon = "not running (the first remote compile or test-remote starts it)"
         finally:
             sock.close()
+        local = os.statvfs(farm.HOME)
+        print(f"this Mac: {local.f_bavail * local.f_frsize / 1e9:.0f} GB free; under {cfg.get('local_min_free_gb', 200)} GB, "
+              "Rerail's least recently built builds go (free-local)")
+        print(f"  this Mac's cpu: {farm.local_cpu().get('model')}; vector: {farm.vector_summary(farm.local_cpu()) or '-'} (features)")
+        if speed("local", base):
+            print(f"  this Mac's {speed('local', base)}")
         print(f"farm sccache: {'installed' if os.path.exists(farm.SCCACHE) else 'not installed (setup)'}; mirror daemon: {daemon}")
         for host, h in rows:
-            uses = "compiles" + (", tests" if host.get("tests", True) else "")
+            if farm.host_os(host) == "macos":
+                uses = "compiles" + (", tests" if host.get("tests", True) else "")
+            else:
+                parts = (["this Mac's compiles, in a container"] if host.get("mac_compiles", True) else []) + \
+                    ([f"tests as a {farm.host_os(host)} build"] if host.get("tests", True) else [])
+                uses = f"{farm.host_os(host)}: " + (", ".join(parts) or "unused")
             facts = ", ".join(f"{v} {unit}" for v, unit in ((h.get("rtt_ms"), "ms"), (h.get("mbps"), "MB/s through ssh"),
-                                                            (h.get("free_gb"), "GB free"), (h.get("load"), "load")) if v is not None)
-            if h.get("ok"):
-                facts += f"; {farm.spare(host):.0f} cores to spare"
+                                                            (h.get("free_gb"), "GB free"),
+                                                            (None if h.get("busy") is None else f"{h['busy']}%", "of its CPU busy"),
+                                                            (h.get("load"), "load average")) if v is not None)
             state = "usable" if h.get("ok") else f"not usable: {h.get('why')}"
-            print(f"  {host['name']}: {state} ({host.get('cores')} cores; {uses}{'; ' + facts if facts else ''})")
-            if h.get("arrival") and not farm.link_of(host):
-                print(f"    no link: it is reached over its {h['arrival']}; a fall back to WiFi is not caught")
+            hw = " ".join(x for x in (farm.host_arch(host), f"{farm.host_memory_gb(host)} GB" if farm.host_memory_gb(host) else None) if x)
+            print(f"  {host['name']}: {state} ({host.get('cores')} cores{', ' + hw if hw else ''}; {uses}{'; ' + facts if facts else ''})")
+            cpu = farm.host_cpu(host)
+            if cpu:
+                print(f"    cpu: {cpu.get('model') or 'a VM (model not shown)'}; vector: {farm.vector_summary(cpu) or '-'} (features)")
+            if speed(host["name"], base):
+                print(f"    {speed(host['name'], base)}")
+            if h.get("ok"):
+                print(f"    link: {farm.link_text(h) or 'not measured yet'}"
+                      + (f"; {h['off_link']}" if h.get("off_link") else "")
+                      + ("; this Mac's compiles stay off it" if farm.slow_link(h) else ""))
+            if h.get("ok") and h.get("short"):
+                print(f"    short of disk: {h['short']}")
             if h.get("route"):
                 print(f"    reached at an address of its {farm.link_of(host)} (its name resolved to another link)")
+            if getattr(farm, "is_lease_host", None) and farm.is_lease_host(host):
+                held = farm.lease(host)
+                print("    a lease host (lease): " + (f"leased to {held['checkout']} until "
+                      f"{time.strftime('%H:%M', time.localtime(held['until']))}" if held else
+                      f"free: a command naming it takes its lease for {farm.LEASE_HOURS} h"))
+        slow = [host["name"] for host, h in rows if h.get("ok") and farm.slow_link(h)]
+        if slow:
+            print(f"Slow links (under {farm.FAST_MBPS} MB/s): {', '.join(slow)}. A checkout new to one of them is fetched there\n"
+                  "from GitHub, and only what differs from its commit goes over the link. Don't send large trees\n"
+                  "there yourself (--tree, rsync, scp): give the host what is on GitHub to fetch, or pick a host on a fast link.")
+        print("A usable host takes commands however busy it is: test-remote sends to a free test slot, and\n"
+              "busy CPUs or a load over the cores only order the hosts. Never wait for a host to be idle.")
     sys.exit(0 if any(h.get("ok") for _, h in rows) else 1)
 
 

@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { loadEarlier, loadMoreFindings, loadSession, loadSessionFindings, refresh, refreshNow, setNeeds } from "../../ui/poll.js";
+import { changeScope, loadEarlier, loadMoreFindings, loadMoreSessions, loadSession, loadSessionFindings, refresh, refreshNow, setNeeds } from "../../ui/poll.js";
 import { placeCorrections, sessionCorrections, sessionTurns } from "../../ui/sessions-model.js";
+import { connectShell, startRouting, syncUrl } from "../../ui/shell.js";
 import { data, pagedList, setScope, ui, type Violation } from "../../ui/state.js";
+import { enter as enterHistory } from "../../ui/views/history.js";
 import { currentNeeds } from "../../ui/views/index.js";
 
 /** How the test daemon answers one GET: the body, a `Response` (another status), or a promise of either. */
@@ -33,6 +35,7 @@ beforeEach(() => {
   ui.panel = null;
   ui.selectedSession = null;
   ui.actRule = null;
+  ui.histOutcome = "all";
   setNeeds(currentNeeds);
 });
 
@@ -169,7 +172,118 @@ describe("a poll", () => {
   });
 });
 
+describe("the first page of a rule's History", () => {
+  const firstPage = (...numbers: number[]) => ({ violations: numbers.map(n => violation(n)), total: numbers.length, nextCursor: null });
+
+  beforeEach(async () => {
+    vi.stubGlobal("document", { hidden: true });
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    setNeeds(() => []);
+    answer = emptyDaemon;
+    changeScope({ repository: "A" });
+    await vi.advanceTimersByTimeAsync(0);
+  });
+
+  it("shows the linked outcome even when a render precedes the hash change event", async () => {
+    const address = new URL("http://127.0.0.1:4000/?repository=A#history?outcome=logged&rule=r");
+    const browser = new EventTarget();
+    vi.stubGlobal("location", address);
+    vi.stubGlobal("window", browser);
+    vi.stubGlobal("history", { replaceState: (_state: unknown, _title: string, href: string) => { address.href = href; } });
+    data.repository = { setUp: true, repositoryKey: "A" };
+    answer = url => url.searchParams.get("outcome") === "steered" ? firstPage(2) : firstPage(1);
+    connectShell({ render: syncUrl, enter: enterHistory });
+    try {
+      startRouting();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(ids(data.findings.rows)).toEqual(["v1"]);
+
+      address.hash = "history?outcome=steered&rule=r";
+      const navigation = Object.assign(new Event("hashchange"), { newURL: address.href });
+      syncUrl();
+      browser.dispatchEvent(navigation);
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(ids(data.findings.rows)).toEqual(["v2"]);
+      expect(address.hash).toBe("#history?outcome=steered&rule=r");
+    } finally {
+      connectShell({ render: () => {}, enter: () => {} });
+    }
+  });
+});
+
 describe("Load more on a paged list", () => {
+  it("requests the selected outcome on both pages of a rule's History", async () => {
+    ui.view = "history";
+    ui.actRule = "r";
+    ui.histOutcome = "declined";
+    answer = url => {
+      if (url.pathname !== "/api/violations") return emptyDaemon(url);
+      return url.searchParams.has("cursor")
+        ? { violations: [violation(2)], total: 2, nextCursor: null }
+        : { violations: [violation(1)], total: 2, nextCursor: "c2" };
+    };
+
+    await refresh();
+    await loadMoreFindings();
+
+    const queries = requested.filter(url => url.pathname === "/api/violations").map(({ searchParams }) =>
+      [searchParams.get("ruleId"), searchParams.get("outcome"), searchParams.get("cursor")]);
+    expect(queries[0]).toEqual(["r", "declined", null]);
+    expect(queries).toContainEqual(["r", "declined", "c2"]);
+    for (const [rule, outcome, cursor] of queries) {
+      expect([rule, outcome]).toEqual(["r", "declined"]);
+      expect([null, "c2"]).toContain(cursor);
+    }
+    expect(ids(data.findings.rows)).toEqual(["v1", "v2"]);
+  });
+
+  it("starts the sessions list over from its first page when the daemon refuses a cursor an older daemon handed out", async () => {
+    data.loaded = true;
+    ui.view = "sessions";
+    const row = (sessionId: string) => ({ ...session, sessionId });
+    let upgraded = false;
+    let shownDuringRestart: string[] = [];
+    answer = url => {
+      if (url.pathname !== "/api/sessions") return emptyDaemon(url);
+      const cursor = url.searchParams.get("cursor");
+      if (cursor === null && upgraded) shownDuringRestart = data.sessions.rows.map(s => s.sessionId);
+      if (cursor === null) return upgraded
+        ? { sessions: [row("running"), row("s1")], total: 3, nextCursor: "active-c2" }
+        : { sessions: [row("s1"), row("s2")], total: 3, nextCursor: "started-c2" };
+      if (cursor === "started-c2") return new Response(JSON.stringify({ error: "invalid-cursor", message: "cursor is not a page cursor from this listing" }), { status: 400 });
+      throw new Error(`unexpected cursor ${cursor}`);
+    };
+    await refresh();
+    expect(data.sessions.next).toBe("started-c2");
+
+    // The daemon was upgraded while the page stayed open: its cursor is one the new daemon refuses.
+    upgraded = true;
+    await loadMoreSessions();
+
+    // The rows already shown stay on screen while the first page is fetched again, then it replaces them.
+    expect(shownDuringRestart).toEqual(["s1", "s2"]);
+    expect(data.sessions.rows.map(s => s.sessionId)).toEqual(["running", "s1"]);
+    expect(data.sessions.next).toBe("active-c2");
+    expect(data.sessions.pages).toBe(1);
+  });
+
+  it("ignores a refused cursor once the list has moved on, without an error", async () => {
+    data.loaded = true;
+    ui.view = "sessions";
+    answer = url => {
+      if (url.pathname !== "/api/sessions") return emptyDaemon(url);
+      if (url.searchParams.get("cursor") === null) return { sessions: [{ ...session, sessionId: "s1" }], total: 2, nextCursor: "started-c2" };
+      // The list moved on while this page was asked for: another click already took this cursor.
+      data.sessions = { ...data.sessions, next: null };
+      return new Response(JSON.stringify({ error: "invalid-cursor", message: "cursor is not a page cursor from this listing" }), { status: 400 });
+    };
+    await refresh();
+
+    await expect(loadMoreSessions()).resolves.toBe(false);
+    expect(data.sessions.rows.map(s => s.sessionId)).toEqual(["s1"]);
+  });
+
   it("appends the next cursor page without duplicates, and a first-page refresh keeps the loaded tail and its cursor", async () => {
     ui.view = "history";
     ui.actRule = "r";

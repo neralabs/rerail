@@ -1134,7 +1134,7 @@ function extractFetched(root, { toolPack, lock, entries, source, published }, { 
  * Then each archive it used is reported to GitHub Actions through `env` (reportArchives; the command passes its own
  * environment, a caller that passes none reports nothing).
  */
-export function pull({ root = ROOT, pack, tool, dryRun = false, aws = runAws, log = console.log, env = {} } = {}) {
+export function pull({ root = ROOT, pack, tool, dryRun = false, noExtract = false, aws = runAws, log = console.log, env = {} } = {}) {
   const selected = selectToolPacks(root, pack, tool);
   const locked = selected.map((toolPack) => {
     const published = publishedTestData(root, toolPack);
@@ -1149,9 +1149,11 @@ export function pull({ root = ROOT, pack, tool, dryRun = false, aws = runAws, lo
     log(`dry run: ${fetched.length} of ${locked.length} archive(s) and ${fetchedSamples.filter(({ entries }) => entries !== undefined).length} of ${fetchedSamples.length} samples archive(s) are in ${ARCHIVE_CACHE}; nothing was extracted`);
     return { toolPacks: [], samples: [] };
   }
-  const extraction = { onDisk: checkExtractionPaths(root, fetched), authored: authoredListing(root), log };
-  for (const item of fetched) extractFetched(root, item, extraction);
-  extractSamples(root, fetchedSamples, { dryRun, log });
+  if (!noExtract) {
+    const extraction = { onDisk: checkExtractionPaths(root, fetched), authored: authoredListing(root), log };
+    for (const item of fetched) extractFetched(root, item, extraction);
+    extractSamples(root, fetchedSamples, { dryRun, log });
+  }
   reportArchives(archiveLines([
     ...fetched.filter(({ lock }) => lock !== undefined).map(({ toolPack, lock }) => ({ toolPack, kind: "test-data", sha256: lock.sha256 })),
     ...fetchedSamples.map(({ toolPack, lock }) => ({ toolPack, kind: "samples", sha256: lock.sha256 })),
@@ -2032,9 +2034,10 @@ export function check({ root = ROOT, pack: packId, tool, aws = runAws, log = con
   return { checked: wanted.map(({ key }) => key).sort(byBytes) };
 }
 
-const USAGE = `usage: node scripts/s3/pack-fixtures.mjs <command> [--pack <id> [--tool <tool>]] [--dry-run]
+const USAGE = `usage: node scripts/s3/pack-fixtures.mjs <command> [--pack <id> [--tool <tool>]] [--dry-run] [--no-extract]
   pull        fetch, verify and extract the archives the selected tool-packs' test-data.lock files name, and their
               samples (as samples does), into ${ARCHIVE_CACHE}, verified, and lay each tool-pack's ${PUBLISH_DIRECTORY}/ over them;
+              with --no-extract, verify and cache the archives without extracting them to disk (CI fetching jobs);
               in GitHub Actions, list each archive used (pack tool kind sha256) as the step's archives output and summary
   stage       --pack <id> [--tool <tool>] [--all]: copy the pack test data on disk that the locked archive lacks or
               holds differently into the tool-pack's ${PUBLISH_DIRECTORY}/ (--all: all of it, for a replace publish)
@@ -2083,7 +2086,7 @@ const TAGS = ["commit", "pr", "run-id", "uploader"];
 
 /** Each command's options, and how it runs with the parsed `values`. */
 const COMMANDS = {
-  pull: { options: SELECT, run: (values) => pull({ ...values, env: process.env }) },
+  pull: { options: [...SELECT, "no-extract"], run: (values) => pull({ ...values, env: process.env }) },
   stage: { options: [...SELECT, "all"], run: (values) => stage(values) },
   push: { options: [...SELECT, ...TAGS], run: (values) => push({ ...values, tags: values.dryRun ? undefined : commandTags(values) }) },
   pack: {
@@ -2142,7 +2145,7 @@ if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(resolve(p
       allowPositionals: true,
       strict: true,
       options: {
-        pack: string, tool: string, "dry-run": flag, all: flag,
+        pack: string, tool: string, "dry-run": flag, "no-extract": flag, all: flag,
         from: string, replace: flag, out: string, manifest: string, summary: string,
         objects: string, archives: string, uploaded: string, report: string,
         commit: string, pr: string, "run-id": string, uploader: string,
@@ -2162,9 +2165,9 @@ if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(resolve(p
     console.error(`${name} takes no ${foreign.map((option) => `--${option}`).join(", ")}\n${USAGE}`);
     process.exitCode = 2;
   } else if (parsed !== undefined) {
-    const { "dry-run": dryRun = false, all = false, replace = false, ...rest } = parsed.values;
+    const { "dry-run": dryRun = false, "no-extract": noExtract = false, all = false, replace = false, ...rest } = parsed.values;
     try {
-      await command.run({ ...rest, dryRun, all, replace });
+      await command.run({ ...rest, dryRun, noExtract, all, replace });
     } catch (error) {
       console.error(`fixtures:${name}: ${error instanceof Error ? error.message : String(error)}`);
       process.exitCode = 1;

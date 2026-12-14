@@ -174,8 +174,8 @@ function updateRow(latest) {
 
 function uninstall() {
   return h("section", null, h("div.ghead", null, h("h2", null, "Uninstall")),
-    h("div.list", null, row("Remove Rerail from this computer",
-      ["Run ", h("code", null, UNINSTALL_COMMAND), " in a terminal. Rules and history are kept in a backup; add ", h("code", null, "--delete-data"), " to delete them and everything else Rerail kept."],
+    h("div.list", null, row("Uninstall Rerail from this computer",
+      ["Run ", h("code", null, UNINSTALL_COMMAND), " in a terminal. It asks whether to keep your data (the rules kept on this computer, the history and the settings), which setting Rerail up again brings back, or to remove everything."],
       copyButton(UNINSTALL_COMMAND, "Copy uninstall command"))));
 }
 

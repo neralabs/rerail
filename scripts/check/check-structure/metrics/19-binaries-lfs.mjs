@@ -35,6 +35,9 @@ const ENGINE_LAYOUT = new Map([
   ["native/dictionaries/typescript-source.zdict", "a 110 KB zstd dictionary the tape16 lab reads (native/lab/tape16/src/v15.rs)"],
   ["native/dictionaries/typescript-tape.zdict", "a 110 KB zstd dictionary the tape16 lab reads (native/lab/tape16/src/v15.rs)"],
   ["native/src/code_rule_dsl/logic/plan/golden/facts.sql.zst", "the planner tests' recorded facts (logic/plan/golden/generate.sh), zstd-compressed"],
+  ["native/crates/kotlin_parser/kotlin.answers", "Bitlex grammar prover answers (decision 0414), kept as stored per .gitattributes"],
+  ["native/crates/python_parser/python.answers", "Bitlex grammar prover answers (decision 0414), kept as stored per .gitattributes"],
+  ["benchmark/parser-scaling-samples.jsonl.gz", "archived malformed-file scaling samples for benchmark/parser-scaling.json"],
 ]);
 
 /** The `.gitattributes` rules in precedence order (root first; deeper files later, so they win). */

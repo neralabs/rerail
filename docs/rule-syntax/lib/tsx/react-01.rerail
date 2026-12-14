@@ -20,10 +20,12 @@
 // value stored in a local), not a JSX prop, a hook argument or a useMemo callback.
 #include "tsx/react-compiler.rerail"
 
+.decl r01_fn_in_render(s: node, g: node, f: node)
+r01_fn_in_render(s, g, f) :- rc_fn_at(s, g), rc_render_fn(_, f), within(g, f).
 .decl r01_live_fn(g: node, f: node)
 r01_live_fn(g, f) :- function_node(g), !rc_fn_at(_, g), !rc_handed(g), !rc_memo_callback(g, _), !r01_held(g),
     rc_own(g, h), (rc_render_fn(h, f) ; r01_live_fn(h, f)).
-r01_live_fn(g, f) :- rc_fn_at(s, g), within(g, f), ref_site(r, s), !rc_later_ref(r), r01_may_call(r), rc_own(r, h),
+r01_live_fn(g, f) :- r01_fn_in_render(s, g, f), ref_site(r, s), !rc_later_ref(r), r01_may_call(r), rc_own(r, h),
     (rc_render_fn(h, f) ; r01_live_fn(h, f)).
 
 // r01_may_call(r): reference r hands its function to code that may call it.
@@ -39,9 +41,9 @@ r01_held(g) :- r01_up(g, l), rc_later_slot(l).
 .decl r01_up(g: node, x: node)  // x is an object, array, pair, spread or parentheses around function g, or around one
 r01_up(g, x) :- function_node(g), child(x, g, _), r01_literal(x).
 r01_up(g, x) :- r01_up(g, y), child(x, y, _), r01_literal(x).
-.decl r01_literal(x: node)
+.decl r01_literal(x: node)  // in a file of react_code (tsx/react-hooks), the only place a literal is handed to React
 r01_literal(x) :- kind(x, k), (k = "object" ; k = "array" ; k = "pair" ; k = "spread_element" ;
-    k = "parenthesized_expression").
+    k = "parenthesized_expression"), docof(x, d), react_code(d).
 .decl r01_held_ref(r: node)
 r01_held_ref(r) :- r01_ref_up(r, l), rc_later_slot(l).
 .decl r01_ref_up(r: node, x: node)  // as r01_up, from a reference: `onClick` in `{ onClick }`, `[onClick]`, `{ a: onClick }`

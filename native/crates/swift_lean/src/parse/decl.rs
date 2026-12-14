@@ -100,6 +100,9 @@ impl<'a> P<'a> {
                 match self.kind_at(j) {
                     T::LParen | T::LBracket | T::LBrace => d += 1,
                     T::RParen | T::RBracket | T::RBrace => {
+                        if d <= 0 {
+                            return None;
+                        }
                         d -= 1;
                         if d == 0 {
                             break;
@@ -123,14 +126,36 @@ impl<'a> P<'a> {
             return self.refuse();
         }
         self.user_type()?;
-        if self.peek() == T::LParen && !self.touching() && !matches!(self.t_text_last(), b"escaping" | b"Sendable" | b"autoclosure") {
-            // `@A (…)`: a function type's parameters where `->` follows them (seen), else
-            // arguments or parameters as the GLR decides (both seen with `async throws ->`).
-            if !self.arrow_after_parens(0) {
+        // `@A (…)` with a space: a function type's parameters where `->` follows them. Where
+        // `async`, `throws` or `rethrows` follows, the attribute's arguments if they read as
+        // arguments (`A`, `A.B`, `[A]`, `a: A`, `()`), the parameters otherwise (`A<B>`,
+        // `inout A`, `any P`): the function type's are then a user type named by the keyword
+        // (probed). Else refused (not seen).
+        let mut args = self.peek() == T::LParen && self.touching();
+        if self.peek() == T::LParen && !self.touching() && !matches!(self.t_text_last(), b"escaping" | b"autoclosure") {
+            if matches!(self.word_after_parens(0), w::ASYNC | w::THROWS | w::RETHROWS) {
+                let key = self.i;
+                args = if let Some(&cached) = self.attr_args_memo.get(&key) {
+                    cached
+                } else {
+                    let ok = self.trial(|p| p.attribute_arguments());
+                    self.attr_args_memo.insert(key, ok);
+                    ok
+                };
+            } else if !self.arrow_after_parens(0) && !matches!(self.t_text_last(), b"Sendable") {
                 return self.refuse();
             }
         }
-        if self.peek() == T::LParen && self.touching() {
+        if args {
+            self.attribute_arguments()?;
+        }
+        self.close(n);
+        Ok(())
+    }
+
+    /// An attribute's arguments: `(`, the arguments, `)`.
+    fn attribute_arguments(&mut self) -> R<()> {
+        {
             self.tk(K::TLParen)?;
             self.level(false, |p| {
                 while p.peek() != T::RParen {
@@ -144,7 +169,6 @@ impl<'a> P<'a> {
             })?;
             self.expect(T::RParen)?;
         }
-        self.close(n);
         Ok(())
     }
 
@@ -240,6 +264,11 @@ impl<'a> P<'a> {
 
     /// The declaration next, at `level`.
     pub(super) fn declaration(&mut self, d: Decl, level: Level) -> R<()> {
+        if !matches!(level, Level::Member | Level::Protocol)
+            && matches!(d, Decl::Init | Decl::Deinit | Decl::Subscript | Decl::Associatedtype)
+        {
+            return self.refuse();
+        }
         let kind = match d {
             Decl::Import => K::ImportDeclaration,
             Decl::Property => K::PropertyDeclaration,
@@ -366,12 +395,37 @@ impl<'a> P<'a> {
     }
 
     /// Whether `->` follows the parenthesized list opening `k` tokens ahead.
+    /// The word after the parentheses opening `k` tokens ahead.
+    fn word_after_parens(&mut self, k: usize) -> u8 {
+        let (mut d, mut j) = (0, k);
+        loop {
+            match self.kind_at(j) {
+                T::LParen | T::LBracket => d += 1,
+                T::RParen | T::RBracket => {
+                    if d <= 0 {
+                        return 0;
+                    }
+                    d -= 1;
+                    if d == 0 {
+                        return self.word_at(j + 1);
+                    }
+                }
+                T::Eof => return 0,
+                _ => {}
+            }
+            j += 1;
+        }
+    }
+
     fn arrow_after_parens(&mut self, k: usize) -> bool {
         let (mut d, mut j) = (0, k);
         loop {
             match self.kind_at(j) {
                 T::LParen | T::LBracket => d += 1,
                 T::RParen | T::RBracket => {
+                    if d <= 0 {
+                        return false;
+                    }
                     d -= 1;
                     if d == 0 {
                         return self.kind_at(j + 1) == T::Arrow;
@@ -410,10 +464,12 @@ impl<'a> P<'a> {
             w::FUNC => Some(K::TFunc),
             _ => None,
         };
-        if let Some(k) = k
-            && self.kind_at(1) == T::Name {
-                self.tk(k)?;
+        if let Some(k) = k {
+            if self.kind_at(1) != T::Name {
+                return self.refuse();
             }
+            self.tk(k)?;
+        }
         self.identifier(f::NONE)?;
         Ok(())
     }
@@ -439,6 +495,15 @@ impl<'a> P<'a> {
         }
         self.binding_kind()?;
         loop {
+            if self.peek() == T::Name
+                && !self.tok().tick
+                && matches!(
+                    self.word(),
+                    w::LET | w::VAR | w::FUNC | w::CLASS | w::STRUCT | w::ENUM | w::PROTOCOL | w::EXTENSION | w::IMPORT | w::RETURN | w::BREAK | w::CONTINUE | w::IF | w::SWITCH | w::FOR | w::WHILE | w::DO | w::GUARD | w::CASE | w::DEFAULT
+                )
+            {
+                return self.refuse();
+            }
             let p = self.open_field(K::Pattern, f::NAME);
             self.no_expr_pattern(true)?;
             self.close(p);
@@ -454,7 +519,10 @@ impl<'a> P<'a> {
                     let stmt = self.stmt;
                     let willset = self.willset_after_value();
                     let lambda = std::mem::replace(&mut self.no_lambda, willset);
+                    // Calls in right operands are counted per expression (`hack_calls`).
+                    let calls = std::mem::take(&mut self.hack_calls);
                     let r = self.expr_f(super::expr::VALUE, f::VALUE);
+                    self.hack_calls = calls;
                     self.no_lambda = lambda;
                     self.stmt = stmt;
                     r?;
@@ -708,13 +776,38 @@ impl<'a> P<'a> {
             T::Custom => {
                 self.leaf(K::CustomOperator, f::NAME)?;
             }
-            t if super::punct(t).is_some() && (!matches!(t, T::LParen | T::Lt) || t == T::Lt && self.kind_at(1) == T::LParen) => {
+            t @ (T::Plus
+            | T::Minus
+            | T::Star
+            | T::Slash
+            | T::Percent
+            | T::Eq
+            | T::EqEq
+            | T::EqEqEq
+            | T::PlusEq
+            | T::MinusEq
+            | T::StarEq
+            | T::SlashEq
+            | T::PercentEq
+            | T::PlusPlus
+            | T::MinusMinus
+            | T::Bang
+            | T::Tilde
+            | T::Pipe
+            | T::Caret
+            | T::LtLt
+            | T::GtGt
+            | T::Amp
+            | T::Gt) => {
                 let k = super::punct(t).expect("an operator");
                 if t == T::Bang {
                     self.leaf(K::Bang, f::NAME)?;
                 } else {
                     self.tkf(k, f::NAME)?;
                 }
+            }
+            T::Lt if self.kind_at(1) == T::LParen => {
+                self.tkf(K::TLt, f::NAME)?;
             }
             _ => return self.refuse(),
         }
@@ -958,7 +1051,7 @@ impl<'a> P<'a> {
 
     fn class_body(&mut self) -> R<()> {
         let n = self.open_field(K::ClassBody, f::BODY);
-        self.tk(K::TLBrace)?;
+        self.expect(T::LBrace)?;
         self.members(Level::Member)?;
         self.expect(T::RBrace)?;
         self.close(n);
@@ -971,14 +1064,14 @@ impl<'a> P<'a> {
             loop {
                 match p.peek() {
                     T::RBrace => return Ok(()),
-                    // A `;` in a protocol's body: tree-sitter fails there (seen).
-                    T::Semi if level == Level::Protocol => return p.refuse(),
-                    T::Semi => {
-                        p.bump()?;
-                        continue;
-                    }
+                    // A bare `;` in a type or protocol body: tree-sitter treats it as an error.
+                    T::Semi => return p.refuse(),
                     T::Hash if p.directive_next() => {
                         p.directive()?;
+                        if p.cc_call {
+                            // `#if _runtime(…)` among members: not seen.
+                            return p.refuse();
+                        }
                         continue;
                     }
                     T::Hash if p.diagnostic_next() => {
@@ -995,7 +1088,7 @@ impl<'a> P<'a> {
                 if level == Level::Protocol && p.peek() == T::Semi {
                     return p.refuse();
                 }
-                if !p.semi()? && p.peek() != T::RBrace && !p.directive_next() {
+                if !p.semi()? && p.peek() != T::RBrace && !(p.tok().nl && p.directive_next()) {
                     return p.refuse();
                 }
             }
@@ -1021,13 +1114,17 @@ impl<'a> P<'a> {
 
     fn enum_class_body(&mut self) -> R<()> {
         let n = self.open_field(K::EnumClassBody, f::BODY);
-        self.tk(K::TLBrace)?;
+        self.expect(T::LBrace)?;
         self.level(false, |p| {
             loop {
                 match p.peek() {
                     T::RBrace => return Ok(()),
                     T::Hash if p.directive_next() => {
                         p.directive()?;
+                        if p.cc_call {
+                            // `#if _runtime(…)` among members: not seen.
+                            return p.refuse();
+                        }
                         continue;
                     }
                     _ => {}
@@ -1152,7 +1249,7 @@ impl<'a> P<'a> {
             self.type_constraints()?;
         }
         let n = self.open_field(K::ProtocolBody, f::BODY);
-        self.tk(K::TLBrace)?;
+        self.expect(T::LBrace)?;
         self.members(Level::Protocol)?;
         self.expect(T::RBrace)?;
         self.close(n);
@@ -1233,7 +1330,9 @@ impl<'a> P<'a> {
             T::LParen => self.tuple_pattern()?,
             _ => {
                 let lambda = std::mem::replace(&mut self.no_lambda, true);
+                let calls = std::mem::take(&mut self.hack_calls);
                 let r = self.expr(TOP);
+                self.hack_calls = calls;
                 self.no_lambda = lambda;
                 r?;
             }

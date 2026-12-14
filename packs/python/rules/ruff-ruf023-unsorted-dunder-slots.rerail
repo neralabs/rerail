@@ -1,4 +1,5 @@
 .policy "ruff-ruf023-unsorted-dunder-slots" revision 3
+.engine "0.3.0"
 .description "Keep the entries of a class's __slots__ in natural sorted order, with digit runs compared by number."
 .language python
 .mode steer

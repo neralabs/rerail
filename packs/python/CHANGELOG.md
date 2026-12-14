@@ -4,6 +4,24 @@ Every notable change to this rule pack, latest first. Each release says how many
 
 Versions are numbered as in [Semantic Versioning](https://semver.org/spec/v2.0.0.html), which promises nothing about compatibility below 1.0.0. Below 1.0.0 a version's minor follows the Rerail line it needs (0.2.x needs Rerail 0.2 or newer), and a patch can add, change or remove rules, so read the notes before you update.
 
+## 0.2.3 (2026-12-09)
+
+541 rules, 320 of them on by default.
+
+### Added
+
+- `python-practice-requests-session-without-timeout` (starts in Steer): Pass a timeout to every HTTP call on a requests Session; a Session has no default timeout, so a stalled server hangs the caller.
+- `python-security-code-injection` (starts in Steer): Never let client request data reach Python evaluation, imports, pickle-style or unsafe YAML deserializers, or a template's source; parse it as data instead.
+- `python-security-jwt-unverified` (starts in Steer): Verify a JSON Web Token's signature against a fixed list of algorithms before trusting its claims, and never let the token's own header choose the algorithm.
+
+### Changed
+
+- Now ships the rules of the retired Python practice and Python security packs, under the same rule ids, so each rule's settings and history carry over. `rerail packs update` removes those packs. Those rules now run only in the folders the `python` pack covers, so they skip tests, scripts and docs.
+
+## 0.2.2 (2026-12-08)
+
+538 rules, 317 of them on by default. No change to its rules.
+
 ## 0.2.1 (2026-12-02)
 
 538 rules, 317 of them on by default.

@@ -25,7 +25,7 @@ import semver from "semver";
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { PACK_FALLBACK_TAG, UPDATE_STATE_FILE } from "../src/setup/index.js";
 
-import { RULE_PACK_LIST } from "../src/engine/index.js";
+import { admitsPreBreakingCore, RERAIL_PACK_CORE_FLOOR, RULE_PACK_LIST } from "../src/engine/index.js";
 
 const NPM = process.env.RERAIL_INSTALLED_PACKS_NPM === "1";
 /** A registry round trip per pack, several per test. */
@@ -50,7 +50,10 @@ function npmView(args: readonly string[]): unknown {
 /** This build's manifest: its version is the core every pack's range is checked against, as `rerail` reports it. */
 const CORE = JSON.parse(readFileSync(join(PACKAGE_ROOT, "package.json"), "utf8")) as Manifest;
 
-/** The published plain versions of `packageName` whose core range admits this build's core, oldest first. */
+/**
+ * The published plain versions of `packageName` whose core range admits this build's core and is not a pre-0.3.0
+ * breaking-boundary pack, oldest first.
+ */
 function admittedVersions(packageName: string): string[] {
   const viewed = npmView([`${packageName}@>=0.0.0`, "version", "peerDependencies"]);
   // npm answers one matching version as an object, several as an array.
@@ -58,11 +61,14 @@ function admittedVersions(packageName: string): string[] {
   return published
     .filter(manifest => {
       const range = manifest.peerDependencies?.["@neralabs/rerail"];
-      return range !== undefined && semver.satisfies(CORE.version, range, { includePrerelease: true });
+      return range !== undefined && semver.satisfies(CORE.version, range, { includePrerelease: true }) && !admitsPreBreakingCore(range);
     })
     .map(manifest => manifest.version)
     .sort(semver.compare);
 }
+
+/** Whether npm has published at least `count` versions of `JAVASCRIPT` compatible with this breaking core floor. */
+const ADMITTED_JAVASCRIPT = NPM ? admittedVersions(JAVASCRIPT) : [];
 
 /**
  * The update channel an install of this core is on: `latest` once core's `latest` dist-tag is its version, else `next`,
@@ -221,15 +227,32 @@ async function eqeqeq(): Promise<{ on: boolean | undefined; unavailable: string[
 describe.skipIf(!NPM)("rule packs installed from npm", { timeout: NPM_TIMEOUT_MS }, () => {
   beforeAll(() => {
     channel = npmView(["@neralabs/rerail", "dist-tags.latest"]) === CORE.version ? "latest" : PACK_FALLBACK_TAG;
-    const admitted = admittedVersions(JAVASCRIPT);
-    // A release writes a pack's range open above (`>=<version>-0`), so each release's pack still loads in the next core:
-    // only the capped ranges (`<0.2.0`) of the packs published before 0.2.0 could leave fewer than two.
-    if (admitted.length < 2) throw new Error(`Upgrading and downgrading ${JAVASCRIPT} needs two published versions whose core range admits Rerail ${CORE.version}; npm has ${admitted.length === 0 ? "none" : admitted[0]}`);
-    older = admitted.at(-2)!;
-    newer = admitted.at(-1)!;
+    if (ADMITTED_JAVASCRIPT.length >= 2) {
+      older = ADMITTED_JAVASCRIPT.at(-2)!;
+      newer = ADMITTED_JAVASCRIPT.at(-1)!;
+    } else if (ADMITTED_JAVASCRIPT.length === 1) {
+      older = ADMITTED_JAVASCRIPT[0]!;
+      newer = ADMITTED_JAVASCRIPT[0]!;
+    }
   });
 
-  it("`rerail setup --relay`: shows the published packs that fit an outside project, installs nothing before the answer, then exactly the versions the answer carries", async () => {
+  // Before 0.3.0 packs are published to npm, every published pack on npm targets pre-0.3.0 `.rerail` with an open
+  // range (`>=0.2.3-0`). Verify that `rerail setup --relay` reports them cleanly as predating 0.3.0 rather than
+  // exposing raw compiler diagnostics, and installs nothing.
+  it.runIf(ADMITTED_JAVASCRIPT.length === 0)(`\`rerail setup --relay\`: cleanly reports pre-${RERAIL_PACK_CORE_FLOOR} npm packs as incompatible before ${RERAIL_PACK_CORE_FLOOR} packs publish`, async () => {
+    const read = await rerail(["setup", "--relay"]);
+    expect(read.stdout).toContain("Find rule packs for shop?");
+    expect(existsSync(join(home, "packs"))).toBe(false);
+
+    const confirm = await rerail(answerArgs(read.stdout, 1));
+    const { shown, more } = unusable(confirm.stdout);
+    expect(shown.length + more).toBeGreaterThan(0);
+    expect(shown.some(line => line.includes(`before ${RERAIL_PACK_CORE_FLOOR}'s rule-language changes`))).toBe(true);
+    expect(confirm.stdout).not.toMatch(/\bRR3[0-9]{2}\b|no_such_relation/u);
+    expect(existsSync(join(home, "packs", "package.json"))).toBe(false);
+  });
+
+  it.runIf(ADMITTED_JAVASCRIPT.length >= 1)("`rerail setup --relay`: shows the published packs that fit an outside project, installs nothing before the answer, then exactly the versions the answer carries", async () => {
     const read = await rerail(["setup", "--relay"]);
     expect(read.stdout).toContain("Find rule packs for shop?");
     expect(existsSync(join(home, "packs"))).toBe(false);
@@ -276,7 +299,7 @@ describe.skipIf(!NPM)("rule packs installed from npm", { timeout: NPM_TIMEOUT_MS
     expect(readFileSync(join(home, "packs", "package.json"), "utf8")).toBe(before);
   });
 
-  it("`rerail start --json`: OMP's and Pi's steps install the packs the confirm question showed", async () => {
+  it.runIf(ADMITTED_JAVASCRIPT.length >= 1)("`rerail start --json`: OMP's and Pi's steps install the packs the confirm question showed", async () => {
     interface Step { step: string; question: { options: { answer: string; next: { args: string[] } }[] } | null }
     const step = async (args: readonly string[]): Promise<Step> => JSON.parse((await rerail(args)).stdout) as Step;
     const option = (from: Step, answer: string): string[] => from.question!.options.find(candidate => candidate.answer === answer)!.next.args;
@@ -295,7 +318,7 @@ describe.skipIf(!NPM)("rule packs installed from npm", { timeout: NPM_TIMEOUT_MS
     expect(await eqeqeq()).toEqual({ on: true, unavailable: [] });
   });
 
-  it("`rerail packs` upgrades, downgrades and removes a published pack while the repository's settings stand, and leaves out one whose core range excludes Rerail", async () => {
+  it.runIf(ADMITTED_JAVASCRIPT.length >= 2)("`rerail packs` upgrades, downgrades and removes a published pack while the repository's settings stand, and leaves out one whose core range excludes Rerail", async () => {
     expect((await rerail(["packs", "add", `javascript@${older}`])).stdout).toContain(`javascript@${older}`);
     const read = await rerail(["setup", "--relay"]);
     const confirm = await rerail(answerArgs(read.stdout, 1));

@@ -3,9 +3,24 @@ name = "rerail-tape-format"
 version = "0.1.0"
 edition = "2024"
 publish = false
-description = "The engine's tape as bytes: format 15 (v9np), its constants and a writer a parser writes it with; format 16 and its fixed blocks; one API over them, read in place (0293)."
+description = "The engine's tape as bytes: format 16 and its fixed blocks (16z), the writer a parser writes it with, and one API over them, read in place (0293, 0631)."
+
+[features]
+# The tests' shared object for reads outside a run (decision 0442).
+test-hooks = ["rerail-clif/test-hooks"]
+# Compile-time trust boundary opt-in (off by default).
+trust-mapped = ["rerail-reads/trust-mapped", "rerail-clif/trust-mapped"]
+blocks-64bit = ["rerail-reads/blocks-64bit", "rerail-clif/blocks-64bit"]
+# The hand-written reference writer of format 16 (`f16::reference`), which the writer's ops are checked against: the
+# tests', and the lab's (decision 0434 §6, R16). No build of the engine turns it on.
+reference = []
+# `Text` as ast-grep's `Content`: the engine's documents' source, which its matchers read.
+ast-grep = ["dep:ast-grep-core"]
 
 [dependencies]
+# The writer's columns and state, in the run's blocks (decision 0628 §3).
+rerail-vector = { path = "../vector" }
+rerail-reads = { path = "../reads" }
 # As the engine's: sha2 0.11 runs SHA-256 on the CPU's SHA instructions by itself (0.10 needed `asm`, whose
 # `sha2-asm` builds neither with MSVC nor with every aarch64 cross C toolchain).
 sha2 = "0.11"
@@ -13,7 +28,25 @@ sha2 = "0.11"
 rerail-clif = { path = "../clif", default-features = false }
 # Format 16 in fixed blocks (16z), at the version the lab measured it with.
 lz4-sys = "=1.11.1"
+# The newlines of a document, a chunk at a time, for its newline index (0156 §1.6).
+memchr = "=2.8.3"
+# std::simd's interface on stable: a source's line ends 64 bytes at a time (`newlines::index_into`).
+rerail-simd = { path = "../simd" }
+# simdjson's nibble lookups: a format 16 part's code bytes tested against a set 64 at a time (`match_groups`).
+rerail-simd8 = { path = "../simd8" }
+# Runtime-dispatched 512-bit SME2 / AVX-512 / AVX2 bulk newline bitmask scanners (`newlines::index_into`).
+rerail-ukl-lanes = { path = "../ukl_lanes" }
+# The source text read by ast-grep's matchers in place (`Text` as its `Content`; the engine's `TapeDoc`).
+ast-grep-core = { version = "=0.51.0", optional = true }
+# The auxiliary index's builder's map of a leaf's text to its term (`aux_index::build`): SipHash was a sixth of it.
+rustc-hash = "=2.1.3"
 
 [dev-dependencies]
+rerail-tape-format = { path = ".", features = ["test-hooks"] }
+# The values the reads' generated Rust (`rerail_reads::lanes`) takes, for its checks against the Rust reads.
+rerail-ukl-lanes = { path = "../ukl_lanes" }
 # The reads in Cranelift's IR, JIT-compiled and run against this crate's readers (decision 0310).
 rerail-clif = { path = "../clif" }
+# The reads and the writer's ops as UKL, run on the process's GPU (Metal, CUDA) against this crate's readers and
+# writer (decisions 0440 step 6, 0434 §6 R15).
+rerail-gpu = { path = "../../../gpu" }

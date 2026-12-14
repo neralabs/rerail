@@ -22,8 +22,8 @@ rule made only of `ast` queries reads only its language's files, however wide it
 <details>
 <summary>Which files count as text</summary>
 
-- source files of the languages Rerail parses: Python, TypeScript, JavaScript, PHP, Blade, Rust, SQL, Vue, Java, C,
-  C++, C#, Go, HTML, CSS, Markdown, JSON;
+- source files of the languages Rerail parses: Python, TypeScript, JavaScript, PHP, Blade, Rust, SQL, Vue, Java, Kotlin,
+  Scala, Swift, C, C++, C#, Go, HTML, CSS, Markdown, JSON;
 - files read as text by suffix or name: `.yaml`, `.yml`, `.toml`, `.mdx`, `.rst`, `.txt`, `.sh`, `.bash`, `.zsh`,
   `.scss`, `.gitignore`, `.npmignore`;
 - any other file without a NUL byte, such as `Justfile`, `LICENSE`, `NOTICE`, `.gitattributes` or `Cargo.lock`, unless
@@ -36,8 +36,8 @@ rule made only of `ast` queries reads only its language's files, however wide it
 
 - **Binary files**, with a NUL byte. `rerail rules test` counts those in a rule's scope, so you can see what it passed
   over.
-- **Skipped folders**: `.git`, `node_modules`, `dist`, `build`, `target`, `vendor` and the rest in the
-  [reference](code-rule-dsl-reference.html#files-read).
+- **Skipped folders**: `.git`, `node_modules`, `dist`, `build`, `target`, `vendor`, `coverage` and the rest in the
+  [reference](code-rule-dsl-reference.html#files-read) at any depth, even when Git does not ignore them.
 - **Files Git ignores**, while the repository follows `.gitignore`.
 - **Other files named like secrets**: `.env`, `.npmrc`, `id_rsa`, `*.pem`, `*.key`, `*.tfstate`, anything under
   `.ssh/` or `.aws/`, and the rest of `SENSITIVE_FILE_NAMES` in `src/engine/path-boundary.ts`. No rule sees their text
@@ -50,7 +50,10 @@ or fix.
 
 A file too large to read is reported as not checked, not passed over. A large `yarn.lock` or `.csv` under a `**/*` rule
 is the usual case; exclude it if the rule is not about it. The limit is 32 MB in an audit and 1 MB in a session, which
-reads files as the agent edits them.
+reads files as the agent edits them. In a session, a file over the limit that a shell command, Git or a new worktree
+brings, such as a committed generated `openapi.json`, fails no audit: the turn end lists it once as a place the rules
+could not check, and the other files are checked. A file the agent writes over the limit with its edit tool fails that
+edit's audit.
 
 ## Text in files
 
@@ -185,7 +188,7 @@ Save one to a file outside the repository and run:
 ```sh
 rerail rules test draft.json          # validate, run the cases, list the matches in this repository
 rerail rules test draft.json --json   # the same, with every match and every file it could not check
-rerail rules add draft.json           # store it in your library and add it to this repository
+rerail rules test .rerail/rules/<name>.json  # after saving the draft's rule there: new rules live in .rerail/rules/
 rerail rules test --help              # the draft format
 ```
 

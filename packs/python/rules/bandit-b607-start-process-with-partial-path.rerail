@@ -1,4 +1,5 @@
 .policy "bandit-b607-start-process-with-partial-path" revision 3
+.engine "0.3.0"
 .description "Use a full path for the executable when starting a process; a bare program name is looked up on PATH and can be hijacked."
 .language python
 .mode steer

@@ -1,4 +1,5 @@
 .policy "ruff-pt008-pytest-patch-with-lambda" revision 2
+.engine "0.3.0"
 .description "Patch with a fixed return value rather than a lambda that ignores its arguments; it states the intent and keeps call assertions available."
 .language python
 .mode steer

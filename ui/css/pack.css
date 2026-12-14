@@ -1,5 +1,5 @@
 /*
- * A rule pack's page and Created by you (views/pack.js): the heading (the name with Remove pack at its right, what
+ * A rule pack's page and Custom rules (views/pack.js): the heading (the name with Remove pack at its right, what
  * the pack covers, then the on-count chip and the violations share, where Remove's question opens), the controls with
  * the whole-pack switch on the On/off column, then the rule table (render/rules.js; rows and column labels in base.css).
  */
@@ -9,8 +9,9 @@
 .ppage .ghead.pk .pkh{display:flex;align-items:center;justify-content:space-between;gap:16px}
 .ppage .ghead.pk h2{margin:0;font-size:20px;letter-spacing:-.01em;line-height:28px}
 .ppage .ghead.pk .pkh .btn{flex:none}
-/* What the pack covers, straight under the title, across the full width. */
-.ppage .ghead.pk p.pitch{margin:6px 0 0;max-width:none;font-size:13.5px;line-height:20px;color:var(--muted-foreground)}
+/* What the pack covers, or what Custom rules holds, straight under the title, in three-quarters of the width: the line
+   length of the dashboard's messages. */
+.ppage .ghead.pk p.pitch{margin:6px 0 0;max-width:max(75%,60ch);text-wrap:pretty;font-size:13.5px;line-height:20px;color:var(--muted-foreground)}
 .ppage .ghead.pk p.sub{margin-top:10px;display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;max-width:none}
 .ppage .ghead.pk p.sub .n2{display:inline-flex;align-items:center;font-size:11.5px;font-weight:500;line-height:16px;color:var(--muted-foreground);background:var(--subtle);padding:1px 7px;border-radius:var(--radius-md);white-space:nowrap}
 .ppage .ghead.pk p.sub .n2.mix{color:var(--foreground)}

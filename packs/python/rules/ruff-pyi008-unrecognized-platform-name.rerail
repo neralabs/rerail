@@ -1,4 +1,5 @@
 .policy "ruff-pyi008-unrecognized-platform-name" revision 2
+.engine "0.3.0"
 .description "Compare sys.platform only against linux, win32, cygwin or darwin in stub files; other names are likely typos that type checkers don't recognize."
 .language python
 .mode steer

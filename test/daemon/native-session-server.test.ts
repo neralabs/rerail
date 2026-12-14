@@ -6,6 +6,7 @@ import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { queryObjects } from "node:v8";
+import Database from "better-sqlite3";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import type { RerailDaemon } from "../../src/daemon/index.js";
@@ -546,6 +547,45 @@ describe("NativeSessionServer request boundary", () => {
     await server.handle({ ...session, operation: "ingest", event: { kind: "user-prompt", sessionId: "s", eventId: "p", text: "hi" } });
     await vi.waitFor(() => expect(of).toHaveBeenCalledTimes(1), { timeout: 10_000 });
   });
+
+  // The daemon's close closes this server. Over a settings table the daemon cannot read (a damaged page; here the column
+  // the read names is gone), each session's end, which reads the settings on its own path, fails there.
+  it("closes every session and answers their held asks when each session's end fails on its settings read", async () => {
+    root = await mkdtemp(join(tmpdir(), "rerail-native-server-"));
+    vi.stubEnv("RERAIL_HOME", join(root, "home"));
+    const databasePath = join(root, "rerail.sqlite");
+    startTestRepository(root, databasePath);
+    const opened = new NativeSessionServer({ workspaceRoot: root, modelPath: resolve("model"), databasePath });
+    server = opened;
+    const answered: string[] = [];
+    const held = await Promise.all(["s", "t"].map(async (sessionId) => {
+      const session = { workspaceRoot: root!, sessionId, host: "omp" as const };
+      await opened.handle({ ...session, operation: "initialize", entries: [] });
+      await opened.handle({ ...session, operation: "await-code-rules" });
+      await opened.handle({ ...session, operation: "poll" });
+      // Wrapped, so this map waits for the ask to be sent, not answered.
+      return { ask: opened.handle({ ...session, operation: "await-deliveries" }).then((reply) => {
+        answered.push(sessionId);
+        return reply;
+      }) };
+    }));
+    const said = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+    const later = new Database(databasePath);
+    try {
+      later.exec("ALTER TABLE audit_settings RENAME COLUMN settings_json TO settings_json_next");
+      expect(answered).toEqual([]);
+
+      await expect(opened.close()).resolves.toBeUndefined();
+      await expect(Promise.all(held.map(({ ask }) => ask))).resolves.toEqual([{ deliveries: [], entries: [] }, { deliveries: [], entries: [] }]);
+      const lines = said.mock.calls.map(([line]) => String(line));
+      for (const sessionId of ["s", "t"]) {
+        expect(lines.filter(line => line.startsWith(`Rerail native session ${sessionId} could not end as the server closed:`) && line.includes("no such column"))).toHaveLength(1);
+      }
+    } finally {
+      said.mockRestore();
+      later.close();
+    }
+  }, 30_000);
 });
 
 describe("native sessions at rest", () => {

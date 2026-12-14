@@ -1,10 +1,10 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { data, ui } from "../../ui/state.js";
-import { filterRanked, findingsOwner, historyEmpty, historyRuleId, outcomesOf, rankedRules, unattributedOf } from "../../ui/history-model.js";
+import { filterRanked, findingsOwner, foundLabel, historyEmpty, historyRuleId, outcomesOf, rankedRules, steerOutcome, steerSummary, unattributedOf } from "../../ui/history-model.js";
 import { parseRoute } from "../../ui/routes.js";
 
-const NONE = { measured: true, distinctViolations: 0, sessions: 0, lastSeenAt: null, audits: 0, loggedViolations: 0, declinedViolations: 0, declinedLoggedViolations: 0, unattributedViolations: 0, rerails: 0 };
-const fired = (distinctViolations: number, extra: object = {}) => ({ ...NONE, distinctViolations, audits: 1, ...extra });
+const NONE = { measured: true, violations: 0, sessions: 0, lastSeenAt: null, audits: 0, loggedViolations: 0, declinedViolations: 0, declinedLoggedViolations: 0, unattributedViolations: 0, rerails: 0 };
+const fired = (violations: number, extra: object = {}) => ({ ...NONE, violations, audits: 1, ...extra });
 
 const storedRule = (id: string, title: string, enabled = true) => ({
   kind: "file",
@@ -133,7 +133,7 @@ describe("History's rule search", () => {
 
     expect(filterRanked(ranked, "  MONEY ").map(r => r.id)).toEqual(["lib:cents"]);
     expect(filterRanked(ranked, "lib:").map(r => r.id)).toEqual(["lib:fetch", "lib:cents"]);
-    expect(filterRanked(ranked, "created by you").map(r => r.id)).toEqual(["lib:fetch", "lib:cents"]);
+    expect(filterRanked(ranked, "custom rules").map(r => r.id)).toEqual(["lib:fetch", "lib:cents"]);
     expect(filterRanked(ranked, "")).toEqual(ranked);
     expect(filterRanked(ranked, "nothing like it")).toEqual([]);
   });
@@ -217,5 +217,26 @@ describe("what History says with no rule to list", () => {
 
     expect(rankedRules()).toEqual([]);
     expect(historyEmpty()).toBeNull();
+  });
+});
+
+// Decision 0793: a row is one violation, however many checks found it, and its steers are events.
+describe("a History row's violation", () => {
+  const steer = (delivered: boolean, ...declinedReasons: string[]) => ({ delivered, declinedReasons });
+
+  it("says how many checks found it, and nothing for one", () => {
+    expect([foundLabel(1), foundLabel(undefined), foundLabel(3), foundLabel(1_200)]).toEqual(["", "", "found 3 times", "found 1,200 times"]);
+  });
+
+  it("reads each steer Declined when a note answered it, else Steered when it reached the agent, else Not sent", () => {
+    expect([steerOutcome(steer(true, "no")), steerOutcome(steer(false, "no")), steerOutcome(steer(true)), steerOutcome(steer(false))])
+      .toEqual(["declined", "declined", "steered", "unsent"]);
+  });
+
+  it("sums its steers when it had more than one, a declined one among the steered", () => {
+    expect(steerSummary([steer(true)])).toBe("");
+    expect(steerSummary([steer(true), steer(true, "not this time")])).toBe("Steered 2× · declined 1×");
+    expect(steerSummary([steer(false), steer(true), steer(false)])).toBe("Steered 1× · not sent 2×");
+    expect(steerSummary([steer(false), steer(false)])).toBe("Not sent 2×");
   });
 });

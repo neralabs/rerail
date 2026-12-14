@@ -5,20 +5,23 @@
  * `rerail packs add` also adds the packs it names to the repository of the checkout it is run in.
  */
 import { existsSync, realpathSync, statSync } from "node:fs";
+import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { and, eq } from "drizzle-orm";
 import { parseArguments } from "../daemon/daemon.js";
 import { shellWord } from "../engine/command-line.js";
+import { sentence } from "../engine/diagnostics/sentence.js";
 import { gitExecutable, GitUnavailableError } from "../engine/git.js";
 import { agentSession, type AgentSession } from "../engine/agent-session.js";
-import { physicalPath } from "../engine/catalog/checkout-control.js";
+import { isHomeFolder, physicalPath } from "../engine/catalog/checkout-control.js";
 import { repositoryIdentityLocation, repositoryName, type RepositoryIdentityLocation } from "../engine/catalog/repository-identity.js";
 import { checkoutStatus, lookupCheckout, lookupCheckoutAt, recordCheckout, refuseUnacceptedForAgent, type RecordedBy } from "../engine/catalog/repository-registry.js";
-import type { CheckoutContext, RuleCatalog } from "../engine/catalog/repository-model.js";
+import { packCoreRange, type CheckoutContext, type RuleCatalog } from "../engine/catalog/repository-model.js";
 import { addAttachment, recordSetUp } from "../engine/catalog/rule-configuration.js";
 import { ruleAttachments } from "../engine/storage/schema.js";
 import { activeCoreVersion, installedPackDirectories, loadRuleCatalog } from "../engine/catalog/rule-catalog.js";
-import { isWorktreePack, WORKTREE_PACK_ID, worktreeRuleCatalog, worktreeRulesDirectory } from "../engine/catalog/worktree-pack.js";
+import { isWorktreePack, WORKTREE_PACK_ID, worktreeRuleCatalog, worktreeRulesDirectory, type RuleFile } from "../engine/catalog/worktree-pack.js";
+import { recordedRepositoryRules, recordedRuleFiles } from "../engine/catalog/repository-rules/recorded-rules.js";
 import { openRerailDatabase, RERAIL_DATABASE_FILE, type RerailDatabase } from "../engine/storage/database.js";
 import { streamProgress } from "../runtime/progress.js";
 import { workspacePacks, workspaceStartState, type WorkspacePacks } from "../runtime/repository-start.js";
@@ -27,7 +30,6 @@ import {
   RERAIL_PUBLISHER,
   RULE_PACK_ID,
   RULE_PACK_PACKAGE_NAME,
-  rulePackPackageName,
   rulePackPackageOf,
   rulePackPublisher,
   rulePackShortName,
@@ -41,9 +43,11 @@ import {
   discoverPacks,
   installedPackagesOf,
   npmPackStore,
+  recordedRemovalTargets,
   updateChannel,
   updatePacks,
   type DiscoveredPack,
+  type MergedPack,
   type PackDiscovery,
   type PackStore,
   type PackUpdate,
@@ -52,6 +56,7 @@ import {
 } from "../setup/rule-pack-store.js";
 import { withPacksLock } from "../setup/packs-lock.js";
 import { runPacksCalibrateCommand } from "./packs-calibrate.js";
+import { folderFromAnswer } from "./repository-setup.js";
 
 /**
  * A version (`0.1.1`, `0.1.2-next.0`), a range (`^0.1.0`) or a dist-tag (`next`): what may follow a pack's name. Not
@@ -79,16 +84,18 @@ export function packAddSpec(argument: string): string {
   throw new Error(`${argument} is not a rule pack id, a rerail-pack-<id> or @<scope>/rerail-pack-<id> package, or a tarball or folder that exists`);
 }
 
-/**
- * The packages `rerail packs remove` uninstalls for one argument: a pack's package name is itself; a pack id is every
- * installed package that holds it, Rerail's own and any other, so no other pack takes the id once it is gone (with
- * none installed, Rerail's own package, which npm finds nothing to remove of). Undefined for anything else.
- */
-function packagesToRemove(argument: string, home: string): string[] | undefined {
-  if (RULE_PACK_PACKAGE_NAME.test(argument)) return [argument];
-  if (!RULE_PACK_ID.test(argument)) return undefined;
-  const installed = installedPackagesOf(argument, home);
-  return installed.length === 0 ? [rulePackPackageName(argument)] : installed;
+/** Whether a name for `packs remove` is a pack id or a package name. */
+function isRemovalTarget(argument: string): boolean {
+  return RULE_PACK_ID.test(argument) || RULE_PACK_PACKAGE_NAME.test(argument);
+}
+
+/** A removal target must match at least one pack npm recorded. */
+function packagesToRemove(argument: string, home: string): string[] {
+  const packages = recordedRemovalTargets(argument, home);
+  if (packages.length === 0) {
+    throw new Error(`Rule pack ${clean(argument)} is not installed. Run \`rerail packs list\` to see what's installed.`);
+  }
+  return packages;
 }
 
 /**
@@ -179,21 +186,48 @@ function notRunningLine(home: string, checkoutRoot: string, inIt = true): string
 }
 
 /**
- * The rules of the checkout at `checkoutRoot` in its own `.rerail/rules`, whether they run, and the documents there
- * left out, as `rerail packs list` prints them in a checkout; nothing without such rules.
+ * The rules its repository's other checkouts hold that the checkout at `checkoutRoot` runs as Rerail recorded them
+ * (`recorded-rules.ts`), with the checkout each came from by rule id; none where Rerail has no record of it.
+ */
+function recordedFor(home: string, checkoutRoot: string, installed: RuleCatalog): { files: RuleFile[]; from: Map<string, string> } {
+  const databasePath = join(home, RERAIL_DATABASE_FILE);
+  if (!existsSync(databasePath)) return { files: [], from: new Map() };
+  const database = openRerailDatabase(databasePath);
+  try {
+    const checkout = lookupCheckoutAt(database, repositoryIdentityLocation(checkoutRoot));
+    if (checkout === undefined) return { files: [], from: new Map() };
+    const files = recordedRuleFiles(database, installed, checkout);
+    const from = new Map(recordedRepositoryRules(database, checkout.repositoryKey).map(rule => [rule.ruleId, rule.checkoutPath]));
+    return { files, from };
+  } finally {
+    database.$client.close();
+  }
+}
+
+/**
+ * The rules of the checkout at `checkoutRoot` in its own `.rerail/rules` and those other checkouts of its repository
+ * hold, whether they run, and the documents left out, as `rerail packs list` prints them in a checkout; nothing without
+ * such rules.
  */
 function worktreeLines(home: string, checkoutRoot: string): string[] {
   const installed = loadRuleCatalog(home);
-  const catalog = worktreeRuleCatalog(installed, checkoutRoot);
+  const recorded = recordedFor(home, checkoutRoot, installed);
+  const catalog = worktreeRuleCatalog(installed, checkoutRoot, undefined, recorded.files);
   if (catalog === installed) return [];
   const pack = catalog.packs.get(WORKTREE_PACK_ID);
   const rules = pack !== undefined && isWorktreePack(pack) ? pack.rules : [];
+  const ownPack = worktreeRuleCatalog(installed, checkoutRoot).packs.get(WORKTREE_PACK_ID);
+  const own = new Set(isWorktreePack(ownPack) ? ownPack!.rules.map(rule => rule.id) : []);
   const directory = worktreeRulesDirectory(checkoutRoot);
   const notRunning = rules.length === 0 ? undefined : notRunningLine(home, checkoutRoot);
+  const fromElsewhere = (id: string): string => {
+    const checkout = own.has(id) ? undefined : recorded.from.get(id);
+    return checkout === undefined ? "" : `, from ${clean(worktreeRulesDirectory(checkout))}`;
+  };
   return [
-    `This worktree's own rules, in ${clean(directory)} (pack ${WORKTREE_PACK_ID}, here only): ${rules.length}`,
+    `This repository's own rules, in ${clean(directory)} and its other checkouts (pack ${WORKTREE_PACK_ID}): ${rules.length}`,
     ...(notRunning === undefined ? [] : [notRunning]),
-    ...rules.map(rule => `  ${clean(rule.id)} (${rule.kind}, ${rule.mode})`),
+    ...rules.map(rule => `  ${clean(rule.id)} (${rule.kind}, ${rule.mode}${fromElsewhere(rule.id)})`),
     ...catalog.skipped.slice(installed.skipped.length)
       .map(skipped => `  left out: ${clean(relative(directory, skipped.path) || skipped.path)}: ${clean(skipped.reason)}`),
   ];
@@ -267,10 +301,19 @@ function recommendNextSteps(recommended: readonly DiscoveredPack[], here: Worksp
   ];
 }
 
+/**
+ * Why `recommend` reads nothing in the home folder, as set-up starts nothing there (`isHomeFolder`): no repository,
+ * and read whole it holds every project and other tools' caches, so a coding agent's plugin cache would suggest packs.
+ */
+const HOME_FOLDER_REFUSED = "Run rerail packs recommend inside a repository, or name one with --repo <dir>. It does not read your home folder, so nothing was read.";
+
 async function recommend(args: readonly string[], usage: () => string, store: PackStore): Promise<number> {
   const { options } = parseArguments(args, { flags: [], options: ["--repo"] }, argument => `Unknown packs recommend option: ${argument}\n\n${usage()}`);
-  const { workspaceRoot } = repositoryIdentityLocation(resolve(options.get("--repo") ?? process.cwd()));
-  const discovery = await discoverPacks(workspaceRoot, store);
+  // `~` read as set-up reads a folder named to it: Windows PowerShell passes it to `rerail` as it is.
+  const repo = options.get("--repo");
+  const { workspaceRoot } = repositoryIdentityLocation(repo === undefined ? process.cwd() : folderFromAnswer(repo, homedir()));
+  if (isHomeFolder(workspaceRoot)) throw new Error(HOME_FOLDER_REFUSED);
+  const discovery = await discoverPacks(workspaceRoot, store, streamProgress(process.stderr));
   const here = workspacePacks(workspaceRoot, join(store.home, RERAIL_DATABASE_FILE));
   write([
     ...recommendHeading(discovery, workspaceRoot),
@@ -548,7 +591,7 @@ function unknownRepositoryLine(ids: readonly string[], { root, folders }: Unknow
 
 /** Why `rerail packs add` added nothing after installing: the database's `error`, and what adds the pack then. */
 function notAddedProblem(error: unknown): string {
-  return `Not added to a repository: ${clean(error instanceof Error ? error.message : String(error))}. `
+  return `${sentence(`Not added to a repository: ${clean(error instanceof Error ? error.message : String(error))}`)} `
     + "The pack is installed: run `rerail packs add` again, or add it on the dashboard's Rule packs page (rerail manage).";
 }
 
@@ -601,8 +644,8 @@ function addToCheckout(packs: readonly NamedPack[], args: readonly string[], hom
 
 /**
  * `rerail packs add`: installs the packs named, adds them to the repository of the checkout it is run in, or of the one
- * holding a pack's folder (`addToCheckout`), then lists what is installed, warning of each pack Rerail has not reviewed. It fails, after that
- * list, when the database kept it from adding the packs.
+ * holding a pack's folder (`addToCheckout`), then lists what is installed and each retired pack the install took out,
+ * warning of each pack Rerail has not reviewed. It fails, after that list, when the database kept it from adding the packs.
  */
 async function add(args: readonly string[], usage: () => string, store: PackStore): Promise<number> {
   if (args.length === 0) throw new Error(`Name a rule pack to add, for example rerail packs add typescript\n\n${usage()}`);
@@ -616,19 +659,44 @@ async function add(args: readonly string[], usage: () => string, store: PackStor
     return rulePackPublisher(pack.packageName) === RERAIL_PUBLISHER && localSource === undefined ? [] : [unreviewedWarning(pack, localSource)];
   });
   const here = addToCheckout(namedPacks(specs, catalog), args, store.home, process.cwd());
-  write([...installedLines(store.home), ...warnings, ...here.lines]);
+  write([...installedLines(store.home), ...mergedPackLines(added.merged), ...warnings, ...here.lines]);
   if (here.problem !== undefined) throw new Error(here.problem);
+  const leftOut = leftOutNamedPacks(specs, catalog);
+  if (leftOut.length > 0) throw new Error(leftOut.join("\n"));
   return 0;
+}
+
+/**
+ * Why each pack `rerail packs add` named by id or package name is still left out for its core range after the install
+ * (`packCoreRange`, a range that cannot be read included):
+ * npm keeps the version a pack is pinned to (`--save-exact`), so naming an installed pack again changes nothing, and
+ * that version stays left out and is added to no repository. Says what moves it. A pack skipped for another reason
+ * (an id it cannot take, a document it cannot read) is left to the list, whose line names that reason.
+ */
+function leftOutNamedPacks(specs: readonly string[], catalog: RuleCatalog): string[] {
+  const lines = new Map<string, string>();
+  for (const spec of specs.filter(spec => !isAbsolute(spec))) {
+    const skipped = catalog.skipped.find(found => found.packageName === specPackage(spec));
+    if (skipped === undefined || skipped.packageName === null || lines.has(skipped.packageName)) continue;
+    if (skipped[packCoreRange] !== true) continue;
+    const name = clean(rulePackShortName(skipped.packageName));
+    const installed = skipped.version === null ? "" : `@${clean(skipped.version)}`;
+    const byName = spec === specPackage(spec) ? "Adding a pack by its name keeps the version installed: " : "";
+    lines.set(skipped.packageName, `${name}${installed} was not added: Rerail leaves it out, since ${clean(skipped.reason)}. `
+      + `${byName}\`rerail packs update\` moves it to the newest version that fits, `
+      + `or \`rerail packs add ${name}@<version>\` installs the version you name.`);
+  }
+  return [...lines.values()];
 }
 
 /** `rerail packs remove`: uninstalls the packs named under the packs lock, then lists what is installed. */
 async function remove(args: readonly string[], usage: () => string, store: PackStore): Promise<number> {
-  if (args.length === 0 || args.some(argument => packagesToRemove(argument, store.home) === undefined)) {
+  if (args.length === 0 || !args.every(isRemovalTarget)) {
     throw new Error(`Name the rule packs to remove by id or package, for example rerail packs remove typescript\n\n${usage()}`);
   }
-  const removed = [...new Set(args.flatMap(argument => packagesToRemove(argument, store.home)!))];
   await withPacksLock(store.home, async () => {
-    // Read under the lock, so no install in between changes which package holds an id.
+    // Resolve every target before removing any, under the same lock as the uninstall.
+    const removed = [...new Set(args.flatMap(argument => packagesToRemove(argument, store.home)))];
     const problem = takeoverProblem(removed, store.home);
     if (problem !== undefined) throw new Error(problem);
     await store.remove(removed);
@@ -658,15 +726,31 @@ function packUpdateNotes(pack: PackUpdate, channel: string): string {
   return notes.length === 0 ? "" : ` (${notes.join("; ")})`;
 }
 
-/** What `rerail packs update` says on stdout: each pack it moved, or that every pack it could check is the newest that fits. */
-function packUpdateLines({ updated, failed, problems }: PackUpdateRun, channel: string, coreVersion: string): string[] {
-  if (updated.length === 0) {
+/**
+ * What `rerail packs update` says on stdout: each pack it moved and each retired pack it took out, or that every pack it
+ * could check is the newest that fits.
+ */
+function packUpdateLines({ updated, failed, merged, problems }: PackUpdateRun, channel: string, coreVersion: string): string[] {
+  if (updated.length === 0 && merged.length === 0) {
     return failed.length === 0 && problems.length === 0 ? [`Your rule packs are the newest versions that fit Rerail ${coreVersion}.`] : [];
   }
   const one = updated.length === 1;
   return [
-    `Updated ${one ? "a rule pack" : `${updated.length} rule packs`}; every repository that adds ${one ? "it" : "one"} runs its new rules:`,
+    ...updated.length === 0 ? [] : [`Updated ${one ? "a rule pack" : `${updated.length} rule packs`}; every repository that adds ${one ? "it" : "one"} runs its new rules:`],
     ...updated.map(pack => `  ${clean(rulePackShortName(pack.packageName))} ${clean(pack.installed)} → ${clean(pack.available)}${packUpdateNotes(pack, channel)}`),
+    ...mergedPackLines(merged),
+  ];
+}
+
+/**
+ * The retired packs `rerail packs update` or `rerail packs add` took out, each with the pack its rules are in now, under the same rule ids, so
+ * a repository's settings and history for them carry over.
+ */
+function mergedPackLines(merged: readonly MergedPack[]): string[] {
+  if (merged.length === 0) return [];
+  return [
+    `Removed ${merged.length === 1 ? "a retired rule pack" : `${merged.length} retired rule packs`}; each one's rules, with their settings, are in the pack named:`,
+    ...merged.map(pack => `  ${clean(rulePackShortName(pack.packageName))} → ${clean(pack.into)}${pack.installed === undefined ? "" : ` (installed ${clean(pack.installed)})`}`),
   ];
 }
 

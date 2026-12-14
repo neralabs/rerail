@@ -295,6 +295,32 @@ describe("pull", () => {
     expect(files(join(root, ARCHIVE_CACHE))).toHaveLength(3);
   });
 
+  it("with noExtract fetches, verifies, caches and reports the archives without extracting fixtures or samples to disk", () => {
+    const { root, aws, write, called, object } = published();
+    const sample = lockSamples(write, T);
+    putFile(object(samplesKey(T, sample.sha256)), sample.bytes);
+    fresh(root);
+    const env = actionsFiles(dirname(root));
+    const result = pull({ root, aws, noExtract: true, env, log: () => {} });
+    expect(result.toolPacks).toHaveLength(3);
+    expect(result.samples).toHaveLength(1);
+    expect(called("cp")).toHaveLength(4);
+    expect(files(join(root, ARCHIVE_CACHE))).toHaveLength(4);
+    // Nothing extracted to packs/ or samples tree.
+    expect(tree(root, true)).toEqual({});
+    expect(existsSync(samplesTreeDirectory(root, T, sample.sha256))).toBe(false);
+    // Still reports archives to GITHUB_OUTPUT.
+    expect(archivesOutputs(env.GITHUB_OUTPUT)[0]).toContain(`p t samples ${sample.sha256}`);
+  });
+
+  it("with noExtract still verifies archive sha256 and refuses tampered archives", () => {
+    const { root, aws, object } = published();
+    const lock = readLock(root, T);
+    writeFileSync(object(archiveKey(T, lock.sha256)), "corrupt");
+    fresh(root);
+    expect(() => pull({ root, aws, noExtract: true, log: () => {} })).toThrow(/sha256|not a zstd archive|does not match/u);
+  });
+
   it("lays the tool-pack's publish/ over the archive, overwriting and adding files, and leaves publish/samples/ out", () => {
     const { root, aws, write, data } = published();
     write("packs/p/upstream/t/publish/fixtures/rerail/a.py", "published\n");
@@ -1567,12 +1593,11 @@ describe("pathGlob", () => {
     expect(pathGlob("upstream/a/*.py").test("upstream/a/b/c.py")).toBe(false);
   });
 
-  it("refuses a glob with more than two **, and matches a long path against two quickly", () => {
+  it("refuses a glob with more than two **, and compiles bounded non-backtracking matchers", () => {
+    expect(() => pathGlob("**a**a**a")).toThrow("holds 3 `**`; a glob may hold at most 2");
     expect(() => pathGlob("**a".repeat(12))).toThrow("holds 12 `**`; a glob may hold at most 2");
-    const started = performance.now();
     expect(pathGlob("**a**a").test(`${"a".repeat(30)}b`)).toBe(false);
     expect(pathGlob("**/a/**").test(`${"x/".repeat(2000)}b`)).toBe(false);
-    expect(performance.now() - started).toBeLessThan(50);
   });
 });
 

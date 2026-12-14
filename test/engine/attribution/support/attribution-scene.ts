@@ -149,6 +149,8 @@ export interface SceneSession extends SceneAgent {
   turnEnd(): Promise<Answer>;
   /** The engine service's idle suspension (30 minutes quiet, here at once); the session's next event resumes it. */
   suspend(): Promise<void>;
+  /** Settles once the session's code rules have opened, or failed to: what a session opened with `rulesOpen: false` did not wait for. */
+  rulesOpened(): Promise<void>;
   end(): Promise<void>;
 }
 
@@ -160,6 +162,8 @@ export interface SessionOptions {
   readonly dispatchedBy?: string;
   /** Its coding agent: Claude Code by default. Its profile says whether its calls name their folder. */
   readonly host?: RerailHost;
+  /** Unless false, the session is handed back once its code rules have opened; false hands it back at once. */
+  readonly rulesOpen?: boolean;
 }
 
 export interface Scene {
@@ -280,6 +284,7 @@ export async function scene({ recordsIn, servicePerFolder = false }: SceneOption
     for (const bridge of new Set(opening.mock.contexts as CodeRuleBridge[])) {
       await bridge.settleWalk();
       await bridge.settleWorktreeWalk();
+      await bridge.settle().catch(() => undefined);
     }
   };
 
@@ -303,7 +308,7 @@ export async function scene({ recordsIn, servicePerFolder = false }: SceneOption
     await writeFile(path, text);
   });
 
-  const open = async (id: string, start: string, { firstTurn = true, dispatchedBy, host = "claude-code" }: SessionOptions = {}): Promise<SceneSession> => {
+  const open = async (id: string, start: string, { firstTurn = true, dispatchedBy, host = "claude-code", rulesOpen = true }: SessionOptions = {}): Promise<SceneSession> => {
     const folder = await realpath(start);
     const descriptor: AdapterSession = { host, sessionId: id, cwd: folder, ...(dispatchedBy === undefined ? {} : { dispatchedBy: { sessionId: dispatchedBy } }) };
     // A coding agent whose calls name no folder (OMP, Pi) sends none: the core cannot tell where its calls run.
@@ -360,7 +365,7 @@ export async function scene({ recordsIn, servicePerFolder = false }: SceneOption
     };
 
     await ingest({ kind: "session-start", eventId: nextId("start"), session: descriptor });
-    await runtimeFor(folder).codeRulesOpened(id);
+    if (rulesOpen) await runtimeFor(folder).codeRulesOpened(id);
     if (firstTurn) {
       await turnEnd();
       await settle();
@@ -398,6 +403,9 @@ export async function scene({ recordsIn, servicePerFolder = false }: SceneOption
       turnEnd,
       async suspend() {
         await runtimeFor(folder).closeIdleSession(id, { evenIfOwing: true });
+      },
+      async rulesOpened() {
+        await runtimeFor(folder).codeRulesOpened(id);
       },
       async end() {
         await ingest({ kind: "session-end", eventId: nextId("end"), sessionId: id, session: descriptor });

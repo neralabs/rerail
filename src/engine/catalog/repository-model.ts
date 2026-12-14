@@ -183,12 +183,15 @@ export interface EffectiveRule {
   readonly payloadHash: string;
 }
 
-/** An attachment whose target can't be resolved; reported, never thrown. */
+/**
+ * An attachment whose target can't be resolved; reported, never thrown. `being-read`: a rule created by you whose
+ * `.rerail` file the daemon is still reading (`rr-rule-reads.ts`), which runs once that read lands.
+ */
 export interface UnavailableReference {
   readonly sourceKind: RuleSourceKind;
   readonly sourceId: string;
   readonly folder: string;
-  readonly reason: "missing" | "conflicts-with-library";
+  readonly reason: "missing" | "being-read" | "conflicts-with-library";
 }
 
 /** The effective configuration for one checkout. Empty unless the checkout is started and its repository set up. */
@@ -217,6 +220,16 @@ export interface LibraryRule {
   readonly changedByAgent: boolean;
 }
 
+/** Schema wording for install refusals. The symbol keeps it out of serialized catalog responses. */
+export const packInstallReason = Symbol("packInstallReason");
+
+/**
+ * Set on a skipped pack left out for its core range: the range its `package.json` gives is not one this core is in, a
+ * range that cannot be read included. Another version of it may fit, where a pack left out for another reason does not.
+ * The symbol keeps it out of serialized catalog responses, whose schema is strict.
+ */
+export const packCoreRange = Symbol("packCoreRange");
+
 /** An installed pack the catalog left out, and why. */
 export interface SkippedRulePack {
   /** The pack's directory. */
@@ -225,10 +238,26 @@ export interface SkippedRulePack {
   readonly packageName: string | null;
   readonly version: string | null;
   readonly reason: string;
+  readonly [packInstallReason]?: string;
+  /**
+   * Set when it is left out only while the daemon reads a `.rerail` rule file of it (`rr-rule-reads.ts`): nothing is
+   * wrong with it, and it loads once that read lands.
+   */
+  readonly beingRead?: true;
+  readonly [packCoreRange]?: true;
 }
 
 /** The rules and packs installed on this machine (`rule-catalog.ts`). */
+export interface RrPolicySource {
+  readonly id: string;
+  readonly path: string;
+  readonly payloadHash: string;
+  readonly mode: RuleMode;
+  readonly inputs: readonly { path: string; sha256: string | null }[];
+}
+
 export interface RuleCatalog {
+  readonly rrPolicies?: readonly RrPolicySource[];
   readonly documents: ReadonlyMap<string, RuleDocument>;
   readonly packs: ReadonlyMap<string, RulePack>;
   /** Rule id → id of the pack that holds it (a rule is in at most one pack). */
