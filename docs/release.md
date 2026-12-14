@@ -384,6 +384,9 @@ promotion is refused unless the release journeys passed on what it would promote
   always the latest failing night's failures and journey review, and the first passing night closes. Only
   the newest night writes on it: re-running an older night's failed jobs leaves the issue as it is. Read that issue,
   or the last nightly run's summary, before starting a release.
+- **The core on `next` loads every pack on `next`.** [`next-loads.yml`](../.github/workflows/next-loads.yml) checks
+  it after each release, from npm alone, and names each pack the core refuses. Anyone on `next` hits such a failure,
+  so release the fix to `next` before promoting either side.
 - **Exploratory testing of what changed.** The manual hour now goes to exploratory testing of what this release
   changed. `rerail update --channel next` installs its core, then updates your installed packs to their newest
   versions on `next`, so the packs under test are the release's too. Once it is promoted, the dashboard offers the

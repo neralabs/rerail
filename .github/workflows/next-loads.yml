@@ -1,0 +1,70 @@
+name: Next loads its packs
+
+# Whether the core on npm's `next` loads every pack on `next`: scripts/release/candidates/next-loads.mjs says how and
+# what a failure means. It runs after each core release (release.yml) and pack release (release-packs.yml), daily, by
+# hand (`gh workflow run next-loads.yml --ref main`), and on a pull request that changes it.
+#
+# The core it installs is code this repository did not build in the run, so the job has a read-only token and no
+# secret, as release-packs.yml's cores job does.
+
+on:
+  workflow_run:
+    workflows: [Release, Release packs]
+    types: [completed]
+  schedule:
+    - cron: "41 6 * * *"
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/next-loads.yml
+      - scripts/release/candidates/next-loads.mjs
+
+permissions:
+  contents: read
+
+# Only npm's state at the time matters, so a newer run makes one in progress pointless.
+concurrency:
+  group: next-loads-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  load:
+    name: The core on next loads every pack on next
+    # Forks that turn scheduled workflows on skip it.
+    if: github.repository_owner == 'neralabs'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Set up Node.js v24
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+
+      # The version `next` points at, from the dist-tags endpoint, which sees a publish at once, installed exactly, so
+      # the run names the core it checked even if `next` moves. npm may not serve a version published minutes ago, so
+      # the install is tried for up to five minutes. Install scripts stay on: core's postinstall places its native
+      # engine.
+      - name: Install the core on next
+        run: |
+          version="$(node --input-type=module -e 'import { readNextTag } from "./scripts/release/dist-tags.mjs"; console.log((await readNextTag("@neralabs/rerail")) ?? "")')"
+          if [ -z "$version" ]; then
+            echo "::error::@neralabs/rerail has no next dist-tag"
+            exit 1
+          fi
+          for attempt in 1 2 3 4 5 6 7 8 9 10; do
+            npm install --global "@neralabs/rerail@${version}" && break
+            if [ "$attempt" = 10 ]; then exit 1; fi
+            sleep 30
+          done
+          rerail --version
+
+      - name: Load every pack on next
+        env:
+          RERAIL_HOME: ${{ runner.temp }}/rerail-home
+        run: node scripts/release/candidates/next-loads.mjs
