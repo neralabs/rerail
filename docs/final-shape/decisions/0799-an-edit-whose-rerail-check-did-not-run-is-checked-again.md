@@ -1,0 +1,71 @@
+# 0799. An edit whose `.rerail` check did not run is checked again without another write, each finding steers once at its own revision, and file-local workers scale with the cores
+
+Status: built. Revises 0781 §2 (a check whose turn did not come is checked again rather than left to the file's next
+write) and 0795 §3 (the file-local pool's size, and checks waiting for it run together). Keeps 0781 §5 and 0796 §1–2: a
+run past its budget is final, and a wait or a kill is a coverage gap. Builds on 0729 (a check is waited for within the
+boundary's wait).
+
+## Intro
+
+With eight agent sessions editing at once on an 8-core machine, seeded findings never reached the agent in three ways:
+
+1. **A check that did not run was dropped.** A file-local check that waited past its 60 s queue deadline, a worker
+   that failed, a cross-file check whose turn did not come, and a run after edits that waited or failed each kept at
+   most the edit's preimage. Only the session's next write of the file checked it again, so an agent that did not
+   write the file again never heard the finding.
+2. **A steer lost before delivery lost its lines.** Each lane forgot an edit's base before its steer went out. When a
+   newer write dropped that steer before the agent read it, or the runtime discarded it as it arrived, the next check
+   measured from the newer preimage and reported nothing for the older lines. One lane's drop was also read by every
+   other lane, which then repeated findings they had delivered.
+3. **Two workers queued every session.** The pool started a quarter of the cores, two on eight, so eight sessions'
+   checks waited seconds for a worker and, under load, past their deadline.
+
+## Decision
+
+1. **One record per lane and owner of what is still owed** (`OwedEdits`, `rr-edit-runs.ts`): each file's newest
+   revision, the oldest preimage whose lines no check reported, and the retries pending. The resident checks and the
+   runs after edits share the session's record; the file-local checks keep their own; a repository's change has its
+   own. A check that waited or failed asks again at once without another write; one that fails again waits for the
+   agent's turn end. Each retry runs only files still at their newest revision and still holding the edit's text. A
+   file-local edit keeps its place in the queue past its deadline: its audit ends then, its caller goes on, and its
+   check is rebuilt with the rules of its turn; a newer write of the same files takes its place.
+2. **A budget kill is final in every lane**, as 0781 §5 and 0796 say: the check or run killed at its deadline or memory
+   ends `completed` with each rule's `budget-exceeded` gap and is not run again. A wait ends the same way and is
+   retried; a failure that is no gap ends `failed` and is retried.
+3. **A finding steers once, at its own revision.** A steered file's base stays owed until the runtime queues its steer,
+   and the file's next write takes it back when the runtime says that lane's steer was dropped before it reached the
+   agent (`wasUndelivered`, per lane: `rr-local`, `rr-checkout`, `native`). A multi-file steer one of whose files a
+   newer write revised keeps the other files' findings. The file-local checks and the runs after edits send one steer
+   per revision, so a newer write of one file never marks another file's older findings stale.
+4. **The pool scales with the cores** (`localWorkerCount`, `RrLocalPool`): up to one worker per core, at most 8,
+   started as checks ask; workers past two close once 60 s pass with no check ending, since a worker's cold start
+   compiles the pack's programs again. Checks of one checkout and rule set waiting for a worker run together in one
+   run, each told only the findings in its own files.
+5. **A turn's end waits only for a file-local check a worker took at once.** A check queued behind busy workers steers
+   at the agent's next event after it ends rather than holding the end of the turn: a change to when Rerail steers.
+
+Rejected: running a killed check or run again at the same budget (0781 rejected the longer deadline for the same
+reason: a run after edits reads the checkout cold and holds the pool's one turn for its 5 minutes); retrying a failure
+on a timer with a count of tries (the turn end is the fact that a retry can wait for); one owner object per checkout
+session across lanes with timed backoff, which ended waits and kills `failed`, against 0781 §5; half the cores as
+burst workers (one 8-session harness kept a queue wait p95 of 6 to 7 s at four workers; another measured 5.4 s at six
+and none at eight).
+
+## Checked
+
+- `rr-local-checks.test.ts`: an edit that outwaited the worker is checked at its place in the queue and steers before
+  later work, its first audit a completed gap; a failed worker is checked again, a killed one is not; a worker start
+  failure at the retry waits for the turn end; the newest write takes an expired edit's place; only current, as-written
+  files run; a dropped steer's line is reported at the next write.
+- `rr-edit-checks.test.ts`: a cross-file check whose turn did not come steers its oldest lines without another write,
+  and at a newer write; a dropped steer's line is reported at the next check.
+- `rr-edit-runs.test.ts`: a run killed past its deadline is a gap and runs no more after the turn end; a run that waited
+  or failed is checked again; a line whose steer was dropped or discarded is reported at the next write, one that was
+  queued is not; files of different revisions steer one steer each.
+- `rr-local-pool.test.ts`, `rr-budgets.test.ts`, `rr-checkout-runs.test.ts`: waiting checks of one checkout and rule
+  set run together, each told its own findings; surplus workers close after an idle minute; the worker count; a turn's
+  end does not wait for a queued file-local check.
+- `finding-delivery.test.ts`, `ai-output-redelivery.test.ts`: drops kept per lane; a multi-file steer trimmed, not
+  dropped; a discarded native steer's base reported again.
+- `integration/rerail-pack-rules.test.ts`: a session and a run killed past their deadline are their rules' coverage
+  gaps, unchanged.

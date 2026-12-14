@@ -30,6 +30,8 @@ export interface SteerRequest {
   readonly sourceOf: SteerSourceOf;
   /** Whether the findings are of the session's generated edits (`SteerMetadata.generatedEdit`). */
   readonly generatedEdit: boolean;
+  /** Check lane that produced this steer, used to isolate per-lane dropped-steer queries. */
+  readonly lane?: string;
 }
 
 /**
@@ -55,21 +57,51 @@ function secretPaths(target: SteerTarget, violations: readonly CodeRuleViolation
     path !== undefined && steers(mode) && boundary.sensitive(path) ? [target.presentPath(path)] : []));
 }
 
-/** Sends `request`'s steering findings to the session as one background steer; nothing when none steers. */
-export async function deliverSteer(target: SteerTarget, request: SteerRequest): Promise<void> {
+/** Whether `lane`'s steer of `path` (relative to the checkout) at `revision` or later was dropped before it reached the agent. */
+export function steerDropped(target: SteerTarget, path: string, revision: number, lane: string): boolean {
+  const presented = target.presentPath(path);
+  return target.delivery.wasUndelivered?.(target.sessionId, presented, revision, lane) ?? target.delivery.undelivered?.(target.sessionId, presented) ?? false;
+}
+
+/**
+ * Steers `violations` of the steering `files` as one steer per revision, oldest first, so a file is never tagged with
+ * another file's newer revision; resolves the files whose steer the runtime queued. A steer that fails is logged.
+ */
+export async function steerByRevision(
+  target: SteerTarget, files: readonly { edit: { path: string }; revision: number }[], violations: readonly CodeRuleViolation[],
+  request: Pick<SteerRequest, "sourceOf" | "lane">,
+): Promise<Set<string>> {
+  const queued = new Set<string>();
+  for (const [revision, group] of [...Map.groupBy(files, file => file.revision)].sort(([a], [b]) => a - b)) {
+    const paths = new Set(group.map(file => file.edit.path));
+    const own = violations.filter(violation => violation.path !== undefined && paths.has(violation.path));
+    const sent = await deliverSteer(target, { ...request, revision, sourceScope: [...paths], violations: own, trigger: { kind: "edit" }, generatedEdit: true })
+      .catch((error: unknown) => {
+        process.stderr.write(`rerail: a .rerail steer was not delivered: ${error instanceof Error ? error.message : String(error)}\n`);
+        return "failed" as const;
+      });
+    if (sent === "queued") for (const path of paths) queued.add(path);
+  }
+  return queued;
+}
+
+/** Sends `request`'s steering findings to the session as one background steer; returns whether it queued, was discarded, or had no steering findings. */
+export async function deliverSteer(target: SteerTarget, request: SteerRequest): Promise<"queued" | "discarded" | "none"> {
   const steerable = request.violations
     .filter(violation => steers(violation.mode))
     .map(violation => (violation.path === undefined ? violation : { ...violation, path: target.presentPath(violation.path) }));
-  if (steerable.length === 0) return;
+  if (steerable.length === 0) return "none";
   const scope = request.sourceScope.map(path => target.presentPath(path)).sort(compareDeterministicStrings);
   const secret = secretPaths(target, request.violations);
   const steer = buildSteer(steerable, request.trigger, request.sourceOf, path => secret.has(path) || sensitiveByName(path), target.steerShell);
-  await target.delivery.requestSteer(target.sessionId, "steer", steer.content, {
+  const outcome = await target.delivery.requestSteer(target.sessionId, "steer", steer.content, {
     revision: request.revision,
     scope,
     ruleIds: steer.ruleIds,
     rules: steer.rules,
     background: true,
+    ...(request.lane === undefined ? {} : { lane: request.lane }),
     ...(request.generatedEdit ? { generatedEdit: { violations: steerable, sourceOf: request.sourceOf } } : {}),
   });
+  return outcome === "discarded" ? "discarded" : "queued";
 }

@@ -180,6 +180,26 @@ describe("RrLocalPool", () => {
     }
   });
 
+  it("drops an expired edit's kept turn at pool shutdown without checking it", async () => {
+    vi.useFakeTimers();
+    const held = Promise.withResolvers<RrRunOutcome>();
+    const pool = new RrLocalPool(() => makeWorker(() => held.promise).session, new PoolMemory(), () => 1, () => 1_000);
+    const request = { root: "/repo", policies: ["/a.rerail"], options: {}, inputFiles: ["a.ts"] };
+    const busy = pool.run(request);
+    const owner = {};
+    const retry = vi.fn();
+    const leave = vi.fn();
+    const edits = [pool.run(request, () => ({ owner, expired: () => ({ run: retry, leave }) }))];
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(pool.queued).toBe(1);
+    await pool.closeAll();
+    held.resolve(OK);
+    await Promise.all([busy, ...edits]);
+    expect(pool.queued).toBe(0);
+    expect(retry).not.toHaveBeenCalled();
+    expect(leave).toHaveBeenCalledTimes(1);
+  });
+
   it("stops warming a closed checkout while the other holder finishes warming", async () => {
     const first = Promise.withResolvers<RrRunOutcome>();
     const roots: string[] = [];
@@ -239,5 +259,53 @@ describe("RrLocalPool", () => {
       await pool.release();
     }
     expect(pool.measuredWallMs(["/a.rerail"], {})).toBeUndefined();
+  });
+
+  it("runs the checks of one checkout and rule set that wait for a worker together, each told only its own files' findings", async () => {
+    const held = Promise.withResolvers<RrRunOutcome>();
+    const found = (paths: readonly string[] | undefined): RrRunOutcome => ({ ...OK, findings: (paths ?? []).map(path => ({
+      policy: "no-assert", clause: "Assert", code: "B101", message: "avoid assert", path: path.replaceAll("\\", "/"), line: 1, tag: null, parameters: {},
+      span: { startByte: 0, endByte: 8, startLine: 0, startColumn: 0, endLine: 0, endColumn: 8 }, fix: null,
+    })) });
+    const worker = makeWorker(async (_root, _policies, inputFiles) => inputFiles?.[0] === "busy.py" ? await held.promise : found(inputFiles));
+    const pool = new RrLocalPool(() => worker.session, new PoolMemory(), () => 1, () => 5_000);
+    const request = { root: "/repo-a", policies: ["/a.rerail"], options: {} };
+    try {
+      const checks = [
+        pool.run({ ...request, inputFiles: ["busy.py"] }),
+        pool.run({ ...request, inputFiles: ["a.py"] }),
+        pool.run({ ...request, inputFiles: ["app\\b.py"] }),
+        pool.run({ ...request, root: "/repo-b", inputFiles: ["c.py"] }),
+      ];
+      held.resolve(OK);
+      const outcomes = await Promise.all(checks);
+      expect(worker.calls.map(call => [call.root, call.inputFiles])).toEqual([["/repo-a", ["busy.py"]], ["/repo-a", ["a.py", "app\\b.py"]], ["/repo-b", ["c.py"]]]);
+      expect(outcomes.map(outcome => outcome.status === "completed" ? outcome.findings.map(finding => finding.path) : outcome.status))
+        .toEqual([[], ["a.py"], ["app/b.py"], ["c.py"]]);
+    } finally {
+      await pool.closeAll();
+    }
+  });
+
+  it("closes the workers past two a minute after the last check ended", async () => {
+    vi.useFakeTimers();
+    const held = Promise.withResolvers<RrRunOutcome>();
+    const workers: FakeWorker[] = [];
+    const pool = new RrLocalPool(() => {
+      workers.push(makeWorker(() => held.promise));
+      return workers.at(-1)!.session;
+    }, new PoolMemory(), () => 3, () => 5_000);
+    try {
+      const checks = ["a.py", "b.py", "c.py"].map(path => pool.run({ root: `/${path}`, policies: ["/a.rerail"], options: {}, inputFiles: [path] }));
+      held.resolve(OK);
+      await Promise.all(checks);
+      await vi.advanceTimersByTimeAsync(59_999);
+      expect(pool.workerCount).toBe(3);
+      await vi.advanceTimersByTimeAsync(1);
+      expect([pool.workerCount, workers.filter(worker => worker.closed).length]).toEqual([2, 1]);
+    } finally {
+      await pool.closeAll();
+      vi.useRealTimers();
+    }
   });
 });
