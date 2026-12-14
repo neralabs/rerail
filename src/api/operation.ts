@@ -64,6 +64,16 @@ export interface RerailApiStores {
    * `spelling`, the folder as a Windows host spelt it, also what Rerail 0.1.4 saved under it.
    */
   repositoryState(workspace: string, spelling?: string): RepositoryStartState;
+  /**
+   * Caches passive hook-path `/api/presentation` answers (`sessionId` omitted, non-agent caller)
+   * across unrelated `events`/`audits` commits while invalidating on `repositories`, `checkouts`,
+   * `presentation_preferences`, or workspace/checkout filesystem changes.
+   */
+  cachedPresentation?<T extends { readonly scope?: { readonly checkoutPath: string | null } | null | undefined }>(
+    repository: string,
+    host: string,
+    compute: () => T,
+  ): T;
   /** `http://host:port` of the dashboard. */
   dashboardOrigin(): string;
   health(): z.infer<typeof presentationDaemonSchema>;

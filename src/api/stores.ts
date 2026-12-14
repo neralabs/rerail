@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { existsSync, lstatSync } from "node:fs";
 import { join } from "node:path";
 import type { z } from "zod";
 import { installedPacksPrefix, loadRuleCatalog } from "../engine/catalog/rule-catalog.js";
@@ -38,6 +38,26 @@ export interface DatabaseApiStoresOptions {
   readonly changeFeed?: ChangeFeedOptions | undefined;
 }
 
+const MAX_PRESENTATION_CACHE = 64;
+
+function lstatStamp(path: string): string {
+  try {
+    const info = lstatSync(path);
+    return `${info.mtimeMs}:${info.size}:${info.ino}`;
+  } catch {
+    return "-";
+  }
+}
+
+interface CachedPresentationEntry {
+  readonly state: string;
+  readonly repoStamp: string;
+  readonly checkoutPath: string | null;
+  readonly checkoutStamp: string;
+  readonly gitStamp: string;
+  readonly value: unknown;
+}
+
 /**
  * Every API store over the one Rerail database, unscoped: an operation names its repository. Writable handles open
  * on first use, so a daemon with no sessions yet does not create the database until asked to.
@@ -53,6 +73,9 @@ export class DatabaseApiStores implements RerailApiStores {
   #database: RerailDatabase | undefined;
   /** {@link dataVersion}'s statement on its own connection (`#versionReader`), once asked for. */
   #dataVersion: { get(): number | undefined } | undefined;
+  #presentationStateStmt: { get(): string | undefined } | undefined;
+  #lastPresentationState: { dbVersion: string; state: string } | undefined;
+  readonly #presentationCache = new Map<string, CachedPresentationEntry>();
   #versionReader: RerailDatabase | undefined;
   #startStates: ((workspace: string, spelling?: string) => RepositoryStartState) | undefined;
   #checkouts: ((workspace: string) => CheckoutContext | undefined) | undefined;
@@ -216,6 +239,53 @@ export class DatabaseApiStores implements RerailApiStores {
     if (!existsSync(this.#path)) return workspaceStartState(workspace, this.#path);
     this.#startStates ??= startStateReader(this.database());
     return this.#startStates(workspace, spelling);
+  }
+
+  #presentationState(): string {
+    const dbVersion = this.dataVersion();
+    if (this.#lastPresentationState?.dbVersion === dbVersion) return this.#lastPresentationState.state;
+    this.#presentationStateStmt ??= this.#versionConnection().$client
+      .prepare<[], string>(
+        "SELECT (SELECT json_group_array(json_array(repository_key, started, configured_at)) FROM repositories) || '|' || "
+          + "(SELECT json_group_array(json_array(checkout_path, repository_key, clone_id, started, accepted)) FROM checkouts) || '|' || "
+          + "(SELECT json_group_array(json_array(repository, host, presence)) FROM presentation_preferences)",
+      )
+      .pluck() as { get(): string | undefined };
+    const state = this.#presentationStateStmt.get() ?? "";
+    this.#lastPresentationState = { dbVersion, state };
+    return state;
+  }
+
+  cachedPresentation<T extends { readonly scope?: { readonly checkoutPath: string | null } | null | undefined }>(
+    repository: string,
+    host: string,
+    compute: () => T,
+  ): T {
+    if (!existsSync(this.#path)) return compute();
+    const state = this.#presentationState();
+    const key = `${repository}\0${host}`;
+    const repoStamp = lstatStamp(repository);
+    const cached = this.#presentationCache.get(key);
+    if (cached !== undefined && cached.state === state && cached.repoStamp === repoStamp) {
+      const checkoutOk = cached.checkoutPath === null
+        || (lstatStamp(cached.checkoutPath) === cached.checkoutStamp && lstatStamp(join(cached.checkoutPath, ".git")) === cached.gitStamp);
+      if (checkoutOk) return cached.value as T;
+    }
+    const value = compute();
+    const checkoutPath = value.scope?.checkoutPath ?? null;
+    if (this.#presentationCache.size >= MAX_PRESENTATION_CACHE && !this.#presentationCache.has(key)) {
+      const oldest = this.#presentationCache.keys().next().value;
+      if (oldest !== undefined) this.#presentationCache.delete(oldest);
+    }
+    this.#presentationCache.set(key, {
+      state: this.#presentationState(),
+      repoStamp,
+      checkoutPath,
+      checkoutStamp: checkoutPath === null ? "" : lstatStamp(checkoutPath),
+      gitStamp: checkoutPath === null ? "" : lstatStamp(join(checkoutPath, ".git")),
+      value,
+    });
+    return value;
   }
 
   close(): void {

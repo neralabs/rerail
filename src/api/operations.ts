@@ -741,13 +741,22 @@ export const operations: readonly Operation[] = [
           else repository = cwd;
         } catch { session = null; }
       }
-      const presence = stores.preferences().effective(repository, input.host);
-      const repositoryState = stores.repositoryState(repository);
-      const checkout = stores.checkouts()(repository);
-      const scope = checkout === undefined ? null : { repositoryKey: checkout.repositoryKey, checkoutPath: checkout.checkoutPath };
-      // A checkout a coding agent's session recorded by its remote alone reads as not set up; its note says why.
-      const unaccepted = checkout !== undefined && repositoryState === "not-set-up" && checkoutAcceptance(stores.database(), checkout) === "unaccepted" ? { accepted: false as const } : {};
-      if (input.sessionId === undefined) return { presence, repositoryState, scope, ...unaccepted };
+      const computePassive = () => {
+        const presence = stores.preferences().effective(repository, input.host);
+        const repositoryState = stores.repositoryState(repository);
+        const checkout = stores.checkouts()(repository);
+        const scope = checkout === undefined ? null : { repositoryKey: checkout.repositoryKey, checkoutPath: checkout.checkoutPath };
+        // A checkout a coding agent's session recorded by its remote alone reads as not set up; its note says why.
+        const unaccepted = checkout !== undefined && repositoryState === "not-set-up" && checkoutAcceptance(stores.database(), checkout) === "unaccepted" ? { accepted: false as const } : {};
+        return { presence, repositoryState, scope, ...unaccepted };
+      };
+      if (input.sessionId === undefined) {
+        if (caller.kind !== "agent" && input.spelling === undefined && stores.cachedPresentation !== undefined) {
+          return stores.cachedPresentation(repository, input.host, computePassive);
+        }
+        return computePassive();
+      }
+      const { presence, repositoryState, scope, ...unaccepted } = computePassive();
       const daemon = presentationDaemonSchema.parse(stores.health());
       if (presence === "silent" && !input.onDemand) return { presence, repositoryState, scope, ...unaccepted, context: { daemon, session: null } };
       const hookFailures = hookFailuresSinceRecorded(stores, input.sessionId);

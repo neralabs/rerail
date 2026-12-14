@@ -1,9 +1,26 @@
 import { isAbsolute } from "node:path";
-import { and, asc, desc, eq, inArray } from "drizzle-orm";
+import type Database from "better-sqlite3";
+import { and, asc, eq } from "drizzle-orm";
 import type { RerailHost } from "../engine/adapter-contract.js";
 import { LazyReadonlyRerailDatabase, openRerailDatabase, type RerailDatabase } from "../engine/storage/database.js";
 import { presentationPreferences, type PresentationPreference, type PresentationPresence } from "../engine/storage/schema.js";
 import { physicalPath } from "../engine/catalog/checkout-control.js";
+
+const effectiveStatements = new WeakMap<Database.Database, Database.Statement<[string, string, string, string], PresentationPresence>>();
+
+function effectiveStatement(database: RerailDatabase): Database.Statement<[string, string, string, string], PresentationPresence> {
+  const client = database.$client;
+  let cached = effectiveStatements.get(client);
+  if (cached === undefined) {
+    cached = client
+      .prepare<[string, string, string, string], PresentationPresence>(
+        "SELECT presence FROM presentation_preferences WHERE repository IN (?, '') AND host IN (?, '') ORDER BY (repository = ?) DESC, (host = ?) DESC LIMIT 1",
+      )
+      .pluck() as Database.Statement<[string, string, string, string], PresentationPresence>;
+    effectiveStatements.set(client, cached);
+  }
+  return cached;
+}
 
 /** Match project path identity even through symlinks or not-yet-created descendants. */
 function repositoryKey(repository: string): string {
@@ -49,10 +66,9 @@ export class SqlitePresentationPreferenceStore {
 
   effective(repository: string, host: RerailHost): PresentationPresence {
     const key = repositoryKey(repository);
-    return this.#reader.open()?.select({ presence: presentationPreferences.presence }).from(presentationPreferences)
-      .where(and(inArray(presentationPreferences.repository, [key, ""]), inArray(presentationPreferences.host, [host, ""])))
-      .orderBy(desc(eq(presentationPreferences.repository, key)), desc(eq(presentationPreferences.host, host)))
-      .limit(1).get()?.presence ?? "compact";
+    const reader = this.#reader.open();
+    if (reader === undefined) return "compact";
+    return effectiveStatement(reader).get(key, host, key, host) ?? "compact";
   }
 
   close(): void {

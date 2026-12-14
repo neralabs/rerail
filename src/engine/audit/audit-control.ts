@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { lstatSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import type Database from "better-sqlite3";
 import { and, asc, eq, getTableColumns, getTableName, inArray, isNull, like, sql } from "drizzle-orm";
 import type { SQLiteColumn } from "drizzle-orm/sqlite-core";
 import { z } from "zod/v4";
@@ -253,11 +254,39 @@ function processIsLive(processId: number): boolean {
   return processId === process.pid || processState(processId) !== "gone";
 }
 /** The session's owner row as `database` reads it, unchanged. */
+interface AuditControlHotStatements {
+  readonly dataVersion: Database.Statement<[], number>;
+  readonly settingsByRoot: Database.Statement<[string], SettingsRow>;
+  readonly hasQueued: Database.Statement<[string], number>;
+  readonly ownerBySession: Database.Statement<[string], { delivery: "background" | "next-event"; active: number; processId: number; token: string }>;
+}
+
+const auditControlHotStatements = new WeakMap<Database.Database, AuditControlHotStatements>();
+
+function hotControlStatements(database: RerailDatabase): AuditControlHotStatements {
+  const client = database.$client;
+  let cached = auditControlHotStatements.get(client);
+  if (cached === undefined) {
+    cached = {
+      dataVersion: client.prepare<[], number>("PRAGMA data_version").pluck() as Database.Statement<[], number>,
+      settingsByRoot: client.prepare<[string], SettingsRow>(
+        "SELECT workspace_root AS workspaceRoot, settings_json AS settings, updated_at AS updatedAt FROM audit_settings WHERE workspace_root = ?",
+      ),
+      hasQueued: client
+        .prepare<[string], number>("SELECT 1 FROM audit_requests WHERE session_id = ? AND status = 'queued' LIMIT 1")
+        .pluck() as Database.Statement<[string], number>,
+      ownerBySession: client.prepare<[string], { delivery: "background" | "next-event"; active: number; processId: number; token: string }>(
+        "SELECT delivery, active, process_id AS processId, token FROM policy_session_owners WHERE session_id = ?",
+      ),
+    };
+    auditControlHotStatements.set(client, cached);
+  }
+  return cached;
+}
+
 function ownerRow(database: RerailDatabase, sessionId: string) {
-  return database.select({
-    delivery: policySessionOwners.delivery, active: policySessionOwners.active,
-    processId: policySessionOwners.processId, token: policySessionOwners.token,
-  }).from(policySessionOwners).where(eq(policySessionOwners.sessionId, sessionId)).get();
+  const row = hotControlStatements(database).ownerBySession.get(sessionId);
+  return row === undefined ? undefined : { ...row, active: Boolean(row.active) };
 }
 function alreadyOwned(sessionId: string): Error {
   return new Error(`Rerail session ${sessionId} is already owned by a live runtime`);
@@ -356,7 +385,7 @@ export class SqliteAuditControlStore {
    * database, and stays put otherwise, so a poller can tell that nothing it reads here changed without reading it.
    */
   dataVersion(): number {
-    return z.number().int().parse(this.#database.$client.pragma("data_version", { simple: true }));
+    return hotControlStatements(this.#database).dataVersion.get()!;
   }
 
   /**
@@ -389,8 +418,18 @@ export class SqliteAuditControlStore {
    * Rerail recorded it in, which ties a row Rerail 0.1.4 saved under that spelling to the folder as its row would
    * ({@link #savedHere}), so the read needs no session row.
    */
+  readonly #canonicalWorkspaces = new Map<string, string>();
+
+  #canonicalWorkspace(workspaceRoot: string): string {
+    const known = this.#canonicalWorkspaces.get(workspaceRoot);
+    if (known !== undefined) return known;
+    const resolved = canonicalWorkspace(workspaceRoot);
+    this.#canonicalWorkspaces.set(workspaceRoot, resolved);
+    return resolved;
+  }
+
   getWorkspaceSettings(workspaceRoot: string, repositoryId: string | null = null): AuditSettings | undefined {
-    return this.#settings(canonicalWorkspace(workspaceRoot), { cwd: workspaceRoot, repositoryId })?.settings;
+    return this.#settings(this.#canonicalWorkspace(workspaceRoot), { cwd: workspaceRoot, repositoryId })?.settings;
   }
 
   /**
@@ -419,7 +458,7 @@ export class SqliteAuditControlStore {
    */
   #settingsRow(workspaceRoot: string, spelt: SpeltFolder, database = this.#database): SettingsRow | undefined {
     const earlier = this.#earlierKey(workspaceRoot, spelt.cwd);
-    if (earlier === workspaceRoot) return database.select(SETTINGS_COLUMNS).from(auditSettings).where(eq(auditSettings.workspaceRoot, workspaceRoot)).get();
+    if (earlier === workspaceRoot) return hotControlStatements(database).settingsByRoot.get(workspaceRoot);
     const rows = this.#underEither(database).all({ stored: workspaceRoot, earlier });
     return rows.find(row => row.workspaceRoot === workspaceRoot) ?? rows.find(row => this.#savedHere(row, spelt));
   }
@@ -839,6 +878,7 @@ export class SqliteAuditControlStore {
   }
   /** Atomically claims one queued request for the owning live runtime. */
   claim(sessionId: string, claim: PolicyOwnerClaim): AuditRequest | undefined {
+    if (hotControlStatements(this.#database).hasQueued.get(sessionId) === undefined) return undefined;
     return this.#transactionApart(() => {
       const owner = this.#owner(sessionId);
       if (owner?.active !== true || owner.token !== claim.token || owner.processId !== process.pid) return undefined;

@@ -3,6 +3,7 @@ import { readdirSync, readFileSync, rmSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { deserialize, serialize } from "node:v8";
+import type Database from "better-sqlite3";
 import { and, asc, count, desc, eq, gt, gte, inArray, isNull, lt, ne, or, sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 import type { AdapterSession, AgentRef, RerailHost } from "../engine/adapter-contract.js";
@@ -1048,12 +1049,23 @@ export class SqliteSessionStore {
     // a reset. The write reads again, since a coverage still waiting for the lock may be the latest.
     const payloadJson = stableJsonText(coverage);
     const unchanged = (database: RerailDatabase): boolean => latestCoverage(database, session.sessionId) === payloadJson;
-    const row = eventRow({ sessionId: session.sessionId, kind: "rule-coverage", payload: coverage });
-    const restore = this.#sessionRestore(session);
-    const write = this.#eventWrite([row], restore);
-    this.#records.writeUnless(() => unchanged(this.#database), database => {
-      if (!unchanged(database)) write(database);
-    }, rowBytes(row));
+    // Fast-path when unchanged and no writes wait in memory: skip eventRow/UUID/v8.serialize allocation.
+    let preparedWrite: { write: RecordWrite; bytes: number } | undefined;
+    const ensureWrite = (): { write: RecordWrite; bytes: number } => {
+      if (preparedWrite === undefined) {
+        const row = eventRow({ sessionId: session.sessionId, kind: "rule-coverage", payload: coverage });
+        const restore = this.#sessionRestore(session);
+        preparedWrite = { write: this.#eventWrite([row], restore), bytes: rowBytes(row) };
+      }
+      return preparedWrite;
+    };
+    this.#records.writeUnless(
+      () => unchanged(this.#database),
+      database => {
+        if (!unchanged(database)) ensureWrite().write(database);
+      },
+      (payloadJson?.length ?? 64) * 2,
+    );
   }
 
   append(event: SessionEvent, session?: AdapterSession, attribution?: SessionAttribution): string {
@@ -1257,11 +1269,33 @@ function holdsEvent(database: RerailDatabase, sessionId: string, eventId: string
     .where(and(eq(events.sessionId, sessionId), eq(events.eventId, eventId))).get() !== undefined;
 }
 
+interface SessionEventHotStatements {
+  readonly latestCoverage: Database.Statement<[string], string>;
+  readonly insertEvent: Database.Statement<[string, string, string, number, string, Buffer]>;
+}
+
+const sessionEventHotStatements = new WeakMap<Database.Database, SessionEventHotStatements>();
+
+function hotSessionStatements(database: RerailDatabase): SessionEventHotStatements {
+  const client = database.$client;
+  let cached = sessionEventHotStatements.get(client);
+  if (cached === undefined) {
+    cached = {
+      latestCoverage: client
+        .prepare<[string], string>("SELECT payload_json FROM events WHERE session_id = ? AND kind = 'rule-coverage' ORDER BY sequence DESC LIMIT 1")
+        .pluck() as Database.Statement<[string], string>,
+      insertEvent: client.prepare<[string, string, string, number, string, Buffer]>(
+        "INSERT OR IGNORE INTO events (session_id, event_id, kind, observed_at, payload_json, payload_v8) VALUES (?, ?, ?, ?, ?, ?)",
+      ),
+    };
+    sessionEventHotStatements.set(client, cached);
+  }
+  return cached;
+}
+
 /** The payload of the session's latest rule coverage event, as stored. */
 function latestCoverage(database: RerailDatabase, sessionId: string): string | undefined {
-  return database.select({ payloadJson: events.payloadJson }).from(events)
-    .where(and(eq(events.sessionId, sessionId), eq(events.kind, "rule-coverage")))
-    .orderBy(desc(events.sequence)).limit(1).get()?.payloadJson;
+  return hotSessionStatements(database).latestCoverage.get(sessionId);
 }
 
 function rowBytes(row: EventRow): number {
@@ -1274,14 +1308,15 @@ function rowBytes(row: EventRow): number {
  * it. The events before the reset are gone by design; these are not.
  */
 function insertEvent(database: RerailDatabase, row: EventRow, restore: typeof sessions.$inferInsert | undefined): boolean {
+  const insert = hotSessionStatements(database).insertEvent;
   try {
-    database.insert(events).values(row).onConflictDoNothing().run();
+    insert.run(row.sessionId, row.eventId, row.kind, row.observedAt, row.payloadJson, row.payloadV8);
     return false;
   } catch (error) {
     if (restore === undefined || !isForeignKeyFailure(error)) throw error;
     const checkoutPath = restore.checkoutPath ?? resolveSessionCheckoutPath(database, restore.cwd);
     database.insert(sessions).values({ ...restore, checkoutPath }).onConflictDoNothing().run();
-    database.insert(events).values(row).onConflictDoNothing().run();
+    insert.run(row.sessionId, row.eventId, row.kind, row.observedAt, row.payloadJson, row.payloadV8);
     return true;
   }
 }
