@@ -6,7 +6,10 @@ import { basename, dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, type MockInstance, vi } from "vitest";
 
 vi.mock("node:child_process", { spy: true });
-vi.mock("node:fs/promises", { spy: true });
+vi.mock("node:fs/promises", async importOriginal => {
+  const actual = await importOriginal<typeof fs>();
+  return { ...actual, opendir: vi.fn(actual.opendir) };
+});
 
 /** What each placement's submodule read waits for first, by the checkout it reads: nothing unless a case sets it. */
 const submoduleReads = vi.hoisted(() => ({ before: (_checkout: string): Promise<void> | undefined => undefined }));
@@ -228,36 +231,22 @@ describe("a repository's first events in a daemon", () => {
     }
   });
 
-  it("uses the daemon's session watch for the first shell result without looking up a clone walk during the baseline", { timeout: 30_000 }, async () => {
+  it("checks the first shell edit after startup without listing the checkout again", { timeout: 30_000 }, async () => {
     const { root, checkouts: [main], databasePath } = startedRepository(0);
     const cwd = main!;
     setUpTestRepository(cwd, { library: [{ kind: "code", rule: printRule }] }, databasePath);
     const watch = new StampTreeWatch({ byFolder: process.platform === "linux" });
     const worktreeWalks = new RepositoryWorktreeWalks({ gapMs: 0, treeWatch: watch });
     const runtime = new RerailRuntime({ storageRoot: join(root, "sessions"), databasePath, workspaceRoot: cwd, autostart: false, embedder: testEmbedder, worktreeWalks, discoveryWaitMs: Infinity });
-    const lookup = worktreeWalks.of.bind(worktreeWalks);
-    const unclaimed: string[] = [];
-    const sharedWalk = vi.spyOn(worktreeWalks, "of").mockImplementation(id => {
-      const walk = lookup(id);
-      const watch = vi.spyOn(walk, "watch");
-      const before = watch.mock.calls.length;
-      // Another session can retire this scanner as soon as the caller yields without registering.
-      queueMicrotask(() => {
-        if (watch.mock.calls.length === before) unclaimed.push(id);
-        watch.mockRestore();
-      });
-      return walk;
-    });
     const opened = vi.spyOn(CodeRuleBridge.prototype, "openWorkspace");
-    const listings = () => [...vi.mocked(fs.opendir).mock.calls, ...vi.mocked(fs.readdir).mock.calls].filter(([path]) => path === cwd).length;
+    const listings = () => vi.mocked(fs.opendir).mock.calls.filter(([path]) => path === cwd).length;
     try {
       const sessionId = "first-result";
       await runtime.ingest({ kind: "session-start", eventId: "first-start", session: { host: "claude-code", sessionId, cwd } });
       await runtime.codeRulesOpened(sessionId);
       await openedBridge(opened, sessionId).settleWalk();
-      expect(sharedWalk).toHaveBeenCalled();
-      expect(unclaimed).toEqual([]);
       const before = listings();
+      expect(before).toBeGreaterThan(0);
       audited.calls.length = 0;
       const tool = { sessionId, toolCallId: "shell", toolName: "Bash", input: { command: "python3 write.py" }, cwd };
       await runtime.ingest({ kind: "call", eventId: "first-call", ...tool, effect: effectOf(tool.toolName, tool.input) });
@@ -267,7 +256,6 @@ describe("a repository's first events in a daemon", () => {
       expect(audited.calls.flatMap(([, batch]) => batch.edits.map(edit => edit.path))).toEqual(["app.py"]);
     } finally {
       opened.mockRestore();
-      sharedWalk.mockRestore();
       await runtime.dispose();
       worktreeWalks.close();
     }

@@ -28,14 +28,6 @@ const looked = vi.hoisted(() => ({ on: false, paths: [] as string[], inFlight: 0
 const held = vi.hoisted(() => new Map<string, number>());
 vi.mock("node:fs/promises", async importOriginal => {
   const actual = await importOriginal<typeof FileSystem>();
-  // Count a listing once and pause only after its last entry, whether Node streams or returns the entries together.
-  const listingStarted = (folder: string) => {
-    listed.folders.push(folder);
-    if (listed.denied.has(folder)) throw Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" });
-    const after = listed.after.get(folder);
-    listed.after.delete(folder);
-    return after;
-  };
   return {
     ...actual,
     open: async (...args: Parameters<typeof actual.open>) => {
@@ -47,28 +39,17 @@ vi.mock("node:fs/promises", async importOriginal => {
       }
       return await actual.open(...args);
     },
-    readdir: async (...args: Parameters<typeof actual.readdir>) => {
-      const after = listingStarted(String(args[0]));
-      const entries = await actual.readdir(...args);
-      await after?.();
-      return entries;
-    },
     opendir: async (...args: Parameters<typeof actual.opendir>) => {
-      const after = listingStarted(String(args[0]));
+      const folder = String(args[0]);
+      listed.folders.push(folder);
+      if (listed.denied.has(folder)) throw Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" });
       const listing = await actual.opendir(...args);
+      const after = listed.after.get(folder);
       if (after === undefined) return listing;
+      listed.after.delete(folder);
+      // Pause the walk only after it has read the last entry, even for an empty folder.
       const iterate = listing[Symbol.asyncIterator].bind(listing);
-      const read = listing.read.bind(listing);
-      let drained: Promise<void> | undefined;
-      const atEnd = () => drained ??= after();
-      return Object.assign(listing, {
-        async *[Symbol.asyncIterator]() { yield* iterate(); await atEnd(); },
-        async read() {
-          const entry = await read();
-          if (entry === null) await atEnd();
-          return entry;
-        },
-      });
+      return Object.assign(listing, { async *[Symbol.asyncIterator]() { yield* iterate(); await after(); } });
     },
     lstat: async (...args: Parameters<typeof actual.lstat>) => {
       if (!looked.on) return await actual.lstat(...args);
@@ -254,6 +235,9 @@ describe("a shell command's result reads the session folder by its change notice
     const locked = join(root, "src", "pkg_0");
     await unlink(join(locked, "m.py"));
     const { bridge } = await opened(root, platformWatch(), "tool-free Stop");
+    // Stops that arrive together share one whole read. A Stop after the listing needs a fresh one.
+    await Promise.all([bridge.awaitWalks(), bridge.awaitWalks()]);
+    const together = listed.folders.filter(folder => folder === root).length;
     // An ignore file asks for one whole pass without losing watch coverage or making a tool call.
     await writeFile(join(root, ".gitignore"), "build/\n");
     const drained = Promise.withResolvers<void>();
@@ -272,6 +256,7 @@ describe("a shell command's result reads the session folder by its change notice
       expect(answer.failures).toEqual([{
         clauseId: "source-discovery", code: "source-incomplete", message: "src/pkg_0: EACCES: permission denied", stage: "scan",
       }]);
+      expect(together).toBe(1);
     } finally {
       release.resolve();
       await stopping;
