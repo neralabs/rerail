@@ -3,6 +3,7 @@ import { readdirSync, readFileSync, rmSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { deserialize, serialize } from "node:v8";
+import type Database from "better-sqlite3";
 import { and, asc, count, desc, eq, gt, gte, inArray, isNull, lt, ne, or, sql, type SQL } from "drizzle-orm";
 import * as z from "zod";
 import type { AdapterSession, AgentRef, RerailHost } from "../engine/adapter-contract.js";
@@ -1257,11 +1258,33 @@ function holdsEvent(database: RerailDatabase, sessionId: string, eventId: string
     .where(and(eq(events.sessionId, sessionId), eq(events.eventId, eventId))).get() !== undefined;
 }
 
+interface SessionHotStatements {
+  readonly latestCoverage: Database.Statement<[string], { payloadJson: string }>;
+  readonly insertEvent: Database.Statement<[string, string, string, number, string, Buffer | null]>;
+}
+
+const sessionHotStatements = new WeakMap<Database.Database, SessionHotStatements>();
+
+/** Lazily-prepared SQLite statements for hot session event inserts and coverage checks, cached per connection. */
+function hotStatements(database: RerailDatabase): SessionHotStatements {
+  const client = database.$client;
+  let cached = sessionHotStatements.get(client);
+  if (cached !== undefined) return cached;
+  cached = {
+    latestCoverage: client.prepare<[string], { payloadJson: string }>(
+      "SELECT payload_json AS payloadJson FROM events WHERE session_id = ? AND kind = 'rule-coverage' ORDER BY sequence DESC LIMIT 1",
+    ),
+    insertEvent: client.prepare<[string, string, string, number, string, Buffer | null]>(
+      "INSERT OR IGNORE INTO events (session_id, event_id, kind, observed_at, payload_json, payload_v8) VALUES (?, ?, ?, ?, ?, ?)",
+    ),
+  };
+  sessionHotStatements.set(client, cached);
+  return cached;
+}
+
 /** The payload of the session's latest rule coverage event, as stored. */
 function latestCoverage(database: RerailDatabase, sessionId: string): string | undefined {
-  return database.select({ payloadJson: events.payloadJson }).from(events)
-    .where(and(eq(events.sessionId, sessionId), eq(events.kind, "rule-coverage")))
-    .orderBy(desc(events.sequence)).limit(1).get()?.payloadJson;
+  return hotStatements(database).latestCoverage.get(sessionId)?.payloadJson;
 }
 
 function rowBytes(row: EventRow): number {
@@ -1274,14 +1297,15 @@ function rowBytes(row: EventRow): number {
  * it. The events before the reset are gone by design; these are not.
  */
 function insertEvent(database: RerailDatabase, row: EventRow, restore: typeof sessions.$inferInsert | undefined): boolean {
+  const insert = hotStatements(database).insertEvent;
   try {
-    database.insert(events).values(row).onConflictDoNothing().run();
+    insert.run(row.sessionId, row.eventId, row.kind, row.observedAt, row.payloadJson, row.payloadV8);
     return false;
   } catch (error) {
     if (restore === undefined || !isForeignKeyFailure(error)) throw error;
     const checkoutPath = restore.checkoutPath ?? resolveSessionCheckoutPath(database, restore.cwd);
     database.insert(sessions).values({ ...restore, checkoutPath }).onConflictDoNothing().run();
-    database.insert(events).values(row).onConflictDoNothing().run();
+    insert.run(row.sessionId, row.eventId, row.kind, row.observedAt, row.payloadJson, row.payloadV8);
     return true;
   }
 }

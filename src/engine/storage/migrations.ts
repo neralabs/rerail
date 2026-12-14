@@ -756,10 +756,13 @@ function withoutRowChecks(database: RerailDatabase, change: () => void): void {
 
 /** The steps of `migrations` an existing file has not recorded, in list order; every step for a file without the record. */
 export function pendingMigrations(database: RerailDatabase, migrations: readonly Migration[]): readonly Migration[] {
-  const recordsMigrations = database.all(sql`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'`).length > 0;
-  const applied = new Set(
-    recordsMigrations ? database.select({ id: schemaMigrations.id }).from(schemaMigrations).all().map(row => row.id) : [],
-  );
+  let rows: string[];
+  try {
+    rows = database.$client.prepare("SELECT id FROM schema_migrations").pluck().all() as string[];
+  } catch {
+    rows = [];
+  }
+  const applied = new Set(rows);
   return migrations.filter(migration => !applied.has(migration.id));
 }
 

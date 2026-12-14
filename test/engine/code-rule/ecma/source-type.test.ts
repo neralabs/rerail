@@ -1036,4 +1036,46 @@ describe("a Next app's server module graph (file.package.serverGraph)", () => {
       await close();
     }
   });
+
+  it("reuses PackageFactsReader across repeated edits while ancestor manifest/config files stay unchanged, and refreshes on change", async () => {
+    const root = await repository(false, {
+      "package.json": '{ "type": "commonjs" }\n',
+      "lib/plain.js": "module.exports = require('x');\n",
+    });
+    const rule = codeRuleSchema.parse({
+      format: "rerail.policy/v1", id: "package-facts:reuse", revision: 1, mode: "steer",
+      scope: { include: ["**/*.js"], exclude: [] },
+      clauses: [{
+        id: "require",
+        violation: { code: "REQUIRE", anchor: "witness.span", message: "require" },
+        forbid: { ast: { language: "typescript", languageOptions: {}, rule: { kind: "identifier", resolves: { global: ["require"] } } } },
+      }],
+    });
+    const { edit, close } = await enforcerFor(root, rule, { "lib/plain.js": "module.exports = require('x');\n" });
+    const binding = loadNativeBinding();
+    const OriginalReader = binding.PackageFactsReader;
+    let constructed = 0;
+    const TrackedReader = function (this: unknown, dir: string) {
+      constructed += 1;
+      return new OriginalReader(dir);
+    } as unknown as typeof OriginalReader;
+    const descriptor = Object.getOwnPropertyDescriptor(binding, "PackageFactsReader");
+    Object.defineProperty(binding, "PackageFactsReader", { value: TrackedReader, configurable: true, writable: true });
+    try {
+      for (let i = 0; i < 4; i += 1) {
+        expect(await edit([{ path: "lib/plain.js", language: "javascript", generatedText: `module.exports = require('x${i}');\n` }]))
+          .toEqual({ "lib/plain.js REQUIRE": 1 });
+      }
+      expect(constructed).toBe(1);
+
+      // Overwriting package.json on disk (even immediately) invalidates the cached reader on the next edit.
+      await writeFile(join(root, "package.json"), '{ "type": "module" }\n');
+      expect(await edit([{ path: "lib/plain.js", language: "javascript", generatedText: "module.exports = require('y');\n" }]))
+        .toEqual({});
+      expect(constructed).toBe(2);
+    } finally {
+      if (descriptor !== undefined) Object.defineProperty(binding, "PackageFactsReader", descriptor);
+      await close();
+    }
+  });
 });

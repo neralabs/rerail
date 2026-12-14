@@ -6,10 +6,10 @@ import { join } from "node:path";
 import Database from "better-sqlite3";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { DatabaseApiStores, invokeOperation, operations } from "../../../src/api/index.js";
-import { loadRuleCatalog, openRerailDatabase, SqliteAuditControlStore, watchInstalledRuleCatalog, type TreeNotice, type TreeWatch } from "../../../src/engine/index.js";
+import { loadRuleCatalog, openRerailDatabase, SqliteAuditControlStore, SqliteAuditStore, watchInstalledRuleCatalog, type TreeNotice, type TreeWatch } from "../../../src/engine/index.js";
 import { RepositoryStartWatch, setRepositoryStarted } from "../../../src/runtime/repository-start.js";
 import { RerailRuntime } from "../../../src/runtime/runtime.js";
-import { SqliteSessionStore } from "../../../src/runtime/session-store.js";
+import { SqliteSessionReader, SqliteSessionStore } from "../../../src/runtime/session-store.js";
 import { testEmbedder } from "../../support/hook-events.js";
 import { installPackDirectory } from "../../support/installed-packs.js";
 import { fixturesPath } from "../../support/oracles.js";
@@ -450,5 +450,90 @@ describe("daemon per-event refresh and start-watch cost", () => {
     utimesSync(ruleFile, later, later);
     const unwatchedReload = loadRuleCatalog(home);
     expect(unwatchedReload).not.toBe(reloaded);
+  });
+
+  it("caches prepared statements in SqliteAuditStore and SqliteSessionStore hot writes", async () => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), "rerail-write-prepares-")));
+    onTestFinished(async () => {
+      await removeFolder(root);
+    });
+    const dbPath = join(root, "rerail.sqlite");
+    const sessionStore = new SqliteSessionStore(dbPath);
+    const auditStore = new SqliteAuditStore(dbPath);
+    onTestFinished(() => {
+      auditStore.close();
+      sessionStore.close();
+    });
+
+    const session = { host: "claude-code" as const, sessionId: "prep-session", cwd: root };
+    sessionStore.openSession(session, 1_000);
+    const warmupAudit = auditStore.start({
+      sessionId: session.sessionId,
+      owner: "session",
+      workspaceRoot: root,
+      scope: "touched-files",
+      mode: "steer",
+      revision: 1,
+      catalogRevision: "cat-1",
+      ruleRevisions: [{ ruleId: "rule:a", revision: 1 }],
+      paths: ["src/a.ts"],
+      ruleProvenance: [],
+    });
+    auditStore.finish(warmupAudit, { status: "completed", violations: [], failures: [] });
+    sessionStore.append({ sessionId: session.sessionId, eventId: "ev-0", kind: "call", payload: { n: 0 } }, session);
+    sessionStore.recordRuleCoverage(session, { repositoryId: "repo-1", ownerCheckoutPaths: [root], activeRuleCount: 1, ruleSignature: "sig-1" });
+
+    const prepareSpy = vi.spyOn(Database.prototype, "prepare");
+    const ids: string[] = [];
+    try {
+      for (let i = 1; i <= 5; i += 1) {
+        const id = auditStore.start({
+          sessionId: session.sessionId,
+          owner: "session",
+          workspaceRoot: root,
+          scope: "touched-files",
+          mode: "steer",
+          revision: i + 1,
+          catalogRevision: "cat-1",
+          ruleRevisions: [{ ruleId: "rule:a", revision: 1 }],
+          paths: [`src/f${i}.ts`],
+          ruleProvenance: [],
+        });
+        ids.push(id);
+        auditStore.finish(id, { status: "completed", violations: [], failures: [] });
+        sessionStore.append({ sessionId: session.sessionId, eventId: `ev-${i}`, kind: "call", payload: { n: i } }, session);
+        sessionStore.recordRuleCoverage(session, { repositoryId: "repo-1", ownerCheckoutPaths: [root], activeRuleCount: 1, ruleSignature: "sig-1" });
+      }
+      expect(prepareSpy.mock.calls.map(c => String(c[0]))).toEqual([]);
+    } finally {
+      prepareSpy.mockRestore();
+    }
+
+    for (const id of ids) expect(auditStore.get(id)?.status).toBe("completed");
+    const reader = new SqliteSessionReader(dbPath);
+    try {
+      expect(reader.events(session.sessionId).filter(e => e.kind === "call")).toHaveLength(6);
+    } finally {
+      reader.close();
+    }
+  });
+
+  it("skips Drizzle table-scan queries in schemaStamp when opening an already-stamped database", async () => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), "rerail-open-stamp-")));
+    onTestFinished(async () => {
+      await removeFolder(root);
+    });
+    const dbPath = join(root, "rerail.sqlite");
+    openRerailDatabase(dbPath).$client.close();
+
+    const prepareSpy = vi.spyOn(Database.prototype, "prepare");
+    try {
+      const reopened = openRerailDatabase(dbPath);
+      reopened.$client.close();
+      const sqls = prepareSpy.mock.calls.map(c => String(c[0]));
+      expect(sqls.filter(s => s.includes("WHERE type = 'table'") || s.includes("PRAGMA user_version"))).toEqual([]);
+    } finally {
+      prepareSpy.mockRestore();
+    }
   });
 });

@@ -1,4 +1,4 @@
-import { type Dirent, type Stats } from "node:fs";
+import { lstatSync, readFileSync, type Dirent, type Stats } from "node:fs";
 import { lstat, mkdtemp, opendir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, posix, relative, resolve, sep } from "node:path";
@@ -402,6 +402,79 @@ export function sourceFactsCache(): SourceFactsCache {
   return { folders: new Map(), serverGraphs: new Map() };
 }
 
+/** Files below a workspace root whose presence or contents affect `PackageFactsReader` results. */
+const PACKAGE_FACT_FILES = ["package.json", ".npmignore", ".gitignore", "tsconfig.json", "jsconfig.json"] as const;
+/** Minimum age past a file's mtime/ctime before its stat alone is trusted without reading its text (matches git-ignore-answers.ts). */
+const PACKAGE_STAMP_SETTLE_NS = 2_015_625_000n;
+const PACKAGE_STAMP_MAX_BYTES = 262_144n;
+const TSCONFIG_EXTENDS_PATTERN = /"extends"\s*:/u;
+
+/** Ancestor folders of workspace-relative `path` from its own folder up to `""` (the workspace root). */
+function ancestorFoldersOf(path: string): string[] {
+  const folders: string[] = [];
+  let current = posix.dirname(path);
+  if (current === ".") current = "";
+  while (true) {
+    folders.push(current);
+    if (current === "") break;
+    const slash = current.lastIndexOf("/");
+    current = slash < 0 ? "" : current.slice(0, slash);
+  }
+  return folders;
+}
+
+/**
+ * Stamps one ancestor folder's directory entry and its package/ignore/module-config files.
+ * Returns undefined for symlinks, oversized files, unreadable entries, or tsconfig/jsconfig files using `extends`,
+ * causing the caller to fall back to a fresh `PackageFactsReader`.
+ */
+function folderPackageStamp(root: string, folder: string, nowNs: bigint): string | undefined {
+  const dirAbs = folder === "" ? root : join(root, folder);
+  let dirStats;
+  try {
+    dirStats = lstatSync(dirAbs, { bigint: true });
+  } catch {
+    return undefined;
+  }
+  if (dirStats.isSymbolicLink() || !dirStats.isDirectory()) return undefined;
+  const parts = [`d:${dirStats.dev}:${dirStats.ino}`];
+  for (const name of PACKAGE_FACT_FILES) {
+    const fileAbs = join(dirAbs, name);
+    let stats;
+    try {
+      stats = lstatSync(fileAbs, { bigint: true, throwIfNoEntry: false });
+    } catch {
+      return undefined;
+    }
+    if (stats === undefined) {
+      parts.push(`${name}:-`);
+      continue;
+    }
+    if (stats.isSymbolicLink() || !stats.isFile() || stats.size > PACKAGE_STAMP_MAX_BYTES) return undefined;
+    const isConfig = name === "tsconfig.json" || name === "jsconfig.json";
+    const settled = !isConfig && nowNs > stats.mtimeNs + PACKAGE_STAMP_SETTLE_NS && nowNs > stats.ctimeNs + PACKAGE_STAMP_SETTLE_NS;
+    if (settled) {
+      parts.push(`${name}:s:${stats.dev}:${stats.ino}:${stats.size}:${stats.mtimeNs}:${stats.ctimeNs}`);
+      continue;
+    }
+    let text: string;
+    try {
+      text = readFileSync(fileAbs, "utf8");
+    } catch {
+      return undefined;
+    }
+    if (isConfig && TSCONFIG_EXTENDS_PATTERN.test(text)) return undefined;
+    parts.push(`${name}:t:${text.length}:${text}`);
+  }
+  return parts.join("\0");
+}
+
+interface StampedPackageFacts {
+  readonly dirStamps: Map<string, string>;
+  readonly folders: Map<string, boolean>;
+  reader?: NativePackageFactsReader | undefined;
+}
+
 /** A source whose text the host holds rather than disk: the edit being applied, or a draft's sample (no text: deleted). */
 export type SourceOverlay = { path: string; source?: string | undefined };
 
@@ -766,6 +839,8 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
   #rerail: CheckoutRerailRuns | undefined;
   /** Settles once `#rerail` has closed (`interrupt`): its session child, where this lane let the last hold go, exited. */
   #rerailClosed: Promise<void> | undefined;
+  /** Reusable `PackageFactsReader` across single-file edit applies while ancestor manifest/config files stay unchanged. */
+  #editPackageFacts: StampedPackageFacts | undefined;
 
   constructor(
     catalog: CodeRuleDslCatalog,
@@ -1378,6 +1453,7 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
     this.#runningAudits.clear();
   }
   async close(options?: AuditorCloseOptions): Promise<void> {
+    this.#editPackageFacts = undefined;
     if (this.#closed) return;
     this.#closed = true;
     this.interrupt(options);
@@ -2468,6 +2544,47 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
    * on disk once for the whole pass, every source gets its facts from it so none needs sending again, and global
    * evaluation waits for the pass's end.
    */
+  /** Returns a reusable `SourceFactsCache` for a single-file edit when ancestor manifest/config files are unchanged. */
+  #editFactsCache(edit: CodeRuleEdit): { cache: SourceFactsCache; holder?: StampedPackageFacts } {
+    if (manifestDirectory(edit.path) !== undefined || ignoreFileDirectory(edit.path) !== undefined || isModuleConfig(edit.path)) {
+      this.#editPackageFacts = undefined;
+      return { cache: sourceFactsCache() };
+    }
+    const nowNs = BigInt(Date.now()) * 1_000_000n;
+    const ancestors = ancestorFoldersOf(edit.path);
+    const stamps = new Map<string, string>();
+    for (const folder of ancestors) {
+      const stamp = folderPackageStamp(this.#workspaceRoot, folder, nowNs);
+      if (stamp === undefined) {
+        this.#editPackageFacts = undefined;
+        return { cache: sourceFactsCache() };
+      }
+      stamps.set(folder, stamp);
+    }
+    let holder = this.#editPackageFacts;
+    if (holder !== undefined) {
+      for (const [folder, stamp] of stamps) {
+        const prev = holder.dirStamps.get(folder);
+        if (prev !== undefined && prev !== stamp) {
+          holder = undefined;
+          break;
+        }
+      }
+    }
+    if (holder === undefined) {
+      holder = { dirStamps: new Map(stamps), folders: new Map() };
+      this.#editPackageFacts = holder;
+    } else {
+      for (const [folder, stamp] of stamps) holder.dirStamps.set(folder, stamp);
+    }
+    const cache: SourceFactsCache = {
+      folders: holder.folders,
+      serverGraphs: new Map(),
+      ...(holder.reader === undefined ? {} : { reader: holder.reader }),
+    };
+    return { cache, holder };
+  }
+
   async #apply(
     workspace: NativeCodeRuleDslWorkspace,
     edit: CodeRuleEdit,
@@ -2476,7 +2593,8 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
     const packages = this.#workspacePackages.get(workspace);
     if (packages === undefined) throw new Error("Policy workspace was disposed");
     const serverGraph = workspace.readsServerGraph();
-    const cache = pass ?? sourceFactsCache();
+    const reusable = pass === undefined ? this.#editFactsCache(edit) : undefined;
+    const cache = pass ?? reusable!.cache;
     const overlay = pass === undefined ? overlayOf(edit) : undefined;
     // An edit that deletes its source, or has no generated text, sends no file of its own and waits for no facts.
     const own: WorkspaceFile[] = hasGeneratedText(edit)
@@ -2487,6 +2605,7 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
           ...(await sourceFileFacts(this.#workspaceRoot, edit.path, edit.language, cache, serverGraph, overlay)),
         }]
       : [];
+    if (reusable?.holder !== undefined && cache.reader !== undefined) reusable.holder.reader = cache.reader;
     const directory = this.#recheckedFolder(edit, serverGraph, pass);
     const { files: rechecked, repackaged } = directory === undefined
       ? { files: [], repackaged: [] }
@@ -2507,6 +2626,9 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
    * removed, and the applied sources an edit gives other facts (`#recheckedFolder`), each once, none of `edits` again.
    */
   async #applyTogether(workspace: NativeCodeRuleDslWorkspace, edits: readonly CodeRuleEdit[]): Promise<AppliedTogether> {
+    if (edits.some(edit => manifestDirectory(edit.path) !== undefined || ignoreFileDirectory(edit.path) !== undefined || isModuleConfig(edit.path))) {
+      this.#editPackageFacts = undefined;
+    }
     const packages = this.#workspacePackages.get(workspace);
     if (packages === undefined) throw new Error("Policy workspace was disposed");
     const context = { packages, cache: sourceFactsCache(), serverGraph: workspace.readsServerGraph(), sent: new Set(edits.map(edit => edit.path)) };

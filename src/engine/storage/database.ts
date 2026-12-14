@@ -204,10 +204,11 @@ function stampOneShape(): readonly string[] {
  */
 function schemaStamp(database: RerailDatabase): SchemaStamp {
   return database.$client.transaction(() => {
-    const tables = database.all<{ name: string }>(sql`SELECT name FROM sqlite_master WHERE type = 'table'`);
-    const version = database.all<{ user_version: number }>(sql`PRAGMA user_version`)[0]?.user_version ?? 0;
+    const version = Number(database.$client.pragma("user_version", { simple: true }) ?? 0);
+    const empty = version === 0
+      && database.$client.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' LIMIT 1").pluck().get() === undefined;
     const adoptable = version === 1 && JSON.stringify(schemaEntries(database.$client)) === JSON.stringify(stampOneShape());
-    return { empty: tables.length === 0, version, adoptable };
+    return { empty, version, adoptable };
   })();
 }
 
@@ -404,7 +405,7 @@ export const UNNAMED_SCHEMA_STATEMENTS: readonly string[] = RERAIL_SCHEMA_STATEM
 
 /** The tables, indexes and triggers of this build's DDL that the file lacks. */
 function missingSchemaObjects(database: RerailDatabase): string[] {
-  const present = new Set(database.all<{ name: string }>(sql`SELECT name FROM sqlite_master`).map(row => row.name));
+  const present = new Set(database.$client.prepare("SELECT name FROM sqlite_master").pluck().all() as string[]);
   return SCHEMA_OBJECTS.filter(name => !present.has(name));
 }
 

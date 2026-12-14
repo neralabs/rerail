@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import type Database from "better-sqlite3";
 import { and, count, desc, eq, getTableColumns, getTableName, inArray, isNull, or, sql, type SQL } from "drizzle-orm";
 import type { SQLiteColumn } from "drizzle-orm/sqlite-core";
 import * as z from "zod";
@@ -224,15 +225,53 @@ function readLists(source: AuditSource, row: AuditReadRow): AuditLists {
  * stored; a test of an upgraded file holds the two to that. For the caller's write transaction: no other writer can
  * store the same text between the lookup and the insert.
  */
+interface AuditWriteStatements {
+  readonly selectProvenance: Database.Statement<[string], { id: number }>;
+  readonly insertProvenance: Database.Statement<[string, string]>;
+  readonly selectRepositoryKey: Database.Statement<[string], { key: string }>;
+  readonly insertAudit: Database.Statement;
+  readonly insertClaimant: Database.Statement<[string, string, string]>;
+  readonly finishAudit: Database.Statement<[string, string, string, number, string]>;
+  readonly deleteUnlisted: Database.Statement<[string]>;
+  readonly insertUnlisted: Database.Statement<[string, number]>;
+}
+
+const auditWriteStatements = new WeakMap<Database.Database, AuditWriteStatements>();
+
+/** Lazily-prepared SQLite statements for hot audit writes, cached per connection. */
+function writeStatements(database: RerailDatabase): AuditWriteStatements {
+  const client = database.$client;
+  let cached = auditWriteStatements.get(client);
+  if (cached !== undefined) return cached;
+  cached = {
+    selectProvenance: client.prepare<[string], { id: number }>("SELECT provenance_id AS id FROM audit_rule_provenances WHERE digest = ?"),
+    insertProvenance: client.prepare<[string, string]>("INSERT INTO audit_rule_provenances (digest, rule_provenance_json) VALUES (?, ?)"),
+    selectRepositoryKey: client.prepare<[string], { key: string }>("SELECT repository_key AS key FROM checkouts WHERE checkout_path = ?"),
+    insertAudit: client.prepare(
+      "INSERT INTO audits (audit_id, session_id, repository_id, recorded_by, workspace_root, scope, mode, origin, "
+      + "revision, catalog_revision, rule_revisions_json, paths_json, rule_provenance_json, rule_provenance_id, "
+      + "started_at, finished_at, status, violations_json, failures_json, attribution, log_reason) "
+      + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', ?, ?, NULL, 'running', '[]', '[]', ?, ?)",
+    ),
+    insertClaimant: client.prepare<[string, string, string]>("INSERT INTO audit_claimants (audit_id, session_id, agent_id) VALUES (?, ?, ?)"),
+    finishAudit: client.prepare<[string, string, string, number, string]>(
+      "UPDATE audits SET status = ?, violations_json = ?, failures_json = ?, finished_at = ? WHERE audit_id = ? AND status = 'running'",
+    ),
+    deleteUnlisted: client.prepare<[string]>("DELETE FROM audit_unlisted_failures WHERE audit_id = ?"),
+    insertUnlisted: client.prepare<[string, number]>("INSERT INTO audit_unlisted_failures (audit_id, count) VALUES (?, ?)"),
+  };
+  auditWriteStatements.set(client, cached);
+  return cached;
+}
+
 function storedRuleProvenanceId(database: RerailDatabase, provenance: readonly AuditRuleProvenance[]): number {
   const json = JSON.stringify(provenance);
   const digest = createHash("sha256").update(json).digest("hex");
-  const stored = database.select({ id: auditRuleProvenances.provenanceId }).from(auditRuleProvenances)
-    .where(eq(auditRuleProvenances.digest, digest)).get();
+  const stmts = writeStatements(database);
+  const stored = stmts.selectProvenance.get(digest);
   if (stored !== undefined) return stored.id;
   // The text the digest was taken of, rather than the column's JSON mode serializing the provenance again.
-  const inserted = database.$client.prepare<[string, string]>("INSERT INTO audit_rule_provenances (digest, rule_provenance_json) VALUES (?, ?)")
-    .run(digest, json);
+  const inserted = stmts.insertProvenance.run(digest, json);
   return Number(inserted.lastInsertRowid);
 }
 
@@ -525,7 +564,7 @@ function auditOwner(database: RerailDatabase, input: AuditInput): Pick<typeof au
     const sessionId = input.attribution === "writer" ? input.claimants?.[0]?.sessionId ?? input.sessionId : input.sessionId;
     return { sessionId, recordedBy: sessionId === input.sessionId ? null : input.sessionId };
   }
-  const repository = database.select({ key: checkouts.repositoryKey }).from(checkouts).where(eq(checkouts.checkoutPath, input.workspaceRoot)).get();
+  const repository = writeStatements(database).selectRepositoryKey.get(input.workspaceRoot);
   if (repository === undefined) throw new Error(`No repository is recorded for ${input.workspaceRoot}, so it cannot own an audit there`);
   return { sessionId: null, repositoryId: repository.key, recordedBy: input.sessionId };
 }
@@ -1313,37 +1352,35 @@ export class SqliteAuditStore implements AuditRecorder, AuditReader {
     const provenance = input.ruleProvenance ?? [];
     const startedAt = Date.now();
     const claimants = claimantRows(auditId, input);
+    const ruleRevisionsJson = JSON.stringify(input.ruleRevisions);
+    const pathsJson = JSON.stringify(input.paths);
     // In one immediate transaction (`RecordWrite`): the owner and provenance lookups, the insert and its claimants take
     // the write lock together.
     this.#records.write(database => {
-      database
-        .insert(audits)
-        .values({
-          auditId: auditId,
-          ...auditOwner(database, input),
-          workspaceRoot: input.workspaceRoot,
-          scope: input.scope,
-          mode: input.mode,
-          origin: input.origin ?? "ongoing",
-          revision: input.revision,
-          catalogRevision: input.catalogRevision,
-          ruleRevisions: input.ruleRevisions,
-          paths: input.paths,
-          ruleProvenance: [],
-          // Every audit names a stored copy, `[]` included (one row for all that ran no rules): an audit that names
-          // none is one a Rerail older than `audit-rule-provenance-once` wrote, and the daemon's move of older audits'
-          // provenance waits while such audits come (`rule-provenance-move.ts`).
-          ruleProvenanceId: storedRuleProvenanceId(database, provenance),
-          startedAt,
-          finishedAt: null,
-          status: "running",
-          violations: [],
-          failures: [],
-          attribution: input.attribution ?? null,
-          logReason: input.logReason ?? null,
-        })
-        .run();
-      if (claimants.length > 0) database.insert(auditClaimants).values(claimants).run();
+      const stmts = writeStatements(database);
+      const owner = auditOwner(database, input);
+      stmts.insertAudit.run(
+        auditId,
+        owner.sessionId ?? null,
+        owner.repositoryId ?? null,
+        owner.recordedBy ?? null,
+        input.workspaceRoot,
+        input.scope,
+        input.mode,
+        input.origin ?? "ongoing",
+        input.revision,
+        input.catalogRevision ?? null,
+        ruleRevisionsJson,
+        pathsJson,
+        // Every audit names a stored copy, `[]` included (one row for all that ran no rules): an audit that names
+        // none is one a Rerail older than `audit-rule-provenance-once` wrote, and the daemon's move of older audits'
+        // provenance waits while such audits come (`rule-provenance-move.ts`).
+        storedRuleProvenanceId(database, provenance),
+        startedAt,
+        input.attribution ?? null,
+        input.logReason ?? null,
+      );
+      for (const claimant of claimants) stmts.insertClaimant.run(claimant.auditId, claimant.sessionId, claimant.agentId ?? "");
     });
     return auditId;
   }
@@ -1393,20 +1430,13 @@ export class SqliteAuditStore implements AuditRecorder, AuditReader {
   }
 
   finish(auditId: string, result: AuditResult): void {
-    const terminal = {
-      status: result.status,
-      violations: storedViolations(result.violations ?? []),
-      failures: storedFailures(result.failures ?? []),
-      finishedAt: Date.now(),
-    };
+    const violationsJson = JSON.stringify(storedViolations(result.violations ?? []));
+    const failuresJson = JSON.stringify(storedFailures(result.failures ?? []));
+    const finishedAt = Date.now();
     // Interruption and database reset may win a race with an evaluator's late
     // completion. Only the first terminal transition owns the persisted result.
     this.#records.write(database => {
-      const finished = database
-        .update(audits)
-        .set(terminal)
-        .where(and(eq(audits.auditId, auditId), eq(audits.status, "running")))
-        .run().changes > 0;
+      const finished = writeStatements(database).finishAudit.run(result.status, violationsJson, failuresJson, finishedAt, auditId).changes > 0;
       if (finished) recordUnlisted(database, auditId, result.unlistedFailureCount ?? 0);
     });
   }
@@ -1477,8 +1507,9 @@ export class SqliteAuditStore implements AuditRecorder, AuditReader {
 
 /** Keeps how many failures an audit had beyond those it lists, replacing what it kept before; none when it lists all. */
 function recordUnlisted(database: RerailDatabase, auditId: string, count: number): void {
-  database.delete(auditUnlistedFailures).where(eq(auditUnlistedFailures.auditId, auditId)).run();
-  if (count > 0) database.insert(auditUnlistedFailures).values({ auditId, count }).run();
+  const stmts = writeStatements(database);
+  stmts.deleteUnlisted.run(auditId);
+  if (count > 0) stmts.insertUnlisted.run(auditId, count);
 }
 
 /**
