@@ -9,11 +9,12 @@
 //! - `listing(dir)`: a directory's entries, each with whether it is a directory.
 //!
 //! An answer is reused while the path's stat is the one recorded with it, by one `stat` call, and is otherwise
-//! computed again. A stat is dev, inode, size, mtime and ctime, all in nanoseconds; ctime changes on any write, so a
-//! write that restores the size and mtime (`touch -r`) is still seen. An answer is trusted only when the path last
-//! changed at least [`RACY_NS`] before the answer was recorded (git's racy rule): a file written in the same tick as
-//! its recording may have changed after it. A directory's listing is reused while the directory's own stat is the
-//! same: adding, removing or renaming an entry changes the directory's mtime.
+//! computed again. The stat and that rule are the corpus stat index's too (`file_stat`): dev, inode, size, mtime and
+//! ctime, all in nanoseconds; ctime changes on any write, so a write that restores the size and mtime (`touch -r`) is
+//! still seen. An answer is trusted only when the path last changed at least
+//! [`RACY_NS`](crate::content_store::RACY_NS) before the answer was recorded (git's racy rule): a file written in the
+//! same tick as its recording may have changed after it. A directory's listing is reused while the directory's own
+//! stat is the same: adding, removing or renaming an entry changes the directory's mtime.
 //!
 //! Answers are kept in memory for the process, and in `<content store>.files` across processes (SQLite, written in
 //! one transaction by `flush`). The memory may be ahead of the file (decision 0090's lagging writes).
@@ -35,7 +36,6 @@
 
 #[allow(unused_imports)]
 use crate::content_store::connection::Cached as _;
-use crate::content_store::RACY_NS;
 use rusqlite::{Connection, params};
 use sha2::{Digest as _, Sha256};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -73,29 +73,8 @@ impl Kind {
     }
 }
 
-/// A path's stat, as the observer compares it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-pub struct Stat {
-    pub dev: i64,
-    pub ino: i64,
-    pub size: i64,
-    pub mtime_ns: i64,
-    pub ctime_ns: i64,
-}
-
-impl Stat {
-    #[cfg(unix)]
-    fn of(m: &std::fs::Metadata) -> Stat {
-        use std::os::unix::fs::MetadataExt as _;
-        let ns = |s: i64, n: i64| s.saturating_mul(1_000_000_000).saturating_add(n);
-        Stat { dev: m.dev() as i64, ino: m.ino() as i64, size: m.len() as i64, mtime_ns: ns(m.mtime(), m.mtime_nsec()), ctime_ns: ns(m.ctime(), m.ctime_nsec()) }
-    }
-    #[cfg(not(unix))]
-    fn of(m: &std::fs::Metadata) -> Stat {
-        let mtime_ns = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos() as i64);
-        Stat { size: m.len() as i64, mtime_ns, ctime_ns: mtime_ns, ..Stat::default() }
-    }
-}
+/// A path's stat, as the observer compares it: the corpus stat index's too, by one rule (`file_stat`).
+pub use crate::content_store::FileStat as Stat;
 
 /// A directory's entries: (name, is a directory), sorted by name.
 pub type Listing = Arc<Vec<(String, bool)>>;
@@ -115,12 +94,12 @@ impl Entry {
     /// Whether the answer still holds for a path whose stat is `now`: the same stat, and recorded safely after the
     /// path last changed.
     fn holds(&self, now: &Stat) -> bool {
-        self.stat == *now && !self.racy() && (!cfg!(windows) || now.ctime_ns != 0)
+        self.stat.holds(self.recorded_ns, now)
     }
 
-    /// Whether it was recorded inside the racy window: the path changed less than [`RACY_NS`] before.
+    /// Whether it was recorded inside the racy window (`Stat::racy`).
     fn racy(&self) -> bool {
-        self.stat.mtime_ns >= self.recorded_ns - RACY_NS || self.stat.ctime_ns >= self.recorded_ns - RACY_NS
+        self.stat.racy(self.recorded_ns)
     }
 }
 
@@ -409,29 +388,9 @@ impl Observer {
         self.own.iter().chain(self.outputs.iter().flatten()).any(|o| owned_by(o, path)) || OWN.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|o| owned_by(o, path))
     }
 
-    /// Read the same target as `metadata` (follow links). A save can restore the last write time, but
-    /// still moves the NTFS change time. Read both on one attributes handle, also for directories.
-    #[cfg(windows)]
-    fn windows_metadata(path: &Path) -> Option<(std::fs::Metadata, i64)> {
-        use std::os::windows::fs::OpenOptionsExt;
-        use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_BACKUP_SEMANTICS, FILE_READ_ATTRIBUTES};
-        let file = std::fs::File::options()
-            .access_mode(FILE_READ_ATTRIBUTES)
-            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
-            .open(path);
-        let Ok(file) = file else { return Some((std::fs::metadata(path).ok()?, 0)) };
-        // Windows counts 100 ns ticks since 1601. Zero means the file system gave no change time.
-        let changed = crate::git_workspace::basic_info(&file).filter(|info| info.ChangeTime != 0);
-        let ns = changed.map_or(0, |info| info.ChangeTime.saturating_sub(116_444_736_000_000_000).saturating_mul(100));
-        Some((file.metadata().ok()?, ns))
-    }
-
-    /// The kind and stat from the file system, without consulting the observer's answers.
+    /// The kind and stat from the file system (links followed), without consulting the observer's answers.
     fn own_stat(path: &Path) -> Option<(Kind, Stat)> {
-        #[cfg(windows)]
-        let (m, ctime_ns) = Self::windows_metadata(path)?;
-        #[cfg(not(windows))]
-        let m = std::fs::metadata(path).ok()?;
+        let (m, stat) = Stat::read(path)?;
         let kind = if m.is_file() {
             Kind::File
         } else if m.is_dir() {
@@ -439,9 +398,6 @@ impl Observer {
         } else {
             Kind::Other
         };
-        let stat = Stat::of(&m);
-        #[cfg(windows)]
-        let stat = Stat { ctime_ns, ..stat };
         Some((kind, stat))
     }
 
@@ -1207,7 +1163,7 @@ impl Observer {
         let mut waiting = Vec::new();
         for path in std::mem::take(&mut self.racy) {
             let Some(e) = self.entries.get(&path).filter(|e| e.racy()).cloned() else { continue };
-            if e.stat.mtime_ns.max(e.stat.ctime_ns) >= now - RACY_NS {
+            if e.stat.racy(now) {
                 waiting.push(path);
                 continue;
             }
@@ -2104,6 +2060,7 @@ pub fn set_journal(on: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::content_store::RACY_NS;
 
     /// `under` answers as `Path::starts_with` for every pair of a set of paths, odd spellings among them.
     #[test]
@@ -2552,15 +2509,6 @@ mod tests {
         assert!(o.entries[&other].racy(), "bytes that differ from the answer: left for the next run to read");
         assert!(o.racy.is_empty());
         assert_eq!(o.entries[&file].digest, d);
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn a_stat_without_a_change_time_cannot_prove_the_bytes_unchanged() {
-        // A volume that reports no change time, long past the racy window.
-        let stat = Stat { size: 6, mtime_ns: 1, ctime_ns: 0, ..Stat::default() };
-        let saved = Entry { kind: Kind::File, stat, digest: [1; 32], listing: None, recorded_ns: 2 * RACY_NS };
-        assert!(!saved.holds(&stat));
     }
 
     #[cfg(windows)]

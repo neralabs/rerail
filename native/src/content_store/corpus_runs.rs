@@ -15,7 +15,7 @@
 
 #[allow(unused_imports)]
 use crate::content_store::connection::Cached as _;
-use super::{CollectionReport, ContentStore, MAX_COLLECTION_BATCH, STRING_OWNER, SourceId, StoreError, StoreResult};
+use super::{CollectionReport, ContentStore, FileStat, MAX_COLLECTION_BATCH, STRING_OWNER, SourceId, StoreError, StoreResult};
 use super::rows::intern_string;
 use super::bounded_insert;
 
@@ -217,34 +217,6 @@ impl<'m> Protection<'m> {
     }
 }
 
-/// A file's stat when its source was read: what the stat index keeps of it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct FileStat {
-    pub size: i64,
-    pub mtime_ns: i64,
-    pub inode: i64,
-}
-
-impl FileStat {
-    /// The stat of `metadata`.
-    #[cfg(unix)]
-    pub fn of(metadata: &std::fs::Metadata) -> FileStat {
-        use std::os::unix::fs::MetadataExt as _;
-        FileStat { size: metadata.len() as i64, mtime_ns: metadata.mtime().saturating_mul(1_000_000_000).saturating_add(metadata.mtime_nsec()), inode: metadata.ino() as i64 }
-    }
-
-    /// The stat of `metadata` where there are no inode numbers (Windows, wasm32): size and modification time.
-    #[cfg(not(unix))]
-    pub fn of(metadata: &std::fs::Metadata) -> FileStat {
-        let mtime_ns = metadata.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos() as i64);
-        FileStat { size: metadata.len() as i64, mtime_ns, inode: 0 }
-    }
-}
-
-/// How long before its recording an entry's mtime must be for the entry to be trusted (git's racy rule, with margin
-/// for file systems whose mtime is coarse).
-pub const RACY_NS: i64 = 2_000_000_000;
-
 /// A root's stat index as loaded: by path, the stat recorded and its source, for entries a run may trust.
 #[derive(Debug, Default)]
 pub struct StatIndex {
@@ -253,7 +225,7 @@ pub struct StatIndex {
 
 impl StatIndex {
     /// The source of the file at `path` when its stat is `now` and the index holds the same: else `None`, and the file
-    /// is to be read.
+    /// is to be read. With the load's racy rule, this is `FileStat::holds`.
     pub fn source(&self, path: &str, now: FileStat) -> Option<SourceId> {
         self.entries.get(path).filter(|(stat, _)| *stat == now).map(|(_, id)| *id)
     }
@@ -270,22 +242,25 @@ impl StatIndex {
 }
 
 impl ContentStore {
-    /// The stat index of `root`: entries whose mtime is over [`RACY_NS`] before their recording and whose source is
-    /// still stored.
+    /// The stat index of `root`: entries recorded past the racy window of their file's last change
+    /// (`FileStat::racy`) whose source is still stored.
     pub fn corpus_stats(&self, root: &str) -> StoreResult<StatIndex> {
         let connection = self.connection.lock().expect("content store mutex poisoned");
         let mut statement = connection.prepare_cached(
-            "SELECT st.path, st.size, st.mtime_ns, st.inode, st.source_id FROM corpus_stats st \
+            "SELECT st.path, st.dev, st.inode, st.size, st.mtime_ns, st.ctime_ns, st.recorded_ns, st.source_id FROM corpus_stats st \
              JOIN corpus_roots r ON r.root_id=st.root_id JOIN source_objects s ON s.source_id=st.source_id \
-             WHERE r.path=?1 AND st.mtime_ns < st.recorded_ns - ?2",
+             WHERE r.path=?1",
         )?;
-        let rows = statement.query_map(params![root, RACY_NS], |r| {
-            Ok((r.get::<_, String>(0)?, FileStat { size: r.get(1)?, mtime_ns: r.get(2)?, inode: r.get(3)? }, SourceId(r.get(4)?)))
+        let rows = statement.query_map(params![root], |r| {
+            let stat = FileStat { dev: r.get(1)?, ino: r.get(2)?, size: r.get(3)?, mtime_ns: r.get(4)?, ctime_ns: r.get(5)? };
+            Ok((r.get::<_, String>(0)?, stat, r.get::<_, i64>(6)?, SourceId(r.get(7)?)))
         })?;
         let mut entries = HashMap::new();
         for row in rows {
-            let (path, stat, id) = row?;
-            entries.insert(path, (stat, id));
+            let (path, stat, recorded, id) = row?;
+            if !stat.racy(recorded) {
+                entries.insert(path, (stat, id));
+            }
         }
         Ok(StatIndex { entries })
     }
@@ -301,11 +276,11 @@ impl ContentStore {
             // A few statements whatever the files' number.
             bounded_insert::insert(
                 tx,
-                "INSERT INTO corpus_stats(root_id, path, size, mtime_ns, inode, source_id, recorded_ns)",
+                "INSERT INTO corpus_stats(root_id, path, size, mtime_ns, inode, source_id, recorded_ns, dev, ctime_ns)",
                 "ON CONFLICT(root_id, path) DO UPDATE SET size=excluded.size, mtime_ns=excluded.mtime_ns, inode=excluded.inode, \
-                 source_id=excluded.source_id, recorded_ns=excluded.recorded_ns",
+                 source_id=excluded.source_id, recorded_ns=excluded.recorded_ns, dev=excluded.dev, ctime_ns=excluded.ctime_ns",
                 read.iter().map(|(path, stat, id)| {
-                    [Value::Integer(root_id), Value::Text(path.clone()), Value::Integer(stat.size), Value::Integer(stat.mtime_ns), Value::Integer(stat.inode), Value::Integer(id.0), Value::Integer(now_ns)]
+                    [Value::Integer(root_id), Value::Text(path.clone()), Value::Integer(stat.size), Value::Integer(stat.mtime_ns), Value::Integer(stat.ino), Value::Integer(id.0), Value::Integer(now_ns), Value::Integer(stat.dev), Value::Integer(stat.ctime_ns)]
                 }),
             )?;
             Ok(())

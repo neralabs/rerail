@@ -27,7 +27,7 @@ impl Sources {
     fn text(&self, path: &Path, take: bool) -> Option<String> {
         let mut all = self.0.lock();
         let (stat, _) = all.get(path)?;
-        if std::fs::metadata(path).ok().map(|m| FileStat::of(&m)) != Some(*stat) {
+        if FileStat::at(path) != Some(*stat) {
             all.remove(path);
             return None;
         }
@@ -83,7 +83,7 @@ mod tests {
         let (a, b) = (dir.join("a.py"), dir.join("b.py"));
         std::fs::write(&a, "x = 1\n").unwrap();
         std::fs::write(&b, "y = 2\n").unwrap();
-        let stat = |p: &Path| FileStat::of(&std::fs::metadata(p).unwrap());
+        let stat = |p: &Path| FileStat::at(p).unwrap();
         let outer = Sources::default();
         outer.keep(&a, stat(&a), b"x = 1\n".to_vec());
         outer.keep(&b, stat(&b), b"y = 2\n".to_vec());
@@ -117,7 +117,7 @@ mod tests {
         std::fs::write(&py, b"a = '\xf0\xf0'\nb = None\n").unwrap();
         std::fs::write(&bin, [0xff, 0xfe]).unwrap();
         let own = Sources::default();
-        let stat = |p: &Path| FileStat::of(&std::fs::metadata(p).unwrap());
+        let stat = |p: &Path| FileStat::at(p).unwrap();
         own.keep(&py, stat(&py), std::fs::read(&py).unwrap());
         let given = Given { own: &own, handed: None };
         assert_eq!(given.text(&py, true).as_deref(), Some("a = '\u{fffd}\u{fffd}'\nb = None\n"), "replacement characters");

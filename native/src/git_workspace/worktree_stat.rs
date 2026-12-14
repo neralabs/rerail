@@ -77,7 +77,7 @@ pub(super) fn volume_serials_answer(answer: bool) {
 /// Makes every file this thread's proofs ask about answer as one on a network share, or as one on
 /// this machine again.
 #[cfg(all(test, windows))]
-pub(super) fn files_are_on_a_share(answer: bool) {
+pub(crate) fn files_are_on_a_share(answer: bool) {
     platform::ON_A_SHARE.set(answer);
 }
 
@@ -98,7 +98,7 @@ pub(super) fn hold_the_next_volume_query(
 /// caller's slow volume holds up no other. Two callers that miss the same volume at once both ask
 /// it, and the answer kept first stands for both.
 #[derive(Debug, Default)]
-pub(super) struct VolumeAnswers(parking_lot::Mutex<HashMap<Option<u64>, bool>>);
+pub(crate) struct VolumeAnswers(parking_lot::Mutex<HashMap<Option<u64>, bool>>);
 
 impl VolumeAnswers {
     /// Whether the stat of a file, equal to the stat Git recorded, proves the file holds its blob's
@@ -124,6 +124,16 @@ impl VolumeAnswers {
             *self.0.lock().entry(volume).or_insert(answer)
         })
     }
+}
+
+/// The change time of the open `file`, in 100 ns units since 1601, where `stat_proves` would
+/// trust it: the file's data is all on this disk and its volume, asked through `volumes`, is on
+/// this machine and keeps a change time every write moves. `None` where the stat decides, as it
+/// does for Git: FAT and exFAT, a network share, a cloud placeholder or an offline file.
+#[cfg(windows)]
+pub(crate) fn trusted_change_time(file: std::fs::File, volumes: &VolumeAnswers) -> Option<i64> {
+    let (change, changed) = platform::Change::of_open(file)?;
+    (!change.leaves_the_stat_to_decide() && volumes.trusts(&change)).then_some(changed)
 }
 
 /// Whether a clean file's stat, equal to the stat Git recorded, decides where its read failed:
@@ -208,9 +218,6 @@ mod platform {
 }
 
 #[cfg(windows)]
-pub(crate) use platform::basic_info;
-
-#[cfg(windows)]
 mod platform {
     use super::keeps_change_times;
     use std::fs::File;
@@ -272,6 +279,17 @@ mod platform {
     }
 
     impl Change {
+        /// What an open `file` gives, with its change time; `None` where it answers no times.
+        pub(super) fn of_open(file: File) -> Option<(Self, i64)> {
+            let info = basic_info(&file)?;
+            let change = Change {
+                file: Some(file),
+                times: Some((info.ChangeTime, info.LastWriteTime)),
+                attributes: info.FileAttributes,
+            };
+            Some((change, info.ChangeTime))
+        }
+
         /// Whether NTFS's change time equals the modification time: false once anything wrote
         /// the file or set one of its times after that modification time, and where the handle
         /// did not answer.
@@ -363,7 +381,7 @@ mod platform {
     }
 
     /// The times and attributes NTFS keeps for `file`.
-    pub(crate) fn basic_info(file: &File) -> Option<FILE_BASIC_INFO> {
+    fn basic_info(file: &File) -> Option<FILE_BASIC_INFO> {
         let mut info = FILE_BASIC_INFO::default();
         // SAFETY: an open handle, and a buffer of the size given that lives across the call.
         let read = unsafe {

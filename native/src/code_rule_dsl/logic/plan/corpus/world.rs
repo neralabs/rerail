@@ -446,8 +446,7 @@ pub(in crate::code_rule_dsl::logic::plan) fn bytes_digests_held(paths: &[PathBuf
                 let bytes = r.read()?;
                 let hashed = DigestRead::hashed(&bytes);
                 if let Some(hold) = hold {
-                    let s = r.stat();
-                    hold.keep(path, crate::content_store::FileStat { size: s.size, mtime_ns: s.mtime_ns, inode: s.ino }, bytes);
+                    hold.keep(path, *r.stat(), bytes);
                 }
                 Some(hashed)
             }

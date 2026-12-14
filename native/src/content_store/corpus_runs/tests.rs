@@ -1,4 +1,5 @@
 use super::*;
+use crate::content_store::RACY_NS;
 use crate::content_store::tests::store;
 
 fn manifest(id: i64, root: i64, last_time: i64, sources: &[i64]) -> Manifest {
@@ -132,15 +133,19 @@ fn the_stat_index_trusts_old_unchanged_stats_of_stored_sources() {
     let (_path, store) = store("corpus-stats");
     let a = store.put_source(b"a = 1\n", &[]).unwrap();
     let b = store.put_source(b"b = 2\n", &[]).unwrap();
-    let at = |mtime_ns| FileStat { size: 6, mtime_ns, inode: 7 };
+    let at = |mtime_ns| FileStat { dev: 5, ino: 7, size: 6, mtime_ns, ctime_ns: mtime_ns };
     let now = 100 * RACY_NS;
-    // `a` last changed long before the recording; `b` within the racy window.
-    store.record_corpus_stats("/repo", &[("a.py".into(), at(now - 3 * RACY_NS), a), ("b.py".into(), at(now - RACY_NS / 2), b)], now).unwrap();
+    // `a` last changed long before the recording; `b` within the racy window; `c` was written with its old
+    // modification time put back within it.
+    let restored = FileStat { ctime_ns: now - RACY_NS / 2, ..at(now - 3 * RACY_NS) };
+    store.record_corpus_stats("/repo", &[("a.py".into(), at(now - 3 * RACY_NS), a), ("b.py".into(), at(now - RACY_NS / 2), b), ("c.py".into(), restored, b)], now).unwrap();
     let index = store.corpus_stats("/repo").unwrap();
     assert_eq!(index.source("a.py", at(now - 3 * RACY_NS)), Some(a));
     assert_eq!(index.source("a.py", at(now)), None, "a changed stat is read again");
-    assert_eq!(index.source("a.py", FileStat { inode: 8, ..at(now - 3 * RACY_NS) }), None, "so is a replaced file");
+    assert_eq!(index.source("a.py", FileStat { ino: 8, ..at(now - 3 * RACY_NS) }), None, "so is a replaced file");
+    assert_eq!(index.source("a.py", FileStat { ctime_ns: now, ..at(now - 3 * RACY_NS) }), None, "and one whose change time moved");
     assert_eq!(index.source("b.py", at(now - RACY_NS / 2)), None, "an entry in the racy window is not trusted");
+    assert_eq!(index.source("c.py", restored), None, "by its change time too");
     assert!(store.corpus_stats("/other").unwrap().is_empty(), "stats are per root");
     // A later recording of `b` past the window is trusted, and replaces the first.
     store.record_corpus_stats("/repo", &[("b.py".into(), at(now - RACY_NS / 2), b)], now + 2 * RACY_NS).unwrap();

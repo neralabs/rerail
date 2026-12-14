@@ -76,11 +76,14 @@ const SIZE_PRESERVING_CONVERSIONS: [&str; 3] = ["filter", "ident", "working-tree
 #[path = "git_workspace/worktree_stat.rs"]
 mod worktree_stat;
 
-#[cfg(windows)]
-pub(crate) use worktree_stat::basic_info;
+pub(crate) use worktree_stat::VolumeAnswers;
+#[cfg(all(test, windows))]
+pub(crate) use worktree_stat::files_are_on_a_share;
 #[cfg(windows)]
 pub use worktree_stat::recalls_data;
-use worktree_stat::{VolumeAnswers, WorktreeStat, stat_decides};
+#[cfg(windows)]
+pub(crate) use worktree_stat::trusted_change_time;
+use worktree_stat::{WorktreeStat, stat_decides};
 pub use worktree_stat::{changed_before, file_clock};
 
 #[cfg(any(test, feature = "test-hooks"))]

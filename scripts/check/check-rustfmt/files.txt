@@ -384,6 +384,7 @@ native/fuzz/fuzz_targets/typescript.rs
 native/fuzz/fuzz_targets/vue.rs
 native/fuzz/src/lib.rs
 native/src/code_rule_dsl/module_graph/listing.rs
+native/src/content_store/file_stat.rs
 native/src/git_start.rs
 native/src/git_start/run.rs
 native/src/git_start/spawn.rs

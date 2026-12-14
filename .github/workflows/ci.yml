@@ -1811,7 +1811,8 @@ jobs:
   # rerail-tree-watch's, the import roots' rerail-lang-ecma's, which mounts `import_target`. The restore's
   # (`git_workspace::`) are rerail-store's, the walk's (`code_rule_dsl::module_graph::`) the engine's and, for its
   # folder listing, rerail-lang-ecma's, and the warm index's four the engine's. The observer cases in rerail-store
-  # check NTFS change times and Windows path spellings. The two source inventories run in rerail-logic.
+  # check NTFS change times and Windows path spellings, and the file stat's a network share's change time; the
+  # corpus case that reads a same-size edit is the engine's. The two source inventories run in rerail-logic.
   # `discovers_current_repository_without_a_git_process` stays out: it fails on Windows on `main` as well. So does
   # `a_folder_git_does_not_ignore_that_this_account_may_not_list_still_stops_discovery`: it denies a folder's listing,
   # which a token with the Backup privilege on, as this runner's administrator holds it, lists all the same (run on
@@ -1896,7 +1897,8 @@ jobs:
           code_rule_dsl::workspace::context_tests::a_warm_index_restores_a_clean_file_whose_read_is_denied
           code_rule_dsl::workspace::context_tests::a_warm_index_reads_a_file_whose_change_time_moved_at_every_index
           code_rule_dsl::workspace::context_tests::a_warm_index_restores_a_file_whose_data_is_offline_with_no_read
-          content_store::observe::
+          content_store::observe:: content_store::file_stat::
+          code_rule_dsl::logic::plan::corpus::partial_tests::a_corpus_run_sees_a_same_size_edit_that_restores_mtime
           code_rule_dsl::logic::facts_only::
           --skip git_workspace::tests::discovers_current_repository_without_a_git_process
           --skip git_workspace::tests::a_folder_git_does_not_ignore_that_this_account_may_not_list_still_stops_discovery

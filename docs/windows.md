@@ -447,8 +447,11 @@ time, read through the handle the stat opens (`native/src/git_workspace/worktree
 time. A file whose change time moved is read and hashed at every scan: nothing keeps what an earlier hash showed.
 Untouched files are restored unread, as their change time equals their modification time.
 
-The file observer also checks NTFS change time before reusing a file's hash. The separate corpus stat index can
-still miss a same-size edit when a tool restores the modification time.
+The file observer, before it reuses a file's hash, and the corpus stat index, before a run takes a file's stored
+source unread, decide that a file is unchanged by one rule (`native/src/content_store/file_stat.rs`): its stat,
+NTFS's change time included, equals the one recorded, and the file last changed over two seconds before the
+recording. They read the change time through the Git workspace's rules below, so where those leave the stat to decide
+(no change time to trust, data not on this disk), the size and modification time decide for them too.
 
 For the Git workspace, the stat decides, as it does for Git, in three cases:
 

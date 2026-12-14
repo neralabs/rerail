@@ -20,11 +20,13 @@ mod corpus_runs;
 #[cfg(not(any(windows, target_family = "wasm")))]
 pub use connection::sqlite_on_jemalloc;
 pub use corpus_runs::{
-    CorpusKept, CorpusPass, CorpusPolicy, FileStat, RACY_NS, RETIRED_CORPUS_MEMO_SCHEMAS,
-    StatIndex, live_fact_schema, stat_blob_key,
+    CorpusKept, CorpusPass, CorpusPolicy, RETIRED_CORPUS_MEMO_SCHEMAS, StatIndex, live_fact_schema,
+    stat_blob_key,
 };
 mod cross_rows;
 mod derivation;
+mod file_stat;
+pub use file_stat::{FileStat, RACY_NS};
 mod facts_memo;
 mod frames;
 pub mod journal;
