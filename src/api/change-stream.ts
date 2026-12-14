@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type { OpenAPIHono } from "@hono/zod-openapi";
+import { checkoutRecords } from "../engine/catalog/checkouts/checkout-removal.js";
 import { mainCheckoutsOnDisk } from "../engine/catalog/repository-rules/recorded-rules.js";
 import type { CheckoutContext, RepositoryKey, RuleCatalog } from "../engine/catalog/repository-model.js";
 import { worktreeRulesStamp } from "../engine/catalog/worktree-pack.js";
@@ -84,10 +85,19 @@ const FILE_READS: Readonly<Record<string, (stores: RerailApiStores, checkout: Ch
 /**
  * What the last read of each part of each scoped checkout found (`FILE_READS`), so a new stream's first token starts
  * from it and waits for no read, whatever spelling of the checkout's path it names; one entry per part and per checkout
- * Rerail recorded that a stream named, kept for the daemon's life. A stream naming a path Rerail did not record keeps
- * what it reads to itself.
+ * Rerail recorded that a stream named, until the checkout goes. A stream naming an unrecorded path keeps its own reads.
  */
-const lastRead = new Map<string, string>();
+const lastRead = new Map<string, { value: string }>();
+checkoutRecords(lastRead, key => key.startsWith("repo-rules\0") ? undefined : key.slice(key.indexOf("\0") + 1));
+
+/** An old stream may finish a read after removal. It can still update its part, never a new checkout's. */
+function streamReading(key: string | undefined): { value: string } {
+  const reading = key === undefined ? undefined : lastRead.get(key);
+  if (reading !== undefined) return reading;
+  const empty = { value: "" };
+  if (key !== undefined) lastRead.set(key, empty);
+  return empty;
+}
 
 /** One part of a stream's token: what its last read found, and a read again, one at a time. */
 interface ReadPart {
@@ -98,12 +108,13 @@ interface ReadPart {
 
 /** A part kept in `lastRead` under `key`; one with no key (a stream with no checkout) stays empty. */
 function readPart(key: string | undefined): ReadPart {
-  let value = key === undefined ? "" : lastRead.get(key) ?? "";
+  const shared = streamReading(key);
+  let value = shared.value;
   let reading: Promise<boolean> | undefined;
   const take = async (read: () => Promise<string>): Promise<boolean> => {
     const before = value;
     value = await read();
-    if (key !== undefined) lastRead.set(key, value);
+    shared.value = value;
     return value !== before;
   };
   return {

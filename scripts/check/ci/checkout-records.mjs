@@ -23,6 +23,18 @@ function owner(node) {
   return "";
 }
 
+// A reader releases its members together. Name the method that clears the field in that subscriber.
+function explained(node) {
+  const declaration = ts.isPropertyDeclaration(node) ? node : node.parent.parent;
+  const comment = declaration.getFullText().slice(0, declaration.getLeadingTriviaWidth());
+  if (/\/\/ not checkout-keyed: \S/u.test(comment)) return true;
+  const method = /\/\/ checkout removal: (#?\w+)/u.exec(comment)?.[1];
+  if (!method || !ts.isPropertyDeclaration(node)) return false;
+  const members = node.parent.members;
+  return members.some(member => member.getText().includes("onCheckoutRemoval(")) &&
+    members.some(member => ts.isMethodDeclaration(member) && member.name.getText() === method && member.body?.getText().includes(node.name.getText()));
+}
+
 function unjoined(path, text) {
   const source = parseSource(path, text);
   const kept = new Map();
@@ -33,8 +45,7 @@ function unjoined(path, text) {
     }
     const name = retainedName(node);
     if (name === undefined || !collection(node)) return;
-    const declaration = ts.isPropertyDeclaration(node) ? node : node.parent.parent;
-    if (/\/\/ not checkout-keyed: \S/u.test(declaration.getFullText().slice(0, declaration.getLeadingTriviaWidth()))) return;
+    if (explained(node)) return;
     kept.set(`${owner(node)}:${name}`, lineOf(source, node));
   });
   for (const key of joined) kept.delete(key);

@@ -5,6 +5,7 @@ type Removal = "missing" | "pruned";
 type Release = (removed: Removed, reason: Removal) => void;
 
 /** The daemon prunes on a different connection from the sessions. A folder's lifetime spans both. */
+// not checkout-keyed: the subscribers themselves, removed when their owners close.
 const holders = new Set<Release>();
 
 /** Subscribe for the holder's lifetime. A reader or catalog calls the returned function on close. */
@@ -14,9 +15,12 @@ export function onCheckoutRemoval(release: Release): () => void {
 }
 
 /** Keep the release rule with the map, including how its key names a path. */
-export function checkoutRecords(records: Pick<Map<string, unknown>, "keys" | "delete">, pathOf = (key: string): string => key): () => void {
+export function checkoutRecords(records: Pick<Map<string, unknown>, "keys" | "delete">, pathOf: (key: string) => string | undefined = key => key): () => void {
   return onCheckoutRemoval(removed => {
-    for (const key of records.keys()) if (removed(pathOf(key))) records.delete(key);
+    for (const key of records.keys()) {
+      const path = pathOf(key);
+      if (path !== undefined && removed(path)) records.delete(key);
+    }
   });
 }
 

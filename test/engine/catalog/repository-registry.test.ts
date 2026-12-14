@@ -25,6 +25,7 @@ import {
   recordedCheckoutsReader,
   recordedCheckoutsVersionReader,
 } from "../../../src/engine/catalog/repository-registry.js";
+import { recentScan } from "../../../src/engine/catalog/rule-packs.js";
 import { declaredSubmodulePaths, keptSubmoduleCount } from "../../../src/engine/catalog/checkouts/declared-submodules.js";
 import { keptAnswerCounts, outsideGit, repositoryIdentityLocation, worktreeRegistry } from "../../../src/engine/catalog/repository-identity.js";
 import { setUpRepository } from "../../../src/engine/catalog/rule-configuration.js";
@@ -916,6 +917,7 @@ describe("the repository registry", () => {
       const held = keptAnswerCounts(worktree);
       expect(held.heldTopLevels).toBeGreaterThan(0);
       expect(held.gitAcceptances).toBeGreaterThan(0);
+      expect(recentScan(worktree, 0).files).toContain(".gitmodules");
       git(main, "worktree", "remove", "--force", worktree);
 
       expect(await pruneCheckouts(database)).toEqual([worktree]);
@@ -929,6 +931,8 @@ describe("the repository registry", () => {
     }
     expect(listRepositories(database)[0]?.checkouts.map(row => row.checkoutPath)).toEqual([main]);
     expect(settingOwners(database)).toEqual([{ owner_kind: "checkout", owner_id: main }]);
+    git(main, "worktree", "add", "-q", "--detach", worktree);
+    expect(recentScan(worktree, 0).files).not.toContain(".gitmodules");
   });
 
   it("keeps a removed checkout seen again since the prune began, and forgets it at the next one", async () => {

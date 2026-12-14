@@ -3,6 +3,7 @@ import { basename, extname, join, posix, win32 } from "node:path";
 import { z } from "zod";
 import { CodeRuleOptionError, resolveCodeRuleOptions } from "../code-rule/code-rule-options.js";
 import { duplicateClauseIdMessage } from "../code-rule/code-rule-schema.js";
+import { checkoutRecords } from "./checkouts/checkout-removal.js";
 import { loadRuleCatalog } from "./rule-catalog.js";
 import {
   entryBudget,
@@ -833,6 +834,7 @@ export const RECOMMENDATION_CACHE_MS = 60_000;
 /** By the scan they were made from, so they go with it. */
 const recommendationCache = new WeakMap<RepositoryScan, { digest: string; recommendations: RulePackRecommendation[] }>();
 const scanCache = new Map<string, { at: number; scan: RepositoryScan }>();
+checkoutRecords(scanCache);
 
 /**
  * The scan of the repository at `repositoryRoot`, for the daemon, which answers synchronously: the scan blocks other

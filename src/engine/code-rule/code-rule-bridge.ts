@@ -2567,7 +2567,7 @@ export class CodeRuleBridge {
   #claims: RepositoryClaims | (() => RepositoryClaims) | undefined;
   /** The checkouts the session works in (`checkouts`): its calls register them, and its walk of other checkouts reads them. */
   readonly #checkouts: SessionCheckouts;
-  /** Released checkout paths to look for on later walks, with no registration or watch while absent. */
+  // checkout removal: #forgetPrunedReturns keeps a temporary absence distinct from Git pruning.
   readonly #releasedCheckouts = new Map<string, symbol>();
   /** Places a folder a call reaches outside the session's checkouts before its checkout is looked up (`placeReached`). */
   readonly #placeReached: ((folder: string) => Promise<unknown>) | undefined;
@@ -2614,6 +2614,7 @@ export class CodeRuleBridge {
    * the source's text is next kept or dropped. Their text, where it is unchanged, is kept too (`#restoreHeldTexts`).
    * Also holds the names an auditor without `forgetCheckout` still holds after the bridge releases a checkout.
    */
+  // checkout removal: #clearHeldNames drops relative source names when the evaluator lets go.
   readonly #heldNames = new Set<string>();
   /** Where the first `openWorkspace` goes on from, for a session its runtime suspended; taken once. */
   #resume: SessionWalkResume | undefined;
