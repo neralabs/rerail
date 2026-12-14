@@ -1,1 +1,1 @@
-The daemon no longer reads every installed rule file, pack and include at each hook to see whether one changed: it keeps what it read while the system's file watch reports no change to it, so hooks wait less with many packs installed.
+With many rule packs installed, hooks wait less: the daemon reads an installed rule file, pack or include again only when the system's file watch reports a change to it. Where the watch cannot follow a file (a network drive, for one), the daemon reads it at each hook as before.
