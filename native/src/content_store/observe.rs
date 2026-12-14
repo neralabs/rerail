@@ -231,12 +231,16 @@ pub struct Observer {
     /// Where the journal's cookies are written: beside the store.
     cookies: Option<PathBuf>,
     /// rerail's own files this observer knows of (decision 0284): its content store (and so every file named after
-    /// it), and the directories runs wrote their outputs into (`own_output`, kept as `own:<dir>` in its store). With
-    /// the process's (`own`).
+    /// it). With the process's (`own`).
     own: Vec<PathBuf>,
+    /// Output directories runs wrote into (`own_output`, kept as `own:<dir>` in its store), each with
+    /// whether the directory existed on disk when recorded so deleted output folders are pruned.
+    own_outputs: Vec<(PathBuf, bool)>,
     /// Output directories named this run under no root the store has a cursor for yet (`own_output`).
-    unreported: Vec<PathBuf>,
+    unreported: Vec<(PathBuf, bool)>,
 }
+
+const MAX_OWN_OUTPUTS: usize = 512;
 
 /// A root a run watches.
 struct Root {
@@ -345,11 +349,15 @@ impl Observer {
             super::journal::prepare(&roots, dir);
         }
         // The content store this observer's store is named after (`store_beside`), and the outputs runs recorded.
-        let mut own: Vec<PathBuf> = path.map(|p| p.to_string_lossy().strip_suffix(".files").map_or_else(|| p.to_path_buf(), PathBuf::from)).into_iter().flat_map(|p| spellings(&p)).collect();
+        let own: Vec<PathBuf> = path.map(|p| p.to_string_lossy().strip_suffix(".files").map_or_else(|| p.to_path_buf(), PathBuf::from)).into_iter().flat_map(|p| spellings(&p)).collect();
+        let mut own_outputs: Vec<(PathBuf, bool)> = Vec::new();
         if let Some(k) = db.as_ref() {
-            own.extend(k.meta.keys().filter_map(|k| k.strip_prefix(OWN_OUTPUT)).flat_map(|d| spellings(Path::new(d))));
+            own_outputs.extend(k.meta.keys().filter_map(|k| k.strip_prefix(OWN_OUTPUT)).flat_map(|d| {
+                let exists = Path::new(d).exists();
+                spellings(Path::new(d)).into_iter().map(move |s| (s, exists))
+            }));
         }
-        Observer { db, entries, dirty: Vec::new(), racy: Vec::new(), aliases, new_aliases: Vec::new(), canon, new_canon: Vec::new(), epoch, validate_every, counts: Counts::default(), cwd: std::env::current_dir().unwrap_or_default(), git: Vec::new(), roots: Vec::new(), flushes: 0, open: 0, stored_roots, volumes, cookies, own, unreported: Vec::new() }
+        Observer { db, entries, dirty: Vec::new(), racy: Vec::new(), aliases, new_aliases: Vec::new(), canon, new_canon: Vec::new(), epoch, validate_every, counts: Counts::default(), cwd: std::env::current_dir().unwrap_or_default(), git: Vec::new(), roots: Vec::new(), flushes: 0, open: 0, stored_roots, volumes, cookies, own, own_outputs, unreported: Vec::new() }
     }
 
     /// Records `dir` as a directory a run writes its outputs into: rerail's own (decision 0284), for this observer
@@ -361,16 +369,90 @@ impl Observer {
         if self.is_own(&dir) {
             return;
         }
+        self.prune_retired_outputs();
+        let existed = dir.exists();
         let spelled = spellings(&dir);
         // Kept for later processes only where their journal reports from: under a root the store has a cursor for.
         // Elsewhere (phase 0's scratch outputs in the temporary directory) it is own for this process alone.
-        self.own.extend(spelled);
+        for path in spelled {
+            if !self.own_outputs.iter().any(|(kept, _)| kept == &path) {
+                self.own_outputs.push((path, existed));
+            }
+        }
+        if self.own_outputs.len() > MAX_OWN_OUTPUTS {
+            let excess = self.own_outputs.len() - MAX_OWN_OUTPUTS;
+            self.own_outputs.drain(..excess);
+        }
         // Its root may be watched later in the run: then it is kept at the run's end (`flush`).
         if !self.reported(&dir) {
-            self.unreported.push(dir);
+            self.unreported.push((dir, existed));
+            if self.unreported.len() > MAX_OWN_OUTPUTS {
+                let excess = self.unreported.len() - MAX_OWN_OUTPUTS;
+                self.unreported.drain(..excess);
+            }
             return;
         }
         self.record_own(dir);
+    }
+
+    /// Drops retired output directories that existed and were later removed from disk, along with cached entries under them.
+    fn prune_retired_outputs(&mut self) {
+        let mut retired = Vec::new();
+        self.own_outputs.retain_mut(|(dir, existed)| {
+            if *existed {
+                if dir.exists() {
+                    true
+                } else {
+                    retired.push(dir.clone());
+                    false
+                }
+            } else {
+                if dir.exists() {
+                    *existed = true;
+                }
+                true
+            }
+        });
+        for dir in retired {
+            self.drop_cached_under(&dir);
+        }
+        self.unreported.retain_mut(|(dir, existed)| {
+            if *existed {
+                dir.exists()
+            } else {
+                if dir.exists() {
+                    *existed = true;
+                }
+                true
+            }
+        });
+    }
+
+    /// Explicitly removes records for a retired output directory and any cached entries under it.
+    pub fn retire_own_output(&mut self, dir: &Path) {
+        let abs = self.abs(dir);
+        let spelled = spellings(&abs);
+        self.own_outputs.retain(|(o, _)| !spelled.iter().any(|s| owned_by(s, o) || owned_by(o, s)));
+        self.unreported.retain(|(o, _)| !spelled.iter().any(|s| owned_by(s, o) || owned_by(o, s)));
+        for s in &spelled {
+            self.drop_cached_under(s);
+        }
+    }
+
+    fn drop_cached_under(&mut self, dir: &Path) {
+        let entry_keys: Vec<PathBuf> = self.entries.range(dir.to_path_buf()..).take_while(|(p, _)| owned_by(dir, p)).map(|(p, _)| p.clone()).collect();
+        for key in entry_keys {
+            self.entries.remove(&key);
+        }
+        let canon_keys: Vec<PathBuf> = self.canon.range(dir.to_path_buf()..).take_while(|(p, _)| owned_by(dir, p)).map(|(p, _)| p.clone()).collect();
+        for key in canon_keys {
+            self.canon.remove(&key);
+        }
+    }
+
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn own_output_count(&self) -> usize {
+        self.own_outputs.len() + self.unreported.len()
     }
 
     /// Whether a later run's journal reports changes under `dir`: it is under a root the store has a cursor for.
@@ -393,7 +475,9 @@ impl Observer {
 
     /// Whether `path` is one of rerail's own files (decision 0284): this observer's or the process's.
     fn is_own(&self, path: &Path) -> bool {
-        self.own.iter().any(|o| owned_by(o, path)) || OWN.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|o| owned_by(o, path))
+        self.own.iter().any(|o| owned_by(o, path))
+            || self.own_outputs.iter().any(|(o, _)| owned_by(o, path))
+            || OWN.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|o| owned_by(o, path))
     }
 
     /// The kind and stat of an own file, asked of the system each time: no answer is kept (decision 0284).
@@ -1276,7 +1360,7 @@ impl Observer {
         if self.open == 0 {
             self.settle_roots();
             // The run's output directories under a root it watched: kept for later processes (decision 0284).
-            for dir in std::mem::take(&mut self.unreported) {
+            for (dir, _) in std::mem::take(&mut self.unreported) {
                 if self.reported(&dir) {
                     self.record_own(dir);
                 }
@@ -2758,5 +2842,28 @@ mod tests {
         assert_eq!(decode_listing(&encode_listing(&l).unwrap()).unwrap(), l);
         assert_eq!(decode_listing(&encode_listing(&[]).unwrap()).unwrap(), Vec::<(String, bool)>::new());
         assert!(encode_listing(&[("a\nb".to_owned(), false)]).is_none());
+    }
+
+    #[test]
+    fn retired_output_directories_are_pruned_from_observer_records() {
+        let base = std::env::temp_dir().join(format!("rerail-observe-retired-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let mut o = Observer::open(None);
+        let mut prev: Option<PathBuf> = None;
+        for i in 0..40 {
+            let dir = base.join(format!("out-{i}"));
+            std::fs::create_dir_all(&dir).unwrap();
+            if let Some(old) = prev.replace(dir.clone()) {
+                let _ = std::fs::remove_dir_all(&old);
+            }
+            o.own_output(&dir);
+        }
+        let live = prev.unwrap();
+        let live_owned = o.is_own(&live.join("outputs.rro"));
+        let tracked = o.own.len() + o.own_outputs.len() + o.unreported.len();
+        let _ = std::fs::remove_dir_all(&base);
+        assert!(live_owned, "live output folder must remain owned");
+        assert!(tracked <= 8, "retired output folders leaked in Observer: own={}, own_outputs={}, unreported={}", o.own.len(), o.own_outputs.len(), o.unreported.len());
     }
 }

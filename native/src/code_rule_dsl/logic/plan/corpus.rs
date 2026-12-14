@@ -7959,7 +7959,7 @@ fn run_observed(
         }
         match (session.as_ref(), keeper.take(), memo) {
             (Some(s), Some(k), _) => {
-                s.stats.lock().expect("the session's statistics").insert(memo_program, (memo_whole, k));
+                s.stats.lock().expect("the session's statistics").keep(memo_program, (memo_whole, k));
             }
             // Written as one blob with the run, whose memo entries it names by content (0096 §2): a later process
             // patches it. A run that could not keep them writes it empty, so the next counts every file in.
@@ -8310,11 +8310,12 @@ fn run_observed(
         {
             // A new process keeps its cross-file part in the store, and maintains it as a session does (t32 4.1):
             // the session's branch, its kept part read from the store's frames and written back after the run.
-            let kept_part: Option<std::sync::Mutex<HashMap<[u8; 32], retain::Retained>>> =
-                kept_part_on.then(Default::default);
+            let kept_part: Option<std::sync::Mutex<session::ProgramsKept<retain::Retained>>> =
+                kept_part_on.then(|| std::sync::Mutex::new(session::ProgramsKept::new(PROGRAMS_KEPT)));
             // A run with no session keeps its part in the frames (K4): held here for the run, read from them and
             // written back to them. (`kept_part` is t32 4.1's form of it, taken only with `RERAIL_CROSS_K4=off`.)
-            let from_frames: Option<std::sync::Mutex<HashMap<[u8; 32], retain::Retained>>> = (session.is_none() && k4).then(Default::default);
+            let from_frames: Option<std::sync::Mutex<session::ProgramsKept<retain::Retained>>> =
+                (session.is_none() && k4).then(|| std::sync::Mutex::new(session::ProgramsKept::new(PROGRAMS_KEPT)));
             match session.as_ref().map(|s| &s.cross).or(kept_part.as_ref()).or(from_frames.as_ref()) {
                 // A session's run evaluates the strata whose inputs changed, the others' rows kept (decision 0077).
                 Some(cell) => {
@@ -9139,7 +9140,7 @@ fn run_observed(
                     }
                     // Written: what is past the budget is not held for this process's next run.
                     next.let_go_past();
-                    cells.insert(binds, next);
+                    cells.keep(binds, next);
                 }
                 None => {
                     let exported: BTreeSet<&String> = split.exports.iter().collect();
@@ -9438,6 +9439,7 @@ fn run_observed(
                 };
             }
             let mut stacks = s.stacks.lock().expect("the session's stacks");
+            let new_out = !stacks.contains_key(out);
             match session::Stack::stat(out) {
                 Some(stat) => {
                     // A base holds the made outputs and the unchanged ones; an overlay leaves the rest as they read.
@@ -9449,10 +9451,15 @@ fn run_observed(
                     for (rel, (_, set)) in hashed {
                         rels.insert(rel.to_owned(), Arc::new(set));
                     }
-                    stacks.insert(out.to_path_buf(), session::Stack { depth, deltas, rels, ..stat })
+                    stacks.insert(out.to_path_buf(), session::Stack { depth, deltas, rels, ..stat });
                 }
-                None => stacks.remove(out),
+                None => {
+                    stacks.remove(out);
+                }
             };
+            if new_out {
+                session::Session::prune_retired_outputs(out, &mut written, &mut stacks);
+            }
         }
     }
     if prog.decls.contains_key("declared_ret") {

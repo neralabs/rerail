@@ -414,9 +414,9 @@ impl Library {
 /// The library files `paths` (canonical, includes first, as `Modules::files` lists them) as one program, lowered
 /// once for every program of a run that includes them (decision 0089). Kept for the process by the files' digests.
 pub(in crate::code_rule_dsl) fn lower_library(paths: &[PathBuf], store: Option<&crate::content_store::ContentStore>) -> Result<std::sync::Arc<Library>, Error> {
-    use std::collections::HashMap;
     use std::sync::{Arc, Mutex, OnceLock};
-    static LIBRARIES: OnceLock<Mutex<HashMap<Vec<(PathBuf, [u8; 32])>, Arc<Library>>>> = OnceLock::new();
+    const MAX_LIBRARIES: usize = 32;
+    static LIBRARIES: OnceLock<Mutex<super::plan::corpus::session::LruMap<Vec<(PathBuf, [u8; 32])>, Arc<Library>>>> = OnceLock::new();
     let mut files = Vec::new();
     let mut key = Vec::new();
     for path in paths {
@@ -424,7 +424,7 @@ pub(in crate::code_rule_dsl) fn lower_library(paths: &[PathBuf], store: Option<&
         key.push((path.clone(), file.sha256.unwrap_or_default()));
         files.push((path.clone(), statements.into_iter().filter(|(item, _)| !matches!(item, syntax::Item::Include(_))).collect()));
     }
-    let cache = LIBRARIES.get_or_init(Default::default);
+    let cache = LIBRARIES.get_or_init(|| Mutex::new(super::plan::corpus::session::LruMap::new(MAX_LIBRARIES)));
     if let Some(library) = cache.lock().expect("the lowered libraries").get(&key) {
         crate::code_rule_dsl::prof::count("rr.library_reused", 1);
         return Ok(Arc::clone(library));
@@ -464,11 +464,7 @@ pub(in crate::code_rule_dsl) fn lower_library(paths: &[PathBuf], store: Option<&
         Library { modules, files: members, keys, program, spans: Arc::new(spans) }
     };
     let library = Arc::new(library);
-    let mut kept = cache.lock().expect("the lowered libraries");
-    if kept.len() >= 8 {
-        kept.clear();
-    }
-    kept.insert(key, Arc::clone(&library));
+    cache.lock().expect("the lowered libraries").insert(key, Arc::clone(&library));
     Ok(library)
 }
 
@@ -1258,11 +1254,11 @@ pub const LIBRARY_DERIVED: [&str; 4] = ["embed", "embed_value", "load", "option_
 const ENGINE_FILES: [&str; 1] = ["components.rerail"];
 
 pub fn read_file(path: &Path) -> Result<(Program, Vec<LibraryFile>), Error> {
-    use std::collections::HashMap;
     use std::sync::{Mutex, OnceLock};
-    static PROGRAMS: OnceLock<Mutex<HashMap<PathBuf, (Vec<LibraryFile>, Program)>>> = OnceLock::new();
+    const MAX_PROGRAMS: usize = 1024;
+    static PROGRAMS: OnceLock<Mutex<super::plan::corpus::session::LruMap<PathBuf, (Vec<LibraryFile>, Program)>>> = OnceLock::new();
     let key = dunce::canonicalize(path).map_err(|e| Error::Syntax(format!("{}: {e}", path.display())))?;
-    let cache = PROGRAMS.get_or_init(Default::default);
+    let cache = PROGRAMS.get_or_init(|| Mutex::new(super::plan::corpus::session::LruMap::new(MAX_PROGRAMS)));
     if let Some((files, program)) = cache.lock().expect("the program cache").get(&key)
         && files.iter().all(|file| LibraryFile::now(&file.path) == *file)
     {
@@ -1771,13 +1767,13 @@ pub fn read(path: &Path) -> Result<(Vec<syntax::Statement>, LibraryFile), Error>
 
 /// A library file's statements as kept for the process, and the file as read.
 fn read_shared(path: &Path) -> Result<(std::sync::Arc<Vec<syntax::Statement>>, LibraryFile), Error> {
-    use std::collections::HashMap;
     use std::sync::{Arc, Mutex, OnceLock};
+    const MAX_PARSED: usize = 2048;
     // Each file's statements, kept for the process by its path and bytes' digest: programs that include one library
     // (the Python pack's files) parse it once, not once per program. Phase 0's observer gives the digest by a `stat`
     // while the file is unchanged, so a kept file is not read again. Held shared: a reader copies what it keeps.
-    static PARSED: OnceLock<Mutex<HashMap<PathBuf, ([u8; 32], Arc<Vec<syntax::Statement>>)>>> = OnceLock::new();
-    let cache = PARSED.get_or_init(Default::default);
+    static PARSED: OnceLock<Mutex<super::plan::corpus::session::LruMap<PathBuf, ([u8; 32], Arc<Vec<syntax::Statement>>)>>> = OnceLock::new();
+    let cache = PARSED.get_or_init(|| Mutex::new(super::plan::corpus::session::LruMap::new(MAX_PARSED)));
     if let Some(digest) = super::plan::corpus::observe(|o| o.digest(path))
         && let Some((kept, statements)) = cache.lock().expect("the parsed files").get(path)
         && *kept == digest

@@ -1356,3 +1356,64 @@ fn run_kept_with_input_files_lists_only_non_secret_input_files_and_matches_full_
     let kept_a: Vec<&Value> = kept["findings"].as_array().unwrap().iter().collect();
     assert_eq!(kept_a, full_a, "{kept:#} vs {full:#}");
 }
+
+#[test]
+fn session_prunes_retired_output_folders_and_bounds_per_policy_state() {
+    let root = folder("rr-host-retired-out-root", &[("a.py", "shout(1)\n")]);
+    let rules = folder("rr-host-retired-out-rules", &[("lib/calls.rerail", CALLS), ("shout.rerail", SHOUT)]);
+    let policy = rules.join("shout.rerail");
+    let session_dir = root.with_extension("retired-out-session");
+    let _ = std::fs::remove_dir_all(&session_dir);
+    let handle = Handle::open(&session_dir).unwrap();
+    let _bound = handle.bind();
+
+    let out_base = root.with_extension("retired-out-runs");
+    let _ = std::fs::remove_dir_all(&out_base);
+    std::fs::create_dir_all(&out_base).unwrap();
+    let mut prev: Option<PathBuf> = None;
+    for k in 0..20usize {
+        let out = out_base.join(format!("run-{k}"));
+        std::fs::create_dir_all(&out).unwrap();
+        if let Some(old) = prev.replace(out.clone()) {
+            let _ = std::fs::remove_dir_all(&old);
+        }
+        let req = json!({
+            "root": root,
+            "policies": [&policy],
+            "out": out,
+            "inputFiles": ["a.py"],
+        });
+        let ans: Value = serde_json::from_str(&run::run_kept(&req.to_string()).unwrap()).unwrap();
+        assert_eq!(ans["findings"].as_array().unwrap().len(), 1, "run {k}: {ans:#}");
+    }
+    let counts = handle.state_counts();
+    let observer_outputs = crate::code_rule_dsl::logic::plan::corpus::observe(|o| o.own_output_count());
+    // Also exercise Handle.phase_exports past its 256 cap across checks.
+    for i in 0..400u64 {
+        let mut key = [0u8; 32];
+        key[..8].copy_from_slice(&i.to_le_bytes());
+        let _c = crate::code_rule_dsl::logic::plan::corpus::session::check();
+        let wanted: std::collections::BTreeSet<String> = ["ex".to_owned()].into_iter().collect();
+        let _ = crate::code_rule_dsl::logic::plan::corpus::session::phase_exports(key, &wanted);
+    }
+    let after_exports = handle.state_counts();
+    let _ = (
+        std::fs::remove_dir_all(&root),
+        std::fs::remove_dir_all(&rules),
+        std::fs::remove_dir_all(&session_dir),
+        std::fs::remove_dir_all(&out_base),
+    );
+    assert!(
+        counts.stacks <= 2 && counts.written <= 8,
+        "retired output folder records leaked in session: {counts:?}"
+    );
+    assert!(
+        observer_outputs <= 16,
+        "retired output folders leaked in observer: own_output_count={observer_outputs}"
+    );
+    assert!(
+        after_exports.phase_exports <= 256,
+        "phase_exports grew past bound: {}",
+        after_exports.phase_exports
+    );
+}
