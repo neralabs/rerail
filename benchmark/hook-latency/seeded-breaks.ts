@@ -13,7 +13,6 @@ import {
   computeFileLocalQueueStats,
   createPythonWorktrees,
   type DaemonHandle,
-  defaultLocalWorkerCount,
   type HookInvocation,
   isCleanCompletedAudit,
   type LatencyStats,
@@ -21,6 +20,7 @@ import {
   parseTimelinePhases,
   readEditAudits,
   removeDirWithRetry,
+  resolveDefaultLocalWorkerCount,
   resolveLaunch,
   ROOT,
   round,
@@ -477,7 +477,7 @@ export async function runHookLatencyScenario(
     const openRuntimesAfterClose = await closeUnusedRuntimes(daemon);
 
     const audits = readEditAudits(databasePath, since);
-    const workerCount = options.localWorkers ?? defaultLocalWorkerCount();
+    const workerCount = options.localWorkers ?? (await resolveDefaultLocalWorkerCount());
     const queueStats = computeFileLocalQueueStats(audits, options.ruleId, workerCount, runEndAt);
 
     const allHooks = hooksBySession.flat();

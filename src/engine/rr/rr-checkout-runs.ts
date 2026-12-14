@@ -195,10 +195,12 @@ export class CheckoutRerailRuns {
 
     if (localTaken.length > 0) {
       // Read before `check` starts, which takes a worker synchronously when one is free.
-      const waitLocal = waitMs !== undefined && this.#localPool.hasCapacity && this.#local.quickWithin(waitMs, localTaken);
+      const hadLocalCapacity = this.#localPool.hasCapacity;
+      const waitLocal = waitMs !== undefined && hadLocalCapacity && this.#local.quickWithin(waitMs, localTaken);
       const localCheck = this.#local.check(localTaken, revision, scope, mode, owner, dropped);
       if (waitLocal) waited.push(localCheck);
-      else this.#leaveUnwaited(localCheck, owner === "session" && mode !== "log");
+      // Do not lengthen turn end (settleUnwaited) for a local check queued behind busy workers.
+      else this.#leaveUnwaited(localCheck, owner === "session" && mode !== "log" && hadLocalCapacity);
     }
 
     if (crossTaken.length > 0) {

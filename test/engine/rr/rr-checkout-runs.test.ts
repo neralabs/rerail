@@ -332,4 +332,59 @@ describe("a session's .rerail runs of one checkout", () => {
       await runs.close();
     }
   });
+
+  it("does not block turn end (settleUnwaited) on a file-local check queued behind busy workers", async () => {
+    vi.spyOn(CheckoutRrSession.prototype, "warm").mockResolvedValue(undefined);
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "rr-checkout-congested-")));
+    tempDirs.push(root);
+    writeFileSync(join(root, "a.py"), "assert x\n");
+    const localRule: RerailRuleEntry = {
+      id: "local-py",
+      fileLocal: true,
+      documents: [{ path: "/rules/local-py.rerail", scope: { include: ["**/*.py"], exclude: [], text: [] }, language: "python" }],
+      files: [],
+      config: null,
+      placement: [{ folder: "", mode: "steer" }],
+      provenance: { ruleId: "local-py", revision: 1, payloadHash: "h", source: { kind: "pack", id: "sample", packId: "sample" }, repositoryKey: "repo", checkoutPath: root, placement: [] },
+    };
+    const held = Promise.withResolvers<void>();
+    const pool = new RrLocalPool(
+      () => ({
+        lost: undefined,
+        run: async () => {
+          await held.promise;
+          return { status: "completed", findings: [], failures: [], files: 1, paths: ["a.py"], wallMs: 50, peakRssBytes: 1024 };
+        },
+        forget: () => undefined,
+        close: async () => undefined,
+      }),
+      new PoolMemory(),
+      () => 1,
+      () => 60_000,
+    );
+    const runs = checkoutRuns([localRule], pool, root);
+    try {
+      // Occupy the only worker so the pool has no free capacity.
+      const busy = pool.run({ root: "/other", policies: ["/rules/local-py.rerail"], options: {}, inputFiles: [] });
+      expect(pool.hasCapacity).toBe(false);
+
+      const waited = runs.gather([{ path: "a.py", language: "python", generatedText: "assert x\n", previousText: "" }], 1, "ai-output", "steer", "session");
+      expect(waited).toBeUndefined();
+
+      let settled = false;
+      const settling = runs.settleUnwaited().then(() => {
+        settled = true;
+      });
+      for (let i = 0; i < 5; i += 1) await Promise.resolve();
+      expect(settled).toBe(true);
+      await settling;
+
+      held.resolve();
+      await busy;
+    } finally {
+      held.resolve();
+      await runs.close();
+      await pool.closeAll();
+    }
+  });
 });

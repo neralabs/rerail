@@ -634,7 +634,24 @@ export function computeFileLocalQueueStats(
 }
 
 export function defaultLocalWorkerCount(): number {
-  return Math.max(1, Math.min(4, Math.floor(availableParallelism() / 4)));
+  return Math.max(1, Math.min(8, availableParallelism()));
+}
+
+export async function resolveDefaultLocalWorkerCount(): Promise<number> {
+  const candidates = [
+    join(ROOT, "dist", "engine", "rr", "rr-budgets.js"),
+    join(ROOT, "src", "engine", "rr", "rr-budgets.ts"),
+  ];
+  for (const candidate of candidates) {
+    if (!existsSync(candidate)) continue;
+    try {
+      const mod = (await import(pathToFileURL(candidate).href)) as { localWorkerCount?: () => number };
+      if (typeof mod.localWorkerCount === "function") return mod.localWorkerCount();
+    } catch {
+      // fall through to fallback formula
+    }
+  }
+  return defaultLocalWorkerCount();
 }
 
 export function summarizeHooksByEvent(hooks: readonly HookInvocation[]): Record<string, LatencyStats & { failed: number }> {

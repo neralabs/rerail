@@ -38,6 +38,8 @@ class LocalWorker implements PoolMember {
   readonly #onEvict: (worker: LocalWorker) => void;
   readonly #hasQueued: () => boolean;
   busy = false;
+  /** Timestamp (`Date.now()`) when this worker became idle, or undefined while busy. */
+  idleSince: number | undefined;
   /** The last policy key this worker ran, so matching checks prefer it for warm program caches. */
   lastPolicies = "";
 
@@ -90,12 +92,36 @@ function policySetKey(
   return JSON.stringify([policies, options]);
 }
 
+/** Maximum queued same-(root, policyKey) entries combined into one batched local worker run. */
+const MAX_LOCAL_BATCH_ENTRIES = 16;
+/** How long idle surplus workers beyond base capacity stay alive before being reclaimed. */
+const DEFAULT_IDLE_WORKER_MS = 60_000;
+/** Base warm workers kept alive while the pool has holders. */
+const BASE_WARM_WORKERS = 2;
+
+/** Normalizes a relative file path to POSIX slashes for finding-to-request matching across platforms. */
+function posixPath(path: string): string {
+  return path.replaceAll("\\", "/");
+}
+
+/** Filters a batched completed outcome to the findings belonging to `inputFiles`. */
+function outcomeForEntry(outcome: RrLocalOutcome, inputFiles: readonly string[]): RrLocalOutcome {
+  if (outcome.status !== "completed") return outcome;
+  const wanted = new Set(inputFiles.map(posixPath));
+  return {
+    ...outcome,
+    files: inputFiles.length,
+    findings: outcome.findings.filter(finding => wanted.has(posixPath(finding.path))),
+  };
+}
+
 /** The pool of 1-thread resident workers for file-local `.rerail` checks. */
 export class RrLocalPool {
   readonly #start: StartResidentSession;
   readonly #memory: PoolMemory;
   readonly #limit: () => number;
   readonly #deadlineMs: () => number;
+  readonly #idleWorkerMs: number;
   readonly #workers: LocalWorker[] = [];
   readonly #queue: QueuedLocal[] = [];
   /** Last warm wall time (ms) measured per policy set, shared across all sessions and checkouts in this pool. */
@@ -104,6 +130,7 @@ export class RrLocalPool {
   readonly #warming = new Map<string, { root: string; promise: Promise<void> }>();
   /** Listeners woken synchronously when a worker finishes, before `#drain` starts newer queued checks. */
   readonly #onWorkerFree = new Set<() => void>();
+  #idleTimer: NodeJS.Timeout | undefined;
   #holders = 0;
 
   constructor(
@@ -111,11 +138,13 @@ export class RrLocalPool {
     memory: PoolMemory = PROCESS_SLOTS.memory,
     limit: () => number = localWorkerCount,
     deadlineMs: () => number = () => localWorkerBudgets().deadlineMs,
+    idleWorkerMs: number = DEFAULT_IDLE_WORKER_MS,
   ) {
     this.#start = start;
     this.#memory = memory;
     this.#limit = limit;
     this.#deadlineMs = deadlineMs;
+    this.#idleWorkerMs = idleWorkerMs;
   }
 
   /** Whether a check asked now can start immediately on an idle or newly spawned worker without queuing. */
@@ -223,6 +252,8 @@ export class RrLocalPool {
 
   /** Closes all workers and settles any queued requests as `left`. */
   async closeAll(): Promise<void> {
+    clearTimeout(this.#idleTimer);
+    this.#idleTimer = undefined;
     this.#warming.clear();
     this.#measured.clear();
     while (this.#queue.length > 0) {
@@ -316,6 +347,7 @@ export class RrLocalPool {
       return { status: "failed", message: error instanceof Error ? error.message : String(error) };
     }
     worker.busy = true;
+    worker.idleSince = undefined;
     worker.lastPolicies = policyKey;
     this.#memory.used(worker);
     try {
@@ -336,8 +368,10 @@ export class RrLocalPool {
       return { status: "failed", message: error instanceof Error ? error.message : String(error) };
     } finally {
       worker.busy = false;
+      worker.idleSince = Date.now();
       this.#notifyWorkerFree();
       this.#drain();
+      this.#scheduleIdleReclaim();
     }
   }
 
@@ -353,7 +387,7 @@ export class RrLocalPool {
     }
   }
 
-  /** Starts queued checks while idle/available workers exist. */
+  /** Starts queued checks while idle/available workers exist, batching queued checks that share `(root, policyKey)`. */
   #drain(): void {
     while (this.#queue.length > 0) {
       const next = this.#queue[0]!;
@@ -367,7 +401,85 @@ export class RrLocalPool {
       if (acquired.worker === undefined) return;
       this.#queue.shift();
       next.cleanup();
-      void this.#execute(acquired.worker, next.request, next.policyKey).then(next.resolve);
+      const batch: QueuedLocal[] = [next];
+      for (let i = 0; i < this.#queue.length && batch.length < MAX_LOCAL_BATCH_ENTRIES; ) {
+        const candidate = this.#queue[i]!;
+        if (
+          candidate.request.root === next.request.root
+          && candidate.policyKey === next.policyKey
+          && candidate.request.signal?.aborted !== true
+        ) {
+          this.#queue.splice(i, 1);
+          candidate.cleanup();
+          batch.push(candidate);
+        } else {
+          i += 1;
+        }
+      }
+      if (batch.length === 1) {
+        void this.#execute(acquired.worker, next.request, next.policyKey).then(next.resolve);
+        continue;
+      }
+      const inputFiles = [...new Set(batch.flatMap(entry => entry.request.inputFiles))];
+      const merged: RrLocalRequest = {
+        root: next.request.root,
+        policies: next.request.policies,
+        options: next.request.options,
+        inputFiles,
+      };
+      void this.#execute(acquired.worker, merged, next.policyKey).then(outcome => {
+        for (const entry of batch) {
+          entry.resolve(outcomeForEntry(outcome, entry.request.inputFiles));
+        }
+      });
+    }
+  }
+
+  /** Schedules closing idle workers above base warm capacity after `#idleWorkerMs`. */
+  #scheduleIdleReclaim(): void {
+    clearTimeout(this.#idleTimer);
+    this.#idleTimer = undefined;
+    if (this.#idleWorkerMs <= 0) return;
+    const base = Math.max(1, Math.min(BASE_WARM_WORKERS, this.#safeLimit()));
+    if (this.#workers.length <= base) return;
+    const idleWorkers = this.#workers
+      .filter(worker => !worker.busy && worker.live && worker.idleSince !== undefined)
+      .sort((a, b) => a.idleSince! - b.idleSince!);
+    const surplus = Math.min(idleWorkers.length, this.#workers.length - base);
+    if (surplus <= 0) return;
+    const earliest = idleWorkers[0]!.idleSince! + this.#idleWorkerMs;
+    const delayMs = Math.max(0, earliest - Date.now());
+    this.#idleTimer = setTimeout(() => {
+      this.#idleTimer = undefined;
+      this.#reclaimIdleWorkers();
+    }, delayMs);
+    this.#idleTimer.unref();
+  }
+
+  /** Closes idle surplus workers that have been idle at least `#idleWorkerMs`, keeping the newest base workers warm. */
+  #reclaimIdleWorkers(): void {
+    this.#pruneDead();
+    const base = Math.max(1, Math.min(BASE_WARM_WORKERS, this.#safeLimit()));
+    if (this.#workers.length <= base) return;
+    const now = Date.now();
+    const expired = this.#workers
+      .filter(worker => !worker.busy && worker.live && worker.idleSince !== undefined && now - worker.idleSince >= this.#idleWorkerMs)
+      .sort((a, b) => a.idleSince! - b.idleSince!);
+    let removable = this.#workers.length - base;
+    for (const worker of expired) {
+      if (removable <= 0) break;
+      removable -= 1;
+      this.#removeWorker(worker);
+      void worker.session.close();
+    }
+    this.#scheduleIdleReclaim();
+  }
+
+  #safeLimit(): number {
+    try {
+      return this.#limit();
+    } catch {
+      return BASE_WARM_WORKERS;
     }
   }
 

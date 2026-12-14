@@ -240,4 +240,88 @@ describe("RrLocalPool", () => {
     }
     expect(pool.measuredWallMs(["/a.rerail"], {})).toBeUndefined();
   });
+
+  it("batches queued same-(root, policyKey) checks into one worker run with deduplicated inputFiles and per-entry findings", async () => {
+    const gate = Promise.withResolvers<RrRunOutcome>();
+    const calls: { root: string; inputFiles: readonly string[] | undefined }[] = [];
+    const pool = new RrLocalPool(
+      () =>
+        makeWorker(async (root, _policies, inputFiles) => {
+          calls.push({ root, inputFiles });
+          if (calls.length === 1) return await gate.promise;
+          const findings = (inputFiles ?? []).map((path) => ({
+            policy: "no-assert",
+            clause: "Assert",
+            code: "B101",
+            message: `finding in ${path}`,
+            path,
+            line: 1,
+            tag: null,
+            parameters: {},
+            span: { startByte: 0, endByte: 8, startLine: 0, startColumn: 0, endLine: 0, endColumn: 8 },
+            fix: null,
+          }));
+          return { status: "completed", findings, failures: [], files: findings.length, wallMs: 20, peakRssBytes: 1024 };
+        }).session,
+      new PoolMemory(),
+      () => 1,
+      () => 5_000,
+    );
+    pool.hold();
+    try {
+      const busy = pool.run({ root: "/repo-a", policies: ["/a.rerail"], options: {}, inputFiles: ["busy.py"] });
+      const q1 = pool.run({ root: "/repo-a", policies: ["/a.rerail"], options: {}, inputFiles: ["a.py"] });
+      const q2 = pool.run({ root: "/repo-a", policies: ["/a.rerail"], options: {}, inputFiles: ["b.py"] });
+      const q3 = pool.run({ root: "/repo-a", policies: ["/a.rerail"], options: {}, inputFiles: ["a.py"] });
+      const otherRoot = pool.run({ root: "/repo-b", policies: ["/a.rerail"], options: {}, inputFiles: ["c.py"] });
+
+      gate.resolve(OK);
+      const [, r1, r2, r3, rOther] = await Promise.all([busy, q1, q2, q3, otherRoot]);
+
+      // All three same-(root, policyKey) queued checks collapsed into one call; /repo-b stayed separate.
+      expect(calls).toEqual([
+        { root: "/repo-a", inputFiles: ["busy.py"] },
+        { root: "/repo-a", inputFiles: ["a.py", "b.py"] },
+        { root: "/repo-b", inputFiles: ["c.py"] },
+      ]);
+      expect(r1.status === "completed" ? r1.findings.map((f) => f.path) : []).toEqual(["a.py"]);
+      expect(r2.status === "completed" ? r2.findings.map((f) => f.path) : []).toEqual(["b.py"]);
+      expect(r3.status === "completed" ? r3.findings.map((f) => f.path) : []).toEqual(["a.py"]);
+      expect(rOther.status === "completed" ? rOther.findings.map((f) => f.path) : []).toEqual(["c.py"]);
+    } finally {
+      await pool.release();
+    }
+  });
+
+  it("reclaims idle surplus workers past base capacity after idle timeout while keeping base workers warm", async () => {
+    vi.useFakeTimers();
+    const gates = Array.from({ length: 4 }, () => Promise.withResolvers<RrRunOutcome>());
+    const workers: FakeWorker[] = [];
+    const pool = new RrLocalPool(
+      () => {
+        const idx = workers.length;
+        const w = makeWorker(async () => await gates[idx]!.promise);
+        workers.push(w);
+        return w.session;
+      },
+      new PoolMemory(),
+      () => 4,
+      () => 5_000,
+      1_000,
+    );
+    pool.hold();
+    try {
+      const pending = gates.map((_, i) => pool.run({ root: `/repo-${i}`, policies: ["/a.rerail"], options: {}, inputFiles: [`f${i}.py`] }));
+      expect(pool.workerCount).toBe(4);
+      for (const gate of gates) gate.resolve(OK);
+      await Promise.all(pending);
+      expect(pool.workerCount).toBe(4);
+
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(pool.workerCount).toBe(2);
+      expect(workers.filter((w) => w.closed)).toHaveLength(2);
+    } finally {
+      await pool.release();
+    }
+  });
 });
