@@ -156,7 +156,7 @@ describe("exact finding delivery in RerailRuntime", () => {
     }
   });
 
-  it("lets multiple lanes observe a dropped steer via wasUndelivered without consuming it, and clears once a newer revision delivers", async () => {
+  it("lets multiple lanes observe a dropped steer via wasUndelivered without consuming it, at the dropped revision and not a later one", async () => {
     const { root, runtime, session, delivery } = await openDeliverySession(undefined, { "a.py": "assert x\n" });
     try {
       const vA = violation("a.py", 0, "assert x");
@@ -200,7 +200,7 @@ describe("exact finding delivery in RerailRuntime", () => {
     }
   });
 
-  it("recovers an append-after-break line across two lanes when Check 1 finishes between Edit 2 PreToolUse and PostToolUse, and stays quiet when fixed", async () => {
+  it("recovers an append-after-break line when Check 1 steers between Edit 2 PreToolUse and PostToolUse, and stays quiet when fixed", async () => {
     const firstCheckGate = Promise.withResolvers<void>();
     const auditedRevisions: number[] = [];
     const recordedFindings: { revision: number; mode: string; lines: number[] }[] = [];
@@ -215,11 +215,7 @@ describe("exact finding delivery in RerailRuntime", () => {
       mode: string,
     ): Promise<void> => {
       const prior = published.get(edit.path);
-      const dropped = prior !== undefined && (
-        delivery.wasUndelivered !== undefined
-          ? delivery.wasUndelivered(sid, edit.path, prior.revision)
-          : (delivery.undelivered?.(sid, edit.path) ?? false)
-      );
+      const dropped = prior !== undefined && delivery.wasUndelivered?.(sid, edit.path, prior.revision) === true;
       const baseText = dropped ? prior.previousText : edit.previousText;
       published.delete(edit.path);
       if (revision === 1) await firstCheckGate.promise;
@@ -243,10 +239,6 @@ describe("exact finding delivery in RerailRuntime", () => {
     const { root, runtime, session } = await openDeliverySession((delivery, workspaceRoot) => ({
       auditGeneratedEdits: async (sid, batch) => {
         auditedRevisions.push(batch.revision);
-        // First lane (e.g. CodeRuleEnforcer) queries undelivered before the second lane runs.
-        for (const edit of batch.edits) {
-          if (delivery.wasUndelivered === undefined) delivery.undelivered?.(sid, edit.path);
-        }
         for (const edit of batch.edits) {
           const check = runLocalLane(delivery, sid, workspaceRoot, edit, batch.revision, batch.mode ?? "steer");
           if (batch.revision === 1) void check;
@@ -278,7 +270,7 @@ describe("exact finding delivery in RerailRuntime", () => {
 
       // Check 1 finishes before Edit 2 PostToolUse, queuing rev 1 steer into pendingSteers.
       firstCheckGate.resolve();
-      await new Promise(resolve => setTimeout(resolve, 20));
+      await vi.waitFor(() => expect(published.get("a.py")?.revision).toBe(1));
 
       // Edit 2 appends a clean line -> PostToolUse fires onRevision(2, ["a.py"]), dropping rev 1 steer.
       // Lane 2 MUST still observe the drop via wasUndelivered and steer line 1 on PostToolUse.

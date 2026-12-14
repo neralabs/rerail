@@ -9,6 +9,7 @@ import { codeRuleSchema } from "../../../src/engine/code-rule/code-rule-schema.j
 import { RerailRuntime } from "../../../src/runtime/index.js";
 import { temporaryDirectories, testEmbedder } from "../../support/hook-events.js";
 import { testCodeRuleCatalog } from "../../support/repository-rules.js";
+import { droppedSteers } from "../../support/steers.js";
 
 /** Holds the enforcer's evaluation pump, which starts on a `setImmediate` yield, while `held` is set. */
 const pump = vi.hoisted(() => ({ held: undefined as PromiseWithResolvers<void> | undefined }));
@@ -107,6 +108,8 @@ describe("ai-output steers of an edit a second edit of its file overtook", () =>
     await writeFile(file, "a = 1\n");
     let nextResult: "queued" | "discarded" = "discarded";
     const steered: string[] = [];
+    // An open session's runtime keeps the steer it discards as dropped, under its lane and revision.
+    const drops = droppedSteers();
     const enforcer = new NativeCodeRuleEnforcer(testCodeRuleCatalog([codeRuleSchema.parse({
       format: "rerail.policy/v1", id: "test:needle", revision: 1, mode: "steer",
       scope: { include: ["**/*.py"], exclude: [] },
@@ -120,13 +123,14 @@ describe("ai-output steers of an edit a second edit of its file overtook", () =>
       scope: "ai-output",
       mode: "steer",
       steerDelivery: {
-        requestSteer: async (_sid, _d, content) => {
+        requestSteer: async (_sid, _d, content, metadata) => {
           const outcome = nextResult;
           nextResult = "queued";
           if (outcome === "queued") steered.push(content);
+          else drops.drop(metadata);
           return outcome;
         },
-        wasUndelivered: () => false,
+        wasUndelivered: drops.wasUndelivered,
       },
     });
     try {

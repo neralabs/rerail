@@ -19,13 +19,13 @@ describe("describeBudgets", () => {
     expect(rrBudgets(undefined, {}).threads).toBe(Math.max(1, Math.floor(availableParallelism() / 2)));
   });
 
-  it("caps file-local workers at 1 thread, 60 s default deadline, and 1..4 workers", () => {
+  it("caps file-local workers at 1 thread, 60 s default deadline, and one worker per core up to 8", () => {
     const budgets = localWorkerBudgets({});
     expect(budgets.threads).toBe(1);
     expect(budgets.deadlineMs).toBe(60_000);
     expect(budgets.store).toBe(false);
     expect(localWorkerBudgets({ RERAIL_RR_DEADLINE_MS: "12000" }).deadlineMs).toBe(12_000);
-    expect(localWorkerCount({})).toBe(Math.min(8, availableParallelism()));
+    expect([1, 4, 8, 16].map(cores => localWorkerCount({}, cores))).toEqual([1, 4, 8, 8]);
     expect(localWorkerCount({ RERAIL_RR_LOCAL_WORKERS: "3" })).toBe(3);
     expect(() => localWorkerCount({ RERAIL_RR_LOCAL_WORKERS: "0" })).toThrow("RERAIL_RR_LOCAL_WORKERS");
   });

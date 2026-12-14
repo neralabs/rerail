@@ -153,8 +153,8 @@ export function localWorkerBudgets(environment: NodeJS.ProcessEnv = process.env)
  * cores queued their checks for seconds; workers start only as checks ask for them, and the pool closes the ones past
  * two after a minute without a check (`rr-local-pool.ts`).
  */
-export function localWorkerCount(environment: NodeJS.ProcessEnv = process.env): number {
-  return positive(environment, RR_LOCAL_WORKERS) ?? Math.max(1, Math.min(8, availableParallelism()));
+export function localWorkerCount(environment: NodeJS.ProcessEnv = process.env, cores = availableParallelism()): number {
+  return positive(environment, RR_LOCAL_WORKERS) ?? Math.max(1, Math.min(8, cores));
 }
 
 /**
