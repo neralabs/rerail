@@ -180,6 +180,28 @@ describe("RrLocalPool", () => {
     }
   });
 
+  it("keeps expired edits with different rules or catalogs separate until pool shutdown", async () => {
+    vi.useFakeTimers();
+    const held = Promise.withResolvers<RrRunOutcome>();
+    const pool = new RrLocalPool(() => makeWorker(() => held.promise).session, new PoolMemory(), () => 1, () => 1_000);
+    const request = { root: "/repo", policies: ["/a.rerail"], options: {}, inputFiles: ["a.ts"] };
+    const busy = pool.run(request);
+    const owner = {};
+    const retry = vi.fn();
+    const leave = vi.fn();
+    const queued = (catalogRevision: string, policy: string) =>
+      pool.run({ ...request, policies: [policy] }, () => ({ owner, catalogRevision, expired: () => ({ run: retry, leave }) }));
+    const edits = [queued("v1", "/a.rerail"), queued("v2", "/a.rerail"), queued("v2", "/b.rerail")];
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(pool.queued).toBe(3);
+    await pool.closeAll();
+    held.resolve(OK);
+    await Promise.all([busy, ...edits]);
+    expect(pool.queued).toBe(0);
+    expect(retry).not.toHaveBeenCalled();
+    expect(leave).toHaveBeenCalledTimes(3);
+  });
+
   it("stops warming a closed checkout while the other holder finishes warming", async () => {
     const first = Promise.withResolvers<RrRunOutcome>();
     const roots: string[] = [];

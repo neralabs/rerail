@@ -359,31 +359,37 @@ describe("a session's edits checked by its .rerail rules in the checkout's sessi
     expect(fake.finished[2]).toMatchObject({ status: "completed", failures: [] });
   });
 
-  it("records a check whose turn did not come within its wait as not checked, and reports its lines at the file's next check", async () => {
+  it("steers after the cross-file wait expires without another write, keeping the original lines", async () => {
     const assert = rule("assert");
     const slots = new RrRunSlots();
     const fake = checks([assert], "ai-output", root, slots);
     await warmed(fake);
     // Another checkout's cold run holds the pool's turn past the check's wait, its run's deadline.
+    vi.useFakeTimers();
     vi.stubEnv("RERAIL_RR_DEADLINE_MS", "50");
     const { promise: otherRun, resolve: endOtherRun } = Promise.withResolvers<void>();
     void slots.take(() => otherRun);
     try {
       onDisk("a.py", "x = 1\nassert y\n");
-      await fake.check(1, written("a.py", "x = 1\nassert y\n", "x = 1\n"));
+      const checked = fake.check(1, written("a.py", "x = 1\nassert y\n", "x = 1\n"));
+      await vi.advanceTimersByTimeAsync(50);
+      await checked;
       expect(fake.runs).toHaveLength(1);
-      expect(fake.finished).toMatchObject([{
-        status: "completed", violations: [],
-        failures: [{ ruleId: "assert", code: "budget-exceeded", message: expect.stringMatching(/^Not checked: the \.rerail run waited \d+ s for its turn behind 1 other \.rerail run and did not start: a run waits no longer than its deadline of 50 ms\.$/u) }],
+      expect.soft(fake.finished).toMatchObject([{
+        status: "failed", violations: [],
+        failures: [{ ruleId: "assert", code: "budget-exceeded", message: "Not checked: the .rerail run waited 0 s for its turn behind 1 other .rerail run and did not start: a run waits no longer than its deadline of 50 ms." }],
       }]);
       endOtherRun();
-      onDisk("a.py", "x = 1\nassert y\nassert z\n");
-      const next = fake.check(2, written("a.py", "x = 1\nassert y\nassert z\n", "x = 1\nassert y\n"));
-      await vi.waitFor(() => expect(fake.runs).toHaveLength(2));
-      fake.runs[1]!(completed([finding("assert", "a.py", 1, 6, 14), finding("assert", "a.py", 2, 15, 23)]));
-      await next;
-      expect(fake.finished[1]!.violations?.map(violation => violation.span?.startLine)).toEqual([1, 2]);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(fake.runs).toHaveLength(2);
+      fake.runs[1]!(completed([finding("assert", "a.py", 0, 0, 5), finding("assert", "a.py", 1, 6, 14)]));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(fake.finished[1]!.violations?.map(violation => violation.span?.startLine)).toEqual([1]);
+      expect(fake.steers.map(s => s.metadata?.revision)).toEqual([1]);
     } finally {
+      endOtherRun();
+      fake.edits.close();
+      vi.useRealTimers();
       vi.unstubAllEnvs();
     }
   });

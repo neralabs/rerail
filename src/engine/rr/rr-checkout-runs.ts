@@ -98,7 +98,9 @@ export class CheckoutRerailRuns {
     this.#local = new RerailLocalChecks({ ...host, rules: localRules, catalogRevision, pool: this.#localPool });
     this.#edits = new RerailEditRuns({ ...host, rules: crossRules, catalogRevision, queue: editQueue(host.workspaceRoot) });
     this.#session = holdCheckoutRrSession(host.workspaceRoot);
-    this.#checks = new RerailEditChecks({ ...host, rules: crossRules, catalogRevision, session: this.#session, fallBack: files => this.#fallBack(files) });
+    this.#checks = new RerailEditChecks({
+      ...host, rules: crossRules, catalogRevision, session: this.#session, fallBack: files => this.#fallBack(files),
+    }, this.#edits.owed);
   }
 
   /**
@@ -257,6 +259,7 @@ export class CheckoutRerailRuns {
 
   /** The agent's turn ended: a run after edits waiting for quiet starts now, and deferred local edits retry if disk matches. */
   turnEnded(): void {
+    this.#checks.turnEnded();
     this.#edits.turnEnded();
     const retried = this.#local.turnEnded();
     if (retried !== undefined) this.#leaveUnwaited(retried, true);

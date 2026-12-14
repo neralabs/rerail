@@ -938,11 +938,17 @@ one and each worktree) share.
   a run over the whole checkout after edits, a scan's run), so a ready checkout's check waits only for the turn going
   on. No run waits in the queue longer than its own deadline: one whose turn has not come by then starts no process
   and records each of its rules as not checked, saying how long it waited behind how many runs, so every check's audit
-  ends within its wait and its deadline. The children's memory together is bounded (`RERAIL_RR_MEMORY_MB`, half the
+  ends within its wait and its deadline. If an edit check misses its turn, Rerail marks the attempt as failed and
+  asks for another turn. A file-local check keeps its place. If a worker fails or a file-local worker hits its
+  budget, Rerail tries again. If that attempt fails too, Rerail waits for the next turn end before trying again.
+  The agent need not write the file again. Rerail checks the latest edit against the oldest unreported changes,
+  rechecking the file on disk before reporting line findings. Ending the turn does not wait for the retry.
+  The children's memory together is bounded (`RERAIL_RR_MEMORY_MB`, half the
   machine's by default, which also bounds each child on its own; past it, the session no check used for longest and
   none is using or waiting for now is ended, and one a check waits for only once every other is). Each child's engine
   has `RERAIL_RR_THREADS` threads, half the cores by default. `RERAIL_RR_QUIET_MS` replaces the 10-second quiet period.
-  A run stopped at a budget gives each of its rules a `budget-exceeded` failure that names the setting to raise, a
+  A repository budget stop takes precedence over retries. The stopped session gives each of its rules a
+  `budget-exceeded` failure that names the setting to raise, a
   coverage gap that fails no audit by itself, and the status line counts such rules (`N rules over budget in this
   checkout`); the other rules' results stand. Rerail then turns those rules off in every checkout of the repository,
   across restarts, until the budget is raised, their files change or you choose Try again in the dashboard; the

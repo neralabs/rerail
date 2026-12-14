@@ -1,0 +1,1 @@
+When a `.rerail` edit check misses its turn, a worker fails or a file-local worker hits its budget, Rerail marks the attempt as failed and retries without another write. The retry does not hold up the end of the turn.
