@@ -2,6 +2,8 @@ import { rename, writeFile } from "node:fs/promises";
 import { dirname, join, relative, sep } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { SqliteAuditStore } from "../../../src/engine/audit/audit-store.js";
+import * as placement from "../../../src/engine/catalog/checkouts/git-placement.js";
+import { repositoryOf } from "../../../src/engine/rr/rr-over-budget.js";
 import { pruneCheckouts } from "../../../src/engine/catalog/repository-registry.js";
 import { holdsRecordedCatalog, SIBLING_READ_INTERVAL_MS } from "../../../src/engine/catalog/repository-rules/recorded-rules.js";
 import { heldWorktreeCatalogs } from "../../../src/engine/catalog/worktree-pack.js";
@@ -242,6 +244,7 @@ it.each([
 
 it("stops probing released paths once Git prunes them, whichever sees removal first", { timeout: 60_000 }, async () => {
   const s = open = await scene();
+  const watching = vi.spyOn(WorktreeWalks.prototype, "watch");
   const a = await s.session("a", s.main);
   const [walkFirst, gitFirst] = s.worktrees;
   for (const root of [walkFirst, gitFirst]) await a.write(join(root, "src", "app.py"), CLEAN);
@@ -258,8 +261,10 @@ it("stops probing released paths once Git prunes them, whichever sees removal fi
   }
   const probes: unknown[] = [];
   folderLookup.before = path => { if (path === walkFirst || path === gitFirst) probes.push(path); };
-  await a.turnEnd();
-  await s.settle();
+  // Count one admission, without the test watch's own directory listings.
+  const watcher = watching.mock.calls[0]![0];
+  await watcher.prepare?.();
+  watcher.start();
   expect(probes).toEqual([]);
 });
 
@@ -358,6 +363,10 @@ it("watches a reached worktree again when its folder returns without a new call 
   await a.write(hookPath, CLEAN);
   await s.settle();
   expect(s.watched()).toEqual([s.main, root]);
+  const repository = repositoryOf(root);
+  const lookups = vi.spyOn(placement, "filePlacementInputs");
+  expect(repositoryOf(root)).toBe(repository);
+  expect(lookups).not.toHaveBeenCalled();
 
   const moved = join(s.root, "moved");
   await rename(root, moved);
@@ -372,6 +381,10 @@ it("watches a reached worktree again when its folder returns without a new call 
   expect(parents).toEqual([]);
   delete folderLookup.before;
   await rename(moved, root);
+  // The same .git file is back. Even its unchanged stamp must not keep the old answer alive.
+  lookups.mockClear();
+  expect(repositoryOf(root)).toBe(repository);
+  expect(lookups).toHaveBeenCalledWith(root);
   await a.turnEnd();
   await s.settle();
   expect(s.watched()).toEqual([s.main, root]);
