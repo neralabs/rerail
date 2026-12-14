@@ -55,16 +55,16 @@ function secretPaths(target: SteerTarget, violations: readonly CodeRuleViolation
     path !== undefined && steers(mode) && boundary.sensitive(path) ? [target.presentPath(path)] : []));
 }
 
-/** Sends `request`'s steering findings to the session as one background steer; nothing when none steers. */
-export async function deliverSteer(target: SteerTarget, request: SteerRequest): Promise<void> {
+/** Sends `request`'s steering findings to the session as one background steer; returns whether it was queued, discarded, or skipped. */
+export async function deliverSteer(target: SteerTarget, request: SteerRequest): Promise<"queued" | "discarded" | "none"> {
   const steerable = request.violations
     .filter(violation => steers(violation.mode))
     .map(violation => (violation.path === undefined ? violation : { ...violation, path: target.presentPath(violation.path) }));
-  if (steerable.length === 0) return;
+  if (steerable.length === 0) return "none";
   const scope = request.sourceScope.map(path => target.presentPath(path)).sort(compareDeterministicStrings);
   const secret = secretPaths(target, request.violations);
   const steer = buildSteer(steerable, request.trigger, request.sourceOf, path => secret.has(path) || sensitiveByName(path), target.steerShell);
-  await target.delivery.requestSteer(target.sessionId, "steer", steer.content, {
+  const outcome = await target.delivery.requestSteer(target.sessionId, "steer", steer.content, {
     revision: request.revision,
     scope,
     ruleIds: steer.ruleIds,
@@ -72,4 +72,5 @@ export async function deliverSteer(target: SteerTarget, request: SteerRequest): 
     background: true,
     ...(request.generatedEdit ? { generatedEdit: { violations: steerable, sourceOf: request.sourceOf } } : {}),
   });
+  return outcome === "discarded" ? "discarded" : "queued";
 }

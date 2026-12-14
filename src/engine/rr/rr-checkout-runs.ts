@@ -165,27 +165,49 @@ export class CheckoutRerailRuns {
    * session (`RerailEditChecks`, falling back to `RerailEditRuns` if the session is lost). Returns a promise to wait
    * for in the hook when either lane is expected to finish within the host's wait.
    */
-  gather(edits: readonly CodeRuleEdit[], revision: number, scope: AuditScope, mode: AuditMode, owner: AuditOwner): Promise<void> | undefined {
+  gather(
+    edits: readonly CodeRuleEdit[],
+    revision: number,
+    scope: AuditScope,
+    mode: AuditMode,
+    owner: AuditOwner,
+    droppedPaths?: ReadonlySet<string>,
+  ): Promise<void> | undefined {
     const waited: Promise<void>[] = [];
     const waitMs = this.#host.editCheckWaitMs;
 
     const localTaken = edits.filter(edit => this.#local.takes(edit.path));
+    const crossTaken = edits.filter(edit => this.#edits.takes(edit.path));
+    // Read one-shot `undelivered()` once per edited path so file-local and cross-file lanes never steal it from each other.
+    let dropped = droppedPaths;
+    if (owner === "session" && scope === "ai-output" && dropped === undefined && (localTaken.length > 0 || crossTaken.length > 0)) {
+      const read = new Set<string>();
+      const seen = new Set<string>();
+      for (const edit of [...localTaken, ...crossTaken]) {
+        if (seen.has(edit.path)) continue;
+        seen.add(edit.path);
+        if (this.#host.steerTarget.delivery.undelivered?.(this.#host.sessionId, this.#host.steerTarget.presentPath(edit.path)) ?? false) {
+          read.add(edit.path);
+        }
+      }
+      dropped = read;
+    }
+
     if (localTaken.length > 0) {
       // Read before `check` starts, which takes a worker synchronously when one is free.
       const waitLocal = waitMs !== undefined && this.#localPool.hasCapacity && this.#local.quickWithin(waitMs, localTaken);
-      const localCheck = this.#local.check(localTaken, revision, scope, mode, owner);
+      const localCheck = this.#local.check(localTaken, revision, scope, mode, owner, dropped);
       if (waitLocal) waited.push(localCheck);
       else this.#leaveUnwaited(localCheck, owner === "session" && mode !== "log");
     }
 
-    const crossTaken = edits.filter(edit => this.#edits.takes(edit.path));
     if (crossTaken.length > 0) {
       if (!this.#session.takesChecks) {
         if (owner === "session") this.#edits.gather(crossTaken, revision, scope, mode);
       } else {
         const waitCross = waitMs !== undefined && this.#session.quickWithin(waitMs);
         const settled = this.#session.ready && owner === "session" && mode !== "log";
-        const checked = this.#checks.check(crossTaken, revision, scope, mode, owner);
+        const checked = this.#checks.check(crossTaken, revision, scope, mode, owner, dropped);
         const crossCheck = owner === "session" ? checked.then(() => this.#tellBudgetStop()) : checked;
         if (waitCross) waited.push(crossCheck);
         else this.#leaveUnwaited(crossCheck, settled);

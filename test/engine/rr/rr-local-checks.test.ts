@@ -312,4 +312,84 @@ describe("RerailLocalChecks", () => {
     expect(ran).toHaveLength(3);
     expect(steers).toHaveLength(2);
   });
+
+  it("keeps the unreported base across dropped (undelivered) and discarded steers, and drops it once delivered", async () => {
+    const root = tempDir("rr-local-unreported-");
+    const ruleDir = tempDir("rr-local-unreported-rules-");
+    const pyRule = makeRule(ruleDir, "no-assert", ["**/*.py"], "python");
+    const pool = {
+      run: async (): Promise<RrLocalOutcome> => ({
+        status: "completed",
+        files: 1,
+        wallMs: 10,
+        peakRssBytes: 1024,
+        failures: [],
+        findings: [{
+          policy: "no-assert",
+          clause: "Assert",
+          code: "B101",
+          message: "avoid assert",
+          path: "a.py",
+          line: 2,
+          tag: null,
+          parameters: {},
+          span: { startByte: 6, endByte: 14, startLine: 1, startColumn: 0, endLine: 1, endColumn: 8 },
+          fix: null,
+        }],
+      }),
+    } as unknown as RrLocalPool;
+
+    const results: AuditResult[] = [];
+    const steers: (SteerMetadata | undefined)[] = [];
+    const undeliveredSet = new Set<string>();
+    let nextSteerOutcome: "queued" | "discarded" = "queued";
+    const delivery: RuleSteerDelivery = {
+      requestSteer: async (_sessionId, _delivery, _content, metadata) => {
+        steers.push(metadata);
+        return nextSteerOutcome;
+      },
+      undelivered: (_sessionId, path) => undeliveredSet.delete(path),
+    };
+    const checks = new RerailLocalChecks({
+      sessionId: "s1",
+      workspaceRoot: root,
+      rules: () => [pyRule],
+      catalogRevision: () => "v1",
+      audits: { start: () => "audit", finish: (_id, r) => { results.push(r); }, progress: () => undefined, interrupt: () => undefined },
+      steerTarget: { sessionId: "s1", delivery, workspaceRoot: root, presentPath: path => path, steerShell: undefined },
+      nestedCheckouts: () => [],
+      pool,
+    });
+
+    // Case 1: rev 1 introduces `assert x` and queues a steer, then rev 2 appends a clean line while rev 1's steer
+    // was dropped (undelivered returns true): rev 2 must still report line 1's assert and steer.
+    writeFileSync(join(root, "a.py"), "x = 1\nassert x\n");
+    await checks.check([{ path: "a.py", language: "python", generatedText: "x = 1\nassert x\n", previousText: "x = 1\n" }], 1, "ai-output", "steer", "session");
+    expect(steers).toHaveLength(1);
+
+    undeliveredSet.add("a.py");
+    writeFileSync(join(root, "a.py"), "x = 1\nassert x\ny = 2\n");
+    await checks.check([{ path: "a.py", language: "python", generatedText: "x = 1\nassert x\ny = 2\n", previousText: "x = 1\nassert x\n" }], 2, "ai-output", "steer", "session");
+    expect(results[1]!.violations?.map(v => v.span?.startLine)).toEqual([1]);
+    expect(steers).toHaveLength(2);
+
+    // Case 2: rev 2's steer WAS delivered (undelivered returns false): rev 3 appends another clean line -> 0 violations.
+    writeFileSync(join(root, "a.py"), "x = 1\nassert x\ny = 2\nz = 3\n");
+    await checks.check([{ path: "a.py", language: "python", generatedText: "x = 1\nassert x\ny = 2\nz = 3\n", previousText: "x = 1\nassert x\ny = 2\n" }], 3, "ai-output", "steer", "session");
+    expect(results[2]!.violations).toEqual([]);
+    expect(steers).toHaveLength(2);
+
+    // Case 3: rev 4 rewrites line 1 and requestSteer returns "discarded" (even with undelivered false):
+    // rev 5 appends a clean line -> must still report line 1 and deliver a steer.
+    nextSteerOutcome = "discarded";
+    writeFileSync(join(root, "a.py"), "x = 1\nassert x\n");
+    await checks.check([{ path: "a.py", language: "python", generatedText: "x = 1\nassert x\n", previousText: "x = 1\n" }], 4, "ai-output", "steer", "session");
+    expect(steers).toHaveLength(3);
+
+    nextSteerOutcome = "queued";
+    writeFileSync(join(root, "a.py"), "x = 1\nassert x\nw = 4\n");
+    await checks.check([{ path: "a.py", language: "python", generatedText: "x = 1\nassert x\nw = 4\n", previousText: "x = 1\nassert x\n" }], 5, "ai-output", "steer", "session");
+    expect(results[4]!.violations?.map(v => v.span?.startLine)).toEqual([1]);
+    expect(steers).toHaveLength(4);
+  });
 });

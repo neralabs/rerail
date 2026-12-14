@@ -276,4 +276,60 @@ describe("a session's .rerail runs of one checkout", () => {
       }
     });
   }
+
+  it("reads one-shot undelivered() once per edited path and forwards it to both local and cross-file lanes", async () => {
+    const localRule: RerailRuleEntry = {
+      id: "local-py",
+      fileLocal: true,
+      documents: [{ path: "/rules/local-py.rerail", scope: { include: ["**/*.py"], exclude: [], text: [] }, language: "python" }],
+      files: [],
+      config: null,
+      placement: [{ folder: "", mode: "steer" }],
+      provenance: { ruleId: "local-py", revision: 1, payloadHash: "h", source: { kind: "pack", id: "sample", packId: "sample" }, repositoryKey: "repo", checkoutPath: "/rr-checkout-runs", placement: [] },
+    };
+    const crossRule: RerailRuleEntry = {
+      id: "cross-py",
+      fileLocal: false,
+      documents: [{ path: "/rules/cross-py.rerail", scope: { include: ["**/*.py"], exclude: [], text: [] }, language: "python" }],
+      files: [],
+      config: null,
+      placement: [{ folder: "", mode: "steer" }],
+      provenance: { ruleId: "cross-py", revision: 1, payloadHash: "h", source: { kind: "pack", id: "sample", packId: "sample" }, repositoryKey: "repo", checkoutPath: "/rr-checkout-runs", placement: [] },
+    };
+    const undeliveredSet = new Set(["a.py"]);
+    const undeliveredCalls: string[] = [];
+    const localDropped: (ReadonlySet<string> | undefined)[] = [];
+    const crossDropped: (ReadonlySet<string> | undefined)[] = [];
+    vi.spyOn(RerailLocalChecks.prototype, "check").mockImplementation(async (_edits, _rev, _scope, _mode, _owner, dropped) => {
+      localDropped.push(dropped);
+    });
+    vi.spyOn(RerailEditChecks.prototype, "check").mockImplementation(async (_edits, _rev, _scope, _mode, _owner, dropped) => {
+      crossDropped.push(dropped);
+    });
+    const catalog = { status: { version: "v1" }, snapshot: () => ({ rerailRules: [localRule, crossRule] }) } as unknown as CodeRuleDslCatalog;
+    const delivery: RuleSteerDelivery = {
+      requestSteer: async () => "queued",
+      undelivered: (_sessionId, path) => {
+        undeliveredCalls.push(path);
+        return undeliveredSet.delete(path);
+      },
+    };
+    const runs = new CheckoutRerailRuns({
+      sessionId: "s",
+      workspaceRoot: "/rr-checkout-runs",
+      catalog,
+      audits: { start: () => "audit", finish: () => undefined, progress: () => undefined, interrupt: () => undefined },
+      steerTarget: { sessionId: "s", delivery, workspaceRoot: "/rr-checkout-runs", presentPath: p => p, steerShell: undefined },
+      nestedCheckouts: () => [],
+      editCheckWaitMs: 1_000,
+    }, new RrLocalPool());
+    try {
+      runs.gather([{ path: "a.py", language: "python", generatedText: "x = 1\n" }], 2, "ai-output", "steer", "session");
+      expect(undeliveredCalls).toEqual(["a.py"]);
+      expect(localDropped[0]?.has("a.py")).toBe(true);
+      expect(crossDropped[0]?.has("a.py")).toBe(true);
+    } finally {
+      await runs.close();
+    }
+  });
 });

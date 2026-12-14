@@ -736,6 +736,8 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
    * `undelivered`). The source's next edit reports what it generated since then (`#reportBase`).
    */
   readonly #unreported = new Map<string, { base: ReportBase; published: boolean }>();
+  /** Paths whose one-shot `undelivered()` flag was read in `auditGeneratedEdits` and preserved for the native pump's `#reportBase`. */
+  readonly #droppedPaths = new Set<string>();
   #spoolDirectory: string | undefined;
   #spoolSequence = 0;
   readonly #spoolRemovals = new Set<Promise<void>>();
@@ -1212,7 +1214,22 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
    * it may steer: a boundary's wait for the edit's checks waits for it too.
    */
   #checkRerail(edits: readonly CodeRuleEdit[], revision: number, mode: AuditMode, owner: AuditOwner): void {
-    const check = this.#rerailRuns()?.gather(edits, revision, this.#scope, mode, owner);
+    const rerail = this.#rerailRuns();
+    if (rerail === undefined) return;
+    let dropped: Set<string> | undefined;
+    if (owner === "session" && this.#scope === "ai-output" && this.#sessionId !== undefined) {
+      for (const edit of edits) {
+        if (!rerail.takes(edit.path)) continue;
+        if (this.#droppedPaths.has(edit.path) || (this.#steerDelivery.undelivered?.(this.#sessionId, this.#presentPath(edit.path)) ?? false)) {
+          dropped ??= new Set();
+          dropped.add(edit.path);
+          if (this.#readsPath(edit.path)) this.#droppedPaths.add(edit.path);
+        }
+      }
+    }
+    const check = dropped === undefined
+      ? rerail.gather(edits, revision, this.#scope, mode, owner)
+      : rerail.gather(edits, revision, this.#scope, mode, owner, dropped);
     if (check !== undefined) this.#trackAudit(check, owner === "session" && mode !== "log");
   }
 
@@ -1350,6 +1367,7 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
 
   interrupt(options?: AuditorCloseOptions): void {
     if (this.#closing) return;
+    this.#droppedPaths.clear();
     this.#keepPendingAudits();
     this.#rerailClosed = this.#rerail?.close();
     this.#closing = true;
@@ -1930,7 +1948,8 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
    * carries that forward, so the edit reports its whole file (`#selectViolations`) as the earlier one would have.
    */
   #reportBase(path: string, edit: ReportBase): ReportBase {
-    const dropped = this.#sessionId !== undefined && (this.#steerDelivery.undelivered?.(this.#sessionId, this.#presentPath(path)) ?? false);
+    const dropped = this.#droppedPaths.delete(path)
+      || (this.#sessionId !== undefined && (this.#steerDelivery.undelivered?.(this.#sessionId, this.#presentPath(path)) ?? false));
     const outstanding = this.#unreported.get(path);
     if (outstanding === undefined) return edit;
     return !outstanding.published || dropped ? outstanding.base : edit;

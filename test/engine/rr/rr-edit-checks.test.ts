@@ -461,4 +461,88 @@ describe("a session's edits checked by its .rerail rules in the checkout's sessi
     expect(fake.handedOver).toEqual([]);
     expect(fake.steers).toEqual([]);
   });
+
+  it("keeps the unreported base across dropped (undelivered) and discarded steers in ai-output scope", async () => {
+    const assert = rule("assert");
+    const undeliveredSet = new Set<string>();
+    let nextSteerOutcome: "queued" | "discarded" = "queued";
+    const runs: ((outcome: RrRunOutcome) => void)[] = [];
+    const resident: ResidentRrSession = {
+      lost: undefined,
+      forget: () => undefined,
+      close: async () => undefined,
+      run: () => {
+        const { promise, resolve } = Promise.withResolvers<RrRunOutcome>();
+        runs.push(resolve);
+        return promise;
+      },
+    };
+    const session = new CheckoutRrSession(root, () => resident, new RrRunSlots());
+    session.hold();
+    const finished: AuditResult[] = [];
+    const steers: (SteerMetadata | undefined)[] = [];
+    const edits = new RerailEditChecks({
+      sessionId: "s",
+      workspaceRoot: root,
+      rules: () => [assert],
+      catalogRevision: () => "v1",
+      audits: { start: () => "a", finish: (_id, result) => { finished.push(result); }, progress: () => undefined, interrupt: () => undefined },
+      steerTarget: {
+        sessionId: "s",
+        delivery: {
+          requestSteer: async (_s, _d, _c, meta) => {
+            steers.push(meta);
+            return nextSteerOutcome;
+          },
+          undelivered: (_s, path) => undeliveredSet.delete(path),
+        },
+        workspaceRoot: root,
+        presentPath: path => path,
+        steerShell: undefined,
+      },
+      nestedCheckouts: () => [],
+      session,
+      fallBack: () => undefined,
+    });
+    try {
+      // Warm (cold + measure).
+      const warming = edits.warm();
+      await vi.waitFor(() => expect(runs).toHaveLength(1));
+      runs[0]!(completed([]));
+      await vi.waitFor(() => expect(runs).toHaveLength(2));
+      runs[1]!(completed([]));
+      await warming;
+
+      // Rev 1 introduces assert y -> queued, then dropped before delivery.
+      onDisk("a.py", "x = 1\nassert y\n");
+      const r1 = edits.check([written("a.py", "x = 1\nassert y\n", "x = 1\n")], 1, "ai-output", "steer");
+      await vi.waitFor(() => expect(runs).toHaveLength(3));
+      runs[2]!(completed([finding("assert", "a.py", 1, 6, 14)]));
+      await r1;
+      expect(steers).toHaveLength(1);
+
+      undeliveredSet.add("a.py");
+      onDisk("a.py", "x = 1\nassert y\nz = 2\n");
+      const r2 = edits.check([written("a.py", "x = 1\nassert y\nz = 2\n", "x = 1\nassert y\n")], 2, "ai-output", "steer");
+      await vi.waitFor(() => expect(runs).toHaveLength(4));
+      nextSteerOutcome = "discarded";
+      runs[3]!(completed([finding("assert", "a.py", 1, 6, 14)]));
+      await r2;
+      expect(finished[1]!.violations?.map(v => v.span?.startLine)).toEqual([1]);
+      expect(steers).toHaveLength(2);
+
+      // Rev 2's steer was discarded -> rev 3 (clean append, undelivered=false) must STILL report line 1.
+      nextSteerOutcome = "queued";
+      onDisk("a.py", "x = 1\nassert y\nz = 2\nw = 3\n");
+      const r3 = edits.check([written("a.py", "x = 1\nassert y\nz = 2\nw = 3\n", "x = 1\nassert y\nz = 2\n")], 3, "ai-output", "steer");
+      await vi.waitFor(() => expect(runs).toHaveLength(5));
+      runs[4]!(completed([finding("assert", "a.py", 1, 6, 14)]));
+      await r3;
+      expect(finished[2]!.violations?.map(v => v.span?.startLine)).toEqual([1]);
+      expect(steers).toHaveLength(3);
+    } finally {
+      edits.close();
+      await session.release();
+    }
+  });
 });
