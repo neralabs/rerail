@@ -60,7 +60,8 @@ describe("packKernelsPackages", () => {
     expect(manifest.packages.map(({ name }) => name).sort()).toEqual(["@neralabs/rerail-kernels-cuda-sm8-linux", METAL.name]);
     expect(readKernelsManifest(out)).toEqual(manifest);
     const metal = manifest.packages.find(({ name }) => name === METAL.name);
-    const listed = execFileSync("tar", ["-tzf", join(out, metal.file)], { encoding: "utf8" }).trim().split("\n").sort();
+    // A relative name: Git for Windows' GNU tar reads the `C:` of an absolute path as a remote host.
+    const listed = execFileSync("tar", ["-tzf", metal.file], { cwd: out, encoding: "utf8" }).trim().split(/\r?\n/u).sort();
     expect(listed).toEqual(["package/LICENSE", "package/NOTICE", "package/README.md", "package/gpu/apple7/0123.metallib", "package/package.json"]);
   });
 
