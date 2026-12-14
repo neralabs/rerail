@@ -240,6 +240,29 @@ it.each([
   }
 });
 
+it("stops probing released paths once Git prunes them, whichever sees removal first", { timeout: 60_000 }, async () => {
+  const s = open = await scene();
+  const a = await s.session("a", s.main);
+  const [walkFirst, gitFirst] = s.worktrees;
+  for (const root of [walkFirst, gitFirst]) await a.write(join(root, "src", "app.py"), CLEAN);
+  await s.settle();
+  git(s.main, "worktree", "remove", "--force", walkFirst);
+  await a.turnEnd();
+  await s.settle();
+  git(s.main, "worktree", "remove", "--force", gitFirst);
+  const db = openRerailDatabase(s.databasePath);
+  try {
+    expect(new Set(await pruneCheckouts(db))).toEqual(new Set([walkFirst, gitFirst]));
+  } finally {
+    db.$client.close();
+  }
+  const probes: unknown[] = [];
+  folderLookup.before = path => { if (path === walkFirst || path === gitFirst) probes.push(path); };
+  await a.turnEnd();
+  await s.settle();
+  expect(probes).toEqual([]);
+});
+
 it("audits an identical shell write in a re-added worktree without carrying over the old writer", { timeout: 60_000 }, async () => {
   const s = open = await scene();
   const opening = vi.spyOn(CodeRuleBridge.prototype, "openWorkspace");
