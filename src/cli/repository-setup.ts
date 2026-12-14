@@ -29,7 +29,7 @@ import {
 } from "../runtime/repository-start.js";
 import { recordSetUp } from "../engine/catalog/rule-configuration.js";
 import { loadRulePacks, packIdOfPackage, recommendRulePacks, RERAIL_PUBLISHER, rulePackShortName, rulesStartingOn, type NoFitExplanation, type RulePack, type RulePackRecommendation } from "../engine/catalog/rule-packs.js";
-import { loadRuleCatalog } from "../engine/catalog/rule-catalog.js";
+import { activeCoreVersion, loadRuleCatalog } from "../engine/catalog/rule-catalog.js";
 import type { RuleCatalog } from "../engine/catalog/repository-model.js";
 import { readRepositoryLintConfig } from "../engine/catalog/lint-config/repository-lint-config.js";
 import {
@@ -663,7 +663,7 @@ function lintConfigSettings(database: RerailDatabase, home: string, root: string
 
 /** The packs `.rerail/packs.json` at `root` keeps in the repository, as its sessions run them. */
 function listedPacks(home: string, root: string): RulePack[] {
-  return [...listedPackCatalog(loadRuleCatalog(home), root).packs.values()].filter(pack => pack.checkoutFolders !== undefined);
+  return [...listedPackCatalog(loadRuleCatalog(home), root, activeCoreVersion(home)).packs.values()].filter(pack => pack.checkoutFolders !== undefined);
 }
 
 /**

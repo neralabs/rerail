@@ -165,7 +165,10 @@ function recordCheckout(
   // `null` deletes a removed manifest row; a string upserts the declared `core` range (even when unsatisfied on this
   // Rerail); `undefined` leaves an existing row alone while `.rerail/rerail.json` is malformed or unreadable.
   const manifestCore = manifest.ok ? (manifest.manifest?.core ?? null) : manifest.unsatisfiedCore?.range;
-  if (snapshot.unreadableFolder && manifestCore === undefined) return "unchanged";
+  if (snapshot.unreadableFolder && manifestCore === undefined) {
+    lastRecorded.set(memoKey, { catalog: snapshot.catalog, manifestKey });
+    return "unchanged";
+  }
   // Skip writing `checkout_rule_files` / `checkout_manifests` when no `checkouts` row exists for `checkoutPath` (e.g.
   // an unrecorded worktree or fresh clone placed by clone/remote alone): its own folder is still read directly from
   // disk by `worktreeRuleCatalog`, and inserting without a parent `checkouts` row would fail on the foreign key.

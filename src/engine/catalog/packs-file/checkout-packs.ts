@@ -161,14 +161,15 @@ export function listedPackCatalog(installed: RuleCatalog, checkoutRoot: string, 
     return installed;
   }
   const manifestStamp = repositoryManifestStamp(checkoutRoot);
-  const resolvedCore = coreVersion ?? activeCoreVersion();
+  // Avoid reading `$RERAIL_HOME/current/package.json` via `activeCoreVersion()` on cache hits when no manifest exists.
+  const cacheCore = manifestStamp === "-" ? (coreVersion ?? "") : (coreVersion ?? activeCoreVersion());
   const cached = checkoutCatalogs.get(checkoutRoot);
   if (
     cached !== undefined
     && cached.installed === installed
     && !cached.manifestOk
     && cached.fileStamp === fileStampNow
-    && cached.coreVersion === resolvedCore
+    && cached.coreVersion === cacheCore
     && cached.manifestStamp === manifestStamp
   ) {
     checkoutCatalogs.delete(checkoutRoot);
@@ -176,9 +177,9 @@ export function listedPackCatalog(installed: RuleCatalog, checkoutRoot: string, 
     return cached.catalog;
   }
   const manifestAlreadyOk = manifestStamp === "-"
-    || (cached !== undefined && cached.manifestOk && cached.coreVersion === resolvedCore && cached.manifestStamp === manifestStamp);
+    || (cached !== undefined && cached.manifestOk && cached.coreVersion === cacheCore && cached.manifestStamp === manifestStamp);
   if (!manifestAlreadyOk) {
-    const manifest = checkRepositoryManifest(checkoutRoot, resolvedCore);
+    const manifest = checkRepositoryManifest(checkoutRoot, cacheCore);
     if (!manifest.ok) {
       const alreadyReported = installed.skipped.some(entry => entry.path === manifest.path && entry.reason === manifest.reason);
       const catalog = alreadyReported
@@ -199,7 +200,7 @@ export function listedPackCatalog(installed: RuleCatalog, checkoutRoot: string, 
       checkoutCatalogs.set(checkoutRoot, {
         installed,
         fileStamp: fileStampNow,
-        coreVersion: resolvedCore,
+        coreVersion: cacheCore,
         manifestStamp,
         manifestOk: false,
         stamp: "",
@@ -215,21 +216,23 @@ export function listedPackCatalog(installed: RuleCatalog, checkoutRoot: string, 
   }
   const { listed, skipped } = listedFolders(checkoutRoot);
   const stamped = stampedFolders(listed, skipped);
-  const stamp = [fileStampNow, resolvedCore, manifestStamp, ...stamped.map(({ directory, stamp: folder }) => `${directory}\0${folder}`)].join("\n");
+  const stamp = [fileStampNow, cacheCore, manifestStamp, ...stamped.map(({ directory, stamp: folder }) => `${directory}\0${folder}`)].join("\n");
   if (cached !== undefined && cached.installed === installed && cached.manifestOk && cached.stamp === stamp) {
     checkoutCatalogs.delete(checkoutRoot);
     checkoutCatalogs.set(checkoutRoot, cached);
     return cached.catalog;
   }
   const directories: DeclaredPackDirectory[] = stamped.map(({ pack, directory }) => ({ pack, directory, checkoutPath: directory }));
-  const declared = directories.length === 0 ? undefined : declaredPackCatalog(directories, { coreVersion: resolvedCore, compile: true });
+  const declared = directories.length === 0
+    ? undefined
+    : declaredPackCatalog(directories, { coreVersion: coreVersion ?? (cacheCore !== "" ? cacheCore : activeCoreVersion()), compile: true });
   const merged = declared === undefined ? installed : withListedPacks(installed, declared, directories);
   const catalog = skipped.length === 0 ? merged : { ...merged, skipped: [...merged.skipped, ...skipped] };
   checkoutCatalogs.delete(checkoutRoot);
   checkoutCatalogs.set(checkoutRoot, {
     installed,
     fileStamp: fileStampNow,
-    coreVersion: resolvedCore,
+    coreVersion: cacheCore,
     manifestStamp,
     manifestOk: true,
     stamp,

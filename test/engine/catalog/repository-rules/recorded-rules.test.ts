@@ -1,7 +1,9 @@
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { removeFolder } from "../../../support/platform/remove-folder.js";
 import { dirname, join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+vi.mock("../../../../src/engine/catalog/repository-rules/repository-manifest.js", { spy: true });
+import { checkRepositoryManifest } from "../../../../src/engine/catalog/repository-rules/repository-manifest.js";
 import { physicalPath } from "../../../../src/engine/catalog/checkout-control.js";
 import { sessionRuleCatalog } from "../../../../src/engine/catalog/packs-file/checkout-packs.js";
 import { lookupCheckoutAt, recordCheckout } from "../../../../src/engine/catalog/repository-registry.js";
@@ -9,9 +11,11 @@ import { repositoryIdentityLocation } from "../../../../src/engine/catalog/repos
 import {
   checkoutRecordedRules,
   RecordedRuleCache,
+  recordCheckoutRules,
   recordedRepositoryRules,
   recordedRuleFiles,
   recordEveryRepositoryRules,
+  recordRepositoryRules,
   ruleFilesRecordedFor,
   SIBLING_READ_INTERVAL_MS,
   writeRuleIntoCheckout,
@@ -820,5 +824,40 @@ describe("review invariants: security, auto-registered main, single-pass recordi
         chmodSync(mainManifestPath, 0o600);
       }
     }
+  });
+
+  it("memoizes unchanged malformed .rerail/rerail.json in recordCheckout and recovers immediately when fixed", async () => {
+    const db = await temporaryDatabase();
+    const { main } = await repository(db);
+    const installed = testBundle();
+    const mainContext = recordCheckout(db, main, "person");
+    writeRule(main, "compat.json", jsonRule("compat", "steer"));
+    recordedRuleFiles(db, installed, mainContext, "0.2.7");
+    expect(checkoutRecordedRules(db, main).map(row => row.ruleId)).toEqual(["compat"]);
+
+    // Break .rerail/rerail.json: first recording checks the manifest and preserves existing rows.
+    const manifestPath = join(main, ".rerail", "rerail.json");
+    writeFileSync(manifestPath, "{ broken");
+    vi.mocked(checkRepositoryManifest).mockClear();
+    expect(recordRepositoryRules(db, installed, mainContext.repositoryKey, 1, "0.2.7")).toBe("unchanged");
+    expect(vi.mocked(checkRepositoryManifest)).toHaveBeenCalled();
+
+    // Repeated recordings while the malformed manifest is unchanged hit the recording memo without re-reading disk.
+    vi.mocked(checkRepositoryManifest).mockClear();
+    let now = 1_000;
+    const cache = new RecordedRuleCache(db, () => now);
+    expect(recordRepositoryRules(db, installed, mainContext.repositoryKey, 2, "0.2.7")).toBe("unchanged");
+    expect(recordCheckoutRules(db, installed, mainContext, 3, "0.2.7")).toBe("unchanged");
+    expect(vi.mocked(checkRepositoryManifest)).not.toHaveBeenCalled();
+    expect(checkoutRecordedRules(db, main).map(row => row.ruleId)).toEqual(["compat"]);
+
+    // Fixing .rerail/rerail.json invalidates the memo immediately and records new rules cleanly.
+    writeFileSync(manifestPath, JSON.stringify({ core: ">=0.1.0" }));
+    writeRule(main, "after-fix.json", jsonRule("after-fix", "steer"));
+    now += SIBLING_READ_INTERVAL_MS + 1;
+    const recovered = cache.files(installed, mainContext, "0.2.7");
+    expect(vi.mocked(checkRepositoryManifest)).toHaveBeenCalled();
+    expect(recovered.map(file => file.recorded?.ruleId).sort()).toEqual(["after-fix", "compat"]);
+    expect(checkoutRecordedRules(db, main).map(row => row.ruleId).sort()).toEqual(["after-fix", "compat"]);
   });
 });

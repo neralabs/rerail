@@ -14,6 +14,7 @@ import { repositoryConfiguration } from "../../../src/setup/index.js";
 import { runSetup, runSetupStep } from "../../../src/cli/repository-setup.js";
 import { setupStepSchema } from "../../../src/harness/index.js";
 import { workspaceStartState } from "../../../src/runtime/index.js";
+import { directoryPackStore } from "../../support/directory-pack-store.js";
 import { fakeSetupEnvironment } from "../../support/fake-setup-environment.js";
 import { removeInstalledPacks } from "../../support/installed-packs.js";
 import { agentIo, fixture, removeFixtures, request, SETUP_TIMEOUT_MS, terminalIo, TYPESCRIPT, type Fixture } from "../../support/repository-setup.js";
@@ -153,9 +154,11 @@ describe("set-up where the repository keeps its own Rerail configuration in .rer
     expect(asked.text()).toContain("--answer scan");
   });
 
-  it("checks .rerail/rerail.json against the configured home's core version and blocks use-config when outside range", async () => {
+  it("checks .rerail/rerail.json against the configured home's core version, blocks use-config when outside range, and lists repository packs after use-config", async () => {
     const setup = await fixture();
     writeRule(join(setup.repo, ".rerail", "rules"), "own-rule", "OWN");
+    writeRule(join(setup.repo, "design", ".rerail", "rules"), "design-rule", "DESIGN");
+    writePacksFile(setup.repo, [{ path: "design/.rerail", folders: ["design"] }]);
     writeFileSync(join(setup.repo, ".rerail", "rerail.json"), JSON.stringify({ core: ">=0.5.0" }));
 
     // Direct unit check with explicit coreVersion.
@@ -164,15 +167,22 @@ describe("set-up where the repository keeps its own Rerail configuration in .rer
       packs: [],
       problem: "This repository needs Rerail >=0.5.0 (you have 0.2.7). Run rerail update.",
     });
-    expect(repositoryConfiguration(setup.repo, { coreVersion: "0.5.0" })).toEqual({
+    expect(repositoryConfiguration(setup.repo, { coreVersion: "0.5.0" })).toMatchObject({
       ownRules: 1,
-      packs: [],
+      packs: [{ kind: "repository", id: "design-rerail", ruleCount: 1 }],
     });
 
-    // Set-up resolves the core version of the Rerail home it is configuring (`environment.packs.home`).
-    const environment = fakeSetupEnvironment();
-    mkdirSync(join(environment.packs.home, "current"), { recursive: true });
-    writeFileSync(join(environment.packs.home, "current", "package.json"), JSON.stringify({ name: "@neralabs/rerail", version: "0.2.7" }));
+    // Set-up resolves the core version of the Rerail home it is configuring (`environment.packs.home`),
+    // even when it differs from the default `RERAIL_HOME`.
+    const defaultHome = join(setup.root, "default-home");
+    mkdirSync(join(defaultHome, "current"), { recursive: true });
+    writeFileSync(join(defaultHome, "current", "package.json"), JSON.stringify({ name: "@neralabs/rerail", version: "0.2.7" }));
+    vi.stubEnv("RERAIL_HOME", defaultHome);
+
+    const configuredHome = join(setup.root, "configured-home");
+    mkdirSync(join(configuredHome, "current"), { recursive: true });
+    writeFileSync(join(configuredHome, "current", "package.json"), JSON.stringify({ name: "@neralabs/rerail", version: "0.2.7" }));
+    const environment = fakeSetupEnvironment({ packs: directoryPackStore(undefined, ["typescript"], configuredHome) });
 
     const asked = agentIo();
     await runSetup(asked, request(setup, environment));
@@ -181,11 +191,18 @@ describe("set-up where the repository keeps its own Rerail configuration in .rer
     expect(asked.text()).not.toContain("--answer use-config");
     expect(asked.text()).toContain("--answer scan");
 
-    // When that home's active version satisfies the manifest, set-up offers use-config normally.
-    writeFileSync(join(environment.packs.home, "current", "package.json"), JSON.stringify({ name: "@neralabs/rerail", version: "0.6.0" }));
+    // When the configured home's active version satisfies the manifest (while default RERAIL_HOME stays 0.2.7),
+    // set-up offers use-config and lists the repository pack in the summary after completing it.
+    writeFileSync(join(configuredHome, "current", "package.json"), JSON.stringify({ name: "@neralabs/rerail", version: "0.6.0" }));
     const satisfied = agentIo();
     await runSetup(satisfied, request(setup, environment));
     expect(satisfied.text()).not.toContain("It can’t be used as it is:");
+    expect(satisfied.text()).toContain("design/.rerail  pack design-rerail · 1 rule · in design");
     expect(satisfied.text()).toContain("--answer use-config");
+
+    const started = agentIo();
+    await runSetup(started, request(setup, environment, { answer: "use-config", repo: setup.repo }));
+    expect(workspaceStartState(setup.repo, setup.databasePath)).toBe("started");
+    expect(started.text()).toContain("Rerail is on in acme-api · 1 rule pack");
   });
 });
