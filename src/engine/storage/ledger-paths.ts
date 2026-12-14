@@ -1,8 +1,8 @@
-import { type BigIntStats, constants } from "node:fs";
+import { type BigIntStats, closeSync, constants, lstatSync, writeSync } from "node:fs";
 import { type FileHandle, lstat, mkdir, open } from "node:fs/promises";
 import { eachLine, type LastLine } from "./file-lines.js";
 import { replaceLedgerFile } from "../file-replace/async.js";
-import { openNoFollow } from "../no-follow.js";
+import { openNoFollow, openNoFollowSync } from "../no-follow.js";
 import { type FoundFolderRepair, keepFolderPrivate, keepFoundFolderPrivate, type PrivateMachine, type RepairEnd, shareLikeParent } from "./private-files.js";
 import { dirname, resolve, sep } from "node:path";
 
@@ -261,6 +261,58 @@ export async function readLedgerLines(path: string, directory: string, onLine: (
   } finally {
     await handle.close();
   }
+}
+
+/**
+ * Synchronously checks that every existing folder from the innermost `.rerail` on `directory` down to `directory` is a
+ * real directory (refusing symlinks or non-folders as `makeLedgerFolder` does). Returns false when any segment is
+ * missing so the caller falls back to async folder creation (including Windows ACL setup).
+ */
+function checkedExistingLedgerFolderSync(directory: string): boolean {
+  const absolute = resolve(directory);
+  const segments = absolute.split(sep);
+  const start = segments.lastIndexOf(LEDGER_FOLDER);
+  if (start <= 0) return true;
+  for (let end = start + 1; end <= segments.length; end += 1) {
+    const folder = segments.slice(0, end).join(sep);
+    let stats;
+    try {
+      stats = lstatSync(folder);
+    } catch (error) {
+      if (errno(error) === "ENOENT") return false;
+      throw error;
+    }
+    if (stats.isSymbolicLink()) refuse(folder, "a symbolic link");
+    if (!stats.isDirectory()) refuse(folder, "not a folder");
+  }
+  return true;
+}
+
+/**
+ * Synchronously appends `line` to an existing session record folder without libuv threadpool hops, keeping the exact
+ * same symlink refusals as `makeLedgerFolder` + `openLedgerFile`. Returns false when the parent folder does not exist
+ * yet so the caller falls back to `makeLedgerFolder`.
+ */
+export function appendLedgerLineSync(path: string, line: string, mode = 0o600): boolean {
+  if (!checkedExistingLedgerFolderSync(dirname(path))) return false;
+  let descriptor: number;
+  try {
+    descriptor = openNoFollowSync(path, constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT, mode);
+  } catch (error) {
+    if (errno(error) === "ELOOP") refuse(path, "a symbolic link");
+    if (errno(error) === "ENOENT") return false;
+    throw error;
+  }
+  try {
+    const data = Buffer.from(line, "utf8");
+    let written = 0;
+    while (written < data.length) {
+      written += writeSync(descriptor, data, written, data.length - written);
+    }
+  } finally {
+    closeSync(descriptor);
+  }
+  return true;
 }
 
 /**

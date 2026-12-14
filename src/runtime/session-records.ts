@@ -8,7 +8,7 @@ import type { SteerRuleSource } from "../engine/code-rule/steer-origin.js";
 import { replaceFile } from "../engine/file-replace.js";
 import type { ContentItem, ContentMetadata, ContentRef, Watermark, WatermarkAssignment } from "../engine/native/semantic-types.js";
 import { scrubValue, scrubValueBut } from "../engine/secret-scrub.js";
-import { makeLedgerFolder, openLedgerFile, writeLedgerFile } from "../engine/storage/ledger-paths.js";
+import { appendLedgerLineSync, makeLedgerFolder, openLedgerFile, writeLedgerFile } from "../engine/storage/ledger-paths.js";
 import type { OwedEntry, OwedFinding, OwedSteer } from "./owed-ledger.js";
 import type { LedgerEntry } from "./runtime.js";
 
@@ -455,11 +455,16 @@ export interface JsonlAppendState {
  */
 export async function appendRecordLine(store: LineStore, path: string, value: unknown, state: JsonlAppendState): Promise<void> {
   assertListed(store);
+  const line = `${state.prefix}${JSON.stringify(store.form(value))}\n`;
+  if (state.truncateTo === null && appendLedgerLineSync(path, line)) {
+    state.prefix = "";
+    return;
+  }
   await makeLedgerFolder(dirname(path));
   if (state.truncateTo !== null) await truncateLedgerFile(path, state.truncateTo);
   const handle = await openLedgerFile(path, constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT);
   try {
-    await handle.appendFile(`${state.prefix}${JSON.stringify(store.form(value))}\n`, "utf8");
+    await handle.appendFile(line, "utf8");
   } finally {
     await handle.close();
   }

@@ -1922,6 +1922,7 @@ describe("source-scoped steers", () => {
       // The evaluator opens behind the session start, and its baseline walk behind that: a turn checkpoint waits for
       // both, so the walk has read route.py before the shell rewrites it.
       expect(await test.runtime.ingest({ kind: "turn-end", eventId: "baseline", sessionId, text: "" })).toEqual([]);
+      await test.turnEnded(1);
       // The agent rewrites the file from a shell, not an edit tool, so no preimage is captured.
       await test.runtime.ingest({
         kind: "call", eventId: "shell-write", sessionId, toolCallId: "shell-1", toolName: "shell",

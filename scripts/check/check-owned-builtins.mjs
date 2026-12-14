@@ -205,7 +205,7 @@ export const RULES = [
     id: "session-records",
     owner: "src/runtime/session-records.ts",
     modules: [LEDGER_PATHS],
-    names: ["writeLedgerFile", "openLedgerFile"],
+    names: ["writeLedgerFile", "openLedgerFile", "appendLedgerLineSync"],
     covers: inSrc,
     message: "writes a session record file itself; write it through its store in src/runtime/session-records.ts, whose disk form rerail scrub writes back from the same list of stores, adding the store there if it is new",
   },

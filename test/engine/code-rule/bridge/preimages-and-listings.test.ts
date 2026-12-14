@@ -1220,4 +1220,32 @@ describe("CodeRuleBridge", () => {
     expect(discovery.ids.get(file)).toEqual([named]);
     expect(audit.mock.calls.flatMap(([, batch]) => batch.edits.map(edit => edit.path))).not.toContain("src/a.py");
   });
+
+  it("returns immediately from finish for a read-only call while an edit check holds the bridge queue", async () => {
+    const root = await workspace();
+    const file = join(root, "src", "a.py");
+    await writeFile(file, "before\n");
+    const editEntered = Promise.withResolvers<void>();
+    const releaseEdit = Promise.withResolvers<void>();
+    releases.push(() => releaseEdit.resolve());
+    const bridge = createBridge(root, auditor(async (_sessionId, batch) => {
+      editEntered.resolve();
+      await releaseEdit.promise;
+      return response(batch);
+    }), { discoveryWaitMs: Number.POSITIVE_INFINITY });
+    await bridge.openWorkspace("session-1");
+    await bridge.begin("write-1", effectOf("write", { path: ["src/a.py"] }), { path: ["src/a.py"] });
+    await writeFile(file, "after\n");
+    const writeFinish = bridge.finish("write-1");
+    await editEntered.promise;
+
+    await bridge.begin("read-1", { kind: "read" }, {});
+    let readDone = false;
+    const readFinish = bridge.finish("read-1").then(() => { readDone = true; });
+    await new Promise(resolveTimer => setTimeout(resolveTimer, 20));
+    expect(readDone).toBe(true);
+    await readFinish;
+    releaseEdit.resolve();
+    await writeFinish;
+  });
 });

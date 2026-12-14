@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import { type BigIntStats, constants, type Dirent, existsSync } from "node:fs";
+import { type BigIntStats, closeSync, constants, type Dirent, existsSync, fstatSync, openSync, unlinkSync, writeSync } from "node:fs";
 import { access, type FileHandle, lstat, mkdtemp, open, opendir, readFile, realpath, stat, unlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -1203,14 +1203,97 @@ interface SourceDiscovery {
   passes: number;
 }
 
+/** Reusable single-byte buffer written to POSIX clock probe descriptors. */
+const CLOCK_PROBE_BYTE = Buffer.alloc(1);
+/** Unlinked open probe descriptors keyed by directory so POSIX clock reads avoid `/tmp` directory churn. */
+const CLOCK_PROBES = new Map<string, number>();
+const MAX_CLOCK_PROBES = 16;
+let clockProbeCleanupRegistered = false;
+
+function closeClockProbes(): void {
+  for (const descriptor of CLOCK_PROBES.values()) {
+    try {
+      closeSync(descriptor);
+    } catch {
+      // Ignore close failures during process exit.
+    }
+  }
+  CLOCK_PROBES.clear();
+}
+
+function openClockProbe(directory: string): number | undefined {
+  const existing = CLOCK_PROBES.get(directory);
+  if (existing !== undefined) return existing;
+  if (process.platform === "win32") return undefined;
+  const probe = join(directory, `rerail-clock-${process.pid}-${randomBytes(6).toString("hex")}`);
+  const descriptor = openSync(probe, constants.O_CREAT | constants.O_EXCL | constants.O_RDWR, 0o600);
+  try {
+    unlinkSync(probe);
+  } catch (error) {
+    try {
+      closeSync(descriptor);
+    } catch {
+      // Ignore cleanup error after unlink failure.
+    }
+    throw error;
+  }
+  if (!clockProbeCleanupRegistered) {
+    clockProbeCleanupRegistered = true;
+    process.once("exit", closeClockProbes);
+  }
+  if (CLOCK_PROBES.size >= MAX_CLOCK_PROBES) {
+    const oldest = CLOCK_PROBES.keys().next().value;
+    if (oldest !== undefined) {
+      const oldestFd = CLOCK_PROBES.get(oldest);
+      CLOCK_PROBES.delete(oldest);
+      if (oldestFd !== undefined) {
+        try {
+          closeSync(oldestFd);
+        } catch {
+          // Ignore close error on eviction.
+        }
+      }
+    }
+  }
+  CLOCK_PROBES.set(directory, descriptor);
+  return descriptor;
+}
+
+function sampleClockProbe(directory: string): number | undefined {
+  if (process.platform === "win32") return undefined;
+  let descriptor: number | undefined;
+  try {
+    descriptor = openClockProbe(directory);
+    if (descriptor === undefined) return undefined;
+    writeSync(descriptor, CLOCK_PROBE_BYTE, 0, 1, 0);
+    const info = fstatSync(descriptor);
+    return Math.min(info.mtimeMs, info.ctimeMs);
+  } catch {
+    if (descriptor !== undefined) {
+      CLOCK_PROBES.delete(directory);
+      try {
+        closeSync(descriptor);
+      } catch {
+        // Ignore close error on probe failure.
+      }
+    }
+    return undefined;
+  }
+}
+
 /**
  * Samples the clock file timestamps are stamped with. `Date.now()` is not that clock: on Linux file stamps
  * advance per scheduler tick and lag it, so a write made right after session start carries an earlier mtime,
  * while on macOS stamps carry sub-millisecond precision that `Date.now()` truncates away.
+ *
+ * On POSIX, writes a byte to one unlinked open file descriptor per directory and reads `fstatSync` instead of
+ * creating and removing a temporary directory on every tool call.
  */
-export async function filesystemClock(): Promise<number> {
+export async function filesystemClock(directory = tmpdir()): Promise<number> {
+  const sampled = sampleClockProbe(directory);
+  if (sampled !== undefined) return sampled;
   try {
-    const probe = await mkdtemp(join(tmpdir(), "rerail-clock-"));
+    const probe = await mkdtemp(join(directory, "rerail-clock-"));
     try {
       const info = await lstat(probe);
       return Math.min(info.mtimeMs, info.ctimeMs);
@@ -2497,6 +2580,8 @@ export class CodeRuleBridge {
   readonly #onRevision: ((sessionId: string, revision: number, paths: readonly string[]) => void) | undefined;
   readonly #observations: SourceObservationCache | undefined;
   readonly #pending = new Map<string, PendingEdit>();
+  /** Edit tool calls currently awaiting `#enqueue` in `begin()` before landing in `#pending`. */
+  readonly #enteringEdit = new Set<string>();
   /** Finished edits kept rewindable by their tool call, from `finish` until `release`. */
   readonly #rewindable = new Map<string, RewindableEdit>();
   /** The files a rollback is writing (`#rollBack`): Rerail's own writes, which no walk takes as a change. */
@@ -3171,13 +3256,18 @@ export class CodeRuleBridge {
     if (effect.kind === "command" && effect.background) this.#background.add(toolCallId);
     if (effect.kind === "command") await this.#noteAppliedStashes(discovery, effect, cwd ?? this.#folder ?? discovery.root);
     if (check !== "edit") return {};
-    return await this.#enqueue(async () => {
-      this.#assertDiscovery(discovery);
-      const preimages = await this.#preimagesAtBegin(discovery, paths, restoredPreimages);
-      for (const path of preimages.keys()) this.#touchSource(discovery, path);
-      this.#pending.set(toolCallId, { paths, preimages, textEdits: inputTextEdits(input), agentId });
-      return Object.fromEntries(preimages);
-    });
+    this.#enteringEdit.add(toolCallId);
+    try {
+      return await this.#enqueue(async () => {
+        this.#assertDiscovery(discovery);
+        const preimages = await this.#preimagesAtBegin(discovery, paths, restoredPreimages);
+        for (const path of preimages.keys()) this.#touchSource(discovery, path);
+        this.#pending.set(toolCallId, { paths, preimages, textEdits: inputTextEdits(input), agentId });
+        return Object.fromEntries(preimages);
+      });
+    } finally {
+      this.#enteringEdit.delete(toolCallId);
+    }
   }
 
   /** A call's preimages as it begins: read now, the ledger's for a restored call, or none for one no one saw start. */
@@ -3467,12 +3557,12 @@ export class CodeRuleBridge {
    * macOS), as a walk names the changes they are matched with.
    */
   async #claimingCall(root: string, effect: CallEffect, cwd: string | undefined): Promise<ClaimingCall> {
-    const folder = cwd === undefined ? undefined : await realpath(cwd).catch(() => resolve(cwd));
     const none = { named: [], targets: [], folders: [] };
     switch (effect.kind) {
       case "edit":
         return { ...none, kind: "edit", named: await throughLinks(root, effect.files.map(file => resolve(root, file))) };
       case "command": {
+        const folder = cwd === undefined ? undefined : await realpath(cwd).catch(() => resolve(cwd));
         // A command whose hook names no folder runs where the session does, not at the top of its checkout.
         const start = folder ?? this.#folder ?? root;
         const reach = commandReach(effect.command, effect.shell, start);
@@ -3480,8 +3570,10 @@ export class CodeRuleBridge {
         const [targets, folders] = await Promise.all([throughLinks(root, reach.targets), moved ? throughLinks(root, reach.folders) : []]);
         return { ...none, kind: "command", targets, folders };
       }
-      case "other":
+      case "other": {
+        const folder = cwd === undefined ? undefined : await realpath(cwd).catch(() => resolve(cwd));
         return { ...none, kind: "other", folders: folder === undefined ? [] : [folder] };
+      }
       default:
         return { ...none, kind: effect.kind };
     }
@@ -3544,6 +3636,7 @@ export class CodeRuleBridge {
       await this.#noteIgnoreRules([]);
       return responses;
     }
+    if (!this.#pending.has(toolCallId) && !this.#enteringEdit.has(toolCallId)) return [];
     return await this.#enqueue(async () => await this.#finishEdit(discovery, toolCallId, failed, options));
   }
 
