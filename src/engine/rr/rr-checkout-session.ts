@@ -119,6 +119,8 @@ const QUICK_MARGIN_MS = 150;
  */
 interface Waiting {
   rules: RrRuleSet;
+  /** Changed root-relative paths for a warm incremental run; undefined forces a full corpus run. */
+  changedFiles: Set<string> | undefined;
   readonly askedAt: number;
   readonly waitMs: number;
   readonly done: Promise<RrSessionCheck>;
@@ -209,6 +211,8 @@ export class CheckoutRrSession implements RepositoryRrUser {
   #queued: AbortController | undefined;
   /** The rule set whose first run this checkout skipped as one known over budget (`knownOverBudget`), told once. */
   #toldSkipped: string | undefined;
+  /** Root-relative paths modified outside a cross-file check since the last completed run. */
+  readonly #dirty = new Set<string>();
   /** The last run asked for, settled once it has ended. */
   #tail: Promise<unknown> = Promise.resolve();
 
@@ -295,7 +299,16 @@ export class CheckoutRrSession implements RepositoryRrUser {
    * that wait.
    */
   get turnFree(): boolean {
-    return this.#slots.pending === 0;
+    return this.#slots.pending < this.#slots.maxConcurrent;
+  }
+
+  /** Records root-relative paths changed in this checkout so the next warm incremental run sees them. */
+  noteChanged(paths: readonly string[]): void {
+    if (this.#last === undefined || paths.length === 0) return;
+    for (const path of paths) {
+      this.#dirty.add(path);
+      this.#waiting?.changedFiles?.add(path);
+    }
   }
 
   /** One more session of this process works in the checkout. */
@@ -382,18 +395,36 @@ export class CheckoutRrSession implements RepositoryRrUser {
   /**
    * A run of `rules` that starts once the run going on (if any) ends: the run every check asked for meanwhile shares,
    * carrying the newest rules asked. Its outcome, with the completed run before it, within its wait and its deadline:
-   * a run not begun within its wait ends `waited`.
+   * a run not begun within its wait ends `waited`. When `changedFiles` is provided on a warm session, only those
+   * root-relative paths (plus any dirty paths noted since the last run) are refreshed incrementally; omitting it
+   * requests a full corpus listing.
    */
-  check(rules: RrRuleSet): Promise<RrSessionCheck> {
+  check(rules: RrRuleSet, changedFiles?: readonly string[]): Promise<RrSessionCheck> {
     this.#asked = ruleSetKey(rules);
     this.#askedRules = rules;
     if (this.#waiting !== undefined) {
       this.#waiting.rules = rules;
+      if (changedFiles === undefined) {
+        this.#waiting.changedFiles = undefined;
+      } else if (this.#waiting.changedFiles !== undefined) {
+        for (const path of changedFiles) this.#waiting.changedFiles.add(path);
+      }
       return this.#waiting.done;
     }
     const { promise: done, resolve: settle, reject } = Promise.withResolvers<RrSessionCheck>();
     const waitMs = turnWaitMs(this.#last?.rules === this.#asked ? CHECK_DEADLINE_MS : undefined);
-    const waiting: Waiting = { rules, askedAt: performance.now(), waitMs, done, settle, controller: new AbortController(), timer: undefined, started: false, cold: undefined };
+    const waiting: Waiting = {
+      rules,
+      changedFiles: changedFiles === undefined ? undefined : new Set(changedFiles),
+      askedAt: performance.now(),
+      waitMs,
+      done,
+      settle,
+      controller: new AbortController(),
+      timer: undefined,
+      started: false,
+      cold: undefined,
+    };
     waiting.timer = setTimeout(() => this.#waitedOut(waiting), waitMs);
     waiting.timer.unref();
     this.#waiting = waiting;
@@ -487,7 +518,7 @@ export class CheckoutRrSession implements RepositoryRrUser {
    * meanwhile, its run measures instead. It takes its own turn in the pool's queue, behind any run asked for meanwhile.
    */
   #measure(rules: RrRuleSet): void {
-    if (this.#waiting === undefined) void this.check(rules).catch(() => undefined);
+    if (this.#waiting === undefined) void this.check(rules, []).catch(() => undefined);
   }
 
   /**
@@ -533,13 +564,25 @@ export class CheckoutRrSession implements RepositoryRrUser {
     const repository = this.#repository;
     if (session === undefined || repository === undefined) return { status: "failed", message: this.lost! };
     const deadlineMs = rrBudgets(cold ? undefined : CHECK_DEADLINE_MS).deadlineMs;
+    const incremental = !cold && waiting.changedFiles !== undefined;
+    const carriedDirty = [...this.#dirty];
+    this.#dirty.clear();
+    const changedFiles = incremental ? [...new Set([...waiting.changedFiles!, ...carriedDirty])] : undefined;
     repository.used();
     this.#running = true;
     let outcome: RrRunOutcome;
     try {
-      outcome = await session.run(this.#root, { policies: [...waiting.rules.policies], options: { ...waiting.rules.options } }, deadlineMs);
+      const request: RrSessionRun = {
+        policies: [...waiting.rules.policies],
+        options: { ...waiting.rules.options },
+        ...(changedFiles === undefined ? {} : { changedFiles }),
+      };
+      outcome = await session.run(this.#root, request, deadlineMs);
     } finally {
       this.#running = false;
+    }
+    if (outcome.status !== "completed" && !cold) {
+      for (const path of changedFiles ?? carriedDirty) this.#dirty.add(path);
     }
     // Within the turn, so the run the pool starts next, another checkout's on the same child included, already knows
     // the child was ended and these rules passed a budget.

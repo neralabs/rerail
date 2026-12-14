@@ -429,6 +429,8 @@ export interface RrRunRequest {
   out: string;
   /** Root-relative files the run reads alone; omitted: the whole corpus. */
   inputFiles?: string[];
+  /** Root-relative paths changed since the session's previous run on `root`; omitted on full runs. */
+  changedFiles?: string[];
   /** Option values by policy (its absolute path, as in `policies`): a policy not named runs with no option set. */
   options?: Record<string, Record<string, unknown>>;
   /** The tool calls a `.scope tool_calls` policy reads (decision 0721); a finding of one is at its call, in no file. */

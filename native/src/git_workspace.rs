@@ -1061,6 +1061,58 @@ pub fn locations(root: &Path) -> Option<(PathBuf, PathBuf, PathBuf)> {
     ))
 }
 
+/// Checks whether Git, `.rerailignore`, or built-in ignore rules ignore each `relative_paths`
+/// entry below `root` (using `/` separators). Returns `None` when `root` is outside a readable
+/// Git worktree or exclude rules cannot be loaded, so callers can fall back to a full listing.
+pub fn is_worktree_path_ignored(root: &Path, relative_paths: &[&str]) -> Option<Vec<bool>> {
+    let (repository, worktree) = open_worktree(root).ok()?;
+    let real_root = dunce::canonicalize(root).ok()?;
+    let below = real_root.strip_prefix(&worktree).ok()?;
+    let prefix = below
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+        .collect::<Vec<_>>()
+        .join("/");
+    let rules = load_ignore(&worktree, ignore_case(&repository).ok()?).ok()?;
+    let index = repository.index_or_empty().ok()?;
+    let mut stack = repository
+        .excludes(
+            &index,
+            None,
+            gix::worktree::stack::state::ignore::Source::WorktreeThenIdMappingIfNotSkipped,
+        )
+        .ok()?
+        .detach();
+    let mut out = Vec::with_capacity(relative_paths.len());
+    for relative in relative_paths {
+        let wt_path = if prefix.is_empty() {
+            (*relative).to_owned()
+        } else {
+            format!("{prefix}/{relative}")
+        };
+        if ignored(&rules, &wt_path) {
+            out.push(true);
+            continue;
+        }
+        if index.entry_by_path(wt_path.as_bytes().as_bstr()).is_some() {
+            out.push(false);
+            continue;
+        }
+        let platform = stack
+            .at_path(
+                Path::new(&wt_path),
+                Some(gix::index::entry::Mode::FILE),
+                &repository.objects,
+            )
+            .ok()?;
+        let matched = platform
+            .matching_exclude_pattern()
+            .is_some_and(|m| !m.pattern.is_negative());
+        out.push(matched);
+    }
+    Some(out)
+}
+
 pub fn discover_under(root: &Path) -> Result<GitWorkspace, DiscoveryError> {
     discover_in(root, true)
 }
