@@ -3541,8 +3541,10 @@ export class CodeRuleBridge {
 
   /**
    * Begins finishing a tool call in the session's ordered lane: closes its tool-call window and provenance claim, and
-   * for an edit reads the written files and queues their audit before a later call can overwrite them. For a command,
-   * returns a `complete` callback that runs the directory walk outside the session's lane.
+   * for an edit reads the written files and marks them handed before a later call can overwrite them, then returns a
+   * `complete` callback that runs the queued audit outside the session's lane. For a command, `complete` runs the
+   * directory walk outside the session's lane. Unchecked calls with no pending edit return immediately without waiting
+   * on the edit queue.
    */
   async beginFinish(
     toolCallId: string,
@@ -3566,7 +3568,30 @@ export class CodeRuleBridge {
         },
       };
     }
-    return { responses: await this.#enqueue(async () => await this.#finishEdit(discovery, toolCallId, failed, options)) };
+    const pending = this.#pending.get(toolCallId);
+    if (pending === undefined || failed) {
+      this.#pending.delete(toolCallId);
+      return { responses: [] };
+    }
+    this.#assertDiscovery(discovery);
+    const { edits, uncaptured, notFromCapture } = await this.#handFinished(discovery, pending, options.reported)
+      .finally(() => this.#pending.delete(toolCallId));
+    if (edits.length === 0) return { responses: [] };
+    const after = options.rewindable === true
+      ? new Map([...pending.preimages.keys()].map(path => [path, this.#observedSource(path)?.digest]))
+      : undefined;
+    const writer = [this.#agent(pending.agentId)];
+    const work = this.#enqueue(async () => {
+      this.#assertDiscovery(discovery);
+      // Kept before the audit starts, so a steer its evaluation publishes finds it.
+      if (after !== undefined) {
+        this.#rewindable.set(toolCallId, { revision: this.#revision + 1, preimages: pending.preimages, after, fromCapture: notFromCapture.size === 0 });
+      }
+      return [await this.#auditEdits(discovery, edits, ["edit", "function"], uncaptured, undefined, { attribution: "writer", claimants: writer })];
+    });
+    // Avoid an unhandled rejection if the caller aborts before awaiting `complete()`.
+    void work.catch(() => undefined);
+    return { responses: [], complete: () => work };
   }
 
   /**
@@ -3579,26 +3604,6 @@ export class CodeRuleBridge {
   async finish(toolCallId: string, failed = false, options: FinishOptions = {}): Promise<readonly CodeRuleResponse[]> {
     const started = await this.beginFinish(toolCallId, failed, options);
     return started.complete === undefined ? started.responses : await started.complete();
-  }
-
-  /** The queued part of `finish` for a call that edits files: its edits read against their preimages and audited. */
-  async #finishEdit(discovery: SourceDiscovery, toolCallId: string, failed: boolean, options: FinishOptions): Promise<readonly CodeRuleResponse[]> {
-    this.#assertDiscovery(discovery);
-    const pending = this.#pending.get(toolCallId);
-    if (pending === undefined || failed) {
-      this.#pending.delete(toolCallId);
-      return [];
-    }
-    const { edits, uncaptured, notFromCapture } = await this.#handFinished(discovery, pending, options.reported)
-      .finally(() => this.#pending.delete(toolCallId));
-    if (edits.length === 0) return [];
-    // Kept before the audit starts, so a steer its evaluation publishes finds it.
-    if (options.rewindable === true) {
-      const after = new Map([...pending.preimages.keys()].map(path => [path, this.#observedSource(path)?.digest]));
-      this.#rewindable.set(toolCallId, { revision: this.#revision + 1, preimages: pending.preimages, after, fromCapture: notFromCapture.size === 0 });
-    }
-    const writer = [this.#agent(pending.agentId)];
-    return [await this.#auditEdits(discovery, edits, ["edit", "function"], uncaptured, undefined, { attribution: "writer", claimants: writer })];
   }
 
   /**

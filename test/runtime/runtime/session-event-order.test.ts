@@ -586,4 +586,193 @@ describe("session event ordering", () => {
     const stopDeliveries = await stopPromise;
     expect(stopDeliveries.map(d => d.content)).toEqual(["socket stop finding"]);
   });
+
+  it("lets concurrent Read PreToolUse and PostToolUse answer while an Edit PostToolUse runs auditGeneratedEdits, keeping Edit's own steer", async () => {
+    const auditing = Promise.withResolvers<void>();
+    const auditGate = Promise.withResolvers<void>();
+
+    const { runtime, session, sessionId, work } = await openSessionRuntime({
+      onAudit: async (batch, steer) => {
+        auditing.resolve();
+        await auditGate.promise;
+        await steer("edit-audit finding", { revision: batch.revision, scope: ["a.ts"], generated: true });
+      },
+    });
+    onTestFinished(() => auditGate.resolve());
+
+    const editPath = join(work, "a.ts");
+    await runtime.ingest({
+      kind: "call",
+      eventId: "edit-audit-call",
+      sessionId,
+      session,
+      toolCallId: "tc-edit-audit",
+      toolName: "Edit",
+      input: { file_path: editPath },
+      effect: { kind: "edit", files: [editPath] },
+    });
+    await writeFile(editPath, "export const a = 42;\n");
+
+    let editDone = false;
+    const editResultPromise = runtime.ingest({
+      kind: "result",
+      eventId: "edit-audit-result",
+      sessionId,
+      session,
+      toolCallId: "tc-edit-audit",
+      toolName: "Edit",
+      output: "ok",
+    }).then(d => {
+      editDone = true;
+      return d;
+    });
+    await auditing.promise;
+
+    const readFlow = (async () => {
+      const c = await runtime.ingest({
+        kind: "call",
+        eventId: "read-during-audit-call",
+        sessionId,
+        session,
+        toolCallId: "tc-read-during-audit",
+        toolName: "Read",
+        input: { file_path: join(work, "b.ts") },
+        effect: { kind: "read" },
+      });
+      const r = await runtime.ingest({
+        kind: "result",
+        eventId: "read-during-audit-result",
+        sessionId,
+        session,
+        toolCallId: "tc-read-during-audit",
+        toolName: "Read",
+        output: "ok",
+      });
+      return [c, r];
+    })();
+    onTestFinished(async () => {
+      auditGate.resolve();
+      await Promise.allSettled([editResultPromise, readFlow]);
+    });
+
+    expect(await answerState(readFlow)).toBe("answered");
+    expect(editDone).toBe(false);
+    expect(await readFlow).toEqual([[], []]);
+
+    auditGate.resolve();
+    const deliveries = await editResultPromise;
+    expect(deliveries.map(d => ({ content: d.content, toolCallId: d.toolCallId }))).toEqual([
+      { content: "edit-audit finding", toolCallId: "tc-edit-audit" },
+    ]);
+  });
+
+  it("over EngineService, lets Read PreToolUse and PostToolUse answer while an Edit PostToolUse runs auditGeneratedEdits", async () => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), "rerail-es-edit-order-")));
+    const work = join(root, "work");
+    await mkdir(work);
+    await writeFile(join(work, "a.ts"), "export const a = 1;\n");
+    await writeFile(join(work, "b.ts"), "export const b = 1;\n");
+    const socketPath = testEngineEndpoint(root);
+    const engine = { socketPath };
+    const databasePath = join(root, "rerail.sqlite");
+    startTestRepository(work, databasePath);
+
+    const auditing = Promise.withResolvers<void>();
+    const auditGate = Promise.withResolvers<void>();
+
+    const service = await startEngineService({
+      socketPath,
+      storageRoot: join(root, "state"),
+      databasePath,
+      workspaceRoot: work,
+      embedder: testEmbedder,
+      createAuditor: ({ steerDelivery }) => ({
+        openWorkspace: async () => undefined,
+        acceptsPath: () => true,
+        auditGeneratedEdits: async (sid, batch) => {
+          auditing.resolve();
+          await auditGate.promise;
+          await steerDelivery.requestSteer(sid, "steer", "socket edit audit finding", {
+            revision: batch.revision,
+            scope: ["a.ts"],
+            generatedEdit: { sourceOf: () => undefined, violations: [] },
+          });
+          return emptyResponse(batch.revision);
+        },
+        close: async () => undefined,
+      }),
+    });
+    onTestFinished(async () => {
+      auditGate.resolve();
+      await service.close();
+      await removeFolder(root);
+    });
+
+    const session = { host: "claude-code" as const, sessionId: "es-edit-s1", cwd: work };
+    await ingestEngineEvent(engine, { kind: "session-start", eventId: "es-e-start", session });
+    const editPath = join(work, "a.ts");
+    await ingestEngineEvent(engine, {
+      kind: "call",
+      eventId: "es-e-call",
+      sessionId: "es-edit-s1",
+      session,
+      toolCallId: "es-tc-edit",
+      toolName: "Edit",
+      input: { file_path: editPath },
+      effect: { kind: "edit", files: [editPath] },
+    });
+    await writeFile(editPath, "export const a = 99;\n");
+
+    let editDone = false;
+    const editResultPromise = ingestEngineEvent(engine, {
+      kind: "result",
+      eventId: "es-e-result",
+      sessionId: "es-edit-s1",
+      session,
+      toolCallId: "es-tc-edit",
+      toolName: "Edit",
+      output: "ok",
+    }).then(d => {
+      editDone = true;
+      return d;
+    });
+    await auditing.promise;
+
+    const readFlow = (async () => {
+      const c = await ingestEngineEvent(engine, {
+        kind: "call",
+        eventId: "es-r-call",
+        sessionId: "es-edit-s1",
+        session,
+        toolCallId: "es-tc-read",
+        toolName: "Read",
+        input: { file_path: join(work, "b.ts") },
+        effect: { kind: "read" },
+      });
+      const r = await ingestEngineEvent(engine, {
+        kind: "result",
+        eventId: "es-r-result",
+        sessionId: "es-edit-s1",
+        session,
+        toolCallId: "es-tc-read",
+        toolName: "Read",
+        output: "ok",
+      });
+      return [c, r];
+    })();
+    onTestFinished(async () => {
+      auditGate.resolve();
+      await Promise.allSettled([editResultPromise, readFlow]);
+    });
+
+    expect(await answerState(readFlow)).toBe("answered");
+    expect(editDone).toBe(false);
+    expect(await readFlow).toEqual([[], []]);
+
+    auditGate.resolve();
+    const deliveries = await editResultPromise;
+    expect(deliveries.map(d => ({ content: d.content, toolCallId: d.toolCallId }))).toEqual([
+      { content: "socket edit audit finding", toolCallId: "es-tc-edit" },
+    ]);
+  });
 });
