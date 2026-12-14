@@ -483,3 +483,31 @@ describe("the complexity pack's ceiling, set in .rerail/packs.json", () => {
     expect(flagged(report)).toEqual({ ccns: everyLanguage([7, 10, 11]), ceilings: ["6"] });
   }, COMPLEXITY_SCANS_TIMEOUT);
 });
+
+describe("rerail scan with .rerail/rerail.json repository version manifest", () => {
+  it("runs normally when .rerail/rerail.json is satisfied and fails cleanly when outside core range or malformed", async () => {
+    const root = checkout();
+    const home = freshHome();
+    const manifestPath = join(root, ".rerail", "rerail.json");
+
+    writeFileSync(manifestPath, JSON.stringify({ core: ">=0.1.0" }));
+    const ok = await scanIn(home, root);
+    expect(ok.status).toBe("completed");
+    expect(ok.rules.map(rule => rule.ruleId)).toEqual(["needles-alpha", "own-rule"]);
+
+    // Even when .rerail/packs.json uses a future schema, .rerail/rerail.json fails first with the clear upgrade message.
+    writePacksFile(root, JSON.stringify({ schema: "rerail.packs/2", packs: [] }));
+    writeFileSync(manifestPath, JSON.stringify({ core: ">=99.0.0" }));
+    await expect(scanIn(home, root)).rejects.toThrow(/This repository needs Rerail >=99\.0\.0 \(you have .+\)\. Run rerail update\./u);
+
+    // The same check applies at --rules-ref.
+    git(root, "add", ".");
+    git(root, "commit", "--quiet", "-m", "require newer rerail");
+    await expect(scanIn(home, root, { rulesRef: "HEAD" })).rejects.toThrow(/This repository needs Rerail >=99\.0\.0 \(you have .+\)\. Run rerail update\./u);
+    expect((await scanIn(home, root, { rulesRef: "HEAD~1" })).status).toBe("completed");
+
+    // Malformed manifest fails cleanly with a validation message.
+    writeFileSync(manifestPath, "{ invalid");
+    await expect(scanIn(home, root)).rejects.toThrow(/^\.rerail\/rerail\.json is not valid JSON/u);
+  });
+});

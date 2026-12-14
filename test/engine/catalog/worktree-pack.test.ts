@@ -409,4 +409,52 @@ describe("a worktree's own rules", () => {
     await edit(inFeature, "feature", 2);
     expect(found()).toEqual([{ checkout: feature, code: "NEEDLE", mode: "log" }]);
   });
+
+  it("gates .rerail/rules on .rerail/rerail.json and updates worktreeRulesStamp when the manifest changes", async () => {
+    const root = await temporaryDirectory();
+    const installed = testBundle();
+    const manifestPath = join(root, ".rerail", "rerail.json");
+    mkdirSync(join(root, ".rerail"), { recursive: true });
+
+    // Manifest alone (even without .rerail/rules/) moves worktreeRulesStamp.
+    expect(await worktreeRulesStamp(root)).toBe("");
+    writeFileSync(manifestPath, JSON.stringify({ core: ">=99.0.0" }));
+    const stampUnsatisfied = await worktreeRulesStamp(root);
+    expect(stampUnsatisfied).not.toBe("");
+
+    writeRules(root, { "a.json": needle("worktree-needle", "NEEDLE") });
+    const gated = worktreeRuleCatalog(installed, root, undefined, [], "0.2.7");
+    expect(gated.packs.has(WORKTREE_PACK_ID)).toBe(false);
+    expect(gated.skipped).toEqual([
+      {
+        path: manifestPath,
+        packageName: null,
+        version: null,
+        reason: "This repository needs Rerail >=99.0.0 (you have 0.2.7). Run rerail update.",
+      },
+    ]);
+
+    // Malformed manifest also gates .rerail/rules with a clear reason.
+    writeFileSync(manifestPath, "{ invalid");
+    const stampMalformed = await worktreeRulesStamp(root);
+    expect(stampMalformed).not.toBe(stampUnsatisfied);
+    const malformed = worktreeRuleCatalog(installed, root, undefined, [], "0.2.7");
+    expect(malformed.packs.has(WORKTREE_PACK_ID)).toBe(false);
+    expect(malformed.skipped).toEqual([
+      expect.objectContaining({ path: manifestPath, reason: expect.stringMatching(/^\.rerail\/rerail\.json is not valid JSON/u) }),
+    ]);
+
+    // Satisfied manifest lets .rerail/rules load normally.
+    writeFileSync(manifestPath, JSON.stringify({ core: ">=0.2.0" }));
+    const stampSatisfied = await worktreeRulesStamp(root);
+    expect(stampSatisfied).not.toBe(stampMalformed);
+    const loaded = worktreeRuleCatalog(installed, root, undefined, [], "0.2.7");
+    expect(loaded.packs.get(WORKTREE_PACK_ID)?.rules.map(rule => rule.id)).toEqual(["worktree-needle"]);
+    expect(loaded.skipped).toEqual([]);
+
+    // Removing the manifest moves worktreeRulesStamp again and keeps rules loading.
+    rmSync(manifestPath);
+    expect(await worktreeRulesStamp(root)).not.toBe(stampSatisfied);
+    expect(worktreeRuleCatalog(installed, root, undefined, [], "0.2.7").packs.has(WORKTREE_PACK_ID)).toBe(true);
+  });
 });
