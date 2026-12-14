@@ -377,7 +377,7 @@ impl Observer {
         self.unreported.retain(|dir| !dir.starts_with(&directory));
         for names in self.outputs.extract_if(.., |names| names[0].starts_with(&directory)) {
             let Some(k) = self.db.as_mut() else { continue };
-            let key = format!("{OWN_OUTPUT}{}", names[0].display());
+            let key = format!("{OWN_OUTPUT}{}", store_path(&names[0]));
             if k.meta.remove(&key).is_some() {
                 k.writer.send(move |db| {
                     let _ = db.execute("DELETE FROM observer_meta WHERE key = ?1", params![key]);
