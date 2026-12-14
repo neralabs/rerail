@@ -58,6 +58,12 @@ impl Handle {
         Ok(Handle { session: Arc::new(parking_lot::Mutex::new(session)) })
     }
 
+    /// A worker retires the whole output, including every group, attempt and policy below it: the observer forgets it
+    /// as rerail's own (`Observer::retire_output`). The session keeps nothing of its own per output.
+    pub fn retire_output(&self, directory: &Path) {
+        super::observe(|o| o.retire_output(directory));
+    }
+
     /// Makes the corpus runs this thread starts, until the guard is dropped, this session's runs.
     pub fn bind(&self) -> Bound {
         let (path, groupings, phase_exports) = {
