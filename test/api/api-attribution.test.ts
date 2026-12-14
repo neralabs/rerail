@@ -426,10 +426,10 @@ describe("attribution over the API", () => {
       sessionStore.openSession({ host: "codex", sessionId: "s-before-record", cwd: join(lateCheckout, "src") }, 2_500, "repo");
       sessionStore.openSession({ host: "codex", sessionId: "s-before-record-symlink", cwd: join(lateAlias, "src") }, 2_550, "repo");
       sessionStore.openSession({ host: "codex", sessionId: "s-before-record-nested", cwd: join(lateNested, "src") }, 2_600, "repo");
-      expect(database.select({ checkoutPath: sessions.checkoutPath }).from(sessions)
-        .where(eq(sessions.sessionId, "s-before-record")).get()).toEqual({ checkoutPath: join(lateCheckout, "src") });
-      expect(database.select({ checkoutPath: sessions.checkoutPath }).from(sessions)
-        .where(eq(sessions.sessionId, "s-before-record-symlink")).get()).toEqual({ checkoutPath: join(lateCheckout, "src") });
+      expect(database.select({ checkoutPath: sessions.checkoutPath, canonicalCwd: sessions.canonicalCwd }).from(sessions)
+        .where(eq(sessions.sessionId, "s-before-record")).get()).toEqual({ checkoutPath: null, canonicalCwd: join(lateCheckout, "src") });
+      expect(database.select({ checkoutPath: sessions.checkoutPath, canonicalCwd: sessions.canonicalCwd }).from(sessions)
+        .where(eq(sessions.sessionId, "s-before-record-symlink")).get()).toEqual({ checkoutPath: null, canonicalCwd: join(lateCheckout, "src") });
 
       database.insert(checkouts).values([
         { checkoutPath: lateCheckout, repositoryKey: "repo", cloneId: "clone", started: null, createdAt: 5, lastSeenAt: 5, accepted: true },
@@ -446,6 +446,17 @@ describe("attribution over the API", () => {
       );
       expect(lateNestedSessions.total).toBe(1);
       expect(lateNestedSessions.sessions.map(entry => entry.sessionId)).toEqual(["s-before-record-nested"]);
+
+      // A session opened inside a recorded nested checkout stores checkout_path = lateNested; once that nested
+      // checkout is pruned/forgotten from `checkouts`, its historical sessions must NOT leak into the enclosing checkout.
+      sessionStore.openSession({ host: "codex", sessionId: "s-in-nested", cwd: join(lateNested, "src") }, 2_650, "repo");
+      expect(database.select({ checkoutPath: sessions.checkoutPath }).from(sessions)
+        .where(eq(sessions.sessionId, "s-in-nested")).get()).toEqual({ checkoutPath: lateNested });
+      database.delete(checkouts).where(eq(checkouts.checkoutPath, lateNested)).run();
+      const parentAfterPrune = await getJson<{ total: number; sessions: Array<{ sessionId: string }> }>(
+        `/api/sessions?since=0&repository=repo&checkout=${encodeURIComponent(lateCheckout)}`,
+      );
+      expect(parentAfterPrune.sessions.map(entry => entry.sessionId)).not.toContain("s-in-nested");
     } finally {
       await removeFolder(lateRoot);
     }

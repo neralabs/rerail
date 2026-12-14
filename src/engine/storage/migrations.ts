@@ -470,6 +470,16 @@ export const RERAIL_MIGRATIONS: readonly Migration[] = [
       }
     },
   },
+  {
+    // Stores `physicalPath(cwd)` for sessions opened before any recorded checkout matched them, so
+    // `sessionInCheckout`'s `checkout_path IS NULL` fallback preserves canonical Windows case and macOS symlinks
+    // without letting pruned nested checkouts' historical `checkout_path` rows leak into an enclosing checkout.
+    // No floor: an older build ignores the column and inserts NULL.
+    id: "sessions-canonical-cwd",
+    up(database) {
+      addColumn(database, "sessions", "canonical_cwd", "text");
+    },
+  },
 ];
 
 /**
