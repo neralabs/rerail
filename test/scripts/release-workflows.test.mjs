@@ -3,7 +3,7 @@
 // `latest` (docs/release.md, "Promoting"), and where the release-prep agent's token, model and tools end
 // (docs/release.md, "Release pull request").
 
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
@@ -605,6 +605,31 @@ describe("every release workflow", () => {
         for (const job_ of new Set(read)) expect(needs, `${name} ${id} reads needs.${job_}`).toContain(job_);
       }
     }
+  });
+
+  // dtolnay/rust-toolchain installs with `--profile minimal`: omitting any component rust-toolchain.toml lists leaves
+  // the first `cargo` call to auto-install it via the rustup proxy, which intermittently fails on Ubuntu runners with
+  // `detected conflict: 'bin/cargo-fmt'`.
+  it("installs every component rust-toolchain.toml lists in every workflow step that uses dtolnay/rust-toolchain", () => {
+    const toolchain = readFileSync(join(WORKFLOWS, "..", "..", "rust-toolchain.toml"), "utf8");
+    const match = /^components\s*=\s*\[([^\]]*)\]/mu.exec(toolchain);
+    const required = match === null ? [] : [...match[1].matchAll(/"([^"]+)"/gu)].map(([, name]) => name);
+    expect(required.length).toBeGreaterThan(0);
+
+    let checked = 0;
+    for (const name of readdirSync(WORKFLOWS).filter((file) => file.endsWith(".yml")).sort()) {
+      for (const [id, job] of Object.entries(workflow(name).jobs ?? {})) {
+        for (const step of job.steps ?? []) {
+          if (!String(step.uses ?? "").startsWith("dtolnay/rust-toolchain@")) continue;
+          checked += 1;
+          const components = String(step.with?.components ?? "").split(/[,\s]+/u).filter(Boolean);
+          for (const component of required) {
+            expect(components, `${name} ${id} (${step.name ?? "dtolnay/rust-toolchain"})`).toContain(component);
+          }
+        }
+      }
+    }
+    expect(checked).toBeGreaterThan(0);
   });
 });
 
