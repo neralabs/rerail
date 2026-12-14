@@ -1,8 +1,9 @@
 # 0310. The tape's reads written once, in CLIF, for three backends
 
-Status: decided (2026-11-16), by the user: the CPU JIT's tape reads split, the common case in the generated code
-and the rare one a call, but "this needs to be some kind of more generic inlining capability, not done by hand";
-then, of where the reads' one definition lives, "Compiler IR, 3 backends". Building. Step 5 of 0293.
+Status: built (audited 2026-11-23). Decided (2026-11-16), by the user: the CPU JIT's tape reads split, the common case
+in the generated code and the rare one a call, but "this needs to be some kind of more generic inlining capability,
+not done by hand"; then, of where the reads' one definition lives, "Compiler IR, 3 backends". Building. Step 5 of
+0293.
 
 ## Intro
 
@@ -61,7 +62,7 @@ read. Emitting the reads into the JIT by hand would make a third copy of every r
   reads with the document's on every format (`the_clif_reads_read_every_format_as_the_document_does`). The JIT
   finds the same keys as the interpreter and both Metal backends on real files.
 - **Step 3** (90e0f7d1d): the translator is `rerail_clif::rust`. The tape crate's `F16`, `F16Z` and `F15` read
-  through the reads' Rust (`tape_format/src/generated_reads.rs`): `View`, `Sv` and the hand-written primitive
+  through the reads' Rust (`tape_format/src/generated_reads.rs`; since 0534 written directly, `reads.rs`): `View`, `Sv` and the hand-written primitive
   reads are gone. Three reads were added for the crate's API: `tape_length`, `tape_start_next` and `tape_slot`
   (16z's parent steps cross its blocks). Choices made here:
   - The generated file is checked in and kept current by a test (`the_tape_crates_reads_are_these`), not written
@@ -75,3 +76,6 @@ read. Emitting the reads into the JIT by hand would make a third copy of every r
 - **Found on the way:** the step 1 CLIF `tape_start` and the Metal hand port added a checkpoint's gaps one at a
   time, a per-byte loop at the usual one-byte gap width. The read now folds them in one word, as the tape crate's
   hand-written reader did, in all three backends.
+- **A third family** (0353 step 2): a projection's numbering (`rerail_clif::ids`, `id_reads`): node ids, order keys,
+  rank and select, over a descriptor in the projection's block. Its Rust is the facts crate's `id_reads.rs`, its MSL
+  `id_reads.metal`; the MSL translator gained `ctz` and `popcnt`.

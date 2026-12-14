@@ -1,4 +1,5 @@
 .policy "clippy-partial-pub-fields" revision 3
+.engine "0.3.0"
 .description "Make a Rust struct's fields either all pub or all non-pub; mixing them blurs what the type exposes."
 .language rust
 .mode steer

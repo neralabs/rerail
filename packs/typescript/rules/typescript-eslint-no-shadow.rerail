@@ -1,4 +1,5 @@
 .policy "typescript-eslint-no-shadow" revision 3
+.engine "0.3.0"
 .description "Don't declare a TypeScript variable, function or type with a name already declared in an enclosing scope; the inner one hides the outer."
 .language typescript
 .mode steer

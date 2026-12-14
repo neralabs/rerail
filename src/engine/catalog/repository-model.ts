@@ -223,6 +223,13 @@ export interface LibraryRule {
 /** Schema wording for install refusals. The symbol keeps it out of serialized catalog responses. */
 export const packInstallReason = Symbol("packInstallReason");
 
+/**
+ * Set on a skipped pack left out for its core range: the range its `package.json` gives is not one this core is in, a
+ * range that cannot be read included. Another version of it may fit, where a pack left out for another reason does not.
+ * The symbol keeps it out of serialized catalog responses, whose schema is strict.
+ */
+export const packCoreRange = Symbol("packCoreRange");
+
 /** An installed pack the catalog left out, and why. */
 export interface SkippedRulePack {
   /** The pack's directory. */
@@ -237,10 +244,20 @@ export interface SkippedRulePack {
    * wrong with it, and it loads once that read lands.
    */
   readonly beingRead?: true;
+  readonly [packCoreRange]?: true;
 }
 
 /** The rules and packs installed on this machine (`rule-catalog.ts`). */
+export interface RrPolicySource {
+  readonly id: string;
+  readonly path: string;
+  readonly payloadHash: string;
+  readonly mode: RuleMode;
+  readonly inputs: readonly { path: string; sha256: string | null }[];
+}
+
 export interface RuleCatalog {
+  readonly rrPolicies?: readonly RrPolicySource[];
   readonly documents: ReadonlyMap<string, RuleDocument>;
   readonly packs: ReadonlyMap<string, RulePack>;
   /** Rule id → id of the pack that holds it (a rule is in at most one pack). */

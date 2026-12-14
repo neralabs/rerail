@@ -1,11 +1,12 @@
 .policy "eslint-plugin-vue-return-in-computed-property" revision 3
+.engine "0.3.0"
 .description "Return a value on every path of a Vue computed property getter; a getter that can end without returning yields undefined."
 .language vue
 .mode steer
 .scope include "**/*.vue"
-#include "vue/vue-01.rerail"
+#include "vue/component.rerail"
 #include "vue/flow.rerail"
-//   vcomputed(o, x, f), vcomputed_fn(c, f), vfalls_off(f), vfn_kind(k), vjs(n), vts(n)
+//   vcomputed(o, x, f), vcomputed_fn(c, f), vfalls_off(f), vlast_return(f, r)
 
 // eslint-plugin-vue's return-in-computed-property: a computed getter, of the Options API or of computed() imported
 // from Vue, that can end without returning. With treatUndefinedAsUnspecified (the default true), a getter whose last
@@ -14,33 +15,31 @@
 //   computed: { foo() { if (a) return 1 } }               reported: "foo" can end without a value
 //   const c = computed(() => { list.sort() })              reported
 //   computed: { foo() { return a ? 1 : 2 } }   computed(() => a)                     not reported
-// The component's code is its view (vue/vue-01): a relation read with a seeded node is copied for the view's grammar,
-// with every relation it reads, so the search is seeded once per grammar, here.
 .violation no_return(at: node, msg: symbol) code "vue/return-in-computed-property" "{msg}"
     suppress eslint "vue/return-in-computed-property"
-no_return(at, m) :- getter(f, m), vjs(f), lacks_return(f), report_at(f, at).
-no_return(at, m) :- getter(f, m), vts(f), lacks_return(f), report_at(f, at).
-// getter(f, m): f is a computed getter, m the message for it.
-.decl getter(f: node, m: symbol)
-getter(f, cat("Expected to return a value in \"", x, "\" computed property.")) :- vcomputed(_, x, f), vjs(f).
-getter(f, cat("Expected to return a value in \"", x, "\" computed property.")) :- vcomputed(_, x, f), vts(f).
-getter(f, "Expected to return a value in computed function.") :- vcomputed_fn(_, f), vjs(f).
-getter(f, "Expected to return a value in computed function.") :- vcomputed_fn(_, f), vts(f).
+no_return_in(at, cat("Expected to return a value in \"", x, "\" computed property.")) :- vcomputed(_, x, f),
+    lacks_return(f), report_at(f, at).
+no_return_in(at, "Expected to return a value in computed function.") :- vcomputed_fn(_, f), lacks_return(f),
+    report_at(f, at).
 .decl lacks_return(f: node)
-lacks_return(f) :- getter(f, _), vfalls_off(f).
-lacks_return(f) :- getter(f, _), !option("treatUndefinedAsUnspecified", "false"), field(f, "body", b),
+lacks_return(f) :- getter(f), vfalls_off(f).
+lacks_return(f) :- getter(f), !option("treatUndefinedAsUnspecified", "false"), field(f, "body", b),
     kind(b, "statement_block"), !valued_last(f).
-// valued_last(f): the last return of f's own code has a value (ESLint keeps the last return it visits). By line and
-// column: flow's vlast_return orders by visit_index, which has no row over the view.
-.decl valued_last(f: node)
-valued_last(f) :- vown_return(f, r), child(r, _, 0), !later_return(f, r).
-.decl later_return(f: node, r: node)
-later_return(f, r) :- vown_return(f, r), vown_return(f, q), line(r, lr), line(q, lq),
-    (lq > lr ; lq = lr, col(r, cr), col(q, cq), cq > cr).
+.decl valued_last(f: node)  // the last return of f's own code has a value
+valued_last(f) :- vlast_return(f, r), child(r, _, 0).
+.decl getter(f: node)
+getter(f) :- vcomputed(_, _, f) ; vcomputed_fn(_, f).
 // ESLint reports the FunctionExpression, which for a method starts at its parameters.
 .decl report_at(f: node, at: node)
-report_at(f, f) :- getter(f, _), !kind(f, "method_definition").
-report_at(f, p) :- getter(f, _), kind(f, "method_definition"), field(f, "parameters", p).
+report_at(f, f) :- getter(f), !kind(f, "method_definition").
+report_at(f, p) :- getter(f), kind(f, "method_definition"), field(f, "parameters", p).
+
+// The rules above are the context `script`'s (decision 0597): they read the scripts' nodes. The host reports what
+// they find, at each node's own bytes.
+.decl no_return_in(at: node, msg: symbol)
+.context script of vue roots vscript_root exports no_return_in
+.from script no_return_in
+no_return(at, msg) :- no_return_in(at, msg).
 
 // ESLint 9.39.5, eslint-plugin-vue 10.11.1: each expected line is ESLint's. Paths: a switch with a
 // default, try/finally, while (true), do-while return on every path; `return;` last, a throw only, a nested

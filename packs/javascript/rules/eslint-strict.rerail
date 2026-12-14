@@ -1,4 +1,5 @@
 .policy "eslint-strict" revision 3
+.engine "0.3.0"
 .description "Use 'use strict' only where it takes effect: once globally in CommonJS, per function in scripts, and never in ES modules or classes."
 .language typescript
 .mode steer
@@ -13,13 +14,13 @@
 //   a module is strict already            "module": every "use strict" is unnecessary
 //   impliedStrict makes the file strict   "implied": the same
 // and "safe" picks by environment: "global" for CommonJS or globalReturn, else "function".
-.decl mode(d: number, m: symbol)
+.decl mode(d: doc, m: symbol)
 mode(d, "module") :- source_type(d, "module").
 mode(d, "implied") :- source_type(d, t), t != "module", option("impliedStrict", "true").
 mode(d, m) :- lax(d), option("option", m), m != "safe".
 mode(d, "global") :- lax(d), safe(), source_type(d, t), (t = "commonjs" ; option("globalReturn", "true")).
 mode(d, "function") :- lax(d), safe(), source_type(d, "script"), !option("globalReturn", "true").
-.decl lax(d: number)  // not strict from outside: the option decides
+.decl lax(d: doc)  // not strict from outside: the option decides
 lax(d) :- source_type(d, t), t != "module", !option("impliedStrict", "true").
 .decl safe()  // the option is unset or "safe"
 safe() :- (!option("option", _) ; option("option", "safe")).

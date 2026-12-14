@@ -4,6 +4,7 @@ import type { JourneySpec } from "../types.js";
 
 export const workingDay: JourneySpec = {
   id: "working-day",
+  name: "Daily Work",
   title: "A working day: the next morning, worktrees, shell commands, two sessions and old code, in Claude Code",
   who: "A developer who set Rerail up on an earlier day, created a rule, and whose computer restarted since.",
   goal: "Have every session of the day checked with no command to start Rerail, steered only for what it writes, wherever it writes it.",

@@ -1,4 +1,5 @@
-import { randomUUID } from "node:crypto";
+import { isUtf8 } from "node:buffer";
+import { createHash, randomUUID } from "node:crypto";
 import {
   existsSync,
   chmodSync,
@@ -10,8 +11,9 @@ import {
   readdirSync,
   readFileSync,
   readSync,
+  statSync,
 } from "node:fs";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { linkNewFileSync } from "../file-replace.js";
 import { checkoutRealpath, physicalPath, storedForm, storedPath } from "./checkout-control.js";
 import {
@@ -40,7 +42,7 @@ import {
 } from "./checkouts/kept-remote.js";
 import { type GitCouldNotAnswerError, LEGACY_ID_ARGS, LOCATE_ARGS, legacyIdAnswer, locateAnswer } from "./checkouts/git-locate.js";
 import { openNoFollowSync } from "../no-follow.js";
-import { GitUnavailableError, runGit, runGitAsync, sharedRead, type GitReadOptions, type GitResult, type SharedRead } from "../git.js";
+import { GitUnavailableError, gitText, runGit, runGitAsync, runGitBytes, sharedRead, type GitReadOptions, type GitReads, type GitResult, type SharedRead } from "../git.js";
 import type { RepositoryKey } from "./repository-model.js";
 
 /** Where a checkout keeps its clone id, and which checkout it is. */
@@ -465,8 +467,9 @@ function gitFindsNone(requested: string, gitFolderThere = false): "outside" | "g
 const GIT_MARKERS = [".git", "HEAD"];
 
 /**
- * Whether Git, asked about `folder`, finds no repository, read from the disk without starting Git: `GIT_DIR` is unset in
- * the environment Rerail runs Git in, and no folder from `folder` up to its root holds one of {@link GIT_MARKERS}, by
+ * Whether Git, asked about `folder`, finds no repository, read from the disk without starting Git: no folder from
+ * `folder` up to its root holds one of {@link GIT_MARKERS} (Rerail's Git never gets this process's `GIT_DIR`, which
+ * `gitEnvironment` drops with every repository variable, so it leads that Git nowhere), by
  * the path as written and by its real path (Git searches up from the folder it changed into, and whether that folder's
  * name keeps a link's path or resolves it differs by system). False wherever the disk cannot tell: a folder that does
  * not resolve, an entry that cannot be read. So it skips Git only where Git has nothing to find; where a `.git` is there
@@ -474,7 +477,6 @@ const GIT_MARKERS = [".git", "HEAD"];
  * asked as before.
  */
 export function outsideGit(folder: string): boolean {
-  if (process.env.GIT_DIR !== undefined) return false;
   const written = resolve(folder);
   let real: string;
   try {
@@ -508,7 +510,14 @@ function entryMayBeThere(path: string): boolean {
 }
 
 function gitLocation(requested: string, stdout: string): RepositoryIdentityLocation {
-  const [top, commonDirectory, gitDirectory] = stdout.trim().split("\n").map(line => resolve(line.trim()));
+  const lines = stdout.replace(/\n$/u, "").split("\n");
+  // A Unix directory name can contain newlines. Read each field separately in that case.
+  const paths = lines.length === 3 ? lines : ["--show-toplevel", "--git-common-dir", "--git-dir"].map(flag => {
+    const result = runGit(requested, ["rev-parse", "--path-format=absolute", flag]);
+    if (result.status !== 0) throw new Error(`could not resolve ${flag} for ${requested}`);
+    return result.stdout.replace(/\n$/u, "");
+  });
+  const [top, commonDirectory, gitDirectory] = paths.map(path => resolve(path));
   if (top === undefined || commonDirectory === undefined || gitDirectory === undefined) {
     throw new Error(`could not resolve Git common directory for ${requested}`);
   }
@@ -532,21 +541,24 @@ export interface WorktreeRegistry {
  * Each registered worktree's name and where it says it is: `git worktree add`, `remove`, `move` and `repair` all change
  * it. The `worktrees` folder's own time would miss the last two, which rewrite a file inside an entry.
  */
-function registryContents(commonDirectory: string): string {
+function registeredGitdirs(commonDirectory: string): [string, string][] | undefined {
   const folder = join(commonDirectory, "worktrees");
   let names: string[];
   try {
     names = readdirSync(folder);
-  } catch {
-    return "";
+  } catch (error) {
+    return errorCode(error) === "ENOENT" ? [] : undefined;
   }
-  return names.toSorted().map(name => {
+  const registrations: [string, string][] = [];
+  for (const name of names.toSorted()) {
     try {
-      return `${name}\0${readFileSync(join(folder, name, "gitdir"), "utf8")}`;
-    } catch {
-      return name;
+      const data = readFileSync(join(folder, name, "gitdir"));
+      if (isUtf8(data)) registrations.push([name, data.toString("utf8").replace(/[\t\n\v\f\r ]+$/u, "")]);
+    } catch (error) {
+      if (errorCode(error) !== "ENOENT" && errorCode(error) !== "ENOTDIR") return undefined;
     }
-  }).join("\0");
+  }
+  return registrations;
 }
 
 /**
@@ -554,8 +566,9 @@ function registryContents(commonDirectory: string): string {
  * cannot answer in it (it is gone, say). A `.git` file naming that directory is not listed, nor is a worktree moved
  * without `git worktree move` or `repair`. Git's answer is kept until the registry's contents change, so `.git` files a
  * repository plants cost Git one call, not one per file per tool call; only the recorded checkout decides what is kept,
- * never a folder asking to be listed. Line output because `-z` needs Git 2.36, which distributions Rerail runs on do not
- * have yet.
+ * never a folder asking to be listed. Read with `-z`, so a path holding a newline is one path; before Git 2.36, which
+ * has no `-z` there, from the registry's own records ({@link listWorktrees}). A registry that cannot be read is no
+ * answer: only a successful read establishes absence.
  */
 export function worktreeRegistry(checkout: string): WorktreeRegistry | undefined {
   const registry = registryAsPlaced(checkout);
@@ -623,10 +636,15 @@ function registryAsPlaced(checkout: string): WorktreeRegistry | undefined | type
   if (place === undefined) return undefined;
   const { commonDirectory } = place;
   // Read before Git runs: a worktree added meanwhile changes it, and Git is asked again next time.
-  const contents = registryContents(commonDirectory);
+  const records = registeredGitdirs(commonDirectory);
+  if (records === undefined) {
+    forget(checkout, commonDirectory);
+    return undefined;
+  }
+  const contents = JSON.stringify(records);
   const known = storedList(place, contents);
   if (known !== undefined) return known;
-  const registry = listWorktrees(checkout, commonDirectory, contents);
+  const registry = listWorktrees(checkout, commonDirectory, records, contents);
   // A checkout where Git cannot answer keeps nothing: what is kept is bounded by what answers.
   if (registry === undefined) forget(checkout, commonDirectory);
   // Every checkout of the repository reads what is stored here, so only a list of this registry is.
@@ -825,16 +843,52 @@ function upToTop(searched: readonly Searched[], top: string): readonly Searched[
   return end === -1 ? searched : searched.slice(0, end + 1);
 }
 
-function listWorktrees(checkout: string, commonDirectory: string, contents: string): WorktreeRegistry & { readonly contents: string } | undefined {
-  return listed(commonDirectory, contents, runGit(checkout, WORKTREE_LIST_ARGS));
+function listWorktrees(
+  checkout: string,
+  commonDirectory: string,
+  registrations: readonly [string, string][],
+  contents: string,
+): WorktreeRegistry & { readonly contents: string } | undefined {
+  return listed(commonDirectory, registrations, contents, runGitBytes(checkout, WORKTREE_LIST_ARGS));
 }
 
-const WORKTREE_LIST_ARGS: readonly string[] = ["worktree", "list", "--porcelain"];
+const WORKTREE_LIST_ARGS: readonly string[] = ["worktree", "list", "--porcelain", "-z"];
 
-/** The registry `git worktree list --porcelain` gave in `result`; undefined when Git did not answer. */
-function listed(commonDirectory: string, contents: string, result: GitResult): WorktreeRegistry & { readonly contents: string } | undefined {
-  if (result.status !== 0) return undefined;
-  const worktrees = result.stdout.split("\n").filter(line => line.startsWith("worktree ")).map(line => line.slice("worktree ".length));
+/**
+ * The registry `git worktree list --porcelain -z` gave in `result`, its records `registrations`; undefined when Git did
+ * not answer.
+ */
+function listed(
+  commonDirectory: string,
+  registrations: readonly [string, string][],
+  contents: string,
+  result: { readonly status: number | null; readonly stdout: Buffer },
+): WorktreeRegistry & { readonly contents: string } | undefined {
+  const { status, stdout } = result;
+  if (status === 129) {
+    // Before Git 2.36 the porcelain format has no path delimiter. Read Git's own path records.
+    const main = basename(commonDirectory) === ".git" ? dirname(commonDirectory) : commonDirectory;
+    const worktrees = [main];
+    for (const [, gitdir] of registrations) {
+      if (!gitdir) continue;
+      // These versions of Git write an absolute path to the linked checkout's .git file.
+      if (!isAbsolute(gitdir)) return undefined;
+      worktrees.push(basename(gitdir) === ".git" ? dirname(gitdir) : gitdir);
+    }
+    return { commonDirectory, worktrees, contents };
+  }
+  if (status !== 0) return undefined;
+  const worktrees: string[] = [];
+  const prefix = Buffer.from("worktree ");
+  for (let start = 0; start < stdout.length;) {
+    const end = stdout.indexOf(0, start);
+    if (end < 0) return undefined;
+    if (stdout.subarray(start, start + prefix.length).equals(prefix)) {
+      const path = stdout.subarray(start + prefix.length, end);
+      if (isUtf8(path)) worktrees.push(path.toString("utf8"));
+    }
+    start = end + 1;
+  }
   return { commonDirectory, worktrees, contents };
 }
 
@@ -858,10 +912,13 @@ const listingWithoutBlocking = new Map<string, SharedRead<WorktreeRegistry | und
 
 async function listedWithoutBlocking(checkout: string, place: RegistryPlace, options: GitReadOptions): Promise<WorktreeRegistry | undefined> {
   // Read before Git runs, as the registry reads it.
-  const contents = registryContents(place.commonDirectory);
+  const records = registeredGitdirs(place.commonDirectory);
+  if (records === undefined) return undefined;
+  const contents = JSON.stringify(records);
   const known = storedList(place, contents);
   if (known !== undefined) return known;
-  const registry = listed(place.commonDirectory, contents, await runGitAsync(checkout, WORKTREE_LIST_ARGS, options));
+  const answer = await runGitAsync(checkout, WORKTREE_LIST_ARGS, { ...options, keepBytes: true });
+  const registry = listed(place.commonDirectory, records, contents, { status: answer.status, stdout: answer.stdoutBytes ?? Buffer.alloc(0) });
   // A Git that did not answer, or listed another repository's registry, leaves the registry to the calls after it.
   if (registry === undefined || !listsRegistryOf(registry)) return undefined;
   keepList(place, registry);
@@ -905,9 +962,13 @@ const CLONE_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$/;
 /** The start of an id Rerail makes, `git:<uuid>` in Git and `<uuid>` outside it: `git:`, or a UUID's first group and its dash. */
 const MADE_ID_START = /^(?:git:|[0-9a-f]{8}-)/iu;
 /** An id Rerail makes, whole. */
-const MADE_ID = /^(?:git:)?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
-/** The two forms of an id Rerail makes, filled with zeros: the rest of one completes the text of one cut short. */
-const MADE_ID_FORMS = ["git:00000000-0000-0000-0000-000000000000", "00000000-0000-0000-0000-000000000000"] as const;
+const MADE_ID = /^(?:git:(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|fs-[0-9a-f]{64})|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/iu;
+/** The forms of an id Rerail makes, filled with zeros: the rest of one completes the text of one cut short. */
+const MADE_ID_FORMS = [
+  "git:00000000-0000-0000-0000-000000000000",
+  `git:fs-${"0".repeat(64)}`,
+  "00000000-0000-0000-0000-000000000000",
+] as const;
 const MAX_IDENTITY_BYTES = 128;
 
 /**
@@ -984,7 +1045,7 @@ function systemCode(error: unknown): string {
 export function readCloneIdAt(identityPath: string): CloneIdRead {
   let descriptor: number;
   try {
-    descriptor = openNoFollowSync(identityPath, fsConstants.O_RDONLY);
+    descriptor = openNoFollowSync(identityPath, fsConstants.O_RDONLY | (fsConstants.O_NONBLOCK ?? 0));
   } catch (error) {
     return openRefusal(identityPath, systemCode(error));
   }
@@ -999,9 +1060,12 @@ export function readCloneIdAt(identityPath: string): CloneIdRead {
 
 /** The clone id in the id file open at `descriptor`, refused where it is no regular file or holds no whole id ({@link holdsCloneId}). */
 function idInFile(identityPath: string, descriptor: number): CloneIdRead {
-  if (!fstatSync(descriptor).isFile()) return refusal(identityPath, "not a file");
-  const buffer = Buffer.alloc(MAX_IDENTITY_BYTES);
-  const length = readSync(descriptor, buffer, 0, MAX_IDENTITY_BYTES, 0);
+  const stat = fstatSync(descriptor);
+  if (!stat.isFile()) return refusal(identityPath, "not a file");
+  if (stat.size > MAX_IDENTITY_BYTES) return refusal(identityPath, "malformed");
+  const buffer = Buffer.alloc(MAX_IDENTITY_BYTES + 1);
+  const length = readSync(descriptor, buffer, 0, buffer.length, 0);
+  if (length > MAX_IDENTITY_BYTES) return refusal(identityPath, "malformed");
   const text = buffer.subarray(0, length).toString("utf8");
   return holdsCloneId(text) ? { kind: "id", cloneId: text.trim() } : refusal(identityPath, "malformed");
 }
@@ -1015,6 +1079,54 @@ function idOrThrow(read: CloneIdRead): string | undefined {
 /** The id file's id, undefined when there is none; throws the refusal of one Rerail refuses ({@link readCloneIdAt}). */
 function readIdentityFile(identityPath: string): string | undefined {
   return idOrThrow(readCloneIdAt(identityPath));
+}
+
+/**
+ * The id a bare repository holds as a folder (`.rerail/repository-id` in it): Git places a bare repository nowhere
+ * (`--show-toplevel` refuses), so Rerail records it as a folder, and a checkout whose common directory it is (a
+ * linked worktree) takes that id, read from the file alone. A common directory of a checkout holds no `.rerail`.
+ */
+function bareFolderCloneId(commonDirectory: string): string | undefined {
+  return readIdentityFile(join(commonDirectory, ".rerail", "repository-id"));
+}
+
+/**
+ * The id a folder outside Git shares with the checkouts whose Git folder it is (a bare repository and its linked
+ * worktrees): their identity file in it ({@link GIT_IDENTITY_FILE}), which wins over the folder's own marker, so the
+ * bare repository and its worktrees are one clone whichever was recorded first. Undefined for every other folder.
+ */
+function sharedGitCloneId(location: RepositoryIdentityLocation): string | undefined {
+  return location.git ? undefined : readIdentityFile(join(location.workspaceRoot, GIT_IDENTITY_FILE));
+}
+
+/** The marker of a folder outside Git, `.rerail/repository-id` (what it was recorded under before a shared id). */
+export function folderMarkerCloneId(location: RepositoryIdentityLocation): string | undefined {
+  return location.git ? undefined : readIdentityFile(location.identityPath);
+}
+
+/** Also used by the native reader before a clone has its first identity file. */
+export function directoryCloneId(common: string): string | undefined {
+  try {
+    const stat = statSync(common, { bigint: true, throwIfNoEntry: false });
+    if (!stat || !stat.ino || stat.birthtimeNs <= 0n) return undefined;
+    return "git:fs-" + createHash("sha256").update(`rerail.git-directory/v1\0${stat.dev}/${stat.ino}/${stat.birthtimeNs}`).digest("hex");
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * A marker is authoritative. Before publication, a stable Git identity can still match an existing catalog row. `strict`
+ * (an id about to be written): the legacy id is Git's answer, and a Git that gave none throws `GitCouldNotAnswerError`
+ * ({@link legacyIdAnswer}); else a Git that gave none reads as no legacy id.
+ */
+export function checkoutIdentity(location: RepositoryIdentityLocation, strict = false): { id: string | undefined; marked: boolean } {
+  const marker = sharedGitCloneId(location) ?? readIdentityFile(location.identityPath);
+  if (marker !== undefined || !location.git) return { id: marker, marked: marker !== undefined };
+  const legacy = bareFolderCloneId(dirname(location.identityPath))
+    ?? (strict ? legacyIdAnswer(location.workspaceRoot, runGit(location.workspaceRoot, LEGACY_ID_ARGS)) : gitText(location.workspaceRoot, LEGACY_ID_ARGS));
+  const id = legacy !== undefined && CLONE_ID.test(legacy) ? legacy : directoryCloneId(dirname(location.identityPath));
+  return { id, marked: false };
 }
 
 /**
@@ -1034,17 +1146,32 @@ function readOrCreateIdentity(identityPath: string, candidate: () => string): st
 }
 
 /**
- * The clone id of a checkout in Git: the identity file's, else a legacy `rerail.repository-id` config value when it is
- * well formed, else a new one. Git's config is read only while no identity file is there, since the file wins once it
- * is: so a repository's worktrees, which share one, start no Git process to be recorded. A Git that gives no answer
- * for the config value throws `GitCouldNotAnswerError` ({@link legacyIdAnswer}) and no id is written.
+ * The clone id of a checkout in Git: the identity file's, else a stable one ({@link checkoutIdentity}: a legacy id, or
+ * the common directory's own), else a new one. Git's config is read only while no identity file is there, since the
+ * file wins once it is: so a repository's worktrees, which share one, start no Git process to be recorded. A Git that
+ * gives no answer for the legacy id throws `GitCouldNotAnswerError` ({@link legacyIdAnswer}) and no id is written.
+ * Where the file cannot be written (a read-only repository), the stable id stands.
  */
-function gitCloneId(location: RepositoryIdentityLocation): string {
-  const existing = readIdentityFile(location.identityPath);
-  if (existing !== undefined) return existing;
-  const legacyId = legacyIdAnswer(location.workspaceRoot, runGit(location.workspaceRoot, LEGACY_ID_ARGS));
-  // Git keeps whole config values, so none is cut short: every well-formed one is an id, `git:42` too.
-  return readOrCreateIdentity(location.identityPath, () => CLONE_ID.test(legacyId) ? legacyId : `git:${randomUUID()}`);
+function gitCloneId(
+  location: RepositoryIdentityLocation,
+  replacedCloneId?: (location: RepositoryIdentityLocation) => string | undefined,
+): string {
+  const marker = sharedGitCloneId(location) ?? readIdentityFile(location.identityPath);
+  if (marker !== undefined) return marker;
+  const legacy = bareFolderCloneId(dirname(location.identityPath))
+    ?? legacyIdAnswer(location.workspaceRoot, runGit(location.workspaceRoot, LEGACY_ID_ARGS));
+  const configured = legacy !== undefined && CLONE_ID.test(legacy) ? legacy : undefined;
+  const directory = configured === undefined ? directoryCloneId(dirname(location.identityPath)) : undefined;
+  const stable = configured ?? directory;
+  // When a recorded checkout's id file was removed and the folder is writable, mint a new clone id instead of reusing
+  // its directory-derived id: otherwise re-recording treats the removed id file as the same clone.
+  const candidate = configured ?? (directory !== undefined && directory !== replacedCloneId?.(location) ? directory : undefined);
+  try {
+    return readOrCreateIdentity(location.identityPath, () => candidate ?? `git:${randomUUID()}`);
+  } catch (error) {
+    if (stable && ["EACCES", "EPERM", "EROFS"].includes(errorCode(error) ?? "")) return readIdentityFile(location.identityPath) ?? stable;
+    throw error;
+  }
 }
 
 /**
@@ -1055,12 +1182,16 @@ function gitCloneId(location: RepositoryIdentityLocation): string {
  * one, else a new one.
  */
 export function resolveCloneId(
-  workspace: string, recordedIdAt?: (location: RepositoryIdentityLocation) => string | undefined,
+  workspace: string,
+  recordedIdAt?: (location: RepositoryIdentityLocation) => string | undefined,
+  replacedCloneId?: (location: RepositoryIdentityLocation) => string | undefined,
 ): { cloneId: string; location: RepositoryIdentityLocation } {
   const location = repositoryIdentityLocation(workspace);
-  if (location.git) return { cloneId: gitCloneId(location), location };
+  if (location.git) return { cloneId: gitCloneId(location, replacedCloneId), location };
   // No identity is made for a folder Git gave no answer for: it may be a checkout, and Git is asked again next time.
   if (location.unanswered !== undefined) throw location.unanswered;
+  const shared = sharedGitCloneId(location);
+  if (shared !== undefined) return { cloneId: shared, location };
   const directory = dirname(location.identityPath);
   // Created first, so two processes recording the same folder at once both succeed; whichever made it, it must be a
   // real directory, never a symlink (lstat).

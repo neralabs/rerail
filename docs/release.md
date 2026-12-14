@@ -30,12 +30,15 @@ publishing.
    - Beside each kernel, the tray icon program for the same system (`scripts/build/release-tray.mjs`). On Linux it is
      built for musl and must be a static binary; on Windows it is checked for the Visual C++ runtime as the kernel is.
 2. Smoke-test native loading and device storage on each host.
-3. Build the runtime and bundled UI. Pack the six engine packages from the six `native/*.node` files and their tray
+3. Compile the fixed GPU kernels ahead of time for every target a release ships (decision 0645), without a GPU:
+   Metal's tiers on macOS, CUDA's (NVRTC 13, and 12 for the V100) and AMD's (ROCm's hiprtc) on Linux, CUDA's on
+   Windows. They are packed in core, in `native/rerail-kernels/`; the engines are packed apart (step 4).
+4. Build the runtime and bundled UI. Pack the six engine packages from the six `native/*.node` files and their tray
    programs, which fails if one is absent, then pack core against them, so core pins each one's version and integrity
    ([Engine packages](#engine-packages)).
-4. Install core's tarball and the runner's engine package into a scratch prefix; check `rerail --help`, the bundled UI
+5. Install core's tarball and the runner's engine package into a scratch prefix; check `rerail --help`, the bundled UI
    and `nativeHealth()`.
-5. On Windows x64, Linux x64 and macOS arm64, install it as a user would and exercise the managed runtime:
+6. On Windows x64, Linux x64 and macOS arm64, install it as a user would and exercise the managed runtime:
    `scripts/host/windows-install-smoke.ps1` on Windows, the environment matrix's `scripts/host/azure/guest.sh` through
    `matrix.mjs local` on Linux and macOS. Each serves the seven tarballs from a registry of its own, as npmjs will,
    and fails unless the managed install holds that machine's engine package and no other. Nothing publishes unless
@@ -357,10 +360,10 @@ promotion is refused unless the release journeys passed on what it would promote
   run, or a core release after the packs' run, moves `next` and makes the earlier pass stale.
 
   **Where to read a failure:** the run's summary lists only failures (job, journey, test, error) and the passed count,
-  a known bug whose check found it fixed (the check to switch on as a plain test), the known bugs still open, any agent
-  journey that passed only on its retry, and the packs left out of the candidate set, so not tested, with why. Each job uploads `journeys-results-<job>`: vitest's report, the run's log, and the `artifacts`
-  folder of every sandbox a failed journey kept (set-up's steps, the agents' transcripts, the dashboard's traces, and
-  the daemon's, the hooks' and npm's logs, with the dashboard's access token blanked; never the database).
+  any agent journey that passed only on its retry, and the packs left out of the candidate set, so not tested, with
+  why. Each job uploads `journeys-results-<job>`: vitest's report, the run's log, and the `artifacts` folder of every
+  sandbox a failed journey kept (set-up's steps, the agents' transcripts, the dashboard's traces, and the daemon's, the
+  hooks' and npm's logs, with the dashboard's access token blanked; never the database).
 
   **To run them again on the set as it stands,** after a failure is fixed and released, or after `next` moved:
 
@@ -407,7 +410,8 @@ tested. Approve core's first, then the packs':
 
 1. **Core:** the **Release** run of `v<version>`, job **Point latest at `<version>`**. It points `latest` at that
    version, for core and its six engine packages ([Promotion and put-back](#promotion-and-put-back)), and makes its
-   GitHub Release the repository's latest.
+   GitHub Release the repository's latest. Once the run ends, the docs site (`docs-site.yml`) publishes the docs of the
+   version `latest` points at, so a doc merged to `main` reaches the site with its version's promotion.
 2. **Packs:** the **Release packs** run the release's publish started, job **Promote to latest**. Its first job lists
    the pack versions it will move: exactly those the release published, whatever `main` holds by then, less any pack
    held where it was put back, which it reads again once approved ([pack-format.md](pack-format.md#release)). It makes each one's GitHub Release a full

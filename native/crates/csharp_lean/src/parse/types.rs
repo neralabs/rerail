@@ -300,27 +300,30 @@ impl<'a> P<'a> {
     /// Where a type starting `k` tokens ahead ends, suffixes included. `None` where none starts.
     pub(super) fn scan_type(&mut self, k: usize) -> Option<usize> {
         let mut owed = 0;
-        let e = self.scan_type_owed(k, &mut owed, true)?;
+        let e = self.scan_type_owed(k, &mut owed, true, 0)?;
         (owed == 0).then_some(e)
     }
 
     /// Where a type's base (no `[`… suffix) starting `k` ahead ends.
     pub(super) fn scan_type_base(&mut self, k: usize) -> Option<usize> {
         let mut owed = 0;
-        let e = self.scan_type_owed(k, &mut owed, false)?;
+        let e = self.scan_type_owed(k, &mut owed, false, 0)?;
         (owed == 0).then_some(e)
     }
 
     /// A type's end, where a `>>` closing type arguments inside it leaves `owed` closes to the
     /// lists around it (a type then ends at once).
-    fn scan_type_owed(&mut self, k: usize, owed: &mut u32, ranks: bool) -> Option<usize> {
+    fn scan_type_owed(&mut self, k: usize, owed: &mut u32, ranks: bool, depth: u32) -> Option<usize> {
+        if depth >= MAX_DEPTH {
+            return None;
+        }
         let t = self.peek_at(k);
         let mut k = match t.kind {
             T::Name if t.word == w::REF => {
                 let k = if self.is_word_at(k + 1, w::READONLY) { k + 2 } else { k + 1 };
-                return self.scan_type_owed(k, owed, ranks);
+                return self.scan_type_owed(k, owed, ranks, depth + 1);
             }
-            T::Name if t.word == w::SCOPED && self.kind_at(k + 1) == T::Name => return self.scan_type_owed(k + 1, owed, ranks),
+            T::Name if t.word == w::SCOPED && self.kind_at(k + 1) == T::Name => return self.scan_type_owed(k + 1, owed, ranks, depth + 1),
             T::Name if t.word == w::DELEGATE && self.kind_at(k + 1) == T::Star => {
                 // `delegate*`, a calling convention, `<` types between `,`s `>`.
                 let mut j = k + 2;
@@ -336,7 +339,7 @@ impl<'a> P<'a> {
                         j += 1;
                     }
                     let mut inner = 0;
-                    j = self.scan_type_owed(j, &mut inner, true)?;
+                    j = self.scan_type_owed(j, &mut inner, true, depth + 1)?;
                     if inner > 0 {
                         return None;
                     }
@@ -349,7 +352,7 @@ impl<'a> P<'a> {
             }
             T::Name if w::is_predefined(t.word) => k + 1,
             T::Name if !w::is_reserved(t.word) => {
-                let e = self.scan_name(k, owed)?;
+                let e = self.scan_name_at(k, owed, depth + 1)?;
                 if *owed > 0 {
                     return Some(e);
                 }
@@ -359,7 +362,7 @@ impl<'a> P<'a> {
                 let mut j = k + 1;
                 let mut elements = 0;
                 loop {
-                    j = self.scan_type_owed(j, owed, true)?;
+                    j = self.scan_type_owed(j, owed, true, depth + 1)?;
                     if *owed > 0 {
                         return None;
                     }
@@ -398,6 +401,13 @@ impl<'a> P<'a> {
 
     /// A `_name` from `k`: its end.
     pub(super) fn scan_name(&mut self, k: usize, owed: &mut u32) -> Option<usize> {
+        self.scan_name_at(k, owed, 0)
+    }
+
+    fn scan_name_at(&mut self, k: usize, owed: &mut u32, depth: u32) -> Option<usize> {
+        if depth >= MAX_DEPTH {
+            return None;
+        }
         let mut k = k;
         if self.kind_at(k + 1) == T::ColonColon {
             if !self.is_ident_at(k + 2) {
@@ -411,7 +421,7 @@ impl<'a> P<'a> {
             }
             k += 1;
             if self.kind_at(k) == T::Lt {
-                k = self.scan_targs(k, owed)?;
+                k = self.scan_targs(k, owed, depth + 1)?;
                 if *owed > 0 {
                     return Some(k);
                 }
@@ -427,18 +437,21 @@ impl<'a> P<'a> {
     /// Type arguments from their `<` at `k`: their end (past the `>`), `None` where none close.
     pub(super) fn scan_type_args(&mut self, k: usize) -> Option<usize> {
         let mut owed = 0;
-        let e = self.scan_targs(k, &mut owed)?;
+        let e = self.scan_targs(k, &mut owed, 0)?;
         (owed == 0).then_some(e)
     }
 
     /// Type arguments from their `<` at `k`: their end and the closes a `>>` owes the lists around.
     pub(super) fn scan_type_args_owing(&mut self, k: usize) -> Option<(usize, u32)> {
         let mut owed = 0;
-        let e = self.scan_targs(k, &mut owed)?;
+        let e = self.scan_targs(k, &mut owed, 0)?;
         Some((e, owed))
     }
 
-    fn scan_targs(&mut self, k: usize, owed: &mut u32) -> Option<usize> {
+    fn scan_targs(&mut self, k: usize, owed: &mut u32, depth: u32) -> Option<usize> {
+        if depth >= MAX_DEPTH {
+            return None;
+        }
         let mut k = k + 1;
         if self.kind_at(k) == T::Comma || self.kind_at(k) == T::Gt {
             while self.kind_at(k) == T::Comma {
@@ -447,7 +460,7 @@ impl<'a> P<'a> {
             return (self.kind_at(k) == T::Gt).then_some(k + 1);
         }
         loop {
-            k = self.scan_type_owed(k, owed, true)?;
+            k = self.scan_type_owed(k, owed, true, depth + 1)?;
             if *owed > 0 {
                 *owed -= 1;
                 return Some(k);

@@ -23,6 +23,7 @@ import {
 import { daemonExit } from "./daemon-exit.js";
 import type { TrayDaemon, TrayHandle, TrayRepository } from "./tray.js";
 import { watchHeap } from "./heap-ceiling.js";
+import { watchEventLoopBlocking } from "./event-loop-blocking.js";
 import { watchResidentMemory } from "./memory-ceiling.js";
 import { startRemoteSink, type RemoteSinkLoop } from "../runtime/remote-outbox.js";
 import { chooseEngineSocketPath, engineWorktreeWalks, startEngineService, type EngineService } from "../runtime/engine-service.js";
@@ -63,6 +64,7 @@ import { openToOthers, type AccessReader } from "../engine/storage/private-files
 import { holdHomeDaemonLock, type HolderRuns, type HomeDaemonLease } from "../engine/native/home-daemon-lock.js";
 import { acquireMainInstance, contentStoreProblem } from "../engine/native/main-instance.js";
 import { currentRerailBuild, isMainRerailBuild } from "../engine/native/rerail-build.js";
+import { collectAnalysisCaches, settleAnalysisScopeReleases } from "../engine/native/analysis-scope.js";
 
 export const DEFAULT_DAEMON_HOST = "127.0.0.1";
 export const DEFAULT_DAEMON_PORT = 4737;
@@ -716,6 +718,7 @@ function lateCheckLine({ events, from, to, failed }: UntakenPass): string {
 }
 
 export class RerailDaemon {
+  #scopeReleaseTimer: ReturnType<typeof setInterval> | undefined;
   readonly host: string;
   readonly port: number;
   readonly url: string;
@@ -864,6 +867,9 @@ export class RerailDaemon {
         ...untakenEventsOption(options.stateFile, options.lateChecked),
         worktreeWalks,
         ...sharedMergeAssist,
+        // The timing lines of hook sessions, and the line of a hook event that was slow or whose hook disconnected, go to
+        // the daemon's log. Resolved per line so the daemon's stderr (its log file) is whatever it is when the line is written.
+        timingLog: line => process.stderr.write(line),
         // Until the dashboard listens, a hook reads what it needs as it did before answers carried it.
         answerFacts: (event, deliveries, held) => daemon === undefined ? undefined : eventAnswerFacts(stores.dashboardOrigin(), event, deliveries, held),
         // On Windows any local user can create the default pipe first; the engine then listens on a random name.
@@ -898,6 +904,21 @@ export class RerailDaemon {
       daemon.#startHistorySync();
       daemon.#startUpdateChecks();
       daemon.#startProvenanceMove();
+      let collecting = false;
+      const releaseScopes = async () => {
+        if (collecting) return;
+        collecting = true;
+        try {
+          try { settleAnalysisScopeReleases(databasePath); }
+          catch (error) { process.stderr.write(`rerail: analysis scope release failed: ${String(error)}\n`); }
+          await collectAnalysisCaches(databasePath);
+        }
+        catch (error) { process.stderr.write(`rerail: analysis cache collection failed: ${String(error)}\n`); }
+        finally { collecting = false; }
+      };
+      void releaseScopes();
+      daemon.#scopeReleaseTimer = setInterval(releaseScopes, 5_000);
+      daemon.#scopeReleaseTimer.unref();
       return daemon;
     } catch (error) {
       await closeAfterFailedStart(started, stores);
@@ -1139,6 +1160,7 @@ export class RerailDaemon {
     this.#updateChecks?.stop();
     // A write in flight lands before the state file is removed below, never after.
     await this.#recordChecked;
+    clearInterval(this.#scopeReleaseTimer);
     try {
       await this.#statusLines?.stop();
       this.#provenanceMove?.stop.abort();
@@ -2001,6 +2023,8 @@ async function runRerailDaemon(argv: readonly string[], services: RerailDaemonSe
       way.restart();
     },
   });
+  // A hook that waits out a blocked event loop times out before its event reaches the daemon: this line says why.
+  watchEventLoopBlocking(line => process.stderr.write(line));
   void reportRulePacks().catch((error: unknown) => {
     process.stderr.write(`rerail daemon: could not read the installed rule packs: ${error instanceof Error ? error.message : String(error)}\n`);
   });

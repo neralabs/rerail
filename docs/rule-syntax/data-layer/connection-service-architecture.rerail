@@ -61,12 +61,12 @@ csa_stub("legacy_sync", "_legacy_delegate_stub"). csa_stub("legacy_async", "_leg
 
 // ---- documents -----------------------------------------------------------------------------------------------
 // csa_doc(d): d parses. csa_surface(d): the broad scan reads it (not a test file, not the two CONN103-only files).
-.decl csa_doc(d: number)
+.decl csa_doc(d: doc)
 csa_doc(d) :- doc(d, _, _), !syntax_error(d, _, _).
-.decl csa_surface(d: number)
+.decl csa_surface(d: doc)
 csa_surface(d) :- csa_doc(d), !path_part(d, "tests"), file_name(d, f), !glob("{test_*,*_test.py}", f),
     doc(d, p, _), !glob("impl/{remote,read_through}/connection.py", p).
-.decl csa_in(n: node, d: number)  // n is in a surface document
+.decl csa_in(n: node, d: doc)  // n is in a surface document
 csa_in(n, d) :- docof(n, d), csa_surface(d).
 
 // ---- names the linter reads ------------------------------------------------------------------------------------
@@ -86,10 +86,10 @@ csa_dec(f, x) :- decorator(f, e), csa_dname(e, x).
 
 // ---- classes, methods, bodies ----------------------------------------------------------------------------------
 // csa_class(d, c, x): top-level class c named x. csa_first_class: the first of that name (_class_by_name).
-.decl csa_class(d: number, c: node, x: symbol)
+.decl csa_class(d: doc, c: node, x: symbol)
 csa_class(d, c, x) :- csa_doc(d), modnode(d, m), stmt(st, m), defstmt(c, st), kind(c, "class_definition"),
     def_name(c, x).
-.decl csa_first_class(d: number, c: node, x: symbol)
+.decl csa_first_class(d: doc, c: node, x: symbol)
 csa_first_class(d, c, x) :- csa_class(d, c, x), count : { csa_class(d, c2, x), c2 < c } = 0.
 // csa_method(c, f, x): def f named x directly in class c. csa_last: the last def of a name (the linter's dicts);
 // csa_first: the first (_method_by_name).
@@ -198,23 +198,26 @@ csa_param(f, x) :- sig_param(f, _, nm, _, "pos", _, _), text(nm, x).
 .violation CONN200(at: node, cx: symbol, x: symbol) "{cx}.{x}/{x}_async are substantial sync/async twins; factor shared pure/lazy logic"
 CONN200(f, cx, x) :- csa_class(d, c, cx), csa_surface(d), !csa_carrier(c),
     cx != "LazySchemaTransaction", cx != "SyncSchemaTransaction", cx != "AsyncSchemaTransaction",
-    csa_last(c, f, x), !suffix("_async", x), csa_schema_name(x), csa_last(c, g, cat(x, "_async")),
-    csa_len(f, k), k >= 5, csa_len(g, j), j >= 5.
-.decl csa_schema_name(x: symbol)  // _is_schema_related_pair_name
-csa_schema_name(x) :- csa_method(_, _, x), csa_operational(x).
-csa_schema_name(x) :- csa_method(_, _, x), glob("*{schema,versioned,polymorphic,large_column,column_exists}*", x).
+    csa_last(c, f, x), !suffix("_async", x),
+    (csa_operational(x) ; glob("*{schema,versioned,polymorphic,large_column,column_exists}*", x)),
+    csa_last(c, g, cat(x, "_async")), csa_len(f, k), k >= 5, csa_len(g, j), j >= 5.
+// The name test is _is_schema_related_pair_name, in the rule: never a table of every file's method names (0677).
 
 // ---- CONN300, CONN301: operational schema methods with several owners ---------------------------------------------
 // csa_owner(d, c, cx, f, x): f, named x, is a non-delegate operational schema method of non-carrier class c.
-.decl csa_owner(d: number, c: node, cx: symbol, f: node, x: symbol)
+.decl csa_owner(d: doc, c: node, cx: symbol, f: node, x: symbol)
 csa_owner(d, c, cx, f, x) :- csa_class(d, c, cx), csa_surface(d), !csa_carrier(c), csa_method(c, f, x),
     (csa_operational(x) ; prefix("_schema_", x)), !csa_delegate(f).
 .violation CONN300(at: node, x: symbol) "{x} has multiple non-delegate owners in one connection surface"
 CONN300(f, x) :- csa_owner(d, _, cx, f, x), !suffix("Service", cx), count : { csa_owner(d, _, _, _, x) } > 1.
 .violation CONN301(at: node, x: symbol) "{x} has multiple non-delegate owners across connection surface"
-CONN301(f, x) :- csa_owner(_, _, cx, f, x), !suffix("Service", cx), count : { csa_owner_key(_, _, x) } > 1.
-.decl csa_owner_key(d: number, cx: symbol, x: symbol)  // distinct (file, class) owners of x
+CONN301(f, x) :- csa_owner(_, _, cx, f, x), !suffix("Service", cx), csa_owners(x, n), n > 1.
+.decl csa_owner_key(d: doc, cx: symbol, x: symbol) staged  // distinct (file, class) owners of x, every file's (RR326)
 csa_owner_key(d, cx, x) :- csa_owner(d, _, cx, _, x).
+// x's owners counted over every file of the surface: a relation of names, staged before the program (decisions 0709,
+// 0729 rule 4), which CONN301 reads in each owner's own file (decision 0727 §3).
+.decl csa_owners(x: symbol, n: number) cross_file staged
+csa_owners(x, n) :- csa_owner_key(_, _, x), n = count : { csa_owner_key(_, _, x) }.
 
 // ---- CONN400, CONN401, CONN402: legacy delegate triples -----------------------------------------------------------
 // csa_legacy(c, cx, f, x, dec): the last def named x in non-carrier class c is decorated legacy_sync or legacy_async.
@@ -224,8 +227,8 @@ csa_legacy(c, cx, f, x, k) :- csa_class(d, c, cx), csa_surface(d), !csa_carrier(
 // csa_lazy_name(f, k, y): its lazy counterpart's name: a non-empty lazy_name="…" on the decorator call, else the default.
 .decl csa_lazy_name(f: node, k: symbol, y: symbol)
 csa_lazy_name(f, k, y) :- csa_legacy(_, _, f, _, k), csa_lazy_kw(f, k, y), y != "".
-csa_lazy_name(f, k, y) :- csa_legacy(_, _, f, x, k), !csa_lazy_kw(f, k, _), csa_default_lazy(x, k, y).
-csa_lazy_name(f, k, y) :- csa_legacy(_, _, f, x, k), csa_lazy_kw(f, k, ""), csa_default_lazy(x, k, y).
+csa_lazy_name(f, k, y) :- csa_legacy(_, _, f, x, k), !csa_lazy_kw(f, k, _), csa_default_lazy(f, x, k, y).
+csa_lazy_name(f, k, y) :- csa_legacy(_, _, f, x, k), csa_lazy_kw(f, k, ""), csa_default_lazy(f, x, k, y).
 // csa_lazy_kw(f, k, y): the first @k(…) decorator of f with a str lazy_name="…" gives y (_legacy_lazy_name).
 .decl csa_lazy_kw_at(f: node, k: symbol, e: node, y: symbol)
 csa_lazy_kw_at(f, k, e, y) :- decorator(f, e), kind(e, "call"), field(e, "function", g), csa_dname(g, k),
@@ -233,11 +236,13 @@ csa_lazy_kw_at(f, k, e, y) :- decorator(f, e), kind(e, "call"), field(e, "functi
     text(n, "lazy_name"), field(ka, "value", v), str_const(v, y).
 .decl csa_lazy_kw(f: node, k: symbol, y: symbol)
 csa_lazy_kw(f, k, y) :- csa_lazy_kw_at(f, k, e, y), count : { csa_lazy_kw_at(f, k, e2, _), e2 < e } = 0.
-.decl csa_default_lazy(x: symbol, k: symbol, y: symbol)
-csa_default_lazy(x, "legacy_async", cat(b, "_lazy")) :- csa_legacy(_, _, _, x, "legacy_async"),
+// csa_default_lazy(f, x, k, y): legacy def f, named x, decorated k, defaults to the lazy name y. Keyed by f: a
+// function of f's own name, never a table of every file's names (decision 0677).
+.decl csa_default_lazy(f: node, x: symbol, k: symbol, y: symbol)
+csa_default_lazy(f, x, "legacy_async", cat(b, "_lazy")) :- csa_legacy(_, _, f, x, "legacy_async"),
     match("(?<b>.*)_async", x).
-csa_default_lazy(x, "legacy_async", cat(x, "_lazy")) :- csa_legacy(_, _, _, x, "legacy_async"), !suffix("_async", x).
-csa_default_lazy(x, "legacy_sync", cat(x, "_lazy")) :- csa_legacy(_, _, _, x, "legacy_sync").
+csa_default_lazy(f, x, "legacy_async", cat(x, "_lazy")) :- csa_legacy(_, _, f, x, "legacy_async"), !suffix("_async", x).
+csa_default_lazy(f, x, "legacy_sync", cat(x, "_lazy")) :- csa_legacy(_, _, f, x, "legacy_sync").
 // csa_counterpart(f, y, g): g is the lazy counterpart y: in the same class, or for the Sync/Async schema
 // transactions, in the file's first LazySchemaTransaction.
 .decl csa_counterpart(f: node, y: symbol, g: node)
@@ -254,7 +259,7 @@ CONN401(f, cx, x, y) :- csa_legacy(_, cx, f, x, k), csa_lazy_name(f, k, y), !csa
 CONN402(g, y, x) :- csa_legacy(_, _, f, x, _), csa_counterpart(f, y, g), !csa_dec(g, "pure_lazy").
 
 // ---- CONN000: fixed-file assertions, at line 1 ---------------------------------------------------------------------
-.violation CONN000(at: loc, what: symbol) "{what}"
+.violation CONN000(at: node, what: symbol) "{what}"
 // sql_connection.py: _SqlConnectionCore exists and defines none of the schema wrappers; the two services own their methods.
 .decl csa_sql_forbidden(v: symbol)  // FORBIDDEN_SQL_CORE_SCHEMA_METHODS
 csa_sql_forbidden("create_table_from_schema"). csa_sql_forbidden("create_tables_from_schema").
@@ -270,30 +275,33 @@ csa_required("SqlMaintenanceService", "native_pipeline"). csa_required("SqlMaint
 csa_required("SqlMaintenanceService", "_execute_analyze").
 csa_required("SqlMaintenanceService", "enable_query_prerender_cache").
 csa_required("SqlMaintenanceService", "get_query_prerender_cache_statistics").
-.decl csa_fixed(d: number, role: symbol, p: symbol)
+.decl csa_fixed(d: doc, role: symbol, p: symbol)
 csa_fixed(d, "sql", p) :- csa_doc(d), doc(d, p, _), p = "impl/common/l2200_sql_dialect/sql_connection.py".
 csa_fixed(d, "schema", p) :- csa_doc(d), doc(d, p, _), p = "l2000_connection/schema_transaction.py".
 csa_fixed(d, "_SqliteConnectionCore", p) :- csa_doc(d), doc(d, p, _), p = "impl/sqlite/connection.py".
 csa_fixed(d, "_PostgresConnectionCore", p) :- csa_doc(d), doc(d, p, _), p = "impl/postgres/connection.py".
 csa_fixed(d, "_MariaDBConnectionCore", p) :- csa_doc(d), doc(d, p, _), p = "impl/mariadb/connection.py".
+// csa_has_class(d, cls): d defines a top-level class named cls (node-free projection for cross-file CONN000 rules).
+.decl csa_has_class(d: doc, cls: symbol)
+csa_has_class(d, cls) :- csa_first_class(d, _, cls).
 // csa_has(d, cls, x): the first class named cls in d defines x.
-.decl csa_has(d: number, cls: symbol, x: symbol)
+.decl csa_has(d: doc, cls: symbol, x: symbol)
 csa_has(d, cls, x) :- csa_first_class(d, c, cls), csa_method(c, _, x).
 
-CONN000(@place(p, 1), "missing _SqlConnectionCore") :- csa_fixed(d, "sql", p), !csa_first_class(d, _, "_SqlConnectionCore").
+CONN000(@place(p, 1), "missing _SqlConnectionCore") :- csa_fixed(d, "sql", p), !csa_has_class(d, "_SqlConnectionCore").
 CONN000(@place(p, 1), cat("_SqlConnectionCore defines forbidden schema wrapper ", x)) :- csa_fixed(d, "sql", p),
     csa_has(d, "_SqlConnectionCore", x), csa_sql_forbidden(x).
-CONN000(@place(p, 1), cat("missing ", s)) :- csa_fixed(d, "sql", p), csa_required(s, _), !csa_first_class(d, _, s).
+CONN000(@place(p, 1), cat("missing ", s)) :- csa_fixed(d, "sql", p), csa_required(s, _), !csa_has_class(d, s).
 CONN000(@place(p, 1), cat(s, " missing service-owned method ", x)) :- csa_fixed(d, "sql", p), csa_required(s, x),
-    csa_first_class(d, _, s), !csa_has(d, s, x).
+    csa_has_class(d, s), !csa_has(d, s, x).
 
 // schema_transaction.py: the three facades exist; the polymorphic-columns surface is lazy-only, with an async wrapper.
 .decl csa_facade(v: symbol)
 csa_facade("LazySchemaTransaction"). csa_facade("SyncSchemaTransaction"). csa_facade("AsyncSchemaTransaction").
-.decl csa_facades(d: number)  // all three exist
-csa_facades(d) :- csa_fixed(d, "schema", _), count : { csa_facade(s), !csa_first_class(d, _, s) } = 0.
+.decl csa_facades(d: doc)  // all three exist
+csa_facades(d) :- csa_fixed(d, "schema", _), count : { csa_facade(s), !csa_has_class(d, s) } = 0.
 CONN000(@place(p, 1), cat("missing schema transaction class ", s)) :- csa_fixed(d, "schema", p), csa_facade(s),
-    !csa_first_class(d, _, s).
+    !csa_has_class(d, s).
 CONN000(@place(p, 1), "ensure_polymorphic_columns_exist logic must live in pure_lazy ensure_polymorphic_columns_exist_lazy") :-
     csa_fixed(d, "schema", p), csa_facades(d), !csa_pure_lazy_ensure(d).
 CONN000(@place(p, 1), "SyncSchemaTransaction must not restore eager ensure_polymorphic_columns_exist") :-
@@ -303,10 +311,10 @@ CONN000(@place(p, 1), "AsyncSchemaTransaction.ensure_polymorphic_columns_exist_a
 CONN000(@place(p, 1), cat(s, " must not expose async-only ensure_polymorphic_columns_exist_async")) :-
     csa_fixed(d, "schema", p), csa_facades(d), (s = "LazySchemaTransaction" ; s = "SyncSchemaTransaction"),
     csa_has(d, s, "ensure_polymorphic_columns_exist_async").
-.decl csa_pure_lazy_ensure(d: number)
+.decl csa_pure_lazy_ensure(d: doc)
 csa_pure_lazy_ensure(d) :- csa_first_class(d, c, "LazySchemaTransaction"),
     csa_first(c, f, "ensure_polymorphic_columns_exist_lazy"), csa_dec(f, "pure_lazy").
-.decl csa_async_ensure(d: number)  // its first def has @legacy_async(lazy_name="ensure_polymorphic_columns_exist_lazy")
+.decl csa_async_ensure(d: doc)  // its first def has @legacy_async(lazy_name="ensure_polymorphic_columns_exist_lazy")
 csa_async_ensure(d) :- csa_first_class(d, c, "AsyncSchemaTransaction"),
     csa_first(c, f, "ensure_polymorphic_columns_exist_async"),
     csa_lazy_kw0(f, "ensure_polymorphic_columns_exist_lazy").
@@ -320,12 +328,12 @@ csa_lazy_kw0(f, y) :- csa_lazy_kw(f, "legacy_async", y).
 .decl csa_service_field(v: symbol)  // BACKEND_SERVICE_FIELDS
 csa_service_field("_backend_driver_service"). csa_service_field("_backend_schema_service").
 csa_service_field("_backend_session_context_service"). csa_service_field("_backend_maintenance_service").
-CONN000(@place(p, 1), cat("missing ", k)) :- csa_fixed(d, k, p), prefix("_", k), !csa_first_class(d, _, k).
+CONN000(@place(p, 1), cat("missing ", k)) :- csa_fixed(d, k, p), prefix("_", k), !csa_has_class(d, k).
 CONN000(@place(p, 1), cat(k, " regrew direct method bucket: ", x)) :- csa_fixed(d, k, p), prefix("_", k),
     csa_has(d, k, x), x != "__init__".
 CONN000(@place(p, 1), "missing backend service assembly in __init__") :- csa_fixed(d, k, p), prefix("_", k),
-    csa_first_class(d, _, k), !csa_assembly(d).
-.decl csa_assembly(d: number)
+    csa_has_class(d, k), !csa_assembly(d).
+.decl csa_assembly(d: doc)
 csa_assembly(d) :- csa_fixed(d, _, _), node(d, f, "function_definition", _, _), def_name(f, "__init__"),
     count : { csa_service_field(x), !csa_mentions(f, x) } = 0.
 .decl csa_mentions(f: node, x: symbol)  // an attribute `….x` inside f

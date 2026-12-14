@@ -1,4 +1,5 @@
 .policy "postgres-migrations-practice-constraint-on-existing-table-not-valid" revision 1
+.engine "0.3.0"
 .description "In a migration, add a foreign key or CHECK constraint to a table that already exists with NOT VALID and validate it in a later migration, so adding it does not scan the table under a lock."
 .language sql
 .mode steer

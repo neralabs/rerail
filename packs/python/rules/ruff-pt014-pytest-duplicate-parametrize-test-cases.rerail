@@ -1,4 +1,5 @@
 .policy "ruff-pt014-pytest-duplicate-parametrize-test-cases" revision 2
+.engine "0.3.0"
 .description "Remove duplicate test cases from pytest parametrize values; a repeated case runs the same test twice and covers nothing new."
 .language python
 .mode steer

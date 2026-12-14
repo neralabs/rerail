@@ -100,10 +100,8 @@ export class RrLocalPool {
   readonly #queue: QueuedLocal[] = [];
   /** Last warm wall time (ms) measured per policy set, shared across all sessions and checkouts in this pool. */
   readonly #measured = new Map<string, number>();
-  /** In-flight warm-up per policy set, deduplicated so concurrent sessions share one warm-up instead of queuing. */
-  readonly #warming = new Map<string, Promise<void>>();
-  /** Incremented on `closeAll()` so an in-flight warm-up never spawns a second pass or writes stale timings after close. */
-  #generation = 0;
+  /** Checkouts share a warm-up by policy set, but only its starting checkout may run the second pass. */
+  readonly #warming = new Map<string, { root: string; promise: Promise<void> }>();
   #holders = 0;
 
   constructor(
@@ -152,8 +150,11 @@ export class RrLocalPool {
     await this.closeAll();
   }
 
-  /** Removes a checkout's temporary output folder from every live worker. */
+  /** Stop pending warm-ups before retiring this checkout's outputs on every live worker. */
   forget(root: string): void {
+    for (const [key, pending] of this.#warming) {
+      if (pending.root === root) this.#warming.delete(key);
+    }
     for (const worker of this.#workers) {
       if (worker.live) worker.session.forget(root);
     }
@@ -178,29 +179,35 @@ export class RrLocalPool {
     const policyKey = policySetKey(request.policies, request.options);
     if (this.#measured.has(policyKey)) return Promise.resolve();
     const existing = this.#warming.get(policyKey);
-    if (existing !== undefined) return existing;
-    if (!this.hasCapacity) return Promise.resolve();
-    const acquired = this.#acquireWorker(policyKey);
-    if ("failed" in acquired || acquired.worker === undefined) return Promise.resolve();
-    const gen = this.#generation;
+    if (existing !== undefined) return existing.promise;
+    const first = this.#warmWorker(policyKey);
+    if (first === undefined) return Promise.resolve();
     const warmRequest: RrLocalRequest = { ...request, inputFiles: [] };
-    const promise = (async () => {
-      const cold = await this.#execute(acquired.worker!, warmRequest, policyKey);
-      if (gen !== this.#generation || cold.status !== "completed" || this.#measured.has(policyKey) || !this.hasCapacity) return;
-      const second = this.#acquireWorker(policyKey);
-      if ("failed" in second || second.worker === undefined) return;
-      const measured = await this.#execute(second.worker, warmRequest, policyKey);
-      if (gen === this.#generation && measured.status === "completed" && !this.#measured.has(policyKey)) this.#measured.set(policyKey, measured.wallMs);
+    // A close can remove this entry and a new checkout can start warming the same policies before a pass ends.
+    const current = (): boolean => this.#warming.get(policyKey)?.promise === promise;
+    const needed = (): boolean => current() && !this.#measured.has(policyKey);
+    const promise: Promise<void> = (async () => {
+      const cold = await this.#execute(first, warmRequest, policyKey);
+      if (cold.status !== "completed" || !needed()) return;
+      const second = this.#warmWorker(policyKey);
+      if (second === undefined) return;
+      const measured = await this.#execute(second, warmRequest, policyKey);
+      if (measured.status === "completed" && needed()) this.#measured.set(policyKey, measured.wallMs);
     })().finally(() => {
-      if (this.#warming.get(policyKey) === promise) this.#warming.delete(policyKey);
+      if (current()) this.#warming.delete(policyKey);
     });
-    this.#warming.set(policyKey, promise);
+    this.#warming.set(policyKey, { root: request.root, promise });
     return promise;
+  }
+
+  #warmWorker(policyKey: string): LocalWorker | undefined {
+    if (!this.hasCapacity) return undefined;
+    const acquired = this.#acquireWorker(policyKey);
+    return "failed" in acquired ? undefined : acquired.worker;
   }
 
   /** Closes all workers and settles any queued requests as `left`. */
   async closeAll(): Promise<void> {
-    this.#generation += 1;
     this.#warming.clear();
     this.#measured.clear();
     while (this.#queue.length > 0) {

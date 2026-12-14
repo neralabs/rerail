@@ -21,6 +21,8 @@ export const keptDescriptionSchema = z.object({
   tags: z.array(z.string()).exactOptional(),
   mode: z.enum(RULE_MODES),
   language: z.string().nullable(),
+  engine: z.string().nullable().optional(),
+  engineWarning: z.string().nullable().optional(),
   fileLocal: z.boolean().optional(),
   // A reading kept by an earlier build has no `text` or `calls`; it is kept beside this build's, never read by it.
   scope: z.object({

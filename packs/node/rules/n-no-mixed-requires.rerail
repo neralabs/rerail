@@ -1,4 +1,5 @@
 .policy "n-no-mixed-requires" revision 3
+.engine "0.3.0"
 .description "Keep require() declarations separate from other variable declarations instead of mixing them in one statement."
 .language typescript
 .mode steer

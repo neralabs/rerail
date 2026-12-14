@@ -1,0 +1,428 @@
+// A spike of tree construction by a sort on level (cuDF's `get_tree_representation`, cuJSON's pairing), over the
+// structural tokens alone (opens and closes), which then writes format 16's cells as Part 2b does (decision 0726 §39,
+// §40). Measured by `tree_sort_tests.rs` against Part 2b.
+//
+// Each structural token's rank `r` (structural tokens before it) and depth come from popcount scans of two bitsets. A
+// stable sort of the structural tokens by level puts each container's container children together, in order, with
+// each close right after its open. An inclusive scan in that order, of (the max of first children's marks, a segmented
+// sum of ordinals' increments), gives each open its parent and its place among its parent's children. A record a rank
+// keeps those; the cells' pass reads them in token order, each leaf's from the structural token before it.
+
+#include <ukl/group.h>
+
+typedef struct TreeArgs {
+    uint32_t n;
+    uint32_t tiles;
+    // The cells with a part left out, each a measurement of its cost (§43, §44): 1 the escapes' entries; 2 their
+    // values kept in the thread; 4 the walk back to the node before; 8 an open's close's start; 16 the records; 32 the
+    // nodes of far tokens; 64 no atomics (each entry at a place of its token's, each mask's word stored, not or'd).
+    uint32_t flags;
+    // The side entries' room (flag 64's places).
+    uint32_t room;
+} TreeArgs;
+UKL_REFLECT_STRUCT(TreeArgs, n, tiles, flags, room)
+
+#define T3_ITEMS 16u
+#define T3_THREADS 256u
+#define T3_TILE (T3_ITEMS * T3_THREADS)
+#define T3_SHIFT 27u
+#define T3_MASK ((1u << T3_SHIFT) - 1u)
+#define T3_NONE 0xffffffffu
+// A sorted value's flags, above its token's 27 bits: a first structural child's (an open after an open), a close's.
+#define T3_FIRST 0x80000000u
+#define T3_CLOSED 0x40000000u
+// A rank's record's words: an open's parent (a close's open), an open's close (a close's parent), the open's ordinal
+// among its parent's children.
+#define T3_RW 4u
+// Format 16's block: 1,024 rows; a code, arrays 0 to 2 a byte each, then a checkpoint (8 bytes) every 8 rows.
+#define T3_Z 1024u
+#define T3_K 8u
+#define T3_ROOM (4u * T3_Z + 8u * (T3_Z / T3_K))
+#define T3_ESC 255u
+// The side entries' scratch: the count, then each block's four lists' masks (32 words each), then the entries (the
+// node, the list, the value's two words).
+#define T3_K_HEAD 4u
+
+// ---- The scan's element: the max of marks, a segment's head, the segment's sum ----
+
+typedef struct T3E {
+    uint32_t m, h, s;
+} T3E;
+
+// `a` then `b`.
+UKL_INLINE T3E t3_then(T3E a, T3E b)
+{
+    T3E r;
+    r.m = ukl_max(a.m, b.m);
+    r.h = a.h | b.h;
+    r.s = b.h != 0u ? b.s : a.s + b.s;
+    return r;
+}
+
+UKL_INLINE T3E t3_zero(void)
+{
+    T3E r;
+    r.m = 0u;
+    r.h = 0u;
+    r.s = 0u;
+    return r;
+}
+
+// The inclusive scan of `v` over the group's threads in order (returned), the exclusive (`ex`) and the group's total.
+// `scratch` holds three words a SIMD group.
+UKL_INLINE T3E t3_tg_scan(T3E v, uint32_t lid, uint32_t lsz, UKL_LOCAL uint32_t* scratch, UKL_PRIVATE T3E* ex, UKL_PRIVATE T3E* total __UKL_PARAMS)
+{
+    uint32_t lane = lid % UKL_SIMD_WIDTH, sg = lid / UKL_SIMD_WIDTH, groups = lsz / UKL_SIMD_WIDTH;
+    for (uint32_t d = 1u; d < UKL_SIMD_WIDTH; d <<= 1u) {
+        T3E u;
+        u.m = ukl_sg_shuffle_up(v.m, d __UKL_ARGS);
+        u.h = ukl_sg_shuffle_up(v.h, d __UKL_ARGS);
+        u.s = ukl_sg_shuffle_up(v.s, d __UKL_ARGS);
+        if (lane >= d)
+            v = t3_then(u, v);
+    }
+    T3E up;
+    up.m = ukl_sg_shuffle_up(v.m, 1u __UKL_ARGS);
+    up.h = ukl_sg_shuffle_up(v.h, 1u __UKL_ARGS);
+    up.s = ukl_sg_shuffle_up(v.s, 1u __UKL_ARGS);
+    if (lane == 0u)
+        up = t3_zero();
+    if (lane == UKL_SIMD_WIDTH - 1u) {
+        scratch[3u * sg] = v.m;
+        scratch[3u * sg + 1u] = v.h;
+        scratch[3u * sg + 2u] = v.s;
+    }
+    ukl_tg_barrier();
+    T3E before = t3_zero(), all = t3_zero();
+    for (uint32_t i = 0u; i < groups; i++) {
+        T3E x;
+        x.m = scratch[3u * i];
+        x.h = scratch[3u * i + 1u];
+        x.s = scratch[3u * i + 2u];
+        if (i < sg)
+            before = t3_then(before, x);
+        all = t3_then(all, x);
+    }
+    ukl_tg_barrier();
+    *total = all;
+    *ex = t3_then(before, up);
+    return t3_then(before, v);
+}
+
+// ---- The structural tokens ----
+
+// The bitsets of opens and of structural tokens, a word for 32 tokens (from Part 1's records' types, in the pipeline).
+UKL_DEFINE_KERNEL(tree, t3_bits,
+               ARGS,     TreeArgs, args,  ,
+               ROBUFFER, uint32_t, delta, "[n]",
+               RWBUFFER, uint32_t, obits, "[n / 32 + 1]",
+               RWBUFFER, uint32_t, sbits, "[n / 32 + 1]",
+               GID0,     uint32_t, i,     )
+{
+    uint32_t d = i < args.n ? delta[i] : 0u;
+    uint32_t o = (uint32_t)ukl_sg_ballot(d == 1u __UKL_ARGS), s = (uint32_t)ukl_sg_ballot(d != 0u __UKL_ARGS);
+    if (i % 32u == 0u && i < args.n) {
+        obits[i / 32u] = o;
+        sbits[i / 32u] = s;
+    }
+}
+
+// Token `t`'s rank in `bits` (its set bits before `t`).
+UKL_INLINE uint32_t t3_rank(UKL_GLOBAL const uint32_t* bits, UKL_GLOBAL const uint32_t* rank, uint32_t t)
+{
+    uint32_t w = t / 32u;
+    return rank[w] + ukl_popcount32(bits[w] & ((1u << (t % 32u)) - 1u));
+}
+
+// Token `t`'s node: the tokens before it less the closes (structural less opens).
+UKL_INLINE uint32_t t3_node(UKL_GLOBAL const uint32_t* obits, UKL_GLOBAL const uint32_t* sbits, UKL_GLOBAL const uint32_t* orank, UKL_GLOBAL const uint32_t* srank, uint32_t t)
+{
+    return t - (t3_rank(sbits, srank, t) - t3_rank(obits, orank, t));
+}
+
+// Token `t` a close.
+UKL_INLINE bool t3_is_close(UKL_GLOBAL const uint32_t* obits, UKL_GLOBAL const uint32_t* sbits, uint32_t t)
+{
+    return ((sbits[t / 32u] & ~obits[t / 32u]) >> (t % 32u) & 1u) != 0u;
+}
+
+// Each structural token's row `sidx[r]` (its token, a close's flagged), and its sort key and value, a thread a word
+// (§46: `t3_rows` fused in, so the rows are written once and not read back). The key: its level, over its ordinal's
+// increment (an open's: the leaves between it and the structural token `s` before it, and 1 where `s` closes a sibling;
+// a close's 0). The value: its token, flagged a first structural child's (`s` its parent) or a close's. A word's first
+// structural token finds `s` in the words before it.
+UKL_DEFINE_KERNEL(tree, t3_compact,
+               ARGS,     TreeArgs, args,  ,
+               ROBUFFER, uint32_t, obits, "[tiles]",
+               ROBUFFER, uint32_t, sbits, "[tiles]",
+               ROBUFFER, uint32_t, orank, "[tiles + 1]",
+               ROBUFFER, uint32_t, srank, "[tiles + 1]",
+               RWBUFFER, uint32_t, sidx,  "[n]",
+               RWBUFFER, uint32_t, keys,  "[n]",
+               RWBUFFER, uint32_t, rows,  "[n]",
+               GID0,     uint32_t, w,     )
+{
+    if (w >= args.tiles)
+        return;
+    uint32_t ob = obits[w], sb = sbits[w], o = orank[w], r = srank[w];
+    if (sb == 0u)
+        return;
+    // The structural token before the word's first, and whether it opens.
+    uint32_t s = 0u;
+    bool s_open = false;
+    if (r > 0u) {
+        uint32_t v = w - 1u;
+        while (sbits[v] == 0u)
+            v--;
+        uint32_t b = 31u - ukl_clz32(sbits[v]);
+        s = v * 32u + b;
+        s_open = (obits[v] >> b & 1u) != 0u;
+    }
+    for (uint32_t m = sb; m != 0u; m &= m - 1u) {
+        uint32_t b = ukl_ctz32(m), i = w * 32u + b;
+        bool open = (ob >> b & 1u) != 0u;
+        // Opens before it less closes before it: 2 O - r.
+        uint32_t depth = 2u * o - r, val = 0u, first = 0u;
+        if (open && r > 0u) {
+            val = i - s - (s_open ? 1u : 0u);
+            first = s_open ? T3_FIRST : 0u;
+        }
+        sidx[r] = i | (open ? 0u : T3_CLOSED);
+        keys[r] = (open ? depth : depth - 1u) | val << 8;
+        rows[r] = i | first | (open ? 0u : T3_CLOSED);
+        s = i;
+        s_open = open;
+        o += open ? 1u : 0u;
+        r++;
+    }
+}
+
+// Sorted place `k`'s element: a first child's mark (its level over its parent's token + 1: the token `val` + 1 before
+// it), a segment's head at each first child, an open's increment.
+UKL_INLINE T3E t3_elem(UKL_GLOBAL const uint32_t* skeys, UKL_GLOBAL const uint32_t* srows, uint32_t k)
+{
+    uint32_t key = skeys[k], v = srows[k], level = key & 255u, val = key >> 8, t = v & T3_MASK;
+    bool first = (v & T3_FIRST) != 0u;
+    T3E e;
+    e.m = level << T3_SHIFT | (first ? t - val : 0u);
+    e.h = first ? 1u : 0u;
+    e.s = (v & T3_CLOSED) != 0u ? 0u : val;
+    return e;
+}
+
+// Each tile's total. Striped: round `j`'s 256 items are before round `j + 1`'s, each round scanned by the group.
+// Measured against two other forms on the GB10 at 15.7M (this kernel and `t3_tiles` together): 6.3 ms striped;
+// 20.3 ms blocked (16 neighbouring items a thread: a load of a SIMD group's touched 32 lines); 7.1 ms a SIMD group's
+// 512 striped over its lanes, scanned by shuffles, one group scan of the SIMD groups' totals.
+UKL_DEFINE_KERNEL(tree, t3_tile_sums,
+               ARGS,     TreeArgs, args,    ,
+               ROBUFFER, uint32_t, skeys,   "[n]",
+               ROBUFFER, uint32_t, srows,   "[n]",
+               RWBUFFER, uint32_t, sums,    "[3 * tiles]",
+               SHARED,   uint32_t, scratch, 3u * UKL_TG_SCRATCH,
+               TGID0,    uint32_t, tile,    ,
+               LID0,     uint32_t, lid,     ,
+               LSZ0,     uint32_t, lsz,     )
+{
+    T3E a = t3_zero();
+    for (uint32_t j = 0u; j < T3_ITEMS; j++) {
+        uint32_t k = tile * T3_TILE + j * T3_THREADS + lid;
+        T3E e = k < args.n ? t3_elem(skeys, srows, k) : t3_zero();
+        T3E ex, total;
+        (void)t3_tg_scan(e, lid, lsz, scratch, &ex, &total __UKL_ARGS);
+        a = t3_then(a, total);
+    }
+    if (lid == 0u) {
+        sums[3u * tile] = a.m;
+        sums[3u * tile + 1u] = a.h;
+        sums[3u * tile + 2u] = a.s;
+    }
+}
+
+// The tiles' totals made exclusive, in place, by one group.
+UKL_DEFINE_KERNEL(tree, t3_scan_sums,
+               ARGS,     TreeArgs, args,    ,
+               RWBUFFER, uint32_t, sums,    "[3 * tiles]",
+               SHARED,   uint32_t, scratch, 3u * UKL_TG_SCRATCH,
+               LID0,     uint32_t, lid,     ,
+               LSZ0,     uint32_t, lsz,     )
+{
+    T3E run = t3_zero();
+    for (uint32_t base = 0u; base < args.tiles; base += lsz) {
+        uint32_t t = base + lid;
+        T3E v = t3_zero();
+        if (t < args.tiles) {
+            v.m = sums[3u * t];
+            v.h = sums[3u * t + 1u];
+            v.s = sums[3u * t + 2u];
+        }
+        T3E ex, total;
+        (void)t3_tg_scan(v, lid, lsz, scratch, &ex, &total __UKL_ARGS);
+        T3E e = t3_then(run, ex);
+        if (t < args.tiles) {
+            sums[3u * t] = e.m;
+            sums[3u * t + 1u] = e.h;
+            sums[3u * t + 2u] = e.s;
+        }
+        run = t3_then(run, total);
+    }
+}
+
+// Each tile scanned from its carry into the ranks' records, each open's thread writing its own and its close's (sorted
+// right after it) whole, two 8-byte words each: an open's parent and close, then its ordinal, at its rank; the close's
+// open and parent, then the ordinal, at the close's (§46).
+UKL_DEFINE_KERNEL(tree, t3_tiles,
+               ARGS,     TreeArgs, args,    ,
+               ROBUFFER, uint32_t, skeys,   "[n]",
+               ROBUFFER, uint32_t, srows,   "[n]",
+               ROBUFFER, uint32_t, sums,    "[3 * tiles]",
+               ROBUFFER, uint32_t, sbits,   "[n]",
+               ROBUFFER, uint32_t, srank,   "[n]",
+               RWBUFFER, uint64_t, rec,     "[2 * n]",
+               SHARED,   uint32_t, scratch, 3u * UKL_TG_SCRATCH,
+               TGID0,    uint32_t, tile,    ,
+               LID0,     uint32_t, lid,     ,
+               LSZ0,     uint32_t, lsz,     )
+{
+    T3E carry;
+    carry.m = sums[3u * tile];
+    carry.h = sums[3u * tile + 1u];
+    carry.s = sums[3u * tile + 2u];
+    for (uint32_t j = 0u; j < T3_ITEMS; j++) {
+        uint32_t k = tile * T3_TILE + j * T3_THREADS + lid;
+        T3E e = k < args.n ? t3_elem(skeys, srows, k) : t3_zero();
+        T3E ex, total;
+        T3E inc = t3_then(carry, t3_tg_scan(e, lid, lsz, scratch, &ex, &total __UKL_ARGS));
+        carry = t3_then(carry, total);
+        if (k >= args.n || (srows[k] & T3_CLOSED) != 0u)
+            continue;
+        uint32_t t = srows[k] & T3_MASK, c = srows[k + 1u] & T3_MASK;
+        uint32_t r = t3_rank(sbits, srank, t), rc = t3_rank(sbits, srank, c);
+        uint32_t parent = (skeys[k] & 255u) == 0u ? T3_NONE : (inc.m & T3_MASK) - 1u;
+        rec[2u * r] = (uint64_t)c << 32 | parent;
+        rec[2u * r + 1u] = inc.s;
+        rec[2u * rc] = (uint64_t)parent << 32 | t;
+        rec[2u * rc + 1u] = inc.s;
+    }
+}
+
+// ---- The cells ----
+
+// A thread's escapes (at most 4: a link, a gap, a length, a size), entered together: their entries' places taken by one
+// atomic add a SIMD group, each mask's bit by an atomic or.
+typedef struct T3Esc {
+    uint32_t n[4], q[4];
+    uint64_t v[4];
+    uint32_t count;
+} T3Esc;
+
+// Node `n`'s value `v` in array `a` (a constant at each call): a byte, or the escape and (in `x`) its entry.
+UKL_INLINE void t3_put(UKL_GLOBAL uint8_t* tape, UKL_PRIVATE T3Esc* x, uint32_t n, uint32_t a, uint64_t v, uint32_t f)
+{
+    if (v >= T3_ESC && (f & 2u) == 0u) {
+        x->n[x->count] = n;
+        x->q[x->count] = a + 1u;
+        x->v[x->count] = v;
+        x->count++;
+        v = T3_ESC;
+    }
+    tape[(uint64_t)(n / T3_Z) * T3_ROOM + (1u + a) * T3_Z + n % T3_Z] = (uint8_t)v;
+}
+
+// Each node's cells, a thread a token (`Cursor::node`, `close`): its code, its gap from the node before's start, its
+// length, an inner node's size, the link into the row before (its last sibling's distance, or at every 8th child its
+// parent's), a checkpoint every 8 rows.
+UKL_DEFINE_KERNEL(tree, t3_cells,
+               ARGS,     TreeArgs, args,  ,
+               ROBUFFER, uint32_t, obits, "[n / 32 + 1]",
+               ROBUFFER, uint32_t, sbits, "[n / 32 + 1]",
+               ROBUFFER, uint32_t, orank, "[n / 32 + 1]",
+               ROBUFFER, uint32_t, srank, "[n / 32 + 1]",
+               ROBUFFER, uint32_t, sidx,  "[n]",
+               ROBUFFER, uint32_t, rec,   "[4 * n]",
+               ROBUFFER, uint32_t, start, "[n]",
+               ROBUFFER, uint32_t, len,   "[n]",
+               RWBUFFER, uint8_t,  tape,  "[tiles * 5120]",
+               RWBUFFER, uint32_t, kept,  "[n]",
+               GID0,     uint32_t, i,     )
+{
+    T3Esc x;
+    x.count = 0u;
+    uint32_t w = i / 32u, below = (1u << (i % 32u)) - 1u;
+    uint32_t sb = i < args.n ? sbits[w] : 0u, ob = i < args.n ? obits[w] : 0u;
+    bool structural = (sb >> (i % 32u) & 1u) != 0u, open = (ob >> (i % 32u) & 1u) != 0u;
+    if (i < args.n && (!structural || open)) {
+        uint32_t r = srank[w] + ukl_popcount32(sb & below), o = orank[w] + ukl_popcount32(ob & below);
+        uint32_t n = i - (r - o);
+        // The parent, the place among its children, the last sibling where the token before closes it, an open's close.
+        uint32_t p = T3_NONE, idx = 0u, last = T3_NONE, end = 0u, f = args.flags;
+        if ((f & 16u) != 0u) {
+            p = i - 1u;
+            idx = i % 11u;
+            end = i + 1u;
+        } else if (open) {
+            p = rec[T3_RW * r];
+            idx = rec[T3_RW * r + 2u];
+            end = rec[T3_RW * r + 1u];
+            if (r > 0u && sidx[r - 1u] == ((i - 1u) | T3_CLOSED))
+                last = rec[T3_RW * (r - 1u)];
+        } else {
+            uint32_t s = sidx[r - 1u], st = s & T3_MASK;
+            if ((s & T3_CLOSED) == 0u) {
+                p = st;
+                idx = i - st - 1u;
+            } else {
+                p = rec[T3_RW * (r - 1u) + 1u];
+                idx = rec[T3_RW * (r - 1u) + 2u] + (i - st);
+                if (st == i - 1u)
+                    last = rec[T3_RW * (r - 1u)];
+            }
+        }
+        // The node before describes this one unless it is the parent: a leaf sibling's row, or the last node of the
+        // sibling the token before closes.
+        if (n > 0u && i - 1u != p) {
+            uint32_t ln = last != T3_NONE && (f & 32u) == 0u ? t3_node(obits, sbits, orank, srank, last) : n - 1u;
+            uint32_t pn = (f & 32u) == 0u ? t3_node(obits, sbits, orank, srank, p) : n - 2u;
+            uint64_t v = idx % T3_K == 0u ? (uint64_t)(n - pn) << 2 | 3u : (uint64_t)(n - ln) << 2 | 1u;
+            t3_put(tape, &x, n - 1u, 0u, v, f);
+        }
+        uint32_t b = n / T3_Z, j = n % T3_Z;
+        UKL_GLOBAL uint8_t* room = tape + (uint64_t)b * T3_ROOM;
+        room[j] = (uint8_t)(open ? 1u : 2u);
+        // The node before's start: past the closes before it.
+        uint32_t pt = n > 0u ? i - 1u : 0u;
+        while (n > 0u && (f & 4u) == 0u && t3_is_close(obits, sbits, pt))
+            pt--;
+        t3_put(tape, &x, n, 1u, n == 0u ? 0u : start[i] - start[pt], f);
+        if (j % T3_K == 0u) {
+            UKL_GLOBAL uint32_t* ck = (UKL_GLOBAL uint32_t*)(room + 4u * T3_Z + 8u * (j / T3_K));
+            ck[0] = start[i];
+            ck[1] = 0u;
+        }
+        if (open) {
+            t3_put(tape, &x, n, 2u, ((f & 8u) != 0u ? start[i] + 7u : start[end]) + 1u - start[i], f);
+            uint32_t size = (f & 32u) != 0u ? 3u : t3_node(obits, sbits, orank, srank, end) - n;
+            if (size > 1u)
+                t3_put(tape, &x, n, 0u, (uint64_t)size << 1, f);
+        } else {
+            t3_put(tape, &x, n, 2u, len[i], f);
+        }
+    }
+    // The escapes' entries, an atomic add each, as Part 2b's (`ukl_wmid_entry_at`). One add a SIMD group, by its
+    // sum of them, measured no faster (9.5 and 9.7 ms on the GB10).
+    for (uint32_t e = 0u; e < (args.flags & 1u ? 0u : x.count); e++) {
+        uint32_t n = x.n[e], q = x.q[e], b = n / T3_Z, j = n % T3_Z, at;
+        if ((args.flags & 64u) != 0u) {
+            at = (i / 16u * 4u + e) % args.room;
+            kept[T3_K_HEAD + (b * 4u + q) * 32u + j / 32u] = 1u << (j % 32u);
+        } else {
+            at = ukl_atomic_add(kept, 1u);
+            ukl_atomic_or(kept + T3_K_HEAD + (b * 4u + q) * 32u + j / 32u, 1u << (j % 32u));
+        }
+        UKL_GLOBAL uint32_t* y = kept + T3_K_HEAD + args.tiles * 128u + 4u * at;
+        y[0] = n;
+        y[1] = q;
+        y[2] = (uint32_t)x.v[e];
+        y[3] = (uint32_t)(x.v[e] >> 32);
+    }
+}

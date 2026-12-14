@@ -199,5 +199,4 @@ hashes_needed(n, k) :- raw_str(n, _, _), k = max j : { quote_run(n, j, _) }.
 // chars.
 .decl octal_escape(e: node)
 octal_escape(e) :- kind(e, "escape_sequence"), text(e, "\\0"), child(s, e, _), kind(s, "string_literal"),
-    text(s, x), !prefix("c", x), next_sibling(e, c), kind(c, "string_content"), text(c, t),
-    match("[0-7][\\s\\S]*", t).
+    text(s, x), !prefix("c", x), next_sibling(e, c), kind(c, "string_content"), match("[0-7][\\s\\S]*", c).

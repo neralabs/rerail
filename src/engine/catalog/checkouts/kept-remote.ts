@@ -201,6 +201,14 @@ export function configFilesText(files: readonly string[]): string {
 }
 
 /**
+ * Whether `text` ({@link configFilesText}'s) may include another file ({@link INCLUDE}), whose change alone it does not
+ * show: a caller that keeps a remote by it reads the remote again each time.
+ */
+export function includesAnother(text: string): boolean {
+  return INCLUDE.test(text);
+}
+
+/**
  * What the file system says of a file whose text cannot be read (no regular file, too large, no permission), without
  * reading it: its size, modification time in nanoseconds and file id, through a link at its name as the read goes, in
  * `bigint`, which holds an NTFS file id whole; the error's code where it cannot be looked at. A rewrite in place that

@@ -1,4 +1,5 @@
 .policy "fastapi-practice-yield-dependency-cleanup" revision 1
+.engine "0.3.0"
 .description "Release a FastAPI yield dependency's resources in a finally block around the yield, and re-raise in its except handlers, so a failing request neither leaks a connection nor loses its error."
 .language python
 .mode steer

@@ -5,7 +5,7 @@
  * touches the DOM.
  */
 import { categoryLabel, isLog, isRunning } from "./derive.js";
-import { activityOf, fires, isAttached, rulesArray, ruleSections, titleOf, ui } from "./state.js";
+import { activityOf, fires, isAttached, rulesAnswer, rulesArray, ruleSections, titleOf, ui } from "./state.js";
 import { languageRules, matches } from "./models/rule-search.js";
 
 /** The Sort select of a pack page: `ui.sort` values `sortPageRules` reads. */
@@ -81,9 +81,11 @@ export function catalogPacks(packs, kind) {
 /**
  * Every pack the catalog lists: the installed ones (`GET /api/rule-packs`), then each pack `published` lists
  * (`GET /api/rule-packs/published`) that is not installed, marked `published: true`. A pack installed since the list was
- * read is the installed one.
+ * read is the installed one. While the installed list is pending (`installed === null`), nothing from `published` is
+ * marked not installed: it could already be installed on this computer.
  */
 export function catalogEntries(installed, published) {
+  if (installed === null) return [];
   const ids = new Set(installed.map(p => p.id));
   return [...installed, ...(published?.packs ?? []).filter(p => !ids.has(p.id)).map(p => ({ ...p, published: true }))];
 }
@@ -126,6 +128,7 @@ export function suggestedSplit(packs, recommendations) {
  * own Add pack. A pack only published on npm is installed first, so it is not counted.
  */
 export function suggestedAddition(suggested) {
+  if (rulesAnswer() === null) return null;
   const packs = suggested.filter(pack => !pack.published && !isAttached(pack));
   if (packs.length < 2) return null;
   return { packs, label: suggested.some(isAttached) ? `Add the other ${packs.length}` : `Add all ${packs.length}` };

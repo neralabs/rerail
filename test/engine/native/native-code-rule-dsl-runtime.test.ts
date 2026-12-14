@@ -1893,7 +1893,7 @@ describe.skipIf(codeRuleDslRuntime === undefined)("native code-rule DSL workspac
     }
   });
 
-  it.each(["safe()\n", "safe()\nprint(value)\n"])(
+  it.each(["# print\nsafe()\n", "safe()\nprint(value)\n"])(
     "does not turn exhausted traversal into an absent-pattern pass for %j",
     async source => {
       const nativeWorkspace = workspace();

@@ -169,6 +169,7 @@ describe("connectCodingAgents", () => {
     expect(result.failures).toEqual([{ agent: "claude-code", file: settings, message: expect.stringContaining("JSON") }]);
     expect(result.changed).toEqual(["cursor"]);
     expect(result.all).toEqual(["cursor"]);
+    expect(result.restartRequired).toBe(true);
     expect(await readFile(settings, "utf8")).toBe(commented);
     expect(await readdir(join(home, ".claude"))).toEqual(expect.not.arrayContaining([expect.stringMatching(/\.bak$/u)]));
     expect(await readFile(join(home, ".cursor", "hooks.json"), "utf8")).toContain(inJson(join(root, "dist", "hosts", "cursor", "cursor-hook.js")));
@@ -186,6 +187,7 @@ describe("connectCodingAgents", () => {
     const result = await connectCodingAgents(root, home, []);
     expect(result.all).toEqual(["claude-code"]);
     expect(result.changed).toEqual([]);
+    expect(result.restartRequired).toBe(false);
     expect(await readFile(settings, "utf8")).toBe(stale);
   });
 
@@ -198,6 +200,17 @@ describe("connectCodingAgents", () => {
     expect(result.changed).toEqual([]);
     expect(result.all).toEqual(["pi", "claude-code"]);
     expect(await piSettings(home)).toEqual({ packages: [root] });
+  });
+
+  it("leaves Pi's gallery entry beside its own with onlyNamed, as --agents none asks, and still counts Pi as connected", async () => {
+    const { base, root, home } = await fixture();
+    vi.stubEnv("RERAIL_HOME", join(base, "rerail-home"));
+    await piSettings(home, [root, "npm:@neralabs/rerail@0.1.0"]);
+
+    const result = await connectCodingAgents(root, home, [], undefined, { onlyNamed: true });
+    expect(result.changed).toEqual([]);
+    expect(result.all).toEqual(["pi", "claude-code"]);
+    expect(await piSettings(home)).toEqual({ packages: [root, "npm:@neralabs/rerail@0.1.0"] });
   });
 
   // The gallery entry alone counts as registered for the managed install, but set-up never connected that Pi.

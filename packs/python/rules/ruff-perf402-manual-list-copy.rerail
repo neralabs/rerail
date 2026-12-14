@@ -1,4 +1,5 @@
 .policy "ruff-perf402-manual-list-copy" revision 2
+.engine "0.3.0"
 .description "Use list or extend to copy an iterable into a list instead of appending items one by one in a for loop."
 .language python
 .mode steer

@@ -1,4 +1,5 @@
 .policy "ruff-up049-private-type-parameter" revision 2
+.engine "0.3.0"
 .description "Avoid leading underscores in the type parameter names of generic classes and functions; each parameter is already local to its declaration, so the underscore adds nothing."
 .language python
 .mode steer

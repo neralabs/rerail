@@ -1,4 +1,5 @@
 .policy "typescript-eslint-no-namespace" revision 8
+.engine "0.3.0"
 .description "Use ES module imports and exports instead of TypeScript namespaces and custom modules; global augmentations, named module declarations and .d.ts files are exempt."
 .language typescript
 .mode steer

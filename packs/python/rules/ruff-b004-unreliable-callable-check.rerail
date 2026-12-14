@@ -1,4 +1,5 @@
 .policy "ruff-b004-unreliable-callable-check" revision 2
+.engine "0.3.0"
 .description "Use callable() instead of checking hasattr() or getattr() for __call__; the attribute check gives wrong answers for some objects."
 .language python
 .mode steer

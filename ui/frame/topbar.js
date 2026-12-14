@@ -1,15 +1,16 @@
 /**
  * The top bar, over the sidebar and content and above the sheet, so nothing in it moves when the sheet opens: the
- * sidebar toggle, the wordmark, the repository the page shows (a pill; with a chevron and a menu of the others only
- * when Rerail knows more than one), and the status, with the version, "Pre-release" while it is one, and, while a newer
- * one is out, "Update available" and its popover. The theme is in Settings → General.
+ * sidebar toggle, the wordmark, the repository the page shows (a pill; with a chevron and a menu only when there is
+ * another repository, or another checkout of this one, to choose), and the status, with the version, "Pre-release"
+ * while it is one, and, while a newer one is out, "Update available" and its popover. The theme is in Settings → General.
  */
 import { h, setAttr, setText, setContent, icon } from "../dom.js";
 import { data, ui, repoName, stateHere } from "../state.js";
-import { invalidate } from "../shell.js";
+import { invalidate, showRepository } from "../shell.js";
+import { get } from "../api.js";
 import { LIVE_MS } from "../poll.js";
 import { availableRelease, preReleaseNote, promotedNote, releaseHeadline } from "../settings-model.js";
-import { repoOption, repoHint } from "../render/repos.js";
+import { repoOption, repoHint, checkoutRows, checkoutOption } from "../render/repos.js";
 import { AGENT_UPDATE_COMMAND, updateCopyButton, updateDetailsLink } from "../render/command.js";
 
 const $ = id => document.getElementById(id);
@@ -240,12 +241,40 @@ export function escapeUpdatePop() {
   return true;
 }
 
-/* ---------- the repository and its menu ---------- */
+/* ---------- the repository and its menu ----------
+ * Each repository with more than one checkout has an expander beside it that opens its checkouts under it: the
+ * repository's row picks the whole repository, a checkout's row the page scoped to that checkout. A list is read when
+ * it opens, each time it opens, never in the poll (the daemon reads every checkout's folder and branch); one list is
+ * open at a time. Opening the menu on a page scoped to a checkout opens that repository's list, so the check shows. */
 
 let menuOpen = false;
+/** The open checkout list: repository `key`, its `checkouts` once read (`null` until then), the read's `error` text. */
+let checkoutList = null;
 
-/** The menu lists the other repositories: there is one to switch to. */
-const switchable = () => data.repositories.length > (ui.scope === null ? 0 : 1);
+/** A repository whose checkouts the menu can list: it has more than one accepted checkout on disk. */
+const hasCheckouts = repo => repo !== undefined && (repo.activeCheckoutCount ?? repo.checkoutCount) > 1;
+/** The repository the page shows, as the list of repositories has it; `undefined` before its context loads. */
+const shownRepo = () => data.repositories.find(repo => repo.repositoryKey === data.repository?.repositoryKey);
+
+/** The menu has a choice: another repository to switch to, or another checkout of the one shown. */
+const switchable = () => data.repositories.length > (ui.scope === null ? 0 : 1) || hasCheckouts(shownRepo());
+
+/** Read repository `key`'s checkouts into a newly open list; the page draws it again when the read lands, if it is still open. */
+function openCheckouts(key) {
+  const list = { key, checkouts: null, error: null };
+  checkoutList = list;
+  get(`/api/repository/checkouts?repository=${encodeURIComponent(key)}`).then(
+    ({ body }) => { list.checkouts = body.checkouts; },
+    error => { list.error = error.apiMessage ?? error.message; },
+  ).then(() => { if (checkoutList === list) invalidate(); });
+}
+
+function setMenuOpen(open) {
+  menuOpen = open;
+  checkoutList = null;
+  const shown = shownRepo();
+  if (open && ui.scope?.checkout !== undefined && hasCheckouts(shown)) openCheckouts(shown.repositoryKey);
+}
 
 /** The name the bar shows: the repository's, its key or path until its context loads, "Pick a repo" without one. */
 function repoLabel() {
@@ -253,24 +282,69 @@ function repoLabel() {
   return repoName() || ui.scope.repository || ui.scope.checkout;
 }
 
+/** The last folder name of `path`, for the checkout chip beside the repository name in the top-bar pill. */
+const checkoutFolderName = path => path.split(/[\\/]/u).filter(Boolean).pop() ?? path;
+
+/** The checkout name shown beside the repo name in the pill: only when scoped to a checkout of a multi-checkout repo. */
+function checkoutLabel() {
+  if (ui.scope?.checkout === undefined || !hasCheckouts(shownRepo())) return null;
+  return checkoutFolderName(ui.scope.checkout);
+}
+
 function renderRepoPick() {
-  const el = $("repopick"), label = repoLabel(), can = switchable();
-  if (!can) menuOpen = false;
-  setContent(el, JSON.stringify([label, ui.scope === null, can, menuOpen, data.repository?.repositoryKey]), () => (can
-    ? h(`button.repopill${ui.scope === null ? ".none" : ""}`, { "data-act": "repomenu", "aria-haspopup": "listbox", "aria-expanded": String(menuOpen), title: "Switch repo" },
-      h("b", null, label), icon("caret", 11))
-    : h(`span.repopill.static${ui.scope === null ? ".none" : ""}`, { title: data.repository?.repositoryKey ?? null }, h("b", null, label))));
+  const el = $("repopick"), label = repoLabel(), checkout = checkoutLabel(), can = switchable();
+  if (!can && menuOpen) setMenuOpen(false);
+  const parts = [h("b", null, label), ...(checkout === null ? [] : [h("span.rchk", null, `/ ${checkout}`)])];
+  setContent(el, JSON.stringify([label, checkout, ui.scope === null, can, menuOpen, data.repository?.repositoryKey]), () => (can
+    ? h(`button.repopill${ui.scope === null ? ".none" : ""}`, { "data-act": "repomenu", "aria-haspopup": "dialog", "aria-expanded": String(menuOpen), title: checkout === null ? "Switch repo or checkout" : `${label} · ${ui.scope.checkout}` },
+      ...parts, icon("caret", 11))
+    : h(`span.repopill.static${ui.scope === null ? ".none" : ""}`, { title: data.repository?.repositoryKey ?? null }, ...parts)));
   renderRepoMenu(el.firstChild);
+}
+
+/**
+ * A repository in the menu: its option, which picks the whole repository (checked while the page shows it unscoped),
+ * the expander of its checkouts when it has several, and the open list under it.
+ */
+function repoItem(repo, current) {
+  const shown = repo.repositoryKey === current, open = checkoutList?.key === repo.repositoryKey;
+  const option = repoOption(repo, shown && ui.scope?.checkout === undefined);
+  if (!hasCheckouts(repo)) return option;
+  return [
+    h("div.repoitem", { role: "none" }, option,
+      h("button.rexpand", { "data-act": "repocheckouts", "data-i": repo.repositoryKey, "aria-expanded": String(open), "aria-label": `${repo.name} checkouts`, title: open ? "Hide checkouts" : "Show checkouts" },
+        icon("caret", 12))),
+    open ? checkoutGroup(repo) : null,
+  ];
+}
+
+/** The open list of `repo`'s checkouts: "Loading…" while it reads, the error when the read failed, else an option each. */
+function checkoutGroup(repo) {
+  const { checkouts, error } = checkoutList;
+  return h("div.rcheckouts", { role: "group", "aria-label": `${repo.name} checkouts` },
+    error !== null ? h("p.rnote.err", null, error)
+      : checkouts === null ? h("p.rnote", null, "Loading…")
+        : checkoutRows(checkouts, ui.scope?.checkout ?? null).map(row => checkoutOption(repo.repositoryKey, row)));
+}
+
+/** The menu's focused control as `[act, i]`, so the focus stays on it when the menu draws anew (a list opens or lands). */
+function menuFocus(layer) {
+  const el = document.activeElement;
+  return el !== null && layer.contains(el) && el.dataset.act !== undefined ? [el.dataset.act, el.dataset.i] : null;
 }
 
 /** The menu renders at page level (`#repolayer`), under the pill, so the bar's own surface never clips it. */
 function renderRepoMenu(pill) {
   const layer = $("repolayer");
   if (!menuOpen) { setContent(layer, "", () => null); return; }
-  const current = data.repository?.repositoryKey;
-  setContent(layer, JSON.stringify([data.repositories, current]), () => h("div.repomenu", { role: "listbox", "aria-label": "Repos" },
-    data.repositories.map(repo => repoOption(repo, repo.repositoryKey === current)),
+  const current = data.repository?.repositoryKey, focus = menuFocus(layer);
+  setContent(layer, JSON.stringify([data.repositories, current, ui.scope?.checkout, checkoutList]), () => h("div.repomenu", { role: "dialog", "aria-label": "Repos" },
+    h("div.rmenulist", { role: "listbox", "aria-label": "Repositories and checkouts" },
+      data.repositories.map(repo => repoItem(repo, current))),
     h("p.sub", null, repoHint())));
+  if (focus !== null && !layer.contains(document.activeElement)) {
+    [...layer.querySelectorAll("[data-act]")].find(el => el.dataset.act === focus[0] && el.dataset.i === focus[1])?.focus({ preventScroll: true });
+  }
   const at = pill.getBoundingClientRect(), menu = layer.firstChild;
   menu.style.left = `${Math.round(at.left)}px`;
   menu.style.top = `${Math.round(at.bottom) + 6}px`;
@@ -279,10 +353,13 @@ function renderRepoMenu(pill) {
 /** Whether the repository menu is open (it follows the pill on scroll and resize). */
 export const repoMenuOpen = () => menuOpen;
 
-/** Close the repository menu after a click anywhere but its pill; `true` when it was open. */
+/** A click that leaves the menu open: on its pill (which toggles it), or in it but not on a repository or checkout. */
+const keepsRepoMenu = target => Boolean(target?.closest?.(".repopill") || (target?.closest?.(".repomenu") && !target.closest("[role=option]")));
+
+/** Close the repository menu after a click anywhere it does not stay open for; `true` when it was open. */
 export function closeRepoMenu(target) {
-  if (!menuOpen || target?.closest?.(".repopill")) return false;
-  menuOpen = false;
+  if (!menuOpen || keepsRepoMenu(target)) return false;
+  setMenuOpen(false);
   invalidate();
   return true;
 }
@@ -324,7 +401,12 @@ export function trackTopbarHeight() {
 }
 
 export const topbarActions = {
-  repomenu: () => { menuOpen = !menuOpen; invalidate(); },
+  repomenu: () => { setMenuOpen(!menuOpen); invalidate(); },
+  repocheckouts: key => {
+    if (checkoutList?.key === key) checkoutList = null; else openCheckouts(key);
+    invalidate();
+  },
+  pickcheckout: (path, b) => showRepository(b.dataset.repo, path),
   navtoggle: () => toggleNav(),
   updatepop: () => { updateOpen = !updateOpen; focusCopy = updateOpen; invalidate(); },
 };

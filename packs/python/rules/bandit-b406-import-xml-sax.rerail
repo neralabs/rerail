@@ -1,4 +1,5 @@
 .policy "bandit-b406-import-xml-sax" revision 3
+.engine "0.3.0"
 .description "Avoid parsing XML with xml.sax (importing only its saxutils helpers is fine); it is open to XML attacks, so use defusedxml."
 .language python
 .mode steer

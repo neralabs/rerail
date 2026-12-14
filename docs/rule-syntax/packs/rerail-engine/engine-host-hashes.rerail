@@ -1,0 +1,38 @@
+.policy "engine-host-hashes" revision 1
+.description "Hash blobs in an operation, every blob of the run in one launch, placed by the runner: the host hashes nothing."
+.language rust
+.mode log
+.scope include "native/crates/delta_exec/src/**/*.rs", "native/crates/delta_device/src/**/*.rs"
+#include "rust/rerail-engine.rerail"
+// The user (2026-11-30): "The SHAs should be calculated in parallel in an operation. If that operation is much faster
+// on the CPU, it can be scheduled on the CPU, but for blocks only resident on remote GPU memory behind a slow bus,
+// maybe it will run on the GPU anyway". A host hash reads the blob's bytes on the host (a host point; across the bus
+// for a device's block) and hashes one blob a call. `house` is an operation: each blob an item, its name found in the
+// blobs' rows and its row written in the same launch. Test code is left out.
+//   BlobId::of(&bytes)                       HOST_HASH
+//   Sha256::digest(b)  sha256(b)              HOST_HASH
+//   hash_bytes(b)  blake3::hash(b)            HOST_HASH
+
+.violation HOST_HASH(at: node) code "HOST_HASH" "The host hashes these bytes: hash them in an operation (every blob of the run one item of one launch), which the runner places where the bytes lie."
+.decl host_hash(at: node)
+host_hash(at) :- path_call(_, "BlobId", "of", at).
+host_hash(at) :- path_call(_, t, _, at), (t = "Sha256" ; t = "Sha512" ; t = "blake3" ; t = "Hasher").
+host_hash(at) :- call_name(_, x, at), (x = "sha256" ; x = "hash_bytes" ; x = "digest_bytes").
+HOST_HASH(at) :- host_hash(at), docof(at, d), !engine_test_doc(d), !in_engine_test(at), !in_operation(at).
+
+.test host_hashes exactly
+    .fixture "native/crates/delta_exec/src/files.rs" ```
+        fn house(b: &[u8]) -> BlobId {
+            let id = BlobId::of(b);
+            let d = sha2::Sha256::digest(b);
+            let h = hash_bytes(b);
+            let w = id.words();
+            id
+        }
+        #[cfg(test)]
+        fn t(b: &[u8]) -> BlobId { BlobId::of(b) }
+        ```
+    .expect HOST_HASH at "native/crates/delta_exec/src/files.rs":2
+    .expect HOST_HASH at "native/crates/delta_exec/src/files.rs":3
+    .expect HOST_HASH at "native/crates/delta_exec/src/files.rs":4
+.end

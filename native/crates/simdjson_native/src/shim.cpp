@@ -10,9 +10,9 @@
 //   - stage 1 is simdjson's (its scanner, UTF-8 checker and indexer), each 64-byte block also
 //     hashed: the source's digest comes out with the index;
 //   - stage 2 walks the index itself, its state in locals, checking the document as simdjson's
-//     stage 2 does (structure, depth, escapes, numbers, atoms), and writes the v9np tape at each
-//     node's preorder slot into the tape's own buffers (the caller's), at their stored widths, with
-//     the tape's code table. No DOM tape, no string buffer, no number values, nothing copied after.
+//     stage 2 does (structure, depth, escapes, numbers, atoms), and gives each node in preorder as
+//     format 16's event (decision 0434) to the caller, which writes the tape. No DOM tape, no string
+//     buffer, no number values.
 //
 // Kernels by number (`rerail_simdjson_native::Kernel`), best first within a target:
 //   0 arm64, SHA-256 instructions    1 arm64
@@ -25,14 +25,29 @@
 #include "simdjson.h"
 #include "simdjson.cpp"
 
-// A lambda inlined where it is called.
+// MSVC emits the instructions named by its intrinsics. GCC and Clang also need a per-function target.
+#if defined(_MSC_VER) && !defined(__clang__)
+#define RERAIL_TARGET(T)
+#define simdjson_inline_lambda
+#elif defined(__clang__)
+// Clang's region (`RERAIL_TARGET_REGION`) reaches no lambda's call operator: a lambda in a region takes its target
+// itself, `RERAIL_LAMBDA_TARGET`, which each region names (an `always_inline` callee of the region's target is
+// inlined into no function without it).
+#define RERAIL_TARGET(T) __attribute__((target(T)))
+#define simdjson_inline_lambda __attribute__((always_inline, target(RERAIL_LAMBDA_TARGET)))
+#else
+#define RERAIL_TARGET(T) __attribute__((target(T)))
 #define simdjson_inline_lambda __attribute__((always_inline))
+#endif
 
 #include <array>
 #include <cstring>
 #include <memory>
 #include <string>
 #include <vector>
+#if defined(_MSC_VER)
+#include <intrin.h>
+#endif
 #if SIMDJSON_IMPLEMENTATION_ARM64
 #include <arm_neon.h>
 #if defined(__linux__)
@@ -40,7 +55,9 @@
 #endif
 #endif
 #if SIMDJSON_IS_X86_64
+#if !defined(_MSC_VER)
 #include <cpuid.h>
+#endif
 #include <immintrin.h>
 #endif
 
@@ -50,6 +67,9 @@
 #if defined(__clang__)
 #define RERAIL_TARGET_REGION(T) _Pragma(RERAIL_STRINGIFY(clang attribute push(__attribute__((target(T))), apply_to = function)))
 #define RERAIL_UNTARGET_REGION _Pragma("clang attribute pop")
+#elif defined(_MSC_VER)
+#define RERAIL_TARGET_REGION(T)
+#define RERAIL_UNTARGET_REGION
 #else
 #define RERAIL_TARGET_REGION(T) _Pragma("GCC push_options") _Pragma(RERAIL_STRINGIFY(GCC target(T)))
 #define RERAIL_UNTARGET_REGION _Pragma("GCC pop_options")
@@ -76,17 +96,9 @@ const uint8_t* padded(std::unique_ptr<char[]>& buffer, size_t& capacity, const c
 }
 }  // namespace
 
-// The tape's buffers, as the caller owns them: `code`, `size`, `off`, `tail` and `base`, each with
-// its bytes used (`len`) and allocated (`cap`). `grow` makes each buffer hold `need[i]` bytes, keeping
-// its first `len[i]`, and sets `col` and `cap` again.
+// What a walk gives its nodes to: the caller's, `ctx` its own.
 struct rerail_v9np_sink {
-  uint8_t* col[5];
-  size_t len[5];
-  size_t cap[5];
-  // `size`, `off` and `tail`'s widths: 2 or 4.
-  uint8_t width[3];
   void* ctx;
-  void (*grow)(rerail_v9np_sink* sink, const size_t* need);
   // The kind of each slot (document, pair, string_content, escape_sequence, object, array, string,
   // number, true, false, null, comment), and the `key` and `value` fields.
   uint16_t kind[12];
@@ -99,6 +111,14 @@ struct rerail_v9np_sink {
   uint8_t code_value[36];
   // The source's SHA-256.
   uint8_t digest[32];
+  // Format 16 (decision 0434): each node is an event of three words appended to `ev` (`EV_OPEN | id << 8,
+  // start, 0`; `EV_LEAF | id << 8, start, end`; `EV_CLOSE, end, 0`, `id` the node's code), and `flush` is called
+  // with `ev_len` words when `ev_cap` are full and at the end: the caller gives them to format 16's ops. A walk
+  // never edits a node it gave.
+  uint32_t* ev;
+  uint32_t ev_len;
+  uint32_t ev_cap;
+  void (*flush)(rerail_v9np_sink* sink);
 };
 
 // --- SHA-256 ------------------------------------------------------------------------------------------
@@ -125,6 +145,12 @@ struct no_values {
   simdjson_inline void append_double(double) noexcept {}
 };
 
+// No hash: a measurement's (`rerail_simdjson_v9np_unhashed`), to read the kernel's stage 1 and walk
+// against a translation that does not hash.
+struct sha256_none {
+  simdjson_inline void block(const uint8_t*) {}
+  void words(uint32_t* out) const { std::memset(out, 0, 32); }
+};
 // Portable: FIPS 180-4's rounds, unrolled, the schedule a ring of 16 words, the eight working variables
 // renamed from round to round instead of moved.
 struct sha256_portable {
@@ -134,7 +160,13 @@ struct sha256_portable {
   simdjson_inline void block(const uint8_t* p) {
     uint32_t w[16];
     std::memcpy(w, p, sizeof(w));
-    for (int i = 0; i < 16; i++) { w[i] = __builtin_bswap32(w[i]); }
+    for (int i = 0; i < 16; i++) {
+#if defined(_MSC_VER)
+      w[i] = _byteswap_ulong(w[i]);
+#else
+      w[i] = __builtin_bswap32(w[i]);
+#endif
+    }
     uint32_t a = h[0], b = h[1], c = h[2], d = h[3], e = h[4], f = h[5], g = h[6], k = h[7];
 #define RERAIL_SCHEDULE(i)                                                                                  \
   (w[(i) & 15] += (rotr(w[((i) - 2) & 15], 17) ^ rotr(w[((i) - 2) & 15], 19) ^ (w[((i) - 2) & 15] >> 10)) + \
@@ -188,7 +220,7 @@ struct sha256_arm {
     abcd = vld1q_u32(SHA_H);
     efgh = vld1q_u32(SHA_H + 4);
   }
-  __attribute__((target(RERAIL_ARM_SHA))) simdjson_inline void block(const uint8_t* p) {
+  RERAIL_TARGET(RERAIL_ARM_SHA) simdjson_inline void block(const uint8_t* p) {
     uint32x4_t m0 = vreinterpretq_u32_u8(vrev32q_u8(vld1q_u8(p)));
     uint32x4_t m1 = vreinterpretq_u32_u8(vrev32q_u8(vld1q_u8(p + 16)));
     uint32x4_t m2 = vreinterpretq_u32_u8(vrev32q_u8(vld1q_u8(p + 32)));
@@ -245,13 +277,13 @@ bool cpu_has_sha() {
 // time (`sha256msg1`, `sha256msg2`).
 struct sha256_ni {
   __m128i abef, cdgh;
-  __attribute__((target(RERAIL_NI_SHA))) sha256_ni() {
+  RERAIL_TARGET(RERAIL_NI_SHA) sha256_ni() {
     const __m128i cdab = _mm_shuffle_epi32(_mm_loadu_si128(reinterpret_cast<const __m128i*>(SHA_H)), 0xB1);
     const __m128i efgh = _mm_shuffle_epi32(_mm_loadu_si128(reinterpret_cast<const __m128i*>(SHA_H + 4)), 0x1B);
     abef = _mm_alignr_epi8(cdab, efgh, 8);
     cdgh = _mm_blend_epi16(efgh, cdab, 0xF0);
   }
-  __attribute__((target(RERAIL_NI_SHA))) simdjson_inline void block(const uint8_t* p) {
+  RERAIL_TARGET(RERAIL_NI_SHA) simdjson_inline void block(const uint8_t* p) {
     const __m128i swap = _mm_set_epi64x(0x0c0d0e0f08090a0bULL, 0x0405060700010203ULL);
     __m128i m[4];
     for (int i = 0; i < 4; i++) { m[i] = _mm_shuffle_epi8(_mm_loadu_si128(reinterpret_cast<const __m128i*>(p + 16 * i)), swap); }
@@ -271,7 +303,7 @@ struct sha256_ni {
     abef = _mm_add_epi32(s0, abef);
     cdgh = _mm_add_epi32(s1, cdgh);
   }
-  __attribute__((target(RERAIL_NI_SHA))) void words(uint32_t* out) const {
+  RERAIL_TARGET(RERAIL_NI_SHA) void words(uint32_t* out) const {
     const __m128i feba = _mm_shuffle_epi32(abef, 0x1B);
     const __m128i dchg = _mm_shuffle_epi32(cdgh, 0xB1);
     _mm_storeu_si128(reinterpret_cast<__m128i*>(out), _mm_blend_epi16(feba, dchg, 0xF0));      // DCBA
@@ -281,8 +313,16 @@ struct sha256_ni {
 
 // Whether this CPU has SHA-NI (CPUID leaf 7, EBX bit 29).
 bool cpu_has_sha() {
+#if defined(_MSC_VER)
+  int registers[4];
+  __cpuid(registers, 0);
+  if (registers[0] < 7) { return false; }
+  __cpuidex(registers, 7, 0);
+  return (registers[1] & (1u << 29)) != 0;
+#else
   unsigned a = 0, b = 0, c = 0, d = 0;
   return __get_cpuid_count(7, 0, &a, &b, &c, &d) && (b & (1u << 29)) != 0;
+#endif
 }
 #endif
 
@@ -292,12 +332,14 @@ bool cpu_has_sha() {
 
 #if SIMDJSON_IMPLEMENTATION_ARM64
 RERAIL_TARGET_REGION(RERAIL_ARM_SHA)
+#define RERAIL_LAMBDA_TARGET RERAIL_ARM_SHA
 namespace simdjson {
 namespace arm64 {
 namespace {
 #define RERAIL_IMPLEMENTATION "arm64"
 #include "kernel.inc"
 #undef RERAIL_IMPLEMENTATION
+#undef RERAIL_LAMBDA_TARGET
 }  // namespace
 }  // namespace arm64
 }  // namespace simdjson
@@ -306,12 +348,14 @@ RERAIL_UNTARGET_REGION
 
 #if SIMDJSON_IMPLEMENTATION_ICELAKE
 RERAIL_TARGET_REGION("avx512f,avx512dq,avx512cd,avx512bw,avx512vbmi,avx512vbmi2,avx512vl,avx2,bmi,bmi2,pclmul,lzcnt,popcnt," RERAIL_NI_SHA)
+#define RERAIL_LAMBDA_TARGET "avx512f,avx512dq,avx512cd,avx512bw,avx512vbmi,avx512vbmi2,avx512vl,avx2,bmi,bmi2,pclmul,lzcnt,popcnt," RERAIL_NI_SHA
 namespace simdjson {
 namespace icelake {
 namespace {
 #define RERAIL_IMPLEMENTATION "icelake"
 #include "kernel.inc"
 #undef RERAIL_IMPLEMENTATION
+#undef RERAIL_LAMBDA_TARGET
 }  // namespace
 }  // namespace icelake
 }  // namespace simdjson
@@ -320,12 +364,14 @@ RERAIL_UNTARGET_REGION
 
 #if SIMDJSON_IMPLEMENTATION_HASWELL
 RERAIL_TARGET_REGION("avx2,bmi,bmi2,pclmul,lzcnt,popcnt," RERAIL_NI_SHA)
+#define RERAIL_LAMBDA_TARGET "avx2,bmi,bmi2,pclmul,lzcnt,popcnt," RERAIL_NI_SHA
 namespace simdjson {
 namespace haswell {
 namespace {
 #define RERAIL_IMPLEMENTATION "haswell"
 #include "kernel.inc"
 #undef RERAIL_IMPLEMENTATION
+#undef RERAIL_LAMBDA_TARGET
 }  // namespace
 }  // namespace haswell
 }  // namespace simdjson
@@ -334,12 +380,14 @@ RERAIL_UNTARGET_REGION
 
 #if SIMDJSON_IMPLEMENTATION_WESTMERE
 RERAIL_TARGET_REGION("sse4.2,pclmul,popcnt," RERAIL_NI_SHA)
+#define RERAIL_LAMBDA_TARGET "sse4.2,pclmul,popcnt," RERAIL_NI_SHA
 namespace simdjson {
 namespace westmere {
 namespace {
 #define RERAIL_IMPLEMENTATION "westmere"
 #include "kernel.inc"
 #undef RERAIL_IMPLEMENTATION
+#undef RERAIL_LAMBDA_TARGET
 }  // namespace
 }  // namespace westmere
 }  // namespace simdjson
@@ -353,14 +401,14 @@ struct Kernel {
   bool sha;
   int (*tape)(const char*, size_t, rerail_v9np_sink*);
   int (*tape_jsonc)(const char*, size_t, rerail_v9np_sink*);
+  int (*tape_unhashed)(const char*, size_t, rerail_v9np_sink*);
   int64_t (*stage1)(const char*, size_t, int);
   void (*release_above)(size_t);
-  uint64_t (*rewalks)();
 };
 constexpr uint32_t KERNELS = 8;
 
 #define RERAIL_KERNEL(ns, H, with_sha) \
-  Kernel { #ns, with_sha, &simdjson::ns::rerail_v9np::tape<H, false>, &simdjson::ns::rerail_v9np::tape<H, true>, &simdjson::ns::rerail_v9np::stage1_only<H>, &simdjson::ns::rerail_v9np::release_above, &simdjson::ns::rerail_v9np::walked_again }
+  Kernel { #ns, with_sha, &simdjson::ns::rerail_v9np::tape<H, false>, &simdjson::ns::rerail_v9np::tape<H, true>, &simdjson::ns::rerail_v9np::tape<sha256_none, false>, &simdjson::ns::rerail_v9np::stage1_only<H>, &simdjson::ns::rerail_v9np::release_above }
 const Kernel* kernel(uint32_t k) {
   static const Kernel table[KERNELS] = {
 #if SIMDJSON_IMPLEMENTATION_ARM64
@@ -424,23 +472,26 @@ int rerail_simdjson_structurals(const char* src, size_t len, const uint32_t** in
 // Whether kernel `k` is in this build and runs on this CPU.
 int rerail_simdjson_kernel_runs(uint32_t k) { return runs(k) ? 1 : 0; }
 
-// 0 and the tape and the source's digest written to `sink` by kernel `k`, simdjson's error code, or -1
+// 0 and the tape's events and the source's digest given to `sink` by kernel `k`, simdjson's error code, or -1
 // where the kernel does not run here.
 int rerail_simdjson_v9np(uint32_t k, const char* src, size_t len, rerail_v9np_sink* sink) {
   if (!runs(k) || len >= 0xffffffffu / 2) { return -1; }
   return kernel(k)->tape(src, len, sink);
 }
 
-// As `rerail_simdjson_v9np`, the source read as JSONC: its comments blanked for stage 1 and written to
-// the tape where tree-sitter-json places them, a trailing comma passed over. For a file the strict read
-// refused.
+// As `rerail_simdjson_v9np`, the source read as JSONC: its comments (without NUL bytes) blanked for
+// stage 1 and written to the tape where tree-sitter-json places them, a trailing comma passed over.
+// For a file the strict read refused.
 int rerail_simdjson_v9np_jsonc(uint32_t k, const char* src, size_t len, rerail_v9np_sink* sink) {
   if (!runs(k) || len >= 0xffffffffu / 2) { return -1; }
   return kernel(k)->tape_jsonc(src, len, sink);
 }
 
-// Kernel `k`'s walks made again at other widths, on this thread.
-uint64_t rerail_simdjson_v9np_rewalks(uint32_t k) { return runs(k) ? kernel(k)->rewalks() : 0; }
+// As `rerail_simdjson_v9np`, the source not hashed (the digest zeros): a measurement's.
+int rerail_simdjson_v9np_unhashed(uint32_t k, const char* src, size_t len, rerail_v9np_sink* sink) {
+  if (!runs(k) || len >= 0xffffffffu / 2) { return -1; }
+  return kernel(k)->tape_unhashed(src, len, sink);
+}
 
 // Stage 1 alone (a measurement's), kernel `k`'s implementation's or, `hashed`, ours with the digest:
 // the structural index's length, or simdjson's error code negated; -1 where the kernel does not run.

@@ -1,4 +1,5 @@
 .policy "ruff-fbt001-boolean-type-hint-positional-argument" revision 3
+.engine "0.3.0"
 .description "Make Python function parameters annotated as bool keyword-only; a bare True or False passed by position hides what it switches."
 .language python
 .mode steer
@@ -62,7 +63,7 @@ bool_hint(t) :- hint_arg(t, h, 0, x), typing_head(h, "Union"), !hint_arg(t, _, 1
 slice_tuple(x) :- unparen(x, m), kind(m, "tuple").
 slice_tuple(x) :- unparen(x, m), kind(m, "type"), child(m, y, 0), slice_tuple(y).
 .decl trailing_comma(t: node)  // t's subscript ends `,]`: its slice is a tuple
-trailing_comma(t) :- hint_bare(t, m), text(m, s), match("[\\s\\S]*,\\s*\\]", s).
+trailing_comma(t) :- hint_bare(t, m), match("[\\s\\S]*,\\s*\\]", m).
 bool_hint(t) :- hint_arg(t, h, 0, x), typing_head(h, "Optional"), !hint_arg(t, _, 1, _), bool_hint(x).
 .decl typing_head(h: node, x: symbol)
 typing_head(h, x) :- ruff_qual(h, q), (split_dot(q, "typing", x) ; split_dot(q, "typing_extensions", x)), docof(h, d),

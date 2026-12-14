@@ -80,7 +80,9 @@ Read [references/suggesting-rules.md](references/suggesting-rules.md) first, and
    themselves correcting, and add nothing.
 4. **Write and test each one**, as [Write](#write) steps 1 to 5, without the read-back: pin down what it means, choose the kind,
    write the cases, test, get it reviewed. Only code rules: leave out a candidate that would be a conversation rule, and name
-   it under Left out. A candidate that fails a gate, or does not pass after about five rounds, is left out too.
+   it under Left out. A candidate that fails a gate, or does not pass after about five rounds, is left out too. Write
+   step 4's question about a convention being adopted is Write's alone: a candidate most of the repo breaks is no
+   convention it keeps, so leave it out.
 5. **Confirm, then write the ones that pass into `.rerail/rules/`, in the mode each draft sets.**
    - First leave out a candidate that does the same as an existing rule in `.rerail/rules/` or `rules export`, and say so
      under Left out.
@@ -114,7 +116,8 @@ Read [references/suggesting-rules.md](references/suggesting-rules.md) first, and
    Left out: <candidate>: <why, in one line>
 
    Commit the files in .rerail/rules/ on this branch, like any other change, to share them with everyone using Rerail in
-   this repo. To change a rule, edit its file; to remove one, delete its file. You can also change a rule's mode or turn
+   this repo (if you are working in a linked worktree, uncommitted rules stay in this worktree until merged into a main
+   checkout). To change a rule, edit its file; to remove one, delete its file. You can also change a rule's mode or turn
    it off on its page in the dashboard (Custom rules; `rerail manage` opens it). Want one changed, or to see one's rule
    file? Say which.
    ```
@@ -139,6 +142,12 @@ Read [references/suggesting-rules.md](references/suggesting-rules.md) first, and
    names"), say "I can't check this reliably", offer a narrower version that can be checked, and add nothing. Check
    existing files in `.rerail/rules/` and `rerail rules export --output <tmp>/rules.json` for a rule that already does
    this; offer to change that one instead.
+   - **A convention being adopted.** Wanting a rule before the code follows it ("use Pydantic instead of dataclasses" in
+     a repo of dataclasses) is a normal reason for one: never ask the person to argue for it. Words like "from now on" or
+     "we're moving to" say it is being adopted. Otherwise step 4's repo pass shows whether the code mostly does the
+     opposite, and you ask there, once.
+   - **What following it needs.** Look for what the repo lacks to follow the rule, such as a dependency (`pydantic` not
+     in `pyproject.toml`). Name it instead of treating it as a reason against the rule (step 2 says where).
 2. **Choose the kind.** A code rule checks files, and is written in `.rerail`; read
    [references/code-rules.md](references/code-rules.md). Write it in JSON only for what `.rerail` cannot do yet
    ([When to write JSON](references/code-rules.md#when-to-write-json)), and say why in the read-back. A conversation rule
@@ -147,7 +156,9 @@ Read [references/suggesting-rules.md](references/suggesting-rules.md) first, and
    code rules only. Write one only when the person asks for a rule over a command, and only while `rerail rules test`
    accepts the draft: when it answers that conversation rules are experimental and off, tell the person in one line and
    offer a code rule if one would do.
-   - Give it the id `local:<short-kebab-name>` and revision 1 (`.policy "local:<short-kebab-name>" revision 1`). Check
+   - Give it the id `local:<short-kebab-name>` and revision 1 (`.policy "local:<short-kebab-name>" revision 1`), followed
+     by `.engine "0.3.0"`, and write it in 0.3.0's language: never copy a construct from an older rule that
+     [Rules written before 0.3.0](references/code-rules.md#rules-written-before-030) lists as removed. Check
      the id is free: not in `.rerail/rules/`, not in `rules export`, and `rerail rules show <id>` finds no rule.
    - Write its `.description` in the person's own words, as they wrote or said it, cut down to the rule itself: the
      dashboard lists the rule by it, and `rules add` refuses a rule without one. With no words of theirs (a rule from
@@ -165,6 +176,17 @@ Read [references/suggesting-rules.md](references/suggesting-rules.md) first, and
      `strings`, `suppressions`, `templates`, `testing`, `transactions`, `types`, `validation`.
      Write them as `.tags "logging", "error-handling"` (a JSON rule: `"tags": [...]`). `rerail rules test` refuses any
      other word, and Rerail leaves out a rule in `.rerail/rules/` that names one; where none fits, give none.
+   - **For a convention being adopted,** set it to Log, and say why in one line above the card: set to Steer over the
+     existing code, it tells an agent that changes a line holding the old form to rewrite it, which can turn a small
+     edit into a migration, and Log shows where it would fire before anyone is told. Where new code goes in folders of
+     its own, offer Steer with a scope that leaves the existing code's folders out instead.
+     That reason holds for the default audit scope, `ai-output`, which reports only the lines an edit adds or changes.
+     `rerail settings --session "$RERAIL_SESSION_ID" --json` gives this checkout's `settings.scope`: under
+     `touched-files`, a Steer rule tells an agent about every old-form place in any file it edits, so offer Steer only
+     with a scope that leaves the existing code out.
+   - **When following it needs something the repo lacks** (step 1), write the message so it is true before and after
+     that lands: "Use a Pydantic model. If `pydantic` is not a dependency yet, add it to `pyproject.toml`." Put one line
+     above the card: `Needs: pydantic is not in pyproject.toml; I'll need to add it the first time this steers.`
 3. **Write the tests before the rule.** A code rule's cases are its `.test` blocks
    ([Tests](references/code-rules.md#tests)); a JSON rule's are its `cases`. You need at least two places the rule must
    report and at least two it must let through.
@@ -192,21 +214,35 @@ Read [references/suggesting-rules.md](references/suggesting-rules.md) first, and
    - `refusal`, when the report has one, is why `rules add` would refuse the draft as it is. Fix the draft and test it
      again before the card. `repository.notNarrowed`, when there, means the count may not be what the rule would catch:
      say so on the card.
+   - **`valid: null`** (with `ok: false`): the draft was not checked, so it is neither invalid nor passing. `error` says
+     why: the engine is unavailable, or a feature the draft needs is experimental and off. Do not change the draft for
+     it, and never set an experimental variable yourself. Tell the person the reason in one line; a draft that was never
+     checked does not reach the card. An engine that stays unavailable is for `/rerail-bug-report`.
+   - An `error` that names a relation, a column type or a directive 0.3.0 removed: change it as
+     [Rules written before 0.3.0](references/code-rules.md#rules-written-before-030) says. Where `rerail packs list`
+     lists the `rerail` pack, a steer from one of its `rr-*` rules about a rule file is the same check: fix what it names
+     and test again.
    - **`repository.notCompleted`**: the run stopped past its deadline or memory budget, or failed, and says why. It lists
      no match and is never a pass. Past a budget, the rule costs too much: make it cheaper
      ([Cost](references/rule-quality.md#cost)) and test again.
    - `repository.unchecked` is what the rule could not check: per file for a JSON draft (`unchecked.files`), for the
      whole rule for a `.rerail` one (`unchecked.unattributed`). `repository.leftOut` counts files and folders the repo pass did not read: hidden, secret-named, or ignored
      by Git. Its matches say nothing about those. `repository.binary` counts files in scope it skipped as binary.
-   - A rule that matches hundreds of places fights the repo's convention.
+   - Matches in more than about 25 files mean the code mostly does the opposite
+     ([Repo agreement](references/rule-quality.md#gates)). Unless the person already said they are adopting this
+     convention (step 1), show 2 or 3 of them and ask once: `Most of this repo does the opposite today (<N> places, such
+     as <path:line>). Is this a convention you're adopting?` Yes: the matches are code that has not changed yet, not a
+     reason against the rule; set its mode or scope now, as step 2 says for a convention being adopted, and go on. No: the repo's convention says
+     otherwise, so narrow the rule or drop it.
    - The message passes the harmful-steering check.
    - An architecture rule passes [Proving it against history](references/architecture-rules.md#check-it-against-history):
      it reports the first draft the maintainers sent back, and nothing in the merge or in recent merged work.
 
    After about five rounds without passing, stop and tell the person what does not work.
 5. **Get it reviewed.** If you can start a fresh subagent, give it the draft, the test report and
-   [references/rule-quality.md](references/rule-quality.md), and ask it to find a way the rule misfires or misleads. Fix what it
-   finds, then test again. If you cannot, make a separate pass yourself: go through every question under
+   [references/rule-quality.md](references/rule-quality.md), and ask it to find a way the rule misfires or misleads. Tell
+   it when the person is adopting the convention, so it does not read the repo's matches as a convention the rule
+   fights. Fix what it finds, then test again. If you cannot, make a separate pass yourself: go through every question under
    [Harmful steering](references/rule-quality.md#harmful-steering) against the draft, try to write one case that breaks it, and
    put `Reviewed: by me only` above the card.
 6. **Read it back, in exactly this form, and ask once:**
@@ -243,7 +279,10 @@ Read [references/suggesting-rules.md](references/suggesting-rules.md) first, and
      "Matches nothing in this repo today: the code already follows it". Where `repository.folders` is not `[""]`, the
      count covers only those folders, so name them in place of "in this repo": "Would have caught 2 places under src/,
      web/ (…)". A rule across files says what is missing, as the whole row: "3 modules in src/cli have no test in
-     test/cli (src/cli/deploy-cli.ts:1, …)". A run
+     test/cli (src/cli/deploy-cli.ts:1, …)". For a convention being adopted, the row reads "Would have caught 312
+     existing places; they stay as they are until someone edits them." (under the folders, as above, where they
+     narrow it): a Log rule tells no one, and with the default `ai-output` audit scope a Steer rule tells an agent only
+     about lines it adds or changes (step 2). A run
      that did not complete makes the row `Not sure: its run over this repo did not complete`, and the rule Log. A command
      rule gets no repo pass, so its Tested row gives the cases: "Caught 4 of 4 cases, let 5 of 5 through". That alone is
      no reason for `Not sure`.
@@ -287,7 +326,9 @@ Read [references/suggesting-rules.md](references/suggesting-rules.md) first, and
 A rule the person wrote by hand into `.rerail/rules/` can be checked as it is: `rerail rules test
 .rerail/rules/<name>.rerail --json` runs its tests and the repo pass, and `rerail rules test .rerail/rules/<name>.json
 --json` validates a JSON one and runs the repo pass, with no cases. To prove or tune a JSON one, build a draft with cases
-around it.
+around it. A `.rerail` one written before 0.3.0, which `rules test` refuses or `rerail packs list` leaves out, is
+brought up to 0.3.0 as [Rules written before 0.3.0](references/code-rules.md#rules-written-before-030) says, then read
+back and written over its file as [Tune](#tune) does.
 
 ## Tune
 

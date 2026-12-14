@@ -1,28 +1,35 @@
 name: Docs site
 
-# Publishes docs/ to GitHub Pages (https://neralabs.github.io/rerail/) after every push to main that changes it, so
-# every doc reads in a browser, the DSL reference above all, which GitHub's file view shows as source.
-# scripts/build/docs-site.mjs renders each Markdown doc to a page, copies the HTML and images as they are, and fails on a
-# relative link to a file that does not exist. For agents it also writes each page's Markdown twin, llms.txt,
-# llms-full.txt and the code rule's JSON Schema, generated from src/engine/code-rule/. The repository's Pages source
-# must be set to GitHub Actions (Settings, Pages); until it is, configure-pages fails the build job. Run it by hand to
-# publish again without a change.
+# Publishes docs/ to GitHub Pages (https://neralabs.github.io/rerail/) as released: the site is built from the tag of the
+# version npm's `latest` points at, so a doc reaches the site when its version is promoted (release.yml's promote job),
+# never from main before then. Each Release run that ends builds the site again, so a promotion or a put-back publishes
+# that version's docs, and a run that moved nothing builds the same site. Every doc reads in a browser, the DSL reference
+# above all, which GitHub's file view shows as source. scripts/build/docs-site.mjs (the tag's) renders each Markdown doc
+# to a page, copies the HTML and images as they are, and fails on a relative link to a file that does not exist. For
+# agents it also writes each page's Markdown twin, llms.txt, llms-full.txt and the code rule's JSON Schema, generated
+# from src/engine/code-rule/. The repository's Pages source must be set to GitHub Actions (Settings, Pages); until it
+# is, configure-pages fails the build job. Run it by hand to publish again without a change.
 #
-# The build checks out the whole tree: the link check reads the files docs/ links to outside it, and the schema is
+# It also serves the journey review (journeys/review/README.md) of main's latest nightly run (journeys-nightly.yml) at
+# https://neralabs.github.io/rerail/journeys/, so the team can read it without downloading an artifact. Each nightly run
+# on main that ends builds the site again: the released docs, unchanged, and the newest review. Nothing links to the
+# review, its pages ask search engines not to index them, and it is as public as the rest of the site. A Pages
+# deployment replaces the whole site, so every build adds the newest review there is. Its artifact is kept 30 days; a
+# build that finds none publishes the site without it.
+#
+# The build checks out the tag's whole tree: the link check reads the files docs/ links to outside it, and the schema is
 # generated from the code-rule sources. `npm ci` runs no lifecycle scripts, since the build needs no native code.
 
 on:
-  push:
-    branches:
-      - main
-    paths:
-      - "docs/**"
-      - "scripts/build/docs-site.mjs"
-      - "src/engine/code-rule/**"
-      - "ui/tokens.generated.css"
-      - ".github/workflows/docs-site.yml"
-      - "package.json"
-      - "package-lock.json"
+  # Release: a promotion or a put-back moves `latest`, so the released docs change. Its runs are on tags as well as main,
+  # so there is no branch filter here; the build job's condition leaves out a nightly run on another branch.
+  # Nightly release journeys: a new journey review.
+  workflow_run:
+    workflows:
+      - Release
+      - Nightly release journeys
+    types:
+      - completed
   workflow_dispatch:
 
 permissions:
@@ -35,16 +42,35 @@ concurrency:
 jobs:
   build:
     name: Build the site
-    if: github.repository == 'neralabs/rerail'
+    if: >-
+      github.repository == 'neralabs/rerail' &&
+      (github.event_name != 'workflow_run' || github.event.workflow_run.name == 'Release' || github.event.workflow_run.head_branch == 'main')
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       contents: read
       pages: read
+      # Lists main's nightly runs and downloads the latest one's journey review.
+      actions: read
     steps:
-      - name: Checkout repository
+      # Read from npm whichever event started the build, never from the event, so every build publishes the same docs
+      # until `latest` moves.
+      - name: Find the released version
+        id: released
+        run: |
+          set -euo pipefail
+          version="$(npm view @neralabs/rerail dist-tags.latest)"
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::npm's latest for @neralabs/rerail is '$version', not a plain version."
+            exit 1
+          fi
+          echo "tag=v$version" >> "$GITHUB_OUTPUT"
+          echo "Docs of $version (tag v$version)." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Checkout the released version
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: refs/tags/${{ steps.released.outputs.tag }}
           fetch-depth: 1
           persist-credentials: false
 
@@ -60,6 +86,48 @@ jobs:
 
       - name: Build the site
         run: npm run build:docs-site
+
+      # The newest of main's last ten nightly runs that has a journey review: one cancelled before its summary has none.
+      # The review is found the same way whichever event started the build, never from the event's own run. Only this
+      # repository's own scheduled or dispatched runs count: a fork's pull request can run its copy of the workflow on a
+      # branch it names main, and its artifact must never reach the site. Each event is listed apart, filtered by the API,
+      # so however many such runs there are, they never push this repository's runs out of the list. A listing or download that fails for any other
+      # reason than a run without the review fails the step, so the site already deployed stays as it is.
+      - name: Add the journey review
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          review="$RUNNER_TEMP/journeys-review"
+          runs=""
+          for event in schedule workflow_dispatch; do
+            runs+="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/journeys-nightly.yml/runs?branch=main&status=completed&event=$event&per_page=10" \
+              --jq ".workflow_runs[] | select(.head_repository.full_name == \"$GITHUB_REPOSITORY\") | \"\(.created_at) \(.id)\"")"$'\n'
+          done
+          ids="$(printf '%s' "$runs" | sort -r | awk 'NF && n++ < 10 { print $2 }')"
+          for id in $ids; do
+            if error="$(gh run download "$id" --repo "$GITHUB_REPOSITORY" --name journeys-review --dir "$review" 2>&1)"; then
+              if [ -f "$review/index.html" ]; then
+                mkdir -p dist-docs-site/journeys
+                cp -R "$review"/. dist-docs-site/journeys/
+                # Pages built before render.ts wrote the tag get it here; a page left without it fails the build.
+                for page in dist-docs-site/journeys/*.html; do
+                  grep -q 'name="robots"' "$page" || sed -i 's|<head>|<head><meta name="robots" content="noindex">|' "$page"
+                  grep -q '<meta name="robots" content="noindex">' "$page" || { echo "::error::$page has no noindex tag."; exit 1; }
+                done
+                echo "Journey review of run $id: https://github.com/$GITHUB_REPOSITORY/actions/runs/$id" >> "$GITHUB_STEP_SUMMARY"
+                exit 0
+              fi
+            else
+              case "$error" in
+                # gh's two answers for a run without the artifact: one with no artifacts at all, one with others.
+                *"no valid artifacts"* | *"no artifact matches"*) ;;
+                *) echo "::error::The journey review of run $id could not be downloaded: ${error//$'\n'/ }"; exit 1 ;;
+              esac
+            fi
+            rm -rf "$review"
+          done
+          echo "::warning::No journey review in main's last ten nightly runs; the site is published without /journeys/."
 
       - name: Configure Pages
         uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0

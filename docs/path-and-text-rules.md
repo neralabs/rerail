@@ -22,8 +22,8 @@ rule made only of `ast` queries reads only its language's files, however wide it
 <details>
 <summary>Which files count as text</summary>
 
-- source files of the languages Rerail parses: Python, TypeScript, JavaScript, PHP, Blade, Rust, SQL, Vue, Java, C,
-  C++, C#, Go, HTML, CSS, Markdown, JSON;
+- source files of the languages Rerail parses: Python, TypeScript, JavaScript, PHP, Blade, Rust, SQL, Vue, Java, Kotlin,
+  Scala, Swift, C, C++, C#, Go, HTML, CSS, Markdown, JSON;
 - files read as text by suffix or name: `.yaml`, `.yml`, `.toml`, `.mdx`, `.rst`, `.txt`, `.sh`, `.bash`, `.zsh`,
   `.scss`, `.gitignore`, `.npmignore`;
 - any other file without a NUL byte, such as `Justfile`, `LICENSE`, `NOTICE`, `.gitattributes` or `Cargo.lock`, unless
@@ -36,8 +36,8 @@ rule made only of `ast` queries reads only its language's files, however wide it
 
 - **Binary files**, with a NUL byte. `rerail rules test` counts those in a rule's scope, so you can see what it passed
   over.
-- **Skipped folders**: `.git`, `node_modules`, `dist`, `build`, `target`, `vendor` and the rest in the
-  [reference](code-rule-dsl-reference.html#files-read).
+- **Skipped folders**: `.git`, `node_modules`, `dist`, `build`, `target`, `vendor`, `coverage` and the rest in the
+  [reference](code-rule-dsl-reference.html#files-read) at any depth, even when Git does not ignore them.
 - **Files Git ignores**, while the repository follows `.gitignore`.
 - **Other files named like secrets**: `.env`, `.npmrc`, `id_rsa`, `*.pem`, `*.key`, `*.tfstate`, anything under
   `.ssh/` or `.aws/`, and the rest of `SENSITIVE_FILE_NAMES` in `src/engine/path-boundary.ts`. No rule sees their text

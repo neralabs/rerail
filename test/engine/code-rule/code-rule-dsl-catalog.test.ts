@@ -1226,7 +1226,7 @@ describe("code rule schema and engine agree on unsupported fields", () => {
     ["a null default of an option that is not nullable", clauses(optionsClause({ s: { type: "string", default: null } }), tsQuery("q", { kind: "number" })), /null is not allowed/],
     ["an array item of another type", clauses(optionsClause({ s: { type: "array", items: "integer", default: [1.5] } }), tsQuery("q", { kind: "number" })), /is not an allowed item of the option/],
     ["an option without a default", clauses(optionsClause({ s: { type: "string" } }), tsQuery("q", { kind: "number" })), /default/],
-    ["an option name with a digit first", clauses(optionsClause({ "1s": { type: "string", default: "a" } }), tsQuery("q", { kind: "number" })), /starts with a letter or _/],
+    ["an option name with a digit first", clauses(optionsClause({ "1s": { type: "string", default: "a" } }), tsQuery("q", { kind: "number" })), /starts with a letter or `_`/],
     ["a config for an undeclared option", clauses(optionsClause({ s: { type: "string", default: "a" } }, { t: "a" }), tsQuery("q", { kind: "number" })), /`t` is not an option this document declares/],
     ["a config of another type", clauses(optionsClause({ s: { type: "string", default: "a" } }, { s: true }), tsQuery("q", { kind: "number" })), /is not a value of the option's type/],
     ["an option declared twice", clauses({ id: "a", define: { options: { s: { type: "string", default: "a" } } } }, { id: "b", define: { options: { s: { type: "string", default: "a" } } } }, tsQuery("q", { kind: "number" })), /already declared by another define/],
@@ -1723,9 +1723,15 @@ describe("code rule schema and engine agree on unsupported fields", () => {
   });
 
   it("pins parse's grammars and kinds to the engine's", () => {
-    const literal = (file: string) => readFileSync(new URL(`../../../native/src/code_rule_dsl/literal/${file}`, import.meta.url), "utf8");
+    // The literal grammars' files, in whichever engine crates keep them (each crate's sources are in its own src/).
+    const crates = new URL("../../../native/crates/", import.meta.url);
+    const where = new Map(readdirSync(crates).flatMap(crate => {
+      const dir = new URL(`${crate}/src/code_rule_dsl/literal/`, crates);
+      return existsSync(dir) ? readdirSync(dir).filter(file => file.endsWith(".rs")).map(file => [file, new URL(file, dir)] as const) : [];
+    }));
+    const literal = (file: string) => readFileSync(where.get(file)!, "utf8");
     // Each grammar names itself (`LiteralGrammar::name`) in its own file; `testChars` is the tests' grammar.
-    const files = readdirSync(new URL("../../../native/src/code_rule_dsl/literal/", import.meta.url)).filter(file => file.endsWith(".rs"));
+    const files = [...where.keys()];
     const grammars = files.flatMap(file => [...literal(file).matchAll(/fn name\(&self\) -> &'static str \{\s+"(\w+)"/g)].map(match => match[1])).filter(name => name !== "testChars");
     expect(grammars.sort()).toEqual([...CODE_RULE_PARSE_GRAMMARS].sort());
     const kinds = (file: string) => [...(literal(file).split("KINDS: &[&str] = &[")[1]!.split("];")[0]!.matchAll(/"(\w+)"/g))].map(match => match[1]);
@@ -1741,7 +1747,7 @@ describe("code rule schema and engine agree on unsupported fields", () => {
     const table = JSON.parse(readFileSync(new URL("../../../native/src/code_rule_dsl/scope/data/es_globals.generated.json", import.meta.url), "utf8")) as { latest: number; versions: Record<string, unknown> };
     expect(table.latest).toBe(CODE_RULE_LATEST_ECMA_VERSION);
     expect(Object.keys(table.versions)).toContain(String(CODE_RULE_LATEST_ECMA_VERSION));
-    const python = JSON.parse(readFileSync(new URL("../../../native/src/code_rule_dsl/scope/data/python_builtins.generated.json", import.meta.url), "utf8")) as { versions: Record<string, unknown> };
+    const python = JSON.parse(readFileSync(new URL("../../../native/crates/adapters/src/code_rule_dsl/scope/data/python_builtins.generated.json", import.meta.url), "utf8")) as { versions: Record<string, unknown> };
     expect(Object.keys(python.versions)).toEqual([...CODE_RULE_PYTHON_VERSIONS]);
   });
 

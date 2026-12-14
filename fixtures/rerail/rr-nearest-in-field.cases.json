@@ -1,0 +1,14 @@
+{
+  "caught": [
+    {
+      "path": "packs/example/rules/nif.rerail",
+      "content": ".decl in_body(n: node, f: node)\nin_body(n, f) :- kind(n, \"return_statement\"), nearest(n, f, fn_k), field(f, \"body\", b), within(n, b).\n"
+    }
+  ],
+  "passed": [
+    {
+      "path": "packs/example/rules/nif-ok.rerail",
+      "content": ".decl in_body(n: node, f: node)\nin_body(n, f) :- kind(n, \"return_statement\"), nearest_in_field(n, f, fn_k, \"body\").\n"
+    }
+  ]
+}

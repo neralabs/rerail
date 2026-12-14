@@ -27,16 +27,16 @@ unsigned_sig("UNSIGNED"). unsigned_sig("NEEDS_SIGNING"). unsigned_sig("").
 // sorted by codepoint, which is how `join … by e` orders symbols; @json_str escapes as json.dumps does
 // (ensure_ascii: non-ASCII as \uXXXX).
 // allow_entry("file_length", "impl/a.py:2400"): one entry of list "file_length", exactly as signed.
-.decl allow_entry(list: symbol, e: symbol) extensible
+.decl allow_entry(list: symbol, e: symbol) staged extensible
 // allow_sig("file_length", "lint_file_length", "6U8R…"): the list's linter name and its base64 signature.
-.decl allow_sig(list: symbol, linter: symbol, sig: symbol) extensible
+.decl allow_sig(list: symbol, linter: symbol, sig: symbol) staged extensible
 
-.decl allow_message(list: symbol, msg: symbol)
+.decl allow_message(list: symbol, msg: symbol) staged
 allow_message(l, msg) :- allow_sig(l, linter, _),
     body = join q by e sep "," : { allow_entry(l, e), q = @json_str(e) },
     msg = cat("{\"allowlist\":[", body, "],\"linter\":", @json_str(linter), ",\"version\":1}").
 
-.decl allow_status(list: symbol, status: symbol)
+.decl allow_status(list: symbol, status: symbol) staged
 allow_status(l, "unsigned") :- allow_sig(l, _, s), unsigned_sig(s).
 allow_status(l, v) :- allow_sig(l, _, s), !unsigned_sig(s), allow_message(l, m),
     ok = count : { nera_key(k), @ed25519_ok(k, m, s) = 1 },
@@ -65,12 +65,14 @@ multi_status(l, v) :- multi_sig(l, linter, s), !unsigned_sig(s),
 // ratchet.py _compute_signature_message. The file is .ratchet-baselines/<name>.json:
 // {"counts": {…}, "_metadata": {"signature": "…", …}}; only counts and the name are signed.
 // ratchet_count("lint_noqa_sec_ratchet", "noqa_sec_annotations", 0): one baseline count.
-.decl ratchet_count(name: symbol, k: symbol, n: number) extensible
+// A baseline is the run's file, no document's: its counts, signature and status are the cross part's (decision 0729
+// rule 3), as the ratchet's findings over them are.
+.decl ratchet_count(name: symbol, k: symbol, n: number) cross_file extensible
 // ratchet_sig(name, sig): the baseline's _metadata.signature. A baseline without one has sig "UNSIGNED" (the
 // script's default), so the check gives that row itself when the key is absent.
-.decl ratchet_sig(name: symbol, sig: symbol) extensible
+.decl ratchet_sig(name: symbol, sig: symbol) cross_file extensible
 
-.decl ratchet_status(name: symbol, status: symbol)
+.decl ratchet_status(name: symbol, status: symbol) cross_file
 ratchet_status(r, "unsigned") :- ratchet_sig(r, s), unsigned_sig(s).
 ratchet_status(r, v) :- ratchet_sig(r, s), !unsigned_sig(s),
     body = join q by k sep "," : { ratchet_count(r, k, n), q = cat(@json_str(k), ":", to_string(n)) },

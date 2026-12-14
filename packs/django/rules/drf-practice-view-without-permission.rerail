@@ -1,4 +1,5 @@
 .policy "drf-practice-view-without-permission" revision 1
+.engine "0.3.0"
 .description "Give every DRF view its permission classes when the project's settings leave the default permission open to everyone."
 .language python
 .mode steer
@@ -43,7 +44,7 @@ ViewWithoutPermission(n, x, why) :- vwp_open(why), vwp_fn(f), field(f, "name", n
 
 // vwp_open(why): the run holds the project's settings (some non-test file assigns REST_FRAMEWORK) and they leave
 // every view without its own permission classes open: no DEFAULT_PERMISSION_CLASSES anywhere, or only AllowAny.
-.decl vwp_open(why: symbol)
+.decl vwp_open(why: symbol) cross_file staged
 vwp_open("the project sets no default permission") :-
     drf_settings_known(), !drf_perm_default_set(), !vwp_closed().
 vwp_open("the project's default permission is AllowAny") :- drf_settings_known(), drf_perm_default_set(),
@@ -52,15 +53,15 @@ vwp_open("the project's default permission is AllowAny") :- drf_settings_known()
 // is built from something other than a dict literal or dict(...) call, or a dict literal splices another dict
 // (`{**BASE, ...}`), so a default may hide there. What a settings file's syntax says is vwp_closed_here, stated in
 // that file; the classes its strings name may come from another module's constant (drf_setting_class).
-.decl vwp_closed()
+.decl vwp_closed() cross_file
 vwp_closed() :- drf_setting_class("DEFAULT_PERMISSION_CLASSES", q), q != "rest_framework.permissions.AllowAny".
-vwp_closed() :- vwp_closed_here().
-.decl vwp_closed_here()
-vwp_closed_here() :- drf_setting("DEFAULT_PERMISSION_CLASSES", v), unparen(v, u), !vwp_readable(u).
-vwp_closed_here() :- drf_setting("DEFAULT_PERMISSION_CLASSES", v), unparen(v, u), kind(u, k), drf_seq(k),
-    child(u, e, _), !kind(e, "comment"), unparen(e, eu), !vwp_name(eu).
-vwp_closed_here() :- drf_settings_asg(_, v), !kind(v, "dictionary"), !vwp_dict_call(v).
-vwp_closed_here() :- drf_settings_dict(m), child(m, s, _), kind(s, "dictionary_splat").
+vwp_closed() :- vwp_closed_here(_).
+.decl vwp_closed_here(d: doc)
+vwp_closed_here(d) :- drf_setting("DEFAULT_PERMISSION_CLASSES", v), unparen(v, u), !vwp_readable(u), docof(v, d).
+vwp_closed_here(d) :- drf_setting("DEFAULT_PERMISSION_CLASSES", v), unparen(v, u), kind(u, k), drf_seq(k),
+    child(u, e, _), !kind(e, "comment"), unparen(e, eu), !vwp_name(eu), docof(v, d).
+vwp_closed_here(d) :- drf_settings_asg(a, v), !kind(v, "dictionary"), !vwp_dict_call(v), docof(a, d).
+vwp_closed_here(d) :- drf_settings_dict(m), child(m, s, _), kind(s, "dictionary_splat"), docof(m, d).
 .decl vwp_dict_call(v: node)
 vwp_dict_call(v) :- kind(v, "call"), field(v, "function", f), sym_of(f, "builtins.dict").
 // vwp_readable(u) / vwp_name(e): a value naming classes the rule reads: a dotted string or a class reference, alone
@@ -76,36 +77,40 @@ vwp_name(e) :- kind(e, "attribute").
 // vwp_view(q): a concrete DRF view outside test code that sets no permissions, is not public by its empty
 // authentication_classes, has no base outside the run that is not DRF's own, and is not a viewset whose only
 // handlers are `@action(permission_classes=[...])`s. By symbol: its bases, members and subclasses in any module.
-.decl vwp_view(q: symbol)
+.decl vwp_view(q: symbol) cross_file staged
 vwp_view(q) :- drf_view_q(q), !drf_view_sets_perms_q(q), !drf_has_sub(q), split_dot(q, _, x), !prefix("Base", x),
     !prefix("Abstract", x), !vwp_no_auth(q), !vwp_foreign(q), !vwp_actions_only(q), !drf_qtest(q).
 // vwp_no_auth(q): view q's (inherited) authentication_classes is an empty list or tuple (vwp_empty, in its file).
-.decl vwp_no_auth(q: symbol)
+.decl vwp_no_auth(q: symbol) cross_file
 vwp_no_auth(q) :- drf_attr_q(q, "authentication_classes", h), vwp_empty(h).
-.decl vwp_empty(h: symbol)
-vwp_empty(h) :- drf_hv(h, v), unparen(v, u), kind(u, k), drf_seq(k), !vwp_has_elem(u).
+.decl vwp_empty_at(d: doc, h: symbol)
+vwp_empty_at(d, h) :- drf_hv(h, v), unparen(v, u), kind(u, k), drf_seq(k), !vwp_has_elem(u), docof(v, d).
+.decl vwp_empty(h: symbol) no_inline cross_file
+vwp_empty(h) :- vwp_empty_at(_, h).
 .decl vwp_has_elem(u: node)
 vwp_has_elem(u) :- child(u, e, _), !kind(e, "comment").
 // vwp_actions_only(q): every handler view q has (its own or a run base's) is an `@action` naming its own permission
 // classes, and q's DRF bases bring no handler of their own: only the guarded actions are routed (addons-server's
 // AddonReviewerViewSet).
-.decl vwp_actions_only(q: symbol)
+.decl vwp_actions_only(q: symbol) cross_file
 vwp_actions_only(q) :- drf_handler_q(q, fq, _), vwp_guarded(fq), !vwp_open_handler(q), !vwp_lib_handlers(q).
-.decl vwp_guarded(fq: symbol)
-vwp_guarded(fq) :- drf_action_def(f, e), drf_kw(e, "permission_classes", _), qualname(f, fq).
-.decl vwp_open_handler(q: symbol)
+.decl vwp_guarded_at(d: doc, fq: symbol)
+vwp_guarded_at(d, fq) :- drf_action_def(f, e), drf_kw(e, "permission_classes", _), qualname(f, fq), docof(f, d).
+.decl vwp_guarded(fq: symbol) no_inline cross_file
+vwp_guarded(fq) :- vwp_guarded_at(_, fq).
+.decl vwp_open_handler(q: symbol) cross_file
 vwp_open_handler(q) :- drf_handler_q(q, fq, _), !vwp_guarded(fq).
 .decl vwp_bare_base(x: symbol)
 vwp_bare_base("APIView"). vwp_bare_base("GenericAPIView"). vwp_bare_base("ViewSet"). vwp_bare_base("GenericViewSet").
 vwp_bare_base("ViewSetMixin").
-.decl vwp_lib_handlers(q: symbol)
+.decl vwp_lib_handlers(q: symbol) cross_file
 vwp_lib_handlers(q) :- drf_lib(q, b), split_dot(b, _, x), !vwp_bare_base(x).
 // vwp_foreign(q): view q, or one of its run bases, lists a base class that is neither in the run nor rest_framework's
 // nor a typing or builtins helper.
-.decl vwp_foreign(q: symbol)
+.decl vwp_foreign(q: symbol) cross_file
 vwp_foreign(q) :- drf_view_q(q), vwp_foreign_base(q).
 vwp_foreign(q) :- drf_view_q(q), drf_anc(q, b), vwp_foreign_base(b).
-.decl vwp_foreign_base(q: symbol)
+.decl vwp_foreign_base(q: symbol) cross_file
 vwp_foreign_base(q) :- drf_qbase(q, b), !drf_cls_q(b, _), !prefix("rest_framework.", b), !prefix("builtins.", b),
     !prefix("typing.", b), !prefix("typing_extensions.", b), !prefix("abc.", b).
 

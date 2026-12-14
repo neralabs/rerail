@@ -1,4 +1,5 @@
 .policy "ruff-n817-camelcase-imported-as-acronym" revision 2
+.engine "0.3.0"
 .description "Avoid aliasing a CamelCase import to an acronym of its capital letters; the alias reads like a constant and hides what the name is."
 .language python
 .mode steer

@@ -1,4 +1,5 @@
 .policy "rerail-conformance-pinned-data" revision 2
+.engine "0.3.0"
 .description "Read only pinned test data and samples in conformance; avoid network calls and programs that download or install."
 .language typescript
 .mode log

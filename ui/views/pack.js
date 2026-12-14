@@ -18,7 +18,7 @@
 import { h, setAttr, setClass, setContent, setText, icon } from "../dom.js";
 import { fmt } from "../format.js";
 import { CUSTOM_RULES, isCustomPack, isWorktreePack } from "../derive.js";
-import { data, ui, packById, repoName, totalFires, rangeLabel, fires, isAttached, isRepoRule, onCustomRules } from "../state.js";
+import { data, ui, hasPendingPackDefinitions, packById, packsAnswer, repoName, rulesAnswer, totalFires, rangeLabel, fires, isAttached, isRepoRule, onCustomRules } from "../state.js";
 import { invalidate, writes } from "../shell.js";
 import { enforcementCounts, pageKey, pageRules, packSwitch, runningOf, shownRules, switchTurnsOn } from "../pack-model.js";
 import { acrossPacks, languageCount, languageHere, onSearch, searchCount, tableRows } from "../models/rule-search.js";
@@ -35,8 +35,27 @@ export const needs = ["rules", "packs", "activity"];
 
 /** The pack whose page this is: null on Custom rules, Search rules and a language's page, which no pack holds, and undefined for a pack Rerail does not know. */
 const pagePack = () => (onCustomRules() || acrossPacks() ? null : packById(ui.pack));
-/** The page's rules: Custom rules', every rule (Search rules), a language's, or the pack's; `null` when the pack is not added here. */
-const pageAll = () => pageRules(pageKey(onCustomRules() ? "created" : ui.view, ui.view === "language" ? ui.language : ui.pack));
+/** Whether a pack page has its pack definition or knows it is absent (not waiting on an in-flight read for a newly attached pack). */
+function packPageReady() {
+  if (packById(ui.pack) !== undefined || !data.attachedPacks.has(ui.pack)) return true;
+  return !data.packsPending || data.missingPacks.has(ui.pack);
+}
+
+/**
+ * Whether this page has the rule list and pack definitions it needs: both initial replies must have answered. Custom
+ * rules, Search rules and a language's page wait for any newly-pending pack definition, since it says which pack, and
+ * so which language and source, a rule is from. A pack page waits for an in-flight packs read for a newly attached
+ * pack (while an unavailable pack already known missing resolves to "No rule pack by that name.").
+ */
+function pageReady() {
+  if (rulesAnswer() === null || packsAnswer() === null) return false;
+  return onCustomRules() || acrossPacks() ? !hasPendingPackDefinitions() : packPageReady();
+}
+/**
+ * The page's rules: Custom rules', every rule (Search rules), a language's, or the pack's; `null` while waiting for
+ * replies or when the pack is not added here.
+ */
+const pageAll = () => (pageReady() ? pageRules(pageKey(onCustomRules() ? "created" : ui.view, ui.view === "language" ? ui.language : ui.pack)) : null);
 /** What Custom rules holds, under its name, as a pack's page says what the pack covers. */
 export function customPitch(repo, all) {
   const base = `Rules made by you or others working in ${repo}, not from a pack. Custom rules live in ${repo}’s .rerail/rules folder, shared through Git once committed.`;
@@ -94,9 +113,10 @@ function build() {
 function renderNotice(root) {
   if (notice.parentNode !== root) root.replaceChildren(notice);
   const created = onCustomRules(), searching = onSearch(), language = languageHere(), pack = pagePack(), repo = repoName() || "this repo";
+  const ready = pageReady();
   const added = pack ? isAttached(pack) : false;
-  setContent(notice, JSON.stringify([data.loaded, ui.view, ui.pack, language, pack?.name, added, ui.removeAsk, repo]), () => h("div.list", null, h("div.empty", null,
-    !data.loaded ? h("h3", null, "Loading…")
+  setContent(notice, JSON.stringify([ready, ui.view, ui.pack, language, pack?.name, added, ui.removeAsk, repo]), () => h("div.list", null, h("div.empty", null,
+    !ready ? h("h3", null, "Loading…")
       : created ? [h("h3", null, "No custom rules yet."),
         h("p", null, "Write one with your coding agent: run ", h("span.mono", null, CREATE_COMMAND), " in a session and it lands here."),
         h("p.acts", null, h("button.btn.sm.solid", { "data-act": "nav", "data-i": "create" }, icon("plus"), "Create a rule"))]

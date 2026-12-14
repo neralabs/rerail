@@ -901,7 +901,8 @@ describe("rerail rules test on a .rerail file", { timeout: RR_TIMEOUT }, () => {
     expect(text.stdout).toContain("  ✓ print_is_reported (line 7)");
     expect(text.stdout).toContain('  ✗ wrong_line (line 13)\n      line 17: .expect P1 at "a.py":2: reported P1 at "a.py":1');
     expect(text.stdout).toContain("● 1 of 2 .test blocks failed.");
-  });
+    // Two runs of the file's tests in the Engine: 12 s on a debug build, past the 5 s default.
+  }, 60_000);
 
   it("runs the rule over the repository as a JSON draft's pass does: the files it takes, under the same boundary, in the same report", async () => {
     const repo = await repository({
@@ -1103,6 +1104,36 @@ describe("rerail rules add", () => {
       expect(scopedResult.stderr).toContain("Save this rule as .rerail/rules/acme-no-console-log.json instead");
 
       expect(rulesOf(repo)).toMatchObject({ library: [], setUp: true, repository: [] });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("allows brand-new personal library rules when RERAIL_EXPERIMENTAL_PERSONAL_RULES=1 and refuses team rule ids", async () => {
+    const home = await mkdtemp(join(tmpdir(), "rerail-rule-draft-personal-exp-"));
+    directories.push(home);
+    vi.stubEnv("RERAIL_HOME", home);
+    vi.stubEnv("RERAIL_EXPERIMENTAL_PERSONAL_RULES", "1");
+    try {
+      const teamRule = { ...noConsolePolicy(), id: "acme:team-rule" };
+      const repo = await repository({ ".rerail/rules/team-rule.json": JSON.stringify(teamRule) });
+      setUpEmpty(repo);
+
+      const personalDraft = writeDraft(repo, {
+        kind: "code",
+        rule: { ...noConsolePolicy(), id: "personal:no-console-log" },
+      });
+      const added = await run("add", [personalDraft, "--repo", repo]);
+      expect(added.exit).toBe(0);
+      expect(added.stderr).toBe("");
+      expect(added.stdout).not.toContain(LEGACY_MOVE_NOTE);
+      expect(rulesOf(repo).library).toContain("personal:no-console-log");
+
+      const collidingDraft = writeDraft(repo, { kind: "code", rule: teamRule });
+      const refused = await run("add", [collidingDraft, "--repo", repo]);
+      expect(refused.exit).toBe(1);
+      expect(refused.stderr).toContain("acme:team-rule is already a team rule in .rerail/rules/");
+      expect(rulesOf(repo).library).not.toContain("acme:team-rule");
     } finally {
       vi.unstubAllEnvs();
     }

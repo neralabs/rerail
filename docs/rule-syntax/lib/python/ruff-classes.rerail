@@ -49,10 +49,10 @@ dc_maker(q, "attrs") :- attrs_maker(q, _).
 attrs_maker("attr.s", "false"). attrs_maker("attr.attrs", "none"). attrs_maker("attr.attributes", "none").
 attrs_maker("attr.define", "none"). attrs_maker("attr.frozen", "none"). attrs_maker("attr.mutable", "none").
 attrs_maker("attrs.define", "none"). attrs_maker("attrs.frozen", "none"). attrs_maker("attrs.mutable", "none").
+.decl first_dec(c: node, e: node)
+first_dec(c, e) :- dc_dec(c, _, _, _), e = min e0 : { dc_dec(c, e0, _, _) }.
 .decl dataclass_of(c: node, k: symbol, e: node)
-dataclass_of(c, k, e) :- dc_dec(c, e, _, k), !later_dec(c, e).
-.decl later_dec(c: node, e: node)
-later_dec(c, e) :- dc_dec(c, e, _, _), dc_dec(c, e0, _, _), e0 < e.
+dataclass_of(c, k, e) :- first_dec(c, e), dc_dec(c, e, _, k).
 // attrs_auto(c, v): auto_attribs, after defaults: "true", "false" or "unknown". Bare `@attr.s` means False and
 // the other bare decorators None; a called one without the keyword means None. `auto_attribs=` is "true" only
 // for a literal True, None for None, "unknown" for a value of unknown truth, and "false" for anything else (even 1).
@@ -76,7 +76,7 @@ frozen_dataclass(c) :- dataclass_of(c, "stdlib", e), unparen(e, m), call_kwarg(m
 frozen_dataclass(c) :- dataclass_of(c, "attrs", e), dc_dec(c, e, q, _), (q = "attrs.frozen" ; q = "attr.frozen").
 
 // ---- class bodies ------------------------------------------------------------------------------------------------
-.decl class_field(c: node, a: node, t: node, v: loc)
+.decl class_field(c: node, a: node, t: node, v: node)
 class_field(c, a, t, v) :- class_stmt(c, s), kind(s, "expression_statement"), child(s, a, 0), kind(a, "assignment"),
     field(a, "type", _), field(a, "left", t), (field(a, "right", v) ; !field(a, "right", _), unset(v)).
 .decl class_assign(c: node, a: node, v: node)
@@ -117,9 +117,6 @@ ann_input(t) :- kind(p, k), (k = "typed_parameter" ; k = "typed_default_paramete
 ann_input(y) :- ann_input(t), unparen(t, x), kind(x, "type"), child(x, y, 0).
 ann_input(a) :- type_app(_, _, _, a).
 ann_input(x) :- ann_input(t), ann_strip(t, m), kind(m, k), (k = "binary_operator" ; k = "union_type"), child(m, x, _).
-// A string annotation's parsed tree is an input too, for the rules that read strings (RUF013); the class rules
-// look only at the annotation node itself, which stays a string.
-ann_input(r) :- ann_input(t), ann_strip(t, s), str_node(s), parsed(s, "annotation", r).
 // type_app(t, h, i, a): `h[a0, a1]` as a subscript (`typing.Optional[int]`) or a generic_type (`Optional[int]`).
 .decl type_app(t: node, h: node, i: number, a: node)
 type_app(t, h, i, a) :- ann_input(t), ann_strip(t, m), kind(m, "subscript"), field(m, "value", h),

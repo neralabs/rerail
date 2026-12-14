@@ -1,4 +1,5 @@
 .policy "ruff-pt024-pytest-unnecessary-asyncio-mark-on-fixture" revision 2
+.engine "0.3.0"
 .description "Don't apply the pytest asyncio marker to a fixture; marks have no effect on fixtures."
 .language python
 .mode steer

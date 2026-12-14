@@ -1,4 +1,5 @@
 .policy "ruff-pyi062-duplicate-literal-member" revision 3
+.engine "0.3.0"
 .description "Remove duplicate members from a Literal type; repeating a value adds nothing."
 .language python
 .mode steer

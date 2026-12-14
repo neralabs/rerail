@@ -69,13 +69,14 @@ import type { RuleMode } from "../engine/catalog/rule-mode.js";
 import { rerailToolCallFindings } from "../engine/rr/rr-tool-calls.js";
 import type { RrToolCall } from "../engine/rr/rr-runner.js";
 import { withRuleFilesRead } from "../engine/rr/rr-rule-reads.js";
+import { type EventWaits, waitingFor } from "./daemon/hook-event-timing.js";
 import { parseSampleSource, SAMPLE_BOUNDARIES } from "../engine/catalog/rule-schema.js";
 import { restorableRule, type DroppedEvents, type LostEvent, type RuleMutation } from "./session-state.js";
 import { SessionLanes } from "./session-lanes.js";
 import { asLateSteer, rewoundSteer, steerBlock, steerRules, steerShell, subagentSteer, type SteerShell } from "../engine/code-rule/rerail-steer.js";
 import { steerOrigin, steerTitle } from "../engine/code-rule/steer-origin.js";
 import { checkoutPathBoundary } from "../engine/path-boundary.js";
-import { SqliteSessionStore, type RuleCoverage, type SessionAttribution } from "./session-store.js";
+import { openRuntimeDatabase, SqliteSessionStore, type RuleCoverage, type SessionAttribution } from "./session-store.js";
 import { isDefaultStorageRoot, sessionDirectory } from "./session-paths.js";
 import { appendRecordLine, RECORDS_GITIGNORE, SESSION_LEDGER, WATERMARKS, writeFixedRecord, type JsonlAppendState } from "./session-records.js";
 import type {
@@ -833,9 +834,11 @@ interface PendingSteer {
   /**
    * A note, naming no rule. `merge-assist`: the conflict store keeps it until a delivery takes it, so closing the session
    * loses nothing. `changed-file`: a file the agent wrote was changed by no agent's call (`#queueChangedFileNote`); it
-   * rides only an answer of `NOTE_POINTS`, never a background send.
+   * rides only an answer of `NOTE_POINTS`, never a background send. `budget-stop`: `.rerail` rules Rerail turned off
+   * because a run of them passed its budget (decision 0796, `RuleSteerDelivery.requestNote`); it rides any answer, so
+   * the agent can tell the person, who decides what fixes it.
    */
-  note?: "merge-assist" | "changed-file";
+  note?: "merge-assist" | "changed-file" | "budget-stop";
   /** Its delivery is in the ledger already: an answer no client heard took it (`returnUndelivered`). */
   recorded?: true;
 }
@@ -968,7 +971,7 @@ interface RuntimeSessionState {
    * place reads nothing to find out.
    */
   claimOwed?: true;
-  /** The database's `data_version` this session's settings and audit queue were last read at; undefined to read on the next tick. */
+  /** The version at the last read of this session's settings and audit queue; undefined to read on the next tick. */
   controlsVersion: number | undefined;
   auditRequestWork: Promise<void> | undefined;
   /** The marks of the Merge Assist notes queued for a delivery that has not taken them yet; none is queued twice. */
@@ -1615,6 +1618,11 @@ export interface IngestOptions extends EventHandover {
    * (`untaken-events.ts`). Its record keeps that time. Without one, the event happens as it is ingested.
    */
   observedAt?: number | undefined;
+  /**
+   * Where the event notes what it waits for (`HookEventTiming`): the engine service's hook events, which leave a line
+   * in the daemon log when they are slow or their hook gives up. Without one nothing is timed.
+   */
+  waits?: EventWaits | undefined;
 }
 
 export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
@@ -1623,6 +1631,7 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
   readonly #storageRootIsDefault: boolean;
   readonly #embedder: SemanticEmbedder;
   readonly #modelPath: string | undefined;
+  readonly #releaseDatabase: () => void;
   readonly #sessionStore: SqliteSessionStore;
   readonly #audits: SqliteAuditStore;
   /** The database's record writer, for the seen time of the checkout a session starts in (`#startingCheckout`). */
@@ -1717,7 +1726,6 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
     this.#discoveryWaitMs = options.discoveryWaitMs;
     this.#worktreeWalks = options.worktreeWalks ?? new RepositoryWorktreeWalks();
     this.#gitIgnoreMatchers = options.gitIgnoreMatchers ?? new GitIgnoreMatchers();
-    this.#owners = new CheckoutOwners(() => this.#catalogs.recordedCheckoutsVersion(), this.#worktreeWalks.places);
     this.#timingLog = options.timingLog;
     this.#autostart = options.autostart ?? true;
     this.#createAuditor = options.createAuditor ?? ((auditorOptions) => new CheckoutCodeRuleRouter({
@@ -1736,6 +1744,8 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
     const databasePath = options.databasePath ?? defaultRerailDatabasePath();
     const workspaceRoot = resolve(options.workspaceRoot);
     this.#workspaceRoot = workspaceRoot;
+    const { database, close } = openRuntimeDatabase(databasePath);
+    this.#releaseDatabase = close;
     let catalogs: CheckoutCatalogs | undefined;
     let sessionStore: SqliteSessionStore | undefined;
     let audits: SqliteAuditStore | undefined;
@@ -1743,32 +1753,37 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
     let startWatch: RepositoryStartWatch | undefined;
     let checkoutRecords: RecordWriter | undefined;
     try {
-      catalogs = new CheckoutCatalogs(databasePath);
-      startWatch = options.startGate === true ? new RepositoryStartWatch(databasePath, workspaceRoot) : undefined;
-      sessionStore = new SqliteSessionStore(databasePath, { onRowPutBack: sessionId => this.#claimAgain(sessionId) });
+      catalogs = new CheckoutCatalogs(databasePath, { database });
+      startWatch = options.startGate === true ? new RepositoryStartWatch(databasePath, workspaceRoot, database) : undefined;
+      sessionStore = new SqliteSessionStore(databasePath, { onRowPutBack: sessionId => this.#claimAgain(sessionId), database });
       checkoutRecords = openRecordWriter(databasePath);
-      audits = new SqliteAuditStore(databasePath);
-      controls = new SqliteAuditControlStore(databasePath);
+      audits = new SqliteAuditStore(databasePath, database, "borrowed");
+      controls = new SqliteAuditControlStore(databasePath, database, "borrowed");
       this.#catalogs = catalogs;
+      // The recorded checkouts' owners, their places on disk the daemon's (`RepositoryWorktreeWalks.places`).
+      this.#owners = new CheckoutOwners(catalogs.database, undefined, this.#worktreeWalks.places);
       this.#checkoutRecords = checkoutRecords;
       this.#sessionStore = sessionStore;
       this.#audits = audits;
       this.#controls = controls;
       this.#startWatch = startWatch;
     } catch (error) {
-      checkoutRecords?.close();
-      sessionStore?.close();
-      audits?.close();
-      controls?.close();
-      startWatch?.close();
-      catalogs?.close();
+      this.#closeStores([checkoutRecords, sessionStore, audits, controls, startWatch, catalogs], () => { /* Keep the startup error. */ });
       throw error;
     }
   }
 
+  /** A failed close must not strand another store's writer or the runtime's share of the connection. */
+  #closeStores(stores: ({ close(): void } | undefined)[], failed: (error: unknown) => void): void {
+    for (const store of stores) {
+      try { store?.close(); } catch (error) { failed(error); }
+    }
+    try { this.#releaseDatabase(); } catch (error) { failed(error); }
+  }
+
   /**
    * Runs the control timer (`#pollAuditControls`, every 250 ms) while some session is open in this runtime, and stops it
-   * once none is: each tick reads the database's `data_version` to find a session whose settings or scans changed, and a
+   * once none is: each tick reads the database version to find a session whose settings or scans changed, and a
    * runtime with no session, which the engine service keeps open for its checkout's next session, has none to find.
    * Asked each time a session enters or leaves the runtime.
    */
@@ -1784,10 +1799,8 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
   }
 
   /**
-   * One tick of the control timer. A session's saved settings and its queued audit requests change only through a
-   * commit by another connection (`rerail settings`, `rerail scan`, the daemon's API), so a session read at the
-   * database's current `data_version` is not read again until it moves: an idle daemon then makes one pragma call per
-   * tick, however many sessions it holds open.
+   * One tick of the control timer. Skip sessions read at the current version. One query per runtime detects writes
+   * through its shared connection as well as commits from other connections, however many sessions are open.
    *
    * An error thrown from a timer reaches Node uncaught and ends the daemon, with every session it holds. A read that
    * throws here (a damaged page, say) goes to the daemon's log instead, and the tick goes on with the next session. That
@@ -1871,7 +1884,10 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
   ingest(event: AdapterEvent, options: IngestOptions = {}): Promise<readonly AdapterDelivery[]> {
     const sessionId = event.kind === "session-start" ? event.session.sessionId : event.sessionId;
     if (this.#stopped() && event.kind !== "session-end") return Promise.resolve([]);
+    const { waits } = options;
+    const queued = waits?.begin("earlier-events");
     return this.#ingestLanes.run(sessionId, async () => {
+      queued?.();
       // Checked again in the lane: an event accepted while started can run after a stop committed elsewhere.
       if (this.#stopped()) {
         if (event.kind === "session-end") await this.#endWhileStopped(sessionId);
@@ -1881,7 +1897,7 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
       const deliveries = await this.#ingestOrDropOwed(event, options);
       if (event.kind !== "assistant-delta" || event.final
           || sourceSignature !== this.#sessions.get(sessionId)?.ruleSync?.sourceSignature) {
-        await this.#sessionRulesBuilt(sessionId);
+        await waitingFor(waits, "rules", () => this.#sessionRulesBuilt(sessionId));
         this.recordRuleCoverage(sessionId);
       }
       return deliveries;
@@ -1966,11 +1982,13 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
   }
 
   /** One event in its session's lane, waited for and timed as `IngestOptions` says. */
-  async #ingest(event: AdapterEvent, { signal, observedAt }: IngestOptions): Promise<readonly AdapterDelivery[]> {
-    if (event.kind === "session-start") return await this.#ingestSessionStart(event, observedAt);
+  async #ingest(event: AdapterEvent, { signal, observedAt, waits }: IngestOptions): Promise<readonly AdapterDelivery[]> {
+    if (event.kind === "session-start") return await this.#ingestSessionStart(event, observedAt, waits);
 
     const { active, descriptor } = this.#resolveEventSession(event);
-    if (active === undefined) await this.#asOf(descriptor.sessionId, observedAt, () => this.#router(descriptor.host).start(descriptor));
+    if (active === undefined) {
+      await waitingFor(waits, "session-open", () => this.#asOf(descriptor.sessionId, observedAt, () => this.#router(descriptor.host).start(descriptor)));
+    }
     const state = this.#session(event.sessionId);
     const agentId = answeringAgent(state.pendingCodeRuleCalls, event);
     // A hook host's stop hook is the end of the agent's run; OMP and Pi end a turn at every model call, and yield later.
@@ -1979,7 +1997,7 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
     // time it happened.
     state.observedAt = observedAt;
     try {
-      await this.#ingestInSession(state, event, yields, signal);
+      await this.#ingestInSession(state, event, yields, signal, waits);
     } finally {
       state.observedAt = undefined;
     }
@@ -1992,21 +2010,25 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
   }
 
   /** The work of `event` in its open session, before what its answer delivers. */
-  async #ingestInSession(state: RuntimeSessionState, event: Exclude<AdapterEvent, { kind: "session-start" }>, yields: boolean, signal: AbortSignal | undefined): Promise<void> {
+  async #ingestInSession(
+    state: RuntimeSessionState, event: Exclude<AdapterEvent, { kind: "session-start" }>, yields: boolean, signal: AbortSignal | undefined, waits: EventWaits | undefined,
+  ): Promise<void> {
     this.#writeOwedClaim(state);
     this.#scheduleAuditRequests(state.descriptor.sessionId);
     // Its conversation rules, the `.rerail` ones that read tool calls among them, wait for their files' readings too.
-    await withRuleFilesRead(() => state.ruleSync?.refresh());
+    await waitingFor(waits, "rules", () => withRuleFilesRead(() => state.ruleSync?.refresh()));
     // A code-rule boundary reached while the session's evaluator is still opening (indexing) goes on without code rules.
     const { bridge, since } = CODE_RULE_BOUNDARIES[event.kind] === true
-      ? await this.#codeRuleWorkspaceNow(state, event, signal)
+      ? await waitingFor(waits, "code-rules", () => this.#codeRuleWorkspaceNow(state, event, signal))
       : { bridge: state.codeRuleBridge, since: undefined };
     // A rule file the daemon reads off its thread (`withRuleFilesRead`): this event waits for the readings its own
     // checkout's rules asked for, and no other session waits with it.
-    await withRuleFilesRead(() => bridge?.refreshCodeRules());
-    if (event.kind === "user-prompt" && bridge !== undefined) await settledWithin(bridge.settleRulesWarming(), RULES_CHANGED_WAIT_MS);
+    await waitingFor(waits, "rules", async () => {
+      await withRuleFilesRead(() => bridge?.refreshCodeRules());
+      if (event.kind === "user-prompt" && bridge !== undefined) await settledWithin(bridge.settleRulesWarming(), RULES_CHANGED_WAIT_MS);
+    });
     await this.#noteTurnWindow(state, event);
-    await this.#ingestEventWork(state, bridge, event, yields, signal, since);
+    await this.#ingestEventWork(state, bridge, event, yields, signal, since, waits);
   }
 
   /**
@@ -2050,6 +2072,7 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
    */
   async #ingestEventWork(
     state: RuntimeSessionState, bridge: CodeRuleBridge | undefined, event: AdapterEvent, yields: boolean, signal: AbortSignal | undefined, since: number | undefined,
+    waits: EventWaits | undefined,
   ): Promise<void> {
     if (event.kind === "call") await this.#recordCall(state, bridge, event, signal, since);
     if (event.kind === "agent-start" && state.codeRuleReady) await state.codeRuleBridge?.agentStarted(event.agentId, event.cwd);
@@ -2057,9 +2080,9 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
     if (event.kind === "session-end") await this.#settleUnresolvedCalls(state, true);
     await this.#router(state.descriptor.host).ingest(event);
     noteCallsAwaitingResult(state.callsAwaitingResult, event);
-    if (event.kind === "result") await this.#ingestResult(state, bridge, event);
-    if (event.kind === "turn-end") await this.#ingestTurnEnd(state, bridge, yields, signal);
-    if (event.kind === "agent-stop") await this.#ingestAgentStop(state, signal);
+    if (event.kind === "result") await waitingFor(waits, "edit-checks", () => this.#ingestResult(state, bridge, event));
+    if (event.kind === "turn-end") await waitingFor(waits, "edit-checks", () => this.#ingestTurnEnd(state, bridge, yields, signal));
+    if (event.kind === "agent-stop") await waitingFor(waits, "edit-checks", () => this.#ingestAgentStop(state, signal));
   }
 
   /**
@@ -2973,26 +2996,25 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
 
   async dispose(): Promise<void> {
     this.#disposing = true;
-    this.#pollControlsWhileSessionsOpen();
-    const placingEnded = this.#placing.stop();
+    let first: { error: unknown } | undefined;
+    const failed = (error: unknown): void => { first ??= { error }; };
+    try { this.#pollControlsWhileSessionsOpen(); } catch (error) { failed(error); }
+    const placingEnded = this.#placing.stop().catch(failed);
     // No conflict change is offered to a session that is closing.
-    this.#mergeAssistUnlisten?.();
+    try { this.#mergeAssistUnlisten?.(); } catch (error) { failed(error); }
     // The sessions still open did not end: what each owes its agent waits in its ledger for its next event, as across
     // the daemon's own restart at its heap ceiling.
     for (const state of this.#sessions.values()) state.keepsOwed = true;
-    await Promise.all([...this.#sessions.keys()].map(sessionId => this.closeSession(sessionId)));
+    // Catch each rejection so the other sessions finish using the stores before we close them.
+    await Promise.all([...this.#sessions.keys()].map(sessionId => this.closeSession(sessionId).catch(failed)));
     await Promise.allSettled(this.#evaluatorOpens);
     await Promise.allSettled(this.#steersInFlight);
     await placingEnded;
     // A Merge Assist this runtime made works over its database: its hook's late answers stop before that closes.
-    if (this.#ownsMergeAssist) await this.#mergeAssist?.stop();
-    this.#controls.close();
-    this.#audits.close();
-    this.#checkoutRecords.close();
-    this.#sessionStore.close();
+    if (this.#ownsMergeAssist) await this.#mergeAssist?.stop().catch(failed);
     this.#sessionStoreClosed = true;
-    this.#catalogs.close();
-    this.#startWatch?.close();
+    this.#closeStores([this.#controls, this.#audits, this.#checkoutRecords, this.#sessionStore, this.#catalogs, this.#startWatch], failed);
+    if (first !== undefined) throw first.error;
   }
 
   async openSession(session: AdapterSession): Promise<HostRuntimeSessionState> {
@@ -3055,6 +3077,11 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
           }
         }
         return queued ? "queued" : "discarded";
+      },
+      requestNote: (sessionId, content) => {
+        const activeState = this.#sessions.get(sessionId);
+        if (activeState !== opened || activeState.closed || retired || this.#stopped()) return;
+        activeState.pendingSteers.push({ delivery: noteDelivery(activeState.descriptor, content), revision: Number.POSITIVE_INFINITY, scope: [], note: "budget-stop" });
       },
       revised: (sessionId, revision, paths) => {
         const current = this.#sessions.get(sessionId);
@@ -3946,7 +3973,7 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
   }
 
   /**
-   * Hands `settings` to the session and starts its queued audit requests. `version` is the database's `data_version` the
+   * Hands `settings` to the session and starts its queued audit requests. `version` is the database version the
    * control timer read; the session counts as read at it once its queue is claimed from, and a session busy with a
    * request is read again on the next tick.
    */
@@ -4404,12 +4431,14 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
   }
 
   /** A session's start, which happened at `observedAt` when it reaches the runtime later (`IngestOptions.observedAt`). */
-  async #ingestSessionStart(event: Extract<AdapterEvent, { kind: "session-start" }>, observedAt: number | undefined): Promise<readonly AdapterDelivery[]> {
+  async #ingestSessionStart(
+    event: Extract<AdapterEvent, { kind: "session-start" }>, observedAt: number | undefined, waits: EventWaits | undefined,
+  ): Promise<readonly AdapterDelivery[]> {
     const { session } = event;
-    await withRuleFilesRead(() => this.#sessions.get(session.sessionId)?.ruleSync?.refresh());
+    await waitingFor(waits, "rules", () => withRuleFilesRead(() => this.#sessions.get(session.sessionId)?.ruleSync?.refresh()));
     assertEventHost(session.host);
     if (this.#autostart) autostartDaemon();
-    await this.#asOf(session.sessionId, observedAt, () => this.#router(session.host).ingest(event));
+    await waitingFor(waits, "session-open", () => this.#asOf(session.sessionId, observedAt, () => this.#router(session.host).ingest(event)));
     return [];
   }
 

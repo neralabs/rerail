@@ -33,7 +33,8 @@ import {
 import { ApiError, invokeOperation, type Operation, type RerailApiStores } from "./operation.js";
 import { eventRecordSchema, auditRecordSchema, presentationPreferenceSchema } from "./operations.js";
 import { deciderSchema, effectiveRuleSchema, libraryRuleRecordSchema, repositorySummarySchema } from "./repository-contracts.js";
-import { checkoutAt, checkoutRuleCatalog } from "./repository-operations.js";
+import { checkoutAt, checkoutRuleCatalog, repositoryKeyOf, stoppedCheckoutsDigest } from "./repository-operations.js";
+import { budgetStopsVersion } from "../engine/rr/rr-over-budget.js";
 import { mountChangeStream } from "./change-stream.js";
 import { sessionResponseSchema, sessionSummarySchema } from "./session-contracts.js";
 
@@ -437,18 +438,39 @@ export function createRerailApi(
         if (DATABASE_ETAG_OPERATIONS.has(operation.id)) {
           // `dataVersion()` is a `PRAGMA data_version` read plus a local write counter, so it
           // catches commits from other processes as well as this daemon's own, at constant cost. A read for one
-          // checkout also depends on that checkout's own rules (`.rerail/rules`).
+          // checkout or one repository also depends on the rules its main checkouts hold (`.rerail/rules`), which the
+          // digest reads after recording them.
           const checkout = typeof input.checkout === "string" ? checkoutAt(stores, input.checkout, false).checkout : undefined;
-          const digest = checkoutRuleCatalog(stores, checkout).digest;
+          const repositoryKey = checkout === undefined && typeof input.repository === "string" ? repositoryKeyOf(stores, input.repository) : undefined;
+          // `.rerail` rules Rerail turned off for their budget (decision 0796) are kept apart from the database.
+          // The repository view also reads, for a rule turned off, each checkout that turned it off as it holds it now.
+          const stopped = repositoryKey === undefined ? "" : stoppedCheckoutsDigest(stores, repositoryKey);
+          const digest = `${checkoutRuleCatalog(stores, checkout, repositoryKey).digest}:${budgetStopsVersion()}:${stopped}`;
           const unchanged = conditional(entityTag(operation.id, instanceSalt, normalizedInput(input), stores.dataVersion(), digest));
           if (unchanged !== undefined) return unchanged;
         }
         if (RESULT_ETAG_OPERATIONS.has(operation.id)) {
           const key = `${operation.id}\u0000${normalizedInput(input)}`;
-          // The history a result reads, and the rule catalog (`rules_activity` lists the installed packs' rules), so
-          // a pack installed or removed shows without waiting for a session to write.
+          // The history a result reads, and the rule catalog (`rules_activity` lists the installed packs' and
+          // repository's `.rerail/rules` rules), so a pack or `.rerail/rules` edit shows without waiting for a session
+          // write. Read the scoped catalog before `historyVersion()` so any rule recording it performs is reflected in
+          // the cached version key.
+          let catalogDigest = stores.ruleCatalog().digest;
+          if (operation.id === "rules_activity") {
+            const repositoryKey = typeof input.repository === "string" ? repositoryKeyOf(stores, input.repository) : undefined;
+            let checkout;
+            if (typeof input.checkout === "string") {
+              try {
+                const found = checkoutAt(stores, input.checkout, false).checkout;
+                if (repositoryKey === undefined || found.repositoryKey === repositoryKey) checkout = found;
+              } catch {
+                checkout = undefined;
+              }
+            }
+            catalogDigest = checkoutRuleCatalog(stores, checkout, repositoryKey).digest;
+          }
           const history = stores.historyVersion();
-          const version = history === undefined ? undefined : `${history}\u0000${stores.ruleCatalog().digest}`;
+          const version = history === undefined ? undefined : `${history}\u0000${catalogDigest}`;
           const known = remembered.get(key);
           if (known !== undefined && known.version === version) {
             return conditional(known.etag) ?? context.json(known.result, 200);

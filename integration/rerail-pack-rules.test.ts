@@ -33,6 +33,7 @@ import {
 import { DAEMON_STATE_FILE } from "../src/runtime/index.js";
 import { fixturesPath } from "../test/support/oracles.js";
 import { removeFolder } from "../test/support/platform/remove-folder.js";
+import { readProcessList } from "../test/support/processes/process-list.js";
 import { setUpTestRepository } from "../test/support/repository-rules.js";
 import { awaitCodeRulesOpenThrough } from "./support/code-rules-open.js";
 
@@ -248,7 +249,7 @@ async function runnerChildren(): Promise<string[]> {
 }
 
 async function posixChildren(parent: number): Promise<string[]> {
-  const { stdout } = await promisify(execFile)("ps", ["-A", "-o", "ppid=,command="]);
+  const stdout = await readProcessList("ps", ["-A", "-o", "ppid=,command="]);
   return stdout.split("\n").filter(line => line.trim().startsWith(`${parent} `));
 }
 

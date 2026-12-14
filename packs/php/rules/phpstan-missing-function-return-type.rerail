@@ -1,4 +1,5 @@
 .policy "phpstan-missing-function-return-type" revision 2
+.engine "0.3.0"
 .description "Declare a return type on PHP functions, natively or with a @return doc tag; methods and closures are not checked."
 .language php
 .mode steer

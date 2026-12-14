@@ -27,4 +27,4 @@ doc_accessor(f, x) :- doc_name(f, _, x), decorator(f, e0), unparen(e0, e), attr_
 // python/ast's docstring currently accepts a one-element bare tuple because its comma is not a named child of the
 // expression statement. Ruff does not: `"text",` is an ordinary tuple expression.
 .decl tuple_pseudodoc(o: node)
-tuple_pseudodoc(o) :- docstring(o, e), doc_stmt(st, e), text(st, t), match("[\\s\\S]*,\\s*", t).
+tuple_pseudodoc(o) :- docstring(o, e), doc_stmt(st, e), match("[\\s\\S]*,\\s*", st).

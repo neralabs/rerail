@@ -1,0 +1,51 @@
+[package]
+name = "rerail-ukl-vec"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "UKL on the CPU as vector code between sync points (decision 0567): a kernel's C tape lowered by passes from tape to tape, and run."
+
+[features]
+# The test-only items of the crates below, for the tests above them (native/Cargo.toml, `test-hooks`).
+test-hooks = ["rerail-ukl/test-hooks", "rerail-c-lean/test-hooks", "rerail-tape-format/test-hooks", "dep:naga"]
+
+[dependencies]
+# `std::simd`'s interface on stable: the vector runner's lane masks (`run::tomask`).
+rerail-simd = { path = "../simd" }
+# Runtime-dispatched SME2/AMX/SVE2/AVX-512/NEON wide ops for UKL library fast paths (`exec`).
+rerail-ukl-lanes = { path = "../ukl_lanes" }
+# The kernel's source: UKL preprocessed as OpenCL C (its shim and library, carried).
+rerail-ukl = { path = "../ukl" }
+# Its C tape (tree-sitter-c's).
+rerail-c-lean = { path = "../c_lean" }
+# The tapes the passes read and write.
+rerail-tape-format = { path = "../tape_format" }
+# The tape's view (`TapeView`): where the libraries' source reads its format (`lib_rs::source`).
+rerail-reads = { path = "../reads" }
+# The code tape compiled (`jit`, decision 0567 step 3), as the engine's other JIT modules are (`rerail-clif`).
+cranelift-codegen = "=0.125.4"
+cranelift-frontend = "=0.125.4"
+cranelift-module = "=0.125.4"
+cranelift-native = "=0.125.4"
+# The WGSL census's validation (`wgsl::census`, a development hook of the tests' builds).
+naga = { version = "=30.0.2", features = ["wgsl-in"], optional = true }
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+cranelift-jit = { version = "=0.125.4", features = ["selinux-fix"] }
+
+# The browser build: a page has no executable memory (the engine's `wasm/README.md`).
+[target.'cfg(target_family = "wasm")'.dependencies]
+cranelift-jit-wasm = { path = "../../wasm/cranelift-jit" }
+
+[dev-dependencies]
+# This crate's own test build turns on its test hooks, as the engine's does (`test-hooks`).
+rerail-ukl-vec = { path = ".", features = ["test-hooks"] }
+# The view a tape's reads are told where it lies by (`view::ukl`): the label passes' source, as the engine assembles it.
+rerail-clif = { path = "../clif", default-features = false, features = ["test-hooks"] }
+# The WGSL the printer writes (`wgsl`), parsed and validated by wgpu's compiler, and written as Metal as wgpu writes it.
+naga = { version = "=30.0.2", features = ["wgsl-in", "msl-out"] }
+
+# The explorer's data shows the JIT's machine code (`cl::compile_listed`, a test hook).
+[[example]]
+name = "explorer"
+required-features = ["test-hooks"]

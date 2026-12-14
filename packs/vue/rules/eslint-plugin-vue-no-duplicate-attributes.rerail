@@ -1,4 +1,5 @@
 .policy "eslint-plugin-vue-no-duplicate-attributes" revision 2
+.engine "0.3.0"
 .description "Avoid repeating an attribute on one Vue template element; only class and style may appear twice, once plain and once bound."
 .language vue
 .mode steer

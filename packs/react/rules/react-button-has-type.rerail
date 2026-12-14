@@ -1,4 +1,5 @@
 .policy "react-button-has-type" revision 2
+.engine "0.3.0"
 .description "Give every button an explicit type of button, submit or reset; a button without one submits its form by default."
 .language typescript
 .mode steer
@@ -59,7 +60,7 @@ valid(v) :- (kind(v, "string") ; kind(v, "template_string")), !has(v, _, "templa
 .decl invalid(v: node)
 invalid(v) :- type_value(_, v), (kind(v, "string") ; kind(v, "template_string"), !has(v, _, "template_substitution")),
     !valid(v).
-invalid(v) :- type_value(_, v), kind(v, k), (k = "number" ; k = "true" ; k = "false" ; k = "null" ; k = "regex").
+invalid(v) :- type_value(_, v), kind(v, k), ks_f8d465_1(k).
 
 // type_prop(o, a): the first prop of o named type, ignoring case: an attribute, or a property of a spread literal.
 .decl type_prop(o: node, a: node)
@@ -71,3 +72,7 @@ type_candidate(o, p, s) :- button(_, o), jsx_spread(o, s), child(s, sp, 0), chil
     kind(p, "shorthand_property_identifier"), text(p, x)), @lower(x) = "type".
 .decl first_type_key(c: node, p: node)
 first_type_key(c, p) :- button_call(c), create_key(c, "type", p), count : { create_key(c, "type", q), precedes(q, p) } = 0.
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_f8d465_1(k: symbol)
+ks_f8d465_1("number"). ks_f8d465_1("true"). ks_f8d465_1("false"). ks_f8d465_1("null"). ks_f8d465_1("regex").

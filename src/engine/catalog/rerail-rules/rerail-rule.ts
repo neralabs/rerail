@@ -8,6 +8,7 @@
  * engine; a repository's values for a pack rule's options reach the run as `option` facts (decision 0720). One that
  * reads the coding agent's tool calls (`.scope tool_calls`) is a conversation rule, run at each call.
  */
+import semver from "semver";
 import type { RrDescription } from "../../rr/rr-runner.js";
 import { describeRuleFiles } from "../../rr/rr-rule-reads.js";
 import type { RuleMode } from "../rule-mode.js";
@@ -74,6 +75,10 @@ export const RERAIL_SUPPRESS_KEYS: Readonly<Record<string, "eslint" | "noqa" | "
 /** One `.rerail` file of a rule, as the engine read it. */
 export interface RerailRuleDocument {
   readonly language: string | null;
+  /** Optional `.engine "<semver>"` version this document was written for, or null when omitted. */
+  readonly engine: string | null;
+  /** Non-null warning when `.engine` targets an older Rerail engine than the running build. */
+  readonly engineWarning: string | null;
   readonly scope: RerailScope;
   /** Whether the engine reported this document as single-file (`inputFiles`-safe, `describeRr`). */
   readonly fileLocal?: boolean | undefined;
@@ -162,7 +167,7 @@ export function unsupportedRerailRule(described: RerailDescription, entryMode: R
  * documents are one rule, so each carries its id, revision and mode, and all read files or all read tool calls.
  */
 export function rerailPartMismatch(first: RerailDescription, part: RerailDescription): string | undefined {
-  if (part.id !== first.id) return `has id ${part.id}; every document of a rule carries the rule's id, ${first.id}`;
+  if (part.id !== first.id) return `has id ${JSON.stringify(part.id)}; every document of a rule carries the rule's id, ${JSON.stringify(first.id)}`;
   if (part.revision !== first.revision) return `is revision ${part.revision} and the rule's first document ${first.revision}; a rule's documents carry one revision`;
   if (part.mode !== first.mode) return `is on .mode ${part.mode} and the rule's first document on ${first.mode}; a rule's documents carry one mode`;
   if (part.scope.toolCalls !== first.scope.toolCalls) return "reads tool calls where the rule's first document does not, or the other way; a rule's documents all read files or all read tool calls";
@@ -181,6 +186,8 @@ function documentOf({ described, source }: ReadRerailDocument): RerailRuleDocume
   // The engine lists the rule file first, then every file it included.
   return {
     language: described.language,
+    engine: described.engine ?? null,
+    engineWarning: described.engineWarning ?? null,
     scope: { include, exclude, text },
     ...(described.fileLocal === true ? { fileLocal: true } : {}),
     source,
@@ -188,6 +195,18 @@ function documentOf({ described, source }: ReadRerailDocument): RerailRuleDocume
     sha256: described.files[0]!.sha256,
     includes: described.files.slice(1),
   };
+}
+
+/** The highest declared `.engine` version across `all`, or null when none declares one. */
+function maxEngineOf(all: readonly RerailDescription[]): string | null {
+  let best: string | null = null;
+  for (const described of all) {
+    const version = described.engine ?? null;
+    if (version !== null && (best === null || (semver.valid(version) !== null && semver.valid(best) !== null && semver.gt(version, best)))) {
+      best = version;
+    }
+  }
+  return best;
 }
 
 /**
@@ -199,6 +218,8 @@ export function rerailRuleOf(documents: readonly [ReadRerailDocument, ...ReadRer
   const all = documents.map(document => document.described);
   return {
     ...documentOf(first),
+    engine: maxEngineOf(all),
+    engineWarning: all.map(described => described.engineWarning ?? null).find((w): w is string => w !== null) ?? null,
     id: first.described.id,
     revision: first.described.revision,
     mode: first.described.mode,

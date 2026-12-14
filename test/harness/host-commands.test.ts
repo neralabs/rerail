@@ -37,7 +37,7 @@ afterEach(async () => {
   await Promise.all(temporaryDirectories.splice(0).map(path => removeFolder(path)));
 });
 
-function commandHarness(options: Partial<HostCommandOptions> = {}, choice?: string, confirmed = false) {
+function commandHarness(options: Partial<HostCommandOptions> = {}, choice?: string, confirmed = false, selecting: (title: string) => void = () => {}) {
   const commands = new Map<string, Parameters<HostCommandHost["registerCommand"]>[1]>();
   const sent: string[] = [];
   registerHostCommands({
@@ -55,7 +55,7 @@ function commandHarness(options: Partial<HostCommandOptions> = {}, choice?: stri
   const ctx: HostCommandContext = {
     ui: {
       notify(message, level) { notices.push({ message, level }); },
-      select: async (_title, labels) => { selections.push(labels); return choice; },
+      select: async (title, labels) => { selecting(title); selections.push(labels); return choice; },
       input: async () => undefined,
       confirm: async (title, message) => { confirmations.push({ title, message }); return confirmed; },
     },
@@ -315,24 +315,35 @@ describe("/rerail-bug-report", () => {
 });
 
 describe("/rerail-uninstall", () => {
-  it("asks once and changes nothing unless the person says yes", async () => {
+  it("asks the uninstall's one question, with its two answers, and changes nothing when the person picks neither", async () => {
     const detach = vi.fn();
-    const { run, notices, selections } = commandHarness({ detach }, "Cancel");
+    const { run, notices, selections } = commandHarness({ detach });
     await run("rerail-uninstall");
-    expect(selections).toEqual([["Remove, keep a backup", "Remove and delete everything", "Only stop it in this repo", "Cancel"]]);
+    expect(selections).toEqual([["Uninstall and keep my data", "Remove everything"]]);
     expect(detach).not.toHaveBeenCalled();
     expect(notices).toEqual([]);
   });
 
-  it("removes Rerail from this computer after a yes, releasing the session's handles first", async () => {
-    const root = await launcherPackage("[ \"$*\" = 'install --remove' ]\nprintf 'Backup: /home/me/.rerail-clean-20261005\\n'");
+  it("says where the data is kept, in the Rerail home", async () => {
+    const home = resolve("/home/me/.rerail");
+    vi.stubEnv("RERAIL_HOME", home);
+    const titles: string[] = [];
+    const { run } = commandHarness({}, undefined, false, title => titles.push(title));
+    await run("rerail-uninstall");
+    expect(titles[0]).toContain(`Your data is the rules kept on this computer, the history and the settings, in ${home}.\n`);
+    expect(titles[0]).toContain(`Uninstall and keep my data: it stays in ${home}; set Rerail up again to get it back.\n`);
+    expect(titles[0]).toMatch(/\nRemove everything: deletes it too; this cannot be undone\.$/u);
+  });
+
+  it("uninstalls keeping the data when the person answers so, releasing the session's handles first", async () => {
+    const root = await launcherPackage("[ \"$*\" = 'install --remove --keep-data' ]\nprintf 'Kept your data in /home/me/.rerail:\\n'");
     const detach = vi.fn();
     const reattach = vi.fn();
-    const { run, notices } = commandHarness({ packageRoot: root, cwd: () => root, detach, reattach }, "Remove, keep a backup");
+    const { run, notices } = commandHarness({ packageRoot: root, cwd: () => root, detach, reattach }, "Uninstall and keep my data");
     await run("rerail-uninstall");
     expect(detach).toHaveBeenCalledOnce();
     expect(reattach).not.toHaveBeenCalled();
-    expect(notices).toEqual([{ message: "Backup: /home/me/.rerail-clean-20261005", level: "info" }]);
+    expect(notices).toEqual([{ message: "Kept your data in /home/me/.rerail:", level: "info" }]);
   });
 
   /** A launcher that answers the dry run of `--delete-data` with a plan, and its run with what it deleted. */
@@ -347,7 +358,7 @@ describe("/rerail-uninstall", () => {
   it("deletes everything only once the person has seen the dry run and confirmed it", async () => {
     const root = await deletingLauncher();
     const detach = vi.fn();
-    const { run, notices, confirmations } = commandHarness({ packageRoot: root, cwd: () => root, detach }, "Remove and delete everything", true);
+    const { run, notices, confirmations } = commandHarness({ packageRoot: root, cwd: () => root, detach }, "Remove everything", true);
     await run("rerail-uninstall");
     expect(confirmations).toEqual([{ title: "Delete Rerail and everything it kept? This cannot be undone.", message: "Would delete /home/me/.rerail (the Rerail home)." }]);
     expect(detach).toHaveBeenCalledOnce();
@@ -357,7 +368,7 @@ describe("/rerail-uninstall", () => {
   it("changes nothing when the person declines deleting everything after its dry run", async () => {
     const root = await deletingLauncher();
     const detach = vi.fn();
-    const { run, notices, confirmations } = commandHarness({ packageRoot: root, cwd: () => root, detach }, "Remove and delete everything", false);
+    const { run, notices, confirmations } = commandHarness({ packageRoot: root, cwd: () => root, detach }, "Remove everything", false);
     await run("rerail-uninstall");
     expect(confirmations).toHaveLength(1);
     expect(detach).not.toHaveBeenCalled();
@@ -368,7 +379,7 @@ describe("/rerail-uninstall", () => {
     const root = await launcherPackage("printf 'could not write ~/.claude/settings.json\\n' >&2\nexit 1");
     const detach = vi.fn();
     const reattach = vi.fn();
-    const { run, notices } = commandHarness({ packageRoot: root, cwd: () => root, detach, reattach }, "Remove, keep a backup");
+    const { run, notices } = commandHarness({ packageRoot: root, cwd: () => root, detach, reattach }, "Uninstall and keep my data");
     await run("rerail-uninstall");
     expect(reattach).toHaveBeenCalledOnce();
     expect(reattach.mock.invocationCallOrder[0]).toBeGreaterThan(detach.mock.invocationCallOrder[0]!);
@@ -378,7 +389,7 @@ describe("/rerail-uninstall", () => {
   it("says why the removal failed when the session's runtime cannot be given back either", async () => {
     const root = await launcherPackage("printf 'could not write ~/.claude/settings.json\\n' >&2\nexit 1");
     const reattach = vi.fn().mockRejectedValue(new Error("Rerail daemon exited with code 1 before it was ready"));
-    const { run, notices } = commandHarness({ packageRoot: root, cwd: () => root, detach: vi.fn(), reattach }, "Remove, keep a backup");
+    const { run, notices } = commandHarness({ packageRoot: root, cwd: () => root, detach: vi.fn(), reattach }, "Uninstall and keep my data");
     await run("rerail-uninstall");
     expect(notices).toEqual([
       { message: "could not write ~/.claude/settings.json", level: "error" },
@@ -391,7 +402,7 @@ describe("/rerail-uninstall", () => {
     const unlaunchable = join(tmpdir(), "rerail\0checkout");
     const detach = vi.fn();
     const reattach = vi.fn();
-    const { run, notices } = commandHarness({ cwd: () => unlaunchable, detach, reattach }, "Remove, keep a backup");
+    const { run, notices } = commandHarness({ cwd: () => unlaunchable, detach, reattach }, "Uninstall and keep my data");
     await run("rerail-uninstall");
     expect(notices).toEqual([expect.objectContaining({ message: expect.stringMatching(/^\/rerail-uninstall: /u), level: "error" })]);
     expect(detach).toHaveBeenCalledOnce();

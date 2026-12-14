@@ -1,4 +1,5 @@
 .policy "ruff-d212-multi-line-summary-first-line" revision 2
+.engine "0.3.0"
 .description "Start a multi-line docstring's summary right after the opening quotes, on the first line."
 .language python
 .mode steer

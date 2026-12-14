@@ -10,6 +10,7 @@ import {
   folderContains,
   normalizeFolder,
   type RuleCatalog,
+  type RrPolicySource,
   type CheckoutContext,
   type CheckoutRuleSet,
   type Decider,
@@ -32,7 +33,7 @@ import { BEING_READ_CODE } from "../code-rule/code-rule-compile.js";
 import type { RuleMode } from "./rule-mode.js";
 import type { RulePackRule } from "./rule-packs.js";
 import { ruleKindOf, type RuleDocument } from "./rule-store.js";
-import { libraryRules, repositories, ruleAttachments, ruleSettings, type RuleKind } from "../storage/schema.js";
+import { checkoutRuleFiles, checkouts, libraryRules, repositories, ruleAttachments, ruleSettings, type RuleKind } from "../storage/schema.js";
 import { clearSetupReview } from "./setup-review.js";
 import { nameOnce } from "../storage/stored-list.js";
 import { compareDeterministicStrings, ruleDocumentDigest, stableJsonText } from "../stable-json.js";
@@ -212,7 +213,15 @@ interface ConfigurationRows {
   readonly attachments: readonly AttachmentRow[];
   readonly settings: readonly ReadSetting[];
   readonly library: readonly LibraryEntry[];
+  readonly recorded: readonly RecordedRow[];
 }
+
+/**
+ * A rule recorded from a checkout of the repository (`recorded-rules.ts`) as the signature hashes it: the catalog a
+ * session's checks read holds the recorded rules as they were last read, so a change of them another process recorded
+ * changes the signature, and the checks read them again.
+ */
+type RecordedRow = Pick<typeof checkoutRuleFiles.$inferSelect, "ruleId" | "payloadHash" | "checkoutPath">;
 
 /**
  * A library rule row as the configuration reads it: what the signature hashes, and the rule, none where it is
@@ -269,7 +278,11 @@ function readRows(db: RerailDatabase, ruleCatalog: RuleCatalog, repositoryKey: R
   });
   const ids = libraryIdsOf(ruleCatalog, attachments);
   const library = ids.length === 0 ? [] : storedLibraryRows(db, inArray(libraryRules.ruleId, ids)).map(row => libraryEntry(row, named));
-  return { configuredAt: repository?.configuredAt ?? null, attachments, settings, library };
+  const recorded = db.select({ ruleId: checkoutRuleFiles.ruleId, payloadHash: checkoutRuleFiles.payloadHash, checkoutPath: checkoutRuleFiles.checkoutPath })
+    .from(checkoutRuleFiles)
+    .innerJoin(checkouts, eq(checkouts.checkoutPath, checkoutRuleFiles.checkoutPath))
+    .where(eq(checkouts.repositoryKey, repositoryKey)).all();
+  return { configuredAt: repository?.configuredAt ?? null, attachments, settings, library, recorded };
 }
 
 /** What {@link signatureOf} hashes: {@link ConfigurationRows}, or the fields of them that one statement reads. */
@@ -279,6 +292,7 @@ interface SignatureRows {
   // A setting's origin says who made it and decides no rule, so the signature leaves it out, as it leaves updatedAt.
   readonly settings: readonly Omit<ReadSetting, "updatedAt" | "origin">[];
   readonly library: readonly Pick<LibraryRow, "ruleId" | "revision" | "payloadHash" | "changedByAgent">[];
+  readonly recorded: readonly RecordedRow[];
 }
 
 function signatureOf(catalogDigest: string, ownerCheckoutPaths: readonly string[], rows: SignatureRows): string {
@@ -297,6 +311,7 @@ function signatureOf(catalogDigest: string, ownerCheckoutPaths: readonly string[
     ...rows.library
       .map(row => `library\0${row.ruleId}\0${row.revision}\0${row.payloadHash}${row.changedByAgent ? "\0agent" : ""}`)
       .sort(compareDeterministicStrings),
+    ...rows.recorded.map(row => `recorded\0${row.ruleId}\0${row.payloadHash}\0${row.checkoutPath}`).sort(compareDeterministicStrings),
   ];
   return `sha256:${createHash("sha256").update(lines.join("\n")).digest("hex")}`;
 }
@@ -311,8 +326,9 @@ function optionsText(row: Pick<ReadSetting, "config" | "unread">): string {
 
 /**
  * The rows {@link ruleConfigurationSignature} hashes, in one row: the repository's set-up time and, as JSON arrays, its
- * attachments, the settings of the repository and of the given checkouts, every library rule. Library
- * rules are few, and which of them count depends on the rule catalog's packs, so they are picked in {@link signatureRowsOf}.
+ * attachments, the settings of the repository and of the given checkouts, every library rule, and the rules recorded
+ * from the repository's checkouts. Library rules are few, and which of them count depends on the rule catalog's packs,
+ * so they are picked in {@link signatureRowsOf}.
  */
 function signatureStatement(db: RerailDatabase) {
   const key = sql.placeholder("key");
@@ -326,6 +342,9 @@ function signatureStatement(db: RerailDatabase) {
       FROM ${ruleSettings} WHERE (${ruleSettings.ownerKind} = 'repository' AND ${ruleSettings.ownerId} = ${key})
       OR (${ruleSettings.ownerKind} = 'checkout' AND ${ruleSettings.ownerId} IN (SELECT value FROM json_each(${owners}))))`,
     library: sql<string>`(SELECT json_group_array(json_array(${libraryRules.ruleId}, ${libraryRules.revision}, ${libraryRules.payloadHash}, ${libraryRules.changedByAgent})) FROM ${libraryRules})`,
+    recorded: sql<string>`(SELECT json_group_array(json_array(checkout_rule_files.rule_id, checkout_rule_files.payload_hash, checkout_rule_files.checkout_path))
+      FROM checkout_rule_files INNER JOIN checkouts ON checkouts.checkout_path = checkout_rule_files.checkout_path
+      WHERE checkouts.repository_key = ${key})`,
   }).from(sql`(SELECT 1)`).prepare();
 }
 
@@ -356,6 +375,7 @@ function signatureRowsOf(read: SignatureRead, ruleCatalog: RuleCatalog, reposito
       ({ ownerKind, ownerId, folder, targetKind, targetId, on: on === null ? null : on === 1, mode, suppressions, ...readConfig(configOfText(config)) })),
     library: tuples<[string, number, string, number]>(read.library).filter(([ruleId]) => ids.has(ruleId))
       .map(([ruleId, revision, payloadHash, changedByAgent]) => ({ ruleId, revision, payloadHash, changedByAgent: changedByAgent === 1 })),
+    recorded: tuples<[string, string, string]>(read.recorded).map(([ruleId, payloadHash, checkoutPath]) => ({ ruleId, payloadHash, checkoutPath })),
   };
 }
 
@@ -401,9 +421,9 @@ export function ruleConfigurationSignature(
 
 /**
  * Reads, in one statement prepared once, every repository's set-up time, attachments and settings, every checkout's
- * settings and every library rule, as one text: it differs from the last one read whenever any process
- * changed what any checkout's {@link ruleConfigurationSignature} reads from the database. The tables hold a few rows per
- * rule set up, never one per checkout recorded.
+ * settings, every library rule and every repository's recorded own rules, as one text: it differs from the last one read
+ * whenever any process changed what any checkout's {@link ruleConfigurationSignature} reads from the database, or the
+ * rules recorded from another checkout of its repository. The tables hold a few rows per rule, never one per checkout.
  */
 export function ruleConfigurationVersionReader(db: RerailDatabase): () => string {
   const statement = db.select({
@@ -414,6 +434,10 @@ export function ruleConfigurationVersionReader(db: RerailDatabase): () => string
       ${ruleSettings.targetKind}, ${ruleSettings.targetId}, ${ruleSettings.on}, ${ruleSettings.mode}, ${ruleSettings.suppressions}, ${ruleSettings.config}))
       FROM ${ruleSettings})`,
     library: sql<string>`(SELECT json_group_array(json_array(${libraryRules.ruleId}, ${libraryRules.revision}, ${libraryRules.payloadHash}, ${libraryRules.changedByAgent})) FROM ${libraryRules})`,
+    // A repository's own rules another process recorded from one of its checkouts (`recorded-rules.ts`).
+    recorded: sql<string>`(SELECT json_group_array(json_array(checkouts.repository_key, checkout_rule_files.rule_id,
+      checkout_rule_files.payload_hash, checkout_rule_files.checkout_path))
+      FROM checkout_rule_files INNER JOIN checkouts ON checkouts.checkout_path = checkout_rule_files.checkout_path)`,
   }).from(sql`(SELECT 1)`).prepare();
   return () => JSON.stringify(statement.get());
 }
@@ -623,9 +647,7 @@ class ConfigurationResolver {
     return present;
   }
 
-  #decide<T>(presence: Presence, path: string, field: (setting: SettingRow) => T | null): { value: T; decider: Decider } | undefined {
-    const id = presence.document.rule.id;
-    const packId = presence.source.packId;
+  #decide<T>(id: string, packId: string | null, path: string, field: (setting: SettingRow) => T | null): { value: T; decider: Decider } | undefined {
     for (const owner of this.#owners) {
       for (const setting of this.#settingsByOwner.get(`${owner.kind}\0${owner.id}`) ?? []) {
         const targets = setting.targetKind === "rule" ? setting.targetId === id : packId !== null && setting.targetId === packId;
@@ -635,6 +657,16 @@ class ConfigurationResolver {
       }
     }
     return undefined;
+  }
+
+  /** `#decide` for a present rule: its id, and its pack's. */
+  #decideFor<T>(presence: Presence, path: string, field: (setting: SettingRow) => T | null): { value: T; decider: Decider } | undefined {
+    return this.#decide(presence.document.rule.id, presence.source.packId, path, field);
+  }
+
+  rrMode(policy: RrPolicySource, path: string, packId: string | null): RuleMode | null {
+    if (this.#decide(policy.id, packId, path, setting => setting.on)?.value === false) return null;
+    return this.#decide(policy.id, packId, path, setting => setting.mode)?.value ?? policy.mode;
   }
 
   /**
@@ -676,7 +708,7 @@ class ConfigurationResolver {
 
   #effective(presence: Presence, path: string): EffectiveRule {
     const start = packStart(presence);
-    const on = this.#decide<boolean>(presence, path, setting => setting.on)
+    const on = this.#decideFor<boolean>(presence, path, setting => setting.on)
       ?? (start === undefined ? { value: true, decider: { by: "rule-default" } as Decider } : { value: start.rule.on, decider: start.decider });
     const mode = this.#mode(presence, path, start);
     const suppressions = this.#suppressions(presence, path, start);
@@ -700,7 +732,7 @@ class ConfigurationResolver {
 
   /** The rule's mode at `path`: a setting's, else its pack's start, else the rule's own. */
   #mode(presence: Presence, path: string, start: PackStart | undefined): Decided<RuleMode> {
-    return this.#decide<RuleMode>(presence, path, setting => setting.mode)
+    return this.#decideFor<RuleMode>(presence, path, setting => setting.mode)
       ?? (start === undefined ? { value: presence.document.rule.mode, decider: { by: "rule-default" } } : { value: start.rule.mode, decider: start.decider });
   }
 
@@ -708,7 +740,7 @@ class ConfigurationResolver {
   #suppressions(presence: Presence, path: string, start: PackStart | undefined): Decided<RuleSuppressions> {
     const packId = presence.source.packId;
     const pack = packId === null ? undefined : this.#ruleCatalog.packs.get(packId);
-    return this.#decide<RuleSuppressions>(presence, path, setting => setting.suppressions)
+    return this.#decideFor<RuleSuppressions>(presence, path, setting => setting.suppressions)
       ?? (start === undefined || pack === undefined
         ? { value: "honour", decider: { by: "rule-default" } }
         : { value: pack.honourSuppressionComments ? "honour" : "ignore", decider: start.decider });
@@ -771,6 +803,15 @@ function deciderOf(owner: Owner, setting: SettingRow): Decider {
 
 function ownersOf(repositoryKey: RepositoryKey, checkoutPaths: readonly string[]): Owner[] {
   return [...checkoutPaths.map((id): Owner => ({ kind: "checkout", id })), { kind: "repository", id: repositoryKey }];
+}
+
+export function resolveRrModes(db: RerailDatabase, catalog: RuleCatalog, checkout: CheckoutContext, parents: readonly string[], fromRef = false) {
+  const paths = [checkout.checkoutPath, ...parents];
+  const rows = readRows(db, catalog, checkout.repositoryKey, paths);
+  const resolver = new ConfigurationResolver(catalog, rows, ownersOf(checkout.repositoryKey, paths));
+  const folders = ["", ...new Set(rows.settings.map(setting => setting.folder))];
+  const at = (policy: RrPolicySource, path: string): RuleMode | null => resolver.rrMode(policy, normalizeFolder(path), fromRef ? null : WORKTREE_PACK_ID);
+  return { at, enabled: (policy: RrPolicySource) => folders.some(folder => at(policy, folder) !== null) };
 }
 
 /**

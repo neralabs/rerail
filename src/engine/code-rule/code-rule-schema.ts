@@ -24,6 +24,7 @@ import type {
 } from "./code-rule.js";
 import { RULE_MODES } from "../catalog/rule-mode.js";
 import { ruleTagsSchema, ruleTitleSchema } from "../catalog/rule-schema.js";
+import { sentence } from "../diagnostics/sentence.js";
 import type {
   CodeRuleDslArguments,
   CodeRuleDslAstWhen,
@@ -110,7 +111,7 @@ export const codeRuleOptionConditionSchema: z.ZodType<CodeRuleDslOptionCondition
     z.object({ not: codeRuleOptionConditionSchema }).strict(),
   ]) as unknown as z.ZodType<CodeRuleDslOptionCondition>,
 );
-const optionName = z.string().refine(isCodeRuleOptionName, "An option's name starts with a letter or _ and holds letters, digits, _, - and .");
+const optionName = z.string().refine(isCodeRuleOptionName, "An option's name starts with a letter or `_` and holds letters, digits, `_`, `-` and `.`.");
 export const codeRuleOptionDeclarationSchema = z
   .object({
     type: z.enum(["boolean", "string", "number", "integer", "array"]),
@@ -155,7 +156,7 @@ const AST_RULE_KEYS = ["pattern", "kind", "regex", "nthChild", "all", "any", "no
 const storedHasRegex = (rule: { stored?: string | undefined; regex?: string | undefined }): boolean => rule.stored === undefined || rule.regex !== undefined;
 const STORED_NEEDS_REGEX = { message: "stored says why a token a regex tests is stored: it needs a regex.", path: ["stored"] };
 /** The grammars `parse` applies and their kinds (the engine's `literal::Grammar`). */
-export const CODE_RULE_PARSE_GRAMMARS = ["percentFormat", "braceFormat", "annotation", "eslintDirective", "printfFormat", "scanfFormat", "phpDoc", "rustFormat", "identifierWords", "pythonFString"] as const;
+export const CODE_RULE_PARSE_GRAMMARS = ["percentFormat", "braceFormat", "annotation", "eslintDirective", "printfFormat", "scanfFormat", "phpDoc", "rustFormat", "identifierWords", "pythonFString", "regex"] as const;
 export const CODE_RULE_PARSE_KINDS: Record<(typeof CODE_RULE_PARSE_GRAMMARS)[number], readonly string[]> = {
   identifierWords: ["words", "word"],
   pythonFString: ["template", "literal", "interpolation"],
@@ -263,6 +264,7 @@ export const CODE_RULE_PARSE_KINDS: Record<(typeof CODE_RULE_PARSE_GRAMMARS)[num
     "description",
   ],
   rustFormat: ["format", "literal", "field", "auto", "index", "name", "format_spec", "type", "error"],
+  regex: ["regex", "alternation", "concatenation", "group", "name", "repetition", "class", "range", "class_name", "literal", "dot", "anchor", "escape", "flags", "unsupported", "error"],
 };
 /** The keys a rule over a parsed tree may use; one over an annotation, whose nodes are Python's, also these. */
 const PARSE_RULE_KEYS: readonly string[] = ["kind", "regex", "all", "any", "not", "inside", "has", "precedes", "follows", "count", "compare", "value", "capture", "host"];
@@ -1411,22 +1413,22 @@ export const codeRuleEvidenceQuerySchema = z
         const stages = new Map<string, string[]>();
         for (const [index, stage] of (evidence.closure ?? []).entries()) {
           const issue = (key: string, message: string) => context.addIssue({ code: "custom", path: ["closure", index, key], message });
-          if (stages.has(stage.name)) issue("name", `Duplicate closure set ${stage.name}.`);
+          if (stages.has(stage.name)) issue("name", `Duplicate closure set ${JSON.stringify(stage.name)}.`);
           const partition = stage.partition_by ?? [];
           for (const dependency of stage.extends ?? []) {
             const earlier = stages.get(dependency);
             if (earlier === undefined || JSON.stringify(earlier) !== JSON.stringify(partition)) {
-              issue("extends", `${dependency} must be an earlier set with the same partition_by.`);
+              issue("extends", `${JSON.stringify(dependency)} must be an earlier set with the same partition_by.`);
             }
           }
           const inputs = [...partition, ...Object.values(stage.contains),
             ...(stage.seed_field === undefined ? [] : [stage.seed_field]),
             ...(stage.edges === undefined ? [] : [stage.edges.from, stage.edges.to])];
           for (const field of inputs) {
-            if (!fields.has(field)) issue("contains", `${field} names no projected field.`);
+            if (!fields.has(field)) issue("contains", `${JSON.stringify(field)} names no projected field.`);
           }
           for (const output of Object.keys(stage.contains)) {
-            if (fields.has(output) || outputs.has(output)) issue("contains", `Output ${output} must be new.`);
+            if (fields.has(output) || outputs.has(output)) issue("contains", `Output ${JSON.stringify(output)} must be new.`);
             outputs.add(output);
           }
           stages.set(stage.name, partition);
@@ -1751,7 +1753,7 @@ function checkWhenOption(values: Map<string, CodeRuleDslValue>, name: string, co
     codeRuleOptionConditionHolds(values.get(name)!, condition, path);
   } catch (error) {
     if (!(error instanceof CodeRuleOptionError)) throw error;
-    context.addIssue({ code: "custom", path: error.path, message: `${error.message}.` });
+    context.addIssue({ code: "custom", path: error.path, message: sentence(error.message) });
   }
 }
 
@@ -1817,7 +1819,7 @@ export const codeRuleSchema = z.preprocess((input, context) => {
     return resolveCodeRuleOptions(input);
   } catch (error) {
     if (!(error instanceof CodeRuleOptionError)) throw error;
-    context.addIssue({ code: "custom", path: error.path, message: `${error.message}.`, input });
+    context.addIssue({ code: "custom", path: error.path, message: sentence(error.message), input });
     return input;
   }
 }, codeRuleResolvedRuleSchema) as unknown as z.ZodType<CodeRuleDslDocument>;

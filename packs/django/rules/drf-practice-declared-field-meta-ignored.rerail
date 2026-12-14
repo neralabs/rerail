@@ -1,4 +1,5 @@
 .policy "drf-practice-declared-field-meta-ignored" revision 1
+.engine "0.3.0"
 .description "Put options on a DRF serializer's declared field itself, not in Meta's read_only_fields or extra_kwargs, which DRF ignores for declared fields."
 .language python
 .mode steer
@@ -84,88 +85,96 @@ DeclaredExtraKwargsIgnored(at, s, x) :- dfm_where(c, x, "extra_kwargs", key), df
 // ---- declarations ------------------------------------------------------------------------------------------------
 // dfm_decl(c, x, o): serializer c's field x is declared as `x = <call>` in o's body (home "o.x"): c's own, else the
 // nearest run base serializer that declares it with no class between it and c assigning x.
-.decl dfm_decl(c: symbol, x: symbol, o: symbol)
+.decl dfm_decl(c: symbol, x: symbol, o: symbol) cross_file
 dfm_decl(c, x, c) :- drf_serializer_q(c), drf_decl_own(c, x).
 dfm_decl(c, x, b) :- drf_serializer_q(c), drf_anc(c, b), drf_serializer_q(b), drf_decl_own(b, x), !drf_qattr(c, x),
     !dfm_shadowed(c, b, x).
-.decl dfm_shadowed(c: symbol, b: symbol, x: symbol)
+.decl dfm_shadowed(c: symbol, b: symbol, x: symbol) cross_file
 dfm_shadowed(c, b, x) :- drf_serializer_q(c), drf_anc(c, m), drf_node_q(m), drf_anc(m, b), drf_serializer_q(b),
     drf_decl_own(b, x), drf_qattr(m, x).
 // dfm_fieldish(hd): declaration hd builds a serializer field, so DRF collects it as a declared field: a
 // rest_framework field or a subclass, a nested serializer of the run, or a `…Field`/`…Serializer` class from another
 // package. A class of the run that derives from no DRF class (InvenTree's OptionalField, a placeholder its mixin
 // swaps for a field) is not one.
-.decl dfm_fieldish(hd: symbol)
+.decl dfm_fieldish(hd: symbol) cross_file
 dfm_fieldish(hd) :- drf_decl_lib_q(hd, _).
 dfm_fieldish(hd) :- drf_decl_nested_q(hd, _).
 dfm_fieldish(hd) :- dfm_named_field(hd), !dfm_run_callee(hd).
 // dfm_named_field(hd): the call home hd holds is a `…Field` or `…Serializer` by its callee's last name.
-.decl dfm_named_field(hd: symbol)
-dfm_named_field(hd) :- drf_hv(hd, v), unparen(v, k), kind(k, "call"), call_name(k, t),
-    (suffix("Field", t) ; suffix("Serializer", t)).
+.decl dfm_named_field_at(d: doc, hd: symbol)
+dfm_named_field_at(d, hd) :- drf_hv(hd, v), unparen(v, k), kind(k, "call"), call_name(k, t),
+    (suffix("Field", t) ; suffix("Serializer", t)), docof(v, d).
+.decl dfm_named_field(hd: symbol) no_inline cross_file
+dfm_named_field(hd) :- dfm_named_field_at(_, hd).
 // dfm_callee(hd, fc): declaration hd constructs class fc of the run.
-.decl dfm_callee(hd: symbol, fc: symbol)
+.decl dfm_callee(hd: symbol, fc: symbol) cross_file
 dfm_callee(hd, fc) :- drf_hcall(hd, f), drf_cls_q(f, fc).
-.decl dfm_run_callee(hd: symbol)
+.decl dfm_run_callee(hd: symbol) no_inline cross_file
 dfm_run_callee(hd) :- dfm_callee(hd, _).
 // dfm_ro(hd): the declared field is read-only whatever Meta says (`read_only=True`, written out or through `**RO`).
 .decl dfm_ro_kind(t: symbol)
 dfm_ro_kind("SerializerMethodField"). dfm_ro_kind("ReadOnlyField"). dfm_ro_kind("HiddenField").
 dfm_ro_kind("HyperlinkedIdentityField"). dfm_ro_kind("StringRelatedField").
-.decl dfm_ro(hd: symbol)
+.decl dfm_ro(hd: symbol) cross_file
 dfm_ro(hd) :- drf_kw_q(hd, "read_only", hk), drf_hkind(hk, "true").
 dfm_ro(hd) :- drf_decl_kind_q(hd, t), dfm_ro_kind(t).
 
 // dfm_applied(c, o): serializer c, or a class of the run among its bases, has an `__init__` or `get_fields` that
 // names option o (`self.Meta.read_only_fields`, `getattr(self.Meta, "read_only_fields", ())`): it applies the option
 // itself. Each class's methods are read in its own file (dfm_reads_opt, dfm_refuses_input, dfm_sets_ro).
-.decl dfm_applied(c: symbol, o: symbol)
+.decl dfm_applied(c: symbol, o: symbol) cross_file
 dfm_applied(c, o) :- drf_serializer_q(c), dfm_reads_opt(c, o).
 dfm_applied(c, o) :- drf_serializer_q(c), drf_anc(c, b), dfm_reads_opt(b, o).
-.decl dfm_reads_opt(b: symbol, o: symbol)
-dfm_reads_opt(b, o) :- (m = "__init__" ; m = "get_fields"), drf_own_method(bc, m, f), within(n, f),
-    (attr_of(n, _, o) ; str(n, o)), (o = "read_only_fields" ; o = "extra_kwargs"), class_def(bc, b).
+.decl dfm_reads_opt_at(d: doc, b: symbol, o: symbol)
+dfm_reads_opt_at(d, b, o) :- (m = "__init__" ; m = "get_fields"), drf_own_method(bc, m, f), within(n, f),
+    (attr_of(n, _, o) ; str(n, o)), (o = "read_only_fields" ; o = "extra_kwargs"), class_def(bc, b), docof(bc, d).
+.decl dfm_reads_opt(b: symbol, o: symbol) no_inline cross_file
+dfm_reads_opt(b, o) :- dfm_reads_opt_at(_, b, o).
 // A serializer that refuses all input (its own or a run base's `validate`, `to_internal_value` or `run_validation`
 // raises as a statement of its body, as pretix's `raise TypeError("this serializer is readonly")`) writes no field:
 // read_only_fields has nothing to protect.
 dfm_applied(c, "read_only_fields") :- drf_serializer_q(c), dfm_refuses_input(c).
 dfm_applied(c, "read_only_fields") :- drf_serializer_q(c), drf_anc(c, b), dfm_refuses_input(b).
-.decl dfm_refuses_input(b: symbol)
-dfm_refuses_input(b) :- (m = "validate" ; m = "to_internal_value" ; m = "run_validation"), drf_own_method(bc, m, f),
-    field(f, "body", fb), body_stmt(fb, s, _), kind(s, "raise_statement"), class_def(bc, b).
+.decl dfm_refuses_input_at(d: doc, b: symbol)
+dfm_refuses_input_at(d, b) :- (m = "validate" ; m = "to_internal_value" ; m = "run_validation"), drf_own_method(bc, m, f),
+    field(f, "body", fb), body_stmt(fb, s, _), kind(s, "raise_statement"), class_def(bc, b), docof(bc, d).
+.decl dfm_refuses_input(b: symbol) no_inline cross_file
+dfm_refuses_input(b) :- dfm_refuses_input_at(_, b).
 // dfm_ro_set(c, x): serializer c, or a run base, makes field x read-only in its `__init__` or `get_fields`:
 // `self.fields["x"].read_only = True` (any receiver of the subscript), or `....fields[name].read_only = True` in a
 // `for name in [...]` loop over literal names.
-.decl dfm_ro_set(c: symbol, x: symbol)
+.decl dfm_ro_set(c: symbol, x: symbol) cross_file
 dfm_ro_set(c, x) :- drf_serializer_q(c), dfm_sets_ro(c, x).
 dfm_ro_set(c, x) :- drf_serializer_q(c), drf_anc(c, b), dfm_sets_ro(b, x).
 .decl dfm_ro_store(f: node, a: node, s: node)
 dfm_ro_store(f, a, s) :- (m = "__init__" ; m = "get_fields"), drf_own_method(_, m, f), within(a, f),
     kind(a, "assignment"), field(a, "left", l), attr_of(l, sub, "read_only"), kind(sub, "subscript"),
     field(sub, "subscript", s), field(a, "right", r), kind(r, "true").
-.decl dfm_sets_ro(b: symbol, x: symbol)
-dfm_sets_ro(b, x) :- drf_own_method(bc, _, f), dfm_ro_store(f, _, s), str(s, x), class_def(bc, b).
-dfm_sets_ro(b, x) :- drf_own_method(bc, _, f), dfm_ro_store(f, a, s), kind(s, "identifier"), text(s, y),
+.decl dfm_sets_ro_at(d: doc, b: symbol, x: symbol)
+dfm_sets_ro_at(d, b, x) :- drf_own_method(bc, _, f), dfm_ro_store(f, _, s), str(s, x), class_def(bc, b), docof(bc, d).
+dfm_sets_ro_at(d, b, x) :- drf_own_method(bc, _, f), dfm_ro_store(f, a, s), kind(s, "identifier"), text(s, y),
     kind(fs, "for_statement"), within(a, fs), within(fs, f), field(fs, "left", t), kind(t, "identifier"), text(t, y),
-    field(fs, "right", it), drf_str_elem(it, x), class_def(bc, b).
+    field(fs, "right", it), drf_str_elem(it, x), class_def(bc, b), docof(bc, d).
+.decl dfm_sets_ro(b: symbol, x: symbol) no_inline cross_file
+dfm_sets_ro(b, x) :- dfm_sets_ro_at(_, b, x).
 
 // ---- Meta values -------------------------------------------------------------------------------------------------
 // dfm_ser(c): a serializer outside test code.
-.decl dfm_ser(c: symbol)
+.decl dfm_ser(c: symbol) cross_file
 dfm_ser(c) :- drf_serializer_q(c), !drf_qtest(c).
 
 // dfm_ek(c, x, he): serializer c's (inherited) extra_kwargs has an entry for field x, home he.
-.decl dfm_ek(c: symbol, x: symbol, he: symbol)
+.decl dfm_ek(c: symbol, x: symbol, he: symbol) cross_file
 dfm_ek(c, x, he) :- dfm_ser(c), drf_opt(c, "extra_kwargs", d), drf_sub_q(d, x, he).
 // dfm_lit(he): the entry's options are written out (a dict literal or `dict(...)`), so the rule reads all of them.
-.decl dfm_lit(he: symbol)
+.decl dfm_lit(he: symbol) cross_file
 dfm_lit(he) :- drf_hkind(he, "dictionary").
 dfm_lit(he) :- drf_hcall(he, "builtins.dict").
 // dfm_live(c, x, hd): c's entry for x says something declaration hd does not: an option hd does not pass with the
 // same text, or options the rule cannot read.
-.decl dfm_cand(c: symbol, x: symbol, hd: symbol)
+.decl dfm_cand(c: symbol, x: symbol, hd: symbol) cross_file
 dfm_cand(c, x, hd) :- dfm_ek(c, x, _), dfm_decl(c, x, o), hd = @dot(o, x).
-.decl dfm_same(c: symbol, x: symbol, key: symbol)
+.decl dfm_same(c: symbol, x: symbol, key: symbol) cross_file
 dfm_same(c, x, key) :- dfm_cand(c, x, hd), drf_extra_kw_q(c, x, key, hv), drf_kw_q(hd, key, hk), drf_htext(hk, t),
     drf_htext(hv, t).
 dfm_same(c, x, "read_only") :- dfm_cand(c, x, hd), drf_extra_kw_q(c, x, "read_only", hv), drf_hkind(hv, "true"),
@@ -173,31 +182,31 @@ dfm_same(c, x, "read_only") :- dfm_cand(c, x, hd), drf_extra_kw_q(c, x, "read_on
 // A field with a default (or a read-only one) is already not required: `required: False` asks nothing new.
 dfm_same(c, x, "required") :- dfm_cand(c, x, hd), drf_extra_kw_q(c, x, "required", hv), drf_hkind(hv, "false"),
     (drf_kw_q(hd, "default", _) ; dfm_ro(hd)).
-.decl dfm_live(c: symbol, x: symbol, hd: symbol)
+.decl dfm_live(c: symbol, x: symbol, hd: symbol) cross_file
 dfm_live(c, x, hd) :- dfm_cand(c, x, hd), drf_extra_kw_q(c, x, key, _), !dfm_same(c, x, key).
 dfm_live(c, x, hd) :- dfm_cand(c, x, hd), dfm_ek(c, x, he), !dfm_lit(he).
 
 // ---- hits and where they are reported ----------------------------------------------------------------------------
 // dfm_rhit(c, x, w, o): serializer c's read_only_fields names its declared, writable field x (declared in o's body) by
 // a string written in home w (the Meta option, a base's, or a module constant: drf_strs).
-.decl dfm_rhit(c: symbol, x: symbol, w: symbol, o: symbol)
+.decl dfm_rhit(c: symbol, x: symbol, w: symbol, o: symbol) cross_file
 dfm_rhit(c, x, w, o) :- dfm_ser(c), drf_opt_str(c, "read_only_fields", x, w), dfm_decl(c, x, o), hd = @dot(o, x),
     dfm_fieldish(hd), !dfm_ro(hd), !dfm_applied(c, "read_only_fields"), !dfm_ro_set(c, x).
-.decl dfm_rof_hit(c: symbol, x: symbol)
+.decl dfm_rof_hit(c: symbol, x: symbol) no_inline cross_file
 dfm_rof_hit(c, x) :- dfm_rhit(c, x, _, _).
 // dfm_hit(c, x, opt, w, o): serializer c's Meta option opt names its declared field x (declared in o's body),
 // uselessly, by a string or an entry written in home w.
-.decl dfm_hit(c: symbol, x: symbol, opt: symbol, w: symbol, o: symbol)
+.decl dfm_hit(c: symbol, x: symbol, opt: symbol, w: symbol, o: symbol) cross_file
 dfm_hit(c, x, "read_only_fields", w, o) :- dfm_rhit(c, x, w, o).
 dfm_hit(c, x, "extra_kwargs", he, o) :- dfm_ek(c, x, he), dfm_decl(c, x, o), hd = @dot(o, x), dfm_fieldish(hd),
     dfm_live(c, x, hd), !dfm_applied(c, "extra_kwargs"), !dfm_rof_hit(c, x).
 // A base serializer of c with the same pair is reported itself; c, inheriting both, is not.
-.decl dfm_inherited(c: symbol, x: symbol, opt: symbol)
+.decl dfm_inherited(c: symbol, x: symbol, opt: symbol) cross_file
 dfm_inherited(c, x, opt) :- dfm_hit(c, x, opt, w, o), drf_anc(c, b), dfm_hit(b, x, opt, w, o).
 // dfm_where(c, x, opt, key): where the finding goes, as a dfm_spot key: the name in the Meta option when it is written
 // in c's own body (its home under c); else c's own declaration of x; else (both inherited) c's name, unless a base
 // with the same pair is reported.
-.decl dfm_where(c: symbol, x: symbol, opt: symbol, key: symbol)
+.decl dfm_where(c: symbol, x: symbol, opt: symbol, key: symbol) cross_file staged
 dfm_where(c, x, "read_only_fields", cat("str|", w, "|", x)) :- dfm_hit(c, x, "read_only_fields", w, _),
     prefix(cat(c, "."), w).
 dfm_where(c, x, "extra_kwargs", cat("entry|", w)) :- dfm_hit(c, x, "extra_kwargs", w, _), prefix(cat(c, "."), w).
@@ -217,19 +226,19 @@ dfm_spot(n, cat("name|", c)) :- class_def(k, c), field(k, "name", n).
 // ---- written on purpose ------------------------------------------------------------------------------------------
 // dfm_carrier(c, x, h): serializer h shares c's read_only_fields entry for x: c itself, a run base whose Meta lists x
 // by the same string (written in the same home), or a run subclass with the same entry and declaration.
-.decl dfm_carrier(c: symbol, x: symbol, h: symbol)
+.decl dfm_carrier(c: symbol, x: symbol, h: symbol) cross_file
 dfm_carrier(c, x, c) :- dfm_rhit(c, x, _, _).
 dfm_carrier(c, x, b) :- dfm_rhit(c, x, w, _), drf_anc(c, b), drf_opt_str(b, "read_only_fields", x, w).
 dfm_carrier(c, x, s) :- dfm_rhit(c, x, w, o), drf_anc(s, c), dfm_rhit(s, x, w, o).
 // dfm_written(c, x): some carrier writes x on purpose, or the field's class (a field, not a serializer) parses input.
-.decl dfm_written(c: symbol, x: symbol)
+.decl dfm_written(c: symbol, x: symbol) cross_file staged
 dfm_written(c, x) :- dfm_carrier(c, x, h), dfm_writes(h, x).
 dfm_written(c, x) :- dfm_rhit(c, x, _, o), hd = @dot(o, x), dfm_callee(hd, fc), !drf_serializer_q(fc),
     drf_method_q(fc, "to_internal_value", _).
 .decl dfm_in_method(m: symbol)
 dfm_in_method("create"). dfm_in_method("update"). dfm_in_method("validate"). dfm_in_method("save").
 dfm_in_method("to_internal_value").
-.decl dfm_writes(h: symbol, x: symbol)
+.decl dfm_writes(h: symbol, x: symbol) cross_file
 dfm_writes(h, x) :- dfm_carrier(_, x, h), drf_qmethod(h, m, _), m = cat("validate_", x).
 dfm_writes(h, x) :- dfm_carrier(_, x, h), drf_qmethod(h, m, fq), dfm_in_method(m), dfm_reads_key(fq, x).
 // dfm_in_fn(f): an input method of a class (create, update, validate, save, to_internal_value).
@@ -240,6 +249,8 @@ dfm_in_fn(f) :- drf_own_method(_, m, f), dfm_in_method(m).
 .decl dfm_input(o: node, f: node)
 dfm_input(o, f) :- dfm_in_fn(f), within(o, f), kind(o, "identifier"), text(o, y), param(f, y, _), y != "self",
     !dfm_kwsplat(f, y).
+.shape within bound o
+.shape param bound f, y
 dfm_input(o, f) :- dfm_in_fn(f), within(o, f), attr_of(o, s, a), kind(s, "identifier"), text(s, "self"),
     (a = "validated_data" ; a = "initial_data").
 .decl dfm_kwsplat(f: node, y: symbol)
@@ -247,11 +258,13 @@ dfm_kwsplat(f, y) :- dfm_in_fn(f), field(f, "parameters", ps), child(ps, p, _), 
     child(p, id, 0), text(id, y).
 // dfm_reads_key(fq, x): method fq reads key x of its input: `o["x"]` (not as an assignment target), `o.get("x")`,
 // `o.pop("x")`.
-.decl dfm_reads_key(fq: symbol, x: symbol)
-dfm_reads_key(fq, x) :- dfm_input(o, f), field(n, "value", o), kind(n, "subscript"), field(n, "subscript", s),
-    str(s, x), !dfm_store(n), qualname(f, fq).
-dfm_reads_key(fq, x) :- dfm_input(o, f), attr_of(fn, o, m), (m = "get" ; m = "pop"), field(n, "function", fn),
-    kind(n, "call"), call_arg(n, 0, "", a), str(a, x), qualname(f, fq).
+.decl dfm_reads_key_at(d: doc, fq: symbol, x: symbol)
+dfm_reads_key_at(d, fq, x) :- dfm_input(o, f), field(n, "value", o), kind(n, "subscript"), field(n, "subscript", s),
+    str(s, x), !dfm_store(n), qualname(f, fq), docof(f, d).
+dfm_reads_key_at(d, fq, x) :- dfm_input(o, f), attr_of(fn, o, m), (m = "get" ; m = "pop"), field(n, "function", fn),
+    kind(n, "call"), call_arg(n, 0, "", a), str(a, x), qualname(f, fq), docof(f, d).
+.decl dfm_reads_key(fq: symbol, x: symbol) no_inline cross_file
+dfm_reads_key(fq, x) :- dfm_reads_key_at(_, fq, x).
 .decl dfm_store(n: node)
 dfm_store(n) :- kind(a, "assignment"), field(a, "left", n), kind(n, "subscript").
 dfm_store(n) :- kind(a, "augmented_assignment"), field(a, "left", n), kind(n, "subscript").

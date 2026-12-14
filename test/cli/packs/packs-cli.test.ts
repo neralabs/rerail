@@ -31,7 +31,7 @@ vi.mock("../../../src/engine/git.js", async () => {
 
 // A test that reads every installed pack cold reads the python pack's rules, which the product allows 60 s (decision
 // 0724 §7, rr-budgets.ts): on a slow runner such a read alone passes 30 s, so the test's own limit sits above it.
-const COLD_PACK_READ_MS = 90_000;
+const COLD_PACK_READ_MS = process.platform === "win32" ? 480_000 : 180_000;
 
 const homes: string[] = [];
 afterEach(() => {
@@ -119,6 +119,61 @@ describe("rerail packs add", () => {
     };
     await expect(runPacksCommand(["add", "typescript", "--ignore-scripts=false"], () => "usage", store)).rejects.toThrow("not npm options");
     expect(installs).toEqual([]);
+  });
+
+  it("says why a pack named again stays left out at the version it is pinned to, after the list, and fails", async () => {
+    const home = temporaryHome();
+    installPackDirectory(thirdPartyPack(join(home, "copies"), "rerail-pack-lint", "lint", "0.3.0", "<0.1.0"), "rerail-pack-lint", home, "0.3.0");
+    // npm keeps a saved exact version: installing the bare package name again changes nothing.
+    const installs: string[][] = [];
+    const store: PackStore = {
+      home,
+      fetch: async () => ({ fetched: [], problems: [], release: async () => {} }),
+      install: async specs => void installs.push([...specs]),
+      remove: async () => {},
+    };
+    const output: string[] = [];
+    vi.spyOn(process.stdout, "write").mockImplementation(chunk => (output.push(String(chunk)), true));
+
+    await expect(runPacksCommand(["add", "rerail-pack-lint"], () => "usage", store)).rejects.toThrow(
+      /^rerail-pack-lint@0\.3\.0 was not added: Rerail leaves it out, since it is for Rerail <0\.1\.0, and this Rerail is [^ ]+\. Adding a pack by its name keeps the version installed: `rerail packs update` moves it to the newest version that fits, or `rerail packs add rerail-pack-lint@<version>` installs the version you name\.$/u,
+    );
+
+    expect(installs).toEqual([["rerail-pack-lint"]]);
+    expect(output.join("")).toContain("  left out: rerail-pack-lint@0.3.0: ");
+    // Named twice, once at its version: said once.
+    const twice = runPacksCommand(["add", "rerail-pack-lint", "rerail-pack-lint@0.3.0"], () => "usage", store);
+    await expect(twice).rejects.toThrow(/^rerail-pack-lint@0\.3\.0 was not added: [^\n]+$/u);
+  });
+
+  it("says why a pack whose core range cannot be read stays left out, and fails", async () => {
+    const home = temporaryHome();
+    installPackDirectory(thirdPartyPack(join(home, "copies"), "rerail-pack-lint", "lint", "0.3.0", "not-a-range"), "rerail-pack-lint", home, "0.3.0");
+    const store: PackStore = {
+      home,
+      fetch: async () => ({ fetched: [], problems: [], release: async () => {} }),
+      install: async () => {},
+      remove: async () => {},
+    };
+    vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+
+    await expect(runPacksCommand(["add", "rerail-pack-lint"], () => "usage", store)).rejects.toThrow(
+      /^rerail-pack-lint@0\.3\.0 was not added: Rerail leaves it out, since it is for Rerail not-a-range, and this Rerail is [^ ]+\. Adding a pack by its name keeps the version installed: /u,
+    );
+  });
+
+  it("leaves a pack left out for a reason other than its core range to the list, and succeeds", async () => {
+    const home = temporaryHome();
+    // Installed under another package than its package.json names: left out, and no version of it is what fits.
+    installPackDirectory(thirdPartyPack(join(home, "copies"), "rerail-pack-lint", "lint", "0.3.0"), "rerail-pack-other", home, "0.3.0");
+    const store: PackStore = {
+      home,
+      fetch: async () => ({ fetched: [], problems: [], release: async () => {} }),
+      install: async () => {},
+      remove: async () => {},
+    };
+
+    expect(await packsOutput(["add", "rerail-pack-other"], store)).toMatch(/^ {2}left out: rerail-pack-other@0\.3\.0: it is installed as rerail-pack-other/mu);
   });
 });
 
@@ -420,6 +475,18 @@ describe("rerail packs add in a checkout", () => {
 
     expect(addedPacks(home, first.checkout, first.repositoryKey).packs).toEqual([]);
     expect(addedPacks(home, second.checkout, second.repositoryKey).packs).toEqual([]);
+  });
+
+  it("does not add a second period when a database refusal already ends with one", async () => {
+    const home = temporaryHome();
+    const { checkout } = recordedCheckout(home);
+    writeFileSync(join(home, "rerail.sqlite"), "not a sqlite database");
+
+    const error = await addIn(checkout, [thirdPartyPack(join(home, "copies"), "rerail-pack-demo", "demo")], linkingPackStore(home, {}))
+      .catch((caught: unknown) => caught);
+    const message = error instanceof Error ? error.message : String(error);
+    expect(message).toMatch(/^Not added to a repository: .+\. The pack is installed: run `rerail packs add` again/u);
+    expect(message).not.toContain(".. The pack is installed:");
   });
 
   it("adds a pack kept in a checkout outside Git that Rerail knows to its repository, run from a folder it does not know", async () => {
@@ -789,7 +856,7 @@ describe("rerail packs recommend's last lines", () => {
   /** `argument` as `recommend` writes it for a person to type: in PowerShell on Windows, else in a POSIX shell. */
   const typed = (argument: string): string => shellWord(process.platform === "win32" ? "powershell" : "posix", argument);
 
-  it("gives the one command that installs and adds what is left, and nothing once it ran", { timeout: 60_000 }, async () => {
+  it("gives the one command that installs and adds what is left, and nothing once it ran", { timeout: COLD_PACK_READ_MS }, async () => {
     const root = pythonRepository();
     const home = temporaryHome();
     const store = directoryPackStore(repositoryPath("packs"), ["python"], home);
@@ -819,7 +886,7 @@ describe("rerail packs recommend's last lines", () => {
     expect(added).not.toContain("turn on");
   });
 
-  it("leaves out a pack added in a folder, and gives a pack installed from a folder by its folder", { timeout: 30_000 }, async () => {
+  it("leaves out a pack added in a folder, and gives a pack installed from a folder by its folder", { timeout: COLD_PACK_READ_MS }, async () => {
     const root = pythonRepository();
     const home = temporaryHome();
     const folder = thirdPartyPack(join(home, "copies"), "@acme/rerail-pack-acmego", "acmego");

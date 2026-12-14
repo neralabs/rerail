@@ -11,11 +11,8 @@ export interface RrMemoryReport {
   rssBytes: number;
 }
 
-/** What a repository's resident session child (`rr-child.ts --session`) is asked over its IPC channel: a run of its session, by id. */
-export interface RrSessionRequest {
-  id: number;
-  run: RrRunRequest;
-}
+/** A resident child runs a check or releases an output, one request at a time. */
+export type RrSessionRequest = { id: number } & ({ run: RrRunRequest } | { retireOutput: string });
 
 /** What the session child answers a request: the addon's answer, parsed, or the error it threw. */
 export type RrSessionAnswer = { id: number } & ({ ok: true; value: unknown } | { ok: false; message: string });

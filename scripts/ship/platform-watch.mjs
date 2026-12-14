@@ -53,7 +53,8 @@ function main() {
   let peakKB = 0;
   const tree = () => {
     try {
-      return descendants(execFileSync("ps", ["-A", "-o", "pid=,ppid=,rss="], { encoding: "utf8" }), child.pid);
+      // A process table larger than Node's default buffer must not look like an empty tree.
+      return descendants(execFileSync("ps", ["-A", "-o", "pid=,ppid=,rss="], { encoding: "utf8", maxBuffer: Infinity }), child.pid);
     } catch {
       return [];
     }

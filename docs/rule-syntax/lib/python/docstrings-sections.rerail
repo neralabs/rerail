@@ -62,15 +62,20 @@ sec_common("Yields").
 // more than its `.. ` line, up to the first that is not; nested directives sit inside the outer one's body.
 .decl doc_sphinx(s: node, j: number)
 doc_sphinx(s, j) :- doc_line(s, j, t), match("\\s*\\.\\. [\\s\\S]*", t).
+.decl doc_sphinx_end(s: node, a: number, e: number)
+doc_sphinx_end(s, a, e) :- doc_sphinx(s, a), a > 0, doc_lead(s, a, ka),
+    e = min m : { doc_lead(s, m, km), m > a, !doc_blank(s, m), km <= ka }.
 .decl skipped(s: node, j: number)
 skipped(s, j) :- doc_sphinx(s, j), j > 0.
-skipped(s, j) :- doc_sphinx(s, a), a > 0, doc_lead(s, a, ka), doc_line(s, j, _), j > a, (doc_blank(s, j) ;
-    doc_lead(s, j, kj), kj > ka), count : { doc_lead(s, m, km), m > a, m < j, !doc_blank(s, m), km <= ka } = 0.
+skipped(s, j) :- doc_sphinx(s, a), a > 0, doc_lead(s, a, ka), !doc_sphinx_end(s, a, _),
+    doc_line(s, j, _), j > a, (doc_blank(s, j) ; doc_lead(s, j, kj), kj > ka).
+skipped(s, j) :- doc_sphinx(s, a), a > 0, doc_lead(s, a, ka), doc_sphinx_end(s, a, e),
+    doc_line(s, j, _), j > a, j < e, (doc_blank(s, j) ; doc_lead(s, j, kj), kj > ka).
 // head_line(s, i, v, k, ind, suf): line i looks like a header: its leading words are v, a section name.
 .decl head_line(s: node, i: number, v: symbol, k: symbol, ind: number, suf: symbol)
 head_line(s, i, v, k, ind, suf) :- doc_checked(s), doc_line(s, i, t), i > 0, !skipped(s, i),
     match("(?<w>\\s*)(?<r>\\S[\\s\\S]*)", t), v = @replace_all(@replace_all(r, "\\s+$", ""), "[!-/:-@\\[-`{-~][\\s\\S]*", ""),
-    sec_word(@lower(v), k), ind = strlen(w), suf = @replace_all(r, cat("^", v), ""), match("\\s*:?\\s*", suf).
+    sec_word(@lower(v), k), ind = strlen(w), r = cat(v, suf), match("\\s*:?\\s*", suf).
 .decl under_next(s: node, i: number)  // the next line is all `-` or `=`
 under_next(s, i) :- head_line(s, i, _, _, _, _), doc_line(s, i + 1, t), match("\\s*[-=]+\\s*", t).
 .decl ends_par(s: node, i: number)  // the line before is blank or ends with , ; . - \ / ] } )
@@ -79,6 +84,8 @@ ends_par(s, i) :- head_line(s, i, _, _, _, _), doc_blank(s, i - 1).
 // cand(s, st, i): a header of convention st by everything that does not look at earlier sections.
 .decl cand(s: node, st: symbol, i: number)
 cand(s, st, i) :- head_line(s, i, _, k, _, _), sec_style(k, st), (under_next(s, i) ; ends_par(s, i)).
+.decl first_cand(s: node, st: symbol, j: number)
+first_cand(s, st, j) :- cand(s, st, _), j = min i : { cand(s, st, i) }.
 // Ruff reads headers in order, each against the last section before it ("last"); a candidate is a section when:
 //   - it is underlined, or it is the first, or
 //   - it is not refused by "lowercase, no blank line before it" (c2_refused), and either it is no more indented
@@ -87,7 +94,7 @@ cand(s, st, i) :- head_line(s, i, _, k, _, _), sec_style(k, st), (under_next(s, 
 // indent is at most every clean candidate's since the last strong one, that one included: sections after it only
 // get shallower, and a clean candidate deeper than the last section is not one.
 .decl c2_refused(s: node, st: symbol, i: number)
-c2_refused(s, st, i) :- cand(s, st, i), cand(s, st, j), j < i, !doc_blank(s, i - 1), !under_next(s, i),
+c2_refused(s, st, i) :- cand(s, st, i), first_cand(s, st, j), j < i, !doc_blank(s, i - 1), !under_next(s, i),
     head_line(s, i, v, _, _, _), match("[a-z][\\s\\S]*", v).
 .decl clean(s: node, st: symbol, i: number, ind: number)
 clean(s, st, i, ind) :- cand(s, st, i), !c2_refused(s, st, i), head_line(s, i, _, _, ind, _).
@@ -119,7 +126,7 @@ numpy_params(s) :- doc_sec(s, "numpy", i), head_line(s, i, _, k, _, _),
 google_args(s) :- doc_sec(s, "google", i), head_line(s, i, _, k, _, _), glob("{Args,Arguments,Keyword Args,Keyword Arguments,Other Args,Other Arguments}", k).
 .decl tie(s: node)
 tie(s) :- doc_checked(s), !numpy_params(s), !google_args(s), g = count : { doc_sec(s, "google", _) },
-    g = count : { doc_sec(s, "numpy", _) }, g > 0.
+    g_2 = count : { doc_sec(s, "numpy", _) }, g = g_2, g > 0.
 // tie_by(s, st): the first Google section that says either way: an underline below it, or a colon after it.
 .decl tie_hint(s: node, i: number, st: symbol)
 tie_hint(s, i, "numpy") :- tie_under(s, i).
@@ -144,5 +151,5 @@ doc_after(s, i, f, k) :- doc_section_end(s, i, e), f = min j : { doc_line(s, j, 
     k = f - i - 1.
 .decl doc_dashes(s: node, j: number, n: number)
 doc_dashes(s, j, n) :- doc_line(s, j, t), match("\\s*(?<d>-+)\\s*", t), n = strlen(d).
-.decl doc_text_at(s: node, j: number, sp: span)
+.decl doc_text_at(s: node, j: number, sp: place)
 doc_text_at(s, j, T) :- doc_line(s, j, _), doc_at(s, j, l), match("\\s*(?<T>\\S[\\s\\S]*?)\\s*", l).

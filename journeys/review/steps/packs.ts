@@ -4,6 +4,7 @@ import type { JourneySpec } from "../types.js";
 
 export const packs: JourneySpec = {
   id: "packs",
+  name: "Rule Packs",
   title: "Rule packs: a published pack added, updated and removed, and a pack made in the repository",
   who: "A developer who adds a published rule pack, keeps it up to date, and keeps the team's own rules as a pack in the repository.",
   goal: "Add, update and remove a pack, with every view agreeing on its version; make a pack and see its rules steer the coding agent at once.",

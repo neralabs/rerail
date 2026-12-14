@@ -18,7 +18,7 @@ target_minor(to_number(n)) :- option("pythonVersion", v), match("3\\.(?<n>[0-9]+
 target_minor(10) :- !version_given().
 .decl version_given()  // a usable pythonVersion option
 version_given() :- option("pythonVersion", v), match("3\\.[0-9]+(\\.[0-9]+)?", v).
-.decl targets(m: number)
+.decl targets(m: number) staged
 targets(m) :- target_minor(t), py_minor(m), m <= t.
 .decl py_minor(m: number)  // the Python 3 minor versions a rule can ask for
 py_minor(0). py_minor(m + 1) :- py_minor(m), m < 20.

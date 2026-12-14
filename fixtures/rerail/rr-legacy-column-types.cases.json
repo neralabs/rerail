@@ -1,0 +1,14 @@
+{
+  "caught": [
+    {
+      "path": "packs/example/rules/old-types.rerail",
+      "content": ".policy \"old-types\" revision 1\n.language python\n.mode steer\n.scope include \"**/*.py\"\n\n.decl file_call(d: number, n: loc)\nfile_call(d, n) :- kind(n, \"call\"), docof(n, d).\n\n.violation BAD(at: span) \"bad\"\nBAD(n) :- file_call(_, n).\n"
+    }
+  ],
+  "passed": [
+    {
+      "path": "packs/example/rules/new-types.rerail",
+      "content": ".policy \"new-types\" revision 1\n.language python\n.mode steer\n.scope include \"**/*.py\"\n\n.decl file_call(d: doc, n: node, depth: number)\nfile_call(d, n, 1) :- kind(n, \"call\"), docof(n, d).\n\n.violation GOOD(at: place) \"good\"\nGOOD(n) :- file_call(_, n, _).\n"
+    }
+  ]
+}
