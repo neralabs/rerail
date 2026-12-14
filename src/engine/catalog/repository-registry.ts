@@ -4,6 +4,7 @@
  * the one its `origin` (or sole) remote names, else a repository of its own keyed by its clone id.
  */
 import { statSync } from "node:fs";
+import type Database from "better-sqlite3";
 import { opendir, readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, join, parse, resolve, sep } from "node:path";
@@ -532,7 +533,7 @@ function cloneRepository(db: FileReader, cloneId: string): RepositoryKey | undef
 function remoteRepositoryCreated(
   tx: Writer & FileReader, location: RepositoryIdentityLocation, cloneId: string, now: number, by: RecordedBy,
 ): { readonly key: RepositoryKey; readonly known: boolean } {
-  const remoteKey = remoteKeyOf(location);
+  const remoteKey = by === "automatic" && !hasRemoteMatchingRepository(tx) ? undefined : remoteKeyOf(location);
   const known = remoteKey === undefined ? undefined : repositoryByKeyOrAlias(tx, remoteKey)?.repositoryKey;
   if (known !== undefined) return { key: known, known: true };
   const repositoryKey = remoteKey !== undefined && by === "person" ? remoteKey : `${CLONE_KEY_PREFIX}${cloneId}`;
@@ -558,10 +559,26 @@ export function acceptCheckout(db: Writer, checkoutPath: string): boolean {
  * it knows. One naming a known repository is logged once; the repository stays as it is until the person records it.
  * Adopted into a known repository, the checkout's clone joins it by remote ({@link unacceptAutomaticClones}).
  */
+const remoteMatchingRepoStmts = new WeakMap<Database.Database, Database.Statement<[], number>>();
+
+function hasRemoteMatchingRepository(db: FileReader): boolean {
+  const client = db.$client;
+  let stmt = remoteMatchingRepoStmts.get(client);
+  if (stmt === undefined) {
+    stmt = client.prepare<[], number>(
+      "SELECT 1 FROM repositories WHERE repository_key LIKE 'remote:%' OR json_array_length(aliases_json) > 0 LIMIT 1",
+    ).pluck();
+    remoteMatchingRepoStmts.set(client, stmt);
+  }
+  return stmt.get() !== undefined;
+}
+
 function adoptRemoteOnce<C extends CheckoutContext & { readonly cloneId: string }>(
   db: RerailDatabase, context: C, location: RepositoryIdentityLocation, now: number, by: RecordedBy,
 ): C {
   if (!context.repositoryKey.startsWith(CLONE_KEY_PREFIX) || adoptionChecked.has(context.repositoryKey)) return context;
+  // Automatic recording never adopts a remote; it only warns when a recorded repository can match that remote.
+  if (by === "automatic" && !hasRemoteMatchingRepository(db)) return context;
   const remoteKey = remoteKeyOf(location);
   if (remoteKey === undefined) return context;
   const known = repositoryByKeyOrAlias(db, remoteKey)?.repositoryKey;
@@ -743,7 +760,7 @@ export function isOwnRow(rowCloneId: string, placed: Pick<KeptLocation, "locatio
 
 /** The known repository the checkout's remote names (`remoteKey`); a folder outside git has none. */
 function remoteRepository(db: FileReader, location: RepositoryIdentityLocation, remoteKey: () => RepositoryKey | undefined): RepositoryKey | undefined {
-  if (!location.git) return undefined;
+  if (!location.git || !hasRemoteMatchingRepository(db)) return undefined;
   const key = remoteKey();
   return key === undefined ? undefined : repositoryByKeyOrAlias(db, key)?.repositoryKey;
 }

@@ -421,7 +421,8 @@ describe("daemon per-event refresh and start-watch cost", () => {
 
     const hit = trackFs(() => loadRuleCatalog(home));
     expect(hit.result).toBe(first);
-    expect(hit.stats.filter(p => p.endsWith(".rerail"))).toEqual([]);
+    expect(hit.stats).toEqual([]);
+    expect(hit.readdirs).toEqual([]);
 
     // Edit one .rerail file and deliver a watcher notice for its directory -> immediate reload.
     const ruleFile = join(installedDir, "rules", "complexity-cyclomatic-typescript.rerail");

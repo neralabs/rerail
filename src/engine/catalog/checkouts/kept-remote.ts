@@ -174,8 +174,13 @@ function configText(path: string): string | undefined {
   return text === undefined || INCLUDE.test(text) ? undefined : text;
 }
 
+function isNullDevice(path: string): boolean {
+  return path === "/dev/null" || (process.platform === "win32" && /^(?:\\\\\.\\)?nul$/iu.test(path));
+}
+
 /** A file's text, read now as Git reads it ({@link fileText}); {@link NO_FILE} when nothing is there; undefined when it is no regular file or cannot be read. */
 function textAsGitReads(path: string): string | undefined {
+  if (isNullDevice(path)) return NO_FILE;
   const read = fileText(path);
   return read === "none" ? NO_FILE : read?.text;
 }

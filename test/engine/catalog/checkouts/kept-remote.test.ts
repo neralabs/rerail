@@ -381,4 +381,25 @@ describe("the system files a kept remote rests on, as the engine's owner of its 
     expect(await runRemoteCommand(["exclude", "--repo", at.main], { home, stdout })).toBe(0);
     expect(printed.join("")).toContain(`of ${key}`);
   });
+
+  it("caches remote lookups when GIT_CONFIG_GLOBAL points at the OS null device and skips automatic git remote lookup on a sole clone repository", () => {
+    const at = clone();
+    const wt = join(at.root, "wt-1");
+    git(at.main, "worktree", "add", "--quiet", "-b", "wt-1", wt);
+    vi.stubEnv("GIT_CONFIG_NOSYSTEM", "1");
+    vi.stubEnv("GIT_CONFIG_GLOBAL", process.platform === "win32" ? "NUL" : "/dev/null");
+
+    expect(remoteAsks(() => readRemoteAddress(at.main))).toBeGreaterThan(0);
+    expect(remoteAsks(() => readRemoteAddress(at.main))).toBe(0);
+    expect(remoteAsks(() => readRemoteAddress(wt))).toBe(0);
+
+    const at2 = clone();
+    const database = openRerailDatabase(join(at2.root, "rerail.sqlite"));
+    try {
+      // Recording a checkout automatically for a sole clone-keyed repository needs no synchronous git remote spawn.
+      expect(remoteAsks(() => recordCheckout(database, at2.main, "automatic"))).toBe(0);
+    } finally {
+      database.$client.close();
+    }
+  });
 });
