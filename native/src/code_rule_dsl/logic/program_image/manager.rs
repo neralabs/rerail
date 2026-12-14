@@ -342,6 +342,9 @@ fn agrees_as<A: Analysis>(v: &Value, cx: &Cx<'_>) -> Result<bool> {
     Ok(v.downcast_ref::<A>().is_some_and(|a| A::compute(cx).is_ok_and(|fresh| fresh == *a)))
 }
 
+/// A version's normalized form cached on its [`Store`] (`Placed::normalized`), keyed by `apart` (0 = false, 1 = true).
+pub(in crate::code_rule_dsl) type NormalizedVersion = (Arc<Version>, std::collections::BTreeSet<String>, Vec<(String, String)>);
+
 /// A version's analyses (`Version::analyses`), held by the version beside its indexes and dropped with it: not a
 /// process cache (0103), and never keyed by anything but the version that holds it. A pipeline carries them from a
 /// pass's input to its output (`carry`).
@@ -350,9 +353,15 @@ pub struct Store {
     of: parking_lot::Mutex<HashMap<TypeId, Entry>>,
     /// How many times each analysis was computed for this version, by name: what a test of the cache reads.
     computed: parking_lot::Mutex<HashMap<&'static str, usize>>,
+    /// Cached normalized versions (`passes::normalize` plus optional `passes::stated_apart`), indexed by `apart as usize`.
+    normalized: [std::sync::OnceLock<NormalizedVersion>; 2],
 }
 
 impl Store {
+    /// Cached normalized version slot for this version and `apart` flag.
+    pub(in crate::code_rule_dsl) fn normalized_slot(&self, apart: bool) -> &std::sync::OnceLock<NormalizedVersion> {
+        &self.normalized[usize::from(apart)]
+    }
     /// How many times analysis `name` was computed for this version (not carried to it).
     pub fn computed(&self, name: &str) -> usize {
         self.computed.lock().get(name).copied().unwrap_or(0)

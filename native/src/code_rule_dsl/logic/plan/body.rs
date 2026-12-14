@@ -745,10 +745,21 @@ impl Placed {
         if !self.whole || self.ids.is_some() {
             return Err(Error::Plan("the program has no image: its run reads it from its version".into()));
         }
-        let (v, sentinels) = passes::normalize(&self.v).map_err(Error::Plan)?;
-        let sentinels = sentinels.iter().map(|&r| v.rel_name(r).to_owned()).collect();
-        let (v, stated) = if apart { passes::stated_apart(&v).map_err(Error::Plan)? } else { (v, Vec::new()) };
-        let stated = stated.iter().map(|&(r, s)| (v.rel_name(r).to_owned(), v.rel_name(s).to_owned())).collect();
+        let slot = self.v.analyses().normalized_slot(apart);
+        let (v, sentinels, stated) = match slot.get() {
+            Some(cached) => cached.clone(),
+            None => {
+                #[cfg(any(test, feature = "test-hooks"))]
+                super::corpus::session::note_hot_path(|w| { w.normalized_builds.fetch_add(1, std::sync::atomic::Ordering::Relaxed); });
+                let (v, sentinels) = passes::normalize(&self.v).map_err(Error::Plan)?;
+                let sentinels: std::collections::BTreeSet<String> = sentinels.iter().map(|&r| v.rel_name(r).to_owned()).collect();
+                let (v, stated) = if apart { passes::stated_apart(&v).map_err(Error::Plan)? } else { (v, Vec::new()) };
+                let stated: Vec<(String, String)> = stated.iter().map(|&(r, s)| (v.rel_name(r).to_owned(), v.rel_name(s).to_owned())).collect();
+                let built = (v, sentinels, stated);
+                let _ = slot.set(built.clone());
+                built
+            }
+        };
         Ok(Normalized { placed: Placed { v, ids: None, whole: true, maint: self.maint.clone(), fields: Default::default(), positions: Default::default() }, sentinels, stated })
     }
     /// The program this version is, as the tree: its rules in the program's order, and a maintained program's parts

@@ -430,6 +430,17 @@ fn withheld_input(path: &str) -> Failure {
 
 /// Reads the program's `.input`s, refusing each file `secret` names (by its path, or where it really is) and each that
 /// really is outside `root`.
+/// Whether `program` declares external `.input`/`.artifact` settings or reads `git_rev` and therefore needs `populate`.
+pub(super) fn needs_populate(program: &front::Program) -> bool {
+    program.settings.iter().any(|(k, _)| k == "input" || k == "artifact")
+        || program.rules.iter().any(|r| {
+            r.body.iter().any(|l| match l {
+                front::Literal::Atom(a) | front::Literal::Agg { atom: a, .. } => a.rel == "git_rev",
+                _ => false,
+            })
+        })
+}
+
 pub(super) fn populate(program: &mut front::Program, root: &Path, secret: Option<&crate::content_store::secret_names::SecretNames>) -> Result<()> {
     let declared = artifacts(&program.settings)?;
     let base = BASE.get().map(String::as_str);

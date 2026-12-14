@@ -744,6 +744,9 @@ impl Retained {
     pub(in crate::code_rule_dsl) fn docs(&self, program: &[u8; 32]) -> Option<&super::input_delta::Docs> {
         (self.docs.1 == *program).then_some(&self.docs.0)
     }
+    pub(in crate::code_rule_dsl) fn set_docs(&mut self, docs: (super::input_delta::Docs, [u8; 32])) {
+        self.docs = docs;
+    }
     pub(in crate::code_rule_dsl) fn input_stats(&self, rel: &str) -> Option<&InputStats> {
         self.input_stats.get(rel)
     }

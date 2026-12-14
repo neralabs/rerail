@@ -1688,3 +1688,107 @@ fn session_prunes_retired_output_folders_and_bounds_per_policy_state() {
         after_exports.phase_exports
     );
 }
+
+#[test]
+fn session_reuses_plans_normalized_versions_and_skips_empty_cross_and_templates() {
+    use crate::code_rule_dsl::logic::plan::corpus::session::Handle;
+    let policy_text = concat!(
+        ".policy \"rr-host-hot-path\" revision 1\n",
+        ".language typescript\n",
+        ".mode steer\n",
+        ".scope include \"**/*.ts\"\n",
+        ".violation Bad(at: node, name: symbol) code \"bad-name\" \"avoid {name}\"\n",
+        "Bad(n, s) :- kind(n, \"identifier\"), text(n, s), match(\"^bad_[a-z]+$\", s).\n",
+    );
+    let root = folder("rr-host-hot-path-root", &[("src/a.ts", "export const good_one = 1;\n")]);
+    let rules = folder("rr-host-hot-path-rules", &[("bad.rerail", policy_text)]);
+    let policy = rules.join("bad.rerail");
+    let sess_dir = root.with_extension("sess");
+    let _ = std::fs::remove_dir_all(&sess_dir);
+    let handle = Handle::open(&sess_dir).unwrap();
+
+    let run_here = |handle: &Handle, root: &Path, policy: &Path, out: &Path| -> Value {
+        let _bound = handle.bind();
+        let _ = std::fs::remove_dir_all(out);
+        std::fs::create_dir_all(out).unwrap();
+        let request = json!({
+            "root": root,
+            "policies": [policy],
+            "out": out,
+            "inputFiles": ["src/a.ts"],
+        });
+        serde_json::from_str(&run::run_kept(&request.to_string()).unwrap()).unwrap()
+    };
+
+    let run_on_thread = |handle: Handle, root: PathBuf, policy: PathBuf, out: PathBuf| -> Value {
+        std::thread::spawn(move || run_here(&handle, &root, &policy, &out))
+            .join()
+            .unwrap()
+    };
+
+    // Check 1 (cold) on current thread.
+    let out1 = root.with_extension("out1");
+    let r1 = run_here(&handle, &root, &policy, &out1);
+    assert_eq!(r1["findings"], json!([]), "cold clean check should have 0 findings: {r1:#}");
+    let cold_work = handle.take_hot_path_work();
+    assert!(cold_work.dfa_image_store_opens > 0, "cold run should compile vocabulary via image_store, got {cold_work:?}");
+
+    // Check 2 (warm clean edit) on the same thread: hits the prepared cache and must reuse plans,
+    // derived memo, normalized versions, combined Arc, foldable set, skip dummy DFA naming, skip
+    // cross evaluation when cut.strata.0 == 0, and skip message template parsing on 0 findings.
+    std::fs::write(root.join("src/a.ts"), "export const good_two = 2;\n").unwrap();
+    let out2 = root.with_extension("out2");
+    let r2 = run_here(&handle, &root, &policy, &out2);
+    let warm_same = handle.take_hot_path_work();
+    assert_eq!(r2["findings"], json!([]), "warm clean check should have 0 findings: {r2:#}");
+    assert!(warm_same.plans_reused > 0, "expected session plan reuse, got {warm_same:?}");
+    assert!(warm_same.derived_reused > 0, "expected derived memo reuse, got {warm_same:?}");
+    assert_eq!(warm_same.normalized_builds, 0, "expected cached normalized versions, got {warm_same:?}");
+    assert_eq!(warm_same.combined_clones, 0, "expected zero front::Program clones on warm combine, got {warm_same:?}");
+    assert_eq!(warm_same.foldable_builds, 0, "expected cached constants::foldable on warm run, got {warm_same:?}");
+    assert_eq!(warm_same.dfa_image_store_opens, 0, "expected no image_store open once vocabulary is compiled, got {warm_same:?}");
+    assert_eq!(warm_same.cross_eval_runs, 0, "expected clean cut.strata.0 == 0 cross fast-path, got {warm_same:?}");
+    assert_eq!(warm_same.message_templates_builds, 0, "expected no message_templates parse on 0 findings, got {warm_same:?}");
+
+    // Check 3 (warm clean edit) on a different thread (simulating libuv worker pool): must still
+    // reuse session plans and derived memo stored on the Handle across threads.
+    std::fs::write(root.join("src/a.ts"), "export const good_three = 3;\n").unwrap();
+    let out3 = root.with_extension("out3");
+    let r3 = run_on_thread(handle.clone(), root.clone(), policy.clone(), out3.clone());
+    let warm_other = handle.take_hot_path_work();
+    assert_eq!(r3["findings"], json!([]), "cross-thread warm clean check should have 0 findings: {r3:#}");
+    assert!(warm_other.plans_reused > 0, "expected cross-thread session plan reuse, got {warm_other:?}");
+    assert!(warm_other.derived_reused > 0, "expected cross-thread derived memo reuse, got {warm_other:?}");
+    assert_eq!(warm_other.combined_clones, 0, "expected zero front::Program clones across threads, got {warm_other:?}");
+    assert_eq!(warm_other.foldable_builds, 0, "expected cached constants::foldable across threads, got {warm_other:?}");
+    assert_eq!(warm_other.cross_eval_runs, 0, "expected clean cross fast-path across threads, got {warm_other:?}");
+    assert_eq!(warm_other.message_templates_builds, 0, "expected no message_templates parse on 0 findings, got {warm_other:?}");
+
+    // Check 4 (warm dirty edit): introduces a violation; findings and formatted message must match
+    // a fresh non-session run identically.
+    std::fs::write(root.join("src/a.ts"), "export const bad_value = 4;\n").unwrap();
+    let out4 = root.with_extension("out4");
+    let r4 = run_here(&handle, &root, &policy, &out4);
+    let fresh_dirty = run_given(&root, std::slice::from_ref(&policy), &["src/a.ts"]);
+    assert_eq!(r4["findings"], fresh_dirty["findings"], "dirty session findings must match fresh run");
+    assert_eq!(r4["findings"].as_array().unwrap().len(), 1, "{r4:#}");
+    assert_eq!(r4["findings"][0]["message"], json!("avoid bad_value"), "{r4:#}");
+    let _dirty_work = handle.take_hot_path_work();
+
+    // Check 5 (warm clean edit again): removes the violation; back to 0 findings.
+    std::fs::write(root.join("src/a.ts"), "export const good_five = 5;\n").unwrap();
+    let out5 = root.with_extension("out5");
+    let r5 = run_here(&handle, &root, &policy, &out5);
+    assert_eq!(r5["findings"], json!([]), "restored clean check should have 0 findings: {r5:#}");
+
+    let _ = (
+        std::fs::remove_dir_all(&root),
+        std::fs::remove_dir_all(&rules),
+        std::fs::remove_dir_all(&sess_dir),
+        std::fs::remove_dir_all(&out1),
+        std::fs::remove_dir_all(&out2),
+        std::fs::remove_dir_all(&out3),
+        std::fs::remove_dir_all(&out4),
+        std::fs::remove_dir_all(&out5),
+    );
+}

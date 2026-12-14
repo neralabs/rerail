@@ -1397,12 +1397,15 @@ enum Learnt {
 /// A kept plan's key: a digest of the rule, the delta and the component solved (`derived::digest`). Not the rule's
 /// address: each chunk's program is a new value (the demand split makes one per chunk), so no address is kept between
 /// chunks. Not the rule's text either: formatting every rule was a tenth of a session run's planning.
-type PlanKey = u128;
+pub(in crate::code_rule_dsl) type PlanKey = u128;
 
 /// A kept plan: its order, its work per node when searched, when profiling its EXPLAIN, its work over its body's
 /// cheapest start (`SEED`) when searched, its last price with the sizes it was priced at (`Priced`), and the work
 /// its rule's line did in the engine when it last ran (`ran`, decision 0122), if it has run.
-type Kept = (Arc<[Step]>, f64, Option<super::profile::RulePlan>, f64, Option<Arc<Priced>>, Option<f64>);
+pub(in crate::code_rule_dsl) type Kept = (Arc<[Step]>, f64, Option<super::profile::RulePlan>, f64, Option<Arc<Priced>>, Option<f64>);
+
+/// Kept join plans and line orders stored on a session handle across worker threads.
+pub(in crate::code_rule_dsl) type SessionPlans = (rustc_hash::FxHashMap<PlanKey, Kept>, rustc_hash::FxHashMap<u128, Arc<[Step]>>);
 
 /// Decision 0122: planning costs no more than running. A search costs about as much as this many rows of the
 /// engine's join work (O125 step 07: 0.16 ms a search, 0.74 µs a row of work), so a rule whose line did less work
@@ -1905,15 +1908,14 @@ pub fn near(then: &[f64], now: &[f64]) -> bool {
 /// (`across`, the session's generation), the plans its earlier runs kept, put back at the end (decision 0090 step 5).
 pub struct KeepPlans(Option<u64>);
 
-thread_local! {
-    /// A session's plans between its runs, with the session's generation: another session's are not taken.
-    static SESSION_PLANS: std::cell::RefCell<Option<(u64, rustc_hash::FxHashMap<PlanKey, Kept>, rustc_hash::FxHashMap<u128, Arc<[Step]>>)>> = const { std::cell::RefCell::new(None) };
-}
-
 impl KeepPlans {
     pub fn start(across: Option<u64>) -> Self {
         compose::clear();
-        let (kept, orders) = across.and_then(|g| SESSION_PLANS.with(|s| s.borrow_mut().take().filter(|(k, _, _)| *k == g).map(|(_, p, o)| (p, o)))).unwrap_or_default();
+        let (kept, orders) = across.and_then(corpus::session::take_plans).unwrap_or_default();
+        #[cfg(any(test, feature = "test-hooks"))]
+        if !kept.is_empty() || !orders.is_empty() {
+            corpus::session::note_hot_path(|w| { w.plans_reused.fetch_add(1, std::sync::atomic::Ordering::Relaxed); });
+        }
         PLANS.with(|p| *p.borrow_mut() = Some(Arc::new(RunPlans::new(kept, orders, Default::default()))));
         keeps::observing(true);
         KeepPlans(across)
@@ -1945,7 +1947,7 @@ impl Drop for KeepPlans {
                 Ok(p) => p.into_kept(),
                 Err(p) => (p.kept.load().iter().map(|(k, e)| (*k, e.kept())).collect(), rustc_hash::FxHashMap::clone(&p.orders.load())),
             };
-            SESSION_PLANS.with(|s| *s.borrow_mut() = Some((g, kept, orders)));
+            corpus::session::put_plans(g, (kept, orders));
         }
     }
 }

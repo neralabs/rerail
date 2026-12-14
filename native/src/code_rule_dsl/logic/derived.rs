@@ -64,14 +64,13 @@ pub(in crate::code_rule_dsl) fn enter(memo: Option<Shared>) -> impl Drop {
 /// values its earlier runs kept, put back at the end (decision 0090 step 5).
 pub(in crate::code_rule_dsl) struct Keep(Option<u64>);
 
-thread_local! {
-    /// A session's derived values between its runs, with the session's generation.
-    static SESSION_MEMO: RefCell<Option<(u64, Memo)>> = const { RefCell::new(None) };
-}
-
 impl Keep {
     pub(in crate::code_rule_dsl) fn start(across: Option<u64>) -> Self {
-        let kept = across.and_then(|g| SESSION_MEMO.with(|s| s.borrow_mut().take().filter(|(k, _)| *k == g).map(|(_, m)| m)));
+        let kept = across.and_then(super::plan::corpus::session::take_derived);
+        #[cfg(any(test, feature = "test-hooks"))]
+        if kept.as_ref().is_some_and(|m| !m.values.is_empty()) {
+            super::plan::corpus::session::note_hot_path(|w| { w.derived_reused.fetch_add(1, std::sync::atomic::Ordering::Relaxed); });
+        }
         MEMO.with(|m| *m.borrow_mut() = Some(Arc::new(parking_lot::Mutex::new(kept.unwrap_or_else(|| Memo { keys: (RandomState::default(), RandomState::default()), values: FxHashMap::default() })))));
         Keep(across)
     }
@@ -82,7 +81,7 @@ impl Drop for Keep {
         // Every job that entered it has ended: the run's thread holds the last handle.
         let memo = MEMO.with(|m| m.borrow_mut().take()).map(|m| Arc::try_unwrap(m).map_or_else(|m| std::mem::replace(&mut *m.lock(), Memo { keys: (RandomState::default(), RandomState::default()), values: FxHashMap::default() }), parking_lot::Mutex::into_inner));
         if let (Some(g), Some(memo)) = (self.0, memo) {
-            SESSION_MEMO.with(|s| *s.borrow_mut() = Some((g, memo)));
+            super::plan::corpus::session::put_derived(g, memo);
         }
     }
 }
