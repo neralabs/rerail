@@ -231,7 +231,7 @@ declare module "*/ui/state.js" {
   export const ui: {
     scope: { repository?: string; checkout?: string | null } | null;
     query: string; range: number; actRule: string | null; histOutcome: "all" | "logged" | "steered" | "declined"; histAttribution: "unattributed" | null; view: string;
-    pack: string | null; catView: "cards" | "list"; askOpen: boolean; askIntent: string;
+    pack: string | null; language: string | null; catView: "cards" | "list"; askOpen: boolean; askIntent: string;
     selectedSession: string | null; panel: object | null;
   };
   export function keptPacks(): readonly string[];
