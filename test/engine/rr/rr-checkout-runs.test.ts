@@ -276,4 +276,65 @@ describe("a session's .rerail runs of one checkout", () => {
       }
     });
   }
+
+  it("skips slow or cold unwaited checks when settleUnwaited is given a budget they cannot meet, while waiting for quick ones", async () => {
+    const localRule: RerailRuleEntry = {
+      id: "local-ts",
+      fileLocal: true,
+      documents: [{ path: "/rules/local-ts.rerail", scope: { include: ["**/*.ts"], exclude: [], text: [] }, language: "typescript" }],
+      files: [],
+      config: null,
+      placement: [{ folder: "", mode: "steer" }],
+      provenance: { ruleId: "local-ts", revision: 1, payloadHash: "h", source: { kind: "pack", id: "sample", packId: "sample" }, repositoryKey: "repo", checkoutPath: "/rr-checkout-runs", placement: [] },
+    };
+    const crossRule: RerailRuleEntry = {
+      ...localRule,
+      id: "cross-ts",
+      fileLocal: false,
+      documents: [{ path: "/rules/cross-ts.rerail", scope: { include: ["**/*.ts"], exclude: [], text: [] }, language: "typescript" }],
+    };
+
+    const localGate = Promise.withResolvers<void>();
+    const crossGate = Promise.withResolvers<void>();
+    vi.spyOn(RerailLocalChecks.prototype, "check").mockReturnValue(localGate.promise);
+    vi.spyOn(RerailEditChecks.prototype, "check").mockReturnValue(crossGate.promise);
+    vi.spyOn(CheckoutRrSession.prototype, "warm").mockResolvedValue(undefined);
+    vi.spyOn(RerailLocalChecks.prototype, "warm").mockResolvedValue(undefined);
+    vi.spyOn(CheckoutRrSession.prototype, "ready", "get").mockReturnValue(true);
+    const localQuick = vi.spyOn(RerailLocalChecks.prototype, "quickWithin").mockReturnValue(false);
+    const crossQuick = vi.spyOn(CheckoutRrSession.prototype, "quickWithin").mockReturnValue(false);
+
+    const pool = new RrLocalPool();
+    const runs = checkoutRuns([localRule, crossRule], pool);
+    const edit = { path: "a.ts", language: "typescript", generatedText: "x" } as const;
+    try {
+      await runs.open();
+      expect(runs.gather([edit], 1, "touched-files", "steer", "session")).toBeUndefined();
+
+      // Neither lane fits in 50 ms: settleUnwaited(50) returns immediately without blocking on either check.
+      await runs.settleUnwaited(50);
+      expect(localQuick).toHaveBeenCalledWith(200, [edit]);
+      expect(crossQuick).toHaveBeenCalledWith(200);
+
+      // Zero budget waits for nothing.
+      localQuick.mockReturnValue(true);
+      crossQuick.mockReturnValue(true);
+      await runs.settleUnwaited(0);
+
+      // When only the local lane fits in 50 ms, settleUnwaited(50) waits for localGate without waiting for crossGate.
+      crossQuick.mockReturnValue(false);
+      let settled = false;
+      const waiting = runs.settleUnwaited(50).then(() => { settled = true; });
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(settled).toBe(false);
+      localGate.resolve();
+      await waiting;
+      expect(settled).toBe(true);
+    } finally {
+      localGate.resolve();
+      crossGate.resolve();
+      await runs.close();
+    }
+  });
 });

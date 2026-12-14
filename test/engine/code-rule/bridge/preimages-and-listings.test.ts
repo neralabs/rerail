@@ -1106,6 +1106,57 @@ describe("CodeRuleBridge", () => {
     }
   });
 
+  it("returns immediately when checkpoint waitMs is 0 or its signal aborts, then audits edits and runs turnEnded once the walk finishes", async () => {
+    const root = await workspace();
+    const path = join(root, "src", "a.py");
+    await writeFile(path, "before\n");
+    await awaitClockAfter(path);
+    const auditGeneratedEdits = vi.fn(async (_sessionId: string, batch: CodeRuleEditBatch) => response(batch));
+    const pending: string[] = [];
+    let turnEndedCalls = 0;
+    const turnEnded = Promise.withResolvers<void>();
+    const evaluator = {
+      ...auditor(auditGeneratedEdits),
+      turnEnded: () => {
+        turnEndedCalls += 1;
+        if (turnEndedCalls === 2) turnEnded.resolve();
+      },
+    };
+    const bridge = createBridge(root, evaluator, { discoveryWaitMs: 10_000, onDiscoveryPending: boundary => { pending.push(boundary); } });
+    const baseline = holdDiscovery("directories", root);
+    try {
+      await bridge.openWorkspace("session-1");
+      await baseline.entered;
+      await writeFile(path, "shell write\n");
+
+      // waitMs: 0 returns immediately without firing onDiscoveryPending("turn") or turnEnded before the walk drains.
+      await bridge.checkpoint("turn", { waitMs: 0 });
+      expect(pending).toEqual([]);
+      expect(turnEndedCalls).toBe(0);
+
+      // An aborting signal also cuts off a waiting turn checkpoint without stalling for discoveryWaitMs.
+      const controller = new AbortController();
+      const waiting = bridge.checkpoint("turn", { signal: controller.signal });
+      controller.abort();
+      await waiting;
+      expect(pending).toEqual([]);
+      expect(turnEndedCalls).toBe(0);
+
+      // Releasing the walk completes the background discovery, audits the write, and fires turnEnded in order.
+      baseline.release();
+      await bridge.settleWalk();
+      await bridge.settle();
+      await turnEnded.promise;
+      expect(turnEndedCalls).toBe(2);
+      expect(auditGeneratedEdits).toHaveBeenCalledWith("session-1", expect.objectContaining({
+        edits: [expect.objectContaining({ path: "src/a.py", generatedText: "shell write\n" })],
+      }));
+    } finally {
+      baseline.release();
+      await bridge.close();
+    }
+  });
+
   // The walk reads each entry's ids whole and makes its other numbers as `lstat` without `bigint` gives them: a stamp
   // that differed would make the walk read again every file a tool read stamped. For a time before 1970 Node adds the
   // nanoseconds past the whole second to that second taken downward: on Linux it gives a file modified 0.1234567 s

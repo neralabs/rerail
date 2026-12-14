@@ -3846,18 +3846,31 @@ export class CodeRuleBridge {
 
   /**
    * Resolves after every requested walk has run, so the checkpoint's violations are delivered with this boundary; a walk
-   * that outlasts the boundary's wait is reported pending, and what it finds reaches a later boundary.
+   * that outlasts the boundary's wait continues in the background, and what it finds reaches a later boundary.
+   * When `waitMs` is 0 or `signal` is already aborted, the ordered checkpoint finishes its open calls and starts the
+   * walk in the background without waiting, chaining ignore checks and `turnEnded` once the walk drains.
    */
-  async checkpoint(checkpoint: Extract<CodeRuleCheckpoint, "turn" | "final">): Promise<CodeRuleResponse> {
+  async checkpoint(
+    checkpoint: Extract<CodeRuleCheckpoint, "turn" | "final">,
+    options?: { readonly waitMs?: number | undefined; readonly signal?: AbortSignal | undefined },
+  ): Promise<CodeRuleResponse> {
     const discovery = this.#requireDiscovery();
     const at = await this.#toolCallClock();
     if (discovery.toolCalls.finishAll(at, this.#callPrefix, new Set([...this.#background].map(id => this.#callKey(id))))) this.#callsEndedAt = at;
     // A call still open at the turn's end was interrupted: its result never checked it, so it names no write.
     this.#interruptClaims(at, this.#background);
-    await this.#awaitDiscovery(discovery, checkpoint, checkpoint);
-    await this.#noteIgnoreRules([]);
-    // Once the edits queued so far reached the auditor, runs waiting for their checkout to go quiet start now.
-    void this.#queue.then(() => this.#auditor.turnEnded?.());
+    const { walked, walks } = await this.#awaitDiscovery(discovery, checkpoint, checkpoint, options);
+    if (walked) {
+      await this.#noteIgnoreRules([]);
+      // Once the edits queued so far reached the auditor, runs waiting for their checkout to go quiet start now.
+      void this.#queue.then(() => this.#auditor.turnEnded?.());
+    } else {
+      // Keep the ordered post-walk steps attached to the background walk so deferred checks still run once it drains.
+      void walks
+        .then(() => this.#noteIgnoreRules([]), () => undefined)
+        .then(() => this.#queue)
+        .then(() => this.#auditor.turnEnded?.(), () => undefined);
+    }
     this.#assertDiscovery(discovery);
     return this.#discoveryResponse(discovery, checkpoint);
   }
@@ -3896,10 +3909,10 @@ export class CodeRuleBridge {
   }
 
   /** The auditor's `settleUnwaitedChecks` once the bridge's queued work is done. */
-  async settleUnwaitedChecks(): Promise<void> {
+  async settleUnwaitedChecks(budgetMs?: number): Promise<void> {
     this.#requireSession();
     await this.#queue;
-    await this.#auditor.settleUnwaitedChecks?.();
+    await this.#auditor.settleUnwaitedChecks?.(budgetMs);
   }
 
   /** The auditor's `settleRulesWarming`: the run of the rules this boundary's refresh started (`refreshCodeRules`). */
@@ -4110,20 +4123,35 @@ export class CodeRuleBridge {
     discovery: SourceDiscovery,
     checkpoint: DiscoveryCheckpoint,
     boundary: Exclude<DiscoveryPendingBoundary, "close">,
-  ): Promise<void> {
-    const budget = Promise.withResolvers<boolean>();
-    const timer = waitTimer(this.#discoveryWaitMs, () => budget.resolve(false));
+    options?: { readonly waitMs?: number | undefined; readonly signal?: AbortSignal | undefined },
+  ): Promise<{ readonly walked: boolean; readonly walks: Promise<unknown> }> {
     const asked = (reader: SourceDiscovery): Promise<void> =>
       this.#requestDiscovery(reader, checkpoint, checkpoint !== "edit" && !this.#wholeReadSince(reader));
+    const walks = Promise.all([discovery, ...this.#otherReaders(discovery)].map(asked));
+    const waitMs = options?.waitMs;
+    const signal = options?.signal;
+    if (signal?.aborted === true || (waitMs !== undefined && waitMs <= 0)) {
+      if (!discovery.cancelled) discovery.pendingReported = true;
+      return { walked: false, walks };
+    }
+    const limitMs = waitMs === undefined ? this.#discoveryWaitMs : Math.min(this.#discoveryWaitMs, waitMs);
+    const budget = Promise.withResolvers<boolean>();
+    const timer = waitTimer(limitMs, () => budget.resolve(false));
+    const abort = (): void => budget.resolve(false);
+    signal?.addEventListener("abort", abort, { once: true });
     try {
-      const walks = Promise.all([discovery, ...this.#otherReaders(discovery)].map(asked));
       const walked = await Promise.race([walks.then(() => true), budget.promise]);
       if (!walked && !discovery.cancelled) {
         discovery.pendingReported = true;
-        this.#reportDiscoveryPending(boundary);
+        // Record a discovery timeout only when the bridge's own discovery wait elapsed, not a shorter Stop budget.
+        if (signal === undefined && (waitMs === undefined || this.#discoveryWaitMs <= waitMs)) {
+          this.#reportDiscoveryPending(boundary);
+        }
       }
+      return { walked, walks };
     } finally {
       clearTimeout(timer);
+      signal?.removeEventListener("abort", abort);
     }
   }
 

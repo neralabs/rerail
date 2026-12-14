@@ -1690,7 +1690,7 @@ export interface CodeRuleAuditor {
    * `.rerail` check that cannot end within the host's wait, `CheckoutRerailRuns.gather`) have ended; never fails. A
    * turn's end waits for them within its budget, so their steers ride its answer. Nothing to wait for when absent.
    */
-  settleUnwaitedChecks?(): Promise<void>;
+  settleUnwaitedChecks?(budgetMs?: number): Promise<void>;
   /**
    * Wait until the run of the `.rerail` rules their last change started (`refreshCodeRules`) has ended; never fails. The
    * boundary that read the changed rules (a user prompt) waits for it within its own wait, as opening waits for the
