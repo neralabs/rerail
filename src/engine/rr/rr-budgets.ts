@@ -157,6 +157,16 @@ export function localWorkerCount(environment: NodeJS.ProcessEnv = process.env): 
 }
 
 /**
+ * Maximum 1-thread file-local `.rerail` workers the pool may run concurrently under burst load:
+ * `RERAIL_RR_LOCAL_WORKERS` when explicitly set, else half the machine's cores (matching `defaultThreads()`),
+ * leaving the other half for the daemon event loop, hook processes, and cross-file work without oversubscribing
+ * CPUs. Idle burst workers above `localWorkerCount` close once the queue stays empty.
+ */
+export function localBurstWorkerCount(environment: NodeJS.ProcessEnv = process.env): number {
+  return positive(environment, RR_LOCAL_WORKERS) ?? Math.max(localWorkerCount(environment), Math.floor(availableParallelism() / 2));
+}
+
+/**
  * A child's memory cap, `RERAIL_RR_MEMORY_MB` where it is set, else half the physical memory: each run's child's and
  * each resident session child's, and the budget of a process's `.rerail` children together (`PoolMemory`), so the
  * pool holds what one run's child may. Throws for a variable that holds no value it takes.

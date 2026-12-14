@@ -1,6 +1,6 @@
 import { availableParallelism, totalmem } from "node:os";
 import { describe, expect, it } from "vitest";
-import { daemonMemoryBytes, describeBudgets, localWorkerBudgets, localWorkerCount, rrBudgets, rrMemoryBytes } from "../../../src/engine/rr/rr-budgets.js";
+import { daemonMemoryBytes, describeBudgets, localBurstWorkerCount, localWorkerBudgets, localWorkerCount, rrBudgets, rrMemoryBytes } from "../../../src/engine/rr/rr-budgets.js";
 
 describe("describeBudgets", () => {
   it("reads rule files on every core, for at most 60 seconds", () => {
@@ -28,6 +28,8 @@ describe("describeBudgets", () => {
     expect(localWorkerCount({})).toBe(Math.max(1, Math.min(4, Math.floor(availableParallelism() / 4))));
     expect(localWorkerCount({ RERAIL_RR_LOCAL_WORKERS: "3" })).toBe(3);
     expect(() => localWorkerCount({ RERAIL_RR_LOCAL_WORKERS: "0" })).toThrow("RERAIL_RR_LOCAL_WORKERS");
+    expect(localBurstWorkerCount({})).toBe(Math.max(localWorkerCount({}), Math.floor(availableParallelism() / 2)));
+    expect(localBurstWorkerCount({ RERAIL_RR_LOCAL_WORKERS: "2" })).toBe(2);
   });
 });
 

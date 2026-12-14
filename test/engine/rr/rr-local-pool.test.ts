@@ -260,15 +260,107 @@ describe("RrLocalPool", () => {
       const edit = () => ({ owner, catalogRevision: "v1", expired: () => async () => undefined });
       const p0 = pool.run({ root: "/repo", policies: ["/a.rerail"], options: {}, inputFiles: ["busy.py"] });
       const p1 = pool.run({ root: "/repo", policies: ["/a.rerail"], options: {}, inputFiles: ["a.py", "b.py"] }, edit);
-      const p2 = pool.run({ root: "/repo", policies: ["/a.rerail"], options: {}, inputFiles: ["c.py"] }, edit);
+      const p2 = pool.run({ root: "/repo-other", policies: ["/a.rerail"], options: {}, inputFiles: ["c.py"] }, edit);
       const p3 = pool.run({ root: "/repo", policies: ["/a.rerail"], options: {}, inputFiles: ["a.py"] }, edit);
       const p4 = pool.run({ root: "/repo", policies: ["/a.rerail"], options: {}, inputFiles: ["a.py"] }, edit);
-      // p3 was replaced in place by p4, while p1 kept b.py in its original turn.
+      // p3 was replaced in place by p4, while p1 kept b.py in its original turn; p1 and p4 batch for /repo ahead of /repo-other.
       expect(await p3).toEqual({ status: "left" });
       expect(pool.queued).toBe(3);
       firstGate.resolve(OK);
       expect(await Promise.all([p0, p1, p2, p4])).toEqual([OK, OK, OK, OK]);
-      expect(calls).toEqual([["busy.py"], ["b.py"], ["c.py"], ["a.py"]]);
+      expect(calls).toEqual([["busy.py"], ["b.py", "a.py"], ["c.py"]]);
+    } finally {
+      await pool.release();
+    }
+  });
+
+  it("batches queued checks sharing root and policies into one worker run and partitions findings per caller", async () => {
+    const firstGate = Promise.withResolvers<RrRunOutcome>();
+    const calls: { root: string; inputFiles: readonly string[] | undefined }[] = [];
+    const finding = (path: string) => ({
+      policy: "no-assert",
+      clause: "Bad",
+      code: "B101",
+      message: `bad in ${path}`,
+      path,
+      line: 1,
+      tag: null,
+      parameters: {},
+      span: { startByte: 0, endByte: 8, startLine: 0, startColumn: 0, endLine: 0, endColumn: 8 },
+      fix: null,
+    });
+    const pool = new RrLocalPool(
+      () => makeWorker(async (root, _policies, inputFiles) => {
+        calls.push({ root, inputFiles });
+        if (inputFiles?.includes("busy.py")) return await firstGate.promise;
+        return {
+          status: "completed",
+          files: inputFiles?.length ?? 0,
+          wallMs: 15,
+          peakRssBytes: 1024,
+          failures: [],
+          findings: (inputFiles ?? []).map(finding),
+        };
+      }).session,
+      new PoolMemory(),
+      () => 1,
+      () => 5_000,
+    );
+    pool.hold();
+    try {
+      const p0 = pool.run({ root: "/repo-a", policies: ["/p.rerail"], options: {}, inputFiles: ["busy.py"] });
+      const p1 = pool.run({ root: "/repo-a", policies: ["/p.rerail"], options: {}, inputFiles: ["a1.py"] });
+      const pOtherRoot = pool.run({ root: "/repo-b", policies: ["/p.rerail"], options: {}, inputFiles: ["b1.py"] });
+      const p2 = pool.run({ root: "/repo-a", policies: ["/p.rerail"], options: {}, inputFiles: ["a2.py"] });
+      firstGate.resolve(OK);
+      const [r0, r1, rOther, r2] = await Promise.all([p0, p1, pOtherRoot, p2]);
+      expect(r0).toEqual(OK);
+      // a1.py and a2.py batched into one run for /repo-a; /repo-b ran separately.
+      expect(calls).toEqual([
+        { root: "/repo-a", inputFiles: ["busy.py"] },
+        { root: "/repo-a", inputFiles: ["a1.py", "a2.py"] },
+        { root: "/repo-b", inputFiles: ["b1.py"] },
+      ]);
+      expect(r1.status === "completed" ? r1.findings.map(f => f.path) : []).toEqual(["a1.py"]);
+      expect(r2.status === "completed" ? r2.findings.map(f => f.path) : []).toEqual(["a2.py"]);
+      expect(rOther.status === "completed" ? rOther.findings.map(f => f.path) : []).toEqual(["b1.py"]);
+    } finally {
+      await pool.release();
+    }
+  });
+
+  it("scales burst workers up to burstLimit under concurrent load and retires idle burst workers back to the base limit", async () => {
+    vi.useFakeTimers();
+    const gates = [Promise.withResolvers<RrRunOutcome>(), Promise.withResolvers<RrRunOutcome>(), Promise.withResolvers<RrRunOutcome>()];
+    const workers: FakeWorker[] = [];
+    const pool = new RrLocalPool(
+      () => {
+        const index = workers.length;
+        const worker = makeWorker(async () => await gates[index]!.promise);
+        workers.push(worker);
+        return worker.session;
+      },
+      new PoolMemory(),
+      () => 1,
+      () => 5_000,
+      () => 3,
+    );
+    pool.hold();
+    try {
+      const p1 = pool.run({ root: "/wt-1", policies: ["/p.rerail"], options: {}, inputFiles: ["a.py"] });
+      const p2 = pool.run({ root: "/wt-2", policies: ["/p.rerail"], options: {}, inputFiles: ["b.py"] });
+      const p3 = pool.run({ root: "/wt-3", policies: ["/p.rerail"], options: {}, inputFiles: ["c.py"] });
+      expect(pool.queued).toBe(0);
+      expect(pool.workerCount).toBe(3);
+
+      for (const gate of gates) gate.resolve(OK);
+      expect(await Promise.all([p1, p2, p3])).toEqual([OK, OK, OK]);
+      expect(pool.workerCount).toBe(3);
+
+      // After idle timeout, excess burst workers close down to the base limit of 1.
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(pool.workerCount).toBe(1);
+      expect(workers.filter(w => w.closed)).toHaveLength(2);
     } finally {
       await pool.release();
     }
