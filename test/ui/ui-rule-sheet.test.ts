@@ -10,6 +10,7 @@ import { sheetState } from "../../ui/render/rule-sheet-actions.js";
 import { data, setScope, ui } from "../../ui/state.js";
 import { createSuggestions, render as renderCreate } from "../../ui/views/create.js";
 import { render as renderPack } from "../../ui/views/pack.js";
+import { installDom } from "./support/dom-stub.js";
 
 const RULE = { id: "lib:no-raw-fetch", title: "No raw fetch", scope: "src/**/*.ts", mode: "Steer" };
 
@@ -55,15 +56,18 @@ describe("the What the agent sees hint", () => {
     [{ copy: false, log: true }, LOG_NOTE],
     [{ copy: true, log: false }, `${copy} ${reaches}`],
     [{ copy: true, log: true }, `${copy} ${LOG_NOTE}`],
+    [{ copy: null, log: false }, ""],
+    [{ copy: null, log: true }, ""],
   ])("for %j says what saving does", (rule, hint) => {
     expect(agentSeesHint(rule)).toBe(hint);
   });
 });
 
 describe("the prompt box's hint", () => {
-  it("says a change applies once saved, and first that a pack rule's edit is a copy", () => {
+  it("says a change applies once saved, first that a pack rule's edit is a copy, and nothing while pending", () => {
     expect(askHint({ copy: false })).toBe("Applies in open sessions once your agent saves it.");
     expect(askHint({ copy: true })).toBe("Added to Custom rules as your edited copy. This one turns off. Applies in open sessions once your agent saves it.");
+    expect(askHint({ copy: null })).toBe("");
   });
 });
 
@@ -133,31 +137,16 @@ describe("Places to start on Create a rule", () => {
       .toEqual([{ packId: "react", name: "React", reason: "fits" }]);
   });
 
-  it("is empty before recommendations arrive, and skips packs it does not know or repeats", () => {
+  it("is empty before recommendations, rules, or packs arrive, and skips packs it does not know or repeats", () => {
     expect(createSuggestions(null, new Map(), packs)).toEqual([]);
+    expect(createSuggestions([recommendation("react")], null, packs)).toEqual([]);
+    expect(createSuggestions([recommendation("react")], new Map(), null)).toEqual([]);
     expect(createSuggestions([recommendation("unknown"), recommendation("react"), { ...recommendation("react"), folder: "web" }], new Map(), packs))
       .toEqual([{ packId: "react", name: "React", reason: "fits" }]);
   });
 });
 
 describe("Create a rule page copy", () => {
-  class StubNode {
-    className = "";
-    dataset: Record<string, string> = {};
-    children: StubNode[] = [];
-    #text = "";
-    readonly #attrs = new Map<string, string>();
-    constructor(text = "") { this.#text = text; }
-    get textContent(): string { return this.children.length ? this.children.map(c => c.textContent).join("") : this.#text; }
-    set textContent(v: string) { this.#text = v; this.children = []; }
-    append(...nodes: StubNode[]): void { this.children.push(...nodes); }
-    replaceChildren(...nodes: StubNode[]): void { this.children = [...nodes]; }
-    getAttribute(k: string): string | null { return this.#attrs.get(k) ?? null; }
-    hasAttribute(k: string): boolean { return this.#attrs.has(k); }
-    setAttribute(k: string, v: string): void { this.#attrs.set(k, v); }
-    removeAttribute(k: string): void { this.#attrs.delete(k); }
-  }
-
   afterEach(() => {
     vi.unstubAllGlobals();
     setScope(null);
@@ -168,19 +157,13 @@ describe("Create a rule page copy", () => {
   });
 
   it("says new rules go in the repo's .rerail/rules folder and does not offer keeping one on this computer", () => {
-    vi.stubGlobal("Node", StubNode);
-    vi.stubGlobal("document", {
-      createElement: () => new StubNode(),
-      createElementNS: () => new StubNode(),
-      createTextNode: (text: string) => new StubNode(text),
-    });
+    const root = installDom();
     data.repository = { setUp: true, name: "storefront" };
     data.recommendations = [];
     data.attachedPacks = new Map();
     data.packs = [];
     setScope({ repository: "repo-1" });
 
-    const root = new StubNode();
     renderCreate(root);
 
     expect(root.textContent).toContain("A new rule goes in storefront’s .rerail/rules folder, shared through Git once committed, and is listed in Custom rules.");
@@ -328,96 +311,6 @@ describe("Move to repo and Remove local copy model helpers", () => {
 });
 
 describe("rule sheet rendering for Move to repo and Remove local copy", () => {
-  class PanelStubNode {
-    tag: string;
-    className = "";
-    hidden = false;
-    value = "";
-    dataset: Record<string, string> = {};
-    children: PanelStubNode[] = [];
-    parentNode: PanelStubNode | null = null;
-    #text = "";
-    readonly #attrs = new Map<string, string>();
-    readonly #classes = new Set<string>();
-    classList = {
-      contains: (c: string) => this.#classes.has(c),
-      toggle: (c: string, force?: boolean) => {
-        const next = force === undefined ? !this.#classes.has(c) : force;
-        if (next) this.#classes.add(c); else this.#classes.delete(c);
-        return next;
-      },
-    };
-    constructor(tag = "div", text = "") { this.tag = tag; this.#text = text; }
-    get firstChild(): PanelStubNode | null { return this.children[0] ?? null; }
-    get lastChild(): PanelStubNode | null { return this.children.at(-1) ?? null; }
-    get nextSibling(): PanelStubNode | null {
-      if (this.parentNode === null) return null;
-      const index = this.parentNode.children.indexOf(this);
-      return index === -1 ? null : (this.parentNode.children[index + 1] ?? null);
-    }
-    remove(): void {
-      if (this.parentNode === null) return;
-      const index = this.parentNode.children.indexOf(this);
-      if (index !== -1) this.parentNode.children.splice(index, 1);
-      this.parentNode = null;
-    }
-    before(node: PanelStubNode): void {
-      if (this.parentNode === null) return;
-      node.remove();
-      const index = this.parentNode.children.indexOf(this);
-      if (index !== -1) {
-        this.parentNode.children.splice(index, 0, node);
-        node.parentNode = this.parentNode;
-      }
-    }
-    get textContent(): string { return this.children.length ? this.children.map(c => c.textContent).join("") : this.#text; }
-    set textContent(v: string) { this.#text = v; this.children = []; }
-    append(...nodes: Array<PanelStubNode | string>): void {
-      for (const item of nodes) {
-        const node = typeof item === "string" ? new PanelStubNode("#text", item) : item;
-        node.parentNode = this;
-        this.children.push(node);
-      }
-    }
-    replaceChildren(...nodes: Array<PanelStubNode | string>): void {
-      for (const c of this.children) c.parentNode = null;
-      this.children = [];
-      this.append(...nodes);
-    }
-    getAttribute(k: string): string | null { return this.#attrs.get(k) ?? null; }
-    hasAttribute(k: string): boolean { return this.#attrs.has(k); }
-    setAttribute(k: string, v: string): void {
-      this.#attrs.set(k, v);
-      if (k.startsWith("data-")) this.dataset[k.slice(5)] = v;
-    }
-    removeAttribute(k: string): void {
-      this.#attrs.delete(k);
-      if (k.startsWith("data-")) delete this.dataset[k.slice(5)];
-    }
-    findButtons(act?: string): PanelStubNode[] {
-      const out: PanelStubNode[] = [];
-      const walk = (node: PanelStubNode): void => {
-        if (node.hidden) return;
-        if (node.tag === "button" && (act === undefined || node.getAttribute("data-act") === act)) out.push(node);
-        for (const child of node.children) walk(child);
-      };
-      walk(this);
-      return out;
-    }
-  }
-
-  function installDom(): PanelStubNode {
-    const body = new PanelStubNode("body");
-    vi.stubGlobal("Node", PanelStubNode);
-    vi.stubGlobal("document", {
-      body,
-      createElement: (tag: string) => new PanelStubNode(tag),
-      createElementNS: (_ns: string, tag: string) => new PanelStubNode(tag),
-      createTextNode: (text: string) => new PanelStubNode("#text", text),
-    });
-    return new PanelStubNode("div");
-  }
-
   function ruleEntry(id: string, overrides: Record<string, unknown> = {}): Record<string, unknown> {
     return {
       kind: "code",
@@ -443,6 +336,8 @@ describe("rule sheet rendering for Move to repo and Remove local copy", () => {
     setScope(null);
     data.rules = new Map();
     data.packs = [];
+    data.rulesAnswered = false;
+    data.packsAnswered = false;
     data.repository = null;
     data.checkoutBranch = null;
     data.loaded = false;
@@ -552,6 +447,8 @@ describe("rule sheet rendering for Move to repo and Remove local copy", () => {
     data.repository = { setUp: true, repositoryKey: "repo-1", name: "storefront" };
     data.checkoutBranch = "main";
     data.loaded = true;
+    data.rulesAnswered = true;
+    data.packsAnswered = true;
     ui.view = "created";
 
     // With 2 movable local rules + 1 edited copy in a checkout scope: banner appears for the 2 movable rules.

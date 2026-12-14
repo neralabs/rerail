@@ -5,8 +5,8 @@ import { join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { JOURNEYS } from "./manifest.js";
-import { buildReview, readHistory, readRecords, reviewHeadline, runInfo, summaryLines, writeData } from "./review/build.js";
-import { attentionLine, budgetStatus, capToReference, formatMs, judgeStep, overage } from "./review/compare.js";
+import { buildReview, readHistory, readRecords, readRelease, reviewHeadline, runInfo, summaryLines, writeData } from "./review/build.js";
+import { attentionLine, budgetStatus, formatMs, isBlank, judgeStep, maxPoints, overage } from "./review/compare.js";
 import { journeyReview } from "./review/recorder.js";
 import { redactText } from "./review/redact.js";
 import { sandboxRedaction } from "./review/sandbox-review.js";
@@ -34,6 +34,7 @@ const ran = (overrides: { [K in keyof StepRecord]?: StepRecord[K] | undefined } 
 
 const JOURNEY: JourneySpec = {
   id: "first-day",
+  name: "Installation and Setup",
   title: "The first day",
   who: "A developer.",
   goal: "Turn Rerail on.",
@@ -95,57 +96,50 @@ describe("the budget check", () => {
     expect(budgetStatus(5, undefined)).toBe("not-compared");
   });
 
-  it("derives +1 within optimal, 0 within acceptable or unmeasured, −1 over budget, −2 failed or with an open bug", () => {
-    const score = (record: StepRecord | undefined, step = spec()) => judgeStep(step, record, { reference: true }).score;
-    expect(score(ran())).toBe(1);
-    expect(score(ran({ responseMs: 5_000 }))).toBe(0);
-    expect(score(ran({ responseMs: undefined }))).toBe(0);
-    expect(score(ran({ responseMs: 17_000 }))).toBe(-1);
-    expect(score(ran({ interactions: 2 }))).toBe(-1);
-    expect(score(ran({ passed: false, failure: "expected true" }))).toBe(-2);
-    expect(score(ran({ knownBug: "#623" }))).toBe(-2);
-    expect(score(undefined), "a step the run never reached").toBe(0);
+  it("scores a point for each measure: the expected output, then each measure +1 within optimal, 0 within acceptable, −1 over", () => {
+    const judged = (record: StepRecord | undefined, step = spec()) => judgeStep(step, record);
+    expect(judged(ran()).points).toEqual([
+      { measure: "result", points: 1, why: "Expected output" },
+      { measure: "response", points: 1, why: "Optimal response time" },
+      { measure: "interactions", points: 1, why: "Within the interaction budget" },
+    ]);
+    expect(judged(ran())).toMatchObject({ score: 3, tone: 1, scoredBy: "measures" });
+    expect(judged(ran({ responseMs: 5_000 })), "an acceptable time adds nothing, and the step still passed").toMatchObject({ score: 2, tone: 0 });
+    expect(judged(ran({ responseMs: undefined })), "a time not measured adds nothing").toMatchObject({ score: 2 });
+    expect(isBlank(judged(ran({ responseMs: undefined }))), "and a step that passed with it shows blank").toBe(true);
+    expect(isBlank(judged(ran({ responseMs: undefined, interactions: 2 }))), "unless a measure is over budget").toBe(false);
+    expect(isBlank(judged(ran({ responseMs: undefined, passed: false }))), "or it failed").toBe(false);
+    expect(isBlank(judged(undefined))).toBe(true);
+    expect(isBlank(judged(ran()))).toBe(false);
+    expect(judged(ran({ responseMs: 17_000 }))).toMatchObject({ score: 1, tone: -1 });
+    expect(judged(ran({ interactions: 2 })).points[2]).toEqual({ measure: "interactions", points: -1, why: "Over the interaction budget" });
+    expect(judged(ran({ responseMs: 17_000, interactions: 2 }))).toMatchObject({ score: -1, tone: -1 });
+    expect(judged(undefined), "a step the run never reached").toMatchObject({ points: [], score: 0 });
   });
 
-  it("judges a steer: at its result optimal, late acceptable, none over budget", () => {
+  it("scores a failed step −2 on its own, whatever its other measures", () => {
+    expect(judgeStep(spec(), ran({ passed: false, failure: "expected true" }))).toMatchObject({ points: [{ measure: "result", points: -2, why: "Not the expected output" }], score: -2, tone: -2 });
+  });
+
+  it("judges a steer: +1 at its result, 0 late, −1 none", () => {
     const steered = spec({ budget: { interactions: { optimal: 1, acceptable: 1 }, steer: true } });
-    const judged = (steer: StepRecord["steer"]) => judgeStep(steered, ran({ responseMs: undefined, steer }), { reference: true });
-    expect(judged("at-result")).toMatchObject({ steer: "optimal", score: 1 });
-    expect(judged("late")).toMatchObject({ steer: "acceptable", score: 0 });
-    expect(judged("none")).toMatchObject({ steer: "over", score: -1 });
+    const judged = (steer: StepRecord["steer"]) => judgeStep(steered, ran({ responseMs: undefined, steer }));
+    expect(judged("at-result")).toMatchObject({ steer: "optimal", score: 3 });
+    expect(judged("late")).toMatchObject({ steer: "acceptable", score: 2 });
+    expect(judged("none")).toMatchObject({ steer: "over", score: 1, tone: -1 });
+    expect(judged("none").points.at(-1)).toEqual({ measure: "steer", points: -1, why: "No steer" });
     expect(attentionLine(judged("none"))).toBe("no steer");
+    expect(maxPoints(steered)).toBe(3);
+    expect(maxPoints(spec())).toBe(3);
   });
 
-  it("compares response times on the reference platform only, interactions everywhere", () => {
-    const slow = ran({ responseMs: 60_000 });
-    expect(judgeStep(spec(), slow, { reference: false })).toMatchObject({ response: "not-compared", score: 1 });
-    expect(judgeStep(spec(), ran({ interactions: 3 }), { reference: false })).toMatchObject({ interactions: "over", score: -1 });
-  });
-
-  it("takes a person's score in place of the derived one, and says so", () => {
+  it("takes a person's score in place of the measures' sum, and says so", () => {
     const scored = spec({ score: { value: 2, reason: "the suggestions read well" } });
-    expect(judgeStep(scored, ran({ responseMs: 17_000 }), { reference: true })).toMatchObject({ score: 2, scoredBy: "person", response: "over" });
-  });
-
-  it("caps another platform's score by the reference's response time, as its own is not judged, and never raises it", () => {
-    const judged = (record: StepRecord | undefined, reference: boolean) => judgeStep(spec(), record, { reference });
-    const reference = [judged(ran({ responseMs: 17_000 }), true), judged(ran(), true), judged(undefined, true)];
-    const other = [judged(ran({ responseMs: 25_000 }), false), judged(ran({ passed: false }), false), judged(ran(), false)];
-    expect(other.map((verdict) => verdict.score)).toEqual([1, -2, 1]);
-    const capped = capToReference(other, reference);
-    expect(capped[0]).toMatchObject({ score: -1, cappedFrom: 1 });
-    expect(capped[1], "a failure there still lowers it").toMatchObject({ score: -2 });
-    expect(capped[1]!.cappedFrom).toBeUndefined();
-    expect(capped[2], "a step the reference never reached is not capped").toMatchObject({ score: 1 });
-    const failedOnLinux = capToReference([judged(ran(), false)], [judged(ran({ passed: false }), true)]);
-    expect(failedOnLinux[0], "Linux's failure is its own: a step that holds here keeps its score").toMatchObject({ score: 1 });
-    expect(failedOnLinux[0]!.cappedFrom).toBeUndefined();
-    const person = judgeStep(spec({ score: { value: 2, reason: "reads well" } }), ran(), { reference: false });
-    expect(capToReference([person], [reference[0]!])[0]).toMatchObject({ score: 2, scoredBy: "person" });
+    expect(judgeStep(scored, ran({ responseMs: 17_000 }))).toMatchObject({ score: 2, tone: 2, scoredBy: "person", response: "over" });
   });
 
   it("says what is over budget in one line, and how far", () => {
-    const verdict = judgeStep(spec(), ran({ responseMs: 17_000 }), { reference: true });
+    const verdict = judgeStep(spec(), ran({ responseMs: 17_000 }));
     expect(attentionLine(verdict)).toBe("17 s (acceptable 10 s)");
     expect(overage(verdict)).toBeCloseTo(1.7);
     expect(formatMs(340)).toBe("340 ms");
@@ -199,17 +193,18 @@ describe("redaction", () => {
 describe("the review page", () => {
   const steps = [ran({ id: "a" }), ran({ id: "b", responseMs: 17_000 }), ran({ id: "c", responseMs: undefined, steer: "none", passed: false, failure: "expected the steer" })];
 
-  it("judges the reference platform's record and shows the others' times beside it, compared only there", () => {
+  it("judges every platform's response times against the same budgets", () => {
     const review = reviewJourney(JOURNEY, [record(steps, "darwin-arm64"), record(steps.map((step) => (step.id === "b" ? { ...step, responseMs: 2_000 } : step)))]);
     expect(review.primary.platform).toBe("linux-x64");
     const html = renderJourney(review, RUN);
     expect(html).toMatch(/<td data-os="linux-x64" class="m-acceptable" title="within acceptable"><svg[^>]*>.*?<\/svg>2\.0 s<\/td>/u);
-    expect(html).toMatch(/<td data-os="darwin-arm64" class="m-neutral" title="Response times are compared with the budget on Linux x64 only">17 s<\/td>/u);
+    expect(html).toMatch(/<td data-os="darwin-arm64" class="m-over" title="over budget"><svg[^>]*>.*?<\/svg>17 s<\/td>/u);
     expect(html, "a platform the journey did not run on says so").toContain("This journey did not run on Windows x64 in this run.");
-    expect(html, "macOS's step b, unjudged at 17 s, reads no happier than Linux's at 2.0 s").toContain("Capped by Linux x64&#39;s response time, as response times are judged there only; on its own this platform scores +1");
     const noLinux = renderJourney(reviewJourney(JOURNEY, [record(steps, "darwin-arm64")]), RUN);
     expect(noLinux, "a reference column with no record says it did not run").toContain('<th scope="col" data-os="linux-x64">Linux x64<small>not run</small></th>');
-    expect(review.verdicts.map((verdict) => verdict.score)).toEqual([1, 0, -2, 0]);
+    expect(review.verdicts.map((verdict) => verdict.score)).toEqual([3, 2, -2, 0]);
+    expect(html, "macOS's step b, at 17 s, has its own badge").toContain('title="17 s; optimal 1.0 s, acceptable 10 s">Response time over budget <b>−1</b></span>');
+    expect(html, "Linux's step b, at 2.0 s").toContain('title="2.0 s; optimal 1.0 s, acceptable 10 s">Acceptable response time <b>0</b></span>');
   });
 
   it("picks the reference platform in the switch, and shows each platform's output and score when it is picked", () => {
@@ -236,29 +231,41 @@ describe("the review page", () => {
     expect(renderIndex([], [JOURNEY], RUN)).not.toContain("Release candidate");
   });
 
-  it("puts each journey on the index as a row per platform of a square per step, in a column per run: this run's, then earlier runs newest first", () => {
+  it("puts each journey on the index as a row per platform of a square per step, in a column per run: this run's, then the latest release's, then earlier runs newest first", () => {
     const now = reviewJourney(JOURNEY, [record([ran({ id: "a" }), ran({ id: "b", responseMs: 20_000 })]), record([ran({ id: "a" })], "win32-x64")]);
     const earlier = (builtAt: string, steps: StepRecord[], extra: Partial<HistoryRun> = {}): HistoryRun => ({ builtAt, runUrl: `https://example.test/runs/${builtAt.slice(8, 10)}`, records: [record(steps)], ...extra });
     const history = [
-      earlier("2026-12-05T07:20:00.000Z", [ran({ id: "a" }), ran({ id: "b" })], { commit: "0123456789abcdef", branch: "a-branch" }),
+      earlier("2026-12-05T07:20:00.000Z", [], { commit: "0123456789abcdef", branch: "a-branch", records: [{ ...record([ran({ id: "a" }), ran({ id: "b" })]), core: "0.2.4-main.g0123456" }] }),
       // A journey the review no longer has keeps its records in earlier runs.
       earlier("2026-12-06T07:20:00.000Z", [], {
         commit: "fedcba9876543210",
         records: [record([ran({ id: "a" }), ran({ id: "b" })]), { journey: "fresh-install", platform: "linux-x64", core: "0.2.4", steps: [ran({ id: "a" })] }],
       }),
     ];
-    const html = renderIndex([now], [JOURNEY], { ...RUN, commit: "aaaaaaaaaaaa" }, history);
+    // The latest release's run, 0.2.3: step B within budget, step C over it.
+    const release = earlier("2026-12-01T07:20:00.000Z", [], { records: [{ ...record([ran({ id: "a" }), ran({ id: "b" }), ran({ id: "c", responseMs: 20_000 })]), core: "0.2.3" }] });
+    const html = renderIndex([now], [JOURNEY], { ...RUN, commit: "aaaaaaaaaaaa" }, history, release);
     expect(html.match(/<table>/gu), "one table").toHaveLength(1);
     expect(html, "a row or link for a journey the review no longer has").not.toContain("fresh-install");
-    // The columns: this run's, then Dec 6's, then Dec 5's, whatever order the history came in.
+    // The columns: this run's, the latest release's, then Dec 6's, then Dec 5's, whatever order the history came in, each under the version it tested.
     const heads = [...html.matchAll(/<th scope="col" class="run[^"]*"[^>]*>(.*?)<small>(.*?)<\/small>/gu)].map(([, when = "", under = ""]) => `${when.replace(/<[^>]+>/gu, "")} | ${under}`);
-    expect(heads).toEqual(["This run | Dec 7, 00:00<br>aaaaaaa", "Dec 6, 07:20 | fedcba9", "Dec 5, 07:20 | 0123456<br>a-branch"]);
+    expect(heads).toEqual(["This run | Dec 7, 00:00<br>0.2.4", "Latest release | Dec 1, 07:20<br>0.2.3", "Dec 6, 07:20 | 0.2.4", "Dec 5, 07:20 | 0.2.4-main.g0123456<br>a-branch"]);
     // A row per platform with data in any run, Linux x64 first, each with a square per step in each run.
-    const rows = [...html.matchAll(/<th scope="row" class="os">(.*?)<\/th>(.*?)<\/tr>/gu)];
+    const rows = [...html.matchAll(/<th scope="row" class="os frozen">(.*?)<\/th>(.*?)<\/tr>/gu)];
     expect(rows.map(([, os]) => os)).toEqual(["Linux x64", "Windows x64"]);
     for (const [, , cells = ""] of rows) for (const strip of cells.split('<div class="strip">').slice(1)) expect(strip.match(/class="sq /gu), "a square per step").toHaveLength(JOURNEY.steps.length);
-    // Step B went over budget this run after two runs within it: its square is ringed.
-    expect(html).toMatch(/<a class="sq s-1 worse" href="first-day\.html#step-2" title="2\. Step B \(Linux x64\): 20 s \(acceptable 10 s\), worse than the last run that reached it"/u);
+    // Step B went over budget this run, and was within it in the latest release: its square is ringed.
+    expect(html).toMatch(/<a class="sq s-1 worse" href="first-day\.html#step-2" title="2\. Step B \(Linux x64\): 20 s \(acceptable 10 s\), scored \+1, worse than in 0\.2\.3, the latest release"/u);
+    expect(html, "the key names the release compared with").toContain("Worse than the latest release, 0.2.3");
+    // A version from downloaded review data is escaped wherever the index names it.
+    const odd = renderIndex([now], [JOURNEY], RUN, [], { ...release, records: [{ ...release.records[0]!, core: "0.2.3<b>" }] });
+    expect(odd).not.toContain("0.2.3<b>");
+    expect(odd).toContain("the latest release, 0.2.3&lt;b&gt;, which a square is compared with");
+    expect(html, "the release's own squares are never ringed").not.toMatch(/latest release\): [^"]*worse/u);
+    // Without the latest release's run, a step that only got worse than the runs before it is not ringed.
+    const unbased = renderIndex([now], [JOURNEY], RUN, history);
+    expect(unbased).not.toContain('class="sq s-1 worse" href');
+    expect(unbased).toContain("Worse than the latest release (no run of it to compare with)");
     expect(html, "an earlier run's square links to its run").toContain('href="https://example.test/runs/06" title="1. Step A (Linux x64, Dec 6, 07:20): ');
     expect(html, "a step no earlier run recorded is never worse").not.toMatch(/Step C[^"]*worse/u);
     // Windows x64 has no earlier record: no data there.
@@ -357,15 +364,34 @@ describe("the review page", () => {
 
   it("orders what hurts most by score, then by how far over budget, at most five, with what would help", () => {
     const many: JourneySpec = { ...JOURNEY, steps: ["a", "b", "c", "d", "e", "f", "g"].map((id) => spec({ id, title: id })) };
-    const records = [ran({ id: "a", responseMs: 12_000 }), ran({ id: "b", passed: false }), ran({ id: "c", responseMs: 40_000 }), ran({ id: "d" }), ran({ id: "e", knownBug: "#623" }), ran({ id: "f", responseMs: 20_000 }), ran({ id: "g", responseMs: 11_000 })];
+    const records = [ran({ id: "a", responseMs: 12_000 }), ran({ id: "b", passed: false }), ran({ id: "c", responseMs: 40_000 }), ran({ id: "d" }), ran({ id: "e", passed: false }), ran({ id: "f", responseMs: 20_000 }), ran({ id: "g", responseMs: 11_000 })];
     const hurts = hurtsMost(reviewJourney(many, [{ ...record(records), journey: many.id }]).verdicts);
     expect(hurts.map((verdict) => verdict.spec.id)).toEqual(["b", "e", "c", "f", "a"]);
     expect(wouldHelp(hurts[2]!)).toBe("Bring the response from 40 s under 1.0 s.");
-    expect(wouldHelp(hurts[1]!)).toBe("Fix #623.");
+    expect(wouldHelp(hurts[1]!)).toBe(`Make “${hurts[1]!.spec.expected}” hold.`);
   });
 });
 
 describe("building the review", () => {
+  it("reads a step an earlier run recorded as running into a known bug as failed", () => {
+    const input = scratch();
+    const steps = [ran({ id: "a" }), { ...ran({ id: "b" }), knownBug: "#732" }];
+    writeFileSync(join(input, "first-day.linux-x64.json"), JSON.stringify(record(steps as StepRecord[])));
+    const [read] = readRecords(input);
+    expect(read!.steps).toEqual([ran({ id: "a" }), { ...ran({ id: "b" }), passed: false, failure: "known bug #732" }]);
+  });
+
+  it("lists a journey by its short name, and shows a step the run never reached blank, as one with no data", () => {
+    const html = renderIndex([reviewJourney(JOURNEY, [record([ran({ id: "a" })])])], [JOURNEY], RUN);
+    expect(html).toContain('<a href="first-day.html" title="The first day">Installation and Setup</a>');
+    expect(html).toContain('<a class="sq none" href="first-day.html#step-2" title="2. Step B (Linux x64): not reached"');
+    expect(html).not.toContain("sq unrun");
+  });
+
+  it("asks search engines not to index a page", () => {
+    expect(renderIndex([], [JOURNEY], RUN)).toContain('<meta name="robots" content="noindex">');
+  });
+
   it("reads records at any depth, skips other JSON, writes a page per journey and the index, and summarizes the reference platform", () => {
     const input = scratch();
     mkdirSync(join(input, "journeys-results-scripted-linux", "review"), { recursive: true });
@@ -457,6 +483,14 @@ describe("building the review", () => {
     warned.mockRestore();
     expect(runs, "a folder without run.json is no run").toEqual([{ ...RUN, runUrl: "https://example.test/runs/7", branch: "main", records: [record([ran({ id: "a" })])] }]);
     expect(readHistory(join(history, "none"))).toEqual([]);
+  });
+
+  it("reads the latest release's run as the newest run in its folder, and none from a folder with none", () => {
+    const releases = scratch();
+    writeData([{ ...record([ran({ id: "a" })]), core: "0.2.6" }], join(releases, "1"), { builtAt: "2026-12-09T22:00:00.000Z" });
+    writeData([{ ...record([ran({ id: "a" })]), core: "0.2.6" }], join(releases, "2"), { builtAt: "2026-12-10T22:00:00.000Z", runUrl: "https://example.test/runs/2" });
+    expect(readRelease(releases)).toMatchObject({ builtAt: "2026-12-10T22:00:00.000Z", runUrl: "https://example.test/runs/2" });
+    expect(readRelease(join(releases, "none"))).toBeUndefined();
   });
 
   it("names the run from GitHub's variables", () => {

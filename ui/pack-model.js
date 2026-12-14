@@ -5,7 +5,7 @@
  * touches the DOM.
  */
 import { categoryLabel, IN_REPO, isLog, isRunning, ON_COMPUTER, RISK_LABELS } from "./derive.js";
-import { activityOf, dimensionsOf, fires, isAttached, isRepoRule, matches, RISK_FILTER, ruleSections, titleOf, ui, WHERE_COMPUTER, WHERE_REPO } from "./state.js";
+import { activityOf, dimensionsOf, fires, isAttached, isRepoRule, matches, RISK_FILTER, rulesAnswer, ruleSections, titleOf, ui, WHERE_COMPUTER, WHERE_REPO } from "./state.js";
 
 /** The Filter select of a pack page: `ui.filter` values `matches()` reads. */
 export const PAGE_FILTERS = [["all", "All rules"], ["on", "On"], ["steer", "Steer"], ["log", "Log only"], ["off", "Off"], ["fired", "Has violations"]];
@@ -101,9 +101,11 @@ export function catalogPacks(packs, kind) {
 /**
  * Every pack the catalog lists: the installed ones (`GET /api/rule-packs`), then each pack `published` lists
  * (`GET /api/rule-packs/published`) that is not installed, marked `published: true`. A pack installed since the list was
- * read is the installed one.
+ * read is the installed one. While the installed list is pending (`installed === null`), nothing from `published` is
+ * marked not installed: it could already be installed on this computer.
  */
 export function catalogEntries(installed, published) {
+  if (installed === null) return [];
   const ids = new Set(installed.map(p => p.id));
   return [...installed, ...(published?.packs ?? []).filter(p => !ids.has(p.id)).map(p => ({ ...p, published: true }))];
 }
@@ -146,6 +148,7 @@ export function suggestedSplit(packs, recommendations) {
  * own Add pack. A pack only published on npm is installed first, so it is not counted.
  */
 export function suggestedAddition(suggested) {
+  if (rulesAnswer() === null) return null;
   const packs = suggested.filter(pack => !pack.published && !isAttached(pack));
   if (packs.length < 2) return null;
   return { packs, label: suggested.some(isAttached) ? `Add the other ${packs.length}` : `Add all ${packs.length}` };

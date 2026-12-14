@@ -292,6 +292,38 @@ describe("release-packs.yml", () => {
     }
   });
 
+  it("pins the tarballs from the pack job, before any released core runs, to every job that reads them back", () => {
+    const { pack, cores, tag, publish } = jobs;
+    // Recorded once collected and before the upload, as the job's own output, which no other job can set.
+    const record = pack.steps.findIndex((step) => String(step.run ?? "").includes("folderDigests("));
+    expect(record).toBeGreaterThan(runs(pack.steps, "collectTarballs("));
+    expect(record).toBeLessThan(pack.steps.findIndex((step) => step.name === "Upload the pack tarballs"));
+    expect(pack.steps[record].id).toBe("digests");
+    expect(pack.outputs.digests).toBe("${{ steps.digests.outputs.digests }}");
+    // Each job that reads the artifact back checks it straight after the download, before anything uses it.
+    for (const [id, job, use] of [["cores", cores, "packedPackRefusals("], ["tag", tag, "packs-tag.mjs"], ["publish", publish, "packs-publish.mjs"]]) {
+      const download = job.steps.findIndex((step) => step.uses?.startsWith("actions/download-artifact@"));
+      const check = runs(job.steps, "checkDigests(");
+      expect(check, id).toBe(download + 1);
+      expect(job.steps[check].env.PACK_DIGESTS, id).toBe("${{ needs.pack.outputs.digests }}");
+      expect(runs(job.steps, use), id).toBeGreaterThan(check);
+      expect(job.needs, id).toContain("pack");
+    }
+  });
+
+  it("loads the tarballs with the published cores only after the pack job, in a job with no write token, before the tags", () => {
+    const { cores, tag, publish } = jobs;
+    // A released core's code runs nowhere else in the run, so no core runs before the pack job records the digests.
+    for (const [id, job] of Object.entries(jobs)) expect(JSON.stringify(job).includes("packedPackRefusals("), id).toBe(id === "cores");
+    expect(cores.needs).toEqual(["plan", "pack"]);
+    expect(cores.permissions).toEqual({ contents: "read" });
+    expect(cores.environment).toBeUndefined();
+    expect(JSON.stringify(cores)).not.toContain("secrets.");
+    expect(cores.if).toBe("needs.plan.outputs.publish != '' && (github.event_name == 'push' || github.head_ref == 'changeset-release/main')");
+    expect(tag.needs).toContain("cores");
+    expect(publish.needs).toContain("cores");
+  });
+
   it("starts, after a release run's publish, a promotion of exactly what it published", () => {
     const request = jobs["request-promotion"];
     expect(request.needs).toBe("publish");

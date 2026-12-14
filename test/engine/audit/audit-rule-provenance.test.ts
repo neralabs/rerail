@@ -496,28 +496,6 @@ async function laterStart(path: string, clock: () => number): Promise<LaterStart
   }
 }
 
-/**
- * What `run` resolves to, and the longest time this thread ran no timer meanwhile: the longest gap between two ticks of
- * a 10 ms timer, counting the gap that ends as `run` resolves, which a tick after it would come too late to see.
- */
-async function withLongestStall<T>(run: () => Promise<T>): Promise<{ result: T; longest: number }> {
-  let longest = 0;
-  let last = performance.now();
-  const tick = (): void => {
-    const now = performance.now();
-    longest = Math.max(longest, now - last);
-    last = now;
-  };
-  const ticks = setInterval(tick, 10);
-  try {
-    const result = await run();
-    tick();
-    return { result, longest };
-  } finally {
-    clearInterval(ticks);
-  }
-}
-
 /** The step that keeps each provenance once, and what it adds to a file. */
 const STEP = RULE_PROVENANCE_STEP;
 
@@ -1357,18 +1335,25 @@ describe("audit rule provenance", () => {
     writer.exec("BEGIN IMMEDIATE");
     const stop = new AbortController();
     stop.abort();
-    let tookMs: number;
+    const statementProto = Object.getPrototypeOf(writer.prepare("SELECT 1")) as Database.Statement;
+    const runSpy = vi.spyOn(statementProto, "run");
+    const execSpy = vi.spyOn(Database.prototype, "exec");
     try {
-      const began = performance.now();
+      // A writer opened as `openRerailDatabase` opens one begins a write transaction, which on this same thread would
+      // wait out the 5 s busy timeout behind `writer` and throw SQLITE_BUSY.
       expect(await move(path, { signal: stop.signal })).toBe(0);
-      tookMs = performance.now() - began;
+      expect(writer.inTransaction).toBe(true);
+      expect(runSpy.mock.contexts.filter(ran => {
+        const statement = ran as Database.Statement;
+        return !statement.database.readonly && /^\s*BEGIN\b/iu.test(statement.source);
+      })).toEqual([]);
+      expect(execSpy.mock.calls.filter(([sql]) => /^\s*BEGIN\b/iu.test(sql))).toEqual([]);
     } finally {
+      runSpy.mockRestore();
+      execSpy.mockRestore();
       writer.exec("ROLLBACK");
       writer.close();
     }
-    // A writer opened as `openRerailDatabase` opens one begins a write transaction, which waited inside SQLite for the
-    // lock 5 s, where no stop reaches it, and then failed.
-    expect(tookMs).toBeLessThan(2_000);
     expect(inlineAudits(path)).toBe(30);
   }, 15_000);
 
@@ -1553,18 +1538,28 @@ describe("audit rule provenance", () => {
     const reader = new Database(path, { readonly: true });
     reader.exec("BEGIN");
     reader.prepare("SELECT count(*) FROM audits").get();
-    let longest: number;
+    const checkpointBusyTimeouts: number[] = [];
+    const originalPragma = Database.prototype.pragma;
+    const pragmaSpy = vi.spyOn(Database.prototype, "pragma").mockImplementation(function (this: Database.Database, source: string, options?: Database.PragmaOptions) {
+      if (source === "wal_checkpoint(TRUNCATE)") {
+        checkpointBusyTimeouts.push(originalPragma.call(this, "busy_timeout", { simple: true }) as number);
+      }
+      return originalPragma.call(this, source, options);
+    });
+    let pauses = 0;
     try {
-      const stalled = await withLongestStall(() => move(path, { pause: () => new Promise(resolve => setTimeout(resolve, 20)) }));
-      expect(stalled.result).toBe(30);
-      longest = stalled.longest;
+      const moved = await move(path, { pause: () => { pauses += 1; return Promise.resolve(); } });
+      expect(moved).toBe(30);
       expect(statSync(`${path}-wal`).size).toBeGreaterThan(0);
     } finally {
+      pragmaSpy.mockRestore();
       reader.close();
     }
     // The thread running the move takes a stop between two tries, and the daemon's close waits for that. Waiting inside
-    // SQLite, the checkpoint held the thread for its 5 s busy timeout.
-    expect(longest).toBeLessThan(2_000);
+    // SQLite, the checkpoint held the thread for its 5 s busy timeout; with busy_timeout = 0, every retry yields to `pause`.
+    expect(checkpointBusyTimeouts.length).toBeGreaterThan(1);
+    expect(new Set(checkpointBusyTimeouts)).toEqual(new Set([0]));
+    expect(pauses).toBeGreaterThanOrEqual(checkpointBusyTimeouts.length - 1);
     expect(inlineAudits(path)).toBe(0);
   }, 30_000);
 

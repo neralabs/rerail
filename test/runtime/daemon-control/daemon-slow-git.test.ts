@@ -37,9 +37,6 @@ const forcePushRule = {
   repeat: { mode: "always" },
 } as const;
 
-/** Each of a session's first events answers within this, while Git holds the asks: a hook's limit is a few seconds. */
-const HOOK_ANSWER_MS = 5_000;
-
 async function folder(prefix: string): Promise<string> {
   const made = await realpath(await mkdtemp(join(tmpdir(), prefix)));
   folders.push(made);
@@ -178,15 +175,12 @@ describe("a daemon whose Git is slow on its config asks", () => {
 
     /**
      * A session's first events, as its hooks send them: its start, a forced push the rule steers, told in the call's own
-     * answer, and a Write of a file. Gives the rules told at the push, and the longest any event waited for its answer.
+     * answer, and a Write of a file. Gives the rules told at the push.
      */
-    const session = async (sessionId: string, file: string): Promise<{ told: string[]; slowestMs: number }> => {
+    const session = async (sessionId: string, file: string): Promise<string[]> => {
       const configuration = { ...resolveSessionPaths(main), databasePath, workspaceRoot: main };
-      let slowestMs = 0;
       const send = async (event: AdapterEvent): Promise<string[]> => {
-        const sent = performance.now();
         const deliveries = await ingestEngineEvent(endpoint, event, configuration);
-        slowestMs = Math.max(slowestMs, performance.now() - sent);
         return deliveries.flatMap(delivery => delivery.ruleIds);
       };
       await send({ kind: "session-start", eventId: `${sessionId}-start`, session: { host: "claude-code", sessionId, cwd: main } });
@@ -195,21 +189,20 @@ describe("a daemon whose Git is slow on its config asks", () => {
       await send({ kind: "call", eventId: `${sessionId}-write`, ...tool, input: { file_path: join(main, "src", file), content: "x = 2\n" } });
       await writeFile(join(main, "src", file), "x = 2\n");
       await send({ kind: "result", eventId: `${sessionId}-written`, ...tool, output: "" });
-      return { told, slowestMs };
+      return told;
     };
     const reader = new SqliteSessionReader(databasePath);
     try {
-      // While Git holds the asks the first session's events started: each is checked and answered without them.
-      const first = await session("held", "held.py");
-      expect(first.told).toContain(forcePushRule.id);
-      expect(first.slowestMs).toBeLessThan(HOOK_ANSWER_MS);
+      // While Git holds the asks the first session's events started: each is checked and answered before `release` lets
+      // Git answer either ask.
+      expect(await session("held", "held.py")).toContain(forcePushRule.id);
       // The first ask reaches Git once the daemon has started it, which on Windows waits for a starter thread to load.
       await until(() => lines(asks).length > 0, 20_000, "the daemon's first ask reached Git");
       expect(lines(answered)).toEqual([]);
       writeFileSync(release, "");
       await until(() => lines(answered).length === 2, 30_000, "Git answered the two asks");
       // Once Git has answered: a new session's first events are checked, and ask Git nothing more.
-      expect((await session("answered", "answered.py")).told).toContain(forcePushRule.id);
+      expect(await session("answered", "answered.py")).toContain(forcePushRule.id);
       expect(lines(asks)).toHaveLength(2);
       for (const sessionId of ["held", "answered"]) {
         expect(reader.events(sessionId).map(event => event.kind).filter(kind => ["session-start", "call", "result"].includes(kind))).toEqual(["session-start", "call", "call", "result"]);

@@ -16,7 +16,7 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { setTimeout as sleep } from "node:timers/promises";
-import { dirname, isAbsolute, join, relative, resolve, sep, win32 as windowsPath } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep, win32 as windowsPath } from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { endProcessTree, execFile, spawn } from "../engine/child-process.js";
@@ -213,6 +213,17 @@ async function lockedPackages(lockfilePath: string): Promise<Record<string, { re
 const installedLockfile = (prefix: string): string => join(prefix, "node_modules", ".package-lock.json");
 
 /**
+ * `prefix`, a folder npm is to install into, by its real path: its parent folder, which exists, with every link in it
+ * resolved. npm keys what its lockfile records by the prefix's real path, relative to the prefix it was given, so a
+ * prefix reached through a link (a Rerail home under macOS's `/var` or `/tmp`, or a home folder that is a link) has
+ * `../../…/node_modules/<name>` where the checks of the install look for `node_modules/<name>`, and they would find
+ * none of the packages npm installed.
+ */
+async function realPrefix(prefix: string): Promise<string> {
+  return join(await realpath(dirname(prefix)), basename(prefix));
+}
+
+/**
  * The registry npm fetched `@neralabs/rerail` from into `prefix`, as its lockfile records the tarball: the address
  * up to the package's path. Undefined when npm recorded none.
  */
@@ -247,6 +258,9 @@ function refusalReason({ code, registry }: NpmPackageRefusal, spec: string): str
   return `the registry npm installs from${registry === undefined ? "" : ` (${registry})`} does not have it. A mirror, proxy or allowlist must carry ${specName(spec)} as well as ${RERAIL_PACKAGE_NAME}: check the registry in your npm configuration`;
 }
 
+/** npm refused the engine package a version runs on, so nothing was installed: its message says so already. */
+export class EngineRefusedError extends Error {}
+
 /**
  * Why npm installed nothing, where it refused one of the packages `machineSpecs` names; undefined where it failed for
  * another reason. npm's own error names the package and says nothing of what it is to Rerail.
@@ -256,7 +270,7 @@ function machinePackageRefusal(error: unknown, machineSpecs: readonly string[], 
   for (const spec of machineSpecs) {
     const refusal = npmPackageRefusal(error.message, specName(spec));
     if (refusal !== undefined) {
-      return new Error(`npm could not install ${spec}, the engine ${coreSpec} runs on here (${refusal.code}): ${refusalReason(refusal, spec)}. Nothing was installed.`, { cause: error });
+      return new EngineRefusedError(`npm could not install ${spec}, the engine ${coreSpec} runs on here (${refusal.code}): ${refusalReason(refusal, spec)}. Nothing was installed.`, { cause: error });
     }
   }
   return undefined;
@@ -398,18 +412,19 @@ export class NpmPackageRegistry implements PackageRegistry {
    */
   async installVersion(version: string, prefix: string, progress: Progress = NO_PROGRESS): Promise<void> {
     const spec = `${RERAIL_PACKAGE_NAME}@${version}`;
+    const installPrefix = await realPrefix(prefix);
     // npm installs without a word, and a large package on a slow line takes a while: the step says it is still going.
     await progress.step(`Downloading ${spec} from npm`, async () => {
       await checkRegistry(spec, this.npm);
-      await installForThisMachine(this.npm, spec, version, prefix);
+      await installForThisMachine(this.npm, spec, version, installPrefix);
     }, npmStall(NPM_INSTALL_STALL_MS, NPM_INSTALL_TIMEOUT_MS));
     const audited = await progress.step(
       `Checking the registry signatures of ${spec}`,
-      async () => await auditSignatures(prefix, this.npm),
+      async () => await auditSignatures(installPrefix, this.npm),
       npmStall(NPM_QUERY_STALL_MS, NPM_QUERY_TIMEOUT_MS),
     );
     if (audited === "no-signing-keys") {
-      const registry = (await installedFromRegistry(prefix)) ?? "the registry in your npm configuration";
+      const registry = (await installedFromRegistry(installPrefix)) ?? "the registry in your npm configuration";
       process.stderr.write(
         `warning: ${registry} publishes no signing keys, so npm could not check the registry signatures of ${spec} and its dependencies.\n`,
       );
@@ -757,6 +772,23 @@ async function unlinkIfPresent(path: string): Promise<void> {
   }
 }
 
+/** The channel the person named, where it is not the one already recorded. */
+function changedChannel(named: string | undefined, recorded: string): string | undefined {
+  return named !== undefined && named !== recorded ? named : undefined;
+}
+
+/**
+ * The line an update that stopped before switching versions ends with: which version is still active, and that nothing
+ * was changed. Where its error already says nothing was installed (`EngineRefusedError`), only the first. Where a
+ * channel the person named was recorded all the same (`recordedChannel`), the line says so in place of "nothing was
+ * changed".
+ */
+export function stoppedUpdateLine(error: Error, active: string, recordedChannel?: string): string {
+  const still = `Rerail ${active} is still active`;
+  if (recordedChannel !== undefined) return `${still}; updates now follow ${recordedChannel}.`;
+  return error instanceof EngineRefusedError ? `${still}.` : `Nothing was changed; ${still}.`;
+}
+
 export class ManagedUpdater {
   readonly home: string;
   readonly statePath: string;
@@ -1024,6 +1056,20 @@ export class ManagedUpdater {
   }
 
   /**
+   * The error an update that failed before switching versions throws, once it has recorded the check and, where the
+   * person named one, the channel (a failed bare update leaves the recorded channel as it was). Where the new version
+   * was staged apart, its message adds what is still active and that nothing else changed, unless that channel was
+   * recorded. Where a version was being repaired in place, or a staging folder could not be removed (an
+   * `AggregateError`, from `removeStaging`), something was changed: the error is thrown as it is.
+   */
+  private async stoppedUpdate(error: unknown, state: UpdateState, channel: string | undefined, checkedAt: string, repairing: boolean): Promise<unknown> {
+    const saved = await this.writeState({ ...state, channel: channel ?? state.channel, lastCheckAt: checkedAt }).then(() => true, () => false);
+    if (repairing || !(error instanceof Error) || error instanceof AggregateError) return error;
+    const recorded = saved ? changedChannel(channel, state.channel) : undefined;
+    return new Error(`${error.message}\n${stoppedUpdateLine(error, state.current.version, recorded)}`, { cause: error });
+  }
+
+  /**
    * Installs and activates the newest version on `channel`, reporting each step to `progress`, and records the channel,
    * which `rerail packs update` follows. Without a channel it is `latest`, whatever channel is recorded, and recorded
    * only once `latest` has the version running or a newer one: a computer on a `next` build newer than `latest` keeps
@@ -1036,6 +1082,8 @@ export class ManagedUpdater {
       assertChannel(selectedChannel);
       const checkedAt = this.now().toISOString();
       let next: Installation;
+      // Until a version is repaired in place, a failure leaves every installed version as it was.
+      let repairing = false;
       try {
         const availableVersion = await progress.step(
           `Checking npm for the newest Rerail on ${selectedChannel}`,
@@ -1045,17 +1093,18 @@ export class ManagedUpdater {
         const order = compareSemver(availableVersion, state.current.version);
         if (order <= 0) {
           // The installed version stays current while Node's ABI may not have: repair it in place rather than skip it.
+          repairing = true;
           await this.validateOrRepair(state.current, progress);
           // A channel given is recorded; `latest` by default only once it has this version (a newer one installs).
           const recorded = channel ?? (order === 0 ? selectedChannel : state.channel);
           await this.writeState({ ...state, channel: recorded, lastCheckAt: checkedAt });
           return await this.updated(false, state.channel, { channel: selectedChannel, version: availableVersion });
         }
+        // A version already in its folder is checked there, and repaired in place where it does not load.
+        repairing = existsSync(join(this.versionsRoot, availableVersion, "node_modules", "@neralabs", "rerail"));
         next = await this.materializeVersion(availableVersion, progress);
       } catch (error) {
-        // A failed bare update leaves the recorded channel as it was.
-        await this.writeState({ ...state, channel: channel ?? state.channel, lastCheckAt: checkedAt }).catch(() => undefined);
-        throw error;
+        throw await this.stoppedUpdate(error, state, channel, checkedAt, repairing);
       }
       await progress.step(`Switching to Rerail ${next.version}`, async () => await this.writeState({
         schemaVersion: 1,

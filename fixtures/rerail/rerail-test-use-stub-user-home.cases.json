@@ -1,0 +1,30 @@
+{
+  "caught": [
+    {
+      "path": "test/engine/git.test.ts",
+      "content": "import { it, vi } from \"vitest\";\n\nit(\"isolates git config\", () => {\n  vi.stubEnv(\"HOME\", tempHome);\n});\n"
+    },
+    {
+      "path": "test/daemon/tray.test.ts",
+      "content": "import { it, vi } from \"vitest\";\n\nit(\"isolates home on both platforms\", () => {\n  vi.stubEnv(\"HOME\", sandbox);\n  vi.stubEnv(\"USERPROFILE\", sandbox);\n});\n"
+    },
+    {
+      "path": "test/cli/setup-json.test.ts",
+      "content": "import { it } from \"vitest\";\n\nit(\"assigns process.env.HOME\", () => {\n  process.env.HOME = sandbox;\n});\n"
+    }
+  ],
+  "passed": [
+    {
+      "path": "test/api/api-http.test.ts",
+      "content": "import { it } from \"vitest\";\nimport { stubUserHome } from \"../support/user-home.js\";\n\nit(\"uses shared helper\", () => {\n  stubUserHome(tempHome);\n});\n"
+    },
+    {
+      "path": "test/support/user-home.ts",
+      "content": "import { vi } from \"vitest\";\n\nexport function stubUserHome(path: string): void {\n  vi.stubEnv(\"HOME\", path);\n  vi.stubEnv(\"USERPROFILE\", path);\n}\n"
+    },
+    {
+      "path": "test/cli/env-precedence.test.ts",
+      "content": "import { it, vi } from \"vitest\";\n\nit(\"prefers HOME over USERPROFILE when they differ\", () => {\n  vi.stubEnv(\"HOME\", posixHome);\n  vi.stubEnv(\"USERPROFILE\", winHome);\n});\n"
+    }
+  ]
+}

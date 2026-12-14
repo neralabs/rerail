@@ -18,6 +18,7 @@ impl Adapter for Python {
     const JSX_RUNTIMES: bool = false;
     const DECLARATION_FILES: bool = false;
     const STRIPS_BOM: bool = false;
+    const HASH_COMMENTS: bool = true;
     const COMMENT_KINDS: &'static [&'static str] = &["comment"];
     const PREAMBLE_KINDS: &'static [&'static str] = &[];
     const BODY_KINDS: &'static [&'static str] = &["block"];

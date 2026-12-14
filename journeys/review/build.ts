@@ -3,7 +3,7 @@
  * the lines the run summary gets. Informational only: it exits 0 whatever is over budget.
  *
  *   node --import tsx journeys/review/build.ts --in <folder of review JSON> --out <folder> [--summary <file to append to>]
- *     [--output <file to append to>] [--history <folder>] [--data <folder>]
+ *     [--output <file to append to>] [--history <folder>] [--release <folder>] [--data <folder>]
  *
  * `--output` names the step's GitHub output file, which gets `headline=`: the summary's head (`reviewHeadline`), which
  * the nightly's tracking issue shows beside the pages' link.
@@ -14,6 +14,9 @@
  * `--data` names a folder to write this run's review data to, for later runs' history: its `run.json` and its records,
  * without screenshots or the product's output. `--history` names a folder of earlier runs' such folders, one each; the
  * index shows their steps beside this run's (`readHistory`). A folder that holds no `run.json` is left out.
+ * `--release` names a folder of such folders of runs of the latest release, the version npm's `latest` points at: the
+ * index shows the newest right after this run, and rings each step of the other runs that scored less than there
+ * (`readRelease`).
  */
 import { existsSync, mkdirSync, readdirSync, readFileSync, appendFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -50,7 +53,20 @@ function readRecord(path: string, name: string): ReviewRecord | undefined {
   } catch (error) {
     return leftOut(path, name, `it could not be read as JSON: ${error instanceof Error ? error.message : String(error)}`);
   }
-  return isReviewRecord(parsed) ? parsed : leftOut(path, name, "it is not a review record");
+  return isReviewRecord(parsed) ? withoutKnownBugs(parsed) : leftOut(path, name, "it is not a review record");
+}
+
+/**
+ * A record written while journeys still had known bugs: a step that ran into one (`knownBug: "#<issue>"`) passed only
+ * because its check let the bug's failure through, so it reads as failed, as the same step fails now. Earlier runs'
+ * history keeps such records for up to 90 days.
+ */
+function withoutKnownBugs(record: ReviewRecord): ReviewRecord {
+  const steps = record.steps.map((step) => {
+    const { knownBug, ...rest } = step as typeof step & { knownBug?: unknown };
+    return typeof knownBug === "string" ? { ...rest, passed: false, failure: rest.failure ?? `known bug ${knownBug}` } : step;
+  });
+  return { ...record, steps };
 }
 
 /** Every review record in `folder`, at any depth; a JSON file that is not one (vitest's report) is skipped. */
@@ -87,6 +103,14 @@ function readHistoryRun(folder: string): HistoryRun | undefined {
   const text = (value: unknown): string | undefined => (typeof value === "string" && value !== "" ? value : undefined);
   const [runUrl, commit, branch] = [text(run.runUrl), text(run.commit), text(run.branch)];
   return { builtAt: run.builtAt, ...(runUrl === undefined ? {} : { runUrl }), ...(commit === undefined ? {} : { commit }), ...(branch === undefined ? {} : { branch }), records: readRecords(folder) };
+}
+
+/**
+ * The latest release's run in `folder`, which holds the data of runs of that version (`--release`): the newest of
+ * them; none where it holds none.
+ */
+export function readRelease(folder: string): HistoryRun | undefined {
+  return readHistory(folder).sort((a, b) => b.builtAt.localeCompare(a.builtAt))[0];
 }
 
 /** The earlier runs in `folder`: one per folder in it that holds a `run.json`. None when there is no such folder. */
@@ -151,9 +175,10 @@ export function summaryLines(reviews: readonly JourneyReview[], missing: readonl
 
 /**
  * Writes `index.html` and a page per reviewed journey with records into `out`, and answers the summary's lines and the
- * headline. The index shows `history`'s runs beside this one.
+ * headline. The index shows `release`, the latest release's run, right after this one, as the run each square is
+ * compared with for regressions, then `history`'s runs.
  */
-export function buildReview(records: readonly ReviewRecord[], out: string, run: RunInfo, history: readonly HistoryRun[] = []): { summary: string[]; headline: string } {
+export function buildReview(records: readonly ReviewRecord[], out: string, run: RunInfo, history: readonly HistoryRun[] = [], release?: HistoryRun): { summary: string[]; headline: string } {
   mkdirSync(out, { recursive: true });
   const reviews: JourneyReview[] = [];
   for (const spec of REVIEWED_JOURNEYS) {
@@ -164,7 +189,7 @@ export function buildReview(records: readonly ReviewRecord[], out: string, run: 
     writeFileSync(join(out, pageFile(spec.id)), renderJourney(review, run));
   }
   const missing = REVIEWED_JOURNEYS.filter((spec) => !reviews.some((review) => review.spec === spec));
-  writeFileSync(join(out, "index.html"), renderIndex(reviews, REVIEWED_JOURNEYS, run, history));
+  writeFileSync(join(out, "index.html"), renderIndex(reviews, REVIEWED_JOURNEYS, run, history, release));
   const result = outcome(reviews, missing);
   return { summary: summaryOf(result, reviews.length > 0), headline: result.headline };
 }
@@ -185,14 +210,15 @@ export function runInfo(env: NodeJS.ProcessEnv, builtAt: string): RunInfo {
 function main(args: readonly string[]): void {
   const input = argument(args, "--in");
   const out = argument(args, "--out");
-  if (input === undefined || out === undefined) throw new Error("usage: build.ts --in <folder> --out <folder> [--summary <file>] [--output <file>] [--history <folder>] [--data <folder>]");
+  if (input === undefined || out === undefined) throw new Error("usage: build.ts --in <folder> --out <folder> [--summary <file>] [--output <file>] [--history <folder>] [--release <folder>] [--data <folder>]");
   const records = readRecords(input);
   const run = runInfo(process.env, new Date().toISOString());
   // This run's data is written first, so later runs' history has it whatever the earlier runs' data holds.
   const data = argument(args, "--data");
   if (data !== undefined) writeData(records, data, run);
   const historyFolder = argument(args, "--history");
-  const { summary: lines, headline } = buildReview(records, out, run, historyFolder === undefined ? [] : readHistory(historyFolder));
+  const releaseFolder = argument(args, "--release");
+  const { summary: lines, headline } = buildReview(records, out, run, historyFolder === undefined ? [] : readHistory(historyFolder), releaseFolder === undefined ? undefined : readRelease(releaseFolder));
   const summary = argument(args, "--summary");
   if (summary !== undefined) appendFileSync(summary, `\n${lines.join("\n")}\n`);
   const output = argument(args, "--output");

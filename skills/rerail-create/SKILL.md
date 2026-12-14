@@ -114,7 +114,8 @@ Read [references/suggesting-rules.md](references/suggesting-rules.md) first, and
    Left out: <candidate>: <why, in one line>
 
    Commit the files in .rerail/rules/ on this branch, like any other change, to share them with everyone using Rerail in
-   this repo. To change a rule, edit its file; to remove one, delete its file. You can also change a rule's mode or turn
+   this repo (if you are working in a linked worktree, uncommitted rules stay in this worktree until merged into a main
+   checkout). To change a rule, edit its file; to remove one, delete its file. You can also change a rule's mode or turn
    it off on its page in the dashboard (Custom rules; `rerail manage` opens it). Want one changed, or to see one's rule
    file? Say which.
    ```

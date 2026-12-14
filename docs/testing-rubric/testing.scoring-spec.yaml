@@ -1,17 +1,18 @@
 # A scoring spec: lenses hold criteria, and each criterion holds pass, fail, or not-applicable
 # predicates.
-version: 0.1.0
+version: 0.2.0
 status: draft
 target_reader: >-
-  A Rerail maintainer or automated rubric scorer judging whether a pull request's tests prove the
+  A Rerail maintainer or automated rubric scorer judging whether a pull request's tests prove each
   changed behaviour once, at the lowest layer that exercises it, fast and deterministically.
 
 goal: >-
-  Tests that prove a change works once, at the lowest layer that exercises it, fast and
-  deterministically — without multi-tick real-clock polling, redundant uniform permutations,
-  arbitrary structural ceilings, tests of ad-hoc fakes, or disproportionate nit-driven scaffolding —
-  while honouring Rerail's mandatory repository gates and closing real coverage gaps in the same
-  pull request.
+  Tests that prove each behaviour change works once, at the lowest layer that exercises it, fast
+  and deterministically — scoped to the code this pull request changes, with exact assertions on
+  fixed outputs, without multi-tick real-clock polling, repeated real-deadline waits, redundant
+  uniform permutations, arbitrary structural ceilings, tests of ad-hoc fakes, or disproportionate
+  nit-driven scaffolding — while honouring Rerail's mandatory repository and platform gates and
+  closing real coverage gaps in the same pull request.
 
 identity:
   id: rerail-testing
@@ -19,12 +20,14 @@ identity:
   status: draft
   summary: >-
     A checklist rubric for evaluating tests in a Rerail pull request: 7 criteria in 5 lenses,
-    20 pass, fail, or not-applicable predicates (2 mechanical, 18 judged). Each predicate is either
-    mechanical (a command, CI gate, or coverage check decides it) or judged (a reviewer decides it
-    from the diff, the base checkout, and the linked issue). Scored per criterion as passes over
-    applicable predicates.
+    22 pass, fail, or not-applicable predicates (2 mechanical, 20 judged). Each predicate is either
+    mechanical (a named CI check run step or command decides it) or judged (a reviewer decides it
+    from the diff, the base checkout, the pull request description, and the review thread).
+    Blocking proof and repository-gate criteria (reproduction, repo_gates) drive the primary metric
+    (proof_and_gates_score); failures in the advisory criteria (layer, clocks, conciseness,
+    contracts, review_conduct) are reported as advisory_findings.
   created: '2026-12-09'
-  last_changed: '2026-12-09'
+  last_changed: '2026-12-11'
 
 subject:
   noun: test diff
@@ -41,30 +44,51 @@ thresholds:
   task_success: null
 
 reporting:
-  primary_metric: composite
+  primary_metric: proof_and_gates_score
   declared_outputs:
+    - name: proof_and_gates_score
+      interpretation: >-
+        Mean over the applicable criteria in the blocking proof and repository-gate subset
+        (reproduction, repo_gates), floored to 0.0 whenever reproduction scores 0.0 on a bug_fix,
+        feature, or pack pull request (reproduction.1 fails and no added or modified case passes
+        reproduction.2 — either because no test cases were added or modified so reproduction.2 is
+        n/a, or because reproduction.2 also fails). A test diff clears the blocking testing bar at
+        1.0 (every applicable proof and repository-gate predicate passes). Keeping the primary
+        metric on proof and gates — with a 0.0 floor when reproduction scores 0.0 — prevents an
+        untested fix from outscoring tested pull requests that trigger non-blocking findings.
+      direction: higher_is_better
+    - name: advisory_findings
+      interpretation: >-
+        The failed predicates under the advisory criteria (layer, clocks, conciseness, contracts,
+        and review_conduct — i.e., the layering, determinism, and restraint lenses plus the
+        review_conduct criterion in invariants), each citing the test file and line and the
+        in-place remedy (simplify, collapse, move down a layer, or remove unrelated tests).
+        Reported as a list of findings rather than folded into proof_and_gates_score.
+      direction: diagnostic
     - name: composite
       interpretation: >-
-        Mean over the applicable criteria of each criterion's passes over applicable predicates.
-        A test diff passes the rubric at 1.0 (every applicable predicate passes). Below 1.0, the
-        failed predicates identify what to simplify, move down a layer, or cover in this pull
-        request.
-      direction: higher_is_better
+        Mean over all applicable criteria across all 5 lenses (excluding criteria where every
+        predicate is n/a), floored to 0.0 whenever reproduction scores 0.0 on a bug_fix, feature,
+        or pack pull request (reproduction.1 fails and reproduction.2 is n/a or fails). Reaches
+        1.0 only when every applicable blocking and advisory predicate passes.
+      direction: diagnostic
     - name: failed_predicates
       interpretation: >-
-        The ids of the predicates that failed, each citing the test file and line that shows it
-        and the in-place simplification or coverage fix.
+        The ids of all predicates that failed across every lens, each citing the test file and line
+        (or GitHub check run) that shows it and the in-place simplification, removal, or coverage
+        fix.
       direction: diagnostic
     - name: mechanical_pass_rate
       interpretation: >-
-        Passes over applicable predicates among the mechanical repository gates alone.
+        Passes over applicable predicates among the mechanical repository gates alone
+        (repo_gates.2, repo_gates.4).
       direction: diagnostic
 
 judge:
   system_prompt: |
     You are the judge for the Rerail testing rubric. You evaluate the tests added or changed in
-    one pull request against the base checkout, the product diff, the pull request description, and
-    the review thread (when evaluating review_conduct.*).
+    one pull request against the base checkout, the product diff, the pull request description,
+    the commit's GitHub check runs, and the review thread (when evaluating review_conduct.*).
 
     For each predicate in the chunk, produce a verdict object with fields:
       - predicate_id: <criterion>.<n>
@@ -78,13 +102,46 @@ judge:
       - Verdict must be exactly one of: pass, fail, n/a.
       - n/a is allowed only when the predicate has na_allowed: true and does not apply to this diff.
         Never use n/a as a hedge.
+      - Classify a pull request as `tests` only when it changes no product, pack, or script
+        behaviour; a tooling or script fix with tests is `bug_fix` or `feature`.
       - Verify every claim against the diff and surrounding test file before failing a predicate.
-      - Never recommend splitting tests into a follow-up pull request. The remedy for over-built or
-        wrong-layer tests is to simplify, collapse, or move them down a layer in this pull request;
-        the remedy for a real coverage gap is to add the smallest test at the right layer here.
+      - An author's honest disclosure of known test limits in the pull request description is not
+        in itself a predicate failure; fail a predicate only when the diff itself breaches what
+        that predicate requires.
+      - Never recommend splitting tests for the behaviour this pull request changes into a
+        follow-up pull request. The remedy for over-built or wrong-layer tests is to simplify,
+        collapse, or move them down a layer in this pull request; the remedy for tests covering
+        unrelated code this pull request did not change is to remove them from this pull request
+        (leaving separate work for its own pull request); the remedy for a real coverage gap is
+        to add the smallest test at the right layer here.
       - Output is YAML. Each predicate's verdict is one list entry.
 
 changelog:
+  - version: 0.2.0
+    date: '2026-12-11'
+    compatibility: REVISION
+    summary: >-
+      Addresses the empirical evaluation on #1553 across four reviewed commits from three pull
+      requests (#1524 at first review and at approval, #1527, #1491). Scoring: replaces composite
+      with proof_and_gates_score (reproduction + repo_gates, floored to 0.0 whenever reproduction
+      scores 0.0 on a bug_fix, feature, or pack) as primary_metric, reports advisory criteria
+      (layer, clocks, conciseness, contracts, review_conduct) as advisory_findings, keeps
+      composite as diagnostic with the same 0.0 floor, and makes test-diff-only predicates
+      (reproduction.2, layer/layer.1, contracts/contracts.1) na_allowed when a diff touches no
+      tests so an untested fix cannot outscore tested PRs. New predicates: conciseness.4 (tests
+      stay scoped to changed code), contracts.3 (exact assertions on fixed Rerail outputs and no
+      unexplained loosening of existing assertions). Updated: reproduction.1 (every changed
+      behaviour, not just one test), reproduction.2 (added or modified cases; claimed regression
+      cases must fail on base; clean in-process stubs do not require a real-seam proof), layer.1
+      (non-exhaustive examples including subprocesses, copied trees or Node binaries, and DB
+      fixtures for pure logic), clocks.1 (at most one real-deadline case per behaviour; excludes
+      untimed immediate retries), conciseness.1 (omits duplicate coverage cases), conciseness.2
+      (aligns helper reuse, file-wide vi.mock scope, and non-trivial model headers), repo_gates.2
+      and repo_gates.4 (name exact GitHub CI check runs and steps), repo_gates.3 (generalises
+      platform claims to non-CI platforms such as macOS and clarifies win32 test guards and
+      RERAIL_HOME), review_conduct.1/.2 (explicit pre-review n/a), and judge prompt (disclosed
+      test limits are not a failure; add remove-case remedy for unrelated tests; clarify `tests`
+      kind).
   - version: 0.1.0
     date: '2026-12-09'
     compatibility: MODEL
@@ -96,8 +153,9 @@ lenses:
   - id: effectiveness
     title: Proof that the change works
     summary: >-
-      Tests prove the changed behaviour through real product code: failing without the change for
-      fixes and features, passing before and after for refactors, and avoiding vacuous assertions.
+      Tests prove each changed behaviour through real product code: failing without the change for
+      fixes and features, passing before and after for refactors, and avoiding vacuous assertions
+      or base-passing regression claims.
     criteria:
       - id: reproduction
         title: Tests fail without the change and exercise real code
@@ -105,14 +163,18 @@ lenses:
         predicates:
           - id: reproduction.1
             text: >-
-              For a bug fix, feature, or pack change, at least one test fails on base and passes
-              at head for the behaviour changed.
+              For a bug fix, feature, or pack change, each behaviour change in the product or
+              script diff (including each changed behaviour named in the pull request description)
+              has at least one test that fails on base and passes at head.
             judge_instruction: >-
-              Find the test(s) covering the changed behaviour in the diff and verify that reverting
-              the product change would cause at least one assertion to fail. Pass when the test
-              genuinely exercises the changed path; fail when no test exercises the changed
-              behaviour or the test would already pass on base. n/a only for refactors or test-only
-              maintenance where no product behaviour changed.
+              For every distinct behaviour change introduced by the product or script diff
+              (including new input validation, error guards, and each behaviour change named in
+              the pull request description), find the covering test(s) in the diff and verify that
+              reverting that behaviour change would cause at least one assertion to fail. Pass when
+              every changed behaviour is covered by a test that fails on base and passes at head;
+              fail when any changed behaviour or new guard has no test that would fail on base.
+              n/a only for refactors or test-only maintenance where no product or script behaviour
+              changed.
             tier: judged
             na_allowed: true
             applies_to:
@@ -121,16 +183,22 @@ lenses:
               - pack
           - id: reproduction.2
             text: >-
-              Each new case checks observable product behaviour through the code that runs in the
-              product and fails when the guarded line is removed; fakes are paired with a real-seam
-              proof where behaviour could diverge.
+              Each added or modified test case checks observable product behaviour through the
+              code that runs in the product; any case presented as a regression test fails on base
+              and passes at head, and fakes that model non-trivial OS or protocol semantics are
+              paired with a real-seam proof where behaviour could diverge.
             judge_instruction: >-
-              Fail when a case asserts on a value that cannot differ, on message wording alone
-              where the real behaviour could be run, or solely on a stand-in never shown to match
-              the real boundary. Pass when unit fakes isolate clocks or I/O cleanly and real-seam
-              behaviour is proven where divergence is plausible.
+              n/a only when the diff adds or modifies no test cases at all. Check every added or
+              modified test case. Fail when a case asserts on a value that cannot differ, is
+              presented as a regression test for the fix yet already passes unchanged on base,
+              tests message wording alone where the real behaviour could be run, or relies solely
+              on a custom simulation of non-trivial OS, filesystem, or protocol semantics never
+              shown to match the real boundary. Pass for clean dependency injection or simple
+              in-process stubs isolating clocks, network, or external CLIs (such as an injected
+              runner callback); where a real-seam check is needed and cannot run in CI, a recorded
+              manual run or captured real output in the pull request description counts.
             tier: judged
-            na_allowed: false
+            na_allowed: true
             anti_gaming: true
           - id: reproduction.3
             text: >-
@@ -152,23 +220,32 @@ lenses:
     criteria:
       - id: layer
         title: Right test suite without redundant heavy layers
-        na_allowed: false
+        na_allowed: true
         predicates:
           - id: layer.1
             text: >-
-              Pure logic, branching, parsing, validation, state transitions, error paths, timer or
-              retry logic, loopback/in-process layer tests, fixture-setup subprocesses (such as git
-              via runProgram), and process-boundary tests live in test/ (or native/ for Rust engine
-              logic), without unnecessary daemon boots, dist/ CLI spawns, or external network calls
-              when a direct module call proves the same logic.
+              Pure logic, branching, parsing, string matching, script generation, validation,
+              state transitions, error paths, timer or retry logic, loopback/in-process layer
+              tests, fixture-setup subprocesses (such as git via runProgram), and genuine
+              process-boundary tests live in test/ (or native/ for Rust engine logic), without
+              unnecessary heavy runtime setup (for example booting a daemon, spawning child
+              processes or dist/ CLIs, copying repository trees or Node binaries per case,
+              building full database fixtures, or making external network calls) when a direct
+              in-process call to an exported function proves the same logic.
             judge_instruction: >-
-              Check every new or modified test under test/ and integration/. Fail when a test boots
-              a full daemon, spawns dist/ CLI binaries, or makes external network calls solely to
-              assert logic a direct module call can prove. Pass for legitimate loopback/in-process
+              n/a only when the diff adds or modifies no test files. Whenever any test file is
+              added or modified, check every new or modified test under test/ and integration/.
+              Fail when a test starts a process, boots a daemon, spawns a dist/ CLI or script
+              subprocess, copies repository trees or binaries (such as scripts/ or the Node
+              binary) per case, builds a full database fixture, or makes external network calls
+              to assert logic (such as a string matcher, parser, or script generator) that a
+              direct call to an exported function or injected dependency proves; the listed
+              mechanisms are non-exhaustive examples. Pass for legitimate loopback/in-process
               layer tests (test/daemon/, test/api/), fixture-setup git calls via runProgram, and
-              process-boundary tests such as lock races.
+              genuine process-boundary tests such as lock races or OS pipe semantics that cannot
+              be exercised in process.
             tier: judged
-            na_allowed: false
+            na_allowed: true
           - id: layer.2
             text: >-
               Additions to integration/ and e2e/ are limited to thin seams that lower layers cannot
@@ -190,11 +267,12 @@ lenses:
               repository scripts and structure gates are tested in test/scripts/ or test/structure/;
               and e2e/ specs reuse the smallest existing scenario before adding a new one.
             judge_instruction: >-
-              n/a when the diff touches none of packs/, conformance/, scripts/, e2e/, or
-              journeys/. Fail when a rule check is placed outside its pack or conformance suite, a
-              pure UI view-model test is placed in e2e/ instead of test/ui/, an e2e/ spec adds a
-              new scenario when an existing smaller scenario already provides the required state,
-              or an ordinary PR regression check is placed in journeys/.
+              n/a when the diff touches none of packs/, conformance/, scripts/, test/scripts/,
+              test/structure/, e2e/, or journeys/. Fail when a rule check is placed outside its
+              pack or conformance suite, a pure UI view-model test is placed in e2e/ instead of
+              test/ui/, an e2e/ spec adds a new scenario when an existing smaller scenario already
+              provides the required state, or an ordinary PR regression check is placed in
+              journeys/.
             tier: judged
             na_allowed: true
 
@@ -202,8 +280,8 @@ lenses:
     title: Fast, deterministic execution
     summary: >-
       Drive timers and retries deterministically with fake timers and callbacks, respecting OS and
-      native boundaries where full fake timers cannot run, and avoid multi-tick polling or blind
-      sleeps.
+      native boundaries where full fake timers cannot run, capping real-deadline waits, and
+      avoiding multi-tick polling or blind sleeps.
     criteria:
       - id: clocks
         title: Deterministic clocks and event-driven async waits
@@ -211,19 +289,26 @@ lenses:
         predicates:
           - id: clocks.1
             text: >-
-              Periodic timers, debounces, retries, backoff, and log-once guards use deterministic
-              fake timers (vi.useFakeTimers / vi.advanceTimersByTimeAsync) with injected callbacks
-              or spies, scoping toFake (or isolating pure timer logic from I/O) when a test crosses
-              child processes, native Rust threads, better-sqlite3 locks, real sockets, or
-              fs.watch.
+              Periodic timers, debounces, timed retries, backoff, deadlines, and log-once guards
+              use deterministic fake timers (vi.useFakeTimers / vi.advanceTimersByTimeAsync) with
+              injected callbacks or spies; when a test genuinely crosses child processes, native
+              Rust threads, better-sqlite3 locks, real sockets, or fs.watch, it scopes toFake (or
+              isolates pure timer logic in a unit test) and lets at most one case per behaviour
+              wait out a real product deadline.
             judge_instruction: >-
-              n/a when the test diff does not exercise timers, debounces, retries, backoff, or
-              periodic polling. Fail when unit-testable timer logic runs on real wall-clock intervals
-              instead of fake timers and injected callbacks (compare plain vi.useFakeTimers() in
+              n/a when the test diff does not exercise wall-clock timers, debounces, timed retries
+              or backoff, real deadlines, or periodic polling (untimed immediate retries, such as
+              falling back when a CLI flag is unsupported, do not make clocks.1 apply). Fail when
+              unit-testable timer logic runs on real wall-clock intervals instead of fake timers
+              and injected callbacks (compare plain vi.useFakeTimers() in
               test/engine/native/engine-call-deadline.test.ts and scoped toFake in
-              test/api/change-feed.test.ts and test/daemon/history-sync.test.ts). Pass when a test
-              genuinely crosses non-fakeable OS/native seams and either scopes toFake or isolates
-              the timer state machine in a separate unit test.
+              test/api/change-feed.test.ts and test/daemon/history-sync.test.ts), OR when multiple
+              test cases wait out a real product deadline (for example four cases each waiting out
+              a 15 s deadline) where at most one real-deadline case per behaviour suffices and the
+              remaining variants can use short injected deadlines or unit timer tests. Pass when a
+              test genuinely crosses non-fakeable OS/native seams, scopes toFake or isolates the
+              timer state machine in a unit test, and keeps real-deadline waits to at most one case
+              per behaviour.
             tier: judged
             na_allowed: true
           - id: clocks.2
@@ -255,40 +340,46 @@ lenses:
   - id: restraint
     title: Minimal, readable, contract-grounded tests
     summary: >-
-      Tests stay concise and maintainable: uniform permutations use tables, helpers are reused,
-      assertions target observable contracts and deterministic resource costs, and ad-hoc fakes do
-      not spawn their own test suites.
+      Tests stay concise, scoped, and maintainable: uniform permutations use tables, duplicate
+      coverage is omitted, helpers are reused, assertions target exact observable contracts and
+      deterministic resource costs, and ad-hoc fakes do not spawn their own test suites.
     criteria:
       - id: conciseness
-        title: Concise cases, helper reuse, and proportional scaffolding
+        title: Concise, scoped cases, helper reuse, and proportional scaffolding
         na_allowed: true
         predicates:
           - id: conciseness.1
             text: >-
               Uniform input/output permutations sharing the same setup and assertion shape are
               collapsed into one table-driven test (it.each / test.each) or a single for loop
-              sharing expensive DB or git setup, while distinct setup or failure paths stay
-              readable as separate cases.
+              sharing expensive DB or git setup, duplicate cases that repeat coverage of the same
+              path without testing a distinct behaviour are omitted, and distinct setup or failure
+              paths stay readable as separate cases.
             judge_instruction: >-
-              n/a when the diff adds fewer than four test cases. Fail when four or more separate
+              n/a when the diff adds fewer than two test cases. Fail when four or more separate
               test blocks repeat the same setup and assertion shape with only input or error-variant
-              differences (compare test/engine/command-line.test.ts). Pass when separate cases have
-              meaningfully distinct setup, lifecycle steps, or assertions, or when a single for loop
-              shares expensive fixture setup cleanly.
+              differences (compare test/engine/command-line.test.ts), or when multiple added cases
+              repeat coverage of the same path without testing a distinct branch or mode. Pass when
+              separate cases cover distinct behaviours, setup, lifecycle steps, or failure paths,
+              or when a single for loop shares expensive fixture setup cleanly.
             tier: judged
             na_allowed: true
           - id: conciseness.2
             text: >-
               Existing helpers in test/support/ and test/<layer>/support/ are reused before adding
-              new harnesses, and test scaffolding is proportional to the failure mode and risk,
-              with assumptions and limits documented on non-trivial models.
+              new harnesses, mocks stay narrowly scoped rather than adding file-wide vi.mock hooks
+              to large existing suites, and test scaffolding is proportional to the failure mode
+              and risk, with assumptions and limits documented on substantial simulation models.
             judge_instruction: >-
-              n/a when the diff adds no new test helpers, fakes, or fixture builders. Fail when a
-              PR hand-rolls a large custom harness that duplicates existing test/support/ helpers or
-              builds elaborate unrelated simulation scaffolding for a narrow bug fix. Pass when
-              substantial scaffolding is genuinely required to reproduce a subtle durability,
-              lock-race, or OS-seam bug (such as test/support/engine/power-cut.ts) and carries a
-              concise file header stating its assumptions and limits.
+              n/a only when the diff adds or modifies no test files. Fail when a pull request
+              hand-rolls a custom harness that duplicates existing test/support/ helpers, builds
+              elaborate or unrelated simulation scaffolding for a narrow bug fix (such as an
+              fs-patching preload or a fake CLI implementing flags the code never sends), adds
+              file-wide vi.mock hooks to a large existing test file whose other cases do not need
+              them, or introduces a substantial custom crash/race simulation model without a
+              concise file header stating its assumptions and limits. Pass when tests reuse
+              existing helpers cleanly or introduce small local helpers proportional to the fix
+              (small local helpers do not need a simulation-model header).
             tier: judged
             na_allowed: true
           - id: conciseness.3
@@ -304,9 +395,29 @@ lenses:
             tier: judged
             na_allowed: true
             anti_gaming: true
+          - id: conciseness.4
+            text: >-
+              Added or modified tests stay scoped to the code and behaviour this pull request
+              changes, without unrelated test cases or mock harnesses for untouched subsystems.
+            judge_instruction: >-
+              n/a when the diff adds or modifies no test files, or when the pull request kind is
+              tests (dedicated test-coverage maintenance). Fail when a bug_fix, feature, refactor,
+              or pack pull request adds test cases or mock harnesses covering code paths or
+              subsystems the pull request did not change (for example adding hundreds of lines of
+              unrelated filesystem-mock tests to a narrow scrub bug fix); the remedy is to remove
+              the unrelated tests from this pull request. Pass when every added or modified test
+              exercises behaviour changed by this pull request or directly guards against a
+              regression the diff could introduce.
+            tier: judged
+            na_allowed: true
+            applies_to:
+              - bug_fix
+              - feature
+              - refactor
+              - pack
       - id: contracts
-        title: Observable contracts and deterministic resource costs
-        na_allowed: false
+        title: Observable contracts, exact assertions, and deterministic resource costs
+        na_allowed: true
         predicates:
           - id: contracts.1
             text: >-
@@ -315,13 +426,14 @@ lenses:
               arbitrary structural ceilings, reimplemented validator internals, or internal call
               counts where an observable outcome already proves the behaviour.
             judge_instruction: >-
-              Fail when a test asserts arbitrary structural ceilings (such as schema-node counts),
-              reimplements third-party validator internals inside the test, or pins internal helper
-              call counts when an observable output already proves the contract. Pass for
-              deterministic resource-cost guards counting SQL queries, FS syscalls, or subprocess
-              spawns on a hot path.
+              n/a only when the diff adds or modifies no test files. Whenever any test file is
+              added or modified, fail when a test asserts arbitrary structural ceilings (such as
+              schema-node counts), reimplements third-party validator internals inside the test, or
+              pins internal helper call counts when an observable output already proves the
+              contract. Pass for deterministic resource-cost guards counting SQL queries, FS
+              syscalls, or subprocess spawns on a hot path.
             tier: judged
-            na_allowed: false
+            na_allowed: true
             anti_gaming: true
           - id: contracts.2
             text: >-
@@ -334,6 +446,26 @@ lenses:
               resource-count guards.
             tier: judged
             na_allowed: true
+          - id: contracts.3
+            text: >-
+              Assertions on fixed Rerail outputs check exact strings or bytes rather than overly
+              loose regexes or English-parsing helpers, and no existing assertion is loosened
+              (such as replacing exact-byte equality with parsed equality or widening a literal
+              match to a broad pattern) or removed without a stated reason matching the product
+              change.
+            judge_instruction: >-
+              n/a only when the diff adds or modifies no test assertions. Fail when a new or
+              modified test matches fixed Rerail wording with a loose regex that accepts messages
+              Rerail does not print, writes a helper to parse English prose from Rerail's own
+              output instead of asserting the expected string or structured result, or loosens or
+              removes an existing exact assertion (for example replacing exact-byte comparison
+              with parsed JSON equality or widening an exact message check to a broad pattern)
+              without a stated reason justified by the product diff. Pass when regexes or partial
+              matches are used only for genuinely variable fields (such as timestamps, PIDs, temp
+              paths, or ports) and fixed text or byte formats are asserted directly.
+            tier: judged
+            na_allowed: true
+            anti_gaming: true
 
   - id: invariants
     title: Repository gates, platform rules, and review discipline
@@ -362,20 +494,38 @@ lenses:
               (npm run test:coverage:lint-config).
             judge_instruction: >-
               n/a when the diff touches neither src/engine/catalog/lint-config/ nor
-              src/cli/packs-calibrate.ts. Otherwise verify npm run test:coverage:lint-config passes
-              at 100% across statements, branches, functions, and lines.
+              src/cli/packs-calibrate.ts. Otherwise decided by the "Lint config coverage gate" step
+              inside the GitHub check run "Unit tests (1/<N>)" (which runs
+              npm run test:coverage:lint-config), or by running npm run test:coverage:lint-config
+              locally. Pass when that step succeeded at 100% across statements, branches,
+              functions, and lines (or when the local command passes). In ci.yml, an earlier
+              failure in the "Unit tests" step skips "Lint config coverage gate"; when the step
+              was skipped or did not run on a non-fork pull request, decide by a local run if
+              available, otherwise fail.
             tier: mechanical
             na_allowed: true
             bounded_failures: 0
           - id: repo_gates.3
             text: >-
-              Changes to Windows-specific behaviour carry a check or a platform-parameter test that
-              fails on Linux when the Windows branch is reverted (docs/windows.md), and tests
-              stubbing home directories use stubUserHome rather than vi.stubEnv("HOME").
+              Platform-specific behaviour changes and platform support claims are backed by
+              matching verification: Windows-specific product changes carry a check or
+              platform-parameter test that fails on Linux when the Windows branch is reverted
+              (docs/windows.md), tests stubbing OS user home directories use stubUserHome rather
+              than vi.stubEnv("HOME"), and claims of new or fixed OS-specific behaviour on
+              platforms CI does not run (such as macOS) carry a recorded verification on that
+              platform or are narrowed to what was verified.
             judge_instruction: >-
-              n/a when the diff changes no Windows-specific behaviour and does not stub HOME.
-              Otherwise check that Windows branches are guarded by a check or platform-parameter
-              test and that HOME stubbing goes through stubUserHome.
+              n/a when the diff changes no OS-specific product behaviour, makes no new or changed
+              OS-specific support claim (in code, docs, or changelog), and does not stub the OS
+              user home directory (HOME / USERPROFILE). Note: process.platform guards inside test
+              files alone, a win32 branch that preserves unchanged existing Windows behaviour while
+              only non-Windows behaviour changes, and RERAIL_HOME (Rerail's own data directory) do
+              not trigger this predicate. Fail when a Windows-specific product change lacks a check
+              or platform-parameter test that fails on Linux when reverted, when a test stubs HOME
+              or USERPROFILE directly instead of using stubUserHome, or when the pull request,
+              docs, or changelog claim new or fixed OS-specific behaviour on a platform not covered
+              by CI unit/integration jobs (such as macOS) without a recorded verification on that
+              platform. Pass when all applicable platform checks and verifications hold.
             tier: judged
             na_allowed: true
           - id: repo_gates.4
@@ -384,8 +534,14 @@ lenses:
               removeFolder (npm run check:folder-removal) and imports respect layer boundaries
               (npm run check:boundaries).
             judge_instruction: >-
-              Verify npm run check:folder-removal and npm run check:boundaries pass with zero
-              failures on the branch.
+              Decided by npm run check:folder-removal and npm run check:boundaries, executed
+              inside the "Type-check, structure gate, and generated references" step of the
+              GitHub check run "Lint and type-check", or by running both commands locally. Pass
+              when "Lint and type-check" succeeded on the evaluated head commit (or when both
+              local commands pass with zero failures). In ci.yml, an earlier failed step (or an
+              earlier command in the npm run check && chain) skips these checks; when the step or
+              commands were skipped or did not run on a non-fork pull request, decide by local
+              runs if available, otherwise fail.
             tier: mechanical
             na_allowed: false
             bounded_failures: 0
@@ -398,9 +554,10 @@ lenses:
               Real coverage gaps raised during review are closed in the same pull request with the
               smallest test at the right layer, never deferred to a follow-up pull request.
             judge_instruction: >-
-              n/a before review or when no coverage gap was raised. Fail when a real coverage gap
-              is deferred to a future pull request instead of closed here, or answered with an
-              unnecessarily heavy integration harness when a concise unit case suffices.
+              n/a before review, when no review thread is provided, or when no coverage gap was
+              raised. Fail when a real coverage gap is deferred to a future pull request instead of
+              closed here, or answered with an unnecessarily heavy integration harness when a
+              concise unit case suffices.
             tier: judged
             na_allowed: true
           - id: review_conduct.2
@@ -409,11 +566,11 @@ lenses:
               or redundant test ask; nits and already-covered test follow-ups are declined in one
               line citing the existing covering test.
             judge_instruction: >-
-              n/a when no nit or redundant test follow-up was raised. Fail when an author adds
-              50+ lines of test scaffolding or ad-hoc fake machinery solely to answer a minor nit
-              or duplicate an already-tested path. Pass when nits and already-covered test
-              follow-ups are either fixed concisely (such as adding a row to an existing it.each
-              table) or declined in one line citing the existing test that already proves the
-              behaviour.
+              n/a before review, when no review thread is provided, or when no nit or redundant
+              test follow-up was raised. Fail when an author adds 50+ lines of test scaffolding or
+              ad-hoc fake machinery solely to answer a minor nit or duplicate an already-tested
+              path. Pass when nits and already-covered test follow-ups are either fixed concisely
+              (such as adding a row to an existing it.each table) or declined in one line citing the
+              existing test that already proves the behaviour.
             tier: judged
             na_allowed: true

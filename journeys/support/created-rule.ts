@@ -9,7 +9,7 @@
  * rule that steers is approved there, as a person on that release would; the decision is the candidate's version alone
  * (`approvals.ts`).
  */
-import { rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect } from "vitest";
 import { candidatePredatesApprovalRemoval } from "./approvals.js";
@@ -76,6 +76,17 @@ export function repositoryRuleFile(id: string): string {
 /** Whether the installed candidate takes a new rule into the repository's `.rerail/rules/`, not with `rerail rules add`. */
 export async function keepsNewRulesInTheRepository(sandbox: Pick<Sandbox, "rerail">): Promise<boolean> {
   return !predatesRelease(await candidateCoreVersion(sandbox), FIRST_CORE_WITH_RULE_MIGRATION);
+}
+
+/**
+ * Writes `rule`'s document (the draft's `rule`) as {@link repositoryRuleFile} in the checkout at `checkout`, as a person
+ * does, and commits nothing. Answers the file's path relative to the checkout.
+ */
+export function writeRuleFile(checkout: string, rule: CreatedRule): string {
+  const file = repositoryRuleFile(rule.id);
+  mkdirSync(join(checkout, ".rerail", "rules"), { recursive: true });
+  writeFileSync(join(checkout, file), `${JSON.stringify(draftOf(rule).rule, null, 2)}\n`);
+  return file;
 }
 
 /**

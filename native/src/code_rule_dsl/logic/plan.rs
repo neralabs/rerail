@@ -4683,6 +4683,8 @@ fn vtab_indexes(rel: &str) -> Vec<Vec<String>> {
         "end_point" => &[&["n"], &["p"]],
         "next_sibling" => &[&["a"], &["b"]],
         "split_line" | "lf_line" => &[&["d"]],
+        // A run of counted lines is read by its first and last index (`@window_key`).
+        "clone_line" => &[&["d", "i"]],
         "str_part" | "str_part_start" | "str_part_word" => &[&["lit"]],
         "reference_edge" => &[&["src"], &["dst"]],
         "core_node" => &[&["n"], &["t"], &["d"]],

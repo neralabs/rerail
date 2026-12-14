@@ -2,8 +2,9 @@ import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Database from "better-sqlite3";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { SqliteAuditReader, SqliteAuditStore } from "../../../src/engine/audit/audit-store.js";
+import { requireRecordWritesMade } from "../../../src/engine/storage/record-writes.js";
 import { removeFolder } from "../../support/platform/remove-folder.js";
 
 const temporaryDirectories: string[] = [];
@@ -161,12 +162,17 @@ describe("SQLite audit persistence", () => {
     const store = new SqliteAuditStore(path);
     store.finish(store.start(input), { status: "completed" });
     const writer = new Database(path);
+    const statementProto = Object.getPrototypeOf(writer.prepare("SELECT 1")) as Database.Statement;
+    const runSpy = vi.spyOn(statementProto, "run");
     try {
       writer.exec("BEGIN IMMEDIATE");
-      const asked = performance.now();
       store.interrupt("session-a");
-      expect(performance.now() - asked).toBeLessThan(1_000);
+      expect(writer.inTransaction).toBe(true);
+      // No write lock was attempted and no write was queued behind the held lock.
+      expect(runSpy).not.toHaveBeenCalled();
+      expect(() => requireRecordWritesMade(path)).not.toThrow();
     } finally {
+      runSpy.mockRestore();
       if (writer.inTransaction) writer.exec("ROLLBACK");
       writer.close();
       store.close();

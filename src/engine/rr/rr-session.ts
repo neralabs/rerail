@@ -10,7 +10,7 @@
  * `killed` or `failed`, and it runs nothing more (`lost` says why). Its owner falls back to runs with nothing kept.
  */
 import { join } from "node:path";
-import { removeScratch } from "../file-replace.js";
+import { removeWithRetry } from "../file-replace.js";
 import type { RrRunRequest, RrRunResult } from "../native/native.js";
 import type { RrBudgets } from "./rr-budgets.js";
 import { type RrKillReason, startSessionChild, type StartedSessionChild } from "./rr-child-process.js";
@@ -20,12 +20,8 @@ import type { RrRunOutcome } from "./rr-runner.js";
 /** A run of the session: the request less its checkout, which the run names, and its outputs, which are the session's own. */
 export type RrSessionRun = Omit<RrRunRequest, "root" | "out">;
 
-/**
- * Where a checkout's runs write their outputs: the checkout's own directory (`out/<n>`), and in it the directory of
- * the rule set (`rules`) its last run carried (`out/<n>/<m>`).
- */
-interface Outputs {
-  readonly checkout: string;
+/** A whole-checkout run can keep its outputs while the rules and options stay the same. */
+interface CheckoutOutput {
   readonly rules: string;
   readonly directory: string;
 }
@@ -37,7 +33,11 @@ const STDERR_TAIL = 4096;
 interface Asked {
   readonly startedAt: number;
   readonly deadlineMs: number;
-  readonly resolve: (outcome: RrRunOutcome) => void;
+}
+
+/** Losing the child ends either kind of request without an answer. */
+interface Pending {
+  readonly resolve: (answer: RrSessionAnswer | undefined) => void;
   readonly deadline: NodeJS.Timeout;
 }
 
@@ -46,10 +46,16 @@ function isMemoryReport(message: unknown): message is RrMemoryReport {
   return typeof message === "object" && message !== null && "rssBytes" in message;
 }
 
+interface RrSessionIo {
+  start?: typeof startSessionChild;
+  removeOutput?: (path: string) => Promise<void>;
+}
+
 export class RrSession {
   readonly #budgets: RrBudgets;
   readonly #started: StartedSessionChild;
-  readonly #asked = new Map<number, Asked>();
+  readonly #removeOutput: (path: string) => Promise<void>;
+  readonly #asked = new Map<number, Pending>();
   #next = 1;
   #peakRssBytes = 0;
   #stderr = "";
@@ -57,15 +63,9 @@ export class RrSession {
   #lost: string | undefined;
   /** The last run asked for, settled once it has ended: the next is sent after it. */
   #tail: Promise<unknown> = Promise.resolve();
-  /**
-   * Each checkout's outputs, by its root. The engine reads every outputs directory below the one a run is given, and a
-   * run of other rules may fill fewer places than an earlier one did, whose outputs would then place its findings and
-   * fixes by files as they were: a run of another rule set over a checkout writes in a directory of its own, and the
-   * child removes the checkout's earlier ones, never another checkout's. A run of the same rules writes in the same
-   * directory, over the outputs the checkout's last run left, as the engine does best. No two checkouts share one: each
-   * one's outputs place its own files.
-   */
-  readonly #outputs = new Map<string, Outputs>();
+  readonly #outputs = new Map<string, CheckoutOutput>();
+  #localOutput: { readonly root: string; readonly directory: string } | undefined;
+  readonly #cleanOutputs: string[] = [];
   #outputsMade = 0;
   /** Settled once the child has ended, or failed to start. */
   readonly #exited: Promise<void>;
@@ -76,10 +76,11 @@ export class RrSession {
    * A session, its child started now with `budgets`' threads, memory and store; each of its memory reports within
    * `budgets` goes to `reported`.
    */
-  constructor(budgets: RrBudgets, reported?: (rssBytes: number) => void) {
+  constructor(budgets: RrBudgets, reported?: (rssBytes: number) => void, io: RrSessionIo = {}) {
     this.#budgets = budgets;
     this.#reported = reported;
-    this.#started = startSessionChild(budgets);
+    this.#started = (io.start ?? startSessionChild)(budgets);
+    this.#removeOutput = io.removeOutput ?? removeWithRetry;
     const { child } = this.#started;
     const { promise: exited, resolve: exit } = Promise.withResolvers<void>();
     this.#exited = exited;
@@ -114,14 +115,18 @@ export class RrSession {
   }
 
   /**
-   * The checkout at `root` runs here no more: its outputs are removed once the runs asked for before now have ended,
-   * and a later run over it writes in a new directory.
+   * Retire the outputs for `root` after earlier runs end. Later runs use only clean directories.
    */
   forget(root: string): void {
-    const outputs = this.#outputs.get(root);
-    if (outputs === undefined) return;
-    this.#outputs.delete(root);
-    void this.#tail.then(() => removeScratch(outputs.checkout));
+    this.#tail = this.#tail.then(async () => {
+      const output = this.#outputs.get(root);
+      this.#outputs.delete(root);
+      await this.#retireOutput(output?.directory);
+      if (this.#localOutput?.root === root) {
+        await this.#retireOutput(this.#localOutput.directory);
+        this.#localOutput = undefined;
+      }
+    });
   }
 
   /**
@@ -135,33 +140,62 @@ export class RrSession {
   }
 
   /** `run` over the checkout at `root` sent to the child now, and its outcome once answered; a lost session's outcome at once. */
-  #send(root: string, run: RrSessionRun, deadlineMs: number): Promise<RrRunOutcome> {
-    if (this.#lost !== undefined) return Promise.resolve(this.#unsent(deadlineMs));
-    const id = this.#next++;
-    const request: RrSessionRequest = { id, run: { ...run, root, out: this.#outputsFor(root, run) } };
-    const { promise, resolve } = Promise.withResolvers<RrRunOutcome>();
+  async #send(root: string, run: RrSessionRun, deadlineMs: number): Promise<RrRunOutcome> {
+    if (this.#lost !== undefined) return this.#unsent(deadlineMs);
+    const out = await this.#outputsFor(root, run);
+    if (this.#lost !== undefined) return this.#unsent(deadlineMs);
+    const asked = { startedAt: performance.now(), deadlineMs };
+    const answer = await this.#ask({ id: this.#next++, run: { ...run, root, out } }, deadlineMs);
+    if (answer === undefined) return this.#lostOutcome(asked);
+    return this.#outcome(answer, asked);
+  }
+
+  #ask(request: RrSessionRequest, deadlineMs: number): Promise<RrSessionAnswer | undefined> {
+    const { promise, resolve } = Promise.withResolvers<RrSessionAnswer | undefined>();
     const deadline = setTimeout(() => this.#kill("deadline"), deadlineMs);
-    this.#asked.set(id, { startedAt: performance.now(), deadlineMs, resolve, deadline });
+    this.#asked.set(request.id, { resolve, deadline });
     this.#started.child.send(request, error => {
       if (error !== null && error !== undefined) this.#end(`the .rerail session process took no request: ${error.message}`);
     });
     return promise;
   }
 
-  /**
-   * The outputs directory of a run of `run`'s rules over the checkout at `root`: its last run's where they are the
-   * same whole-checkout rule set, else a new one in the checkout's directory. Runs carrying `inputFiles` always get a
-   * fresh directory (the child removes the previous one), so a check over fewer files never reads stale output files
-   * an earlier single-file check left behind.
-   */
-  #outputsFor(root: string, run: RrSessionRun): string {
+  async #outputsFor(root: string, run: RrSessionRun): Promise<string> {
+    if (run.inputFiles !== undefined) {
+      const directory = this.#takeCleanOutput();
+      await this.#retireOutput(this.#localOutput?.directory);
+      this.#localOutput = { root, directory };
+      return directory;
+    }
     const rules = JSON.stringify([run.policies, run.options ?? {}]);
-    const outputs = this.#outputs.get(root);
-    if (run.inputFiles === undefined && outputs?.rules === rules) return outputs.directory;
-    const checkout = outputs?.checkout ?? join(this.#started.directory, "out", String(++this.#outputsMade));
-    const directory = join(checkout, String(++this.#outputsMade));
-    this.#outputs.set(root, { checkout, rules, directory });
+    const output = this.#outputs.get(root);
+    if (output?.rules === rules) return output.directory;
+    const directory = this.#takeCleanOutput();
+    await this.#retireOutput(output?.directory);
+    this.#outputs.set(root, { rules, directory });
     return directory;
+  }
+
+  /** A check never waits for a slot. If none is clean yet, give it a path the worker has never used. */
+  #takeCleanOutput(): string {
+    return this.#cleanOutputs.pop() ?? join(this.#started.directory, "out", String(++this.#outputsMade));
+  }
+
+  /** Order the release with runs. Only reuse waits for disk cleanup, which can take several retries. */
+  async #retireOutput(directory: string | undefined): Promise<void> {
+    if (directory === undefined || this.#lost !== undefined) return;
+    const release = this.#ask({ id: this.#next++, retireOutput: directory }, this.#budgets.deadlineMs);
+    void Promise.all([release, this.#removeOutput(directory)]).then(([answer]) => {
+      if (answer?.ok) this.#cleanOutputs.push(directory);
+    }, () => {
+      // The old findings may still be there. Leave this path for session cleanup, not another check.
+    });
+    const answer = await release;
+    if (answer?.ok === false) {
+      // Only ending the child can free the records the engine kept.
+      this.#end(`the .rerail session could not release an output: ${answer.message}`);
+      this.#started.child.kill("SIGKILL");
+    }
   }
 
   /** A message from the child: a memory report, or the answer to a run. */
@@ -172,7 +206,7 @@ export class RrSession {
     if (asked === undefined) return;
     this.#asked.delete(answer.id);
     clearTimeout(asked.deadline);
-    asked.resolve(this.#outcome(answer, asked));
+    asked.resolve(answer);
   }
 
   #measured(rssBytes: number): void {
@@ -211,7 +245,7 @@ export class RrSession {
     this.#lost ??= why;
     for (const asked of this.#asked.values()) {
       clearTimeout(asked.deadline);
-      asked.resolve(this.#lostOutcome(asked));
+      asked.resolve(undefined);
     }
     this.#asked.clear();
   }

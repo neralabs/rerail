@@ -1200,7 +1200,7 @@ describe("daemon native client polling resilience", () => {
       if (!healthy) throw new TypeError("fetch failed");
       return Response.json({ deliveries: [], entries: [], result: { ok: true } });
     });
-    const reattach = vi.fn(async () => { throw new Error("daemon still starting"); });
+    const reattach = vi.fn(async () => { throw new Error("daemon still starting."); });
     const client = new NativeSessionClient({
       instance: { workspaceRoot: "/workspace", url: new URL("http://127.0.0.1:4737") },
       token: "native-token",
@@ -1225,7 +1225,7 @@ describe("daemon native client polling resilience", () => {
     expect(reattach).toHaveBeenCalledTimes(3);
     expect(stderr).toHaveBeenCalledTimes(2);
     expect(stderr).toHaveBeenLastCalledWith(expect.stringContaining("could not restart its daemon after 3 attempts"));
-    expect(stderr).toHaveBeenLastCalledWith(expect.stringContaining("daemon still starting"));
+    expect(stderr).toHaveBeenLastCalledWith(expect.stringContaining("daemon still starting. Run rerail status"));
     expect(stderr).toHaveBeenLastCalledWith(expect.stringContaining("/rerail-start"));
 
     // Terminal: minutes pass without another spawn or another word, and the stream stays shut, so

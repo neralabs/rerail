@@ -36,6 +36,7 @@ pub trait LanguagePack: Send + Sync {
     fn walk_comment_kinds(&self) -> &'static [ &'static str ];
     fn import_targets(&self) -> bool;
     fn parsed_by_forte(&self) -> bool;
+    fn hash_comments(&self) -> bool;
     fn name<'e>(&self, text: std::borrow::Cow<'e, str>) -> std::borrow::Cow<'e, str>;
     fn parse_input<'e>(&self, source: &'e str) -> std::borrow::Cow<'e, str>;
     fn module_path(&self, file: &std::path::Path) -> Option<serde_json::Value>;
@@ -229,6 +230,9 @@ impl<A: Adapter + SyntaxRules> LanguagePack for Pack<A> {
     }
     fn parsed_by_forte(&self) -> bool {
         <A as Adapter>::PARSED_BY_FORTE
+    }
+    fn hash_comments(&self) -> bool {
+        <A as Adapter>::HASH_COMMENTS
     }
     fn name<'e>(&self, text: std::borrow::Cow<'e, str>) -> std::borrow::Cow<'e, str> {
         <A as Adapter>::name(text)

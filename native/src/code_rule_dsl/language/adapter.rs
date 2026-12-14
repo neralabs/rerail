@@ -95,6 +95,8 @@ pub trait Adapter: 'static {
     /// Whether the family's files are parsed by Rerail's port of Forte rather than tree-sitter
     /// (`parsed_by_forte`, the registry's `parser`).
     const PARSED_BY_FORTE: bool = false;
+    /// Whether `#` starts a line comment in the family's files (`clone_line` skips them).
+    const HASH_COMMENTS: bool = false;
     type Scope: ScopeRules;
     type Value: ValueRules;
     type Arguments: ArgumentRules;
@@ -287,6 +289,9 @@ impl<A: Adapter> super::LanguageBase for pack::Pack<A> {
     }
     fn parsed_by_forte(&self) -> bool {
         A::PARSED_BY_FORTE
+    }
+    fn hash_comments(&self) -> bool {
+        A::HASH_COMMENTS
     }
     fn paren_kinds(&self) -> &'static [&'static str] {
         <<A as Adapter>::Scope as ScopeRules>::PAREN_KINDS

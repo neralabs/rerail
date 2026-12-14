@@ -804,6 +804,7 @@ pub fn as_relations(prog: &mut Program) -> Result<Vocabulary, String> {
     Ok(Vocabulary { tests, specs, matches, markers, ..Vocabulary::default() })
 }
 
+pub mod clone_lines;
 pub mod functions;
 pub mod git;
 

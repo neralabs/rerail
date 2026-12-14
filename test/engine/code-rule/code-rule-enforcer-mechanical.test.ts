@@ -38,6 +38,7 @@ import { mainContentStoreDirectory } from "../../../src/engine/native/rerail-bui
 import { CheckoutRerailRuns } from "../../../src/engine/rr/rr-checkout-runs.js";
 import { holdRemovals } from "../../support/platform/held-removal.js";
 import { removeFolder } from "../../support/platform/remove-folder.js";
+import { stubUserHome } from "../../support/user-home.js";
 import { queryContentStore } from "../../support/engine/content-store-query.js";
 import { GIT_OPEN_AGAIN_MS, nativeGitAccess } from "../../../src/engine/native/git-access.js";
 
@@ -621,8 +622,7 @@ describe("mechanical code rule regressions", () => {
   it("records a failed audit, with the reason the engine status gives, when the only store named is the main daemon's and this process is not it", async () => {
     const home = await mkdtemp(join(tmpdir(), "rerail-enforcer-home-"));
     roots.push(home);
-    vi.stubEnv("HOME", home);
-    vi.stubEnv("USERPROFILE", home);
+    stubUserHome(home);
     vi.stubEnv("RERAIL_CONTENT_STORE_PATH", join(mainContentStoreDirectory(), "content-v1.sqlite"));
     const { recorder, audits } = recordingAudits();
     const { enforcer } = await fixture({ audits: recorder });

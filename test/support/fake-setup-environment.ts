@@ -6,6 +6,7 @@ import type { Harness } from "../../src/setup/index.js";
 import type { ApiCaller } from "../../src/engine/index.js";
 import type { DashboardDaemon, DashboardOpen, DashboardPage, SetupEnvironment } from "../../src/cli/index.js";
 import type { DashboardLink } from "../../src/harness/index.js";
+import type { Progress } from "../../src/runtime/index.js";
 import type { PackStore } from "../../src/setup/index.js";
 import { directoryPackStore } from "./directory-pack-store.js";
 
@@ -43,6 +44,8 @@ export function fakeSetupEnvironment(options: {
   onPage?: (scope: RulesDashboardScope, page: DashboardPage) => void | Promise<void>;
   /** Where rule packs come from: this repository's TypeScript pack alone by default, as if no other were published. */
   packs?: PackStore;
+  /** Progress sink for set-up steps that wait on npm (pack discovery); silent by default. */
+  progress?: Progress;
   /** Why no daemon could be had for a link, as `setupEnvironment` says it in `noBrowserReason`; none by default. */
   noDaemon?: string;
   /** The line a link carries where `RERAIL_AUTOSTART` left it no daemon ({@link DashboardLink.notRunning}); none by default. */
@@ -59,6 +62,7 @@ export function fakeSetupEnvironment(options: {
     connections,
     pages,
     packs: options.packs ?? directoryPackStore(undefined, ["typescript"]),
+    ...(options.progress === undefined ? {} : { progress: options.progress }),
     agentsFound: () => found,
     agentsSeen: () => (seen === undefined ? undefined : [...seen]),
     async connect(agents, repoRoot) {
@@ -79,6 +83,7 @@ export function fakeSetupEnvironment(options: {
         codexTrust: changed.includes("codex"),
         ompPlugin: false,
         nodeHookFallback,
+        restartRequired: changed.length > 0,
       };
     },
     sessionsApproved: () => approved,

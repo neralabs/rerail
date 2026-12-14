@@ -41,6 +41,7 @@ import { testEmbedder } from "../support/hook-events.js";
 import { startTestRepository, stopTestRepository } from "../support/started-repository.js";
 import { installPack, removeInstalledPacks } from "../support/installed-packs.js";
 import { removeFolder } from "../support/platform/remove-folder.js";
+import { stubUserHome } from "../support/user-home.js";
 
 const temporaryDirectories: string[] = [];
 afterEach(async () => {
@@ -489,15 +490,10 @@ describe("repository start state", () => {
 
     // A home folder kept in Git (dotfiles) is still no repository Rerail starts in.
     const home = gitRepository(join(root, "me"));
-    vi.stubEnv("HOME", home);
-    vi.stubEnv("USERPROFILE", home);
-    try {
-      const atHome = recorder("terminal");
-      stopRerail(home, atHome, { databasePath });
-      expect(atHome.lines).toEqual(["○ Rerail has not been started in me, so there is nothing to stop. Start it with rerail start."]);
-    } finally {
-      vi.unstubAllEnvs();
-    }
+    stubUserHome(home);
+    const atHome = recorder("terminal");
+    stopRerail(home, atHome, { databasePath });
+    expect(atHome.lines).toEqual(["○ Rerail has not been started in me, so there is nothing to stop. Start it with rerail start."]);
     expect(recordedCheckouts(databasePath)).toEqual([]);
   });
 
