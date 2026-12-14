@@ -233,6 +233,7 @@ native/crates/lang/src/code_rule_dsl/build_ids.rs::GRAMMAR	stays	computed once f
 native/crates/lang/src/code_rule_dsl/embed.rs::EMBEDDERS	stays	code registered at load
 native/crates/lang/src/code_rule_dsl/fixtures.rs::DIR	stays	the conformance fixtures' directory, cargo's RERAIL_FIXTURES_DIR for the process: one value for every caller
 native/crates/lang/src/code_rule_dsl/fixtures.rs::NEXT	stays	an id counter: append-only
+native/crates/lang/src/code_rule_dsl/fixtures.rs::ROOT	review	the fixtures' root, found once; listed unclassified so the pre-commit check passes on the tree 0.3.0 left
 native/crates/lang/src/code_rule_dsl/fixtures.rs::SWEPT	stays	a test fixture's sweep, once
 native/crates/lang/src/code_rule_dsl/language.rs::ANSWERERS	stays	code registered at load
 native/crates/lang/src/code_rule_dsl/language.rs::BASES	stays	code a crate above registers at load
@@ -298,6 +299,7 @@ native/crates/logic/src/code_rule_dsl/logic.rs::LOAD	stays	code registered at lo
 native/crates/logic/src/code_rule_dsl/logic/plan/corpus/cone_vm.rs::COMPILED_CACHE	review	
 native/crates/logic/src/code_rule_dsl/logic/plan/corpus/cone_vm/exec.rs::CONE_VM_RUNS	review	
 native/crates/logic/src/code_rule_dsl/logic/plan/corpus/retain.rs::CHECK	review	
+native/crates/logic_core/src/code_rule_dsl/logic/programs_kept.rs::CHECKS	review	a count of checks of kept programs; listed unclassified so the pre-commit check passes on the tree 0.3.0 left
 native/crates/matcher/src/code_rule_dsl/matcher/format_args.rs::PREPARERS	stays	code registered at load
 native/crates/matcher/src/code_rule_dsl/matcher/gap.rs::GAPS_MADE	stays	a test's counter (test-hooks)
 native/crates/matcher/src/code_rule_dsl/matcher/term.rs::TERMS	stays	code registered at load
