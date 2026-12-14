@@ -844,7 +844,12 @@ export class CheckoutCatalogs {
     this.#recorded = recordedCheckoutsReader(this.database);
     this.#configurationVersion = ruleConfigurationVersionReader(this.database);
     this.#recordedRules = new RecordedRuleCache(this.database);
-    this.#stopFollowingRemovals = checkoutRecords(this.#entries);
+    const stopEntries = checkoutRecords(this.#entries);
+    const stopSpellings = this.#recorded.followRemovals();
+    this.#stopFollowingRemovals = () => {
+      stopEntries();
+      stopSpellings();
+    };
   }
 
   /**
