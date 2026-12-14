@@ -1,0 +1,1 @@
+The daemon no longer reads every installed rule file, pack and include at each hook to see whether one changed: it keeps what it read while the system's file watch reports no change to it, so hooks wait less with many packs installed.

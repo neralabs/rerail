@@ -9,14 +9,14 @@
  * reads this: it reads the file from the tree its rules come from (`scan-packs.ts`), and `--pack` sets it aside.
  */
 import { createHash } from "node:crypto";
-import { lstatSync } from "node:fs";
 import { join } from "node:path";
 import type { RuleCatalog, SkippedRulePack } from "../repository-model.js";
 import { activeCoreVersion } from "../rule-catalog.js";
-import { entryBudget, listRulesFolder, TooManyRuleEntriesError } from "../rule-documents.js";
+import { entryBudget, listRulesFolderThrough, TooManyRuleEntriesError } from "../rule-documents.js";
 import { compareRulePacks, type RulePack } from "../rule-packs.js";
 import { describeKept } from "../rerail-rules/created-rerail-rule.js";
-import { fileStamp, folderStamps, MAX_CACHED_CATALOGS, worktreeRuleCatalog, type RuleFile } from "../worktree-pack.js";
+import { ruleFileReads, type RuleFileReads } from "../watch/rule-file-reads.js";
+import { fileStamp, folderStamps, lruGet, lruSet, MAX_CACHED_CATALOGS, recordedFilesStamp, worktreeRuleCatalog, type RuleFile } from "../worktree-pack.js";
 import {
   declaredPackCatalog,
   packAttachmentFolders,
@@ -30,10 +30,16 @@ import {
 /** Each checkout's catalog as last built, with the installed catalog and the stamp of the files it was read from. */
 const checkoutCatalogs = new Map<string, { readonly installed: RuleCatalog; readonly stamp: string; readonly catalog: RuleCatalog }>();
 
-/** `path`'s stamp, or `-` when nothing is there. A symbolic link is stamped, never followed. */
-function pathStamp(path: string): string {
+/**
+ * Each checkout's session catalog as last built (`sessionRuleCatalog`), with the installed catalog and recorded rules
+ * it was built from, and what the rule file reads had seen when its stamps last held (`seen`).
+ */
+const sessionCatalogs = new Map<string, { readonly installed: RuleCatalog; readonly recorded: string; readonly seen: number | undefined; readonly catalog: RuleCatalog }>();
+
+/** `path`'s stamp, or `-` when nothing is there. A symbolic link is stamped, never followed. Read through `reads`. */
+function pathStamp(path: string, reads: RuleFileReads = ruleFileReads()): string {
   try {
-    return fileStamp(lstatSync(path));
+    return fileStamp(reads.lstat(path));
   } catch {
     return "-";
   }
@@ -43,16 +49,17 @@ function pathStamp(path: string): string {
  * The stamp of what a pack in `directory` is read from: `pack.json`, `package.json`, the rule documents directly in it,
  * and everything in its `rules/` and `lib/`. Nothing else in the folder is walked, so a pack that is a folder of a
  * large tree costs no more than its rules. The folder and what is walked in it list at most a read's entries, past
- * which it throws {@link TooManyRuleEntriesError}.
+ * which it throws {@link TooManyRuleEntriesError}. Read through the rule file reads (`ruleFileReads`).
  */
 function packFolderStamp(directory: string): string {
   const budget = entryBudget();
-  const entries = listRulesFolder(directory, budget);
+  const reads = ruleFileReads();
+  const entries = listRulesFolderThrough(reads, directory, budget);
   if (entries === undefined) return "-";
   const names = entries.map(entry => entry.name).filter(name => name.endsWith(".json") || name.endsWith(".rerail") || name === "rules" || name === "lib");
   return names.flatMap(name => name === "rules" || name === "lib"
-    ? [`${name}\0${pathStamp(join(directory, name))}`, ...folderStamps(join(directory, name), "", budget).map(entry => `${name}/${entry}`)]
-    : [`${name}\0${pathStamp(join(directory, name))}`]).join("\n");
+    ? [`${name}\0${pathStamp(join(directory, name), reads)}`, ...folderStamps(join(directory, name), "", budget, reads).map(entry => `${name}/${entry}`)]
+    : [`${name}\0${pathStamp(join(directory, name), reads)}`]).join("\n");
 }
 
 /** Each of `listed` with its folder's stamp; one whose folder holds more entries than a read lists is left out into `skipped`, with why. */
@@ -175,8 +182,23 @@ export function listedPackCatalog(installed: RuleCatalog, checkoutRoot: string):
 /**
  * The catalog a session in the checkout at `checkoutRoot` runs on: `installed`, the packs its `.rerail/packs.json` keeps
  * in the repository (`listedPackCatalog`), and its own rules (`worktreeRuleCatalog`) with `recorded`, those its
- * repository's other checkouts hold (`recordedRuleFiles`).
+ * repository's other checkouts hold (`recordedRuleFiles`). Both builders stamp what they read through the rule file
+ * reads (`ruleFileReads`); once a build found every stamp unchanged (each builder gave back what it last built), the
+ * catalog is given back unstamped while those reads see no change and `installed` and `recorded` stay the same.
  */
 export function sessionRuleCatalog(installed: RuleCatalog, checkoutRoot: string, recorded: readonly RuleFile[]): RuleCatalog {
-  return worktreeRuleCatalog(listedPackCatalog(installed, checkoutRoot), checkoutRoot, describeKept, recorded);
+  const seen = ruleFileReads().seen;
+  const recordedStamp = recordedFilesStamp(recorded);
+  const kept = lruGet(sessionCatalogs, checkoutRoot);
+  if (kept !== undefined && keptHolds(kept, installed, recordedStamp, seen)) return kept.catalog;
+  const catalog = worktreeRuleCatalog(listedPackCatalog(installed, checkoutRoot), checkoutRoot, describeKept, recorded);
+  lruSet(sessionCatalogs, checkoutRoot, { installed, recorded: recordedStamp, seen: catalog === kept?.catalog ? seen : undefined, catalog });
+  return catalog;
+}
+
+/** Whether `kept` was built from `installed` and `recorded` and the rule file reads saw no change since (`seen`). */
+function keptHolds(
+  kept: { readonly installed: RuleCatalog; readonly recorded: string; readonly seen: number | undefined }, installed: RuleCatalog, recorded: string, seen: number,
+): boolean {
+  return kept.installed === installed && kept.recorded === recorded && kept.seen === seen;
 }

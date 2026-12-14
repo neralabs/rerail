@@ -19,6 +19,7 @@ import { catalogDigest } from "./rule-catalog.js";
 import {
   entryBudget,
   listRulesFolder,
+  listRulesFolderThrough,
   MAX_RULE_FILE_BYTES,
   parseRuleDocument,
   readJsonDocument,
@@ -30,6 +31,7 @@ import { compareRulePacks, type LoadedRulePack, type RulePack, type RulePackLoca
 import { createdRerailRuleOf, describeKept, policyIdOf } from "./rerail-rules/created-rerail-rule.js";
 import { RERAIL_DOCUMENT_EXTENSION, type RerailDescriber } from "./rerail-rules/rerail-rule.js";
 import { ruleKindOf, type RuleDocument } from "./rule-store.js";
+import { ruleFileReads, type RuleFileReads } from "./watch/rule-file-reads.js";
 
 /** Where a checkout keeps its own rules, relative to its top level. */
 export const WORKTREE_RULES_FOLDER = ".rerail/rules";
@@ -101,12 +103,13 @@ const ruleNames = (names: readonly string[]): string[] =>
 
 /**
  * The checkout's rules folder, or undefined when there is none. A symbolic link is never followed, for `.rerail` or the
- * folder, so the rules a checkout runs are files inside it.
+ * folder, so the rules a checkout runs are files inside it. Read through the rule file reads (`ruleFileReads`).
  */
 function rulesFolder(checkoutRoot: string): string | undefined {
   const directory = worktreeRulesDirectory(checkoutRoot);
+  const reads = ruleFileReads();
   try {
-    return lstatSync(join(checkoutRoot, ".rerail")).isDirectory() && lstatSync(directory).isDirectory() ? directory : undefined;
+    return reads.lstat(join(checkoutRoot, ".rerail")).isDirectory() && reads.lstat(directory).isDirectory() ? directory : undefined;
   } catch {
     return undefined;
   }
@@ -137,14 +140,14 @@ export function ruleFilesIn(directory: string): readonly RuleFile[] | undefined 
  * that is missing leaves it out without naming the file, so every entry is stamped, not only the rule files: adding,
  * changing or removing any of them reads the rules again. A symbolic link is stamped, never followed. The walk lists at
  * most `budget`'s entries and throws {@link TooManyRuleEntriesError} past them, so it costs at most that on the daemon's
- * thread however large the folder is.
+ * thread however large the folder is. Each listing and stamp is read through `reads` (`ruleFileReads`).
  */
-export function folderStamps(directory: string, folder = "", budget: EntryBudget = entryBudget()): string[] {
-  return (listRulesFolder(join(directory, folder), budget) ?? []).flatMap(entry => {
+export function folderStamps(directory: string, folder = "", budget: EntryBudget = entryBudget(), reads: RuleFileReads = ruleFileReads()): string[] {
+  return (listRulesFolderThrough(reads, join(directory, folder), budget) ?? []).flatMap(entry => {
     const path = folder === "" ? entry.name : `${folder}/${entry.name}`;
-    if (entry.isDirectory()) return folderStamps(directory, path, budget);
+    if (entry.isDirectory()) return folderStamps(directory, path, budget, reads);
     try {
-      return [`${path}\0${fileStamp(lstatSync(join(directory, path)))}`];
+      return [`${path}\0${fileStamp(reads.lstat(join(directory, path)))}`];
     } catch {
       return [];
     }
@@ -465,7 +468,7 @@ function readFolderPack(
 export const MAX_CACHED_CATALOGS = 64;
 
 /** Touch `key` in an LRU `Map` (moving it to most-recently-used) and return its value. */
-function lruGet<K, V>(map: Map<K, V>, key: K): V | undefined {
+export function lruGet<K, V>(map: Map<K, V>, key: K): V | undefined {
   const value = map.get(key);
   if (value !== undefined) {
     map.delete(key);
@@ -475,7 +478,7 @@ function lruGet<K, V>(map: Map<K, V>, key: K): V | undefined {
 }
 
 /** Store `key` in a bounded LRU `Map`, evicting the least-recently-used entry past `MAX_CACHED_CATALOGS`. */
-function lruSet<K, V>(map: Map<K, V>, key: K, value: V): void {
+export function lruSet<K, V>(map: Map<K, V>, key: K, value: V): void {
   map.delete(key);
   map.set(key, value);
   while (map.size > MAX_CACHED_CATALOGS) {
@@ -615,7 +618,7 @@ export function worktreeRuleOrigin(catalog: RuleCatalog, ruleId: string): Worktr
 }
 
 /** Cheap stamp of recorded files: uses stored `payloadHash` when available instead of joining full rule texts. */
-function recordedFilesStamp(recorded: readonly RuleFile[]): string {
+export function recordedFilesStamp(recorded: readonly RuleFile[]): string {
   return recorded.map(file => `${file.name}\0${file.recorded?.checkoutPath ?? ""}\0${file.recorded?.payloadHash ?? file.path}\0${file.problem ?? ""}\0${file.recorded?.payloadHash === undefined ? (file.text ?? "") : ""}`).join("\n");
 }
 
@@ -666,12 +669,13 @@ export function readCheckoutRuleSnapshot(
 function includesStamp(catalog: RuleCatalog): string {
   const pack = catalog.packs.get(WORKTREE_PACK_ID);
   if (!isWorktreePack(pack)) return "";
+  const reads = ruleFileReads();
   return pack!.rules.flatMap(rule => {
     const document = catalog.documents.get(rule.id);
     return document?.kind === "rerail" ? document.rule.includes.map(file => file.path) : [];
   }).map(path => {
     try {
-      return `${path}\0${fileStamp(lstatSync(path))}`;
+      return `${path}\0${fileStamp(reads.lstat(path))}`;
     } catch {
       return `${path}\0`;
     }
