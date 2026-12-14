@@ -1,25 +1,17 @@
 import { realpath } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
-import * as z from "zod";
 import {
   ADAPTER_CAPABILITIES, type AdapterDelivery, type AdapterSession, type EventAnswerFacts, type RerailHost,
 } from "../engine/adapter-contract.js";
-import {
-  presentationDaemonSchema,
-  presentationReadSchema,
-  rulesDashboardUrl,
-  sessionHudSchema,
-  type PresentationRead,
-  type PresentedSession,
-  type RulesDashboardScope,
-} from "../api/presentation-contracts.js";
+import type { PresentationRead, PresentedSession, RulesDashboardScope } from "../api/presentation-contracts.js";
+import { rulesDashboardUrl } from "../api/dashboard-url.js";
 import { withinCheckout } from "../engine/catalog/checkout-control.js";
 import {
   DAEMON_STATE_FILE, daemonGetText, readDaemonState, recordedDaemonAlive, recordedDaemonStatus, recordedDaemonStatusForEvent,
   type DaemonState, type RecordedDaemon,
-} from "../runtime/daemon-control.js";
-import type { RepositoryStartState } from "../engine/catalog/repository-model.js";
-import type { PresentationPresence } from "../engine/storage/presentation-presence.js";
+} from "../runtime/daemon/daemon-read.js";
+import { REPOSITORY_START_STATES, type RepositoryStartState } from "../engine/catalog/repository-model.js";
+import { PRESENTATION_PRESENCES, type PresentationPresence } from "../engine/storage/presentation-presence.js";
 import { cappedLine, ruleUrl, sessionPageUrl, sessionStartNote, type SessionNoteRules } from "../engine/code-rule/rerail-steer.js";
 import { conflictUrl } from "../engine/merge-assist/conflict-note.js";
 import { colourDepth, RERAIL_MARK_TEXT, rerailMark, stateMark, type TerminalEnv } from "./rerail-mark.js";
@@ -172,25 +164,180 @@ async function readableDaemon(state: DaemonState, status: DaemonStatusRead = rec
   return recorded === "alive";
 }
 
+const REPOSITORY_START_STATE_SET: ReadonlySet<string> = new Set(REPOSITORY_START_STATES);
+const PRESENTATION_PRESENCE_SET: ReadonlySet<string> = new Set(PRESENTATION_PRESENCES);
+
+type RecordObject = Record<string, unknown>;
+type PresentationDaemon = NonNullable<PresentationRead["context"]>["daemon"];
+type PresentationHealth = PresentationDaemon & { status: "ok" };
+type DashboardScopeAnswer = { repository: { repositoryKey: string }; checkout: { checkoutPath: string } | null };
+
+function expectObject(value: unknown, label: string): RecordObject {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) throw new Error(`Invalid ${label}`);
+  return value as RecordObject;
+}
+
+function expectString(value: unknown, label: string): string {
+  if (typeof value !== "string") throw new Error(`Invalid ${label}`);
+  return value;
+}
+
+function expectBoolean(value: unknown, label: string): boolean {
+  if (typeof value !== "boolean") throw new Error(`Invalid ${label}`);
+  return value;
+}
+
+function expectNonNegativeInt(value: unknown, label: string): number {
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 0) throw new Error(`Invalid ${label}`);
+  return value;
+}
+
+function expectPositiveInt(value: unknown, label: string): number {
+  if (typeof value !== "number" || !Number.isInteger(value) || value <= 0) throw new Error(`Invalid ${label}`);
+  return value;
+}
+
+function parsePresentationDaemon(value: unknown): PresentationDaemon {
+  const record = expectObject(value, "daemon");
+  const database = expectObject(record.database, "daemon.database");
+  const native = expectObject(record.native, "daemon.native");
+  const out: PresentationDaemon = {
+    pid: expectPositiveInt(record.pid, "daemon.pid"),
+    database: { path: expectString(database.path, "daemon.database.path"), exists: expectBoolean(database.exists, "daemon.database.exists") },
+    native: { ok: expectBoolean(native.ok, "daemon.native.ok") },
+  };
+  if (record.workspaceRoot !== undefined) out.workspaceRoot = expectString(record.workspaceRoot, "daemon.workspaceRoot");
+  return out;
+}
+
+function parseRulesDashboardScope(value: unknown): RulesDashboardScope {
+  const record = expectObject(value, "scope");
+  const checkoutPath = record.checkoutPath === null ? null : expectString(record.checkoutPath, "scope.checkoutPath");
+  return { repositoryKey: expectString(record.repositoryKey, "scope.repositoryKey"), checkoutPath };
+}
+
+function parseSessionHud(value: unknown): PresentedSession["hud"] {
+  const record = expectObject(value, "hud");
+  const activeRuleCount = record.activeRuleCount === null ? null : expectNonNegativeInt(record.activeRuleCount, "hud.activeRuleCount");
+  const steeringCount = record.steeringCount === null ? null : expectNonNegativeInt(record.steeringCount, "hud.steeringCount");
+  const out: PresentedSession["hud"] = { activeRuleCount, steeringCount };
+  if (record.overlays !== undefined) {
+    if (!Array.isArray(record.overlays) || !record.overlays.every(item => typeof item === "string")) throw new Error("Invalid hud.overlays");
+    out.overlays = record.overlays as string[];
+  }
+  if (record.turnedOffRuleCount !== undefined) out.turnedOffRuleCount = expectNonNegativeInt(record.turnedOffRuleCount, "hud.turnedOffRuleCount");
+  if (record.mergeAssist !== undefined) {
+    const assist = expectObject(record.mergeAssist, "hud.mergeAssist");
+    const summary = expectObject(assist.summary, "hud.mergeAssist.summary");
+    out.mergeAssist = {
+      conflicts: expectNonNegativeInt(assist.conflicts, "hud.mergeAssist.conflicts"),
+      summary: { id: expectString(summary.id, "hud.mergeAssist.summary.id"), text: expectString(summary.text, "hud.mergeAssist.summary.text") },
+    };
+  }
+  return out;
+}
+
+function parsePresentedAudit(value: unknown): NonNullable<PresentedSession["audit"]> {
+  const record = expectObject(value, "audit");
+  const out: NonNullable<PresentedSession["audit"]> = {
+    ...record,
+    workspaceRoot: expectString(record.workspaceRoot, "audit.workspaceRoot"),
+    status: expectString(record.status, "audit.status"),
+    violationCount: expectNonNegativeInt(record.violationCount, "audit.violationCount"),
+    failureCount: expectNonNegativeInt(record.failureCount, "audit.failureCount"),
+    unlistedFailureCount: expectNonNegativeInt(record.unlistedFailureCount, "audit.unlistedFailureCount"),
+    blindFileCount: expectNonNegativeInt(record.blindFileCount, "audit.blindFileCount"),
+    gapCount: expectNonNegativeInt(record.gapCount, "audit.gapCount"),
+    outOfWorkRuleCount: expectNonNegativeInt(record.outOfWorkRuleCount, "audit.outOfWorkRuleCount"),
+    fileWorkStoppedRuleCount: expectNonNegativeInt(record.fileWorkStoppedRuleCount, "audit.fileWorkStoppedRuleCount"),
+  };
+  if (record.outOfBudgetRuleCount !== undefined) out.outOfBudgetRuleCount = expectNonNegativeInt(record.outOfBudgetRuleCount, "audit.outOfBudgetRuleCount");
+  if (record.onlyFailure !== undefined) {
+    if (record.onlyFailure === null) {
+      out.onlyFailure = null;
+    } else {
+      const only = expectObject(record.onlyFailure, "audit.onlyFailure");
+      const path = only.path === null ? null : expectString(only.path, "audit.onlyFailure.path");
+      out.onlyFailure = { path, message: expectString(only.message, "audit.onlyFailure.message") };
+    }
+  }
+  return out;
+}
+
+function parsePresentedSession(value: unknown): PresentedSession {
+  const record = expectObject(value, "session");
+  const session = expectObject(record.session, "session.session");
+  return {
+    session: {
+      ...session,
+      sessionId: expectString(session.sessionId, "session.session.sessionId"),
+      host: expectString(session.host, "session.session.host"),
+      cwd: expectString(session.cwd, "session.session.cwd"),
+    },
+    hud: parseSessionHud(record.hud),
+    audit: record.audit === null ? null : parsePresentedAudit(record.audit),
+  };
+}
+
+function parsePresentationRead(value: unknown): PresentationRead {
+  const record = expectObject(value, "presentation");
+  if (typeof record.presence !== "string" || !PRESENTATION_PRESENCE_SET.has(record.presence)) throw new Error("Invalid presentation.presence");
+  if (typeof record.repositoryState !== "string" || !REPOSITORY_START_STATE_SET.has(record.repositoryState)) throw new Error("Invalid presentation.repositoryState");
+  const out: PresentationRead = {
+    presence: record.presence as PresentationPresence,
+    repositoryState: record.repositoryState as RepositoryStartState,
+  };
+  if (record.scope !== undefined) out.scope = record.scope === null ? null : parseRulesDashboardScope(record.scope);
+  if (record.accepted !== undefined) {
+    if (record.accepted !== false) throw new Error("Invalid presentation.accepted");
+    out.accepted = false;
+  }
+  if (record.context !== undefined) {
+    const context = expectObject(record.context, "presentation.context");
+    const parsedContext: NonNullable<PresentationRead["context"]> = {
+      daemon: parsePresentationDaemon(context.daemon),
+      session: context.session === null ? null : parsePresentedSession(context.session),
+    };
+    if (context.hookFailures !== undefined) parsedContext.hookFailures = expectNonNegativeInt(context.hookFailures, "presentation.context.hookFailures");
+    out.context = parsedContext;
+  }
+  return out;
+}
+
+function parseHealth(value: unknown): PresentationHealth {
+  const record = expectObject(value, "health");
+  if (record.status !== "ok") throw new Error("Invalid health.status");
+  return { ...parsePresentationDaemon(record), status: "ok" };
+}
+
+function parseDashboardScope(value: unknown): DashboardScopeAnswer {
+  const record = expectObject(value, "repository");
+  const repository = expectObject(record.repository, "repository.repository");
+  const checkout = record.checkout === null
+    ? null
+    : { checkoutPath: expectString(expectObject(record.checkout, "repository.checkout").checkoutPath, "repository.checkout.checkoutPath") };
+  return { repository: { repositoryKey: expectString(repository.repositoryKey, "repository.repository.repositoryKey") }, checkout };
+}
+
 /**
- * Validate responses with the same contracts used by the daemon, without opening a database. Throws `NotAnswering`
- * once the read's time runs out, whatever the transport threw then.
+ * Validate responses with the same contracts used by the daemon, without opening a database or loading Zod.
+ * Throws `NotAnswering` once the read's time runs out, whatever the transport threw then.
  */
-async function get<Schema extends z.ZodType>(daemon: Pick<VerifiedDaemon, "origin" | "state">, path: string, schema: Schema): Promise<z.infer<Schema>> {
+async function get<Parsed>(daemon: Pick<VerifiedDaemon, "origin" | "state">, path: string, parse: (value: unknown) => Parsed): Promise<Parsed> {
   const signal = AbortSignal.timeout(READ_TIMEOUT_MS);
   try {
-    return await readAnswer(daemon, new URL(path, daemon.origin), schema, signal);
+    return await readAnswer(daemon, new URL(path, daemon.origin), parse, signal);
   } catch (error) {
     throw signal.aborted ? new NotAnswering("The Rerail daemon did not answer in time", { cause: error }) : error;
   }
 }
 
-async function readAnswer<Schema extends z.ZodType>(
-  daemon: Pick<VerifiedDaemon, "state">, url: URL, schema: Schema, signal: AbortSignal,
-): Promise<z.infer<Schema>> {
+async function readAnswer<Parsed>(
+  daemon: Pick<VerifiedDaemon, "state">, url: URL, parse: (value: unknown) => Parsed, signal: AbortSignal,
+): Promise<Parsed> {
   const response = await daemonGetText(daemon.state, url, { signal, maxBytes: MAX_RESPONSE_BYTES });
   if (!response.ok) throw new Error("Rerail read unavailable");
-  return schema.parse(JSON.parse(response.text));
+  return parse(JSON.parse(response.text));
 }
 
 /** The longest conflict line the footer shows: as long as the conflict hook's status may be. */
@@ -200,7 +347,7 @@ const FOOTER_CONFLICT_CHARS = 90;
  * Merge Assist's footer segment, linked to the conflict's card: `◐ <line>` for the newest open one, cut to
  * {@link FOOTER_CONFLICT_CHARS}, with `(+N)` for the others open.
  */
-function conflictSegment(dashboard: URL, { conflicts, summary }: NonNullable<z.infer<typeof sessionHudSchema>["mergeAssist"]>): SessionPresentation["parts"][number] {
+function conflictSegment(dashboard: URL, { conflicts, summary }: NonNullable<PresentedSession["hud"]["mergeAssist"]>): SessionPresentation["parts"][number] {
   return { text: `◐ ${cappedLine(summary.text, FOOTER_CONFLICT_CHARS)}${conflicts > 1 ? ` (+${conflicts - 1})` : ""}`, url: conflictUrl(dashboard.href, summary.id) };
 }
 
@@ -364,18 +511,9 @@ export async function steerDashboard(cwd: string, answered: EventAnswerFacts = {
   }
 }
 
-/**
- * The part of `repository_context_get` the dashboard link needs. Not the operation's own strict schema: a daemon of
- * another version may answer with more or fewer repository fields, and the link needs none of them.
- */
-const dashboardScopeSchema = z.object({
-  repository: z.object({ repositoryKey: z.string() }),
-  checkout: z.object({ checkoutPath: z.string() }).nullable(),
-});
-
 /** The repository and checkout the daemon records for the verified checkout; null when it cannot say. */
 async function dashboardScope(daemon: VerifiedDaemon): Promise<RulesDashboardScope | null> {
-  return get(daemon, `/api/repository?${new URLSearchParams({ checkout: daemon.workspace })}`, dashboardScopeSchema)
+  return get(daemon, `/api/repository?${new URLSearchParams({ checkout: daemon.workspace })}`, parseDashboardScope)
     .then(context => ({ repositoryKey: context.repository.repositoryKey, checkoutPath: context.checkout?.checkoutPath ?? null }))
     .catch(() => null);
 }
@@ -431,9 +569,6 @@ interface VerifiedDaemon {
   origin: URL;
 }
 
-/** `/healthz` answers with the daemon's own identity, so a stale locator cannot borrow another listener. */
-const healthSchema = presentationDaemonSchema.extend({ status: z.literal("ok") });
-
 /** The footer in a repository where Rerail is not started, or was stopped. */
 const NOT_ON_HERE = "not on here";
 
@@ -459,7 +594,7 @@ const STARTING = "starting";
 
 /**
  * Where Rerail is stopped, or was never started: on demand, `not on here` and how to start it; the ambient footer
- * draws nothing, since a line in a repository Rerail does not run in only takes space (#298).
+ * draws nothing, since a line in a repository Rerail does not run in only takes space.
  */
 function notOnHere(presence: PresentationPresence, onDemand: boolean): SessionPresentation {
   return onDemand ? unavailable("not-on-here", NOT_ON_HERE, presence, "stopped")
@@ -470,10 +605,10 @@ function notOnHere(presence: PresentationPresence, onDemand: boolean): SessionPr
  * A state file records intent, not liveness: the recorded daemon must still be alive (`recordedDaemonAlive`) and the
  * listener must answer `/healthz` as that same pid before any caller is handed a URL.
  */
-async function liveHealth(daemon: VerifiedDaemon): Promise<z.infer<typeof healthSchema> | undefined> {
+async function liveHealth(daemon: VerifiedDaemon): Promise<PresentationHealth | undefined> {
   if (!(await recordedDaemonAlive(daemon.state))) return undefined;
   try {
-    const health = await get(daemon, "/healthz", healthSchema);
+    const health = await get(daemon, "/healthz", parseHealth);
     return health.pid === daemon.state.pid ? health : undefined;
   } catch {
     return undefined;
@@ -565,7 +700,7 @@ async function daemonRepositoryState(cwd: string, host: RerailHost, status: Daem
   try {
     const daemon = await verifyDaemon(cwd);
     if (typeof daemon === "string" || !(await readableDaemon(daemon.state, status))) return { state: null };
-    const response = await get(daemon, `/api/presentation?${presentationQuery(cwd, daemon, { host })}`, presentationReadSchema);
+    const response = await get(daemon, `/api/presentation?${presentationQuery(cwd, daemon, { host })}`, parsePresentationRead);
     return { state: response.repositoryState, answer: { daemon, response } };
   } catch (error) {
     return { state: error instanceof NotAnswering ? "not-answering" : null };
@@ -659,7 +794,7 @@ async function readLiveResponse({ sessionId, host, cwd, onDemand = false }: Pres
   // The `/api/presentation` response proves liveness; it must not pay for a second probe.
   const daemon = await verifyDaemon(cwd);
   if (typeof daemon === "string" || !(await readableDaemon(daemon.state))) return undefined;
-  const response = await get(daemon, `/api/presentation?${presentationQuery(cwd, daemon, { host, sessionId, onDemand: String(onDemand) })}`, presentationReadSchema);
+  const response = await get(daemon, `/api/presentation?${presentationQuery(cwd, daemon, { host, sessionId, onDemand: String(onDemand) })}`, parsePresentationRead);
   const context = response.context;
   return context === undefined || context.daemon.pid !== daemon.state.pid ? undefined : { daemon, response };
 }

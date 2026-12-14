@@ -9,11 +9,10 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const autostart = vi.hoisted(() => ({ calls: 0, lookups: 0 }));
-vi.mock("../../src/runtime/daemon-control.js", async () => {
-  const actual = await vi.importActual<typeof import("../../src/runtime/daemon-control.js")>("../../src/runtime/daemon-control.js");
+vi.mock("../../src/runtime/daemon/daemon-read.js", async () => {
+  const actual = await vi.importActual<typeof import("../../src/runtime/daemon/daemon-read.js")>("../../src/runtime/daemon/daemon-read.js");
   return {
     ...actual,
-    autostartDaemon: () => { autostart.calls += 1; },
     daemonEngineEndpoint: (...args: Parameters<typeof actual.daemonEngineEndpoint>) => {
       autostart.lookups += 1;
       return actual.daemonEngineEndpoint(...args);
@@ -22,6 +21,13 @@ vi.mock("../../src/runtime/daemon-control.js", async () => {
       autostart.lookups += 1;
       return actual.runningDaemonEngineEndpoint(...args);
     },
+  };
+});
+vi.mock("../../src/runtime/daemon-control.js", async () => {
+  const actual = await vi.importActual<typeof import("../../src/runtime/daemon-control.js")>("../../src/runtime/daemon-control.js");
+  return {
+    ...actual,
+    autostartDaemon: () => { autostart.calls += 1; },
   };
 });
 

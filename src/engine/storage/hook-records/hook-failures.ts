@@ -7,7 +7,8 @@ import { loadNativeBinding, type NativeExclusiveFileLock } from "../../native/na
 import { PACKAGE_ROOT } from "../../package-root.js";
 import { defaultRerailHome } from "../rerail-home.js";
 import { makeRerailHome } from "../private-files.js";
-import { UNTAKEN_EVENTS_DIR, untakenWaiting, type UntakenPass } from "./untaken-events.js";
+import { UNTAKEN_EVENTS_DIR, untakenWaiting } from "./untaken-check.js";
+import type { UntakenPass } from "./untaken-events.js";
 
 /**
  * In the Rerail home: one JSON line per hook event Rerail could not record, so `rerail status` can say that hooks run

@@ -3,7 +3,7 @@ import { type FileHandle, lstat, mkdir, open } from "node:fs/promises";
 import { eachLine, type LastLine } from "./file-lines.js";
 import { replaceLedgerFile } from "../file-replace/async.js";
 import { openNoFollow } from "../no-follow.js";
-import { type FoundFolderRepair, keepFolderPrivate, keepFoundFolderPrivate, type PrivateMachine, type RepairEnd, shareLikeParent } from "./private-files.js";
+import type { FoundFolderRepair, PrivateMachine, RepairEnd } from "./private-files.js";
 import { dirname, resolve, sep } from "node:path";
 
 /**
@@ -107,8 +107,13 @@ async function makeFolder(at: PathFolder, machine: PrivateMachine): Promise<void
  * add files ({@link shareLikeParent}).
  */
 async function keepMadeFolder(at: PathFolder, folder: string, machine: PrivateMachine): Promise<void> {
-  if (at.end === at.start + 2) keepFolderPrivate(folder, { ...machine, made: true });
-  else if (at.end === at.start + 3 && SHARED_FOLDER.test(at.segments[at.end - 1] ?? "")) await shareLikeParent(folder, dirname(folder), machine);
+  if (at.end === at.start + 2) {
+    const { keepFolderPrivate } = await import("./private-files.js");
+    keepFolderPrivate(folder, { ...machine, made: true });
+  } else if (at.end === at.start + 3 && SHARED_FOLDER.test(at.segments[at.end - 1] ?? "")) {
+    const { shareLikeParent } = await import("./private-files.js");
+    await shareLikeParent(folder, dirname(folder), machine);
+  }
 }
 
 /** What {@link makeLedgerFolder} is given: the system the folder is kept private on, and whether it repairs. */
@@ -162,7 +167,9 @@ async function recordsFolderRepair(folder: string, machine: PrivateMachine, foun
   const now = found ?? await lstat(folder, { bigint: true });
   const known = keptRecordsFolders.get(folder);
   if (known?.found.ino === now.ino && !(known.refused && changedSince(known.found, now))) return await known.repair;
-  const repair = keepFoundFolderPrivate(folder, { ...machine, shared: name => SHARED_FOLDER.test(name) });
+  const repair = import("./private-files.js").then(({ keepFoundFolderPrivate }) =>
+    keepFoundFolderPrivate(folder, { ...machine, shared: name => SHARED_FOLDER.test(name) }),
+  );
   const kept: KeptRecordsFolder = { found: now, repair, refused: false };
   keptRecordsFolders.set(folder, kept);
   void repair.then(started => started.kept, (): RepairEnd => "transient").then(end => {

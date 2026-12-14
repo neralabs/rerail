@@ -1,33 +1,54 @@
 import { open, stat, type FileHandle } from "node:fs/promises";
-import * as z from "zod";
 import type { AdapterEvent, AdapterSession, RerailEventLoop } from "../../engine/adapter-contract.js";
 import { createHash } from "node:crypto";
 import { readHeldFile, type HeldFile, type HeldRead } from "../../harness/pending/held-file.js";
 import { pendingPath, type HookInput, persistPending } from "../../harness/hook-adapter.js";
-import { recordHookFailure } from "../../engine/storage/hook-records/hook-failures.js";
 import { steers } from "../../engine/catalog/rule-mode.js";
-import { CURSOR_TRANSCRIPT_MARK, CursorTranscriptStateSchema, writeRecord, type CursorTranscriptState } from "../../runtime/session-records.js";
+import type { CursorTranscriptState } from "../../runtime/session-records.js";
 
-const TranscriptPartSchema = z
-  .object({
-    type: z.string(),
-    text: z.string().optional(),
-  })
-  .passthrough();
-const TranscriptRecordSchema = z
-  .object({
-    role: z.string().optional(),
-    type: z.string().optional(),
-    status: z.string().optional(),
-    message: z
-      .object({
-        content: z.array(TranscriptPartSchema),
-      })
-      .passthrough()
-      .optional(),
-  })
-  .passthrough();
-type TranscriptRecord = z.infer<typeof TranscriptRecordSchema>;
+interface TranscriptPart {
+  type: string;
+  text?: string | undefined;
+  [key: string]: unknown;
+}
+
+interface TranscriptRecord {
+  role?: string | undefined;
+  type?: string | undefined;
+  status?: string | undefined;
+  message?: { content: TranscriptPart[]; [key: string]: unknown } | undefined;
+  [key: string]: unknown;
+}
+
+function isObjectRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function parseTranscriptPart(value: unknown): TranscriptPart | undefined {
+  if (!isObjectRecord(value) || typeof value.type !== "string") return undefined;
+  if (value.text !== undefined && typeof value.text !== "string") return undefined;
+  return value as TranscriptPart;
+}
+
+function parseTranscriptRecord(value: unknown): TranscriptRecord | undefined {
+  if (!isObjectRecord(value)) return undefined;
+  if (value.role !== undefined && typeof value.role !== "string") return undefined;
+  if (value.type !== undefined && typeof value.type !== "string") return undefined;
+  if (value.status !== undefined && typeof value.status !== "string") return undefined;
+  if (value.message !== undefined) {
+    if (!isObjectRecord(value.message) || !Array.isArray(value.message.content)) return undefined;
+    for (const part of value.message.content) if (parseTranscriptPart(part) === undefined) return undefined;
+  }
+  return value as TranscriptRecord;
+}
+
+function parseTranscriptState(value: unknown): CursorTranscriptState | undefined {
+  if (!isObjectRecord(value) || Object.keys(value).length !== 4) return undefined;
+  if (value.path !== null && typeof value.path !== "string") return undefined;
+  if (typeof value.offset !== "number" || !Number.isInteger(value.offset) || value.offset < 0) return undefined;
+  if (typeof value.latestAssistantText !== "string" || typeof value.nativeTextMode !== "boolean") return undefined;
+  return { path: value.path, offset: value.offset, latestAssistantText: value.latestAssistantText, nativeTextMode: value.nativeTextMode };
+}
 
 const INITIAL_STATE: CursorTranscriptState = {
   path: null,
@@ -55,7 +76,7 @@ function transcriptStatePath(storageRoot: string, sessionId: string): string {
 const TRANSCRIPT_MARK: HeldFile<CursorTranscriptState> = {
   holds: "how far Rerail has read this Cursor session's transcript",
   lost: "the transcript is read again from its first line",
-  decode: value => CursorTranscriptStateSchema.safeParse(value).data,
+  decode: parseTranscriptState,
   replacement: () => ({ ...INITIAL_STATE }),
 };
 
@@ -73,6 +94,7 @@ export function hookName(input: HookInput): string {
 }
 
 async function writeState(path: string, state: CursorTranscriptState): Promise<void> {
+  const { CURSOR_TRANSCRIPT_MARK, writeRecord } = await import("../../runtime/session-records.js");
   await writeRecord(CURSOR_TRANSCRIPT_MARK, path, state);
 }
 
@@ -228,8 +250,8 @@ function lineRecord(line: Buffer, offset: number, skipped: SkippedLine[]): Trans
     skipped.push({ offset, reason: "is no JSON" });
     return undefined;
   }
-  const record = TranscriptRecordSchema.safeParse(parsed);
-  if (record.success) return record.data;
+  const record = parseTranscriptRecord(parsed);
+  if (record !== undefined) return record;
   skipped.push({ offset, reason: "is not a transcript record" });
   return undefined;
 }
@@ -277,6 +299,7 @@ async function nameSkippedLines(input: HookInput, path: string, skipped: readonl
   if (skipped.length === 0) return;
   const bytes = await transcriptStart(path, skipped.reduce((end, { offset }) => Math.max(end, offset), 0));
   const event = typeof input.hook_event_name === "string" ? input.hook_event_name : "unknown";
+  const { recordHookFailure } = await import("../../engine/storage/hook-records/hook-failures.js");
   for (const [where, reason] of placedLines(bytes, skipped)) {
     recordHookFailure({ host: "cursor", event, reason: `${where} of the Cursor transcript ${path} ${reason}: Rerail recorded the lines after it, not this one` });
   }

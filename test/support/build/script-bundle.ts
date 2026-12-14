@@ -9,6 +9,7 @@ const manifestSchema = z.object({ scripts: z.record(z.string(), z.string()) });
 const FLAGS: Readonly<Record<string, (value: string, root: string) => BuildOptions>> = {
   "--bundle": () => ({ bundle: true }),
   "--splitting": () => ({ splitting: true }),
+  "--minify": () => ({ minify: true }),
   "--platform": value => ({ platform: z.enum(["node", "browser", "neutral"]).parse(value) }),
   "--format": value => ({ format: z.enum(["esm", "cjs", "iife"]).parse(value) }),
   "--target": value => ({ target: value }),

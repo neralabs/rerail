@@ -8,7 +8,7 @@ import { removeFolder } from "../support/platform/remove-folder.js";
 
 // Each read of the recorded daemon answers silent, as a busy daemon's engine does; a case reads which read was asked.
 const reads = vi.hoisted(() => ({ command: vi.fn(async () => "silent"), event: vi.fn(async () => "silent") }));
-vi.mock("../../src/runtime/daemon-control.js", async importOriginal => ({
+vi.mock("../../src/runtime/daemon/daemon-read.js", async importOriginal => ({
   ...(await importOriginal<Record<string, unknown>>()),
   recordedDaemonStatus: reads.command,
   recordedDaemonStatusForEvent: reads.event,

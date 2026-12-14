@@ -1,10 +1,8 @@
-import * as z from "zod/v4";
 import {
   answeredFacts, type AdapterDelivery, type AdapterEvent, type AdapterSession, type EventAnswerFacts, type RerailEventLoop,
 } from "../../engine/adapter-contract.js";
 import { steers } from "../../engine/catalog/rule-mode.js";
 import { readHeldFile, type HeldFile, type HeldRead } from "../../harness/pending/held-file.js";
-import { CURSOR_CLOUD_START, writeRecord } from "../../runtime/session-records.js";
 import { pendingPath, persistPending } from "../../harness/hook-adapter.js";
 import { linkedByAnswer, presentedSessionStartNote } from "../../presentation/session-presentation.js";
 import { recordSendsOwnText } from "./cursor-transcript.js";
@@ -35,8 +33,17 @@ function notCapturedPrompt(descriptor: AdapterSession): AdapterEvent {
  * gave it, or null where the start was left for a daemon that was not reading and so had no answer: the hook that
  * carries the note then builds it from its own answer. Once given, the file holds no note.
  */
-const cloudStartSchema = z.object({ owedNote: z.string().nullable().optional() }).strict();
-type CloudStart = z.infer<typeof cloudStartSchema>;
+interface CloudStart {
+  owedNote?: string | null | undefined;
+}
+
+function parseCloudStart(value: unknown): CloudStart | undefined {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
+  const record = value as Record<string, unknown>;
+  for (const key of Object.keys(record)) if (key !== "owedNote") return undefined;
+  if (record.owedNote !== undefined && record.owedNote !== null && typeof record.owedNote !== "string") return undefined;
+  return record.owedNote === undefined ? {} : { owedNote: record.owedNote };
+}
 
 const CLOUD_START_SUFFIX = ".cloud-start";
 
@@ -47,7 +54,7 @@ const CLOUD_START_SUFFIX = ".cloud-start";
 const RECORDED_START: HeldFile<CloudStart> = {
   holds: "the record that this Cursor cloud agent's session start was sent",
   lost: "the start counts as sent, and any note still owed to the agent is not given",
-  decode: value => cloudStartSchema.safeParse(value).data,
+  decode: parseCloudStart,
   replacement: () => ({}),
 };
 
@@ -57,6 +64,7 @@ async function readCloudStart(pending: string, hook: string, read?: HeldRead): P
 }
 
 async function writeCloudStart(pending: string, start: CloudStart): Promise<void> {
+  const { CURSOR_CLOUD_START, writeRecord } = await import("../../runtime/session-records.js");
   await writeRecord(CURSOR_CLOUD_START, `${pending}${CLOUD_START_SUFFIX}`, start);
 }
 

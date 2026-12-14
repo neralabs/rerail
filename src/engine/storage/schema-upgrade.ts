@@ -1,5 +1,5 @@
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
-import { processState, type ProcessSignal } from "../process-liveness.js";
+import { processState, type ProcessSignal } from "../process/process-state.js";
 
 /**
  * The record of a schema upgrade under way: `<database>.upgrading`, beside the file. A writer running schema steps

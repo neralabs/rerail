@@ -7,6 +7,7 @@ import {
   hookRerailStarted,
   runHostHook,
   withDaemonDeadline,
+  withDaemonHttpAgent,
   type HookOptions,
 } from "../../harness/hook-host.js";
 
@@ -33,25 +34,27 @@ export const CODEX_NOT_RUNNING = "Rerail ✕ not running · start it with: rerai
  */
 export async function runCodexHook(input: HookInput, options: HookOptions = {}): Promise<HookOutput> {
   if (!supportsCodexHook(input)) return {};
-  const waiting = withDaemonDeadline(options);
-  const workspace = requiredText(input, "cwd");
-  const event = requiredText(input, "hook_event_name");
-  const startsSession = event === "SessionStart";
-  if (!await hookRerailStarted("codex", workspace, options.databasePath)) {
-    const note = startsSession && NEW_CONVERSATION_SOURCES.has(optionalText(input, "source"))
-      ? (await import("../../harness/off-here.js")).offHereNote("codex", workspace, options.databasePath)
-      : undefined;
-    return note === undefined ? {} : { systemMessage: note };
-  }
-  try {
-    return await runHostHook("codex", workspace, requiredText(input, "session_id"), startsSession, waiting, (runtime, storageRoot) =>
-      handleCodexEvent(input, runtime, storageRoot), event)
-      .catch((error: unknown) => answerAutostartOff(error, startsSession, line => ({ systemMessage: line })));
-  } catch (error) {
-    if (!startsSession || !(error instanceof DaemonUnreachableError)) throw error;
-    process.stderr.write(`rerail hook: ${error.message}\n`);
-    return { systemMessage: CODEX_NOT_RUNNING };
-  }
+  return await withDaemonHttpAgent(async () => {
+    const waiting = withDaemonDeadline(options);
+    const workspace = requiredText(input, "cwd");
+    const event = requiredText(input, "hook_event_name");
+    const startsSession = event === "SessionStart";
+    if (!await hookRerailStarted("codex", workspace, options.databasePath)) {
+      const note = startsSession && NEW_CONVERSATION_SOURCES.has(optionalText(input, "source"))
+        ? (await import("../../harness/off-here.js")).offHereNote("codex", workspace, options.databasePath)
+        : undefined;
+      return note === undefined ? {} : { systemMessage: note };
+    }
+    try {
+      return await runHostHook("codex", workspace, requiredText(input, "session_id"), startsSession, waiting, (runtime, storageRoot) =>
+        handleCodexEvent(input, runtime, storageRoot), event)
+        .catch((error: unknown) => answerAutostartOff(error, startsSession, line => ({ systemMessage: line })));
+    } catch (error) {
+      if (!startsSession || !(error instanceof DaemonUnreachableError)) throw error;
+      process.stderr.write(`rerail hook: ${error.message}\n`);
+      return { systemMessage: CODEX_NOT_RUNNING };
+    }
+  });
 }
 
 await serveHookEntry(import.meta.url, runCodexHook);

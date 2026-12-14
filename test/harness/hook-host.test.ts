@@ -59,11 +59,20 @@ const lookups = vi.hoisted(() => ({
   runningDaemonEngineEndpoint: vi.fn<(deadline?: number) => Promise<unknown>>(),
   autostartDaemon: vi.fn<() => void>(),
 }));
-vi.mock("../../src/runtime/daemon-control.js", async () => {
-  const actual = await vi.importActual<typeof import("../../src/runtime/daemon-control.js")>("../../src/runtime/daemon-control.js");
+vi.mock("../../src/runtime/daemon/daemon-read.js", async () => {
+  const actual = await vi.importActual<typeof import("../../src/runtime/daemon/daemon-read.js")>("../../src/runtime/daemon/daemon-read.js");
   lookups.engineEndpointAt.mockImplementation((socketPath, deadline) => actual.engineEndpointAt(socketPath, deadline));
   lookups.daemonEngineEndpoint.mockImplementation((replace, deadline) => actual.daemonEngineEndpoint(replace, deadline));
   lookups.runningDaemonEngineEndpoint.mockImplementation(deadline => actual.runningDaemonEngineEndpoint(deadline));
+  return {
+    ...actual,
+    engineEndpointAt: lookups.engineEndpointAt,
+    daemonEngineEndpoint: lookups.daemonEngineEndpoint,
+    runningDaemonEngineEndpoint: lookups.runningDaemonEngineEndpoint,
+  };
+});
+vi.mock("../../src/runtime/daemon-control.js", async () => {
+  const actual = await vi.importActual<typeof import("../../src/runtime/daemon-control.js")>("../../src/runtime/daemon-control.js");
   lookups.autostartDaemon.mockImplementation(() => actual.autostartDaemon());
   return {
     ...actual,
@@ -822,7 +831,7 @@ describe("a session's start where RERAIL_AUTOSTART keeps hooks from starting or 
       vi.stubEnv("RERAIL_AUTOSTART", setting);
       const asked: string[] = [];
       const machine = await besideKeptDaemon(kept, setting, asked);
-      const { daemonEngineEndpoint } = await vi.importActual<typeof import("../../src/runtime/daemon-control.js")>("../../src/runtime/daemon-control.js");
+      const { daemonEngineEndpoint } = await vi.importActual<typeof import("../../src/runtime/daemon/daemon-read.js")>("../../src/runtime/daemon/daemon-read.js");
       lookups.daemonEngineEndpoint.mockClear().mockImplementationOnce((replace, deadline) => daemonEngineEndpoint(replace, deadline, machine));
       const { embedder: _testRuntime, ...daemonPath } = hookOptions(root);
       const served = await serveText(parsed => run(parsed, daemonPath), JSON.stringify(input(root)));

@@ -24,7 +24,7 @@ import {
   ingestEngineEvent,
   ingestEngineEventAnswer,
   parseEngineRequest,
-  ReceiptRequestSchema,
+  parseReceiptRequest,
   RECEIPTS_PATH,
   type EngineLink,
   type EngineRequest,
@@ -1351,7 +1351,7 @@ async function answerEvent(incoming: IncomingMessage, response: ServerResponse, 
  * itself, and daemon.log says why too.
  */
 async function answerReceipt(incoming: IncomingMessage, response: ServerResponse, service: EngineAnswers): Promise<void> {
-  const { receipt, configuration } = ReceiptRequestSchema.parse(await requestBody(incoming));
+  const { receipt, configuration } = parseReceiptRequest(await requestBody(incoming));
   try {
     await service.recordReceipt(receipt, configuration);
   } catch (error) {

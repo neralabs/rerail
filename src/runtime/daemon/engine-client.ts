@@ -1,47 +1,29 @@
 import type { Agent as HttpAgent, ClientRequest } from "node:http";
-import * as z from "zod/v4";
 import type { AdapterDelivery, AdapterEvent } from "../../engine/adapter-contract.js";
-import { DAEMON_ACCESS_HEADER, ENGINE_ANSWER_WAIT_MS, type EngineEndpoint } from "../daemon-control.js";
-
-/** Loaded via getBuiltinModule so ESM evaluation of node:http does not cold-load undici in every hook process. */
-const { Agent, request } = process.getBuiltinModule("node:http") as typeof import("node:http");
+import { DAEMON_ACCESS_HEADER, ENGINE_ANSWER_WAIT_MS, type EngineEndpoint } from "./daemon-read.js";
 import {
-  AdapterEventSchema,
   decodeEngineRefusal,
   decodeRerailEventResult,
   EVENT_ANSWER_HEADER,
   EVENT_ANSWER_WITH_UNACCEPTED_NOTE,
   RERAIL_EVENT_MAX_FRAME_BYTES,
-  SteerReceiptSchema,
+  validateEngineRequest,
+  validateReceiptRequest,
+  type EngineRuntimeConfiguration,
   type RerailEventErrorCode,
   type RerailEventSuccessFrame,
   type SteerReceipt,
-} from "../event-protocol.js";
+} from "./event-wire.js";
+
+/** Loaded via getBuiltinModule so ESM evaluation of node:http does not cold-load undici in every hook process. */
+const { Agent, request } = process.getBuiltinModule("node:http") as typeof import("node:http");
 
 /** The path a hook posts its event to (`ingestEngineEvent`). */
 export const EVENTS_PATH = "/events";
 /** The path a hook posts the receipt of a steer its answer carried to (`EngineLink.handReceipt`). */
 export const RECEIPTS_PATH = "/receipts";
 
-export const ConfigurationSchema = z
-  .object({
-    storageRoot: z.string().min(1),
-    modelPath: z.string().min(1),
-    /** Absent selects the engine service's own database. */
-    databasePath: z.string().min(1).optional(),
-    workspaceRoot: z.string().min(1).optional(),
-  })
-  .strict();
-export type EngineRuntimeConfiguration = z.infer<typeof ConfigurationSchema>;
-
-export const RequestSchema = z
-  .object({
-    event: AdapterEventSchema,
-    configuration: ConfigurationSchema.optional(),
-  })
-  .strict();
-
-export const ReceiptRequestSchema = z.object({ receipt: SteerReceiptSchema, configuration: ConfigurationSchema.optional() }).strict();
+export type { EngineRuntimeConfiguration };
 
 /** One event as a hook hands it to the engine service, with the configuration of the runtime that takes it. */
 export interface EngineRequest {
@@ -51,13 +33,19 @@ export interface EngineRequest {
 
 /** `value`, read from a request's body or an untaken event's file, as a request the engine service takes; throws when it is not one. */
 export function parseEngineRequest(value: unknown): EngineRequest {
-  const { event, configuration } = RequestSchema.parse(value);
+  const { event, configuration } = validateEngineRequest(value);
   return { event, configuration };
+}
+
+/** `value`, read from a receipt request's body, as the steer receipt and runtime configuration; throws when it is not one. */
+export function parseReceiptRequest(value: unknown): { receipt: SteerReceipt; configuration: EngineRuntimeConfiguration | undefined } {
+  const { receipt, configuration } = validateReceiptRequest(value);
+  return { receipt, configuration };
 }
 
 /** The body that hands `event` to the engine service: over its socket, or left untaken in the home (`untaken-events.ts`). */
 export function engineRequestBody(event: AdapterEvent, configuration?: EngineRuntimeConfiguration): string {
-  const body = JSON.stringify(RequestSchema.parse({ event, configuration }));
+  const body = JSON.stringify(validateEngineRequest({ event, configuration }));
   if (Buffer.byteLength(body) > RERAIL_EVENT_MAX_FRAME_BYTES) throw new RangeError("Kernel event exceeds frame limit");
   return body;
 }
@@ -194,7 +182,7 @@ async function handEngineReceipt(
   configuration: EngineRuntimeConfiguration | undefined,
   signal?: AbortSignal,
 ): Promise<boolean> {
-  const { sent, answer } = post(RECEIPTS_PATH, JSON.stringify(ReceiptRequestSchema.parse({ receipt, configuration })));
+  const { sent, answer } = post(RECEIPTS_PATH, JSON.stringify(validateReceiptRequest({ receipt, configuration })));
   const drop = (): void => void sent.destroy(new Error("The hook stopped waiting for the Rerail daemon"));
   signal?.addEventListener("abort", drop, { once: true });
   try {

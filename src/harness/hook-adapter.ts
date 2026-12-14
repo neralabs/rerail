@@ -7,7 +7,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import type { Writable } from "node:stream";
 import { isConflictNotice, isSteerRule, type AdapterDelivery, type ConflictNotice, type RerailEventLoop, type RerailHost, type SteerRule } from "../engine/adapter-contract.js";
 import { RULE_MODES, steers } from "../engine/catalog/rule-mode.js";
-import { processState } from "../engine/process-liveness.js";
+import { processState } from "../engine/process/process-state.js";
 import { asLateSteer } from "../engine/code-rule/rerail-steer.js";
 import { heldOnWindows, nameTaken, removeWithRetry } from "../engine/file-replace.js";
 import { powershellLiteral, shellWord } from "../engine/command-line.js";
@@ -16,7 +16,6 @@ import { makeLedgerFolder } from "../engine/storage/ledger-paths.js";
 import { CURRENT_LINK, defaultRerailHome } from "../engine/storage/rerail-home.js";
 import { launcherRecordedNode } from "../engine/node/launcher-node.js";
 import { exitWhenParentGone, type ParentWatch } from "./parent-watch.js";
-import { HELD_STEERS as HELD_STEERS_STORE, writeRecord } from "../runtime/session-records.js";
 import { heldList, pendingHost, readHeldList } from "./pending/held-file.js";
 
 export type HookInput = Record<string, unknown>;
@@ -132,9 +131,10 @@ export async function readPending(path: string, event = "unknown"): Promise<Held
     }));
 }
 
-/** Writes `steers` as the steers held at `path`, in their store's disk form (`HELD_STEERS_STORE`). */
+/** Writes `steers` as the steers held at `path`, in their store's disk form (`HELD_STEERS`). */
 async function writePending(path: string, steers: readonly HeldDelivery[]): Promise<void> {
-  await writeRecord(HELD_STEERS_STORE, path, steers);
+  const { HELD_STEERS: store, writeRecord } = await import("../runtime/session-records.js");
+  await writeRecord(store, path, steers);
 }
 
 /** Adds `deliveries` to the steers held at `path`; `event` is the hook's, which `readPending` names. */

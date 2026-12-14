@@ -14,7 +14,7 @@ import { removeFolder } from "../support/platform/remove-folder.js";
  * Server runtime, rule engine, Drizzle/SQLite, and unused Zod locales must stay out of the startup graph
  * so spawning a hook process does not parse megabytes of unused code.
  */
-const MAX_HOOK_STATIC_BYTES = 850_000;
+const MAX_HOOK_STATIC_BYTES = 150_000;
 
 /** Walks static `import-statement` edges from `entryKey` in an esbuild metafile. */
 function staticOutputKeys(metafile: Metafile, entryKey: string): string[] {
@@ -68,15 +68,22 @@ describe("the hook bundles", () => {
       "src/engine/code-rule/code-rule-enforcer.ts",
       "src/engine/storage/database.ts",
       "node_modules/drizzle-orm/",
+      "node_modules/zod/",
+      "node_modules/semver/",
+      "src/engine/git.ts",
+      "src/engine/git-starter/",
+      "src/runtime/sqlite-repair.ts",
+      "src/engine/storage/windows-acl.ts",
+      "src/engine/storage/hook-records/untaken-events.ts",
+      "src/engine/secret-scrub.ts",
     ]) {
       expect(staticInputs.some(input => input.includes(forbidden)), `static graph should exclude ${forbidden}`).toBe(false);
     }
-    const extraLocales = staticInputs.filter(input => input.includes("node_modules/zod/v4/locales/") && !input.endsWith("/en.js"));
-    expect(extraLocales, "static graph should exclude non-English Zod locales").toEqual([]);
   }, 60_000);
 
-  it("probe and read a loopback daemon without cold-loading undici", async () => {
+  it("probe and read a loopback daemon over one keep-alive connection without cold-loading undici or cold builtins", async () => {
     const root = await mkdtemp(join(tmpdir(), "rerail-no-undici-"));
+    let connections = 0;
     const server = createServer((req, res) => {
       if (req.url === "/healthz") {
         res.setHeader("content-type", "application/json");
@@ -91,6 +98,7 @@ describe("the hook bundles", () => {
       res.statusCode = 404;
       res.end();
     });
+    server.on("connection", () => { connections += 1; });
     try {
       await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
       const address = server.address();
@@ -105,7 +113,7 @@ describe("the hook bundles", () => {
         [
           `import { mkdirSync, writeFileSync } from "node:fs";`,
           `import { join } from "node:path";`,
-          `import { probeDaemon } from ${JSON.stringify(join(process.cwd(), "src/runtime/daemon-control.ts"))};`,
+          `import { probeDaemon, withDaemonHttpAgent } from ${JSON.stringify(join(process.cwd(), "src/runtime/daemon/daemon-read.ts"))};`,
           `import { readRepositoryState } from ${JSON.stringify(join(process.cwd(), "src/presentation/session-presentation.ts"))};`,
           `mkdirSync(${JSON.stringify(home)}, { recursive: true });`,
           `const state = {`,
@@ -115,10 +123,13 @@ describe("the hook bundles", () => {
           `  ui: "bundled", startedAt: Date.now() - 1000, packageRoot: ${JSON.stringify(process.cwd())},`,
           `};`,
           `writeFileSync(join(${JSON.stringify(home)}, "daemon.json"), JSON.stringify(state));`,
-          `const probe = await probeDaemon(state);`,
-          `const repoState = await readRepositoryState(${JSON.stringify(root)}, "claude-code");`,
-          `const undici = (process as unknown as { moduleLoadList: string[] }).moduleLoadList.filter(m => m.includes("undici"));`,
-          `process.stdout.write(JSON.stringify({ probeStatus: probe.status, repoState, undici }));`,
+          `const { repoState, probe } = await withDaemonHttpAgent(async () => ({`,
+          `  repoState: await readRepositoryState(${JSON.stringify(root)}, "claude-code"),`,
+          `  probe: await probeDaemon(state),`,
+          `}));`,
+          `const loaded = (process as unknown as { moduleLoadList: string[] }).moduleLoadList;`,
+          `const forbiddenLoaded = loaded.filter(m => m.includes("undici") || m.endsWith(" https") || m.endsWith(" tls") || m.endsWith(" worker_threads"));`,
+          `process.stdout.write(JSON.stringify({ probeStatus: probe.status, repoState, forbiddenLoaded }));`,
         ].join("\n"),
       );
       await build({
@@ -143,10 +154,11 @@ describe("the hook bundles", () => {
         child.on("close", code => resolve({ code, stdout, stderr }));
       });
       expect(result.code, result.stderr).toBe(0);
-      const parsed = JSON.parse(result.stdout) as { probeStatus: string; repoState: string | null; undici: string[] };
+      const parsed = JSON.parse(result.stdout) as { probeStatus: string; repoState: string | null; forbiddenLoaded: string[] };
       expect(parsed.probeStatus).toBe("ok");
       expect(parsed.repoState).toBe("started");
-      expect(parsed.undici).toEqual([]);
+      expect(parsed.forbiddenLoaded).toEqual([]);
+      expect(connections).toBe(1);
     } finally {
       await new Promise<void>(resolve => server.close(() => resolve()));
       await removeFolder(root);

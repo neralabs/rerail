@@ -4,31 +4,25 @@ import { join } from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { heldOnWindows, replaceFile, sidecarWriter } from "../../file-replace.js";
 import { openNoFollowSync } from "../../no-follow.js";
-import { processState } from "../../process-liveness.js";
+import { processState } from "../../process/process-state.js";
+import {
+  earlierUntaken as earlier,
+  takenMark,
+  UNTAKEN_EVENTS_DIR,
+  UNTAKEN_WATCH_MARK,
+  untakenFolder,
+  untakenFolderId,
+  untakenFor,
+  untakenNames,
+  untakenWaiting,
+  type UntakenName,
+  type UntakenWaiting,
+} from "./untaken-check.js";
 
-/**
- * The Rerail home's untaken events: events whose hook found the home's daemon running but not reading, or found none
- * running and started one (filed under daemon pid 0, which no daemon has, so no hook reads them as a silence). The
- * first hook of such a silence waits its whole bounded wait for the daemon, then leaves its event here; while an event
- * left for that daemon is still untaken, the daemon has not run its event loop since, so a later hook leaves its event
- * behind it at once instead of waiting again. Each event is one file, written whole (`replaceFile`), named
- * `<arrival ms>-<daemon pid>-<hook pid>-<count>-<bytes>.json`: the order hooks met their events, whose silence it was,
- * and its size. The daemon takes the folder in that order whenever its event loop runs (a watch of the folder, its
- * start, and before any event sent to it), so no event sent after a silence is checked before one left during it, but
- * for one whose file the daemon cannot read then: it is checked at the pass that reads it, after those behind it. As it
- * begins to take, it marks the newest event it takes (`TAKEN_MARK`), so a hook counts as untaken only what came after:
- * events the daemon is taking, a file another program keeps it from removing, or one it cannot read, never make a hook
- * skip a daemon that reads. Its state file names the folder it watches (`untakenFolderId`), so a hook skips its wait only for events in
- * that very folder. The home is private to its owner, and a process that can write here can read `daemon.json`'s
- * capability and send events itself, so the folder lets in no one the engine socket keeps out.
- */
-export const UNTAKEN_EVENTS_DIR = "untaken-events";
+export { UNTAKEN_EVENTS_DIR, UNTAKEN_WATCH_MARK, untakenFolderId, untakenFor, untakenWaiting, type UntakenWaiting };
 
 /** In the folder: the name of the newest event the daemon has taken, which hooks count nothing up to. */
 const TAKEN_MARK = "taken";
-
-/** In the folder: the mark a daemon writes as its watch opens on it, which is the folder's id (`untakenFolderId`). */
-export const UNTAKEN_WATCH_MARK = "watched";
 
 /**
  * The most events, and the most bytes of them, the folder holds: a hook that finds it full loses its event, as a hook
@@ -39,32 +33,8 @@ export const UNTAKEN_WATCH_MARK = "watched";
 export const UNTAKEN_MOST_EVENTS = 256;
 export const UNTAKEN_MOST_BYTES = 16 * 1024 * 1024;
 
-const UNTAKEN = /^(\d{13})-(\d+)-(\d+)-(\d+)-(\d+)\.json$/u;
-
 /** How many events this process has left, so two left in one millisecond get two names. */
 let left = 0;
-
-function untakenFolder(home: string): string {
-  return join(home, UNTAKEN_EVENTS_DIR);
-}
-
-/** An untaken event's name, read back: when its hook met it, the daemon it was left for, the hook, its count there. */
-interface UntakenName {
-  name: string;
-  order: readonly number[];
-  bytes: number;
-}
-
-function parsedName(name: string): UntakenName | undefined {
-  const match = UNTAKEN.exec(name);
-  return match === null ? undefined : { name, order: match.slice(1, 5).map(Number), bytes: Number(match[5]) };
-}
-
-/** First by arrival, then by daemon, hook and count: the order the hooks met their events. */
-function earlier(a: Pick<UntakenName, "order">, b: Pick<UntakenName, "order">): number {
-  const differs = a.order.findIndex((value, index) => value !== b.order[index]);
-  return differs === -1 ? 0 : a.order[differs]! - b.order[differs]!;
-}
 
 /** The names in `home`'s untaken folder; none when the folder is missing or cannot be read. */
 function folderNames(home: string): string[] {
@@ -73,27 +43,6 @@ function folderNames(home: string): string[] {
   } catch {
     return [];
   }
-}
-
-/** The untaken events in `home`, oldest first; none when the folder is missing or cannot be read. */
-function untakenNames(home: string): UntakenName[] {
-  return folderNames(home).map(parsedName).filter(name => name !== undefined).sort(earlier);
-}
-
-/** The newest event the daemon has taken from `home`'s folder; undefined when it has taken none there. */
-function takenMark(home: string): UntakenName | undefined {
-  try {
-    return parsedName(readFileSync(join(untakenFolder(home), TAKEN_MARK), "utf8").trim());
-  } catch {
-    return undefined;
-  }
-}
-
-/** The events of `home` no daemon has begun to take: those after the taken mark. */
-function waitingNames(home: string): UntakenName[] {
-  const names = untakenNames(home);
-  const mark = names.length === 0 ? undefined : takenMark(home);
-  return mark === undefined ? names : names.filter(name => earlier(name, mark) > 0);
 }
 
 /**
@@ -130,22 +79,6 @@ export async function leaveUntaken(home: string, daemonPid: number, body: string
   await replaceFile(join(untakenFolder(home), name), body, { mode: 0o600 });
 }
 
-/**
- * The identity of the untaken folder at `home` as it stands, which a daemon names in its state file while it watches
- * that folder: the mark the daemon wrote in it as its watch opened (`UNTAKEN_WATCH_MARK`); undefined when there is no
- * folder, or no daemon marked the one there. A daemon whose watch saw its folder go writes nothing to say so
- * (`watchFolder`), and a folder made again there, by a hook or anyone, holds no mark until a daemon watches it, so no
- * hook takes it for the one that went. Linux gives such a folder the removed one's file id at once, and its birth time
- * within the same clock tick, so neither can tell them apart.
- */
-export function untakenFolderId(home: string): string | undefined {
-  try {
-    return readFileSync(join(untakenFolder(home), UNTAKEN_WATCH_MARK), "utf8") || undefined;
-  } catch {
-    return undefined;
-  }
-}
-
 /** Whether a folder is at `home`'s untaken path, watched or not. */
 function folderThere(home: string): boolean {
   try {
@@ -153,27 +86,6 @@ function folderThere(home: string): boolean {
   } catch {
     return false;
   }
-}
-
-/**
- * Whether `home` holds an event a hook left for the daemon `daemonPid` that no daemon has begun to take, in the folder
- * `folderId` names: the one that daemon watches. A folder removed, moved or made again since is another folder.
- */
-export function untakenFor(home: string, daemonPid: number, folderId: string): boolean {
-  return untakenFolderId(home) === folderId && waitingNames(home).some(entry => entry.order[1] === daemonPid);
-}
-
-/** What waits in `home` for the daemon `daemonPid`: how many events, and when the first of them came (epoch ms). */
-export interface UntakenWaiting {
-  events: number;
-  since: number;
-}
-
-/** The events left in `home` for the daemon `daemonPid` that it has not begun to take; undefined when there are none. */
-export function untakenWaiting(home: string, daemonPid: number): UntakenWaiting | undefined {
-  const waiting = waitingNames(home).filter(entry => entry.order[1] === daemonPid);
-  const first = waiting[0];
-  return first === undefined ? undefined : { events: waiting.length, since: first.order[0]! };
 }
 
 /** One event a hook left: its engine request (`engineRequestBody`), and when its hook met it (epoch ms). */

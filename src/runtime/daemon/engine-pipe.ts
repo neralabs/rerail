@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { readdirSync } from "node:fs";
 import { resolve } from "node:path";
-import { loadNativeBinding, type NativeBinding, type NativeNamedPipeServer } from "../../engine/native/native.js";
+import type { NativeBinding, NativeNamedPipeServer } from "../../engine/native/native.js";
 
 /**
  * What a Rerail engine pipe is on Windows: the name the engine of one Rerail database listens on, the fallback it moves
@@ -109,10 +109,11 @@ export type PipeServerAnswer = PipeServer | "no-pipe" | "not-asked";
 export async function pipeServer(
   path: string,
   timeoutMs: number,
-  binding: () => Pick<NativeBinding, "namedPipeServer"> = loadNativeBinding,
+  binding?: () => Pick<NativeBinding, "namedPipeServer">,
 ): Promise<PipeServerAnswer> {
   try {
-    const native = binding();
+    const load = binding ?? (await import("../../engine/native/native.js")).loadNativeBinding;
+    const native = load();
     if (native.namedPipeServer === undefined) return "not-asked";
     return await native.namedPipeServer(path, timeoutMs) ?? "no-pipe";
   } catch (error) {

@@ -2,9 +2,16 @@ import { createHash } from "node:crypto";
 import { rm } from "node:fs/promises";
 import { stableJsonText } from "../../engine/stable-json.js";
 import { heldList, readHeldList, type HeldRead } from "../../harness/pending/held-file.js";
-import { CURSOR_TOOL_CALLS, CursorToolCallsSchema, writeRecord, type KeptCall } from "../../runtime/session-records.js";
+import type { KeptCall } from "../../runtime/session-records.js";
 import type { HookInput } from "../../harness/hook-adapter.js";
 import { hookName } from "./cursor-transcript.js";
+
+function parseKeptCall(value: unknown): KeptCall | undefined {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
+  const record = value as Record<string, unknown>;
+  if (Object.keys(record).length !== 2 || typeof record.key !== "string" || typeof record.toolUseId !== "string") return undefined;
+  return { key: record.key, toolUseId: record.toolUseId };
+}
 
 /**
  * The session's open tool calls as their `preToolUse` named them, beside its held steers' file (`<pending>.calls`,
@@ -37,7 +44,10 @@ function callKey(input: HookInput): string | undefined {
 /** The session's open calls (`readHeldList`, `read` saying how), for the hook `input`; an entry that is not one is passed over. */
 async function readCalls(pending: string, input: HookInput, read?: HeldRead): Promise<KeptCall[]> {
   const entries = await readHeldList(`${pending}${CALLS_SUFFIX}`, OPEN_CALLS, hookName(input), read);
-  return entries.flatMap(entry => CursorToolCallsSchema.element.safeParse(entry).data ?? []);
+  return entries.flatMap(entry => {
+    const parsed = parseKeptCall(entry);
+    return parsed === undefined ? [] : [parsed];
+  });
 }
 
 /**
@@ -80,11 +90,17 @@ export async function recordToolCall(input: HookInput, pending: string): Promise
   const calls = await readCalls(pending, input);
   if (step.opens) {
     const key = callKey(input);
-    if (key !== undefined) await writeRecord(CURSOR_TOOL_CALLS, file, [...calls, { key, toolUseId: step.toolUseId }].slice(-KEPT_CALLS));
+    if (key !== undefined) {
+      const { CURSOR_TOOL_CALLS, writeRecord } = await import("../../runtime/session-records.js");
+      await writeRecord(CURSOR_TOOL_CALLS, file, [...calls, { key, toolUseId: step.toolUseId }].slice(-KEPT_CALLS));
+    }
     return;
   }
   const open = calls.filter(call => call.toolUseId !== step.toolUseId);
-  if (open.length !== calls.length) await writeRecord(CURSOR_TOOL_CALLS, file, open);
+  if (open.length !== calls.length) {
+    const { CURSOR_TOOL_CALLS, writeRecord } = await import("../../runtime/session-records.js");
+    await writeRecord(CURSOR_TOOL_CALLS, file, open);
+  }
 }
 
 /** The call a hook opens (`preToolUse`) or ends (`postToolUse`, `postToolUseFailure`), by its id; none for any other. */
