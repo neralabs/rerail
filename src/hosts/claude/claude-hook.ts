@@ -4,8 +4,7 @@ import { claudeWorkspace } from "./claude-event-adapter.js";
 import { handleClaudeEvent, supportsClaudeHook } from "./claude-hook-adapter.js";
 import { endsOnceWritten, serveHook, serveHookEntry, type HookInput, type HookOutput } from "../../harness/hook-adapter.js";
 import { recordHookFailure, thrownReason } from "../../engine/storage/hook-records/hook-failures.js";
-import { offHereNote } from "../../harness/off-here.js";
-import { answerAutostartOff, hookRerailStarted, runHostHook, withDaemonDeadline, type HookOptions } from "../../harness/hook-host.js";
+import { answerAutostartOff, hookOffHereOutput, hookRerailStarted, runHostHook, withDaemonDeadline, type HookOptions } from "../../harness/hook-host.js";
 
 export { claudeHookOutput, handleClaudeEvent } from "./claude-hook-adapter.js";
 export { serveHook };
@@ -63,10 +62,8 @@ export async function runClaudeHook(input: HookInput, options: HookOptions = {})
   const event = requiredText(input, "hook_event_name");
   const startsSession = event === "SessionStart";
   if (!await hookRerailStarted("claude-code", workspace, options.databasePath)) {
-    const note = startsSession && NEW_CONVERSATION_SOURCES.has(optionalText(input, "source"))
-      ? offHereNote("claude-code", workspace, options.databasePath)
-      : undefined;
-    return note === undefined ? {} : { systemMessage: note };
+    return await hookOffHereOutput("claude-code", workspace, options.databasePath,
+      () => startsSession && NEW_CONVERSATION_SOURCES.has(optionalText(input, "source")));
   }
   const handed = { left: false };
   const handsOver = event === "SessionEnd" && options.embedder === undefined;
