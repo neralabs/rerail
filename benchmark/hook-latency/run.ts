@@ -118,6 +118,7 @@ interface FixedControlSpec {
   sessionId: string;
   file: string;
   line: number;
+  fixedPostHookIndex: number;
 }
 
 interface LocalAuditRow {
@@ -728,12 +729,19 @@ async function performWriteTool(
     const toolName = isNew ? "Write" : "Edit";
     const toolInput = isNew
       ? { file_path: absFile, content }
-      : {
-          file_path: absFile,
-          old_string: previousText.trimEnd().split("\n").at(-1)!,
-          new_string: `${previousText.trimEnd().split("\n").at(-1)!}\n${content.slice(previousText.length).trimEnd()}`,
-          replace_all: false,
-        };
+      : content.startsWith(previousText)
+        ? {
+            file_path: absFile,
+            old_string: previousText.trimEnd().split("\n").at(-1)!,
+            new_string: `${previousText.trimEnd().split("\n").at(-1)!}\n${content.slice(previousText.length).trimEnd()}`,
+            replace_all: false,
+          }
+        : {
+            file_path: absFile,
+            old_string: previousText,
+            new_string: content,
+            replace_all: false,
+          };
     await runHook(host, worktree, env, {
       session_id: sessionId,
       transcript_path: transcriptPath,
@@ -1295,15 +1303,15 @@ async function runScenario(
         if (remainingMs > 0) await delay(remainingMs);
       }
 
-      // On session 0 in seeded-breaks mode, exercise one fixed-before-delivery control if turns >= 2.
+      // On session 0 in seeded-breaks mode, exercise a real broken write immediately followed by a fixing write:
+      // once the fixing PostToolUse runs, no hook from that point onward may falsely steer the fixed line.
       if (options.mode === "seeded-breaks" && s === 0) {
         const controlFile = `app/s0_fixed_control.py`;
         const broken = brokenModuleText(0, 99, "FIXED");
         const fixed = cleanModuleText(0, 99);
-        const absControl = join(worktree, controlFile);
-        writeFileSync(absControl, broken, "utf8");
+        await performWriteTool(host, sessionId, worktree, hookEnv, transcriptPath, controlFile, broken, undefined, `t-0-broken`, hooks);
         await performWriteTool(host, sessionId, worktree, hookEnv, transcriptPath, controlFile, fixed, broken, `t-0-fixed`, hooks);
-        fixedControls.push({ sessionIndex: 0, sessionId, file: controlFile, line: 4 });
+        fixedControls.push({ sessionIndex: 0, sessionId, file: controlFile, line: 4, fixedPostHookIndex: hooks.length - 1 });
       }
     }));
 
@@ -1396,8 +1404,10 @@ async function runScenario(
       const firstDelivery = matchingHooks[0];
       let skippedEligibleEvents = 0;
       let steeredAtFirstEvent = false;
-      if (steered && firstDelivery !== undefined && firstEligibleHook !== undefined) {
-        if (firstDelivery.index <= firstEligibleHook.index) {
+      if (steered && firstDelivery !== undefined) {
+        if (firstEligibleHook === undefined) {
+          steeredAtFirstEvent = checkFinishedAt !== null && firstDelivery.endMs >= checkFinishedAt;
+        } else if (firstDelivery.index <= firstEligibleHook.index) {
           steeredAtFirstEvent = true;
         } else {
           skippedEligibleEvents = hooks.filter(
@@ -1429,7 +1439,7 @@ async function runScenario(
     let fixedControlFalseSteers = 0;
     for (const control of fixedControls) {
       const hooks = sessionHooks.get(control.sessionId) ?? [];
-      if (hooks.some(h => contextMentionsBreak(h.additionalContext, control.file, control.line))) {
+      if (hooks.some(h => h.index >= control.fixedPostHookIndex && contextMentionsBreak(h.additionalContext, control.file, control.line))) {
         fixedControlFalseSteers += 1;
       }
     }
