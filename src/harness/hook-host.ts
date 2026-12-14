@@ -50,7 +50,7 @@ export { withDaemonHttpAgent };
  */
 async function recordReceipt(link: EngineLink, configuration: EngineRuntimeConfiguration, databasePath: string, receipt: SteerReceipt): Promise<void> {
   const { tryWriteSteerReceiptDirect } = await import("../runtime/daemon/steer-receipt-fast.js");
-  if (tryWriteSteerReceiptDirect(databasePath, receipt) === "written") return;
+  if (await tryWriteSteerReceiptDirect(databasePath, receipt) === "written") return;
   const [{ steerReceiptWrite }, { openRecordWriter }] = await Promise.all([
     import("../runtime/session-store.js"),
     import("../engine/storage/record-writes.js"),
@@ -82,7 +82,7 @@ async function recordReceipt(link: EngineLink, configuration: EngineRuntimeConfi
  */
 async function recordOwnReceipt(databasePath: string, receipt: SteerReceipt): Promise<void> {
   const { tryWriteSteerReceiptDirect } = await import("../runtime/daemon/steer-receipt-fast.js");
-  if (tryWriteSteerReceiptDirect(databasePath, receipt) === "written") return;
+  if (await tryWriteSteerReceiptDirect(databasePath, receipt) === "written") return;
   const [{ steerReceiptWrite }, { openRecordWriter }] = await Promise.all([
     import("../runtime/session-store.js"),
     import("../engine/storage/record-writes.js"),

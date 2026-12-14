@@ -33,7 +33,7 @@ export {
 export { engineRequestBody, type EngineService, ingestEngineEvent, parseEngineRequest, startEngineService } from "./engine-service.js";
 export { ENGINE_CHALLENGE_HEADER, ENGINE_PROOF_PATH, engineProof } from "./daemon/engine-proof.js";
 export { WAITED_START_FAILED_FILE } from "./daemon/daemon-waits.js";
-export { FAST_RECEIPT_SCHEMA_VERSION } from "./daemon/steer-receipt-fast.js";
+export { FAST_RECEIPT_SCHEMA_VERSION, tryWriteSteerReceiptDirect } from "./daemon/steer-receipt-fast.js";
 export {
   AdapterEventSchema,
   decodeRerailEventFrame,

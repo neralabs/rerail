@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { join } from "node:path";
@@ -7,7 +8,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AdapterDelivery } from "../../src/engine/index.js";
 import { emitHookOutput } from "../../src/harness/hook-adapter.js";
 import { runClaudeHook } from "../../src/hosts/claude/index.js";
-import { encodeRerailEventResult, FAST_RECEIPT_SCHEMA_VERSION, SqliteSessionReader, SqliteSessionStore } from "../../src/runtime/index.js";
+import { encodeRerailEventResult, FAST_RECEIPT_SCHEMA_VERSION, SqliteSessionReader, SqliteSessionStore, tryWriteSteerReceiptDirect } from "../../src/runtime/index.js";
 import { RERAIL_SCHEMA_VERSION } from "../../src/index.js";
 import { hookOptions, sessionDatabaseQuery, temporaryDirectories } from "../support/hook-events.js";
 import { recordAsDaemon } from "../support/platform/engine-endpoint.js";
@@ -223,6 +224,13 @@ describe("a steered hook's receipt", () => {
   it("records a steer receipt for an existing session directly in SQLite without re-resolving checkouts or loading Drizzle", { timeout: 20_000 }, async () => {
     expect(FAST_RECEIPT_SCHEMA_VERSION).toBe(RERAIL_SCHEMA_VERSION);
     const root = await temporaryDirectory();
+    const missingDb = join(root, "does-not-exist.sqlite");
+    expect(await tryWriteSteerReceiptDirect(missingDb, {
+      session: { host: "claude-code", sessionId: "session-1", cwd: root },
+      receiptId: "r-missing",
+      ruleIds: ["rule:a"],
+    })).toBe("fallback");
+    expect(existsSync(missingDb)).toBe(false);
     const daemon = await fakeDaemon(root, "take");
     const dbPath = join(root, "rerail.sqlite");
     const store = new SqliteSessionStore(dbPath);
@@ -237,7 +245,11 @@ describe("a steered hook's receipt", () => {
       await emitHookOutput(output, sink());
       const sqls = prepareSpy.mock.calls.map(call => String(call[0]));
       expect(sqls.filter(sql => sql.includes("checkouts") || sql.includes("repositories") || sql.includes("sqlite_master"))).toEqual([]);
-      expect(sqls.length).toBeLessThanOrEqual(2);
+      if (Number(process.versions.node.split(".")[0]) >= 24) {
+        expect(sqls).toEqual([]);
+      } else {
+        expect(sqls.length).toBeLessThanOrEqual(2);
+      }
     } finally {
       prepareSpy.mockRestore();
     }
