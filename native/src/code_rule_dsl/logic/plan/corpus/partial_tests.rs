@@ -76,6 +76,31 @@ fn an_edited_rule_body_reads_partial_hits_as_a_full_run_would() {
     let _ = std::fs::remove_dir_all(&fresh);
 }
 
+/// The caller changes visibly. A second writer edits the definition without changing size or write time.
+/// Only the two edits together produce a call of a defined function.
+#[test]
+fn a_corpus_run_sees_a_same_size_edit_that_restores_mtime() {
+    let dir = tempfile::tempdir().unwrap();
+    let (a, b) = (dir.path().join("a.py"), dir.path().join("b.py"));
+    std::fs::write(&a, "pass\n").unwrap();
+    std::fs::write(&b, "def old(): pass\n").unwrap();
+    let restore = || std::fs::File::options().write(true).open(&b).unwrap().set_modified(std::time::UNIX_EPOCH).unwrap();
+    restore();
+    let program = program("try_statement");
+    assert!(run(dir.path(), &program, OUTPUTS).1[0].is_empty());
+    let edited = [("a.py", "new()\n"), ("b.py", "def new(): pass\n")];
+    for (path, text) in edited {
+        std::fs::write(dir.path().join(path), text).unwrap();
+    }
+    restore();
+    let (_, actual) = run(dir.path(), &program, OUTPUTS);
+    let fresh = corpus("restored", "fresh", &edited);
+    let (_, expected) = run(&fresh, &program, OUTPUTS);
+    let _ = std::fs::remove_dir_all(fresh);
+    assert_eq!(expected[0].len(), 1);
+    assert_eq!(actual, expected);
+}
+
 /// Q20: an edit of one file reads the others for their outputs alone (decision 0117 step 1), their export and
 /// base rows the kept inputs'. Each such hit decodes none of those rows: since memo entries are images (decision
 /// 0240 §4) a hit was decoded whole, and its rows were then taken for the changed files' and hashed again.
