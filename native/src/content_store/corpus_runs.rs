@@ -217,6 +217,13 @@ impl<'m> Protection<'m> {
     }
 }
 
+/// A row of `corpus_stats` as `corpus_stats` selects it: the path, the stat, when it was recorded, and the source.
+fn stat_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<(String, FileStat, i64, SourceId)> {
+    let n = (1..=7).map(|i| r.get::<_, i64>(i)).collect::<rusqlite::Result<Vec<i64>>>()?;
+    let stat = FileStat { dev: n[0], ino: n[1], size: n[2], mtime_ns: n[3], ctime_ns: n[4] };
+    Ok((r.get(0)?, stat, n[5], SourceId(n[6])))
+}
+
 /// A root's stat index as loaded: by path, the stat recorded and its source, for entries a run may trust.
 #[derive(Debug, Default)]
 pub struct StatIndex {
@@ -251,10 +258,7 @@ impl ContentStore {
              JOIN corpus_roots r ON r.root_id=st.root_id JOIN source_objects s ON s.source_id=st.source_id \
              WHERE r.path=?1",
         )?;
-        let rows = statement.query_map(params![root], |r| {
-            let stat = FileStat { dev: r.get(1)?, ino: r.get(2)?, size: r.get(3)?, mtime_ns: r.get(4)?, ctime_ns: r.get(5)? };
-            Ok((r.get::<_, String>(0)?, stat, r.get::<_, i64>(6)?, SourceId(r.get(7)?)))
-        })?;
+        let rows = statement.query_map(params![root], stat_row)?;
         let mut entries = HashMap::new();
         for row in rows {
             let (path, stat, recorded, id) = row?;
