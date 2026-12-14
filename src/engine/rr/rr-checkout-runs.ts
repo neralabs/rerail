@@ -114,24 +114,24 @@ export class CheckoutRerailRuns {
 
   /**
    * The checkout's rules have loaded: the checkout's session makes its first run of them now, in the background, and
-   * then a check with nothing changed that measures what a check costs, so the first edit's check finds it warm and is
-   * waited for where it is quick (`CheckoutRrSession.quickWithin`). Where the pool's turn is free (`turnFree`: no run
-   * holds it or waits for it), resolves once both have ended, or after `OPEN_WAIT_MS`, whichever comes first; else at
-   * once, as that run waits behind the others (decision 0792). The runs go on either way. A session whose edits no
-   * boundary waits for opens none.
+   * then a check with nothing changed that measures what a check costs, so later checks find it warm and are waited
+   * for where quick (`CheckoutRrSession.quickWithin`). When `waitMs > 0` and the pool's turn is free (`turnFree`),
+   * resolves once both have ended or after `waitMs`, whichever comes first; when `waitMs <= 0` or another run holds
+   * the turn, starts the warmups in the background and resolves at once. A session whose edits no boundary waits for
+   * opens none.
    */
-  async open(): Promise<void> {
+  async open(waitMs: number = OPEN_WAIT_MS): Promise<void> {
     // Read before the first run is asked for, which then takes the turn itself.
     const crossStartsNow = this.#session.turnFree;
     const localStartsNow = this.#localPool.hasCapacity;
     const warmed = this.#warm();
-    if (warmed === undefined) return;
+    if (warmed === undefined || waitMs <= 0) return;
     const waited: Promise<void>[] = [];
     if (crossStartsNow && warmed.cross !== undefined) waited.push(warmed.cross);
     if (localStartsNow && warmed.local !== undefined) waited.push(warmed.local);
     if (waited.length === 0) return;
     const { promise: timeout, resolve } = Promise.withResolvers<void>();
-    const timer = setTimeout(resolve, OPEN_WAIT_MS);
+    const timer = setTimeout(resolve, waitMs);
     timer.unref();
     await Promise.race([Promise.all(waited), timeout]);
     clearTimeout(timer);
