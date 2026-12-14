@@ -425,4 +425,37 @@ describe("Stop waits only for deliverable checks under one end-to-end budget", (
       { host: "omp", options: undefined },
     ]);
   });
+
+  it("delivers an in-flight deferred turn-end finding on the session's next event even when that event arrives immediately after Stop", async () => {
+    const h = await createStopHarness("codex");
+    const realSetTimeout = globalThis.setTimeout;
+    try {
+      // Write a file outside an edit tool so the turn-end walk discovers and checks it asynchronously.
+      await h.runtime.ingest({ kind: "user-prompt", eventId: "p0", sessionId: h.session.sessionId, session: h.session, text: "start" });
+      await writeFile(join(h.work, "a.ts"), "export const bad = 1;\n");
+
+      const stopDeliveries = await h.runtime.ingest({
+        kind: "turn-end",
+        eventId: `${h.session.sessionId}:turn:t0`,
+        sessionId: h.session.sessionId,
+        session: h.session,
+        text: "Done.",
+      });
+      // Codex Stop returns immediately without waiting for the walk or edit check.
+      expect(stopDeliveries).toEqual([]);
+
+      // Next event arrives immediately while the turn-end edit check is still in flight.
+      const nextPromise = h.nextEvent("next-prompt", "user-prompt");
+      // Finish the in-flight check shortly after the next event starts.
+      realSetTimeout(() => h.check.resolve(), 25);
+
+      const next = await nextPromise;
+      expect(next).toHaveLength(1);
+      expect(next[0]!.content).toContain("Do not write bad");
+    } finally {
+      h.check.resolve();
+      h.logBatch.resolve();
+      await h.runtime.dispose();
+    }
+  });
 });

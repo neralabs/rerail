@@ -2582,6 +2582,8 @@ export class CodeRuleBridge {
   readonly #pending = new Map<string, PendingEdit>();
   /** Edit tool calls currently awaiting `#enqueue` in `begin()` before landing in `#pending`. */
   readonly #enteringEdit = new Set<string>();
+  /** Background turn-end walk left running by a budgeted `checkpoint("turn")`, cleared once drained. */
+  #pendingTurnWalk: Promise<void> | undefined;
   /** Finished edits kept rewindable by their tool call, from `finish` until `release`. */
   readonly #rewindable = new Map<string, RewindableEdit>();
   /** The files a rollback is writing (`#rollBack`): Rerail's own writes, which no walk takes as a change. */
@@ -3933,13 +3935,24 @@ export class CodeRuleBridge {
       void this.#queue.then(() => this.#auditor.turnEnded?.());
     } else {
       // Keep the ordered post-walk steps attached to the background walk so deferred checks still run once it drains.
-      void walks
+      const deferred = walks
         .then(() => this.#noteIgnoreRules([]), () => undefined)
         .then(() => this.#queue)
-        .then(() => this.#auditor.turnEnded?.(), () => undefined);
+        .then(() => {
+          this.#auditor.turnEnded?.();
+        }, () => undefined);
+      this.#pendingTurnWalk = deferred;
+      void deferred.finally(() => {
+        if (this.#pendingTurnWalk === deferred) this.#pendingTurnWalk = undefined;
+      });
     }
     this.#assertDiscovery(discovery);
     return this.#discoveryResponse(discovery, checkpoint);
+  }
+
+  /** The background turn-end walk left running by an earlier budgeted `checkpoint("turn")`, if still in flight. */
+  pendingTurnWalk(): Promise<void> | undefined {
+    return this.#pendingTurnWalk;
   }
 
   /**
