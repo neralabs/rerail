@@ -163,10 +163,24 @@ describe("a session's .rerail runs after its edits", () => {
     expect(finished[0]!.violations?.map(violation => violation.span?.startLine)).toEqual([1, 2]);
   });
 
+  it("records a run killed past its deadline as a coverage gap of each rule it carried, which fails no audit, saying how to raise the deadline, and runs it no more", async () => {
+    const assert = rule("rr-sample-assert", [{ folder: "", mode: "steer" }]);
+    const { runs, finished, steers, write, edits } = session([assert]);
+    write(1, written("a.py"));
+    await vi.waitFor(() => expect(runs).toHaveLength(1));
+    runs[0]!.end({ status: "killed", reason: "deadline", wallMs: 30_000, peakRssBytes: 1, budgets: BUDGETS });
+    await vi.waitFor(() => expect(finished).toHaveLength(1));
+    expect(finished[0]).toMatchObject({ status: "completed", violations: [], failures: [{ ruleId: "rr-sample-assert", code: "budget-exceeded", clauseId: "run", stage: "evaluate" }] });
+    expect(finished[0]!.failures?.[0]?.message).toContain("RERAIL_RR_DEADLINE_MS");
+    edits.turnEnded();
+    await new Promise(resolve => setImmediate(resolve));
+    expect(runs).toHaveLength(1);
+    expect(steers).toEqual([]);
+  });
+
   it.each([
     { status: "waited" },
     { status: "failed", message: "worker stopped" },
-    { status: "killed", reason: "deadline", wallMs: 30_000, peakRssBytes: 1, budgets: BUDGETS },
   ] as const)("checks a gathered edit again without another write after the run $status", async outcome => {
     vi.useFakeTimers();
     const assert = rule("rr-sample-assert", [{ folder: "", mode: "steer" }]);
@@ -180,10 +194,9 @@ describe("a session's .rerail runs after its edits", () => {
       else runs[0]!.end(outcome);
       held.resolve();
       await vi.advanceTimersByTimeAsync(1);
-      const code = outcome.status === "failed" ? "adapter-error" : "budget-exceeded";
-      const stage = outcome.status === "failed" ? "scan" : "evaluate";
-      expect.soft(finished).toMatchObject([{ status: "failed", violations: [], failures: [{ ruleId: "rr-sample-assert", code, clauseId: "run", stage }] }]);
-      if (outcome.status === "killed") expect(finished[0]!.failures?.[0]?.message).toContain("RERAIL_RR_DEADLINE_MS");
+      const failed = outcome.status === "failed";
+      const failure = { ruleId: "rr-sample-assert", code: failed ? "adapter-error" : "budget-exceeded", clauseId: "run", stage: failed ? "scan" : "evaluate" };
+      expect.soft(finished).toMatchObject([{ status: failed ? "failed" : "completed", violations: [], failures: [failure] }]);
       expect(steers).toEqual([]);
       expect(runs).toHaveLength(outcome.status === "waited" ? 1 : 2);
       runs.at(-1)!.end(completed([finding("rr-sample-assert", "a.py", 0, 0, 5)]));

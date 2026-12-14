@@ -159,7 +159,7 @@ describe("RerailLocalChecks", () => {
     let settled = false;
     const first = checks.check([edit("a.py")], 1, "ai-output", "steer").then(() => { settled = true; });
     await vi.advanceTimersByTimeAsync(1_000);
-    expect(results).toMatchObject([{ status: "failed", failures: [{ code: "budget-exceeded" }] }]);
+    expect(results).toMatchObject([{ status: "completed", failures: [{ code: "budget-exceeded" }] }]);
     expect(settled).toBe(true);
     const later = checks.check([edit("b.py")], 2, "ai-output", "steer");
     release();
@@ -167,21 +167,26 @@ describe("RerailLocalChecks", () => {
     await checks.turnEnded();
     await checks.turnEnded();
     expect(steers.map(s => [s?.revision, s?.scope, s?.ruleIds])).toEqual([[1, ["a.py"], ["no-assert"]], [2, ["b.py"], ["no-assert"]]]);
-    expect(results.map(r => r.status)).toEqual(["failed", "completed", "completed"]);
+    expect(results.map(r => r.status)).toEqual(["completed", "completed", "completed"]);
   });
 
   it.each([
-    { status: "failed", message: "worker stopped" },
-    { status: "killed", reason: "deadline", wallMs: 1_000, peakRssBytes: 1, budgets: { deadlineMs: 1_000, threads: 1, memoryBytes: 1024, store: false } },
-  ] as const)("steers without another write after a $status worker", async outcome => {
-    const { checks, edit, busy, release, worker, results, steers } = busyChecks();
+    { outcome: { status: "failed", message: "worker stopped" }, statuses: ["failed", "completed"], retries: 1, steered: [[1, ["a.py"]]] },
+    {
+      outcome: { status: "killed", reason: "deadline", wallMs: 1_000, peakRssBytes: 1, budgets: { deadlineMs: 1_000, threads: 1, memoryBytes: 1024, store: false } },
+      statuses: ["completed"], retries: 0, steered: [],
+    },
+  ] as const)("after a $outcome.status worker, checks again without another write only what did not pass a budget", async ({ outcome, statuses, retries, steered }) => {
+    const { checks, edit, busy, release, worker, results, steers, runs } = busyChecks();
     release();
     await busy;
     vi.spyOn(worker, "run").mockResolvedValueOnce(outcome);
     await checks.check([edit("a.py")], 1, "ai-output", "steer");
     await vi.advanceTimersByTimeAsync(0);
-    expect(results.map(r => r.status)).toEqual(["failed", "completed"]);
-    expect(steers.map(s => [s?.revision, s?.scope])).toEqual([[1, ["a.py"]]]);
+    await checks.turnEnded();
+    expect(results.map(r => r.status)).toEqual(statuses);
+    expect(runs).toHaveLength(retries);
+    expect(steers.map(s => [s?.revision, s?.scope])).toEqual(steered);
   });
 
   it("cancels an expired edit on close without ending its audit twice", async () => {
@@ -193,7 +198,7 @@ describe("RerailLocalChecks", () => {
     release();
     await Promise.all([busy, checked]);
     expect(runs).toEqual([]);
-    expect(results.map(r => r.status)).toEqual(["failed"]);
+    expect(results.map(r => r.status)).toEqual(["completed"]);
   });
 
   it("records a worker start failure at the expired edit's turn without spinning", async () => {
@@ -208,12 +213,12 @@ describe("RerailLocalChecks", () => {
     await Promise.all([busy, checked]);
     await vi.advanceTimersByTimeAsync(0);
     expect(results).toMatchObject([
-      { status: "failed", failures: [{ code: "budget-exceeded" }] },
-      { status: "failed", failures: [{ code: "adapter-error", message: "The .rerail run failed: the file-local .rerail worker could not start: cannot start" }] },
+      { status: "completed", failures: [{ code: "budget-exceeded" }] },
+      { status: "failed", failures: [{ code: "adapter-error" }] },
     ]);
     checks.turnEnded();
     await vi.advanceTimersByTimeAsync(0);
-    expect(results.map(result => result.status)).toEqual(["failed", "failed", "completed"]);
+    expect(results.map(result => result.status)).toEqual(["completed", "failed", "completed"]);
   });
 
   it("checks the newest write in the expired edit's turn without losing earlier lines or another owner's check", async () => {

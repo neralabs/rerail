@@ -13,7 +13,7 @@
  */
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { type AuditFailure, type AuditMode, type AuditOwner, type AuditRecorder, type AuditResult, type AuditScope } from "../audit/audit.js";
+import { type AuditFailure, type AuditMode, type AuditOwner, type AuditRecorder, type AuditResult, type AuditScope, isCoverageGap } from "../audit/audit.js";
 import type { CodeRuleEdit, CodeRuleViolation } from "../code-rule/code-rule.js";
 import type { RerailRuleEntry } from "../code-rule/code-rule-dsl-catalog.js";
 import { editViolations, reportsWholeFile, type ReportBase } from "../code-rule/edit-findings/generated-lines.js";
@@ -158,13 +158,19 @@ export class OwedEdits {
     for (const file of files) this.#bases.delete(file.edit.path);
   }
 
-  failure(files: readonly Gathered[], failures: AuditFailure[]): AuditResult {
-    return { status: this.current(files).length === 0 ? "superseded" : "failed", violations: [], failures };
+  /**
+   * How a check that gave no findings ends: `superseded` once a newer write owns every file, else `completed` when each
+   * failure is a coverage gap (a wait or a budget kill, decision 0781 section 5), else `failed`.
+   */
+  unrun(files: readonly Gathered[], failures: AuditFailure[]): AuditResult {
+    const status = this.current(files).length === 0 ? "superseded" : failures.every(isCoverageGap) ? "completed" : "failed";
+    return { status, violations: [], failures };
   }
 
   /** A fresh worker can recover a failed check. If it fails too, wait for turn end rather than starting
-   * workers in a loop. A queue wait consumed no worker. Neither retry extends the first attempt's promise. */
-  missed(files: readonly Gathered[], reason: "waited" | "failed" | "killed", run: Retry): void {
+   * workers in a loop. A queue wait consumed no worker. Neither retry extends the first attempt's promise.
+   * A budget kill never comes here: the same run at the same budget ends the same way (decisions 0781, 0796). */
+  missed(files: readonly Gathered[], reason: "waited" | "failed", run: Retry): void {
     const ready: Gathered[] = [];
     for (const file of this.current(files)) {
       if ((reason !== "waited" && this.#recovering.has(file)) || !asWritten(this.#root, file)) {
@@ -275,7 +281,7 @@ export class RerailEditRuns implements RrRunOwner {
     this.#gathered.clear();
     const taken = this.#takenBy(files);
     if (this.#closed || taken.length === 0) return;
-    this.#finish({ auditId: this.#startAudit(files, taken) }, this.owed.failure(files, rrStoppedFailures(waited, taken)));
+    this.#finish({ auditId: this.#startAudit(files, taken) }, this.owed.unrun(files, rrStoppedFailures(waited, taken)));
     this.owed.missed(files, waited.status, this.#retry);
   }
 
@@ -348,8 +354,8 @@ export class RerailEditRuns implements RrRunOwner {
     if (outcome.status === "completed") return this.#report(flight, outcome);
     if (checkoutRemoved(this.#host.workspaceRoot)) return this.#finish(flight, removedCheckoutResult(this.#host.workspaceRoot));
     const failures = [...flight.changed, ...rrStoppedFailures(outcome, flight.rules)];
-    this.#finish(flight, this.owed.failure(flight.files, failures));
-    this.owed.missed(flight.files, outcome.status, this.#retry);
+    this.#finish(flight, this.owed.unrun(flight.files, failures));
+    if (outcome.status !== "killed") this.owed.missed(flight.files, outcome.status, this.#retry);
   }
 
   #report(flight: Flight, outcome: Extract<RrRunOutcome, { status: "completed" }>): void {

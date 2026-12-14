@@ -1,1 +1,1 @@
-When a `.rerail` edit check misses its turn, a worker fails or a file-local worker hits its budget, Rerail marks the attempt as failed and retries without another write. The retry does not hold up the end of the turn.
+A `.rerail` edit check that missed its turn, or whose worker failed, is now checked again without another write of the file, and its findings steer the agent. A check stopped at a budget is still not tried again, and ending the turn does not wait for the retry.

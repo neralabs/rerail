@@ -9,7 +9,7 @@ import type { RerailRuleEntry } from "../../../src/engine/code-rule/code-rule-ds
 import { CheckoutRrSession, type ResidentRrSession } from "../../../src/engine/rr/rr-checkout-session.js";
 import { RerailEditChecks } from "../../../src/engine/rr/rr-edit-checks.js";
 import { clearBudgetStops, forgetBudgetStops, repositoryOf } from "../../../src/engine/rr/rr-over-budget.js";
-import type { Gathered } from "../../../src/engine/rr/rr-edit-runs.js";
+import { type Gathered, OwedEdits } from "../../../src/engine/rr/rr-edit-runs.js";
 import { RrRunSlots } from "../../../src/engine/rr/rr-run-slots.js";
 import type { RrBudgets, RrFinding, RrRunOutcome } from "../../../src/engine/rr/rr-runner.js";
 import { removeFolder } from "../../support/platform/remove-folder.js";
@@ -120,7 +120,7 @@ function checks(rules: RerailRuleEntry[], scope: AuditScope = "touched-files", a
     nestedCheckouts: () => [],
     session,
     fallBack: files => void handedOver.push(...files),
-  });
+  }, new OwedEdits(at));
   const check = (revision: number, ...edited: CodeRuleEdit[]) => edits.check(edited, revision, scope, "steer");
   // Undefined: the next child the session starts is a fresh one (the fake hands out one resident throughout).
   const lose = (why: string | undefined) => {
@@ -359,7 +359,10 @@ describe("a session's edits checked by its .rerail rules in the checkout's sessi
     expect(fake.finished[2]).toMatchObject({ status: "completed", failures: [] });
   });
 
-  it("steers after the cross-file wait expires without another write, keeping the original lines", async () => {
+  it.each([
+    { newer: false, lines: [1], revisions: [1] },
+    { newer: true, lines: [1, 2], revisions: [2] },
+  ])("steers the oldest unreported lines after the cross-file wait expires, with no other write or a newer one ($newer)", async ({ newer, lines, revisions }) => {
     const assert = rule("assert");
     const slots = new RrRunSlots();
     const fake = checks([assert], "ai-output", root, slots);
@@ -375,17 +378,22 @@ describe("a session's edits checked by its .rerail rules in the checkout's sessi
       await vi.advanceTimersByTimeAsync(50);
       await checked;
       expect(fake.runs).toHaveLength(1);
-      expect.soft(fake.finished).toMatchObject([{
-        status: "failed", violations: [],
-        failures: [{ ruleId: "assert", code: "budget-exceeded", message: "Not checked: the .rerail run waited 0 s for its turn behind 1 other .rerail run and did not start: a run waits no longer than its deadline of 50 ms." }],
-      }]);
+      expect.soft(fake.finished).toMatchObject([{ status: "completed", violations: [], failures: [{ ruleId: "assert", code: "budget-exceeded" }] }]);
+      const text = newer ? "x = 1\nassert y\nassert z\n" : "x = 1\nassert y\n";
+      if (newer) {
+        onDisk("a.py", text);
+        void fake.check(2, written("a.py", text, "x = 1\nassert y\n"));
+      }
       endOtherRun();
       await vi.advanceTimersByTimeAsync(0);
-      expect(fake.runs).toHaveLength(2);
-      fake.runs[1]!(completed([finding("assert", "a.py", 0, 0, 5), finding("assert", "a.py", 1, 6, 14)]));
+      const found = completed([finding("assert", "a.py", 0, 0, 5), finding("assert", "a.py", 1, 6, 14), finding("assert", "a.py", 2, 15, 23)].slice(0, lines.length + 1));
+      fake.runs[1]!(found);
       await vi.advanceTimersByTimeAsync(0);
-      expect(fake.finished[1]!.violations?.map(violation => violation.span?.startLine)).toEqual([1]);
-      expect(fake.steers.map(s => s.metadata?.revision)).toEqual([1]);
+      // The retry and the newer write's check may share one run or take one each.
+      fake.runs[2]?.(found);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(fake.finished.at(-1)!.violations?.map(violation => violation.span?.startLine)).toEqual(lines);
+      expect(fake.steers.map(s => s.metadata?.revision)).toEqual(revisions);
     } finally {
       endOtherRun();
       fake.edits.close();

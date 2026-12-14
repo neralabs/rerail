@@ -77,7 +77,6 @@ class LocalWorker implements PoolMember {
 /** A session's queued edit keeps its turn after the audit's wait ends. Rebuild the check only at that turn. */
 export interface RrLocalEdit {
   readonly owner: object;
-  readonly catalogRevision: string;
   expired(waited: RrWaited): { run(): void; leave(): void };
 }
 
@@ -308,7 +307,6 @@ export class RrLocalPool {
   }
 
   #replaced(prior: QueuedLocal, entry: QueuedLocal, paths: ReadonlySet<string>): boolean {
-    if (prior.policyKey !== entry.policyKey || prior.edit?.catalogRevision !== entry.edit?.catalogRevision) return false;
     if (!prior.request.inputFiles.some(path => paths.has(path))) return false;
     const inputFiles = prior.request.inputFiles.filter(path => !paths.has(path));
     if (inputFiles.length === 0) return true;

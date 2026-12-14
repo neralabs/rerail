@@ -180,7 +180,7 @@ describe("RrLocalPool", () => {
     }
   });
 
-  it("keeps expired edits with different rules or catalogs separate until pool shutdown", async () => {
+  it("drops an expired edit's kept turn at pool shutdown without checking it", async () => {
     vi.useFakeTimers();
     const held = Promise.withResolvers<RrRunOutcome>();
     const pool = new RrLocalPool(() => makeWorker(() => held.promise).session, new PoolMemory(), () => 1, () => 1_000);
@@ -189,17 +189,15 @@ describe("RrLocalPool", () => {
     const owner = {};
     const retry = vi.fn();
     const leave = vi.fn();
-    const queued = (catalogRevision: string, policy: string) =>
-      pool.run({ ...request, policies: [policy] }, () => ({ owner, catalogRevision, expired: () => ({ run: retry, leave }) }));
-    const edits = [queued("v1", "/a.rerail"), queued("v2", "/a.rerail"), queued("v2", "/b.rerail")];
+    const edits = [pool.run(request, () => ({ owner, expired: () => ({ run: retry, leave }) }))];
     await vi.advanceTimersByTimeAsync(1_000);
-    expect(pool.queued).toBe(3);
+    expect(pool.queued).toBe(1);
     await pool.closeAll();
     held.resolve(OK);
     await Promise.all([busy, ...edits]);
     expect(pool.queued).toBe(0);
     expect(retry).not.toHaveBeenCalled();
-    expect(leave).toHaveBeenCalledTimes(3);
+    expect(leave).toHaveBeenCalledTimes(1);
   });
 
   it("stops warming a closed checkout while the other holder finishes warming", async () => {

@@ -176,10 +176,9 @@ export class RerailLocalChecks {
     const owner = this.#owed[check.owner];
     return {
       owner,
-      catalogRevision: this.#host.catalogRevision(),
       expired: waited => {
         const failures = [...check.changed, ...rrStoppedFailures(waited, check.rules)];
-        this.#endAudit(check, owner.failure(check.files, failures));
+        this.#endAudit(check, owner.unrun(check.files, failures));
         return {
           run: () => owner.missed(check.files, "waited", files => this.#runWritten(files, check.owner)),
           leave: () => this.#open.delete(check),
@@ -258,8 +257,8 @@ export class RerailLocalChecks {
     }
     const failures = [...check.changed, ...rrStoppedFailures(outcome, check.rules)];
     const { owner } = check;
-    this.#finish(check, this.#owed[owner].failure(current, failures));
-    this.#owed[owner].missed(current, outcome.status, files => this.#runWritten(files, owner));
+    this.#finish(check, this.#owed[owner].unrun(current, failures));
+    if (outcome.status !== "killed") this.#owed[owner].missed(current, outcome.status, files => this.#runWritten(files, owner));
   }
 
   #forget(owner: AuditOwner, files: readonly Gathered[]): void {

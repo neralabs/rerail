@@ -21,7 +21,7 @@
  */
 import { statSync } from "node:fs";
 import { resolve } from "node:path";
-import { type AuditFailure, type AuditMode, type AuditOwner, type AuditRecorder, type AuditResult, type AuditScope, isCoverageGap } from "../audit/audit.js";
+import { type AuditFailure, type AuditMode, type AuditOwner, type AuditRecorder, type AuditResult, type AuditScope } from "../audit/audit.js";
 import type { CodeRuleEdit, CodeRuleViolation } from "../code-rule/code-rule.js";
 import type { RerailRuleEntry } from "../code-rule/code-rule-dsl-catalog.js";
 import { editViolations } from "../code-rule/edit-findings/generated-lines.js";
@@ -98,7 +98,8 @@ export class RerailEditChecks {
   readonly #open = new Set<Check>();
   #closed = false;
 
-  constructor(host: RerailEditChecksHost, session = new OwedEdits(host.workspaceRoot)) {
+  /** `session` is the record of the runs after edits this lane hands files to, so a handed-over file stays current. */
+  constructor(host: RerailEditChecksHost, session: OwedEdits) {
     this.#host = host;
     this.#owed = { session, repository: new OwedEdits(host.workspaceRoot) };
   }
@@ -201,12 +202,11 @@ export class RerailEditChecks {
     const failures = [...check.changed, ...rrStoppedFailures(outcome, check.rules)];
     if (outcome.status === "waited") {
       const { owner } = check;
-      this.#finish(check, this.#owed[owner].failure(current, failures));
+      this.#finish(check, this.#owed[owner].unrun(current, failures));
       this.#owed[owner].missed(current, outcome.status, files => this.#runWritten(files, owner));
     } else if (stoppedForBudget(outcome)) {
       this.#owed[check.owner].forget(current);
-      const status = current.length === 0 ? "superseded" : failures.every(isCoverageGap) ? "completed" : "failed";
-      this.#finish(check, { status, violations: [], failures });
+      this.#finish(check, this.#owed[check.owner].unrun(current, failures));
     } else {
       this.#handOver(current, check.owner);
       this.#finish(check, { status: outcome.status === "killed" ? "interrupted" : "failed", violations: [], failures });
