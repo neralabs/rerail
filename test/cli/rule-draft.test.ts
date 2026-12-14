@@ -831,18 +831,20 @@ describe("rerail rules test", () => {
     expect(rulesOf(repo).repository).toEqual([]);
   });
 
-  it.each(["test", "add"] as const)("rules %s --help prints the draft format and an example that passes rules test", async action => {
+  it.each(["test", "add"] as const)("rules %s --help documents .rerail rules only, with an example whose tests pass", async action => {
     const { exit, stdout } = await run(action, ["--help"]);
 
     expect(exit).toBe(0);
-    for (const key of ['"kind"', '"rule"', '"folder"?', '"cases"', '"caught"', '"passed"', '"path"', '"content"', '"source"', '"text"']) {
-      expect(stdout).toContain(key);
-    }
-    const example: unknown = JSON.parse(stdout.slice(stdout.indexOf("\n{", stdout.indexOf("Example")) + 1));
+    expect(stdout).toContain(`rerail rules ${action} <rule.rerail>`);
+    expect(stdout).not.toMatch(/draft\.json|rule\.json|rerail\.policy\/v1|"kind"/u);
+    const example = stdout.slice(stdout.indexOf("\n.policy", stdout.indexOf("Example")) + 1);
     const repo = await repository();
-    const { exit: tested, report } = await testReport(writeDraft(repo, example), repo);
+    const file = join(repo, "example.rerail");
+    writeFileSync(file, `${example}\n`);
+    const { exit: tested, report } = await testReport(file, repo);
     expect(tested).toBe(0);
-    expect(report.cases.map(({ expected, ok }) => ({ expected, ok }))).toEqual([{ expected: "caught", ok: true }, { expected: "passed", ok: true }]);
+    expect(report).toMatchObject({ ok: true, valid: true, tests: [{ test: "caught", status: "pass" }, { test: "passed", status: "pass" }] });
+    expect(report.refusal).toBeUndefined();
   });
 
   it("points at --help when no draft file is given", async () => {
@@ -975,9 +977,9 @@ describe("rerail rules test on a .rerail file", { timeout: RR_TIMEOUT }, () => {
   });
 
   it.each([
-    ["a missing .json draft", "nonexist.json", "does not exist; pass a draft JSON file, a rule JSON file, or a .rerail file", false],
-    ["a missing .rerail file", "nonexist.rerail", "does not exist; pass a draft JSON file, a rule JSON file, or a .rerail file", false],
-    ["a directory", "drafts", "is a directory, not a file; pass a draft JSON file, a rule JSON file, or a .rerail file", true],
+    ["a missing .json draft", "nonexist.json", "does not exist; pass a .rerail rule file", false],
+    ["a missing .rerail file", "nonexist.rerail", "does not exist; pass a .rerail rule file", false],
+    ["a directory", "drafts", "is a directory, not a file; pass a .rerail rule file", true],
   ])("reports %s in Rerail's own words, with --json too, as no pass", async (_label, name, reason, makeDirectory) => {
     const repo = await repository();
     const target = join(repo, name);
@@ -1057,9 +1059,9 @@ describe("rerail rules test on a .rerail file", { timeout: RR_TIMEOUT }, () => {
 
 describe("rerail rules add", () => {
   it.each([
-    ["a missing .json draft", "nonexist.json", "does not exist; pass a draft JSON file or a .rerail rule file", false],
-    ["a missing .rerail file", "nonexist.rerail", "does not exist; pass a draft JSON file or a .rerail rule file", false],
-    ["a directory", "drafts", "is a directory, not a file; pass a draft JSON file or a .rerail rule file", true],
+    ["a missing .json draft", "nonexist.json", "does not exist; pass a .rerail rule file", false],
+    ["a missing .rerail file", "nonexist.rerail", "does not exist; pass a .rerail rule file", false],
+    ["a directory", "drafts", "is a directory, not a file; pass a .rerail rule file", true],
   ])("refuses %s in Rerail's own words without printing raw Node errors", async (_label, name, reason, makeDirectory) => {
     const repo = await repository();
     const target = join(repo, name);
@@ -1092,7 +1094,7 @@ describe("rerail rules add", () => {
       expect(localResult.exit).toBe(1);
       expect(localResult.stdout).toBe("");
       expect(localResult.stderr).toBe(
-        "● The rule was not added: New custom rules live in .rerail/rules/ inside your repository, not on this computer. Save this rule as .rerail/rules/no-console-log.json instead (rerail rules add only updates existing local rules or creates edited copies of By Rerail rules).\n",
+        "● The rule was not added: New custom rules live in .rerail/rules/ inside your repository, not on this computer. Write this rule in .rerail as .rerail/rules/no-console-log.rerail instead (rerail rules add only updates existing local rules or creates edited copies of By Rerail rules).\n",
       );
 
       const scopedDraft = writeDraft(repo, {
@@ -1101,7 +1103,7 @@ describe("rerail rules add", () => {
       });
       const scopedResult = await run("add", [scopedDraft, "--repo", repo]);
       expect(scopedResult.exit).toBe(1);
-      expect(scopedResult.stderr).toContain("Save this rule as .rerail/rules/acme-no-console-log.json instead");
+      expect(scopedResult.stderr).toContain("Write this rule in .rerail as .rerail/rules/acme-no-console-log.rerail instead");
 
       expect(rulesOf(repo)).toMatchObject({ library: [], setUp: true, repository: [] });
     } finally {
@@ -1137,6 +1139,39 @@ describe("rerail rules add", () => {
     } finally {
       vi.unstubAllEnvs();
     }
+  });
+
+  // /rerail-create rewrites a rule kept in the older JSON format as a `.rerail` file before it changes it.
+  it("replaces an existing local JSON rule with the .rerail rule of the same id", { timeout: RR_TIMEOUT }, async () => {
+    const repo = await repository();
+    setUpEmpty(repo);
+    seedCodeLibraryRule({ ...noConsolePolicy(), id: "acme:rewritten-in-rerail" });
+    const file = join(repo, "rewritten-in-rerail.rerail");
+    writeFileSync(file, [
+      '.policy "acme:rewritten-in-rerail" revision 2',
+      '.engine "0.3.0"',
+      '.description "Use the logger, not console.log"',
+      ".language typescript",
+      ".mode steer",
+      '.scope include "src/**/*.ts"',
+      '.violation ConsoleLog(at: node) "Use the logger, not console.log."',
+      "ConsoleLog(c) :- c ~ `console.log($$$ARGS)`.",
+      ".test caught exactly",
+      '    .fixture "src/a.ts" ```',
+      "        console.log(1);",
+      "        ```",
+      '    .expect ConsoleLog at "src/a.ts":1',
+      ".end",
+      "",
+    ].join("\n"));
+
+    const added = await run("add", [file, "--repo", repo]);
+
+    expect(added.exit, added.stderr).toBe(0);
+    expect(rulesOf(repo).library.filter(id => id === "acme:rewritten-in-rerail")).toHaveLength(1);
+    const shown = await run("show", ["acme:rewritten-in-rerail", "--repo", repo]);
+    expect(shown.exit, shown.stderr).toBe(0);
+    expect(shown.stdout).toMatch(/^\.policy "acme:rewritten-in-rerail" revision 2$/mu);
   });
 
   it("updates an existing local rule in the library, attaches it to a set-up repository, and notes rerail rules move", async () => {

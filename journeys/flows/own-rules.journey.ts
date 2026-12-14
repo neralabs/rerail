@@ -1,7 +1,7 @@
 /**
  * Flow 2, making rules your own. In a React and TypeScript repository with the candidate set up for Claude Code:
  *
- * 1. a person creates a rule, written as a `.rerail` file, and a coding agent creates one written as a JSON rule. Each is
+ * 1. a person and a coding agent each create a rule, written as a `.rerail` file, as `/rerail-create` writes one. Each is
  *    tested, added, shown, and listed on the dashboard's Created by you page, and a scripted Claude Code session that
  *    breaks it is steered at once and not by its fix;
  * 2. a rule that steers too often is turned down on the dashboard, with the controls a person clicks on its sheet: its
@@ -60,14 +60,10 @@ const DRAW_TIMEOUT_MS = 30_000;
  */
 const RERAIL_RULE_LISTED_WITHIN_MS = 30_000;
 
-type Format = "json" | "rerail";
 type Who = "person" | "agent";
 
-/** Who creates a rule, in which format: the person writes a `.rerail` file, the agent a JSON rule. */
-const CREATORS: Array<{ who: Who; format: Format }> = [
-  { who: "person", format: "rerail" },
-  { who: "agent", format: "json" },
-];
+/** Who creates a rule: the person, and the coding agent. Each writes a `.rerail` file; no one writes a JSON rule. */
+const CREATORS: readonly Who[] = ["person", "agent"];
 
 /** Section 2's rule, which steers too often, and one that stays on throughout: every write there breaks both. */
 const NOISY: CreatedRule = { id: "local:journey-noisy-call", marker: "noisyCall", mode: "steer" };
@@ -82,17 +78,17 @@ const REASON = "this call is part of a migration the rule does not know about ye
 type Violation = RecordedFinding & { declinedReasons: string[] };
 
 /**
- * Why the candidate's `rules add` takes no rule in `format`, or undefined when it does. Decided by its version, never
- * by what it prints: a candidate that drops a format it shipped fails rather than skips.
+ * Why the candidate's `rules add` takes no `.rerail` rule, or undefined when it does. Decided by its version, never by
+ * what it prints: a candidate that drops the format fails rather than skips.
  */
-async function formatNotTaken(format: Format): Promise<string | undefined> {
-  if (format !== "rerail" || !predatesRelease((await journeyCandidate()).core, FIRST_CORE_ADDING_RERAIL_RULES)) return undefined;
+async function rerailNotTaken(): Promise<string | undefined> {
+  if (!predatesRelease((await journeyCandidate()).core, FIRST_CORE_ADDING_RERAIL_RULES)) return undefined;
   return `rules add takes a .rerail rule from core ${FIRST_CORE_ADDING_RERAIL_RULES}`;
 }
 
 /**
  * Whether the candidate reads a `.rerail` rule's file after `rules add` has returned, so lists the rule late (#1440).
- * Decided by its version, as {@link formatNotTaken} is.
+ * Decided by its version, as {@link rerailNotTaken} is.
  */
 async function listsRerailRulesLate(): Promise<boolean> {
   const { core } = await journeyCandidate();
@@ -100,39 +96,13 @@ async function listsRerailRulesLate(): Promise<boolean> {
 }
 
 /**
- * One rule, in one format, named for the actor that creates it. Its marker, a call to a function nothing else calls, is
- * the one thing it forbids.
+ * One `.rerail` rule, named for the actor that creates it. Its marker, a call to a function nothing else calls, is the
+ * one thing it forbids.
  */
-function ruleOf(format: Format, name: string): { id: string; marker: string; file: string; text: string; saved: string } {
-  const id = `local:journey-create-${format}-${name}`;
-  const marker = `legacy${format === "json" ? "Json" : "Rerail"}${name.charAt(0).toUpperCase()}${name.slice(1)}`;
+function ruleOf(name: string): { id: string; marker: string; file: string; text: string; saved: string } {
+  const id = `local:journey-create-rerail-${name}`;
+  const marker = `legacyRerail${name.charAt(0).toUpperCase()}${name.slice(1)}`;
   const description = `Do not call ${marker}(): it is gone.`;
-  if (format === "json") {
-    const draft = {
-      kind: "code",
-      rule: {
-        format: "rerail.policy/v1",
-        id,
-        revision: 1,
-        mode: "steer",
-        title: `No ${marker} call`,
-        description,
-        scope: { include: ["src/**/*.ts"], exclude: [] },
-        clauses: [
-          {
-            id: "legacy-call",
-            forbid: { regex: { source: "file.content", pattern: `\\b${marker}\\(` } },
-            violation: { code: "LEGACY_CALL", anchor: "witness.span", message: description },
-          },
-        ],
-      },
-      cases: {
-        caught: [{ path: "src/a.ts", content: `${marker}();\n` }],
-        passed: [{ path: "src/a.ts", content: "current();\n" }],
-      },
-    };
-    return { id, marker, file: `${id.slice("local:".length)}.json`, text: JSON.stringify(draft, null, 2), saved: `${JSON.stringify(draft.rule, null, 2)}\n` };
-  }
   const text = [
     `.policy "${id}" revision 1`,
     `.description "${description}"`,
@@ -215,8 +185,8 @@ describe("making rules your own", () => {
    * and lists it once read, so it waits for one: one saved in `.rerail/rules/`, which no command waits for, and one
    * `rules add` returned before it was read (#1440).
    */
-  const listedAfterAdd = async (format: Format, id: string, saved: boolean): Promise<{ on: boolean; mode: string; source: { kind: string; id: string } } | undefined> => {
-    if (format === "rerail" && (saved || (await listsRerailRulesLate()))) {
+  const listedAfterAdd = async (id: string, saved: boolean): Promise<{ on: boolean; mode: string; source: { kind: string; id: string } } | undefined> => {
+    if (saved || (await listsRerailRulesLate())) {
       await vi.waitFor(async () => {
         if ((await listedRule(id)) === undefined) throw new Error(`${id} is not in /api/repository/rules ${RERAIL_RULE_LISTED_WITHIN_MS / 1000} s after it was ${saved ? "saved" : "added"}`);
       }, { timeout: RERAIL_RULE_LISTED_WITHIN_MS, interval: 100 });
@@ -225,14 +195,14 @@ describe("making rules your own", () => {
   };
 
   describe("1. a rule of your own", () => {
-    for (const { format, who } of CREATORS) it(`a ${format} rule created by ${who === "person" ? "a person" : "an agent"} steers at once, is shown and is listed, and nothing asks for an approval`, async (context) => {
+    for (const who of CREATORS) it(`a rerail rule created by ${who === "person" ? "a person" : "an agent"} steers at once, is shown and is listed, and nothing asks for an approval`, async (context) => {
       const rerail = installed();
-      const notTaken = await formatNotTaken(format);
+      const notTaken = await rerailNotTaken();
       if (notTaken !== undefined) context.skip(notTaken);
-      const { id, marker, file, text, saved } = ruleOf(format, who);
+      const { id, marker, file, text, saved } = ruleOf(who);
       const inRepository = await keepsNewRulesInTheRepository(rerail);
       const creatorReview: JourneyReview = who === "person" ? reviews.recorded : reviews.unrecorded;
-      const sessionId = `own-rules-${format}-${who}`;
+      const sessionId = `own-rules-rerail-${who}`;
       const actor: Actor = who === "person" ? "person" : { agent: "claude-code", sessionId };
       const checkout = realpathSync(rerail.repo);
       const ran = async (args: string[]): Promise<string> => {
@@ -253,8 +223,8 @@ describe("making rules your own", () => {
             step.text(await step.typed(() => ran(["rules", "add", draft])));
             return;
           }
-          // The rule's file in the repository's `.rerail/rules/`: the draft's `rule` for a JSON rule, the file itself for a
-          // `.rerail` one. The person saves it; the agent writes it with its edit tool, which Rerail checks like any edit.
+          // The rule's file in the repository's `.rerail/rules/`. The person saves it; the agent writes it with its edit tool,
+          // which Rerail checks like any edit.
           const ruleFile = `.rerail/rules/${file}`;
           if (who === "person") {
             mkdirSync(dirname(join(rerail.repo, ruleFile)), { recursive: true });
@@ -274,7 +244,7 @@ describe("making rules your own", () => {
         });
 
         // The rule is on in the checkout, and in Steer at once where nothing holds it in Log.
-        const listed = await listedAfterAdd(format, id, inRepository);
+        const listed = await listedAfterAdd(id, inRepository);
         expect(listed, `${id} in /api/repository/rules`).toMatchObject({ on: true });
         if (predates) await skippedPart(context, `${id} steers at once`, APPROVAL_GUARD_SKIP_REASON);
         else expect(listed, id).toMatchObject({ mode: "steer" });

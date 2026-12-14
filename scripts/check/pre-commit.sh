@@ -1,7 +1,7 @@
 #!/bin/sh
 # The checks of ci.yml's "Lint and type-check" job, run before each commit: the Justfile's format, the release notes
 # this branch adds against the local `origin/main` (CI fetches the base first; this never touches the network), and
-# `npm run check` with the UI token and DSL reference checks. They read the working tree, not only what is staged.
+# `npm run check` with the UI token check. They read the working tree, not only what is staged.
 # CI runs them on the pull request merged into main, so a branch behind the local `origin/main` is checked as that
 # merge, in a throwaway worktree (scripts/check/merged-checkout.mjs); a merge that would conflict, or that Git cannot
 # make, is said, and the branch is checked alone. `scripts/dev/install-git-hooks.mjs` installs it; `git commit
@@ -38,7 +38,6 @@ else
 fi
 npm run --silent check
 npm run --silent check:ui-tokens
-npm run --silent check:reference
 # The engine's `test-hooks` feature carries what its dev-dependencies turn on, so the CLI and the tests build
 # their dependencies once (native/Cargo.toml).
 python3 scripts/check/check_dev_features.py

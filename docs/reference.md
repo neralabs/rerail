@@ -9,7 +9,7 @@ Rules live in the Rerail database, attach to repositories per folder, and run as
 - **Rerail database** (`$RERAIL_HOME/rerail.sqlite`): the source of truth for rule configuration. There are no rule files in the working tree.
 - **Attachments** add rule packs, By Rerail rules and custom rules kept on this computer to a repository, per folder.
 - **Rule settings** turn rules or packs on or off and set their mode, for the repository or one checkout.
-- **Code rule**: a path scope plus clauses the native engine evaluates against source.
+- **Code rule**: a `.rerail` file the native engine runs over the repository's files in its scope.
 - **Conversation rule** ([internal testing](../README.md#internal-testing); experimental, checked only while `RERAIL_EXPERIMENTAL_CONVERSATION_RULES=1`): a standing semantic query over one event source and boundary. Its reference describes what to detect; its action, the context to deliver.
 
 Each file is judged by the checkout that owns it; conversation rules come from the folder the session started in. See [Rule scoping](rule-scoping.md).
@@ -38,7 +38,7 @@ The package ships no rules. Each rule is one of:
 
 A third party's pack installs into `$RERAIL_HOME/packs` too. Pack rules are read from the installed packs, never copied into the database. They run only where a repository adds the rule or a pack that holds it.
 
-Editing a By Rerail rule stores a copy in the library, added where the original was. The original switches off there when the copy is added. From a terminal or any coding agent, `rerail rules show <id>` prints the rule as a draft, and `rerail rules add` of a draft that keeps its id stores the copy ([Testing and adding a rule draft](#testing-and-adding-a-rule-draft)).
+Editing a By Rerail rule stores a copy in the library, added where the original was. The original switches off there when the copy is added. From a terminal or any coding agent, `rerail rules show <id>` prints the rule's `.rerail` file, and `rerail rules add` of that file, edited and keeping its id, stores the copy ([Testing and adding a rule draft](#testing-and-adding-a-rule-draft)).
 
 `rerail update` first copies the whole database to `$RERAIL_HOME/rerail.sqlite.pre-update`. `rerail reset` never touches rules.
 
@@ -46,7 +46,7 @@ Editing a By Rerail rule stores a copy in the library, added where the original 
 
 ### Packs
 
-A **rule pack** (`packs/<id>/`, [pack format](pack-format.md)) holds rule documents in `rules/` and a `pack.json`, but no code. Set-up recommends the packs that fit; `rerail packs list`, `add`, `remove`, `update` and `recommend` manage them afterwards. `rerail packs recommend [--repo <dir>]` reads the repository it runs in, or the one `--repo` names; like set-up it refuses your home folder (`--repo ~` included) and reads nothing there, so run it inside a repository. `rerail packs calibrate [--repo <dir>] [--dry-run] [--json]` reads the repository's own lint config again, as set-up does, and updates the settings it gave the repository's packs: a setting you made yourself stays ([rule scoping](rule-scoping.md#the-repositorys-own-lint-config)). See [Rule packs](rule-packs.md).
+A **rule pack** (`packs/<id>/`, [pack format](pack-format.md)) holds its rules, `.rerail` files, in `rules/` and a `pack.json`, but no code. Set-up recommends the packs that fit; `rerail packs list`, `add`, `remove`, `update` and `recommend` manage them afterwards. `rerail packs recommend [--repo <dir>]` reads the repository it runs in, or the one `--repo` names; like set-up it refuses your home folder (`--repo ~` included) and reads nothing there, so run it inside a repository. `rerail packs calibrate [--repo <dir>] [--dry-run] [--json]` reads the repository's own lint config again, as set-up does, and updates the settings it gave the repository's packs: a setting you made yourself stays ([rule scoping](rule-scoping.md#the-repositorys-own-lint-config)). See [Rule packs](rule-packs.md).
 
 <details>
 <summary>How matching works, and your own packs</summary>
@@ -61,7 +61,7 @@ For your own conventions, name a pack's `package.json` `rerail-pack-<id>` or `@<
 
 ### Rule documents
 
-A code rule is a `rerail.policy/v1` document: a path `scope` plus regex or AST clauses (and `relational` ones, in [internal testing](internal-testing.md)), each with the violation it reports. The [code-rule DSL reference](code-rule-dsl-reference.html) documents every construct; [Tool-call rules](tool-call-rules.md) covers tool calls.
+A code rule is a `.rerail` file, in Rerail's rule language: a few settings (`.language`, `.scope`, `.mode`), then rules in Datalog over the repository's files and their syntax trees, each `.violation` with its message, and the rule's own `.test` blocks. [Writing rules](writing-rules.md) shows how to write one, and core's library, [core.rerail](rule-syntax/lib/core.rerail), defines the relations a rule reads. A pack's rule that reads the coding agent's tool calls (`.scope tool_calls`) is described in [pack format](pack-format.md#rules-written-in-rerail).
 
 A conversation rule file:
 
@@ -627,6 +627,12 @@ Rules themselves keep off such files where their author could be an agent or the
 
 </details>
 
+### Folders Rerail never reads
+
+No rule, scan or repository walk reads a file under the folders `.git`, `.hg`, `.svn`, `.rerail`, `.venv`,
+`__pycache__`, `node_modules`, `dist`, `build`, `.next`, `.turbo`, `coverage`, `target` and `vendor`, at any depth,
+even when Git does not ignore them, nor what Git ignores while the repository follows `.gitignore`.
+
 ### Network binding and TLS
 
 The daemon binds `127.0.0.1` by default (`--port`, `--host` override). Any `--host` other than `127.0.0.1`, `localhost` or `::1` needs `--allow-remote`, since the whole network could then reach it.
@@ -974,7 +980,7 @@ one and each worktree) share.
   repositories' checks go on, and its audit recorded as failed; a `.rerail` run keeps the deadlines above.
 - **Which files.** A `.rerail` run reads the files Git lists in the checkout (tracked, and untracked ones Git does
   not ignore), leaving out the built-in folders Rerail's own walks never enter (`node_modules`, `dist`, `build`,
-  `target`, `vendor`, `coverage` and the rest in the [reference](code-rule-dsl-reference.html#files-read)) at any depth,
+  `target`, `vendor`, `coverage` and the rest in the [list](#folders-rerail-never-reads)) at any depth,
   even when Git does not ignore them. It reads no file Git ignores, even where the repository's audits are set not to
   follow `.gitignore`, and no file named like one holding secrets ([what a coding agent may read](#what-a-coding-agent-may-read)).
   Findings in a checkout nested in this one are left to that checkout's own rules.
@@ -1023,26 +1029,23 @@ OMP and Pi expose these natively, with slash-completion descriptions; Claude Cod
 
 #### Testing and adding a rule draft
 
-A draft is `{ kind, rule, folder?, cases: { caught: [...], passed: [...] } }`. `rerail rules test --help` prints the format; [Writing rules](writing-rules.md#testing-a-draft) explains each field.
+A draft is a `.rerail` file: the rule plus its `.test` blocks. `rerail rules test --help` prints an example; [Writing rules](writing-rules.md#testing-a-draft) explains each part.
 
-- `rerail rules show <rule id> [--repo <dir>]` prints a rule as a draft: one of yours, one of this repository's own rules in `.rerail/rules` (pack `worktree`, as `rerail packs list` lists it), or a By Rerail rule as this repository runs it (the option values and mode the repository's settings give it, not a checkout's). A rule written in `.rerail` (yours, a pack's, or this repository's own) is printed as its file's text, which `rules add <file>.rerail` takes back. A note on stderr, so stdout saves as a draft file, says where saving changes it: your rule here and in which other repositories, or that it is not added here; for a repository's own rule, that it changes in its file and, until approved, runs in Log; for a By Rerail rule, your copy, the copy this repository already has, or that the rule is not added or is off here (a copy would run on).
-- `rerail rules test` validates a draft, runs its cases and a repository pass over the folders `rules add` would add the rule at, and writes nothing. It says where `rules add` would refuse the draft, a draft without a `title` included; a repository's own rule file on its own is checked as it loads, with no title needed. Given a `.rerail` rule file, it runs the tests the file carries (`.test ... .end`) against the `.rerail` rule library the package ships, then the same repository pass through the `.rerail` runner.
-- `rerail rules add` updates an existing rule kept on this computer in place, or stores an edited copy (`<id>-copy`) of a By Rerail rule added where the original is in this repository (turning the original off there; [copy on edit](rule-scoping.md#coding-agents)). Brand-new custom rules are refused (`new-rules-in-repo`) and belong in `.rerail/rules/`. It refuses a rule without a `title`, the rule in your own words that the dashboard lists it by. `rerail rules add <rule>.rerail` does the same for a rule written in `.rerail`: its `.policy` id is its id, it needs a `.description`, a `.test` block that fails refuses it, and it has the limits a pack's `.rerail` rule has ([writing rules](writing-rules.md#testing-a-draft)).
+- `rerail rules show <rule id> [--repo <dir>]` prints a rule's `.rerail` file: one of yours, one of this repository's own rules in `.rerail/rules` (pack `worktree`, as `rerail packs list` lists it), or a By Rerail rule as this repository runs it (the option values and mode the repository's settings give it, not a checkout's). `rules add <file>.rerail` takes the text back; a rule kept in Rerail's older format is printed in it, and is rewritten as a `.rerail` file to change it. A note on stderr, so stdout saves as a file, says where saving changes it: your rule here and in which other repositories, or that it is not added here; for a repository's own rule, that it changes in its file and, until approved, runs in Log; for a By Rerail rule, your copy, the copy this repository already has, or that the rule is not added or is off here (a copy would run on).
+- `rerail rules test <rule>.rerail` runs the tests the file carries (`.test ... .end`) against the `.rerail` rule library the package ships, then a repository pass through the `.rerail` runner over the folders `rules add` would add the rule at, and writes nothing. It says where `rules add` would refuse the file.
+- `rerail rules add <rule>.rerail` updates an existing rule kept on this computer in place, or stores an edited copy (`<id>-copy`) of a By Rerail rule added where the original is in this repository (turning the original off there; [copy on edit](rule-scoping.md#coding-agents)). Brand-new custom rules are refused (`new-rules-in-repo`) and belong in `.rerail/rules/`. The rule's `.policy` id is its id, it needs a `.description`, the rule in your own words that the dashboard lists it by, a `.test` block that fails refuses it, and it has the limits a pack's `.rerail` rule has ([writing rules](writing-rules.md#testing-a-draft)).
 - The rule runs as it is set at once, whether you or a coding agent runs `rules add` ([coding agents](rule-scoping.md#coding-agents)).
 
 <details>
 <summary>Test output and add details</summary>
 
 - When the engine is unavailable or an experimental feature is off, `rules test` says why no tests ran and exits 1. With `--json`, `ok` is `false`, `valid` is `null`, and `error` gives the reason.
-- When an installed pack's JSON code rule uses an unsupported language feature, `rules show` gives the compiler's reason on stderr and keeps the draft on stdout.
-- A case some clause couldn't check (say, unparseable) shows `not checked (<reason>)`, never passed.
 - The pass lists files the rule couldn't check and counts in-scope binary files, which no rule reads.
-- Text output shows the first five matches and files; `--json` shows all. Path and `file`-query matches have no line.
-- A bare rule document, such as `.rerail/rules/<name>.json`, gets validation and the repository pass only.
-- A `.rerail` rule file, in the new rule language: `rules test` runs the tests it carries (`.test ... .end`) against the `.rerail` rule library the package ships, and reports each as passed or failed (`--json`: `tests`, every test with its failures and findings). Its repository pass has a draft's fields; what the runner could not check is named for the rule as a whole (`repository.unchecked.unattributed`), and a run stopped past its deadline or memory budget lists no match and says why (`repository.notCompleted`). A failed test, a stopped run, or a file with no tests exits 1.
+- Text output shows the first five matches and files; `--json` shows all. A match on a whole file has no line.
+- `rules test` reports each of the file's tests as passed or failed (`--json`: `tests`, every test with its failures and findings). In its repository pass, what the runner could not check is named for the rule as a whole (`repository.unchecked.unattributed`), and a run stopped past its deadline or memory budget lists no match and says why (`repository.notCompleted`). A failed test, a stopped run, or a file with no tests exits 1.
 - A `.rerail` file's `.engine "<version>"` is the Rerail it was written for. `rules test` and `rules add` refuse a file declaring a newer version than this Rerail's engine (`requires Rerail engine <version> … upgrade Rerail`); one declaring an older version runs, with a warning. A file without `.engine` runs; the `rerail` pack's `rr-engine-version` flags it, as it does an older version (`RR408`, `RR407`). What else 0.3.0 changed in `.rerail` is in [writing rules](writing-rules.md#engine-version-header-and-migrating-02x-rerail-rules-to-030).
 
-`rerail rules add` sets the repository up with only that rule if needed. A rule already added here stays where it is when the draft names no `folder`; `"folder": ""` widens it to the whole repository. It never replaces a rule shipped by Rerail. Your copy of one takes no `folder`. It is refused where the repository does not add the original, and where your copy of it is already added; `rules show` names that copy, the one to change. Your copy made for another repository is refused where its original runs and the copy is not added, since both would steer.
+`rerail rules add` sets the repository up with only that rule if needed. A rule already added here stays where it is; one not added yet is added to the whole repository. It never replaces a rule shipped by Rerail. Your copy of one is refused where the repository does not add the original, and where your copy of it is already added; `rules show` names that copy, the one to change. Your copy made for another repository is refused where its original runs and the copy is not added, since both would steer.
 
 </details>
 
@@ -1158,7 +1161,7 @@ The default ignores what the rest of an edited file already broke. Saved setting
 
 With `RERAIL_EXPERIMENTAL_FIRST_REPOSITORY_AUDIT=1` ([internal testing](internal-testing.md)), each repository gets one automatic full-repository, `log`-only audit at its first session, never repeated; without it, none runs. A later user-requested scan becomes the repository's latest audit without changing saved defaults. History filters never change evaluation settings.
 
-**Scope and outcomes.** Explicit repository scans cover the whole eligible workspace, skipping Rerail's built-in ignored folder names (`node_modules`, `dist`, `build`, `target`, `vendor`, `coverage` and the rest in the [reference](code-rule-dsl-reference.html#files-read)) at any depth even when Git does not ignore them (a headless `rerail scan` lists skipped non-VCS folders with non-ignored files in `skippedFolders`; see [Headless scan](headless-scan.md#the-report-rerailscan1)). Git-diff scans take tracked, staged and untracked changed files at request time; an empty diff fails rather than scanning everything. Automatic AI-output evaluation keeps using captured preimages and changed ranges.
+**Scope and outcomes.** Explicit repository scans cover the whole eligible workspace, skipping Rerail's built-in ignored folder names (`node_modules`, `dist`, `build`, `target`, `vendor`, `coverage` and the rest in the [list](#folders-rerail-never-reads)) at any depth even when Git does not ignore them (a headless `rerail scan` lists skipped non-VCS folders with non-ignored files in `skippedFolders`; see [Headless scan](headless-scan.md#the-report-rerailscan1)). Git-diff scans take tracked, staged and untracked changed files at request time; an empty diff fails rather than scanning everything. Automatic AI-output evaluation keeps using captured preimages and changed ranges.
 
 </details>
 

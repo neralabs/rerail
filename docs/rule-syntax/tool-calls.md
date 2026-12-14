@@ -2,7 +2,7 @@
 
 Status: proposal, in use by the engine; needs the review of the engine's author.
 
-A JSON tool-call rule ([Writing command-line rules](../tool-call-rules.md)) matches a coding agent's tool call, not
+A JSON tool-call rule matches a coding agent's tool call, not
 a file: `match` on `input.command`, `sample: { "source": "tool:*", "boundary": "tool-call" }`. Until this change the
 rule language had no input for a tool call, so `rerail-engine translate-json` made a policy with no rule and
 `run-policies` refused it (`no .violation declarations`). This page is the language's side of it: two core

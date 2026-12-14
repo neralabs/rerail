@@ -1,0 +1,1 @@
+`/rerail-create` writes every rule as a `.rerail` file and no longer offers JSON or command rules. A rule kept in the older JSON format still runs; to change one, `/rerail-create` rewrites it in `.rerail`. `rerail rules test --help` and the docs now describe `.rerail` rules only.

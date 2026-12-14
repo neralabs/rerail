@@ -67,7 +67,7 @@ export const JOURNEYS: JourneyDeclaration[] = [
     suite: "flow",
     tier: "agent",
     covers: {
-      commands: ["setup", "status", "version", "state", "stop", "start", "session", "manage", "show-me", "update", "install"],
+      commands: ["setup", "status", "version", "state", "stop", "start", "session", "manage", "show-me", "update", "install", "rules show"],
       skills: ["install", "rerail-create", "rerail-bug-report"],
       slashCommands: ["rerail", "rerail-manage", "rerail-create", "rerail-stop", "rerail-start", "rerail-update", "rerail-uninstall", "rerail-help", "rerail-show-me", "rerail-bug-report"],
       routes: ["GET /api/repositories", "GET /api/repository", "GET /api/repository/rules", "GET /api/library-rules", "GET /api/rule-packs", "GET /api/violations"],

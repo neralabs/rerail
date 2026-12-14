@@ -6,8 +6,8 @@ rule over every file in its scope, so a rule can compare one file with another. 
 `rerail rules test <rule>.rerail --json` runs them and then the rule over the repository, and `rerail rules add` runs them
 again before it stores the rule.
 
-Every `rerail draft` block on this page is a complete rule, and Rerail's test suite runs each one's tests. Write JSON only
-for what a `.rerail` rule cannot do yet: [When to write JSON](#when-to-write-json).
+Every `rerail draft` block on this page is a complete rule, and Rerail's test suite runs each one's tests. What a rule
+you write cannot do yet is under [What a rule cannot do yet](#what-a-rule-cannot-do-yet).
 
 ## Anatomy
 
@@ -99,7 +99,7 @@ A set of kinds, which `nearest`, `inside` and `has` take, is a relation you decl
   instead: `kind(c, "call_expression"), field(c, "function", f), text(f, "gets")`.
 
 When `rules test` answers that a relation is "not lowered yet" or has no rows for the rule's language, write the rule with
-another relation, or as JSON.
+another relation.
 
 ## Languages
 
@@ -108,11 +108,10 @@ A code pattern matches a call, an expression or a statement in Python, JavaScrip
 Rerail parses Python, JavaScript (`.js`, `.jsx`, `.mjs`, `.cjs`), TypeScript (`.ts`, `.tsx`), PHP, Blade, Rust, SQL, Vue,
 Java, Kotlin (`.kt`, `.kts`), Scala (`.scala`, `.sc`), Swift (`.swift`), C (`.c`), C++ (`.cpp`, `.cc`, `.h` and the like),
 C# (`.cs`), Go, HTML (`.html`, `.htm`), CSS, Markdown (`.md`, `.markdown`) and JSON. For Java, Kotlin, Scala, Swift, C,
-C++, C#, Go, HTML, CSS, Markdown and JSON it reads syntax only: a JSON rule for them leaves `resolves`, `binds`, `value`,
-`compare`, `arguments`, `calls` and `formatArgs` out, and `rerail rules test` refuses such a draft
-(`language-not-supported`, or an invalid rule for JSON).
+C++, C#, Go, HTML, CSS, Markdown and JSON it reads syntax only: a relation that resolves names, bindings or values has no
+rows for them, and `rerail rules test` says so.
 
-A `.rerail` rule's `.language` (and a JSON `ast` query's `language`) is set to `python`, `javascript`, `typescript`,
+A rule's `.language` is set to `python`, `javascript`, `typescript`,
 `php`, `blade`, `rust`, `sql`, `vue`, `java`, `kotlin`, `scala`, `swift`, `c`, `cpp`, `csharp`, `go`, `html`, `css`,
 `markdown` or `json`.
 
@@ -155,10 +154,6 @@ The agent never reads it.
 
 What it deliberately lets through can go after the semicolon when it fits and matters to a reader: `Log through logger in
 application code, not console.log; scripts and tests may print.`
-
-**A JSON rule's `title`** (a command rule's, or a code rule kept in JSON) is how the dashboard lists it, and `rules add`
-refuses a rule without one. Write it by rules 1 to 3 and 6 above, under about 80 characters (at most 200), with no
-trailing period: `Don't skip the git hooks`.
 
 ## Writing the message
 
@@ -463,26 +458,14 @@ SecondClient(c) :- creates(_, c), creators(n), n > 1.
 With no module named as the one home, the rule reports every one that creates a client once two do. Where the repo has a
 home, name it instead and report creation anywhere else: that needs no count.
 
-## When to write JSON
+## What a rule cannot do yet
 
-A `.rerail` rule cannot yet carry a `fix`, run in Block, read the agent's tool calls (a command rule:
-[conversation-rules.md](conversation-rules.md)) or take options; `rules add` refuses each. It also cannot use a relation
-`rules test` says is not lowered yet for its language, or check files of two languages in one rule: its one `.language`
-parses only that language's files (`vue` no `.ts` file, `php` no `.blade.php` template). For those, write a
-`rerail.policy/v1` JSON draft, and say in the read-back why the rule is JSON. `rerail rules test --help` prints the
-draft format, with an example. In a JSON draft:
+A rule you write cannot yet carry a `fix`, run in Block or read the agent's tool calls; `rules add` refuses each. Say in
+one line that Rerail cannot do it yet, and offer the closest rule that can, such as the same check without its fix.
 
-- **`scope.exclude` is required**, even when empty: `"exclude": []`.
-- **Clause kinds.** `forbid` reports a match in one file. `require_each` reports each subject row that has no matching
-  evidence row, and `budget` reports each group whose rows count past its limit: both read other files. `relational`,
-  `llm` and `define` are for Rerail's own packs.
-- **`inside` and `has`** look only at the parent or direct children unless they set `stopBy`: `"end"` (anywhere), or a
-  rule the search stops at (`"stopBy": { "kind": "function_definition" }`). As in ast-grep, `field` limits them to one
-  field of the node (`"field": "body"`).
-- **Cases are single files**, each run alone. A `require_each` or `budget` clause cannot be proved by its cases: the repo
-  pass is its proof, so read every match in `repository.matches`, and put both sides' counts in the Tested row.
-- **The repo pass** reports in `--json`: every match in `repository.matches`, and in `repository.unchecked.files` the files
-  the rule could not finish checking within its work budget. Those files have no matches whatever they hold.
+A rule's one `.language` parses that language's files. With `.embedded on` it also reads the programs other files hold:
+a `typescript` rule reads a `.vue` component's script, and a `php` rule a Blade view's PHP, each at that file's own
+lines. For two languages no file embeds in the other, write two rules.
 
 ## Rules written before 0.3.0
 

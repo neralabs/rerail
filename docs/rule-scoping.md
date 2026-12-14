@@ -238,7 +238,7 @@ It is written with `//`, `#`, `/* */` or `{{-- --}}` per language. It silences t
 - the next node, when it stands on its own line;
 - otherwise, the code it trails on its line.
 
-Every code rule answers to it, with nothing in its document. `docs/code-rule-dsl-reference.html#rerail-ignore` has the exact rules.
+Every code rule answers to it, with nothing in its document.
 
 </details>
 
@@ -322,11 +322,11 @@ A coding agent's repository is the one Rerail recorded its checkout in, as an ac
 - `rerail rules import` is refused: it replaces your rule library.
 - `rerail packs add` adds to the repository the command runs in, set up or not, as `rerail rules add` does and as through the API. Run outside every checkout, it adds to no repository holding a pack's folder: that is not the repository the agent works in.
 - `rerail rules add` adds only to the repository the agent works in, or a checkout inside its own: `--repo` naming another repository is refused, as the API refuses it.
-- `rerail rules add` of a draft that changes one of your rules changes it in place, in every repository it is added to, as it does in a terminal of your own.
+- `rerail rules add` of a rule file that changes one of your rules changes it in place, in every repository it is added to, as it does in a terminal of your own.
 
 Like the API's, this holds a coding agent to the path it is given. It is not a security boundary: the agent runs as you, and can unset the variable before it runs a command.
 
-**Copy on edit.** Writing a By Rerail rule's id through `library_rules_upsert` stores an edited copy in the library instead (`<id>-copy`, `-copy-2`, …). The CLI does the same, for a person and a coding agent alike: `rerail rules show <id>` prints the rule as a draft, and `rerail rules add` of a draft that keeps its id stores the copy. `rules add` refuses a second copy where one is already added, and naming the copy is how to change it again.
+**Copy on edit.** Writing a By Rerail rule's id through `library_rules_upsert` stores an edited copy in the library instead (`<id>-copy`, `-copy-2`, …). The CLI does the same, for a person and a coding agent alike: `rerail rules show <id>` prints the rule's file, and `rerail rules add` of that file, keeping its id, stores the copy. `rules add` refuses a second copy where one is already added, and naming the copy is how to change it again.
 
 <details>
 <summary>How the copy replaces the original</summary>

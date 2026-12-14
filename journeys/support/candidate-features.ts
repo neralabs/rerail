@@ -63,6 +63,12 @@ export const FIRST_CORE_ATTRIBUTING_EACH_CHANGE_TO_ITS_AGENT = "0.2.3";
 export const FIRST_CORE_ADDING_RERAIL_RULES = "0.2.3";
 
 /**
+ * The first core release whose `/rerail-create` writes a code rule as a `.rerail` file; an older one writes a JSON
+ * document (PR #1234, b2761659ff, first tagged in v0.2.3).
+ */
+export const FIRST_CORE_CREATING_RERAIL_RULES = "0.2.3";
+
+/**
  * The first core release whose dashboard link carries a one-time code the daemon issues (`POST /access/code`), which
  * the page exchanges once for the access token; an older one's link carries the token itself, and has no such route
  * (741e8e5d2c, first tagged in v0.2.4).

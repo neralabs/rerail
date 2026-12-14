@@ -1,6 +1,6 @@
 /**
  * The agent-skills journey's steps (`journeys/agent/skills.journey.ts`): the first day and making rules your own, played
- * with a real Claude Code. `install` is first-day's set-up; `create`, `broken` and `narrow` are own-rules' rule of the
+ * with a real Claude Code. `install` is first-day's set-up; `create`, `format`, `broken` and `narrow` are own-rules' rule of the
  * person's own; `report` and `decline` are own-rules' declined steer, taken further by a bug report.
  */
 import { AGENT_TASK, exactly } from "../budgets.js";
@@ -31,6 +31,14 @@ export const agentSkills: JourneySpec = {
       did: "Typed /rerail-create Never call console.log., then said yes to the rule it showed.",
       expected: "The rule added, on and in Steer.",
       budget: { responseMs: AGENT_TASK, interactions: exactly(2) },
+    },
+    {
+      id: "format",
+      title: "The rule is a .rerail file",
+      where: "Terminal",
+      did: "Looked at the rule /rerail-create added: the files in the repository's .rerail/rules/, and what rerail rules show prints for it.",
+      expected: "A .rerail file, never a JSON rule.",
+      budget: { interactions: exactly(0) },
     },
     {
       id: "broken",

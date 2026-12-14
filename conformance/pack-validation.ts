@@ -342,7 +342,7 @@ function compileRuleDocument(text: string): Compiled {
   return { kind: "conversation", rule };
 }
 
-/** The `violation.suppress` key and list that name an upstream rule (code-rule DSL reference, `suppress`). */
+/** The `violation.suppress` key and list that name an upstream rule. */
 interface Suppression {
   key: string;
   list: string;
@@ -406,7 +406,7 @@ function jsonSuppressingViolations(text: string): SuppressingViolation[] | undef
   );
 }
 
-/** The list a `violation.suppress` key names its upstream rules in (code-rule DSL reference, `suppress`); `rules` for the others. */
+/** The list a `violation.suppress` key names its upstream rules in; `rules` for the others. */
 const SUPPRESS_LISTS: Readonly<Record<string, string>> = { noqa: "codes", nosec: "codes", phpstan: "identifiers", psalm: "issues", phpcs: "sniffs", clippy: "lints" };
 
 /** The `.violation`s of a `.rerail` rule, each `suppress` line under the JSON key its tool stands for (`RERAIL_SUPPRESS_KEYS`). */

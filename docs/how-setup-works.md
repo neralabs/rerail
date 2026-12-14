@@ -568,7 +568,7 @@ as before with no working-tree changes.
 - **Database backward compatibility:** Additive tables such as `checkout_rule_files` leave `PRAGMA user_version`
   unchanged, so an older Rerail can still open the database, read and write its own tables, and delete checkouts cleanly
   ([Database compatibility](#database-compatibility)).
-- **Breaking rule-format changes (`rerail.policy/v1` → `v2`):** When a future release introduces a breaking rule format,
+- **Breaking rule-format changes:** When a future release introduces a breaking rule format,
   Rerail keeps reading both formats for at least one release and ships an explicit `rerail rules migrate` command. One
   person runs `rerail rules migrate` in a single checkout of the repository — updating `.rerail/rules/` (preserving rule
   IDs) and raising `.rerail/rerail.json`'s `"core"` minimum in the same commit — and merges it through normal Git

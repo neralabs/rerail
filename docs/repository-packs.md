@@ -39,7 +39,7 @@ the packs.
   publish.
 - **`path`**: a pack kept in the repository: any folder in it, relative to the repository's root, such as a nested
   `.rerail` (`platform-clients-react/.rerail`). A folder holding `pack.json` (and optionally `package.json`) is the pack
-  that file says. A folder without `pack.json` is its rule documents (`.json` and `.rerail`, as in `.rerail/rules/`): those
+  that file says. A folder without `pack.json` is its rule files, as in `.rerail/rules/`: those
   in its `rules/`, or, without one, those directly in it, leaving out its own `packs.json`, `package.json` and `.rerail`,
   which are never rules. They run as one pack whose id is made from the path: lowercase,
   each run of other characters than letters and digits a dash (`platform-clients-react/.rerail` is
@@ -54,10 +54,10 @@ the packs.
   pack judges the whole repository. A list keeps one entry per pack, so "names a pack twice" and one version per pack
   stand as written.
 - **`config`** (optional, on either kind): option values for the pack's rules, option name to value
-  (`{ "ceiling": 10 }`). Each option applies to every rule of the pack that declares it (`define.options`,
-  [code rule options](code-rule-dsl-reference.html#options)), exactly as a rule setting's `config` for that rule over
-  the whole repository would ([rule scoping](rule-scoping.md)); a rule that does not declare it is unchanged. Left out,
-  every rule runs at its options' defaults. Its pack's README names the options a pack's rules declare.
+  (`{ "ceiling": 10 }`). Each option applies to every rule of the pack that reads it
+  ([options](pack-format.md#rules-written-in-rerail)), exactly as a rule setting's `config` for that rule over
+  the whole repository would ([rule scoping](rule-scoping.md)); a rule that does not read it is unchanged. Left out,
+  every rule runs at its options' defaults. Its pack's README names the options a pack's rules read.
 - **No file**: nothing changes. A scan and a session choose packs as they do today (below).
 
 **Only the top level's file counts.** The repository's configuration is its top level's `.rerail`: `.rerail/rules/` and

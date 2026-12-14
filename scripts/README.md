@@ -50,7 +50,7 @@ Repository scripts, grouped by what they are for. Their tests live in `test/scri
 - `feedback/`: the weekly feedback digest (`digest.mjs`): a week's GitHub issues, rule misfires by kind, rule and pack,
   and the open backlog, as a page of the product team's Notion database. `.github/workflows/feedback-digest.yml` runs
   it every Monday; `--print` prints the digest instead.
-- `generate/`: generators of committed engine and host data and the DSL reference page (manifest: `generate/README.md`).
+- `generate/`: generators of committed engine and host data and of generated docs pages (manifest: `generate/README.md`).
 - `host/`: real-host runs: OMP install, host smoke, lifecycle and auth checks, the Windows install smoke.
 - `hotspots/`: the bug-fix heatmap (`hotspots.mjs`, `npm run report:hotspots`): where main's bug fixes landed in the
   last 21 days, as Markdown. A fix is a squashed pull request that adds a `.changelog/fixed-*` entry. It prints the

@@ -94,7 +94,7 @@ A change committed after that read begins applies to a subsequent scan.
   lists no packs, and no `--pack` or `--rules-ref` is given.
 - **Throwaway**: the checkout's `.rerail/rules/` or the rules at `--rules-ref`, plus every `--pack`, in place of any
   packs the repository lists.
-- **Worktree `.rerail`**: `.rerail` policies in `.rerail/rules/` run alongside the configured JSON rules in a headless scan.
+- **Worktree `.rerail`**: `.rerail` policies in `.rerail/rules/` run alongside the configured rules in a headless scan.
   Each file declares one policy. `rerail rules approve` approves its content and includes. Until approval,
   the scan runs it in Log mode.
 - **Explicit `.rerail`**: `--rr` selects the local policy files to run. The report records these policies in Log mode
@@ -343,7 +343,7 @@ A detached HEAD has a null ref and no `refHex`.
   longer runs, and the pack's next version runs them again. They are neither violations nor failures, so they do not
   fail the scan.
 - **`skippedFolders`**: repository walks skip built-in ignored folder names (such as `node_modules`, `dist`, `build`,
-  `target`, `vendor`, `coverage` and the rest in the [reference](code-rule-dsl-reference.html#files-read)) at any depth,
+  `target`, `vendor`, `coverage` and the rest in the [reference](reference.md#folders-rerail-never-reads)) at any depth,
   including source packages with those names and even when Git does not ignore them. When a walk skips such a folder
   containing non-ignored files (other than version control and `.rerail`), `skippedFolders` lists each folder's
   repository-relative `path`, `fileCount` and `reason`. Text output prints up to 10 skipped folders (with `+N more`
