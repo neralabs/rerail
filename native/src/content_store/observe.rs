@@ -2303,8 +2303,7 @@ mod tests {
     fn aged(path: &Path) {
         // Old enough to be trusted (past the racy window).
         let old = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
-        let f = std::fs::File::options().write(true).open(path).or_else(|_| std::fs::File::open(path)).unwrap();
-        f.set_modified(old).unwrap();
+        crate::git_workspace::backdate(path, old);
     }
 
     /// A file's digest is reused on its stat, and computed again when it changes; the store keeps it across
@@ -2454,6 +2453,9 @@ mod tests {
     /// file's digest from its blob in another clone, unread.
     #[test]
     fn git_lists_the_worktree_and_a_clone_reads_no_clean_file() {
+        if crate::git_workspace::ran_with_a_git_setup(module_path!(), "git_lists_the_worktree_and_a_clone_reads_no_clean_file") {
+            return;
+        }
         let dir = tempfile::tempdir().unwrap();
         let repo = dir.path().join("repo");
         std::fs::create_dir_all(repo.join("pkg")).unwrap();
