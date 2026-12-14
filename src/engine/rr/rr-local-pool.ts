@@ -396,7 +396,6 @@ export class RrLocalPool {
     } finally {
       worker.busy = false;
       this.#drain();
-      this.#armIdle();
     }
   }
 
@@ -415,6 +414,7 @@ export class RrLocalPool {
 
   /** Starts queued checks while idle/available workers exist. */
   #drain(): void {
+    this.#armIdle();
     while (this.#queue.length > 0) {
       const next = this.#queue[0]!;
       if (next.retry === undefined) {

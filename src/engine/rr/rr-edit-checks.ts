@@ -189,13 +189,18 @@ export class RerailEditChecks {
     this.#handOver(current.filter(file => !reported.includes(file)), check.owner);
     const found = rrViolations(ran.outcome.findings, check.rules, path => !insideAny(this.#host.nestedCheckouts(), path));
     const own = reported.flatMap(file => editViolations(reportScope(file), file.edit, found, file.base));
-    const steering = check.owner === "session" ? steeringFiles(reported, own) : [];
-    this.#owed[check.owner].forget(reported.filter(file => !steering.includes(file)));
+    this.#forgetUnsteered(check, reported, own);
     const violations = [...own, ...this.#causedElsewhere(check, found, ran.before)];
     const failures = [...check.changed, ...rrRunFailures(ran.outcome.failures, check.rules)];
     const status = current.length === 0 ? "superseded" : failures.length > 0 ? "failed" : "completed";
     this.#finish(check, { status, violations, failures });
     await this.#steer(check, reported, violations);
+  }
+
+  /** Forgets the bases of `reported` that steer none of `own`; a steering file's base waits until its steer is queued. */
+  #forgetUnsteered(check: Check, reported: readonly Gathered[], own: readonly CodeRuleViolation[]): void {
+    const steering = check.owner === "session" ? steeringFiles(reported, own) : [];
+    this.#owed[check.owner].forget(reported.filter(file => !steering.includes(file)));
   }
 
   /** A missed turn can use the resident session again. A repository budget stop forbids even a cold fallback. */

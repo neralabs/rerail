@@ -20,7 +20,7 @@ import { unchangedRules } from "./rr-rule-files.js";
 import { insideAny, takes } from "./rr-rule-scope.js";
 import { rrRunOptions, rrRunPolicies } from "./rr-runner.js";
 import { leftRun } from "./rr-run-slots.js";
-import { rrRunFailures, rrStoppedFailures, rrViolations } from "./rr-violations.js";
+import { rrRunFailures, type RrStopped, rrStoppedFailures, rrViolations } from "./rr-violations.js";
 
 /** What the session's checks of one checkout give its file-local `.rerail` checks. */
 export interface RerailLocalChecksHost {
@@ -259,9 +259,13 @@ export class RerailLocalChecks {
       this.#forget(check.owner, current);
       return this.#finish(check, removedCheckoutResult(this.#host.workspaceRoot));
     }
-    const failures = [...check.changed, ...rrStoppedFailures(outcome, check.rules)];
+    this.#unrun(check, current, outcome);
+  }
+
+  /** A check that gave no findings records why; one that waited or failed is checked again, a budget kill is final. */
+  #unrun(check: LocalCheck, current: readonly Gathered[], outcome: Exclude<RrStopped, { status: "unrun" }>): void {
     const { owner } = check;
-    this.#finish(check, this.#owed[owner].unrun(current, failures));
+    this.#finish(check, this.#owed[owner].unrun(current, [...check.changed, ...rrStoppedFailures(outcome, check.rules)]));
     if (outcome.status !== "killed") this.#owed[owner].missed(current, outcome.status, files => this.#runWritten(files, owner));
   }
 

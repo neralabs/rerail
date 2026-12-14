@@ -25,7 +25,7 @@ import { leftRun, type RrRunEnd, type RrWaited } from "./rr-run-slots.js";
 import { insideAny, takes } from "./rr-rule-scope.js";
 import { unchangedRules } from "./rr-rule-files.js";
 import { checkoutRemoved, removedCheckoutResult } from "./rr-removed-checkout.js";
-import { rrRunFailures, rrStoppedFailures, rrViolations } from "./rr-violations.js";
+import { rrRunFailures, type RrStopped, rrStoppedFailures, rrViolations } from "./rr-violations.js";
 import { stableJsonText } from "../stable-json.js";
 
 /**
@@ -380,8 +380,12 @@ export class RerailEditRuns implements RrRunOwner {
     }
     if (outcome.status === "completed") return this.#report(flight, outcome);
     if (checkoutRemoved(this.#host.workspaceRoot)) return this.#finish(flight, removedCheckoutResult(this.#host.workspaceRoot));
-    const failures = [...flight.changed, ...rrStoppedFailures(outcome, flight.rules)];
-    this.#finish(flight, this.owed.unrun(flight.files, failures));
+    this.#unrun(flight, outcome);
+  }
+
+  /** A run that gave no findings records why; one that waited or failed is checked again, a budget kill is final. */
+  #unrun(flight: Flight, outcome: Exclude<RrStopped, { status: "unrun" }>): void {
+    this.#finish(flight, this.owed.unrun(flight.files, [...flight.changed, ...rrStoppedFailures(outcome, flight.rules)]));
     if (outcome.status !== "killed") this.owed.missed(flight.files, outcome.status, this.#retry);
   }
 

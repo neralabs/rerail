@@ -246,7 +246,8 @@ describe("RerailLocalChecks", () => {
     release();
     await Promise.all([busy, first, other, batch, newest]);
     expect(runs).toEqual([["a.py", "b.py", "c.py"]]);
-    expect(results.map(result => result.violations?.map(v => v.path))).toEqual([[], ["a.py", "b.py"], ["a.py"], ["c.py"]]);
+    // The repository's check of a.py runs in the same batch; a newer write changed a.py on disk, so it reports nothing.
+    expect(results.map(result => result.violations?.map(v => v.path))).toEqual([[], ["a.py", "b.py"], [], ["c.py"]]);
     expect(steers.map(s => [s?.revision, s?.scope])).toEqual([[4, ["a.py", "b.py"]], [3, ["c.py"]]]);
   });
 

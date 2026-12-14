@@ -1931,15 +1931,18 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
    */
   #reportBase(path: string, edit: ReportBase): ReportBase {
     const outstanding = this.#unreported.get(path);
-    const presented = this.#presentPath(path);
-    const dropped = this.#sessionId !== undefined && (
-      this.#steerDelivery.wasUndelivered !== undefined
-        ? outstanding?.revision !== undefined && this.#steerDelivery.wasUndelivered(this.#sessionId, presented, outstanding.revision, "native")
-        : (this.#steerDelivery.undelivered?.(this.#sessionId, presented) ?? false)
-    );
+    const dropped = this.#steerDropped(path, outstanding?.revision);
     if (outstanding === undefined) return edit;
     return !outstanding.published || dropped ? outstanding.base : edit;
   }
+  /** Whether the runtime dropped this auditor's steer of `path`, at or after `revision` where it can say, before delivery. */
+  #steerDropped(path: string, revision: number | undefined): boolean {
+    if (this.#sessionId === undefined) return false;
+    const presented = this.#presentPath(path);
+    if (this.#steerDelivery.wasUndelivered === undefined) return this.#steerDelivery.undelivered?.(this.#sessionId, presented) ?? false;
+    return revision !== undefined && this.#steerDelivery.wasUndelivered(this.#sessionId, presented, revision, "native");
+  }
+
   /** A superseded edit's preimage; one that cannot be read back is unknown, so it reports its whole file. */
   async #preimageOf(stored: StoredEdit): Promise<ReportBase> {
     try {
@@ -2797,14 +2800,16 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
   ): Promise<void> {
     const sessionId = this.#sessionId;
     if (sessionId === undefined || !this.#steersNow(mode, revision, sourceScope)) {
-      if (mode === "steer") for (const path of sourceScope) this.#markUnreported(path, revision);
+      if (mode === "steer") this.#markAllUnreported(sourceScope, revision);
       return;
     }
     const sourceOf = this.#steerSourceOf();
     const outcome = await deliverSteer(this.#steerTarget(sessionId), { revision, sourceScope, violations, trigger, sourceOf, generatedEdit, lane: "native" });
-    if (outcome === "discarded") {
-      for (const path of sourceScope) this.#markUnreported(path, revision);
-    }
+    if (outcome === "discarded") this.#markAllUnreported(sourceScope, revision);
+  }
+
+  #markAllUnreported(sourceScope: readonly string[], revision: number): void {
+    for (const path of sourceScope) this.#markUnreported(path, revision);
   }
 
   /** Whether a steer goes out for `revision` of `sourceScope` in `mode`: the session is open, steering, and nothing newer came. */
