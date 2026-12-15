@@ -10,7 +10,7 @@ Versions are numbered as in [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- On a computer whose GPU Rerail ships compiled kernels for, set-up and `rerail update` install that GPU's kernels package, so Rerail no longer compiles its fixed GPU kernels the first time it uses them. If the package cannot be installed, set-up says so and goes on; `RERAIL_GPU_KERNELS_PACKAGE=0` turns the step off.
+- On a computer whose GPU Rerail has compiled kernels for, set-up and `rerail update` now install that GPU's kernels package into `~/.rerail/kernels`, or say why they could not and go on. `RERAIL_GPU_KERNELS_PACKAGE=0` turns the step off.
 - Repositories can declare a required Rerail core semver range in an optional `.rerail/rerail.json` file (`{ "core": ">=0.4.0" }`). When the installed Rerail falls outside that range (or the manifest is invalid), sessions skip `.rerail/`, `rerail scan` fails, and `rerail packs list` and the dashboard report why (including `rerail update` when older), across linked worktrees too.
 - `rerail start --agents none` and `rerail setup --agents none` set a repository up and start it without connecting any coding agent, leaving each agent's config as it is, for scripts and throwaway Rerail homes. The summary says how to connect one later.
 
