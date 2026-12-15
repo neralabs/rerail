@@ -4438,10 +4438,19 @@ mod tests {
                 db.execute("INSERT INTO observed_changes VALUES (?1, ?2)", params![key, n]).unwrap();
             }
         }
+        let earlier = root.join("earlier.py");
+        db.execute("INSERT INTO observed_changes VALUES (?1, 1)", [stored(&earlier)]).unwrap();
         drop(db);
+        // A later run has already checked this root. Its log still holds the earlier spellings.
+        put_meta(&store, cursor_key(&root, [0; 16]), rusqlite::types::Value::Text("L2".into()));
+        put_meta(&store, LISTING_GEN.into(), rusqlite::types::Value::Integer(2));
         let mut o = Observer::open(Some(&store));
         o.begin();
-        let told = o.changed_since("test-record", std::slice::from_ref(&root), &["L1".into()]).map(|mut v| { v.sort(); v });
-        assert_eq!(told, Some(named(&expected.iter().collect::<Vec<_>>())));
+        let mut told = |cursor: &str| o.changed_since("test-record", std::slice::from_ref(&root), &[cursor.into()]).map(|mut v| { v.sort(); v });
+        let later = named(&expected.iter().collect::<Vec<_>>());
+        assert_eq!(told("L1"), Some(later.clone()));
+        expected.push(earlier);
+        assert_eq!(told("L0"), Some(named(&expected.iter().collect::<Vec<_>>())));
+        assert_eq!(told("L1"), Some(later), "asking from an older cursor must not hide a later change");
     }
 }
