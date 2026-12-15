@@ -15028,9 +15028,13 @@ pub mod tests {
         let root = dir.path();
         let repo = gix::init(root).unwrap();
         let who = gix::actor::SignatureRef { name: "t".into(), email: "t@t".into(), time: "1 +0000" };
-        repo.commit_as(who, who, "HEAD", "empty", repo.empty_tree().id(), std::iter::empty::<gix::ObjectId>()).unwrap();
+        let source = "export const n = 1;";
+        let oid = repo.write_blob(source.as_bytes()).unwrap().detach();
+        let entries = vec![gix::objs::tree::Entry { mode: gix::objs::tree::EntryKind::Blob.into(), filename: "a.ts".into(), oid }];
+        let tree = repo.write_object(&gix::objs::Tree { entries }).unwrap().detach();
+        repo.commit_as(who, who, "HEAD", "initial", tree, std::iter::empty::<gix::ObjectId>()).unwrap();
         let label = crate::code_rule_dsl::language::label_of_path("a.ts").unwrap();
-        std::fs::write(root.join("a.ts"), "export const n = 1;").unwrap();
+        std::fs::write(root.join("a.ts"), source).unwrap();
         {
             let _check = super::ObservedBatch::begin();
             assert_eq!(super::corpus_files(root).unwrap().of(label), ["a.ts"]);
@@ -15049,6 +15053,12 @@ pub mod tests {
         let other = tempfile::tempdir().unwrap();
         std::fs::write(other.path().join("c.ts"), "export const k = 3;").unwrap();
         assert_eq!(super::corpus_files(other.path()).unwrap().of(label), ["c.ts"]);
+
+        // The same pinned root can select different paths during the batch.
+        let pinned = crate::git_workspace::snapshot::Snapshot::new(root, "HEAD").unwrap();
+        assert_eq!(super::corpus_files(pinned.root()).unwrap().of(label), ["a.ts"]);
+        pinned.restrict_paths(vec![]).unwrap();
+        assert!(super::corpus_files(pinned.root()).unwrap().of(label).is_empty());
     }
 
     /// A corpus in a directory Git ignores has no file Git sees, and that answer is kept too (`git_files`'s record):

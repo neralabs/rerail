@@ -2179,7 +2179,9 @@ fn checking_node_reads_does_not_rebuild_all_qualifiers_per_atom() {
 configured(n) :- text(n, _), cfg(n).
 .decl sig_at(n: node)
 sig_at(n) :- text(n, f), types__sig(f, n).
-.output configured, sig_at
+.decl sig_named(n: node)
+sig_named(n) :- text(n, f), types__sig(f, _).
+.output configured, sig_at, sig_named
 "#);
     let work = crate::code_rule_dsl::logic::profile::Deciding::open();
     let split = unrefused(version);
