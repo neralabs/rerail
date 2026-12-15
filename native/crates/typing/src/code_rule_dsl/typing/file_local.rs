@@ -233,6 +233,8 @@ pub use crate::code_rule_dsl::logic::front::ast::{BY_PATH, KEYED, SETTING, Setti
 /// The setting `rel` declares in `prog`, whether by decision 0710's `.decl ... setting / keyed / by_path [c]`
 /// qualifiers or by decision 0705's `.keyed` / `.export` declarations (`phased::declared_key`).
 pub fn setting_of(prog: &(impl crate::code_rule_dsl::logic::program_image::fields::ProgramFields + ?Sized), rel: &str) -> Option<Setting> {
+    #[cfg(feature = "test-hooks")]
+    crate::code_rule_dsl::logic::profile::decision("all qualifiers for one setting", || rel.to_owned());
     if let Some(s) = Setting::of(prog.qualifiers().get(rel).into_iter().flatten().map(String::as_str)) {
         return Some(s);
     }
