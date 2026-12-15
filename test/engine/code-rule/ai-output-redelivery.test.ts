@@ -6,6 +6,8 @@ import type { AdapterDelivery } from "../../../src/engine/adapter-contract.js";
 import { NativeCodeRuleEnforcer } from "../../../src/engine/code-rule/code-rule-enforcer.js";
 import { SqliteAuditStore } from "../../../src/engine/audit/audit-store.js";
 import { codeRuleSchema } from "../../../src/engine/code-rule/code-rule-schema.js";
+import type { SteerMetadata } from "../../../src/engine/code-rule/code-rule.js";
+import { loadNativeBinding } from "../../../src/engine/native/native.js";
 import { RerailRuntime } from "../../../src/runtime/index.js";
 import { temporaryDirectories, testEmbedder } from "../../support/hook-events.js";
 import { testCodeRuleCatalog } from "../../support/repository-rules.js";
@@ -26,6 +28,59 @@ vi.mock("node:timers/promises", async importOriginal => {
 
 const temporaryDirectory = temporaryDirectories("rerail-ai-output-redelivery-");
 
+function needleCatalog() {
+  return testCodeRuleCatalog([codeRuleSchema.parse({
+    format: "rerail.policy/v1", id: "test:needle", revision: 1, mode: "steer",
+    scope: { include: ["**/*.py"], exclude: [] },
+    clauses: [{
+      id: "needle",
+      violation: { code: "NEEDLE", anchor: "witness.span", message: "No needle" },
+      forbid: { regex: { pattern: "NEEDLE", source: "file.content" } },
+    }],
+  })]);
+}
+
+it.each([
+  { loss: "evaluation threw", revision: 1 },
+  { loss: "queued steer was dropped", revision: 4 },
+])("steers the edit once without another write when its $loss", async ({ loss, revision }) => {
+  const root = await realpath(await temporaryDirectory());
+  const generatedText = "a = NEEDLE\n";
+  await writeFile(join(root, "a.py"), generatedText);
+  const drops = droppedSteers();
+  const queued: SteerMetadata[] = [];
+  const enforcer = new NativeCodeRuleEnforcer(needleCatalog(), {
+    workspaceRoot: root, scope: "ai-output", mode: "steer",
+    steerDelivery: { ...drops, requestSteer: async (_session, _delivery, _content, metadata) => { queued.push(metadata!); } },
+  });
+  try {
+    await enforcer.openWorkspace("retry");
+    if (loss === "evaluation threw") {
+      vi.spyOn(loadNativeBinding().CodeRuleDslWorkspace.prototype, "tryApply").mockImplementationOnce(() => { throw new Error("evaluation failed"); });
+    }
+    await enforcer.auditGeneratedEdits("retry", {
+      revision: 1, checkpoints: ["edit"], edits: [{ path: "a.py", language: "python", previousText: "a = 1\n", generatedText }],
+    });
+    await enforcer.settleGeneratedEdits();
+    if (loss === "queued steer was dropped") drops.drop(queued.shift(), revision);
+    expect(queued).toEqual([]);
+
+    if (loss === "evaluation threw") enforcer.turnEnded();
+    else enforcer.refreshCodeRules();
+    await enforcer.settleGeneratedEdits();
+    expect(queued).toMatchObject([{ revision, generatedEdit: { violations: [
+      { ruleId: "test:needle", path: "a.py", span: { startLine: 1, startColumn: 5 } },
+    ] } }]);
+    enforcer.refreshCodeRules();
+    enforcer.turnEnded();
+    await enforcer.settleGeneratedEdits();
+    expect(queued).toHaveLength(1);
+  } finally {
+    vi.restoreAllMocks();
+    await enforcer.close();
+  }
+});
+
 /**
  * A hook host's second edit of a file reaches Rerail before the first edit's steer reaches the agent: the first edit's
  * evaluation is still queued when the second arrives (superseded), or its steer is queued when the second edit's
@@ -40,15 +95,7 @@ async function secondEditBeforeDelivery(timing: "superseded" | "dropped", second
   const runtime = new RerailRuntime({
     storageRoot: join(root, "sessions"), databasePath, workspaceRoot: root, autostart: false, embedder: testEmbedder,
     auditSettings: { scope: "ai-output", mode: "steer" },
-    createAuditor: options => new NativeCodeRuleEnforcer(testCodeRuleCatalog([codeRuleSchema.parse({
-      format: "rerail.policy/v1", id: "test:needle", revision: 1, mode: "steer",
-      scope: { include: ["**/*.py"], exclude: [] },
-      clauses: [{
-        id: "needle",
-        violation: { code: "NEEDLE", anchor: "witness.span", message: "No needle" },
-        forbid: { regex: { pattern: "NEEDLE", source: "file.content" } },
-      }],
-    })]), options),
+    createAuditor: options => new NativeCodeRuleEnforcer(needleCatalog(), options),
   });
   const audits = new SqliteAuditStore(databasePath);
   const sessionId = `redelivery-${timing}`;
@@ -110,15 +157,7 @@ describe("ai-output steers of an edit a second edit of its file overtook", () =>
     const steered: string[] = [];
     // An open session's runtime keeps the steer it discards as dropped, under its lane and revision.
     const drops = droppedSteers();
-    const enforcer = new NativeCodeRuleEnforcer(testCodeRuleCatalog([codeRuleSchema.parse({
-      format: "rerail.policy/v1", id: "test:needle", revision: 1, mode: "steer",
-      scope: { include: ["**/*.py"], exclude: [] },
-      clauses: [{
-        id: "needle",
-        violation: { code: "NEEDLE", anchor: "witness.span", message: "No needle" },
-        forbid: { regex: { pattern: "NEEDLE", source: "file.content" } },
-      }],
-    })]), {
+    const enforcer = new NativeCodeRuleEnforcer(needleCatalog(), {
       workspaceRoot: root,
       scope: "ai-output",
       mode: "steer",

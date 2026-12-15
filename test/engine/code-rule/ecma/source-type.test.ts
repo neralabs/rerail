@@ -10,6 +10,7 @@ import { languageFor, NativeCodeRuleEnforcer, sourceFactsCache, sourceFileFacts 
 import { codeRuleSchema } from "../../../../src/engine/code-rule/code-rule-schema.js";
 import type { CodeRule } from "../../../../src/engine/code-rule/code-rule-schema.js";
 import { loadNativeBinding } from "../../../../src/engine/native/native.js";
+import { ENGINE_CALL_DEADLINE_MS } from "../../../../src/engine/native/engine-call-deadline.js";
 import { testCodeRuleCatalog } from "../../../support/repository-rules.js";
 import { linkFolder } from "../../../support/platform/links.js";
 import { removeFolder } from "../../../support/platform/remove-folder.js";
@@ -141,7 +142,7 @@ async function enforcerFor(workspaceRoot: string, codeRule: CodeRule | (() => Co
     return evaluate([...manifests, ...ecmaPaths.map(path => ({ path, language: languageFor(path), source: sources[path]! }))]);
   };
   return {
-    audit, edit, snapshot, derived, steers, revisions, enforcer,
+    audit, edit, snapshot, derived, steers, revisions, enforcer, audits,
     /** How many audits the enforcer started. */
     auditCount: () => audits.size,
     /** The violations the audits started after the first `before` reported, per path and code. */
@@ -185,6 +186,48 @@ describe("a JavaScript or TypeScript file's module system", () => {
   const UNSET = { "lib/plain.js REQUIRE": 1, "lib/s.cjs REQUIRE": 1, "lib/plain.ts REQUIRE": 1 };
   /** The root manifest says `module`: only the `.cjs` file is CommonJS. */
   const MODULE = { "lib/s.cjs REQUIRE": 1 };
+
+  it("rechecks a timed-out edit with an unreported package.json change, like a fresh repository audit", async () => {
+    const sources = { "package.json": '{ "type": "module" }\n', "a.js": "const a = 1;\n" };
+    const root = await repository(false, sources);
+    const { edit, enforcer, audits, close } = await enforcerFor(root, CODE_RULE, sources);
+    const latest = () => [...audits.values()].at(-1)?.result;
+    try {
+      expect(await edit()).toEqual({});
+      const generatedText = "module.exports = require('x');\n";
+      await writeFile(join(root, "a.js"), generatedText);
+      const workspace = loadNativeBinding().CodeRuleDslWorkspace.prototype;
+      const started = Promise.withResolvers<void>();
+      vi.spyOn(workspace, "tryApply").mockReturnValueOnce(null);
+      vi.spyOn(workspace, "applyBufferAsync").mockImplementationOnce(() => {
+        started.resolve();
+        return new Promise<string>(() => {});
+      });
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      await enforcer.auditGeneratedEdits("package-facts", {
+        revision: 2, checkpoints: ["edit"], edits: [{ path: "a.js", language: "javascript", generatedText }],
+      });
+      await started.promise;
+      await vi.advanceTimersByTimeAsync(ENGINE_CALL_DEADLINE_MS);
+      vi.useRealTimers();
+      await enforcer.settleGeneratedEdits();
+      expect(latest()?.status).toBe("failed");
+
+      // Another writer changes the module system without a hook. Only the two changes together violate the rule.
+      await writeFile(join(root, "package.json"), '{ "type": "commonjs" }\n');
+      enforcer.refreshCodeRules();
+      await enforcer.settleGeneratedEdits();
+      const retried = latest();
+      const [full] = await enforcer.audit("package-facts", { scope: "repository", mode: "log" });
+      const result = audits.get(full!)?.result;
+      expect(result?.violations).toMatchObject([{ path: "a.js", code: "REQUIRE" }]);
+      expect(retried?.violations).toEqual(result?.violations);
+    } finally {
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+      await close();
+    }
+  });
 
   it.each(MODES)("follows its package.json type alike through %s, an edit and a snapshot, and follows a type change", async (_name, git) => {
     const root = await repository(git, SOURCES);
