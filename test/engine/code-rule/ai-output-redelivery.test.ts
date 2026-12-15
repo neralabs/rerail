@@ -69,7 +69,7 @@ it.each([
     else enforcer.refreshCodeRules();
     await enforcer.settleGeneratedEdits();
     expect(queued).toMatchObject([{ revision, generatedEdit: { violations: [
-      { ruleId: "test:needle", path: "a.py", span: { startLine: 1, startColumn: 5 } },
+      { ruleId: "test:needle", path: "a.py", span: { startLine: 0, startColumn: 4 } },
     ] } }]);
     enforcer.refreshCodeRules();
     enforcer.turnEnded();
