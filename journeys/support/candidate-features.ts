@@ -92,17 +92,11 @@ export const FIRST_CORE_READING_RERAIL_FILES_IN_A_CHILD_PROCESS = "0.2.4";
 export const FIRST_CORE_LISTING_RERAIL_RULES_WHEN_ADDED = "0.2.5";
 
 /**
- * The first core release whose rule sheet on the dashboard sets a rule's mode (its Steer · Log choice), as
+ * The first core release whose rule sheet on the dashboard sets a rule's mode (its Steer · Log only choice), as
  * set-up's tips say it does; an older one's sheet shows the mode read-only and hands the change to the coding agent
  * (PR #1428, 47e8f97d0e, #731, first tagged in v0.2.4).
  */
 export const FIRST_CORE_SETTING_A_RULE_MODE_IN_THE_DASHBOARD = "0.2.4";
-
-/**
- * The first core release whose dashboard calls a rule's mode Log, as in its Steer · Log choice; an older one's says
- * Log only (PR #1435, after v0.3.0; not yet tagged).
- */
-export const FIRST_CORE_CALLING_THE_MODE_LOG = "0.3.1";
 
 /**
  * The first core release whose dashboard says a rule's mode change in one line, "Changed from Steer to Log"; an older

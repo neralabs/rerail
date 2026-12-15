@@ -178,7 +178,7 @@ export function rulePrefix(id) {
 export const ruleMode = stored => stored.rule.mode;
 
 /** A mode as the dashboard names it. Block steers until blocking ships, so it says so wherever a rule is on it. */
-export const MODE_LABEL = { log: "Log", steer: "Steer", block: "Block (steers for now)" };
+export const MODE_LABEL = { log: "Log only", steer: "Steer", block: "Block (steers for now)" };
 export const modeLabel = stored => MODE_LABEL[ruleMode(stored)] ?? ruleMode(stored);
 export const isLog = stored => ruleMode(stored) === "log";
 /**
@@ -336,7 +336,7 @@ export const violationsOf = a => a.violations ?? a.distinctViolations ?? 0;
 
 /**
  * A rule's violations in a range (one `rules_activity` entry), each in exactly one outcome: Declined (any steer of it
- * the agent declined with `rerail feedback`), else Log (every check recorded it on Log, so the agent was never
+ * the agent declined with `rerail feedback`), else Log only (every check recorded it on Log only, so the agent was never
  * told), else Steered (a steer of it reached the agent), else Not sent (on Steer, and no steer of it reached the agent).
  * Unattributed violations are in none of them. History by rule's chips and Overview's Steers tile read it. An answer
  * without the declined counts reads none declined; one without `deliveredViolations` reads none not sent.
@@ -353,7 +353,7 @@ export function violationOutcomes(a) {
 }
 
 /**
- * Of a rule's delivered violations (`deliveredViolations`: a steer reached the agent, so none is on Log), those
+ * Of a rule's delivered violations (`deliveredViolations`: a steer reached the agent, so none is Log only), those
  * not declined: the daemon counts the declined ones among them (`declinedDeliveredViolations`), since a declined
  * violation is not always a delivered one. Undefined without the delivered count.
  */

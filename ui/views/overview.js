@@ -104,7 +104,7 @@ function welcomeBanner(repo) {
   const welcome = welcomeOf(), n = welcome.packs.length, customN = welcome.customPacks.length;
   const packs = `${n === 0 ? "" : `${fmt(n)} ${plural(n, "rule pack")}, `}${customN === 0 ? "" : `${fmt(customN)} custom ${plural(customN, "pack")}, `}`;
   return h("div.welcome", { role: "status" }, icon("wave", 22), h("div", null,
-    h("b", null, `Hi! Rerail is on in ${repo}: ${packs}${fmt(steer)} ${plural(steer, "rule")} steering${log ? `, ${fmt(log)} on Log` : ""}.`),
+    h("b", null, `Hi! Rerail is on in ${repo}: ${packs}${fmt(steer)} ${plural(steer, "rule")} steering${log ? `, ${fmt(log)} on Log only` : ""}.`),
     welcomeBody(welcome)),
   h("button.x", { "data-act": "dismisswelcome", "aria-label": "Dismiss" }, "✕"));
 }

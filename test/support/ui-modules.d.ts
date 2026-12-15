@@ -568,7 +568,7 @@ declare module "*/ui/render/rule-sheet-model.js" {
   export const ASK: ReadonlyArray<[AskIntent, string]>;
   export const ASK_OPEN: Partial<Record<AskIntent, boolean>>;
   export interface AskRule { id: string; title: string; scope: string; mode: string }
-  /** The toast once a rule's mode changed from `from` to `to` (the modes' names, Steer or Log). */
+  /** The toast once a rule's mode changed from `from` to `to` (the modes' names, Steer or Log only). */
   export function modeSetText(from: string, to: string): string;
   /** The toast when a change to mode `to` did not save, given the error and how many of its writes saved before it. */
   export function modeFailedText(to: string, error: unknown, saved: number): string;
@@ -696,7 +696,7 @@ declare module "*/ui/render/rule-changes.js" {
   export function changedSince<T extends Changed>(rules: readonly T[], since: number): { added: T[]; edited: T[] };
   /** "2 added and 1 edited". */
   export function changeCounts(changes: { added: readonly object[]; edited: readonly object[] }): string;
-  /** "set to Steer", "set to Log", or the counts of each. */
+  /** "set to Steer", "set to Log only", or the counts of each. */
   export function setToText(rules: readonly Changed[]): string;
   /** When a rule created by you was last edited, if that was after it was added. */
   export function lastEditedAt(stored: Changed): number | null;

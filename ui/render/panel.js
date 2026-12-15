@@ -1,6 +1,6 @@
 /**
  * The sheet. A rule, as the v8 design reads it: the switch and "Edit with coding agent" in the header, then what
- * Rerail does on a violation (with the Steer · Log choice), its numbers (seen and declined in the range, seen since install),
+ * Rerail does on a violation (with the Steer · Log only choice), its numbers (seen and declined in the range, seen since install),
  * its description, where it came from and when, where it
  * applies, what the coding agent sees (Edit hands a new text to the coding agent), its recent violations, and for a
  * rule created by you a Delete in a footer at the end. A rule pack's contents render here too (`pack-panel.js`).

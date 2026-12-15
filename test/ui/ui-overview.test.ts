@@ -27,7 +27,7 @@ describe("Steers tile", () => {
   });
 
   it("reads an older daemon's answer: the rules' steers, and the violations recorded on Steer", () => {
-    // a: 3 on Steer, 2 Log; b: all Log; c: 4 on Steer, one steer of them.
+    // a: 3 on Steer, 2 Log only; b: all Log only; c: 4 on Steer, one steer of them.
     const tally = steerTally({ a: activity(5, 2, 2), b: activity(3, 3), c: activity(4, 0, 1) }, null);
 
     expect(tally).toEqual({ steers: 3, violations: 7 });

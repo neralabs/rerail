@@ -6,7 +6,7 @@
  *    breaks it is steered at once and not by its fix;
  * 2. a rule that steers too often is turned down on the dashboard, with the controls a person clicks on its sheet: its
  *    switch turns it off, so the session's next write that breaks it records nothing, and on again, so the next steers;
- *    its Steer · Log choice sets it to Log, so the next write is recorded as logged and steers nothing, and
+ *    its Steer · Log only choice sets it to Log only, so the next write is recorded as logged and steers nothing, and
  *    to Steer again (from `FIRST_CORE_SETTING_A_RULE_MODE_IN_THE_DASHBOARD`, where an older sheet shows the mode
  *    read-only);
  * 3. the coding agent declines a steer the way the steer tells it to, `rerail feedback <rule-id> '<reason>'`: the
@@ -37,7 +37,7 @@ import { expect as expectPage, type Page } from "@playwright/test";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { APPROVAL_GUARD_SKIP_REASON, assertNothingAsksForApproval, candidatePredatesApprovalRemoval, skippedPart } from "../support/approvals.js";
 import { auditSettled, type RecordedFinding } from "../support/audit.js";
-import { FIRST_CORE_ADDING_RERAIL_RULES, FIRST_CORE_CALLING_THE_MODE_LOG, FIRST_CORE_LISTING_RERAIL_RULES_WHEN_ADDED, FIRST_CORE_READING_RERAIL_FILES_IN_A_CHILD_PROCESS, FIRST_CORE_SETTING_A_RULE_MODE_IN_THE_DASHBOARD, FIRST_CORE_TOASTING_A_MODE_CHANGE_IN_ONE_LINE, predatesRelease } from "../support/candidate-features.js";
+import { FIRST_CORE_ADDING_RERAIL_RULES, FIRST_CORE_LISTING_RERAIL_RULES_WHEN_ADDED, FIRST_CORE_READING_RERAIL_FILES_IN_A_CHILD_PROCESS, FIRST_CORE_SETTING_A_RULE_MODE_IN_THE_DASHBOARD, FIRST_CORE_TOASTING_A_MODE_CHANGE_IN_ONE_LINE, predatesRelease } from "../support/candidate-features.js";
 import { CORE_PACKAGE } from "../support/candidate-set.js";
 import { addCreatedRule, breakingFile, keepsNewRulesInTheRepository, type CreatedRule } from "../support/created-rule.js";
 import { daemonClient } from "../support/daemon-client.js";
@@ -418,22 +418,22 @@ describe("making rules your own", () => {
       }
     }, STEP_TIMEOUT_MS);
 
-    it("set to Log with its Steer · Log choice, only logs at the next write; set to Steer again, steers at the next (#731)", async (context) => {
-      if (predatesRelease(core, FIRST_CORE_SETTING_A_RULE_MODE_IN_THE_DASHBOARD)) context.skip(`${core}'s rule sheet shows a rule's mode read-only; its Steer · Log choice is from ${FIRST_CORE_SETTING_A_RULE_MODE_IN_THE_DASHBOARD}`);
+    it("set to Log only with its Steer · Log only choice, only logs at the next write; set to Steer again, steers at the next (#731)", async (context) => {
+      if (predatesRelease(core, FIRST_CORE_SETTING_A_RULE_MODE_IN_THE_DASHBOARD)) context.skip(`${core}'s rule sheet shows a rule's mode read-only; its Steer · Log only choice is from ${FIRST_CORE_SETTING_A_RULE_MODE_IN_THE_DASHBOARD}`);
       const dashboard = await openSheet(true);
       try {
         const { page } = dashboard;
         await review.step("log-only", async (step) => {
-          await step.click(() => chooseMode(page, logLabel(core), modeToast(core, "Log")));
+          await step.click(() => chooseMode(page, "Log only", modeToast(core, "Log only")));
           await step.screenshot(page, [
-            { locator: page.locator("#panel .modechoice"), label: `${logLabel(core)}, chosen` },
+            { locator: page.locator("#panel .modechoice"), label: "Log only, chosen" },
             { locator: page.locator("#toast"), label: "What the dashboard says it did" },
           ]);
         });
         await review.step("logged", async (step) => {
           const logged = await breakBoth(step);
-          expect(logged.recorded, "the findings of the write after the rule was set to Log").toEqual([{ ruleId: NOISY.id, logged: true }, { ruleId: STEADY.id, logged: false }]);
-          expect(logged.output, "the steer of the write after the rule was set to Log").not.toContain(NOISY.id);
+          expect(logged.recorded, "the findings of the write after the rule was set to Log only").toEqual([{ ruleId: NOISY.id, logged: true }, { ruleId: STEADY.id, logged: false }]);
+          expect(logged.output, "the steer of the write after the rule was set to Log only").not.toContain(NOISY.id);
         });
 
         await chooseMode(page, "Steer", modeToast(core, "Steer"));
@@ -549,16 +549,13 @@ async function flipSwitch(page: Page, to: "true" | "false", toast: RegExp): Prom
 }
 
 /** What the dashboard's toast says once a rule's mode changed to `to`, in the words of `core`'s dashboard. */
-function modeToast(core: string, to: "Steer" | "Log"): RegExp {
+function modeToast(core: string, to: "Steer" | "Log only"): RegExp {
   if (predatesRelease(core, FIRST_CORE_TOASTING_A_MODE_CHANGE_IN_ONE_LINE)) return to === "Steer" ? /steers: Rerail tells your coding agent/u : /is Log only: Rerail records its violations/u;
   return to === "Steer" ? /Changed from Log to Steer/u : /Changed from Steer to Log/u;
 }
 
-/** The sheet's name for the Log mode in `core`'s dashboard. */
-const logLabel = (core: string): "Log" | "Log only" => (predatesRelease(core, FIRST_CORE_CALLING_THE_MODE_LOG) ? "Log only" : "Log");
-
 /** Presses the sheet's `label` mode choice and waits for the dashboard's write to be answered, the choice to read pressed and the toast. */
-async function chooseMode(page: Page, label: "Steer" | "Log" | "Log only", toast: RegExp): Promise<void> {
+async function chooseMode(page: Page, label: "Steer" | "Log only", toast: RegExp): Promise<void> {
   const choice = page.locator("#panel .modechoice").getByRole("button", { name: label, exact: true });
   const saved = page.waitForResponse((response) => response.url().includes("/api/repository/settings") && response.request().method() === "PUT");
   await choice.click();
