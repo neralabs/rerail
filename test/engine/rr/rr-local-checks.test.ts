@@ -179,10 +179,25 @@ describe("RerailLocalChecks", () => {
     expect(results.map(r => r.status)).toEqual(["completed", "completed", "completed"]);
   });
 
+  const killed = { status: "killed", reason: "deadline", wallMs: 1_000, peakRssBytes: 1, budgets: { deadlineMs: 1_000, threads: 1, memoryBytes: 1024, store: false } } as const;
+
+  it("runs each check alone after a batch hits its budget and stops only the check that hits it alone", async () => {
+    const { checks, edit, busy, release, worker, steers } = busyChecks();
+    const run = vi.spyOn(worker, "run").mockResolvedValueOnce(killed).mockResolvedValueOnce(killed);
+    const paths = ["big.py", "b.py", "c.py"];
+    const queued = paths.map((path, i) => checks.check([edit(path)], i + 1, "ai-output", "steer"));
+    release();
+    await Promise.all([busy, ...queued]);
+    await vi.advanceTimersByTimeAsync(0);
+    await checks.turnEnded();
+    expect(run.mock.calls.map(([, request]) => request.inputFiles)).toEqual([paths, ["big.py"], ["b.py"], ["c.py"]]);
+    expect(steers.map(s => [s?.revision, s?.scope])).toEqual([[2, ["b.py"]], [3, ["c.py"]]]);
+  });
+
   it.each([
     { outcome: { status: "failed", message: "worker stopped" }, statuses: ["failed", "completed"], retries: 1, steered: [[1, ["a.py"]]] },
     {
-      outcome: { status: "killed", reason: "deadline", wallMs: 1_000, peakRssBytes: 1, budgets: { deadlineMs: 1_000, threads: 1, memoryBytes: 1024, store: false } },
+      outcome: killed,
       statuses: ["completed"], retries: 0, steered: [],
     },
   ] as const)("after a $outcome.status worker, checks again without another write only what did not pass a budget", async ({ outcome, statuses, retries, steered }) => {
