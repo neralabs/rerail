@@ -9,6 +9,8 @@ import {
   rememberStop, repositoryOf, ruleFingerprint, skippedFor,
 } from "../../../src/engine/rr/rr-over-budget.js";
 import type { RrBudgets } from "../../../src/engine/rr/rr-runner.js";
+import { git } from "../../support/merge-assist/git.js";
+import { linkFolder } from "../../support/platform/links.js";
 import { removeFolder, removeFolderSync } from "../../support/platform/remove-folder.js";
 
 const BUDGETS: RrBudgets = { deadlineMs: 600_000, threads: 2, memoryBytes: 1024 ** 3, store: false };
@@ -180,6 +182,22 @@ describe("budget stops of .rerail rule sets", () => {
     rememberStop(main, other, "deadline", BUDGETS, undefined, 0);
     expect(clearBudgetStops(stop => stop.repository === repositoryOf(main))).toBe(2);
     expect(budgetStops()).toEqual([]);
+  });
+
+  // Git for Windows does not recognise a junction to a linked worktree's Git folder as a checkout.
+  it.skipIf(process.platform === "win32")("shares a budget stop with the repository Git names through a .git folder link", () => {
+    const outer = join(folders, "outer");
+    const linked = join(folders, "linked");
+    git(folders, "init", "-q", outer);
+    git(outer, "commit", "-q", "--allow-empty", "-m", "seed");
+    git(outer, "worktree", "add", "-q", "--detach", linked);
+    const own = git(linked, "rev-parse", "--absolute-git-dir");
+    rmSync(join(linked, ".git"));
+    linkFolder(own, join(linked, ".git"));
+
+    const { stop } = rememberStop(linked, set("a"), "deadline", BUDGETS);
+    expect(stop.repository).toBe(realpathSync(git(linked, "rev-parse", "--path-format=absolute", "--git-common-dir")));
+    expect(blockingStop(outer, set("a"))).toEqual(stop);
   });
 
   it("turns the set off in every worktree of the repository, and a run completing in either ends it for both", () => {

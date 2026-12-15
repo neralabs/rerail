@@ -19,9 +19,9 @@ describe("check-git-folder-rules", () => {
   it.each([
     ["a commondir's name in a string", "const at = join(gitFolder, \"commondir\");\n"],
     ["a commondir's path in a template", "const at = `${gitFolder}/commondir`;\n"],
-    ["a gitdir: line in a regular expression", "const named = /^gitdir: (.+)/u.exec(text);\n"],
-  ])("refuses %s outside the owner", (_form, text) => {
-    expect(places(gitFolderRuleProblems([{ path: "src/engine/copy.ts", text: `// A copy of the rule.\n${text}` }]))).toEqual(["src/engine/copy.ts:2"]);
+    ["a gitdir: line in a regular expression", "const named = /^gitdir: (.+)/u.exec(text);\n", "src/engine/native/git-ignore-answers.ts"],
+  ])("refuses %s outside the owner", (_form, text, path = "src/engine/copy.ts") => {
+    expect(places(gitFolderRuleProblems([{ path, text: `// A copy of the rule.\n${text}` }]))).toEqual([`${path}:2`]);
   });
 
   it("leaves the owner, the files left out, comments, the back-link file and code outside src/ alone", () => {

@@ -14,7 +14,9 @@ import { GitIgnoreMatchers } from "../../../src/engine/native/git-ignore-matcher
 import type { NativeGitIgnoreMatcher } from "../../../src/engine/native/native.js";
 import { setUpTestRepository } from "../../support/repository-rules.js";
 import { startTestRepository } from "../../support/started-repository.js";
+import { linkFolder } from "../../support/platform/links.js";
 import { removeFolder } from "../../support/platform/remove-folder.js";
+import { runProgram } from "../../support/processes/run-program.js";
 
 // The walk's reads of an index file, seen as the cases count them and cut short.
 vi.mock("node:fs", async importOriginal => {
@@ -291,6 +293,28 @@ describe("Git's ignore answers kept per checkout", () => {
       await writeFile(join(worktree, "run.log"), "kept\n");
       git(worktree, "add", "--force", "--", "run.log");
       expect(walk(auditor, log)).toEqual([false]);
+    });
+
+    // Windows folds link/.. before following the junction, so the path below names no Git folder there.
+    it.skipIf(process.platform === "win32")("follows a link before .. in the gitdir path when a walk checks which files Git now ignores", async () => {
+      const { root, session } = await checkout();
+      const cwd = join(root, "linked");
+      git(session, "worktree", "add", "--quiet", "--detach", cwd);
+      linkFolder(join(session, ".git", "worktrees"), join(cwd, "link"));
+      await writeFile(join(cwd, ".git"), "gitdir: link/../worktrees/linked\n");
+      await writeFile(join(cwd, ".gitignore"), "*.log\n");
+      const logs = ["run.log", "other.log"];
+      const matchers = new GitIgnoreMatchers();
+      const matcher = matchers.matcher(cwd, {})!;
+      const ignored = () => {
+        const look = matchers.look();
+        return logs.filter(path => look.ignored(matcher, path, false));
+      };
+      expect(ignored()).toEqual(logs);
+
+      await writeFile(join(cwd, "run.log"), "kept\n");
+      git(cwd, "add", "--force", "--", "run.log");
+      expect(ignored()).toEqual(runProgram("git", ["check-ignore", "--", ...logs], { cwd }).trim().split("\n"));
     });
 
     // Git's checksum at the index's end tells one index from another; the file's times say nothing a walk needs.
