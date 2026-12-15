@@ -2,7 +2,7 @@
 
 /** DDL statements applied, in order, when a Rerail database is opened. */
 export const RERAIL_SCHEMA_STATEMENTS: readonly string[] = [
-  "CREATE TABLE IF NOT EXISTS `sessions` (\n\t`session_id` text PRIMARY KEY NOT NULL,\n\t`host` text NOT NULL,\n\t`cwd` text NOT NULL,\n\t`checkout_path` text,\n\t`repository_id` text,\n\t`started_at` integer NOT NULL,\n\t`ended_at` integer,\n\t`dispatched_by_session_id` text,\n\t`dispatched_by_agent_id` text\n)",
+  "CREATE TABLE IF NOT EXISTS `sessions` (\n\t`session_id` text PRIMARY KEY NOT NULL,\n\t`host` text NOT NULL,\n\t`cwd` text NOT NULL,\n\t`checkout_path` text,\n\t`canonical_cwd` text,\n\t`repository_id` text,\n\t`started_at` integer NOT NULL,\n\t`ended_at` integer,\n\t`dispatched_by_session_id` text,\n\t`dispatched_by_agent_id` text\n)",
   "CREATE INDEX IF NOT EXISTS `sessions_repository_started` ON `sessions` (`repository_id`,`started_at`)",
   "CREATE INDEX IF NOT EXISTS `sessions_checkout_started` ON `sessions` (`checkout_path`,`started_at`)",
   "CREATE TABLE IF NOT EXISTS `events` (\n\t`sequence` integer PRIMARY KEY AUTOINCREMENT NOT NULL,\n\t`session_id` text NOT NULL,\n\t`event_id` text NOT NULL,\n\t`kind` text NOT NULL,\n\t`observed_at` integer NOT NULL,\n\t`payload_json` text NOT NULL,\n\t`payload_v8` blob,\n\tFOREIGN KEY (`session_id`) REFERENCES `sessions`(`session_id`) ON UPDATE no action ON DELETE no action\n)",

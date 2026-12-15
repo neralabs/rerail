@@ -9,7 +9,7 @@
 use std::ffi::c_void;
 
 /// The file this code was loaded from: the program, or the library loaded into one (the Node addon,
-/// `rerail_engine.<target>.node`), where what ships with the engine lies beside it (`store::shipped_dir`).
+/// `rerail_engine.<target>.node`), where what ships with the engine lies beside it (`store::shipped_dirs`).
 pub fn own_image() -> Option<std::path::PathBuf> {
     sys::loaded_from(own_image as *const c_void)
 }

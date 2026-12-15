@@ -88,6 +88,7 @@ jobs:
         uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
           toolchain: ${{ steps.rust-toolchain.outputs.channel }}
+          components: rustfmt, clippy
           targets: ${{ matrix.target }}
 
       - id: cc

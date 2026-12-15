@@ -720,6 +720,22 @@ describe("review invariants: security, auto-registered main, single-pass recordi
     expect(worktreeCatalogCacheSize()).toBe(beforeForget - 1);
   });
 
+  it("re-records unchanged .rerail/rules/ when checkout_rule_files rows are deleted or modified underneath the memo", async () => {
+    const db = await temporaryDatabase();
+    const { main, addWorktree } = await repository(db);
+    const linked = addWorktree("f7-linked");
+    writeRule(main, "no-print.json", jsonRule("no-print", "steer"));
+    expect(modeIn(db, linked, "no-print")).toBe("steer");
+
+    // Simulate another process or cascade wiping checkout_rule_files while the folder on disk is untouched.
+    db.delete(checkoutRuleFiles).where(eq(checkoutRuleFiles.checkoutPath, main)).run();
+    expect(checkoutRecordedRules(db, main)).toEqual([]);
+
+    // Next read must re-record from main instead of short-circuiting on lastRecorded.
+    expect(modeIn(db, linked, "no-print")).toBe("steer");
+    expect(checkoutRecordedRules(db, main).map(row => row.ruleId)).toEqual(["no-print"]);
+  });
+
   it("propagates a main checkout's unsatisfied .rerail/rerail.json to linked worktrees on older branches without deleting checkout_rule_files", async () => {
     const db = await temporaryDatabase();
     const { main, addWorktree } = await repository(db);
@@ -859,5 +875,205 @@ describe("review invariants: security, auto-registered main, single-pass recordi
     expect(vi.mocked(checkRepositoryManifest)).toHaveBeenCalled();
     expect(recovered.map(file => file.recorded?.ruleId).sort()).toEqual(["after-fix", "compat"]);
     expect(checkoutRecordedRules(db, main).map(row => row.ruleId).sort()).toEqual(["after-fix", "compat"]);
+  });
+});
+
+describe("issue #1613: bare-clone layouts and committed branch deletions/renames", () => {
+  async function bareCloneWithWorktrees(): Promise<{
+    readonly parent: string;
+    readonly bare: string;
+    readonly bwa: string;
+    readonly bwb: string;
+  }> {
+    const parent = physicalPath(await temporaryDirectory());
+    const seed = join(parent, "seed");
+    mkdirSync(seed);
+    git(seed, "init", "--quiet", "-b", "main");
+    writeFileSync(join(seed, "README.md"), "# bare demo\n");
+    git(seed, "add", ".");
+    git(seed, "commit", "--quiet", "-m", "init");
+
+    const bare = join(parent, "bare.git");
+    git(parent, "clone", "--quiet", "--bare", seed, bare);
+    git(bare, "remote", "set-url", "origin", "https://example.com/acme/bare.git");
+    const bwa = join(parent, "bwa");
+    const bwb = join(parent, "bwb");
+    git(bare, "worktree", "add", "--quiet", bwa, "main");
+    git(bare, "worktree", "add", "--quiet", "-b", "feature", bwb);
+    return { parent, bare, bwa, bwb };
+  }
+
+  it("promotes a person-started primary worktree in a bare clone, spreads uncommitted rules to siblings, and blocks automatic self-promotion (case 1)", async () => {
+    const db = await temporaryDatabase();
+    const { parent, bare, bwa, bwb } = await bareCloneWithWorktrees();
+
+    // Person starts Rerail in bwa (on bare.git/HEAD) then bwb (feature): bwa becomes primary (main = true), bwb stays false.
+    const ctxA = recordCheckout(db, bwa, "person");
+    setUpRepository(db, ctxA.repositoryKey, { packs: [] });
+    const ctxB = recordCheckout(db, bwb, "person");
+    expect(ctxA.main).toBe(true);
+    expect(ctxB.main).toBe(false);
+    expect(db.select({ main: checkouts.main }).from(checkouts).where(eq(checkouts.checkoutPath, bwa)).get()).toEqual({ main: true });
+    expect(db.select({ main: checkouts.main }).from(checkouts).where(eq(checkouts.checkoutPath, bwb)).get()).toEqual({ main: false });
+
+    // Re-recording bwa by person keeps main = true sticky (never resets to location.main === false).
+    expect(recordCheckout(db, bwa, "person").main).toBe(true);
+    expect(db.select({ main: checkouts.main }).from(checkouts).where(eq(checkouts.checkoutPath, bwa)).get()).toEqual({ main: true });
+
+    // Uncommitted rule in bwa spreads to bwb; uncommitted rule in bwb stays local to bwb.
+    writeRule(bwa, "no-console-log.json", jsonRule("local:no-console-log", "steer"));
+    writeRule(bwb, "bwb-only.json", jsonRule("local:bwb-only", "log"));
+    expect(modeIn(db, bwa, "local:no-console-log")).toBe("steer");
+    expect(modeIn(db, bwb, "local:no-console-log")).toBe("steer");
+    expect(modeIn(db, bwb, "local:bwb-only")).toBe("log");
+    expect(modeIn(db, bwa, "local:bwb-only")).toBeUndefined();
+
+    // Export finds bwa as main checkout and omits bwb-only; import writes back into a fresh bare clone's primary worktree.
+    const leftOut = recordEveryRepositoryRules(db, testBundle());
+    expect(leftOut).toEqual([expect.objectContaining({ path: join(bwb, ".rerail", "rules", "bwb-only.json") })]);
+    const dump = JSON.parse(JSON.stringify(exportRulesDump(db))) as RulesDump;
+    expect(dump.repositories[0]?.rules?.map(r => r.ruleId)).toEqual(["local:no-console-log"]);
+
+    // Starting in a feature worktree first auto-registers the bare.git/HEAD worktree (bwa) as primary.
+    const dbPeer = await temporaryDatabase();
+    const peerCtx = recordCheckout(dbPeer, bwb, "person");
+    setUpRepository(dbPeer, peerCtx.repositoryKey, { packs: [] });
+    expect(peerCtx.main).toBe(false);
+    expect(dbPeer.select({ main: checkouts.main, accepted: checkouts.accepted }).from(checkouts)
+      .where(eq(checkouts.checkoutPath, bwa)).get()).toEqual({ main: true, accepted: true });
+    expect(modeIn(dbPeer, bwb, "local:no-console-log")).toBe("steer");
+
+    // Fallback when primary worktree is removed: next person start promotes remaining worktree and demotes the stale off-disk primary row.
+    git(bare, "worktree", "remove", "--force", bwa);
+    const bwc = join(parent, "bwc");
+    git(bare, "worktree", "add", "--quiet", "-b", "other", bwc);
+    const promoted = recordCheckout(db, bwb, "person");
+    expect(promoted.main).toBe(true);
+    expect(db.select({ main: checkouts.main }).from(checkouts).where(eq(checkouts.checkoutPath, bwa)).get()).toEqual({ main: false });
+    expect(db.select({ main: checkouts.main }).from(checkouts).where(eq(checkouts.checkoutPath, bwb)).get()).toEqual({ main: true });
+    expect(modeIn(db, bwc, "local:bwb-only")).toBe("log");
+
+    // Threat-model guard: automatic recording in a bare clone NEVER promotes any worktree to main = true.
+    const dbAuto = await temporaryDatabase();
+    const autoBase = await bareCloneWithWorktrees();
+    const autoA = recordCheckout(dbAuto, autoBase.bwa, "automatic");
+    setUpRepository(dbAuto, autoA.repositoryKey, { packs: [] });
+    const autoB = recordCheckout(dbAuto, autoBase.bwb, "automatic");
+    expect(autoA.main).toBe(false);
+    expect(autoB.main).toBe(false);
+    writeRule(autoBase.bwa, "agent-inject.json", jsonRule("local:agent-inject", "steer"));
+    const installed = testBundle();
+    const catalogB = sessionRuleCatalog(installed, autoBase.bwb, recordedRuleFiles(dbAuto, installed, autoB));
+    expect(catalogB.documents.has("local:agent-inject")).toBe(false);
+    // Deleting .git (even while keeping the clone id via .rerail/repository-id) never promotes a bare worktree.
+    rmSync(join(autoBase.bwa, ".git"), { force: true });
+    mkdirSync(join(autoBase.bwa, ".rerail"), { recursive: true });
+    writeFileSync(join(autoBase.bwa, ".rerail", "repository-id"), `${autoA.cloneId}\n`);
+    expect(recordCheckout(dbAuto, autoBase.bwa, "automatic").main).toBe(false);
+    expect(dbAuto.select({ main: checkouts.main }).from(checkouts).where(eq(checkouts.checkoutPath, autoBase.bwa)).get()).toEqual({ main: false });
+    expect(sessionRuleCatalog(installed, autoBase.bwb, recordedRuleFiles(dbAuto, installed, autoB)).documents.has("local:agent-inject")).toBe(false);
+  });
+
+  it("suppresses committed rules deleted or renamed on a worktree branch while still spreading uncommitted and newly committed main rules (case 2)", async () => {
+    const db = await temporaryDatabase();
+    const { main, addWorktree } = await repository(db);
+
+    // Commit no-console-log.json on main before branching.
+    writeRule(main, "no-console-log.json", jsonRule("local:no-console-log", "steer"));
+    git(main, "add", ".rerail/rules/no-console-log.json");
+    git(main, "commit", "--quiet", "-m", "add no-console-log rule");
+
+    // Worktree `drop`: branches off and deletes the committed rule (`git rm` + commit).
+    const drop = addWorktree("drop");
+    git(drop, "rm", "--quiet", ".rerail/rules/no-console-log.json");
+    git(drop, "commit", "--quiet", "-m", "delete the rule on this branch");
+
+    // Worktree `renamed`: branches off, renames the file and changes rule id + commits.
+    const renamed = addWorktree("renamed");
+    git(renamed, "rm", "--quiet", ".rerail/rules/no-console-log.json");
+    writeRule(renamed, "no-console.json", jsonRule("local:no-console", "steer"));
+    git(renamed, "add", ".rerail/rules/no-console.json");
+    git(renamed, "commit", "--quiet", "-m", "rename rule and id");
+
+    // Worktree `local-del`: deletes the committed rule uncommitted (`git rm` without commit).
+    const localDel = addWorktree("local-del");
+    git(localDel, "rm", "--quiet", ".rerail/rules/no-console-log.json");
+
+    // Main ALSO adds: (a) a newly committed rule AFTER the worktrees branched off, and (b) an uncommitted rule.
+    writeRule(main, "newly-committed.json", jsonRule("local:newly-committed", "steer"));
+    git(main, "add", ".rerail/rules/newly-committed.json");
+    git(main, "commit", "--quiet", "-m", "add newly-committed rule on main");
+    writeRule(main, "uncommitted-main.json", jsonRule("local:uncommitted-main", "log"));
+
+    // Main runs all three of its rules.
+    expect(modeIn(db, main, "local:no-console-log")).toBe("steer");
+    expect(modeIn(db, main, "local:newly-committed")).toBe("steer");
+    expect(modeIn(db, main, "local:uncommitted-main")).toBe("log");
+
+    // `drop` is NOT steered by the deleted rule, while uncommitted AND newly committed main rules DO spread!
+    expect(modeIn(db, drop, "local:no-console-log")).toBeUndefined();
+    expect(modeIn(db, drop, "local:newly-committed")).toBe("steer");
+    expect(modeIn(db, drop, "local:uncommitted-main")).toBe("log");
+
+    // `renamed` does NOT run the old id from main, runs its renamed id, and receives uncommitted + newly committed rules.
+    expect(modeIn(db, renamed, "local:no-console-log")).toBeUndefined();
+    expect(modeIn(db, renamed, "local:no-console")).toBe("steer");
+    expect(modeIn(db, renamed, "local:newly-committed")).toBe("steer");
+    expect(modeIn(db, renamed, "local:uncommitted-main")).toBe("log");
+
+    // `local-del` (uncommitted `git rm`) is NOT steered by main's copy, while still receiving uncommitted + newly committed rules.
+    expect(modeIn(db, localDel, "local:no-console-log")).toBeUndefined();
+    expect(modeIn(db, localDel, "local:newly-committed")).toBe("steer");
+    expect(modeIn(db, localDel, "local:uncommitted-main")).toBe("log");
+  });
+
+  it("suppresses a committed rule deleted in a separate clone even when main has unpushed local commits", async () => {
+    const remote = await bareRemote();
+    const db = await temporaryDatabase();
+    const main = await cloneOn(db, remote, "clone-main");
+    writeRule(main.path, "no-console-log.json", jsonRule("local:no-console-log", "steer"));
+    git(main.path, "add", ".rerail/rules/no-console-log.json");
+    git(main.path, "commit", "--quiet", "-m", "commit rule");
+    git(main.path, "push", "--quiet", remote, "main");
+
+    // Second separate clone branches off after the rule commit and deletes it.
+    const other = await cloneOn(db, remote, "clone-other");
+    git(other.path, "checkout", "--quiet", "-b", "drop-rule");
+    git(other.path, "rm", "--quiet", ".rerail/rules/no-console-log.json");
+    git(other.path, "commit", "--quiet", "-m", "delete rule in separate clone");
+
+    // Main adds an UNPUSHED commit (so main's HEAD is unknown to other's object store) plus an uncommitted rule.
+    writeFileSync(join(main.path, "unpushed.txt"), "local\n");
+    git(main.path, "add", "unpushed.txt");
+    git(main.path, "commit", "--quiet", "-m", "unpushed main commit");
+    writeRule(main.path, "uncommitted.json", jsonRule("local:uncommitted", "log"));
+
+    expect(modeIn(db, other.path, "local:no-console-log")).toBeUndefined();
+    expect(modeIn(db, other.path, "local:uncommitted")).toBe("log");
+  });
+
+  it("clears the recorded-rule memo on re-insert after an external checkout deletion cascades checkout_rule_files", async () => {
+    const db = await temporaryDatabase();
+    const { main } = await repository(db);
+    const mainCtx = recordCheckout(db, main, "person");
+    writeRule(main, "local.json", jsonRule("local:reinsert-check", "steer"));
+    const installed = testBundle();
+    let clock = 1_000;
+    const cache = new RecordedRuleCache(db, () => clock);
+    // Warm both the in-process memo and `#siblingsReadAt` for `main`.
+    cache.files(installed, mainCtx);
+    expect(db.select().from(checkoutRuleFiles).where(eq(checkoutRuleFiles.checkoutPath, main)).all()).toHaveLength(1);
+
+    // Simulate another process deleting the checkout row directly in SQLite (cascading `checkout_rule_files`).
+    db.$client.prepare("DELETE FROM checkouts WHERE checkout_path = ?").run(main);
+    expect(db.select().from(checkoutRuleFiles).where(eq(checkoutRuleFiles.checkoutPath, main)).all()).toEqual([]);
+
+    // Re-inserting via `recordCheckout` must clear the stale memo so the fast-path `RecordedRuleCache` read
+    // (still within `SIBLING_READ_INTERVAL_MS`) immediately repopulates `checkout_rule_files`.
+    const reinserted = recordCheckout(db, main, "person");
+    clock += 500;
+    cache.files(installed, reinserted);
+    expect(db.select().from(checkoutRuleFiles).where(eq(checkoutRuleFiles.checkoutPath, main)).all()
+      .map(row => row.ruleId)).toEqual(["local:reinsert-check"]);
   });
 });

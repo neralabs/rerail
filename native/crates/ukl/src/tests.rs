@@ -301,9 +301,82 @@ fn a_target_runs_its_own_and_its_compatible_targets_code() {
     assert_eq!(Target::local(Backend::OpenCl, Vec::new()).form(), None);
     assert!(Target::named("gfx10-3-generic").unwrap().defines.is_empty(), "the generic RDNA2 target takes no dot products");
     assert_eq!(Target::named("gfx9-4-generic").unwrap().backend, Backend::Hip { wave: 64 });
-    for n in crate::target::SHIPPED {
+    for n in crate::target::shipped() {
         assert!(Target::named(n).is_some_and(|t| t.form().is_some()), "{n} ships");
     }
+}
+
+/// Decision 0651 §3: the targets a release ships are the kernels packages' (`PACKAGES`); each is in one package of a
+/// system at most, and a device of each finds the package that holds it.
+#[test]
+fn every_shipped_target_is_in_one_package_of_its_system() {
+    use crate::target::{package_for, shipped, PACKAGES};
+    let mut all = shipped();
+    all.sort_unstable();
+    let mut was = vec![
+        "apple7", "apple7-g13", "apple10", "sm_70", "sm_75", "sm_80", "sm_86", "sm_89", "sm_90", "sm_100", "sm_120", "sm_121", "compute_70", "compute_80", "gfx1030", "gfx1031", "gfx1032",
+        "gfx1033", "gfx1034", "gfx1035", "gfx1036", "gfx1100", "gfx1101", "gfx1102", "gfx1103", "gfx1150", "gfx1151", "gfx1200", "gfx1201", "gfx90a", "gfx942", "gfx950",
+    ];
+    was.sort_unstable();
+    assert_eq!(all, was, "the targets decision 0645 shipped in one package");
+    for (i, p) in PACKAGES.iter().enumerate() {
+        assert!(p.name.starts_with("@neralabs/rerail-kernels-"), "{}", p.name);
+        assert!(PACKAGES[..i].iter().all(|q| q.name != p.name), "{} twice", p.name);
+        for cpu in p.cpu {
+            for t in p.targets {
+                let others: Vec<&str> = PACKAGES.iter().filter(|q| q.os == p.os && q.cpu.contains(cpu) && q.targets.contains(t)).map(|q| q.name).collect();
+                assert_eq!(others, [p.name], "{t} on {} {cpu}", p.os);
+                assert_eq!(package_for(&Target::named(t).unwrap(), p.os, cpu), Some(p), "{t} on {} {cpu}", p.os);
+            }
+        }
+    }
+}
+
+/// Decision 0651 §5: the release's kernels job ships every package of the table, each on a runner of its system, and no
+/// other: its matrix lists `{ runner: <runner>, package: <name without @neralabs/rerail-kernels-> }` entry for entry.
+#[test]
+fn the_release_ships_every_kernels_package() {
+    let root = std::path::PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR")).join("../../..");
+    let workflow = std::fs::read_to_string(root.join(".github/workflows/package.yml")).unwrap();
+    let mut shipped: Vec<(String, String)> = workflow
+        .lines()
+        .filter_map(|l| {
+            let entry = l.trim().strip_prefix("- { runner: ")?.strip_suffix(" }")?;
+            let (runner, package) = entry.split_once(", package: ")?;
+            Some((format!("@neralabs/rerail-kernels-{package}"), runner.to_owned()))
+        })
+        .collect();
+    shipped.sort();
+    let runner = |os: &str| match os {
+        "darwin" => "macos-15",
+        "win32" => "windows-2025",
+        _ => "ubuntu-24.04",
+    };
+    let mut table: Vec<(String, String)> = crate::target::PACKAGES.iter().map(|p| (p.name.to_owned(), runner(p.os).to_owned())).collect();
+    table.sort();
+    assert_eq!(shipped, table, "package.yml's kernels matrix and rerail_ukl::target::PACKAGES");
+}
+
+/// Decision 0651 §2: a device takes the first package of its system that holds a target it runs, a GPU newer than the
+/// table its PTX; none where no package of its system holds its code.
+#[test]
+fn a_device_needs_the_package_of_the_first_target_it_runs() {
+    use crate::target::package_for;
+    let needs = |t: &str, os: &str, cpu: &str| package_for(&Target::named(t).unwrap(), os, cpu).map(|p| p.name);
+    assert_eq!(needs("apple10", "darwin", "arm64"), Some("@neralabs/rerail-kernels-metal"));
+    assert_eq!(needs("apple7", "darwin", "x64"), None, "no package for an Intel Mac");
+    // A GPU newer than the table, and one between its rows (the Jetson Orin), take the newest PTX they run.
+    assert_eq!(needs("sm_130", "linux", "x64"), Some("@neralabs/rerail-kernels-cuda-sm8-linux"));
+    assert_eq!(needs("sm_87", "linux", "arm64"), Some("@neralabs/rerail-kernels-cuda-sm8-linux"));
+    assert_eq!(needs("sm_121", "linux", "arm64"), Some("@neralabs/rerail-kernels-cuda-sm9-12-linux"));
+    // Windows has no package of the data-centre parts.
+    assert_eq!(needs("sm_90", "win32", "x64"), Some("@neralabs/rerail-kernels-cuda-sm8-windows"));
+    assert_eq!(needs("sm_120", "win32", "x64"), Some("@neralabs/rerail-kernels-cuda-sm12-windows"));
+    assert_eq!(needs("sm_86", "win32", "arm64"), None);
+    assert_eq!(needs("gfx1035", "linux", "x64"), Some("@neralabs/rerail-kernels-amd-rdna2-linux"));
+    assert_eq!(needs("gfx1035", "win32", "x64"), None, "AMD's Windows kernels compile where they run");
+    assert_eq!(needs("gfx1152", "linux", "x64"), None, "its generic target ships in no package");
+    assert_eq!(package_for(&Target::local(Backend::Cpu, Vec::new()), "linux", "x64"), None);
 }
 
 /// Hand-offs between groups go through `<ukl/msg.h>` only (the WebGPU design page, "Hand-offs"): its messages, or its
