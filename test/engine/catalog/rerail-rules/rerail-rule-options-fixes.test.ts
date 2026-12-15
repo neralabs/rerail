@@ -68,8 +68,8 @@ describe("a pack's .rerail rule with options, fixes and suppression comments", {
     expect(document.rule.options).toEqual(["option", "option2"]);
     const suppress = [{ tool: "eslint", rules: ["curly"] }, { tool: "oxlint", rules: ["curly"] }, { tool: "biome", rules: ["lint/style/useBlockStatements"] }];
     expect(document.rule.violations).toEqual([
-      { name: "MISSING_BRACES", suppress, fixes: ["add_braces"] },
-      { name: "EXTRA_BRACES", suppress, fixes: ["drop_braces"] },
+      { name: "MISSING_BRACES", code: "curly", message: "Expected {{ after {after}.", suppress, fixes: ["add_braces"] },
+      { name: "EXTRA_BRACES", code: "curly", message: "Unnecessary {{ after {after}.", suppress, fixes: ["drop_braces"] },
     ]);
   });
 
