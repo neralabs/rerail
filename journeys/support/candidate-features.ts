@@ -106,6 +106,13 @@ export const FIRST_CORE_SETTING_A_RULE_MODE_IN_THE_DASHBOARD = "0.2.4";
 export const FIRST_CORE_TOASTING_A_MODE_CHANGE_IN_ONE_LINE = "0.2.6";
 
 /**
+ * The first core release whose dashboard calls the Log mode Log only where it names a rule's mode, as in its toast
+ * "Changed from Log only to Steer"; an older one's says Log there (#1528, 11f474a775, first tagged in v0.3.0-beta.1).
+ * Its Steer · Log only choice said Log only before and after.
+ */
+export const FIRST_CORE_CALLING_THE_MODE_LOG_ONLY = "0.3.0";
+
+/**
  * The first core release whose `rerail packs add` adds the pack to the repository of the checkout it runs in. From it,
  * `rerail packs recommend` says which suggested packs are added here and ends with the command for the others, or
  * with none; an older one always ends `Install them with: rerail packs add …` (PR #1198, 959ae92e57, first tagged in

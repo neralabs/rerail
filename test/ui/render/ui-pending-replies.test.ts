@@ -297,7 +297,7 @@ describe("pending /api/repository/rules and /api/rule-packs replies (#1526)", ()
 
     ui.view = "created";
     renderPackPage(pageRoot);
-    expect(pageRoot.textContent).toContain("3 steer");
+    expect(pageRoot.textContent).toContain("3 Steer");
 
     ui.view = "overview";
     renderPanel(panelRoot);
@@ -377,7 +377,7 @@ describe("pending /api/repository/rules and /api/rule-packs replies (#1526)", ()
     expect(navRoot.findAll(n => n.getAttribute("data-i") === "created")[0]!.textContent).toContain("1/1");
     ui.view = "created";
     renderPackPage(pageRoot);
-    expect(pageRoot.textContent).toContain("1 steer");
+    expect(pageRoot.textContent).toContain("1 Steer");
     expect(pageRoot.textContent).not.toContain("Loading…");
 
     // A newly attached pack not yet in missingPacks still waits while packsPending is true.

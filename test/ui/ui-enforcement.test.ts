@@ -28,7 +28,7 @@ describe("a rule's enforcement, shown read-only", () => {
 describe("the counts line", () => {
   it("counts the rules in each mode, leaving out zeros", () => {
     const rules = [stored("steer"), stored("steer"), stored("log"), stored("steer", { enabled: false })];
-    expect(enforcementCounts(rules)).toBe("2 steer · 1 Log only · 1 off");
+    expect(enforcementCounts(rules)).toBe("2 Steer · 1 Log only · 1 Off");
     expect(enforcementCounts([stored("log")])).toBe("1 Log only");
   });
 });
