@@ -25,8 +25,8 @@ import { type FileHandle, lstat, open, realpath, stat } from "node:fs/promises";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileStamp } from "./file-stamp.js";
 import { gitHead, gitHome, type GitReadOptions, type GitResult, runGitAsync } from "./git.js";
-import { commondirAt, commondirNames, gitfileNames, namedPath } from "./git-guard/git-folder.js";
 import { openNoFollow } from "./no-follow.js";
+import { commondirAt, commondirNames, gitfileNames, namedPath } from "./git-guard/git-folder.js";
 
 /** Where a checkout's Git files are, as its `.git` entry and its Git folder's `commondir` name them. */
 export interface Layout {
