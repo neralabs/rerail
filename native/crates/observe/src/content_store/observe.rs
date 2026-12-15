@@ -1484,11 +1484,11 @@ impl Observer {
         if since >= k.changes_since { return Some(()); }
         if !super::hazards::may_read_store() { return None; }
         let mut st = reader.prepare_cached("SELECT path, gen FROM observed_changes WHERE gen > ?1 AND gen <= ?2").ok()?;
-        let mut rows = st.query(params![since, k.changes_since]).ok()?;
+        let mut rows = st.query(params![since as i64, k.changes_since as i64]).ok()?;
         while let Some(row) = rows.next().ok()? {
             let path = PathBuf::from(row.get::<_, String>(0).ok()?);
             let kept = self.changes.entry(path).or_insert(0);
-            *kept = (*kept).max(row.get(1).ok()?);
+            *kept = (*kept).max(row.get::<_, i64>(1).ok()? as u64);
         }
         k.changes_since = since;
         Some(())
