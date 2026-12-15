@@ -747,41 +747,59 @@ describe("release-canary.yml", () => {
     expect(check.run).toContain('RELEASED="@neralabs/rerail@${VERSION}:canary ${engines} ${KERNELS}" node scripts/release/dist-tags-check.mjs');
   });
 
-  it("notifies downstream consumers after dist-tags using a downscoped actions:write app token and env-only inputs", () => {
+  it("notifies downstream consumers after dist-tags using CANARY_DISPATCH_TARGETS, derived repo list, and a downscoped actions:write app token", () => {
     const notify = jobs["notify-downstream"];
     expect(notify.needs).toEqual(["plan", "publish", "dist-tags"]);
     expect(notify.if).toBe("needs.plan.outputs.publish == 'true'");
     expect(notify.environment).toBe("release-canary");
     expect(notify.permissions).toEqual({ contents: "read" });
 
-    const tokenStep = notify.steps.find((step) => step.id === "app-token");
+    const checkoutStep = notify.steps.find((step) => String(step.uses ?? "").startsWith("actions/checkout@"));
+    expect(checkoutStep.uses).toMatch(/^actions\/checkout@[0-9a-f]{40}$/u);
+    expect(checkoutStep.if).toBe("vars.CANARY_DISPATCH_TARGETS != ''");
+    expect(checkoutStep.with).toEqual({ "fetch-depth": 1, "persist-credentials": false });
+
+    const nodeStep = notify.steps.find((step) => String(step.uses ?? "").startsWith("actions/setup-node@"));
+    expect(nodeStep.uses).toMatch(/^actions\/setup-node@[0-9a-f]{40}$/u);
+    expect(nodeStep.if).toBe("vars.CANARY_DISPATCH_TARGETS != ''");
+    expect(nodeStep.with).toEqual({ "node-version": "24" });
+
+    const parseStep = notify.steps.find((step) => step.id === "parse");
+    expect(parseStep.if).toBe("vars.CANARY_DISPATCH_TARGETS != ''");
+    expect(parseStep.env).toEqual({
+      CANARY_DISPATCH_TARGETS: "${{ vars.CANARY_DISPATCH_TARGETS }}",
+    });
+    expect(parseStep.run).toBe("node scripts/release/candidates/canary-dispatch.mjs parse");
+
+    const tokenStep = notify.steps.find((step) => step.id === "dispatch-token");
     expect(tokenStep.uses).toMatch(/^actions\/create-github-app-token@[0-9a-f]{40}$/u);
-    expect(tokenStep.if).toBe("vars.CANARY_DISPATCH_REPO != '' && vars.CANARY_DISPATCH_WORKFLOWS != ''");
+    expect(tokenStep.if).toBe("vars.CANARY_DISPATCH_TARGETS != '' && steps.parse.outputs.count != '0'");
     expect(tokenStep.with).toEqual({
       "client-id": "${{ vars.RELEASE_APP_CLIENT_ID }}",
       "private-key": "${{ secrets.RELEASE_APP_PRIVATE_KEY }}",
       owner: "${{ github.repository_owner }}",
-      repositories: "${{ vars.CANARY_DISPATCH_REPO }}",
+      repositories: "${{ steps.parse.outputs.repos }}",
       "permission-actions": "write",
     });
     const permissionKeys = Object.keys(tokenStep.with).filter((key) => key.startsWith("permission-"));
     expect(permissionKeys).toEqual(["permission-actions"]);
 
-    const dispatchStep = notify.steps.find((step) => String(step.run ?? "").includes("gh api -X POST"));
-    expect(dispatchStep.if).toBe("vars.CANARY_DISPATCH_REPO != '' && vars.CANARY_DISPATCH_WORKFLOWS != ''");
+    const dispatchStep = notify.steps.find((step) => String(step.run ?? "").includes("canary-dispatch.mjs dispatch"));
+    expect(dispatchStep.if).toBe("vars.CANARY_DISPATCH_TARGETS != '' && steps.parse.outputs.count != '0'");
     expect(dispatchStep.env).toEqual({
-      GH_TOKEN: "${{ steps.app-token.outputs.token }}",
-      OWNER: "${{ github.repository_owner }}",
-      REPO: "${{ vars.CANARY_DISPATCH_REPO }}",
-      WORKFLOWS: "${{ vars.CANARY_DISPATCH_WORKFLOWS }}",
+      GH_TOKEN: "${{ steps.dispatch-token.outputs.token }}",
+      GITHUB_REPOSITORY_OWNER: "${{ github.repository_owner }}",
+      CANARY_DISPATCH_TARGETS: "${{ vars.CANARY_DISPATCH_TARGETS }}",
       VERSION: "${{ needs.plan.outputs.version }}",
     });
-    expect(dispatchStep.run).toContain('repos/$OWNER/$REPO/actions/workflows/$wf/dispatches');
-    expect(dispatchStep.run).toContain('inputs[rerail_version]=$VERSION');
+    expect(dispatchStep.run).toBe("node scripts/release/candidates/canary-dispatch.mjs dispatch");
 
     for (const step of notify.steps) {
       if (step.run !== undefined) expect(String(step.run), step.name ?? step.id).not.toContain("${{");
     }
+
+    const text = readFileSync(join(WORKFLOWS, "release-canary.yml"), "utf8");
+    expect(text).not.toMatch(/CANARY_DISPATCH_REPO|CANARY_DISPATCH_WORKFLOWS/u);
   });
 });
 

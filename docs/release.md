@@ -563,9 +563,12 @@ on release journeys and human approval to promote to `latest`.
   and promoting a plain version to `latest` stay behind the Release pull request, `release.yml`, and the protected
   `release` environment approval.
 - **Downstream notifications.** After `dist-tags` verifies the published packages, the optional `notify-downstream` job
-  (in the `release-canary` environment) dispatches each comma-separated workflow in `vars.CANARY_DISPATCH_WORKFLOWS` on
-  `vars.CANARY_DISPATCH_REPO` with `rerail_version`, minting a downscoped `permission-actions: write` GitHub App token
-  from `RELEASE_APP_CLIENT_ID` and `RELEASE_APP_PRIVATE_KEY` when both variables are set.
+  (in the `release-canary` environment) reads `vars.CANARY_DISPATCH_TARGETS`, a comma- or newline-separated list of
+  `<repo>/<workflow.yml>` entries (for example, `consumer-a/deploy.yml,consumer-b/update.yml`). It validates and
+  deduplicates the targets with `scripts/release/candidates/canary-dispatch.mjs`, derives `repositories:` automatically as the
+  deduplicated repository list, mints a downscoped `permission-actions: write` GitHub App token from
+  `RELEASE_APP_CLIENT_ID` and `RELEASE_APP_PRIVATE_KEY`, and dispatches each listed workflow with `rerail_version`. The
+  GitHub App must be installed on each listed repository with `Actions: write`.
 
 ### Manual runs and put-back
 
