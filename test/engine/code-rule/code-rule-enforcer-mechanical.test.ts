@@ -2181,6 +2181,30 @@ describe("mechanical code rule regressions", () => {
     } finally { await enforcer.close(); }
   });
 
+  it("steers under the rules that replaced those checking the edit, without a second write", async () => {
+    const { recorder, audits } = firstResultAudits();
+    const { enforcer, rules, requestSteer } = await fixture({ audits: recorder });
+    const apply = vi.spyOn(native.loadNativeBinding().CodeRuleDslWorkspace.prototype, "tryApply");
+    try {
+      await enforcer.openWorkspace("replaced");
+      await settled(enforcer);
+      apply.mockImplementationOnce(() => {
+        rules.upsert(needleCodeRule(2, "FRESH", "FRESH"));
+        enforcer.refreshCodeRules();
+        return null;
+      });
+      await enforcer.auditGeneratedEdits("replaced", {
+        revision: 1, checkpoints: ["edit"], edits: [{ path: "api/a.py", language: "python", generatedText: "NEEDLE\nFRESH\n" }],
+      });
+      await enforcer.settleGeneratedEdits();
+      expect(requestSteer.mock.calls.map(([, , , meta]) => meta?.generatedEdit?.violations)).toMatchObject([[{ code: "FRESH", path: "api/a.py" }]]);
+      expect([...audits.values()].at(-1)?.ruleRevisions).toMatchObject([{ ruleId: "test:needle", revision: 2 }]);
+    } finally {
+      apply.mockRestore();
+      await enforcer.close();
+    }
+  });
+
   it("records the replacement catalog that evaluates a queued edit", async () => {
     const { recorder, audits } = recordingAudits();
     const { catalog, enforcer, rules } = await fixture({ audits: recorder });
