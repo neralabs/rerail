@@ -1,4 +1,5 @@
 .policy "eslint-no-nested-ternary" revision 4
+.engine "0.3.0"
 .description "Avoid nesting ternary expressions inside each other; use if-else or intermediate variables for readability."
 .language typescript
 .mode steer

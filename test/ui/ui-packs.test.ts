@@ -1,9 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { changeScope, toStoredRules, type StoredRule } from "../../ui/poll.js";
 import { data, ui } from "../../ui/state.js";
-import { catalogEntries, catalogKinds, catalogPacks, catalogSuggestions, installCommand, packSwitch, pageRiskFilters, pageRules, sheetRules, shownRules, sortPageRules, startGroups, suggestedAddition, suggestedReason, suggestedSplit, switchTurnsOn } from "../../ui/pack-model.js";
+import { catalogEntries, catalogKinds, catalogPacks, catalogSuggestions, installCommand, packSwitch, pageRules, sheetRules, shownRules, sortPageRules, startGroups, suggestedAddition, suggestedReason, suggestedSplit, switchTurnsOn } from "../../ui/pack-model.js";
+import { choices, clearCriteria, pageShown, tick } from "../../ui/models/rule-search.js";
 import { packSwitchWrites, settingWrites } from "../../ui/settings-writes.js";
-import { isFromPack, publisherLabel, RISK_LABELS, worktreeLeftOut } from "../../ui/derive.js";
+import { isFromPack, leftOutBanner, publisherLabel, RISK_LABELS, worktreeLeftOut } from "../../ui/derive.js";
 import { RULE_RISKS } from "../../src/engine/index.js";
 import { packKind } from "../../ui/render/pack-panel.js";
 import { changeOwner } from "../../ui/shell.js";
@@ -37,7 +38,15 @@ const pack = (id: string, name: string, category: string, ruleIds: string[] = []
 });
 
 const stored = (id: string) => (data.rules as Map<string, StoredRule>).get(id)!;
-const ui2 = ui as unknown as { filter: string; query: string; sort: string };
+const ui2 = ui as unknown as { query: string; sort: string };
+/** The ids `rules` shows A to Z under `ticks` (`<filter>:<value>`, as a tick box names them) and the typed `query`. */
+const shownUnder = (rules: Array<{ rule: { id: string }; enabled: boolean }>, ticks: string[], query = "") => {
+  pageShown();
+  clearCriteria();
+  for (const what of ticks) tick(what);
+  Object.assign(ui2, { query, sort: "az" });
+  return shownRules(rules).map(r => r.rule.id);
+};
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -47,7 +56,8 @@ afterEach(() => {
   data.packs = [];
   data.packsAnswered = false;
   data.activity = {};
-  Object.assign(ui2, { filter: "all", query: "", sort: "violations" });
+  clearCriteria();
+  Object.assign(ui2, { query: "", sort: "violations" });
 });
 
 describe("the whole-pack switch", () => {
@@ -236,6 +246,63 @@ describe("the worktree's left-out rule files", () => {
 
     expect(worktreeLeftOut(skipped, "/work/a")).toEqual([{ file: "b.json", reason: "rule x is already in a.json" }]);
   });
+
+  it("distinguishes the checkout's own .rerail/rerail.json from a propagated main-checkout manifest and repository scope", () => {
+    const reason = "This repository needs Rerail >=99.0.0 (you have 0.2.7). Run rerail update.";
+    const skipped = [
+      { path: "/home/me/.rerail/packs/node_modules/@acme/rerail-pack-sql", reason: "an installed pack" },
+      { path: "/work/main/.rerail/rerail.json", reason },
+    ];
+    expect(worktreeLeftOut(skipped, "/work/main")).toEqual([{ file: ".rerail/rerail.json", reason, manifest: "checkout" }]);
+    expect(worktreeLeftOut(skipped, "/work/wt")).toEqual([{ file: ".rerail/rerail.json", reason, manifest: "main" }]);
+    expect(worktreeLeftOut(skipped, null)).toEqual([{ file: ".rerail/rerail.json", reason, manifest: "repository" }]);
+    expect(worktreeLeftOut([{ path: "C:\\work\\main\\.rerail\\rerail.json", reason }], "C:\\work\\wt"))
+      .toEqual([{ file: ".rerail/rerail.json", reason, manifest: "main" }]);
+    expect(worktreeLeftOut([{ path: "C:\\work\\main\\.rerail\\rerail.json", reason }], "C:\\work\\main"))
+      .toEqual([{ file: ".rerail/rerail.json", reason, manifest: "checkout" }]);
+  });
+
+  it("formats Overview left-out banner headings and Fix-the-file hints accurately for own, propagated, malformed, and mixed entries", () => {
+    const versionReason = "This repository needs Rerail >=99.0.0 (you have 0.2.7). Run rerail update.";
+    const parseReason = ".rerail/rerail.json is not valid JSON";
+
+    // Own checkout version mismatch: omits "Fix the file" hint.
+    expect(leftOutBanner(worktreeLeftOut([{ path: "/work/main/.rerail/rerail.json", reason: versionReason }], "/work/main"))).toEqual({
+      heading: "This repository's .rerail/ configuration was left out, so its rules do not run.",
+      fixHint: false,
+    });
+
+    // Own checkout malformed manifest: keeps "Fix the file" hint.
+    expect(leftOutBanner(worktreeLeftOut([{ path: "/work/main/.rerail/rerail.json", reason: parseReason }], "/work/main"))).toEqual({
+      heading: "This repository's .rerail/ configuration was left out, so its rules do not run.",
+      fixHint: true,
+    });
+
+    // Propagated main manifest in a linked worktree: does not claim the worktree's own rules do not run.
+    expect(leftOutBanner(worktreeLeftOut([{ path: "/work/main/.rerail/rerail.json", reason: versionReason }], "/work/wt"))).toEqual({
+      heading: "The main checkout's recorded rules were left out, so they do not run in this checkout.",
+      fixHint: false,
+    });
+    expect(leftOutBanner(worktreeLeftOut([{ path: "/work/main/.rerail/rerail.json", reason: parseReason }], "/work/wt"))).toEqual({
+      heading: "The main checkout's recorded rules were left out, so they do not run in this checkout.",
+      fixHint: true,
+    });
+
+    // Mixed: propagated main manifest + 1 broken rule file in linked worktree excludes rerail.json from the .rerail/rules count.
+    expect(leftOutBanner(worktreeLeftOut([
+      { path: "/work/main/.rerail/rerail.json", reason: versionReason },
+      { path: "/work/wt/.rerail/rules/broken.json", reason: "broken JSON" },
+    ], "/work/wt"))).toEqual({
+      heading: "The main checkout's recorded rules and 1 file in this checkout's .rerail/rules were left out, so those rules do not run.",
+      fixHint: true,
+    });
+
+    // Rule files only: keeps original count heading and "Fix the file" hint.
+    expect(leftOutBanner(worktreeLeftOut([{ path: "/work/wt/.rerail/rules/broken.json", reason: "broken JSON" }], "/work/wt"))).toEqual({
+      heading: "1 file in the repo's .rerail/rules was left out, so its rule does not run.",
+      fixHint: true,
+    });
+  });
 });
 
 describe("a pack page's rules", () => {
@@ -267,15 +334,15 @@ describe("a pack page's rules", () => {
     expect(ids("az")).toEqual(["ts:a", "ts:b", "ts:c"]);
   });
 
-  it("filters by on, off, violations and the search", () => {
+  it("filters by state, several ticks at once, and the search", () => {
     const all = pageRules("pack:typescript")!;
-    const shown = (filter: string, query = "") => { Object.assign(ui2, { filter, query, sort: "az" }); return shownRules(all).map(r => r.rule.id); };
+    const shown = (ticks: string[], query = "") => shownUnder(all, ticks, query);
 
-    expect(shown("on")).toEqual(["ts:a", "ts:c"]);
-    expect(shown("off")).toEqual(["ts:b"]);
-    expect(shown("fired")).toEqual(["ts:a", "ts:c"]);
-    expect(shown("all", "ts:b")).toEqual(["ts:b"]);
-    expect(shown("on", "ts:b")).toEqual([]);
+    expect(shown(["state:steer", "state:log"])).toEqual(["ts:a", "ts:c"]);
+    expect(shown(["state:off"])).toEqual(["ts:b"]);
+    expect(shown(["state:steer", "state:log", "state:off"])).toEqual(["ts:a", "ts:b", "ts:c"]);
+    expect(shown([], "ts:b")).toEqual(["ts:b"]);
+    expect(shown(["state:steer", "state:log"], "ts:b")).toEqual([]);
   });
 
   it("offers the risks its rules have, in the risks' order with counts, and filters and searches by them", () => {
@@ -284,18 +351,20 @@ describe("a pack page's rules", () => {
     typescript!.rules[2]!.dimensions = { risk: "security", layer: "server", severity: "high", hazard: "auth.mutation-without-auth" };
     data.packs = [...data.packs];
     const all = pageRules("pack:typescript")!;
-    const shown = (filter: string, query = "") => { Object.assign(ui2, { filter, query, sort: "az" }); return shownRules(all).map(r => r.rule.id); };
+    const shown = (ticks: string[], query = "") => shownUnder(all, ticks, query);
 
-    expect(pageRiskFilters(all)).toEqual([["risk:security", "Security (1)"], ["risk:data-safety", "Data safety (1)"]]);
-    expect(pageRiskFilters(pageRules("pack:next")!)).toEqual([]);
-    expect(shown("risk:security")).toEqual(["ts:c"]);
-    expect(shown("risk:data-safety")).toEqual(["ts:a"]);
-    expect(shown("risk:performance")).toEqual([]);
+    pageShown();
+    expect(choices(all).risk).toEqual([["", [["security", "Security", 1], ["data-safety", "Data safety", 1]]]]);
+    expect(choices(pageRules("pack:next")!).risk).toEqual([["", []]]);
+    expect(shown(["risk:security"])).toEqual(["ts:c"]);
+    expect(shown(["risk:data-safety"])).toEqual(["ts:a"]);
+    expect(shown(["risk:security", "risk:data-safety"])).toEqual(["ts:a", "ts:c"]);
+    expect(shown(["risk:performance"])).toEqual([]);
     // A risk is found by its label and by its id as pack.json and the API write it.
-    expect(shown("all", "data safety")).toEqual(["ts:a"]);
-    expect(shown("all", "data-safety")).toEqual(["ts:a"]);
-    expect(shown("all", "critical")).toEqual(["ts:a"]);
-    expect(shown("all", "mutation-without-auth")).toEqual(["ts:c"]);
+    expect(shown([], "data safety")).toEqual(["ts:a"]);
+    expect(shown([], "data-safety")).toEqual(["ts:a"]);
+    expect(shown([], "critical")).toEqual(["ts:a"]);
+    expect(shown([], "mutation-without-auth")).toEqual(["ts:c"]);
   });
 
   it("names every risk a pack may give", () => {

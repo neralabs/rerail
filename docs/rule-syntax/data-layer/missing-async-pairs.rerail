@@ -111,16 +111,16 @@ side(f, b, "async")  :- named(f, _, b), is_async(f), !prefix("_", b).
 
 // own(d, x, b, k, f): f sits directly in the body of a class named x in document d (the linter's methods[class_name],
 // one dict per file).
-.decl own(d: number, x: symbol, b: symbol, k: symbol, f: node)
+.decl own(d: doc, x: symbol, b: symbol, k: symbol, f: node)
 // nearest(f, c, cdef): c is f's closest class. !nearest(f, _, fdef): f is not inside any def, so a def nested in a
 // method is not a method (the Python linter records only when its function stack is empty). _CachedQuery is skipped.
 own(d, x, b, k, f) :- side(f, b, k), nearest(f, c, cdef), !nearest(f, _, fdef), def_name(c, x), !exempt_class(x),
     docof(f, d).
 // member(d, x, b, k, f): f is the k side of base b in class x: the last own def of that side, as the linter's
 // sync_methods / async_methods dicts keep the last method recorded (methods are recorded in document order).
-.decl member(d: number, x: symbol, b: symbol, k: symbol, f: node)
+.decl member(d: doc, x: symbol, b: symbol, k: symbol, f: node)
 member(d, x, b, k, f) :- own(d, x, b, k, f), count : { own(d, x, b, k, g), earlier(f, g) } = 0.
-.decl has_side(d: number, x: symbol, b: symbol, k: symbol)
+.decl has_side(d: doc, x: symbol, b: symbol, k: symbol)
 has_side(d, x, b, k) :- own(d, x, b, k, _).
 
 // arg(f, x, j): x is the j-th of f's positional-or-keyword parameters, self left out (the linter's args list).

@@ -12,21 +12,27 @@
  */
 import { h, setContent, icon } from "../dom.js";
 import { andList, failed, fmt, plural } from "../format.js";
-import { isRerailPack, isRunning, isWorktreePack, publisherLabel } from "../derive.js";
+import { isCustomPack, isRerailPack, isRunning, isWorktreePack, publisherLabel } from "../derive.js";
 import { data, ui, isAttached, packById, packsAnswer, repoName, rulesAnswer, stateHere, isSetUp, keptPacks, runningCount } from "../state.js";
 import { captureScope, inScope, publishedPacksFor, recommendationsFor } from "../poll.js";
 import { invalidate, toast, writes } from "../shell.js";
 import { commonActions, keepPack } from "../actions.js";
 import { catalogEntries, catalogKinds, catalogPacks, catalogSuggestions, installCommand, suggestedAddition, suggestedReason, suggestedSplit } from "../pack-model.js";
 import { packAction, packIcon, packKind, removePackControl, suggestedBox } from "../render/pack-panel.js";
+import { packRisks } from "../render/search-rows.js";
+import { packsByLanguage } from "../models/languages.js";
 
 export const needs = ["rules", "packs", "activity"];
 
 /** The catalog's kind filter ("all" or a pack category); back to All each time the catalog is entered. */
 let kind = "all";
 
-/** The packs the catalog and the review list: the installed ones with rules to add, never the worktree's own rules; `null` while pending. */
-const listed = () => packsAnswer()?.filter(pack => pack.rules.length > 0 && !isWorktreePack(pack)) ?? null;
+/**
+ * The packs the catalog and the review list: the installed ones with rules to add; `null` while pending. Never the
+ * worktree's own rules, nor a custom pack: the repo lists that one, and people get it with the repo, so there is
+ * nothing to add or remove here.
+ */
+const listed = () => packsAnswer()?.filter(pack => pack.rules.length > 0 && !isWorktreePack(pack) && !isCustomPack(pack)) ?? null;
 
 /** "8 rules", plus how many are on once it is added and Rerail is started here: before that, nothing is on. */
 function packMeta(pack) {
@@ -66,6 +72,7 @@ const catalogCard = (pack, status, action, question) => h("div.pcard", { "data-a
   h("div.pc-top", null, packIcon(pack), h("div.pc-name", null, h("b", null, pack.name), h("span.kind", null, packKind(pack)))),
   statusLine(pack, status),
   h("span.sub", { title: pack.covers }, pack.covers),
+  packRisks(pack),
   whyBox(pack),
   question,
   h("div.pc-foot", null, h("span.meta", null, packMeta(pack)), action));
@@ -84,11 +91,11 @@ function publishedItem(pack) {
   if (ui.catView === "cards") {
     return h("div.pcard.pub", null,
       h("div.pc-top", null, packIcon(pack), h("div.pc-name", null, h("b", null, pack.name), h("span.kind", null, packKind(pack)))),
-      status, h("span.sub", { title: pack.covers }, pack.covers), why, how,
+      status, h("span.sub", { title: pack.covers }, pack.covers), packRisks(pack), why, how,
       h("div.pc-foot", null, h("span.meta", null, meta), copy));
   }
   return h("div.prow2.pub", null,
-    packIcon(pack), h("div.pt2", null, h("b", null, pack.name), status, h("span.sub", { title: pack.covers }, pack.covers), why,
+    packIcon(pack), h("div.pt2", null, h("b", null, pack.name), status, h("span.sub", { title: pack.covers }, pack.covers), packRisks(pack), why,
       h("span.meta", null, isRerailPack(pack) ? meta : `${meta} · ${publisherLabel(pack)}`), how),
     h("div.pend", null, copy));
 }
@@ -102,7 +109,7 @@ function installedItem(pack) {
   const question = asking ? h("div.rmline", null, removePackControl(pack)) : null;
   if (ui.catView === "cards") return catalogCard(pack, status, action, question);
   return h("div.prow2", { "data-act": "viewpack", "data-i": pack.id, role: "button", tabindex: "0" },
-    packIcon(pack), h("div.pt2", null, h("b", null, pack.name), statusLine(pack, status), h("span.sub", { title: pack.covers }, pack.covers), whyBox(pack),
+    packIcon(pack), h("div.pt2", null, h("b", null, pack.name), statusLine(pack, status), h("span.sub", { title: pack.covers }, pack.covers), packRisks(pack), whyBox(pack),
       h("span.meta", null, isRerailPack(pack) ? packMeta(pack) : `${packMeta(pack)} · ${publisherLabel(pack)}`)),
     asking ? null : h("div.pend", null, action),
     question);
@@ -139,7 +146,16 @@ function catalogNote(installed) {
 }
 
 /** Packs as the view chosen shows them: cards or a list. */
-const packBox = packs => (ui.catView === "cards" ? h("div.cards", null, packs.map(catalogItem)) : h("div.list", null, packs.map(catalogItem)));
+const packList = packs => (ui.catView === "cards" ? h("div.cards", null, packs.map(catalogItem)) : h("div.list", null, packs.map(catalogItem)));
+/**
+ * A group of the catalog's packs, under a small title per language when it holds packs for more than one
+ * (`packsByLanguage`), so a long catalog is found by what the repository is written in.
+ */
+function packBox(packs) {
+  const groups = packsByLanguage(packs);
+  if (groups === null) return packList(packs);
+  return h("div.bylang", null, groups.map(([name, list]) => [h("h4.langhead", null, name, h("span.n2", null, fmt(list.length))), packList(list)]));
+}
 
 /** A group's heading in the catalog: its title, its count, one line, and the group's own action if it has one. */
 const groupHead = (title, n, line, action = null) => h("div.ghead.grp", null, h("h3", null, title, h("span.n2", null, fmt(n))), h("p", null, line),

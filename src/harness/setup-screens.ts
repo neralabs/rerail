@@ -101,6 +101,8 @@ export const NO_REPO_ANSWERS = ["folder", "skip"] as const;
 export const PICK_PACKS_ANSWERS = ["choose", "none"] as const;
 /** `--packs none`: the answer that starts Rerail with no rule pack. */
 export const NO_PACKS = "none";
+/** `--agents none`: set-up connects no coding agent and changes no coding agent's config. */
+export const NO_AGENTS = "none";
 export const SESSIONS_ANSWERS = ["allow", "decline"] as const;
 export type ReadRepoAnswer = (typeof READ_REPO_ANSWERS)[number];
 export type RepoConfigAnswer = (typeof REPO_CONFIG_ANSWERS)[number];
@@ -632,6 +634,8 @@ export interface RecommendedPacksInput {
   readonly withoutRules?: readonly string[];
   /** The coding agents "Yes" connects. */
   readonly agentsFound: readonly CodingAgent[];
+  /** `--agents none`: "Yes" connects no coding agent, whichever are found. */
+  readonly connectsNone?: boolean;
   readonly setupCommand?: SetupCommand;
   /** The rule settings starting Rerail takes from the repository's lint config; nothing shown when empty. */
   readonly lintConfig?: LintConfigInput;
@@ -883,7 +887,9 @@ function recommendationLines(input: RecommendedPacksInput, lane: SetupLane): str
   const scanned = count === 0
     ? `Scanned ${repo}. No rule pack matches what it’s built with.`
     : `Scanned ${repo}. ${count === 1 ? "1 rule pack" : `${count} rule packs`} suggested for what it’s built with:`;
-  const connecting = input.agentsFound.length === 0
+  const connecting = input.connectsNone === true
+    ? [`  Will connect to: no coding agent (${SETUP_FLAGS.agents} ${NO_AGENTS})`]
+    : input.agentsFound.length === 0
     ? ["  Will connect to: no coding agents found"]
     : [`  Will connect to: ${agentNames(input.agentsFound).join(", ")}`, `  Adds ${sigilIn(input.agentsFound)}rerail commands and a status line to each. Connecting is free.`, "  The commands load Rerail’s skills: instructions your agent follows to write rules and to work out what went wrong."];
   return [

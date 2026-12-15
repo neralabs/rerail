@@ -21,8 +21,30 @@ Set-up copies Rerail out of npm's ephemeral `npx` cache into a durable install i
 ├── coding-agents.json                                 the coding agents set-up and rerail install have seen
 ├── packs/node_modules/@neralabs/rerail-pack-<id>/     Rerail's rule packs you installed (rerail packs)
 ├── packs/node_modules/[@<scope>/]rerail-pack-<id>/    third parties' rule packs you installed
+├── kernels/node_modules/@neralabs/rerail-kernels-<family>/
+│                                                      the GPU kernels compiled ahead for this computer's GPU
 └── versions/<older>/…                                 the versions rerail update replaced
 ```
+
+### GPU kernels
+
+Rerail compiles its fixed GPU kernels for this computer's GPU the first time it uses them. The release
+compiles them ahead of time instead, as one npm package per generation of GPUs and system,
+`@neralabs/rerail-kernels-<family>` (decision 0651). npm cannot tell a GPU apart, so the packages are no dependency of
+`@neralabs/rerail`: set-up asks the engine which one this computer's GPU needs and installs it into
+`~/.rerail/kernels`, at the installed version.
+
+- **When.** On set-up's install, on `rerail setup` run again, and on each `rerail update`, where the GPU may have
+  changed too. A computer whose GPU needs no package, or that has no GPU Rerail uses, gets none. One installed
+  already stays until another package is needed: a package for another GPU only goes unused, and a GPU that failed
+  to open during one run still needs its package.
+- **How.** As rule packs are installed: `npm install --prefix` with no install scripts, then `npm audit signatures`,
+  into a staging folder that replaces `~/.rerail/kernels` only once its signature is checked. One install at a time
+  per Rerail home.
+- **When it fails** (offline, a mirror without the package, a signature that does not verify), set-up says so and
+  goes on, keeping the package installed before: Rerail compiles the kernels that package lacks the first time it
+  uses them.
+- **`RERAIL_GPU_KERNELS_PACKAGE=0`** set for set-up and `rerail update` turns the step off.
 
 ## Set-up step by step
 
@@ -93,7 +115,7 @@ pack that fits is shown.
 <summary>What the recommendation shows</summary>
 
 - Each fit shows its rule count, why it matched and the folder it would be added in.
-- The agents to connect ("Will connect to: …"; `--agents` names others).
+- The agents to connect ("Will connect to: …"; `--agents` names others; `--agents none` connects none).
 - Pack rules that start on, start off or take options from the repository's own lint config, so the packs run the
   rules its linters run ([The repository's own lint config](rule-scoping.md#the-repositorys-own-lint-config)).
 - With no match, no pack is offered; the repository can still start and add packs in the dashboard later.
@@ -114,8 +136,9 @@ repository. Other repositories stay off.
 <details>
 <summary>What each coding agent gets</summary>
 
-Set-up connects all agents found, unless `--agents` names others. It starts every checkout of the repository not
-stopped on its own, this one included.
+Set-up connects all agents found, unless `--agents` names others. `--agents none` connects none and leaves every
+agent's config as it is, for a script or a throwaway Rerail home; `rerail install --agents <ids>` connects one later.
+It starts every checkout of the repository not stopped on its own, this one included.
 
 Registrations point at `~/.rerail/current`, so hooks follow an update unchanged. `rerail update` re-registers only
 agents already connected, to bring the new version's commands and skills.
@@ -339,7 +362,8 @@ with one command per answer. Answer flags:
 
 - `--answer <allow|decline|yes|other-folder|pick-myself|start|choose|not-now|folder|skip>`
 - `--repo <folder>`
-- `--agents <ids>` (`omp,pi,claude-code,codex,cursor`): works on its own or with any answer; no question asks for it.
+- `--agents <ids>` (`omp,pi,claude-code,codex,cursor`), or `none`: works on its own or with any answer; no question
+  asks for it.
 - `--packs <id@version,…>`: the exact versions an answer installs; a third party's pack by its package name
   (`@acme/rerail-pack-sql@1.0.0`); `none` for none.
 - `--allow-sessions`: the yes to reading sessions, without using up `--answer`. Never in an answer command: the run
@@ -563,11 +587,19 @@ as before with no working-tree changes.
   active Rerail on every catalog load and are never deleted when you change Rerail versions. If an older Rerail cannot
   load a rule file written for a newer version, that rule is skipped under its main checkout's path while the rest keep
   running and its recorded row stays intact.
-- **Database backward compatibility:** Additive tables such as `checkout_rule_files` leave `PRAGMA user_version`
+- **Database backward compatibility:** Additive tables such as `checkout_rule_files` and `checkout_manifests` leave `PRAGMA user_version`
   unchanged, so an older Rerail can still open the database, read and write its own tables, and delete checkouts cleanly
   ([Database compatibility](#database-compatibility)).
-- **Breaking rule-format changes (`rerail.policy/v1` → `v2`):** When a future release introduces a breaking rule format,
-  Rerail keeps reading both formats for at least one release and ships an explicit `rerail rules migrate` command. One
+- **Repository version manifest (`.rerail/rerail.json`):** An optional top-level `.rerail/rerail.json` manifest (`{ "core": ">=0.4.0" }`,
+  beside `.rerail/packs.json`) lets a repository declare the semver range of Rerail core versions its `.rerail/` folder needs
+  (a regular file of at most 16 KiB, never following symlinks). When absent, no version constraint applies, and `rerail update`
+  never creates or edits it. When present and the running Rerail is outside `core`, sessions skip `.rerail/` (`.rerail/rules/`
+  and `.rerail/packs.json` repository packs), `rerail scan` fails, and `rerail packs list` and the dashboard Overview report
+  `"This repository needs Rerail <range> (you have <current>)."` — plus `Run rerail update.` when the running version is older
+  than `<range>`; an invalid or unreadable manifest reports why. Main checkouts' requirements propagate to linked worktrees
+  on older branches (recorded in `checkout_manifests`) while leaving `checkout_rule_files` rows intact.
+- **Breaking rule-format changes (`rerail.policy/v1` → `v2`, planned):** When a future release introduces a breaking rule format,
+  Rerail keeps reading both formats for at least one release and ships an explicit `rerail rules migrate` command (planned). One
   person runs `rerail rules migrate` in a single checkout of the repository — updating `.rerail/rules/` (preserving rule
   IDs) and raising `.rerail/rerail.json`'s `"core"` minimum in the same commit — and merges it through normal Git
   review; teammates and other checkouts pick up the change via `git pull`, never through an automatic rewrite across
@@ -576,10 +608,6 @@ as before with no working-tree changes.
   writes), machine-local personal rules are planned to live under `$RERAIL_HOME` using the same `.rerail` folder layout
   and loader (#1608), with upgrades/migrations running automatically on them once on first run if they have not already
   been migrated. Until then, personal library rules remain experimental behind `RERAIL_EXPERIMENTAL_PERSONAL_RULES=1`.
-- **Repository version floor (planned):** An optional top-level `.rerail/rerail.json` manifest (`{ "core": ">=X" }`,
-  beside `.rerail/packs.json`) lets a repository declare the oldest Rerail its `.rerail/` folder needs. When absent, no
-  floor applies; when present and the running Rerail is older than `core`, sessions skip `.rerail/` and `rerail scan`
-  fails with one actionable message naming `rerail update`.
 - **Verification across releases:** Release journeys (`journeys/flows/update-and-leave.journey.ts`) verify `rerail update`
   across a rolling window of recent published stable releases plus the oldest supported updater release (`0.2.1`),
   checking that updates never touch repository files and keep rules, history, and worktree steering working.
@@ -646,9 +674,9 @@ database before the now-active version, to put back by hand (see [Database compa
 
 Policy evaluation caches parsed files and results in a content store; where the package lives, not a flag, picks which one.
 
-The managed installation uses `~/.cache/rerail/content-v5.sqlite`, and on Windows `%USERPROFILE%\AppData\Local\rerail\content-v5.sqlite`, out of
+The managed installation uses `~/.cache/rerail/content-v11.sqlite`, and on Windows `%USERPROFILE%\AppData\Local\rerail\content-v11.sqlite`, out of
 a roaming profile's reach (earlier releases kept it in `~/.cache/rerail` there too; the uninstall removes that copy); a
-build from a Git checkout uses `<checkout>/.rerail/content-v5.sqlite`. `RERAIL_CONTENT_STORE_PATH` overrides either location.
+build from a Git checkout uses `<checkout>/.rerail/content-v11.sqlite`. `RERAIL_CONTENT_STORE_PATH` overrides either location.
 
 Rerail 0.2.0, first published as 0.2.1, moved the store from `content-v1.sqlite` to `content-v5.sqlite`, so the first run after updating from an
 earlier version rebuilds it. The old file (with its `-wal` and `-shm`) is no longer read and stays beside the new one
@@ -658,9 +686,9 @@ until you delete it; the managed installation's goes when `rerail install --remo
 <summary>Which store a build uses</summary>
 
 - **Managed installation** (a package under `~/.rerail/versions/<version>/` or `$RERAIL_HOME/versions/`, normally
-  loaded through `current`): owns the machine-wide `~/.cache/rerail/content-v5.sqlite`.
+  loaded through `current`): owns the machine-wide `~/.cache/rerail/content-v11.sqlite`.
 - **Any build from a Git checkout** (source, `dist/`, tests, benchmarks, every worktree):
-  `<checkout>/.rerail/content-v5.sqlite` (`.rerail/` is gitignored), so a checkout on a newer store schema never
+  `<checkout>/.rerail/content-v11.sqlite` (`.rerail/` is gitignored), so a checkout on a newer store schema never
   changes the store the installed version reads.
 - **Neither** (say, an `npx` copy, or a package `npm install` put in a folder of its own): no store, so no code rule
   runs. The daemon reports its engine unavailable with the reason: `rerail status` prints it and exits 5, the session

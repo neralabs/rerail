@@ -2,7 +2,8 @@
 
 Use this once, before the first release whose core depends on the engine packages, and again for an engine package
 added later (a new operating system or processor): the Release run's publish job fails at **First publish needed**
-and names each package never published.
+and names each package never published. The GPU kernels packages (`@neralabs/rerail-kernels-<family>`, decision 0651)
+take the same steps: the release publishes them before core, and fails the same way for a name npm does not have.
 
 npm only allows a trusted publisher on an existing package, so you publish each name's first version by hand: a
 placeholder `0.0.0` that holds no engine. The release workflow publishes every real version
@@ -21,8 +22,9 @@ within 2 days ([step 4](#4-let-a-release-use-it-within-2-days)).
 - **`0.0.0` is below every release,** and no core names it: core pins its own exact version. Each package's `latest`
   stays on `0.0.0` until the first promotion moves it ([release.md](release.md#promotion-and-put-back)).
 - **A name is permanent once published.** Until then it exists only in the table `ENGINE_PACKAGES` in
-  `scripts/release/engine/packages.mjs`, which this runbook reads, so the names you publish are the names the release
-  publishes.
+  `scripts/release/engine/packages.mjs`, and for the GPU kernels packages in the kernels job's matrix in
+  `.github/workflows/package.yml` (a test keeps it equal to the engine's `rerail_ukl::target::PACKAGES`). This
+  runbook reads both, so the names you publish are the names the release publishes.
 
 </details>
 
@@ -42,10 +44,11 @@ Confirm the names are final and your account can publish them.
 <summary>Details for each check</summary>
 
 - **Names:** `@neralabs/rerail-engine-<suffix>`, one per row of the table
-  ([the six](installation.md#registry-access)). A name that is wrong after step 2 cannot be renamed, only deprecated
-  (`npm deprecate`) beside a new one.
+  ([the six](installation.md#registry-access)), and `@neralabs/rerail-kernels-<family>`, one per entry of the
+  kernels job's matrix. A name that is wrong after step 2 cannot be renamed, only deprecated (`npm deprecate`) beside
+  a new one.
 - **npm:** a token that bypasses 2FA cannot set up a trusted publisher.
-- **Some published already:** skip those in step 2, and do steps 3 and 4 for all six.
+- **Some published already:** step 2 skips those, and do steps 3 and 4 for every name in `names.txt`.
 
 </details>
 
@@ -72,28 +75,42 @@ for (const enginePackage of ENGINE_PACKAGES) {
   writeFileSync(join(folder, "README.md"), `# ${enginePackage.name}\n\nA placeholder that reserves this name: it holds no engine. Install [\`${core.name}\`](https://www.npmjs.com/package/${core.name}), which depends on the engine package of its own version.\n`);
   copyFileSync("LICENSE", join(folder, "LICENSE"));
 }
-writeFileSync(join(out, "names.txt"), `${ENGINE_PACKAGES.map(({ name }) => name).join("\n")}\n`);
+const workflow = readFileSync(".github/workflows/package.yml", "utf8");
+const kernels = [...workflow.matchAll(/^ *- \{ runner: \S+, package: ([a-z0-9-]+) \}$/gmu)].map(([, family]) => family);
+for (const family of kernels) {
+  const name = `@neralabs/rerail-kernels-${family}`;
+  const folder = join(out, `kernels-${family}`);
+  mkdirSync(folder, { recursive: true });
+  const { license, repository } = core;
+  writeFileSync(join(folder, "package.json"), `${JSON.stringify({ name, version: "0.0.0", description: "A placeholder that reserves this name: it holds no GPU kernels.", license, repository, publishConfig: { access: "public" } }, null, 2)}\n`);
+  writeFileSync(join(folder, "README.md"), `# ${name}\n\nA placeholder that reserves this name: it holds no GPU kernels. Install [\`${core.name}\`](https://www.npmjs.com/package/${core.name}), whose set-up installs the kernels package a GPU needs.\n`);
+  copyFileSync("LICENSE", join(folder, "LICENSE"));
+}
+const names = [...ENGINE_PACKAGES.map(({ name }) => name), ...kernels.map((family) => `@neralabs/rerail-kernels-${family}`)];
+writeFileSync(join(out, "names.txt"), `${names.join("\n")}\n`);
 EOF
 ```
 
 It needs no `npm ci`. Read one `package.json` before publishing: the name, `"version": "0.0.0"`, `os`, `cpu`, `libc`
-on the two Linux packages, and `repository` naming `neralabs/rerail`.
+on the two Linux packages, and `repository` naming `neralabs/rerail`. `names.txt` lists 17 names: the six engines and
+the eleven kernels packages.
 
 <details>
 <summary>What the placeholder holds</summary>
 
 `/tmp/rerail-engine-placeholders/<suffix>/` holds a `package.json`, a `README.md` and the repository's `LICENSE`, and
-`names.txt` lists the six names for the later steps. The `package.json` is the one a real version gets
+`names.txt` lists every name for the later steps. The `package.json` is the one a real version gets
 (`enginePackageJson`), at version `0.0.0` and with its own description: no scripts, no dependencies, and
 `publishConfig.access` set to `public`. A real version also carries `NOTICE` and `THIRD_PARTY_NOTICES`, for the
 third-party code the engine links; the placeholder holds no engine, so it carries only the license its `package.json`
-names.
+names. A kernels placeholder (`kernels-<family>/`) holds the same three files, with no `os` or `cpu`: a real version
+gets both from the engine's table.
 
 </details>
 
 ## 2. Publish each placeholder
 
-Publish the six folders; npm asks for 2FA once.
+Publish every folder; npm asks for 2FA once.
 
 ```sh
 for folder in /tmp/rerail-engine-placeholders/*/; do
@@ -129,8 +146,7 @@ access core has, so the lists match with no grant. `npm view` can 404 for severa
 
 ### Set up the trusted publisher
 
-For each of the six, open `https://www.npmjs.com/package/@neralabs/rerail-engine-<suffix>/access` in the npmjs.com web
-UI. Under **Trusted Publisher**, choose **GitHub Actions**:
+For each name in `names.txt`, open `https://www.npmjs.com/package/<name>/access` in the npmjs.com web UI. Under **Trusted Publisher**, choose **GitHub Actions**:
 
 | Field | Value |
 |---|---|
@@ -143,7 +159,7 @@ UI. Under **Trusted Publisher**, choose **GitHub Actions**:
 Save. Under **Publishing access**, choose **Require two-factor authentication and disallow tokens**, then **Update
 Package Settings**. Each save asks for 2FA.
 
-Verify; npm asks for one browser approval. Every engine package's entry must equal core's. Run it in a terminal,
+Verify; npm asks for one browser approval. Every package's entry must equal core's. Run it in a terminal,
 without `--json` and not piped: `--json`, or output that is not a terminal, makes npm fail with `EOTP` instead of
 waiting for the approval.
 
@@ -155,14 +171,15 @@ done
 ```
 
 <details>
-<summary>What to expect, why six entries, and why not the CLI</summary>
+<summary>What to expect, why an entry per package, and why not the CLI</summary>
 
 - Each entry must show `type: github`, `file: release.yml`, `repository: neralabs/rerail`, `environment: release` and
   `permissions: publish, stage publish, manageDistTags`, as core's does; only its `id` differs. No npm command reads
   the Publishing access setting, so check that on the web page.
 - **The workflow is `release.yml`,** core's, not the packs' `release-packs.yml`: one release run publishes the six
-  engine packages and then core, and its promotion moves all seven `latest` dist-tags.
-- **Six entries, not one.** A run has one identity, and npm checks it against each package's own entry. A package
+  engine packages, the GPU kernels packages and then core, and its promotion moves core's and the engines' seven
+  `latest` dist-tags. A kernels package keeps the channel it was published under: set-up installs it by exact version.
+- **An entry per package, not one.** A run has one identity, and npm checks it against each package's own entry. A package
   without one fails its publish with an authentication error, and the release stops before core is published.
 - Use the web UI, not `npm trust github` (npm 12): the CLI can't grant the dist-tag permission, and the workflow's
   promote job needs it.
@@ -171,7 +188,7 @@ done
 
 ## 4. Let a release use it within 2 days
 
-The trusted publisher setting expires unless a publish uses it within 2 days, and one release run uses all six.
+The trusted publisher setting expires unless a publish uses it within 2 days, and one release run uses all of them.
 
 - **Merge the Release pull request** that releases core within the 2 days, and approve the `release` environment when
   asked.
@@ -181,8 +198,10 @@ The trusted publisher setting expires unless a publish uses it within 2 days, an
 <details>
 <summary>Checking the run, and if the 2 days pass</summary>
 
-- After approval, check that the **Publish to npmjs** job published the six engine packages and core, and that the
-  **Published dist-tags** job passed: each package's `next` is that version.
+- After approval, check that the **Publish to npmjs** job published the six engine packages, the kernels packages and
+  core, and that the **Published dist-tags** job passed: core's and each engine package's `next` is that version. It
+  does not check the kernels packages, which set-up installs by exact version: `npm view <name>@<version> version`
+  shows one is there.
 - Then check an install: `npm view @neralabs/rerail@next optionalDependencies` lists the six at core's version, and
   after `rerail update --channel next`, `rerail status` shows `Engine: ok`.
 - If the 2 days pass first, delete each setting on npmjs.com and add it again just before you merge.

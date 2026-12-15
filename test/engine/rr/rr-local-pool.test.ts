@@ -180,6 +180,32 @@ describe("RrLocalPool", () => {
     }
   });
 
+  it("stops warming a closed checkout while the other holder finishes warming", async () => {
+    const first = Promise.withResolvers<RrRunOutcome>();
+    const roots: string[] = [];
+    const pool = new RrLocalPool(
+      () => makeWorker(root => {
+        roots.push(root);
+        return first.promise;
+      }).session,
+      new PoolMemory(),
+      () => 2,
+    );
+    pool.hold();
+    pool.hold();
+    try {
+      const a = pool.warm({ root: "/a", policies: ["/a.rerail"], options: {} });
+      const b = pool.warm({ root: "/b", policies: ["/b.rerail"], options: {} });
+      pool.forget("/a");
+      await pool.release();
+      first.resolve(OK);
+      await Promise.all([a, b]);
+      expect(roots).toEqual(["/a", "/b", "/b"]);
+    } finally {
+      await pool.release();
+    }
+  });
+
   it("deduplicates concurrent warm-ups by policy set, reuses measured wall time across sessions, and never queues warm-ups behind busy workers", async () => {
     const firstCold = Promise.withResolvers<RrRunOutcome>();
     const calls: (readonly string[] | undefined)[] = [];

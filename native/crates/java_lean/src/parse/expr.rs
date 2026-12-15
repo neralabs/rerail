@@ -89,6 +89,7 @@ impl<'a> P<'a> {
     pub(super) fn expr_prec(&mut self, s: Slot, min: u8) -> R<N> {
         self.deeper()?;
         let mut left = self.unary(s)?;
+        let mut cast_chain = left.kind == K::CastExpression;
         loop {
             let t = self.tok();
             if let Some(op) = assignment(t.kind) {
@@ -145,13 +146,17 @@ impl<'a> P<'a> {
                     // `(a) + b * c`: tree-sitter keeps a cast of `+b` too, and takes it where a
                     // `*`, `/` or `%` follows the operand (`(a) + b` is a sum); refused.
                     let lone = matches!(t.kind, T::Plus | T::Minus) && self.last_end == self.lone_paren;
+                    let is_add = matches!(t.kind, T::Plus | T::Minus);
+                    if !is_add {
+                        cast_chain = false;
+                    }
                     left = self.wrap(left, K::BinaryExpression, s, slot(f::LEFT, Ctx::Expr));
                     self.leaf(op, f::OPERATOR, C_NONE)?;
-                    if matches!(t.kind, T::Plus | T::Minus) {
+                    if is_add && !cast_chain {
                         self.additive = self.i;
                     }
                     let right = self.expr_prec(slot(f::RIGHT, Ctx::Expr), p + 1)?;
-                    if lone && right.kind == K::BinaryExpression {
+                    if lone && matches!(right.kind, K::BinaryExpression | K::AssignmentExpression) {
                         return self.refuse();
                     }
                     self.close(left);
@@ -167,8 +172,15 @@ impl<'a> P<'a> {
         let t = self.tok();
         match t.kind {
             T::Plus | T::Minus | T::Bang | T::Tilde => {
+                let after_add = self.additive == self.i;
                 let n = self.open_in(K::UnaryExpression, s);
                 self.leaf(punct(t.kind).expect("an operator"), f::OPERATOR, C_NONE)?;
+                if after_add {
+                    if matches!(t.kind, T::Plus | T::Minus) && self.peek() == T::LParen {
+                        return self.refuse();
+                    }
+                    self.additive = self.i;
+                }
                 self.expr_prec(slot(f::OPERAND, Ctx::Expr), P_UNARY + 1)?;
                 self.close(n);
                 Ok(n)
@@ -246,7 +258,7 @@ impl<'a> P<'a> {
             self.close(n);
             return Ok(n);
         }
-        if let Some(cast) = self.cast_ahead(close) {
+        if let Some(cast) = self.cast_ahead(close)? {
             return self.cast(s, cast);
         }
         let lone = close == 3 && self.is_ident_at(1);
@@ -283,20 +295,20 @@ impl<'a> P<'a> {
     /// Whether the parentheses ending at `close` are a cast: `(` types between `&`s `)`, then an
     /// operand. A name alone in them is a cast only before what cannot continue an expression
     /// (`(a) - b` is a difference). Whether it is an intersection (`(A & B)`).
-    fn cast_ahead(&mut self, close: usize) -> Option<bool> {
+    fn cast_ahead(&mut self, close: usize) -> R<Option<bool>> {
         let mut k = 1;
         let mut types = 0;
         let mut only_name = true;
         // Whether the type reads as an expression too: names between `.`s.
         let mut names = true;
         loop {
-            let j = self.scan_annotations(k)?;
+            let Some(j) = self.scan_annotations(k) else { return Ok(None) };
             if j != k {
                 only_name = false;
                 names = false;
             }
             let t = self.peek_at(j);
-            let end = self.scan_type(j, true)?;
+            let Some(end) = self.scan_type(j, true) else { return Ok(None) };
             // A name alone (`(a) - b` is a difference; `(a.b) - c` is a cast).
             if w::is_primitive(t.word) || end != j + 1 {
                 only_name = false;
@@ -307,39 +319,46 @@ impl<'a> P<'a> {
             match self.kind_at(k) {
                 T::Amp => k += 1,
                 T::RParen => break,
-                _ => return None,
+                _ => return Ok(None),
             }
         }
         if k + 1 != close {
-            return None;
+            return Ok(None);
         }
         let next = self.peek_at(close);
+        if matches!(next.kind, T::PlusPlus | T::MinusMinus) && matches!(self.kind_at(close + 1), T::PlusPlus | T::MinusMinus) {
+            // Chained `++`/`--` after `(T)` (e.g. `(a.b)++++c`): GLR ambiguity with cast; refuse.
+            return self.refuse();
+        }
         if only_name && types == 1 {
             // A name alone: a cast before an operand that cannot be a binary operator's, or a
             // prefix update (`(a) ++b`; `(a)++` is a postfix one).
+            if matches!(next.kind, T::Plus | T::Minus) && self.kind_at(close + 1) == T::LParen {
+                return self.refuse();
+            }
             let update = matches!(next.kind, T::PlusPlus | T::MinusMinus) && starts_operand(self.peek_at(close + 1));
             if !starts_operand(next) && !update {
-                return None;
+                return Ok(None);
             }
         } else if types > 1 {
             // An intersection's operand is a primary or a lambda (`(A & B) + c` is a sum).
             if !starts_operand(next) || matches!(next.kind, T::Bang | T::Tilde) {
-                return None;
+                return Ok(None);
             }
         } else {
             let update = matches!(next.kind, T::PlusPlus | T::MinusMinus) && starts_operand(self.peek_at(close + 1));
             // `(a.b) + c` is a cast, but a sum's right operand reduces first: `d + (a.b) + c`.
             let signed = matches!(next.kind, T::Plus | T::Minus) && !(names && self.additive == self.i);
             if !(starts_operand(next) || signed || update) {
-                return None;
+                return Ok(None);
             }
         }
-        Some(types > 1)
+        Ok(Some(types > 1))
     }
 
     /// `cast_expression`: `(` types `)` and its operand, a primary (or a lambda) in the
     /// intersection's form, which tree-sitter takes for one type too.
-    fn cast(&mut self, s: Slot, _intersection: bool) -> R<N> {
+    fn cast(&mut self, s: Slot, intersection: bool) -> R<N> {
         let n = self.open_in(K::CastExpression, s);
         self.tk(K::CastExpression, K::TLParen)?;
         loop {
@@ -353,11 +372,17 @@ impl<'a> P<'a> {
         // A primary operand takes no postfix update (`(T) i++` updates the cast); a prefix form's
         // does (`(T) -i++`, `(T) (U) i++`: the update is the operand).
         let mut v = self.expr_prec(slot(f::VALUE, Ctx::Expr), P_UNARY + 1)?;
+        if v.kind == K::AssignmentExpression {
+            return self.refuse();
+        }
         while matches!(v.kind, K::CastExpression | K::UnaryExpression | K::UpdateExpression) && matches!(self.peek(), T::PlusPlus | T::MinusMinus) {
             let op = punct(self.peek()).expect("an operator");
             v = self.wrap(v, K::UpdateExpression, slot(f::VALUE, Ctx::Expr), EXPR);
             self.leaf(op, f::NONE, C_NONE)?;
             self.close(v);
+        }
+        if intersection && !is_primary(v.kind) && v.kind != K::LambdaExpression {
+            return self.refuse();
         }
         if is_primary(v.kind) {
             self.rekey(v.at, slot(f::VALUE, Ctx::Primary));

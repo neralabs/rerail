@@ -87,6 +87,7 @@ const unpublished = (path) => UNPUBLISHED.some((entry) => (entry.endsWith("/") ?
 /** The header's links after the docs index, each shown when the site has its page. */
 const NAV = [
   ["getting-started.html", "Getting started"],
+  ["writing-rules.html", "Writing rules"],
   ["architecture-rule-examples.html", "Architecture examples"],
   [REFERENCE, "DSL reference"],
 ];
@@ -1242,7 +1243,7 @@ function llmsTxt(readme, titles) {
   return [
     "# Rerail",
     "",
-    "> Rerail checks the code a coding agent writes against the repository's rules while the agent works, and steers it to fix what breaks them. Rules are rerail.policy/v1 JSON documents.",
+    "> Rerail checks the code a coding agent writes against the repository's rules while the agent works, and steers it to fix what breaks them. Rules are .rerail files (each declaring `.engine \"0.3.0\"`) or rerail.policy/v1 JSON documents.",
     "",
     `Every page of these docs has a Markdown twin at the same path with .md in place of .html. A code rule's JSON Schema is ${SITE}/${SCHEMA}; the full language is in the [DSL reference](${SITE}/${twinPath(REFERENCE)}).`,
     "",

@@ -1,4 +1,5 @@
 .policy "ruff-ruf015-unnecessary-iterable-allocation-for-first-element" revision 3
+.engine "0.3.0"
 .description "Take the first item with next and iter instead of building a whole list or tuple only to index it; the full collection is allocated for one element."
 .language python
 .mode steer

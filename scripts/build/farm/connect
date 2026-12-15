@@ -1,0 +1,149 @@
+#!/usr/bin/python3
+"""ssh's ProxyCommand for a farm host: the fastest way to it that works from where this Mac is now
+(README.md, "Changing places: how a host is reached"). Usage, in ~/.ssh/config:
+
+    ProxyCommand ~/.local/share/rerail-farm/connect %n %h %p [--bridge IF] [--tailnet ADDR] [--via HOST[,HOST...]]
+
+Tried in turn:
+1. `--bridge IF`: the host's link-local address on this Mac's interface IF (a Thunderbolt bridge),
+   looked up by mDNS each time, since it changes when a cable is re-plugged, when it answers within
+   1.5 s (mDNS keeps the address of a bridge that is gone).
+2. The LAN: `%h` (a name or an address), when it resolves to an address this Mac reaches without a
+   gateway (on one of its own networks) and that answers within 1.5 s. A home LAN's address is never
+   tried from elsewhere, where it may be another machine or no route at all.
+3. `--tailnet ADDR`: the host's tailnet address (Tailscale), when it answers within 3 s.
+4. `--via HOST,...`: through another farm host on the same network (`ssh -W`), for a host that has no
+   tailnet of its own: the first one the farm last found usable, else the first named.
+With none of those, the connection goes to `%h` as ssh would.
+
+The way taken is written to the farm's state (`paths/<%n>`): `farm.probe` reports it, the mirror keeps
+its stream on ssh through a `--via` host (the host could not connect back), and `status` shows it.
+Nothing here names a machine: the addresses are the arguments, in ~/.ssh/config."""
+import concurrent.futures, ipaddress, json, os, socket, subprocess, sys, time
+
+STATE = os.path.expanduser("~/Library/Caches/rerail-farm" if sys.platform == "darwin" else "~/.cache/rerail-farm")
+
+
+def args():
+    alias, host, port = sys.argv[1:4]
+    opts, rest = {}, sys.argv[4:]
+    while rest:
+        key = rest.pop(0)
+        if key in ("--bridge", "--tailnet", "--via") and rest:
+            opts[key[2:]] = rest.pop(0)
+        else:
+            sys.exit(f"connect: unknown argument {key!r}")
+    return alias, host, port, opts
+
+
+def lookup(host, port, family, timeout=0.5):
+    """getaddrinfo, given up after `timeout`: a `.local` name no one answers takes 5 s to fail."""
+    pool = concurrent.futures.ThreadPoolExecutor(1)
+    try:
+        return pool.submit(socket.getaddrinfo, host, port, family, socket.SOCK_STREAM).result(timeout)
+    except (OSError, concurrent.futures.TimeoutError):
+        return []
+    finally:
+        pool.shutdown(wait=False)
+
+
+def answers(address, port, timeout):
+    try:
+        socket.create_connection((address, int(port)), timeout=timeout).close()
+        return True
+    except OSError:
+        return False
+
+
+def on_link(address):
+    """The interface this Mac reaches `address` on without a gateway, or None (another network)."""
+    try:
+        out = subprocess.run(["route", "-n", "get", address], capture_output=True, text=True, timeout=2).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    fields = dict(line.strip().split(": ", 1) for line in out.splitlines() if ": " in line)
+    if "gateway" in fields or fields.get("interface", "").startswith("utun"):
+        return None
+    return fields.get("interface")
+
+
+def tailnet_address(address):
+    try:
+        return ipaddress.ip_address(address) in ipaddress.ip_network("100.64.0.0/10")
+    except ValueError:
+        return False
+
+
+def bridge(host, port, interface):
+    try:
+        for *_, sa in lookup(host, port, socket.AF_INET6):
+            if sa[3] and socket.if_indextoname(sa[3]) == interface:
+                return f"{sa[0].split('%')[0]}%{interface}"
+    except OSError:
+        pass
+    return None
+
+
+def lan(host, port):
+    """The first of `host`'s addresses on this Mac's own networks that answers: (address, interface)."""
+    candidates = []
+    for family in (socket.AF_INET, socket.AF_INET6):
+        for *_, sa in lookup(host, port, family):
+            a = sa[0]
+            if tailnet_address(a) or (family == socket.AF_INET6 and a.startswith("fe80")):
+                continue
+            iface = on_link(a)
+            if iface and (a, iface) not in candidates:
+                candidates.append((a, iface))
+    if not candidates:
+        return None
+    with concurrent.futures.ThreadPoolExecutor(len(candidates)) as pool:
+        ok = list(pool.map(lambda c: answers(c[0], port, 1.5), candidates))
+    return next((c for c, good in zip(candidates, ok) if good), None)
+
+
+def usable(name):
+    try:
+        return json.load(open(os.path.join(STATE, "health", name))).get("ok")
+    except (OSError, ValueError):
+        return False
+
+
+def record(alias, path, address, interface=None):
+    try:
+        os.makedirs(os.path.join(STATE, "paths"), exist_ok=True)
+        tmp = os.path.join(STATE, "paths", f".{alias}.{os.getpid()}")
+        with open(tmp, "w") as f:
+            json.dump({"path": path, "address": address, "interface": interface, "at": time.time()}, f)
+        os.replace(tmp, os.path.join(STATE, "paths", alias))
+    except OSError:
+        pass
+
+
+def main():
+    alias, host, port, opts = args()
+    if "bridge" in opts:
+        # Only when it answers: mDNS keeps a bridge's address after its cable or interface is gone,
+        # and every connection then timed out there, the LAN never tried (farm 77).
+        a = bridge(host, port, opts["bridge"])
+        if a and answers(a, port, 1.5):
+            record(alias, "bridge", a, opts["bridge"])
+            os.execv("/usr/bin/nc", ["nc", a, port])
+    found = lan(host, port)
+    if found:
+        record(alias, "lan", *found)
+        os.execv("/usr/bin/nc", ["nc", found[0], port])
+    if "tailnet" in opts and (answers(opts["tailnet"], port, 3) or "via" not in opts):
+        record(alias, "tailnet", opts["tailnet"])
+        os.execv("/usr/bin/nc", ["nc", opts["tailnet"], port])
+    if "via" in opts:
+        hops = [v for v in opts["via"].split(",") if v and v != alias]
+        hop = next((v for v in hops if usable(v)), hops[0] if hops else None)
+        if hop:
+            record(alias, "via " + hop, host)
+            os.execvp("ssh", ["ssh", "-o", "BatchMode=yes", "-W", f"[{host}]:{port}", hop])
+    record(alias, "direct", host)
+    os.execv("/usr/bin/nc", ["nc", host, port])
+
+
+main()

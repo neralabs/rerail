@@ -53,7 +53,7 @@ cms_core_file("l2000_connection/connection.py"). cms_core_file("l2000_connection
 cms_core_file("l7000_versioned_schema/versioned_connection.py").
 
 // cms_core_ok(d): document d may name a private core.
-.decl cms_core_ok(d: number)
+.decl cms_core_ok(d: doc)
 cms_core_ok(d) :- doc(d, p, _), cms_core_file(p).
 cms_core_ok(d) :- doc(d, p, _), glob("{impl,l2070_batching}/**", p).
 

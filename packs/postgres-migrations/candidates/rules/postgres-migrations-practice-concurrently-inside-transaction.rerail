@@ -76,9 +76,9 @@ cit_kind("reindex_statement", "REINDEX … CONCURRENTLY"). cit_kind("detach_part
 .decl cit_in_tx(s: node)  // inside an explicit BEGIN … COMMIT: reported by the first clause only
 cit_in_tx(s) :- cit_conc(s, _), kind(t, "transaction"), within(s, t).
 // cit_units(d, n): the top-level statements and BEGIN … COMMIT blocks of document d; comments do not count.
-.decl cit_unit(d: number, x: node)
+.decl cit_unit(d: doc, x: node)
 cit_unit(d, x) :- kind(r, "program"), child(r, x, _), (kind(x, "statement") ; kind(x, "transaction")), docof(x, d).
-.decl cit_units(d: number, n: number)
+.decl cit_units(d: doc, n: number)
 cit_units(d, n) :- cit_conc(s, _), docof(s, d), n = count : { cit_unit(d, _) }.
 // cit_prisma_74(p): the package that runs migration p pins Prisma 7.4 or later, which sends each statement on its
 // own (prisma-engines#5767). The nearest package.json that lists Prisma, else the root one.
@@ -111,13 +111,15 @@ cit_runs_migrate(t) :- (package_field(_, k, t), match("scripts/.*", k) ; pgm_con
 // segment in a string (`join(__dirname, "..", "drizzle")`), unwraps d (cit_unwraps), and lies inside d's package
 // (every folder above d that holds a package.json is above the runner too), as lock-timeout's lt_runner_timeout reads
 // a runner.
-.decl cit_own_runner(d: number)
+.decl cit_pkg_dir(a: symbol)
+cit_pkg_dir(a) :- pgm_dir(a, _), a != "", dir_entry(a, "package.json", 0).
+.decl cit_own_runner(d: doc)
 cit_own_runner(d) :- cit_conc(s, _), docof(s, d), pgm_runner(d, "drizzle"), doc(d, m, _), pgm_mig(d, g, _),
     match("(?:.*/)?(?<b>[^/]+)", g), cit_runner_names(p, b), cit_unwraps(p, d),
-    count : { pgm_dir(a, _), a != "", prefix(a, m), !prefix(a, p), dir_entry(a, "package.json", 0) } = 0.
+    count : { cit_pkg_dir(a), prefix(a, m), !prefix(a, p) } = 0.
 // cit_unwraps(p, d): runner p leaves migration d outside a transaction: p tests statements for CONCURRENTLY, so a
 // migration holding one runs unwrapped; or d carries a marker comment that p reads.
-.decl cit_unwraps(p: symbol, d: number)
+.decl cit_unwraps(p: symbol, d: doc)
 cit_unwraps(p, d) :- cit_tests_conc(p), cit_conc(s, _), docof(s, d).
 cit_unwraps(p, d) :- cit_marker(d, k), cit_runner_marker(p, k).
 // cit_runner(p): source file p applies Drizzle migrations statement by statement: a code line (not a comment) splits
@@ -138,7 +140,7 @@ cit_tests_conc(p) :- cit_runner(p), file_line(p, _, t), !match("\\s*(?://|/?\\*)
 // cit_marker(d, k): a comment of Drizzle migration d holds the directive token k (`acme:no-transaction`,
 // `no_transaction`, `transaction:false`); cit_runner_marker(p, k): a code line of runner p holds the same token
 // (`/^--\s*acme:no-transaction\b/`). Tokens compare whole: `-- no-transaction` is not `acme:no-transaction`.
-.decl cit_marker(d: number, k: symbol)
+.decl cit_marker(d: doc, k: symbol)
 cit_marker(d, k) :- kind(c, "comment"), docof(c, d), pgm_runner(d, "drizzle"), text(c, t),
     match_all("(?<k>[A-Za-z0-9_:@!-]*(?i:no[-_]?transactions?|non[-_]?transactional|transaction[:=]false)[A-Za-z0-9_:@!-]*)", t).
 .decl cit_runner_marker(p: symbol, k: symbol)

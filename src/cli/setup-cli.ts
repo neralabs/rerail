@@ -91,8 +91,9 @@ import { terminalUninstallQuestion, type UninstallData, type UninstallQuestion }
 import { KEEP_DATA, REMOVE_EVERYTHING, UNINSTALL_ANSWERS } from "../harness/rerail-commands.js";
 import { checkSetupAnswer, parseCodingAgents, runSetup, runSetupStep, setupAgents, setupPacks, startRerailStep, type DashboardDaemon, type DashboardPage, type SetupEnvironment, type SetupRequest } from "./repository-setup.js";
 import { npmPackStore, packsLeftOutByCore, type PackStore, type PackVersion } from "../setup/rule-pack-store.js";
+import { setUpGpuKernels } from "../setup/gpu-kernels.js";
 import { startedRepositories, workspaceStartState, type RepositorySetupIo } from "../runtime/repository-start.js";
-import { notRunLine, renderBanner, renderInstalled, renderOnPath, SETUP_FLAGS, type DashboardLink, type SetupCommand, type SetupLane } from "../harness/setup-screens.js";
+import { NO_AGENTS, notRunLine, renderBanner, renderInstalled, renderOnPath, SETUP_FLAGS, type DashboardLink, type SetupCommand, type SetupLane } from "../harness/setup-screens.js";
 import { colourDepth } from "../presentation/rerail-mark.js";
 import { isStatusFileEntry } from "../presentation/claude-status-files.js";
 import type { SetupStep } from "../harness/setup-step.js";
@@ -125,6 +126,8 @@ export interface SetupContext {
    * null where nobody can be asked.
    */
   askUninstall?: UninstallQuestion | null;
+  /** Installs the GPU kernels package of `version` for this machine's GPU (`setUpGpuKernels`) unless a test names another. */
+  gpuKernels?: (home: string, version: string) => Promise<string | undefined>;
 }
 
 interface RegistrationArguments {
@@ -371,6 +374,7 @@ function contentStoreDeletion(machine: DaemonMachine | undefined): DataDeletion 
   const store = contentStoreOverride();
   if (store === undefined || inMainCache(store)) return { remove: [], notes: [] };
   const holder = cacheHolder(dirname(store), machine);
+  // The store and everything the engine keeps beside it: its segments' folders and its locks too (PR #508's ed1872a09).
   const files = contentStoreFiles(store).filter(pathExists);
   if (holder !== undefined && files.length > 0) {
     return { remove: [], notes: [`Kept ${store} (the content cache): another Rerail daemon, pid ${holder}, still uses it. ${heldCacheCleanup(store)}`] };
@@ -924,6 +928,9 @@ async function refreshActiveVersion(context: SetupContext): Promise<void> {
   // version's engine says of the packs it keeps at their installed versions.
   printLine(installedRulesNotRun(context.home));
   printLine(await packsLeftOutAfterOldUpdater(context));
+  // The GPU kernels package of this version, for the GPU this machine has now (decision 0651). Before the daemon is
+  // replaced: the engine names the package's directory as it loads, so a daemon started first would compile instead.
+  printLine(await activeGpuKernels(context));
   // The version it activated takes over the daemon too, so the dashboard and engine are that version's from now on,
   // not from a coding agent's next hook. The daemon is not the refresh's to fail on: an update goes on to the packs.
   printLine(await replaceOtherPackageDaemon(context).catch(daemonCheckFailed));
@@ -979,9 +986,20 @@ function recordedUpdate(marker: string): unknown {
   }
 }
 
+/** The GPU kernels package of the active version ({@link setUpGpuKernels}): its line, or undefined. */
+async function activeGpuKernels(context: SetupContext): Promise<string | undefined> {
+  const version = await context.updater.readState().then(({ current }) => current.version, () => undefined);
+  return version === undefined ? undefined : await (context.gpuKernels ?? setUpGpuKernels)(context.home, version);
+}
+
 /** Prints `line` on stdout, when there is one. */
 function printLine(line: string | undefined): void {
-  if (line !== undefined) process.stdout.write(`${line}\n`);
+  writeLine(process.stdout, line);
+}
+
+/** Writes `line` to `stream`, when there is one. */
+function writeLine(stream: NodeJS.WritableStream, line: string | undefined): void {
+  if (line !== undefined) stream.write(`${line}\n`);
 }
 
 /**
@@ -1377,10 +1395,10 @@ export function setupEnvironment(context: SetupContext, port?: number): SetupEnv
     progress: streamProgress(process.stderr),
     agentsFound: () => detectHarnesses(codingAgentHome()),
     agentsSeen: () => seenCodingAgents(context.home),
-    async connect(agents, repoRoot) {
+    async connect(agents, repoRoot, options) {
       const home = codingAgentHome();
       // Claude Code's project status line lives in the repository: only one the person said yes to.
-      const result = await connectCodingAgents(registrationRoot(context), home, agents, repoRoot);
+      const result = await connectCodingAgents(registrationRoot(context), home, agents, repoRoot, options);
       // A registration Claude Code cannot run records nothing and says nothing: set-up runs the hook as Claude Code
       // will, and one that fails is a failed connection.
       if (agents.includes("claude-code") && !result.failures.some(({ agent }) => agent === "claude-code")) {
@@ -1500,8 +1518,8 @@ function carriedArgs(carry: SetupCarry): string[] {
     ...(carry.port === undefined ? [] : ["--port", String(carry.port)]),
     ...(carry.databasePath === undefined ? [] : ["--database", carry.databasePath]),
     ...carriedFlagArgs(carry),
-    // Ids, as `parseCodingAgents` reads them; an answer's own `--agents` comes later and wins.
-    ...(carry.agents === undefined ? [] : ["--agents", carry.agents.join(",")]),
+    // Ids, or `none`, as `setupAgents` reads them; an answer's own `--agents` comes later and wins.
+    ...(carry.agents === undefined ? [] : ["--agents", carry.agents.length === 0 ? NO_AGENTS : carry.agents.join(",")]),
   ];
 }
 
@@ -1636,13 +1654,24 @@ async function install(context: SetupContext, parsed: SetupArguments, cwd: strin
     realpath(context.updater.currentLink).catch(() => undefined),
     realpath(context.packageRoot).catch(() => context.packageRoot),
   ]);
-  if (active === running) return undefined;
   const answering = parsed.answer !== undefined || parsed.repo !== undefined;
+  if (active === running) return await gpuKernelsOnRerun(context, answering, origin);
   if (keepsActiveInstall(active, answering, origin)) return undefined;
   // A line per install step, never redrawn in place: set-up's questions share the terminal.
   await context.updater.install(undefined, streamProgress({ write: text => process.stderr.write(text) }));
+  writeLine(process.stderr, await activeGpuKernels(context));
   if (answering || workspaceStartState(cwd, parsed.databasePath) === "started") return undefined;
   return renderInstalled(lane, startedRepositories(parsed.databasePath)).replace(/\n$/u, "");
+}
+
+/**
+ * `rerail setup` run again from the active version: the GPU may have changed since the install, so its kernels package
+ * is installed again where it differs. An answer run, one per question, or a step `rerail start --json` began leaves it
+ * to the run that asked. Says nothing on the set-up's own output: undefined.
+ */
+async function gpuKernelsOnRerun(context: SetupContext, answering: boolean, origin: SetupOrigin): Promise<undefined> {
+  if (!answering && origin === "setup") writeLine(process.stderr, await activeGpuKernels(context));
+  return undefined;
 }
 
 /** Whether a run leaves the active install as it is: an answer, or a step `rerail start --json` began, once one is in. */

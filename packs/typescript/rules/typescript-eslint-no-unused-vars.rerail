@@ -1,4 +1,5 @@
 .policy "typescript-eslint-no-unused-vars" revision 7
+.engine "0.3.0"
 .description "Remove TypeScript variables, parameters, caught errors, imports and types that are declared but never used, and don't use names marked as ignored."
 .language typescript
 .mode steer
@@ -45,7 +46,7 @@ no_unused_vars(at, msg) :- unused(s, x), place(s, x, at), (only_type(s, x), w = 
     msg = cat("'", cat(x, cat("' is ", cat(a, cat(" but ", cat(w, cat(n, "."))))))).
 no_unused_vars(at, msg) :- used_ignored(s, x), place(s, x, at), note(s, x, "Used ", " must not match ", n),
     msg = cat("'", cat(x, cat("' is marked as ignored but is used", cat(n, ".")))).
-.violation unused_global(at: loc, x: symbol) code "@typescript-eslint/no-unused-vars" "Remove '{x}' from this global comment; nothing in the file uses it."
+.violation unused_global(at: node, x: symbol) code "@typescript-eslint/no-unused-vars" "Remove '{x}' from this global comment; nothing in the file uses it."
     suppress eslint "@typescript-eslint/no-unused-vars"
     suppress oxlint "no-unused-vars"
     suppress biome "lint/correctness/noUnusedVariables"
@@ -53,7 +54,7 @@ unused_global(c, x) :- global_item(c, x, v, _), v != "off", !global_read(c, x), 
 
 // ---- variables and their declarations -----------------------------------------------------------------------
 // var(s, x): a variable the rule checks: not a function expression's own name, nor a global the file only uses.
-.decl var(s: node, x: symbol)
+.decl var(s: node, x: symbol) no_inline
 var(s, x) :- variable(s, x, _, k), k != "function-name".
 
 // ---- used ------------------------------------------------------------------------------------------------------
@@ -146,8 +147,10 @@ in_rhs(n, v) :- itself_rhs(v), (n = v ; within(n, v)).
 keeps(n, p) :- in_rhs(n, _), estree_parent(n, p), kind(p, "arguments").
 keeps(n, p) :- in_rhs(n, _), estree_parent(n, p), kind(p, "call_expression"), field(p, "arguments", t),
     kind(t, "template_string").
-keeps(n, p) :- in_rhs(n, _), estree_parent(n, p), kind(p, k), (k = "assignment_expression" ;
-    k = "augmented_assignment_expression" ; k = "yield_expression" ; stmt_kind(k)).
+.decl keeps_kind(k: symbol)
+keeps_kind("assignment_expression"). keeps_kind("augmented_assignment_expression"). keeps_kind("yield_expression").
+keeps_kind(k) :- stmt_kind(k).
+keeps(n, p) :- in_rhs(n, _), estree_parent(n, p), kind(p, k), keeps_kind(k).
 .decl stmt_kind(k: symbol)  // ESTree's *Statement and *Declaration nodes that can hold a function
 stmt_kind("expression_statement"). stmt_kind("return_statement"). stmt_kind("throw_statement").
 stmt_kind("if_statement"). stmt_kind("while_statement"). stmt_kind("do_statement"). stmt_kind("for_statement").

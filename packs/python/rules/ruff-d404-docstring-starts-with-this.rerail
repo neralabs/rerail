@@ -1,4 +1,5 @@
 .policy "ruff-d404-docstring-starts-with-this" revision 2
+.engine "0.3.0"
 .description "Start a docstring with an imperative verb rather than the word This; a summary phrased as a command reads consistently."
 .language python
 .mode steer

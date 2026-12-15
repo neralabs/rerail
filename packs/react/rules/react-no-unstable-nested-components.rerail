@@ -1,4 +1,5 @@
 .policy "react-no-unstable-nested-components" revision 2
+.engine "0.3.0"
 .description "Define components outside other components; a component created during render is a new type each render, so React remounts its subtree and loses its state."
 .language typescript
 .mode steer

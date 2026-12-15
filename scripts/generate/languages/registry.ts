@@ -13,11 +13,12 @@ import { z } from "zod";
 const ROOT = resolve(fileURLToPath(import.meta.url), "..", "..", "..", "..");
 export const LANGUAGES_DIRECTORY = resolve(ROOT, "languages");
 export const LANGUAGE_REGISTRY_MODULE_PATH = resolve(ROOT, "src", "engine", "code-rule", "code-rule-language-registry.generated.ts");
+export const DASHBOARD_LANGUAGES_MODULE_PATH = resolve(ROOT, "ui", "models", "languages.generated.js");
 /** The languages only tests see: planned, in no product registry, host module or build (docs/language-packs.md). */
 export const TEST_LANGUAGES_DIRECTORY = resolve(ROOT, "native", "test-languages");
 
 export const LANGUAGE_REGISTRY_FORMAT = "rerail.language/v1";
-/** The parser implementations a dialect may name: tree-sitter, Forte (Rerail's port, native/src/code_rule_dsl/blade/forte/), or the rule engine's own `.rerail` parser (native/src/code_rule_dsl/logic/rr/syntax.rs). */
+/** The parser implementations a dialect may name: tree-sitter, Forte (Rerail's port, native/crates/forte/src/code_rule_dsl/blade/forte/), or the rule engine's own `.rerail` parser (native/crates/rr_syntax/src/syntax.rs). */
 export const LANGUAGE_PARSERS = ["tree-sitter", "forte", "rr", "bitlex", "literal"] as const;
 
 const name = z.string().regex(/^[a-z][a-z0-9-]*$/u, "Must be lowercase letters, digits and dashes, starting with a letter.");
@@ -46,9 +47,26 @@ export const languageEntrySchema = z
     builtWith: name.optional(),
     capabilities: z.record(z.string(), support),
     suppressions: z.array(name),
-    embeds: z.array(z.object({ language: name, via: name }).strict()).optional(),
+    /** `dialects`: the embedded language's dialects the embedding gives, every one where absent; a language embeds itself only through dialects it names (Markdown's inline grammar). */
+    /** `places` (decision 0470): a `call-argument` embed's calls whose positional argument holds the language, by the callee's qualified name. */
+    /** `demand` (decision 0597): built only where a rule asks for a program at its place, never at a file's load (a Vue template's code, each piece a program of its own). */
+    embeds: z
+      .array(
+        z
+          .object({
+            language: name,
+            via: name,
+            dialects: z.array(name).min(1).optional(),
+            places: z.array(z.object({ callee: z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*$/), argument: z.number().int().min(0) }).strict()).min(1).optional(),
+            demand: z.boolean().optional(),
+          })
+          .strict(),
+      )
+      .optional(),
     /** Grammars of a part of a dialect (decision 0082): `name` is `dialect` parsed from `start`. The engine reads them; the host does not. */
-    fragments: z.array(z.object({ name, dialect: name, start: z.enum(["expression"]) }).strict()).optional(),
+    // A grammar of a part of a dialect: parsed from the node kind `start` by its hand-written parser (decision 0466),
+    // its tapes under a tag of its own.
+    fragments: z.array(z.object({ name, dialect: name, start: z.string().regex(/^[a-z][a-z0-9_]*$/), tapeTag: z.number().int().min(1).max(255) }).strict()).optional(),
   })
   .strict()
   .superRefine((entry, context) => {
@@ -65,7 +83,9 @@ export const languageEntrySchema = z
       if (Object.values(entry.capabilities).includes("supported")) issue(["capabilities"], "A planned language supports no capability yet.");
     }
     if (new Set(entry.suppressions).size !== entry.suppressions.length) issue(["suppressions"], "Suppressions repeat.");
-    for (const embed of entry.embeds ?? []) if (embed.language === entry.id) issue(["embeds"], "A language does not embed itself.");
+    for (const embed of entry.embeds ?? []) if (embed.language === entry.id && embed.dialects === undefined) issue(["embeds"], "A language embeds itself only through dialects it names.");
+    for (const embed of entry.embeds ?? []) if ((embed.via === "call-argument") !== (embed.places !== undefined)) issue(["embeds"], "Places belong to `call-argument`, which has at least one.");
+    for (const embed of entry.embeds ?? []) if (embed.demand && embed.places !== undefined) issue(["embeds"], "A program built on demand has no places.");
   });
 
 export type LanguageEntry = z.infer<typeof languageEntrySchema>;
@@ -82,6 +102,7 @@ function claimDialects({ file, entry }: RegistryEntry, claim: ClaimKey): void {
     for (const suffix of dialect.suffixes) claim("suffix", suffix, file);
     if (dialect.tapeTag !== undefined) claim("tape tag", String(dialect.tapeTag), file);
   }
+  for (const fragment of entry.fragments ?? []) claim("tape tag", String(fragment.tapeTag), file);
 }
 
 function embedProblems({ file, entry }: RegistryEntry, entries: readonly RegistryEntry[], ids: ReadonlySet<string>): string[] {
@@ -90,6 +111,9 @@ function embedProblems({ file, entry }: RegistryEntry, entries: readonly Registr
   if (entry.status !== "supported") return problems;
   for (const embed of embeds) {
     const embedded = entries.find(({ entry: candidate }) => candidate.id === embed.language)?.entry;
+    for (const label of embed.dialects ?? []) {
+      if (embedded && !embedded.dialects.some((dialect) => dialect.label === label)) problems.push(`${file}: embeds ${embed.language}'s dialect ${label}, which it has not`);
+    }
     if (embedded && embedded.status !== "supported") {
       problems.push(
         `${file}: embeds planned language ${embed.language}; a supported language embeds only supported ones`,
@@ -223,7 +247,64 @@ export function renderLanguageRegistryModule(entries: readonly LanguageEntry[] =
   ].join("\n");
 }
 
+/**
+ * Each language's name as people read it, for the dashboard's Language or framework filter. The registry holds no such
+ * name (a dialect's `variant` is a Rust type name: `Cpp`, `CSharp`), and its files are part of the engine's identity
+ * (`native/build.rs`), so the names live here. Every language the dashboard lists needs one: generating fails without.
+ */
+export const LANGUAGE_NAMES: Readonly<Record<string, string>> = {
+  python: "Python", typescript: "TypeScript", javascript: "JavaScript", php: "PHP", blade: "Blade", rust: "Rust", sql: "SQL", vue: "Vue",
+  java: "Java", go: "Go", csharp: "C#", c: "C", cpp: "C++", html: "HTML", css: "CSS", json: "JSON", markdown: "Markdown", rr: "Rerail rule files",
+  kotlin: "Kotlin", swift: "Swift", scala: "Scala",
+};
+
+/**
+ * The languages the dashboard lists (every one but a guest language, built with another and read only inside its files),
+ * each with its name, the file suffixes of its dialects, and the languages its rules run on (`runsOn`, its dialects'
+ * languages: a `typescript` rule runs on JavaScript files too). Throws for a listed language with no name in
+ * `LANGUAGE_NAMES`, or a name for no listed language.
+ */
+export function dashboardLanguages(entries: readonly LanguageEntry[]) {
+  const listed = entries.filter(entry => entry.builtWith === undefined);
+  const languageOf = new Map(entries.flatMap(entry => entry.dialects.map(dialect => [dialect.label, entry.id] as const)));
+  const problems = [
+    ...listed.filter(entry => LANGUAGE_NAMES[entry.id] === undefined).map(entry => `languages/${entry.id}.json: no name in LANGUAGE_NAMES (scripts/generate/languages/registry.ts)`),
+    ...Object.keys(LANGUAGE_NAMES).filter(id => !listed.some(entry => entry.id === id)).map(id => `LANGUAGE_NAMES names ${id}, which the dashboard does not list`),
+  ];
+  if (problems.length > 0) throw new Error(`Invalid language names:\n${problems.join("\n")}`);
+  return listed.map(entry => ({
+    id: entry.id,
+    name: LANGUAGE_NAMES[entry.id]!,
+    suffixes: entry.dialects.flatMap(dialect => dialect.suffixes),
+    runsOn: [...new Set((entry.runsOn ?? entry.dialects.map(dialect => dialect.label)).map(label => languageOf.get(label)!))],
+  }));
+}
+
+/**
+ * `ui/models/languages.generated.js`: the dashboard's languages (`dashboardLanguages`), so it keeps no table of the
+ * languages themselves. The one table left there is `PACK_LANGUAGE` in `ui/models/languages.js` (the language each of
+ * Rerail's packs is filed under on Add rule packs), until a pack says its languages.
+ */
+export function renderDashboardLanguagesModule(entries: readonly LanguageEntry[] = readLanguageRegistry()): string {
+  return [
+    "// Generated by scripts/generate/languages/registry.ts; do not edit. Source: languages/*.json (`npm run generate:languages`).",
+    "",
+    "/**",
+    " * The languages a rule can affect, for the Language or framework filter: each one's id (what a rule's `language`",
+    " * names), its name, the file suffixes of its dialects, and the languages its rules run on.",
+    " */",
+    "export const LANGUAGES = [",
+    ...dashboardLanguages(entries).map(language => `  ${JSON.stringify(language)},`),
+    "];",
+    "",
+  ].join("\n");
+}
+
 if (process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  writeFileSync(LANGUAGE_REGISTRY_MODULE_PATH, renderLanguageRegistryModule());
-  process.stdout.write(`Wrote ${LANGUAGE_REGISTRY_MODULE_PATH}\n`);
+  // Both are rendered before either is written: a language with no name writes neither.
+  const entries = readLanguageRegistry();
+  const host = renderLanguageRegistryModule(entries), dashboard = renderDashboardLanguagesModule(entries);
+  writeFileSync(LANGUAGE_REGISTRY_MODULE_PATH, host);
+  writeFileSync(DASHBOARD_LANGUAGES_MODULE_PATH, dashboard);
+  process.stdout.write(`Wrote ${LANGUAGE_REGISTRY_MODULE_PATH}\nWrote ${DASHBOARD_LANGUAGES_MODULE_PATH}\n`);
 }

@@ -121,7 +121,7 @@ impl<'a> P<'a> {
             match self.peek_at(j).kind {
                 T::LParen | T::LBracket | T::LBrace => d += 1,
                 T::RParen | T::RBracket | T::RBrace => {
-                    d -= 1;
+                    d = d.checked_sub(1)?;
                     if d == 0 {
                         return Some(j);
                     }

@@ -288,6 +288,16 @@ In short: macOS, glibc Linux and Windows 11 on arm64 or x64, with Node.js 24+, f
   - On Windows, Claude Code runs Rerail's commands in Git Bash, and Codex and Cursor in PowerShell; set-up writes each
     agent's commands for its shell. Claude Code there needs Git Bash, from Git for Windows, even though Claude Code
     itself does not require it.
+- **GPUs**, optional: Rerail runs on the CPU without one.
+  - Apple's GPUs (M1 and later), through Metal: nothing to install.
+  - NVIDIA's GPUs from the Tesla V100 on, with the [CUDA Toolkit](https://developer.nvidia.com/cuda-toolkit-archive)
+    installed: 12.x or later, and 12.x for a V100 (CUDA 13 no longer compiles for it). Set `CUDA_HOME` (Windows:
+    `CUDA_PATH`) to a toolkit outside the usual place.
+  - AMD's GPUs with HIP: [ROCm](https://rocm.docs.amd.com) on Linux, the
+    [HIP SDK](https://www.amd.com/en/developer/resources/rocm-hub/hip-sdk.html) on Windows.
+
+  Rerail compiles some of its GPU code on your machine, with the toolkit you install; it ships none. Where it finds a
+  GPU but not the toolkit, or a toolkit too old or too new for the GPU, it runs on the CPU and says what to install.
 - **Containers and devcontainers** with a glibc image, including the default `node:24` and `node:24-slim`, with or
   without an init process. Run set-up inside the container or image: an install holds the engine for the system and
   processor that installed it, so a `~/.rerail` copied or mounted in from the host has none for the container.
@@ -350,7 +360,9 @@ Set-up and `rerail update` use your npm configuration, so a mirror or proxy in `
 `.npmrc` does not apply to updates. [Updates](how-setup-works.md#updates) covers expired tokens and signature checks.
 
 A private registry, mirror or allowlist must serve seven packages, each at the version you install: `@neralabs/rerail`
-and its six engine packages. Rule packs are packages too, `@neralabs/rerail-pack-<id>`.
+and its six engine packages. Rule packs are packages too, `@neralabs/rerail-pack-<id>`, and so are the GPU kernels,
+`@neralabs/rerail-kernels-<family>`: set-up installs the one a GPU Rerail ships kernels for needs, and goes on without
+it where the registry lacks it ([GPU kernels](how-setup-works.md#gpu-kernels)).
 
 <details>
 <summary>The engine packages, and what happens when one is missing</summary>

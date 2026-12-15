@@ -13,6 +13,7 @@ for what a `.rerail` rule cannot do yet: [When to write JSON](#when-to-write-jso
 
 ```rerail
 .policy "local:<short-kebab-name>" revision 1
+.engine "0.3.0"
 .description "One imperative sentence: what the rule wants; a short reason if it isn't obvious."
 .language typescript
 .mode steer
@@ -32,6 +33,9 @@ ConsoleLog(c) :- c ~ `console.log($$$ARGS)`.
 
 - **`.policy`** names the rule's id, `local:<short-kebab-name>`, and its revision. **Raise the revision** every time you
   change a rule that has been added.
+- **`.engine "0.3.0"`** is the Rerail version the rule is written for. Rerail refuses a rule that declares a newer one
+  than it runs, and runs one that declares an older one with a warning. Write the rule in 0.3.0's language: see
+  [Rules written before 0.3.0](#rules-written-before-030).
 - **`.description`** is how the dashboard lists the rule: a `.rerail` rule has no separate title, and `rules add` refuses
   one without a description. See [Writing the description](#writing-the-description).
 - **`.language`** is the grammar its files are parsed with: one of the values under [Languages](#languages).
@@ -78,7 +82,7 @@ the file that lacks its pair in one test, as [the module without its test](#a-mo
 | A larger node's source | `node_text(d, t), prefix("@router.", t)` | Test it with `prefix` or `contains`: `match`, and `glob` with a wildcard, find nothing in it |
 | Code only in some context | `nearest(c, f, fdef), op(f, "async")` | `nearest(n, a, set)`: `a` is the closest ancestor of `n` whose kind is in `set`. `inside` and `has` look anywhere above or below |
 | A file by its path | `doc(d, path, _)`, `docof(n, d)` | `doc` is one row per file in scope; `docof` gives the file a node is in |
-| A line of any text file | `.scope text "Justfile"`, `src_line(d, l, sp), text(sp, t)` | For files with no grammar; test the line with `glob` or `prefix`: `match` finds nothing in it |
+| A line of any text file | `.scope text "Justfile"`, `document_line(d, l), line_text(l, t)` | For files with no grammar; test the line with `glob` or `prefix`: `match` finds nothing in it |
 | Across files | joins on `doc`, `!` and `count` | See [Rules across files](#rules-across-files) |
 
 A set of kinds, which `nearest`, `inside` and `has` take, is a relation you declare: `.decl fdef(k: symbol)` and the fact
@@ -99,20 +103,24 @@ another relation, or as JSON.
 
 ## Languages
 
-A code pattern matches a call, an expression or a statement in Python, JavaScript, TypeScript, PHP, Blade, Rust, SQL, Vue, Java, C, C++, C# or Go, or a node of an HTML, CSS, Markdown or JSON file.
+A code pattern matches a call, an expression or a statement in Python, JavaScript, TypeScript, PHP, Blade, Rust, SQL, Vue, Java, Kotlin, Scala, Swift, C, C++, C# or Go, or a node of an HTML, CSS, Markdown or JSON file.
 
 Rerail parses Python, JavaScript (`.js`, `.jsx`, `.mjs`, `.cjs`), TypeScript (`.ts`, `.tsx`), PHP, Blade, Rust, SQL, Vue,
-Java, C (`.c`), C++ (`.cpp`, `.cc`, `.h` and the like), C# (`.cs`), Go, HTML (`.html`, `.htm`), CSS, Markdown (`.md`,
-`.markdown`) and JSON. For Java, C, C++, C#, Go, HTML, CSS, Markdown and JSON it reads syntax only: a JSON rule for them
-leaves `resolves`, `binds`, `value`, `compare`, `arguments`, `calls` and `formatArgs` out, and `rerail rules test`
-refuses such a draft (`language-not-supported`, or an invalid rule for JSON).
+Java, Kotlin (`.kt`, `.kts`), Scala (`.scala`, `.sc`), Swift (`.swift`), C (`.c`), C++ (`.cpp`, `.cc`, `.h` and the like),
+C# (`.cs`), Go, HTML (`.html`, `.htm`), CSS, Markdown (`.md`, `.markdown`) and JSON. For Java, Kotlin, Scala, Swift, C,
+C++, C#, Go, HTML, CSS, Markdown and JSON it reads syntax only: a JSON rule for them leaves `resolves`, `binds`, `value`,
+`compare`, `arguments`, `calls` and `formatArgs` out, and `rerail rules test` refuses such a draft
+(`language-not-supported`, or an invalid rule for JSON).
 
 A `.rerail` rule's `.language` (and a JSON `ast` query's `language`) is set to `python`, `javascript`, `typescript`,
-`php`, `blade`, `rust`, `sql`, `vue`, `java`, `c`, `cpp`, `csharp`, `go`, `html`, `css`, `markdown` or `json`.
+`php`, `blade`, `rust`, `sql`, `vue`, `java`, `kotlin`, `scala`, `swift`, `c`, `cpp`, `csharp`, `go`, `html`, `css`,
+`markdown` or `json`.
 
 ## Rules across files
 
-A rule reads every file in its scope at once, so it can require something of one file that another file supplies:
+A rule reads every file in its scope at once, so it can require something of one file that another file supplies. A
+relation without a qualifier runs per file; declare any relation that gathers facts across files `cross_file staged`
+(holding symbols or `doc` keys, never `node` ids, with a `doc` column when each row comes from one file, read at `_`):
 
 - **A pairing** ("every module has its test"): derive what each side holds, keyed by a shared name, and report the side
   whose pair is missing with `!`.
@@ -197,6 +205,7 @@ UI components must not reach into the database layer.
 
 ```rerail draft
 .policy "local:no-db-imports-in-components" revision 1
+.engine "0.3.0"
 .description "Read data in components under src/components through the hooks in src/data, not by importing src/db; type-only imports are fine."
 .language typescript
 .mode steer
@@ -246,6 +255,7 @@ The repo logs through its logger; agents reach for `console.log`.
 
 ```rerail draft
 .policy "local:use-the-logger" revision 1
+.engine "0.3.0"
 .description "Log through logger in application code, not console.log; scripts and tests may print."
 .language typescript
 .mode steer
@@ -292,6 +302,7 @@ The string mentioning `console.log(x)` passes. A regex over the file's text woul
 
 ```rerail draft
 .policy "local:no-blocking-sleep-in-async" revision 1
+.engine "0.3.0"
 .description "Use await asyncio.sleep instead of time.sleep inside async functions; time.sleep blocks the event loop."
 .language python
 .mode steer
@@ -354,18 +365,19 @@ Every command module in `src/cli` has a test named after it in `test/cli`.
 
 ```rerail draft
 .policy "local:cli-module-has-test" revision 1
+.engine "0.3.0"
 .description "Give every command module in src/cli its own test file in test/cli, named after it."
 .language typescript
 .mode steer
 .scope include "src/cli/*-cli.ts", "test/cli/*-cli.test.ts"
 
-.decl module(d: number, name: symbol)
+.decl module(d: doc, name: symbol)
 module(d, N) :- doc(d, p, _), match("^src/cli/(?<N>[^/]+)-cli\\.ts$", p).
-.decl tested(name: symbol)
-tested(N) :- doc(_, p, _), match("^test/cli/(?<N>[^/]+)-cli\\.test\\.ts$", p).
+.decl tested(d: doc, name: symbol) cross_file staged
+tested(d, N) :- doc(d, p, _), match("^test/cli/(?<N>[^/]+)-cli\\.test\\.ts$", p).
 
 .violation NoTest(at: node, name: symbol) "Add test/cli/{name}-cli.test.ts for this module, covering the commands it adds."
-NoTest(r, name) :- module(d, name), !tested(name), kind(r, "program"), docof(r, d).
+NoTest(r, name) :- module(d, name), !tested(_, name), kind(r, "program"), docof(r, d).
 
 .test one_module_lacks_its_test exactly
     .fixture "src/cli/alpha-cli.ts" ```
@@ -403,17 +415,18 @@ The repo creates its database client in one module and imports it everywhere els
 
 ```rerail draft
 .policy "local:one-database-client" revision 1
+.engine "0.3.0"
 .description "Create the Prisma client in one module only, and import it from there everywhere else."
 .language typescript
 .mode steer
 .scope include "src/**/*.ts"
 .scope exclude "**/*.test.ts"
 
-.decl creates(d: number, c: node)
+.decl creates(d: doc, c: node)
 creates(d, c) :- c ~ `new PrismaClient($$$ARGS)`, docof(c, d).
-.decl creator(d: number)
+.decl creator(d: doc)
 creator(d) :- creates(d, _).
-.decl creators(n: number)
+.decl creators(n: number) cross_file staged
 creators(n) :- n = count : { creator(_) }.
 
 .violation SecondClient(at: node) "Create the Prisma client in one module and import it here; each new PrismaClient opens its own connection pool."
@@ -470,6 +483,27 @@ draft format, with an example. In a JSON draft:
   pass is its proof, so read every match in `repository.matches`, and put both sides' counts in the Tested row.
 - **The repo pass** reports in `--json`: every match in `repository.matches`, and in `repository.unchecked.files` the files
   the rule could not finish checking within its work budget. Those files have no matches whatever they hold.
+
+## Rules written before 0.3.0
+
+Rerail 0.3.0 changed the rule language, and refuses a rule that still uses what it removed. Never copy those constructs
+from an older rule. To bring one up to 0.3.0 (a rule in `.rerail/rules/` that `rules test` refuses or `rerail packs
+list` leaves out), raise its revision and:
+
+- Add `.engine "0.3.0"` below `.policy`.
+- Type every column: a file is `doc`, never `number`; a place is `node`, `line`, `token`, `match` or `place`, never `loc`
+  or `span`.
+- Declare a relation that gathers facts across files `cross_file`, and `staged` too when a per-file rule reads it, as
+  [Rules across files](#rules-across-files) says.
+- Replace `guest`, `doc_role` and `doc_root` with `parsed`, `guest_of`, `guest_place` and `doc_grammar`, and drop
+  `.guests` (`.embedded on` reads the programs other languages' files hold).
+- Replace `src_line_lf`, `tape_line`, `split_line` and `lf_line` with `document_line` (or `document_line_by_number`) and
+  `line_text`, and the untyped place reads with their typed forms: `line` with `node_line_number`, `col` with
+  `node_start_column`, `source` with `document_source`, `first_token` with `node_to_first_token`.
+
+[Writing rules](https://github.com/neralabs/rerail/blob/main/docs/writing-rules.md#engine-version-header-and-migrating-02x-rerail-rules-to-030)
+lists every change. Where the `rerail` pack is installed (`rerail packs list` lists it; `rerail packs add rerail` adds
+it), its `rr-*` rules check the repository's `.rerail` files and name each removed construct with its replacement.
 
 ## More
 

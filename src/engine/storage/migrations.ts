@@ -14,7 +14,7 @@ import { lstatSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { sql } from "drizzle-orm";
 import { physicalPath } from "../catalog/checkout-control.js";
-import { filePlacementInputs, worktreeGitFolderGone } from "../catalog/checkouts/git-placement.js";
+import { filePlacementInputs, fileText, isBareCommonDirectory, worktreeGitFolderGone } from "../catalog/checkouts/git-placement.js";
 import type { RerailDatabase } from "./database.js";
 import { schemaMigrations } from "./schema.js";
 
@@ -223,6 +223,19 @@ export const RERAIL_MIGRATIONS: readonly Migration[] = [
     },
   },
   {
+    id: "analysis-scope-release-retry",
+    up(database) {
+      addColumn(database, "analysis_scope_releases", "next_attempt_at", "integer DEFAULT 0 NOT NULL");
+    },
+  },
+  {
+    id: "analysis-scope-probe-failures",
+    up(database) {
+      addColumn(database, "analysis_scope_release_probes", "attempts", "integer DEFAULT 0 NOT NULL");
+      addColumn(database, "analysis_scope_release_probes", "last_error", "text");
+    },
+  },
+  {
     // Rule approval is gone: every rule and pack runs as it is set, and a copy of a rule switches the original off
     // where it is added when it is made (`copyRerailRuleToLibrary`), not at its first approval. A copy that was still
     // waiting for that first approval (no approval recorded for it since it was created) switches its original off
@@ -395,6 +408,76 @@ export const RERAIL_MIGRATIONS: readonly Migration[] = [
       for (const { cwd } of cwds) {
         update.run(matchCheckout(physicalPath(cwd)), cwd);
       }
+    },
+  },
+  {
+    // Backfills `checkouts.main = true` for existing person-accepted bare-clone checkouts (`git clone --bare` +
+    // `git worktree add`) that have no on-disk `main = true` working checkout yet. Pure-FS (zero Git subprocesses):
+    // verifies `core.bare` via `isBareCommonDirectory`, prefers the on-disk worktree checked out on `commonDir/HEAD`,
+    // else the earliest `created_at` row. No floor: an older build ignores `main`.
+    id: "checkouts-bare-main",
+    up(database) {
+      const tables = new Set(database.all<{ name: string }>(sql`SELECT name FROM sqlite_master WHERE type = 'table'`).map(row => row.name));
+      if (!tables.has("checkouts")) return;
+      const rows = database.all<{
+        checkout_path: string;
+        clone_id: string;
+        accepted: number;
+        accepted_by_person: number;
+        main: number;
+        created_at: number;
+      }>(sql`SELECT checkout_path, clone_id, accepted, accepted_by_person, main, created_at FROM checkouts ORDER BY created_at ASC, checkout_path ASC`);
+      const byClone = new Map<string, typeof rows>();
+      for (const row of rows) {
+        const list = byClone.get(row.clone_id);
+        if (list === undefined) byClone.set(row.clone_id, [row]);
+        else list.push(row);
+      }
+      const headText = (gitFolder: string): string | undefined => {
+        const read = fileText(join(gitFolder, "HEAD"));
+        return read === undefined || read === "none" ? undefined : read.text.trim();
+      };
+      for (const cloneRows of byClone.values()) {
+        const bareCandidates: Array<{ readonly path: string; readonly gitFolder: string; readonly commonDir: string }> = [];
+        for (const row of cloneRows) {
+          if (row.accepted !== 1 || row.accepted_by_person !== 1) continue;
+          try {
+            if (!lstatSync(row.checkout_path).isDirectory()) continue;
+          } catch {
+            continue;
+          }
+          const inputs = filePlacementInputs(row.checkout_path);
+          if (inputs === undefined || inputs.linkedCommon === undefined || !isBareCommonDirectory(inputs.realCommon)) continue;
+          bareCandidates.push({ path: row.checkout_path, gitFolder: inputs.gitFolder, commonDir: inputs.realCommon });
+        }
+        if (bareCandidates.length === 0) continue;
+        const commonDir = bareCandidates[0]!.commonDir;
+        const hasExistingMain = cloneRows.some(row => {
+          if (row.accepted !== 1 || row.main !== 1 || row.checkout_path === commonDir) return false;
+          try {
+            return lstatSync(row.checkout_path).isDirectory();
+          } catch {
+            return false;
+          }
+        });
+        if (hasExistingMain) continue;
+        const bareHead = headText(commonDir);
+        const headMatch = bareHead !== undefined && bareHead.startsWith("ref: ")
+          ? bareCandidates.find(candidate => candidate.commonDir === commonDir && headText(candidate.gitFolder) === bareHead)
+          : undefined;
+        const winner = headMatch ?? bareCandidates[0]!;
+        database.run(sql`UPDATE checkouts SET main = true WHERE checkout_path = ${winner.path}`);
+      }
+    },
+  },
+  {
+    // Stores `physicalPath(cwd)` for sessions opened before any recorded checkout matched them, so
+    // `sessionInCheckout`'s `checkout_path IS NULL` fallback preserves canonical Windows case and macOS symlinks
+    // without letting pruned nested checkouts' historical `checkout_path` rows leak into an enclosing checkout.
+    // No floor: an older build ignores the column and inserts NULL.
+    id: "sessions-canonical-cwd",
+    up(database) {
+      addColumn(database, "sessions", "canonical_cwd", "text");
     },
   },
   {

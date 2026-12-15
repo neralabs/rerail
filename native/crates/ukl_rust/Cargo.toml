@@ -1,0 +1,35 @@
+[package]
+name = "rerail-ukl-rust"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "UKL kernels the engine runs as Rust (decision 0567 step 3): rerail-ukl-vec's Rust of a kernel's vector tape, checked in with the digest of the source it was written from, which the CPU device runs in place of its compiler's build of that source."
+
+[features]
+default = []
+# Experimental delta-executor UKL Rust kernels (`delta`, `delta_sve2`, `delta_avx2`, `delta_avx512`, `delta_wasm`):
+# enabled only by `rerail-delta-device`; off by default so `rerail-engine` never compiles, links, or runs them.
+delta = []
+
+[dependencies]
+# std::simd's interface on stable (`lanes`): replaced by std::simd once it is.
+rerail-simd = { path = "../simd" }
+# The relations' formats (decision 0736 flat 9: the floor's `RelSpan`s): `lanes`' layouts are its structures'
+# offsets, so they read what the blocks write.
+rerail-delta-core = { path = "../delta_core" }
+# The reads the join program takes, written directly in Rust (decisions 0534, 0536, 0704): the views' one Rust reader
+# (`view_reads::Doc`) and their entries and directory, the numbering's reads, the rolling cache's lookups and the
+# tape's reads where it lies. The relations'
+# reads are `lanes`' (rerail-blocks and rerail-clif are above this crate: the device crate that runs it is below them).
+rerail-reads = { path = "../reads" }
+# The UglyKL library's Rust and its values, which the kernels' Rust calls (`rerail_ukl_lanes::lib_ukl`).
+rerail-ukl-lanes = { path = "../ukl_lanes" }
+
+[build-dependencies]
+cc = "=1.12.0"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+# The JIT of the CLIF reads, which the Rust reads are held to (`lanes::tests`; the views' in tests_lang).
+rerail-clif = { path = "../clif", features = ["test-hooks", "ir"] }
+rerail-blocks = { path = "../blocks", features = ["test-hooks"] }
+

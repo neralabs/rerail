@@ -200,7 +200,7 @@ Rules come from three sources; attachments make them present in a folder, and se
 
 - **By Rerail** rules are read from the installed packs and never copied into the database. A third party's pack is installed and read the same way, and everything below applies to it.
 - **Custom rules, on this computer:** a library rule can't take a By Rerail rule's id, and an id keeps one kind (`code` or `conversation`). If an installed pack later ships a rule with a library rule's id, the library rule wins and the By Rerail rule is reported as unavailable.
-- **Custom rules, in the repo:** the documents are read from the checkout's working tree as the pack `worktree`. They are present in that whole checkout without an attachment. Rerail records each one a main checkout holds, and every other checkout of the repository on this computer runs the recorded copy, unless its own `.rerail/rules/` names that id (or holds a broken file with that filename); a linked worktree's own stay in it. Because a linked worktree unions in main's recorded rules by id, editing a rule on a branch overrides main's copy in that worktree, whereas deleting a rule or renaming it to a new id on a branch still runs the main checkout's copy in that worktree until the deletion or rename reaches a main checkout. To silence that rule in one worktree in the meantime, set a checkout setting turning it off there (in the dashboard scoped to that checkout, or via `PUT /api/repository/settings` with `owner: "checkout"`). Settings apply to them as to any pack's rules.
+- **Custom rules, in the repo:** the documents are read from the checkout's working tree as the pack `worktree`. They are present in that whole checkout without an attachment. Rerail records each one a main checkout holds (including the primary worktree a person starts in a bare clone — preferring the worktree on the bare repository's `HEAD` branch, and never promoted automatically by a coding agent), and every other checkout of the repository on this computer runs the recorded copy, committed or not, unless its own `.rerail/rules/` names that id, holds a broken file with that filename, or deleted/renamed a committed rule on its branch (or locally from its `HEAD`). Rules left uncommitted in a main checkout, or newly committed on main after a worktree branched off, still spread to that worktree; a linked worktree's own additions stay in it. Settings apply to them as to any pack's rules. An optional top-level `.rerail/rerail.json` (`{ "core": "<semver-range>" }`) declares the semver range of Rerail core versions the repository's `.rerail/` folder needs: when the running Rerail is outside `core` (or the manifest is invalid), sessions skip `.rerail/rules/` and `.rerail/packs.json` repository packs and report why (including `Run rerail update.` when older, and across linked worktrees on older branches; [a repository's own rules](rule-packs.md#a-repositorys-own-rules)).
 
 </details>
 
@@ -288,6 +288,12 @@ Shell writes are found by walking files, so each session also watches the other 
 The owner is found from both the file's lexical and real paths; a symlink into another checkout or out of its owner is not evaluated.
 
 A nested checkout owns its files when it is a submodule the checkout around it declares, or a checkout Rerail has recorded (such as a worktree kept inside the main checkout). While it is stopped or not set up it runs nothing, and the checkout around it does not judge its files either. Only a nested repository Rerail never recorded and Git does not list as a worktree (an untracked `git init`, a stray `.git`, even one naming this repository's Git folder) is judged with the checkout around it.
+
+During a watch, the next file lookup uses the current checkout. Moving a nested checkout's `.git` away returns its files to the enclosing checkout.
+Restoring `.git` restores the nested boundary. An unregistered submodule owns its files while its path appears in both `.gitmodules` and the enclosing checkout's index as a gitlink.
+
+Outside Git, the nearest registered directory owns its files while its `.rerail/repository-id` matches the catalog row at that path.
+Pruning the registration releases those files. A replacement directory must establish its own registration.
 
 A session that starts in a stopped or unrecorded checkout judges nothing.
 

@@ -31,7 +31,7 @@ vi.mock("../../../src/engine/git.js", async () => {
 
 // A test that reads every installed pack cold reads the python pack's rules, which the product allows 60 s (decision
 // 0724 §7, rr-budgets.ts): on a slow runner such a read alone passes 30 s, so the test's own limit sits above it.
-const COLD_PACK_READ_MS = 90_000;
+const COLD_PACK_READ_MS = process.platform === "win32" ? 480_000 : 180_000;
 
 const homes: string[] = [];
 afterEach(() => {
@@ -856,7 +856,7 @@ describe("rerail packs recommend's last lines", () => {
   /** `argument` as `recommend` writes it for a person to type: in PowerShell on Windows, else in a POSIX shell. */
   const typed = (argument: string): string => shellWord(process.platform === "win32" ? "powershell" : "posix", argument);
 
-  it("gives the one command that installs and adds what is left, and nothing once it ran", { timeout: 60_000 }, async () => {
+  it("gives the one command that installs and adds what is left, and nothing once it ran", { timeout: COLD_PACK_READ_MS }, async () => {
     const root = pythonRepository();
     const home = temporaryHome();
     const store = directoryPackStore(repositoryPath("packs"), ["python"], home);
@@ -886,7 +886,7 @@ describe("rerail packs recommend's last lines", () => {
     expect(added).not.toContain("turn on");
   });
 
-  it("leaves out a pack added in a folder, and gives a pack installed from a folder by its folder", { timeout: 30_000 }, async () => {
+  it("leaves out a pack added in a folder, and gives a pack installed from a folder by its folder", { timeout: COLD_PACK_READ_MS }, async () => {
     const root = pythonRepository();
     const home = temporaryHome();
     const folder = thirdPartyPack(join(home, "copies"), "@acme/rerail-pack-acmego", "acmego");
@@ -987,5 +987,43 @@ describe("rerail packs list", () => {
     setUpRepository(database, repositoryKey, { packs: [] });
     database.$client.close();
     expect(await list()).not.toContain("Not running");
+  });
+
+  it("reports an unsatisfied .rerail/rerail.json in the checkout and propagated from its main checkout", async () => {
+    const home = temporaryHome();
+    const base = realpathSync(mkdtempSync(join(tmpdir(), "rerail-packs-cli-manifest-")));
+    homes.push(base);
+    const main = join(base, "main");
+    mkdirSync(main);
+    execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@local", "init", "-q", "-b", "main"], { cwd: main });
+    writeFileSync(join(main, "README.md"), "# repo\n");
+    execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@local", "add", "."], { cwd: main });
+    execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@local", "commit", "-q", "-m", "init"], { cwd: main });
+    const linked = join(base, "linked");
+    execFileSync("git", ["worktree", "add", "-q", "-b", "older", linked], { cwd: main });
+
+    mkdirSync(join(main, ".rerail", "rules"), { recursive: true });
+    writeFileSync(join(main, ".rerail", "rules", "no-todo.json"), JSON.stringify({
+      format: "rerail.policy/v1", id: "local:no-todo", revision: 1, mode: "steer",
+      clauses: [{ id: "todo", violation: { code: "TODO", anchor: "witness.span", message: "Resolve it." }, forbid: { regex: { pattern: "TODO", source: "file.content" } } }],
+    }));
+    writeFileSync(join(main, ".rerail", "rerail.json"), JSON.stringify({ core: ">=99.0.0" }));
+
+    const database = openRerailDatabase(join(home, "rerail.sqlite"));
+    const { repositoryKey } = recordCheckout(database, main, "person");
+    recordCheckout(database, linked, "person");
+    setUpRepository(database, repositoryKey, { packs: [] });
+    database.$client.close();
+
+    vi.spyOn(process, "cwd").mockReturnValue(main);
+    const mainText = await packsOutput(["list"], linkingPackStore(home, {}));
+    expect(mainText).toMatch(/left out: \.rerail\/rerail\.json: This repository needs Rerail >=99\.0\.0 \(you have .+\)\. Run rerail update\./u);
+    expect(mainText).not.toContain("local:no-todo");
+
+    vi.spyOn(process, "cwd").mockReturnValue(linked);
+    const linkedText = await packsOutput(["list"], linkingPackStore(home, {}));
+    expect(linkedText).toContain("This repository needs Rerail >=99.0.0");
+    expect(linkedText).toContain("Run rerail update.");
+    expect(linkedText).not.toContain("local:no-todo");
   });
 });

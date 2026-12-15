@@ -1,0 +1,20 @@
+[package]
+name = "rerail-join-site"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "A join class's site (join class crates, step b): the rows, matches and views its parts read in place, and its rows out."
+
+[features]
+test-hooks = ["rerail-blocks/test-hooks"]
+
+[dependencies]
+foldhash = "=0.2.0"
+rerail-blocks = { path = "../blocks" }
+rerail-join-chunk = { path = "../join_chunk" }
+rerail-jp-chain = { path = "../jp_chain" }
+rerail-jp-rowprog = { path = "../jp_rowprog" }
+rerail-ukl-rust = { path = "../ukl_rust" }
+
+[dev-dependencies]
+rerail-join-site = { path = ".", features = ["test-hooks"] }

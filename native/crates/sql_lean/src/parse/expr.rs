@@ -71,7 +71,7 @@ pub(super) enum Atom {
     AllFields,
 }
 
-impl P<'_> {
+impl P<'_, '_> {
     /// An expression, its operators those of level `min` and above, given `field`.
     pub(super) fn expr(&mut self, min: u8, field: u8) -> R<u32> {
         let id = self.expr_or_all(min, false)?;
@@ -491,6 +491,9 @@ impl P<'_> {
                     self.take(Tok { e: t.s + 1, ..t });
                     let n = self.peek()?;
                     if n.t == T::Num {
+                        if self.has_extra_in(t.s + 1, n.s) {
+                            return self.refuse();
+                        }
                         // `-1`: a literal, its sign a hidden token in it.
                         self.token(kind, 0, t.s, t.s + 1);
                         self.take(n);
@@ -569,7 +572,7 @@ impl P<'_> {
                         let m = self.open(K::Interval, 0)?;
                         self.expect(K::KeywordInterval)?;
                         let n = self.peek()?;
-                        if n.t != T::Str || self.byte(n.s) != b'\'' {
+                        if n.t != T::Str || self.byte(n.s) != b'\'' || self.has_extra_in(self.last_end, n.s) {
                             return self.refuse();
                         }
                         self.take(n);
@@ -652,6 +655,9 @@ impl P<'_> {
         loop {
             let n = self.peek()?;
             if n.t == T::Str && self.byte(n.s) == b'\'' {
+                if self.has_extra_in(e, n.s) {
+                    return self.refuse();
+                }
                 self.take(n);
                 e = n.e;
             } else {
@@ -837,14 +843,16 @@ impl P<'_> {
             self.expect_punct(b")", K::TRParen)?;
             return Ok(());
         }
-        if self.unit_next()? {
+        if self.unit_next()? && !self.no_unit_args.contains(&self.at) {
             // `extract(epoch from t)`: `unit: object_reference`, `from`, a term, by commas. Where it
             // does not hold (`substring(a from 1 for 2)`), the `from` form below.
+            let pos = self.at;
             let saved = self.save();
             if self.unit_arguments().is_ok() {
                 return Ok(());
             }
             self.restore(saved);
+            self.no_unit_args.insert(pos);
         }
         let mut first = true;
         loop {
@@ -1024,7 +1032,7 @@ impl P<'_> {
     /// children since `m` and it.
     fn string_cast(&mut self, m: Mark) -> R<()> {
         let n = self.peek()?;
-        if n.t != T::Str || self.byte(n.s) != b'\'' {
+        if n.t != T::Str || self.byte(n.s) != b'\'' || self.has_extra_in(self.last_end, n.s) {
             return self.refuse();
         }
         self.take(n);

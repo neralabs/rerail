@@ -62,6 +62,7 @@ npm runs for the daily update check, updates, set-up, recommending and adding pa
 | `rerail update`, `rerail update check` | The `@neralabs/rerail` version under `latest` (or the `--channel` dist-tag, or a signed customer profile's), then that version and this computer's engine package, `@neralabs/rerail-engine-<suffix>`, at the same version |
 | `rerail update`, `rerail packs update` | The newest version of each rule pack you installed, asked by its package name on your channel (on `next` for a pack the channel has no version of), then the newest of those that fits the active core |
 | `rerail setup` from a non-managed copy (e.g. `npx`) | The managed `@neralabs/rerail` install, with this computer's engine package, `@neralabs/rerail-engine-<suffix>` |
+| Set-up and `rerail update`, on a computer with a GPU Rerail ships kernels for, unless `RERAIL_GPU_KERNELS_PACKAGE=0` | The GPU kernels package for that GPU's generation, `@neralabs/rerail-kernels-<family>`, at the installed version; its name tells the registry which generation of GPU the computer has |
 | Set-up, `rerail start`, `rerail packs recommend` | Every rule pack, matched to your repository **locally**; nothing about it is sent |
 | Opening Add rule packs in the dashboard of an installed Rerail, when the daemon has read no list yet or the one it read is a day old | Every rule pack, as `rerail packs recommend` fetches them, matched to your repository **locally**; nothing about it is sent |
 | `rerail packs add`, packs confirmed in set-up | The chosen packs |
@@ -128,7 +129,7 @@ repository's `.rerail/sessions/`.
 | `~/.rerail/daemon-path.json` | The `PATH` entries Rerail may run a program from, as they stood at your last daemon start or stop made in your own terminal, and nothing else. Owner-only. A daemon a coding agent's session starts runs on them in place of the session's `PATH` |
 | `~/.rerail/rerail.sqlite-receipts/` | One file per steer whose hook handed its receipt to the daemon while another process held the database: the session's id, host and folder, the receipt's id and the rules it credits. Each goes once its record is in `rerail.sqlite`; the daemon's next start records any left. No prompts, replies or code |
 | `~/.rerail/rr/` | One folder per running `.rerail` rule child, named for the Rerail process that started it (`run-<pid>-…`, `session-<pid>-…`): its request, the run's outputs and a session's store, which hold copies of the source the rules read and what they found, unredacted. Private to you. Each goes when its child ends; one a killed daemon or command left goes at the next daemon start or `rerail scrub`. Earlier releases kept these folders in the system's temporary folder as `rerail-rr-*`, where the system's own cleanup removes them |
-| `~/.cache/rerail/` (Windows: `%USERPROFILE%\AppData\Local\rerail`) | `content-v5.sqlite`: source files Rerail read, with syntax trees and check results. Sources and syntax trees from a scan are kept uncompressed in the `content-v5.sqlite.objects` folder beside it, and the facts derived from them in the `.frames` and `.memo` folders. `content-v5.sqlite.files` records the paths, sizes and times of the files Rerail looked at, with their contents' digests, so it can tell an unchanged file without reading it. On Windows, the copy an earlier release kept in `~/.cache/rerail` stays until `rerail install --remove` deletes it. Rerail 0.1.5 and earlier kept the source files it read, compressed, with syntax trees and check results, in `content-v1.sqlite` (with `-wal` and `-shm`): 0.2.0 no longer reads it and leaves it in place, so delete it yourself, or `rerail install --remove` deletes it with the rest of the content cache |
+| `~/.cache/rerail/` (Windows: `%USERPROFILE%\AppData\Local\rerail`) | `content-v11.sqlite`: source files Rerail read, with syntax trees and check results. Sources, syntax trees and check results are kept uncompressed in the `content-v11.sqlite.objects` folder beside it, the names and strings they hold in the `.atoms` folder, and the facts derived from them in the `.facts` and `.memo` folders. `content-v11.sqlite.files` records the paths, sizes and times of the files Rerail looked at, with their contents' digests, so it can tell an unchanged file without reading it. On Windows, the copy an earlier release kept in `~/.cache/rerail` stays until `rerail install --remove` deletes it. Rerail 0.1.5 and earlier kept the source files it read, compressed, with syntax trees and check results, in `content-v1.sqlite` (with `-wal` and `-shm`): 0.2.0 no longer reads it and leaves it in place, so delete it yourself, or `rerail install --remove` deletes it with the rest of the content cache |
 | `<your repository>/.rerail/sessions/` | One ledger per session: events and pre-edit file text. Its `.gitignore` of `*` keeps it out of Git |
 
 Steer feedback is the agent's one-line reason for ignoring a steer (`rerail feedback`). It is sent nowhere;
@@ -206,9 +207,13 @@ did not make.
 This covers `~/.rerail/`, `~/.cache/rerail/`, the databases, daemon state, capability and log files, and ledgers.
 SQLite side files inherit the database's mode.
 
+If you supply a content store path, Rerail preserves the permissions of its existing parent directory.
+It creates missing directories with mode `0700` on Unix. The database and its journal files have mode `0600`.
+Rerail also limits access to the directories it manages for source bytes, derived facts, and file observations.
+
 On macOS and Linux, Rerail removes group and other access from these when it opens one your user owns, fixing old
 releases or loose umasks. Covered: home and cache folders, `rerail.sqlite*` (pre-update copies too),
-`content-v5.sqlite*` (the `.objects`, `.frames` and `.memo` folders are made private to you, and the `.files` database is created private), `harness.sqlite*`, `daemon.json`, `access-token`, `browser-keys.json`, `daemon.log`, `claude-status-lines/`, `created-rules/`. It never follows symlinks or
+`content-v11.sqlite*` (the `.objects`, `.atoms`, `.facts` and `.memo` folders are made private to you, and the `.files` database is created private), `harness.sqlite*`, `daemon.json`, `access-token`, `browser-keys.json`, `daemon.log`, `claude-status-lines/`, `created-rules/`. It never follows symlinks or
 touches other users' files.
 
 </details>

@@ -1,0 +1,62 @@
+# UglyCL's programs (decision 0731): Scheme's s-expressions, as far as a program of kernel launches writes them.
+#
+# The tokens, as a lexer reads them:
+#   - `(` and `)`, a byte each;
+#   - a comment, from its `;` to the end of its line;
+#   - a word: a run of the bytes of Scheme's identifiers (letters, digits, `- + * / < > = ! ? _ . : #`), which is
+#     a number when it starts with a digit, a keyword when it starts `#:` (Racket's and Guile's keyword arguments),
+#     and a symbol otherwise.
+#
+# The tree: a program is its data; a list is `(` its data `)`. The parens are implied (no leaf), and a comment is an
+# extra. `rerail_uglycl::parse` reads the tape: the forms a program has are the reader's, over these nodes.
+
+lexer uglycl
+
+# --- Byte classes --------------------------------------------------------------------------------
+
+class lparen  = '('
+class rparen  = ')'
+class semi    = ';'
+class lf      = '\n'
+class ws      = ' ' '\t' '\n' '\r'
+class digit   = '0'..'9'
+class hash    = '#'
+class colon   = ':'
+class sym     = 'a'..'z' 'A'..'Z' '0'..'9' '_' '-' '+' '*' '/' '<' '>' '=' '!' '?' '.' ':' '#'
+
+mask last_byte = ~next(~empty)
+
+# A comment: from its `;` to the end of its line (its `\n` is not hidden).
+regions hidden {
+  line = semi .. lf outside
+}
+mask code      = ~hidden & ~o_line
+error "a byte no program has" when code & ~(ws | lparen | rparen | semi | sym)
+
+# --- Tokens ------------------------------------------------------------------------------------
+
+mask w         = code & sym
+mask w_first   = w & ~prev(w)
+
+# What a token's first byte tells, as the loop starts each token after the one before (a test build checks each
+# against the masks): so the loop tells a token by its first byte, no mask of the file's read.
+assume "a token starts in code: a comment opens only at a token's start" at starts code = ~empty
+assume "a `;` at a start opens a comment" at starts o_line = semi
+assume "a word starts at a start: a start is never inside a word" at starts w_first = sym
+
+token comment  = start semi & o_line read line
+token punct    = start code & (lparen | rparen) pair empty
+keywords punct { "(" ")" } required
+token number   = start w_first & digit run sym
+token keyword  = start w_first & hash & next(colon) run sym
+token symbol   = start w_first & ~digit & ~(hash & next(colon)) run sym
+skip ws
+check number = digit+
+
+tree uglycl {
+  node program               = datum*
+  node list nested           = '(' datum* ')'
+  choice datum supertype _datum = list | symbol | keyword | number
+  implied list '(' ')'
+  extra comment
+}

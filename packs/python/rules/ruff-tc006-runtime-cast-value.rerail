@@ -1,4 +1,5 @@
 .policy "ruff-tc006-runtime-cast-value" revision 3
+.engine "0.3.0"
 .description "Quote the type expression passed to typing.cast; a quoted type is not evaluated at runtime and every cast call reads the same."
 .language python
 .mode steer

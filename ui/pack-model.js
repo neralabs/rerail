@@ -1,43 +1,23 @@
 /**
- * What the pack pages (`#pack/<id>`, `#created`), the catalog (`#packs`) and the pack sheet derive from the rules and
+ * What the rule lists (`#pack/<id>`, `#language/<id>`, `#created`, `#search`), the catalog (`#packs`) and the pack sheet derive from the rules and
  * packs the page holds: a page's rules as filtered and sorted, the whole-pack switch's state, the catalog's kinds,
  * order and the packs suggested for the repository, the sheet's rules, and what adding a pack turns on. Nothing here
  * touches the DOM.
  */
-import { categoryLabel, IN_REPO, isLog, isRunning, ON_COMPUTER, RISK_LABELS } from "./derive.js";
-import { activityOf, dimensionsOf, fires, isAttached, isRepoRule, matches, RISK_FILTER, rulesAnswer, ruleSections, titleOf, ui, WHERE_COMPUTER, WHERE_REPO } from "./state.js";
+import { categoryLabel, isLog, isRunning } from "./derive.js";
+import { activityOf, fires, isAttached, rulesAnswer, rulesArray, ruleSections, titleOf, ui } from "./state.js";
+import { languageRules, matches } from "./models/rule-search.js";
 
-/** The Filter select of a pack page: `ui.filter` values `matches()` reads. */
-export const PAGE_FILTERS = [["all", "All rules"], ["on", "On"], ["steer", "Steer"], ["log", "Log only"], ["off", "Off"], ["fired", "Has violations"]];
-/**
- * The Filter select's risk choices for a page's `rules`: one `risk:<risk>` per risk their packs give at least one of
- * them, in the risks' order, with how many rules have it. None when no rule on the page has dimensions.
- */
-export function pageRiskFilters(rules) {
-  const counts = new Map();
-  for (const r of rules) {
-    const risk = dimensionsOf(r)?.risk;
-    if (risk !== undefined) counts.set(risk, (counts.get(risk) ?? 0) + 1);
-  }
-  return RISK_LABELS.filter(([risk]) => counts.has(risk)).map(([risk, label]) => [`${RISK_FILTER}${risk}`, `${label} (${counts.get(risk)})`]);
-}
-/**
- * The Filter select's choices for where a page's `rules` live, with how many live there: In the repo and On this
- * computer. None unless the page has rules in both places (only Custom rules can): a choice that keeps every rule, or
- * none, tells nothing.
- */
-export function pageWhereFilters(rules) {
-  const repo = rules.filter(isRepoRule).length, computer = rules.length - repo;
-  return repo > 0 && computer > 0 ? [[WHERE_REPO, `${IN_REPO} (${repo})`], [WHERE_COMPUTER, `${ON_COMPUTER} (${computer})`]] : [];
-}
 /** The Sort select of a pack page: `ui.sort` values `sortPageRules` reads. */
-export const PAGE_SORTS = [["violations", "Most violations logged"], ["recent", "Most recent violations logged"], ["newest", "Newest first"], ["az", "A to Z"]];
+export const PAGE_SORTS = [["violations", "Most violations"], ["recent", "Most recent violation"], ["newest", "Newest first"], ["az", "A to Z"]];
 
-/** The rule list section a pack page shows: Custom rules, or the pack's. */
-export const pageKey = (view, packId) => (view === "created" ? "mine" : `pack:${packId}`);
+/** What a rule list shows: Custom rules, every rule of the repository (Search rules), a language's rules, or a pack's section. */
+export const pageKey = (view, id) => (view === "created" ? "mine" : view === "search" ? "search" : view === "language" ? `language:${id}` : `pack:${id}`);
 
-/** Every rule of a page's section (`pageKey`); `null` when the section is not here (the pack is not added). */
+/** Every rule a page lists (`pageKey`); `null` when its section is not here (the pack is not added). */
 export function pageRules(key) {
+  if (key === "search") return rulesArray();
+  if (key.startsWith("language:")) return languageRules(key.slice("language:".length));
   const section = ruleSections().find(s => s.key === key);
   return section === undefined ? null : section.groups.flatMap(g => g.all);
 }
@@ -45,7 +25,7 @@ export function pageRules(key) {
 const byTitle = (a, b) => titleOf(a).localeCompare(titleOf(b));
 
 /**
- * `rules` in the order `sort` names: most violations logged in range, the most recent violation first, the rule added
+ * `rules` in the order `sort` names: most violations in range, the most recent violation first, the rule added
  * here most recently first (rules without a date last), or A to Z. Ties go A to Z.
  */
 export function sortPageRules(rules, sort) {
@@ -58,7 +38,7 @@ export function sortPageRules(rules, sort) {
   }
 }
 
-/** The rows a page shows: its rules the search and Filter let through, in the Sort's order. */
+/** The rows a page shows: its rules the search box and the filters let through (`matches`), in the Sort's order. */
 export const shownRules = rules => sortPageRules(rules.filter(matches), ui.sort);
 
 /** How many of `rules` run (switched on, with options that apply): the page's "x of y on", as the sidebar counts. */
@@ -73,10 +53,10 @@ export function packSwitch(rules) {
   return { on, total, state: total > 0 && on === total ? "true" : on > 0 ? "mixed" : "false" };
 }
 
-/** The counts line under a page's name: how many of `rules` steer, log only and are off ("6 steer · 15 log only"). */
+/** The counts line under a pack's name, for example "6 steer · 15 log". */
 export function enforcementCounts(rules) {
   const running = rules.filter(isRunning), log = running.filter(isLog).length, steer = running.length - log, off = rules.length - running.length;
-  return [[steer, "steer"], [log, "log only"], [off, "off"]].filter(([n]) => n > 0).map(([n, word]) => `${n.toLocaleString("en-US")} ${word}`).join(" · ");
+  return [[steer, "steer"], [log, "log"], [off, "off"]].filter(([n]) => n > 0).map(([n, word]) => `${n.toLocaleString("en-US")} ${word}`).join(" · ");
 }
 
 /** What a click on the whole-pack switch sets: off or mixed turns the rest on; on turns them all off. */

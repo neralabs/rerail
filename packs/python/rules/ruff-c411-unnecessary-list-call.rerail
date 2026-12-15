@@ -1,4 +1,5 @@
 .policy "ruff-c411-unnecessary-list-call" revision 3
+.engine "0.3.0"
 .description "Remove the list call around a list comprehension; the comprehension already builds a new list."
 .language python
 .mode steer

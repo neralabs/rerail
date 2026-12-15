@@ -1,4 +1,4 @@
-/* Overview (views/overview.js): the banner, the range's tiles, then Most violations logged and Recent sessions, or
+/* Overview (views/overview.js): the banner, the range's tiles, then Most violations and Recent sessions, or
  * the empty block. Rule rows reuse the rule list's row (base.css). */
 
 .ov > .banners:empty{display:none}

@@ -1,6 +1,6 @@
 {
   "name": "@neralabs/rerail-pack-pydantic",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Rerail rule pack: Rerail's own Pydantic rules, from the Pydantic v2 docs and migration guide, for correct models, validators and serialization.",
   "keywords": [
     "rerail",
@@ -24,7 +24,7 @@
     "README.md"
   ],
   "peerDependencies": {
-    "@neralabs/rerail": ">=0.2.3-0"
+    "@neralabs/rerail": ">=0.3.0-0"
   },
   "peerDependenciesMeta": {
     "@neralabs/rerail": {
@@ -33,5 +33,8 @@
   },
   "publishConfig": {
     "access": "public"
+  },
+  "rerail": {
+    "core": "0.3.0"
   }
 }

@@ -1,7 +1,7 @@
 # 0082: Embedded grammars: names in the registry, one SQL grammar, global guests in a later wave
 
-Status: accepted (2026-11-08). §1 built; §2 is the registry as it stands; §3 decided, not built (global embeds
-are not built).
+Status: built (audited 2026-11-23). Accepted (2026-11-08). §1 built; §2 is the registry as it stands; §3 decided, not
+built (global embeds are not built).
 
 ## Intro
 
@@ -37,6 +37,10 @@ A grammar name is either:
 A fragment is its dialect parsed from a start symbol. `expression` is the one start symbol: the text inside a
 written `( … )`, whose root is the expression inside (0055 §2's wrapper). Tree-sitter has no start symbols, so a
 new one is a wrapper the engine knows, added to the closed list beside `expression`.
+
+> **Superseded by 0482** (2026-11-19): a fragment names a node kind of its dialect as its start (`type`,
+> `jsx_element`, `element`) and a tape tag of its own. Its dialect's hand-written parser parses from that kind, and
+> the root is that node. The `( … )` wrapper, the closed list and `wrapped_root` are gone.
 
 - `native/build.rs` validates fragments: a name is unique among every dialect label and fragment, its dialect is
   the entry's own, and its start is known. It generates `FRAGMENTS`. The host's schema

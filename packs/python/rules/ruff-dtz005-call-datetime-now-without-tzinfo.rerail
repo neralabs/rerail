@@ -1,4 +1,5 @@
 .policy "ruff-dtz005-call-datetime-now-without-tzinfo" revision 2
+.engine "0.3.0"
 .description "Pass a real timezone to datetime.now; without one, or with None, it returns a naive local time with no zone information."
 .language python
 .mode steer

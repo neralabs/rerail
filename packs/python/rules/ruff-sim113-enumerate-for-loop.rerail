@@ -1,4 +1,5 @@
 .policy "ruff-sim113-enumerate-for-loop" revision 2
+.engine "0.3.0"
 .description "Use enumerate() instead of a counter that starts at 0 and is incremented by hand in each pass of a for loop."
 .language python
 .mode steer

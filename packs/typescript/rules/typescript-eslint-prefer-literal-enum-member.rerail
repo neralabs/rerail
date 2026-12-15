@@ -1,4 +1,5 @@
 .policy "typescript-eslint-prefer-literal-enum-member" revision 6
+.engine "0.3.0"
 .description "Initialize TypeScript enum members only with literal strings or numbers, not computed values or references to other members."
 .language typescript
 .mode steer
@@ -39,8 +40,7 @@ asked(y, 1, e) :- asked(x, _, e), bitwise(), kind(x, "unary_expression"), op(x, 
 asked(y, 1, e) :- asked(x, _, e), bitwise(), bit_op(x), (field(x, "left", a) ; field(x, "right", a)), deparen(a, y).
 .decl literal_ok(x: node, b: number)
 literal_ok(x, 1) :- asked(x, 1, e), self_member(e, x).
-literal_ok(x, b) :- asked(x, b, _), kind(x, k), (k = "string" ; k = "number" ; k = "true" ; k = "false" ;
-    k = "null" ; k = "regex").
+literal_ok(x, b) :- asked(x, b, _), kind(x, k), ks_bdb7bc_1(k).
 literal_ok(x, b) :- asked(x, b, _), kind(x, "template_string"), !has(x, _, "template_substitution").
 literal_ok(x, b) :- asked(x, b, _), kind(x, "unary_expression"), (op(x, "-") ; op(x, "+")),
     field(x, "argument", a), deparen(a, y), literal_ok(y, b).
@@ -62,3 +62,7 @@ self_member(e, x) :- asked(x, 1, e), kind(x, "member_expression"), field(x, "obj
 self_member(e, x) :- asked(x, 1, e), kind(x, "subscript_expression"), field(x, "object", o), kind(o, "identifier"),
     text(o, y), field(e, "name", id), text(id, y), field(x, "index", i), static_string(i, n), n != "",
     enum_member(e, _, _, n).
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_bdb7bc_1(k: symbol)
+ks_bdb7bc_1("string"). ks_bdb7bc_1("number"). ks_bdb7bc_1("true"). ks_bdb7bc_1("false"). ks_bdb7bc_1("null"). ks_bdb7bc_1("regex").

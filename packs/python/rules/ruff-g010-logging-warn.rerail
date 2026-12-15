@@ -1,4 +1,5 @@
 .policy "ruff-g010-logging-warn" revision 2
+.engine "0.3.0"
 .description "Call the warning logging method instead of warn; warn is a deprecated alias of warning."
 .language python
 .mode steer

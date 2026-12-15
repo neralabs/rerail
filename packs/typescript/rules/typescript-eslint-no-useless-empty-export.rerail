@@ -1,4 +1,5 @@
 .policy "typescript-eslint-no-useless-empty-export" revision 5
+.engine "0.3.0"
 .description "Remove export {} from TypeScript files that already import or export something; the file is a module already."
 .language typescript
 .mode steer

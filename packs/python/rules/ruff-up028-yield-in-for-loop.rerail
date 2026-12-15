@@ -1,4 +1,5 @@
 .policy "ruff-up028-yield-in-for-loop" revision 2
+.engine "0.3.0"
 .description "Use yield from to delegate to an iterable instead of looping over it and yielding each item."
 .language python
 .mode steer
@@ -46,7 +47,7 @@ same_names(t, v) :- yield_pair(t, v), names_of(t, n), unparen(v, w), names_of(w,
 .decl name_at(e: node, i: number, x: symbol)
 name_at(e, i, x) :- tuple_kind(e), child(e, c, i), kind(c, "identifier"), text(c, x).
 .decl names_of(e: node, n: number)
-names_of(e, n) :- tuple_kind(e), n = count : { child(e, _, _) }, n = count : { name_at(e, _, _) }.
+names_of(e, n) :- tuple_kind(e), n = count : { child(e, _, _) }, n_2 = count : { name_at(e, _, _) }, n = n_2.
 .decl tuple_kind(e: node)
 tuple_kind(e) :- kind(e, k), (k = "pattern_list" ; k = "tuple_pattern" ; k = "tuple" ; k = "expression_list").
 // read_elsewhere(l): a target name x of loop l, bound in scope s, has a read other than the yield's own that Ruff
@@ -71,13 +72,10 @@ up_del(s, x, p) :- up_target(_, x, s), del_name(st, n), kind(n, "identifier"), t
 // del_name(st, n): n is a target of `del` statement st, through tuples, lists and parentheses (`del (x), [y]`).
 .decl del_name(st: node, n: node)
 del_name(st, n) :- kind(st, "delete_statement"), child(st, n, _).
-del_name(st, n) :- del_name(st, m), kind(m, k), (k = "expression_list" ; k = "parenthesized_expression" ;
-    k = "tuple" ; k = "list"), child(m, n, _).
+del_name(st, n) :- del_name(st, m), kind(m, k), ks_7c7d5e_1(k), child(m, n, _).
 // cond_del(st): Ruff makes no deletion binding for a `del` on a conditional branch, in a handler or an else.
 .decl cond_del(st: node)
-cond_del(st) :- kind(st, "delete_statement"), within(st, a), kind(a, k), (k = "if_statement" ; k = "while_statement" ;
-    k = "match_statement" ; k = "except_clause" ; k = "except_group_clause" ; k = "else_clause" ;
-    k = "conditional_expression").
+cond_del(st) :- kind(st, "delete_statement"), within(st, a), kind(a, k), ks_7c7d5e_2(k).
 // up_counts(s, x, n): read n reaches the latest binding's chain. Read in s's own walk, n sees the latest event
 // above it, which must be a binding with no `del` between it and the latest binding (or n, if n is later). Read
 // from a nested function, n sees s's final state: the latest binding, unless a `del` follows it.
@@ -89,3 +87,9 @@ up_counts(s, x, n) :- up_target(_, x, s), look(n, x, s), !up_direct(n, s), up_la
 .decl up_direct(n: node, s: node)
 up_direct(n, s) :- look(n, _, s), up_fn_of(n, s).
 up_direct(n, s) :- look(n, _, s), kind(s, "module"), !up_fn_of(n, _).
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_7c7d5e_1(k: symbol)
+ks_7c7d5e_1("expression_list"). ks_7c7d5e_1("parenthesized_expression"). ks_7c7d5e_1("tuple"). ks_7c7d5e_1("list").
+.decl ks_7c7d5e_2(k: symbol)
+ks_7c7d5e_2("if_statement"). ks_7c7d5e_2("while_statement"). ks_7c7d5e_2("match_statement"). ks_7c7d5e_2("except_clause"). ks_7c7d5e_2("except_group_clause"). ks_7c7d5e_2("else_clause"). ks_7c7d5e_2("conditional_expression").

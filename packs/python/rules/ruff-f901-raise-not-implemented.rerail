@@ -1,4 +1,5 @@
 .policy "ruff-f901-raise-not-implemented" revision 2
+.engine "0.3.0"
 .description "Raise NotImplementedError, not NotImplemented; NotImplemented is a comparison sentinel and raising it is a TypeError."
 .language python
 .mode steer

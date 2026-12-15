@@ -1,4 +1,5 @@
 .policy "ruff-up026-deprecated-mock-import" revision 2
+.engine "0.3.0"
 .description "Use the standard library unittest.mock instead of the separate mock package; it has been built into Python since version 3.3."
 .language python
 .mode steer
@@ -29,29 +30,32 @@ UP026(i, m) :- from_stmt(i, "mock"), says("from", m).
 // In a string annotation, `mock.mock` is a node of the string's parsed code, which a finding's span places at its
 // bytes in the file (decision 0725): `x: "List[mock.mock.Mock]"` is UP026 at the `m` of `mock.mock`, as Ruff has it.
 UP026(e, m) :- mock_attr(e), mock_seen(e), says("attribute", m).
+UP026(e, m) :- ann_mock_attr(e), mock_seen(e), says("attribute", m).
 
 // mock_attr(e): e is `mock.mock`, parentheses off, and the object of an attribute.
 .decl mock_attr(e: node)
 mock_attr(e) :- attr_of(_, o, _), unparen(o, e), attr_of(e, h0, "mock"), unparen(h0, h), kind(h, "identifier"),
     text(h, "mock").
+.context annotation of python roots ann_tree exports mock_attr
+.from annotation mock_attr as ann_mock_attr
 // item_spelled(i, a, y): item a of `import` statement i names module y, spaces taken out (`mock . mock`).
-.decl item_spelled(i: node, a: node, y: symbol)
+.decl item_spelled(i: node, a: node, y: symbol) no_inline
 item_spelled(i, a, @replace_all(x, "\\s+", "")) :- plain_import(i, a, x, _).
 // mock_import(i, d): statement i of document d imports the `mock` package or a module in it (Ruff's add_module:
 // the first segment of an `import` item or of a non-relative `from` module).
-.decl mock_import(i: node, d: number)
+.decl mock_import(i: node, d: doc)
 mock_import(i, d) :- item_spelled(i, _, y), @head(y) = "mock", docof(i, d).
 mock_import(i, d) :- from_stmt(i, x), @head(x) = "mock", docof(i, d).
 // mock_seen(e): Ruff has visited a mock import before it visits e.
 .decl mock_seen(e: node)
-mock_seen(e) :- mock_attr(e), mock_late(e, d), mock_import(_, d).
+mock_seen(e) :- (mock_attr(e) ; ann_mock_attr(e)), mock_late(e, d), mock_import(_, d).
 mock_seen(e) :- mock_attr(e), !mock_late(e, _), walk_depth(e, de), node(d, e, _, se, _), mock_import(i, d),
     walk_depth(i, di), node(d, i, _, si, _), (di < de ; di = de, si < se).
 // mock_late(e, d): e of document d is walked after every function body: in a lambda's body, or an annotation
 // Ruff defers (a string annotation's tree belongs to the string's document).
-.decl mock_late(e: node, d: number)
+.decl mock_late(e: node, d: doc)
 mock_late(e, d) :- mock_attr(e), kind(l, "lambda"), field(l, "body", b), (e = b ; within(e, b)), docof(e, d).
-mock_late(e, d) :- mock_attr(e), parsed_in(e, s), docof(s, d).
+mock_late(e, d) :- ann_mock_attr(e), parsed_in(e, s), docof(s, d).
 mock_late(e, d) :- mock_attr(e), late_annotation(e), docof(e, d).
 // walk_depth(n, k): n is walked with the function bodies of nesting depth k (0: the module's own walk). A def's
 // decorators, defaults and annotations are walked with the code around it; only its body is deferred.
@@ -64,7 +68,6 @@ def_depth(f, k + 1) :- kind(f, "function_definition"), nearest(f, b, fn_body), f
 walk_depth(n, 0) :- (mock_attr(n) ; mock_import(n, _)), !nearest(n, _, fn_body).
 walk_depth(n, k + 1) :- (mock_attr(n) ; mock_import(n, _)), nearest(n, b, fn_body), field(g, "body", b),
     def_depth(g, k).
-
 .decl says(form: symbol, msg: symbol)
 says("import", "Import mock from the standard library with `from unittest import mock` (add `as NAME` if it is aliased). Keep the separate package only if the code must still run on Python 2.").
 says("from", "Import from `unittest.mock` instead of `mock`; `from mock import mock` becomes `from unittest import mock`. Keep the separate package only if the code must still run on Python 2.").

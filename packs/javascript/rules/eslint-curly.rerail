@@ -1,4 +1,5 @@
 .policy "eslint-curly" revision 3
+.engine "0.3.0"
 .description "Wrap every if, else and loop body in braces, even a single statement; unbraced bodies invite bugs when lines are added."
 .language typescript
 .mode steer

@@ -150,8 +150,15 @@ declare module "*/ui/derive.js" {
   /** Whether a stored rule came in a rule pack (`origin` "pack"), rather than from the library ("user"). */
   export function isFromPack(stored: { origin: string }): boolean;
   export function publisherLabel(pack: { publisher: string }): string;
-  /** The skipped entries that are files of the worktree at `checkoutPath`'s `.rerail/rules`, by file name, with why; none still being read. */
-  export function worktreeLeftOut(skipped: ReadonlyArray<{ path: string; reason: string; beingRead?: true }>, checkoutPath: string | null | undefined): Array<{ file: string; reason: string }>;
+  /** The skipped entries that are files of the worktree at `checkoutPath`'s `.rerail/rules` or `.rerail/rerail.json`, by file name, with why; none still being read. */
+  export function worktreeLeftOut(
+    skipped: ReadonlyArray<{ path: string; reason: string; beingRead?: true }>,
+    checkoutPath: string | null | undefined,
+  ): Array<{ file: string; reason: string; manifest?: "checkout" | "main" | "repository" }>;
+  /** Heading and Fix-the-file hint for Overview's left-out banner. */
+  export function leftOutBanner(
+    leftOut: ReadonlyArray<{ file: string; reason: string; manifest?: "checkout" | "main" | "repository" }>,
+  ): { heading: string; fixHint: boolean } | null;
   /** The sentence a rule's row leads with: its title, else its first message (or reference), else its id. */
   export function ruleTitle(stored: { kind: string; rule: object }): string;
 }
@@ -230,8 +237,8 @@ declare module "*/ui/state.js" {
   export function setScope(scope: { repository?: string; checkout?: string | null } | null): void;
   export const ui: {
     scope: { repository?: string; checkout?: string | null } | null;
-    filter: string; query: string; range: number; actRule: string | null; histOutcome: "all" | "logged" | "steered" | "declined"; histAttribution: "unattributed" | null; view: string;
-    pack: string | null; catView: "cards" | "list"; askOpen: boolean; askIntent: string;
+    query: string; range: number; actRule: string | null; histOutcome: "all" | "logged" | "steered" | "declined"; histAttribution: "unattributed" | null; view: string;
+    pack: string | null; language: string | null; catView: "cards" | "list"; askOpen: boolean; askIntent: string;
     selectedSession: string | null; panel: object | null;
   };
   export function keptPacks(): readonly string[];
@@ -245,7 +252,6 @@ declare module "*/ui/state.js" {
   export function packsAnswer(): unknown[] | null;
   export function packDefinitionPending(stored: object): boolean;
   export function hasPendingPackDefinitions(): boolean;
-  export function matches(stored: object): boolean;
   export function editIsCopy(stored: object): boolean | null;
   /** Whether Custom rules lists a rule: no installed pack's, so the repository's own or one kept on this computer. */
   export function isCustomRule(stored: object): boolean;
@@ -316,6 +322,9 @@ declare module "*/ui/settings-writes.js" {
 }
 
 declare module "*/ui/shell.js" {
+  export function connectShell(page: { render?: () => void; enter?: (route: import("*/ui/routes.js").Route) => void }): void;
+  export function startRouting(): void;
+  export function syncUrl(): void;
   /** Who a change to pack `packId`'s rules belongs to: this worktree for its own rules, else the repository. */
   export function changeOwner(packId?: string): "repository" | "checkout";
 }
@@ -379,10 +388,7 @@ declare module "*/ui/pack-model.js" {
     id: string; name: string; category: string; covers: string; publisher: string; packageName: string; version: string;
     ruleCount: number; installedVersion: string | null; reason?: string; folder?: string;
   };
-  export const PAGE_FILTERS: ReadonlyArray<readonly [string, string]>;
   export const PAGE_SORTS: ReadonlyArray<readonly [string, string]>;
-  export function pageRiskFilters(rules: readonly Stored[]): Array<[string, string]>;
-  export function pageWhereFilters(rules: readonly Stored[]): Array<[string, string]>;
   export function pageKey(view: string, packId: string | null): string;
   export function pageRules(key: string): Stored[] | null;
   export function sortPageRules<R extends Stored>(rules: readonly R[], sort: string): R[];
@@ -408,10 +414,72 @@ declare module "*/ui/pack-model.js" {
   export function suggestedAddition<T extends { id: string; published?: boolean }>(suggested: readonly T[]): { packs: T[]; label: string } | null;
 }
 
+declare module "*/ui/models/languages.js" {
+  /** A language's name as the dashboard says it; undefined for an id that is no language here. */
+  export function languageName(id: string): string | undefined;
+  export function languageIds(): string[];
+  export function shownLanguage(id: string): string;
+  /** The languages a rule runs on, from the files its scope takes, else the grammar its document names. */
+  export function languagesFor(rule: { scope?: { include?: readonly string[] }; language?: string }): string[];
+  /** Packs under their language, in the catalog's order; null when there is one group only. */
+  export function packsByLanguage<P extends { id: string }>(packs: readonly P[]): Array<[string, P[]]> | null;
+}
+
+declare module "*/ui/models/rule-search.js" {
+  /** A rule as the page stores it; only what finding it reads. */
+  type Stored = { rule: { id: string } };
+  /** One filter's choices: groups of `[value, label, count, under?]` under each group's label. */
+  type Choice = [string, string, number] | [string, string, number, boolean];
+  type Choices = Array<[string, Choice[]]>;
+  type Sets = Record<"pack" | "risk" | "tag" | "source" | "state", Set<string>>;
+  type Applied = [string, string, string?];
+  export const criteria: Sets;
+  export function onSearch(): boolean;
+  export function languageHere(): string | null;
+  export function acrossPacks(): boolean;
+  export function pageShown(): void;
+  export function tick(what: string, on?: boolean): void;
+  export function clearCriteria(): void;
+  export function carryToSearch(): void;
+  export function comeFrom(packId: string): void;
+  export function openGroup(key: string): void;
+  export function criteriaOn(): boolean;
+  export function filtering(): boolean;
+  export function matches(stored: object): boolean;
+  export function choices(base: readonly Stored[]): Record<"pack" | "risk" | "tag" | "source" | "state", Choices>;
+  export function offeredChoices(groups: Choices, picked: ReadonlySet<string>): Choices;
+  export function applied(): Applied[];
+  export function appliedSets(): Array<{ kind: string; items: Applied[] }>;
+  export function homeOf(stored: object): { key: string; label: string; hash: string; kind: string };
+  export function languagesOf(stored: object): string[];
+  export function languageRules(language: string): Stored[];
+  export function languageCount(all: readonly Stored[]): string;
+  export function tagsOf(stored: object): string[];
+  export function sourceOf(stored: object): string;
+  export function sourceName(source: string): string;
+  export function stateOf(stored: object): "steer" | "log" | "off";
+  export function recentSearches(): string[];
+  export function rememberSearch(word: string): void;
+  export function searchCount(all: readonly Stored[]): string;
+  export function tableRows<R extends Stored>(shown: readonly R[]): Array<R | { extra: "group" | "section" | "rest" | "elsewhere"; rule: { id: string }; [field: string]: unknown }>;
+  export function packLanguage(pack: { id: string; category: string }): string | null;
+  export function alsoRules(pack: { id: string; category: string }): Stored[];
+  type MenuPack = { id: string; name: string; category: string; publisher?: string };
+  type MenuItem = { hash: string; label: string; pack: MenuPack; current: boolean };
+  /** A row under Rule packs: a pack's item, a language's row, a pack under its language (`sub`), or the line to the rest (`more`). */
+  type MenuRow = { hash: string; label: string; pack: MenuPack | null; current: boolean; n?: { short: string; long: string } | null; sub?: boolean; more?: boolean };
+  export function menuGroups(items: readonly MenuItem[]): Array<{ label: string | null; items: MenuRow[] }>;
+  export function menuCustomPacks<I extends MenuItem>(items: readonly I[]): I[];
+  export function customPacksCount(custom: ReadonlyArray<{ pack: { id: string } }>): { short: string; long: string };
+  export function customPackLabel(pack: { name: string }): string;
+  export function customPackTip(pack: { name: string }): string;
+  export const CUSTOM_PACKS_FOLD_OVER: number;
+}
+
 declare module "*/ui/routes.js" {
-  export type ViewName = "overview" | "pack" | "created" | "packs" | "review" | "create" | "history" | "sessions" | "settings" | "merge";
+  export type ViewName = "overview" | "pack" | "language" | "created" | "search" | "packs" | "review" | "create" | "history" | "sessions" | "settings" | "merge";
   export interface Route {
-    view: ViewName | null; pack?: string; filterRule?: string; outcome?: "all" | "logged" | "steered" | "declined";
+    view: ViewName | null; pack?: string; language?: string; filterRule?: string; outcome?: "all" | "logged" | "steered" | "declined";
     attribution?: "unattributed"; sessionFilter?: "all" | "corr" | "declined"; rule?: string; session?: string; jump?: boolean;
     conflict?: string; section?: "about";
   }
@@ -431,6 +499,10 @@ declare module "*/ui/render/repos.js" {
   }
   export interface CheckoutRow { checkoutPath: string; label: string; line: string; selected: boolean }
   export function checkoutRows(checkouts: readonly RepositoryCheckout[], scopedCheckout: string | null): CheckoutRow[];
+}
+
+declare module "*/ui/views/history.js" {
+  export function enter(route: import("*/ui/routes.js").Route): void;
 }
 
 declare module "*/ui/views/index.js" {
@@ -588,9 +660,9 @@ declare module "*/ui/first-open.js" {
   export function removedRulesNote(tally: { rules: number; violations: number }): string;
   export const TOP_RULES: number;
   export function topRules<R extends { id: string; title: string; fires: number }>(rules: readonly R[], limit?: number): R[];
-  export function rulesOnSource(packCount: number, mineCount: number): string;
-  export function welcomeSources<P extends { name: string; publisher: string }>(packs: readonly P[]): { packs: P[]; repoRules: boolean };
-  export function welcomeButton(sources: { packs: readonly { id: string; name: string }[]; repoRules: boolean }): { to: string; label: string };
+  export function rulesOnSource(packCount: number, mineCount: number, customPackCount?: number): string;
+  export function welcomeSources<P extends { name: string; publisher: string }>(packs: readonly P[]): { packs: P[]; customPacks: P[]; repoRules: boolean };
+  export function welcomeButton(sources: { packs: readonly { id: string; name: string }[]; customPacks?: readonly { id: string }[]; repoRules: boolean }): { to: string; label: string };
   export const LIVE_MINUTES: number;
   export function liveState(session: { endedAt: number | null; startedAt: number; lastEventAt: number | null }, now: number): "live" | "stale" | null;
 }
@@ -627,7 +699,7 @@ declare module "*/ui/render/rule-changes.js" {
   export function changedSince<T extends Changed>(rules: readonly T[], since: number): { added: T[]; edited: T[] };
   /** "2 added and 1 edited". */
   export function changeCounts(changes: { added: readonly object[]; edited: readonly object[] }): string;
-  /** "set to Steer", "set to Log only", or the counts of each. */
+  /** "set to Steer", "set to Log", or the counts of each. */
   export function setToText(rules: readonly Changed[]): string;
   /** When a rule created by you was last edited, if that was after it was added. */
   export function lastEditedAt(stored: Changed): number | null;

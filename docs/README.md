@@ -15,7 +15,8 @@ Install Rerail, write rules, and see what it does in a session.
 - [reference.md](reference.md): rules and their configuration, the database, updates, the daemon and its API, audits
 - [distribution-model.md](distribution-model.md): how the package is distributed and updated
 - [writing-rules.md](writing-rules.md): which rules are worth having; suggesting, writing, testing and tuning one with
-  `/rerail-create` and `rerail rules evidence|test|add`; keeping a rule to one worktree with `.rerail/rules/`
+  `/rerail-create` and `rerail rules evidence|test|add`; the `.engine` header and bringing `.rerail` rules up to 0.3.0;
+  keeping a rule to one worktree with `.rerail/rules/`
 - [rule-scoping.md](rule-scoping.md): global, project and repository rules
 - [tool-call-rules.md](tool-call-rules.md): rules over the commands an agent runs
 - [path-and-text-rules.md](path-and-text-rules.md): code rules over file text and paths, which files they read, and
@@ -38,6 +39,7 @@ Install Rerail, write rules, and see what it does in a session.
 ## Rules, packs and languages
 How rule packs are built, ported, checked and extended.
 
+- [rule-syntax/git.md](rule-syntax/git.md): query commit history and Git objects in native `.rerail` rules
 - [rule-packs.md](rule-packs.md): packs, matching and recommendation, the shipped packs, and a repository's own rules
 - [pack-format.md](pack-format.md): pack layout, pack data, provenance records and the validation contract
 - [rule-dimensions.md](rule-dimensions.md): slicing rules across packs by risk, layer, severity and hazard, the values,
@@ -75,6 +77,8 @@ How the project is run and laid out.
 ## Design notes
 Internal designs for contributors.
 
+- [Git inputs and the rule library](final-shape/notes/git-inputs/design.md): proposed Git source and metadata interfaces,
+  native contracts, and Datalog cache rules
 - [content-addressed-workspace-store.md](content-addressed-workspace-store.md): the machine-wide content store
 - [transducer-design.md](transducer-design.md): the tape transducer language used by tests and benchmarks
 - [sql-executor.md](sql-executor.md): SQL sessions over facts, rule lowering, wave execution, and extension queries

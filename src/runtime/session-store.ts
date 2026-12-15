@@ -1,11 +1,12 @@
 import { createHash, randomUUID } from "node:crypto";
 import { readdirSync, readFileSync, rmSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { deserialize, serialize } from "node:v8";
 import { and, asc, count, desc, eq, gt, gte, inArray, isNull, lt, ne, or, sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 import type { AdapterSession, AgentRef, RerailHost } from "../engine/adapter-contract.js";
+import type { ViolationHistoryOutcomeFilter, ViolationHistoryQuery } from "../engine/audit/audit-store.js";
 import type { DiscoveryGap, DiscoveryPendingBoundary, IgnoredEdit } from "../engine/code-rule/code-rule-bridge.js";
 import type { IgnoreRulesChange } from "../engine/code-rule/ignore-rule-files.js";
 import { loadRuleCatalog } from "../engine/catalog/rule-catalog.js";
@@ -380,6 +381,27 @@ const declinedDeliveredViolationCount = (session: SQL, scope: Scope, checkout?: 
     SELECT violation FROM ${violationsOfSteerSet(declinedSteersOf(session), scope, checkout)}
     INTERSECT
     SELECT violation FROM ${violationsOfSteerSet(deliveredSteersOf(session), scope, checkout)}))`;
+
+/** Match receipts and notes using the same rule and session IDs the audit store uses to select findings. */
+export function violationOutcomeQuery({ outcome }: {
+  outcome?: ViolationHistoryOutcomeFilter["kind"] | undefined;
+}): Pick<ViolationHistoryQuery, "outcomeFilter"> {
+  if (outcome === undefined) return {};
+  if (outcome === "logged") return { outcomeFilter: () => ({ kind: outcome }) };
+  const outcomeFilter: NonNullable<ViolationHistoryQuery["outcomeFilter"]> = (repositoryIds, { ruleId, sessionId }) => {
+    const matchedSessions = sessionsMatchingScope(repositoryIds);
+    const scoped = (session: SQL) => and(
+      sessionId === null ? undefined : sql`${session} = ${sessionId}`,
+      matchedSessions === undefined ? undefined : sql`${session} IN (${matchedSessions})`,
+    );
+    const notes = and(scoped(sql`note.session_id`), ruleId === null ? undefined : sql`note.rule_id = ${ruleId}`) ?? sql`1 = 1`;
+    const declined = sql`SELECT ${DECLINED_AUDIT} AS auditId, note.rule_id AS ruleId FROM ${steerFeedback} note WHERE ${notes}`;
+    if (outcome === "declined") return { kind: outcome, declined };
+    const receipts = and(eq(events.kind, "steering-delivered"), scoped(sql`${events.sessionId}`), ruleId === null ? undefined : sql`rule.value = ${ruleId}`);
+    return { kind: outcome, declined, delivered: deliveredAudits(receipts, sql`json_valid(${events.payloadJson})`) };
+  };
+  return { outcomeFilter };
+}
 
 export interface SessionPageQuery {
   /** Only sessions active at or after this instant (`lastActiveAt`). */
@@ -764,7 +786,7 @@ function hudRules(source: EventSource, sessionId: string): { owners: readonly st
   const installed = loadRuleCatalog();
   const catalog = owners?.[0] === undefined || repositoryKey == null
     ? installed
-    : sessionRuleCatalog(installed, owners[0], recordedRuleFiles(source.database, installed, { repositoryKey }));
+    : sessionRuleCatalog(installed, owners[0], recordedRuleFiles(source.database, installed, { repositoryKey, checkoutPath: owners[0] }));
   return { owners, catalog, current: currentCoverage(source.database, catalog, coverage) };
 }
 
@@ -800,13 +822,18 @@ function sessionConflictFooter(database: RerailDatabase, sessionId: string, owne
   return mergeAssist === undefined ? {} : { mergeAssist };
 }
 
-/** Canonical checkout root holding `cwd` (deepest recorded checkout through symlinks, else `physicalPath(cwd)`). */
-function resolveSessionCheckoutPath(database: RerailDatabase, cwd: string): string {
-  const real = physicalPath(cwd);
-  return database.select({ path: checkouts.checkoutPath }).from(checkouts).all()
+/**
+ * Resolves the canonical `physicalPath(cwd)` and the deepest recorded checkout containing it (`null` when no recorded
+ * checkout contains `cwd` yet, so `sessionInCheckout`'s `checkout_path IS NULL` fallback matches canonical-to-canonical
+ * via `canonical_cwd` once the checkout is recorded while keeping recorded checkout roots equality-matched).
+ */
+function resolveSessionLocation(database: RerailDatabase, cwd: string): { readonly checkoutPath: string | null; readonly canonicalCwd: string } {
+  const canonicalCwd = physicalPath(cwd);
+  const checkoutPath = database.select({ path: checkouts.checkoutPath }).from(checkouts).all()
     .map(row => row.path)
-    .filter(path => withinCheckout(path, real))
-    .sort((left, right) => right.length - left.length)[0] ?? real;
+    .filter(path => withinCheckout(path, canonicalCwd))
+    .sort((left, right) => right.length - left.length)[0] ?? null;
+  return { checkoutPath, canonicalCwd };
 }
 
 /** The deepest recorded checkout holding the session's working folder, read through symlinks. */
@@ -825,6 +852,28 @@ export function decodeEventPayload(payload: Uint8Array): unknown {
   return deserialize(payload);
 }
 
+const runtimeDatabases = new Map<string, { database: RerailDatabase; users: number }>();
+
+/** Each runtime borrows the file's connection until its stores close. The queued record writer keeps its own. */
+export function openRuntimeDatabase(path: string): { database: RerailDatabase; close(): void } {
+  const key = resolve(path);
+  const entry = runtimeDatabases.get(key) ?? { database: openRerailDatabase(key), users: 0 };
+  runtimeDatabases.set(key, entry);
+  entry.users += 1;
+  let closed = false;
+  return {
+    database: entry.database,
+    close() {
+      if (closed) return;
+      closed = true;
+      entry.users -= 1;
+      if (entry.users !== 0) return;
+      runtimeDatabases.delete(key);
+      entry.database.$client.close();
+    },
+  };
+}
+
 /**
  * Append-only, process-safe session and event persistence. Raw event payloads remain local to the
  * configured database. Sessions are attributed to the repository key given when they open, else to the
@@ -835,6 +884,7 @@ export function decodeEventPayload(payload: Uint8Array): unknown {
 export class SqliteSessionStore {
   readonly path: string;
   readonly #database: RerailDatabase;
+  readonly #ownsDatabase: boolean;
   readonly #records: RecordWriter;
   readonly #repositoryId: string | null;
   /**
@@ -851,14 +901,16 @@ export class SqliteSessionStore {
    * `onRowPutBack` is told the session's id each time a write finds the session's row gone and writes it again
    * (`append`), so the process that holds the session can write again what it recorded at the open beside the row.
    */
-  constructor(path: string, { repositoryId, onRowPutBack }: {
+  constructor(path: string, { repositoryId, onRowPutBack, database }: {
     repositoryId?: string | undefined;
     onRowPutBack?: ((sessionId: string) => void) | undefined;
+    database?: RerailDatabase | undefined;
   } = {}) {
     this.path = path;
     this.#repositoryId = repositoryId ?? null;
     this.#onRowPutBack = onRowPutBack;
-    this.#database = openRerailDatabase(path);
+    this.#ownsDatabase = database === undefined;
+    this.#database = database ?? openRerailDatabase(path);
     this.#records = openRecordWriter(path);
   }
 
@@ -876,16 +928,17 @@ export class SqliteSessionStore {
     this.#opened = true;
     this.#sessionRepositories.set(session.sessionId, repositoryKey);
     this.#records.write(database => {
-      const checkoutPath = resolveSessionCheckoutPath(database, session.cwd);
+      const { checkoutPath, canonicalCwd } = resolveSessionLocation(database, session.cwd);
       database
         .insert(sessions)
-        .values({ ...session, checkoutPath, repositoryId: repositoryKey, startedAt, endedAt: null, ...dispatchedColumns(session) })
+        .values({ ...session, checkoutPath, canonicalCwd, repositoryId: repositoryKey, startedAt, endedAt: null, ...dispatchedColumns(session) })
         .onConflictDoUpdate({
           target: sessions.sessionId,
           set: {
             host: session.host,
             cwd: session.cwd,
             checkoutPath,
+            canonicalCwd,
             endedAt: null,
             ...(repositoryKey === null ? {} : { repositoryId: repositoryKey }),
             ...dispatchedColumns(session),
@@ -1176,7 +1229,7 @@ export class SqliteSessionStore {
 
   close(): void {
     this.#records.close();
-    this.#database.$client.close();
+    if (this.#ownsDatabase) this.#database.$client.close();
   }
 }
 
@@ -1272,8 +1325,10 @@ function insertEvent(database: RerailDatabase, row: EventRow, restore: typeof se
     return false;
   } catch (error) {
     if (restore === undefined || !isForeignKeyFailure(error)) throw error;
-    const checkoutPath = restore.checkoutPath ?? resolveSessionCheckoutPath(database, restore.cwd);
-    database.insert(sessions).values({ ...restore, checkoutPath }).onConflictDoNothing().run();
+    const resolved = resolveSessionLocation(database, restore.cwd);
+    const checkoutPath = restore.checkoutPath ?? resolved.checkoutPath;
+    const canonicalCwd = restore.canonicalCwd ?? resolved.canonicalCwd;
+    database.insert(sessions).values({ ...restore, checkoutPath, canonicalCwd }).onConflictDoNothing().run();
     database.insert(events).values(row).onConflictDoNothing().run();
     return true;
   }
@@ -1315,25 +1370,25 @@ export class SqliteSessionReader {
   }
 
   /**
-   * The sessions of `host` active at or after `since`, and those among `sessionIds` whatever their activity: what a
-   * surface drawn ahead of time for each session (the Claude Code status files) reads to keep them current. Ended
-   * sessions are among them: a daemon's stop ends every open session, and the session's next event opens it again, so
-   * an ended one may still be running. So may one that never ended, whose end hook did not arrive; its activity alone
-   * says whether anything still reads it.
+   * The open sessions of `host` active at or after `since`, and those among `sessionIds` whatever their activity.
+   * `sessionIds` names existing status files. The daemon's stop ends every open session, so an ended session with
+   * a file may still be running. Its next event opens it again. An open session whose end hook did not arrive
+   * only gets a status line while its activity is recent.
    */
   drawnSessions(host: AdapterSession["host"], since: number, sessionIds: readonly string[]): DrawnSession[] {
     const database = this.#database.open();
     if (database === undefined) return [];
-    const named = sessionIds.length === 0 ? sql`0` : sql`drawn.sessionId IN (${sql.join(sessionIds.map(sessionId => sql`${sessionId}`), sql`, `)})`;
-    // Each session's latest event by sequence, read from the (session, sequence) index.
+    // Bind the file names once for both filters so large status folders stay within SQLite's parameter limit.
+    // Skip ended sessions without a file before looking up their last event.
     return database.all<DrawnSession>(sql`
+      WITH named(session_id) AS MATERIALIZED (SELECT value FROM json_each(${JSON.stringify(sessionIds)}))
       SELECT * FROM (
         SELECT
           session.session_id AS sessionId, session.cwd AS cwd, session.ended_at AS endedAt,
           coalesce((SELECT event.observed_at FROM ${events} AS event WHERE event.session_id = session.session_id
             ORDER BY event.sequence DESC LIMIT 1), session.started_at) AS lastActiveAt
-        FROM ${sessions} AS session WHERE session.host = ${host}
-      ) AS drawn WHERE drawn.lastActiveAt >= ${since} OR ${named}
+        FROM ${sessions} AS session WHERE session.host = ${host} AND (session.ended_at IS NULL OR session.session_id IN named)
+      ) AS drawn WHERE drawn.lastActiveAt >= ${since} OR drawn.sessionId IN named
     `);
   }
 

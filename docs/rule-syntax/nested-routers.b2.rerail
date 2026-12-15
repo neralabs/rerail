@@ -57,16 +57,38 @@ render_prop("react-router#Route.errorElement").
 render_prop("react-router-dom#Route.element").
 render_prop("react-router-dom#Route.errorElement").
 
+// Direct router symbols: every (module, export) pair of the two sets. @qname builds the symbol key, e.g.
+// "react-router-dom#BrowserRouter". Kept in a relation of its own outside the per-file tree climb (decision 0727).
+.decl router_symbol(q: symbol)
+router_symbol(q) :- router_module(m), router_export(x), q = @qname(m, x).
+
+// passes_base(e): elements known within a file to render their children (host elements, direct routers, or workspace
+// components with a {children} slot). Used to find wrapper components before cross-file provider closure.
+.decl passes_base(e: node)  must, may
+must passes_base(e) :- tag(e, t), host_tag(t).
+must passes_base(e) :- tag(e, t), sym_of(t, q), router_symbol(q).
+must passes_base(e) :- tag(e, t), sym_of(t, q), component(q, f), children_slot(f, _).
+may  passes_base(e) :- tag(e, t), sym_of(t, q), !component(q, _).
+may  passes_base(e) :- tag(e, t), !sym_of(t, _).
+
+// slot_under(c, e): within one file, node c renders under element e through passing elements.
+.decl slot_under(c: node, e: node)  must, may
+slot_under(c, e) :- render_up(c, e).
+slot_under(c, e) :- render_up(c, p), passes_base(p), slot_under(p, e).
+slot_under(c, e) :- render_attr(c, a, prop), render_prop(prop), slot_under(a, e).
+
+// wraps_provider(q, p): component q renders its {children} slot under an element whose tag resolves to p.
+.decl wraps_provider(q: symbol, p: symbol)  must, may
+wraps_provider(q, p) :- component(q, f), children_slot(f, s), slot_under(s, e), tag(e, t), sym_of(t, p).
+
 // Components that give router context to what they render: routers, and wrappers that render {children} under one.
-.decl provider(q: symbol)
-// Every (module, export) pair of the two sets. @qname builds the symbol key, e.g. "react-router-dom#BrowserRouter".
-provider(q) :- router_module(m), router_export(x), q = @qname(m, x).
-// A wrapper: component q's {children} slot is itself rendered under a provider element inside q.
-// So `function AppShell({children}) { return <BrowserRouter>{children}</BrowserRouter> }` is a provider too.
-provider(q) :- component(q, f), children_slot(f, s), outer(s, _).
+// Computed over symbols alone, then joined back to each file's elements by provider_el (decision 0727).
+.decl provider(q: symbol)  must, may
+provider(q) :- router_symbol(q).
+provider(q) :- wraps_provider(q, p), provider(p).
 
 // provider_el(e): an element whose tag resolves (across files, through re-exports) to a provider.
-.decl provider_el(e: node)
+.decl provider_el(e: node)  must, may
 provider_el(e) :- tag(e, t), sym_of(t, q), provider(q).
 
 // passes(e): what e is given as children is rendered beneath it.

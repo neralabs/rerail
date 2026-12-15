@@ -16,7 +16,7 @@ use crate::lex::{Lexer, R, Refusal, T, Tok, op, w};
 use crate::scan::{Ext, Scanner, V, v};
 use crate::tw::{Mark, Node, Tw};
 use rerail_tape_format::guard::{self, Guard};
-use rerail_tape_format::{Redo, Widths};
+use rerail_tape_format::{Redo, Sink, Widths};
 
 mod decl;
 mod expr;
@@ -69,6 +69,15 @@ pub(crate) struct P<'a> {
 
 /// `src` parsed within `guard`.
 pub fn parse(src: &[u8], guard: Guard<'_>) -> R<crate::Tape> {
+    parse_into_guarded(src, Some(guard), &mut crate::sink()).map(crate::written)
+}
+
+/// [`parse`], the writer finished by `finish`: format 16 or 16z (decisions 0293, 0434).
+pub fn parse_into<Out>(src: &[u8], finish: &mut dyn Sink<Out>) -> R<Out> {
+    parse_into_guarded(src, None, finish)
+}
+
+fn parse_into_guarded<Out>(src: &[u8], custom_guard: Option<Guard<'_>>, finish: &mut dyn Sink<Out>) -> R<Out> {
     let lx = Lexer::new(src);
     if let Some(at) = lx.blocks.first_nul() {
         return Err(Refusal::Lex(at as u32));
@@ -76,42 +85,48 @@ pub fn parse(src: &[u8], guard: Guard<'_>) -> R<crate::Tape> {
     if std::str::from_utf8(src).is_err() {
         return Err(Refusal::Lex(0));
     }
-    if src.starts_with(b"#!") || src.starts_with("\u{feff}".as_bytes()) {
-        return Err(Refusal::Lex(0));
+    let first = src.iter().position(|b| !matches!(b, b' ' | b'\t' | b'\n' | b'\r' | 0x0b | 0x0c)).unwrap_or(src.len());
+    if src[first..].starts_with(b"#!") || src.starts_with("\u{feff}".as_bytes()) {
+        return Err(Refusal::Lex(first as u32));
     }
     let mut widths = Widths::guess(src.len());
     loop {
-        let mut p = P {
-            src,
-            lx: &lx,
-            toks: Vec::with_capacity(src.len() / 4 + 4),
-            i: 0,
-            next: 0,
-            t: Tw::new(widths, src.len() / 3 + 16),
-            depth: 0,
-            far: 0,
-            sc: Scanner::default(),
-            sp: 0,
-            fol: 0,
-            memo: None,
-            retype: None,
-            right_operand: false,
-            count: 0,
-            trailing: None,
-            in_bound: false,
-            enum_cases: false,
-            guard,
+        let w = {
+            let budget = || finish.exhausted();
+            let guard = custom_guard.unwrap_or_else(|| Guard::new(src.len(), &budget));
+            let mut p = P {
+                src,
+                lx: &lx,
+                toks: Vec::with_capacity(src.len() / 4 + 4),
+                i: 0,
+                next: 0,
+                t: Tw::new(widths, src.len() / 3 + 16, finish.target(), src),
+                depth: 0,
+                far: 0,
+                sc: Scanner::default(),
+                sp: 0,
+                fol: 0,
+                memo: None,
+                retype: None,
+                right_operand: false,
+                count: 0,
+                trailing: None,
+                in_bound: false,
+                enum_cases: false,
+                guard,
+            };
+            if let Err(r) = guard::run(|| p.compilation_unit()).map_err(Refusal::Stopped)? {
+                return Err(match r {
+                    Refusal::Parse(at) => Refusal::Parse(at.max(p.far)),
+                    r => r,
+                });
+            }
+            p.t.w
         };
-        if let Err(r) = guard::run(|| p.compilation_unit()).map_err(Refusal::Stopped)? {
-            return Err(match r {
-                Refusal::Parse(at) => Refusal::Parse(at.max(p.far)),
-                r => r,
-            });
-        }
-        match p.t.w.finish_columns() {
-            Ok(columns) => return Ok(columns),
+        match finish.finish(w) {
+            Ok(done) => return Ok(done),
             Err(Redo(w)) => {
-                if w == widths {
+                if w == widths && !finish.again() {
                     return Err(Refusal::TooLarge);
                 }
                 widths = w;
@@ -183,6 +198,9 @@ impl<'a> P<'a> {
     fn fill(&mut self, k: usize) {
         self.guard.step();
         while self.toks.len() <= self.i + k {
+            if self.toks.last().is_some_and(|t| t.kind == T::Eof) {
+                return;
+            }
             self.lex_batch();
         }
     }
@@ -197,26 +215,22 @@ impl<'a> P<'a> {
             self.toks.push(t);
             return;
         }
-        self.toks.reserve(BATCH);
-        for _ in 0..BATCH {
-            let t = match self.lx.token(self.next, &mut self.t.extras) {
-                Ok(t) => t,
-                Err(Refusal::Lex(at)) | Err(Refusal::Parse(at)) => Tok { kind: T::Eof, code: u8::MAX, nl: false, start: at, end: at },
-                Err(Refusal::TooLarge | Refusal::Stopped(_)) => Tok { kind: T::Eof, code: u8::MAX, nl: false, start: 0, end: 0 },
-            };
-            self.next = t.end as usize;
-            self.guard.tokens(self.toks.len());
-            self.toks.push(t);
-            if t.kind == T::Eof {
-                return;
-            }
+        self.guard.tokens(self.toks.len());
+        let prev = self.next;
+        // A block at a time (`Lexer::lex_run`), at least a batch.
+        match self.lx.lex_run(self.next, &mut self.toks, BATCH, &mut self.t.extras) {
+            Ok(next) if next > prev || self.toks.last().is_some_and(|t| t.kind == T::Eof) => self.next = next,
+            Ok(next) => self.toks.push(Tok { kind: T::Eof, code: u8::MAX, nl: false, start: next as u32, end: next as u32 }),
+            Err(Refusal::Lex(at)) | Err(Refusal::Parse(at)) => self.toks.push(Tok { kind: T::Eof, code: u8::MAX, nl: false, start: at, end: at }),
+            Err(Refusal::TooLarge | Refusal::Stopped(_)) => self.toks.push(Tok { kind: T::Eof, code: u8::MAX, nl: false, start: 0, end: 0 }),
         }
+        self.guard.tokens(self.toks.len().saturating_sub(1));
     }
 
     #[inline(always)]
     fn tok(&mut self) -> Tok {
         self.fill(0);
-        self.toks[self.i]
+        self.toks[self.i.min(self.toks.len() - 1)]
     }
 
     #[inline(always)]
@@ -227,7 +241,7 @@ impl<'a> P<'a> {
     #[inline(always)]
     fn peek_at(&mut self, k: usize) -> Tok {
         self.fill(k);
-        self.toks[self.i + k]
+        self.toks[(self.i + k).min(self.toks.len() - 1)]
     }
 
     #[inline(always)]
@@ -301,9 +315,16 @@ impl<'a> P<'a> {
         self.memo = None;
     }
 
+    #[inline(always)]
+    fn tick(&mut self) -> R<()> {
+        self.guard.step();
+        Ok(())
+    }
+
     /// The next token read, its extras before it written.
     #[inline(always)]
     fn bump(&mut self) -> R<Tok> {
+        self.tick()?;
         let t = self.tok();
         if t.kind == T::Eof && t.code == u8::MAX {
             return Err(Refusal::Lex(t.start));
@@ -395,6 +416,7 @@ impl<'a> P<'a> {
     }
 
     fn deeper(&mut self) -> R<()> {
+        self.tick()?;
         self.depth += 1;
         if self.depth > MAX_DEPTH {
             return self.refuse();
@@ -426,9 +448,13 @@ impl<'a> P<'a> {
                 return Ok(r.map(|x| x.0));
             }
         loop {
-            let mut sc = self.sc.clone();
+            let mut sc = self.sc;
             let pos = self.sp as usize;
-            match sc.scan(self.src, pos, valid) {
+            let r = sc.scan(self.src, pos, valid);
+            if sc.indents.deep {
+                return self.refuse();
+            }
+            match r {
                 Some((Ext::BlockComment, s, e)) => {
                     self.fit_comment(s as u32, e as u32)?;
                     self.sc = sc;
@@ -456,7 +482,7 @@ impl<'a> P<'a> {
                         self.sp = e as u32;
                         continue;
                     }
-                    self.memo = Some((self.sp, valid, None, self.sc.clone()));
+                    self.memo = Some((self.sp, valid, None, self.sc));
                     return Ok(None);
                 }
             }
@@ -509,8 +535,9 @@ impl<'a> P<'a> {
             return Err(Refusal::Lex(t.start));
         }
         let end = self.src.len() as u32;
+        let first = self.t.extras.first().map_or(t.start, |x| x.1).min(if self.t.w.len() > 1 { self.t.w.start(1) } else { t.start });
         self.t.flush(end + 1);
-        self.t.close_root(root, 0, end);
+        self.t.close_root(root, first, end);
         Ok(())
     }
 
@@ -531,9 +558,13 @@ impl<'a> P<'a> {
         let mut trailing = None;
         let r = self.with_fol(fol, |p| {
             loop {
-                // Leading `;`s.
+                // Leading `;`s (tree-sitter-scala rejects leading/repeated `;` in `compilation_unit`,
+                // including an explicit `;` after an automatic semicolon).
                 let mut after_semi = false;
                 while p.peek() == T::Semi {
+                    if count == 0 || (region == Region::Top && (after_semi || trailing.is_some())) {
+                        return p.refuse();
+                    }
                     let t = p.tk(K::TSemi)?;
                     after_semi = true;
                     trailing = Some(t.end);
@@ -588,6 +619,9 @@ impl<'a> P<'a> {
     fn statement(&mut self, field: u8) -> R<()> {
         if self.definition_ahead()? {
             return self.definition(field);
+        }
+        if self.is_word(w::EXTENSION) {
+            return self.refuse();
         }
         self.expression_f(field)?;
         Ok(())

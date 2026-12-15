@@ -1,4 +1,5 @@
 .policy "n-prefer-node-protocol" revision 4
+.engine "0.3.0"
 .description "Load Node.js built-in modules with the node: prefix, such as node:fs, when the project's Node versions support it; it marks them as built-ins npm packages can't shadow."
 .language typescript
 .mode steer
@@ -17,7 +18,7 @@
 
 .decl esm_ok(d: number)
 esm_ok(d) :- node_runs_on(d, r), @semver_subset(r, "^12.20.0 || >=14.13.1") = 1.
-.decl cjs_ok(d: number)
+.decl cjs_ok(d: doc)
 cjs_ok(d) :- esm_ok(d), node_runs_on(d, r), @semver_subset(r, "^14.18.0 || >=16.0.0") = 1.
 
 // protocol_source(n): a string literal n that loads a module, where the rule applies.

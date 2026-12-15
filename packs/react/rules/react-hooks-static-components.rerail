@@ -1,4 +1,5 @@
 .policy "react-hooks-static-components" revision 2
+.engine "0.3.0"
 .description "Declare components at module level instead of creating them while a component or hook renders; a component created during render remounts and loses its state every render."
 .language typescript
 .mode steer

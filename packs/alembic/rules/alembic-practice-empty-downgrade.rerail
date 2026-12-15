@@ -1,4 +1,5 @@
 .policy "alembic-practice-empty-downgrade" revision 1
+.engine "0.3.0"
 .description "Write the reverse operations in an Alembic revision's downgrade(), or raise if it is irreversible, where the migration tree implements its downgrades."
 .language python
 .mode log
@@ -54,7 +55,7 @@ ed_non_op("execute"). ed_non_op("bulk_insert"). ed_non_op("f"). ed_non_op("get_b
 ed_non_op("batch_alter_table"). ed_non_op("inline_literal"). ed_non_op("invoke"). ed_non_op("run_async").
 ed_non_op("implementation_for").
 // ed_schema_up(d): revision d's upgrade() (or a module-level helper it calls) runs a schema operation.
-.decl ed_schema_up(d: number)
+.decl ed_schema_up(d: doc)
 ed_schema_up(d) :- al_step(f, "upgrade"), al_call(c, m, _), !ed_non_op(m), al_in_step(c, f), docof(f, d).
 // ed_merge(d): revision d merges two or more parents (`down_revision` is a tuple or list).
 .decl ed_merge(d: number)
@@ -69,7 +70,7 @@ ed_reflect_name("table_has_column"). ed_reflect_name("table_has_index"). ed_refl
 ed_reflect_name("column_exists"). ed_reflect_name("index_exists"). ed_reflect_name("constraint_exists").
 ed_reflect_name("get_table_column").
 // ed_reflects(d): revision d's upgrade() reads the live schema before it changes it: an idempotent repair.
-.decl ed_reflects(d: number)
+.decl ed_reflects(d: doc)
 ed_reflects(d) :- al_step(f, "upgrade"), al_in_step(c, f), kind(c, "call"), field(c, "function", fn),
     ed_callee_name(fn, x), ed_reflect_name(x), docof(f, d).
 .decl ed_callee_name(fn: node, x: symbol)
@@ -87,29 +88,29 @@ ed_does_something(g) :- al_step(g, "downgrade"), field(g, "body", b), body_stmt(
 // ed_explained(g): downgrade g carries its author's own comment below its `def` line (not Alembic's `# ### ... ###`
 // markers, not a `# noqa` on the def line, and not a TODO, FIXME or XXX note, which records no decision) or a docstring.
 .decl ed_explained(g: node)
-ed_explained(g) :- al_step(g, "downgrade"), kind(cm, "comment"), within(cm, g), line(cm, l), line(g, lg), l > lg,
+ed_explained(g) :- al_step(g, "downgrade"), kind(cm, "comment"), within(cm, g), node_line_number(cm, l), node_line_number(g, lg), l > lg,
     text(cm, x), !prefix("# ###", x), y = @lower(@replace_all(x, "^#\\s*", "")), !prefix("todo", y),
     !prefix("fixme", y), !prefix("xxx", y).
 ed_explained(g) :- al_step(g, "downgrade"), docstring(g, _).
 // ed_counted(d, p, g): revision d in tree p, with downgrade g, is one the tree's convention is measured on.
-.decl ed_counted(d: number, p: symbol, g: node)
+.decl ed_counted(d: doc, p: symbol, g: node)
 // A downgrade() that does nothing is excused (and not counted) when upgrade() reads the live schema first or the
 // downgrade explains itself.
-.decl ed_excused(d: number, g: node)
+.decl ed_excused(d: doc, g: node)
 ed_excused(d, g) :- al_step(g, "downgrade"), docof(g, d), !ed_does_something(g), (ed_reflects(d) ; ed_explained(g)).
 ed_counted(d, p, g) :- al_rev_dir(d, p), !ed_merge(d), ed_schema_up(d), al_step(g, "downgrade"), docof(g, d),
     !ed_excused(d, g).
-.decl ed_empty(d: number, p: symbol, g: node)
+.decl ed_empty(d: doc, p: symbol, g: node)
 ed_empty(d, p, g) :- ed_counted(d, p, g), !ed_does_something(g).
 // ed_tree(p, k, n): tree p has n counted revisions, k of them with a downgrade that does something. It counts the
 // revision files of a directory, so it spans files on purpose (cross_file): each file states its own counted
 // downgrade by the directory path and the downgrade's term (ed_counted_at, ed_doing_at), and the tree's counts hold
 // paths and numbers alone.
-.decl ed_counted_at(d: number, p: symbol, g: symbol)
+.decl ed_counted_at(d: doc, p: symbol, g: symbol)
 ed_counted_at(d, p, gt) :- ed_counted(d, p, g), al_term(g, d, gt).
-.decl ed_doing_at(d: number, p: symbol, g: symbol)
+.decl ed_doing_at(d: doc, p: symbol, g: symbol)
 ed_doing_at(d, p, gt) :- ed_counted(d, p, g), ed_does_something(g), al_term(g, d, gt).
-.decl ed_tree(p: symbol, k: number, n: number) cross_file
+.decl ed_tree(p: symbol, k: number, n: number) cross_file staged
 ed_tree(p, k, n) :- ed_counted_at(_, p, _), n = count : { ed_counted_at(_, p, _) },
     k = count : { ed_doing_at(_, p, _) }.
 

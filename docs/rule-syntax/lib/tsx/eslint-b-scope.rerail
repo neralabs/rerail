@@ -47,10 +47,10 @@ builtin_ref(r, x) :- free_ref(r, x), docof(r, d), (global_var(d, x) ; global_lis
 // global_listed(d, x): `/* global Reflect */` declares the global variable x in document d, whatever the ecmaVersion's
 // globals are: `/* globals Reflect: true */ Reflect()` at ecmaVersion 5. Read from the comment's text (global_item),
 // as names.rerail's directive_global, read through the comment's guest, is not made for a .js file's run.
-.decl global_listed(d: number, x: symbol)
+.decl global_listed(d: doc, x: symbol)
 global_listed(d, x) :- global_item(c, x, v, _), v != "off", docof(c, d).
 // global_off(d, x): `/* global Boolean:off */` (or `globals`) removes the global variable x from document d.
-.decl global_off(d: number, x: symbol)
+.decl global_off(d: doc, x: symbol)
 global_off(d, x) :- global_item(c, x, "off", _), docof(c, d).
 
 // ---- calls ---------------------------------------------------------------------------------------------------------
@@ -111,8 +111,8 @@ key_site(k, s) :- kind(k, "object_assignment_pattern"), field(k, "left", s).
 .decl global_item(c: node, x: symbol, v: symbol, l: number)
 // An item is split in its comment's file, by its own text: "b:readonly" is b, "readonly"; "a" is a, "". (A table of
 // every file's items, keyed by the text, made each comment's items a join in the cross-file part, decision 0677.)
-global_item(c, N, V, l + k) :- gitem(c, i, k), match("(?<N>[^:]*):(?<V>[\\s\\S]*)", i), line(c, l).
-global_item(c, i, "", l + k) :- gitem(c, i, k), !contains(":", i), line(c, l).
+global_item(c, N, V, l + k) :- gitem(c, i, k), match("(?<N>[^:]*):(?<V>[\\s\\S]*)", i), node_line_number(c, l).
+global_item(c, i, "", l + k) :- gitem(c, i, k), !contains(":", i), node_line_number(c, l).
 .decl glist(c: node, s: symbol, k: number)  // s is what is left of c's list, k line breaks after c's start
 glist(c, @replace_all(B, "\\s*:\\s*", ":"), @count_matches("\n", P)) :- js_comment(c, "Block", v),
     match("(?<P>\\s*globals?)(?<B>\\s[\\s\\S]*)", v).

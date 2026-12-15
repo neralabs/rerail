@@ -1,11 +1,11 @@
 /**
  * Overview (`#overview`, the default; `#rules` before v8): the banner the repository's first-open state calls for
- * (`first-open.js`), what changed in the rules created by you, a newer Rerail once the daemon reports one, the range's four tiles, then the rules with the most violations logged and the newest sessions,
+ * (`first-open.js`), what changed in the rules created by you, a newer Rerail once the daemon reports one, the range's four tiles, then the rules with the most violations and the newest sessions,
  * or the empty block that says what to do next.
  */
 import { h, setText, setAttr, setClass, setContent, syncChildren, icon } from "../dom.js";
 import { ago, andList, clock, fmt, plural, shortSessionId, whenLabel, HOST_NAME, SHARED_COUNT_TITLE } from "../format.js";
-import { isBudgetStopped, isLog, isRunning, worktreeLeftOut, CUSTOM_RULES } from "../derive.js";
+import { isBudgetStopped, isCustomPack, isLog, isRunning, leftOutBanner, worktreeLeftOut, CUSTOM_RULES } from "../derive.js";
 import { data, ui, ALL_TIME, activityAllOf, fires, hasPendingPackDefinitions, isSetUp, packById, rangeLabel, repoName, rulesArray, ruleSections, stateHere, titleOf } from "../state.js";
 import { availableRelease, promotedNote } from "../settings-model.js";
 import { ensureTitle } from "../poll.js";
@@ -13,6 +13,7 @@ import { invalidate } from "../shell.js";
 import { AGENT_UPDATE_COMMAND, updateCopyButton, updateDetailsLink } from "../render/command.js";
 import { rangeControl, syncRange } from "../render/range.js";
 import { loggedTip } from "../render/rules.js";
+import { rowLabels } from "../render/search-rows.js";
 import { dismissRuleChanges, ruleChangesKey, ruleChangesNotice } from "../render/rule-changes.js";
 import { enforcementTag, ruleTableHead, updateEnforcementTag } from "../render/enforcement.js";
 import { bannerFor, firstOpenState, liveState, overviewBody, removedRuleTally, removedRulesNote, rulesOnSource, steerTally, topRules, welcomeButton, welcomeSources } from "../first-open.js";
@@ -66,7 +67,7 @@ function dismissWelcome() {
 function stoppedBanner(repo) {
   return h("div.welcome.warn", { role: "status" }, icon("melting", 22), h("div", null,
     h("b", null, `Rerail is stopped in ${repo}.`),
-    h("p", null, "No rules run here and nothing is logged, but your rules and history are safe. Start it again whenever you’re ready."),
+    h("p", null, "No rules run here. Your rules and history are safe. Start it again whenever you’re ready."),
     h("p.acts", null, h("button.btn.sm.solid", { "data-act": "repostart", "data-i": data.repository.repositoryKey, title: `Starts Rerail in every checkout and worktree of ${repo}.` }, "Start Rerail"))));
 }
 
@@ -74,14 +75,22 @@ function stoppedBanner(repo) {
 const welcomeOf = () => welcomeSources([...data.attachedPacks.keys()].map(id => packById(id)).filter(Boolean));
 
 /**
- * The welcome's lines under its title: that the added packs are in the menu, that the repo's own rules are in Custom
- * rules, and a button to a page where rules show on or off (`welcomeButton`; Add rule packs does not show that).
+ * The welcome's lines under its title, which say where things are: that the added rule packs are in the menu under
+ * Rule packs (by language, when there are several), that the repo's own rules are in Custom rules and its custom packs listed with them under Custom, and a
+ * button to a page where rules show on or off (`welcomeButton`; Add rule packs does not show that). No pack is named:
+ * the menu lists them, and a list here would not hold fifty.
  */
 function welcomeBody(sources) {
-  const { packs, repoRules } = sources, one = packs.length === 1, button = welcomeButton(sources);
-  const added = packs.length === 0 ? [] : [h("p", null, `The rule ${one ? "pack you added is" : "packs you added are"} in the menu, under Rule packs: ${andList(packs.map(pack => pack.name))}. `,
-    `${one ? "It starts" : "Each pack starts"} some of its rules on and the rest off. Open ${one ? "it" : "one"} to see which are on, and to turn more on.`)];
-  const custom = repoRules ? [h("p", null, `The rules in the repo’s .rerail/rules folder are in the menu, under ${CUSTOM_RULES}.`)] : [];
+  const { packs, customPacks, repoRules } = sources, one = packs.length === 1, button = welcomeButton(sources);
+  // Several packs are listed by language in the menu, so the way in is a language.
+  const added = packs.length === 0 ? [] : [h("p", null, one ? "The rule pack you added is in the menu, under Rule packs. " : "The rule packs you added are in the menu under Rule packs, by language. ",
+    `${one ? "It starts" : "Each pack starts"} some of its rules on and the rest off. Open ${one ? "it to see which are on" : "a language to see which rules are on"}, and to turn more on.`)];
+  const customPackWords = customPacks.length === 1 ? "custom pack is" : `${fmt(customPacks.length)} custom packs are`;
+  const custom = customPacks.length > 0
+    ? [h("p", null, repoRules
+      ? `The rules in the repo’s .rerail/rules folder are in the menu, under ${CUSTOM_RULES}. The repo’s ${customPackWords} listed with it, under Custom.`
+      : `The repo’s ${customPackWords} in the menu, under Custom.`)]
+    : repoRules ? [h("p", null, `The rules in the repo’s .rerail/rules folder are in the menu, under ${CUSTOM_RULES}.`)] : [];
   return [...added, ...custom, h("p.acts", null, h("button.btn.sm", { "data-act": "nav", "data-i": button.to }, button.label))];
 }
 
@@ -92,10 +101,10 @@ function welcomeBody(sources) {
  */
 function welcomeBanner(repo) {
   const running = rulesArray().filter(isRunning), log = running.filter(isLog).length, steer = running.length - log;
-  const welcome = welcomeOf(), n = welcome.packs.length;
-  const packs = n === 0 ? "" : `${fmt(n)} ${plural(n, "rule pack")}, `;
+  const welcome = welcomeOf(), n = welcome.packs.length, customN = welcome.customPacks.length;
+  const packs = `${n === 0 ? "" : `${fmt(n)} ${plural(n, "rule pack")}, `}${customN === 0 ? "" : `${fmt(customN)} custom ${plural(customN, "pack")}, `}`;
   return h("div.welcome", { role: "status" }, icon("wave", 22), h("div", null,
-    h("b", null, `Hi! Rerail is on in ${repo}: ${packs}${fmt(steer)} ${plural(steer, "rule")} steering${log ? `, ${fmt(log)} on Log only` : ""}.`),
+    h("b", null, `Hi! Rerail is on in ${repo}: ${packs}${fmt(steer)} ${plural(steer, "rule")} steering${log ? `, ${fmt(log)} on Log` : ""}.`),
     welcomeBody(welcome)),
   h("button.x", { "data-act": "dismisswelcome", "aria-label": "Dismiss" }, "✕"));
 }
@@ -143,14 +152,14 @@ function renderUpdate(root) {
   h("button.x", { "data-act": "dismissupdate", "aria-label": "Dismiss" }, "✕"))));
 }
 
-/** The repo's `.rerail/rules` files left out, each with why; they run nothing until fixed. Not dismissible. */
+/** The repo's `.rerail/` files (`.rerail/rerail.json` or `.rerail/rules`) left out, each with why; they run nothing until fixed. Not dismissible. */
 function renderLeftOut(root) {
   const leftOut = data.loaded ? worktreeLeftOut(data.packsSkipped, data.checkout?.checkoutPath) : [];
-  const n = leftOut.length;
-  setContent(root, JSON.stringify(leftOut), () => (n === 0 ? null : h("div.welcome.warn", { role: "status" }, icon("steered", 22), h("div", null,
-    h("b", null, `${fmt(n)} ${plural(n, "file")} in the repo's .rerail/rules ${n === 1 ? "was" : "were"} left out, so ${n === 1 ? "its rule does" : "their rules do"} not run.`),
-    ...leftOut.map(({ file, reason }) => h("p", null, h("span.mono", null, file), `: ${reason}`)),
-    h("p", null, "Fix the file and this updates on its own. ", h("span.mono", null, "rerail packs list"), " in the repo says the same.")))));
+  const banner = leftOutBanner(leftOut);
+  setContent(root, JSON.stringify(leftOut), () => (banner === null ? null : h("div.welcome.warn", { role: "status" }, icon("steered", 22), h("div", null,
+    h("b", null, banner.heading),
+    ...leftOut.map(({ file, reason, manifest }) => h("p", null, ...(manifest === "main" ? ["From main · "] : []), h("span.mono", null, file), `: ${reason}`)),
+    h("p", null, ...(banner.fixHint ? ["Fix the file and this updates on its own. "] : []), h("span.mono", null, "rerail packs list"), " in the repo says the same.")))));
 }
 
 /**
@@ -200,8 +209,8 @@ function renderChanges(root) {
 /** Each tile lands on the list that produced its number; Rules on opens the first rule pack (`rulesOnHash`). */
 const TILES = [
   { key: "steered", label: "Steers", title: "Open History by rule" },
-  { key: "sessions", label: "Sessions with violations logged", title: "Open History by session, with violations" },
-  { key: "fired", label: "Rules with violations logged", title: "Open History by rule" },
+  { key: "sessions", label: "Sessions with violations", title: "Open History by session, with violations" },
+  { key: "fired", label: "Rules with violations", title: "Open History by rule" },
   { key: "on", label: "Rules on", title: "Open your rule packs" },
 ];
 
@@ -228,7 +237,7 @@ const NO_SESSIONS = "no sessions yet";
 
 /**
  * Sessions active in range, however long ago they started, so a session still running counts with the violations it
- * logged in range; an older daemon's answer has only those that started in range.
+ * seen in range; an older daemon's answer has only those that started in range.
  */
 const activeInRange = () => data.activitySessions?.active ?? data.activitySessions?.started ?? 0;
 
@@ -237,6 +246,13 @@ function renderSteers(tile, label, ruleCount, sessionsEver) {
   const { steers, violations } = steerTally(data.activity, data.activitySessions);
   const empty = ruleCount === 0 ? "nothing to steer yet" : sessionsEver === 0 ? NO_SESSIONS : `none ${label}`;
   setTile(tile, "history", steers, 0, steers > 0 ? label : empty, violations > 0 ? ` for ${fmt(violations)} ${plural(violations, "violation")}` : "");
+}
+
+/** The Rules on tile's line: the packs and custom rules they come from; empty while a pack definition is pending. */
+function rulesOnLine(sources) {
+  if (hasPendingPackDefinitions()) return "";
+  const customPacks = sources.packs.filter(s => isCustomPack(s.pack)).length;
+  return rulesOnSource(sources.packs.length - customPacks, sources.mine, customPacks);
 }
 
 function renderTiles(tiles, sources, ruleCount, sessionsEver) {
@@ -252,11 +268,10 @@ function renderTiles(tiles, sources, ruleCount, sessionsEver) {
   const fired = rules.filter(r => fires(r.rule.id) > 0).length;
   setTile(tiles[2], "history", fired, on, fired > 0 ? label : sessionsEver === 0 ? NO_SESSIONS : `none ${label}`);
 
-  const sourceLine = hasPendingPackDefinitions() ? "" : rulesOnSource(sources.packs.length, sources.mine);
-  setTile(tiles[3], rulesOnHash(sources), on, rules.length, sourceLine);
+  setTile(tiles[3], rulesOnHash(sources), on, rules.length, rulesOnLine(sources));
 }
 
-/* ---------- Most violations logged ---------- */
+/* ---------- Most violations ---------- */
 
 const colhead = ruleTableHead;
 
@@ -268,25 +283,26 @@ function ruleRow(item) {
         enforcementTag(),
         h("span.count.num", null, h("b")),
         h("button.sw", { role: "switch", "data-act": "toggle", "data-i": item.id })),
-      h("div.rmeta", null, h("span.mono", null, item.id), h("span.last"))));
+      // The rule table's second line (`render/rules.js`): the rule's labels first, then its id on one line.
+      h("div.rmeta", null, h("span.rlabels", { hidden: true }), h("span.mono.rid", { title: item.id }, item.id))));
 }
 
 function updateRuleRow(row, item) {
+  // Every listed rule has a violation in range, so it has a last sighting; since install it is the newest one.
+  // It is in the hover on the rule's name, and under the count's own sentence.
+  const lastSeen = activityAllOf(item.id).lastSeenAt, last = lastSeen === null ? null : `Last seen ${whenLabel(lastSeen)}`;
   const title = row.querySelector("button.t");
   setText(title, item.title);
-  setAttr(title, "title", item.title);
+  setAttr(title, "title", last);
   setClass(row, "off", !isRunning(item.stored));
   setText(row.querySelector(".count b"), fmt(item.fires));
-  setAttr(row.querySelector(".count"), "title", loggedTip(item.stored, item.fires));
+  const tip = loggedTip(item.stored, item.fires);
+  setAttr(row.querySelector(".count"), "title", last === null ? tip : `${tip}\n${last}`);
+  rowLabels(row.querySelector(".rlabels"), item.stored);
   updateEnforcementTag(row.querySelector(".enftag"), item.stored);
   const sw = row.querySelector(".sw");
   setAttr(sw, "aria-checked", String(item.stored.enabled));
   setAttr(sw, "aria-label", `Toggle ${item.title}`);
-  // Every listed rule logged a violation in range, so it has a last sighting; since install it is the newest one.
-  const last = activityAllOf(item.id).lastSeenAt;
-  const lastEl = row.querySelector(".last");
-  setText(lastEl, last === null ? "" : `last logged ${whenLabel(last)}`);
-  lastEl.hidden = last === null;
 }
 
 /* ---------- Recent sessions ---------- */
@@ -319,7 +335,7 @@ function updateSessionRow(row, s) {
   const shared = s.sharedViolations ?? 0;
   setText(cell.querySelector(".sh"), shared === 0 ? "" : `${fmt(shared)} shared`);
   const ofShared = shared === 0 ? "" : `. ${fmt(shared)} ${plural(shared, "is", "are")} shared. ${SHARED_COUNT_TITLE}`;
-  setAttr(cell, "title", `${fmt(s.violationCount)} ${plural(s.violationCount, "violation")} logged${ofShared}`);
+  setAttr(cell, "title", `${fmt(s.violationCount)} ${plural(s.violationCount, "violation")}${ofShared}`);
 }
 
 /* ---------- empty blocks ---------- */
@@ -330,7 +346,6 @@ const rulesOffCard = () => h("div.list", null, h("div.empty", null,
   h("p.acts", null, h("button.btn.sm.solid", { "data-act": "nav", "data-i": rulesOnHash(ruleSources()) }, "Turn rules on"))));
 
 function emptyBlock(body) {
-  const label = rangeLabel();
   if (body === "no-rules") {
     return h("div.list", null, h("div.empty", null,
       h("h3", null, "No rules added yet."),
@@ -345,20 +360,23 @@ function emptyBlock(body) {
     if (on > 0) {
       return h("div.list", null, h("div.empty", null,
         h("h3", null, "No sessions yet."),
-        h("p", null, "The rules that log the most violations, and your recent sessions, show here.")));
+        h("p", null, "The rules with the most violations and your recent sessions show here.")));
     }
     return rulesOffCard();
   }
   if (!rulesArray().some(isRunning)) return rulesOffCard();
-  const withViolations = data.activitySessions?.withViolations ?? 0, active = activeInRange();
-  // Violations from rules taken out of the repository: the sessions tile counts them, and the list of rules can't.
-  const title = withViolations > 0 ? `No current rule logged violations ${label}.` : `No violations logged ${label}.`;
-  const line = withViolations > 0 ? null
-    : active > 0 ? `Rerail logged none in ${fmt(active)} ${plural(active, "session")} ${label}.` : `No sessions ${label}.`;
   return h("div.list", null, h("div.empty", null,
-    h("h3", null, title),
-    line === null ? null : h("p", null, line),
+    ...noCurrentViolations(),
     ui.range === ALL_TIME ? null : h("p.acts", null, h("button.btn.sm", { "data-act": "range", "data-i": ALL_TIME }, "Show since install"))));
+}
+
+function noCurrentViolations() {
+  const label = rangeLabel();
+  // The sessions tile includes violations of removed rules, but the list has only current rules.
+  if ((data.activitySessions?.withViolations ?? 0) > 0) return [h("h3", null, `No current rule has violations ${label}.`)];
+  const sessions = activeInRange();
+  const note = sessions > 0 ? `Rerail saw none in ${fmt(sessions)} ${plural(sessions, "session")} ${label}.` : `No sessions ${label}.`;
+  return [h("h3", null, `No violations ${label}.`), h("p", null, note)];
 }
 
 /* ---------- the view ---------- */
@@ -377,7 +395,7 @@ function build() {
   const topList = h("div.list");
   const topNote = h("p");
   const top = h("section.ovtop", null,
-    h("div.ghead", null, h("h2", null, "Most violations logged"), topNote,
+    h("div.ghead", null, h("h2", null, "Most violations"), topNote,
       h("div.act", null, h("button.btn.sm.ghost.link", { "data-act": "nav", "data-i": "history" }, "View all"))),
     colhead(), topList);
   const recentNote = h("p");
@@ -396,7 +414,7 @@ function build() {
 
 function renderTop(top) {
   const removed = removedRulesNote(removedRuleTally(data.activity, id => data.rules.has(id)));
-  setText(page.topNote, `Rules ranked by violations logged, ${rangeLabel()}.${removed === "" ? "" : ` ${removed}`}`);
+  setText(page.topNote, `Rules ranked by violations, ${rangeLabel()}.${removed === "" ? "" : ` ${removed}`}`);
   syncChildren(page.topList, top, item => item.id, ruleRow, updateRuleRow);
 }
 
@@ -435,10 +453,7 @@ export function render(root) {
   renderBody({ ruleCount, sessionsEver }, sources, repo);
 }
 
-/**
- * Below the tiles: the most violations logged and the most recently active sessions, or the empty block that says what
- * to do next. A range without violations still lists the sessions active in it, under the block that says so.
- */
+/** A range without violations still lists the sessions active in it, below the empty-state message. */
 function renderBody({ ruleCount, sessionsEver }, sources, repo) {
   const top = topRules(rulesArray().map(stored => ({ id: stored.rule.id, title: titleOf(stored), fires: fires(stored.rule.id), stored })));
   const body = data.loaded ? overviewBody({ ruleCount, sessionsEver, topCount: top.length }) : "loading";

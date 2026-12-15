@@ -1,4 +1,5 @@
 .policy "eslint-no-div-regex" revision 5
+.engine "0.3.0"
 .description "Avoid starting a regular expression literal with an equals sign; it reads like the division-assignment operator."
 .language typescript
 .mode steer

@@ -253,6 +253,7 @@ jobs:
         uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
           toolchain: ${{ steps.rust-toolchain.outputs.channel }}
+          components: rustfmt, clippy
 
       - if: steps.engine.outputs.hit != 'true'
         uses: ./.github/actions/cargo-target
@@ -309,8 +310,8 @@ jobs:
       fail-fast: false
       matrix:
         pack: ${{ fromJSON(needs.plan.outputs.packs) }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    runs-on: ubuntu-24.04-8-cores
+    timeout-minutes: 90
     permissions:
       contents: read
     steps:

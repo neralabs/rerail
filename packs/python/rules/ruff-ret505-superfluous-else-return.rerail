@@ -1,4 +1,5 @@
 .policy "ruff-ret505-superfluous-else-return" revision 2
+.engine "0.3.0"
 .description "Remove the else or elif after an if branch that returns, and dedent its code; the branch already leaves the function."
 .language python
 .mode steer
@@ -15,6 +16,6 @@
 //       y()
 #include "python/flow-return.rerail"
 
-.violation RET505(at: span, w: symbol) code "RET505" "Unnecessary `{w}` after `return` statement"
+.violation RET505(at: node, w: symbol) code "RET505" "Unnecessary `{w}` after `return` statement"
     suppress ruff "RET505"
 RET505(kw, w) :- else_after_jump(kw, w, "return").

@@ -1,3 +1,4 @@
+.engine "0.3.0"
 // lib/fastapi_events: FastAPI and Starlette startup/shutdown handler registrations, as the two fastapi-practice
 // event rules read them (on-event-handler: a handler that never runs; lifecycle-event-handler: every other one).
 //
@@ -65,49 +66,53 @@ oe_foreign(o) :- oe_reg(_, o, _), kind(o, "identifier"), text(o, x), look(o, x, 
     text(nm, x), !unset(a), !fa_router_param(p, _).
 .decl oe_foreign_call(v: node)
 oe_foreign_call(v) :- kind(v, "call"), field(v, "function", f), sym_of(f, q), !fa_ctor(v, _), !fa_defq(f, q, "def").
-.decl oe_var_foreign(q: symbol)
-oe_var_foreign(q) :- fa_module_var(q, v), oe_foreign_call(v).
+.decl oe_var_foreign_at(d: doc, q: symbol) staged
+oe_var_foreign_at(d, q) :- fa_module_var(q, v), oe_foreign_call(v), docof(v, d).
+.decl oe_var_foreign(q: symbol) no_inline cross_file staged
+oe_var_foreign(q) :- oe_var_foreign_at(_, q).
 
 // ---- by symbol ---------------------------------------------------------------------------------------------------
-// oe_recv_at(p, t, key, need): registration (p, t), outside test code, has receiver key (oe_recv).
-.decl oe_recv_at(p: symbol, t: symbol, key: symbol, need: symbol)
-oe_recv_at(p, t, k, need) :- oe_site_here(c, _), oe_reg(c, o, _), oe_recv(o, k, need), oe_at(c, p, t).
-// oe_lit_at(p, t, form, q): registration (p, t), outside test code, names a literal event, calls no method of the
+// oe_recv_at(d, p, t, key, need): registration (p, t), outside test code, has receiver key (oe_recv).
+.decl oe_recv_at(d: doc, p: symbol, t: symbol, key: symbol, need: symbol) staged
+oe_recv_at(d, p, t, k, need) :- oe_site_here(c, _), oe_reg(c, o, _), oe_recv(o, k, need), oe_at(c, p, t), docof(c, d).
+// oe_lit_at(d, p, t, form, q): registration (p, t), outside test code, names a literal event, calls no method of the
 // run's and has no receiver foreign in its file; q is the receiver's symbol when it imports one, else "".
-.decl oe_lit_at(p: symbol, t: symbol, form: symbol, q: symbol)
-oe_lit_at(p, t, m, q) :- oe_site_here(c, m), oe_reg(c, o, _), oe_literal(c), !oe_own(c), !oe_foreign(o), fa_ext(o, q),
-    oe_at(c, p, t).
-oe_lit_at(p, t, m, "") :- oe_site_here(c, m), oe_reg(c, o, _), oe_literal(c), !oe_own(c), !oe_foreign(o),
-    !fa_ext(o, _), oe_at(c, p, t).
-.decl oe_reg_at(p: symbol, t: symbol, form: symbol)
-oe_reg_at(p, t, m) :- oe_site_here(c, m), oe_at(c, p, t).
+.decl oe_lit_at(d: doc, p: symbol, t: symbol, form: symbol, q: symbol) staged
+oe_lit_at(d, p, t, m, q) :- oe_site_here(c, m), oe_reg(c, o, _), oe_literal(c), !oe_own(c), !oe_foreign(o), fa_ext(o, q),
+    oe_at(c, p, t), docof(c, d).
+oe_lit_at(d, p, t, m, "") :- oe_site_here(c, m), oe_reg(c, o, _), oe_literal(c), !oe_own(c), !oe_foreign(o),
+    !fa_ext(o, _), oe_at(c, p, t), docof(c, d).
+.decl oe_reg_at(d: doc, p: symbol, t: symbol, form: symbol) staged
+oe_reg_at(d, p, t, m) :- oe_site_here(c, m), oe_at(c, p, t), docof(c, d).
 // oe_app_recv(p, t): registration (p, t)'s receiver is an app or router.
-.decl oe_app_recv(p: symbol, t: symbol)
-oe_app_recv(p, t) :- oe_recv_at(p, t, k, "any"), fa_router_key(k, _).
-oe_app_recv(p, t) :- oe_recv_at(p, t, k, "app"), fa_router_key(k, "app").
-.decl oe_site_at(p: symbol, t: symbol, form: symbol)
-oe_site_at(p, t, m) :- oe_reg_at(p, t, m), oe_app_recv(p, t).
-oe_site_at(p, t, m) :- oe_lit_at(p, t, m, q), !oe_app_recv(p, t), !oe_var_foreign(q).
+.decl oe_app_recv(p: symbol, t: symbol) cross_file staged
+oe_app_recv(p, t) :- oe_recv_at(_, p, t, k, "any"), fa_router_key(k, _).
+oe_app_recv(p, t) :- oe_recv_at(_, p, t, k, "app"), fa_router_key(k, "app").
+.decl oe_site_at(p: symbol, t: symbol, form: symbol) cross_file staged
+oe_site_at(p, t, m) :- oe_reg_at(_, p, t, m), oe_app_recv(p, t).
+oe_site_at(p, t, m) :- oe_lit_at(_, p, t, m, q), !oe_app_recv(p, t), !oe_var_foreign(q).
 
 // ---- the app's lifespan ------------------------------------------------------------------------------------------
 // oe_lifespan_app(r): constructor r builds an app (not a router) with a lifespan. oe_lifespan_key(key): by its key.
 .decl oe_lifespan_app(r: node)
 oe_lifespan_app(r) :- fa_ctor(r, "app"), fa_router_kw(r, "lifespan", v), !kind(v, "none").
-.decl oe_lifespan_key(key: symbol)
-oe_lifespan_key(k) :- oe_lifespan_app(r), fa_rkey(r, k).
-// oe_param_site(c, f, x): registration c's receiver is parameter x of def f. oe_param_at(p, t, fq, x): by symbols.
+.decl oe_lifespan_key_at(d: doc, key: symbol) staged
+oe_lifespan_key_at(d, k) :- oe_lifespan_app(r), fa_rkey(r, k), docof(r, d).
+.decl oe_lifespan_key(key: symbol) no_inline cross_file staged
+oe_lifespan_key(k) :- oe_lifespan_key_at(_, k).
+// oe_param_site(c, f, x): registration c's receiver is parameter x of def f. oe_param_at(d, p, t, fq, x): by symbols.
 .decl oe_param_site(c: node, f: node, x: symbol)
 oe_param_site(c, f, x) :- oe_site_here(c, _), oe_reg(c, o, _), kind(o, "identifier"), text(o, x), look(o, x, f),
     kind(f, "function_definition"), param_named(f, x, _).
-.decl oe_param_at(p: symbol, t: symbol, fq: symbol, x: symbol)
-oe_param_at(p, t, fq, x) :- oe_param_site(c, f, x), pt_def(f, fq), oe_at(c, p, t).
-// oe_pos_param(hq, j, x): the j-th positional argument of a call of def hq (one with a registration on a parameter)
+.decl oe_param_at(d: doc, p: symbol, t: symbol, fq: symbol, x: symbol) staged
+oe_param_at(d, p, t, fq, x) :- oe_param_site(c, f, x), pt_def(f, fq), oe_at(c, p, t), docof(c, d).
+// oe_pos_param(d, hq, j, x): the j-th positional argument of a call of def hq (one with a registration on a parameter)
 // fills its parameter x: past a method's self or cls. Stated in h's file.
-.decl oe_pos_param(hq: symbol, j: number, x: symbol)
-oe_pos_param(hq, j, x) :- oe_param_site(_, h, _), oe_offset(h, n), sig_param(h, _, nm, i, kd, _, _),
-    (kd = "pos" ; kd = "posonly"), text(nm, x), j = i - n, j >= 0, pt_def(h, hq).
-.decl oe_kw_param(hq: symbol, x: symbol)
-oe_kw_param(hq, x) :- oe_param_site(_, h, _), param_named(h, x, _), pt_def(h, hq).
+.decl oe_pos_param(d: doc, hq: symbol, j: number, x: symbol) staged
+oe_pos_param(d, hq, j, x) :- oe_param_site(_, h, _), oe_offset(h, n), sig_param(h, _, nm, i, kd, _, _),
+    (kd = "pos" ; kd = "posonly"), text(nm, x), j = i - n, j >= 0, pt_def(h, hq), docof(h, d).
+.decl oe_kw_param(d: doc, hq: symbol, x: symbol) staged
+oe_kw_param(d, hq, x) :- oe_param_site(_, h, _), param_named(h, x, _), pt_def(h, hq), docof(h, d).
 // oe_offset(h, n): a call's first positional argument fills h's parameter n: 1 for a method's self or cls.
 .decl oe_offset(h: node, n: number)
 oe_offset(h, 1) :- oe_param_site(_, h, _), nearest(h, k, scope), kind(k, "class_definition"), !oe_static(h).
@@ -116,21 +121,21 @@ oe_offset(h, 0) :- oe_param_site(_, h, _), nearest(h, k, scope), !kind(k, "class
 .decl oe_static(h: node)
 oe_static(h) :- decorator(h, e), unparen(e, m), sym_of(m, "staticmethod").
 oe_static(h) :- decorator(h, e), unparen(e, m), kind(m, "identifier"), text(m, "staticmethod").
-// oe_passes(hq, j, x, key): a call whose target is hq passes an argument standing for app or router key (fa_rref),
+// oe_passes(d, hq, j, x, key): a call whose target is hq passes an argument standing for app or router key (fa_rref),
 // positionally (j its place, x "") or by keyword x (j -1). Stated in the call's file.
-.decl oe_passes(hq: symbol, j: number, x: symbol, key: symbol)
-oe_passes(hq, j, "", k) :- kind(c, "call"), call_target(c, hq), call_arg(c, j, "", a0), j >= 0, unparen(a0, a),
-    fa_rref(a, k).
-oe_passes(hq, -1, x, k) :- kind(c, "call"), call_target(c, hq), call_arg(c, -1, x, a0), x != "", unparen(a0, a),
-    fa_rref(a, k).
+.decl oe_passes(d: doc, hq: symbol, j: number, x: symbol, key: symbol) staged
+oe_passes(d, hq, j, "", k) :- kind(c, "call"), call_target(c, hq), call_arg(c, j, "", a0), j >= 0, unparen(a0, a),
+    fa_rref(a, k), docof(c, d).
+oe_passes(d, hq, -1, x, k) :- kind(c, "call"), call_target(c, hq), call_arg(c, -1, x, a0), x != "", unparen(a0, a),
+    fa_rref(a, k), docof(c, d).
 // oe_dead_param(hq, x): some call of def hq passes an app built with `lifespan=` to its parameter x.
-.decl oe_dead_param(hq: symbol, x: symbol)
-oe_dead_param(hq, x) :- oe_passes(hq, j, "", k), oe_lifespan_key(k), oe_pos_param(hq, j, x).
-oe_dead_param(hq, x) :- oe_passes(hq, -1, x, k), oe_lifespan_key(k), oe_kw_param(hq, x).
+.decl oe_dead_param(hq: symbol, x: symbol) cross_file staged
+oe_dead_param(hq, x) :- oe_passes(_, hq, j, "", k), oe_lifespan_key(k), oe_pos_param(_, hq, j, x).
+oe_dead_param(hq, x) :- oe_passes(_, hq, -1, x, k), oe_lifespan_key(k), oe_kw_param(_, hq, x).
 // oe_dead_at(p, t): registration (p, t) is on an app built with `lifespan=`.
-.decl oe_dead_at(p: symbol, t: symbol)
-oe_dead_at(p, t) :- oe_recv_at(p, t, k, _), oe_lifespan_key(k).
-oe_dead_at(p, t) :- oe_param_at(p, t, fq, x), oe_dead_param(fq, x).
+.decl oe_dead_at(p: symbol, t: symbol) cross_file staged
+oe_dead_at(p, t) :- oe_recv_at(_, p, t, k, _), oe_lifespan_key(k).
+oe_dead_at(p, t) :- oe_param_at(_, p, t, fq, x), oe_dead_param(fq, x).
 
 // ---- constructor keywords ----------------------------------------------------------------------------------------
 // oe_kw(r, k, v): constructor r passes `on_startup=v` or `on_shutdown=v`, v neither None nor an empty list.

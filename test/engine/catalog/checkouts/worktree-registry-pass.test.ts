@@ -56,7 +56,7 @@ function startedClone(count: number) {
 
 /** A session's router in the clone's main checkout, open, as the runtime gives one to each session. */
 async function sessionRouter(clone: { readonly main: string; readonly catalogs: CheckoutCatalogs }): Promise<CheckoutCodeRuleRouter> {
-  const owners = new CheckoutOwners(() => clone.catalogs.recordedCheckoutsVersion());
+  const owners = new CheckoutOwners(clone.catalogs.database);
   const router = new CheckoutCodeRuleRouter({
     sessionRoot: clone.main, startingCheckout: startingCheckout(owners, clone.main).checkoutRoot, owners, catalogs: clone.catalogs,
     steerDelivery: { requestSteer: async () => undefined },

@@ -48,6 +48,8 @@ the packs.
   refused. So is a pack with a pipe or device among those files, a file over 1 MiB, or more than 5,000 files and
   folders in its folder of rules; each file is read without blocking and without following a link, and why the pack
   is refused names the file without quoting it.
+  The dashboard calls a folder without `pack.json` a custom pack and lists it under Custom, beside Custom rules,
+  with no Remove pack, since this file lists it.
 - **`folders`** (optional, on either kind): the folders the pack judges, each relative to the repository's root, as
   set-up's folder attachments are (the TypeScript pack on `web` only). Each follows the rules of `path`: inside the
   repository, no `..`, no absolute path, no symbolic link on the way, and a folder of the scanned tree. Left out, the

@@ -133,11 +133,12 @@ export const RANGES = [[0, "Today"], [7, "7 days"], [30, "30 days"], [ALL_TIME, 
 export const ui = {
   /** Set by `setScope` before the first poll; `null` lists repositories. */
   scope: null,
-  /** The open view (`routes.js`), and the pack the `pack` view shows. */
+  /** The open view (`routes.js`), the pack the `pack` view shows, and the language the `language` view shows. */
   view: "overview",
   pack: null,
+  language: null,
   range: 7,
-  filter: "all",
+  /** The word typed in a rule list's search box, lower case; the list's filters are `criteria` (models/rule-search.js). */
   query: "",
   sort: "violations",
   /** The sheet: `{ kind: "rule", id }`, `{ kind: "pack", id }`, or null. */
@@ -148,7 +149,7 @@ export const ui = {
   askIntent: "ask",
   /** History: the rule chosen (a `?rule=` link or a click); null shows the top-ranked one. */
   actRule: null,
-  /** History by rule's chip ("all", "logged" read Log only, "steered", "declined"): what it counts (`?outcome=`). */
+  /** History by rule's chip ("all", "logged" read Log, "steered", "declined"): what it counts (`?outcome=`). */
   histOutcome: "all",
   /** History: "unattributed" lists only the shown rule's violations no agent claimed (`?attribution=`); null lists them all. */
   histAttribution: null,
@@ -198,9 +199,6 @@ export function sinceFor(range = ui.range) {
 
 const RANGE_LABEL = { 0: "today", 7: "in the last 7 days", 30: "in the last 30 days" };
 export const rangeLabel = () => RANGE_LABEL[ui.range] ?? "since install";
-/** The range on its own, as a count's caption reads it: "last 7 days" under "6 logged". */
-const RANGE_CAPTION = { 0: "today", 7: "last 7 days", 30: "last 30 days" };
-export const rangeCaption = () => RANGE_CAPTION[ui.range] ?? "since install";
 
 const NONE = { measured: true, violations: 0, sessions: 0, lastSeenAt: null, audits: 0, loggedViolations: 0, declinedViolations: 0, declinedLoggedViolations: 0, unattributedViolations: 0, rerails: 0 };
 export const activityOf = id => data.activity[id] ?? NONE;
@@ -301,7 +299,7 @@ const haystacks = new WeakMap();
 const dimensionWords = d => (d === undefined ? [] : [riskLabel(d.risk), d.risk, d.severity, d.layer, d.hazard ?? ""]);
 
 /** Text the search box runs over: title, id, description, scope, pack, group, and the dimensions the pack gives. */
-function searchText(stored) {
+export function searchText(stored) {
   let hay = haystacks.get(stored);
   if (hay === undefined) {
     const entry = packRuleOf(stored.rule.id);
@@ -311,31 +309,6 @@ function searchText(stored) {
   }
   return hay;
 }
-
-/** What each Filter choice keeps (`PAGE_FILTERS`); "all", and any value not here, keeps every rule. */
-const FILTER_KEEPS = {
-  __proto__: null,
-  on: stored => isRunning(stored),
-  off: stored => !isRunning(stored),
-  steer: stored => isRunning(stored) && !isLog(stored),
-  log: stored => isRunning(stored) && isLog(stored),
-  fired: stored => fires(stored.rule.id) !== 0,
-};
-/** A Filter choice for one risk (`pageRiskFilters`): `risk:<risk>` keeps the rules its pack gives that risk. */
-export const RISK_FILTER = "risk:";
-/** The Filter's choices for where a custom rule lives (`pageWhereFilters`): the checkout's own rules, or the ones on this computer. */
-export const WHERE_FILTER = "where:";
-export const WHERE_REPO = `${WHERE_FILTER}repo`;
-export const WHERE_COMPUTER = `${WHERE_FILTER}computer`;
-
-export function matches(stored) {
-  const kept = ui.filter.startsWith(RISK_FILTER)
-    ? dimensionsOf(stored)?.risk === ui.filter.slice(RISK_FILTER.length)
-    : ui.filter.startsWith(WHERE_FILTER) ? (ui.filter === WHERE_REPO) === isRepoRule(stored)
-    : FILTER_KEEPS[ui.filter]?.(stored) ?? true;
-  return kept && (!ui.query || searchText(stored).includes(ui.query));
-}
-export const filtering = () => ui.filter !== "all" || ui.query !== "";
 
 /**
  * The rule list's sections, in order: Custom rules (the checkout's own and the ones kept on this computer), one per

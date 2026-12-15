@@ -1,4 +1,5 @@
 .policy "n-no-extraneous-require" revision 2
+.engine "0.3.0"
 .description "Require only packages package.json lists in its dependency fields (or the workspace root's package.json does); an unlisted package loads only while something else happens to install it."
 .language typescript
 .mode steer

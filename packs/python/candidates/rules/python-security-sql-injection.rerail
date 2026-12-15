@@ -62,10 +62,14 @@ SqlFragment(c, what, p, l) :- sqli_fragment(c, v), pt_tm(v, vt), !sqli_xbuilt(vt
     sec_src_info(k, what, p, l).
 sec_fhit("frag", v, o) :- sqli_fragment(c, v), sqli_whole(v, o), docof(c, d), !sec_test_doc(d).
 // sqli_xbuilt(v): fragment v, by its term, holds a string built from client data.
-.decl sqli_xbuilt(v: symbol) cross_file
-sqli_xbuilt(vt) :- sqli_fragment(_, v), sqli_built(v, o), (prefix("S|", o) ; sec_xres(o, _)), pt_tm(v, vt).
+.decl sqli_built_frag_at(d: doc, v: symbol, o: symbol) staged
+sqli_built_frag_at(d, vt, o) :- sqli_fragment(_, v), sqli_built(v, o), pt_tm(v, vt), docof(v, d).
+.decl sqli_xbuilt(v: symbol) cross_file staged
+sqli_xbuilt(vt) :- sqli_built_frag_at(_, vt, o), (prefix("S|", o) ; sec_xres(o, _)).
 // The functions that hold a query call are this rule's sinks: a validator-named helper that runs one is no check.
-sec_sink_fn(gq) :- sqli_sql_arg(c, _), nearest(c, g, fdef), pt_def(g, gq).
+.decl sqli_sink_fn_at(d: doc, g: symbol) staged
+sqli_sink_fn_at(d, gq) :- sqli_sql_arg(c, _), nearest(c, g, fdef), pt_def(g, gq), docof(c, d).
+sec_sink_fn(gq) :- sqli_sink_fn_at(_, gq).
 sec_flavor("sqb").
 
 // ---- sinks: the SQL-text argument of a query call ---------------------------------------------------------------
@@ -164,7 +168,7 @@ sqli_frag_method("columns"). sqli_frag_method("returning"). sqli_frag_method("di
 .decl sqli_whole(v: node, o: symbol)
 sqli_whole(v, o) :- sqli_whole_in(v), sec_tainted(v, o), !sec_echk_any("sqw", v).
 sqli_whole(v, g) :- sqli_whole_in(v), sec_tainted(v, _), sec_egate("sqw", "t", v, g).
-sec_gin(g, o) :- sqli_whole_in(v), sec_tainted(v, o), sec_egate("sqw", "t", v, g).
+sec_gin(d, g, o) :- sqli_whole_in(v), sec_tainted(v, o), sec_egate("sqw", "t", v, g), docof(v, d).
 .decl sqli_whole_in(v: node)
 sqli_whole_in(v) :- sqli_fragment(_, v), !sqli_safe_piece(v), !sec_checked_expr(v).
 sec_echk_c("sqw", v, t) :- sqli_fragment(_, v), (sqli_piece_c(v, t) ; sec_checked_expr_c(v, t)).
@@ -181,7 +185,7 @@ sqli_piece_c(a, t) :- unparen(a, i), kind(i, "identifier"), text(i, x), nearest(
 .decl sqli_piece(a: node, o: symbol)
 sqli_piece(a, o) :- sqli_piece_at(a), sqli_carries(a, o), !sec_echk_any("sqp", a).
 sqli_piece(a, g) :- sqli_piece_at(a), sqli_carries(a, _), sec_egate("sqp", "sqb", a, g).
-sec_gin(g, o) :- sqli_piece_at(a), sqli_carries(a, o), sec_egate("sqp", "sqb", a, g).
+sec_gin(d, g, o) :- sqli_piece_at(a), sqli_carries(a, o), sec_egate("sqp", "sqb", a, g), docof(a, d).
 // sqli_piece_at(a): a, a spliced value or an item of a spliced container, is no checked piece; sqli_piece_of(a, p):
 // it stands for spliced value p.
 .decl sqli_piece_at(a: node)

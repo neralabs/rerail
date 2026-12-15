@@ -1,6 +1,6 @@
 {
   "name": "@neralabs/rerail-pack-python",
-  "version": "0.2.3",
+  "version": "0.3.0",
   "description": "Rerail rule pack: Ruff and Bandit rules ported to Rerail code rules, and Rerail's own Python practice and security rules.",
   "keywords": [
     "rerail",
@@ -27,7 +27,7 @@
     "README.md"
   ],
   "peerDependencies": {
-    "@neralabs/rerail": ">=0.2.3-0"
+    "@neralabs/rerail": ">=0.3.0-0"
   },
   "peerDependenciesMeta": {
     "@neralabs/rerail": {
@@ -35,7 +35,7 @@
     }
   },
   "rerail": {
-    "core": "0.2.3"
+    "core": "0.3.0"
   },
   "publishConfig": {
     "access": "public"

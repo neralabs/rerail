@@ -1,4 +1,5 @@
 .policy "bandit-b413-import-pycrypto" revision 2
+.engine "0.3.0"
 .description "Avoid importing the pyCrypto package; it is unmaintained and has known vulnerabilities, so use the cryptography package instead."
 .language python
 .mode steer

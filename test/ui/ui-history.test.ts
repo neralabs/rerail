@@ -61,7 +61,7 @@ describe("History's rule list", () => {
     expect(rankedRules().map(r => r.id)).toEqual(["a", "b"]);
   });
 
-  it("counts each violation in one outcome: a declined one under Declined, never under Steered or Log only", () => {
+  it("counts each violation in one outcome: a declined one under Declined, never under Steered or Log", () => {
     data.rules = new Map([["a", storedRule("a", "Alpha")], ["b", storedRule("b", "Beta")], ["c", storedRule("c", "Gamma")]]);
     data.activity = { a: fired(6, { loggedViolations: 1, declinedViolations: 2 }), b: fired(3, { declinedViolations: 3 }), c: fired(2) };
 
@@ -73,7 +73,7 @@ describe("History's rule list", () => {
     expect(rankedRules("all").map(r => [r.id, r.declined])).toEqual([["a", 2], ["b", 3], ["c", 0]]);
   });
 
-  it("decides each violation once: Declined, else Log only (logged and steered by no audit), else Steered", () => {
+  it("decides each violation once: Declined, else Log (logged and steered by no audit), else Steered", () => {
     data.activity = { a: fired(5, { loggedViolations: 2, declinedViolations: 2 }), old: { ...fired(2), declinedViolations: undefined } };
 
     expect(outcomesOf("a")).toEqual({ all: 5, logged: 2, steered: 1, unsent: 0, declined: 2 });
@@ -224,8 +224,8 @@ describe("what History says with no rule to list", () => {
 describe("a History row's violation", () => {
   const steer = (delivered: boolean, ...declinedReasons: string[]) => ({ delivered, declinedReasons });
 
-  it("says how many checks found it, and nothing for one", () => {
-    expect([foundLabel(1), foundLabel(undefined), foundLabel(3), foundLabel(1_200)]).toEqual(["", "", "found 3 times", "found 1,200 times"]);
+  it("says how many checks saw it, and nothing for one", () => {
+    expect([foundLabel(1), foundLabel(undefined), foundLabel(3), foundLabel(1_200)]).toEqual(["", "", "seen 3 times", "seen 1,200 times"]);
   });
 
   it("reads each steer Declined when a note answered it, else Steered when it reached the agent, else Not sent", () => {

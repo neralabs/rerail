@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { auditSettings, audits, codeRuleSchema, NativeCodeRuleEnforcer, openRerailDatabase, recordCheckout, SqliteAuditControlStore } from "../../src/engine/index.js";
 import { RerailRuntime, type RerailRuntimeOptions } from "../../src/runtime/runtime.js";
-import { SqliteSessionStore } from "../../src/runtime/session-store.js";
+import { openRuntimeDatabase, SqliteSessionStore } from "../../src/runtime/session-store.js";
 import { temporaryDirectories, testEmbedder } from "../support/hook-events.js";
 import { testCodeRuleCatalog } from "../support/repository-rules.js";
 
@@ -125,6 +125,30 @@ function refuseClaimWrites(databasePath: string): () => void {
 }
 
 describe("The runtime's audit control polling", () => {
+  it("applies the mode saved on the runtime's shared connection at the next poll", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const applied = vi.fn<NativeCodeRuleEnforcer["updateSettings"]>();
+    const { runtime, databasePath, root } = await idleRuntime(["a"], { createAuditor: options => {
+      const evaluator = new NativeCodeRuleEnforcer(catalog(), options);
+      evaluator.updateSettings = applied.mockImplementation(evaluator.updateSettings.bind(evaluator));
+      return evaluator;
+    } });
+    const loan = openRuntimeDatabase(databasePath);
+    const writer = new SqliteAuditControlStore(databasePath, loan.database, "borrowed");
+    try {
+      // Let the runtime read the initial settings before the same connection writes again.
+      vi.advanceTimersByTime(250);
+      applied.mockClear();
+      writer.updateWorkspaceSettings(root, { mode: "log" });
+      vi.advanceTimersByTime(250);
+      expect(applied.mock.lastCall?.[0].mode).toBe("log");
+    } finally {
+      writer.close();
+      loan.close();
+      await runtime.dispose();
+    }
+  });
+
   // The daemon holds every open session of the machine; reading each one's settings and queue four times a second
   // kept an idle daemon at about 1.5% of a core with three sessions open, and more with each session.
   it("reads no idle session's settings or audit requests until another connection commits", async () => {

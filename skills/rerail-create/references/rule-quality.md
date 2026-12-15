@@ -10,14 +10,14 @@ A draft goes to the read-back only when it passes all of these.
 
 | Gate | Pass | Otherwise |
 |---|---|---|
-| Valid | `rules test` reads the rule (a JSON draft: `valid: true`) | Fix what the error names. It gives the line, or a JSON draft's field path |
+| Valid | `rules test` reads the rule (a JSON draft: `valid: true`); a `.rerail` rule declares `.engine "0.3.0"` and uses nothing [Rules written before 0.3.0](code-rules.md#rules-written-before-030) lists as removed | Fix what the error names. It gives the line, or a JSON draft's field path. `valid: null` is not checked, not invalid: the engine is unavailable, a feature is off, or the compiler does not support a language or feature the draft uses yet, as `error` or `inactive` says; tell the person, and change nothing |
 | Description | `.description` is the rule in the person's words, plain text, as [Writing the description](code-rules.md#writing-the-description) says (a JSON rule's `title`) | Rewrite it. Without one, `rules test` reports a `refusal` and `rules add` refuses the rule |
 | Tests | Every test passes, each marked `exactly`; at least 2 places reported and 2 let through, one of them a near miss (a JSON draft: every case `ok`, none `notChecked`) | Fix the rule, or the fixture if it does not parse: a file that does not parse is withheld, and reads as let through |
 | Evidence | The code or command the person corrected is a place the rule reports | The rule does not catch what was asked for: rework it |
 | Across files | A rule that reads one file against another has a test holding both a file with its pair and one without | Without it, nothing but the repo pass shows the pairing works: add that test. A JSON `require_each` or `budget` clause cannot have one (its cases are single files), so read its repo pass in full |
 | Completed | The report has no `repository.notCompleted` | The run stopped past its deadline or memory budget, or failed, listed no match, and is never a pass: past a budget, make the rule cheaper ([Cost](#cost)), and test again |
 | Repo matches | You read every match in `repository.matches`, and each is a real violation | Narrow the rule, and add the false positive to a test it must let through |
-| Repo agreement | Matches in no more than about 25 files | Many matches mean the repo's convention says otherwise. Show the person 2 or 3, and ask whether the existing code is wrong. If not, narrow the rule or drop it. If it is but fixing is not the agent's job now, use Log. |
+| Repo agreement | Matches in no more than about 25 files, or the person is adopting this convention | Many matches mean the code mostly does the opposite. Unless the person said they are adopting the convention, show them 2 or 3 and ask once whether they are ([Write](../SKILL.md#write) step 4). If they are, the matches are code that has not changed yet: offer Log first, or a scope that leaves the existing code alone. If not, the repo's convention says otherwise: narrow the rule or drop it. |
 | Command rules | No repo pass runs; the cases carry the proof, so include the tools of every agent (`Edit`, `write`, `apply_patch`, `bash`) | — |
 | Zero matches | Fine when the person asked for it, a standard states it, or the evidence shows the agent breaking it: the repo already follows it | With none of those, the rule may be aimed at nothing: mark the Tested row `Not sure` |
 | Standard vs. safety | Following the steer is safe everywhere in the scope | A written standard can still be unsafe in part of its scope (a Node-only logger steered into browser components). Narrow the scope to where it is safe and say so in the read-back |
@@ -37,8 +37,10 @@ These are the five ways a steer makes code worse, each with a case found in Rera
 2. **It breaks the build or the runtime, because it depends on settings the rule cannot see.**
    - The promise form of `fs.watch` is an async iterator, not a drop-in replacement for the callback form.
    - A fix that is only valid under one compiler setting breaks under another.
+   - The fix needs a dependency the repo does not have yet. The message must say to add it where it is missing.
 3. **It fights the repo's own convention.** The rule is generic and the repo chose otherwise. The agent rewrites working code
-   into a style nobody here uses, and is steered again.
+   into a style nobody here uses, and is steered again. A convention the person is adopting is not this: the team has
+   chosen to change, and the matches are the code that has not changed yet.
 4. **The matcher is wrong.**
    - The regex is unbounded on the left.
    - The pattern matches in strings.
@@ -68,7 +70,8 @@ is fine, but the rule itself is harmful" is the usual finding.
 4. **Reword the message so it informs.** Replace a command with a statement plus a condition: "`@` hides errors. If this call can
    fail in normal operation, keep it." instead of "Remove the `@` operator."
 5. **Set it to Log.** Rerail only records it, for the person to review, and the agent is not told. This is right when the repo's existing code chose
-   otherwise, or when the matcher cannot be made safe.
+   otherwise, when the person is adopting a convention and wants to see where it fires first, or when the matcher cannot
+   be made safe.
 6. **Remove the rule.**
 
 Each step needs a fixture the rule now lets through that it reported before, and a raised revision (a copy of a rule

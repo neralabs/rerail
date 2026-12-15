@@ -23,7 +23,7 @@ export function check(repo) {
   const findings = [];
   const dirs = new Set();
   for (const path of repo.files) {
-    if (isDataPath(path) || isVendored(path)) continue;
+    if (isDataPath(path) || isVendored(path) || path.startsWith("native/crates/rules/")) continue;
     const segments = path.split("/");
     const index = segments.slice(0, -1).indexOf("rules");
     if (index < 0 || belongsInRules(repo, path)) continue;

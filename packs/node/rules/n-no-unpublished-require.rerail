@@ -1,4 +1,5 @@
 .policy "n-no-unpublished-require" revision 3
+.engine "0.3.0"
 .description "In a file npm publishes, do not require files npm leaves out of the package or packages listed only in devDependencies; the published package cannot load them."
 .language typescript
 .mode steer

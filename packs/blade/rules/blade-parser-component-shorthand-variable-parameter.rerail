@@ -1,4 +1,5 @@
 .policy "blade-parser-component-shorthand-variable-parameter" revision 3
+.engine "0.3.0"
 .description "Fix malformed shorthand variable attributes on Blade components: a $: prefix that should be :$, or a :$ shorthand that is also given a value."
 .language blade
 .mode steer

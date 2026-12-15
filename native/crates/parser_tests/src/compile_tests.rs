@@ -2,14 +2,17 @@
 //! (`tools/bitlex`): each named mask of the compiled block program equals the evaluator's mask on
 //! every input and every executor (`docs/parser-generators/13-tape-on-the-gpu.md` §7, step 2).
 
-use crate::block_tests::{Executors, executors, inputs, runs};
+use rerail_blocks::vector::Vector;
+use crate::block_tests::{Executors, inputs, runs};
 #[allow(unused_imports)]
 use rerail_compiler::*;
+use rerail_cpu_block::*;
+use rerail_cpu_stream::*;
 use rerail_compiler::program::Words as Program;
-use rerail_compiler::rir_asm as rir;
-use rerail_compiler::bitlex_masks as bitlex_compile;
-#[cfg(target_os = "macos")]
-use rerail_metal as metal_program_backend;
+use rerail_rir::rir_asm as rir;
+use rerail_bitlex::bitlex_masks as bitlex_compile;
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+use rerail_metal_programs as metal_program_backend;
 
 /// The masks the compiler handles so far: classes, logic, `prev`, `starts`, `after`, `span`,
 /// `toggle`, `after_odd_run` and `fill`.
@@ -53,7 +56,7 @@ fn evaluated(stmts: &[::bitlex::syntax::Stmt], bytes: &[u8], names: &[&str]) -> 
         .collect()
 }
 
-fn cut(mut words: Vec<u64>, n: usize) -> Vec<u64> {
+fn cut(mut words: Vector<u64>, n: usize) -> Vector<u64> {
     words.truncate(n.div_ceil(64));
     if !n.is_multiple_of(64)
         && let Some(last) = words.last_mut()
@@ -71,11 +74,13 @@ fn forward_masks_equal_the_evaluator_on_every_executor() {
     let compiled = bitlex_compile::compile(&stmts, &names, None).unwrap_or_else(|e| panic!("compiles: {e}"));
     let text = format!("program -\n  mode set=0 query=0\n{}  0000 STOP 0\n", compiled.rows);
     let p = rir::assemble(&text).unwrap_or_else(|e| panic!("{e}\n{text}"));
+    let ex = Executors::new(&p);
     let mut cases = inputs();
     cases.push(br#"{"a\"b": [1, -2.5e3, "x\\"], "c": true}"#.to_vec());
-    for bytes in cases {
+    let runs_of = ex.every_of(&cases);
+    for (bytes, runs) in cases.into_iter().zip(runs_of) {
         let want = evaluated(&stmts, &bytes, &names);
-        for (executor, got) in executors(&p, &bytes) {
+        for (executor, got) in runs {
             for (k, name) in names.iter().enumerate() {
                 assert_eq!(cut(got[k].clone(), bytes.len()), want[k], "{name}, {executor}, {} bytes\n{}", bytes.len(), compiled.rows);
             }
@@ -97,12 +102,14 @@ fn classes_pack_into_shared_products() {
     assert!(compiled.rows.contains("= eq 0x22"), "{}", compiled.rows);
 }
 
-/// What the compiler does not handle yet is refused by name, not guessed.
+/// What the compiler does not handle yet is refused by name, not guessed: `line_has`, which the
+/// evaluator has and the masks do not (`text`, the operation this test named first, is compiled
+/// since 0332's Kotlin step 2).
 #[test]
 fn unsupported_operations_are_refused() {
-    let stmts = ::bitlex::syntax::parse("class a = 'a'\nmask b = text(\"ab\") & a\n").expect("parses");
+    let stmts = ::bitlex::syntax::parse("class a = 'a'\nmask b = line_has(a, a) & a\n").expect("parses");
     let error = bitlex_compile::compile(&stmts, &["b"], None).expect_err("refused");
-    assert!(error.contains("text"), "{error}");
+    assert!(error.contains("line_has"), "{error}");
 }
 
 /// Errors and escapes are the fallback output: on every input and every executor its bits equal
@@ -127,10 +134,12 @@ fn errors_and_escapes_are_the_fallback_output() {
     let compiled = bitlex_compile::compile(&stmts, &names, None).unwrap_or_else(|e| panic!("compiles: {e}"));
     let text = format!("program -\n  mode set=0 query=0\n{}  0000 STOP 0\n", compiled.rows);
     let p = rir::assemble(&text).unwrap_or_else(|e| panic!("{e}\n{text}"));
+    let ex = Executors::new(&p);
     let mut cases = inputs();
     cases.extend([b"{\"a/b\": 1}".to_vec(), b"{\"a\": 1} // c".to_vec(), b"\"a\nb\"".to_vec(), b"/".to_vec()]);
     let (mut clean, mut falls) = (0, 0);
-    for bytes in cases {
+    let runs_of = ex.every_of(&cases);
+    for (bytes, runs) in cases.into_iter().zip(runs_of) {
         let tables = std::collections::HashMap::new();
         let out = ::bitlex::eval::Ev::run(&stmts, &bytes, &tables).expect("evaluates");
         let vars = |name: &str| match out.vars.get(name) {
@@ -143,7 +152,7 @@ fn errors_and_escapes_are_the_fallback_output() {
         // The program has no tokens, so the evaluator's "in no token" errors are not its own.
         let falls_back = out.errors.iter().any(|e| !e.contains("is in no token"));
         assert_eq!(want.iter().any(|&w| w != 0), falls_back, "{} bytes: {:?}", bytes.len(), out.errors);
-        for (executor, got) in executors(&p, &bytes) {
+        for (executor, got) in runs {
             // The fallback's outputs, one per delay, ORed: the OR of the masks.
             let mut any = vec![0u64; bytes.len().div_ceil(64)];
             for &k in &compiled.fallbacks {
@@ -183,21 +192,30 @@ fn every_total_is_one_flag_on_every_executor() {
     assert!(want.iter().any(|w| w[0] == 0) && want.iter().any(|w| w[0] == 1), "both kinds of file");
     let files: Vec<&[u8]> = cases.iter().map(Vec::as_slice).collect();
     let batch: Vec<block::BatchFile<'_>> = files.iter().map(|&bytes| block::BatchFile { bytes, program: 0 }).collect();
-    #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
     let mut runs: Vec<(String, Vec<block::BlockRun>)> = vec![("cpu interpreter".into(), block.run_files(&files)), ("cranelift".into(), cranelift.run_files(&files))];
-    #[cfg(target_os = "macos")]
-    {
-        use metal_program_backend::block_program::serial::{Segments, run_serial_split};
-        use metal_program_backend::block_program::{ClassStrategy, Executor, LaneWidth, run_split};
-        runs.push(("metal generated".into(), run_split(&[&native], &batch, LaneWidth::ALL[0], Executor::Generated(ClassStrategy::ALL[0]), 64).expect("runs").files));
-        runs.push(("metal forward carry".into(), run_serial_split(&[&native], &batch, Segments { blocks: 3, warm: 1 }).expect("runs").run.files));
-    }
-    let _ = &batch;
+    runs.extend(metal_batch_runs(&native, &batch));
     for (executor, got) in runs {
         for (k, run) in got.iter().enumerate() {
             assert_eq!(run.totals, want[k], "{executor}, file {k}: {:?}", String::from_utf8_lossy(&cases[k]));
         }
     }
+}
+
+/// The Metal executor's runs of a batch: the forward carry in segments of three blocks and of tier 1's 29. None
+/// without a device (`executors::no_device`).
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+fn metal_batch_runs(native: &block_native::BlockNative, batch: &[block::BatchFile<'_>]) -> Vec<(String, Vec<block::BlockRun>)> {
+    use metal_program_backend::block_program::serial::{Segments, run_serial_split};
+    if crate::executors::no_device() {
+        return Vec::new();
+    }
+    [3, 29].into_iter().map(|blocks| (format!("metal forward carry, segments of {blocks}"), run_serial_split(&[native], batch, Segments { blocks, warm: 1 }).expect("runs").run.files)).collect()
+}
+
+/// No Metal executors off the device layer's targets.
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+fn metal_batch_runs(_: &block_native::BlockNative, _: &[block::BatchFile<'_>]) -> Vec<(String, Vec<block::BlockRun>)> {
+    Vec::new()
 }
 
 /// Masks that read later bytes, by delays: `next`, `lasts`, the last byte, `next` of a value
@@ -231,16 +249,24 @@ fn later_masks_equal_the_evaluator_on_every_executor() {
     assert!(compiled.rows.contains("delay 5"), "the largest next is 5 bytes\n{}", compiled.rows);
     let text = format!("program -\n  mode set=0 query=0\n{}  0000 STOP 0\n", compiled.rows);
     let p = rir::assemble(&text).unwrap_or_else(|e| panic!("{e}\n{text}"));
+    let ex = Executors::new(&p);
     let mut cases = inputs();
     cases.extend([b"1e+5 2E-x 3e 4e9 \"\\\\\\\"\0".to_vec(), vec![0u8; 70], b"\"\"\"".to_vec()]);
-    for bytes in cases {
+    let runs_of = ex.every_of(&cases);
+    for (bytes, runs) in cases.into_iter().zip(runs_of) {
         let want = evaluated(&stmts, &bytes, &names);
-        for (executor, got) in executors(&p, &bytes) {
+        for (executor, got) in runs {
             for (k, name) in names.iter().enumerate() {
                 assert_eq!(cut(got[k].clone(), bytes.len()), want[k], "{name}, {executor}, {} bytes\n{}", bytes.len(), compiled.rows);
             }
         }
     }
+}
+
+/// A grammar of the IR's tests of its backward pass (decision 0416): its `fill` named `ahead`, a
+/// `back_fill` (`syntax::backward`), as no grammar may write one.
+fn backward(text: &str) -> Vec<::bitlex::syntax::Stmt> {
+    ::bitlex::syntax::backward(::bitlex::syntax::parse(text).expect("parses"), &["ahead"]).expect("a fill named `ahead`")
 }
 
 /// Numbers (`number`): planes of a place, carried back and forth, subtracted and compared, in a
@@ -249,14 +275,14 @@ const NUMBERS: &str = r#"
 lexer numbers
 class tick = '`'
 mask last  = tick & ~next(tick)
-number end = back_fill(last, ~tick, position)
-number rem = end - position
+number ahead = fill(last, ~tick, position)
+number rem = ahead - position
 mask long  = tick & at_least(rem, 3)
 number n   = fill(long, long, rem)
 mask close = tick & at_least(rem, n) & ~long
 mask over  = above(n, rem)
 mask far   = at_least(position, 1000) & ~at_least(position, 66000)
-mask odd   = above(end, 65537)
+mask odd   = above(ahead, 65537)
 rounds until settled {
   carry h  = empty
   mask o   = long & ~h
@@ -270,7 +296,7 @@ rounds until settled {
 #[test]
 fn numbers_equal_the_evaluator_on_every_executor() {
     let names = ["long", "close", "over", "far", "odd", "o", "c", "f"];
-    let stmts = ::bitlex::syntax::parse(NUMBERS).expect("parses");
+    let stmts = backward(NUMBERS);
     let compiled = bitlex_compile::compile(&stmts, &names, None).unwrap_or_else(|e| panic!("compiles: {e}"));
     assert!(compiled.rows.contains("position 6") && !compiled.rows.contains("position 5"), "planes from bit 6 are the block's place\n{}", compiled.rows);
     let text = format!("program -\n  mode set=0 query=0\n{}  0000 STOP 0\n", compiled.rows);
@@ -287,7 +313,7 @@ fn numbers_equal_the_evaluator_on_every_executor() {
     cases.extend([b"a````b``c`````d````e`````".to_vec(), b"````````".to_vec(), fences(60), [vec![b'.'; 65_530], fences(40)].concat()]);
     for bytes in cases {
         let want = evaluated(&stmts, &bytes, &names);
-        for (executor, got) in Executors::new(&p).run(&bytes, false).0 {
+        for (executor, got) in Executors::new(&p).run(&bytes, false) {
             for (k, name) in names.iter().enumerate() {
                 assert_eq!(cut(got[k].clone(), bytes.len()), want[k], "{name}, {executor}, {} bytes", bytes.len());
             }
@@ -296,13 +322,13 @@ fn numbers_equal_the_evaluator_on_every_executor() {
 }
 
 /// Values made from the position alone, read after a backward pass (stored by the first pass and
-/// loaded): `aligned(_, 3)`'s phases and `end - position`'s previous position, on every executor,
+/// loaded): `aligned(_, 3)`'s phases and `ahead - position`'s previous position, on every executor,
 /// Metal's forward carry and backward passes included.
 #[test]
 fn positions_after_a_backward_pass_equal_the_evaluator_on_every_executor() {
-    let aligned = "lexer t\nclass d = '0'..'9'\nclass q = '\"'\nclass sp = ' '\nmask s = back_fill(q, sp)\nmask a = aligned(d, 3)\nmask b = aligned(s, 3)\n";
+    let aligned = "lexer t\nclass d = '0'..'9'\nclass q = '\"'\nclass sp = ' '\nmask ahead = fill(q, sp)\nmask a = aligned(d, 3)\nmask b = aligned(ahead, 3)\n";
     for (text, names) in [(aligned, &["a", "b"][..]), (NUMBERS, &["long", "close", "over", "far", "odd"][..])] {
-        let stmts = ::bitlex::syntax::parse(text).expect("parses");
+        let stmts = backward(text);
         let compiled = bitlex_compile::compile(&stmts, names, None).unwrap_or_else(|e| panic!("compiles: {e}"));
         let rows = format!("program -\n  mode set=0 query=0\n{}  0000 STOP 0\n", compiled.rows);
         let p = rir::assemble(&rows).unwrap_or_else(|e| panic!("{e}\n{rows}"));
@@ -314,13 +340,13 @@ fn positions_after_a_backward_pass_equal_the_evaluator_on_every_executor() {
             // Metal runs a backward pass in its forward carry only (`run_passes`), not in its
             // interpreter or generated kernels.
             #[allow(unused_mut)]
-            let mut got = Executors::new(&p).run(&bytes, false).0;
-            #[cfg(target_os = "macos")]
+            let mut got = Executors::new(&p).run(&bytes, false);
+            #[cfg(any(target_os = "macos", target_os = "linux", windows))]
             {
                 use metal_program_backend::block_program::serial::{Segments, run_serial_split};
                 let native = native_ir::lower(&p, 0, 0).expect("lowers").block_programs.remove(0);
                 let file = [block::BatchFile { bytes: &bytes, program: 0 }];
-                for blocks in [3, 29] {
+                for blocks in [3, 29].into_iter().filter(|_| !crate::executors::no_device()) {
                     let run = run_serial_split(&[&native], &file, Segments { blocks, warm: 1 }).unwrap_or_else(|e| panic!("the forward carry runs: {e:?}"));
                     got.push((format!("metal forward carry, segments of {blocks}"), run.run.files[0].outputs.clone()));
                 }
@@ -337,15 +363,15 @@ fn positions_after_a_backward_pass_equal_the_evaluator_on_every_executor() {
 /// The payoff on Metal of remaking values made from the position (doc 26 §1.10), run by hand:
 /// the row's slots and the forward carry's GPU seconds, best of 5, over 8 MB (1 MB for the
 /// numbers, whose stored row is over the device's capacity at 8).
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 #[test]
 #[ignore = "a measurement: run by hand"]
 fn positions_after_a_backward_pass_metal_payoff() {
     use metal_program_backend::block_program::serial::{Segments, run_serial_split};
-    let aligned = "lexer t\nclass d = '0'..'9'\nclass q = '\"'\nclass sp = ' '\nmask s = back_fill(q, sp)\nmask a = aligned(d, 3)\nmask b = aligned(s, 3)\n";
+    let aligned = "lexer t\nclass d = '0'..'9'\nclass q = '\"'\nclass sp = ' '\nmask ahead = fill(q, sp)\nmask a = aligned(d, 3)\nmask b = aligned(ahead, 3)\n";
     for (name, text, names, mb) in [("aligned", aligned, &["a", "b"][..], 8), ("numbers", NUMBERS, &["long", "close", "over", "far", "odd"][..], 1)] {
-        let file: Vec<u8> = runs().into_iter().flatten().map(|b| [b'1', b'`', b'"', b' '][usize::from(b) % 4]).cycle().take(mb << 20).collect();
-        let stmts = ::bitlex::syntax::parse(text).expect("parses");
+        let file: Vec<u8> = runs().into_iter().flatten().map(|b| b"1`\" "[usize::from(b) % 4]).cycle().take(mb << 20).collect();
+        let stmts = backward(text);
         let compiled = bitlex_compile::compile(&stmts, names, None).unwrap_or_else(|e| panic!("compiles: {e}"));
         let p = rir::assemble(&format!("program -\n  mode set=0 query=0\n{}  0000 STOP 0\n", compiled.rows)).expect("assembles");
         let native = native_ir::lower(&p, 0, 0).expect("lowers").block_programs.remove(0);
@@ -387,6 +413,7 @@ fn json_stream_equals_the_evaluator_on_every_executor() {
     let prepared = Executors::new(&p);
     let label = |name: &str| usize::from(compiled.labels.iter().find(|l| l.0 == name).unwrap_or_else(|| panic!("no {name}")).1);
     let (starts, lasts) = (label(bitlex_compile::STREAM_START), label(bitlex_compile::STREAM_LAST));
+    let lasts_made = p.block_programs.first().is_some_and(|b| rerail_compiler::block_native::BlockNative::lower(b).records_made().contains(&lasts));
     let mut cases = inputs();
     cases.extend(JSON_CASES.iter().map(|c| c.to_vec()));
     let (mut compared, mut rejected, mut conservative) = (0, 0, 0);
@@ -403,8 +430,7 @@ fn json_stream_equals_the_evaluator_on_every_executor() {
             want_starts[t.start / 64] |= 1 << (t.start % 64);
             want_lasts[(t.end - 1) / 64] |= 1 << ((t.end - 1) % 64);
         }
-        let (runs, over) = prepared.run(&bytes, true);
-        assert!(over.is_empty(), "over the launch budget: {over:?}");
+        let runs = prepared.run(&bytes, true);
         for (executor, got) in runs {
             if compiled.fallbacks.iter().any(|&k| cut(got[usize::from(k)].clone(), n).iter().any(|&w| w != 0)) {
                 conservative += 1;
@@ -412,7 +438,10 @@ fn json_stream_equals_the_evaluator_on_every_executor() {
             }
             let at = format!("{executor}, {n} bytes: {:?}", String::from_utf8_lossy(&bytes));
             assert_eq!(cut(got[starts].clone(), n), want_starts, "starts, {at}");
-            assert_eq!(cut(got[lasts].clone(), n), want_lasts, "lasts, {at}");
+            // The CPU makes no lasts mask where its record pass makes the lasts (decision 0411).
+            if !(executor == "cranelift" && lasts_made) {
+                assert_eq!(cut(got[lasts].clone(), n), want_lasts, "lasts, {at}");
+            }
             compared += 1;
         }
     }
@@ -420,45 +449,13 @@ fn json_stream_equals_the_evaluator_on_every_executor() {
     assert!(compared > 0 && rejected > 0);
 }
 
-/// All of `json.bitlex` as generated MSL: one kernel, a few lines per instruction (it was 0.7 to
-/// 1.1 MB of round kernels, each recomputing what came before it, and took Metal minutes).
+/// A batch (decision 0066): files of several languages, interleaved, each under its own program.
+/// Every file's outputs and positions equal its program's CPU interpreter on that file alone, in
+/// the forward carry, in segments of three blocks and of tier 1's 29.
 #[test]
-#[cfg(target_os = "macos")]
-fn json_msl_is_one_kernel() {
-        use metal_program_backend::block_program::{ClassStrategy, LaneWidth, generate_with};
-    let grammar = tree_sitter::Language::new(tree_sitter_json::LANGUAGE);
-    let kind = |name: &str| match grammar.id_for_node_kind(name, true) {
-        0 => Some(grammar.id_for_node_kind(name, false)).filter(|&id| id != 0),
-        id => Some(id),
-    };
-    let field = |name: &str| grammar.field_id_for_name(name).map(|f| f.get());
-    let symbols = bitlex_compile::Symbols { kind: &kind, field: &field };
-    let stmts = ::bitlex::syntax::parse(JSON).expect("parses");
-    let compiled = bitlex_compile::compile(&stmts, &[bitlex_compile::FALLBACK], Some(&symbols)).expect("compiles");
-    let text = compiled.text();
-    let p = rir::assemble(&text).expect("assembles");
-    let native = native_ir::lower(&p, 0, 0).expect("lowers").block_programs.remove(0);
-    for width in LaneWidth::ALL {
-        for strategy in ClassStrategy::ALL {
-            let msl = generate_with(&native, width, strategy);
-            assert_eq!(msl.matches("kernel void ").count(), 1);
-            let lines = msl.lines().count();
-            // A fixed preamble (the kernel's arguments, tables and stores), then a few lines per
-            // instruction in each of three bodies (general, full group, ASCII full group).
-            assert!(lines < 200 + 15 * native.insts.len(), "{}-byte {strategy:?}: {lines} lines for {} instructions", width.bytes(), native.insts.len());
-        }
-    }
-}
-
-/// A batch (decision 0066): files of several languages, interleaved, each under its own program,
-/// in one launch. Every file's outputs and positions equal its program's CPU interpreter on that
-/// file alone, on the Metal interpreter and on generated MSL at every lane width. With the
-/// default polls it is one launch; with one poll per predecessor and none after it, groups leave unfinished and the launch is repeated; the
-/// results are the same.
-#[test]
-#[cfg(target_os = "macos")]
-fn a_batch_of_files_and_programs_is_one_launch() {
-    use metal_program_backend::block_program::{ClassStrategy, Executor, LaneWidth, SPINS, run_batch};
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+fn a_batch_of_files_and_programs_runs_in_the_forward_carry() {
+    use metal_program_backend::block_program::serial::{Segments, run_serial_split};
     let programs = batch_programs();
     let blocks: Vec<&block::BlockProgram> = programs.iter().map(|p| &p.block_programs[0]).collect();
     let natives: Vec<block_native::BlockNative> = programs.iter().map(|p| native_ir::lower(p, 0, 0).expect("lowers").block_programs.remove(0)).collect();
@@ -466,19 +463,12 @@ fn a_batch_of_files_and_programs_is_one_launch() {
     let bytes = batch_bytes();
     let files = batch_files(&bytes, blocks.len());
     let want: Vec<_> = files.iter().map(|f| blocks[f.program].run(f.bytes)).collect();
-    for width in LaneWidth::ALL {
-        for executor in [Executor::Interpreter, Executor::Generated(ClassStrategy::Lookup), Executor::Generated(ClassStrategy::Planes)] {
-            for spins in [SPINS, 0] {
-                let run = run_batch(&natives, &files, width, executor, spins).unwrap_or_else(|e| panic!("{executor:?}: {e:?}"));
-                if spins > 0 {
-                    assert_eq!(run.launches, 1, "{executor:?}, {}-byte lanes", width.bytes());
-                }
-                for (k, (got, want)) in run.files.iter().zip(&want).enumerate() {
-                    let what = format!("file {k} ({} bytes, program {}), {executor:?}, {}-byte lanes, {spins} polls", files[k].bytes.len(), files[k].program, width.bytes());
-                    assert_eq!(got.outputs, want.outputs, "{what}");
-                    assert_eq!(got.positions, want.positions, "{what}");
-                }
-            }
+    for blocks in [3, 29].into_iter().filter(|_| !crate::executors::no_device()) {
+        let run = run_serial_split(&natives, &files, Segments { blocks, warm: 1 }).unwrap_or_else(|e| panic!("segments of {blocks}: {e:?}"));
+        for (k, (got, want)) in run.run.files.iter().zip(&want).enumerate() {
+            let what = format!("file {k} ({} bytes, program {}), segments of {blocks}", files[k].bytes.len(), files[k].program);
+            assert_eq!(got.outputs, want.outputs, "{what}");
+            assert_eq!(got.positions, want.positions, "{what}");
         }
     }
 }
@@ -493,7 +483,7 @@ fn batch_programs() -> Vec<Program> {
         id => Some(id),
     };
     let field = |name: &str| grammar.field_id_for_name(name).map(|f| f.get());
-    let symbols = bitlex_compile::Symbols { kind: &kind, field: &field };
+    let symbols = bitlex_compile::Symbols { kind: &kind, field: &field, terminators: rerail_tape_format::newlines::Terminators::Newlines };
     let compiled = |src: &str, names: &[&str], symbols: Option<&bitlex_compile::Symbols<'_>>| {
         let stmts = ::bitlex::syntax::parse(src).expect("parses");
         let text = bitlex_compile::compile(&stmts, names, symbols).unwrap_or_else(|e| panic!("compiles: {e}")).text();
@@ -538,11 +528,18 @@ fn the_cpu_executors_take_a_batch() {
     let bytes = batch_bytes();
     let files = batch_files(&bytes, blocks.len());
     let want: Vec<_> = files.iter().map(|f| blocks[f.program].run(f.bytes)).collect();
+    // The rows the CPU's tier 1 does not store (0406): a total no one reads by its rows is its
+    // flag only, compared below.
+    let unstored: Vec<Vector<usize>> = blocks.iter().map(|b| rerail_compiler::block_native::BlockNative::lower(b).cpu_unstored()).collect();
     for (name, got) in [("interpreter", block::run_batch(&blocks, &files)), ("cranelift", native_cpu_block::run_batch(&compiled, &files))] {
         assert_eq!(got.len(), files.len());
         for (k, (got, want)) in got.iter().zip(&want).enumerate() {
             let what = format!("{name}: file {k} ({} bytes, program {})", files[k].bytes.len(), files[k].program);
-            assert_eq!(got.outputs, want.outputs, "{what}");
+            let rows = |r: &block::BlockRun| -> Vec<Vector<u64>> {
+                r.outputs.iter().enumerate().filter(|&(o, _)| name == "interpreter" || !unstored[files[k].program].contains(&o)).map(|(_, w)| w.clone()).collect()
+            };
+            assert_eq!(rows(got), rows(want), "{what}");
+            assert_eq!(got.totals, want.totals, "{what}: the totals");
             if name == "interpreter" {
                 // Cranelift has no lowering of `extract` rows (docs/parser-generators/20-the-ir.md).
                 assert_eq!(got.positions, want.positions, "{what}");
@@ -553,8 +550,8 @@ fn the_cpu_executors_take_a_batch() {
 
 /// The batch's cost per 64-byte block on real files: JSON's program (masks, tree rows and the
 /// fallback) over every file listed in `RERAIL_JSON_FILES` (one path a line), in one batch.
-/// Generated MSL and the Metal interpreter at every lane width (GPU seconds, best of 3), and
-/// Cranelift's one call per program (thread CPU time, best of 3). Run by name: a measurement.
+/// The forward carry (GPU seconds, best of 3), and Cranelift's one call per program (thread CPU
+/// time, best of 3). Run by name: a measurement.
 #[test]
 #[ignore = "a measurement; run by name with RERAIL_JSON_FILES"]
 fn json_batch_cost_per_block() {
@@ -579,28 +576,17 @@ fn json_batch_cost_per_block() {
     println!("files to the fallback: {fallback}");
     let s = compiled.batch_cpu_seconds(&slices, 3);
     println!("cranelift, one call: {:.3} ns per block, {:.2} GB/s (CPU time, best of 3)", s / blocks as f64 * 1e9, total as f64 / s / 1e9);
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     if std::env::var_os("RERAIL_CPU_ONLY").is_none() {
-        use metal_program_backend::block_program::{ClassStrategy, Executor, LaneWidth, REPEATED_LAUNCHES, run_split};
-        let before = REPEATED_LAUNCHES.load(std::sync::atomic::Ordering::Relaxed);
-        for executor in [Executor::Generated(ClassStrategy::Lookup), Executor::Generated(ClassStrategy::Planes), Executor::Interpreter] {
-            for width in LaneWidth::ALL {
-                let (mut best, mut launches) = (f64::MAX, 0);
-                for _ in 0..3 {
-                    let run = run_split(&[&native], &files, width, executor, 64).unwrap_or_else(|e| panic!("{executor:?}: {e:?}"));
-                    assert!(run.files == runs, "{executor:?} equals Cranelift");
-                    best = best.min(run.seconds);
-                    launches = run.launches;
-                }
-                println!(
-                    "{executor:?}, {:2}-byte lanes, {launches} launches: {:.3} ns per block, {:.2} GB/s (GPU time, best of 3)",
-                    width.bytes(),
-                    best / blocks as f64 * 1e9,
-                    total as f64 / best / 1e9
-                );
-            }
+        use metal_program_backend::block_program::serial::{Segments, run_serial_split};
+        let (mut best, mut launches) = (f64::MAX, 0);
+        for _ in 0..3 {
+            let run = run_serial_split(&[&native], &files, Segments { blocks: 29, warm: 1 }).unwrap_or_else(|e| panic!("forward carry: {e:?}"));
+            assert!(run.run.files.iter().zip(&runs).all(|(a, b)| a.outputs == b.outputs), "the forward carry equals Cranelift");
+            best = best.min(run.run.seconds);
+            launches = run.run.launches;
         }
-        println!("repeated launches: {}", REPEATED_LAUNCHES.load(std::sync::atomic::Ordering::Relaxed) - before);
+        println!("forward carry, {launches} launches: {:.3} ns per block, {:.2} GB/s (GPU time, best of 3)", best / blocks as f64 * 1e9, total as f64 / best / 1e9);
     }
 }
 
@@ -621,7 +607,7 @@ fn json_tier2_switches_on_the_first_byte_alone() {
         id => Some(id),
     };
     let field = |name: &str| grammar.field_id_for_name(name).map(|f| f.get());
-    let symbols = bitlex_compile::Symbols { kind: &kind, field: &field };
+    let symbols = bitlex_compile::Symbols { kind: &kind, field: &field, terminators: rerail_tape_format::newlines::Terminators::Newlines };
     let stmts = ::bitlex::syntax::parse(JSON).expect("parses");
     let text = bitlex_compile::compile(&stmts, &[bitlex_compile::FALLBACK], Some(&symbols)).unwrap_or_else(|e| panic!("compiles: {e}")).text();
     let rows: Vec<&str> = text.lines().filter(|l| l.split_whitespace().nth(1) == Some("ROW")).collect();
@@ -637,7 +623,7 @@ fn json_fallbacks() -> Vec<u16> {
         id => Some(id),
     };
     let field = |name: &str| grammar.field_id_for_name(name).map(|f| f.get());
-    let symbols = bitlex_compile::Symbols { kind: &kind, field: &field };
+    let symbols = bitlex_compile::Symbols { kind: &kind, field: &field, terminators: rerail_tape_format::newlines::Terminators::Newlines };
     let stmts = ::bitlex::syntax::parse(JSON).expect("parses");
     bitlex_compile::compile(&stmts, &[bitlex_compile::FALLBACK], Some(&symbols)).expect("compiles").fallbacks
 }
@@ -748,10 +734,34 @@ fn json_loop_keeps_values_in_registers() {
     let lines = crate::block_tests::machine_loop(&compiled.loops_disassembly());
     let (stack, mvn) = crate::block_tests::loop_costs(&lines);
     eprintln!("json loop: {} instructions, {stack} stack loads or stores, {mvn} vector mvn", lines.len());
+    if let Ok(path) = std::env::var("RERAIL_DUMP_LOOP") {
+        // The loop's machine code, to read where its stack traffic is.
+        std::fs::write(path, lines.join("\n")).expect("writes");
+    }
+    if let Ok(path) = std::env::var("RERAIL_DUMP_LOOP_CLIF") {
+        std::fs::write(path, &compiled.clif).expect("writes");
+    }
+    // `RERAIL_LOOP_PRESSURE`: the values live through the hot loop while it is over the registers.
+    if std::env::var_os("RERAIL_LOOP_PRESSURE").is_some() {
+        for pass in &compiled.passes {
+            let q = &pass.pressure;
+            eprintln!("pass: {} values live through the hot loop; integer peak {}", q.hot_through, q.hot_int.iter().max().unwrap_or(&0));
+            let n = q.hot_int.len().max(1);
+            eprintln!("  integer live, 32 stretches: {:?}", (0..32).map(|k| q.hot_int[k * n / 32..((k + 1) * n / 32).max(k * n / 32 + 1).min(q.hot_int.len())].iter().copied().max().unwrap_or(0)).collect::<Vec<_>>());
+            eprintln!("  at the peak: {:?}", q.at_peak);
+            for b in q.blame.iter().take(20) {
+                eprintln!("  {:>6} / {:<6} {} {} %{:?}", b.over, b.live, if b.vector { "v" } else { "x" }, b.made, b.origin);
+            }
+        }
+    }
     assert_eq!(mvn, 0, "json's loop inverts vectors");
-    // The state is packed: one carried word per 64 state bits (decision 0070).
+    // The state is packed: one carried word per 64 state bits (decision 0070), but a chain's
+    // carry, in a word of its own as simdjson's (0346).
     let bits = crate::block_tests::state_bits(&program.block_programs[0]);
-    assert_eq!(crate::block_tests::carried_params(&compiled.clif) - crate::block_tests::sink_params(&native), bits.div_ceil(64), "json's carried state is not packed");
+    let state = native_cpu_block::State::of(&native);
+    let (chains, chain_bits) = state.chains();
+    eprintln!("json: {} carried words, {chains} of them a chain's ({chain_bits} bits); fields (instruction, bits, word): {:?}", state.words, state.fields());
+    assert_eq!(crate::block_tests::carried_params(&compiled.clif) - crate::block_tests::sink_params(&native), (bits - chain_bits).div_ceil(64) + chains, "json's carried state is not packed");
     assert!(lines.len() <= JSON_LOOP && stack <= JSON_LOOP_STACK, "json loop: {} instructions (budget {JSON_LOOP}), {stack} stack loads or stores (budget {JSON_LOOP_STACK})", lines.len());
 }
 
@@ -769,11 +779,22 @@ fn json_loop_keeps_values_in_registers() {
 /// calls has 564 instructions and 4 stack loads or stores; with the delayed outputs not held
 /// and the regions called where it is free, 566 and 4. 690 with the records: every token's last
 /// byte an extract of its own, flattened as the starts are (simdjson writes one index; a record
-/// with no end for a one-byte token would save it).
+/// with no end for a one-byte token would save it). 699 and 6 after 0337–0341 (the string a
+/// toggle, the classes one lookup, the multiply), not raised then. 704 and 10 with 0346: the
+/// toggle's multiply of the raw quotes adds the rounds of the escaped ones (+7), and the string's
+/// two chains in words of their own, as simdjson's (-2), hold two more registers across the loop,
+/// and Cranelift spills two values elsewhere. 667 and 4 with 0381: a class one `cmtst` (24
+/// fewer), the escaped quotes' rounds behind a branch (5), no complement of a complement (5),
+/// the bitmask's weights one load, the constants made at the body's head, and a total read
+/// back from its row at the step's end, not held through the body. 673 and 7 with 0383: the
+/// full body runs on the edge blocks too, its edge part behind one cold branch at its end, so
+/// the loop has no general body. The branch's test is a load of the edge slot (+1), and the
+/// edge part reads two of the body's early words, the string's, which then live to the body's
+/// end (one spill, +2). The head's test, outside this loop, is one compare where it was two.
 #[cfg(target_arch = "aarch64")]
-const JSON_LOOP: usize = 690;
+const JSON_LOOP: usize = 673;
 #[cfg(target_arch = "aarch64")]
-const JSON_LOOP_STACK: usize = 4;
+const JSON_LOOP_STACK: usize = 7;
 
 // --- Tier 1 is simdjson's stage 1 (decision 0071) ---------------------------------------------
 //
@@ -784,7 +805,7 @@ const JSON_LOOP_STACK: usize = 4;
 /// A tier-1 program's violations: more string state than simdjson's (one `escaped`, one
 /// `toggle`), a `fill` (a run is a token's; tier 2 reads it from the token's text), or a look-back
 /// past the byte before (a token start looks one byte back, as simdjson's `follows`).
-#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
+#[cfg(target_arch = "aarch64")]
 fn tier1_violations(p: &block::BlockProgram) -> Vec<String> {
     use rerail_compiler::block::BlockOp::*;
     let count = |f: fn(&block::BlockOp) -> bool| p.ops.iter().filter(|op| f(op)).count();
@@ -934,13 +955,13 @@ fn only_the_compiler_reads_tier2s_states() {
     // The compiler crate's `grammar` and `bitlex_tier2`, its Bitlex compiler (`bitlex_masks`, which
     // hands the table to them), and this file, which names them.
     const ALLOWED: [&str; 4] = ["grammar.rs", "bitlex_masks.rs", "bitlex_tier2.rs", "compile_tests.rs"];
-    // The engine's transducer and every crate beside it.
+    // Every crate: the engine's transducer is in its crates too.
     let native = std::path::PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR")).join("../..");
     // The table's types and its arms (`.states` is a common name; a state row is read through
     // its type).
     let needles = [".arms", "ArmRow", "StateRow", "grammar::Act", "Act::Open", "Act::Close", "Act::Leaf"];
     let mut readers = Vec::new();
-    let mut dirs = vec![native.join("src/code_rule_dsl/transducer"), native.join("crates")];
+    let mut dirs = vec![native.join("crates")];
     while let Some(dir) = dirs.pop() {
         for entry in std::fs::read_dir(&dir).expect("reads the source") {
             let path = entry.expect("an entry").path();
@@ -953,12 +974,24 @@ fn only_the_compiler_reads_tier2s_states() {
                 continue;
             }
             let text = std::fs::read_to_string(&path).expect("reads a source file");
-            // A token reader's arms (`records::ReadArm`: `rd.arms`, `reader.arms`, or one indexed in the records'
-            // `readers[i].arms`) are not the table's.
-            let reader_arms = |line: &str| line.contains("rd.arms") || line.contains("reader.arms") || (line.contains("readers[") && line.contains("].arms"));
-            // Nor is a count of the token loop's arms (the compiled shape's `arms`, a counter's `arms.get()`/`set`).
-            let arm_count = |line: &str| line.contains("shape.arms") || line.contains(".arms.get()") || line.contains(".arms.set(");
-            let table_line = |line: &str| needles.iter().any(|n| line.contains(n)) && (!(reader_arms(line) || arm_count(line)) || needles[1..].iter().any(|n| line.contains(n)));
+            // A token reader's arms (`records::ReadArm`: `rd.arms`, `reader.arms`, `readers[i].arms`,
+            // and `self.arms` in `Reader`'s own methods) and tier 1's counts of arms read in place
+            // (`shape.arms`, `cols.arms`, `c.arms`) are not the table's: a `.arms` is the table's
+            // unless its receiver is one of those. The table's own `self.arms` is in `grammar.rs`.
+            let other_arms = |line: &str| {
+                line.match_indices(".arms").all(|(at, _)| {
+                    let before = &line[..at];
+                    let receiver = before.rsplit(|c: char| !(c.is_alphanumeric() || c == '_')).next().unwrap_or_default();
+                    // `readers[…].arms`: the indexed list before the `.arms` is the readers'.
+                    let indexed = before.ends_with(']') && before.rfind("readers[").is_some_and(|k| !before[k..].contains(".arms"));
+                    ["rd", "reader", "shape", "cols", "c", "self"].contains(&receiver) || indexed
+                })
+            };
+            // And `.arms` is the table's only in code that reaches `grammar` (its rows are
+            // `grammar::ArmRow`s); a comment reads nothing.
+            let code = |line: &str| !line.trim_start().starts_with("//");
+            let reaches_grammar = text.lines().filter(|l| code(l)).any(|l| l.contains("grammar::"));
+            let table_line = |line: &str| code(line) && (needles[1..].iter().any(|n| line.contains(n)) || (reaches_grammar && line.contains(".arms") && !other_arms(line)));
             if text.lines().any(table_line) {
                 readers.push(path.display().to_string());
             }
@@ -977,33 +1010,36 @@ fn json_with_check(with: Option<&str>) -> Result<(Program, bitlex_compile::Compi
     json_compiled_text(&text)
 }
 
-/// JSON's number check (doc 18 §4) is tier 1's: masks computed with the rest of the block
-/// program, a state's mask per state of its byte machine, joining the fallback. One `fill` per
-/// run (the integer, the fraction, the exponent) and one for the tokens it leaves to tier 2's
-/// keywords; `prev`s by one byte, and logic; no other carry. Tier 2 has no word for it. Its
-/// size is a ratchet: lower it as the compiler improves.
+/// JSON's number check (doc 18 §4) is a token's check (decision 0398), as simdjson's stage 2
+/// parses a number: tier 2 runs it over each number's bytes, and tier 1 makes none of it (its
+/// program is the one with no check). One `fill` per run (the integer, the fraction, the
+/// exponent) and one for the span it checks; `prev`s by one byte, and logic. Its size is a
+/// ratchet: lower it as the compiler improves.
 #[test]
-fn json_number_check_is_tier1_masks() {
-    use rerail_compiler::block::BlockOp::*;
+fn json_number_check_is_a_tokens_check() {
+    use rerail_compiler::program::LocalOp;
     let (with, _) = json_compiled();
     let (without, _) = json_with_check(None).expect("compiles without the check");
-    let (a, b) = (&with.block_programs[0], &without.block_programs[0]);
-    let fills = |p: &block::BlockProgram| p.ops.iter().filter(|op| matches!(op, Fill(..))).count();
-    let added: Vec<&block::BlockOp> = a.ops.iter().filter(|op| !b.ops.contains(op)).collect();
-    let other: Vec<&&block::BlockOp> = added.iter().filter(|op| !matches!(op, Eq(_) | Class { .. } | Const(_) | Within(_) | Not(_) | And(..) | Or(..) | AndNot(..) | Prev(_, 1) | Fill(..))).collect();
-    eprintln!("json number check: {} operations, {} fills", a.ops.len() - b.ops.len(), fills(a) - fills(b));
-    assert_eq!((fills(a) - fills(b), other.len()), (4, 0), "{other:?}");
-    assert!(a.ops.len() - b.ops.len() <= JSON_NUMBER_CHECK_OPS, "{} operations (budget {JSON_NUMBER_CHECK_OPS})", a.ops.len() - b.ops.len());
+    assert_eq!(with.block_programs[0].ops, without.block_programs[0].ops, "tier 1 makes the check");
+    let checks: Vec<&rerail_compiler::program::LocalCheck> = with.local_checks.iter().filter(|c| c.token).collect();
+    assert_eq!(checks.len(), 1, "{:?}", with.local_checks);
+    let ops = &checks[0].ops;
+    let fills = ops.iter().filter(|op| matches!(op, LocalOp::Fill(..))).count();
+    let other: Vec<&LocalOp> = ops.iter().filter(|op| !matches!(op, LocalOp::Bytes(_) | LocalOp::Not(_) | LocalOp::And(..) | LocalOp::Or(..) | LocalOp::AndNot(..) | LocalOp::Prev(_, 1) | LocalOp::Fill(..) | LocalOp::Start | LocalOp::Last)).collect();
+    eprintln!("json number check: {} operations, {fills} fills", ops.len());
+    assert_eq!((fills, other.len()), (4, 0), "{other:?}");
+    assert!(ops.len() <= JSON_NUMBER_CHECK_OPS, "{} operations (budget {JSON_NUMBER_CHECK_OPS})", ops.len());
     let text = rir::disassemble(&with);
-    assert!(!text.lines().any(|l| l.split_whitespace().nth(1) == Some("CHECK")), "tier 2 checks a token");
+    assert!(text.lines().any(|l| l.split_whitespace().nth(1) == Some("CHECK")), "tier 2 checks no token");
 }
 
 /// The check's operations (a ratchet). 100 as a program of its own run per number in tier 2;
 /// 43 as masks in tier 1, its arms into a state on the same bytes sharing one `prev`; 44 when its
-/// span fills from the starts it takes.
-const JSON_NUMBER_CHECK_OPS: usize = 44;
+/// span fills from the starts it takes; 48 as a token's check (0398): its own `start`, `last`
+/// and byte sets, which tier 1's shared.
+const JSON_NUMBER_CHECK_OPS: usize = 48;
 
-/// JSON's number check, as tier 1's masks, equals the reference's grammar on every word of up
+/// JSON's number check, a token's check, equals the reference's grammar on every word of up
 /// to five bytes over `-01.eEx`, and on longer ones: a file of the word alone is parsed, both
 /// tiers on their interpreters, exactly when the reference parses it, to the same nodes.
 #[test]
@@ -1040,13 +1076,49 @@ fn json_number_check_equals_the_reference() {
     assert!(refused > 0 && refused < words.len());
 }
 
-/// A check whose byte machine cycles through two or more states (`('a' 'b')*`) would need a loop
-/// over the token's bytes: the compiler refuses it. JSON's, whose only cycles are runs, compiles.
+/// A check whose byte machine cycles through two or more states that one byte enters two of
+/// (`('-' '-' '0')+`) would need a loop over the token's bytes: the compiler refuses it. A cycle
+/// whose state its byte tells (`('-' '0')+`, Python's digits with `_` between) compiles, as do
+/// JSON's runs.
 #[test]
 fn a_check_that_needs_a_byte_loop_is_refused() {
-    let cycle = json_with_check(Some("check number = ('-' '0')+")).map(|_| ()).expect_err("a two-state cycle");
+    let cycle = json_with_check(Some("check number = ('-' '-' '0')+")).map(|_| ()).expect_err("a cycle a byte enters twice");
     assert!(cycle.contains("a cycle through two or more states"), "{cycle}");
+    json_with_check(Some("check number = ('-' '0')+")).expect("a cycle its bytes tell");
     json_with_check(Some("check number = digit+")).expect("runs only");
+}
+
+/// A check whose machine cycles through two states its bytes tell (`digit ('e' digit)*`: digits
+/// with single `e`s between, as Python's with `_`s), a token's check and masks over the file,
+/// equals the reference's grammar on every word of up to five bytes over `-01e`, and on tokens
+/// over the blocks' edges.
+#[test]
+fn a_check_whose_bytes_tell_its_cycle_equals_the_reference() {
+    let with = "check number = ['-'] digit (['e'] digit)*";
+    let text: String = JSON.lines().map(|l| if l.starts_with("check number") { with } else { l }).collect::<Vec<_>>().join("\n");
+    let (p, _) = json_with_check(Some(with)).expect("compiles");
+    let stmts = ::bitlex::syntax::parse(&text).expect("parses");
+    let alphabet = b"-01e";
+    let mut words: Vec<Vec<u8>> = vec![];
+    let mut frontier: Vec<Vec<u8>> = vec![vec![]];
+    for _ in 0..5 {
+        frontier = frontier.iter().flat_map(|w| alphabet.iter().map(move |&b| [w.as_slice(), &[b]].concat())).collect();
+        words.extend(frontier.iter().cloned());
+    }
+    for n in [63, 64, 65, 128] {
+        let pairs: Vec<u8> = (0..n).map(|i| if i % 2 == 0 { b'7' } else { b'e' }).collect();
+        words.push([&pairs[..], b"7"].concat());
+        words.push(pairs.clone());
+        words.push([&pairs[..], b"e7"].concat());
+        words.push([&b"["[..], &pairs, b"7,1ee2]"].concat());
+    }
+    let mut refused = 0;
+    for w in &words {
+        let want = reference_nodes(&stmts, w);
+        assert_eq!(tier2_nodes(&p, w), want, "{:?}", String::from_utf8_lossy(w));
+        refused += usize::from(want.is_none());
+    }
+    assert!(refused > 0 && refused < words.len());
 }
 
 // --- Tier 2: the transducer's words (decision 0087) ----------------------------------------------
@@ -1064,7 +1136,7 @@ fn json_compiled_text(json: &str) -> Result<(Program, bitlex_compile::Compiled),
         id => Some(id),
     };
     let field = |name: &str| grammar.field_id_for_name(name).map(|f| f.get());
-    let symbols = bitlex_compile::Symbols { kind: &kind, field: &field };
+    let symbols = bitlex_compile::Symbols { kind: &kind, field: &field, terminators: rerail_tape_format::newlines::Terminators::Newlines };
     let stmts = ::bitlex::syntax::parse(json).map_err(|e| format!("{e:?}"))?;
     let compiled = bitlex_compile::compile(&stmts, &[bitlex_compile::FALLBACK], Some(&symbols))?;
     let text = compiled.text();
@@ -1072,7 +1144,7 @@ fn json_compiled_text(json: &str) -> Result<(Program, bitlex_compile::Compiled),
 }
 
 /// A node as ids: kind, field, supertypes (sorted), start, end, size.
-type IdNode = (u16, u16, Vec<u16>, usize, usize, usize);
+type IdNode = (u16, u16, Vector<u16>, usize, usize, usize);
 
 /// The reference parser's nodes for `bytes` as ids, or `None` where the file goes to tree-sitter.
 fn reference_nodes(stmts: &[::bitlex::syntax::Stmt], bytes: &[u8]) -> Option<Vec<IdNode>> {
@@ -1091,7 +1163,7 @@ fn reference_nodes(stmts: &[::bitlex::syntax::Stmt], bytes: &[u8]) -> Option<Vec
             .iter()
             .map(|n| {
                 let field = n.field.as_deref().map_or(0, |f| grammar.field_id_for_name(f).expect("a field").get());
-                let mut supers: Vec<u16> = n.supertypes.iter().map(|s| kind(s)).collect();
+                let mut supers: Vector<u16> = n.supertypes.iter().map(|s| kind(s)).collect();
                 supers.sort_unstable();
                 (kind(&n.kind), field, supers, n.start, n.end, n.size)
             })
@@ -1129,7 +1201,7 @@ fn tier2_nodes(p: &Program, bytes: &[u8]) -> Option<Vec<IdNode>> {
             .map(|n| {
                 let mut supers = n.supers;
                 supers.sort_unstable();
-                (n.kind, n.field, supers, n.start as usize, n.end as usize, n.size as usize)
+                (n.kind, n.field, Vector::from(&supers[..]), n.start as usize, n.end as usize, n.size as usize)
             })
             .collect(),
     )
@@ -1150,9 +1222,11 @@ fn json_tier2_is_transducer_words() {
     }
     // The keywords (`true`, `false`, `null`) are a switch's targets, a row each.
     assert!(text.lines().any(|l| l.trim_start().starts_with("switch ") && l.contains(" word s")), "no switch names a keyword");
-    for banned in ["FORK", "CHILD", "NEXT", "DESCEND", "CAPTURE", "EMIT", "CHECK"] {
+    for banned in ["FORK", "CHILD", "NEXT", "DESCEND", "CAPTURE", "EMIT"] {
         assert!(!words.iter().any(|l| l.split_whitespace().nth(1) == Some(banned)), "{banned}:\n{}", words.join("\n"));
     }
+    // A `CHECK` is a number's: a token's check over its bytes (decision 0398).
+    assert!(p.local_checks.iter().all(|c| c.token), "a check of tier 1's mask: {:?}", p.local_checks);
 }
 
 /// JSON's tier 2, on the words' interpreter, writes the reference parser's nodes, and goes to
@@ -1181,48 +1255,39 @@ fn json_compiled_path_equals_the_interpreters() {
     let tier1 = native_cpu_block::compile(&native.block_programs[0]).expect("tier 1 compiles");
     let tier2 = native_cpu_stream::compile(&native).expect("tier 2 compiles");
     // JSON has no wraps and no chained returns: it pays for neither (no wrap columns). Its loop
-    // heads are the stream's. JSON defers no leaf: no pass at its end. A token's end is its
-    // record's (`records`): no search.
+    // heads are the stream's. The table is written as it goes (each row's parent and extra flag
+    // with the row), and JSON defers no leaf: no pass over the table, at its end or before. A
+    // token's end is its record's (`records`): no search. Its calls are the tape's rare steps
+    // (decision 0140: a block's base, a commit of codes, the image's end), none a table pass.
     assert!(!tier2.wraps);
     assert!(tier2.heads.iter().all(|h| matches!(h.1, native_cpu_shape::Step::Token | native_cpu_shape::Step::Block)), "{:?}", tier2.heads);
-    // Tier 2 writes the tape (decision 0140, 6d343719e3), its rare steps outlined functions of
-    // the tape's (`native_cpu_tape`, made in `TableFns::make`'s order): a block's base and
-    // offsets again, a commit of code ids, codes taken back, the image's end. Its calls are
-    // theirs alone, and they call nothing. With no wraps and no drops there is no function
-    // that shifts or drops the table's rows (`shift_rows`, `drop_rows`): no pass over the table.
-    // Tier 2's IR, a function at a time (`u0:0` the token loop's, then its own), by name.
-    let functions: Vec<(&str, &str)> = tier2.clif.split("function ").filter(|f| !f.is_empty()).map(|f| (f.split('(').next().expect("a name"), f)).collect();
-    let arity = |f: &str| {
-        let head = f.lines().next().expect("a head");
-        let params = head.split('(').nth(1).and_then(|p| p.split(')').next()).map_or(0, |p| p.split(',').filter(|x| !x.trim().is_empty()).count());
-        let returns = head.split(" -> ").nth(1).map_or(0, |r| r.split(',').count());
-        (params, returns)
-    };
-    let tape: Vec<(usize, usize)> = functions[1..].iter().map(|&(_, f)| arity(f)).collect();
-    assert_eq!(tape, [(5, 2), (11, 1), (5, 1), (10, 1)], "tier 2's own functions: the tape's blocks, commit, uncode and finish alone");
-    let calls = |f: &str| f.lines().filter(|l| l.contains(" call ") || l.trim_start().starts_with("call ")).count();
-    for &(name, f) in &functions[1..] {
-        assert_eq!(calls(f), 0, "{name}: a tape function calls");
-    }
-    let callees: std::collections::BTreeSet<&str> = functions[0].1.lines().filter_map(|l| l.split(" = colocated ").nth(1)).map(|l| l.split(' ').next().expect("a callee")).collect();
-    assert!(callees.iter().all(|c| functions[1..].iter().any(|(n, _)| n == c)), "tier 2 calls {callees:?}, not the tape's alone");
-    assert_eq!(tier2.own_calls, calls(functions[0].1), "every call tier 2's, each to a tape function");
+    // Its calls are the tape's rare steps and the outlined checks (a number's, decision 0398, rare code
+    // out of the arm's): every one an outlined function's, none a pass over the table.
+    assert_eq!(tier2.table_passes, 0, "no pass over the table");
+    assert!(tier2.own_calls > 0 && rerail_compiler::clif_text::callees(&tier2.clif).len() == tier2.own_calls, "every call an outlined function's: {}", tier2.own_calls);
     let files = json_tier2_files();
+    let made =
+        rerail_compiler::block_native::BlockNative::lower(&p.block_programs[0]).cpu_unstored();
     for f in &files {
         let want1 = p.block_programs[0].run_files(&[f]).remove(0);
         let got1 = tier1.extract(f);
-        assert_eq!(got1, want1, "tier 1: {}", String::from_utf8_lossy(f));
-        let want = stream::run(&p, f, &want1).map_err(|r| r.pc);
-        let got = tier2.run(f, &got1).map_err(|r| r.pc);
-        assert_eq!(got, want, "tier 2: {}", String::from_utf8_lossy(f));
+        assert_eq!(
+            got1.without(&made),
+            want1.without(&made),
+            "tier 1: {}",
+            String::from_utf8_lossy(f)
+        );
+        let (got, want) = tier2.against(f, &got1, stream::run(&p, f, &want1));
+        assert!(got == want, "tier 2: {}: {:?} against {:?}", String::from_utf8_lossy(f), got.as_ref().map(Vec::len), want.as_ref().map(Vec::len));
     }
 }
 
 /// Tier 2 in clusters (`native_cpu_clusters`, `native_cpu_stream::compile_cut`): JSON cut by
 /// its traffic into small clusters, and with every word a cluster of its own. Each run equals
-/// the one function's, refusals at the same word.
+/// the interpreter's (and so the one function's): the same tape, or a refusal at the same word.
 #[test]
 fn json_in_clusters_equals_one_function() {
+    use rerail_compiler::stream_analysis::Mem;
     let (p, _) = json_compiled();
     let native = native_ir::lower(&p, 0, 0).expect("lowers");
     assert_eq!(native.structural.len(), p.words.len(), "a word is lowered at its place");
@@ -1237,20 +1302,20 @@ fn json_in_clusters_equals_one_function() {
         ("by traffic, at most 40 words", native_cpu_clusters::by_traffic(&native, &traffic, 40)),
         ("a function a rule, native calls", native_cpu_clusters::by_rules(&native)),
         ("a function a rule, optimized", native_cpu_clusters::Cut { speed: true, ..native_cpu_clusters::by_rules(&native) }),
-        ("a word a cluster", native_cpu_clusters::Cut { of: (0..n as u32).collect(), count: n as u32, held: Vec::new(), reload: false, inline_span: false, pass: Vec::new(), speed: false, pick: rerail_compiler::native_cpu_clusters::Pick::Tree, pick_traffic: Default::default(), near: false, unsigned: false, calls: false }),
+        ("a word a cluster", native_cpu_clusters::Cut { of: (0..n as u32).collect(), count: n as u32, held: Vec::new(), reload: false, inline_span: false, pass: Vec::new(), speed: false, pick: rerail_compiler::native_cpu_clusters::Pick::Tree, pick_traffic: Default::default(), near: false, unsigned: false, calls: false, stride: None }),
         // The state in registers: every field, in clusters and in the one function.
-        ("by traffic, the state in registers", native_cpu_clusters::Cut { held: (0..23).collect(), ..native_cpu_clusters::by_traffic(&native, &traffic, 40) }),
-        ("a word a cluster, the state in registers", native_cpu_clusters::Cut { of: (0..n as u32).collect(), count: n as u32, held: (0..23).collect(), reload: true, inline_span: true, pass: Vec::new(), speed: false, pick: rerail_compiler::native_cpu_clusters::Pick::Tree, pick_traffic: Default::default(), near: false, unsigned: false, calls: false }),
-        ("one function, the state in registers", native_cpu_clusters::Cut { held: (0..23).collect(), ..native_cpu_clusters::Cut::one(n) }),
+        ("by traffic, the state in registers", native_cpu_clusters::Cut { held: (0..Mem::Depth as u32 + 1).collect(), ..native_cpu_clusters::by_traffic(&native, &traffic, 40) }),
+        ("a word a cluster, the state in registers", native_cpu_clusters::Cut { of: (0..n as u32).collect(), count: n as u32, held: (0..Mem::Depth as u32 + 1).collect(), reload: true, inline_span: true, pass: Vec::new(), speed: false, pick: rerail_compiler::native_cpu_clusters::Pick::Tree, pick_traffic: Default::default(), near: false, unsigned: false, calls: false, stride: None }),
+        ("one function, the state in registers", native_cpu_clusters::Cut { held: (0..Mem::Depth as u32 + 1).collect(), ..native_cpu_clusters::Cut::one(n) }),
         ("one function, ctx at each word", native_cpu_clusters::Cut { reload: true, ..native_cpu_clusters::Cut::one(n) }),
         ("by traffic, ctx at each word", native_cpu_clusters::Cut { reload: true, ..native_cpu_clusters::by_traffic(&native, &traffic, 40) }),
-        ("by traffic, the span inline, the token's state held", native_cpu_clusters::Cut { inline_span: true, held: vec![10, 13, 14, 15, 16, 17, 21, 22], ..native_cpu_clusters::by_traffic(&native, &traffic, 40) }),
+        ("by traffic, the span inline, the token's state held", native_cpu_clusters::Cut { inline_span: true, held: [Mem::Taken, Mem::End, Mem::Limit, Mem::LastEnd, Mem::Nodes, Mem::Open, Mem::Depth].map(|m| m as u32).to_vec(), ..native_cpu_clusters::by_traffic(&native, &traffic, 40) }),
         ("one function, arms weighted", native_cpu_clusters::Cut { pick: native_cpu_clusters::Pick::Weighted, pick_traffic: traffic.clone(), ..native_cpu_clusters::Cut::one(n) }),
         ("one function, arms by a table", native_cpu_clusters::Cut { pick: native_cpu_clusters::Pick::Table, ..native_cpu_clusters::Cut::one(n) }),
         ("one function, optimized", native_cpu_clusters::Cut { speed: true, ..native_cpu_clusters::Cut::one(n) }),
         ("by traffic, optimized", native_cpu_clusters::Cut { speed: true, ..native_cpu_clusters::by_traffic(&native, &traffic, 40) }),
         ("a state a function, direct and unsigned, entries by the profile", native_cpu_clusters::Cut { near: true, unsigned: true, pick_traffic: traffic.clone(), speed: true, ..native_cpu_clusters::by_states(&native) }),
-        ("a state a function, four fields passed", native_cpu_clusters::Cut { inline_span: true, reload: true, held: vec![10, 13, 14, 21, 22], pass: vec![10, 13, 14, 21], ..native_cpu_clusters::by_states(&native) }),
+        ("a state a function, four fields passed", native_cpu_clusters::Cut { inline_span: true, reload: true, held: [Mem::Taken, Mem::End, Mem::Limit, Mem::Depth].map(|m| m as u32).to_vec(), pass: [Mem::Taken, Mem::End, Mem::Limit, Mem::Depth].map(|m| m as u32).to_vec(), ..native_cpu_clusters::by_states(&native) }),
     ];
     for (name, cut) in cuts {
         let tier2 = native_cpu_stream::compile_cut(&native, &cut).unwrap_or_else(|e| panic!("{name}: {e:?}"));
@@ -1258,7 +1323,9 @@ fn json_in_clusters_equals_one_function() {
         assert!(cut.count == 1 || (tier2.clusters > 1 && tier2.crossings > 0), "{name}: in clusters");
         for f in &files {
             let t1 = tier1.extract(f);
-            assert_eq!(tier2.run(f, &t1).map_err(|r| r.pc), one.run(f, &t1).map_err(|r| r.pc), "{name}: {}", String::from_utf8_lossy(f));
+            let want = stream::run(&p, f, &p.block_programs[0].run_files(&[f]).remove(0));
+            let (got, want) = tier2.against(f, &t1, want);
+            assert!(got == want, "{name}: {}: {:?} against {:?}", String::from_utf8_lossy(f), got.as_ref().map(Vec::len), want.as_ref().map(Vec::len));
         }
     }
 }
@@ -1317,7 +1384,7 @@ fn rounds_equal_the_evaluator() {
     }
     for bytes in cases {
         let want = evaluated(&stmts, &bytes, &names);
-        for (executor, got) in run.run(&bytes, false).0 {
+        for (executor, got) in run.run(&bytes, false) {
             for (k, name) in names.iter().enumerate() {
                 assert_eq!(cut(got[k].clone(), bytes.len()), want[k], "{name}, {executor}, {:?}\n{}", String::from_utf8_lossy(&bytes), compiled.rows);
             }

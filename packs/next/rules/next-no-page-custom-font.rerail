@@ -1,4 +1,5 @@
 .policy "next-no-page-custom-font" revision 2
+.engine "0.3.0"
 .description "Add Google Fonts stylesheet links only inside the default-exported custom Document in pages/_document; fonts linked elsewhere load for one page and skip font optimization."
 .language typescript
 .mode steer
@@ -34,10 +35,10 @@ font(o, "Move this Google Fonts link into the Head rendered by this file's defau
     doc_file(d), !allowed(o).
 
 // font_link(o, d): a Google Fonts link in d, by its last href. A file name ending in "pages" is skipped altogether.
-.decl font_link(o: node, d: number)
+.decl font_link(o: node, d: doc)
 font_link(o, d) :- tag_of(o, "link"), last_href(o, a), href_str(a, h), prefix("https://fonts.googleapis.com/css", h),
     docof(o, d), pages_last(d, r), r != "".
-.decl doc_file(d: number)
+.decl doc_file(d: doc)
 doc_file(d) :- pages_last(d, r), prefix("/_document", r).
 .decl last_href(o: node, a: node)
 last_href(o, a) :- attr(o, "href", a), !later_href(a).
@@ -64,7 +65,7 @@ allowed(o) :- seen(o, v), function_decl(v), !field(v, "name", _), docof(o, d), !
 // No class or function default export seen yet: the token scan's name.
 allowed(o) :- font_link(o, d), doc_file(d), !seen_decl(o), scan_name(d, x), within(o, c), named_decl(c, x).
 
-.decl default_export(d: number, e: node, v: node)  // statement e is `export default v`
+.decl default_export(d: doc, e: node, v: node)  // statement e is `export default v`
 default_export(d, e, v) :- kind(e, "export_statement"), op(e, "default"),
     (field(e, "declaration", v) ; field(e, "value", v)), docof(e, d).
 // seen(o, v): the plugin has visited `export default v` when it reaches link o: the statement starts first.
@@ -85,7 +86,7 @@ function_decl(f) :- kind(f, "generator_function_declaration").
 function_decl(f) :- default_export(_, _, f), (kind(f, "function_expression") ; kind(f, "generator_function")).
 
 // scan_name(d, x): the plugin's token scan, `export default` followed by an Identifier token x.
-.decl scan_name(d: number, x: symbol)
+.decl scan_name(d: doc, x: symbol)
 scan_name(d, x) :- default_export(d, e, _), text(e, t),
     match("(?s).*?\\bexport\\s+default\\s+(?<x>[A-Za-z_$][A-Za-z0-9_$]*)(?:[^A-Za-z0-9_$].*)?", t), !keyword(x).
 .decl keyword(x: symbol)  // the words after `export default` that tokenize as Keyword, Null or Boolean
@@ -93,6 +94,8 @@ keyword("class"). keyword("function"). keyword("new"). keyword("this"). keyword(
 keyword("delete"). keyword("null"). keyword("true"). keyword("false"). keyword("super"). keyword("import").
 keyword("interface"). keyword("enum").
 .decl named_decl(c: node, x: symbol)  // the ESTree nodes with an id named x: functions, classes, declarators
-named_decl(c, x) :- kind(c, k), (k = "function_declaration" ; k = "function_expression" ; k = "class_declaration" ;
-    k = "abstract_class_declaration" ; k = "class" ; k = "variable_declarator" ;
-    k = "generator_function_declaration" ; k = "generator_function"), field(c, "name", n), text(n, x).
+named_decl(c, x) :- kind(c, k), ks_29bb20_1(k), field(c, "name", n), text(n, x).
+
+// Kind tables factored from disjunctions (RR514).
+.decl ks_29bb20_1(k: symbol)
+ks_29bb20_1("function_declaration"). ks_29bb20_1("function_expression"). ks_29bb20_1("class_declaration"). ks_29bb20_1("abstract_class_declaration"). ks_29bb20_1("class"). ks_29bb20_1("variable_declarator"). ks_29bb20_1("generator_function_declaration"). ks_29bb20_1("generator_function").

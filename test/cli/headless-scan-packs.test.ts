@@ -172,7 +172,7 @@ describe("rerail scan with the packs a repository declares in .rerail/packs.json
 
     git(root, "commit", "--quiet", "-am", "needles 2");
     const atMain = await scanIn(home, root, { rulesRef: "main~1" });
-    expect(atMain.rulesSource).toEqual({ kind: "ref", ref: "main~1" });
+    expect(atMain.rulesSource).toEqual({ kind: "ref", ref: "main~1", commit: git(root, "rev-parse", "main~1") });
     expect(atMain.rules.map(rule => rule.ruleId)).toEqual(["needles-alpha", "own-rule"]);
     expect(atMain.packs.map(pack => pack.from)).toEqual(["npm", "repository"]);
   });
@@ -193,8 +193,7 @@ describe("rerail scan with the packs a repository declares in .rerail/packs.json
     const top = git(root, "ls-tree", "HEAD").split("\n").map(line => line.endsWith("\tpacks") ? `040000 tree ${packs}\tpacks` : line);
     const commit = git(root, "commit-tree", mktree(top), "-p", "HEAD", "-m", "climb");
 
-    const report = await scanIn(freshHome(), root, { rulesRef: commit });
-    expect(report.packs.map(pack => pack.id)).toEqual(["needles", "own"]);
+    await expect(scanIn(freshHome(), root, { rulesRef: commit })).rejects.toThrow("invalid Git entry name");
     expect(existsSync(join(tmpdir(), escaped))).toBe(false);
   });
 
@@ -281,7 +280,7 @@ describe("rerail scan with the packs a repository declares in .rerail/packs.json
 
     const report = await scanIn(home, root, { packs: ["@acme/rerail-pack-extra"], rulesRef: "HEAD" });
 
-    expect(report.rulesSource).toEqual({ kind: "ref", ref: "HEAD" });
+    expect(report.rulesSource).toEqual({ kind: "ref", ref: "HEAD", commit: git(root, "rev-parse", "HEAD") });
     expect(report.packs).toEqual([{ id: "extra", packageName: "@acme/rerail-pack-extra", version: "1.0.0", from: "home" }]);
     expect(report.rules.map(rule => [rule.ruleId, rule.mode])).toEqual([["extra-own", "steer"]]);
   });
@@ -432,7 +431,7 @@ const everyLanguage = (ccns: number[]): Record<string, number[]> => Object.fromE
  * its own (src/engine/rr/rr-runner.ts), whose start is most of the time a scan of this small checkout takes. Two scans
  * back-to-back take 54–65 s on Windows CI.
  */
-const COMPLEXITY_SCANS_TIMEOUT = process.platform === "win32" ? 120_000 : 60_000;
+const COMPLEXITY_SCANS_TIMEOUT = process.platform === "win32" ? 180_000 : 60_000;
 
 describe("the complexity pack's ceiling, set in .rerail/packs.json", () => {
   it("flags functions over 6 without config, and over the ceiling the file sets with it, in every language, naming the ceiling", async () => {
@@ -483,4 +482,32 @@ describe("the complexity pack's ceiling, set in .rerail/packs.json", () => {
     expect(report.packs).toEqual([{ id: "complexity", packageName: "@neralabs/rerail-pack-complexity", version: COMPLEXITY_VERSION, from: "home" }]);
     expect(flagged(report)).toEqual({ ccns: everyLanguage([7, 10, 11]), ceilings: ["6"] });
   }, COMPLEXITY_SCANS_TIMEOUT);
+});
+
+describe("rerail scan with .rerail/rerail.json repository version manifest", () => {
+  it("runs normally when .rerail/rerail.json is satisfied and fails cleanly when outside core range or malformed", async () => {
+    const root = checkout();
+    const home = freshHome();
+    const manifestPath = join(root, ".rerail", "rerail.json");
+
+    writeFileSync(manifestPath, JSON.stringify({ core: ">=0.1.0" }));
+    const ok = await scanIn(home, root);
+    expect(ok.status).toBe("completed");
+    expect(ok.rules.map(rule => rule.ruleId)).toEqual(["needles-alpha", "own-rule"]);
+
+    // Even when .rerail/packs.json uses a future schema, .rerail/rerail.json fails first with the clear upgrade message.
+    writePacksFile(root, JSON.stringify({ schema: "rerail.packs/2", packs: [] }));
+    writeFileSync(manifestPath, JSON.stringify({ core: ">=99.0.0" }));
+    await expect(scanIn(home, root)).rejects.toThrow(/This repository needs Rerail >=99\.0\.0 \(you have .+\)\. Run rerail update\./u);
+
+    // The same check applies at --rules-ref.
+    git(root, "add", ".");
+    git(root, "commit", "--quiet", "-m", "require newer rerail");
+    await expect(scanIn(home, root, { rulesRef: "HEAD" })).rejects.toThrow(/This repository needs Rerail >=99\.0\.0 \(you have .+\)\. Run rerail update\./u);
+    expect((await scanIn(home, root, { rulesRef: "HEAD~1" })).status).toBe("completed");
+
+    // Malformed manifest fails cleanly with a validation message.
+    writeFileSync(manifestPath, "{ invalid");
+    await expect(scanIn(home, root)).rejects.toThrow(/^\.rerail\/rerail\.json is not valid JSON/u);
+  });
 });

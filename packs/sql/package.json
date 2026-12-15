@@ -1,6 +1,6 @@
 {
   "name": "@neralabs/rerail-pack-sql",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Rerail rule pack: SQLFluff rules ported to Rerail code rules.",
   "keywords": [
     "rerail",
@@ -25,7 +25,7 @@
     "README.md"
   ],
   "peerDependencies": {
-    "@neralabs/rerail": ">=0.2.3-0"
+    "@neralabs/rerail": ">=0.3.0-0"
   },
   "peerDependenciesMeta": {
     "@neralabs/rerail": {
@@ -33,7 +33,7 @@
     }
   },
   "rerail": {
-    "core": "0.2.3"
+    "core": "0.3.0"
   },
   "publishConfig": {
     "access": "public"

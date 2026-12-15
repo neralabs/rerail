@@ -1,4 +1,5 @@
 .policy "n-prefer-promises-fs" revision 8
+.engine "0.3.0"
 .description "Use the promise-based fs API instead of callback-style fs functions such as readFile and writeFile, for cleaner async code."
 .language typescript
 .mode steer

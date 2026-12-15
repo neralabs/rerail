@@ -1,4 +1,5 @@
 .policy "n-no-callback-literal" revision 3
+.engine "0.3.0"
 .description "Pass an Error or null, not a string, number, array or object literal, as the first argument of error-first callbacks named callback or cb."
 .language typescript
 .mode steer

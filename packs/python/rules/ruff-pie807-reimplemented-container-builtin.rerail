@@ -1,4 +1,5 @@
 .policy "ruff-pie807-reimplemented-container-builtin" revision 2
+.engine "0.3.0"
 .description "Use list or dict directly instead of a lambda that returns an empty list or dict, such as for a default factory."
 .language python
 .mode steer

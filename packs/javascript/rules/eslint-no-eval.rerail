@@ -1,4 +1,5 @@
 .policy "eslint-no-eval" revision 4
+.engine "0.3.0"
 .description "Avoid eval() in JavaScript, including indirect use through the global object; it runs arbitrary strings as code."
 .language typescript
 .mode steer

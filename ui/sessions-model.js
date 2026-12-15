@@ -244,7 +244,7 @@ export function sessionDeclinedTotal(s) {
   return data.sessionDetail.get(s.sessionId)?.declined?.violations ?? violationCounts(s).declined;
 }
 
-/** Every violation logged in the session, once the first page of them is in; `null` before. */
+/** Every violation seen in the session, once the first page of them is in; `null` before. */
 export function sessionViolationTotal(sessionId) {
   const slot = data.sessionFindings;
   return slot.owner === sessionId && slot.pages > 0 ? slot.total : null;

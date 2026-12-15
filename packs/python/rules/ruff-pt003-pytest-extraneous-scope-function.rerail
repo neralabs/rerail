@@ -1,4 +1,5 @@
 .policy "ruff-pt003-pytest-extraneous-scope-function" revision 2
+.engine "0.3.0"
 .description "Remove an explicit function scope from a pytest fixture decorator; function scope is already the default."
 .language python
 .mode steer

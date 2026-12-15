@@ -1,4 +1,5 @@
 .policy "unicorn-no-null" revision 3
+.engine "0.3.0"
 .description "Use undefined instead of null in JavaScript, except in Object.create(null), useRef(null) and strict equality checks."
 .language javascript
 .mode log

@@ -426,7 +426,7 @@ djt_cb_self(fq, kq, x) :- djt_cleanup_call(c, f), posarg(c, 0, a), attr_of(a, o,
     djt_class_of(f, k), class_def(k, kq), pt_def(f, fq).
 .decl djt_cb_sym(f: symbol, g: symbol)
 djt_cb_sym(fq, gq) :- djt_callback(c, g), djt_cleanup_call(c, f), pt_def(f, fq), pt_def(g, gq).
-djt_cb_sym(fq, gq) :- djt_cb_self(fq, kq, x), mro_method_sym(kq, x, gq).
+djt_cb_sym(fq, gq) :- djt_cb_self(fq, kq, x), mro_method_sym(_, kq, x, gq).
 // djt_undo_runs(a, f): the undo code for a (djt_undo_at) runs after f, by symbol. djt_anchor(a): a has such code.
 .decl djt_anchor(a: symbol)
 djt_anchor(aq) :- djt_undo_at(_, aq).

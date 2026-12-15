@@ -1,4 +1,5 @@
 .policy "n-handle-callback-err" revision 5
+.engine "0.3.0"
 .description "Handle the err parameter of error-first callbacks instead of leaving it unused; ignoring it silently swallows failures."
 .language typescript
 .mode steer

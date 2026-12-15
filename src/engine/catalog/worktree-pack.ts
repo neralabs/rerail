@@ -13,8 +13,14 @@ import { ZodError } from "zod";
 import { CodeRuleCompileError, EngineUnavailableError, storableCodeRule } from "../code-rule/code-rule-compile.js";
 import { compareDeterministicStrings, stableJsonText } from "../stable-json.js";
 import type { RrDescription } from "../rr/rr-runner.js";
-import type { RuleCatalog, SkippedRulePack } from "./repository-model.js";
-import { catalogDigest } from "./rule-catalog.js";
+import type { RrPolicySource, RuleCatalog, SkippedRulePack } from "./repository-model.js";
+import { loadNativeBinding } from "../native/native.js";
+import { activeCoreVersion, catalogDigest } from "./rule-catalog.js";
+import {
+  checkRepositoryManifest,
+  repositoryManifestStamp,
+  repositoryManifestStampAsync,
+} from "./repository-rules/repository-manifest.js";
 import {
   entryBudget,
   listRulesFolder,
@@ -39,6 +45,8 @@ export const WORKTREE_PACK_ID = "worktree";
  * or a name starting `rerail-pack-` (`rulePackPublisher`).
  */
 export const WORKTREE_PUBLISHER = "worktree";
+/** A rule document larger than this is left out unread, as a dependency manifest that large is when matching packs. */
+export const MAX_RULE_DOCUMENT_BYTES = MAX_RULE_FILE_BYTES;
 
 /** Whether `pack` is a checkout's own rules rather than an installed pack. */
 export function isWorktreePack(pack: Pick<RulePack, "publisher"> | undefined): boolean {
@@ -59,6 +67,12 @@ export interface RuleFile {
   readonly text?: string;
   /** Pre-detected problem (e.g. a recorded row written by a newer Rerail that this build cannot load). */
   readonly problem?: string;
+  /**
+   * Set when this entry stands for a main checkout's `.rerail/rerail.json` manifest gate (unsatisfied `core` range or
+   * invalid/unreadable manifest) rather than a single rule file: it reports one skipped entry under the manifest's path
+   * and is never suppressed by the checkout's own rule filenames.
+   */
+  readonly manifestGate?: true;
   /**
    * Set for a file another checkout of the repository holds, as Rerail recorded it (`recorded-rules.ts`): `from` is
    * that file's path (which a reason it is left out names), `checkoutPath` is the origin checkout root, `ruleId` is
@@ -177,19 +191,25 @@ async function folderStampsAsync(directory: string, folder = "", budget: EntryBu
 const TOO_MANY_ENTRIES_STAMP = "\0too many entries";
 
 /**
- * Each entry in the checkout's rules folder and below it by path and stamp ({@link folderStamps}), as
- * {@link worktreeRuleCatalog} reads them, read without blocking: it changes when that catalog would read the rules
- * again, but for an edit of core's library, which only a Rerail update makes. Empty when there is no rules folder; one
- * stamp, whatever is in it, for a folder past the entries a read lists, which that catalog refuses.
+ * Each entry in the checkout's rules folder and below it by path and stamp ({@link folderStamps}), plus
+ * `.rerail/rerail.json` when present, as {@link worktreeRuleCatalog} reads them, read without blocking: it changes when
+ * that catalog would read the rules or repository version manifest again, but for an edit of core's library, which only
+ * a Rerail update makes. Empty when there is neither a rules folder nor a manifest; one stamp, whatever is in it, for a
+ * folder past the entries a read lists, which that catalog refuses.
  */
 export async function worktreeRulesStamp(checkoutRoot: string): Promise<string> {
+  const manifestStamp = await repositoryManifestStampAsync(checkoutRoot);
   const directory = worktreeRulesDirectory(checkoutRoot);
+  let rulesStamp = "";
   try {
-    if (!(await lstat(join(checkoutRoot, ".rerail"))).isDirectory() || !(await lstat(directory)).isDirectory()) return "";
-    return (await folderStampsAsync(directory)).join("\n");
+    if ((await lstat(join(checkoutRoot, ".rerail"))).isDirectory() && (await lstat(directory)).isDirectory()) {
+      rulesStamp = (await folderStampsAsync(directory)).join("\n");
+    }
   } catch (error) {
-    return error instanceof TooManyRuleEntriesError ? TOO_MANY_ENTRIES_STAMP : "";
+    if (error instanceof TooManyRuleEntriesError) rulesStamp = TOO_MANY_ENTRIES_STAMP;
   }
+  if (manifestStamp === "") return rulesStamp;
+  return rulesStamp === "" ? `\0manifest\0${manifestStamp}` : `\0manifest\0${manifestStamp}\n${rulesStamp}`;
 }
 
 /** Why a document could not be read or parsed, in one line. */
@@ -339,6 +359,12 @@ function readDocuments(
   const ownFailedFileNames = new Set<string>();
   let compile = true;
   for (const file of files) {
+    if (file.manifestGate === true) {
+      if (file.problem !== undefined) {
+        leaveOut(file.recorded?.from ?? file.path, file.problem, false);
+      }
+      continue;
+    }
     const unread = fileProblem(file);
     const read = unread === undefined ? readRuleFile(file, described) : { problem: unread };
     if (file.recorded !== undefined) {
@@ -434,10 +460,17 @@ function readFolderPack(
   if (files.length === 0) return { loaded: undefined, skipped, ...empty };
   const holder = installed.packs.get(identity.id);
   if (holder !== undefined) {
-    leaveOut(directory, `pack id ${identity.id} is taken by ${holder.packageName ?? holder.localSource?.path ?? holder.id}`);
+    for (const file of files) {
+      if (file.manifestGate === true && file.problem !== undefined) {
+        leaveOut(file.recorded?.from ?? file.path, file.problem);
+      }
+    }
+    if (files.some(file => file.manifestGate !== true)) {
+      leaveOut(directory, `pack id ${identity.id} is taken by ${holder.packageName ?? holder.localSource?.path ?? holder.id}`);
+    }
     return { loaded: undefined, skipped, ...empty };
   }
-  const described = describedRerailFiles(files.filter(file => fileProblem(file) === undefined), describe);
+  const described = describedRerailFiles(files.filter(file => file.manifestGate !== true && fileProblem(file) === undefined), describe);
   const { documents, sources, loadedOwnFiles, ownFileIds, ruleOrigins } = readDocuments(installed, files, described, leaveOut, ownCheckoutRoot);
   if (documents.length === 0) return { loaded: undefined, skipped, loadedOwnFiles, ownFileIds, ruleOrigins };
   const pack: RulePack = {
@@ -642,9 +675,12 @@ export function worktreeCatalogCacheSize(): number {
  * validated loaded files, own file ids, and whether the folder could not be listed (permission error or >5,000 entries).
  */
 export function readCheckoutRuleSnapshot(
-  installed: RuleCatalog, checkoutRoot: string, describe: RerailDescriber = describeKept,
+  installed: RuleCatalog,
+  checkoutRoot: string,
+  describe: RerailDescriber = describeKept,
+  coreVersion?: string,
 ): CheckoutRuleSnapshot {
-  worktreeRuleCatalog(installed, checkoutRoot, describe);
+  worktreeRuleCatalog(installed, checkoutRoot, describe, [], coreVersion);
   const cached = lruGet(worktreeCatalogs, checkoutRoot);
   if (cached !== undefined && cached.installed === installed) return cached.snapshot;
   return {
@@ -684,14 +720,20 @@ function includesStamp(catalog: RuleCatalog): string {
  * `skipped`, with why.
  */
 export function worktreeRuleCatalog(
-  installed: RuleCatalog, checkoutRoot: string, describe: RerailDescriber = describeKept, recorded: readonly RuleFile[] = [],
+  installed: RuleCatalog,
+  checkoutRoot: string,
+  describe: RerailDescriber = describeKept,
+  recorded: readonly RuleFile[] = [],
+  coreVersion?: string,
 ): RuleCatalog {
   const key = recorded.length === 0 ? checkoutRoot : `${checkoutRoot}\0recorded`;
   const directory = rulesFolder(checkoutRoot);
-  if (directory === undefined && recorded.length === 0) {
+  const manifestStamp = repositoryManifestStamp(checkoutRoot);
+  if (directory === undefined && recorded.length === 0 && manifestStamp === "-") {
     worktreeCatalogs.delete(key);
     return installed;
   }
+  const resolvedCore = manifestStamp === "-" ? "" : (coreVersion ?? activeCoreVersion());
   let folderStamp = "";
   let tooMany: string | undefined;
   if (directory !== undefined) {
@@ -704,9 +746,28 @@ export function worktreeRuleCatalog(
     }
   }
   const recordedStamp = recordedFilesStamp(recorded);
-  const stampOf = (catalog: RuleCatalog): string => `${folderStamp}\n${recordedStamp}\n${includesStamp(catalog)}`;
+  const stampOf = (catalog: RuleCatalog): string => `${resolvedCore}\0${manifestStamp}\n${folderStamp}\n${recordedStamp}\n${includesStamp(catalog)}`;
   const cached = lruGet(worktreeCatalogs, key);
   if (cached !== undefined && cached.installed === installed && cached.stamp === stampOf(cached.catalog)) return cached.catalog;
+  if (manifestStamp !== "-") {
+    const manifest = checkRepositoryManifest(checkoutRoot, resolvedCore);
+    if (!manifest.ok) {
+      const alreadyReported = installed.skipped.some(entry => entry.path === manifest.path && entry.reason === manifest.reason);
+      const manifestSkipped: SkippedRulePack[] = alreadyReported
+        ? []
+        : [{ path: manifest.path, packageName: null, version: null, reason: manifest.reason }];
+      const catalog = withFolderPack(installed, undefined, manifestSkipped);
+      // Treat the folder as unreadable for recording so `recordCheckout` preserves existing `checkout_rule_files` rows.
+      const snapshot: CheckoutRuleSnapshot = {
+        catalog,
+        loadedOwnFiles: new Map(),
+        ownFileIds: new Map(),
+        unreadableFolder: true,
+      };
+      lruSet(worktreeCatalogs, key, { installed, stamp: stampOf(catalog), catalog, snapshot });
+      return catalog;
+    }
+  }
   const ownDirectory = worktreeRulesDirectory(checkoutRoot);
   let unreadableFolder = tooMany !== undefined;
   let own: readonly RuleFile[] = [];
@@ -751,4 +812,105 @@ export function recordedRuleCatalog(installed: RuleCatalog, repositoryKey: strin
   const catalog = withFolderPack(installed, read.loaded, read.skipped, read.ruleOrigins);
   lruSet(recordedCatalogs, repositoryKey, { installed, stamp, catalog });
   return catalog;
+}
+
+export function rrPayloadHash(inputs: RrPolicySource["inputs"]): string {
+  return `sha256:${createHash("sha256").update(JSON.stringify(inputs.map(input => input.sha256))).digest("hex")}`;
+}
+
+/** The worktree catalog including its relational policies for headless scans. */
+export function worktreeScanCatalog(installed: RuleCatalog, root: string, fromRef?: {
+  json: readonly RuleFile[];
+  rr: readonly RuleFile[];
+  readJson(path: string): unknown;
+}, inspect = (path: string) => loadNativeBinding().inspectRrPolicy(path)): RuleCatalog {
+  const base = (() => {
+    if (fromRef === undefined) return worktreeRuleCatalog(installed, root);
+    const skipped: SkippedRulePack[] = [];
+    const leaveOut = (path: string, reason: string): void => {
+      skipped.push({ path, packageName: null, version: null, reason });
+    };
+    if (fromRef.json.length === 0) return withFolderPack(installed, undefined, skipped);
+    const holder = installed.packs.get(WORKTREE_PACK_ID);
+    if (holder !== undefined) {
+      leaveOut(WORKTREE_RULES_FOLDER, `pack id ${WORKTREE_PACK_ID} is taken by ${holder.packageName ?? holder.id}`);
+      return withFolderPack(installed, undefined, skipped);
+    }
+    const documents: RuleDocument[] = [];
+    const sources = new Map<string, unknown>();
+    const fileOf = new Map<string, string>();
+    let compile = true;
+    for (const file of fromRef.json) {
+      const unread = fileProblem(file);
+      if (unread !== undefined) {
+        leaveOut(file.path, unread);
+        continue;
+      }
+      let source: unknown;
+      let document: RuleDocument;
+      try {
+        source = fromRef.readJson(file.path);
+        document = parseRuleDocument(source, file.path);
+      } catch (error) {
+        leaveOut(file.path, documentProblem(error));
+        continue;
+      }
+      const problem = readProblem({ document, source }, installed, fileOf, compile);
+      if (problem === ENGINE_UNAVAILABLE) compile = false;
+      else if (problem !== undefined) {
+        leaveOut(file.path, problem);
+        continue;
+      }
+      fileOf.set(document.rule.id, file.name);
+      documents.push(document);
+      if (document.kind === "code") sources.set(document.rule.id, source);
+    }
+    if (documents.length === 0) return withFolderPack(installed, undefined, skipped);
+    const pack: RulePack = {
+      id: WORKTREE_IDENTITY.id,
+      name: WORKTREE_IDENTITY.name,
+      version: null,
+      packageName: null,
+      publisher: WORKTREE_IDENTITY.publisher,
+      category: "repository",
+      covers: WORKTREE_IDENTITY.covers,
+      reason: WORKTREE_IDENTITY.reason,
+      match: { any: [{ files: [`${WORKTREE_IDENTITY.folder}/*.json`, `${WORKTREE_IDENTITY.folder}/*${RERAIL_DOCUMENT_EXTENSION}`], label: WORKTREE_IDENTITY.folder }] },
+      honourSuppressionComments: true,
+      rules: documents.map(document => packRuleOf(document, WORKTREE_IDENTITY.group)),
+    };
+    const loaded: LoadedRulePack = { pack, packageJson: undefined, documents, sources, packJson: { ...pack, rules: [...pack.rules] } };
+    return withFolderPack(installed, loaded, skipped);
+  })();
+  if (fromRef === undefined && repositoryManifestStamp(root) !== "-" && !checkRepositoryManifest(root).ok) return base;
+  const dir = rulesFolder(root);
+  const loadedRerailPaths = new Set(
+    [...base.documents.values()].flatMap(document => document.kind === "rerail" ? [document.rule.path] : []),
+  );
+  const files = (fromRef?.rr ?? (dir === undefined ? undefined : ruleFilesIn(dir)?.filter(file => file.name.endsWith(RERAIL_DOCUMENT_EXTENSION))))
+    ?.filter(file => !loadedRerailPaths.has(file.path));
+  if (!files?.length) return base;
+  const rrPolicies: RrPolicySource[] = [];
+  // The checkout's catalog leaves its `.rerail` files out (`leftOutRerailFiles`); a scan runs them, so each is
+  // skipped only for why it could not be read here.
+  const running = new Set(files.map(file => file.path));
+  const skipped = base.skipped.filter(entry => !running.has(entry.path));
+  for (const file of files) {
+    try {
+      if (!file.regular || file.size > MAX_RULE_DOCUMENT_BYTES) throw new Error("expected a regular policy file of at most 1 MiB");
+      const { metadata, programInputs } = JSON.parse(inspect(file.path)) as {
+        metadata: { policies: { id: string }[]; settings: [string, string][] };
+        programInputs: RrPolicySource["inputs"];
+      };
+      const policy = metadata.policies[0];
+      if (metadata.policies.length !== 1 || policy === undefined) throw new Error("expected one .policy declaration");
+      if (base.documents.has(policy.id) || rrPolicies.some(rule => rule.id === policy.id)) throw new Error(`duplicate policy ID ${policy.id}`);
+      const configured = metadata.settings.find(([key]) => key === "mode")?.[1];
+      const mode = configured === "steer" || configured === "block" ? configured : "log";
+      rrPolicies.push({ id: policy.id, path: file.path, payloadHash: rrPayloadHash(programInputs), mode, inputs: programInputs });
+    } catch (error) {
+      skipped.push({ path: file.path, packageName: null, version: null, reason: error instanceof Error ? error.message : String(error) });
+    }
+  }
+  return { ...base, rrPolicies, skipped };
 }

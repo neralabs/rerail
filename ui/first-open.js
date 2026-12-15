@@ -1,10 +1,10 @@
 /**
  * What the Overview and the pages in its place show, as pure functions of what the poll loaded: the repository's
- * first-open state (which banner, which empty block), the tiles' figures and the Most violations logged ranking.
+ * first-open state (which banner, which empty block), the tiles' figures and the Most violations ranking.
  * Nothing here reads `data` or `ui`; `views/overview.js` passes in what it needs.
  */
-import { CUSTOM_RULES, isWorktreePack, violationOutcomes, violationsOf } from "./derive.js";
-import { fmt } from "./format.js";
+import { CUSTOM_RULES, isCustomPack, isWorktreePack, violationOutcomes, violationsOf } from "./derive.js";
+import { andList, fmt, plural } from "./format.js";
 
 /**
  * @typedef {"no-repo" | "missing" | "not-set-up" | "stopped" | "no-packs" | "packs-no-session" | "mature"} FirstOpenState
@@ -83,7 +83,7 @@ export function steerTally(activity, sessions) {
 
 /**
  * The violations in range of rules no longer in the repository (`has` says which rules are in it): History by rule
- * lists them, and Most violations logged, which lists the repository's rules, cannot (#1426).
+ * lists them, and Most violations, which lists the repository's rules, cannot (#1426).
  * @param {Record<string, { measured?: boolean, violations?: number, distinctViolations?: number }>} activity
  * @param {(id: string) => boolean} has
  * @returns {{ rules: number, violations: number }}
@@ -99,7 +99,7 @@ export function removedRuleTally(activity, has) {
 }
 
 /**
- * What Most violations logged says of the violations it leaves out (`removedRuleTally`), so its counts and History by
+ * What Most violations says of the violations it leaves out (`removedRuleTally`), so its counts and History by
  * rule's are not read as disagreeing; empty when it leaves none out. History by rule lists those rules.
  * @param {{ rules: number, violations: number }} tally
  */
@@ -109,7 +109,7 @@ export function removedRulesNote({ rules, violations }) {
   return `${fmt(violations)} more ${violations === 1 ? "is" : "are"} from ${from} no longer in this repo: View all lists ${rules === 1 ? "it" : "them"}.`;
 }
 
-/** How many rules Most violations logged lists. */
+/** How many rules Most violations lists. */
 export const TOP_RULES = 10;
 
 /**
@@ -125,39 +125,52 @@ export function topRules(rules, limit = TOP_RULES) {
 }
 
 /**
- * The Rules on tile's line: where the rules come from.
- * @param {number} packCount  Rule packs added here with at least one rule.
+ * The Rules on tile's line: where the rules come from. Custom packs are counted apart from rule packs, as the menu
+ * lists them: "in 13 rule packs, 2 custom packs and Custom rules".
+ * @param {number} packCount  Rule packs added here with at least one rule, custom packs left out.
  * @param {number} mineCount  Custom rules here: the checkout's own and the ones kept on this computer.
+ * @param {number} [customPackCount]  The repo's custom packs with at least one rule.
  */
-export function rulesOnSource(packCount, mineCount) {
+export function rulesOnSource(packCount, mineCount, customPackCount = 0) {
+  if (customPackCount > 0) {
+    return `in ${andList([...(packCount > 0 ? [`${packCount} rule ${plural(packCount, "pack")}`] : []),
+      `${customPackCount} custom ${plural(customPackCount, "pack")}`, ...(mineCount > 0 ? [CUSTOM_RULES] : [])])}`;
+  }
   if (packCount > 0) return `in ${packCount} rule ${packCount === 1 ? "pack" : "packs"}${mineCount > 0 ? ` and ${CUSTOM_RULES}` : ""}`;
   return mineCount > 0 ? `all in ${CUSTOM_RULES}` : "no rules added yet";
 }
 
 /**
- * What the welcome names: the packs added here, by name, as Rule packs in the menu lists them, and whether the
- * checkout's own rules (`.rerail/rules`) are here too. Those are no pack's: the menu lists them in Custom rules.
+ * What the welcome counts: the rule packs added here, by name, as Rule packs in the menu lists them; the repo's custom
+ * packs, which the menu lists under Custom; and whether the checkout's own rules (`.rerail/rules`) are here too.
+ * Those are no pack's: the menu lists them in Custom rules.
  * @template {{ name: string; publisher: string }} P
  * @param {readonly P[]} packs
- * @returns {{ packs: P[]; repoRules: boolean }}
+ * @returns {{ packs: P[]; customPacks: P[]; repoRules: boolean }}
  */
 export function welcomeSources(packs) {
+  const byName = (a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" });
   return {
-    packs: packs.filter(pack => !isWorktreePack(pack)).sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" })),
+    packs: packs.filter(pack => !isWorktreePack(pack) && !isCustomPack(pack)).sort(byName),
+    customPacks: packs.filter(isCustomPack).sort(byName),
     repoRules: packs.some(isWorktreePack),
   };
 }
 
 /**
  * Where the welcome's button goes, and what it says: an added pack's page (with several, the first by name, as the
- * Rules on tile opens), else Custom rules when the repo's own rules are all there is, else Add rule packs.
- * @param {{ packs: readonly { id: string; name: string }[]; repoRules: boolean }} sources  `welcomeSources`' answer.
+ * Rules on tile opens), else Custom rules when the repo has its own rules, else a custom pack when those are all
+ * there is, else Add rule packs.
+ * @param {{ packs: readonly { id: string; name: string }[]; customPacks?: readonly { id: string }[]; repoRules: boolean }} sources  `welcomeSources`' answer.
  * @returns {{ to: string; label: string }}
  */
-export function welcomeButton({ packs, repoRules }) {
+export function welcomeButton({ packs, customPacks = [], repoRules }) {
   const [first] = packs;
   if (first !== undefined) return { to: `pack/${first.id}`, label: packs.length === 1 ? `View the ${first.name} pack` : "View one of the packs" };
-  return repoRules ? { to: "created", label: `See ${CUSTOM_RULES}` } : { to: "packs", label: "See your rule packs" };
+  if (repoRules) return { to: "created", label: `See ${CUSTOM_RULES}` };
+  const [custom] = customPacks;
+  return custom !== undefined ? { to: `pack/${custom.id}`, label: customPacks.length === 1 ? "View the custom pack" : "View one of the custom packs" }
+    : { to: "packs", label: "See your rule packs" };
 }
 
 /** Minutes an open session may stay silent and still read as in progress. */

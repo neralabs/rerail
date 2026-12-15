@@ -1,4 +1,5 @@
 .policy "clippy-many-single-char-names" revision 2
+.engine "0.3.0"
 .description "Avoid more than four single-character variable names in scope at once in a Rust function, tests excluded; descriptive names are easier to follow."
 .language rust
 .mode steer

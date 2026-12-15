@@ -1,4 +1,5 @@
 .policy "tlint-no-ray-directive" revision 3
+.engine "0.3.0"
 .description "Remove @ray directives from Blade templates; Ray debugging calls should not ship."
 .language blade
 .mode steer

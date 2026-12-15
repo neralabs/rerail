@@ -110,7 +110,7 @@ rc_bad_type_kind("constructor_type"). rc_bad_type_kind("template_literal_type").
 .decl rc_returns_non_node(f: node)
 rc_returns_non_node(f) :- kind(f, "arrow_function"), field(f, "body", b), !kind(b, "statement_block"),
     deparen(b, x), rc_non_node(x).
-rc_returns_non_node(f) :- rc_fn(f), i = max j : { rc_own_return(r, f), visit_index(r, j) }, rc_own_return(r, f),
+rc_returns_non_node(f) :- rc_fn(f), i = max j : { rc_own_return(r2, f), visit_index(r2, j) }, rc_own_return(r, f),
     visit_index(r, i), (!child(r, _, _) ; child(r, x0, 0), deparen(x0, x), rc_non_node(x)).
 .decl rc_own_return(r: node, f: node)
 rc_own_return(r, f) :- kind(r, "return_statement"), rc_own(r, f), rc_fn(f).
@@ -145,7 +145,7 @@ rc_bails(f) :- rc_candidate(f, _), has(f, c, "catch_clause"), field(c, "paramete
 
 // rc_file(d): React's runtime (react_doc), and mayContainReactCode: a top-level function declaration, or a
 // const of a function, with a component's or hook's name; an `export default` of an anonymous function counts.
-.decl rc_file(d: number)
+.decl rc_file(d: doc)
 rc_file(d) :- react_doc(d), kind(p, "program"), docof(p, d), child(p, s, _), rc_top_decl(s).
 .decl rc_top_decl(s: node)
 rc_top_decl(s) :- kind(s, "export_statement"), field(s, "declaration", x), rc_top_decl(x).
@@ -198,10 +198,12 @@ rc_effect_call(c) :- rc_react_call(c, x), effect_hook(x).
 //   JSX prop or hook argument, is in live code
 //     const get = () => Date.now(); return <b>{get}</b>;       live: what <b> does with it is unknown
 //     const load = () => Date.now(); useEffect(() => { load(); });   not: the only reference runs later
+.decl rc_fn_in_render(s: node, g: node, f: node)
+rc_fn_in_render(s, g, f) :- rc_fn_at(s, g), rc_render_fn(_, f), within(g, f).
 .decl rc_live_fn(g: node, f: node)
 rc_live_fn(g, f) :- function_node(g), !rc_fn_at(_, g), !rc_handed(g), !rc_memo_callback(g, _), rc_own(g, h),
     (rc_render_fn(h, f) ; rc_live_fn(h, f)).
-rc_live_fn(g, f) :- rc_fn_at(s, g), within(g, f), ref_site(r, s), !rc_later_ref(r), rc_own(r, h),
+rc_live_fn(g, f) :- rc_fn_in_render(s, g, f), ref_site(r, s), !rc_later_ref(r), rc_own(r, h),
     (rc_render_fn(h, f) ; rc_live_fn(h, f)).
 .decl rc_handed(g: node)  // g is written as a JSX prop's value or a hook's argument
 rc_handed(g) :- rc_fn(g), rc_later_slot(v), deparen(v, g).

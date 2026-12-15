@@ -299,6 +299,7 @@ export const JOBS = {
       addPrefixes(blobs, paths, [".github/actions/lfs/", "fixtures/"]);
       addMatching(blobs, paths, (path) => LINT_CONFIG_NAMES.has(posix.basename(path)));
       paths.add("scripts/check/check-rustfmt.mjs");
+      paths.add("scripts/check/check-windows-rust.mjs");
       paths.add(RUSTFMT_LIST);
       // Every file scripts/check/check-rustfmt/files.txt names (including files outside workspace crates);
       // a missing file stays in `paths` and formats as `absent <path>`, so deleting a listed file invalidates the hash.
