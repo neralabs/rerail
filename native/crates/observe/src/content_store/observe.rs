@@ -117,8 +117,8 @@ pub struct ListingRead {
 /// A path as the store keys it (`observed`, `observed_changes`, a canonical form's record): the components `Path`
 /// compares, joined with `/` on Windows too, as a document's path is. Each spelling memory takes for one path
 /// (`C:\\w\\pkg/m1.py`, `/w/./pkg//m1.py`, a trailing separator, a drive letter in either case) is then one key, and
-/// a root's answers are the range under `root/`; the paths read back are the same paths. `..` stays: through a link
-/// it can name another folder.
+/// a root's answers are the range under `root/`. `..` stays: through a link it can name another folder. Verbatim
+/// drive paths are an exception: replacing their prefix's separators makes the key read back as a network path.
 fn stored(path: &Path) -> String {
     use std::path::{Component, Prefix};
     let mut key = String::with_capacity(path.as_os_str().len());
@@ -319,7 +319,7 @@ pub struct Observer {
     /// whatever it costs sets it high.
     wait_least_ns: u64,
     /// The observer's own journal of the roots checked by their listings (decision 0400): each path named, with the
-    /// generation of the check that named it (`observed_changes`, read a part at a time with the answers), the last
+    /// generation of the check that named it (`observed_changes`, read back to the oldest cursor asked), the last
     /// generation, and the oldest a record may ask from (collection drops older rows).
     changes: BTreeMap<PathBuf, u64>,
     generation: u64,
@@ -470,7 +470,8 @@ DROP TABLE IF EXISTS observed;
 DROP TABLE IF EXISTS observer_meta;
 DROP TABLE IF EXISTS run_record;
 CREATE TABLE IF NOT EXISTS git_alias(blob BLOB PRIMARY KEY, digest BLOB NOT NULL) WITHOUT ROWID;
-CREATE TABLE IF NOT EXISTS observed_changes(path TEXT PRIMARY KEY, gen INTEGER NOT NULL) WITHOUT ROWID;";
+CREATE TABLE IF NOT EXISTS observed_changes(path TEXT PRIMARY KEY, gen INTEGER NOT NULL) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS observed_changes_by_gen ON observed_changes(gen);";
 
 impl Observer {
     /// An observer over the store at `path` (`<path>` is the P0 store itself), or over none. What is read here is
@@ -485,7 +486,7 @@ impl Observer {
             let facts = facts::Facts::open(p).map(Arc::new);
             let meta = facts.as_ref().map(|f| f.meta()).unwrap_or_default();
             let stored = meta.iter().filter(|(k, _)| k.starts_with("journal:")).filter_map(|(k, v)| Some((k.clone(), text_cursor(v)?))).collect();
-            let mut k = Kept { records: HashMap::new(), meta, stored, writer: Writer::open(p), reader, facts, loaded: Vec::new(), deleted: false, asked: HashSet::new() };
+            let mut k = Kept { records: HashMap::new(), meta, stored, writer: Writer::open(p), reader, facts, loaded: Vec::new(), changes_since: i64::MAX as u64, deleted: false, asked: HashSet::new() };
             k.drop_text_key_cursors();
             k
         });
@@ -684,25 +685,6 @@ impl Observer {
                     None => None,
                 };
                 self.entries.entry(PathBuf::from(path)).or_insert(Entry { kind: Kind::of_code(kind), stat, digest: digest.try_into().unwrap_or_default(), listing, recorded_ns });
-            }
-        }
-        let Some(reader) = k.reader.as_ref() else {
-            k.loaded.retain(|u| !u.starts_with(unit));
-            k.loaded.push(unit.to_path_buf());
-            return;
-        };
-        // What is under `at`: `at/…`, or `/…` under the root itself (not `//…`).
-        let under = if at.ends_with('/') { at.to_string() } else { format!("{at}/") };
-        let (from, to) = (under.clone(), format!("{under}\u{10ffff}"));
-        // The observer's own journal's rows for the part (decision 0400), a path's latest change whatever spelling
-        // logged it: an earlier key logged a caller's spelling (`<root>//b.py`), which sorts before the path's own
-        // key, and either may hold the later generation.
-        if let Ok(mut st) = reader.prepare_cached("SELECT path, gen FROM observed_changes WHERE path = ?1 OR (path >= ?2 AND path < ?3)")
-            && let Ok(rows) = st.query_map(params![at, from, to], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))
-        {
-            for (path, generation) in rows.flatten() {
-                let kept = self.changes.entry(PathBuf::from(path)).or_insert(0);
-                *kept = (*kept).max(generation as u64);
             }
         }
         if std::env::var_os("RERAIL_OBSERVE_TRACE").is_some() {
@@ -1493,6 +1475,25 @@ impl Observer {
         self.roots.iter().filter(|r| r.asked == self.flushes).filter_map(|r| Some((r.path.clone(), r.cursor.clone()?))).collect()
     }
 
+    /// Read the part of the listing journal an older record needs, once across all roots. A path range would miss
+    /// changes logged under another spelling of the root (`c:/w` for `C:/w`, `/./w` for `/w`). Read by generation
+    /// instead and let `Path` group the spellings and select the root in `changed_since`.
+    fn load_changes(&mut self, since: u64) -> Option<()> {
+        let k = self.db.as_mut()?;
+        let Some(reader) = &k.reader else { return Some(()) };
+        if since >= k.changes_since { return Some(()); }
+        if !super::hazards::may_read_store() { return None; }
+        let mut st = reader.prepare_cached("SELECT path, gen FROM observed_changes WHERE gen > ?1 AND gen <= ?2").ok()?;
+        let mut rows = st.query(params![since, k.changes_since]).ok()?;
+        while let Some(row) = rows.next().ok()? {
+            let path = PathBuf::from(row.get::<_, String>(0).ok()?);
+            let kept = self.changes.entry(path).or_insert(0);
+            *kept = (*kept).max(row.get(1).ok()?);
+        }
+        k.changes_since = since;
+        Some(())
+    }
+
     /// What the journal names as changed under each of `roots` since its cursor in `cursors` (`mark`'s), decision
     /// 0105: `None` where it cannot say.
     ///
@@ -1524,6 +1525,7 @@ impl Observer {
                     return None;
                 }
                 now[i] = r.cursor.clone();
+                self.load_changes(g)?;
                 named.extend(self.changes.range::<Path, _>((std::ops::Bound::Included(at.as_path()), std::ops::Bound::Unbounded)).take_while(|(k, _)| k.starts_with(&at)).filter(|(_, n)| **n > g).map(|(k, _)| k.clone()));
                 continue;
             }
@@ -2117,6 +2119,8 @@ struct Kept {
     /// forgotten.
     loaded: Vec<PathBuf>,
     deleted: bool,
+    /// All changes after this generation are in memory (`load_changes`). Initially above every stored generation.
+    changes_since: u64,
     meta: HashMap<String, rusqlite::types::Value>,
     /// The answers and settings, kept facts of the content store (`facts`); `None` when it cannot be opened.
     facts: Option<Arc<facts::Facts>>,

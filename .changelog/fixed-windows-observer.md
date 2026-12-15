@@ -1,1 +1,1 @@
-Rerail keeps one stored answer per file for each spelling of its path Rust's `Path` reads as one (a `.`, a doubled separator, on Windows a drive letter's case), so a later run no longer trusts an answer from before an edit. Folders an earlier version trusted through Watchman are checked by file stats once.
+Rerail now sees edits even when a path gains a `.` or a doubled separator, or its Windows drive letter changes case. On the first run after upgrading, Rerail checks file stats once in folders it previously trusted through Watchman or FSEvents.
