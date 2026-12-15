@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { changeScope } from "../../ui/poll.js";
+import { changeScope, refresh, setNeeds, startPolling } from "../../ui/poll.js";
 import { loadRepoRuleCounts, repoRuleCounts } from "../../ui/repo-rule-counts.js";
 import { repoLine, repoTag, ruleCountsOf } from "../../ui/repo-rules.js";
 import { agentStatus, availableRelease, installedLabel, isNewerVersion, preReleaseNote, promotedNote, releaseHeadline, releaseUrl } from "../../ui/settings-model.js";
-import { data } from "../../ui/state.js";
+import { data, setScope, ui } from "../../ui/state.js";
 import { actions as settingsActions, enter as enterSettings, render as renderSettings } from "../../ui/views/settings.js";
 import { installDom } from "./support/dom-stub.js";
 import type * as Shell from "../../ui/shell.js";
@@ -248,6 +248,110 @@ describe("reading every repo's rule counts", () => {
   });
 });
 
+describe("Settings Default rule location row gating", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    data.personalRulesExperiment = null;
+    data.defaultLocation = null;
+    data.userConfigError = null;
+  });
+
+  it("hides Default rule location and skips /api/user-config when personalRulesExperiment is false, and shows it when true", async () => {
+    const requested: string[] = [];
+    vi.stubGlobal("location", { origin: "http://127.0.0.1:4000" });
+    vi.stubGlobal("fetch", async (input: URL | string) => {
+      const path = typeof input === "string" ? input : input.pathname;
+      requested.push(path);
+      if (path === "/api/coding-agents") return new Response(JSON.stringify({ agents: [] }), { status: 200 });
+      if (path === "/api/presentation-preferences") return new Response(JSON.stringify({ preferences: [] }), { status: 200 });
+      if (path === "/api/user-config") return new Response(JSON.stringify({ defaultLocation: "personal", error: null }), { status: 200 });
+      return new Response(JSON.stringify({}), { status: 200 });
+    });
+
+    const root = installDom();
+    data.repositories = [];
+    data.presence = "compact";
+
+    data.personalRulesExperiment = false;
+    enterSettings();
+    renderSettings(root);
+    await Promise.resolve();
+    expect(requested).not.toContain("/api/user-config");
+    expect(root.textContent).not.toContain("Default rule location");
+
+    data.personalRulesExperiment = true;
+    enterSettings();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    renderSettings(root);
+    expect(requested).toContain("/api/user-config");
+    expect(root.textContent).toContain("Default rule location");
+    expect(data.defaultLocation).toBe("personal");
+  });
+
+  it("drives personalRulesExperiment from /healthz and surfaces first-poll /api/user-config failures instead of sticking on ellipsis (F27)", async () => {
+    let pid = 10;
+    let experiments: string[] = [];
+    let userConfigFails = true;
+    const changes: boolean[] = [];
+
+    const root = installDom();
+    Object.assign(globalThis.document, { addEventListener: () => {} });
+    vi.stubGlobal("location", { origin: "http://127.0.0.1:4000" });
+    vi.stubGlobal("fetch", async (input: URL | string) => {
+      const url = typeof input === "string" ? new URL(input, "http://127.0.0.1:4000") : input;
+      if (url.pathname === "/healthz") {
+        return new Response(JSON.stringify({ version: "1", pid, experiments, database: { path: "/tmp/rerail.sqlite" } }), { status: 200 });
+      }
+      if (url.pathname === "/api/repositories") return new Response(JSON.stringify({ repositories: [] }), { status: 200 });
+      if (url.pathname === "/api/changes") return await new Promise<Response>(() => {});
+      if (url.pathname === "/api/user-config") {
+        if (userConfigFails) return new Response(JSON.stringify({ error: "internal", message: "boom reading config" }), { status: 500 });
+        return new Response(JSON.stringify({ defaultLocation: "personal", error: null }), { status: 200 });
+      }
+      return new Response(JSON.stringify({}), { status: 200 });
+    });
+
+    setScope(null);
+    setNeeds(() => []);
+    ui.view = "settings";
+    Object.assign(data, {
+      health: null,
+      repositories: [],
+      presence: "compact",
+      defaultLocation: null,
+      userConfigError: null,
+      personalRulesExperiment: null,
+    });
+
+    // Register the poll listener (using stubbed document from installDom) and check flag-off first.
+    startPolling(changed => { changes.push(changed); });
+    await vi.waitFor(() => expect(data.personalRulesExperiment).toBe(false));
+    renderSettings(root);
+    expect(root.textContent).not.toContain("Default rule location");
+
+    // Daemon restarts with PERSONAL_RULES enabled while already on Settings, and /api/user-config fails.
+    pid = 11;
+    experiments = ["PERSONAL_RULES"];
+    const changesBefore = changes.length;
+    await refresh();
+    await vi.waitFor(() => expect(data.userConfigError).toMatch(/500|boom/u));
+    expect(data.personalRulesExperiment).toBe(true);
+    expect(changes.length).toBeGreaterThan(changesBefore);
+
+    renderSettings(root);
+    expect(root.textContent).toContain("Default rule location");
+    expect(root.textContent).toContain("Couldn’t read ~/.rerail/config.json:");
+    expect(root.findButtons("retryuserconfig").map(b => b.textContent)).toEqual(["Retry"]);
+
+    // Subsequent success recovers cleanly.
+    userConfigFails = false;
+    pid = 12;
+    await refresh();
+    await vi.waitFor(() => expect(data.defaultLocation).toBe("personal"));
+    expect(data.userConfigError).toBeNull();
+  });
+});
+
 describe("a Settings switch after its write", () => {
   const NOT_ON_DISK = "the change was made, but Rerail could not confirm it is on the disk (EIO)";
   let answer: { status: number; body: unknown };
@@ -294,46 +398,5 @@ describe("a Settings switch after its write", () => {
 
     expect(shown()).toBe(was);
     expect(toast).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/^Couldn’t change .+ answered 403/u));
-  });
-});
-
-describe("Settings Default rule location row gating", () => {
-  afterEach(() => {
-    vi.unstubAllGlobals();
-    data.personalRulesExperiment = null;
-    data.defaultLocation = null;
-    data.userConfigError = null;
-  });
-
-  it("hides Default rule location and skips /api/user-config when personalRulesExperiment is false, and shows it when true", async () => {
-    const requested: string[] = [];
-    vi.stubGlobal("location", { origin: "http://127.0.0.1:4000" });
-    vi.stubGlobal("fetch", async (input: URL | string) => {
-      const path = typeof input === "string" ? input : input.pathname;
-      requested.push(path);
-      if (path === "/api/coding-agents") return new Response(JSON.stringify({ agents: [] }), { status: 200 });
-      if (path === "/api/presentation-preferences") return new Response(JSON.stringify({ preferences: [] }), { status: 200 });
-      if (path === "/api/user-config") return new Response(JSON.stringify({ defaultLocation: "personal", error: null }), { status: 200 });
-      return new Response(JSON.stringify({}), { status: 200 });
-    });
-
-    const root = installDom();
-    data.repositories = [];
-    data.presence = "compact";
-
-    data.personalRulesExperiment = false;
-    enterSettings();
-    renderSettings(root);
-    await Promise.resolve();
-    expect(requested).not.toContain("/api/user-config");
-    expect(root.textContent).not.toContain("Default rule location");
-
-    data.personalRulesExperiment = true;
-    enterSettings();
-    await new Promise(resolve => setTimeout(resolve, 0));
-    renderSettings(root);
-    expect(requested).toContain("/api/user-config");
-    expect(root.textContent).toContain("Default rule location");
-    expect(data.defaultLocation).toBe("personal");
   });
 });

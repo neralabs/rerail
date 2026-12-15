@@ -328,11 +328,13 @@ function refuseExperimentsOff(draft: RuleDraft): RuleDraft {
 
 /** The mode of the personal or library rule stored as `id`, read without recording anything; undefined where none is. */
 function storedLibraryMode(id: string): RuleMode | undefined {
-  const home = defaultRerailHome();
-  const personal = loadPersonalCatalog(home);
-  const personalEntry = personal.rules.get(id);
-  if (personalEntry !== undefined) return personalEntry.document.rule.mode;
-  if (personal.migrated) return undefined;
+  if (personalRulesEnabled()) {
+    const home = defaultRerailHome();
+    const personal = loadPersonalCatalog(home);
+    const personalEntry = personal.rules.get(id);
+    if (personalEntry !== undefined) return personalEntry.document.rule.mode;
+    if (personal.migrated) return undefined;
+  }
   return readRecorded(database => getLibraryRule(database, id)?.document.rule.mode, () => undefined);
 }
 

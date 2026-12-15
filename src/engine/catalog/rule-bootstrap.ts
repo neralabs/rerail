@@ -595,28 +595,31 @@ export function importRulesDump(db: RerailDatabase, ruleCatalog: RuleCatalog, va
         }
       } catch (error) {
         if (wroteAny) {
-          try {
-            withPersonalConfigLockSync(home, () => {
-              for (const createdPath of createdPaths) {
-                try { rmSync(createdPath, { force: true }); } catch { /* best-effort rollback */ }
+          const rollbackErrors: string[] = [];
+          for (const createdPath of createdPaths) {
+            try {
+              rmSync(createdPath, { force: true });
+            } catch (rollbackError) {
+              rollbackErrors.push(`remove ${createdPath}: ${rollbackError instanceof Error ? rollbackError.message : String(rollbackError)}`);
+            }
+          }
+          for (const [snapPath, priorBytes] of snapshots) {
+            try {
+              if (priorBytes === null) {
+                rmSync(snapPath, { force: true });
+              } else {
+                replaceFileSync(snapPath, priorBytes, { mode: 0o600 });
+                keepPrivate(snapPath);
               }
-              for (const [snapPath, priorBytes] of snapshots) {
-                try {
-                  if (priorBytes === null) {
-                    rmSync(snapPath, { force: true });
-                  } else {
-                    replaceFileSync(snapPath, priorBytes, { mode: 0o600 });
-                    keepPrivate(snapPath);
-                  }
-                } catch {
-                  // Best-effort rollback so original error is never masked.
-                }
-              }
-            });
-          } catch {
-            // Best-effort rollback so original error is never masked.
+            } catch (rollbackError) {
+              rollbackErrors.push(`restore ${snapPath}: ${rollbackError instanceof Error ? rollbackError.message : String(rollbackError)}`);
+            }
           }
           clearPersonalCatalogCache(home);
+          if (rollbackErrors.length > 0) {
+            const base = error instanceof Error ? error.message : String(error);
+            throw new Error(`${base} (rollback failed: ${rollbackErrors.join("; ")})`, { cause: error });
+          }
         }
         throw error;
       }

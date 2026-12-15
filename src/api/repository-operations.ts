@@ -89,6 +89,7 @@ import {
   checkoutBranchName,
   cleanMigratedLibraryRules,
   migrateLibraryRulesToCheckout,
+  retireMergedLibraryRules,
 } from "../engine/catalog/migration/rule-migration.js";
 import { recordedRuleCatalog, WORKTREE_PACK_ID, WORKTREE_RULES_FOLDER, worktreeRuleOrigin, worktreeRulesDirectory } from "../engine/catalog/worktree-pack.js";
 import { rerailRuleFiles } from "../engine/catalog/rerail-rules/rerail-rule.js";
@@ -1140,6 +1141,12 @@ export const repositoryOperations: readonly Operation[] = [
       const target = resolveTarget(stores, input, caller, false);
       const db = stores.database();
       const checkoutOnDiskNow = target.checkout !== undefined && existsSync(target.checkout.checkoutPath);
+      if (checkoutOnDiskNow) {
+        await retireMergedLibraryRules(db, stores.ruleCatalog(), {
+          repositoryKey: target.repository.repositoryKey,
+          checkoutPath: target.checkout!.checkoutPath,
+        }).catch(() => undefined);
+      }
       const catalog = checkoutRuleCatalog(stores, target.checkout, target.repository.repositoryKey);
       const view = listRepositoryRules(db, catalog, target.repository.repositoryKey, target.checkout === undefined ? {} : {
         checkoutPath: target.checkout.checkoutPath,
@@ -1510,12 +1517,15 @@ export const repositoryOperations: readonly Operation[] = [
     id: "library_rules_upsert",
     method: "PUT",
     path: "/api/library-rules/{id}",
-    summary: "Create or update a personal rule in ~/.rerail/rules/ (and its targeting in ~/.rerail/config.json), or save an edited copy of a By Rerail rule; a code rule is compiled in the kernel first. Refuses creating a personal rule with the id of an existing team rule in .rerail/rules/. The rule needs a title (rule.title). With attach: true the rule is also targeted to the repository in folder, setting the repository up if it is not yet. Writing the id of a By Rerail rule that is not also a personal rule stores an edited copy instead, targeted wherever the original is in the target repository, and switches the original off there.",
+    summary: "Update an existing rule kept on this computer, or save an edited copy of a By Rerail rule; a code rule is compiled in the kernel first. Brand-new custom rules belong in .rerail/rules/ and are refused (409 new-rules-in-repo) unless RERAIL_EXPERIMENTAL_PERSONAL_RULES=1 is set, which enables creating and targeting personal rules in ~/.rerail/rules/ and ~/.rerail/config.json (still refusing an existing team rule's id). The rule needs a title (rule.title). With attach: true the rule is also attached to the repository in folder, setting the repository up if it is not yet. Writing the id of a By Rerail rule that is not also a local/personal rule stores an edited copy instead, attached wherever the original is in the target repository, and switches the original off there.",
     params: libraryRuleId,
     body: libraryUpsertBodySchema,
     output: libraryUpsertResultSchema,
     handler: (stores, input, caller) => {
       if (input.rule.id !== input.id) throw new ApiError(400, "rule-id-mismatch", `path id ${input.id} does not match rule.id ${input.rule.id}`);
+      if (input.repositories !== undefined && !personalRulesEnabled()) {
+        throw new ApiError(404, "experimental-off", experimentOffMessage("PERSONAL_RULES", "start the Rerail daemon with"));
+      }
       const db = stores.database();
       const home = personalHomeOf(stores);
       const personal = home === undefined ? undefined : loadPersonalCatalog(home);
@@ -1650,7 +1660,7 @@ export const repositoryOperations: readonly Operation[] = [
     id: "library_rules_remove",
     method: "DELETE",
     path: "/api/library-rules/{id}",
-    summary: "Delete a personal rule from ~/.rerail/rules/ and ~/.rerail/config.json (or an unmigrated library rule). A coding agent can't delete a rule a set-up repository or all repositories use.",
+    summary: "Delete a rule kept on this computer (or, when RERAIL_EXPERIMENTAL_PERSONAL_RULES=1 is set, a personal rule from ~/.rerail/rules/ and ~/.rerail/config.json). A coding agent can't delete a rule a set-up repository or all repositories use.",
     params: libraryRuleId,
     output: z.object({ removed: z.literal(1) }),
     handler: (stores, input, caller) => {

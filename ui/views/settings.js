@@ -60,9 +60,11 @@ function defaultLocationRow() {
     ? [`Couldn’t read `, h("span.mono", null, "~/.rerail/config.json"), `: ${data.userConfigError}`]
     : ["Where new rules go by default when you create one. Saved in ", h("span.mono", null, "~/.rerail/config.json"), "; coding agents cannot change this."];
   return row("Default rule location", sub,
-    data.defaultLocation === null
-      ? h("span.val", null, "…")
-      : seg("defaultlocation", [["team", "Team (.rerail/rules)"], ["personal", "Personal (~/.rerail/rules)"]], data.defaultLocation));
+    data.defaultLocation !== null
+      ? seg("defaultlocation", [["team", "Team (.rerail/rules)"], ["personal", "Personal (~/.rerail/rules)"]], data.defaultLocation)
+      : data.userConfigError !== null
+        ? h("button.btn.sm", { "data-act": "retryuserconfig" }, "Retry")
+        : h("span.val", null, "…"));
 }
 
 function general() {
@@ -227,7 +229,11 @@ export function enter(route) {
   loadAgents().catch(error => { data.agentsError = error.message; }).then(() => { agentsAnswered = true; invalidate(); });
   loadPresence().then(invalidate, error => toast(failed("Couldn’t load the footer setting", error)));
   if (data.personalRulesExperiment === true) {
-    loadUserConfig().then(invalidate, error => toast(failed("Couldn’t load default rule location", error)));
+    loadUserConfig().then(invalidate, error => {
+      data.userConfigError = error instanceof Error ? error.message : String(error);
+      toast(failed("Couldn’t load default rule location", error));
+      invalidate();
+    });
   }
   if (ui.scope !== null) loadFollowGitignore().then(invalidate, error => toast(failed("Couldn’t load Follow .gitignore", error)));
 }
@@ -274,6 +280,15 @@ export const actions = {
   theme: v => applyTheme(v),
   presence: v => savePresence(v),
   defaultlocation: v => saveDefaultLocation(v, { toast, invalidate }),
+  retryuserconfig: () => {
+    data.userConfigError = null;
+    invalidate();
+    loadUserConfig().then(invalidate, error => {
+      data.userConfigError = error instanceof Error ? error.message : String(error);
+      toast(failed("Couldn’t load default rule location", error));
+      invalidate();
+    });
+  },
   gitignore: v => saveFollowGitignore(v === "on", { toast, invalidate }),
   clearask: () => { clearAsk = true; invalidate(); },
   clearcancel: () => { clearAsk = false; invalidate(); },

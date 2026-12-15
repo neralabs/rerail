@@ -1498,6 +1498,42 @@ describe("rerail rules add", () => {
     expect(getLibraryRuleMode("acme:no-console-kept-on-block")).toBe("block");
   });
 
+  it("ignores migrated ~/.rerail/ state in storedLibraryMode when RERAIL_EXPERIMENTAL_PERSONAL_RULES is off (F24)", async () => {
+    const home = await mkdtemp(join(tmpdir(), "rerail-rule-draft-f24-"));
+    directories.push(home);
+    vi.stubEnv("RERAIL_HOME", home);
+    vi.stubEnv("RERAIL_EXPERIMENTAL_BLOCK_MODE", "0");
+    try {
+      const repo = await repository();
+      setUpEmpty(repo);
+      const rule = { ...noConsolePolicy(), id: "acme:sqlite-block-after-migrated", mode: "block" as const };
+      seedCodeLibraryRule(rule);
+
+      // Simulate a home that previously ran with RERAIL_EXPERIMENTAL_PERSONAL_RULES=1 and migrated,
+      // with a steer-mode copy in ~/.rerail/rules/ and a migration marker on disk.
+      mkdirSync(personalRulesDirectory(home), { recursive: true });
+      writeFileSync(join(personalRulesDirectory(home), "sqlite-block-after-migrated.json"), JSON.stringify({ ...rule, mode: "steer" }), "utf8");
+      writeFileSync(join(home, "personal-rules-migration.json"), JSON.stringify({
+        version: 1,
+        completedAt: new Date(0).toISOString(),
+        migratedCount: 1,
+        skippedCount: 0,
+      }), "utf8");
+
+      const edited = writeDraft(repo, { kind: "code", rule: { ...rule, description: "Edited while personal flag off." } });
+      const tested = await run("test", [edited, "--repo", repo]);
+      expect(tested.exit).toBe(0);
+      expect(`${tested.stdout}${tested.stderr}`).not.toContain("RERAIL_EXPERIMENTAL_BLOCK_MODE");
+
+      const added = await run("add", [edited, "--repo", repo]);
+      expect(added.exit).toBe(0);
+      expect(added.stdout).toContain(BLOCK_STEERS_NOTE);
+      expect(getLibraryRuleMode("acme:sqlite-block-after-migrated")).toBe("block");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("sets a repository that is not set up up with only the new rule", async () => {
     const repo = await repository();
     seedCodeLibraryRule(noConsolePolicy());

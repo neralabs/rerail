@@ -613,8 +613,10 @@ as before with no working-tree changes.
   `$RERAIL_HOME/config.json` using the same `.rerail` folder loader (#1608) when `RERAIL_EXPERIMENTAL_PERSONAL_RULES=1`
   is set. One-time migration from legacy SQLite `library_rules` runs during `rerail update` refresh (and idempotently on
   first daemon/CLI run or `rerail rules migrate`), backing up `rerail.sqlite` before writing and keeping legacy SQLite
-  rows archived in place for rollback. While the flag is off (the default), `~/.rerail/rules/` and `~/.rerail/config.json`
-  are untouched and legacy SQLite `library_rules` continue working unchanged.
+  rows archived in place. While the flag is off (the default), `~/.rerail/rules/` and `~/.rerail/config.json` are
+  untouched and legacy SQLite `library_rules` continue working unchanged; turning the flag back off after using it
+  reverts to the pre-migration SQLite state and drops changes made while the flag was on (new personal rules, edits,
+  targeting changes, and copy-on-edit copies whose original By Rerail rule was switched off in SQLite).
 - **Verification across releases:** Release journeys (`journeys/flows/update-and-leave.journey.ts`) verify `rerail update`
   across a rolling window of recent published stable releases plus the oldest supported updater release (`0.2.1`),
   checking that updates never touch repository files and keep rules, history, and worktree steering working.

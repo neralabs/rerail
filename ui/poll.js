@@ -328,7 +328,13 @@ async function loadHealth() {
         personalRulesExperiment: personalEnabled,
       });
       if (personalEnabled && data.defaultLocation === null && (ui.view === "settings" || ui.view === "create")) {
-        loadUserConfig().then(() => onChange(), () => {});
+        loadUserConfig().then(
+          () => onChange(true),
+          error => {
+            data.userConfigError = error instanceof Error ? error.message : String(error);
+            onChange(true);
+          },
+        );
       }
     }
   }

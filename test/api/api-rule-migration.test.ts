@@ -132,6 +132,19 @@ describe("migrating and cleaning library rules through the API", () => {
     });
     expect(created.status).toBe(409);
     expect(await created.json()).toMatchObject({ error: "new-rules-in-repo" });
+
+    // Passing `repositories` when PERSONAL_RULES is off refuses with 404 experimental-off rather than silently ignoring it (F26).
+    const withRepos = await app.request(`/api/library-rules/${encodeURIComponent(RULE_ID)}`, {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        kind: "code",
+        rule: { ...MOCK_CODE_RULES[0]!, id: RULE_ID, title: "Updated local rule" },
+        repositories: ["*"],
+      }),
+    });
+    expect(withRepos.status).toBe(404);
+    expect(await withRepos.json()).toMatchObject({ error: "experimental-off" });
   });
 
   describe("with RERAIL_EXPERIMENTAL_PERSONAL_RULES=1", () => {
@@ -306,7 +319,7 @@ describe("migrating and cleaning library rules through the API", () => {
     expect(afterClean[0]!.mode).toBe("log");
   });
 
-  it("keeps GET /api/repository/rules side-effect-free after commit on main and removes the local copy cleanly via remove-local", async () => {
+  it("auto-retires a matching merged local copy during GET /api/repository/rules once committed on main", async () => {
     setRuleSetting(stores.database(), {
       owner: { kind: "repository", repositoryKey },
       folder: "",
@@ -326,25 +339,15 @@ describe("migrating and cleaning library rules through the API", () => {
     expect(beforeCommit[0]!.hasLocalFallback).toBe(true);
     expect(getLibraryRule(stores.database(), RULE_ID)).toBeDefined();
 
-    // After committing `.rerail/rules` to `main`, GET does not silently mutate state; explicit remove-local cleans up and preserves rule_settings.
+    // After committing `.rerail/rules` to `main`, GET /api/repository/rules retires the matching local copy automatically.
     execFileSync("git", ["add", ".rerail/rules"], { cwd: checkout, stdio: "ignore" });
     execFileSync("git", ["commit", "-q", "-m", "commit rule on main"], { cwd: checkout, stdio: "ignore" });
 
-    const beforeRemove = await rulesForCheckout();
-    expect(beforeRemove).toHaveLength(1);
-    expect(beforeRemove[0]!.source.packId).toBe(WORKTREE_PACK_ID);
-    expect(beforeRemove[0]!.hasLocalFallback).toBe(true);
-    expect(beforeRemove[0]!.mode).toBe("log");
-
-    const removed = await post(`/api/library-rules/${encodeURIComponent(RULE_ID)}/remove-local`, { checkout });
-    expect(removed.status).toBe(200);
-    expect(removed.body).toMatchObject({ ruleId: RULE_ID, cleaned: true });
-
-    const afterClean = await rulesForCheckout();
-    expect(afterClean).toHaveLength(1);
-    expect(afterClean[0]!.source.packId).toBe(WORKTREE_PACK_ID);
-    expect("hasLocalFallback" in afterClean[0]!).toBe(false);
-    expect(afterClean[0]!.mode).toBe("log");
+    const afterCommit = await rulesForCheckout();
+    expect(afterCommit).toHaveLength(1);
+    expect(afterCommit[0]!.source.packId).toBe(WORKTREE_PACK_ID);
+    expect("hasLocalFallback" in afterCommit[0]!).toBe(false);
+    expect(afterCommit[0]!.mode).toBe("log");
     expect(getLibraryRule(stores.database(), RULE_ID)).toBeUndefined();
   });
 

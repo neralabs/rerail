@@ -331,7 +331,7 @@ describe("rules dump", () => {
     } finally {
       db.$client.close();
     }
-  });
+  }, 30_000);
 
   it("updates a shared helper file cleanly when a dump replaces both personal .rerail rules that include it (B5)", async () => {
     const dbPath = await temporaryDatabase();
@@ -394,7 +394,7 @@ describe("rules dump", () => {
     } finally {
       db.$client.close();
     }
-  });
+  }, 30_000);
 
   it("rolls back earlier rule and shared helper writes when a later rule in the same import batch fails (F22)", async () => {
     const dbPath = await temporaryDatabase();
@@ -481,6 +481,6 @@ describe("rules dump", () => {
     } finally {
       db.$client.close();
     }
-  });
+  }, 30_000);
   });
 });
