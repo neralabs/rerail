@@ -143,6 +143,12 @@ fn stored(path: &Path) -> String {
     key
 }
 
+/// Whether a row's key is its path's own (`stored`). An earlier key kept a row under the spelling a caller gave
+/// (`<root>//b.py`); no write or delete names that row now, so what it holds may be older than the path's own row.
+fn own_key(key: &str) -> bool {
+    stored(Path::new(key)) == key
+}
+
 /// What the observer knows of a path: its stat when observed, and the answer computed then.
 #[derive(Clone, Debug)]
 struct Entry {
@@ -686,11 +692,12 @@ impl Observer {
         // What is under `at`: `at/…`, or `/…` under the root itself (not `//…`).
         let under = if at.ends_with('/') { at.to_string() } else { format!("{at}/") };
         let (from, to) = (under.clone(), format!("{under}\u{10ffff}"));
-        // The observer's own journal's rows for the part (decision 0400).
+        // The observer's own journal's rows for the part (decision 0400), each under its path's own key (`own_key`): a
+        // row under another spelling (`<root>//b.py`) sorts before it, and its older generation would be the one kept.
         if let Ok(mut st) = reader.prepare_cached("SELECT path, gen FROM observed_changes WHERE path = ?1 OR (path >= ?2 AND path < ?3)")
             && let Ok(rows) = st.query_map(params![at, from, to], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))
         {
-            for (path, generation) in rows.flatten() {
+            for (path, generation) in rows.flatten().filter(|(p, _)| own_key(p)) {
                 self.changes.entry(PathBuf::from(path)).or_insert(generation as u64);
             }
         }
@@ -4259,15 +4266,18 @@ mod tests {
     fn rechecking_another_spelling_replaces_the_answer_the_next_run_trusts() {
         let dir = tempfile::tempdir().unwrap();
         let base = dir.path();
-        let mut drive = base.join("drive").to_str().unwrap().to_owned();
-        if cfg!(windows) {
-            drive[..1].make_ascii_lowercase();
-        }
         let volume = *b"rerail-watchman\0";
         let sep = std::path::MAIN_SEPARATOR;
-        let double = PathBuf::from(format!("{}{sep}{sep}double", base.display()));
-        for alias in [PathBuf::from(drive), base.join(".").join("dot"), double] {
+        let mut aliases = vec![base.join(".").join("dot"), PathBuf::from(format!("{}{sep}{sep}double", base.display()))];
+        // Only Windows parses a drive letter, upper-cased.
+        if cfg!(windows) {
+            let mut drive = base.join("drive").to_str().unwrap().to_owned();
+            drive[..1].make_ascii_lowercase();
+            aliases.push(PathBuf::from(drive));
+        }
+        for alias in aliases {
             let root = base.join(alias.file_name().unwrap());
+            assert_ne!(alias.as_os_str(), root.as_os_str(), "the alias spells the root another way");
             let store = root.with_extension("p0.files");
             std::fs::create_dir(&root).unwrap();
             let file = root.join("b.py");
@@ -4322,5 +4332,26 @@ mod tests {
         o.roots.push(Root { path: root.clone(), real: root.clone(), asked: 0, trusted: true, cursor: Some("c:1:2".into()), pending: None, checked: Default::default(), resolved: Default::default(), listed: false });
         assert_eq!(o.digest(&file), Some(Sha256::digest(b"edited").into()));
         assert_eq!(o.canonical(&file), dunce::canonicalize(&file).ok());
+    }
+
+    /// A change the observer's own journal logged under another spelling of a path (`<root>//b.py`, as the text key
+    /// logged a caller's spelling) does not hide a later one under the path's own key: the older row sorts first, and
+    /// a run record taken between the two was told nothing changed.
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn a_change_logged_under_another_spelling_does_not_hide_a_later_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("r");
+        std::fs::create_dir(&root).unwrap();
+        let store = dir.path().join("p0.files");
+        let db = Connection::open(&store).unwrap();
+        db.execute_batch(SCHEMA).unwrap();
+        for (key, generation) in [(format!("{}//b.py", stored(&root)), 1), (stored(&root.join("b.py")), 2)] {
+            db.execute("INSERT INTO observed_changes VALUES (?1, ?2)", params![key, generation]).unwrap();
+        }
+        drop(db);
+        let mut o = Observer::open(Some(&store));
+        o.begin();
+        assert_eq!(o.changed_since("test-record", std::slice::from_ref(&root), &["L1".into()]), Some(vec![root.join("b.py")]));
     }
 }

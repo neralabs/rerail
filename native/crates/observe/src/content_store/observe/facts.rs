@@ -213,13 +213,11 @@ impl Facts {
         self.with(|o| o.meta()).unwrap_or_default()
     }
 
-    /// The answers and canonical forms kept at and under `unit`, each under its path's own key (`stored`). A row an
-    /// earlier key kept under another spelling of a path is left out: no write or delete names it now, so it may hold
-    /// an answer older than the path's own row.
+    /// The answers and canonical forms kept at and under `unit`, each under its path's own key (`own_key`).
     pub(super) fn under(&self, unit: &str) -> (Vec<Row>, Vec<Canon>) {
         let (mut answers, mut forms) = self.with(|o| o.under(unit)).unwrap_or_default();
-        answers.retain(|a| super::stored(Path::new(&a.0)) == a.0);
-        forms.retain(|f| super::stored(Path::new(&f.0)) == f.0);
+        answers.retain(|a| super::own_key(&a.0));
+        forms.retain(|f| super::own_key(&f.0));
         (answers, forms)
     }
 
