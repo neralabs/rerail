@@ -285,6 +285,7 @@ describe("rule pack definitions", () => {
   it.each([
     ["a language the registry does not name", ["cobol"], "languages.0"],
     ["a language twice", ["python", "python"], "names a language twice"],
+    ["a guest language", ["python", "python-format"], "names python-format, which is read only inside python files: name python"],
     ["an empty list", [], "languages"],
   ])("reject a pack's languages with %s", async (_, languages, message) => {
     const directories = await packFolder([{ ...definition("one", "cyclomatic"), languages }]);

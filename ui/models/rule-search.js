@@ -18,7 +18,7 @@
 import { andList, fmt, plural } from "../format.js";
 import { categoryLabel, CUSTOM_PACK, CUSTOM_RULES, IN_REPO, isCustomPack, isLog, isRerailPack, isRunning, isWorktreePack, publisherLabel, RISK_LABELS, tagLabel } from "../derive.js";
 import { data, ui, attachedPackOf, dimensionsOf, fires, isAttached, isCustomRule, onCustomRules, packById, packDefinitionPending, packGroups, packOfRule, packRuleOf, rulesArray, searchText } from "../state.js";
-import { filedLanguage, languageIds, languageName, languagesShown } from "./languages.js";
+import { filedLanguage, languageIds, languageName, languagesShown, shownLanguage } from "./languages.js";
 
 /* ---------- the pages ---------- */
 
@@ -449,8 +449,16 @@ export function tableRows(shown) {
 /** The rules that run on `language`, wherever they live: its page's rules. */
 export const languageRules = language => rulesArray().filter(stored => languagesOf(stored).includes(language));
 
-/** The language a pack is for, when it is a language's own pack (Python, SQL, TypeScript…); null for any other pack. */
-export const packLanguage = pack => (pack.category === "language" ? filedLanguage(pack) : null);
+/**
+ * The language a pack is for, when it is a language's own pack (Python, SQL, TypeScript…); null for any other pack.
+ * That is the language the pack is named for when it states it (Blade's pack is Blade's, though Add rule packs files it
+ * under PHP, the first it states), else the one it is filed under.
+ */
+export const packLanguage = pack => {
+  if (pack.category !== "language") return null;
+  const own = shownLanguage(pack.id);
+  return languagesShown(pack.languages ?? []).includes(own) ? own : filedLanguage(pack);
+};
 /** The repository's rules that run on `pack`'s language and live somewhere else: another pack, or Custom rules. */
 export const alsoRules = pack => (packLanguage(pack) === null ? []
   : languageRules(packLanguage(pack)).filter(stored => placed(stored) && homeOf(stored).key !== pack.id));

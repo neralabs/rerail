@@ -43,7 +43,7 @@ import {
 } from "./rerail-rules/rerail-rule.js";
 import { ruleKindOf, type RuleDocument } from "./rule-store.js";
 import { isRuleTag, type RuleTag, ruleTagsSchema } from "./rule-schema.js";
-import { CODE_RULE_LANGUAGE_IDS, type CodeRuleLanguageId } from "../code-rule/code-rule-languages.js";
+import { CODE_RULE_LANGUAGE_IDS, codeRuleHostLanguage, type CodeRuleLanguageId } from "../code-rule/code-rule-languages.js";
 import type { RuleKind } from "../storage/schema.js";
 import type { RrDescription } from "../rr/rr-runner.js";
 import { isBeingRead } from "../rr/rr-rule-reads.js";
@@ -200,10 +200,19 @@ export const rulePackFileSchema = z
     reason: nonEmpty,
     /**
      * The languages the pack is for, by their ids in the language registry, the one it is filed under first: the
-     * languages whose code its rules read, and any its users would look for it under (Blade's pack is PHP's too).
+     * languages whose code its rules read, and any its users would look for it under (Blade's pack is PHP's too). A
+     * guest language (`regex`, `python-format`), read only inside another language's files, is no language a pack is
+     * for: the dashboard files packs under the languages it lists, and lists no guest.
      */
     languages: z.array(z.enum(CODE_RULE_LANGUAGE_IDS)).min(1)
-      .refine(languages => new Set(languages).size === languages.length, "names a language twice").optional(),
+      .refine(languages => new Set(languages).size === languages.length, "names a language twice")
+      .superRefine((languages, context) => {
+        for (const language of languages) {
+          const host = codeRuleHostLanguage(language);
+          if (host !== language) context.addIssue({ code: "custom", message: `names ${language}, which is read only inside ${host} files: name ${host}` });
+        }
+      })
+      .optional(),
     /** Which repositories the pack fits: set-up runs it against a repository to recommend the pack. */
     match: matchSchema,
     /** Whether the pack's rules honour their linters' suppression comments (`# noqa`, `eslint-disable`); default yes. */

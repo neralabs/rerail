@@ -120,6 +120,9 @@ describe("what a rule answers to", () => {
     expect(languageName("typescript")).toBeUndefined();
     expect(packLanguage({ id: "typescript", category: "language", languages: ["typescript", "javascript"] })).toBe("javascript");
     expect(packLanguage({ id: "django", category: "framework", languages: ["python"] })).toBeNull();
+    // Blade's pack is filed under PHP on Add rule packs, the first language it states, but its rules are Blade's: its
+    // page counts the Blade rules in other packs, never PHP's.
+    expect(packLanguage({ id: "blade", category: "language", languages: ["php", "blade"] })).toBe("blade");
     // Function complexity is a language-category pack for many languages: it is no one language's.
     expect(packLanguage({ id: "complexity", category: "language", languages: ["python", "typescript", "javascript", "php", "rust"] })).toBeNull();
   });
