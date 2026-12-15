@@ -47,7 +47,7 @@ test("a rule opens from its pack's page, and a pack rule has no Delete", async (
   await expect(sheet(page).locator(".pfoot")).toBeHidden();
   const note = sheet(page).locator(".sees .note2");
   await expect(note).toBeVisible();
-  await expect(note).toContainText("Log only");
+  await expect(note).toContainText("Not sent while this rule is on Log.");
 });
 
 test("recent violations show where and when, and open their session", async ({ page, rerail }) => {
@@ -85,7 +85,7 @@ test("the switch in the sheet saves the rule's on, across a reload", async ({ pa
   await expect(sheetSwitch(page)).toHaveAttribute("aria-checked", was ?? "true");
 });
 
-test("the sheet's Steer · Log only choice saves the rule's mode across a reload; Block, still experimental, shows as Steer", async ({ page, rerail }) => {
+test("the sheet's Steer · Log choice saves the rule's mode across a reload; Block, still experimental, shows as Steer", async ({ page, rerail }) => {
   const tag = sheet(page).locator(".enf .enftag");
   const choice = (mode: string) => sheet(page).locator(`.enf [data-act="setmode"][data-i="${mode}"]`);
   await page.goto(await rerail.dashboard("mature", { hash: `rule/${STEER_LIBRARY_RULE}` }));
@@ -93,16 +93,16 @@ test("the sheet's Steer · Log only choice saves the rule's mode across a reload
   await expect(choice("steer")).toHaveAttribute("aria-pressed", "true");
 
   await choice("log").click();
-  await expect(tag).toHaveText("Log only");
-  await expect(page.locator("#toast")).toHaveText("Changed from Steer to Log only");
+  await expect(tag).toHaveText("Log");
+  await expect(page.locator("#toast")).toHaveText("Changed from Steer to Log");
   await page.reload();
-  await expect(tag).toHaveText("Log only");
+  await expect(tag).toHaveText("Log");
   await expect(choice("log")).toHaveAttribute("aria-pressed", "true");
 
   // Put it back, once saved: the scenario is shared with the worker's later tests.
   await choice("steer").click();
   await expect(tag).toHaveText("Steer");
-  await expect(page.locator("#toast")).toHaveText("Changed from Log only to Steer");
+  await expect(page.locator("#toast")).toHaveText("Changed from Log to Steer");
 
   // A Block rule shows Steer pressed, and pressing it keeps Block.
   await page.goto(await rerail.dashboard("mature", { hash: `rule/${BLOCK_LIBRARY_RULE}` }));

@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { data, editIsCopy, keptPacks, matches, ruleSections, ui } from "../../ui/state.js";
+import { data, editIsCopy, keptPacks, ruleSections, ui } from "../../ui/state.js";
 import { historyOrigin } from "../../ui/history-model.js";
-import { pageWhereFilters } from "../../ui/pack-model.js";
+import { choices, clearCriteria, sourceOf } from "../../ui/models/rule-search.js";
 import { attachedPacksOf } from "../../ui/poll.js";
 import { customPitch } from "../../ui/views/pack.js";
 
@@ -44,7 +44,7 @@ function load(rules: StoredRule[]): void {
 const ids = (rules: Array<{ rule: { id: string } }>) => rules.map(r => r.rule.id);
 
 afterEach(() => {
-  ui.filter = "all";
+  clearCriteria();
   ui.query = "";
   data.rules = new Map();
   data.packs = [];
@@ -129,22 +129,13 @@ describe("Custom rules", () => {
     expect(custom().all).toEqual([]);
   });
 
-  it("offers Where it lives in the Filter with counts once it has rules in both places, and filters by it", () => {
+  it("does not tell a rule file in the repo from a rule kept on this computer: both are In the repo, so the page has no source to choose", () => {
     data.packs = [ownRules("money-in-cents", "cart-service")];
     load([fileRule("money-in-cents", "pack", "worktree"), fileRule("cart-service", "pack", "worktree"), fileRule("mine:todo", "library_rule")]);
-    const shown = (filter: string) => { ui.filter = filter; return ids(custom().all.filter(matches)); };
 
-    expect(pageWhereFilters(custom().all)).toEqual([["where:repo", "In the repo (2)"], ["where:computer", "On this computer (1)"]]);
-    expect(shown("where:repo")).toEqual(["money-in-cents", "cart-service"]);
-    expect(shown("where:computer")).toEqual(["mine:todo"]);
-  });
-
-  it("offers no Where it lives while every rule lives in one place, as on a pack's page", () => {
-    data.packs = [pack("tslint", "TSLint", [["tslint:no-console", "TSLint"]]), ownRules("money-in-cents")];
-    load([fileRule("tslint:no-console", "pack", "tslint"), fileRule("money-in-cents", "pack", "worktree")]);
-
-    expect(pageWhereFilters(custom().all)).toEqual([]);
-    expect(pageWhereFilters(ruleSections()[1]!.groups[0]!.all)).toEqual([]);
+    expect(ids(custom().all)).toEqual(["money-in-cents", "cart-service", "mine:todo"]);
+    expect(custom().all.map(sourceOf)).toEqual(["repo", "repo", "repo"]);
+    expect(choices(custom().all).source).toEqual([["", []]]);
   });
 
   it("is where History says a custom rule comes from, in the repo or on this computer", () => {
@@ -172,8 +163,15 @@ describe("Custom rules", () => {
       expect(flagOffRepoOnly).toContain("Custom rules live in acme’s .rerail/rules folder, shared through Git once committed.");
       expect(flagOffRepoOnly).not.toContain("~/.rerail/rules");
 
+      // Flag off: #1435 team-only Custom rules copy, noting computer-local rules on their page.
+      load([fileRule("money-in-cents", "pack", "worktree"), fileRule("mine:todo", "library_rule")]);
+      const flagOffWithLocal = customPitch("acme", custom().all);
+      expect(flagOffWithLocal).toContain("Custom rules live in acme’s .rerail/rules folder");
+      expect(flagOffWithLocal).toContain("Rules kept on this computer say so on their page, where they can be moved into .rerail/rules.");
+
       // Flag on: personal rules copy, mentioning legacy migration only for unmigrated rules.
       data.personalRulesExperiment = true;
+      load([fileRule("money-in-cents", "pack", "worktree")]);
       const repoOnly = customPitch("acme", custom().all);
       expect(repoOnly).toContain("Team rules live in acme’s .rerail/rules folder (shared via Git); personal rules live in ~/.rerail/rules.");
       expect(repoOnly).not.toMatch(/on this computer/iu);
@@ -189,7 +187,7 @@ describe("Custom rules", () => {
       load([fileRule("money-in-cents", "pack", "worktree"), fileRule("mine:todo", "library_rule")]);
       const withLocal = customPitch("acme", custom().all);
       expect(withLocal).toContain("Team rules live in acme’s .rerail/rules folder");
-      expect(withLocal).toContain("Rules tagged On this computer can be moved into .rerail/rules from their page.");
+      expect(withLocal).toContain("Rules kept on this computer say so on their page, where they can be moved into .rerail/rules.");
     } finally {
       data.personalRulesExperiment = null;
     }

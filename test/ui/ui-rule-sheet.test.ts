@@ -198,15 +198,15 @@ describe("the toasts of a mode change", () => {
   const named = (name: string, message = "") => Object.assign(new Error(message), { name });
 
   it("says the change in one line, without the rule's title", () => {
-    expect(modeSetText("Steer", "Log only")).toBe("Changed from Steer to Log only");
-    expect(modeSetText("Log only", "Steer")).toBe("Changed from Log only to Steer");
+    expect(modeSetText("Steer", "Log")).toBe("Changed from Steer to Log");
+    expect(modeSetText("Log", "Steer")).toBe("Changed from Log to Steer");
   });
 
   it("says why a change did not save in plain words, never the request and its answer", () => {
-    expect(modeFailedText("Log only", named("Unreachable", "Failed to fetch"), 0)).toBe("Couldn’t change to Log only. Can’t reach Rerail; check that it’s running.");
+    expect(modeFailedText("Log", named("Unreachable", "Failed to fetch"), 0)).toBe("Couldn’t change to Log. Can’t reach Rerail; check that it’s running.");
     // A bug in the page throws a TypeError of its own: it is not taken for Rerail being down.
-    expect(modeFailedText("Log only", new TypeError("x is undefined"), 0)).toBe("Couldn’t change to Log only. Try again.");
-    expect(modeFailedText("Log only", named("WriteTimeout", "the daemon did not answer within 30 s"), 0)).toBe("Couldn’t change to Log only. Rerail didn’t respond. Try again.");
+    expect(modeFailedText("Log", new TypeError("x is undefined"), 0)).toBe("Couldn’t change to Log. Try again.");
+    expect(modeFailedText("Log", named("WriteTimeout", "the daemon did not answer within 30 s"), 0)).toBe("Couldn’t change to Log. Rerail didn’t respond. Try again.");
     expect(modeFailedText("Steer", new Error("PUT /api/repository/settings answered 500: {\"error\":\"boom\"}"), 0)).toBe("Couldn’t change to Steer. Try again.");
   });
 
@@ -217,12 +217,12 @@ describe("the toasts of a mode change", () => {
   });
 
   it("says a change made but not confirmed on the disk in the daemon's words, as no failure", () => {
-    expect(modeFailedText("Log only", named("NotOnDisk", "The change was made, but Rerail could not confirm it is on the disk (EIO)."), 0))
+    expect(modeFailedText("Log", named("NotOnDisk", "The change was made, but Rerail could not confirm it is on the disk (EIO)."), 0))
       .toBe("The change was made, but Rerail could not confirm it is on the disk (EIO).");
   });
 
   it("says when only some of the rule's folders changed", () => {
-    expect(modeFailedText("Log only", named("Unreachable", "Failed to fetch"), 1)).toBe("Couldn’t change every folder to Log only. Try again.");
+    expect(modeFailedText("Log", named("Unreachable", "Failed to fetch"), 1)).toBe("Couldn’t change every folder to Log. Try again.");
   });
 });
 
@@ -360,7 +360,6 @@ describe("rule sheet rendering", () => {
     data.loaded = false;
     data.accessRequired = false;
     ui.view = "overview";
-    ui.filter = "all";
     ui.query = "";
     ui.panel = null;
     sheetState.ruleId = null;
@@ -384,7 +383,7 @@ describe("rule sheet rendering", () => {
 
     const body = root.firstChild?.children.find(node => node.className === "pbody");
     const note = body?.children.find(node => node.className === "pstats-none" && !node.hidden);
-    expect(note?.textContent).toBe("This rule is off. It finds and steers nothing.");
+    expect(note?.textContent).toBe("This rule is off. It sees and steers nothing.");
   });
 
   it("renders Move to repo when scoped to a checkout with target checkout and branch, and explains why edited copies, turned-off rules, or repo-only scope cannot move", () => {
