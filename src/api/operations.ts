@@ -3,7 +3,8 @@ import { dirname, isAbsolute } from "node:path";
 import { createInsertSchema, createSelectSchema } from "drizzle-zod";
 import { eq } from "drizzle-orm";
 import { z } from "zod";
-import { SECRET_FILE_FINDING_MESSAGE, withheldViolation, type CodeRuleViolation, type CodeRuleViolationFix, type CodeRuleSourceSpan } from "../engine/code-rule/code-rule.js";
+import { renderSteer, SECRET_FILE_FINDING_MESSAGE, withheldViolation, type CodeRuleViolation, type CodeRuleViolationFix, type CodeRuleSourceSpan } from "../engine/code-rule/code-rule.js";
+import { steerShell } from "../engine/code-rule/rerail-steer.js";
 import { AUDIT_ATTRIBUTIONS, AUDIT_BLIND_REASONS, AUDIT_FAILURE_CODES, AUDIT_MODES, AUDIT_ORIGINS, AUDIT_SCOPES, AUDIT_STATUSES, LOG_REASONS, type AuditFailure } from "../engine/audit/audit.js";
 import type { AuditQuery, RepositoryAuditEntryQuery, RepositoryAuditQuery, ViolationFinding, ViolationHistoryEntry, ViolationHistoryQuery } from "../engine/audit/audit-store.js";
 import { checkoutRealpath, physicalPath, withinCheckout } from "../engine/catalog/checkout-control.js";
@@ -592,6 +593,16 @@ function steersOf(findings: readonly ViolationFinding[], ruleId: string, steers:
 }
 
 /** A `violations_list` record of one violation (`ViolationHistoryEntry`), with what its steers and claimants say. */
+/**
+ * The steer the coding agent reads for `violation` alone, as an edit's check sends it (`renderSteer`), in the shell
+ * of `host`, its session's coding agent, on this computer. A violation recorded on Log is rendered as Steer would
+ * send it: Log sends nothing.
+ */
+function steerOf(violation: CodeRuleViolation, host: string | null): string {
+  const agent = RERAIL_HOSTS.find(known => known === host);
+  return renderSteer([violation.mode === "log" ? { ...violation, mode: "steer" } : violation], { kind: "edit" }, steerShell(agent));
+}
+
 function violationRecord(context: {
   view: ReturnType<typeof violationView>;
   roots: ReadonlyMap<string, string>;
@@ -600,10 +611,11 @@ function violationRecord(context: {
   elsewhere: (auditId: string) => number;
 }) {
   return ({ violation: found, sessionId, auditId, at, host, logged, findings, attribution, logReason }: ViolationHistoryEntry) => {
-    const { id, ruleId, clauseId, code, mode, message, path, span, fix } = context.view(found, context.roots.get(auditId));
+    const viewed = context.view(found, context.roots.get(auditId));
+    const { id, ruleId, clauseId, code, mode, message, path, span, fix } = viewed;
     const steers = steersOf(findings, ruleId, context.steers);
     return {
-      id, ruleId, clauseId, code, mode, message, path: path ?? null, span: span ?? null, fix: fix ?? null, sessionId, auditId,
+      id, ruleId, clauseId, code, mode, message, steer: steerOf(viewed, host), path: path ?? null, span: span ?? null, fix: fix ?? null, sessionId, auditId,
       checkout: context.roots.get(auditId) ?? null, at, firstAt: findings[0]?.at ?? at, findings: findings.length, host, logged,
       delivered: steers.some(steer => steer.delivered), declinedReasons: steers.flatMap(steer => steer.declinedReasons), steers,
       attribution, logReason, claimants: context.claimantsOf(auditId), claimantsElsewhere: context.elsewhere(auditId),
@@ -618,6 +630,7 @@ const violationRecordSchema = z.object({
   code: z.string(),
   mode: z.enum(RULE_MODES),
   message: z.string(),
+  steer: z.string().describe("What the coding agent is told of this violation, built by the code that builds the steers it reads: an edit's steer of this violation alone (\"Rerail found 1 problem in your last edit:\", the violation's line, any suggested fix, then what the agent may do), its command written for `host`'s shell on this computer. A steer the agent got may name other violations of the same edit too. In a file named like one holding secrets, the message, fix and line are withheld, as the agent's steer withholds them. A violation seen on Log was not sent: this is what Steer would have sent. Since 0.3.1."),
   path: z.string().nullable(),
   span: codeRuleSourceSpanSchema.nullable(),
   fix: codeRuleViolationFixSchema.nullable(),

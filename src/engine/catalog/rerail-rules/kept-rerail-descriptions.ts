@@ -32,9 +32,20 @@ export const keptDescriptionSchema = z.object({
   // None of these is in a reading kept by a build before decision 0720; such a reading is never read by this build either.
   violations: z.array(z.object({
     name: z.string(),
+    code: z.string().nullable().optional(),
+    message: z.string().nullable().optional(),
     suppress: z.array(z.object({ tool: z.string(), rules: z.array(z.string()) })),
     fixes: z.array(z.string()),
   })).default([]),
+  cases: z.array(z.object({
+    name: z.string(),
+    exactly: z.boolean(),
+    fixtures: z.array(z.object({ path: z.string(), text: z.string().nullable() })),
+    calls: z.array(z.object({ tool: z.string(), input: z.record(z.string(), z.unknown()) })),
+    expects: z.array(z.object({
+      negated: z.boolean(), code: z.string().nullable(), path: z.string().nullable(), line: z.number().nullable(), column: z.number().nullable(),
+    })),
+  })).optional(),
   options: z.array(z.string()).default([]),
   listOptions: z.array(z.string()).default([]),
   anyOption: z.boolean().default(false),

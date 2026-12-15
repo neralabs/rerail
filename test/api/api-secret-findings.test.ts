@@ -122,6 +122,21 @@ describe("findings in a secret-like file, as a coding agent reads them", () => {
     expect(probe).toEqual([{ id: expect.any(String), ...withheld }]);
   });
 
+  it("violations_list gives each violation's steer as the coding agent reads it, a Log one as Steer would send it", async () => {
+    const person = createRerailApi(stores, operations, { version: "0.0.0-test" });
+    const listed = await (await person.request("/api/violations?since=0")).json() as { violations: Array<{ ruleId: string; message: string; steer: string }> };
+    const plain = listed.violations.find(violation => violation.ruleId === "rule")!;
+    const [lead, line, latitude, ...rest] = plain.steer.split("\n");
+    expect([lead, line, rest]).toEqual(["Rerail found 1 problem in your last edit:", "- `src/a.ts:1:1` — plain finding [rule]", []]);
+    expect(latitude).toMatch(/^Fix it, or tell the user in one line why you won't and .*rerail feedback rule /u);
+    // The person reads the message of a finding in a secret-like file; its steer withheld it, as the agent's did.
+    for (const probe of listed.violations.filter(violation => violation.ruleId === "probe")) {
+      expect(probe.message).toMatch(/^next is /u);
+      expect(probe.steer).toContain(`- \`config/serviceaccount.json\` — ${SECRET_FILE_FINDING_MESSAGE} [probe]`);
+      expect(probe.steer).not.toContain("next is");
+    }
+  });
+
   it("records a library rule an agent writes as the agent's, and one a person writes again as the person's", async () => {
     const rule = MOCK_CODE_RULES[1]!;
     upsertLibraryRule(stores.database(), loadRuleCatalog(), rule, "code");

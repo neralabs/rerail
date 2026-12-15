@@ -1,0 +1,1 @@
+The API gives what a rule's page needs to show what your coding agent is told: each violation's steer as the agent reads it (`steer` in `violations_list`), and for a `.rerail` rule its message templates (`messages`) and its tests, with what each catches and lets pass (`tests`).

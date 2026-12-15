@@ -138,7 +138,11 @@ describe("describeRerailPolicies", () => {
       scope: { include: ["**/*.py"], exclude: ["vendor/**"], text: [], toolCalls: false, calls: null },
       codes: ["Shout"],
       tests: 1,
-      violations: [{ name: "Shout", suppress: [{ tool: "ruff", rules: ["T201"] }], fixes: [] }],
+      cases: [{
+        name: "one", exactly: false, fixtures: [{ path: "a.py", text: "shout(1)\n" }], calls: [],
+        expects: [{ negated: false, code: "Shout", path: "a.py", line: 1, column: null }],
+      }],
+      violations: [{ name: "Shout", code: "Shout", message: "shout() is called here", suppress: [{ tool: "ruff", rules: ["T201"] }], fixes: [] }],
       options: [],
       listOptions: [],
       anyOption: false,

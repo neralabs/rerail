@@ -124,7 +124,8 @@ fn described(path: &Path) -> Result<Value, String> {
         "scope": scope(&program, &header),
         "codes": codes(&program, &header.id).map_err(|e| format!("{}: {e}", path.display()))?,
         "tests": tests(path)?,
-        "violations": violations(&program, &settings, &header.id),
+        "cases": cases(path),
+        "violations": violations(&program, &settings, &header.id, &templates(path, &files)),
         "options": options.names, "listOptions": options.lists, "anyOption": options.any, "runSettings": super::run::RUN_SETTINGS,
         "optionTakes": takes,
         "files": read_files(path, &files)?,
@@ -218,27 +219,45 @@ fn option_takes(program: &Version) -> Result<Vec<Value>, String> {
 
 /// The policy's `.violation`s, each once in the order its `violation` rules come (`finding_of`), with the `suppress`
 /// and `fix` lines lowering kept as settings of the findings layer (`suppress V tool "rule", … [over {c}]`,
-/// `fix V [safe] F "title"`): `{name, suppress: [{tool, rules}], fixes: [F]}`.
-fn violations(program: &Version, settings: &[(String, String)], policy: &str) -> Vec<Value> {
-    let mut names: Vec<&str> = Vec::new();
-    let clauses = program.rules().map(|rule| rule.head()).filter(|&head| finding_of(program, head, policy)).filter_map(|head| match head.args().nth(1) {
-        Some(TermRef::Str(clause)) => Some(program.text(clause)),
-        _ => None,
-    });
-    for clause in clauses {
-        if !names.contains(&clause) {
-            names.push(clause);
+/// `fix V [safe] F "title"`), the code its findings carry (null when a column gives it) and its message template as
+/// the file writes it (`templates`; null for none): `{name, code, message, suppress: [{tool, rules}], fixes: [F]}`.
+fn violations(program: &Version, settings: &[(String, String)], policy: &str, templates: &std::collections::HashMap<String, String>) -> Vec<Value> {
+    let mut found: Vec<(&str, Option<String>)> = Vec::new();
+    for head in program.rules().map(|rule| rule.head()).filter(|&head| finding_of(program, head, policy)) {
+        let Some(TermRef::Str(clause)) = head.args().nth(1) else { continue };
+        let clause = program.text(clause);
+        if !found.iter().any(|(name, _)| *name == clause) {
+            found.push((clause, code(program, head).ok()));
         }
     }
     let lines = |key: &'static str| settings.iter().filter(move |(k, _)| k == key).filter_map(|(_, text)| tokens(text).ok());
-    names
+    found
         .into_iter()
-        .map(|name| {
+        .map(|(name, code)| {
             let suppress: Vec<Value> = lines("suppress").filter_map(|line| suppress_line(name, &line)).collect();
             let fixes: Vec<Value> = lines("fix").filter_map(|line| fix_line(name, &line)).collect();
-            json!({"name": name, "suppress": suppress, "fixes": fixes})
+            json!({"name": name, "code": code, "message": templates.get(name), "suppress": suppress, "fixes": fixes})
         })
         .collect()
+}
+
+/// Each `.violation`'s message template, by its name, as the rule file and the files it includes write it. Read from
+/// the files, not the program: a program's key holds a template's placeholders alone (`rr::message_masked`), so a
+/// program kept from before an edit of a message's words holds the words it had then. An empty template is none.
+fn templates(path: &Path, included: &[rr::LibraryFile]) -> std::collections::HashMap<String, String> {
+    let mut templates = std::collections::HashMap::new();
+    let files = std::iter::once(path).chain(included.iter().map(|file| file.path.as_path()));
+    for statements in files.filter_map(|file| rr::read(file).ok().map(|(statements, _)| statements)) {
+        for st in statements.iter().filter(|st| matches!(st.what(), Some(S::Violation(_)))) {
+            let (t, node) = st.tape();
+            if let Ok((name, _, message)) = t.violation(node)
+                && !message.is_empty()
+            {
+                templates.entry(name).or_insert(message);
+            }
+        }
+    }
+    templates
 }
 
 /// A `suppress V tool "rule", … [over {c}]` setting's tool and rules, where it is violation `name`'s.
@@ -625,6 +644,41 @@ fn code(program: &Version, head: AtomRef<'_>) -> Result<String, String> {
         (Some(TermRef::Str(clause)), _) => Err(format!(".violation {}: its code is a column; its codes cannot be listed", program.text(clause))),
         _ => Err("a finding's code is a column; its codes cannot be listed".to_owned()),
     }
+}
+
+/// The file's tests as its `.test` blocks write them (`testing::cases`), for what a rule's page shows of what it
+/// catches: each one's name, whether it lists every finding its run has (`exactly`), its fixtures, with the text of
+/// those written in the file and null for those read from a file beside it (which a published pack leaves out), its
+/// tool calls, and its finding expectations (`.expect [no] CODE [at "path"[:line[:column]]]`, `code` null for `_`).
+/// Row and count expectations, and the clauses a unit test adds, are left out. None for a file whose tests do not
+/// read: running its tests says why, and its rule runs as it would without them.
+fn cases(path: &Path) -> Vec<Value> {
+    use crate::code_rule_dsl::logic::rr::testing::{self, Expected, Fixture};
+    let Ok(cases) = testing::cases(path) else { return Vec::new() };
+    cases
+        .into_iter()
+        .map(|case| {
+            let fixtures: Vec<Value> = case
+                .fixtures
+                .iter()
+                .map(|(name, fixture)| match fixture {
+                    Fixture::Inline(bytes) => json!({"path": name, "text": String::from_utf8_lossy(bytes)}),
+                    Fixture::From { .. } => json!({"path": name, "text": null}),
+                })
+                .collect();
+            let expects: Vec<Value> = case
+                .expects
+                .iter()
+                .filter_map(|expect| match &expect.what {
+                    Expected::Finding { code, path, line, column } => Some(json!({
+                        "negated": expect.negated, "code": (code != "_").then_some(code), "path": path, "line": line, "column": column,
+                    })),
+                    Expected::Row { .. } | Expected::Count { .. } => None,
+                })
+                .collect();
+            json!({"name": case.name, "exactly": case.exactly, "fixtures": fixtures, "calls": case.calls, "expects": expects})
+        })
+        .collect()
 }
 
 /// The number of `.test` blocks the file holds.
