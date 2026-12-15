@@ -1,0 +1,1 @@
+When Git cannot locate a checkout, Rerail stops guessing where to install Claude Code's status line, recommend packs or move rules. Reinstalling repairs a misplaced status line, `rules move --all` skips on Enter if Git cannot confirm the checkout is clean and idle, and Rerail retries failed submodule lookups.

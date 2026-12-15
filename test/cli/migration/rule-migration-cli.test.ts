@@ -498,9 +498,11 @@ describe("rerail rules move CLI", () => {
     const { runGitAsync } = engine;
     vi.spyOn(engine, "runGitAsync").mockImplementation(async (cwd, args, options) => cwd === repo && args.join(" ") === command
       ? { status: 127, stdout: "", stderr: "loader failed" } : runGitAsync(cwd, args, options));
-    const { io, prompts } = createMemoryIo({ interactive: true, answers: [""] });
+    const { io, prompts, lines } = createMemoryIo({ interactive: true, answers: [""] });
     expect(await runRuleMigrationCommand(["--all"], usage, io, humanEnv(home))).toBe(0);
     expect(existsSync(join(repo, WORKTREE_RULES_FOLDER, "pending.json"))).toBe(false);
+    const warning = command.startsWith("status") ? "Git status unknown" : "Git operation unknown";
+    expect(lines).toContain(`  1. Write to ${repo} (main checkout, branch main, ${warning})`);
     expect(prompts).toEqual(["Choose [1/2/3] (Enter to skip): "]);
   });
 
