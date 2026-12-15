@@ -227,8 +227,12 @@ describe("Merge Assist in a session", { timeout: 60_000 }, () => {
       // The scan's note waits for the session's next boundary, and the session sends nothing.
       await queued.promise;
       expect(await runtime.closeIdleSession(sessionId)).toMatchObject({ kind: "suspended" });
+      // The prompt opens it again and is answered while its code rules open again: the note goes out at the first
+      // boundary after they have opened, the prompt's own when they open first.
       const next = await runtime.ingest({ kind: "user-prompt", eventId: "next", sessionId, session, text: "Go on." });
-      expect(next.map(delivery => delivery.content)).toEqual([expect.stringContaining("overlaps open work")]);
+      await runtime.codeRulesOpened(sessionId);
+      const after = await runtime.ingest({ kind: "user-prompt", eventId: "after", sessionId, text: "Thanks." });
+      expect([...next, ...after].map(delivery => delivery.content)).toEqual([expect.stringContaining("overlaps open work")]);
       // The session opened again scans its checkout again.
       await vi.waitFor(() => expect(scans).toHaveLength(2));
       await Promise.all(scans);
