@@ -3,10 +3,10 @@
 // Replaces repeated shell curl/unzip/touch blocks across composite actions and ci.yml, and avoids
 // actions/download-artifact v8's intermittent 180 s post-download hang under concurrent shard fan-out.
 //
-//   node scripts/check/ci/download-artifact.mjs --id <id> --dest <dir> [--require-kind addon|binary]
+//   node scripts/check/ci/download-artifact.mjs --id <id> --dest <dir> [--require-kind addon|binary|debug-binary|kernels|tray]
 //   node scripts/check/ci/download-artifact.mjs --run <run-id> --name <name> --dest <dir> [--only <subpath>] [--touch <dir>] [--clean-dest]
 import { spawnSync } from "node:child_process";
-import { cpSync, createWriteStream, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, utimesSync } from "node:fs";
+import { cpSync, createWriteStream, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { Readable } from "node:stream";
@@ -54,7 +54,7 @@ export function parseArgs(argv) {
   return opts;
 }
 
-/** Verifies expected files exist inside an unpacked staging directory for `addon` or `binary`. */
+/** Verifies expected files exist inside an unpacked staging directory for the requested artifact kind. */
 export function verifyKind(stagingDir, kind) {
   if (!kind) return;
   if (kind === "addon") {
@@ -66,6 +66,48 @@ export function verifyKind(stagingDir, kind) {
   if (kind === "binary") {
     if (!existsSync(join(stagingDir, "rerail-engine")) && !existsSync(join(stagingDir, "rerail-engine.exe"))) {
       throw new Error("download-artifact: binary archive lacks rerail-engine");
+    }
+    return;
+  }
+  if (kind === "debug-binary") {
+    const found = ["rerail-engine", "rerail-engine.exe"]
+      .map((name) => join(stagingDir, name))
+      .find((path) => existsSync(path) && statSync(path).isFile() && statSync(path).size > 0);
+    if (found === undefined) {
+      throw new Error("download-artifact: debug-binary archive lacks non-empty rerail-engine");
+    }
+    return;
+  }
+  if (kind === "tray") {
+    const entries = readdirSync(stagingDir);
+    const ok = entries.some((entry) => {
+      if (!entry.startsWith("rerail-tray.")) return false;
+      const stats = statSync(join(stagingDir, entry));
+      return stats.isFile() && stats.size > 0;
+    });
+    if (!ok) throw new Error(`download-artifact: tray archive lacks non-empty rerail-tray.* (got: ${entries.join(", ")})`);
+    return;
+  }
+  if (kind === "kernels") {
+    const pkgPath = join(stagingDir, "package.json");
+    if (!existsSync(pkgPath) || !statSync(pkgPath).isFile()) {
+      throw new Error("download-artifact: kernels archive lacks package.json");
+    }
+    let pkg;
+    try {
+      pkg = JSON.parse(readFileSync(pkgPath, "utf8"));
+    } catch (error) {
+      throw new Error(`download-artifact: kernels archive has invalid package.json (${error.message})`);
+    }
+    if (typeof pkg?.name !== "string" || !pkg.name.startsWith("@neralabs/rerail-kernels-")) {
+      throw new Error(`download-artifact: kernels archive package.json has unexpected name (${pkg?.name})`);
+    }
+    if (!Array.isArray(pkg.files) || !pkg.files.includes("gpu")) {
+      throw new Error("download-artifact: kernels archive package.json lacks \"gpu\" in files");
+    }
+    const gpuDir = join(stagingDir, "gpu");
+    if (!existsSync(gpuDir) || !statSync(gpuDir).isDirectory() || readdirSync(gpuDir).length === 0) {
+      throw new Error("download-artifact: kernels archive lacks non-empty gpu/ directory");
     }
     return;
   }

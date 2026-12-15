@@ -155,4 +155,55 @@ describe("downloadArtifact", () => {
     writeFileSync(join(dir, "rerail-engine.exe"), "mz");
     expect(() => verifyKind(dir, "binary")).not.toThrow();
   });
+
+  it("verifyKind validates debug-binary archives require a non-empty binary on Unix or Windows", () => {
+    const unixDir = tempDir();
+    expect(() => verifyKind(unixDir, "debug-binary")).toThrow(/debug-binary archive lacks non-empty rerail-engine/);
+    writeFileSync(join(unixDir, "rerail-engine"), "");
+    expect(() => verifyKind(unixDir, "debug-binary")).toThrow(/debug-binary archive lacks non-empty rerail-engine/);
+    writeFileSync(join(unixDir, "rerail-engine"), "elf");
+    expect(() => verifyKind(unixDir, "debug-binary")).not.toThrow();
+
+    const winDir = tempDir();
+    writeFileSync(join(winDir, "rerail-engine.exe"), "");
+    expect(() => verifyKind(winDir, "debug-binary")).toThrow(/debug-binary archive lacks non-empty rerail-engine/);
+    writeFileSync(join(winDir, "rerail-engine.exe"), "mz");
+    expect(() => verifyKind(winDir, "debug-binary")).not.toThrow();
+  });
+
+  it("verifyKind validates tray archives require a non-empty rerail-tray.* file", () => {
+    const dir = tempDir();
+    expect(() => verifyKind(dir, "tray")).toThrow(/tray archive lacks non-empty rerail-tray\.\*/);
+    writeFileSync(join(dir, "rerail-tray.darwin-arm64"), "");
+    expect(() => verifyKind(dir, "tray")).toThrow(/tray archive lacks non-empty rerail-tray\.\*/);
+    writeFileSync(join(dir, "rerail-tray.darwin-arm64"), "mach-o");
+    expect(() => verifyKind(dir, "tray")).not.toThrow();
+
+    const winDir = tempDir();
+    writeFileSync(join(winDir, "rerail-tray.win32-x64-msvc.exe"), "mz");
+    expect(() => verifyKind(winDir, "tray")).not.toThrow();
+  });
+
+  it("verifyKind validates kernels archives require valid package.json and non-empty gpu/", () => {
+    const dir = tempDir();
+    expect(() => verifyKind(dir, "kernels")).toThrow(/lacks package\.json/);
+
+    writeFileSync(join(dir, "package.json"), "{bad json");
+    expect(() => verifyKind(dir, "kernels")).toThrow(/invalid package\.json/);
+
+    writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "@neralabs/other", files: ["gpu"] }));
+    expect(() => verifyKind(dir, "kernels")).toThrow(/unexpected name/);
+
+    writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "@neralabs/rerail-kernels-metal", files: ["lib"] }));
+    expect(() => verifyKind(dir, "kernels")).toThrow(/lacks "gpu" in files/);
+
+    writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "@neralabs/rerail-kernels-metal", files: ["gpu"] }));
+    expect(() => verifyKind(dir, "kernels")).toThrow(/lacks non-empty gpu\/ directory/);
+
+    mkdirSync(join(dir, "gpu"), { recursive: true });
+    expect(() => verifyKind(dir, "kernels")).toThrow(/lacks non-empty gpu\/ directory/);
+
+    writeFileSync(join(dir, "gpu", "apple7.metallib"), "mtlb");
+    expect(() => verifyKind(dir, "kernels")).not.toThrow();
+  });
 });

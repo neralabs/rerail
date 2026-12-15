@@ -1,0 +1,88 @@
+name: Tray artifact
+description: >-
+  Lets a native build job skip compiling the tray icon program when an earlier run built the same tray binary. `find`
+  hashes the tray inputs (scripts/check/ci/tray-inputs.mjs: the committed blobs of tray/ and the workspace/release
+  files release-tray.mjs builds from) and looks for an unexpired artifact of that hash from a run on `ref` (main, unless
+  a manual run names another branch) or on this run's own branch, of this repository; on a hit it downloads the tray
+  binary into `native/` and sets `hit`. A lookup, download or unzip that fails or takes longer is a miss: the job
+  builds. `upload`, after a build and checks pass, uploads the tray binary under that name for later runs. The job
+  needs `actions: read`.
+
+inputs:
+  target:
+    description: The Rust engine target triple the tray program is built for.
+    required: true
+  mode:
+    description: '"find" before the build, "upload" after it.'
+    required: true
+  ref:
+    description: The branch whose runs' tray binaries `find` reads besides this run's own branch.
+    default: main
+
+outputs:
+  hit:
+    description: '"true" when `find` downloaded a tray binary built from these inputs.'
+    value: ${{ steps.download.outputs.ok == 'true' }}
+  name:
+    description: The artifact's name, `tray-v1-<target>-<hash>`.
+    value: ${{ steps.hash.outputs.name }}
+
+runs:
+  using: composite
+  steps:
+    - id: hash
+      name: Hash the tray inputs
+      shell: bash
+      env:
+        TARGET: ${{ inputs.target }}
+      run: |
+        hash="$(node scripts/check/ci/tray-inputs.mjs)"
+        echo "name=tray-v1-$TARGET-$hash" >> "$GITHUB_OUTPUT"
+
+    - id: find
+      name: Find a tray binary built from these inputs
+      if: inputs.mode == 'find'
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        NAME: ${{ steps.hash.outputs.name }}
+        REF: ${{ inputs.ref }}
+        OWN: ${{ github.head_ref || github.ref_name }}
+      run: |
+        read -r id run_id <<< "$(node scripts/check/ci/trusted-artifact.mjs "$NAME" "$REF" "$OWN")" || true
+        if [ -n "$id" ]; then echo "$NAME from artifact $id (run $run_id)"; else echo "No $NAME on $REF or $OWN: building"; fi
+        echo "id=$id" >> "$GITHUB_OUTPUT"
+        echo "run-id=$run_id" >> "$GITHUB_OUTPUT"
+
+    - id: download
+      name: Download the tray binary
+      if: inputs.mode == 'find' && steps.find.outputs.id != ''
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        NAME: ${{ steps.hash.outputs.name }}
+        ID: ${{ steps.find.outputs.id }}
+        RUN_ID: ${{ steps.find.outputs.run-id }}
+      run: |
+        if node scripts/check/ci/download-artifact.mjs --id "$ID" --dest native --require-kind tray; then
+          echo "ok=true" >> "$GITHUB_OUTPUT"
+        else
+          echo "::warning::tray-artifact: $NAME (artifact $ID, run $RUN_ID) did not download; building."
+        fi
+
+    # An artifact keeps no file modes.
+    - name: Make the tray binary executable
+      if: runner.os != 'Windows' && steps.download.outputs.ok == 'true'
+      shell: bash
+      run: chmod +x native/rerail-tray.*
+
+    # A week on main, where later runs read it; three days elsewhere, for the branch's next pushes.
+    - name: Upload the tray binary for later runs
+      if: inputs.mode == 'upload'
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: ${{ steps.hash.outputs.name }}
+        path: native/rerail-tray.*
+        if-no-files-found: error
+        overwrite: true
+        retention-days: ${{ github.ref == 'refs/heads/main' && 7 || 3 }}

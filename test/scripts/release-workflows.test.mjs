@@ -61,6 +61,38 @@ describe("package.yml", () => {
     expect(stamp).toBeGreaterThan(runs(steps, "npm ci"));
     expect(stamp).toBeLessThan(runs(steps, "npm run build:clean"));
   });
+
+  it("builds the debug kernels tool once per OS in kernels-tool and never runs cargo build inside kernels", () => {
+    const { "kernels-tool": tool, kernels } = jobs;
+    expect(tool.permissions).toEqual({ contents: "read", actions: "read" });
+    expect(tool.strategy.matrix.include).toHaveLength(3);
+    for (const entry of tool.strategy.matrix.include) {
+      expect(entry.package).toBeUndefined();
+    }
+    expect(runs(tool.steps, "cargo build --bin rerail-engine")).toBeGreaterThan(-1);
+
+    expect(kernels.needs).toEqual(["kernels-tool"]);
+    expect(kernels.permissions).toEqual({ contents: "read", actions: "read" });
+    expect(runs(kernels.steps, "cargo build")).toBe(-1);
+    expect(kernels.steps.filter((step) => String(step.uses ?? "").startsWith("dtolnay/rust-toolchain@"))).toEqual([]);
+    expect(kernels.steps.filter((step) => step.uses === "./.github/actions/lfs")).toEqual([]);
+    const kernelReuse = kernels.steps.filter((step) => step.uses === "./.github/actions/kernels-artifact");
+    expect(kernelReuse.map((step) => step.with.mode).sort()).toEqual(["find", "upload"]);
+    for (const step of kernelReuse) {
+      expect(String(step.if ?? ""), step.name ?? step.id).toMatch(/^inputs\.reuse-engines(\s*&&\s|$)/u);
+      expect(String(step.if ?? ""), step.name ?? step.id).not.toContain("||");
+    }
+  });
+
+  it("skips Rust toolchain setup in native when both engine and tray hit, and gates tray build on tray miss", () => {
+    const nativeSteps = jobs.native.steps;
+    const readToolchain = nativeSteps.find((step) => step.id === "rust-toolchain");
+    const installToolchain = nativeSteps.find((step) => String(step.uses ?? "").startsWith("dtolnay/rust-toolchain@"));
+    const buildTray = nativeSteps[runs(nativeSteps, "scripts/build/release-tray.mjs")];
+    expect(readToolchain.if).toBe("steps.engine.outputs.hit != 'true' || steps.tray.outputs.hit != 'true'");
+    expect(installToolchain.if).toBe("steps.engine.outputs.hit != 'true' || steps.tray.outputs.hit != 'true'");
+    expect(buildTray.if).toBe("steps.tray.outputs.hit != 'true'");
+  });
 });
 
 describe("release.yml", () => {
@@ -218,14 +250,23 @@ describe("release.yml", () => {
     expect(guard).toBeLessThan(runs(steps, "npm dist-tag add"));
   });
 
-  it("builds every engine fresh: package.yml reuses and uploads engines only when its caller asks, and release.yml never does", () => {
+  it("builds every artifact fresh: package.yml reuses and uploads engines, trays, tools, and kernels only when its caller asks, and release.yml never does", () => {
     const pkg = workflow("package.yml");
     const input = pkg.on.workflow_call.inputs["reuse-engines"];
     expect(input).toMatchObject({ type: "boolean", default: false });
-    // The steps that download an engine and upload one built on a miss are what reuse it: each one runs only when the
-    // caller asked.
-    const steps = Object.values(pkg.jobs).flatMap((job) => job.steps ?? []).filter((step) => step.uses === "./.github/actions/engine-artifact");
-    expect(steps.map((step) => step.with.mode).sort()).toEqual(["find", "upload"]);
+    // Every artifact-reuse action step in package.yml must run only when the caller asked (never `||`).
+    const reuseActions = new Set([
+      "./.github/actions/engine-artifact",
+      "./.github/actions/kernels-artifact",
+      "./.github/actions/tray-artifact",
+    ]);
+    const steps = Object.values(pkg.jobs)
+      .flatMap((job) => job.steps ?? [])
+      .filter((step) => reuseActions.has(step.uses));
+    const modesFor = (action) => steps.filter((step) => step.uses === action).map((step) => step.with.mode).sort();
+    expect(modesFor("./.github/actions/engine-artifact")).toEqual(["find", "find", "upload", "upload"]);
+    expect(modesFor("./.github/actions/kernels-artifact")).toEqual(["find", "upload"]);
+    expect(modesFor("./.github/actions/tray-artifact")).toEqual(["find", "upload"]);
     // Exactly the input, or the input and more: `||` would run the step for a caller that did not ask.
     for (const step of steps) {
       expect(String(step.if ?? ""), step.name ?? step.id).toMatch(/^inputs\.reuse-engines(\s*&&\s|$)/u);
@@ -240,22 +281,35 @@ describe("release.yml", () => {
   it("never saves a compile cache store: package.yml saves only on a main push with reuse-engines after a miss", () => {
     const pkg = workflow("package.yml");
     const nativeSteps = pkg.jobs.native.steps;
+    const toolSteps = pkg.jobs["kernels-tool"].steps;
     const saves = Object.values(pkg.jobs)
       .flatMap((job) => job.steps ?? [])
       .filter((step) => step.uses === "./.github/actions/rust-compile-cache/save");
-    expect(saves).toHaveLength(1);
-    const [save] = saves;
+    expect(saves).toHaveLength(2);
+
+    const nativeSave = nativeSteps.find((step) => step.uses === "./.github/actions/rust-compile-cache/save");
     const buildEngine = runs(nativeSteps, "scripts/build/release-engine.mjs");
     const buildTray = runs(nativeSteps, "scripts/build/release-tray.mjs");
-    const saveIndex = nativeSteps.indexOf(save);
-    expect(saveIndex).toBeGreaterThan(buildEngine);
-    expect(saveIndex).toBeLessThan(buildTray);
-    expect(save.with).toEqual({
+    expect(nativeSteps.indexOf(nativeSave)).toBeGreaterThan(buildEngine);
+    expect(nativeSteps.indexOf(nativeSave)).toBeLessThan(buildTray);
+    expect(nativeSave.with).toEqual({
       artifact: "${{ steps.cc.outputs.artifact }}",
       dir: "${{ steps.cc.outputs.dir }}",
     });
-    expect(save.if).toBe("inputs.reuse-engines && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.engine.outputs.hit != 'true'");
-    expect(save.if).not.toContain("||");
+    expect(nativeSave.if).toBe("inputs.reuse-engines && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.engine.outputs.hit != 'true'");
+    expect(nativeSave.if).not.toContain("||");
+
+    const toolSave = toolSteps.find((step) => step.uses === "./.github/actions/rust-compile-cache/save");
+    const buildTool = runs(toolSteps, "cargo build --bin rerail-engine");
+    const uploadTool = toolSteps.findIndex((step) => step.uses === "./.github/actions/engine-artifact" && step.with?.mode === "upload");
+    expect(toolSteps.indexOf(toolSave)).toBeGreaterThan(buildTool);
+    expect(toolSteps.indexOf(toolSave)).toBeLessThan(uploadTool);
+    expect(toolSave.with).toEqual({
+      artifact: "${{ steps.cc.outputs.artifact }}",
+      dir: "${{ steps.cc.outputs.dir }}",
+    });
+    expect(toolSave.if).toBe("inputs.reuse-engines && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.tool.outputs.hit != 'true'");
+    expect(toolSave.if).not.toContain("||");
   });
 });
 

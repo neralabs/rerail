@@ -529,8 +529,9 @@ changes what core ships (`coreChanges` in `scripts/release/core-paths.mjs`).
   core's next release version (`nextCoreVersion` in `scripts/release/core.mjs`). Each run number strictly increases on
   `next`, and every `<next>-next.<N>` sorts below `<next>`, so merging the Release pull request for `v<next>` still
   moves `next` forward through `release.yml` without friction.
-- **Packages.** Builds via `.github/workflows/package.yml` with `reuse-engines: true` (reusing verified native engines
-  from earlier runs when engine inputs are unchanged), checks the packed shrinkwrap at the planned version, and
+- **Packages.** Builds via `.github/workflows/package.yml` with `reuse-engines: true` (reusing verified native engines,
+  tray binaries, debug `rerail-engine` tools, and GPU kernels packages from earlier runs when their inputs are
+  unchanged), checks the packed shrinkwrap at the planned version, and
   publishes all 18 packages under `next` with provenance: the six engine packages (with integrity read-back), the
   eleven GPU kernels packages, and `@neralabs/rerail` last. Its `dist-tags` job verifies core and the six engine
   packages under `next`, and `next-loads.yml` runs after it to confirm every pack on `next` loads.

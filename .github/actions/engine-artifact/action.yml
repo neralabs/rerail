@@ -6,10 +6,12 @@ description: >-
   run's own branch (a pull request's earlier push), of this repository; on a hit it downloads the engine (giving the
   download 5 minutes, as the compile cache's and cargo target's) and sets `hit`. A lookup, download or unzip that fails
   or takes longer is a miss: the job builds. `upload`, after a build, uploads the engine under
-  that name for later runs. The job needs `actions: read`. Two kinds, from the same inputs: `addon`, the Node addon
-  (`engine-<target>-<hash>`, native/*.node and its loader), and `binary`, the release `rerail-engine` binary that
+  that name for later runs. The job needs `actions: read`. Three kinds, from the same inputs: `addon`, the Node addon
+  (`engine-<target>-<hash>`, native/*.node and its loader), `binary`, the release `rerail-engine` binary that
   `cargo build --release --manifest-path native/Cargo.toml --bin rerail-engine` writes
-  (`rerail-engine-<target>-<hash>`, target/release/rerail-engine). That command is not among the hashed inputs: a
+  (`rerail-engine-<target>-<hash>`, target/release/rerail-engine), and `debug-binary`, the debug `rerail-engine` binary
+  that `cargo build --bin rerail-engine` in `native/` writes (`rerail-engine-debug-<target>-<hash>`,
+  target/debug/rerail-engine or target/debug/rerail-engine.exe). That command is not among the hashed inputs: a
   change to it must change the binary's name prefix here too, or a later run reads a binary the old command built.
 
 inputs:
@@ -20,7 +22,7 @@ inputs:
     description: '"find" before the build, "upload" after it.'
     required: true
   kind:
-    description: '"addon" (the Node addon in native/) or "binary" (target/release/rerail-engine).'
+    description: '"addon" (the Node addon in native/), "binary" (target/release/rerail-engine), or "debug-binary" (target/debug/rerail-engine[.exe]).'
     default: addon
   ref:
     description: The branch whose runs' engines `find` reads besides this run's own branch.
@@ -31,7 +33,7 @@ outputs:
     description: '"true" when `find` downloaded an engine built from these inputs.'
     value: ${{ steps.download.outputs.ok == 'true' }}
   name:
-    description: The artifact's name, `engine-<target>-<hash>` or `rerail-engine-<target>-<hash>`.
+    description: The artifact's name, `engine-<target>-<hash>`, `rerail-engine-<target>-<hash>`, or `rerail-engine-debug-<target>-<hash>`.
     value: ${{ steps.hash.outputs.name }}
 
 runs:
@@ -48,7 +50,15 @@ runs:
         case "$KIND" in
           addon) name="engine-$TARGET-$hash" dir=native paths=$'native/*.node\nnative/index.js\nnative/index.d.ts' ;;
           binary) name="rerail-engine-$TARGET-$hash" dir=target/release paths=target/release/rerail-engine ;;
-          *) echo "::error::engine-artifact: kind is addon or binary, not $KIND"; exit 1 ;;
+          debug-binary)
+            name="rerail-engine-debug-$TARGET-$hash"
+            dir=target/debug
+            case "$TARGET" in
+              *-windows-*) paths=target/debug/rerail-engine.exe ;;
+              *) paths=target/debug/rerail-engine ;;
+            esac
+            ;;
+          *) echo "::error::engine-artifact: kind is addon, binary or debug-binary, not $KIND"; exit 1 ;;
         esac
         printf 'name=%s\ndir=%s\npaths<<EOF\n%s\nEOF\n' "$name" "$dir" "$paths" >> "$GITHUB_OUTPUT"
 
@@ -94,9 +104,11 @@ runs:
 
     # An artifact keeps no file modes.
     - name: Make the binary executable
-      if: inputs.kind == 'binary' && steps.download.outputs.ok == 'true'
+      if: (inputs.kind == 'binary' || inputs.kind == 'debug-binary') && runner.os != 'Windows' && steps.download.outputs.ok == 'true'
       shell: bash
-      run: chmod +x target/release/rerail-engine
+      env:
+        DIR: ${{ steps.hash.outputs.dir }}
+      run: chmod +x "$DIR/rerail-engine"
 
     # A week on main, where later pull requests read it; three days elsewhere, for the branch's next pushes.
     - name: Upload the engine for later runs
