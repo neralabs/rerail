@@ -78,9 +78,9 @@ function updateRow(row, stored) {
   const id = stored.rule.id, r = row._r, title = titleOf(stored);
   setClass(row, "off", !isRunning(stored));
   updateStopped(r.stopped, stored);
-  const personalOrigin = data.personalRulesExperiment === true && !isFromPack(stored) ? stored.personalOrigin : undefined;
-  setAttr(r.personal, "hidden", personalOrigin === undefined);
-  if (personalOrigin !== undefined) {
+  const personalOrigin = (data.personalRulesExperiment === true && !isFromPack(stored) ? stored.personalOrigin : null) ?? null;
+  setAttr(r.personal, "hidden", personalOrigin === null);
+  if (personalOrigin !== null) {
     setAttr(r.personal, "title", `~/.rerail/rules/${personalOrigin.fileName} (${personalOrigin.scope === "all" ? "all repositories" : "selected repositories"})`);
   }
   setAttr(r.shadows, "hidden", !(data.personalRulesExperiment === true && stored.shadowsPersonalRule === true));

@@ -188,4 +188,65 @@ describe("a .rerail rule Rerail turned off for its budget, in the dashboard", ()
     expect(enforcementOf(data.rules.get("complexity-cyclomatic-typescript") as Parameters<typeof enforcementOf>[0]))
       .toMatchObject({ label: "Turned off by Rerail", tip: REASON });
   });
+
+  it("renders a non-personal library rule from toStoredRules (personalOrigin: null) without throwing when PERSONAL_RULES is enabled", () => {
+    const root = installDom();
+    data.repository = { setUp: true, repositoryKey: "repo-1", name: "app" };
+    data.loaded = true;
+    data.personalRulesExperiment = true;
+    setScope({ repository: "repo-1", checkout: "/work/app" });
+    try {
+      const stored = toStoredRules([
+        {
+          kind: "code",
+          rule: { id: "local:legacy-copy", title: "Legacy copy" },
+          folder: "",
+          on: true,
+          mode: "log",
+          source: { kind: "library_rule", id: "local:legacy-copy" },
+          onSource: "default",
+          modeSource: "default",
+          suppressions: "honour",
+          suppressionsSource: "default",
+          config: null,
+          configSource: {},
+          configError: null,
+          revision: 1,
+          payloadHash: "a",
+          addedAt: null,
+          updatedAt: null,
+        },
+        {
+          kind: "code",
+          rule: { id: "local:personal-rule", title: "Personal rule" },
+          folder: "",
+          on: true,
+          mode: "log",
+          source: { kind: "library_rule", id: "local:personal-rule" },
+          personalOrigin: { fileName: "personal-rule.json", scope: "all", repositories: ["*"] },
+          onSource: "default",
+          modeSource: "default",
+          suppressions: "honour",
+          suppressionsSource: "default",
+          config: null,
+          configSource: {},
+          configError: null,
+          revision: 1,
+          payloadHash: "b",
+          addedAt: null,
+          updatedAt: null,
+        },
+      ]);
+      data.rules = stored;
+      expect(stored.get("local:legacy-copy")?.personalOrigin).toBeNull();
+      renderRuleTable(root, [...stored.values()]);
+      expect(root.textContent).toContain("Legacy copy");
+      expect(root.textContent).toContain("Personal rule");
+      const personalBadges = root.findAll(node => node.tag === "span" && node.textContent === "Personal");
+      expect(personalBadges).toHaveLength(1);
+      expect(personalBadges[0]?.getAttribute("title")).toBe("~/.rerail/rules/personal-rule.json (all repositories)");
+    } finally {
+      data.personalRulesExperiment = null;
+    }
+  });
 });
