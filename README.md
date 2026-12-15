@@ -140,7 +140,7 @@ Rules can target Python, TypeScript, JavaScript, PHP, Blade, Rust, SQL, Vue, Jav
 
 ## Supported coding agents
 
-Rerail works with five coding agents: Claude Code, Codex, Cursor, OMP (Oh My Pi) and Pi. Set-up connects the ones it finds, or the ones you name (`--agents claude-code,codex,cursor,omp,pi`). It backs up each config before changing it, and `rerail install --remove` takes everything out again, asking first whether to keep your data.
+Rerail works with five coding agents: Claude Code, Codex, Cursor, OMP (Oh My Pi) and Pi. Set-up connects the ones it finds, or the ones you name (`--agents claude-code,codex,cursor,omp,pi`). It backs up each config before changing it, and `rerail install --remove` takes everything out again, asking first whether to keep your data. If Git fails while set-up looks for the main checkout for [Claude Code's status line](docs/in-session-surfaces.md#claude-code-status-line), fix the Git error and run `rerail install --agents claude-code` in the same worktree.
 
 Pi's [package gallery](https://pi.dev/packages) installs Rerail too, with `pi install npm:@neralabs/rerail`; `/rerail-start` in a Pi session then finishes set-up and swaps that entry for the managed install, so `rerail update` governs the version. See [Installing Rerail](docs/installation.md#from-pis-package-gallery).
 

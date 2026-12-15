@@ -34,6 +34,7 @@ import { ENTRY_POINTS, RERAIL_PACKAGE_NAME } from "../engine/package-root.js";
 import { CURRENT_LINK, DAEMON_ACCESS_TOKEN_FILE, defaultRerailHome, STATUS_LINES_FOLDER, VERSIONS_DIR } from "../engine/storage/rerail-home.js";
 import { mainContentStoreDirectory } from "../engine/native/rerail-build.js";
 import { runGit } from "../engine/git.js";
+import { locateAnswer } from "../engine/catalog/checkouts/git-locate.js";
 import { spawn } from "../engine/child-process.js";
 import { replaceFile } from "../engine/file-replace.js";
 import { pinnedNodePath } from "../engine/node/node-path.js";
@@ -1513,14 +1514,16 @@ async function claudeLocalDirectory(workspaceDir: string, context: Context): Pro
  * safe.directory.
  */
 async function mainCheckoutRoot(directory: string): Promise<string | undefined> {
-  try {
-    if (runGit(directory, ["rev-parse", "--show-toplevel"]).status !== 0) return undefined;
-    const worktrees = runGit(directory, ["worktree", "list", "--porcelain", "-z"]);
-    const first = worktrees.status === 0 ? worktrees.stdout.split("\0", 1)[0] : undefined;
-    return first?.startsWith("worktree ") ? await realpath(first.slice("worktree ".length)) : undefined;
-  } catch {
-    return undefined;
-  }
+  if (checkoutOutput(directory, ["rev-parse", "--show-toplevel"]) === undefined) return undefined;
+  const first = checkoutOutput(directory, ["worktree", "list", "--porcelain", "-z"])?.split("\0", 1)[0];
+  return first?.startsWith("worktree ") ? realpath(first.slice("worktree ".length)).catch(() => undefined) : undefined;
+}
+
+/** Only Git's own refusal lets setup choose the workspace instead of the main checkout. */
+function checkoutOutput(directory: string, args: readonly string[]): string | undefined {
+  const answer = locateAnswer(directory, runGit(directory, args));
+  if (answer.kind === "no-answer") throw new Error(`git ${args.join(" ")}: ${answer.error.ending}`, { cause: answer.error });
+  return answer.kind === "placed" ? answer.printed : undefined;
 }
 
 /** Whether each of `paths` that exists belongs to `uid`, and so does what it links to. */
@@ -1536,16 +1539,41 @@ async function ownedBy(paths: readonly string[], uid: number): Promise<boolean> 
 }
 
 async function planClaudeProjectSettings(workspace: string, context: Context): Promise<Plan[]> {
+  // Removal already visits every recorded path in addClaudeSettingsPlans and needs no Git lookup.
+  if (context.mode === "unregister") return [];
   const workspaceDir = await realpath(resolve(workspace));
   const localDir = await claudeLocalDirectory(workspaceDir, context);
   const localPaths = [...new Set([
     join(localDir, ".claude", "settings.local.json"),
     join(workspaceDir, ".claude", "settings.local.json"),
   ])];
-  if (context.mode === "unregister") {
-    const recorded = localPaths.filter(path => readClaudeStatusRegistration(context.home, path) !== undefined);
-    return Promise.all(recorded.map(path => planClaudeSettings(context, path)));
-  }
+  // Install at the destination first. Including the old path in the plan also keeps the inventory
+  // pass from installing there again before the move has run.
+  const misplaced = localPaths[1] === undefined ? undefined : await misplacedClaudeStatus(context, localPaths[1], localPaths[0]!);
+  const install = await projectStatusLine(context, workspaceDir, misplaced ? [localPaths[0]!] : localPaths);
+  if (!misplaced) return install;
+  // A shared predecessor may have gone away since the first install.
+  const main = install[0] ?? await planClaudeSettings(context, localPaths[0]!);
+  return [main, misplaced];
+}
+
+/** Move only a recorded, unchanged wrapper. A local predecessor belongs to this worktree. */
+async function misplacedClaudeStatus(context: Context, path: string, destination: string): Promise<Plan | undefined> {
+  const record = claudeStatusRecord(context, path);
+  if (record === undefined || (record.previous !== null && !record.previousInherited)) return undefined;
+  const existing = await readJsonFile(path);
+  const { statusLine, ...rest } = existing.value;
+  if (!installedClaudeStatuses(record, context.platform).some(line => stableJsonText(line) === stableJsonText(statusLine))) return undefined;
+  if (await realpath(path) === await resolveWriteTarget(destination)) return undefined;
+  return planMutation(context, "claude-code", path, "updated", "remove the misplaced Claude Code status line", () =>
+    writeClaudeStatusRegistration(context.home, undefined, async () => {
+      if (stableJsonText((await readJsonFile(path)).value) !== stableJsonText(existing.value)) throw new Error(`Settings changed during setup: ${path}`);
+      if (Object.keys(rest).length === 0 && (await lstat(path)).isFile()) await unlink(path);
+      else await writeTextFile(path, `${JSON.stringify(rest, null, 2)}\n`, existing, false);
+    }, path));
+}
+
+async function projectStatusLine(context: Context, workspaceDir: string, localPaths: readonly string[]): Promise<Plan[]> {
   // User-local predecessors win; generated inherited wrappers resolve cwd inheritance on every invocation.
   for (const path of localPaths) {
     const existing = await readJsonFile(path);
