@@ -16,6 +16,7 @@ import { channel } from "node:diagnostics_channel";
 import { lstat } from "node:fs/promises";
 import { join, sep } from "node:path";
 import { FolderPlaces } from "../catalog/checkouts/folder-places.js";
+import { watchRuleFiles } from "../catalog/watch/rule-file-reads.js";
 import { fileStamp } from "../file-stamp.js";
 import { gitFirstSightListing, GitReads, gitTrackedIgnoredReader, gitUnmergedReader, type HeadListing } from "../git.js";
 import { readGitHead } from "../git-head-reader.js";
@@ -1122,6 +1123,8 @@ export class WorktreeWalks {
 export class RepositoryWorktreeWalks {
   readonly #options: { gapMs?: number; fullWalkMs?: number };
   readonly #treeWatch: SharedTreeWatch | undefined;
+  /** Lets go of the rule file reads kept through this watch (`watchRuleFiles`), when it keeps them. */
+  readonly #releaseRuleFiles: (() => void) | undefined;
   /**
    * Where each checkout's top folder is on disk, for every session of every repository: kept while the watch shows
    * nothing moved it (`FolderPlaces`), through a user of the watch of its own, which watches each registered checkout.
@@ -1145,12 +1148,13 @@ export class RepositoryWorktreeWalks {
    */
   readonly #claims = new Map<string, RepositoryClaims>();
 
-  constructor(options: { gapMs?: number; fullWalkMs?: number; treeWatch?: TreeWatch | undefined } = {}) {
-    const { treeWatch, ...walks } = options;
+  constructor(options: { gapMs?: number; fullWalkMs?: number; treeWatch?: TreeWatch | undefined; keepRuleFileReads?: boolean } = {}) {
+    const { treeWatch, keepRuleFileReads, ...walks } = options;
     this.#options = walks;
     this.#treeWatch = treeWatch === undefined ? undefined : new SharedTreeWatch(treeWatch);
     this.places = new FolderPlaces({ watch: this.#treeWatch?.user({ flagsOnly: true }) });
     this.registrations = new CheckoutRegistrations(this.places);
+    this.#releaseRuleFiles = keepRuleFileReads === true && this.#treeWatch !== undefined ? watchRuleFiles(this.#treeWatch.user()) : undefined;
   }
 
   /** The walk of the repository `repository` names, the same for every checkout of it (its clone id). */
@@ -1181,6 +1185,7 @@ export class RepositoryWorktreeWalks {
 
   /** Releases the engine watch and every handle it holds; the sessions, closed first, have let go of their worktrees. */
   close(): void {
+    this.#releaseRuleFiles?.();
     this.#treeWatch?.close();
   }
 }

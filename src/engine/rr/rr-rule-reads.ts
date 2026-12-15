@@ -27,6 +27,7 @@ import { createHash } from "node:crypto";
 import { closeSync, constants, fstatSync, openSync, readFileSync } from "node:fs";
 import { dirname, sep } from "node:path";
 import { MAX_RULE_FILE_BYTES } from "../catalog/rule-documents.js";
+import type { RuleFileReads } from "../catalog/watch/rule-file-reads.js";
 import type { RrDescription } from "../native/native.js";
 import { describeRerailPoliciesOutcome, describeRerailPoliciesOutcomeSync, type RrDescribed } from "./rr-runner.js";
 
@@ -107,6 +108,11 @@ export function ruleFileSha256(path: string): string | undefined {
   } finally {
     closeSync(descriptor);
   }
+}
+
+/** {@link ruleFileSha256} through a freshness check's `reads`: kept while the daemon's watch reports no change to the file. */
+export function ruleFileDigest(path: string, reads: RuleFileReads): string | undefined {
+  return reads.derived("sha256", path, ruleFileSha256);
 }
 
 /** `ruleFileSha256`, each file read once per call however many readings name it. */
