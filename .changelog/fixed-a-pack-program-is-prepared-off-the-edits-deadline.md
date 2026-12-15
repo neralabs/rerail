@@ -1,0 +1,1 @@
+The first edit checked by a new worker spends less time preparing large rule packs such as Python. The worker now looks up each rule's settings in the program's index instead of rebuilding the list for every read.
