@@ -1,1 +1,1 @@
-On a computer whose GPU Rerail ships compiled kernels for, set-up and `rerail update` install that GPU's kernels package, so Rerail no longer compiles its fixed GPU kernels the first time it uses them. If the package cannot be installed, set-up says so and goes on; `RERAIL_GPU_KERNELS_PACKAGE=0` turns the step off.
+On a computer whose GPU Rerail has compiled kernels for, set-up and `rerail update` now install that GPU's kernels package into `~/.rerail/kernels`, or say why they could not and go on. `RERAIL_GPU_KERNELS_PACKAGE=0` turns the step off.
