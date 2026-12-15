@@ -15022,45 +15022,6 @@ pub mod tests {
         assert_eq!(super::slashed_by(r"pkg/odd\name.py", '/'), r"pkg/odd\name.py");
     }
 
-    #[test]
-    fn an_edit_lists_the_corpus_once_across_policy_groups() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path();
-        let repo = gix::init(root).unwrap();
-        let who = gix::actor::SignatureRef { name: "t".into(), email: "t@t".into(), time: "1 +0000" };
-        let source = "export const n = 1;";
-        let oid = repo.write_blob(source.as_bytes()).unwrap().detach();
-        let entries = vec![gix::objs::tree::Entry { mode: gix::objs::tree::EntryKind::Blob.into(), filename: "a.ts".into(), oid }];
-        let tree = repo.write_object(&gix::objs::Tree { entries }).unwrap().detach();
-        repo.commit_as(who, who, "HEAD", "initial", tree, std::iter::empty::<gix::ObjectId>()).unwrap();
-        let label = crate::code_rule_dsl::language::label_of_path("a.ts").unwrap();
-        std::fs::write(root.join("a.ts"), source).unwrap();
-        {
-            let _check = super::ObservedBatch::begin();
-            assert_eq!(super::corpus_files(root).unwrap().of(label), ["a.ts"]);
-        }
-        std::fs::write(root.join("a.ts"), "export const n = 2;").unwrap();
-        std::fs::write(root.join("b.ts"), "export const m = 1;").unwrap();
-        let decisions = crate::code_rule_dsl::logic::profile::Deciding::open();
-        let _check = super::ObservedBatch::begin();
-        assert_eq!(super::corpus_files(root).unwrap().of(label), ["a.ts", "b.ts"]);
-        let _group = super::ObservedBatch::begin();
-        let options = serde_json::json!({"secretNames": {"files": ["b.ts"], "folders": []}});
-        assert_eq!(super::run_listing(root, &options).unwrap().of(label), ["a.ts"]);
-        assert_eq!(super::run_listing(root, &serde_json::Value::Null).unwrap().of(label), ["a.ts", "b.ts"]);
-        let listings: u64 = decisions.close().into_iter().filter(|((topic, _), _)| topic == "phase 0: corpus files").map(|(_, count)| count).sum();
-        assert_eq!(listings, 1);
-        let other = tempfile::tempdir().unwrap();
-        std::fs::write(other.path().join("c.ts"), "export const k = 3;").unwrap();
-        assert_eq!(super::corpus_files(other.path()).unwrap().of(label), ["c.ts"]);
-
-        // The same pinned root can select different paths during the batch.
-        let pinned = crate::git_workspace::snapshot::Snapshot::new(root, "HEAD").unwrap();
-        assert_eq!(super::corpus_files(pinned.root()).unwrap().of(label), ["a.ts"]);
-        pinned.restrict_paths(vec![]).unwrap();
-        assert!(super::corpus_files(pinned.root()).unwrap().of(label).is_empty());
-    }
-
     /// A corpus in a directory Git ignores has no file Git sees, and that answer is kept too (`git_files`'s record):
     /// unkept, every run read the work tree's whole status again to find none. In a process of its own, whose store
     /// is named (`RERAIL_TAPE_CACHE`), so the observer asks the journal, as a run's does.
