@@ -1738,14 +1738,11 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
 
   /** A failed publish still owes its base. An older steer that reached the agent owes nothing. */
   #failedBase(path: string, stored: StoredEdit, edit: CodeRuleEdit): ReportBase {
-    const old = this.#unreported.get(path);
-    if (old !== undefined && (!old.published || old.revision === stored.revision)) {
-      this.#unreported.set(path, { base: old.base, published: false });
-      return old.base;
-    }
-    // A spool still owns its preimage, which the pump reads with the edit on retry.
-    if (stored.edit !== undefined) this.#unreported.set(path, { base: edit, published: false });
-    return edit;
+    this.#markUnreported(path, stored.revision);
+    const base = this.#reportBase(path, edit);
+    // A spool still owns its own preimage. Keep an earlier dropped steer's base even if this append failed.
+    if (stored.edit !== undefined || base !== edit) this.#unreported.set(path, { base, published: false });
+    return base;
   }
 
   /** Transfer one reference into the pump, with a fresh audit but the original attribution and reporting scope. */
