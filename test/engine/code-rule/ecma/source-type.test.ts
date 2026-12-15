@@ -187,6 +187,47 @@ describe("a JavaScript or TypeScript file's module system", () => {
   /** The root manifest says `module`: only the `.cjs` file is CommonJS. */
   const MODULE = { "lib/s.cjs REQUIRE": 1 };
 
+  async function timeOut(enforcer: NativeCodeRuleEnforcer, start: () => unknown) {
+    const workspace = loadNativeBinding().CodeRuleDslWorkspace.prototype;
+    const started = Promise.withResolvers<void>();
+    const inline = vi.spyOn(workspace, "tryApply").mockReturnValueOnce(null);
+    const pending = vi.spyOn(workspace, "applyBufferAsync").mockImplementationOnce(() => {
+      started.resolve();
+      return new Promise<string>(() => {});
+    });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      await start();
+      await Promise.race([started.promise, enforcer.settleGeneratedEdits()]);
+      await vi.advanceTimersByTimeAsync(ENGINE_CALL_DEADLINE_MS);
+    } finally {
+      vi.useRealTimers();
+      inline.mockRestore();
+      pending.mockRestore();
+    }
+    await enforcer.settleGeneratedEdits();
+  }
+
+  it("stops retrying an edit after its second deadline and records why", async () => {
+    const sources = { "a.js": "const a = 1;\n" };
+    const { enforcer, audits, close } = await enforcerFor(await repository(false, sources), CODE_RULE, sources);
+    try {
+      await enforcer.settle();
+      const before = audits.size;
+      await timeOut(enforcer, () => enforcer.auditGeneratedEdits("package-facts", {
+        revision: 1, checkpoints: ["edit"], edits: [{ path: "a.js", language: "javascript", generatedText: sources["a.js"] }],
+      }));
+      await timeOut(enforcer, () => enforcer.refreshCodeRules());
+      enforcer.turnEnded();
+      enforcer.refreshCodeRules();
+      await enforcer.settleGeneratedEdits();
+      const message = "the engine did not finish checking a.js within 60 s, so it was stopped for this check; other repositories' checks go on";
+      expect([...audits.values()].slice(before).map(a => a.result)).toMatchObject([
+        { status: "failed" }, { status: "failed", failures: [{ path: "a.js", message }] },
+      ]);
+    } finally { await close(); }
+  });
+
   it("rechecks a timed-out edit with an unreported package.json change, like a fresh repository audit", async () => {
     const sources = { "package.json": '{ "type": "module" }\n', "a.js": "const a = 1;\n" };
     const root = await repository(false, sources);
@@ -196,21 +237,9 @@ describe("a JavaScript or TypeScript file's module system", () => {
       expect(await edit()).toEqual({});
       const generatedText = "module.exports = require('x');\n";
       await writeFile(join(root, "a.js"), generatedText);
-      const workspace = loadNativeBinding().CodeRuleDslWorkspace.prototype;
-      const started = Promise.withResolvers<void>();
-      vi.spyOn(workspace, "tryApply").mockReturnValueOnce(null);
-      vi.spyOn(workspace, "applyBufferAsync").mockImplementationOnce(() => {
-        started.resolve();
-        return new Promise<string>(() => {});
-      });
-      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-      await enforcer.auditGeneratedEdits("package-facts", {
+      await timeOut(enforcer, () => enforcer.auditGeneratedEdits("package-facts", {
         revision: 2, checkpoints: ["edit"], edits: [{ path: "a.js", language: "javascript", generatedText }],
-      });
-      await started.promise;
-      await vi.advanceTimersByTimeAsync(ENGINE_CALL_DEADLINE_MS);
-      vi.useRealTimers();
-      await enforcer.settleGeneratedEdits();
+      }));
       expect(latest()?.status).toBe("failed");
 
       // Another writer changes the module system without a hook. Only the two changes together violate the rule.
@@ -222,11 +251,7 @@ describe("a JavaScript or TypeScript file's module system", () => {
       const result = audits.get(full!)?.result;
       expect(result?.violations).toMatchObject([{ path: "a.js", code: "REQUIRE" }]);
       expect(retried?.violations).toEqual(result?.violations);
-    } finally {
-      vi.useRealTimers();
-      vi.restoreAllMocks();
-      await close();
-    }
+    } finally { await close(); }
   });
 
   it.each(MODES)("follows its package.json type alike through %s, an edit and a snapshot, and follows a type change", async (_name, git) => {
