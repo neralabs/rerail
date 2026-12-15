@@ -38,8 +38,10 @@ import {
   rulePackPublisher,
   rulePacksThatFit,
   rulesStartingOn,
+  startingRisks,
   type NoFitExplanation,
   type RulePack,
+  type RuleRisk,
 } from "../engine/catalog/rule-packs.js";
 import { RERAIL_PACKAGE_NAME } from "../engine/package-root.js";
 import { compareDeterministicStrings } from "../engine/stable-json.js";
@@ -530,6 +532,8 @@ export interface DiscoveredPack {
   readonly version: string;
   /** The rules on when the pack is added. */
   readonly ruleCount: number;
+  /** How many of those guard against each risk (`startingRisks`). */
+  readonly risks: Partial<Record<RuleRisk, number>>;
   /** What matched, and where the pack is added; undefined for a pack that does not fit the repository. */
   readonly match?: { readonly reason: string; readonly folder: string };
   /** The version installed now, if any: every repository on this computer runs it. */
@@ -648,6 +652,7 @@ export async function discoverPacks(repositoryRoot: string | undefined, store: P
         packageName: pack.packageName,
         version: pack.version,
         ruleCount: rulesStartingOn(pack, catalog.notRun),
+        risks: startingRisks(pack, catalog.notRun),
         ...(found === undefined ? {} : { match: { reason: found.reason, folder: found.folder } }),
         installed: installedPackVersion(pack.packageName, home),
       }];

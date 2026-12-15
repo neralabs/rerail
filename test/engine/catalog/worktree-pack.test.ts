@@ -152,6 +152,30 @@ describe("a worktree's own rules", () => {
     expect(await worktreeRulesStamp(root)).not.toBe(stamped);
   });
 
+  it("carry the tags a rule's document gives, in JSON and in .rerail, and leave out one naming a tag Rerail does not know", { timeout: CHILD_TIMEOUT }, async () => {
+    const root = await realpath(await temporaryDirectory());
+    const tagged = (tags: string) => printRule("worktree-tagged").replace(".language python", `.tags ${tags}\n.language python`);
+    const directory = writeRules(root, {
+      "a.json": { ...needle("worktree-needle", "NEEDLE") as object, tags: ["secrets"] },
+      "b.json": { ...needle("worktree-unknown-json", "UNKNOWN") as object, tags: ["style"] },
+      "tagged.rerail": tagged('"logging", "error-handling"'),
+      "unknown.rerail": tagged('"style"').replaceAll("worktree-tagged", "worktree-unknown"),
+    });
+
+    const catalog = worktreeRuleCatalog(testBundle(), root);
+
+    expect(catalog.packs.get(WORKTREE_PACK_ID)?.rules.map(rule => [rule.id, rule.tags])).toEqual([
+      ["worktree-needle", ["secrets"]],
+      ["worktree-tagged", ["logging", "error-handling"]],
+    ]);
+    const document = catalog.documents.get("worktree-tagged");
+    expect(document?.kind === "rerail" && document.rule.tags).toEqual(["logging", "error-handling"]);
+    expect(catalog.skipped.map(({ path, reason }) => ({ file: path.slice(directory.length + 1), reason }))).toEqual([
+      { file: "b.json", reason: expect.stringMatching(/^tags\.0 /u) as string },
+      { file: "unknown.rerail", reason: expect.stringContaining(".tags names style, which Rerail does not know") as string },
+    ]);
+  });
+
   it("leave out a rule written in .rerail that includes a file outside its folder and core's library", async () => {
     const root = await realpath(await temporaryDirectory());
     const directory = writeRules(root, { "local.rerail": printRule("worktree-no-print") });
