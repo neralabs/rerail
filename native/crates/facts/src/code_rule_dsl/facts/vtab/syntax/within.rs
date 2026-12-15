@@ -1637,7 +1637,7 @@ fn node_ids(batch: &Batch) -> Vector<u32> {
         let from = ids.len();
         if n == p.len() {
             ids.extend(p.node_ids().map(|(_, _, id)| {
-                debug_assert!((0..1i64 << 32).contains(&id), "a node's id is a cell below 1 << 32");
+                debug_assert!(rerail_blocks::located::is_based_cell(id), "a node's id is a based cell");
                 id as u32
             }));
         }
@@ -1646,7 +1646,7 @@ fn node_ids(batch: &Batch) -> Vector<u32> {
             let mut hint = 0u32;
             for l in 0..n {
                 let id = p.global_near(l, &mut hint);
-                debug_assert!((0..1i64 << 32).contains(&id), "a node's id is a cell below 1 << 32");
+                debug_assert!(rerail_blocks::located::is_based_cell(id), "a node's id is a based cell");
                 ids.push(id as u32);
             }
         }
@@ -1844,6 +1844,7 @@ impl NearestChild {
     fn made_row(&self, row: u32) -> Option<(u32, u32, u32)> {
         let [pairs, fields] = self.made_pairs();
         let at = pairs.at(row as usize);
+        // bits: `a`'s node row + 1 above `c`'s, two rows in one word (`MADE_NONE`)
         let read = |v: u64| (v != MADE_NONE).then(|| ((v >> 32) as u32 - 1, v as u32, fields.at(row as usize).load(Ordering::Relaxed) as u32));
         match at.load(Ordering::Acquire) {
             0 => {}
@@ -1859,6 +1860,7 @@ impl NearestChild {
     fn made_row_at(&self, doc: usize, local: u32, row: u32) -> Option<(u32, u32, u32)> {
         let [pairs, fields] = self.made_pairs();
         let at = pairs.at(row as usize);
+        // bits: `a`'s node row + 1 above `c`'s, two rows in one word (`MADE_NONE`)
         let read = |v: u64| (v != MADE_NONE).then(|| ((v >> 32) as u32 - 1, v as u32, fields.at(row as usize).load(Ordering::Relaxed) as u32));
         match at.load(Ordering::Acquire) {
             0 => {}
