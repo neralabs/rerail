@@ -593,6 +593,7 @@ pub(super) const HASH_COL: usize = 1 << 30;
 /// and kernel uses). 32 bits order the keys well enough: keys sharing them are ordered by their columns, which follow.
 #[inline]
 fn row_hash(key: impl IntoIterator<Item = i64>) -> u32 {
+    // bits: a hash's high half
     (super::sorted_hash::hash_key(key) >> 32) as u32
 }
 
@@ -2421,6 +2422,7 @@ impl Index {
     fn hash_guess(&self, h: i64, hints: &mut [u32; HINTS]) {
         let u = h as u64;
         for ((run, _), hint) in self.runs.iter().zip(hints.iter_mut()) {
+            // bits: the hash's share of the run's length, a multiply-shift (a hash, not an id)
             *hint = ((u * run.ids.len() as u64) >> 32) as u32;
         }
     }

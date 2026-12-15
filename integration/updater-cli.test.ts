@@ -6,7 +6,7 @@ import { delimiter, join, resolve } from "node:path";
 import { text } from "node:stream/consumers";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
-import { nativePlatformSuffix } from "../src/engine/index.js";
+import { nativePlatformSuffix, RERAIL_PACK_CORE_FLOOR } from "../src/engine/index.js";
 import { runNpm } from "../src/runtime/index.js";
 import { thirdPartyPack } from "../test/support/installed-packs.js";
 import { removeFolder } from "../test/support/platform/remove-folder.js";
@@ -152,12 +152,14 @@ async function installRegistryPacks(home: string, packs: Record<string, string>,
 /** Pack versions npm serves in the local registry: their dist-tags, core ranges and folders (`RERAIL_PACK_REGISTRY`). */
 function packRegistry(root: string): string {
   const fits = ">=0.0.0-0";
+  // Rerail's own packs from 0.3.0 on: a core at or past 0.3.0 offers none of its own whose range admits an older core.
+  const ownFits = `>=${RERAIL_PACK_CORE_FLOOR}-0`;
   const at = (packageName: string, id: string, version: string, range = fits) => ({ range, folder: thirdPartyPack(join(root, "pack-registry"), packageName, id, version, range) });
   return JSON.stringify({
     "@acme/rerail-pack-sql": { tags: { latest: "0.9.0" }, versions: { "0.2.0": { range: fits }, "0.9.0": at("@acme/rerail-pack-sql", "sql", "0.9.0") } },
     "@neralabs/rerail-pack-typescript": {
       tags: { latest: "1.0.0" },
-      versions: { "0.1.0": { range: fits }, "0.9.0": at("@neralabs/rerail-pack-typescript", "typescript", "0.9.0"), "1.0.0": { range: ">=99.0.0" } },
+      versions: { "0.1.0": { range: ownFits }, "0.9.0": at("@neralabs/rerail-pack-typescript", "typescript", "0.9.0", ownFits), "1.0.0": { range: ">=99.0.0" } },
     },
     // Each version npm has fits; 1.1.0 as published names a core range none of these cores is in.
     "@acme/rerail-pack-lint": {
@@ -168,7 +170,7 @@ function packRegistry(root: string): string {
     // Published under next only, as set-up installs it.
     "@neralabs/rerail-pack-java": {
       tags: { next: "0.1.0-next.3" },
-      versions: { "0.1.0-next.1": { range: fits }, "0.1.0-next.3": at("@neralabs/rerail-pack-java", "java", "0.1.0-next.3") },
+      versions: { "0.1.0-next.1": { range: ownFits }, "0.1.0-next.3": at("@neralabs/rerail-pack-java", "java", "0.1.0-next.3", ownFits) },
     },
   });
 }
