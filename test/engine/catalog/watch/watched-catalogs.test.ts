@@ -1,8 +1,8 @@
 /**
  * The daemon's catalogs through its file-system watch (`engineWorktreeWalks`, which keeps the rule file reads): a warm
- * catalog reads no file, and after another writer's edit, once the watch reports it, each catalog is what a read with
- * nothing kept gives. The writes are made in this process: the engine's watch is the system's, which tells no writer
- * from another, and no hook reports them.
+ * catalog reads no file, on the engine's watch told each platform, and after another writer's edit, once the watch
+ * reports it, each catalog is what a read with nothing kept gives. The writes are made in this process: the engine's
+ * watch is the system's, which tells no writer from another, and no hook reports them.
  */
 import { appendFileSync, cpSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import type * as Fs from "node:fs";
@@ -100,6 +100,17 @@ function watching(): void {
   cleanups.push(() => walks.close());
 }
 
+/** The engine's watch, keeping the rule file reads as the daemon does on `platform`, until the test ends. */
+function watchingAs(platform: NodeJS.Platform): void {
+  // The describe runs only where the engine has its watch.
+  const watch = nativeTreeWatch()!;
+  cleanups.push(() => watch.close(), watchRuleFiles(watch, platform));
+}
+
+/** Each path the calls name, once and sorted: a call on a descriptor names none. */
+const pathsIn = (calls: ReadonlyArray<readonly [string, unknown]>): string[] =>
+  [...new Set(calls.flatMap(([, at]) => (typeof at === "string" ? [at] : [])))].sort();
+
 const session = (checkout: string): RuleCatalog => sessionRuleCatalog(loadRuleCatalog(), checkout, []);
 
 /**
@@ -145,13 +156,14 @@ const edits: ReadonlyArray<readonly [string, (scene: { readonly pack: string; re
 ];
 
 describe.runIf(nativeTreeWatch() !== undefined)("the daemon's catalogs, kept while its watch reports no change", { timeout: CHILD_TIMEOUT }, () => {
-  it("read only the active core's manifest at a hook while nothing changed, nor the .rerail files a check asks of", async () => {
+  it.each(["linux", "win32", "darwin"] as const)("on %s, read only the active core's manifest at a hook while nothing changed, and the .rerail files a check asks of only where a kept digest can be older than a write", async platform => {
     const { checkout } = scene();
     writeFileSync(join(checkout, ".rerail", "rerail.json"), JSON.stringify({ core: ">=0.0.0" }));
-    watching();
+    watchingAs(platform);
     const hook = hookCatalog(checkout);
     // No `current` in the test's Rerail home: the version is this package's, whose manifest is stamped after it.
-    const core = [["statSync", join(defaultRerailHome(), CURRENT_LINK, "package.json")], ["statSync", join(PACKAGE_ROOT, "package.json")]];
+    const core = new Set([join(defaultRerailHome(), CURRENT_LINK, "package.json"), join(PACKAGE_ROOT, "package.json")]);
+    const coreStamp = ([name, at]: readonly [string, unknown]): boolean => name === "statSync" && typeof at === "string" && core.has(at);
     await vi.waitFor(() => {
       const kept = hook();
       const rules = [...kept.documents.values()].flatMap(document => (document.kind === "rerail" ? [{ id: document.rule.id, files: rerailRuleFiles(document.rule) }] : []));
@@ -159,9 +171,14 @@ describe.runIf(nativeTreeWatch() !== undefined)("the daemon's catalogs, kept whi
       unchangedRules(rules);
       disk.calls.length = 0;
       expect(hook()).toBe(kept);
+      // Each time a hook asks for the core's version, it stamps the core's manifests, and nothing else.
+      expect(disk.calls.filter(call => !coreStamp(call))).toEqual([]);
+      disk.calls.length = 0;
       expect(unchangedRules(rules).failures).toEqual([]);
-      // Once for the installed packs, once for the recorded rules' check of `.rerail/rerail.json`.
-      expect(disk.calls).toEqual([...core, ...core]);
+      // The edit guard reads each rule file and include from the disk where the watch hands a change over after the
+      // write (Windows, macOS), and none where its take holds every change made before it (Linux).
+      const files = [...new Set(rules.flatMap(rule => rule.files.map(file => file.path)))].sort();
+      expect(pathsIn(disk.calls)).toEqual(platform === "linux" ? [] : files);
     });
   });
 
