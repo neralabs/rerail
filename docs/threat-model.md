@@ -908,7 +908,8 @@ history. Secrets in unknown formats can still be stored, and nothing is encrypte
 **Redaction before disk** (`src/engine/secret-scrub.ts`). The scrubber covers these disk writes: stored events (prompts,
 replies, tool inputs and outputs, errors), ledger entries except the text of a conversation rule added to the session,
 the session's watermarks, held steers (`<host>-pending/*.json`) and the files hooks keep beside them, stored findings
-and audit errors, work-link URLs, the reasons `rerail feedback` keeps, and Rerail's `daemon.log` lines. Each file of a
+and audit errors, work-link URLs, the reasons `rerail feedback` keeps, hook failure reasons and agent strings in
+`hook-failures.jsonl`, and Rerail's `daemon.log` lines. Each file of a
 session's records is written through its store in `src/runtime/session-records.ts`, which `rerail scrub` reads too.
 Rule matching and steers use the original text in memory. It redacts:
 
@@ -949,12 +950,12 @@ Rule matching and steers use the original text in memory. It redacts:
 - **Erasure.** Database writers use `secure_delete`. `rerail reset` checkpoints the WAL, runs `VACUUM`, and checkpoints
   again, so deleted history cannot be read back from the file.
 - **History stored by older versions.** `rerail scrub` redacts those writes in the database, its pre-update copy, every
-  recorded checkout's ledgers and held steers, and `daemon.log`, removes the rule child folders a stopped process left,
-  then rewrites the database file. In a records folder or
+  recorded checkout's ledgers and held steers, `daemon.log`, `hook-failures.jsonl` and `hook-failures.jsonl.1`.
+  It removes the rule child folders a stopped process left and rewrites the database file. In a records folder or
   held-steer folder this account may not list (one another account shares), it scrubs those of the sessions the
   database records and names the folder in its summary; what a session it does not record left there stays. Daemon
-  and sessions keep running: ledgers and `daemon.log` are rewritten in place, never through a symlink, without losing
-  concurrent appends, and held steers under their hook's lock. A failing step (`VACUUM` included) is reported, the
+  and sessions keep running: scrub rewrites ledgers and logs in place, never through a symlink, without losing
+  concurrent appends. It locks live held-steer files but not copies with names no hook uses. A failing step (`VACUUM` included) is reported, the
   rest still run, and the command exits 1.
   `rerail update` suggests it once.
 - **Removing everything.** `rerail install --remove --delete-data` deletes the databases, every `~/.rerail-clean-*`

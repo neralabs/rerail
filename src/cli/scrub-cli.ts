@@ -11,6 +11,7 @@ import { openNoFollow } from "../engine/no-follow.js";
 import {
   eraseFreedPages, openRerailDatabase, openSqliteDatabase, RERAIL_DATABASE_FILE, type RerailDatabase,
 } from "../engine/storage/database.js";
+import { HOOK_FAILURE_LOGS, hookFailureForDisk } from "../engine/storage/hook-records/hook-failures.js";
 import { readLedgerFile } from "../engine/storage/ledger-paths.js";
 import { defaultRerailHome } from "../engine/storage/rerail-home.js";
 import { type LeftoverChildFolders, removeLeftoverChildFolders } from "../engine/rr/rr-child-process.js";
@@ -689,11 +690,12 @@ const settledCount = ({ midLine }: RewritePass, count: number): number | undefin
  * `JSON.parse` drops for the last. Scrub invalid JSON as text only on a complete line: the writer may still be
  * appending the rest. Ignore the spaces an in-place rewrite pads a line with (`writeInPlace`) when parsing.
  */
-function writtenFromValue(stored: string, completeLine = false): string | undefined {
+function writtenFromValue(stored: string, completeLine = false, form?: (value: unknown) => unknown): string | undefined {
   const text = stored.trimEnd();
   const read = jsonValue(text);
   if (read === undefined) return completeLine ? logLine(stored) : undefined;
-  return hidesMember(text, read.value) ? JSON.stringify(read.value) : undefined;
+  const value = form === undefined ? read.value : form(read.value);
+  return value !== read.value || hidesMember(text, read.value) ? JSON.stringify(value) : undefined;
 }
 
 /** One line of a file of `store` as it is now written (`scrubbedRecordLine`, `writtenFromValue`); undefined when it stays. */
@@ -890,17 +892,24 @@ async function scrubLines(store: LineStore, path: string, report: SessionFilesRe
   }
 }
 
-/** Scrubs `daemon.log` in the Rerail home in place (`rewriteAppendedFile`), never through a link. */
-async function scrubDaemonLog(home: string, report: SessionFilesReport): Promise<number> {
-  const path = join(home, DAEMON_LOG_FILE);
+/** Scrub a log in place, never through a link. A missing part has no lines to scrub. */
+async function scrubLog(path: string, report: SessionFilesReport, rewrite: RewriteLine): Promise<number> {
   try {
-    const lines = await rewriteAppendedFile(flags => openNoFollow(path, flags), logLine);
+    const lines = await rewriteAppendedFile(flags => openNoFollow(path, flags), rewrite);
     if (lines !== undefined) return lines;
     report.skipped.push(`${path} (Rerail kept writing to it)`);
   } catch (error) {
     report.skipped.push(`${path} (${message(error)})`);
   }
   return 0;
+}
+
+/** Apply the hook writer's disk form to both parts, even when one part could not be opened. */
+async function scrubHookFailures(home: string, report: SessionFilesReport): Promise<void> {
+  const failureLine: RewriteLine = (line, complete) => writtenFromValue(line, complete, hookFailureForDisk);
+  let lines = 0;
+  for (const file of HOOK_FAILURE_LOGS) lines += await scrubLog(join(home, file), report, failureLine);
+  if (lines > 0) process.stdout.write(`Scrubbed ${plural(lines, "line")} in the hook failure log.\n`);
 }
 
 /** Marks the post-update hint shown; a hint file already there is kept. */
@@ -1035,7 +1044,7 @@ function scrubRecordingDatabase(path: string): { complete: boolean; recorded: Re
  * `rerail scrub`: redacts secrets from what earlier builds stored, with the scrubber writes now use (`secret-scrub`):
  * the Rerail database's events and audit text (then rewritten so the old text is gone from its bytes and WAL), the
  * copy `rerail update` keeps of it for a rollback, the session ledgers and held steers of every checkout it records,
- * and `daemon.log`; and it removes the `.rerail` children's folders a stopped Rerail process left in the home
+ * and the daemon and hook failure logs. It removes the `.rerail` children's folders a stopped Rerail process left in the home
  * (`removeLeftoverChildFolders`), copies of source text and findings no rewrite could redact. A running daemon and
  * running sessions carry on: no line a session or the daemon appends to a
  * ledger or `daemon.log` while it runs is lost or written over (`rewriteAppendedFile`), and a hook never loses a steer
@@ -1055,7 +1064,8 @@ export async function runScrubCommand(args: readonly string[], usage: () => stri
   const copy = preUpdateSnapshotPath(path);
   if (existsSync(copy)) complete = scrubDatabaseFile(copy, () => openSqliteDatabase(copy)) && complete;
   const files = await scrubSessionFiles(scrubbed.recorded);
-  const daemonLogLines = await scrubDaemonLog(home, files);
+  const daemonLogLines = await scrubLog(join(home, DAEMON_LOG_FILE), files, logLine);
+  await scrubHookFailures(home, files);
   const childFolders = removeLeftoverChildFolders(home);
   return reportScrub(files, daemonLogLines, childFolders, complete);
 }

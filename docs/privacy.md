@@ -148,8 +148,8 @@ file.
 <details>
 <summary>How redaction works</summary>
 
-Redaction covers stored events, session ledgers, findings, work-link URLs, steer feedback reasons and `daemon.log`, but
-not a rule's own text, which is stored as written and which `rerail scrub` leaves. Rules and steers still see the
+Redaction covers stored events, session ledgers, findings, work-link URLs, steer feedback reasons, hook failure
+reasons and agent strings, and `daemon.log`. Rerail stores a rule's own text as written and `rerail scrub` leaves it. Rules and steers still see the
 original text in memory (`src/engine/secret-scrub.ts`).
 
 - **Known formats** (cloud, Git host, chat, payment and AI keys and tokens; Slack webhook URLs; PEM and PGP private
@@ -162,7 +162,8 @@ original text in memory (`src/engine/secret-scrub.ts`).
 
 Hashes, UUIDs, lockfile integrity strings and code are kept, except as an `Authorization` credential. Secrets in
 unknown formats can still be stored. `rerail scrub` covers the database, its pre-update copy, recorded checkouts'
-ledgers and held steers, `daemon.log`, and the rule child folders in `~/.rerail/rr/` a stopped process left.
+ledgers and held steers, `daemon.log`, `hook-failures.jsonl` and its previous part `.1`, and the rule child folders
+in `~/.rerail/rr/` a stopped process left.
 In a records folder it may not list, it covers only the sessions the database records, and its summary names that
 folder.
 
