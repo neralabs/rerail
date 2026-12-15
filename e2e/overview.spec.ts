@@ -163,8 +163,8 @@ test("quiet-today: a range without violations says so and still lists the sessio
   // The open session started two days ago and logged its violation then; today it is active and logs none.
   await rangeButton(page, 0).click();
   await expect(rangeButton(page, 0)).toHaveAttribute("aria-pressed", "true");
-  await expect(content(page).locator(".ovempty .empty h3")).toHaveText("No violations found today.");
-  await expect(content(page).locator(".ovempty .empty p").first()).toHaveText("Rerail found none in 1 session today.");
+  await expect(content(page).locator(".ovempty .empty h3")).toHaveText("No violations today.");
+  await expect(content(page).locator(".ovempty .empty p").first()).toHaveText("Rerail saw none in 1 session today.");
   await expect(content(page).locator(".ovtop")).toBeHidden();
   await expect(content(page).locator(".ovrecent")).toBeVisible();
   await expect(recentRows(page)).toHaveCount(1);

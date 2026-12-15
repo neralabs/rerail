@@ -1,0 +1,1 @@
+The dashboard's menu lists Custom rules and the repo's custom packs under Custom, and one row per language under Rule packs. A language's page lists every rule that runs on its code, under the rule pack it lives in. Add rule packs groups packs by language and leaves custom packs out. A custom pack's page has no Remove pack.

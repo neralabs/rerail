@@ -8,5 +8,5 @@ Rerail pack's: a command
 each, with no path. Being a tool-call rule, it is a conversation rule, run at each call a session makes (decision
 0721).
 
-The pack is never published: its core range is `>=0.2.3-0`, the `rerail.core` it states, as a pack's range is once
+The pack is never published: its core range is `>=0.3.0-0`, the `rerail.core` it states, as a pack's range is once
 core is at the release it states.
