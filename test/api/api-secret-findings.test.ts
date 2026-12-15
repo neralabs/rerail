@@ -122,7 +122,7 @@ describe("findings in a secret-like file, as a coding agent reads them", () => {
     expect(probe).toEqual([{ id: expect.any(String), ...withheld }]);
   });
 
-  it("violations_list gives each violation's steer as the coding agent reads it, one it was not told of as Steer would send it", async () => {
+  it("violations_list gives each violation's steer as the coding agent reads it, a Log only one as Steer would send it", async () => {
     const person = createRerailApi(stores, operations, { version: "0.0.0-test" });
     const listed = await (await person.request("/api/violations?since=0")).json() as { violations: Array<{ ruleId: string; message: string; steer: string }> };
     const plain = listed.violations.find(violation => violation.ruleId === "rule")!;
