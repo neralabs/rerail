@@ -191,9 +191,9 @@ describe("declined steers", () => {
 describe("a timeline card's outcome badge", () => {
   const badgeOf = (finding: { logged: boolean; delivered?: boolean }) => outcomeBadge(violationOutcome(finding));
 
-  it("says found and sent only for a steer that reached the coding agent", () => {
-    expect(badgeOf({ logged: false, delivered: true })).toEqual(["Steered", "Found and sent to the coding agent."]);
-    expect(badgeOf({ logged: true, delivered: false })[0]).toBe("Log only");
+  it("says seen and sent only for a steer that reached the coding agent", () => {
+    expect(badgeOf({ logged: false, delivered: true })).toEqual(["Steered", "Seen and sent to the coding agent."]);
+    expect(badgeOf({ logged: true, delivered: false })[0]).toBe("Log");
   });
 
   it("reads Not sent, never Steered, for a Steer-mode finding whose steer Rerail dropped or has yet to send", () => {

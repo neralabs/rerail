@@ -53,11 +53,11 @@ describe("the rules created by you that changed since the notice was last dismis
 describe("how the changed rules are set", () => {
   it("is one clause when they are all set alike", () => {
     expect(setToText([rule("a"), rule("b")])).toBe("set to Steer");
-    expect(setToText([rule("a", { mode: "log" })])).toBe("set to Log only");
+    expect(setToText([rule("a", { mode: "log" })])).toBe("set to Log");
   });
 
   it("counts each setting when they differ, a rule switched off included", () => {
-    expect(setToText([rule("a"), rule("b"), rule("c", { mode: "log" })])).toBe("2 set to Steer, 1 set to Log only");
+    expect(setToText([rule("a"), rule("b"), rule("c", { mode: "log" })])).toBe("2 set to Steer, 1 set to Log");
     expect(setToText([rule("a"), rule("b", { enabled: false })])).toBe("1 set to Steer, 1 off");
   });
 });

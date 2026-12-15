@@ -262,8 +262,8 @@ function updateTitle(title, rule, ruleId) {
 
 /** A card's outcome badge (`violationOutcome`): its text, and what it means on hover. */
 const OUTCOME_BADGES = {
-  logged: ["Log only", "Found on Log only, so the coding agent wasn't told."],
-  steered: ["Steered", "Found and sent to the coding agent."],
+  logged: ["Log", "Seen on Log, so the coding agent wasn't told."],
+  steered: ["Steered", "Seen and sent to the coding agent."],
   unsent: ["Not sent", "No steer of it reached the coding agent: Rerail dropped it (a newer edit of its file, or the session ended) or has yet to send it."],
 };
 export const outcomeBadge = result => OUTCOME_BADGES[result];
@@ -282,8 +282,8 @@ function updateCorr(node, item) {
   setText(badge, text);
   setAttr(badge, "title", tip);
   updateDeclined(node, c.declined);
-  // "Said" only where the message reached the agent; a Log only or unsent one was found and never told.
-  setText(node.querySelector("dt.nera"), result === "steered" ? "Rerail said" : "Rerail found");
+  // "Said" only where the message reached the agent; one on Log or unsent was seen and never told.
+  setText(node.querySelector("dt.nera"), result === "steered" ? "Rerail said" : "Rerail saw");
   setText(node.querySelector(".said"), f.message);
   updateShared(node, f);
   const where = whereText(f), checkout = checkoutOf(f), ck = node.querySelector("dd.where .ck");
