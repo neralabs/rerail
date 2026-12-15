@@ -300,6 +300,7 @@ describe("a session's .rerail runs after its edits", () => {
   });
 
   it("runs a gathered edit at the catalog's next reading of its rules, when each had changed since the last one and none ran", async () => {
+    vi.useFakeTimers();
     const library = join(root, "reread-lib.rerail");
     const read = (text: string): RerailRuleEntry => {
       writeFileSync(library, text);
@@ -308,18 +309,24 @@ describe("a session's .rerail runs after its edits", () => {
     const rules = [read("// as read\n")];
     writeFileSync(library, "// edited after the read\n");
     const { runs, finished, write, edits, catalog } = session(rules);
-    write(1, written("a.py"));
-    await vi.waitFor(() => expect(finished).toHaveLength(1));
-    expect(finished[0]).toMatchObject({ status: "failed", violations: [], failures: [{ ruleId: "rr-reread", code: "adapter-error" }] });
-    expect(finished[0]!.failures?.[0]?.message).toBe(`The .rerail rule was not run: ${library} changed since Rerail read it. It runs again once Rerail reads the rule again.`);
-    rules[0] = read("// edited after the read\n");
-    catalog.version = "reread";
-    edits.rulesChanged();
-    await vi.waitFor(() => expect(runs).toHaveLength(1));
-    expect(runs[0]!.run.policies).toEqual([policyOf(rules[0])]);
-    runs[0]!.end(completed([]));
-    await vi.waitFor(() => expect(finished).toHaveLength(2));
-    expect(finished[1]).toMatchObject({ status: "completed", failures: [] });
+    try {
+      write(1, written("a.py"));
+      // The queue's quiet period of 1 ms passes, and its turn finds every rule changed.
+      await vi.advanceTimersByTimeAsync(1);
+      expect(finished).toMatchObject([{ status: "failed", violations: [], failures: [{ ruleId: "rr-reread", code: "adapter-error" }] }]);
+      expect(finished[0]!.failures?.[0]?.message).toBe(`The .rerail rule was not run: ${library} changed since Rerail read it. It runs again once Rerail reads the rule again.`);
+      rules[0] = read("// edited after the read\n");
+      catalog.version = "reread";
+      edits.rulesChanged();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(runs.map(run => run.run.policies)).toEqual([[policyOf(rules[0])]]);
+      runs[0]!.end(completed([]));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(finished[1]).toMatchObject({ status: "completed", failures: [] });
+    } finally {
+      edits.close();
+      vi.useRealTimers();
+    }
   });
 
   it("checks a rule's files when its run's turn comes: a file edited while the run waits for the slot leaves that rule out", async () => {
