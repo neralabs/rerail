@@ -1043,7 +1043,7 @@ describe("ruleKeyRangeFailure", () => {
   });
 });
 
-// A tag added to RULE_TAGS after 0.3.0 is the same hazard again: a core before it refuses a rule naming the tag, and
+// A tag added to RULE_TAGS after 0.3.1 is the same hazard again: a core before it refuses a rule naming the tag, and
 // pack.json's whole. TAG_SINCE names none yet, so these tests give their own.
 describe("tagRangeFailure", () => {
   // `caching` stands for a tag only a comment names, which no core reads as a tag.
@@ -1065,17 +1065,17 @@ describe("tagRangeFailure", () => {
   });
 
   it.each([
-    ["a core before the release that reads the tag passes the old range", ">=0.3.0-0", ["observability"], "0.3.2", false],
-    ["the release that reads it fails a range admitting older cores", ">=0.3.0-0", ["observability"], "0.4.0", true],
+    ["a core before the release that reads the tag passes the old range", ">=0.3.1-0", ["observability"], "0.3.2", false],
+    ["the release that reads it fails a range admitting older cores", ">=0.3.1-0", ["observability"], "0.4.0", true],
     ["a range starting at its prereleases passes", ">=0.4.0-0", ["observability"], "0.4.0", false],
-    ["a pack naming no tag added since passes", ">=0.3.0-0", [], "0.4.0", false],
+    ["a pack naming no tag added since passes", ">=0.3.1-0", [], "0.4.0", false],
   ])("%s", (_, range, tags, core, fails) => {
     expect(tagRangeFailure(range, tags, core, since) !== undefined).toBe(fails);
   });
 
   it("names the tag and the range to raise to", () => {
-    expect(tagRangeFailure(">=0.3.0-0", ["observability"], "0.4.0", since)).toBe(
-      "package.json: the core range >=0.3.0-0 admits Rerail older than 0.4.0, which refuses a rule tagged `observability`; raise it to >=0.4.0-0",
+    expect(tagRangeFailure(">=0.3.1-0", ["observability"], "0.4.0", since)).toBe(
+      "package.json: the core range >=0.3.1-0 admits Rerail older than 0.4.0, which refuses a rule tagged `observability`; raise it to >=0.4.0-0",
     );
   });
 });
@@ -1084,10 +1084,10 @@ describe("tagRangeFailure", () => {
 // (decision 0720): the same hazard once core is at it.
 // A pack.json field core first reads in a later release is the same hazard again: an older core refuses pack.json whole.
 describe("packFieldRangeFailure", () => {
-  const since = "0.3.0";
+  const since = "0.3.1";
 
   it.each([
-    ["a core before the release that reads the field passes the old range", ">=0.2.3-0", ["languages"], "0.2.6", false],
+    ["a core before the release that reads the field passes the old range", ">=0.2.3-0", ["languages"], "0.3.0", false],
     ["the release that reads it fails a range admitting older cores", ">=0.2.3-0", ["languages"], since, true],
     ["a range starting at its prereleases passes", `>=${since}-0`, ["languages", "tags"], since, false],
     ["a pack.json naming no new field passes", ">=0.2.3-0", [], since, false],

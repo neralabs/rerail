@@ -588,7 +588,7 @@ describe("the migration path", () => {
       // Twice: the first refusal must not change the file's mode so that the next reader upgrades it after all.
       for (let attempt = 0; attempt < 2; attempt += 1) {
         expect(() => listRepositoryRules(openRerailDatabase(path, { readonly: true }), loadRuleCatalog(), "repo"))
-          .toThrow(/needs this Rerail's schema steps \(rule-settings-suppressions-config, audit-history-derived-tables, repositories-follow-gitignore, rule-approvals, audit-violations-logged-by-audit-mode, audit-rule-provenance-once, repositories-merge-assist, rule-settings-origin, audits-origin, rules-title, audits-repository-owner, analysis-scope-release-retry, analysis-scope-probe-failures, rule-approvals-retired, audit-attribution, library-rules-changed-by-agent, checkouts-accepted, audit-violations-checkout, checkouts-main, sessions-checkout-path\) before it can be read, and this process cannot write it: .+\. Run a rerail command as the file's owner, or make it writable for this user\.$/u);
+          .toThrow(/needs this Rerail's schema steps \(rule-settings-suppressions-config, audit-history-derived-tables, repositories-follow-gitignore, rule-approvals, audit-violations-logged-by-audit-mode, audit-rule-provenance-once, repositories-merge-assist, rule-settings-origin, audits-origin, rules-title, audits-repository-owner, analysis-scope-release-retry, analysis-scope-probe-failures, rule-approvals-retired, audit-attribution, library-rules-changed-by-agent, checkouts-accepted, audit-violations-checkout, checkouts-main, sessions-checkout-path, checkouts-bare-main, sessions-canonical-cwd\) before it can be read, and this process cannot write it: .+\. Run a rerail command as the file's owner, or make it writable for this user\.$/u);
         expect(statSync(path).mode).toBe(mode);
       }
     } finally {
@@ -933,7 +933,8 @@ describe("checkouts-main and sessions-checkout-path migrations", () => {
         ('s-root', 'codex', '${physicalPath(mainRepo)}', 'repo', 1, NULL),
         ('s-sub', 'codex', '${join(physicalPath(mainRepo), "vendor")}', 'repo', 2, NULL),
         ('s-sub2', 'codex', '${join(physicalPath(mainRepo), "vendor")}', 'repo', 3, NULL),
-        ('s-wt', 'codex', '${physicalPath(linkedWt)}', 'repo', 4, NULL);
+        ('s-wt', 'codex', '${physicalPath(linkedWt)}', 'repo', 4, NULL),
+        ('s-unrecorded', 'codex', '${join(workspace, "unrecorded-later")}', 'repo', 5, NULL);
     `);
 
     openRerailDatabase(path).$client.close();
@@ -949,13 +950,64 @@ describe("checkouts-main and sessions-checkout-path migrations", () => {
       expect(mainFlags[physicalPath(linkedWt)]).toBe(0);
 
       const sessionPaths = Object.fromEntries(
-        (reader.prepare("SELECT session_id, checkout_path FROM sessions").all() as Array<{ session_id: string; checkout_path: string }>)
+        (reader.prepare("SELECT session_id, checkout_path FROM sessions").all() as Array<{ session_id: string; checkout_path: string | null }>)
           .map(row => [row.session_id, row.checkout_path]),
       );
       expect(sessionPaths["s-root"]).toBe(physicalPath(mainRepo));
       expect(sessionPaths["s-sub"]).toBe(physicalPath(mainRepo));
       expect(sessionPaths["s-sub2"]).toBe(physicalPath(mainRepo));
       expect(sessionPaths["s-wt"]).toBe(physicalPath(linkedWt));
+      // Unmatched sessions persist canonical physicalPath(cwd) so sessionInCheckout matches once their checkout is recorded.
+      expect(sessionPaths["s-unrecorded"]).toBe(physicalPath(join(workspace, "unrecorded-later")));
+    } finally {
+      reader.close();
+    }
+  });
+
+  it("backfills checkouts-bare-main for person-accepted bare-clone worktrees preferring commonDir/HEAD without raising user_version", async () => {
+    const path = await temporaryDatabase();
+    const workspace = physicalPath(dirname(path));
+    const seed = join(workspace, "seed");
+    await mkdir(seed, { recursive: true });
+    git(seed, "init", "-q", "-b", "main");
+    await writeFile(join(seed, "README.md"), "# seed\n");
+    git(seed, "add", ".");
+    git(seed, "commit", "-q", "-m", "init");
+
+    const bare = join(workspace, "bare.git");
+    git(workspace, "clone", "-q", "--bare", seed, bare);
+    const bwa = join(workspace, "bwa");
+    const bwb = join(workspace, "bwb");
+    git(bare, "worktree", "add", "-q", bwa, "main");
+    git(bare, "worktree", "add", "-q", "-b", "feature", bwb);
+
+    const autoBare = join(workspace, "auto-bare.git");
+    git(workspace, "clone", "-q", "--bare", seed, autoBare);
+    const autoWt = join(workspace, "auto-wt");
+    git(autoBare, "worktree", "add", "-q", autoWt, "main");
+
+    // Seed pre-migration DB where bwb was created earlier than bwa, and auto-wt was only accepted automatically.
+    stampedFile(path, `
+      DELETE FROM schema_migrations WHERE id = 'checkouts-bare-main';
+      INSERT INTO repositories (repository_key, display_name, created_at, updated_at) VALUES ('bare-repo', 'bare-repo', 0, 0), ('auto-repo', 'auto-repo', 0, 0);
+      INSERT INTO checkouts (checkout_path, repository_key, clone_id, created_at, last_seen_at, accepted, accepted_by_person, main) VALUES
+        ('${physicalPath(bwb)}', 'bare-repo', 'c-bare', 1, 1, 1, 1, 0),
+        ('${physicalPath(bwa)}', 'bare-repo', 'c-bare', 2, 2, 1, 1, 0),
+        ('${physicalPath(autoWt)}', 'auto-repo', 'c-auto', 1, 1, 1, 0, 0);
+    `);
+
+    openRerailDatabase(path).$client.close();
+    const reader = new Database(path, { readonly: true });
+    try {
+      expect(reader.pragma("user_version", { simple: true })).toBe(RERAIL_BASELINE_SCHEMA_VERSION);
+      const mainFlags = Object.fromEntries(
+        (reader.prepare("SELECT checkout_path, main FROM checkouts").all() as Array<{ checkout_path: string; main: number }>)
+          .map(row => [row.checkout_path, row.main]),
+      );
+      expect(mainFlags[physicalPath(bwa)]).toBe(1);
+      expect(mainFlags[physicalPath(bwb)]).toBe(0);
+      // Automatic-only bare worktree must never be promoted.
+      expect(mainFlags[physicalPath(autoWt)]).toBe(0);
     } finally {
       reader.close();
     }

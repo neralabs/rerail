@@ -159,6 +159,28 @@ describe("migrating and cleaning library rules through the API", () => {
       expect(unattachedClash.status).toBe(409);
       expect(await unattachedClash.json()).toMatchObject({ error: "team-rule-id-taken" });
       expect(getLibraryRule(stores.database(), teamId)).toBeUndefined();
+
+      // An unattached upsert naming a repository skips resolveTarget (no 404/403) and runs the targetless conflict scan.
+      const unattachedNamedClash = await app.request(`/api/library-rules/${encodeURIComponent(teamId)}`, {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ kind: "code", rule: teamRule, repository: "remote:example.com/nonexistent/repo" }),
+      });
+      expect(unattachedNamedClash.status).toBe(409);
+      expect(await unattachedNamedClash.json()).toMatchObject({ error: "team-rule-id-taken" });
+
+      const unattachedNamedOkId = "local:unattached-named-repo-rule";
+      const unattachedNamedOk = await app.request(`/api/library-rules/${encodeURIComponent(unattachedNamedOkId)}`, {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          kind: "code",
+          rule: { ...MOCK_CODE_RULES[0]!, id: unattachedNamedOkId, title: "Unattached personal rule", mode: "steer" as const },
+          repository: "remote:example.com/nonexistent/repo",
+        }),
+      });
+      expect(unattachedNamedOk.status).toBe(200);
+      expect(getLibraryRule(stores.database(), unattachedNamedOkId)).toBeDefined();
     } finally {
       if (previous === undefined) delete process.env.RERAIL_EXPERIMENTAL_PERSONAL_RULES;
       else process.env.RERAIL_EXPERIMENTAL_PERSONAL_RULES = previous;

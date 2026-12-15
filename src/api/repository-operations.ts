@@ -60,7 +60,7 @@ import { untitledRuleRefusal } from "../engine/catalog/rule-schema.js";
 import { blockModeEnabled, conversationRulesEnabled, experimentOffMessage, personalRulesEnabled, type ExperimentalFeature } from "../engine/experimental-features.js";
 import { cachedRecommendRulePacks, recentScan, rulePacksThatFit } from "../engine/catalog/rule-packs.js";
 import { sessionRuleCatalog } from "../engine/catalog/packs-file/checkout-packs.js";
-import { checkoutRecordedRules, checkoutsOnDisk, recordCheckoutRules, recordedRepositoryRules, recordedRuleFiles, teamRuleIdConflict } from "../engine/catalog/repository-rules/recorded-rules.js";
+import { cachedIsDirectory, checkoutRecordedRules, checkoutsOnDisk, recordCheckoutRules, recordedRepositoryRules, recordedRuleFiles, teamRuleIdConflict } from "../engine/catalog/repository-rules/recorded-rules.js";
 import { ruleLanguages } from "../engine/rr/rr-rule-scope.js";
 import {
   checkoutBranchName,
@@ -329,7 +329,9 @@ export function repositorySummary(
     state: stateOf({ started: repository.started, setUp: repository.configuredAt !== null, startedBy: "repository" }),
     followGitignore: repository.followGitignore,
     checkoutCount: repository.checkouts.length,
-    ...(db === undefined ? {} : { activeCheckoutCount: checkoutsOnDisk(db, repository.repositoryKey).length }),
+    ...(db === undefined ? {} : {
+      activeCheckoutCount: repository.checkouts.filter(checkout => checkout.accepted && cachedIsDirectory(checkout.checkoutPath)).length,
+    }),
   };
 }
 
@@ -846,8 +848,13 @@ export async function checkoutOnDisk(target: Target): Promise<string> {
   return chosen.checkoutPath;
 }
 
-/** The first of `present` that Git reads as a main checkout, not a linked worktree, asking about one at a time. */
-async function mainCheckout<C extends { readonly checkoutPath: string }>(present: readonly C[]): Promise<C | undefined> {
+/**
+ * The first of `present` recorded as a main/primary checkout (including bare-clone primaries), else the first Git
+ * reads as a main checkout, asking about one at a time.
+ */
+async function mainCheckout<C extends { readonly checkoutPath: string; readonly main?: boolean }>(present: readonly C[]): Promise<C | undefined> {
+  const recordedMain = present.find(checkout => checkout.main === true);
+  if (recordedMain !== undefined) return recordedMain;
   for (const checkout of present) if ((await repositoryIdentityLocationAsync(checkout.checkoutPath)).main) return checkout;
   return undefined;
 }
@@ -1322,14 +1329,9 @@ export const repositoryOperations: readonly Operation[] = [
         );
       }
       if (existing === undefined) {
-        const collisionTarget = target !== undefined
-          ? { repositoryKey: target.repository.repositoryKey, ...(target.checkout === undefined ? {} : { checkoutPath: target.checkout.checkoutPath }) }
-          : (input.repository !== undefined || input.checkout !== undefined)
-            ? (() => {
-              const resolved = resolveTarget(stores, input, caller, false);
-              return { repositoryKey: resolved.repository.repositoryKey, ...(resolved.checkout === undefined ? {} : { checkoutPath: resolved.checkout.checkoutPath }) };
-            })()
-            : undefined;
+        const collisionTarget = target === undefined
+          ? undefined
+          : { repositoryKey: target.repository.repositoryKey, ...(target.checkout === undefined ? {} : { checkoutPath: target.checkout.checkoutPath }) };
         if (teamRuleIdConflict(db, ruleCatalog, input.id, collisionTarget)) {
           throw new ApiError(
             409,

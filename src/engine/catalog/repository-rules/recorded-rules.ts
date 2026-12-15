@@ -21,6 +21,7 @@
  */
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { lstat } from "node:fs/promises";
 import { dirname, join, relative, sep } from "node:path";
 import { and, asc, eq } from "drizzle-orm";
 import { withoutBusyWait, type RerailDatabase } from "../../storage/database.js";
@@ -52,6 +53,7 @@ import {
   type LoadedOwnRuleFile,
   type RuleFile,
 } from "../worktree-pack.js";
+import { filterRecordedRulesForCheckout } from "./branch-rule-visibility.js";
 
 /** A recorded rule file: a JSON rule document's text, or a `.rerail` rule with the files it includes from beside it. */
 export type RecordedRuleDocument =
@@ -66,8 +68,24 @@ export interface RecordedRepositoryRule {
   readonly document: RecordedRuleDocument;
 }
 
-/** Per database file and checkout: the checkout's own catalog and manifest state as last recorded, so an unchanged folder writes nothing. */
-const lastRecorded = new Map<string, { readonly catalog: RuleCatalog; readonly manifestKey: string }>();
+/**
+ * Per database file and checkout: the checkout's own catalog and manifest state alongside its recorded checkout
+ * metadata and stored `checkout_rule_files` / `checkout_manifests` signature, so an unchanged folder skips hashing
+ * and writes while external or cascade row deletions, modifications, or repository merges still re-record cleanly.
+ */
+type LastRecordedEntry =
+  | { readonly kind: "unreadable"; readonly catalog: RuleCatalog; readonly manifestKey: string }
+  | {
+      readonly kind: "recorded";
+      readonly catalog: RuleCatalog;
+      readonly manifestKey: string;
+      readonly repositoryKey: RepositoryKey;
+      readonly main: boolean;
+      readonly storedSignature: string;
+      readonly storedManifestCore: string | null;
+    };
+
+const lastRecorded = new Map<string, LastRecordedEntry>();
 
 /** Clears the in-process recording memo for `databasePath` (all checkouts when `checkoutPath` is omitted). */
 export function clearRecordedMemo(databasePath: string, checkoutPath?: string): void {
@@ -88,6 +106,43 @@ function isDirectory(path: string): boolean {
   } catch {
     return false;
   }
+}
+
+/** Asynchronous counterpart to {@link isDirectory} for off-thread stream checks. */
+async function isDirectoryAsync(path: string): Promise<boolean> {
+  try {
+    return (await lstat(path)).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+const MAX_DIRECTORY_CACHE = 512;
+const directoryCache = new Map<string, { readonly exists: boolean; readonly checkedAt: number }>();
+
+/**
+ * Cached {@link isDirectory} check bounded by {@link SIBLING_READ_INTERVAL_MS}, avoiding repeated synchronous `lstatSync`
+ * calls on frequent summary reads such as `GET /api/repositories`.
+ */
+export function cachedIsDirectory(path: string, now: number = Date.now()): boolean {
+  const cached = directoryCache.get(path);
+  if (cached !== undefined && now - cached.checkedAt < SIBLING_READ_INTERVAL_MS) {
+    return cached.exists;
+  }
+  const exists = isDirectory(path);
+  directoryCache.delete(path);
+  directoryCache.set(path, { exists, checkedAt: now });
+  while (directoryCache.size > MAX_DIRECTORY_CACHE) {
+    const oldest = directoryCache.keys().next().value;
+    if (oldest === undefined) break;
+    directoryCache.delete(oldest);
+  }
+  return exists;
+}
+
+/** Clears {@link cachedIsDirectory} entries (for tests). */
+export function clearDirectoryCache(): void {
+  directoryCache.clear();
 }
 
 /** An accepted checkout of a repository whose folder is on disk. */
@@ -111,6 +166,19 @@ export function checkoutsOnDisk(db: Pick<RerailDatabase, "select">, repositoryKe
  */
 export function mainCheckoutsOnDisk(db: Pick<RerailDatabase, "select">, repositoryKey: RepositoryKey): string[] {
   return checkoutsOnDisk(db, repositoryKey).filter(each => each.main).map(each => each.checkoutPath);
+}
+
+/**
+ * Asynchronous version of {@link mainCheckoutsOnDisk}: queries SQLite and performs all filesystem existence stats off
+ * the main thread via `fs/promises` `lstat` (for `change-stream.ts`).
+ */
+export async function mainCheckoutsOnDiskAsync(db: Pick<RerailDatabase, "select">, repositoryKey: RepositoryKey): Promise<string[]> {
+  const rows = db.select({ checkoutPath: checkouts.checkoutPath }).from(checkouts)
+    .where(and(eq(checkouts.repositoryKey, repositoryKey), eq(checkouts.accepted, true), eq(checkouts.main, true)))
+    .orderBy(asc(checkouts.createdAt), asc(checkouts.checkoutPath)).all();
+  if (rows.length === 0) return [];
+  const present = await Promise.all(rows.map(async row => ({ path: row.checkoutPath, ok: await isDirectoryAsync(row.checkoutPath) })));
+  return present.filter(entry => entry.ok).map(entry => entry.path);
 }
 
 function recordedDocumentOf(loaded: LoadedOwnRuleFile): RecordedRuleDocument | undefined {
@@ -139,11 +207,61 @@ function rowStands(row: { readonly ruleId: string; readonly fileName: string }, 
 /** What a recording did: changed rows, found nothing to change, or found the database's write lock held and wrote nothing. */
 export type Recording = "wrote" | "unchanged" | "busy";
 
+interface StoredRuleRow {
+  readonly fileName: string;
+  readonly ruleId: string;
+  readonly payloadHash: string;
+}
+
+interface RecordedCheckStatements {
+  readonly checkoutMeta: (checkoutPath: string) => { readonly repositoryKey: RepositoryKey; readonly main: boolean } | undefined;
+  readonly storedFiles: (checkoutPath: string) => StoredRuleRow[];
+  readonly storedManifestCore: (checkoutPath: string) => string | null;
+}
+
+const recordedCheckStatements = new WeakMap<object, RecordedCheckStatements>();
+
+/** Cached prepared readers for verifying a checkout's metadata, stored `checkout_rule_files`, and `checkout_manifests` rows. */
+function checkStatementsFor(db: RerailDatabase): RecordedCheckStatements {
+  let statements = recordedCheckStatements.get(db.$client);
+  if (statements === undefined) {
+    const metaStmt = db.$client.prepare<[string], { repositoryKey: RepositoryKey; main: number }>(
+      "SELECT repository_key AS repositoryKey, main FROM checkouts WHERE checkout_path = ?",
+    );
+    const filesStmt = db.$client.prepare<[string], StoredRuleRow>(
+      "SELECT file_name AS fileName, rule_id AS ruleId, payload_hash AS payloadHash FROM checkout_rule_files WHERE checkout_path = ?",
+    );
+    const manifestStmt = db.$client.prepare<[string], { coreRange: string }>(
+      "SELECT core_range AS coreRange FROM checkout_manifests WHERE checkout_path = ?",
+    );
+    statements = {
+      checkoutMeta: checkoutPath => {
+        const row = metaStmt.get(checkoutPath);
+        return row === undefined ? undefined : { repositoryKey: row.repositoryKey, main: row.main === 1 };
+      },
+      storedFiles: checkoutPath => filesStmt.all(checkoutPath),
+      storedManifestCore: checkoutPath => manifestStmt.get(checkoutPath)?.coreRange ?? null,
+    };
+    recordedCheckStatements.set(db.$client, statements);
+  }
+  return statements;
+}
+
+/** Deterministic signature of a checkout's stored `checkout_rule_files` rows, for memo validation. */
+function storedRowsSignature(rows: readonly StoredRuleRow[]): string {
+  return [...rows]
+    .sort((left, right) => compareDeterministicStrings(left.fileName, right.fileName))
+    .map(row => `${row.fileName}\0${row.ruleId}\0${row.payloadHash}`)
+    .join("\n");
+}
+
 /**
  * Records what the checkout at `checkoutPath` holds now against its own rows, file by file, from the single-pass
  * bounded snapshot (`readCheckoutRuleSnapshot`). Writes only where a row changes, and never waits for the write lock
  * another process holds: it runs on reads (an event's checks, the dashboard), so it writes nothing then (`busy`) and
- * is tried again.
+ * is tried again. When `verifyStored` is false (the per-event fast path in {@link RecordedRuleCache}), an unchanged
+ * folder short-circuits on the in-process memo without executing any SQL; direct callers and the sibling interval pass
+ * `verifyStored = true` to detect external or cascade row deletions underneath the memo.
  */
 function recordCheckout(
   db: RerailDatabase,
@@ -151,6 +269,7 @@ function recordCheckout(
   checkoutPath: string,
   now: number,
   coreVersion?: string,
+  verifyStored = true,
 ): Recording {
   const memoKey = `${db.$client.name}\0${checkoutPath}`;
   const manifestStamp = repositoryManifestStamp(checkoutPath);
@@ -158,7 +277,35 @@ function recordCheckout(
   const snapshot = readCheckoutRuleSnapshot(installed, checkoutPath, undefined, manifestStamp === "-" ? undefined : resolvedCore);
   const manifestKey = `${resolvedCore}\0${manifestStamp}`;
   const memo = lastRecorded.get(memoKey);
-  if (memo !== undefined && memo.catalog === snapshot.catalog && memo.manifestKey === manifestKey) return "unchanged";
+  if (!verifyStored && memo !== undefined && memo.catalog === snapshot.catalog && memo.manifestKey === manifestKey) {
+    return "unchanged";
+  }
+  if (memo?.kind === "unreadable" && memo.catalog === snapshot.catalog && memo.manifestKey === manifestKey) {
+    return "unchanged";
+  }
+  // Skip writing `checkout_rule_files` / `checkout_manifests` when no `checkouts` row exists for `checkoutPath` (e.g.
+  // an unrecorded worktree or fresh clone placed by clone/remote alone): its own folder is still read directly from
+  // disk by `worktreeRuleCatalog`, and inserting without a parent `checkouts` row would fail on the foreign key.
+  const statements = checkStatementsFor(db);
+  const checkoutRow = statements.checkoutMeta(checkoutPath);
+  if (checkoutRow === undefined) {
+    lastRecorded.delete(memoKey);
+    return "unchanged";
+  }
+  const rows = statements.storedFiles(checkoutPath);
+  const currentSignature = storedRowsSignature(rows);
+  const storedManifestCore = statements.storedManifestCore(checkoutPath);
+  if (
+    memo?.kind === "recorded"
+    && memo.catalog === snapshot.catalog
+    && memo.manifestKey === manifestKey
+    && memo.repositoryKey === checkoutRow.repositoryKey
+    && memo.main === checkoutRow.main
+    && memo.storedSignature === currentSignature
+    && memo.storedManifestCore === storedManifestCore
+  ) {
+    return "unchanged";
+  }
   const manifest = manifestStamp === "-"
     ? { ok: true as const, manifest: undefined }
     : checkRepositoryManifest(checkoutPath, resolvedCore);
@@ -166,27 +313,16 @@ function recordCheckout(
   // Rerail); `undefined` leaves an existing row alone while `.rerail/rerail.json` is malformed or unreadable.
   const manifestCore = manifest.ok ? (manifest.manifest?.core ?? null) : manifest.unsatisfiedCore?.range;
   if (snapshot.unreadableFolder && manifestCore === undefined) {
-    lastRecorded.set(memoKey, { catalog: snapshot.catalog, manifestKey });
+    lastRecorded.set(memoKey, { kind: "unreadable", catalog: snapshot.catalog, manifestKey });
     return "unchanged";
   }
-  // Skip writing `checkout_rule_files` / `checkout_manifests` when no `checkouts` row exists for `checkoutPath` (e.g.
-  // an unrecorded worktree or fresh clone placed by clone/remote alone): its own folder is still read directly from
-  // disk by `worktreeRuleCatalog`, and inserting without a parent `checkouts` row would fail on the foreign key.
-  const hasCheckoutRow = db.select({ path: checkouts.checkoutPath }).from(checkouts)
-    .where(eq(checkouts.checkoutPath, checkoutPath)).get() !== undefined;
-  if (!hasCheckoutRow) return "unchanged";
-  const storedManifest = db.select({ coreRange: checkoutManifests.coreRange }).from(checkoutManifests)
-    .where(eq(checkoutManifests.checkoutPath, checkoutPath)).get();
-  const manifestDelete = manifestCore === null && storedManifest !== undefined;
-  const manifestUpsert = typeof manifestCore === "string" && storedManifest?.coreRange !== manifestCore;
+  const manifestDelete = manifestCore === null && storedManifestCore !== null;
+  const manifestUpsert = typeof manifestCore === "string" && storedManifestCore !== manifestCore;
+  const stored = new Map(rows.map(row => [row.fileName, row]));
   const writes: Array<{ readonly fileName: string; readonly ruleId: string; readonly document: RecordedRuleDocument; readonly payloadHash: string }> = [];
   let removals: string[] = [];
   // Never modify or delete `checkout_rule_files` rows when `.rerail/rerail.json` gates the checkout or the folder cannot be listed.
   if (manifest.ok && !snapshot.unreadableFolder) {
-    const rows = db.select({
-      fileName: checkoutRuleFiles.fileName, ruleId: checkoutRuleFiles.ruleId, payloadHash: checkoutRuleFiles.payloadHash,
-    }).from(checkoutRuleFiles).where(eq(checkoutRuleFiles.checkoutPath, checkoutPath)).all();
-    const stored = new Map(rows.map(row => [row.fileName, row]));
     for (const [fileName, loaded] of snapshot.loadedOwnFiles) {
       const document = recordedDocumentOf(loaded);
       if (document === undefined) continue;
@@ -198,6 +334,7 @@ function recordCheckout(
     removals = rows.filter(row => !snapshot.loadedOwnFiles.has(row.fileName) && !rowStands(row, snapshot.ownFileIds)).map(row => row.fileName);
   }
   const changed = manifestDelete || manifestUpsert || writes.length > 0 || removals.length > 0;
+  let nextManifestCore = storedManifestCore;
   if (changed) {
     let skipped = false;
     try {
@@ -225,10 +362,25 @@ function recordCheckout(
       if (isBusy(error)) return "busy";
       throw error;
     }
-    if (skipped) return "unchanged";
+    if (skipped) {
+      lastRecorded.delete(memoKey);
+      return "unchanged";
+    }
+    if (manifestDelete) nextManifestCore = null;
+    else if (manifestUpsert) nextManifestCore = manifestCore;
+    for (const fileName of removals) stored.delete(fileName);
+    for (const write of writes) stored.set(write.fileName, { fileName: write.fileName, ruleId: write.ruleId, payloadHash: write.payloadHash });
   }
   if (!snapshot.unreadableFolder || !manifest.ok) {
-    lastRecorded.set(memoKey, { catalog: snapshot.catalog, manifestKey });
+    lastRecorded.set(memoKey, {
+      kind: "recorded",
+      catalog: snapshot.catalog,
+      manifestKey,
+      repositoryKey: checkoutRow.repositoryKey,
+      main: checkoutRow.main,
+      storedSignature: storedRowsSignature([...stored.values()]),
+      storedManifestCore: nextManifestCore,
+    });
   }
   return changed ? "wrote" : "unchanged";
 }
@@ -437,7 +589,8 @@ export function recordedRuleFiles(
 ): RuleFile[] {
   recordRepositoryRules(db, installed, target.repositoryKey, Date.now(), coreVersion);
   if (target.checkoutPath !== undefined) recordCheckoutRules(db, installed, { repositoryKey: target.repositoryKey, checkoutPath: target.checkoutPath }, Date.now(), coreVersion);
-  return ruleFilesRecordedFor(db, target.repositoryKey, coreVersion);
+  const files = ruleFilesRecordedFor(db, target.repositoryKey, coreVersion);
+  return target.checkoutPath === undefined ? files : filterRecordedRulesForCheckout(target.checkoutPath, files);
 }
 
 /** How long the checks of one connection go without reading every main checkout of a repository for its rule files. */
@@ -472,7 +625,7 @@ export class RecordedRuleCache {
       files = ruleFilesRecordedFor(this.#db, key, resolvedCore);
       this.#files.set(key, files);
     }
-    return files;
+    return filterRecordedRulesForCheckout(checkout.checkoutPath, files);
   }
 
   forget(repositoryKey: RepositoryKey): void {
@@ -498,7 +651,7 @@ export class RecordedRuleCache {
     const ensureCore = (): string => (resolvedCore ??= activeCoreVersion());
     let changed = false;
     const ownManifestStamp = repositoryManifestStamp(checkout.checkoutPath);
-    if (!readonly && recordCheckoutRules(this.#db, installed, checkout, now, ownManifestStamp === "-" ? resolvedCore : ensureCore()) === "wrote") {
+    if (!readonly && recordCheckout(this.#db, installed, checkout.checkoutPath, now, ownManifestStamp === "-" ? resolvedCore : ensureCore(), false) === "wrote") {
       changed = true;
     }
     const siblingsReadAt = this.#siblingsReadAt.get(checkout.repositoryKey);

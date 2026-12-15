@@ -146,10 +146,10 @@ describe("rule-schema module", () => {
 
 describe("rule tags core first reads in a later release", () => {
   // A core refuses a rule naming a tag it does not know, and check 5 of the pack validation holds a pack's core range to
-  // the release that first reads each tag it ships: a tag added after the ones 0.3.0 first reads fails here until
-  // TAG_SINCE (scripts/release/core.mjs) names that release. Until 0.3.0 is released, change this list with RULE_TAGS.
-  it("names the release that first reads each tag added after 0.3.0", () => {
-    const readSince030 = [
+  // the release that first reads each tag it ships: a tag added after the ones 0.3.1 first reads fails here until
+  // TAG_SINCE (scripts/release/core.mjs) names that release. Until 0.3.1 is released, change this list with RULE_TAGS.
+  it("names the release that first reads each tag added after 0.3.1", () => {
+    const readSince031 = [
       "accessibility", "architecture", "async", "authentication", "authorization", "caching", "collections", "comparisons",
       "compatibility", "complexity", "component-state", "concurrency", "control-flow", "cryptography", "database-queries",
       "datetime", "dead-code", "debug-code", "dependencies", "deprecation", "documentation", "encapsulation",
@@ -158,7 +158,7 @@ describe("rule tags core first reads in a later release", () => {
       "serialization", "side-effects", "strings", "suppressions", "templates", "testing", "transactions", "types",
       "validation",
     ];
-    const added = RULE_TAGS.filter(tag => !readSince030.includes(tag));
+    const added = RULE_TAGS.filter(tag => !readSince031.includes(tag));
     expect([...TAG_SINCE.keys()].toSorted()).toEqual(added.toSorted());
   });
 });

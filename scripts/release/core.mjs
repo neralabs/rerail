@@ -315,17 +315,17 @@ export function dimensionedRules(packJson) {
 
 /**
  * The first core release that reads each field of `pack.json` added after `dimensions`, a pack's or a rule's: an older
- * core refuses a `pack.json` naming one. 0.2.7 is released and reads neither a pack's `languages` nor a rule's `tags`,
- * so the first is 0.3.0, the next core release.
+ * core refuses a `pack.json` naming one. 0.3.0 is released and reads neither a pack's `languages` nor a rule's `tags`,
+ * so the first is 0.3.1, the next core release.
  */
 export const PACK_FIELD_SINCE = new Map([
-  ["languages", "0.3.0"],
-  ["tags", "0.3.0"],
+  ["languages", "0.3.1"],
+  ["tags", "0.3.1"],
 ]);
 
 /**
  * The first core release that reads each rule tag added to `RULE_TAGS` (src/engine/catalog/rule-schema.ts) after the
- * tags 0.3.0 first reads: an older core refuses a `pack.json`, a JSON rule or a `.rerail` rule naming it, so check 5
+ * tags 0.3.1 first reads: an older core refuses a `pack.json`, a JSON rule or a `.rerail` rule naming it, so check 5
  * holds a pack's core range to the release that first reads each tag it ships. None is added yet; a tag added to
  * `RULE_TAGS` fails test/engine/catalog/rule-schema.test.ts until this names its release.
  */
