@@ -794,6 +794,8 @@ describe("rerail install --root", () => {
     await mkdir(join(context.home, "packs", "node_modules"), { recursive: true });
     await mkdir(join(context.home, "packs", ".lock"), { recursive: true });
     await writeFile(join(context.home, "packs", "list.txt"), "mine");
+    await mkdir(join(context.home, "kernels", "node_modules"), { recursive: true });
+    await writeFile(join(context.home, "kernels", "notes.txt"), "mine");
     await writeFile(join(context.home, ".bashrc"), "");
     // Another Rerail home's daemon (alive: this test's parent process) holds the cache.
     const cache = contentCache(hostConfigHome);
@@ -810,16 +812,17 @@ describe("rerail install --root", () => {
 
     expect(await runInstallCommand(["--root", packageRoot, "--remove"], removal)).toBe(0);
 
-    for (const path of [join(bin, "deploy"), join(updater.versionsRoot, "notes"), join(context.home, "packs", "list.txt"), cache]) {
+    for (const path of [join(bin, "deploy"), join(updater.versionsRoot, "notes"), join(context.home, "packs", "list.txt"), join(context.home, "kernels", "notes.txt"), cache]) {
       expect(existsSync(path), path).toBe(true);
     }
-    for (const path of [updater.launcherPath, launcherWrite, join(updater.versionsRoot, "1.0.0"), join(context.home, "packs", "node_modules"), join(context.home, "packs", ".lock")]) {
+    for (const path of [updater.launcherPath, launcherWrite, join(updater.versionsRoot, "1.0.0"), join(context.home, "packs", "node_modules"), join(context.home, "packs", ".lock"), join(context.home, "kernels", "node_modules")]) {
       expect(existsSync(path), path).toBe(false);
     }
     const text = output.mock.calls.join("");
     expect(text).toContain(`Removed ${updater.launcherPath} (the rerail command).`);
     expect(text).toContain(`Kept ${bin} (the rerail command): it holds files that are not Rerail's: deploy.`);
     expect(text).toContain(`Kept ${updater.versionsRoot} (the installed versions): it holds files that are not Rerail's: notes.`);
+    expect(text).toContain(`Kept ${join(context.home, "kernels")} (the installed GPU kernels): it holds files that are not Rerail's: notes.txt.`);
     // Never "delete it" for a home that holds the person's own files.
     // Rerail's files alone, never the folder that holds the person's own.
     expect(text).toContain(`Kept your data in ${context.home}, which also holds files that are not Rerail's:\n  coding-agents.json, locks: Rerail's settings, logs and records\n`);
