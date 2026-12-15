@@ -11,7 +11,7 @@
  *   folder.
  *
  * Each rule is a list of steps that asks for every read it makes ({@link GitReads}), so the daemon answers them without
- * blocking its thread ({@link FILE_READS}) and the Git call guard answers them at once with its own reads, through the
+ * blocking its thread ({@link DAEMON_READS}) and the Git call guard answers them at once with its own reads, through the
  * same rules.
  */
 import type { Dirent } from "node:fs";
@@ -46,7 +46,7 @@ export type GitSteps<T, K extends ReadKind = ReadKind> = Generator<Read<K>, T, u
 /** The reads of the kinds `K` a caller that cannot wait gives the rules. */
 export type SyncGitReads<K extends ReadKind = ReadKind> = { readonly [P in K]: (path: string) => GitReads[P] };
 /** The reads a caller that waits off its thread gives the rules. */
-export type AsyncGitReads = { readonly [P in ReadKind]: (path: string) => Promise<GitReads[P]> };
+type AsyncGitReads = { readonly [P in ReadKind]: (path: string) => Promise<GitReads[P]> };
 
 function* ask<K extends ReadKind>(read: K, path: string): GitSteps<GitReads[K], K> {
   // `runSync` and `runAsync` answer each read with the reader its `read` names, so the answer is of that kind.
@@ -61,7 +61,7 @@ export function runSync<T, K extends ReadKind>(steps: GitSteps<T, K>, reads: Syn
 }
 
 /** `steps` run to their answer, each read answered by `reads` off the caller's thread. */
-export async function runAsync<T>(steps: GitSteps<T>, reads: AsyncGitReads = FILE_READS): Promise<T> {
+async function runAsync<T>(steps: GitSteps<T>, reads: AsyncGitReads = DAEMON_READS): Promise<T> {
   let step = steps.next();
   while (step.done !== true) step = steps.next(await reads[step.value.read](step.value.path));
   return step.value;
@@ -120,7 +120,7 @@ function gitfileNames(text: GitReads["text"]): string | undefined {
 }
 
 /** {@link CheckoutGit} for the checkout at `folder`, its `.git` of the kind `known` where a listing already gave it. */
-export function* checkoutGit(folder: string, known?: EntryKind): GitSteps<CheckoutGit> {
+function* checkoutGit(folder: string, known?: EntryKind): GitSteps<CheckoutGit> {
   const dotGit = join(folder, ".git");
   const kind = known ?? (yield* ask("kind", dotGit));
   if (kind === "folder") return yield* checkoutCommon(dotGit);
@@ -193,7 +193,7 @@ async function headAt(path: string): Promise<GitReads["head"]> {
 }
 
 /** The daemon's reads: each waits off its thread, so a share that does not answer holds one pool thread. */
-export const FILE_READS: AsyncGitReads = {
+const DAEMON_READS: AsyncGitReads = {
   kind: kindAt,
   text: async path => await readFile(path, "utf8").catch((error: unknown) => (absentOr(error) === "absent" ? null : undefined)),
   head: headAt,
