@@ -3,6 +3,7 @@
   "id": "javascript",
   "name": "JavaScript",
   "category": "language",
+  "languages": ["javascript", "typescript"],
   "covers": "Linter-equivalent to ESLint 10.11.0 and eslint-plugin-unicorn 76.0.0, for sound, consistent JavaScript and TypeScript.",
   "reason": "matches JavaScript or TypeScript source",
   "match": {
@@ -67,6 +68,7 @@
       "document": "rules/eslint-accessor-pairs.rerail",
       "title": "ESLint accessor-pairs: Enforce getter and setter pairs in objects and classes",
       "group": "ESLint",
+      "tags": ["idioms"],
       "on": false
     },
     {
@@ -74,6 +76,7 @@
       "document": "rules/eslint-arrow-body-style.rerail",
       "title": "ESLint arrow-body-style: Require braces around arrow function bodies",
       "group": "ESLint",
+      "tags": ["idioms"],
       "on": false
     },
     {
@@ -81,6 +84,7 @@
       "document": "rules/eslint-capitalized-comments.rerail",
       "title": "ESLint capitalized-comments: Enforce or disallow capitalization of the first letter of a comment",
       "group": "ESLint",
+      "tags": ["documentation"],
       "on": false
     },
     {
@@ -88,6 +92,7 @@
       "document": "rules/eslint-class-methods-use-this.rerail",
       "title": "ESLint class-methods-use-this: Enforce that class methods utilize `this`",
       "group": "ESLint",
+      "tags": ["idioms"],
       "on": false
     },
     {
@@ -95,6 +100,7 @@
       "document": "rules/eslint-curly.rerail",
       "title": "ESLint curly: Enforce consistent brace style for all control statements",
       "group": "ESLint",
+      "tags": ["formatting", "control-flow"],
       "on": false
     },
     {
@@ -102,6 +108,7 @@
       "document": "rules/eslint-default-case.rerail",
       "title": "ESLint default-case: Require default cases in switch statements",
       "group": "ESLint",
+      "tags": ["control-flow"],
       "on": false
     },
     {
@@ -109,6 +116,7 @@
       "document": "rules/eslint-default-case-last.rerail",
       "title": "ESLint default-case-last: Enforce default clauses in switch statements to be last",
       "group": "ESLint",
+      "tags": ["control-flow"],
       "on": false
     },
     {
@@ -116,6 +124,7 @@
       "document": "rules/eslint-default-param-last.rerail",
       "title": "ESLint default-param-last: Enforce default parameters to be last",
       "group": "ESLint",
+      "tags": ["idioms"],
       "on": false
     },
     {
@@ -123,6 +132,7 @@
       "document": "rules/eslint-dot-notation.rerail",
       "title": "ESLint dot-notation: Enforce dot notation whenever possible",
       "group": "ESLint",
+      "tags": ["idioms"],
       "on": false
     },
     {
@@ -130,6 +140,7 @@
       "document": "rules/eslint-eqeqeq.rerail",
       "title": "ESLint eqeqeq: Require the use of === and !==",
       "group": "ESLint",
+      "tags": ["comparisons"],
       "on": false
     },
     {
@@ -137,6 +148,7 @@
       "document": "rules/eslint-func-name-matching.rerail",
       "title": "ESLint func-name-matching: Require function names to match the name of the variable or property to which they are assigned",
       "group": "ESLint",
+      "tags": ["naming"],
       "on": false
     },
     {
@@ -144,6 +156,7 @@
       "document": "rules/eslint-func-style.rerail",
       "title": "ESLint func-style: Enforce the consistent use of either function declarations or expressions assigned to variables",
       "group": "ESLint",
+      "tags": ["idioms"],
       "on": false
     },
     {
@@ -151,6 +164,7 @@
       "document": "rules/eslint-grouped-accessor-pairs.rerail",
       "title": "ESLint grouped-accessor-pairs: Require grouped accessor pairs in object literals and classes",
       "group": "ESLint",
+      "tags": ["formatting"],
       "on": false
     },
     {
@@ -158,6 +172,7 @@
       "document": "rules/eslint-guard-for-in.rerail",
       "title": "ESLint guard-for-in: Require for-in loops to include an if statement",
       "group": "ESLint",
+      "tags": ["control-flow", "collections"],
       "on": false
     },
     {
@@ -165,6 +180,7 @@
       "document": "rules/eslint-id-length.rerail",
       "title": "ESLint id-length: Enforce minimum and maximum identifier lengths",
       "group": "ESLint",
+      "tags": ["naming"],
       "on": false
     },
     {
@@ -172,6 +188,7 @@
       "document": "rules/eslint-max-classes-per-file.rerail",
       "title": "ESLint max-classes-per-file: Enforce a maximum number of classes per file",
       "group": "ESLint",
+      "tags": ["complexity"],
       "on": false
     },
     {
@@ -179,6 +196,7 @@
       "document": "rules/eslint-max-depth.rerail",
       "title": "ESLint max-depth: Enforce a maximum depth that blocks can be nested",
       "group": "ESLint",
+      "tags": ["complexity"],
       "on": false
     },
     {
@@ -186,6 +204,7 @@
       "document": "rules/eslint-max-nested-callbacks.rerail",
       "title": "ESLint max-nested-callbacks: Enforce a maximum depth that callbacks can be nested",
       "group": "ESLint",
+      "tags": ["complexity"],
       "on": false
     },
     {
@@ -193,6 +212,7 @@
       "document": "rules/eslint-max-params.rerail",
       "title": "ESLint max-params: Enforce a maximum number of parameters in function definitions",
       "group": "ESLint",
+      "tags": ["complexity"],
       "on": false
     },
     {
@@ -200,6 +220,7 @@
       "document": "rules/eslint-max-statements.rerail",
       "title": "ESLint max-statements: Enforce a maximum number of statements allowed in function blocks",
       "group": "ESLint",
+      "tags": ["complexity"],
       "on": false
     },
     {
@@ -207,6 +228,7 @@
       "document": "rules/eslint-no-alert.rerail",
       "title": "ESLint no-alert: Disallow the use of `alert`, `confirm`, and `prompt`",
       "group": "ESLint",
+      "tags": ["debug-code"],
       "on": false
     },
     {
@@ -214,6 +236,7 @@
       "document": "rules/eslint-no-array-constructor.rerail",
       "title": "ESLint no-array-constructor: Disallow Array constructors",
       "group": "ESLint",
+      "tags": ["idioms", "collections"],
       "on": false
     },
     {
@@ -221,6 +244,7 @@
       "document": "rules/eslint-no-await-in-loop.rerail",
       "title": "ESLint no-await-in-loop: Disallow `await` inside of loops",
       "group": "ESLint",
+      "tags": ["async"],
       "on": false
     },
     {
@@ -228,6 +252,7 @@
       "document": "rules/eslint-no-bitwise.rerail",
       "title": "ESLint no-bitwise: Disallow bitwise operators",
       "group": "ESLint",
+      "tags": ["numbers"],
       "on": false
     },
     {
@@ -235,31 +260,36 @@
       "document": "rules/eslint-no-caller.rerail",
       "title": "ESLint no-caller: Disallow the use of arguments.caller or arguments.callee",
       "group": "ESLint",
+      "tags": ["deprecation"],
       "on": false
     },
     {
       "id": "eslint-no-case-declarations",
       "document": "rules/eslint-no-case-declarations.rerail",
       "title": "ESLint no-case-declarations: Disallow lexical declarations in case clauses",
-      "group": "ESLint"
+      "group": "ESLint",
+      "tags": ["control-flow"]
     },
     {
       "id": "eslint-no-compare-neg-zero",
       "document": "rules/eslint-no-compare-neg-zero.rerail",
       "title": "ESLint no-compare-neg-zero: Disallow comparing against -0",
-      "group": "ESLint"
+      "group": "ESLint",
+      "tags": ["comparisons", "numbers"]
     },
     {
       "id": "eslint-no-cond-assign",
       "document": "rules/eslint-no-cond-assign.rerail",
       "title": "ESLint no-cond-assign: Disallow assignment operators in conditional expressions",
-      "group": "ESLint"
+      "group": "ESLint",
+      "tags": ["control-flow", "comparisons"]
     },
     {
       "id": "eslint-no-console",
       "document": "rules/eslint-no-console.rerail",
       "title": "ESLint no-console: Disallow the use of console",
       "group": "ESLint",
+      "tags": ["debug-code", "logging"],
       "on": false
     },
     {
@@ -267,88 +297,102 @@
       "document": "rules/eslint-no-continue.rerail",
       "title": "ESLint no-continue: Disallow continue statements",
       "group": "ESLint",
+      "tags": ["control-flow"],
       "on": false
     },
     {
       "id": "eslint-no-debugger",
       "document": "rules/eslint-no-debugger.rerail",
       "title": "ESLint no-debugger: Disallow the use of debugger",
-      "group": "ESLint"
+      "group": "ESLint",
+      "tags": ["debug-code"]
     },
     {
       "id": "eslint-no-delete-var",
       "document": "rules/eslint-no-delete-var.rerail",
       "title": "ESLint no-delete-var: Disallow deleting variables",
-      "group": "ESLint"
+      "group": "ESLint",
+      "tags": ["scope"]
     },
     {
       "id": "eslint-no-div-regex",
       "document": "rules/eslint-no-div-regex.rerail",
       "title": "ESLint no-div-regex: Disallow equal signs explicitly at the beginning of regular expressions",
       "group": "ESLint",
+      "tags": ["strings"],
       "on": false
     },
     {
       "id": "eslint-no-dupe-class-members",
       "document": "rules/eslint-no-dupe-class-members.rerail",
       "title": "ESLint no-dupe-class-members: Disallow duplicate class members",
-      "group": "ESLint"
+      "group": "ESLint",
+      "tags": ["dead-code"]
     },
     {
       "id": "eslint-no-dupe-else-if",
       "document": "rules/eslint-no-dupe-else-if.rerail",
       "title": "ESLint no-dupe-else-if: Disallow duplicate conditions in if-else-if chains",
-      "group": "ESLint"
+      "group": "ESLint",
+      "tags": ["dead-code", "control-flow"]
     },
     {
       "id": "eslint-no-dupe-keys",
       "document": "rules/eslint-no-dupe-keys.rerail",
       "title": "ESLint no-dupe-keys: Disallow duplicate keys in object literals",
-      "group": "ESLint"
+      "group": "ESLint",
+      "tags": ["collections"]
     },
     {
       "id": "eslint-no-duplicate-case",
       "document": "rules/eslint-no-duplicate-case.rerail",
       "title": "ESLint no-duplicate-case: Disallow duplicate case labels",
-      "group": "ESLint"
+      "group": "ESLint",
+      "tags": ["dead-code", "control-flow"]
     },
     {
       "id": "eslint-no-duplicate-imports",
       "document": "rules/eslint-no-duplicate-imports.rerail",
       "title": "ESLint no-duplicate-imports: Disallow duplicate module imports",
       "group": "ESLint",
+      "tags": ["imports"],
       "on": false
     },
     {
       "id": "eslint-no-empty",
       "document": "rules/eslint-no-empty.rerail",
       "title": "ESLint no-empty: Disallow empty block statements",
-      "group": "ESLint"
+      "group": "ESLint",
+      "tags": ["dead-code"]
     },
     {
       "id": "eslint-no-empty-function",
       "document": "rules/eslint-no-empty-function.rerail",
       "title": "ESLint no-empty-function: Disallow empty functions",
       "group": "ESLint",
+      "tags": ["dead-code"],
       "on": false
     },
     {
       "id": "eslint-no-empty-pattern",
       "document": "rules/eslint-no-empty-pattern.rerail",
       "title": "ESLint no-empty-pattern: Disallow empty destructuring patterns",
-      "group": "ESLint"
+      "group": "ESLint",
+      "tags": ["dead-code"]
     },
     {
       "id": "eslint-no-empty-static-block",
       "document": "rules/eslint-no-empty-static-block.rerail",
       "title": "ESLint no-empty-static-block: Disallow empty static blocks",
-      "group": "ESLint"
+      "group": "ESLint",
+      "tags": ["dead-code"]
     },
     {
       "id": "eslint-no-eq-null",
       "document": "rules/eslint-no-eq-null.rerail",
       "title": "ESLint no-eq-null: Disallow null comparisons without type-checking operators",
       "group": "ESLint",
+      "tags": ["null-handling", "comparisons"],
       "on": false
     },
     {
@@ -356,6 +400,7 @@
       "document": "rules/eslint-no-eval.rerail",
       "title": "ESLint no-eval: Disallow the use of `eval()`",
       "group": "ESLint",
+      "tags": ["injection"],
       "on": false
     },
     {
@@ -363,6 +408,7 @@
       "document": "rules/eslint-no-extend-native.rerail",
       "title": "ESLint no-extend-native: Disallow extending native types",
       "group": "ESLint",
+      "tags": ["mutability"],
       "on": false
     },
     {
@@ -370,6 +416,7 @@
       "document": "rules/eslint-no-extra-bind.rerail",
       "title": "ESLint no-extra-bind: Disallow unnecessary calls to `.bind()`",
       "group": "ESLint",
+      "tags": ["dead-code"],
       "on": false
     },
     {
@@ -377,6 +424,7 @@
       "document": "rules/eslint-no-extra-label.rerail",
       "title": "ESLint no-extra-label: Disallow unnecessary labels",
       "group": "ESLint",
+      "tags": ["dead-code"],
       "on": false
     },
     {
@@ -384,6 +432,7 @@
       "document": "rules/eslint-no-implied-eval.rerail",
       "title": "ESLint no-implied-eval: Disallow the use of `eval()`-like methods",
       "group": "ESLint",
+      "tags": ["injection"],
       "on": false
     },
     {
@@ -391,19 +440,22 @@
       "document": "rules/eslint-no-inline-comments.rerail",
       "title": "ESLint no-inline-comments: Disallow inline comments after code",
       "group": "ESLint",
+      "tags": ["documentation", "formatting"],
       "on": false
     },
     {
       "id": "eslint-no-irregular-whitespace",
       "document": "rules/eslint-no-irregular-whitespace.rerail",
       "title": "ESLint no-irregular-whitespace: Disallow irregular whitespace",
-      "group": "ESLint"
+      "group": "ESLint",
+      "tags": ["formatting"]
     },
     {
       "id": "eslint-no-iterator",
       "document": "rules/eslint-no-iterator.rerail",
       "title": "ESLint no-iterator: Disallow the use of the __iterator__ property",
       "group": "ESLint",
+      "tags": ["deprecation"],
       "on": false
     },
     {
@@ -411,6 +463,7 @@
       "document": "rules/eslint-no-labels.rerail",
       "title": "ESLint no-labels: Disallow labeled statements",
       "group": "ESLint",
+      "tags": ["control-flow"],
       "on": false
     },
     {
@@ -418,19 +471,22 @@
       "document": "rules/eslint-no-lonely-if.rerail",
       "title": "ESLint no-lonely-if: Disallow `if` statements as the only statement in `else` blocks",
       "group": "ESLint",
+      "tags": ["idioms", "control-flow"],
       "on": false
     },
     {
       "id": "eslint-no-loss-of-precision",
       "document": "rules/eslint-no-loss-of-precision.rerail",
       "title": "ESLint no-loss-of-precision: Disallow literal numbers that lose precision",
-      "group": "ESLint"
+      "group": "ESLint",
+      "tags": ["numbers"]
     },
     {
       "id": "eslint-no-magic-numbers",
       "document": "rules/eslint-no-magic-numbers.rerail",
       "title": "ESLint no-magic-numbers: Disallow magic numbers",
       "group": "ESLint",
+      "tags": ["numbers"],
       "on": false
     },
     {
@@ -438,6 +494,7 @@
       "document": "rules/eslint-no-multi-assign.rerail",
       "title": "ESLint no-multi-assign: Disallow use of chained assignment expressions",
       "group": "ESLint",
+      "tags": ["idioms"],
       "on": false
     },
     {
@@ -445,6 +502,7 @@
       "document": "rules/eslint-no-multi-str.rerail",
       "title": "ESLint no-multi-str: Disallow multiline strings",
       "group": "ESLint",
+      "tags": ["strings", "deprecation"],
       "on": false
     },
     {
@@ -452,6 +510,7 @@
       "document": "rules/eslint-no-negated-condition.rerail",
       "title": "ESLint no-negated-condition: Disallow negated conditions",
       "group": "ESLint",
+      "tags": ["control-flow", "idioms"],
       "on": false
     },
     {
@@ -459,6 +518,7 @@
       "document": "rules/eslint-no-nested-ternary.rerail",
       "title": "ESLint no-nested-ternary: Disallow nested ternary expressions",
       "group": "ESLint",
+      "tags": ["control-flow", "complexity"],
       "on": false
     },
     {
@@ -466,6 +526,7 @@
       "document": "rules/eslint-no-new.rerail",
       "title": "ESLint no-new: Disallow new operators outside of assignments or comparisons",
       "group": "ESLint",
+      "tags": ["side-effects"],
       "on": false
     },
     {
@@ -473,6 +534,7 @@
       "document": "rules/eslint-no-new-func.rerail",
       "title": "ESLint no-new-func: Disallow `new` operators with the `Function` object",
       "group": "ESLint",
+      "tags": ["injection"],
       "on": false
     },
     {
@@ -480,38 +542,44 @@
       "document": "rules/eslint-no-new-wrappers.rerail",
       "title": "ESLint no-new-wrappers: Disallow new operators with the String, Number, and Boolean objects",
       "group": "ESLint",
+      "tags": ["idioms", "types"],
       "on": false
     },
     {
       "id": "eslint-no-nonoctal-decimal-escape",
       "document": "rules/eslint-no-nonoctal-decimal-escape.rerail",
       "title": "ESLint no-nonoctal-decimal-escape: Disallow \\8 and \\9 escape sequences in string literals",
-      "group": "ESLint"
+      "group": "ESLint",
+      "tags": ["strings"]
     },
     {
       "id": "eslint-no-obj-calls",
       "document": "rules/eslint-no-obj-calls.rerail",
       "title": "ESLint no-obj-calls: Disallow calling global object properties as functions",
-      "group": "ESLint"
+      "group": "ESLint",
+      "tags": ["idioms"]
     },
     {
       "id": "eslint-no-object-constructor",
       "document": "rules/eslint-no-object-constructor.rerail",
       "title": "ESLint no-object-constructor: Disallow calls to the Object constructor without an argument",
       "group": "ESLint",
+      "tags": ["idioms"],
       "on": false
     },
     {
       "id": "eslint-no-octal",
       "document": "rules/eslint-no-octal.rerail",
       "title": "ESLint no-octal: Disallow octal literals",
-      "group": "ESLint"
+      "group": "ESLint",
+      "tags": ["numbers", "deprecation"]
     },
     {
       "id": "eslint-no-octal-escape",
       "document": "rules/eslint-no-octal-escape.rerail",
       "title": "ESLint no-octal-escape: Disallow octal escape sequences in string literals",
       "group": "ESLint",
+      "tags": ["strings", "deprecation"],
       "on": false
     },
     {
@@ -519,6 +587,7 @@
       "document": "rules/eslint-no-plusplus.rerail",
       "title": "ESLint no-plusplus: Disallow the unary operators ++ and --",
       "group": "ESLint",
+      "tags": ["idioms", "numbers"],
       "on": false
     },
     {
@@ -526,25 +595,29 @@
       "document": "rules/eslint-no-proto.rerail",
       "title": "ESLint no-proto: Disallow the use of the __proto__ property",
       "group": "ESLint",
+      "tags": ["deprecation", "idioms"],
       "on": false
     },
     {
       "id": "eslint-no-prototype-builtins",
       "document": "rules/eslint-no-prototype-builtins.rerail",
       "title": "ESLint no-prototype-builtins: Disallow calling some `Object.prototype` methods directly on objects",
-      "group": "ESLint"
+      "group": "ESLint",
+      "tags": ["idioms"]
     },
     {
       "id": "eslint-no-redeclare",
       "document": "rules/eslint-no-redeclare.rerail",
       "title": "ESLint no-redeclare: Disallow variable redeclaration",
-      "group": "ESLint"
+      "group": "ESLint",
+      "tags": ["scope"]
     },
     {
       "id": "eslint-no-return-assign",
       "document": "rules/eslint-no-return-assign.rerail",
       "title": "ESLint no-return-assign: Disallow assignment operators in return statements",
       "group": "ESLint",
+      "tags": ["control-flow"],
       "on": false
     },
     {
@@ -552,19 +625,22 @@
       "document": "rules/eslint-no-script-url.rerail",
       "title": "ESLint no-script-url: Disallow javascript: URLs",
       "group": "ESLint",
+      "tags": ["injection"],
       "on": false
     },
     {
       "id": "eslint-no-self-assign",
       "document": "rules/eslint-no-self-assign.rerail",
       "title": "ESLint no-self-assign: Disallow assignments where both sides are exactly the same",
-      "group": "ESLint"
+      "group": "ESLint",
+      "tags": ["dead-code"]
     },
     {
       "id": "eslint-no-self-compare",
       "document": "rules/eslint-no-self-compare.rerail",
       "title": "ESLint no-self-compare: Disallow comparisons where both sides are exactly the same",
       "group": "ESLint",
+      "tags": ["comparisons"],
       "on": false
     },
     {
@@ -572,6 +648,7 @@
       "document": "rules/eslint-no-sequences.rerail",
       "title": "ESLint no-sequences: Disallow comma operators",
       "group": "ESLint",
+      "tags": ["idioms"],
       "on": false
     },
     {
@@ -579,6 +656,7 @@
       "document": "rules/eslint-no-setter-return.rerail",
       "title": "ESLint no-setter-return: Disallow returning values from setters",
       "group": "ESLint",
+      "tags": ["control-flow"],
       "examples": {
         "caught": {
           "path": "src/point.js",
@@ -594,13 +672,15 @@
       "id": "eslint-no-sparse-arrays",
       "document": "rules/eslint-no-sparse-arrays.rerail",
       "title": "ESLint no-sparse-arrays: Disallow sparse arrays",
-      "group": "ESLint"
+      "group": "ESLint",
+      "tags": ["collections"]
     },
     {
       "id": "eslint-no-template-curly-in-string",
       "document": "rules/eslint-no-template-curly-in-string.rerail",
       "title": "ESLint no-template-curly-in-string: Disallow template literal placeholder syntax in regular strings",
       "group": "ESLint",
+      "tags": ["strings"],
       "on": false
     },
     {
@@ -608,76 +688,88 @@
       "document": "rules/eslint-no-ternary.rerail",
       "title": "ESLint no-ternary: Disallow ternary operators",
       "group": "ESLint",
+      "tags": ["control-flow"],
       "on": false
     },
     {
       "id": "eslint-no-unexpected-multiline",
       "document": "rules/eslint-no-unexpected-multiline.rerail",
       "title": "ESLint no-unexpected-multiline: Disallow confusing multiline expressions",
-      "group": "ESLint"
+      "group": "ESLint",
+      "tags": ["formatting"]
     },
     {
       "id": "eslint-no-unneeded-ternary",
       "document": "rules/eslint-no-unneeded-ternary.rerail",
       "title": "ESLint no-unneeded-ternary: Disallow ternary operators when simpler alternatives exist",
       "group": "ESLint",
+      "tags": ["idioms", "dead-code"],
       "on": false
     },
     {
       "id": "eslint-no-unsafe-finally",
       "document": "rules/eslint-no-unsafe-finally.rerail",
       "title": "ESLint no-unsafe-finally: Disallow control flow statements in finally blocks",
-      "group": "ESLint"
+      "group": "ESLint",
+      "tags": ["control-flow"]
     },
     {
       "id": "eslint-no-unsafe-negation",
       "document": "rules/eslint-no-unsafe-negation.rerail",
       "title": "ESLint no-unsafe-negation: Disallow negating the left operand of relational operators",
-      "group": "ESLint"
+      "group": "ESLint",
+      "tags": ["comparisons"]
     },
     {
       "id": "eslint-no-unsafe-optional-chaining",
       "document": "rules/eslint-no-unsafe-optional-chaining.rerail",
       "title": "ESLint no-unsafe-optional-chaining: Disallow use of optional chaining in contexts where the `undefined` value is not allowed",
-      "group": "ESLint"
+      "group": "ESLint",
+      "tags": ["null-handling"]
     },
     {
       "id": "eslint-no-unused-expressions",
       "document": "rules/eslint-no-unused-expressions.rerail",
       "title": "ESLint no-unused-expressions: Disallow unused expressions",
       "group": "ESLint",
+      "tags": ["dead-code"],
       "on": false
     },
     {
       "id": "eslint-no-unused-labels",
       "document": "rules/eslint-no-unused-labels.rerail",
       "title": "ESLint no-unused-labels: Disallow unused labels",
-      "group": "ESLint"
+      "group": "ESLint",
+      "tags": ["dead-code"]
     },
     {
       "id": "eslint-no-unused-private-class-members",
       "document": "rules/eslint-no-unused-private-class-members.rerail",
       "title": "ESLint no-unused-private-class-members: Disallow unused private class members",
-      "group": "ESLint"
+      "group": "ESLint",
+      "tags": ["dead-code"]
     },
     {
       "id": "eslint-no-useless-call",
       "document": "rules/eslint-no-useless-call.rerail",
       "title": "ESLint no-useless-call: Disallow unnecessary calls to .call() and .apply()",
       "group": "ESLint",
+      "tags": ["dead-code", "idioms"],
       "on": false
     },
     {
       "id": "eslint-no-useless-catch",
       "document": "rules/eslint-no-useless-catch.rerail",
       "title": "ESLint no-useless-catch: Disallow unnecessary catch clauses",
-      "group": "ESLint"
+      "group": "ESLint",
+      "tags": ["error-handling", "dead-code"]
     },
     {
       "id": "eslint-no-useless-computed-key",
       "document": "rules/eslint-no-useless-computed-key.rerail",
       "title": "ESLint no-useless-computed-key: Disallow unnecessary computed property keys in objects and classes",
       "group": "ESLint",
+      "tags": ["idioms"],
       "on": false
     },
     {
@@ -685,6 +777,7 @@
       "document": "rules/eslint-no-useless-concat.rerail",
       "title": "ESLint no-useless-concat: Disallow unnecessary concatenation of literals or template literals",
       "group": "ESLint",
+      "tags": ["strings", "idioms"],
       "on": false
     },
     {
@@ -692,6 +785,7 @@
       "document": "rules/eslint-no-useless-constructor.rerail",
       "title": "ESLint no-useless-constructor: Disallow unnecessary constructors",
       "group": "ESLint",
+      "tags": ["dead-code"],
       "on": false
     },
     {
@@ -699,6 +793,7 @@
       "document": "rules/eslint-no-useless-rename.rerail",
       "title": "ESLint no-useless-rename: Disallow renaming import, export, and destructured assignments to the same name",
       "group": "ESLint",
+      "tags": ["dead-code"],
       "on": false
     },
     {
@@ -706,6 +801,7 @@
       "document": "rules/eslint-no-var.rerail",
       "title": "ESLint no-var: Require `let` or `const` instead of `var`",
       "group": "ESLint",
+      "tags": ["scope", "mutability"],
       "on": false
     },
     {
@@ -713,6 +809,7 @@
       "document": "rules/eslint-no-void.rerail",
       "title": "ESLint no-void: Disallow void operators",
       "group": "ESLint",
+      "tags": ["idioms"],
       "on": false
     },
     {
@@ -720,19 +817,22 @@
       "document": "rules/eslint-no-warning-comments.rerail",
       "title": "ESLint no-warning-comments: Disallow specified warning terms in comments",
       "group": "ESLint",
+      "tags": ["documentation"],
       "on": false
     },
     {
       "id": "eslint-no-with",
       "document": "rules/eslint-no-with.rerail",
       "title": "ESLint no-with: Disallow with statements",
-      "group": "ESLint"
+      "group": "ESLint",
+      "tags": ["deprecation"]
     },
     {
       "id": "eslint-one-var",
       "document": "rules/eslint-one-var.rerail",
       "title": "ESLint one-var: Enforce variables to be declared either together or separately in functions",
       "group": "ESLint",
+      "tags": ["formatting"],
       "on": false
     },
     {
@@ -740,6 +840,7 @@
       "document": "rules/eslint-operator-assignment.rerail",
       "title": "ESLint operator-assignment: Require or disallow assignment operator shorthand where possible",
       "group": "ESLint",
+      "tags": ["idioms"],
       "on": false
     },
     {
@@ -747,6 +848,7 @@
       "document": "rules/eslint-prefer-destructuring.rerail",
       "title": "ESLint prefer-destructuring: Require destructuring from arrays and/or objects",
       "group": "ESLint",
+      "tags": ["idioms"],
       "on": false
     },
     {
@@ -754,6 +856,7 @@
       "document": "rules/eslint-prefer-exponentiation-operator.rerail",
       "title": "ESLint prefer-exponentiation-operator: Disallow the use of `Math.pow` in favor of the `**` operator",
       "group": "ESLint",
+      "tags": ["idioms", "numbers"],
       "on": false
     },
     {
@@ -761,6 +864,7 @@
       "document": "rules/eslint-prefer-numeric-literals.rerail",
       "title": "ESLint prefer-numeric-literals: Disallow parseInt() and Number.parseInt() in favor of binary, octal, and hexadecimal literals",
       "group": "ESLint",
+      "tags": ["numbers", "idioms"],
       "on": false
     },
     {
@@ -768,6 +872,7 @@
       "document": "rules/eslint-prefer-object-has-own.rerail",
       "title": "ESLint prefer-object-has-own: Disallow use of `Object.prototype.hasOwnProperty.call()` and prefer use of `Object.hasOwn()`",
       "group": "ESLint",
+      "tags": ["idioms"],
       "on": false
     },
     {
@@ -775,6 +880,7 @@
       "document": "rules/eslint-prefer-spread.rerail",
       "title": "ESLint prefer-spread: Require spread operators instead of .apply()",
       "group": "ESLint",
+      "tags": ["idioms"],
       "on": false
     },
     {
@@ -782,6 +888,7 @@
       "document": "rules/eslint-prefer-template.rerail",
       "title": "ESLint prefer-template: Require template literals instead of string concatenation",
       "group": "ESLint",
+      "tags": ["strings", "idioms"],
       "on": false
     },
     {
@@ -789,6 +896,7 @@
       "document": "rules/eslint-radix.rerail",
       "title": "ESLint radix: Enforce the consistent use of the radix argument when using parseInt()",
       "group": "ESLint",
+      "tags": ["numbers"],
       "on": false
     },
     {
@@ -796,19 +904,22 @@
       "document": "rules/eslint-require-await.rerail",
       "title": "ESLint require-await: Disallow async functions which have no `await` expression",
       "group": "ESLint",
+      "tags": ["async"],
       "on": false
     },
     {
       "id": "eslint-require-yield",
       "document": "rules/eslint-require-yield.rerail",
       "title": "ESLint require-yield: Require generator functions to contain `yield`",
-      "group": "ESLint"
+      "group": "ESLint",
+      "tags": ["control-flow"]
     },
     {
       "id": "eslint-sort-imports",
       "document": "rules/eslint-sort-imports.rerail",
       "title": "ESLint sort-imports: Enforce sorted import declarations within modules",
       "group": "ESLint",
+      "tags": ["imports", "formatting"],
       "on": false
     },
     {
@@ -816,6 +927,7 @@
       "document": "rules/eslint-sort-keys.rerail",
       "title": "ESLint sort-keys: Require object keys to be sorted",
       "group": "ESLint",
+      "tags": ["formatting"],
       "on": false
     },
     {
@@ -823,6 +935,7 @@
       "document": "rules/eslint-sort-vars.rerail",
       "title": "ESLint sort-vars: Require variables within the same declaration block to be sorted",
       "group": "ESLint",
+      "tags": ["formatting"],
       "on": false
     },
     {
@@ -830,6 +943,7 @@
       "document": "rules/eslint-strict.rerail",
       "title": "ESLint strict: Require or disallow strict mode directives",
       "group": "ESLint",
+      "tags": ["idioms"],
       "on": false
     },
     {
@@ -837,25 +951,29 @@
       "document": "rules/eslint-symbol-description.rerail",
       "title": "ESLint symbol-description: Require symbol descriptions",
       "group": "ESLint",
+      "tags": ["documentation"],
       "on": false
     },
     {
       "id": "eslint-use-isnan",
       "document": "rules/eslint-use-isnan.rerail",
       "title": "ESLint use-isnan: Require calls to isNaN() when checking for NaN",
-      "group": "ESLint"
+      "group": "ESLint",
+      "tags": ["comparisons", "numbers"]
     },
     {
       "id": "eslint-valid-typeof",
       "document": "rules/eslint-valid-typeof.rerail",
       "title": "ESLint valid-typeof: Enforce comparing typeof expressions against valid strings",
-      "group": "ESLint"
+      "group": "ESLint",
+      "tags": ["comparisons"]
     },
     {
       "id": "eslint-vars-on-top",
       "document": "rules/eslint-vars-on-top.rerail",
       "title": "ESLint vars-on-top: Require `var` declarations be placed at the top of their containing scope",
       "group": "ESLint",
+      "tags": ["scope"],
       "on": false
     },
     {
@@ -863,25 +981,29 @@
       "document": "rules/eslint-yoda.rerail",
       "title": "ESLint yoda: Require or disallow \"Yoda\" conditions",
       "group": "ESLint",
+      "tags": ["comparisons", "formatting"],
       "on": false
     },
     {
       "id": "unicorn-filename-case",
       "document": "rules/unicorn-filename-case.rerail",
       "title": "eslint-plugin-unicorn filename-case: Enforce a case style for filenames and directory names.",
-      "group": "eslint-plugin-unicorn"
+      "group": "eslint-plugin-unicorn",
+      "tags": ["naming"]
     },
     {
       "id": "unicorn-no-null",
       "document": "rules/unicorn-no-null.rerail",
       "title": "eslint-plugin-unicorn no-null: Disallow the use of the `null` literal.",
-      "group": "eslint-plugin-unicorn"
+      "group": "eslint-plugin-unicorn",
+      "tags": ["null-handling"]
     },
     {
       "id": "unicorn-prefer-node-protocol",
       "document": "rules/unicorn-prefer-node-protocol.rerail",
       "title": "eslint-plugin-unicorn prefer-node-protocol: Prefer using the `node:` protocol when importing Node.js builtin modules.",
-      "group": "eslint-plugin-unicorn"
+      "group": "eslint-plugin-unicorn",
+      "tags": ["imports"]
     }
   ]
 }
