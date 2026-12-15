@@ -88,12 +88,13 @@ describe("a session's .rerail runs of one checkout", () => {
     const runs = checkoutRuns([crossRule], undefined, root);
     try {
       await runs.gather([{ path: "a.ts", language: "typescript", generatedText: "x\n" }], 1, "touched-files", "log", "repository");
-      // A first failure runs again at once; a second waits for the turn's end.
-      await vi.waitFor(() => expect(check).toHaveBeenCalledTimes(2));
-      // The second failure settles within the same turn of the event loop.
+      // A first failure runs again at once, a second waits for the turn's end: each run settles within one turn of the
+      // event loop, as the session's answers are resolved promises.
       await new Promise(resolve => setImmediate(resolve));
+      expect(check).toHaveBeenCalledTimes(2);
       runs.turnEnded();
-      await vi.waitFor(() => expect(check).toHaveBeenCalledTimes(3));
+      await new Promise(resolve => setImmediate(resolve));
+      expect(check).toHaveBeenCalledTimes(3);
     } finally {
       await runs.close();
     }
