@@ -363,6 +363,8 @@ async function existingRepositoryCheckouts(db: RerailDatabase, repositoryKey: Re
   for (const row of rows) {
     if (!(await directoryExists(row.checkoutPath))) continue;
     const location = await repositoryIdentityLocationAsync(row.checkoutPath);
+    // An unanswered lookup would offer a linked checkout as both main and clean.
+    if (location.unanswered !== undefined) continue;
     const [branch, dirty, inProgressGitOp] = await Promise.all([
       checkoutBranch(row.checkoutPath, location.git),
       checkoutDirty(row.checkoutPath, location.git),

@@ -848,12 +848,18 @@ export async function checkoutOnDisk(target: Target): Promise<string> {
 
 /**
  * The first of `present` recorded as a main/primary checkout (including bare-clone primaries), else the first Git
- * reads as a main checkout, asking about one at a time.
+ * reads as a main checkout. Fall back to recency only when Git ruled out every candidate.
  */
 async function mainCheckout<C extends { readonly checkoutPath: string; readonly main?: boolean }>(present: readonly C[]): Promise<C | undefined> {
   const recordedMain = present.find(checkout => checkout.main === true);
   if (recordedMain !== undefined) return recordedMain;
-  for (const checkout of present) if ((await repositoryIdentityLocationAsync(checkout.checkoutPath)).main) return checkout;
+  let unanswered: Error | undefined;
+  for (const checkout of present) {
+    const location = await repositoryIdentityLocationAsync(checkout.checkoutPath);
+    if (location.unanswered !== undefined) unanswered = location.unanswered;
+    else if (location.main) return checkout;
+  }
+  if (unanswered !== undefined) throw new ApiError(503, "git-could-not-answer", unanswered.message);
   return undefined;
 }
 
