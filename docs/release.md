@@ -124,6 +124,8 @@ and the commit subject. Reviewer runs the model under its tool guard and owns th
   entry for it to the new release's section, even when no release has one: a fix that shipped in the same release as
   the change that brought its bug has none on purpose, since no release had the bug. The full pass checks that every
   pull request in no release yet has an entry; `commits.md`, in the run's context, names the first release of each.
+  Only a plain `v<version>` tag is a release here: a `beta` or `next` preview tagged by hand has no section, so what
+  only a preview has is in no release yet.
 - **Checks cut short.** When a run leaves a merged pull request not fully checked (its agent ran out of turns, or a
   check is missing), it still pushes and keeps its edits, but the status comment keeps the commit the last run
   checked through. The next run checks those pull requests again, less any that a stable release promoted since has

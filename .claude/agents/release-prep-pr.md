@@ -40,7 +40,11 @@ settle, item `stale <n>: not reached`.
    `NOT_SHIPPED`, plus `docs/rule-syntax/lib/`) or change what a published pack publishes (`.changeset/README.md`; a
    pack with `"private": true` takes none)? Then it needs one entry; a change to neither needs none, and neither does
    repository-internal maintenance. Find its bullet among the entries since stable. For the entry it has or needs:
-   - True for someone upgrading from `stable`: did the old behaviour ship in `v<stable>` (the stable tree)?
+   - True for someone upgrading from `stable`: did the old behaviour ship in `v<stable>` (the stable tree)? Every
+     comparison the entry makes, whatever its type ("no longer", "now", "instead", "faster"), is with `v<stable>`:
+     read that behaviour in the stable tree and cite its file and line in `evidence`. The PR's own before and after,
+     and the lines its diff removes, show `main` when it merged, not `v<stable>`. With no such line, cut the
+     comparison and keep what the upgrader gets, or report `needs-you`.
    - A fix for something no release had: find the commit that brought the bug: Grep `context/diffs/` for the lines the
      fix changed or removed, as added lines. When a commit since stable added them, `commits.md` names the first release
      that has it: "In no release yet" means no release had it, so remove the bullet; a release candidate above `stable`

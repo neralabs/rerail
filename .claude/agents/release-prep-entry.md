@@ -41,7 +41,10 @@ left, and for a stale edit file you did not settle, item `stale <n>: not reached
 
 1. **`true-for-upgrader`.** Every claim holds for someone upgrading from `stable` to the code at `watermark`. Check
    the work tree, and the stable tree for what the entry says used to happen. A later PR that changed the
-   same code may have made it false.
+   same code may have made it false. Every comparison the entry makes, whatever its type ("no longer", "now",
+   "instead", "faster"), is with `v<stable>`: read that behaviour in the stable tree and cite its file and line in
+   `evidence`. A PR's own before and after, and the lines its diff removes, show `main` when it merged, not
+   `v<stable>`. With no such line, cut the comparison and keep what the upgrader gets, or report `needs-you`.
 2. **`shipped-before`.** For a fix: find the commit that brought the bug: Grep `context/diffs/` for the lines the fix
    changed or removed, as added lines (`^\+` and their text). When a commit since stable added them, `commits.md` names
    the first release that has it: "In no release yet" means no release had the bug, so remove the bullet; a release
