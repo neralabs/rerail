@@ -1,6 +1,6 @@
 # 0651. GPU kernels ship as npm packages, one per backend family and platform
 
-Status: proposed (2026-11-23). The user asked: "For the GPU packaging, we will need a separate npm package to be built
+Status: built (2026-12-14, issue 1674, as §8 says); proposed 2026-11-23. The user asked: "For the GPU packaging, we will need a separate npm package to be built
 for each of the GPU backends, and possibly per family, so that we can ship everything needed there without busting
 npm's limits. Please take a look at how we can separate this work."
 
@@ -109,3 +109,23 @@ directory in the Rerail home and sets the variable before it loads the addon (`s
   rules still do. Opening without one would run the fixed kernels on the GPU and the generated ones on the CPU.
 - **Windows AMD.** The HIP SDK has no GitHub runner image. The Windows AMD packages need the SDK installed in the job
   (a silent install of the HIP SDK), which is not yet tried.
+
+## 8. Built
+
+Built 2026-12-14 (issue 1674), as §2 to §5 say, except:
+
+- **No Windows AMD packages.** `PACKAGES` has none until §7's HIP SDK install is tried, so AMD on Windows still
+  compiles its kernels at first use. The table has 11 packages; the matrix of the package workflow's kernels job has
+  an entry per row, and a test in `native/crates/ukl` fails when the two differ.
+- **`kernelsPackage()`, not `health`,** names the package: a binding call of its own, as set-up only needs the name.
+- **The Node side names the directories by a binding call** (`setShippedKernels`) before any kernel is looked up,
+  not by setting `RERAIL_SHIPPED_KERNELS`: a worker thread's `process.env` does not reach the engine's environment.
+  `rerail-kernels/` beside the engine stays first, then the variable's directories, then the named ones.
+- **The kernels packages are published under core's channel and not promoted:** set-up installs one by exact
+  version.
+- **A GPU change** is seen when set-up runs: on `rerail setup` and each `rerail update`, not when the daemon starts.
+  A device that names no package (no GPU of a shipped target, or one that did not open) keeps the installed one:
+  a package for another GPU only misses, and removing it on a failed open would lose a working install.
+- **The install is checked before it is used:** npm installs into a staging prefix, and it replaces `<home>/kernels`
+  only once `npm audit signatures` passes, under a lock of its own in the Rerail home.
+- `RERAIL_GPU_KERNELS_PACKAGE=0` turns set-up's step off.
