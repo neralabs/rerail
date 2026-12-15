@@ -778,8 +778,10 @@ async function rewriteWhole(store: WholeStore, path: string): Promise<"scrubbed"
  */
 async function underHookLock<T>(store: WholeStore, path: string, work: () => Promise<T>): Promise<T> {
   if (store.folder !== "held") return await work();
-  const name = basename(path);
-  return await withPendingFileLock(join(dirname(path), `${name.slice(0, name.length - store.file.length)}.json`), work);
+  const digest = basename(path, store.file).toLowerCase();
+  // A copy shares the suffix, but no hook writes a file without a session digest.
+  if (!/^[0-9a-f]{64}$/.test(digest)) return await work();
+  return await withPendingFileLock(join(dirname(path), `${digest}.json`), work);
 }
 
 /** A real file at `path`, never a link to one. */
