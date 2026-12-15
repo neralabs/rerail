@@ -485,7 +485,9 @@ impl Observer {
             let facts = facts::Facts::open(p).map(Arc::new);
             let meta = facts.as_ref().map(|f| f.meta()).unwrap_or_default();
             let stored = meta.iter().filter(|(k, _)| k.starts_with("journal:")).filter_map(|(k, v)| Some((k.clone(), text_cursor(v)?))).collect();
-            Kept { records: HashMap::new(), meta, stored, writer: Writer::open(p), reader, facts, loaded: Vec::new(), deleted: false, asked: HashSet::new() }
+            let mut k = Kept { records: HashMap::new(), meta, stored, writer: Writer::open(p), reader, facts, loaded: Vec::new(), deleted: false, asked: HashSet::new() };
+            k.drop_text_key_cursors();
+            k
         });
         // Each process checks another slice of the trusted files, by the second it opened in: consecutive processes
         // take consecutive slices, as a stored counter's would, and no process writes to say which it took (a warm run
@@ -692,13 +694,15 @@ impl Observer {
         // What is under `at`: `at/…`, or `/…` under the root itself (not `//…`).
         let under = if at.ends_with('/') { at.to_string() } else { format!("{at}/") };
         let (from, to) = (under.clone(), format!("{under}\u{10ffff}"));
-        // The observer's own journal's rows for the part (decision 0400), each under its path's own key (`own_key`): a
-        // row under another spelling (`<root>//b.py`) sorts before it, and its older generation would be the one kept.
+        // The observer's own journal's rows for the part (decision 0400), a path's latest change whatever spelling
+        // logged it: an earlier key logged a caller's spelling (`<root>//b.py`), which sorts before the path's own
+        // key, and either may hold the later generation.
         if let Ok(mut st) = reader.prepare_cached("SELECT path, gen FROM observed_changes WHERE path = ?1 OR (path >= ?2 AND path < ?3)")
             && let Ok(rows) = st.query_map(params![at, from, to], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))
         {
-            for (path, generation) in rows.flatten().filter(|(p, _)| own_key(p)) {
-                self.changes.entry(PathBuf::from(path)).or_insert(generation as u64);
+            for (path, generation) in rows.flatten() {
+                let kept = self.changes.entry(PathBuf::from(path)).or_insert(0);
+                *kept = (*kept).max(generation as u64);
             }
         }
         if std::env::var_os("RERAIL_OBSERVE_TRACE").is_some() {
@@ -2123,11 +2127,36 @@ struct Kept {
 }
 
 impl Kept {
-    /// Writes `change` to the kept facts, behind the run in the writer's order: after the writes sent before it.
-    fn apply(&self, change: facts::Change, what: &'static str) {
+    /// Writes `change` to the kept facts, behind the run in the writer's order: after the writes sent before it. A
+    /// change that writes or drops a root's cursor marks the store's cursors as kept with `stored`'s keys
+    /// (`KEYS_BY_COMPONENT`), so the next process keeps them (`drop_text_key_cursors`).
+    fn apply(&self, mut change: facts::Change, what: &'static str) {
+        if change.meta_put.iter().map(|(k, _)| k).chain(&change.meta_delete).any(|k| k.starts_with("journal:")) {
+            change.meta_put.push((KEYS_BY_COMPONENT.to_owned(), rusqlite::types::Value::Integer(1)));
+        }
         if let Some(f) = self.facts.clone() {
             self.writer.send(move |_| f.apply(change, what));
         }
+    }
+
+    /// Drops, once, each journal cursor a store kept while its keys were a caller's spelling of a path (0.3.0): an
+    /// answer checked again under another spelling went to a row of its own, and the row under the path's own key,
+    /// the one read now (`own_key`), kept the older answer the root's cursor vouched for. With no cursor, each such
+    /// root is checked by its `stat`s once, as on a first run. A cursor of the observer's own journal stays: its root
+    /// compares every answer with its directory's listing each run (decision 0400).
+    fn drop_text_key_cursors(&mut self) {
+        if self.meta.contains_key(KEYS_BY_COMPONENT) {
+            return;
+        }
+        let old: Vec<String> = self.stored.iter().filter(|(_, c)| listing_cursor(c).is_none()).map(|(k, _)| k.clone()).collect();
+        if old.is_empty() {
+            return;
+        }
+        for key in &old {
+            self.meta.remove(key);
+            self.stored.remove(key);
+        }
+        self.apply(facts::Change { meta_delete: old, ..Default::default() }, "kept facts");
     }
 }
 
@@ -2156,6 +2185,9 @@ const LIST_KEEP: u64 = 1 << 16;
 /// The observer's own journal's last generation and the oldest it answers from, in its settings (`facts`).
 const LISTING_GEN: &str = "listing:generation";
 const LISTING_FLOOR: &str = "listing:floor";
+/// Set with the first cursor written or dropped since keys became `stored`'s: the store's cursors are not 0.3.0's
+/// (`Kept::drop_text_key_cursors`).
+const KEYS_BY_COMPONENT: &str = "keys:by-component";
 
 /// A cursor of the observer's own journal: `L` and its generation.
 fn listing_cursor(text: &str) -> Option<u64> {
@@ -4311,6 +4343,45 @@ mod tests {
         }
     }
 
+    /// A store whose keys were a caller's spelling of a path (0.3.0) can hold, under a root the journal vouches for,
+    /// the path's answer from before an edit under its own key and the edit's under another spelling. The journal's
+    /// cursor is dropped as the store is first opened, so the root is checked by its `stat`s and the edit is read; a
+    /// cursor of the observer's own journal stays (decision 0400).
+    #[test]
+    fn a_journal_cursor_kept_with_a_spellings_key_is_dropped() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("r");
+        std::fs::create_dir(&root).unwrap();
+        let file = root.join("b.py");
+        std::fs::write(&file, "old").unwrap();
+        let store = dir.path().join("p0.files");
+        let mut first = Observer::open(Some(&store));
+        first.digest(&file).unwrap();
+        first.flush();
+        first.written();
+        drop(first);
+        // The run after the edit, as 0.3.0 kept it: its answer under `<root>//b.py` and the cursor it took; beside
+        // them, a cursor of a root its listings checked.
+        std::fs::write(&file, "edited").unwrap();
+        let volume = *b"rerail-watchman\0";
+        let (journal, listed) = (cursor_key(&root, volume), cursor_key(&dir.path().join("listed"), [0; 16]));
+        let edited = (format!("{}//b.py", stored(&root)), Kind::File.code(), kind_and_stat(&file).unwrap().1, Sha256::digest(b"edited").to_vec(), None, now_ns());
+        let meta_put = vec![(journal.clone(), rusqlite::types::Value::Text("c:1:2".into())), (listed.clone(), rusqlite::types::Value::Text("L1".into()))];
+        let f = facts::Facts::open(&store).expect("the observer's facts");
+        f.apply(facts::Change { answers: facts::Edit { put: vec![edited], ..Default::default() }, meta_put, ..Default::default() }, "kept facts");
+        f.written();
+        drop(f);
+
+        let mut next = journal_observer(&store);
+        next.preload(&root);
+        let meta = &next.db.as_ref().unwrap().meta;
+        assert_eq!(meta.get(&listed).and_then(text_cursor).as_deref(), Some("L1"));
+        // The journal vouches for the root from the cursor kept for it (`watch`); with none, it is checked by stats.
+        let cursor = meta.get(&journal).and_then(text_cursor);
+        next.roots.push(Root { path: root.clone(), real: root.clone(), asked: 0, trusted: cursor.is_some(), cursor, pending: None, checked: Default::default(), resolved: Default::default(), listed: false });
+        assert_eq!(next.digest(&file), Some(Sha256::digest(b"edited").into()));
+    }
+
     /// A row an earlier key kept under another spelling of a path (`<root>//b.py`, as the text key wrote a caller's
     /// spelling) is not read: the path's own key never replaces or deletes it, so its answer may be older than the file.
     #[test]
@@ -4334,9 +4405,10 @@ mod tests {
         assert_eq!(o.canonical(&file), dunce::canonicalize(&file).ok());
     }
 
-    /// A change the observer's own journal logged under another spelling of a path (`<root>//b.py`, as the text key
-    /// logged a caller's spelling) does not hide a later one under the path's own key: the older row sorts first, and
-    /// a run record taken between the two was told nothing changed.
+    /// A path's changes the observer's own journal logged under two spellings (`<root>//b.py`, as the text key logged
+    /// a caller's spelling, and the path's own key): the later is read, whichever spelling holds it. The other
+    /// spelling's row sorts first, and with the older one read a run record taken between the two was told nothing
+    /// changed.
     #[cfg(any(unix, windows))]
     #[test]
     fn a_change_logged_under_another_spelling_does_not_hide_a_later_one() {
@@ -4346,12 +4418,14 @@ mod tests {
         let store = dir.path().join("p0.files");
         let db = Connection::open(&store).unwrap();
         db.execute_batch(SCHEMA).unwrap();
-        for (key, generation) in [(format!("{}//b.py", stored(&root)), 1), (stored(&root.join("b.py")), 2)] {
+        let other = |name: &str| format!("{}//{name}", stored(&root));
+        for (key, generation) in [(other("b.py"), 1), (stored(&root.join("b.py")), 2), (other("c.py"), 2), (stored(&root.join("c.py")), 1)] {
             db.execute("INSERT INTO observed_changes VALUES (?1, ?2)", params![key, generation]).unwrap();
         }
         drop(db);
         let mut o = Observer::open(Some(&store));
         o.begin();
-        assert_eq!(o.changed_since("test-record", std::slice::from_ref(&root), &["L1".into()]), Some(vec![root.join("b.py")]));
+        let told = o.changed_since("test-record", std::slice::from_ref(&root), &["L1".into()]).map(|mut v| { v.sort(); v });
+        assert_eq!(told, Some(named(&[&root.join("b.py"), &root.join("c.py")])));
     }
 }
