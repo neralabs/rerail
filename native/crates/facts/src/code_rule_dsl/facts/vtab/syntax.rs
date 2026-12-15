@@ -2979,7 +2979,7 @@ impl Projected {
     /// its tape position (a guest is asked at its host node so, `TapePlace::at`). Any other value as it is.
     pub fn located_of(&self, id: i64) -> i64 {
         match self.cells() {
-            Some(b) if (0..1 << 32).contains(&id) && id >= i64::from(b) => rerail_blocks::node_id::NodeId::new((id - i64::from(b)) as u32).located(rerail_blocks::located::DocKey(self.key())).0,
+            Some(b) if rerail_blocks::located::is_based_cell(id) && id >= i64::from(b) => rerail_blocks::node_id::NodeId::new((id - i64::from(b)) as u32).located(rerail_blocks::located::DocKey(self.key())).0,
             _ => id,
         }
     }
