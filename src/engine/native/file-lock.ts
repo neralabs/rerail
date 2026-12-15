@@ -18,10 +18,10 @@
  * Rerail versions update the home at the same moment.
  */
 import { randomUUID } from "node:crypto";
-import { mkdirSync, readFileSync, rmdirSync, rmSync, unlinkSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, rmdirSync, rmSync, unlinkSync } from "node:fs";
 import { mkdir, readdir, readFile, rm, rmdir, unlink } from "node:fs/promises";
 import { join } from "node:path";
-import { heldOnWindows, removeWithRetry, renameWithRetry, replaceFile, replaceFileSync } from "../file-replace.js";
+import { heldOnWindows, removeWithRetry, renameWithRetry, renameWithRetrySync, replaceFile, replaceFileSync } from "../file-replace.js";
 import { processState } from "../process-liveness.js";
 import { keepFolderPrivate, type PrivateMachine } from "../storage/private-files.js";
 import { loadNativeBinding, type NativeBinding } from "./native.js";
@@ -131,20 +131,9 @@ export function withHomeLockSync<T>(home: string, request: LockRequest, action: 
     }
   } else {
     const folder = join(locks, `${request.name}-without-engine`);
-    for (;;) {
-      try {
-        mkdirSync(folder, { mode: 0o700 });
-        release = () => {
-          try { rmdirSync(folder); } catch { /* already gone */ }
-        };
-        break;
-      } catch (error) {
-        const code = (error as NodeJS.ErrnoException).code;
-        if (code !== "EEXIST") throw error;
-        if (Date.now() >= deadline) throw request.busy(undefined);
-        sleepSync(15);
-      }
-    }
+    const taken = takeFolderLockSync(folder, deadline);
+    if (taken.kind === "busy") throw request.busy(taken.holder);
+    release = taken.release;
   }
 
   heldSyncLocks.add(key);
@@ -366,6 +355,82 @@ async function clear(folder: string, found: Exclude<FolderOwner, { kind: "held" 
     const code = (error as NodeJS.ErrnoException).code;
     if (code === "ENOENT" || code === "ENOTEMPTY" || code === "EEXIST") return true;
     // On Windows, another process is deleting it or has it open: wait.
+    if (heldOnWindows(error)) return false;
+    throw error;
+  }
+}
+
+/** Synchronous counterpart to {@link takeFolderLock} for {@link withHomeLockSync} when the native engine is unavailable. */
+function takeFolderLockSync(
+  folder: string,
+  deadline: number,
+): { readonly kind: "held"; readonly release: () => void } | { readonly kind: "busy"; readonly holder: LockHolder | undefined } {
+  const token = randomUUID();
+  const owner = `owner-${token}.json`;
+  const staged = `${folder}.${token}.tmp`;
+  mkdirSync(staged, { mode: 0o700 });
+  try {
+    replaceFileSync(join(staged, owner), holderText(), { mode: 0o600 });
+    for (;;) {
+      if (moveInSync(staged, folder)) {
+        return { kind: "held", release: () => { letGo(folder, owner); } };
+      }
+      const found = folderOwnerSync(folder);
+      if (found.kind !== "held" && clearSync(folder, found)) continue;
+      if (Date.now() >= deadline) {
+        return { kind: "busy", holder: found.kind === "empty" ? undefined : found.holder };
+      }
+      sleepSync(15);
+    }
+  } finally {
+    try {
+      rmSync(staged, { recursive: true, force: true });
+    } catch {
+      // Already moved into place or removed.
+    }
+  }
+}
+
+function moveInSync(staged: string, folder: string): boolean {
+  try {
+    renameWithRetrySync(staged, folder);
+    return true;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOTEMPTY" || code === "EEXIST" || heldOnWindows(error)) return false;
+    throw error;
+  }
+}
+
+function folderOwnerSync(folder: string): FolderOwner {
+  let entries: string[];
+  try {
+    entries = readdirSync(folder);
+  } catch {
+    return { kind: "empty" };
+  }
+  const [file] = entries;
+  if (file === undefined) return { kind: "empty" };
+  if (entries.length > 1 || !OWNER_FILE.test(file)) return { kind: "held", holder: undefined };
+  let text = "";
+  try {
+    text = readFileSync(join(folder, file), "utf8");
+  } catch {
+    text = "";
+  }
+  const holder = parseHolder(text);
+  if (holder === undefined || processState(holder.pid) !== "gone") return { kind: "held", holder };
+  return { kind: "dead", file, holder };
+}
+
+function clearSync(folder: string, found: Exclude<FolderOwner, { kind: "held" }>): boolean {
+  try {
+    if (found.kind === "dead") unlinkSync(join(folder, found.file));
+    rmdirSync(folder);
+    return true;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ENOTEMPTY" || code === "EEXIST") return true;
     if (heldOnWindows(error)) return false;
     throw error;
   }

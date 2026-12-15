@@ -713,10 +713,42 @@ export interface WritePersonalRuleOptions {
   readonly mtimeMs?: number;
   /** When `true`, do not touch `config.json` (used by batch migration that writes `config.json` before rule files). */
   readonly skipConfigUpdate?: boolean;
+  /** @internal Test hook invoked after `config.json` commits and before writing rule files. */
+  readonly beforeFileWrite?: () => void;
+}
+
+/**
+ * Returns the relative helper paths currently included by `ruleId` in `$RERAIL_HOME/rules/` that are NOT included by any
+ * other personal rule (excluding `replacingRuleIds`), so re-saving `ruleId` may update its own helper files in place.
+ */
+export function editablePersonalHelpers(
+  home: string,
+  ruleId: string,
+  replacingRuleIds?: ReadonlySet<string>,
+): ReadonlySet<string> {
+  const catalog = loadPersonalCatalog(home);
+  const existing = catalog.rules.get(ruleId);
+  if (existing === undefined || existing.document.kind !== "rerail") return new Set();
+  const otherHelpers = new Set<string>();
+  for (const entry of catalog.rules.values()) {
+    if (entry.ruleId === ruleId || replacingRuleIds?.has(entry.ruleId) === true || entry.document.kind !== "rerail") continue;
+    for (const relPath of Object.keys(storedRerailRuleOf(entry.document.rule).files)) {
+      otherHelpers.add(relPath);
+    }
+  }
+  const editable = new Set<string>();
+  for (const relPath of Object.keys(storedRerailRuleOf(existing.document.rule).files)) {
+    if (!otherHelpers.has(relPath)) editable.add(relPath);
+  }
+  return editable;
 }
 
 /** Detects whether writing `files` into `rulesDir` would overwrite a helper file with different bytes or follow a symlink. */
-export function helperConflict(rulesDir: string, files: Readonly<Record<string, string>>): string | undefined {
+export function helperConflict(
+  rulesDir: string,
+  files: Readonly<Record<string, string>>,
+  options: { readonly allowOverwrite?: ReadonlySet<string> } = {},
+): string | undefined {
   for (const [relPath, content] of Object.entries(files)) {
     const target = join(rulesDir, ...relPath.split("/"));
     const rel = relative(rulesDir, target);
@@ -727,6 +759,7 @@ export function helperConflict(rulesDir: string, files: Readonly<Record<string, 
     if (info === undefined) continue;
     if (info.isSymbolicLink()) return `helper path ${relPath} is a symbolic link`;
     if (!info.isFile()) return `helper path ${relPath} is not a regular file`;
+    if (options.allowOverwrite?.has(relPath) === true) continue;
     const existing = readFileSync(target, "utf8");
     if (existing !== content) return `helper file ${relPath} already exists with different content`;
   }
@@ -764,7 +797,8 @@ export function writePersonalRuleFile(
 
     const storedRerail: StoredRerailRule | undefined = document.kind === "rerail" ? storedRerailRuleOf(document.rule) : undefined;
     if (storedRerail !== undefined) {
-      const conflict = helperConflict(directory, storedRerail.files);
+      const allowOverwrite = editablePersonalHelpers(resolvedHome, ruleId);
+      const conflict = helperConflict(directory, storedRerail.files, { allowOverwrite });
       if (conflict !== undefined) throw new Error(conflict);
     }
 
@@ -790,11 +824,23 @@ export function writePersonalRuleFile(
     }
 
     const helperPaths: string[] = [];
+    const createdHelperPaths: string[] = [];
+    const priorHelpers = new Map<string, string>();
+    let ruleFileWritten = false;
+    const ruleFileExistedBefore = existingStat !== undefined && existingStat.isFile();
+    const priorRuleBytes = ruleFileExistedBefore ? readFileSync(filePath, "utf8") : undefined;
     try {
+      options.beforeFileWrite?.();
       if (storedRerail !== undefined) {
         for (const [relPath, content] of Object.entries(storedRerail.files)) {
           const target = join(directory, ...relPath.split("/"));
           const helperDir = dirname(target);
+          const targetInfo = lstatOrMissing(target);
+          if (targetInfo === undefined) {
+            createdHelperPaths.push(target);
+          } else if (targetInfo.isFile() && !priorHelpers.has(target)) {
+            priorHelpers.set(target, readFileSync(target, "utf8"));
+          }
           const madeDir = mkdirSync(helperDir, { recursive: true, mode: 0o700 }) !== undefined;
           keepFolderPrivate(helperDir, { made: madeDir });
           replaceFileSync(target, content, { mode: 0o600 });
@@ -802,8 +848,10 @@ export function writePersonalRuleFile(
           helperPaths.push(target);
         }
         replaceFileSync(filePath, storedRerail.source, { mode: 0o600 });
+        ruleFileWritten = true;
       } else {
         replaceFileSync(filePath, `${JSON.stringify(document.rule, null, 2)}\n`, { mode: 0o600 });
+        ruleFileWritten = true;
       }
       keepPrivate(filePath);
       if (options.mtimeMs !== undefined && Number.isFinite(options.mtimeMs) && options.mtimeMs > 0) {
@@ -827,7 +875,39 @@ export function writePersonalRuleFile(
         }
       }
     } catch (error) {
-      if (configCommitted && existingName === undefined) {
+      const rollbackErrors: string[] = [];
+      if (ruleFileWritten) {
+        try {
+          if (ruleFileExistedBefore && priorRuleBytes !== undefined) {
+            replaceFileSync(filePath, priorRuleBytes, { mode: 0o600 });
+            keepPrivate(filePath);
+          } else {
+            unlinkSync(filePath);
+          }
+        } catch (rollbackError) {
+          if ((rollbackError as NodeJS.ErrnoException).code !== "ENOENT") {
+            rollbackErrors.push(`restore ${fileName}: ${rollbackError instanceof Error ? rollbackError.message : String(rollbackError)}`);
+          }
+        }
+      }
+      for (const createdHelper of createdHelperPaths) {
+        try {
+          unlinkSync(createdHelper);
+        } catch (rollbackError) {
+          if ((rollbackError as NodeJS.ErrnoException).code !== "ENOENT") {
+            rollbackErrors.push(`remove ${createdHelper}: ${rollbackError instanceof Error ? rollbackError.message : String(rollbackError)}`);
+          }
+        }
+      }
+      for (const [helperPath, bytes] of priorHelpers) {
+        try {
+          replaceFileSync(helperPath, bytes, { mode: 0o600 });
+          keepPrivate(helperPath);
+        } catch (rollbackError) {
+          rollbackErrors.push(`restore ${helperPath}: ${rollbackError instanceof Error ? rollbackError.message : String(rollbackError)}`);
+        }
+      }
+      if (configCommitted) {
         try {
           updatePersonalConfig(resolvedHome, current => {
             const restored = { ...current.rules };
@@ -835,9 +915,14 @@ export function writePersonalRuleFile(
             else delete restored[ruleId];
             return { ...current, rules: restored };
           });
-        } catch {
-          // Best-effort rollback of newly added config entry.
+        } catch (rollbackError) {
+          rollbackErrors.push(`restore config.json: ${rollbackError instanceof Error ? rollbackError.message : String(rollbackError)}`);
         }
+      }
+      clearPersonalCatalogCache(resolvedHome);
+      if (rollbackErrors.length > 0) {
+        const base = error instanceof Error ? error.message : String(error);
+        throw new Error(`${base} (rollback failed: ${rollbackErrors.join("; ")})`, { cause: error });
       }
       throw error;
     }

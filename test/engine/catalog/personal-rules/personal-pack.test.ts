@@ -252,7 +252,7 @@ describe("personal pack loader ($RERAIL_HOME/rules/ + config.json)", () => {
     }
   });
 
-  it("refuses to overwrite another personal .rerail rule's conflicting helper file", async () => {
+  it("allows re-saving a personal .rerail rule with changed helper content (B4) while refusing another rule's conflicting helper (F11)", async () => {
     const home = await tempHome();
     const helperDir = createdRulesDirectory(join(home, "rerail.sqlite"));
     const lib1 = '.decl named_call(c: node, name: symbol)\nnamed_call(c, name) :- kind(c, "call"), field(c, "function", f), text(f, name).\n';
@@ -277,8 +277,43 @@ describe("personal pack loader ($RERAIL_HOME/rules/ + config.json)", () => {
     };
 
     writePersonalRuleFile(home, makeRule("personal:first-rr", lib1), { repositories: ["*"] });
-    expect(() => writePersonalRuleFile(home, makeRule("personal:second-rr", lib2), { repositories: ["*"] }))
+    // B4: Re-saving the same rule id with updated helper content succeeds when no other rule shares that helper.
+    writePersonalRuleFile(home, makeRule("personal:first-rr", lib2), { repositories: ["*"] });
+    expect(readFileSync(join(personalRulesDirectory(home), "lib", "shared.rerail"), "utf8")).toBe(lib2);
+
+    // F11: A different personal rule trying to overwrite that helper with different bytes is still refused.
+    expect(() => writePersonalRuleFile(home, makeRule("personal:second-rr", lib1), { repositories: ["*"] }))
       .toThrow(/lib\/shared\.rerail.*different content/i);
-    expect(readFileSync(join(personalRulesDirectory(home), "lib", "shared.rerail"), "utf8")).toBe(lib1);
+    expect(readFileSync(join(personalRulesDirectory(home), "lib", "shared.rerail"), "utf8")).toBe(lib2);
+  });
+
+  it("rolls back config.json and preserves files when writing an existing personal rule fails (F14)", async () => {
+    const home = await tempHome();
+    const original = {
+      kind: "code" as const,
+      rule: { ...codeRule("personal:rollback-me", { mode: "steer" }), title: "Original" },
+    };
+    const written = writePersonalRuleFile(home, original, { repositories: ["remote:github.com/acme/repo-a"] });
+    const originalBytes = readFileSync(written.filePath, "utf8");
+
+    const updated = {
+      kind: "code" as const,
+      rule: { ...codeRule("personal:rollback-me", { mode: "log" }), title: "Updated" },
+    };
+    expect(() =>
+      writePersonalRuleFile(home, updated, {
+        repositories: ["remote:github.com/acme/repo-b"],
+        beforeFileWrite: () => {
+          throw new Error("simulated write failure");
+        },
+      }),
+    ).toThrow("simulated write failure");
+
+    const configAfter = readPersonalConfig(home);
+    expect(configAfter.ok).toBe(true);
+    if (configAfter.ok) {
+      expect(configAfter.config.rules["personal:rollback-me"]?.repositories).toEqual(["remote:github.com/acme/repo-a"]);
+    }
+    expect(readFileSync(written.filePath, "utf8")).toBe(originalBytes);
   });
 });

@@ -60,6 +60,7 @@ export {
   MAX_PERSONAL_CONFIG_BYTES,
   parsePersonalConfigText,
   PERSONAL_CONFIG_SCHEMA,
+  PersonalConfigBusyError,
   personalConfigPath,
   PersonalConfigError,
   personalConfigStampAsync,
@@ -83,6 +84,7 @@ export {
   clearPersonalCatalogCache,
   copyRerailRuleToPersonal,
   detachPersonalRuleInConfig,
+  editablePersonalHelpers,
   findPersonalRuleFileName,
   isPersonalRulesMigrated,
   loadPersonalCatalog,
@@ -224,7 +226,7 @@ export {
   nativeTrayFileName,
   resolveNativeBindingPath,
 } from "./native/native.js";
-export { LOCKS_DIR, withHomeLock } from "./native/file-lock.js";
+export { LOCKS_DIR, withHomeLock, withHomeLockSync } from "./native/file-lock.js";
 export { installedKernelsDirectories, installedKernelsPrefix } from "./native/gpu-kernels.js";
 export { mainContentStoreDirectory } from "./native/rerail-build.js";
 export {

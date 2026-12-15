@@ -36,6 +36,7 @@ import {
   type PersonalRuleConfig,
 } from "./personal-rules/personal-config.js";
 import {
+  editablePersonalHelpers,
   helperConflict,
   loadPersonalCatalog,
   personalHomeForDatabase,
@@ -396,6 +397,8 @@ export function importRulesDump(db: RerailDatabase, ruleCatalog: RuleCatalog, va
   const useFilesystemPersonal = home !== undefined;
   const runImport = (): RulesDumpImportReport => {
     const personalBefore = home === undefined ? undefined : loadPersonalCatalog(home);
+    const batchHelpers = new Map<string, string>();
+    const replacingIds = new Set(documents.map(({ document }) => document.rule.id));
     if (useFilesystemPersonal) {
       const configRead = readPersonalConfig(home);
       if (!configRead.ok) throw new PersonalConfigError(`${personalConfigPath(home)}: ${configRead.reason}`);
@@ -405,11 +408,12 @@ export function importRulesDump(db: RerailDatabase, ruleCatalog: RuleCatalog, va
         throw new Error(`Personal rules path ${rulesDir} is ${rulesInfo.isSymbolicLink() ? "a symbolic link" : "not a directory"}`);
       }
       // Validate helper files for all library `.rerail` documents up front so a conflict aborts before touching the DB.
-      const batchHelpers = new Map<string, string>();
+      // Rules already in personal rules may overwrite their own exclusive helper files (`editablePersonalHelpers`).
       for (const { document } of documents) {
         if (document.kind !== "rerail") continue;
         const stored = storedRerailRuleOf(document.rule);
-        const diskConflict = helperConflict(rulesDir, stored.files);
+        const allowOverwrite = editablePersonalHelpers(home, document.rule.id, replacingIds);
+        const diskConflict = helperConflict(rulesDir, stored.files, { allowOverwrite });
         if (diskConflict !== undefined) throw new Error(`${document.rule.id}: ${diskConflict}`);
         for (const [relPath, text] of Object.entries(stored.files)) {
           const prior = batchHelpers.get(relPath);
@@ -470,10 +474,24 @@ export function importRulesDump(db: RerailDatabase, ruleCatalog: RuleCatalog, va
             continue;
           }
           if (document.kind === "rerail") {
-            const conflict = helperConflict(personalRulesDirectory(home), storedRerailRuleOf(document.rule).files);
+            const stored = storedRerailRuleOf(document.rule);
+            const allowOverwrite = editablePersonalHelpers(home, id, replacingIds);
+            let conflict = helperConflict(personalRulesDirectory(home), stored.files, { allowOverwrite });
+            if (conflict === undefined) {
+              for (const [relPath, text] of Object.entries(stored.files)) {
+                const prior = batchHelpers.get(relPath);
+                if (prior !== undefined && prior !== text) {
+                  conflict = `included helper file ${relPath} conflicts with another rule in this dump`;
+                  break;
+                }
+              }
+            }
             if (conflict !== undefined) {
               refused.push({ repositoryKey, ruleId: id, reason: conflict });
               continue;
+            }
+            for (const [relPath, text] of Object.entries(stored.files)) {
+              batchHelpers.set(relPath, text);
             }
           }
           if (keptHash === undefined) importedIds.set(id, { hash: docHash, copied: false });

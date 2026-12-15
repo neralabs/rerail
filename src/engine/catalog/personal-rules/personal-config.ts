@@ -64,6 +64,11 @@ export class PersonalConfigError extends Error {
   override readonly name = "PersonalConfigError";
 }
 
+/** Raised when another Rerail process holds the `personal-config` lock past the wait budget. */
+export class PersonalConfigBusyError extends Error {
+  override readonly name = "PersonalConfigBusyError";
+}
+
 export type PersonalConfigRead =
   | { readonly ok: true; readonly present: boolean; readonly config: PersonalConfig; readonly path: string }
   | { readonly ok: false; readonly path: string; readonly reason: string };
@@ -420,14 +425,18 @@ export function writePersonalConfig(home: string, config: PersonalConfig): void 
 }
 
 /** Acquires the synchronous home lock around read-modify-write operations on `$RERAIL_HOME/config.json`. */
-export function withPersonalConfigLockSync<T>(home: string, action: () => T): T {
+export function withPersonalConfigLockSync<T>(
+  home: string,
+  action: () => T,
+  options: { readonly waitMs?: number } = {},
+): T {
   return withHomeLockSync(
     home,
     {
       name: "personal-config",
-      waitMs: 5_000,
+      waitMs: options.waitMs ?? 5_000,
       withoutEngine: "folder",
-      busy: () => new PersonalConfigError("another Rerail process is updating config.json"),
+      busy: () => new PersonalConfigBusyError("another Rerail process is updating config.json"),
     },
     action,
   );

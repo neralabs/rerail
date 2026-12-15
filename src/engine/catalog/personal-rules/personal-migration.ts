@@ -113,12 +113,46 @@ function writeMigrationState(home: string, state: PersonalMigrationState): void 
   keepPrivate(path);
 }
 
+const BACKUP_COMPLETE_FILE = "backup-complete.json";
+
+interface BackupCompleteMarker {
+  readonly dbMtimeMs: number;
+  readonly dbSize: number;
+  readonly completedAt: string;
+}
+
+function readBackupCompleteMarker(backupDir: string): BackupCompleteMarker | undefined {
+  const markerPath = join(backupDir, BACKUP_COMPLETE_FILE);
+  const info = lstatSync(markerPath, { throwIfNoEntry: false });
+  if (info === undefined || info.isSymbolicLink() || !info.isFile()) return undefined;
+  try {
+    const parsed = JSON.parse(readFileSync(markerPath, "utf8")) as Record<string, unknown>;
+    if (typeof parsed.dbMtimeMs !== "number" || typeof parsed.dbSize !== "number" || typeof parsed.completedAt !== "string") {
+      return undefined;
+    }
+    return { dbMtimeMs: parsed.dbMtimeMs, dbSize: parsed.dbSize, completedAt: parsed.completedAt };
+  } catch {
+    return undefined;
+  }
+}
+
+function sqliteTableExists(db: RerailDatabase, tableName: string): boolean {
+  const row = db.$client
+    .prepare("SELECT 1 AS present FROM sqlite_master WHERE type = 'table' AND name = ?")
+    .get(tableName) as { present?: number } | undefined;
+  return row?.present === 1;
+}
+
 function backupTimestamp(now: Date): string {
   return now.toISOString().replaceAll(":", "-").replaceAll(".", "-");
 }
 
-/** Returns an existing pre-migration backup directory containing `rerail.sqlite` if one was already created. */
-function findExistingMigrationBackup(home: string): string | undefined {
+/**
+ * Returns an existing completed pre-migration backup directory whose completion marker matches the current DB's
+ * `(mtimeMs, size)`. Incomplete backups (without `backup-complete.json`) or stale backups from an earlier DB state
+ * are ignored so a fresh backup is taken.
+ */
+function findExistingMigrationBackup(home: string, dbMtimeMs: number, dbSize: number): string | undefined {
   const backupsRoot = join(home, PERSONAL_BACKUPS_FOLDER);
   const info = lstatSync(backupsRoot, { throwIfNoEntry: false });
   if (info === undefined || info.isSymbolicLink() || !info.isDirectory()) return undefined;
@@ -133,20 +167,31 @@ function findExistingMigrationBackup(home: string): string | undefined {
     const dirInfo = lstatSync(candidate, { throwIfNoEntry: false });
     if (dirInfo === undefined || dirInfo.isSymbolicLink() || !dirInfo.isDirectory()) continue;
     const dbInfo = lstatSync(join(candidate, RERAIL_DATABASE_FILE), { throwIfNoEntry: false });
-    if (dbInfo?.isFile() === true) return candidate;
+    if (dbInfo?.isFile() !== true) continue;
+    const marker = readBackupCompleteMarker(candidate);
+    if (marker !== undefined && marker.dbMtimeMs === dbMtimeMs && marker.dbSize === dbSize) {
+      return candidate;
+    }
   }
   return undefined;
 }
 
-async function ensureMigrationBackup(home: string, db: RerailDatabase, now: Date): Promise<string> {
-  const existing = findExistingMigrationBackup(home);
+async function ensureMigrationBackup(home: string, db: RerailDatabase, dbPath: string, now: Date): Promise<string> {
+  const dbStat = lstatSync(dbPath);
+  const dbMtimeMs = Math.round(dbStat.mtimeMs);
+  const dbSize = dbStat.size;
+  const existing = findExistingMigrationBackup(home, dbMtimeMs, dbSize);
   if (existing !== undefined) return existing;
 
   const backupsRoot = join(home, PERSONAL_BACKUPS_FOLDER);
   const madeRoot = mkdirSync(backupsRoot, { recursive: true, mode: 0o700 }) !== undefined;
   keepFolderPrivate(backupsRoot, { made: madeRoot });
 
-  const backupDir = join(backupsRoot, `${BACKUP_PREFIX}${backupTimestamp(now)}`);
+  const baseName = `${BACKUP_PREFIX}${backupTimestamp(now)}`;
+  let backupDir = join(backupsRoot, baseName);
+  for (let suffix = 2; lstatSync(backupDir, { throwIfNoEntry: false }) !== undefined; suffix += 1) {
+    backupDir = join(backupsRoot, `${baseName}-${suffix}`);
+  }
   const madeDir = mkdirSync(backupDir, { recursive: true, mode: 0o700 }) !== undefined;
   keepFolderPrivate(backupDir, { made: madeDir });
 
@@ -161,10 +206,19 @@ async function ensureMigrationBackup(home: string, db: RerailDatabase, now: Date
     copyFileSync(configPath, backupConfigPath);
     keepPrivate(backupConfigPath);
   }
+  const marker: BackupCompleteMarker = {
+    dbMtimeMs,
+    dbSize,
+    completedAt: now.toISOString(),
+  };
+  const markerPath = join(backupDir, BACKUP_COMPLETE_FILE);
+  replaceFileSync(markerPath, `${JSON.stringify(marker, null, 2)}\n`, { mode: 0o600 });
+  keepPrivate(markerPath);
   return backupDir;
 }
 
 function attachmentsByRule(db: RerailDatabase): Map<string, Map<string, string[]>> {
+  if (!sqliteTableExists(db, "rule_attachments")) return new Map();
   const rows = db
     .select({
       sourceId: ruleAttachments.sourceId,
@@ -305,8 +359,13 @@ async function runMigrationLocked(
   let backupPath: string | undefined;
   let migratedCount = 0;
   const skipped: PersonalMigrationSkipped[] = [];
+  const addedConfigRuleIds = new Set<string>();
+  const writtenRuleIds = new Set<string>();
   try {
     db = openRerailDatabase(dbPath, { readonly: true });
+    if (!sqliteTableExists(db, "library_rules")) {
+      return { status: "nothing-to-migrate", migratedCount: 0, skipped: [] };
+    }
     const rows = storedLibraryRows(db);
     if (rows.length === 0) {
       // Fresh DB or no legacy library rules: record completion without creating an empty backups/ folder.
@@ -369,15 +428,18 @@ async function runMigrationLocked(
       });
     }
 
-    backupPath = await ensureMigrationBackup(home, db, now);
+    backupPath = await ensureMigrationBackup(home, db, dbPath, now);
 
     // Commit `config.json` entries under the config lock BEFORE creating any rule files so a partial failure
     // or concurrent read never sees a new repo-scoped or unattached rule file default to "*".
+    // For any rule whose file is not yet on disk, rebuild targeting from current SQLite attachments so attachments
+    // added after a failed migration attempt are never lost to stale config entries.
     if (planned.length > 0) {
       updatePersonalConfig(home, current => {
         const nextRules: Record<string, PersonalRuleConfig> = { ...current.rules };
         for (const item of planned) {
-          if (!Object.hasOwn(nextRules, item.ruleId)) {
+          if (!item.alreadyOnDisk || !Object.hasOwn(nextRules, item.ruleId)) {
+            if (!Object.hasOwn(nextRules, item.ruleId)) addedConfigRuleIds.add(item.ruleId);
             nextRules[item.ruleId] = item.configEntry;
           }
         }
@@ -389,6 +451,7 @@ async function runMigrationLocked(
       if (!item.alreadyOnDisk) {
         writeRule(home, item.rule.document, { skipConfigUpdate: true, mtimeMs: item.rule.updatedAt });
       }
+      writtenRuleIds.add(item.ruleId);
       migratedCount += 1;
     }
 
@@ -416,6 +479,18 @@ async function runMigrationLocked(
     clearPersonalCatalogCache(home);
     return { status: "migrated", migratedCount, backupPath, skipped };
   } catch (error) {
+    const unwrittenAdded = [...addedConfigRuleIds].filter(id => !writtenRuleIds.has(id));
+    if (unwrittenAdded.length > 0) {
+      try {
+        updatePersonalConfig(home, current => {
+          const nextRules = { ...current.rules };
+          for (const id of unwrittenAdded) delete nextRules[id];
+          return { ...current, rules: nextRules };
+        });
+      } catch {
+        // Best-effort cleanup of unwritten config entries; retry also rebuilds targeting for missing files.
+      }
+    }
     clearPersonalCatalogCache(home);
     return {
       status: "failed",

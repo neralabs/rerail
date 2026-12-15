@@ -41,6 +41,7 @@ import {
   writePersonalRuleFile,
 } from "../engine/catalog/personal-rules/personal-pack.js";
 import {
+  PersonalConfigBusyError,
   PersonalConfigError,
   personalConfigPath,
   personalTargetMatchesRepository,
@@ -970,6 +971,7 @@ function libraryWrite<T>(write: () => T): T {
     return write();
   } catch (error) {
     if (error instanceof ApiError) throw error;
+    if (error instanceof PersonalConfigBusyError) throw new ApiError(409, "personal-config-busy", error.message);
     if (error instanceof PersonalConfigError) throw new ApiError(409, "invalid-personal-config", error.message);
     if (error instanceof CodeRuleCompileError || error instanceof ZodError) throw new ApiError(400, "invalid-rule", error.message);
     if (error instanceof EngineUnavailableError) throw new ApiError(503, "kernel-unavailable", error.message);
@@ -1033,6 +1035,7 @@ export const repositoryOperations: readonly Operation[] = [
       try {
         updatePersonalConfig(home, current => ({ ...current, defaultLocation: input.defaultLocation }));
       } catch (error) {
+        if (error instanceof PersonalConfigBusyError) throw new ApiError(409, "personal-config-busy", error.message);
         if (error instanceof PersonalConfigError) throw new ApiError(409, "invalid-personal-config", error.message);
         throw error;
       }

@@ -15,9 +15,12 @@ import {
   CALLER_CWD_HEADER,
   getLibraryRule,
   loadRuleCatalog,
+  PersonalConfigBusyError,
   recordCheckout,
   setRuleSetting,
   setUpRepository,
+  withHomeLock,
+  withPersonalConfigLockSync,
   WORKTREE_PACK_ID,
   writeLibraryRule,
 } from "../../src/engine/index.js";
@@ -446,4 +449,27 @@ describe("migrating and cleaning library rules through the API", () => {
     const settingsAfter = stores.database().$client.prepare("SELECT * FROM rule_settings WHERE target_id = ?").all("local:atomic-attach");
     expect(settingsAfter).toEqual([]);
   });
+
+  it("maps a busy personal-config lock to 409 personal-config-busy instead of invalid-personal-config (F15)", async () => {
+    const api = createRerailApi(stores, operations, { version: "0.0.0-test" });
+    await withHomeLock(
+      root,
+      {
+        name: "personal-config",
+        waitMs: 0,
+        withoutEngine: "folder",
+        busy: () => new Error("busy"),
+      },
+      async () => {
+        expect(() => withPersonalConfigLockSync(root, () => "nope", { waitMs: 20 })).toThrow(PersonalConfigBusyError);
+        const res = await api.request("/api/user-config", {
+          method: "PUT",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ defaultLocation: "personal" }),
+        });
+        expect(res.status).toBe(409);
+        expect(await res.json()).toMatchObject({ error: "personal-config-busy" });
+      },
+    );
+  }, 15_000);
 });

@@ -246,10 +246,19 @@ describe("personal rules migration (SQLite library_rules → $RERAIL_HOME/rules/
       const aView = listRepositoryRules(db, withPersonalRules(bundle, home), checkoutA.repositoryKey);
       expect(aView.rules.some(rule => rule.document.rule.id === "local:first")).toBe(true);
 
+      // F16: A SQLite attachment added to the unwritten second rule before retry MUST be reflected after retry.
+      addAttachment(db, { repositoryKey: checkoutOther.repositoryKey, folder: "pkg", sourceKind: "library_rule", sourceId: "local:second" });
+
       const retried = await migratePersonalRulesIfNeeded(home);
       expect(retried.status).toBe("migrated");
       expect(existsSync(personalMigrationStatePath(home))).toBe(true);
       expect(existsSync(join(personalRulesDirectory(home), "second.json"))).toBe(true);
+      const cfgAfter = readPersonalConfig(home);
+      expect(cfgAfter.ok).toBe(true);
+      if (cfgAfter.ok) {
+        expect(cfgAfter.config.rules["local:second"]?.repositories).toEqual([checkoutA.repositoryKey, checkoutOther.repositoryKey].sort());
+        expect(cfgAfter.config.rules["local:second"]?.repositoryFolders?.[checkoutOther.repositoryKey]).toEqual(["pkg"]);
+      }
       return;
     }
 
@@ -382,5 +391,31 @@ describe("personal rules migration (SQLite library_rules → $RERAIL_HOME/rules/
     };
     expect(() => importRulesDump(targetDb, bundle, dumpWithSetting)).toThrow(/valid JSON/i);
     expect(targetDb.select().from(ruleSettings).all()).toEqual([]);
+  });
+
+  it("ignores incomplete backup folders lacking backup-complete.json (F17) and treats databases without library_rules table as nothing-to-migrate", async () => {
+    const home = await tempDir("rerail-mig-incomplete-backup-");
+    const db = openRerailDatabase(join(home, "rerail.sqlite"));
+    dbs.push(db);
+    upsertLibraryRule(db, testBundle(), { ...codeRule("local:fresh-backup", { mode: "steer" }), title: "Fresh backup" }, "code");
+
+    // Simulate a crashed earlier backup containing rerail.sqlite but no backup-complete.json marker.
+    const incompleteDir = join(home, PERSONAL_BACKUPS_FOLDER, "pre-personal-rules-migration-2026-01-01T00-00-00-000Z");
+    mkdirSync(incompleteDir, { recursive: true });
+    writeFileSync(join(incompleteDir, "rerail.sqlite"), "partial", "utf8");
+
+    const outcome = await migratePersonalRulesIfNeeded(home);
+    expect(outcome.status).toBe("migrated");
+    if (outcome.status === "migrated") {
+      expect(outcome.backupPath).not.toBe(incompleteDir);
+      expect(existsSync(join(outcome.backupPath, "backup-complete.json"))).toBe(true);
+    }
+
+    // An empty 0-byte rerail.sqlite lacking the library_rules table (as in CLI status tests) is a clean no-op.
+    const minimalHome = await tempDir("rerail-mig-no-table-");
+    writeFileSync(join(minimalHome, "rerail.sqlite"), "");
+    const noTable = await migratePersonalRulesIfNeeded(minimalHome);
+    expect(noTable).toEqual({ status: "nothing-to-migrate", migratedCount: 0, skipped: [] });
+    expect(existsSync(personalMigrationStatePath(minimalHome))).toBe(false);
   });
 });

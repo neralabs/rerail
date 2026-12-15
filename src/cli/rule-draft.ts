@@ -58,6 +58,7 @@ import { ruleFilesIn, WORKTREE_PACK_ID, WORKTREE_RULES_FOLDER, worktreeRuleCatal
 import { readJsonDocument } from "../engine/catalog/rule-documents.js";
 import { ruleFilenameSlug } from "../engine/catalog/migration/rule-migration.js";
 import {
+  PersonalConfigBusyError,
   PersonalConfigError,
   personalConfigPath,
   personalTargetMatchesRepository,
@@ -1497,7 +1498,7 @@ function addLibraryEdit(
         changedByAgent,
       });
     } catch (error) {
-      if (error instanceof PersonalConfigError) throw new RuleDraftError(error.message);
+      if (error instanceof PersonalConfigError || error instanceof PersonalConfigBusyError) throw new RuleDraftError(error.message);
       throw libraryWriteError(error, edit.id);
     }
     const setUp = checkoutStatus(database, checkout).setUp === false;

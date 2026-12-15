@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
+import { readFileSync } from "node:fs";
 import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -12,7 +13,8 @@ import { codeRuleSchema, type CodeRule } from "../../../src/engine/code-rule/cod
 import { loadPackRuleDocuments } from "../../../src/engine/catalog/rule-documents.js";
 import { RERAIL_SCHEMA_VERSION } from "../../../src/engine/storage/migrations.js";
 import { exportRulesDump, importRulesDump, type RulesDump } from "../../../src/engine/catalog/rule-bootstrap.js";
-import { loadPersonalCatalog } from "../../../src/engine/catalog/personal-rules/personal-pack.js";
+import { createdRulesDirectory, readCreatedRerailRule } from "../../../src/engine/catalog/rerail-rules/created-rerail-rule.js";
+import { loadPersonalCatalog, personalRulesDirectory, writePersonalRuleFile } from "../../../src/engine/catalog/personal-rules/personal-pack.js";
 import { writeLibraryRule } from "../../../src/engine/catalog/rule-library.js";
 import { testBundle } from "../../support/rule-configuration-builders.js";
 import { removeFolder } from "../../support/platform/remove-folder.js";
@@ -243,6 +245,78 @@ describe("rules dump", () => {
       expect(["acme:by-agent", "acme:by-person"].map(id => personal.rules.get(id)?.changedByAgent)).toEqual([true, false]);
     } finally {
       target.$client.close();
+    }
+  });
+
+  it("allows re-importing an existing personal .rerail rule with updated helper (B4) and refuses on-this-computer helper clashes before writing (F18)", async () => {
+    const dbPath = await temporaryDatabase();
+    const home = dirname(dbPath);
+    const db = openRerailDatabase(dbPath);
+    const lib1 = '.decl named_call(c: node, name: symbol)\nnamed_call(c, name) :- kind(c, "call"), field(c, "function", f), text(f, name).\n';
+    const lib2 = '.decl named_call(c: node, name: symbol)\nnamed_call(c, name) :- kind(c, "call"), field(c, "function", f), text(f, name), name != "ok".\n';
+    const makeSource = (id: string) => [
+      `.policy "${id}" revision 1`,
+      `.description "Rule ${id}"`,
+      ".language python",
+      ".mode steer",
+      '#include "lib/shared.rerail"',
+      '.violation P(at: node) code "P1" "No print."',
+      'P(c) :- named_call(c, "print").',
+      "",
+    ].join("\n");
+    try {
+      const readExisting = readCreatedRerailRule(createdRulesDirectory(db.$client.name), {
+        id: "local:existing-rr",
+        source: makeSource("local:existing-rr"),
+        files: { "lib/shared.rerail": lib1 },
+      });
+      if (!readExisting.ok) throw new Error(readExisting.reason);
+      writePersonalRuleFile(home, { kind: "rerail", rule: readExisting.rule }, { repositories: ["*"] });
+
+      // Dump updates local:existing-rr's helper to lib2 AND includes an on-this-computer repo rule with conflicting lib1.
+      const dump = {
+        version: 2,
+        exportedAt: new Date(0).toISOString(),
+        library: [{
+          kind: "code",
+          written: "rerail",
+          rule: { id: "local:existing-rr", source: makeSource("local:existing-rr"), files: { "lib/shared.rerail": lib2 } },
+          revision: 1,
+          copiedFromRuleId: null,
+          createdAt: 1,
+          updatedAt: 2,
+        }],
+        repositories: [{
+          repositoryKey: "remote:github.com/acme/no-checkout-here",
+          displayName: "no-checkout-here",
+          aliases: [],
+          configuredAt: 1,
+          attachments: [],
+          settings: [],
+          rules: [{
+            ruleId: "repo:clashing-helper",
+            fileName: "clashing-helper.rerail",
+            document: {
+              kind: "rerail",
+              stored: { id: "repo:clashing-helper", source: makeSource("repo:clashing-helper"), files: { "lib/shared.rerail": lib1 } },
+            },
+          }],
+        }],
+      };
+
+      const report = importRulesDump(db, testBundle(), dump);
+      expect(report.library).toBe(1);
+      expect(report.repositoryRules.onThisComputer).toEqual([]);
+      expect(report.repositoryRules.refused).toEqual([
+        expect.objectContaining({
+          ruleId: "repo:clashing-helper",
+          reason: expect.stringContaining("lib/shared.rerail"),
+        }),
+      ]);
+      expect(loadPersonalCatalog(home).rules.has("local:existing-rr")).toBe(true);
+      expect(readFileSync(join(personalRulesDirectory(home), "lib", "shared.rerail"), "utf8")).toBe(lib2);
+    } finally {
+      db.$client.close();
     }
   });
 });

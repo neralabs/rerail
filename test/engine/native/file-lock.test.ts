@@ -5,7 +5,7 @@ import { mkdir, mkdtemp, realpath, rm, unlink, writeFile } from "node:fs/promise
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { LOCKS_DIR, withHomeLock, type LockHolder, type LockRequest } from "../../../src/engine/native/file-lock.js";
+import { LOCKS_DIR, withHomeLock, withHomeLockSync, type LockHolder, type LockRequest } from "../../../src/engine/native/file-lock.js";
 import { loadNativeBinding, type NativeBinding } from "../../../src/engine/native/native.js";
 import { processState } from "../../../src/engine/process-liveness.js";
 import { onlyFileIn, refuseFileOperation, watchPublication } from "../../support/platform/durable-writes.js";
@@ -329,5 +329,16 @@ describe("the folder lock, without the engine", () => {
     expect(readdirSync(folderOf(home))).toEqual([expect.stringMatching(/^owner-[0-9a-f-]+\.json$/u)]);
     othersLetGo.resolve();
     await others;
+  });
+
+  it("recovers a dead holder's folder lock in synchronous withHomeLockSync and refuses a live holder (F13)", async () => {
+    const home = await temporaryHome();
+    const deadOwner = await folderHeldBy(home, DEAD_PID);
+    expect(withHomeLockSync(home, withoutEngine, () => existsSync(deadOwner))).toBe(false);
+    expect(readdirSync(join(home, LOCKS_DIR))).toEqual([]);
+
+    const liveOwner = await folderHeldBy(home, process.pid);
+    expect(() => withHomeLockSync(home, withoutEngine, () => "ran")).toThrow(Busy);
+    expect(existsSync(liveOwner)).toBe(true);
   });
 });
