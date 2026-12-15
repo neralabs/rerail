@@ -16,7 +16,7 @@ it("syncs the held steers before each rename", async ({ onTestFinished }) => {
   const root = await realpath(await mkdtemp(join(tmpdir(), "rerail-held-steers-")));
   onTestFinished(() => removeFolder(root));
   const record = join(root, "held-steers.json");
-  const steer = { sessionId: "s1", mechanism: "additionalContext", content: "Use the logger." };
+  const steer = { sessionId: "s1", requested: "steer", ruleIds: ["logger"], mechanism: "additionalContext", content: "Use the logger." };
   const first = watchPublication(root, record);
   await records.writeRecord(records.HELD_STEERS, record, [steer]);
   const second = watchPublication(root, record);

@@ -254,9 +254,8 @@ id: the `file-replace` and `file-link` rows of `npm run check:owned-builtins` fa
 a file system that honors the sync, a surviving name points at the whole file. `placeFileSync` also tries to sync a
 file another writer made. If that sync fails, it still puts the file in place.
 
-Session records skip the sync while a coding agent waits for its hook. `writeLedgerFile` uses a separate entry in
-`file-replace/async.ts`. Only `ledger-paths.ts` and `file-replace.ts` may load that module (`unsynced-replace`). The
-async replacement exported by `file-replace.ts` always syncs, whatever options a caller passes.
+`writeLedgerFile` skips the sync only for an empty session marker, where the name alone carries the record.
+`file-replace/async.ts` owns this exception. The async replacement exported by `file-replace.ts` always syncs.
 
 `renameWithRetry` and `renameWithRetrySync` move a file or
 folder the caller did not just write, and the `file-place` row fails on them outside the files its `LEFT_OUT` table
