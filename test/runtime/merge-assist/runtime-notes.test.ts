@@ -227,8 +227,8 @@ describe("Merge Assist in a session", { timeout: 60_000 }, () => {
       // The scan's note waits for the session's next boundary, and the session sends nothing.
       await queued.promise;
       expect(await runtime.closeIdleSession(sessionId)).toMatchObject({ kind: "suspended" });
-      // The prompt opens it again and is answered while its code rules open again: the note goes out at the first
-      // boundary after they have opened, the prompt's own when they open first.
+      // The prompt opens it again and may be answered before its code rules have opened again: the note goes out once,
+      // in that answer or the next prompt's.
       const next = await runtime.ingest({ kind: "user-prompt", eventId: "next", sessionId, session, text: "Go on." });
       await runtime.codeRulesOpened(sessionId);
       const after = await runtime.ingest({ kind: "user-prompt", eventId: "after", sessionId, text: "Thanks." });
