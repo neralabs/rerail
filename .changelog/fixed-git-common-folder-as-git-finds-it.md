@@ -1,0 +1,1 @@
+When a `.git` links to a linked worktree's Git folder, or a `gitdir:` or `commondir` path goes through a link before `..`, Rerail now finds the repository as Git does: a linked worktree nested in a checkout is left out of its walk, a removed worktree is forgotten, and a stash applied there matches the right entry.

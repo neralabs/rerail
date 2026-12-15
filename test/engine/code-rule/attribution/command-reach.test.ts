@@ -4,8 +4,9 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { commandReach, reaches, stashesApplied } from "../../../../src/engine/code-rule/attribution/command-reach.js";
-import { loopInPlace } from "../../../support/platform/links.js";
+import { linkFolder, loopInPlace } from "../../../support/platform/links.js";
 import { removeFolder } from "../../../support/platform/remove-folder.js";
+import { ProgramFailed, runProgram } from "../../../support/processes/run-program.js";
 
 // A call's folders are absolute in the platform's form: on Windows they have a drive.
 const MAIN = resolve("/", "repo", "main");
@@ -129,6 +130,35 @@ describe("a command's reach", () => {
       ]);
       expect(stashesApplied("git stash pop && git -C ../linked stash pop", "posix", main)).toEqual([
         { ref: "stash@{0}", folder: main }, { ref: "stash@{1}", folder: join(root, "linked") },
+      ]);
+    } finally {
+      await removeFolder(root);
+    }
+  });
+
+  it("follows one stash list into a checkout whose .git links to a linked worktree's Git folder exactly when Git does", async () => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), "rerail-reach-link-")));
+    try {
+      const main = join(root, "main");
+      await mkdir(main);
+      const git = (cwd: string, ...args: string[]) => runProgram("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd });
+      git(main, "init", "-q");
+      git(main, "commit", "-q", "--allow-empty", "-m", "first");
+      git(main, "worktree", "add", "-q", "--detach", join(root, "target"));
+      await mkdir(join(root, "linked"));
+      linkFolder(join(main, ".git", "worktrees", "target"), join(root, "linked", ".git"));
+      // Git for Windows takes `..` off the junction's path first, and finds no repository there.
+      const common = async (cwd: string) => {
+        try {
+          return await realpath(git(cwd, "rev-parse", "--path-format=absolute", "--git-common-dir").trim());
+        } catch (error) {
+          if (error instanceof ProgramFailed && error.run.status === 128) return undefined;
+          throw error;
+        }
+      };
+      const shared = await common(join(root, "linked")) === await common(main);
+      expect(stashesApplied("git stash pop && git -C ../linked stash pop", "posix", main)).toEqual([
+        { ref: "stash@{0}", folder: main }, { ref: shared ? "stash@{1}" : "stash@{0}", folder: join(root, "linked") },
       ]);
     } finally {
       await removeFolder(root);
