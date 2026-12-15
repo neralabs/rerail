@@ -132,6 +132,7 @@ describe("describeRerailPolicies", () => {
       engine: null,
       engineWarning: null,
       description: "Calls of shout().",
+      tags: [],
       mode: "log",
       language: "python",
       fileLocal: true,

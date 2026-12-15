@@ -140,6 +140,10 @@ describe("rule settings: suppressions and config", () => {
     expect(await setting({ mode: "log" }, { kind: "rule", id: "mine-no-print" })).toMatchObject({ status: 200 });
   });
 
+  it("lists each rule with the languages whose files it reads", async () => {
+    expect(await ruleView()).toMatchObject({ languages: ["typescript"] });
+  });
+
   it("shows your .rerail rule as turned off by Rerail while a run of it is stopped at a budget, with why, since when and where, until Try again", { timeout: 120_000 }, async () => {
     const read = readCreatedRerailRule(createdRulesDirectory(stores.database().$client.name), {
       id: "mine-no-print",

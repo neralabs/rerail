@@ -118,7 +118,7 @@ fn described(path: &Path) -> Result<Value, String> {
     let takes = option_takes(&program).map_err(|e| format!("{}: {e}", path.display()))?;
     Ok(json!({
         "path": path, "ok": true, "id": header.id, "revision": header.revision, "description": header.description,
-        "mode": header.mode, "language": header.language,
+        "mode": header.mode, "language": header.language, "tags": header.tags,
         "engine": header.engine, "engineWarning": header.engine_warning,
         "fileLocal": is_file_local(&program, &header),
         "scope": scope(&program, &header),
@@ -463,6 +463,9 @@ struct Header {
     id: String,
     revision: i64,
     description: Option<String>,
+    /// The words of its `.tags` lines (`.tags "testing", "api"`), in order. Which tags a rule may have is core's to
+    /// check (`RULE_TAGS`): the engine runs a rule whatever its tags.
+    tags: Vec<String>,
     mode: String,
     language: Option<String>,
     engine: Option<String>,
@@ -473,16 +476,18 @@ struct Header {
 impl Header {
     fn of(settings: &[(String, String)]) -> Result<Header, String> {
         let (id, revision) = policy(setting(settings, "policy").ok_or("no `.policy \"id\" revision N`")?)?;
+        let StatedTexts { description, tags, language } = stated_texts(settings)?;
         let (engine, engine_warning) = rr::lower::engine_version::summarize_settings(settings)?;
         Ok(Header {
             id,
             revision,
-            description: setting(settings, "description").map(first_text).transpose()?.flatten(),
+            description,
+            tags,
             mode: mode(settings)?,
-            language: setting(settings, "language").map(first_text).transpose()?.flatten(),
+            language,
             engine,
             engine_warning,
-            tool_calls: settings.iter().any(|(key, text)| key == "scope" && text.trim() == "tool_calls"),
+            tool_calls: reads_tool_calls(settings),
         })
     }
 }
@@ -592,6 +597,36 @@ fn words(text: &str) -> Result<Vec<String>, String> {
 /// A setting's first word or text (`.language python`, `.description "…"`).
 fn first_text(text: &str) -> Result<Option<String>, String> {
     Ok(words(text)?.into_iter().next())
+}
+
+/// The rule's `.description`, the words of its `.tags` lines and its `.language`, where it states them.
+struct StatedTexts {
+    description: Option<String>,
+    tags: Vec<String>,
+    language: Option<String>,
+}
+
+fn stated_texts(settings: &[(String, String)]) -> Result<StatedTexts, String> {
+    Ok(StatedTexts {
+        description: first_text_of(settings, "description")?,
+        tags: tags(settings)?,
+        language: first_text_of(settings, "language")?,
+    })
+}
+
+/// The first word or text of the setting `key`, if the rule states it.
+fn first_text_of(settings: &[(String, String)], key: &str) -> Result<Option<String>, String> {
+    Ok(setting(settings, key).map(first_text).transpose()?.flatten())
+}
+
+/// Whether the rule reads the coding agent's tool calls (`.scope tool_calls`).
+fn reads_tool_calls(settings: &[(String, String)]) -> bool {
+    settings.iter().any(|(key, text)| key == "scope" && text.trim() == "tool_calls")
+}
+
+/// The words of every `.tags` line, in order.
+fn tags(settings: &[(String, String)]) -> Result<Vec<String>, String> {
+    Ok(settings.iter().filter(|(key, _)| key == "tags").map(|(_, text)| words(text)).collect::<Result<Vec<_>, _>>()?.concat())
 }
 
 /// `.policy "id" revision N`.
