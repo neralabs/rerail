@@ -526,6 +526,9 @@ function outsideReserveForm(rewritten: string | undefined): string | undefined {
   return rewritten !== undefined && isReserveLine(rewritten) ? `{ ${rewritten.slice(1)}` : rewritten;
 }
 
+/** A final fragment can still be part of a write. Only a newline makes it a complete line. */
+type RewriteLine = (line: string, complete: boolean) => string | undefined;
+
 /**
  * Rewrites the complete lines of a file other processes append to through `rewriteLine` (the new line, or undefined
  * to keep it), and never loses or overwrites a line they append meanwhile. Every process that writes the files
@@ -543,7 +546,7 @@ function outsideReserveForm(rewritten: string | undefined): string | undefined {
  */
 export async function rewriteAppendedFile(
   openFile: (flags: number) => Promise<FileHandle>,
-  rewriteLine: (line: string) => string | undefined,
+  rewriteLine: RewriteLine,
 ): Promise<number | undefined> {
   const handle = await openForRewrite(openFile);
   if (handle === undefined) return 0;
@@ -581,7 +584,7 @@ interface Appending {
 interface RewriteTarget {
   readonly handle: FileHandle;
   readonly openFile: (flags: number) => Promise<FileHandle>;
-  readonly rewriteLine: (line: string) => string | undefined;
+  readonly rewriteLine: RewriteLine;
   readonly stats: Awaited<ReturnType<FileHandle["stat"]>>;
   readonly appending: Appending;
 }
@@ -600,7 +603,7 @@ interface RewritePass {
   readonly reserves: number;
 }
 
-function rewrittenLines(bytes: Buffer, end: number, rewriteLine: (line: string) => string | undefined): Pick<RewritePass, "lines" | "changed" | "lastChanged" | "reserves"> {
+function rewrittenLines(bytes: Buffer, end: number, rewriteLine: RewriteLine): Pick<RewritePass, "lines" | "changed" | "lastChanged" | "reserves"> {
   // Lines as bytes: one kept is written back exactly as it was, even where it is not valid UTF-8.
   const lines: Buffer[] = [];
   let changed = 0;
@@ -615,7 +618,7 @@ function rewrittenLines(bytes: Buffer, end: number, rewriteLine: (line: string) 
       reserves += 1;
       continue;
     }
-    const rewritten = outsideReserveForm(rewriteLine(text));
+    const rewritten = outsideReserveForm(rewriteLine(text, true));
     if (rewritten !== undefined) {
       changed += 1;
       lastChanged = lines.length;
@@ -629,7 +632,7 @@ async function readRewritePass({ handle, rewriteLine }: RewriteTarget): Promise<
   const bytes = await readWhole(handle);
   const end = bytes.lastIndexOf(0x0a) + 1;
   const tail = bytes.subarray(end).toString("utf8");
-  const midLine = tail !== "" && rewriteLine(tail) !== undefined;
+  const midLine = tail !== "" && rewriteLine(tail, false) !== undefined;
   return { end, tail, midLine, ...rewrittenLines(bytes, end, rewriteLine) };
 }
 
@@ -683,18 +686,19 @@ const settledCount = ({ midLine }: RewritePass, count: number): number | undefin
 /**
  * A stored JSON text that holds a member its value lacks (`hidesMember`), as its store writes that value: a ledger line
  * or a held-steer file whose value the walk leaves as it is, with a member under the first of two equal names, which
- * `JSON.parse` drops for the last. Undefined for any other text, and for one that is no JSON. The spaces an in-place
- * rewrite pads a line with (`writeInPlace`) are no part of it.
+ * `JSON.parse` drops for the last. Scrub invalid JSON as text only on a complete line: the writer may still be
+ * appending the rest. Ignore the spaces an in-place rewrite pads a line with (`writeInPlace`) when parsing.
  */
-function writtenFromValue(stored: string): string | undefined {
+function writtenFromValue(stored: string, completeLine = false): string | undefined {
   const text = stored.trimEnd();
   const read = jsonValue(text);
-  return read !== undefined && hidesMember(text, read.value) ? JSON.stringify(read.value) : undefined;
+  if (read === undefined) return completeLine ? logLine(stored) : undefined;
+  return hidesMember(text, read.value) ? JSON.stringify(read.value) : undefined;
 }
 
 /** One line of a file of `store` as it is now written (`scrubbedRecordLine`, `writtenFromValue`); undefined when it stays. */
-function recordLine(store: LineStore): (line: string) => string | undefined {
-  return line => (line === "" ? undefined : scrubbedRecordLine(store, line) ?? writtenFromValue(line));
+function recordLine(store: LineStore): RewriteLine {
+  return (line, complete) => (line === "" ? undefined : scrubbedRecordLine(store, line) ?? writtenFromValue(line, complete));
 }
 
 /** One `daemon.log` line as the daemon now writes it (`scrubWrites`); undefined when it stays. */
