@@ -4,9 +4,33 @@ Every notable change to Rerail's core package, `@neralabs/rerail`, latest first.
 
 Versions are numbered as in [Semantic Versioning](https://semver.org/spec/v2.0.0.html), which promises nothing about compatibility below 1.0.0. A release is a patch unless it names a later version, and a patch can change or remove what you use, so read the notes before you update.
 
-## 0.3.0 (unreleased)
+## 0.3.0 (2026-12-15)
 
 0.3.0 is a breaking update to `.rerail`, the language Rerail's rules are written in. A rule file can now name the engine version it targets, so a Rerail too old for it refuses it instead of misreading it. Every rule pack is rewritten for 0.3.0, and packs written for earlier versions are reported as incompatible: run `rerail packs update` after you update. If you wrote your own `.rerail` rules, port them with the table of changes in docs/writing-rules.md.
+
+### Added
+
+- On a computer whose GPU Rerail ships compiled kernels for, set-up and `rerail update` install that GPU's kernels package, so Rerail no longer compiles its fixed GPU kernels the first time it uses them. If the package cannot be installed, set-up says so and goes on; `RERAIL_GPU_KERNELS_PACKAGE=0` turns the step off.
+- Repositories can declare a required Rerail core semver range in an optional `.rerail/rerail.json` file (`{ "core": ">=0.4.0" }`). When the installed Rerail falls outside that range (or the manifest is invalid), sessions skip `.rerail/`, `rerail scan` fails, and `rerail packs list` and the dashboard report why (including `rerail update` when older), across linked worktrees too.
+- `rerail start --agents none` and `rerail setup --agents none` set a repository up and start it without connecting any coding agent, leaving each agent's config as it is, for scripts and throwaway Rerail homes. The summary says how to connect one later.
+
+### Changed
+
+- Hooks skip reading the daemon's record for an untaken-event check when there is no event file to check.
+- When checking an edit, Rerail can now reuse file patterns across rules. It keeps the last 512 lists it compiled.
+- The content store's file is now `content-v11.sqlite`. Sources, syntax trees, check results, call summaries, names, strings and facts are kept uncompressed in files beside it and read in place. Running several policies over one repository keeps each one's work. Older `content-v*.sqlite` files (with their `-wal` and `-shm`) are no longer read and can be deleted.
+- Rerail 0.3.0 changes `.rerail`: a rule file declares `.engine "0.3.0"`, cross-file relations are declared `cross_file` or `staged`, document and place columns are typed, and the legacy guest and line relations are removed (replacements in docs/writing-rules.md). Pre-0.3.0 `.rerail` packs are reported as incompatible; run `rerail packs update`.
+- `/rerail-create` no longer argues against a rule for a convention your code does not follow yet. When most of the repository does the opposite, it asks once whether you are adopting the convention, then offers Log or a scope that leaves existing code alone, and names what following the rule needs, such as a missing dependency.
+- When you resume a session, its first event no longer waits for Rerail to find the Git folder. When Rerail scans a linked worktree that contains another worktree, it looks up the shared Git folder once instead of twice.
+
+### Fixed
+
+- When refreshing Claude Code status lines, Rerail now skips finished sessions whose status lines are already gone.
+- When a language feature stops compilation, `rerail rules show` explains why a repository or library rule cannot run, and `rerail rules add` gives the same reason after updating a library rule or saving a pack copy. Both keep stdout unchanged. `rerail rules test` reports unfinished validation, exits 1, and gives `valid: null` and the reason in JSON.
+- Repository `.rerail/rules/` now spread from a person-started primary worktree in bare clones (`git clone --bare`), preferring the worktree on the bare repository's `HEAD` branch without allowing coding agents to self-promote. Worktrees that delete or rename a committed rule on their branch are no longer steered by main's copy, while uncommitted and newly committed main rules still spread.
+- In History by rule, Log only, Steered, and Declined filter the selected rule's rows, count, and Load more. History keeps the matching count if it cannot show the rows. Dashboard counts use found for violations detected in any mode.
+- Rule checks now let go of old results after edits, even when another program keeps the files open.
+- The daemon keeps fewer files open when you work in several checkouts, even after you end the sessions.
 
 ## 0.2.7 (2026-12-11)
 
