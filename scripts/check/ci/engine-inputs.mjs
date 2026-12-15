@@ -43,7 +43,7 @@ const EMBED = /include_(?:str|bytes)!\s*\(\s*"([^"]+)"\s*\)/gu;
 const PATH_KEY = /\bpath\s*=\s*(?:"([^"]+)"|'([^']+)')/gu;
 
 /** Every tracked file's blob id, by repository-relative path. */
-function trackedBlobs(root) {
+export function trackedBlobs(root) {
   const git = spawnSync("git", ["ls-files", "--stage", "-z"], { cwd: root, encoding: "utf8", maxBuffer: 1 << 28 });
   if (git.status !== 0) throw new Error(`git ls-files failed: ${git.stderr}`);
   const blobs = new Map();
@@ -136,8 +136,7 @@ function napiConfig(root) {
  * The entries the hash covers: `<blob> <path>` per file, sorted, then package.json's `napi` block and the locked
  * tool versions.
  */
-export function engineInputs(root) {
-  const blobs = trackedBlobs(root);
+export function engineInputs(root, blobs = trackedBlobs(root)) {
   const { paths } = engineSources(root, blobs);
   const lock = JSON.parse(readFileSync(`${root}/package-lock.json`, "utf8"));
   return [
