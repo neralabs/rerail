@@ -655,12 +655,12 @@ export function recordedFilesStamp(recorded: readonly RuleFile[]): string {
 }
 
 /**
- * Whether `directory` exists on disk as a directory (even if unreadable/unlistable). Read through the rule file reads
- * (`ruleFileReads`): each hook asks it of a checkout with no rules folder.
+ * Whether `directory` exists on disk as a directory (even if unreadable/unlistable). Read from the disk
+ * (`diskRuleFileReads`): only a snapshot no catalog is kept for asks it.
  */
 function directoryExists(directory: string): boolean {
   try {
-    return ruleFileReads().lstat(directory).isDirectory();
+    return diskRuleFileReads().lstat(directory).isDirectory();
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
     return code === "EACCES" || code === "EPERM";
