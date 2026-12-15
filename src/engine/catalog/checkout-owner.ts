@@ -8,7 +8,7 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { physicalPath, storedForm } from "./checkout-control.js";
 import type { RerailDatabase } from "../storage/database.js";
 import { recordedCheckoutsVersionReader, recordedPlainRoot, recordedPlainRootAt } from "./repository-registry.js";
-import { declaredSubmodulePaths } from "./checkouts/declared-submodules.js";
+import { declaredSubmoduleAnswer } from "./checkouts/declared-submodules.js";
 import { FolderPlaces } from "./checkouts/folder-places.js";
 import { repositoryIdentityLocation } from "./repository-identity.js";
 
@@ -326,7 +326,7 @@ export class CheckoutOwners {
   /**
    * Whether the checkout at `root` (a physical checkout top level) is a submodule the checkout around it declares: a
    * gitlink in that checkout's index and a path in its `.gitmodules`, as they were at the last point (`lookAgain`). Git
-   * runs only in the enclosing checkout, once per root between the points that find them changed.
+   * runs only in the enclosing checkout for the declaration. Only a completed read lasts until the next change.
    */
   isDeclaredSubmodule(root: string): boolean {
     this.#revalidate();
@@ -338,19 +338,25 @@ export class CheckoutOwners {
     // Stamped before Git reads them, so a change Git has not seen shows at the next point.
     const stamp = submoduleStamp(enclosing.checkoutRoot);
     if (this.#confirm(root) === UNANSWERED) return false;
-    const declared = this.declaredSubmodules(enclosing.checkoutRoot).includes(root);
+    const paths = this.#declaredSubmodules(enclosing.checkoutRoot);
+    if (paths === undefined) return false;
+    const declared = paths.includes(root);
     this.#submodules.set(root, { declared, enclosing: enclosing.checkoutRoot, stamp });
     return declared;
   }
 
   /**
    * The submodules the checkout at `root` declares that are checked out: each `.gitmodules` path that its index holds
-   * as a gitlink ({@link declaredSubmodulePaths}, kept while what Git read for it is unchanged, so the recorded
+   * as a gitlink ({@link declaredSubmoduleAnswer}, kept while what Git read for it is unchanged, so the recorded
    * checkouts changing asks Git nothing again) and that Git confirms as a checkout top level now. Physical roots.
    */
   declaredSubmodules(root: string): string[] {
-    return declaredSubmodulePaths(root)
-      .map(path => join(root, path))
+    return this.#declaredSubmodules(root) ?? [];
+  }
+
+  #declaredSubmodules(root: string): string[] | undefined {
+    return declaredSubmoduleAnswer(root)
+      ?.map(path => join(root, path))
       .filter(folder => within(root, folder) && this.#confirm(folder) === this.#places.physical(folder));
   }
 
