@@ -100,9 +100,9 @@ export const FIRST_CORE_SETTING_A_RULE_MODE_IN_THE_DASHBOARD = "0.2.4";
 
 /**
  * The first core release whose dashboard calls a rule's mode Log, as in its Steer · Log choice; an older one's says
- * Log only (PR #1435, not yet tagged).
+ * Log only (PR #1435, after v0.3.0; not yet tagged).
  */
-export const FIRST_CORE_CALLING_THE_MODE_LOG = "0.3.0";
+export const FIRST_CORE_CALLING_THE_MODE_LOG = "0.3.1";
 
 /**
  * The first core release whose dashboard says a rule's mode change in one line, "Changed from Steer to Log"; an older
