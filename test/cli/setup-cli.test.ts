@@ -75,7 +75,7 @@ import {
 } from "../../src/setup/index.js";
 import { ACTIVE_PROFILE_FILE, DEVICE_SECRETS_DIR, PROFILES_DIR } from "../../src/activation/index.js";
 import { DAEMON_PORT_FILE } from "../../src/daemon/index.js";
-import { INSTALLED_PACKS_DIR, LOCKS_DIR, openRerailDatabase, RERAIL_DATABASE_FILE, RR_CHILDREN_FOLDER, RULES_DUMP_FILE, STATUS_LINES_FOLDER, UNTAKEN_EVENTS_DIR } from "../../src/engine/index.js";
+import { INSTALLED_PACKS_DIR, installedKernelsPrefix, KERNELS_STAGING_DIR, LOCKS_DIR, openRerailDatabase, RERAIL_DATABASE_FILE, RR_CHILDREN_FOLDER, RULES_DUMP_FILE, STATUS_LINES_FOLDER, UNTAKEN_EVENTS_DIR } from "../../src/engine/index.js";
 import { CURSOR_CLOUD_MARKER } from "../../src/hosts/cursor/index.js";
 import {
   AUTOSTART_CLAIM_FILE,
@@ -851,6 +851,34 @@ describe("rerail install --root", () => {
     const text = output.mock.calls.join("");
     expect(text).toContain(`Kept your data in ${context.home}:\n  access-token, coding-agents.json, daemon.log, locks: Rerail's settings, logs and records\n`);
     expect(text).not.toContain("not Rerail's");
+  });
+
+  // Set-up installs the GPU kernels package into the home's own npm prefix (decision 0651); a stopped install leaves its staging prefix beside it.
+  it.each([
+    ["keeping the data", [], "Kept your data in"],
+    ["removing everything", ["--delete-data"], "Deleted"],
+  ])("removes the GPU kernels set-up installed and what a stopped install of them left, %s", async (_, flags, said) => {
+    const { context, packageRoot } = await fixture();
+    await runInstallCommand(["--root", packageRoot, "--agents", "claude-code"], context);
+    const kernels = installedKernelsPrefix(context.home);
+    const staging = join(context.home, KERNELS_STAGING_DIR);
+    for (const prefix of [kernels, staging]) {
+      await mkdir(join(prefix, "node_modules", "@neralabs", "rerail-kernels-apple-m", "gpu"), { recursive: true });
+      for (const name of ["package.json", "package-lock.json"]) await writeFile(join(prefix, name), "{}");
+    }
+    await writeFile(join(context.home, RERAIL_DATABASE_FILE), "rules and history");
+    const output = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+
+    expect(await runInstallCommand(["--root", packageRoot, "--remove", ...flags], context)).toBe(0);
+
+    for (const path of [kernels, staging]) expect(existsSync(path), path).toBe(false);
+    const text = output.mock.calls.join("");
+    expect(text).toContain(`Removed ${kernels} (the installed GPU kernels).`);
+    expect(text).toContain(`Removed ${staging} (an unfinished install of the GPU kernels).`);
+    expect(text).toContain(`${said} ${context.home}`);
+    expect(text).not.toContain("not Rerail's");
+    if (flags.length > 0) expect(existsSync(context.home)).toBe(false);
+    else expect((await readdir(context.home)).sort()).toEqual([LOCKS_DIR, SEEN_AGENTS_FILE, RERAIL_DATABASE_FILE].sort());
   });
 
   it("removes the Claude Code status lines the daemon kept, which nothing reads once the status line is gone", async () => {
