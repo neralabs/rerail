@@ -587,18 +587,108 @@ describe("journeys-nightly.yml", () => {
   });
 });
 
+describe("release-next.yml", () => {
+  const wf = workflow("release-next.yml");
+  const { jobs, on, concurrency, permissions } = wf;
+
+  it("triggers on pushes to main and workflow_dispatch, with read-only default permissions and non-cancelling concurrency", () => {
+    expect(Object.keys(on).sort()).toEqual(["push", "workflow_dispatch"]);
+    expect(on.push).toEqual({ branches: ["main"] });
+    expect(permissions).toEqual({ contents: "read" });
+    expect(concurrency).toEqual({ group: "release-next", "cancel-in-progress": false });
+  });
+
+  it("plans only on neralabs main, passes GitHub context through env, and builds with reuse-engines: true", () => {
+    const { plan, package: pkg } = jobs;
+    expect(plan.if).toBe("github.repository == 'neralabs/rerail' && github.ref == 'refs/heads/main'");
+    const planStep = plan.steps.find((step) => step.id === "plan");
+    expect(planStep.env).toEqual({
+      EVENT: "${{ github.event_name }}",
+      BEFORE: "${{ github.event.before }}",
+      AFTER: "${{ github.sha }}",
+      RUN_NUMBER: "${{ github.run_number }}",
+    });
+    expect(planStep.run).toContain("node scripts/release/candidates/next-build.mjs plan");
+    expect(planStep.run).not.toContain("${{");
+    expect(pkg.uses).toBe("./.github/workflows/package.yml");
+    expect(pkg.needs).toBe("plan");
+    expect(pkg.if).toBe("needs.plan.outputs.publish == 'true'");
+    expect(pkg.with).toEqual({ version: "${{ needs.plan.outputs.version }}", "reuse-engines": true });
+  });
+
+  it("stamps the planned candidate version before checking the packed shrinkwrap against the artifact", () => {
+    const { shrinkwrap, publish } = jobs;
+    const steps = shrinkwrap.steps;
+    const stamp = runs(steps, "main-build.mjs stamp");
+    const download = steps.findIndex((step) => String(step.uses ?? "").startsWith("actions/download-artifact@"));
+    const check = runs(steps, "shrinkwrap-pack.mjs check");
+    expect(stamp).toBeGreaterThan(runs(steps, "npm ci --ignore-scripts"));
+    expect(steps[stamp].env.VERSION).toBe("${{ needs.plan.outputs.version }}");
+    expect(steps[download].with).toEqual({ name: "rerail-package", path: "release" });
+    expect(check).toBeGreaterThan(stamp);
+    expect(check).toBeGreaterThan(download);
+    expect(steps[check].env.RERAIL_ENGINE_PACKAGES).toBe("release");
+    expect(publish.needs).toContain("shrinkwrap");
+  });
+
+  it("publishes in the publish-only release-next environment: re-checks before publishing, orders engines -> kernels -> core, and never touches latest or dist-tags", () => {
+    const { publish } = jobs;
+    const steps = publish.steps;
+    expect(publish.environment).toBe("release-next");
+    expect(publish.permissions).toEqual({ contents: "read", "id-token": "write" });
+    expect(publish["timeout-minutes"]).toBeGreaterThanOrEqual(30);
+    // No node_modules installed in the id-token: write job.
+    expect(runs(steps, "npm ci")).toBe(-1);
+    const guard = runs(steps, "nextPublishRefusal(");
+    const engines = runs(steps, "engine/release.mjs publish");
+    const kernels = runs(steps, "kernels/packages.mjs publish");
+    const core = runs(steps, "npm publish");
+    expect(guard).toBeGreaterThan(-1);
+    expect(engines).toBeGreaterThan(guard);
+    expect(kernels).toBeGreaterThan(engines);
+    expect(core).toBeGreaterThan(kernels);
+    expect(steps[engines].env).toEqual({ RELEASE_CHANNEL: "next", RELEASE_VERSION: "${{ needs.plan.outputs.version }}" });
+    expect(steps[kernels].env).toEqual({ RELEASE_CHANNEL: "next", RELEASE_VERSION: "${{ needs.plan.outputs.version }}" });
+    expect(steps[core].env.PACKAGE_TARBALL).toBe("release/${{ needs.package.outputs.tarball }}");
+    expect(steps[core].run).toContain("--tag next --provenance");
+    for (const step of steps.slice(engines)) {
+      expect(step.if, step.name).toBeUndefined();
+      expect(step["continue-on-error"], step.name).toBeUndefined();
+    }
+    const text = readFileSync(join(WORKFLOWS, "release-next.yml"), "utf8");
+    const code = text.split("\n").filter((line) => !/^\s*#/u.test(line)).join("\n");
+    expect(code).not.toMatch(/npm dist-tag|raise-next\.mjs|github-release\.mjs|secrets: inherit|actions\/cache/u);
+  });
+
+  it("verifies published dist-tags for core and all six engine packages under next", () => {
+    const { "dist-tags": distTags } = jobs;
+    expect(distTags.needs).toEqual(["plan", "publish"]);
+    const check = distTags.steps[runs(distTags.steps, "dist-tags-check.mjs")];
+    expect(check.env).toEqual({ VERSION: "${{ needs.plan.outputs.version }}" });
+    expect(check.run).toContain('node scripts/release/engine/release.mjs specs "$VERSION" next');
+    expect(check.run).toContain('RELEASED="@neralabs/rerail@${VERSION}:next ${engines}" node scripts/release/dist-tags-check.mjs');
+  });
+});
+
+describe("next-loads.yml", () => {
+  it("runs after Release, Release next, and Release packs", () => {
+    const { on } = workflow("next-loads.yml");
+    expect(on.workflow_run.workflows).toEqual(["Release", "Release next", "Release packs"]);
+  });
+});
+
 describe("every release workflow", () => {
   // One table names the engine packages (ENGINE_PACKAGES in scripts/release/engine/packages.mjs), and a name is
   // permanent once published: a workflow or a host script asks the scripts for the names.
   it("spells no engine package's name", () => {
     const root = join(WORKFLOWS, "..", "..");
     const scripts = ["scripts/host/azure/guest.sh", "scripts/host/azure/guest.ps1", "scripts/host/azure/matrix.mjs", "scripts/host/windows-host.ps1", "scripts/host/windows-install-smoke.ps1"];
-    const workflows = ["package.yml", "release.yml", "env-matrix.yml", "release-pr.yml"].map((name) => `.github/workflows/${name}`);
+    const workflows = ["package.yml", "release.yml", "release-next.yml", "env-matrix.yml", "release-pr.yml"].map((name) => `.github/workflows/${name}`);
     for (const path of [...workflows, ...scripts]) expect(readFileSync(join(root, path), "utf8").includes("@neralabs/rerail-engine-"), path).toBe(false);
   });
 
   it("reads only the outputs of the jobs each job needs, which are all GitHub gives it", () => {
-    for (const name of ["release.yml", "release-packs.yml", "journeys.yml", "journeys-nightly.yml", "release-prep.yml"]) {
+    for (const name of ["release.yml", "release-next.yml", "release-packs.yml", "journeys.yml", "journeys-nightly.yml", "release-prep.yml"]) {
       for (const [id, job] of Object.entries(workflow(name).jobs)) {
         const needs = [job.needs ?? []].flat();
         const read = [...JSON.stringify(job).matchAll(/needs\.([a-z0-9-]+)\./gu)].map((match) => match[1]);

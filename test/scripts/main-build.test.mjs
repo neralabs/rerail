@@ -93,13 +93,24 @@ describe("main-build.mjs", () => {
     });
   });
 
-  it("stamps only the version of a build of main: a release's is written by the Release pull request", () => {
+  it("stamps a next build version into package.json and the lockfile's root entries", () => {
     const root = checkout("0.2.4");
-    const { code, printed } = run(root, ["stamp", "--version", "0.2.5"]);
-    assert.equal(code, 2);
-    assert.match(printed, /0\.2\.5 is not the version of a build of main/u);
-    assert.equal(JSON.parse(readFileSync(join(root, "package.json"), "utf8")).version, "0.2.4");
+    assert.equal(run(root, ["stamp", "--version", "0.2.5-next.42"]).code, 0);
+    assert.equal(JSON.parse(readFileSync(join(root, "package.json"), "utf8")).version, "0.2.5-next.42");
+    assert.equal(JSON.parse(readFileSync(join(root, "package-lock.json"), "utf8")).version, "0.2.5-next.42");
+    assert.equal(JSON.parse(readFileSync(join(root, "package-lock.json"), "utf8")).packages[""].version, "0.2.5-next.42");
   });
+
+  it.each(["0.2.5", "0.2.5-beta.1", "0.2.5-next.0", "0.2.5-alpha.1"])(
+    "stamps only a main or next build version, refusing %s",
+    (version) => {
+      const root = checkout("0.2.4");
+      const { code, printed } = run(root, ["stamp", "--version", version]);
+      assert.equal(code, 2);
+      assert.match(printed, new RegExp(`${version.replaceAll(".", "\\.")} is not the version of a build of main`, "u"));
+      assert.equal(JSON.parse(readFileSync(join(root, "package.json"), "utf8")).version, "0.2.4");
+    },
+  );
 
   it("answers a missing option or an unknown command with its usage", () => {
     const root = checkout("0.2.4");

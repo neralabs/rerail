@@ -63,6 +63,27 @@ export function publishRefusal(version, channel, { latest, [NEXT_TAG]: next } = 
 }
 
 /**
+ * Why a `next` build from `main` must wait while `currentVersion` (main's `package.json` version) has not reached
+ * npm's `next` dist-tag yet, or null when `next` is already at or ahead of it. Publishing `<next>-next.<N>` ahead of
+ * an in-flight `v<currentVersion>` release would move `next` past `currentVersion` and make `release.yml` refuse it.
+ */
+export function nextInFlightRefusal(currentVersion, { [NEXT_TAG]: next } = {}) {
+  if (next === undefined || compareVersions(next, currentVersion) < 0) {
+    return `package.json names ${currentVersion}, which has not reached npm's ${NEXT_TAG} dist-tag yet (${NEXT_TAG} is ${next ?? "not set"}): waiting for v${currentVersion} to publish`;
+  }
+  return null;
+}
+
+/**
+ * Why a `next` build `version` from a commit whose `package.json` names `currentVersion` must not be published under
+ * `next` given npm's `distTags`, or null when it may be: checks both that `currentVersion` has already reached `next`
+ * ({@link nextInFlightRefusal}) and that `version` does not trail `latest` or `next` ({@link publishRefusal}).
+ */
+export function nextPublishRefusal(version, currentVersion, distTags = {}) {
+  return nextInFlightRefusal(currentVersion, distTags) ?? publishRefusal(version, NEXT_TAG, distTags);
+}
+
+/**
  * What release tag `tag` (`v<version>`) publishes, given the version package.json names at it: `{ version, channel }`.
  * A plain version goes to `next`, where it waits for a person to promote it to `latest` (release.yml's `latest` input);
  * a `beta` or `next` preview goes to its own channel. Throws on a tag that is no release tag, or one package.json

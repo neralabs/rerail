@@ -146,7 +146,11 @@ access core has, so the lists match with no grant. `npm view` can 404 for severa
 
 ### Set up the trusted publisher
 
-For each name in `names.txt`, open `https://www.npmjs.com/package/<name>/access` in the npmjs.com web UI. Under **Trusted Publisher**, choose **GitHub Actions**:
+All 18 packages (`@neralabs/rerail`, the six engine packages, and the eleven GPU kernels packages — `@neralabs/rerail`
+plus every name in `names.txt`) need **two** GitHub Actions trusted publisher entries on
+`https://www.npmjs.com/package/<name>/access` in the npmjs.com web UI:
+
+1. **Tagged releases and `latest` promotions (`release.yml`):**
 
 | Field | Value |
 |---|---|
@@ -156,10 +160,20 @@ For each name in `names.txt`, open `https://www.npmjs.com/package/<name>/access`
 | Environment name | `release` |
 | Allowed operations | **npm publish** and **npm dist-tag** |
 
-Save. Under **Publishing access**, choose **Require two-factor authentication and disallow tokens**, then **Update
-Package Settings**. Each save asks for 2FA.
+2. **Automatic `next` builds from `main` (`release-next.yml`):**
 
-Verify; npm asks for one browser approval. Every package's entry must equal core's. Run it in a terminal,
+| Field | Value |
+|---|---|
+| Organization or user | `neralabs` |
+| Repository | `rerail` |
+| Workflow filename | `release-next.yml` |
+| Environment name | `release-next` |
+| Allowed operations | **npm publish** only (do **not** grant **npm dist-tag**) |
+
+Save each entry. Under **Publishing access**, choose **Require two-factor authentication and disallow tokens**, then
+**Update Package Settings**. Each save asks for 2FA.
+
+Verify; npm asks for one browser approval. Every package's entries must match core's. Run it in a terminal,
 without `--json` and not piped: `--json`, or output that is not a terminal, makes npm fail with `EOTP` instead of
 waiting for the approval.
 
@@ -171,29 +185,35 @@ done
 ```
 
 <details>
-<summary>What to expect, why an entry per package, and why not the CLI</summary>
+<summary>What to expect, why entries per package, and why not the CLI</summary>
 
-- Each entry must show `type: github`, `file: release.yml`, `repository: neralabs/rerail`, `environment: release` and
-  `permissions: publish, stage publish, manageDistTags`, as core's does; only its `id` differs. No npm command reads
-  the Publishing access setting, so check that on the web page.
-- **The workflow is `release.yml`,** core's, not the packs' `release-packs.yml`: one release run publishes the six
-  engine packages, the GPU kernels packages and then core, and its promotion moves core's and the engines' seven
-  `latest` dist-tags. A kernels package keeps the channel it was published under: set-up installs it by exact version.
-- **An entry per package, not one.** A run has one identity, and npm checks it against each package's own entry. A package
-  without one fails its publish with an authentication error, and the release stops before core is published.
-- Use the web UI, not `npm trust github` (npm 12): the CLI can't grant the dist-tag permission, and the workflow's
-  promote job needs it.
+- Each package must show two GitHub entries, matching core's (only each entry's `id` differs):
+  - `file: release.yml`, `repository: neralabs/rerail`, `environment: release`, and
+    `permissions: publish, stage publish, manageDistTags`;
+  - `file: release-next.yml`, `repository: neralabs/rerail`, `environment: release-next`, and
+    `permissions: publish, stage publish` (no `manageDistTags`, so automatic `next` builds can never move `latest`).
+  No npm command reads the Publishing access setting, so check that on the web page.
+- **Core's workflows, not the packs' `release-packs.yml`:** `release.yml` and `release-next.yml` each publish the six
+  engine packages, the eleven GPU kernels packages, and then core; `release.yml`'s promotion moves core's and the
+  engines' seven `latest` dist-tags. A kernels package keeps the channel it was published under: set-up installs it by
+  exact version.
+- **Entries per package, not one.** A run has one identity, and npm checks it against each package's own entries. A
+  package missing an entry fails its publish with an authentication error, and the run stops before core is published.
+- Use the web UI, not `npm trust github` (npm 12): the CLI can't grant the dist-tag permission that `release.yml`'s
+  promote job needs.
 
 </details>
 
 ## 4. Let a release use it within 2 days
 
-The trusted publisher setting expires unless a publish uses it within 2 days, and one release run uses all of them.
+A trusted publisher setting expires unless a publish uses it within 2 days; each entry must be exercised by its own
+workflow.
 
-- **Merge the Release pull request** that releases core within the 2 days, and approve the `release` environment when
-  asked.
-- **Or push a preview first:** set a `<version>-next.1` version and push its `v<version>-next.1` tag by hand
-  ([release.md](release.md#tags-and-channels)). It publishes the seven packages to `next` and nothing reaches `latest`.
+- **For `release.yml`:** merge the Release pull request that releases core within the 2 days and approve the `release`
+  environment when asked, or push a `<version>-next.1` preview tag by hand ([release.md](release.md#tags-and-channels)).
+- **For `release-next.yml`:** merge a core-changing pull request to `main`, or trigger a publish on demand with
+  `gh workflow run release-next.yml --ref main` ([release.md](release.md#automatic-next-builds)). It publishes all 18
+  packages under `next` and never touches `latest`.
 
 <details>
 <summary>Checking the run, and if the 2 days pass</summary>

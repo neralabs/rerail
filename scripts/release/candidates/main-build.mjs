@@ -22,12 +22,13 @@
 //     build, never committed.
 //
 //   node scripts/release/candidates/main-build.mjs version --commit "$GITHUB_SHA"
-import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import semver from "semver";
 import { nextCoreVersion, setLockVersion, setPackageVersion } from "../core.mjs";
+import { isNextBuildVersion } from "./next-build.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 
@@ -75,8 +76,11 @@ function versionCommand(argv, io) {
 
 function stampCommand(argv, io) {
   const version = option(argv, "version");
-  // Only a build of main is stamped: a release's version is written by the Release pull request, and reviewed.
-  if (!isMainBuildVersion(version)) throw new UsageError(`${version} is not the version of a build of main (<version>-${MAIN_BUILD}.g<commit>)`);
+  // Only a build of main (`<version>-main.g<commit>` or `<version>-next.<N>`) is stamped: a plain release's version
+  // is written by the Release pull request, and reviewed.
+  if (!isMainBuildVersion(version) && !isNextBuildVersion(version)) {
+    throw new UsageError(`${version} is not the version of a build of main (<version>-${MAIN_BUILD}.g<commit> or <version>-next.<run>)`);
+  }
   const packagePath = join(io.root, "package.json");
   const lockPath = join(io.root, "package-lock.json");
   writeFileSync(packagePath, setPackageVersion(readFileSync(packagePath, "utf8"), version));
@@ -101,4 +105,13 @@ export function main(argv, io = { root: ROOT, env: process.env, print: (line) =>
   }
 }
 
-if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) process.exitCode = main(process.argv.slice(2));
+function startedOnThisFile() {
+  if (process.argv[1] === undefined) return false;
+  try {
+    return realpathSync(fileURLToPath(import.meta.url)) === realpathSync(process.argv[1]);
+  } catch {
+    return false;
+  }
+}
+
+if (startedOnThisFile()) process.exitCode = main(process.argv.slice(2));
