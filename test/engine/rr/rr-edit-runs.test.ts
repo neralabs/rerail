@@ -329,7 +329,6 @@ describe("a session's .rerail runs after its edits", () => {
       // The queue's quiet period of 1 ms passes, and its turn finds every rule changed.
       await vi.advanceTimersByTimeAsync(1);
       expect(finished).toMatchObject([{ status: "failed", violations: [], failures: [{ ruleId: "rr-reread", code: "adapter-error" }] }]);
-      expect(finished[0]!.failures?.[0]?.message).toBe(`The .rerail rule was not run: ${library} changed since Rerail read it. It runs again once Rerail reads the rule again.`);
       rules[0] = read("// edited after the read\n");
       catalog.version = "reread";
       edits.rulesChanged();

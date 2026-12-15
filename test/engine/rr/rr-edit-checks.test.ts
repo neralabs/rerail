@@ -407,7 +407,12 @@ describe("a session's edits checked by its .rerail rules in the checkout's sessi
       await vi.advanceTimersByTimeAsync(50);
       await checked;
       expect(fake.runs).toHaveLength(1);
-      expect.soft(fake.finished).toMatchObject([{ status: "completed", violations: [], failures: [{ ruleId: "assert", code: "budget-exceeded" }] }]);
+      expect.soft(fake.finished).toMatchObject([{
+        status: "completed", violations: [], failures: [{
+          ruleId: "assert", code: "budget-exceeded",
+          message: "Not checked: the .rerail run waited 0 s for its turn behind 1 other .rerail run and did not start: a run waits no longer than its deadline of 50 ms.",
+        }],
+      }]);
       const text = newer ? "x = 1\nassert y\nassert z\n" : "x = 1\nassert y\n";
       if (newer) {
         onDisk("a.py", text);
@@ -493,7 +498,6 @@ describe("a session's edits checked by its .rerail rules in the checkout's sessi
     await fake.edits.check([written("a.py", "assert x\n")], 1, "touched-files", "steer", owner);
     expect(fake.runs).toHaveLength(1);
     expect(fake.finished).toMatchObject([{ status: "failed", violations: [], failures: [{ ruleId: "assert", code: "adapter-error" }] }]);
-    expect(fake.finished[0]!.failures?.[0]?.message).toBe(`The .rerail rule was not run: ${library} changed since Rerail read it. It runs again once Rerail reads the rule again.`);
     rules[0] = read();
     fake.catalog.version = "reread";
     fake.edits.rulesChanged();

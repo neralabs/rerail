@@ -45,7 +45,11 @@ With eight agent sessions editing at once on an 8-core machine, seeded findings 
    retried; a failure that is no gap ends `failed` and is retried.
 3. **A finding steers once, at its own revision.** A steered file's base stays owed until the runtime queues its steer,
    and the file's next write takes it back when the runtime says that lane's steer was dropped before it reached the
-   agent (`wasUndelivered`, per lane: `rr-local`, `rr-checkout`, `native`). A multi-file steer one of whose files a
+   agent (`wasUndelivered`, per lane: `rr-local`, `rr-checkout`, `native`). Where no write of the session's dropped it
+   (another writer's change took the file to a newer revision), the next event, which reads the checkout's rules, or the
+   turn's end checks the file again from that base at the file's revision now (`sourceRevision`), so its lines steer
+   without a write that may never come. A file that no longer holds the session's text waits for it or for the
+   session's next write, since an edit's lines are measured in the text it wrote. A multi-file steer one of whose files a
    newer write revised keeps the other files' findings. The file-local checks and the runs after edits send one steer
    per revision, so a newer write of one file never marks another file's older findings stale.
 4. **The pool scales with the cores** (`localWorkerCount`, `RrLocalPool`): up to one worker per core, at most 8,
@@ -69,7 +73,8 @@ and none at eight).
 - `rr-local-checks.test.ts`: an edit that outwaited the worker is checked at its place in the queue and steers before
   later work, its first audit a completed gap; a failed worker is checked again, a killed one is not; a worker start
   failure at the retry waits for the turn end; the newest write takes an expired edit's place; only current, as-written
-  files run; a dropped steer's line is reported at the next write; an edit one of whose two rules changed before its
+  files run; a dropped steer's line is reported at the next write, and, where another writer's change dropped it, at
+  the next event or the turn's end with no write, once; an edit one of whose two rules changed before its
   check runs no rule, then both at the catalog's next reading, whether it reads the rule again or finds it changed
   back, and the other alone where that reading left it changed; an edit whose only rule a reading left changed waits
   for the next version, not for the same one again nor the turn end.
@@ -84,7 +89,10 @@ and none at eight).
 - `rr-local-pool.test.ts`, `rr-budgets.test.ts`, `rr-checkout-runs.test.ts`: waiting checks of one checkout and rule
   set run together, each told its own findings; checks asked during the warm-up run on its worker; surplus workers
   close after an idle minute; the worker count; a turn's end does not wait for a queued file-local check; each read
-  of the rules asks every lane to check what waits for it.
+  of the rules asks every lane to check what waits for it, after the warm-up asked for its worker; a change no session
+  made whose resident run failed twice is checked again at the turn's end.
+- `rerail-expired-local-check.test.ts`: through the code-rule enforcer and the checkout's runs, an edit whose
+  file-local check outwaited the busy worker steers its finding with no other write of the file.
 - `finding-delivery.test.ts`, `ai-output-redelivery.test.ts`: drops kept per lane; a multi-file steer trimmed, not
   dropped; a discarded native steer's base reported again.
 - `integration/rerail-pack-rules.test.ts`: a session and a run killed past their deadline are their rules' coverage
