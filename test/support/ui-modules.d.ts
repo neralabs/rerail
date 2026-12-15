@@ -596,6 +596,7 @@ declare module "*/ui/views/settings.js" {
     presence(value: "compact" | "silent"): Promise<void>;
     gitignore(value: "on" | "off"): Promise<void>;
     defaultlocation(value: "team" | "personal"): Promise<void>;
+    retryuserconfig(): void;
   };
   export function render(root: object): void;
   export function enter(route?: { section?: string }): void;
