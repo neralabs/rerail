@@ -21,8 +21,30 @@ Set-up copies Rerail out of npm's ephemeral `npx` cache into a durable install i
 ├── coding-agents.json                                 the coding agents set-up and rerail install have seen
 ├── packs/node_modules/@neralabs/rerail-pack-<id>/     Rerail's rule packs you installed (rerail packs)
 ├── packs/node_modules/[@<scope>/]rerail-pack-<id>/    third parties' rule packs you installed
+├── kernels/node_modules/@neralabs/rerail-kernels-<family>/
+│                                                      the GPU kernels compiled ahead for this computer's GPU
 └── versions/<older>/…                                 the versions rerail update replaced
 ```
+
+### GPU kernels
+
+Rerail compiles its fixed GPU kernels for this computer's GPU the first time it uses them. The release
+compiles them ahead of time instead, as one npm package per generation of GPUs and system,
+`@neralabs/rerail-kernels-<family>` (decision 0651). npm cannot tell a GPU apart, so the packages are no dependency of
+`@neralabs/rerail`: set-up asks the engine which one this computer's GPU needs and installs it into
+`~/.rerail/kernels`, at the installed version.
+
+- **When.** On set-up's install, on `rerail setup` run again, and on each `rerail update`, where the GPU may have
+  changed too. A computer whose GPU needs no package, or that has no GPU Rerail uses, gets none. One installed
+  already stays until another package is needed: a package for another GPU only goes unused, and a GPU that failed
+  to open during one run still needs its package.
+- **How.** As rule packs are installed: `npm install --prefix` with no install scripts, then `npm audit signatures`,
+  into a staging folder that replaces `~/.rerail/kernels` only once its signature is checked. One install at a time
+  per Rerail home.
+- **When it fails** (offline, a mirror without the package, a signature that does not verify), set-up says so and
+  goes on, keeping the package installed before: Rerail compiles the kernels that package lacks the first time it
+  uses them.
+- **`RERAIL_GPU_KERNELS_PACKAGE=0`** set for set-up and `rerail update` turns the step off.
 
 ## Set-up step by step
 
@@ -565,11 +587,19 @@ as before with no working-tree changes.
   active Rerail on every catalog load and are never deleted when you change Rerail versions. If an older Rerail cannot
   load a rule file written for a newer version, that rule is skipped under its main checkout's path while the rest keep
   running and its recorded row stays intact.
-- **Database backward compatibility:** Additive tables such as `checkout_rule_files` leave `PRAGMA user_version`
+- **Database backward compatibility:** Additive tables such as `checkout_rule_files` and `checkout_manifests` leave `PRAGMA user_version`
   unchanged, so an older Rerail can still open the database, read and write its own tables, and delete checkouts cleanly
   ([Database compatibility](#database-compatibility)).
-- **Breaking rule-format changes (`rerail.policy/v1` → `v2`):** When a future release introduces a breaking rule format,
-  Rerail keeps reading both formats for at least one release and ships an explicit `rerail rules migrate` command. One
+- **Repository version manifest (`.rerail/rerail.json`):** An optional top-level `.rerail/rerail.json` manifest (`{ "core": ">=0.4.0" }`,
+  beside `.rerail/packs.json`) lets a repository declare the semver range of Rerail core versions its `.rerail/` folder needs
+  (a regular file of at most 16 KiB, never following symlinks). When absent, no version constraint applies, and `rerail update`
+  never creates or edits it. When present and the running Rerail is outside `core`, sessions skip `.rerail/` (`.rerail/rules/`
+  and `.rerail/packs.json` repository packs), `rerail scan` fails, and `rerail packs list` and the dashboard Overview report
+  `"This repository needs Rerail <range> (you have <current>)."` — plus `Run rerail update.` when the running version is older
+  than `<range>`; an invalid or unreadable manifest reports why. Main checkouts' requirements propagate to linked worktrees
+  on older branches (recorded in `checkout_manifests`) while leaving `checkout_rule_files` rows intact.
+- **Breaking rule-format changes (`rerail.policy/v1` → `v2`, planned):** When a future release introduces a breaking rule format,
+  Rerail keeps reading both formats for at least one release and ships an explicit `rerail rules migrate` command (planned). One
   person runs `rerail rules migrate` in a single checkout of the repository — updating `.rerail/rules/` (preserving rule
   IDs) and raising `.rerail/rerail.json`'s `"core"` minimum in the same commit — and merges it through normal Git
   review; teammates and other checkouts pick up the change via `git pull`, never through an automatic rewrite across
@@ -578,10 +608,6 @@ as before with no working-tree changes.
   writes), machine-local personal rules are planned to live under `$RERAIL_HOME` using the same `.rerail` folder layout
   and loader (#1608), with upgrades/migrations running automatically on them once on first run if they have not already
   been migrated. Until then, personal library rules remain experimental behind `RERAIL_EXPERIMENTAL_PERSONAL_RULES=1`.
-- **Repository version floor (planned):** An optional top-level `.rerail/rerail.json` manifest (`{ "core": ">=X" }`,
-  beside `.rerail/packs.json`) lets a repository declare the oldest Rerail its `.rerail/` folder needs. When absent, no
-  floor applies; when present and the running Rerail is older than `core`, sessions skip `.rerail/` and `rerail scan`
-  fails with one actionable message naming `rerail update`.
 - **Verification across releases:** Release journeys (`journeys/flows/update-and-leave.journey.ts`) verify `rerail update`
   across a rolling window of recent published stable releases plus the oldest supported updater release (`0.2.1`),
   checking that updates never touch repository files and keep rules, history, and worktree steering working.

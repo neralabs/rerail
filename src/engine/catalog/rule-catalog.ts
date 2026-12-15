@@ -233,13 +233,23 @@ function preBreakingCoreProblem(range: string): string {
 /** Whether `loaded` ships at least one rule written in `.rerail`. */
 const shipsRerailRules = (loaded: LoadedRulePack): boolean => loaded.documents.some(document => document.kind === "rerail");
 
+/** Whether `coreVersion` satisfies the semver `range` (prereleases included), as packs and repository manifests check it. */
+export function satisfiesCoreRange(coreVersion: string, range: string): boolean {
+  return semver.validRange(range) !== null && semver.satisfies(coreVersion, range, { includePrerelease: true });
+}
+
+/** Whether `coreVersion` is strictly older than the lowest version in the valid semver `range` (prereleases included). */
+export function isOlderThanCoreRange(coreVersion: string, range: string): boolean {
+  return semver.validRange(range) !== null && semver.ltr(coreVersion, range, { includePrerelease: true });
+}
+
 /**
  * Why a core `version` outside `range` cannot load a pack, in words for the person: which Rerail the pack is for, and
  * what to do when theirs is the older one.
  */
 function coreRangeProblem(range: string | undefined, version: string): string {
   if (range === undefined) return `its package.json does not say which versions of Rerail it is for`;
-  if (semver.validRange(range) !== null && semver.ltr(version, range, { includePrerelease: true })) {
+  if (isOlderThanCoreRange(version, range)) {
     return `it needs a newer Rerail (${range}) than this one (${version}); \`rerail update\` installs the newest`;
   }
   return `it is for Rerail ${range}, and this Rerail is ${version}`;
@@ -269,7 +279,7 @@ function packProblem(
   if (options.coreVersion !== undefined) {
     if (packageJson === undefined) return { reason: `pack ${pack.id} has no package.json naming the core versions it fits` };
     const range = packageJson.peerDependencies[RERAIL_PACKAGE_NAME];
-    if (range === undefined || !semver.satisfies(options.coreVersion, range, { includePrerelease: true })) return { reason: coreRangeProblem(range, options.coreVersion), coreRange: true };
+    if (range === undefined || !satisfiesCoreRange(options.coreVersion, range)) return { reason: coreRangeProblem(range, options.coreVersion), coreRange: true };
     if (atOrPastBreakingCore(options.coreVersion) && shipsRerailRules(loaded) && admitsPreBreakingCore(range)) return { reason: preBreakingCoreProblem(range), coreRange: true };
   }
   const clash = ruleClash(pack, holders, owner);
@@ -409,7 +419,7 @@ function unreadCoreRangeProblem(directory: string, coreVersion: string | undefin
     return undefined;
   }
   if (typeof range !== "string" || semver.validRange(range) === null) return undefined;
-  if (!semver.satisfies(coreVersion, range, { includePrerelease: true })) return coreRangeProblem(range, coreVersion);
+  if (!satisfiesCoreRange(coreVersion, range)) return coreRangeProblem(range, coreVersion);
   // A 0.2.x pack published with an open range (`>=0.2.3-0`) whose `.rerail` rules this 0.3.0 engine refuses: tell the
   // person it predates 0.3.0's rule-language changes rather than showing raw compiler diagnostics. Never mislabel a
   // runner timeout, memory stop, or child-process failure as a pre-0.3.0 rule-language mismatch.

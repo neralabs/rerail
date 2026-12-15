@@ -3,7 +3,10 @@
 //!
 //! ```text
 //! RERAIL_METAL_KERNELS=<dir>|off      the store: ~/Library/Caches/rerail/metal-kernels by default
-//! RERAIL_SHIPPED_KERNELS=<dir>|off    the kernels shipped with the engine: rerail-kernels/ beside it
+//! RERAIL_SHIPPED_KERNELS=<dir>[<sep><dir>...]|off
+//!                                     the kernels shipped with the engine: rerail-kernels/ beside it, then
+//!                                     the directories listed, <sep> the system's path separator (`:`, `;` on
+//!                                     Windows) (`rerail_device::store::shipped_dirs`)
 //! RERAIL_METAL_COMPILE=wait|background|defer
 //!                                     what a caller with another form of the work (`ready`) gets while a
 //!                                     kernel is not compiled: `wait` compiles it on the caller's thread (the
@@ -96,7 +99,7 @@ fn hex(bytes: &[u8]) -> String {
 /// Where the store and the shipped kernels are, this device's tag in them, and its target (decision 0645).
 struct Places {
     store: Option<PathBuf>,
-    shipped: Option<PathBuf>,
+    shipped: Vec<PathBuf>,
     tag: String,
     /// The name of the target a source that takes UKL's library is prepared for (`msl`): Metal's tier.
     target: String,
@@ -117,7 +120,7 @@ fn places() -> Arc<Places> {
             _ => std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Library/Caches/rerail/metal-kernels")),
         };
         // The device layer's (one definition: beside the program, or the library the engine was loaded from).
-        let shipped = rerail_device::store::shipped_dir().map(Path::to_path_buf);
+        let shipped = rerail_device::store::shipped_dirs().to_vec();
         #[cfg(target_os = "macos")]
         let tag = super::shared::get().map(|s| device_tag(&s.device)).unwrap_or_else(|| "no-device".to_owned());
         // Elsewhere the device layer's store keeps the backend's compiled kernels, by its own device and driver.
@@ -139,8 +142,8 @@ pub fn store_dir() -> Option<PathBuf> {
     places().store.clone()
 }
 
-/// The shipped kernels' directory, when there is one.
-pub fn shipped_dir() -> Option<PathBuf> {
+/// The shipped kernels' directories, first first.
+pub fn shipped_dirs() -> Vec<PathBuf> {
     places().shipped.clone()
 }
 
@@ -579,12 +582,12 @@ fn make_uncounted(key: Key, source: &str, name: &str, constant: Option<u32>, com
     Some(kernel(p))
 }
 
-/// The archive that holds `key`'s pipeline for this device: the shipped one, else the store's.
+/// The archive that holds `key`'s pipeline for this device: a shipped one, else the store's.
 #[cfg(target_os = "macos")]
 fn archive_path(key: &Key) -> Option<PathBuf> {
     let p = places();
     let file = format!("{}.archive", hex(&key.pipeline));
-    [p.shipped.as_ref(), p.store.as_ref()].into_iter().flatten().map(|d| d.join(&p.tag).join(&file)).find(|f| f.is_file())
+    p.shipped.iter().chain(p.store.as_ref()).map(|d| d.join(&p.tag).join(&file)).find(|f| f.is_file())
 }
 
 /// A pipeline with its reflection.
@@ -738,7 +741,7 @@ fn compiled(library: [u8; 32], source: &str, name: &str) -> Libraries {
         count(|c| c.front_end_s += seconds);
         return Libraries::Linked(Linked { library: l, depth: Some(split.depth), _units: units, baked: false });
     }
-    let shipped = places().shipped.as_ref().and_then(|d| shipped_air(d, &library, source, &source_msl, name));
+    let shipped = places().shipped.iter().find_map(|d| shipped_air(d, &library, source, &source_msl, name));
     let l = match shipped {
         Some(file) => rerail_accel::score::phase("msl from shipped", || objc::rc::autoreleasepool(|| device.new_library_with_file(&file)))
             .unwrap_or_else(|e| panic!("the shipped Metal library {} (kernel {name}) does not load: {e}", file.display())),

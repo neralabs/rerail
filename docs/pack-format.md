@@ -1015,8 +1015,8 @@ changesets and bumps each pack, and the Release pull request writes its `CHANGEL
 - **Packs only:** a changeset naming `@neralabs/rerail` is refused. Core, at the repository root, is bumped by the same
   Release pull request when what it ships changes, with notes pending in `.changelog/` ([release](release.md#release)).
 - **New pack:** its first pull request adds it at `0.1.0` with a `patch` changeset for its initial rules, so its first
-  release is `0.1.1`; a pack that needs Rerail 0.2 or newer, such as one with `.rerail` rules, takes a `minor`, so its
-  first release is `0.2.0`.
+  release is `0.1.1`; a pack that needs a newer Rerail line also takes a `minor`, added one minor below that line, so
+  its first release matches it: one with `.rerail` rules for Rerail 0.3 is added at `0.2.0` and first releases `0.3.0`.
 - **Private pack:** never versioned (`privatePackages` in `.changeset/config.json` is pinned to
   `{ "version": false, "tag": false }`), so it needs no changeset and none may name it: one naming only private packs
   stays pending for ever, and one naming a private pack beside a published one makes `changeset version` fail. The
@@ -1068,11 +1068,12 @@ Core's `v*` release (`release.yml`) is separate.
   of core's: [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/), with the two differences the changelog's
   header states. The lead says how many rules it ships and how many start on. Under Added, Changed, Deprecated, Removed,
   Fixed and Security, in that order and leaving out types with no entry, come what changed in its rules since the commit
-  that released its previous version, one entry per rule (each new rule's id, how it starts and its description under
-  Added, those that start on first; those it no longer ships under Removed; those that start differently under
-  Changed), then the changesets' entries in file-name order. A `removed-` changeset opening with a rule replaces that
-  rule's generated entry, so the notes say why it left. Sections already released keep the format they went out in. A pending changeset with no
-  type fails the run, naming the file: one `changeset version` bumps every pack, so no pack can wait for its rename.
+  that released its previous version, one entry per rule (each new rule's id, how it starts and its description, or a
+  conversation rule's title, under Added, those that start on first; those it no longer ships under Removed; those that
+  start differently under Changed), then the changesets' entries in file-name order. A `removed-` changeset opening with
+  a rule replaces that rule's generated entry, so the notes say why it left. Sections already released keep the format
+  they went out in. A pending changeset with no type fails the run, naming the file: one `changeset version` bumps every
+  pack, so no pack can wait for its rename.
 - Its description lists every package and version it releases, with changelog entries, then the checklist to tick
   before merging ([release.md](release.md#before-merging)). Review it like any pull request.
 - A newer push cancels an older run; with nothing releasable, an open Release pull request is closed.
