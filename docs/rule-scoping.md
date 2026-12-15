@@ -236,8 +236,8 @@ Off for the repository.
 <details>
 <summary>Where <code>rerail-ignore</code> applies</summary>
 
-It works in TypeScript, TSX, JavaScript, Python, PHP and Blade files, written with `//`, `#`, `/* */` or `{{-- --}}`
-per language. After `rerail-ignore` come the ids of the rules it silences, separated by commas or spaces, then an
+It works in any language a code rule checks, written as that language's comment (`//`, `#`, `--`, `/* */`,
+`<!-- -->` or `{{-- --}}`). After `rerail-ignore` come the ids of the rules it silences, separated by commas or spaces, then an
 optional `-- reason`. It silences them at the code it covers:
 
 - the whole file, when it comes before the file's first code;

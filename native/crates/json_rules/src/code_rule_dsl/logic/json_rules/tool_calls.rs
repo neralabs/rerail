@@ -1,6 +1,6 @@
-//! A JSON tool-call rule (a conversation rule whose `sample.boundary` is `tool-call`, `docs/reference.md`'s rule documents) as a
-//! `.scope tool_calls` policy (`docs/rule-syntax/tool-calls.md`): its `match` a rule over the run's tool calls, its
-//! finding at the call.
+//! A JSON tool-call rule (a conversation rule whose `sample.boundary` is `tool-call`, `docs/reference.md`'s rule
+//! documents) as a `.scope tool_calls` policy (`docs/rule-syntax/tool-calls.md`): its `match` a rule over the run's
+//! tool calls, its finding at the call.
 //!
 //! It translates the forms the shipped tool-call rules use: `field: "input.<path>"` with `regex`, and `all`, `any` and
 //! `not` over them; `sample.source` `tool:*`, or `tool:<name>` for one tool. A leaf is `tool_input(c, "<path>", s)`
