@@ -1,0 +1,1 @@
+If a session runs out of disk space partway through writing a ledger entry or watermark snapshot, Rerail now trims the unfinished line before writing the next record. The next successful record survives without restarting the session.
