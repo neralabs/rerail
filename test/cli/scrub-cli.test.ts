@@ -977,6 +977,28 @@ describe("rerail scrub alongside running sessions", () => {
     }
   });
 
+  it("scrubs held steers and their copies without asking for a retry", async () => {
+    const { sessions, token, live, printed } = await scrubFixture();
+    try {
+      const folder = join(sessions, "claude-code-pending");
+      mkdirSync(folder);
+      const steer = steerWithIds(token, "1");
+      const digest = createHash("sha256").update(steer.sessionId).digest("hex");
+      const files = ["", " (copy)", " - Copy"].map(suffix => join(folder, `${digest}${suffix}.json`));
+      const text = JSON.stringify([steer]);
+      for (const file of files) writeFileSync(file, text);
+
+      for (const changed of [3, 0]) {
+        expect(await runScrubCommand([], () => "usage"), printed()).toBe(0);
+        expect(printed()).toContain(`and ${changed} held steer files across`);
+        for (const file of files) expect(readFileSync(file, "utf8"), file).toBe(redacted(text, token));
+      }
+      expect(printed()).not.toContain(`Left ${folder}`);
+    } finally {
+      live.$client.close();
+    }
+  });
+
   it("scrubs held steers under the lock their hook takes, keeping a steer a hook holds meanwhile", async () => {
     const { sessions, token, live } = await scrubFixture();
     try {
