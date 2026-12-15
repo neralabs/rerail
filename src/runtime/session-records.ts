@@ -438,7 +438,15 @@ export async function appendRecordLine(store: LineStore, path: string, value: un
   if (state.truncateTo !== null) await truncateLedgerFile(path, state.truncateTo);
   const handle = await openLedgerFile(path, constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT);
   try {
-    await handle.appendFile(`${state.prefix}${JSON.stringify(store.form(value))}\n`, "utf8");
+    const line = `${state.prefix}${JSON.stringify(store.form(value))}\n`;
+    const { size } = await handle.stat();
+    try {
+      await handle.appendFile(line, "utf8");
+    } catch (error) {
+      // The write may have left part of the line. The next append still needs the same prefix.
+      state.truncateTo = size;
+      throw error;
+    }
   } finally {
     await handle.close();
   }
