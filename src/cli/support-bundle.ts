@@ -29,6 +29,7 @@ import {
   type RepositoryListing,
 } from "../engine/catalog/repository-registry.js";
 import { activeCoreVersion, loadRuleCatalog } from "../engine/catalog/rule-catalog.js";
+import { personalRulesEnabled } from "../engine/experimental-features.js";
 import { personalHomeForDatabase, withPersonalRules } from "../engine/catalog/personal-rules/personal-pack.js";
 import { listRepositoryRules } from "../engine/catalog/rule-configuration.js";
 import {
@@ -912,7 +913,9 @@ function readRules(database: RerailDatabase, context: DatabaseReadContext, check
   const { catalog, ownRules } = context;
   return context.attempt("rules", () => {
     if (catalog === undefined) return repository;
-    const effectiveCatalog = withPersonalRules(catalog, personalHomeForDatabase(database.$client.name));
+    const effectiveCatalog = personalRulesEnabled()
+      ? withPersonalRules(catalog, personalHomeForDatabase(database.$client.name))
+      : catalog;
     const view = listRepositoryRules(database, effectiveCatalog, checkout.repositoryKey, {
       checkoutPath: checkout.checkoutPath,
       parentCheckoutPaths: parentCheckouts(database, checkout).map(row => row.checkoutPath),

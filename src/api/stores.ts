@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import type { z } from "zod";
+import { personalRulesEnabled } from "../engine/experimental-features.js";
 import { personalHomeForDatabase, personalRulesDirectory } from "../engine/catalog/personal-rules/personal-pack.js";
 import { installedPacksPrefix, loadRuleCatalog } from "../engine/catalog/rule-catalog.js";
 import { databaseInstalledAt, openRerailDatabase, openSqliteDatabase, type RerailDatabase } from "../engine/storage/database.js";
@@ -141,7 +142,7 @@ export class DatabaseApiStores implements RerailApiStores {
   }
 
   personalHome(): string | undefined {
-    return personalHomeForDatabase(this.#path);
+    return personalRulesEnabled() ? personalHomeForDatabase(this.#path) : undefined;
   }
 
   mergeAssist(): MergeAssistService {
@@ -202,7 +203,7 @@ export class DatabaseApiStores implements RerailApiStores {
     if (this.#changes !== undefined) return this.#changes;
     // An install or removal of a pack rewrites the prefix's package files and its node_modules; personal rule edits touch `$RERAIL_HOME/rules/` and `config.json`.
     const packs = installedPacksPrefix();
-    const personalHome = personalHomeForDatabase(this.#path);
+    const personalHome = personalRulesEnabled() ? personalHomeForDatabase(this.#path) : undefined;
     const extraFiles = personalHome === undefined
       ? [packs, join(packs, "node_modules")]
       : [packs, join(packs, "node_modules"), personalRulesDirectory(personalHome)];

@@ -23,6 +23,7 @@ import type { RuleDocument } from "./rule-store.js";
 import { createdRulesDirectory, readCreatedRerailRule, storedRerailRuleOf, storedRerailRuleSchema } from "./rerail-rules/created-rerail-rule.js";
 import { mainCheckoutsOnDisk, recordedRepositoryRules, recordRepositoryRules, writeRuleIntoCheckout } from "./repository-rules/recorded-rules.js";
 import { parseJsonWithoutDuplicateKeys } from "../json-duplicate-keys.js";
+import { personalRulesEnabled } from "../experimental-features.js";
 import { replaceFileSync } from "../file-replace.js";
 import { keepPrivate } from "../storage/private-files.js";
 import { clearSetupReview } from "./setup-review.js";
@@ -199,7 +200,7 @@ export interface RulesDumpImportReport {
  * out: every setting of a dump sets one of them, and the import refuses one that does not.
  */
 export function exportRulesDump(db: RerailDatabase, now = new Date()): RulesDump {
-  const home = personalHomeForDatabase(db.$client.name);
+  const home = personalRulesEnabled() ? personalHomeForDatabase(db.$client.name) : undefined;
   const personal = home === undefined ? undefined : loadPersonalCatalog(home);
   if (personal !== undefined) {
     if (personal.configError !== null) {
@@ -397,7 +398,7 @@ export function importRulesDump(db: RerailDatabase, ruleCatalog: RuleCatalog, va
   const written: Array<RulesDumpImportReport["repositoryRules"]["written"][number]> = [];
   const keptExisting: Array<RulesDumpImportReport["repositoryRules"]["keptExisting"][number]> = [];
   const refused: Array<RulesDumpImportReport["repositoryRules"]["refused"][number]> = [];
-  const home = personalHomeForDatabase(db.$client.name);
+  const home = personalRulesEnabled() ? personalHomeForDatabase(db.$client.name) : undefined;
   const useFilesystemPersonal = home !== undefined;
   const runImport = (): RulesDumpImportReport => {
     const personalBefore = home === undefined ? undefined : loadPersonalCatalog(home);

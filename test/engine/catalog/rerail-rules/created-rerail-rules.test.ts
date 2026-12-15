@@ -22,7 +22,6 @@ import {
 import type { RerailDescription } from "../../../../src/engine/catalog/rerail-rules/rerail-rule.js";
 import { physicalPath } from "../../../../src/engine/catalog/checkout-control.js";
 import type { RrDescription } from "../../../../src/engine/rr/rr-runner.js";
-import { loadPersonalCatalog, personalHomeForDatabase } from "../../../../src/engine/catalog/personal-rules/personal-pack.js";
 import { exportRulesDump, importRulesDump } from "../../../../src/engine/catalog/rule-bootstrap.js";
 import { getLibraryRule, libraryRuleDigest, listLibraryRules, quarantinedLibraryRules, storeLibraryRule, upsertLibraryRule } from "../../../../src/engine/catalog/rule-library.js";
 import { stableJsonText } from "../../../../src/engine/stable-json.js";
@@ -213,10 +212,7 @@ describe("a rule created by you written in .rerail", { timeout: CHILD_TIMEOUT },
     expect(dump.library).toEqual([expect.objectContaining({ kind: "code", written: "rerail", rule: STORED })]);
     const other = await temporaryDatabase();
     importRulesDump(other, testBundle(), dump);
-    expect(loadPersonalCatalog(personalHomeForDatabase(other.$client.name)!).rules.get("mine-no-print")).toMatchObject({
-      payloadHash: stored.payloadHash,
-      document: { kind: "rerail", rule: { source: STORED.source } },
-    });
+    expect(getLibraryRule(other, "mine-no-print")).toMatchObject({ payloadHash: stored.payloadHash, document: { kind: "rerail", rule: { source: STORED.source } } });
 
     db.update(libraryRules).set({ document: { kind: "rerail", rule: { ...STORED, files: { "../outside.rerail": "" } } } }).where(eq(libraryRules.ruleId, "mine-no-print")).run();
     expect(getLibraryRule(db, "mine-no-print")).toBeUndefined();

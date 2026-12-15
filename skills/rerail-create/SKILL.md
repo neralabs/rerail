@@ -259,7 +259,7 @@ Read [references/suggesting-rules.md](references/suggesting-rules.md) first, and
 
    - **Rows.** Listed as is the rule's `.description` word for word (a JSON rule's `title`), so the person sees the name
      they will find in the dashboard.
-     Where it lives defaults to the person's `defaultLocation` from `user_config_get` (default `"team"` → `In the repo, in .rerail/rules/<file name>`; `"personal"` → `Personal, in ~/.rerail/rules/<file name>`), unless the person explicitly asked for a team rule or a personal rule. Both appear in Custom rules; under "Change something", offer switching between Team (`.rerail/rules/`) and Personal (`~/.rerail/rules/`). Where it runs names the
+     Where it lives defaults to `In the repo, in .rerail/rules/<file name>` (or, when the experimental personal rules feature `RERAIL_EXPERIMENTAL_PERSONAL_RULES=1` is enabled and `user_config_get` returns `"personal"`, `Personal, in ~/.rerail/rules/<file name>`), unless the person explicitly asked for a team rule or a personal rule. Both appear in Custom rules; under "Change something", offer switching between Team (`.rerail/rules/`) and Personal (`~/.rerail/rules/`, experimental: requires `RERAIL_EXPERIMENTAL_PERSONAL_RULES=1`). Where it runs names the
      excludes that matter: "When I edit a file under src/ (not src/scripts/ or tests)", "When I edit any .py file (not
      under .venv/)", and both sides of a rule across
      files: "When I edit a module in src/cli/ or its test in test/cli/". How often is "Every time" for a code
@@ -303,7 +303,7 @@ Read [references/suggesting-rules.md](references/suggesting-rules.md) first, and
      - Reply in one line, `● <what it checks> is in the repo, in .rerail/rules/<file name>, set to <Steer|Log>.` It runs as
        it is set from the next edit here. Then say that committing the file on this branch, like any other change, gives
        the rule to everyone using Rerail in the repo once it is merged. Commit nothing yourself unless the person asks.
-   - **Personal rule (when `defaultLocation` is `"personal"` or the person chose personal):** run `rerail rules add --personal <tmp>/<name>.rerail` (or the draft JSON). It saves the rule in `~/.rerail/rules/` and targets this repository in `~/.rerail/config.json` (never pass `--all-repos` from an agent session; the person can widen it in `~/.rerail/config.json` or their own terminal). Team rules in `.rerail/rules/` take precedence over a personal rule with the same id.
+   - **Personal rule (experimental: requires `RERAIL_EXPERIMENTAL_PERSONAL_RULES=1`, when `defaultLocation` is `"personal"` or the person chose personal):** run `rerail rules add --personal <tmp>/<name>.rerail` (or the draft JSON). It saves the rule in `~/.rerail/rules/` and targets this repository in `~/.rerail/config.json` (never pass `--all-repos` from an agent session; the person can widen it in `~/.rerail/config.json` or their own terminal). Team rules in `.rerail/rules/` take precedence over a personal rule with the same id.
 8. **Offer to show it working (code rules only)**, for a rule set to Steer. Ask: "Want to see it fire?
    I'll write a throwaway file that breaks the rule, show you Rerail's message, then delete it."
    - On yes, write the file under the rule's scope. A `.rerail` rule runs once the checkout has had no write for 10 seconds,

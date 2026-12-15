@@ -80,7 +80,8 @@ import {
 import { configureBundledCodeRule } from "../engine/catalog/rule-config.js";
 import { BLOCK_STEERS_NOTE, type RuleMode } from "../engine/catalog/rule-mode.js";
 import { untitledRuleRefusal } from "../engine/catalog/rule-schema.js";
-import { blockModeEnabled, conversationRulesEnabled, experimentOffMessage, type ExperimentalFeature } from "../engine/experimental-features.js";
+import { blockModeEnabled, conversationRulesEnabled, experimentOffMessage, personalRulesEnabled, type ExperimentalFeature } from "../engine/experimental-features.js";
+import { internalTesting } from "../engine/internal-testing.js";
 import { cachedRecommendRulePacks, recentScan, rulePacksThatFit } from "../engine/catalog/rule-packs.js";
 import { sessionRuleCatalog } from "../engine/catalog/packs-file/checkout-packs.js";
 import { cachedIsDirectory, checkoutRecordedRules, checkoutsOnDisk, recordCheckoutRules, recordedRepositoryRules, recordedRuleFiles, teamRuleIdConflict } from "../engine/catalog/repository-rules/recorded-rules.js";
@@ -94,7 +95,7 @@ import { rerailRuleFiles } from "../engine/catalog/rerail-rules/rerail-rule.js";
 import { type BudgetStop, budgetStops, clearBudgetStops, repositoryOf, ruleFingerprint } from "../engine/rr/rr-over-budget.js";
 import { checkouts, libraryRules, repositories, ruleAttachments, ruleSettings, RULE_KINDS } from "../engine/storage/schema.js";
 import { ruleKindOf, type RuleDocument } from "../engine/catalog/rule-store.js";
-import { ApiError, defineOperation, writtenWhenFree, type Operation, type RerailApiStores } from "./operation.js";
+import { ApiError, defineOperation, experimentalSummary, writtenWhenFree, type Operation, type RerailApiStores } from "./operation.js";
 import {
   attachmentRecordSchema,
   attachmentsSetBodySchema,
@@ -260,6 +261,7 @@ function guardAgentRepository(stores: RerailApiStores, caller: ApiCaller, target
 }
 
 function personalHomeOf(stores: RerailApiStores): string | undefined {
+  if (!personalRulesEnabled()) return undefined;
   return stores.personalHome !== undefined ? stores.personalHome() : personalHomeForDatabase(stores.database().$client.name);
 }
 
@@ -1000,7 +1002,8 @@ export const repositoryOperations: readonly Operation[] = [
     id: "user_config_get",
     method: "GET",
     path: "/api/user-config",
-    summary: "Read the person's user config from ~/.rerail/config.json: defaultLocation (team or personal) for new rules. Coding agents see only defaultLocation.",
+    experiment: "PERSONAL_RULES",
+    summary: internalTesting(experimentalSummary("PERSONAL_RULES", "Read the person's user config from ~/.rerail/config.json: defaultLocation (team or personal) for new rules. Coding agents see only defaultLocation.")),
     output: userConfigSchema,
     handler: (stores, _input, caller) => {
       const home = personalHomeOf(stores);
@@ -1021,7 +1024,8 @@ export const repositoryOperations: readonly Operation[] = [
     id: "user_config_set",
     method: "PUT",
     path: "/api/user-config",
-    summary: "Update defaultLocation (team or personal) in ~/.rerail/config.json. People only: a coding agent may never change personal config.",
+    experiment: "PERSONAL_RULES",
+    summary: internalTesting(experimentalSummary("PERSONAL_RULES", "Update defaultLocation (team or personal) in ~/.rerail/config.json. People only: a coding agent may never change personal config.")),
     body: userConfigSetBodySchema,
     output: userConfigSchema,
     handler: (stores, input, caller) => {
@@ -1575,6 +1579,13 @@ export const repositoryOperations: readonly Operation[] = [
       if (caller.kind === "agent" && existsAlready) guardRepositoriesUsing(stores, caller, input.id, existingCopiedFrom !== null);
       const target = input.attach === true ? resolveTarget(stores, input, caller, true) : undefined;
       if (target !== undefined) guardAgent(stores, caller, target, !existsAlready || existingCopiedFrom !== null);
+      if (!existsAlready && !personalRulesEnabled()) {
+        throw new ApiError(
+          409,
+          "new-rules-in-repo",
+          "New custom rules live in the repository's .rerail/rules/ folder, not on this computer. Save the rule file to .rerail/rules/ instead (only edits to existing local rules or By Rerail pack rules use library_rules_upsert, unless RERAIL_EXPERIMENTAL_PERSONAL_RULES=1 is set).",
+        );
+      }
       if (!existsAlready) {
         const collisionTarget = target === undefined
           ? undefined

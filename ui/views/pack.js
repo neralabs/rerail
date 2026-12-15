@@ -16,6 +16,8 @@ import { CREATE_COMMAND, renderRuleTable } from "../render/rules.js";
 import { ruleControls, ruleControlActions, ruleControlInput, ruleControlChange } from "../render/rule-controls.js";
 import { removePackControl } from "../render/pack-panel.js";
 import { dismissPackEdits, packEditsKey, packEditsNotice } from "../render/rule-changes.js";
+import { moveAllRules } from "../render/rule-migrate.js";
+import { canMoveToRepo, checkoutTargetLabel } from "../render/rule-sheet-model.js";
 
 export const needs = ["rules", "packs", "activity"];
 
@@ -40,18 +42,45 @@ function pageReady() {
 const pageAll = () => (pageReady() ? pageRules(pageKey(onCustomRules() ? "created" : ui.view, ui.pack)) : null);
 /** What Custom rules holds, under its name, as a pack's page says what the pack covers. */
 export function customPitch(repo, all) {
-  const base = `Rules made by you or others working in ${repo}, not from a pack. Team rules live in ${repo}’s .rerail/rules folder (shared via Git); personal rules live in ~/.rerail/rules.`;
-  return all.some(r => !isRepoRule(r) && !r.copiedFromRuleId && !r.personalOrigin)
+  if (data.personalRulesExperiment === true) {
+    const base = `Rules made by you or others working in ${repo}, not from a pack. Team rules live in ${repo}’s .rerail/rules folder (shared via Git); personal rules live in ~/.rerail/rules.`;
+    return all.some(r => !isRepoRule(r) && !r.copiedFromRuleId && !r.personalOrigin)
+      ? `${base} Rules tagged On this computer can be moved into .rerail/rules from their page.`
+      : base;
+  }
+  const base = `Rules made by you or others working in ${repo}, not from a pack. Custom rules live in ${repo}’s .rerail/rules folder, shared through Git once committed.`;
+  return all.some(r => !isRepoRule(r) && !r.copiedFromRuleId)
     ? `${base} Rules tagged On this computer can be moved into .rerail/rules from their page.`
     : base;
 }
 
 let page = null;
 let notice = null;
+let movingAll = false;
+
+/** Movable custom rules kept on this computer that can be moved into `.rerail/rules/` for the scoped checkout. */
+function movableCustomRules(all) {
+  if (!onCustomRules() || !ui.scope?.checkout || data.personalRulesExperiment === true) return [];
+  return all.filter(r => canMoveToRepo(r, true));
+}
+
+/** Banner on Custom rules when 2+ rules are still kept on this computer and can move into `.rerail/rules/`. */
+function moveAllBanner(movable) {
+  if (movable.length < 2) return null;
+  const target = checkoutTargetLabel(ui.scope?.checkout, data.checkoutBranch);
+  const where = target !== ""
+    ? [" into ", h("span.mono", null, ".rerail/rules"), ` in ${target}`]
+    : [" into ", h("span.mono", null, ".rerail/rules")];
+  return h("div.welcome", { role: "status" }, h("div", null,
+    h("b", null, `${fmt(movable.length)} rules are still kept on this computer.`),
+    h("p", null, "Move them", ...where, " to share them through Git."),
+    h("p.acts", null,
+      h("button.btn.sm", { "data-act": "moveall", disabled: movingAll }, movingAll ? "Moving…" : "Move all to repo"))));
+}
 
 /** Non-dismissible notice on Custom rules when personal rules in `~/.rerail/rules/` are shadowed by `.rerail/rules/`. */
 function shadowedPersonalBanner(shadowed) {
-  if (!onCustomRules() || !Array.isArray(shadowed) || shadowed.length === 0) return null;
+  if (!onCustomRules() || data.personalRulesExperiment !== true || !Array.isArray(shadowed) || shadowed.length === 0) return null;
   const n = shadowed.length;
   return h("div.welcome.warn", { role: "status" }, icon("steered", 22), h("div", null,
     h("b", null, `${fmt(n)} personal ${plural(n, "rule")} ${n === 1 ? "is" : "are"} shadowed by this repo’s .rerail/rules/.`),
@@ -154,10 +183,15 @@ export function render(root) {
   const pack = pagePack(), shown = shownRules(all);
   renderHead(all, shown, pack);
   const editsOf = pack ?? data.packs.find(isWorktreePack) ?? null;
-  const shadowed = onCustomRules() ? data.shadowedPersonalRules : [];
+  const movable = movableCustomRules(all);
+  const moveKey = movable.length >= 2
+    ? [movable.length, ui.scope?.checkout ?? null, data.checkoutBranch ?? null, movingAll]
+    : null;
+  const shadowed = onCustomRules() && data.personalRulesExperiment === true ? data.shadowedPersonalRules : [];
   const shadowedKey = shadowed.map(rule => `${rule.ruleId}:${rule.fileName}`);
-  setContent(page.edits, JSON.stringify([packEditsKey(editsOf), shadowedKey]), () => [
+  setContent(page.edits, JSON.stringify([packEditsKey(editsOf), moveKey, shadowedKey]), () => [
     packEditsNotice(editsOf),
+    moveAllBanner(movable),
     shadowedPersonalBanner(shadowed),
   ]);
   renderControls(all, pack, riskFilters, whereFilters);
@@ -189,10 +223,27 @@ function togglePage() {
   writes.setCustomEnabled(own?.source.id, all.filter(r => !isRepoRule(r)).map(r => r.rule.id), turnOn, n => switchToasts(pack, n, state).label, failure);
 }
 
+/** Move all movable computer-local rules on Custom rules into `.rerail/rules/` for the scoped checkout. */
+async function moveAllCustom() {
+  if (movingAll) return;
+  const all = pageAll();
+  const ids = all === null ? [] : movableCustomRules(all).map(r => r.rule.id);
+  if (ids.length === 0) return;
+  movingAll = true;
+  invalidate();
+  try {
+    await moveAllRules(ids);
+  } finally {
+    movingAll = false;
+    invalidate();
+  }
+}
+
 export const actions = {
   ...ruleControlActions,
   ptoggle: togglePage,
   dismisspackedits: id => { dismissPackEdits(id); invalidate(); },
+  moveall: moveAllCustom,
 };
 export const onInput = ruleControlInput;
 export const onChange = ruleControlChange;

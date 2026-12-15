@@ -174,7 +174,7 @@ function seedCliMigrationDb(
   }
 }
 
-test("dashboard moves a personal rule to .rerail/rules with branch info, guards unmerged removal, and removes the personal copy after commit on main", async ({ browser }) => {
+test("dashboard moves a computer-local rule to .rerail/rules with branch info, guards unmerged removal, and auto-retires the local copy on reload after commit on main", async ({ browser }) => {
   test.setTimeout(180_000);
   const root = realpathSync(mkdtempSync(join(tmpdir(), "rerail-e2e-rule-migration-")));
   const manifest = await seedScenarioFolder("mature", join(root, "mature"));
@@ -189,7 +189,6 @@ test("dashboard moves a personal rule to .rerail/rules with branch info, guards 
   const context = await browser.newContext({ timezoneId: "UTC" });
   const databasePath = join(manifest.rerailHome, "rerail.sqlite");
   const expectedRuleFile = join(checkoutPath, ".rerail", "rules", `${MOVABLE_MATURE_RULE}.json`);
-  const personalRuleFile = join(manifest.rerailHome, "rules", `${MOVABLE_MATURE_RULE}.json`);
 
   try {
     await context.addInitScript(([origin, token]) => {
@@ -200,10 +199,9 @@ test("dashboard moves a personal rule to .rerail/rules with branch info, guards 
     await page.clock.setFixedTime(SEED_NOW);
     await page.goto(scenarioDashboardUrl(running.origin, manifest.primary, `rule/${MOVABLE_MATURE_RULE}`));
 
-    // 1. Daemon startup migrates the rule to ~/.rerail/rules/ and shows target checkout + branch above "Move to repo".
-    expect(existsSync(personalRuleFile)).toBe(true);
+    // 1. Starts as a computer-local rule with target checkout + branch above "Move to repo".
     await expect(sheet(page).locator("dl.kv")).toContainText("Where it lives");
-    await expect(sheet(page).locator("dl.kv")).toContainText(`Personal, in ~/.rerail/rules/${MOVABLE_MATURE_RULE}.json`);
+    await expect(sheet(page).locator("dl.kv")).toContainText("On this computer");
     await expect(sheet(page)).toContainText("(main)");
     const moveButton = sheet(page).locator('[data-act="movetorepo"]');
     await expect(moveButton).toBeVisible();
@@ -219,7 +217,6 @@ test("dashboard moves a personal rule to .rerail/rules with branch info, guards 
     expect(writtenRule.id).toBe(MOVABLE_MATURE_RULE);
 
     await expect(sheet(page).locator("dl.kv")).toContainText("In the repo, in .rerail/rules");
-    await expect(sheet(page)).toContainText("shadows your personal rule");
     await expect(moveButton).toHaveCount(0);
     const cleanButton = sheet(page).locator('[data-act="cleanlocal"]');
     await expect(cleanButton).toBeVisible();
@@ -229,7 +226,7 @@ test("dashboard moves a personal rule to .rerail/rules with branch info, guards 
     await expect(sheet(page).locator("dl.kv")).toContainText("In the repo, in .rerail/rules");
     await expect(cleanButton).toBeVisible();
 
-    // 3. Clicking "Remove local copy" before committing on `main` triggers the merge-wait prompt and keeps the personal file.
+    // 3. Clicking "Remove local copy" before committing on `main` triggers the merge-wait prompt and keeps the DB fallback.
     await cleanButton.click();
     const forceButton = sheet(page).locator('[data-act="cleanlocalforce"]');
     const cancelButton = sheet(page).locator('[data-act="cleancancel"]');
@@ -240,23 +237,26 @@ test("dashboard moves a personal rule to .rerail/rules with branch info, guards 
     await expect(sheet(page)).toContainText("Not on main yet.");
     await expect(page.locator("#toast")).toContainText("Not on main yet.");
 
-    expect(existsSync(personalRuleFile)).toBe(true);
+    const beforeCommitDb = readRuleDbState(databasePath, MOVABLE_MATURE_RULE);
+    expect(beforeCommitDb.libraryRows).toBe(1);
+    expect(beforeCommitDb.attachmentRows).toBe(1);
 
     await cancelButton.click();
     await expect(forceButton).toHaveCount(0);
     await expect(cleanButton).toBeVisible();
 
-    // 4. Commit `.rerail/rules/` on `main`, then click "Remove local copy": removes the personal file while keeping legacy SQLite rows archived.
+    // 4. Commit `.rerail/rules/` on `main`, then reload: `repository_rules_get` auto-retires the matching local copy.
     runGit(checkoutPath, ["add", ".rerail/rules"], gitEnv);
     runGit(checkoutPath, ["commit", "-q", "-m", "add rule"], gitEnv);
 
-    await cleanButton.click();
+    await page.reload();
+    await expect(sheet(page).locator("dl.kv")).toContainText("In the repo, in .rerail/rules");
     await expect(cleanButton).toHaveCount(0);
     await expect(moveButton).toHaveCount(0);
-    expect(existsSync(personalRuleFile)).toBe(false);
 
     const afterCleanDb = readRuleDbState(databasePath, MOVABLE_MATURE_RULE);
-    expect(afterCleanDb.libraryRows).toBe(1);
+    expect(afterCleanDb.libraryRows).toBe(0);
+    expect(afterCleanDb.attachmentRows).toBe(0);
   } finally {
     await context.close();
     await running.stop();
@@ -294,14 +294,15 @@ test("built CLI status, rules move, and --remove-local work end-to-end across ma
     seedCliMigrationDb(rerailHome, mainCheckout, worktreeCheckout, ruleId, env);
     const databasePath = join(rerailHome, "rerail.sqlite");
 
-    // 1. First CLI run migrates the SQLite rule into ~/.rerail/rules/ cleanly with no legacy move nag.
+    // 1. `rerail status` in main checkout (and linked worktree) flags the unmigrated rule.
     const statusBefore = runBuiltCli(mainCheckout, ["status"], env);
-    expect(statusBefore.stdout).not.toContain("not yet in .rerail/rules/");
-    const personalRuleFile = join(rerailHome, "rules", `${ruleId}.json`);
-    expect(existsSync(personalRuleFile)).toBe(true);
+    expect(statusBefore.stdout).toContain("Custom rules on this computer: 1 rule");
+    expect(statusBefore.stdout).toContain("not yet in .rerail/rules/");
+    expect(statusBefore.stdout).toContain("run rerail rules move");
 
     const worktreeStatusBefore = runBuiltCli(worktreeCheckout, ["status"], env);
-    expect(worktreeStatusBefore.stdout).not.toContain("not yet in .rerail/rules/");
+    expect(worktreeStatusBefore.stdout).toContain("not yet in .rerail/rules/");
+    expect(worktreeStatusBefore.stdout).toContain("run rerail rules move");
 
     // 2. `rerail rules move --repo <main>` writes `.rerail/rules/<id>.json` with effective mode baked in.
     const migrateResult = runBuiltCli(mainCheckout, ["rules", "move", "--repo", mainCheckout], env);
@@ -317,9 +318,10 @@ test("built CLI status, rules move, and --remove-local work end-to-end across ma
     // The linked worktree on the feature branch does not have the file yet.
     expect(existsSync(join(worktreeCheckout, ".rerail", "rules", `${ruleId}.json`))).toBe(false);
 
-    // 3. `rerail status` in main checkout now flags the shadowed personal rule.
+    // 3. `rerail status` in main checkout now flags the dual-present local copy.
     const statusAfterMigrate = runBuiltCli(mainCheckout, ["status"], env);
-    expect(statusAfterMigrate.stdout).toContain(`Shadowed personal rules: ${ruleId} (.rerail/rules/ takes precedence)`);
+    expect(statusAfterMigrate.stdout).toContain("1 moved rule still has a local copy");
+    expect(statusAfterMigrate.stdout).toContain("rerail rules move --remove-local");
 
     // 4. `rerail rules move --remove-local --repo <main>` before committing holds off because it is not yet on `main`.
     const cleanBeforeCommit = runBuiltCli(mainCheckout, ["rules", "move", "--remove-local", "--repo", mainCheckout], env);
@@ -328,9 +330,12 @@ test("built CLI status, rules move, and --remove-local work end-to-end across ma
     expect(cleanBeforeCommit.stdout).toContain(ruleId);
     expect(cleanBeforeCommit.stdout).toContain("not yet on main");
     expect(cleanBeforeCommit.stdout).not.toContain("refs/heads/main");
-    expect(existsSync(personalRuleFile)).toBe(true);
 
-    // 5. Commit `.rerail/rules/` on `main`, then `--remove-local` removes the personal file while keeping archived SQLite rows and `rule_settings`.
+    const dbBeforeCommit = readRuleDbState(databasePath, ruleId);
+    expect(dbBeforeCommit.libraryRows).toBe(1);
+    expect(dbBeforeCommit.attachmentRows).toBe(1);
+
+    // 5. Commit `.rerail/rules/` on `main`, then `--remove-local` removes the local copy while keeping `rule_settings`.
     runGit(mainCheckout, ["add", ".rerail/rules"], env);
     runGit(mainCheckout, ["commit", "-q", "-m", "add migrated rule"], env);
 
@@ -339,15 +344,15 @@ test("built CLI status, rules move, and --remove-local work end-to-end across ma
     expect(cleanAfterCommit.stdout).toContain("Removed 1 local copy");
     expect(cleanAfterCommit.stdout).toContain(ruleId);
     expect(cleanAfterCommit.stdout).toContain("removed from this computer");
-    expect(existsSync(personalRuleFile)).toBe(false);
 
     const dbAfterClean = readRuleDbState(databasePath, ruleId);
-    expect(dbAfterClean.libraryRows).toBe(1);
+    expect(dbAfterClean.libraryRows).toBe(0);
+    expect(dbAfterClean.attachmentRows).toBe(0);
     expect(dbAfterClean.repoSettings).toEqual([{ on: 1, mode: "log" }]);
 
-    // 6. `rerail status` in main checkout no longer shows any shadowed personal rule warning.
+    // 6. `rerail status` in main checkout no longer shows any migration warning.
     const statusAfterClean = runBuiltCli(mainCheckout, ["status"], env);
-    expect(statusAfterClean.stdout).not.toContain("Shadowed personal rules");
+    expect(statusAfterClean.stdout).not.toContain("Custom rules on this computer");
     expect(statusAfterClean.stdout).not.toContain("rerail rules move");
   } finally {
     rmSync(root, { recursive: true, force: true });

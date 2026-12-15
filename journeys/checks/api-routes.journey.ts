@@ -170,16 +170,6 @@ describe("The daemon's routes, called as the dashboard and the CLI call them", (
     expect((await presentation()).presence, "the presentation after the removal").toBe("compact");
   });
 
-  it("reads and updates the user's default rule location through /api/user-config", async () => {
-    const before = await api().get<{ defaultLocation: string }>("/api/user-config");
-    expect(before.defaultLocation).toBe("team");
-    const updated = await api().put<{ defaultLocation: string }>("/api/user-config", { defaultLocation: "personal" });
-    expect(updated.defaultLocation).toBe("personal");
-    expect((await api().get<{ defaultLocation: string }>("/api/user-config")).defaultLocation).toBe("personal");
-    const restored = await api().put<{ defaultLocation: string }>("/api/user-config", { defaultLocation: "team" });
-    expect(restored.defaultLocation).toBe("team");
-  });
-
   it("pages a session's events in order, from where the last page ended", async () => {
     const path = `/api/sessions/${encodeURIComponent(SESSION_ID)}/events`;
     const first = await api().get<{ events: Array<{ sequence: number; kind: string }>; nextAfter: number; pageLimit: number }>(path, { limit: "2" });

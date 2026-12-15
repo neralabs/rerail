@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readFileSync, symlinkSync, utimesSync, writeFile
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   attachPersonalRuleInConfig,
   clearPersonalCatalogCache,
@@ -23,8 +23,16 @@ import { removeFolder } from "../../../support/platform/remove-folder.js";
 import { codeRule, testBundle } from "../../../support/rule-configuration-builders.js";
 
 const dirs: string[] = [];
+let priorPersonalEnv: string | undefined;
+
+beforeEach(() => {
+  priorPersonalEnv = process.env.RERAIL_EXPERIMENTAL_PERSONAL_RULES;
+  process.env.RERAIL_EXPERIMENTAL_PERSONAL_RULES = "1";
+});
 
 afterEach(async () => {
+  if (priorPersonalEnv === undefined) delete process.env.RERAIL_EXPERIMENTAL_PERSONAL_RULES;
+  else process.env.RERAIL_EXPERIMENTAL_PERSONAL_RULES = priorPersonalEnv;
   clearPersonalCatalogCache();
   await Promise.all(dirs.splice(0).map(dir => removeFolder(dir)));
 });
@@ -178,6 +186,23 @@ describe("personal pack loader ($RERAIL_HOME/rules/ + config.json)", () => {
     const composed2 = withPersonalRules(installed, home);
     expect(composed2).toBe(composed1);
     expect(composed1.digest).not.toBe(installed.digest);
+  });
+
+  it("returns the catalog unchanged without reading ~/.rerail/ when RERAIL_EXPERIMENTAL_PERSONAL_RULES is unset", async () => {
+    delete process.env.RERAIL_EXPERIMENTAL_PERSONAL_RULES;
+    const home = await tempHome();
+    const rulesDir = personalRulesDirectory(home);
+    mkdirSync(rulesDir, { recursive: true });
+    writeFileSync(join(rulesDir, "a.json"), JSON.stringify({
+      ...codeRule("personal:a"),
+      title: "Rule A",
+    }), "utf8");
+    writeFileSync(personalConfigPath(home), "{invalid json", "utf8");
+
+    const installed = testBundle();
+    const composed = withPersonalRules(installed, home);
+    expect(composed).toBe(installed);
+    expect(composed.skipped).toEqual(installed.skipped);
   });
 
   it("invalidates cached personal catalog and changes digest when editing a rule inside a personal pack", async () => {

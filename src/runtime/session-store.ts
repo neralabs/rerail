@@ -11,6 +11,7 @@ import type { DiscoveryGap, DiscoveryPendingBoundary, IgnoredEdit } from "../eng
 import type { IgnoreRulesChange } from "../engine/code-rule/ignore-rule-files.js";
 import { loadRuleCatalog } from "../engine/catalog/rule-catalog.js";
 import { isWorktreePack, WORKTREE_PACK_ID } from "../engine/catalog/worktree-pack.js";
+import { personalRulesEnabled } from "../engine/experimental-features.js";
 import { personalHomeForDatabase, withPersonalRules } from "../engine/catalog/personal-rules/personal-pack.js";
 import { sessionRuleCatalog } from "../engine/catalog/packs-file/checkout-packs.js";
 import { recordedRuleFiles } from "../engine/catalog/repository-rules/recorded-rules.js";
@@ -792,9 +793,9 @@ function hudRules(source: EventSource, sessionId: string): { owners: readonly st
   const owners = coverage?.ownerCheckoutPaths ?? null;
   const repositoryKey = coverage?.repositoryId;
   const installed = loadRuleCatalog();
-  const personalHome = personalHomeForDatabase(source.database.$client.name);
+  const personalHome = personalRulesEnabled() ? personalHomeForDatabase(source.database.$client.name) : undefined;
   const catalog = owners?.[0] === undefined || repositoryKey == null
-    ? withPersonalRules(installed, personalHome)
+    ? (personalHome === undefined ? installed : withPersonalRules(installed, personalHome))
     : sessionRuleCatalog(installed, owners[0], recordedRuleFiles(source.database, installed, { repositoryKey, checkoutPath: owners[0] }), undefined, personalHome);
   return { owners, catalog, current: currentCoverage(source.database, catalog, coverage) };
 }

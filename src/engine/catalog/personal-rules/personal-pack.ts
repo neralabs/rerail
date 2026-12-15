@@ -12,6 +12,7 @@ import { lstatSync, mkdirSync, readFileSync, unlinkSync, utimesSync, type Stats 
 import { lstat } from "node:fs/promises";
 import { dirname, join, relative, resolve } from "node:path";
 import { eq } from "drizzle-orm";
+import { personalRulesEnabled } from "../../experimental-features.js";
 import { replaceFileSync } from "../../file-replace.js";
 import { compareDeterministicStrings, ruleDocumentDigest, stableJsonText } from "../../stable-json.js";
 import type { RerailDatabase } from "../../storage/database.js";
@@ -611,6 +612,7 @@ export function withPersonalRules(
   home: string = defaultRerailHome(),
   options: { readonly describe?: RerailDescriber; readonly coreVersion?: string } = {},
 ): RuleCatalog {
+  if (!personalRulesEnabled()) return catalog;
   const personal = loadPersonalCatalog(home, options);
   const hasContent = personal.rules.size > 0 || personal.packs.length > 0 || personal.skipped.length > 0 || personal.migrated || personal.configError !== null;
   if (!hasContent && catalog.personal === undefined && personal.defaultLocation === "team") {

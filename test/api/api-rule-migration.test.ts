@@ -26,6 +26,7 @@ import {
 } from "../../src/engine/index.js";
 import { MOCK_CODE_RULES } from "../../src/cli/index.js";
 import { removeFolder } from "../support/platform/remove-folder.js";
+import { withExperiments } from "../support/environment/experiments.js";
 
 function gitInit(dir: string, remote: string): void {
   mkdirSync(dir, { recursive: true });
@@ -109,7 +110,34 @@ describe("migrating and cleaning library rules through the API", () => {
     return (await rulesResponse()).rules;
   }
 
-  it("creates personal rules in ~/.rerail/rules/ without any experimental flag, refuses team rule ids, and surfaces shadowed state", async () => {
+  it("answers 404 experimental-off on /api/user-config and 409 new-rules-in-repo on brand-new rules when RERAIL_EXPERIMENTAL_PERSONAL_RULES is unset", async () => {
+    const getRes = await app.request("/api/user-config");
+    expect(getRes.status).toBe(404);
+    expect(await getRes.json()).toMatchObject({ error: "experimental-off" });
+
+    const putRes = await app.request("/api/user-config", {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ defaultLocation: "personal" }),
+    });
+    expect(putRes.status).toBe(404);
+    expect(await putRes.json()).toMatchObject({ error: "experimental-off" });
+
+    const personalId = "local:refused-when-flag-off";
+    const personalRule = { ...MOCK_CODE_RULES[0]!, id: personalId, title: "Refused personal rule", mode: "steer" as const };
+    const created = await app.request(`/api/library-rules/${encodeURIComponent(personalId)}`, {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ kind: "code", rule: personalRule, attach: true, checkout }),
+    });
+    expect(created.status).toBe(409);
+    expect(await created.json()).toMatchObject({ error: "new-rules-in-repo" });
+  });
+
+  describe("with RERAIL_EXPERIMENTAL_PERSONAL_RULES=1", () => {
+    withExperiments("PERSONAL_RULES");
+
+    it("creates personal rules in ~/.rerail/rules/, refuses team rule ids, and surfaces shadowed state", async () => {
     const personalId = "local:my-personal-rule";
     const personalRule = { ...MOCK_CODE_RULES[0]!, id: personalId, title: "My personal rule", mode: "steer" as const };
     const created = await app.request(`/api/library-rules/${encodeURIComponent(personalId)}`, {
@@ -197,6 +225,7 @@ describe("migrating and cleaning library rules through the API", () => {
     const reread = await app.request("/api/user-config");
     expect(reread.status).toBe(200);
     expect(await reread.json()).toMatchObject({ defaultLocation: "personal", error: null });
+  });
   });
 
   it("moves a movable library rule into .rerail/rules/, reports checkoutBranch and hasLocalFallback, and removes local copy when forced", async () => {
@@ -424,7 +453,10 @@ describe("migrating and cleaning library rules through the API", () => {
     });
   });
 
-  it("refuses PUT /api/repository/attachments when personal config.json is invalid before writing SQLite settings (F6)", async () => {
+  describe("personal config error and lock handling (RERAIL_EXPERIMENTAL_PERSONAL_RULES=1)", () => {
+    withExperiments("PERSONAL_RULES");
+
+    it("refuses PUT /api/repository/attachments when personal config.json is invalid before writing SQLite settings (F6)", async () => {
     const api = createRerailApi(stores, operations, { version: "0.0.0-test" });
     const createRes = await api.request(`/api/library-rules/${encodeURIComponent("local:atomic-attach")}`, {
       method: "PUT",
@@ -472,4 +504,5 @@ describe("migrating and cleaning library rules through the API", () => {
       },
     );
   }, 15_000);
+  });
 });

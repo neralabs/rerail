@@ -85,13 +85,13 @@ function updateRow(row, stored) {
   // Only a personal/library rule comes from no pack at all: the checkout's own rules are in the repo.
   setAttr(r.local, "hidden", isFromPack(stored));
   if (!isFromPack(stored)) {
-    const personal = stored.personalOrigin;
+    const personal = data.personalRulesExperiment === true ? stored.personalOrigin : undefined;
     setText(r.local, personal ? PERSONAL : ON_COMPUTER);
     setAttr(r.local, "title", personal
       ? `~/.rerail/rules/${personal.fileName} (${personal.scope === "all" ? "all repositories" : "selected repositories"})`
       : null);
   }
-  setAttr(r.shadows, "hidden", stored.shadowsPersonalRule !== true);
+  setAttr(r.shadows, "hidden", !(data.personalRulesExperiment === true && stored.shadowsPersonalRule === true));
   const scopedCheckout = ui.scope?.checkout;
   const shownRepo = data.repositories.find(repo => repo.repositoryKey === data.repository?.repositoryKey);
   const multiCheckout = shownRepo !== undefined && (shownRepo.activeCheckoutCount ?? shownRepo.checkoutCount) > 1;

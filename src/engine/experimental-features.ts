@@ -27,6 +27,7 @@ export const EXPERIMENTAL_FEATURES = {
   REMOTE_SINK: { name: "The remote sink", plural: false },
   ENGINE_TOOLS: { name: "The engine tools", plural: true },
   RELATIONAL_RULES: { name: "Relational rules", plural: true },
+  PERSONAL_RULES: { name: "Personal rules", plural: true },
 } as const satisfies Record<string, { name: string; plural: boolean }>;
 
 export type ExperimentalFeature = keyof typeof EXPERIMENTAL_FEATURES;
@@ -150,4 +151,17 @@ export function remoteSinkEnabled(env: NodeJS.ProcessEnv = process.env): boolean
  */
 export function activationProfilesEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
   return experimentEnabled("ACTIVATION_PROFILES", env);
+}
+
+/**
+ * Experimental: filesystem personal rules (`~/.rerail/rules/` + `~/.rerail/config.json`), automatic one-time SQLite
+ * `library_rules` migration, `GET/PUT /api/user-config`, CLI `--personal` / `--all-repos`, and Dashboard personal-rule
+ * UI (Settings default location, shadowed banners, personal origin labels). Off, `~/.rerail/rules/` and
+ * `~/.rerail/config.json` are never read, written, watched, or migrated; `GET/PUT /api/user-config` answer
+ * `404 experimental-off`; `PUT /api/library-rules/{id}` refuses brand-new personal rules (`409 new-rules-in-repo`);
+ * and legacy SQLite `library_rules` and edited copies of By Rerail rules keep working as before.
+ * `RERAIL_EXPERIMENTAL_PERSONAL_RULES`.
+ */
+export function personalRulesEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return experimentEnabled("PERSONAL_RULES", env);
 }

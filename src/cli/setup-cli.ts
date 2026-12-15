@@ -36,6 +36,7 @@ import {
   REMOTE_TOKENS_FOLDER,
   STATUS_LINES_FOLDER,
 } from "../engine/storage/rerail-home.js";
+import { personalRulesEnabled } from "../engine/experimental-features.js";
 import {
   formatPersonalMigrationFailure,
   formatPersonalMigrationSummary,
@@ -117,6 +118,7 @@ import { UPDATE_CHECK_FILE } from "../setup/update-check.js";
 import { requireLfsContent } from "../setup/lfs-pointers.js";
 import { streamProgress } from "../runtime/progress.js";
 import { SCRUB_HINT_FILE, scrubHintOnce } from "./scrub-cli.js";
+import { migrateLibraryRulesOnRefresh } from "./migration/rule-migration-cli.js";
 import { HOOK_FAILURES_FILE } from "../engine/storage/hook-records/hook-failures.js";
 import { WAITED_START_FAILED_FILE } from "../runtime/daemon/daemon-waits.js";
 import { CURSOR_CLOUD_MARKER } from "../hosts/cursor/cursor-cloud.js";
@@ -953,13 +955,18 @@ async function refreshActiveVersion(context: SetupContext): Promise<void> {
   // The version it activated takes over the daemon too, so the dashboard and engine are that version's from now on,
   // not from a coding agent's next hook. The daemon is not the refresh's to fail on: an update goes on to the packs.
   printLine(await replaceOtherPackageDaemon(context).catch(daemonCheckFailed));
-  // One-time migration of legacy SQLite personal rules into `$RERAIL_HOME/rules/` + `config.json`.
-  // Never touches repositories and never fails the refresh or blocks `rerail packs update`.
-  const migrationOutcome = await migratePersonalRulesIfNeeded(context.home);
-  if (migrationOutcome.status === "failed") {
-    process.stderr.write(`${formatPersonalMigrationFailure(migrationOutcome)}\n`);
+  // When RERAIL_EXPERIMENTAL_PERSONAL_RULES is on, run the one-time migration of legacy SQLite personal rules into
+  // `$RERAIL_HOME/rules/` + `config.json`. Otherwise keep the existing refresh behavior (retire merged copies and
+  // print a concise non-blocking notice). Never touches repositories and never fails the refresh.
+  if (personalRulesEnabled()) {
+    const migrationOutcome = await migratePersonalRulesIfNeeded(context.home);
+    if (migrationOutcome.status === "failed") {
+      process.stderr.write(`${formatPersonalMigrationFailure(migrationOutcome)}\n`);
+    } else {
+      printLine(formatPersonalMigrationSummary(migrationOutcome));
+    }
   } else {
-    printLine(formatPersonalMigrationSummary(migrationOutcome));
+    await migrateLibraryRulesOnRefresh(context.home).catch(() => undefined);
   }
   // After an update to a version that scrubs what it stores: once, the hint to scrub what earlier versions stored. It
   // asks the person to run a command, so it comes last, where the update's other lines cannot bury it.

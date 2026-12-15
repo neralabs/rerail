@@ -111,6 +111,11 @@ export const data = {
    * so it persists across scope changes.
    */
   mergeAssistExperiment: null,
+  /**
+   * Whether `/healthz` lists the daemon's Personal rules experiment (`RERAIL_EXPERIMENTAL_PERSONAL_RULES=1`): `null`
+   * until health reports it, then `false` when absent or `true` when present. Persists across scope changes.
+   */
+  personalRulesExperiment: null,
   /** Why the coding agents could not be checked, when `GET /api/coding-agents` failed. */
   agentsError: null,
   /**

@@ -168,7 +168,7 @@ function sourceOriginRows(stored) {
     if (isRepoRule(stored)) {
       return { key: IN_REPO, rows: [["Where it lives", [IN_REPO, ", in ", h("span.mono", null, ".rerail/rules")]]] };
     }
-    const personal = stored.personalOrigin;
+    const personal = data.personalRulesExperiment === true ? stored.personalOrigin : undefined;
     if (personal) {
       const scope = personal.scope === "all"
         ? "All repositories"
@@ -218,7 +218,7 @@ function renderSourceAction(stored, id) {
   const needsCheckout = localCustom && !copiedFrom && canDelete(stored) && Boolean(stored.enabled) && !hasCheckout;
   const movable = localCustom && canMoveToRepo(stored, hasCheckout);
   const hasFallback = isRepoRule(stored) && canRemoveLocalCopy(stored, hasCheckout);
-  const shadowsPersonal = isRepoRule(stored) && stored.shadowsPersonalRule === true;
+  const shadowsPersonal = data.personalRulesExperiment === true && isRepoRule(stored) && stored.shadowsPersonalRule === true;
   const show = movable || hasFallback || shadowsPersonal || copiedFrom !== null || turnedOff || needsCheckout;
   setAttr(p.sourceAction, "hidden", !show);
   if (!show) { setContent(p.sourceAction, "none", () => null); return; }

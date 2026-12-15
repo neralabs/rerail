@@ -514,36 +514,43 @@ describe("rerail scan with .rerail/rerail.json repository version manifest", () 
 
 describe("rerail scan and personal rules in ~/.rerail/rules/", () => {
   it("ignores personal rules in CI/standalone modes (.rerail/packs.json, --pack, --rules-ref) and includes them on local home scans", async () => {
-    const home = freshHome();
-    mkdirSync(join(home.home, "rules"), { recursive: true });
-    writeFileSync(join(home.home, "rules", "personal-secret.json"), JSON.stringify(needle("personal-secret", "SECRET")));
+    const prior = process.env.RERAIL_EXPERIMENTAL_PERSONAL_RULES;
+    process.env.RERAIL_EXPERIMENTAL_PERSONAL_RULES = "1";
+    try {
+      const home = freshHome();
+      mkdirSync(join(home.home, "rules"), { recursive: true });
+      writeFileSync(join(home.home, "rules", "personal-secret.json"), JSON.stringify(needle("personal-secret", "SECRET")));
 
-    // 1. Repository with .rerail/packs.json (reproducible/CI mode): personal rules are excluded.
-    const declaredRepo = checkout();
-    writeFileSync(join(declaredRepo, "a.py"), "a = ALPHA\nb = SECRET\n");
-    const declaredReport = await scanIn(home, declaredRepo);
-    expect(declaredReport.rules.map(rule => rule.ruleId)).not.toContain("personal-secret");
-    expect(declaredReport.violations.map(v => v.ruleId)).not.toContain("personal-secret");
+      // 1. Repository with .rerail/packs.json (reproducible/CI mode): personal rules are excluded.
+      const declaredRepo = checkout();
+      writeFileSync(join(declaredRepo, "a.py"), "a = ALPHA\nb = SECRET\n");
+      const declaredReport = await scanIn(home, declaredRepo);
+      expect(declaredReport.rules.map(rule => rule.ruleId)).not.toContain("personal-secret");
+      expect(declaredReport.violations.map(v => v.ruleId)).not.toContain("personal-secret");
 
-    // 2. Explicit --pack mode: personal rules are excluded.
-    installPackDirectory(ONE, "@neralabs/rerail-pack-needles", home.home, "1.0.0");
-    const packReport = await scanIn(home, declaredRepo, { packs: ["needles"] });
-    expect(packReport.rules.map(rule => rule.ruleId)).toEqual(["needles-alpha"]);
+      // 2. Explicit --pack mode: personal rules are excluded.
+      installPackDirectory(ONE, "@neralabs/rerail-pack-needles", home.home, "1.0.0");
+      const packReport = await scanIn(home, declaredRepo, { packs: ["needles"] });
+      expect(packReport.rules.map(rule => rule.ruleId)).toEqual(["needles-alpha"]);
 
-    // 3. --rules-ref mode: personal rules are excluded.
-    const refReport = await scanIn(home, declaredRepo, { rulesRef: "HEAD" });
-    expect(refReport.rules.map(rule => rule.ruleId)).not.toContain("personal-secret");
+      // 3. --rules-ref mode: personal rules are excluded.
+      const refReport = await scanIn(home, declaredRepo, { rulesRef: "HEAD" });
+      expect(refReport.rules.map(rule => rule.ruleId)).not.toContain("personal-secret");
 
-    // 4. Local home-configured scan (no .rerail/packs.json, no --pack, no --rules-ref): personal rules run.
-    const localRepo = folder("rerail-local-personal-scan-");
-    git(localRepo, "init", "--quiet", "--initial-branch=main");
-    writeFileSync(join(localRepo, "a.py"), "x = SECRET\n");
-    git(localRepo, "add", ".");
-    git(localRepo, "commit", "--quiet", "-m", "seed");
-    setUpTestRepository(localRepo, { packs: [] }, home.databasePath);
+      // 4. Local home-configured scan (no .rerail/packs.json, no --pack, no --rules-ref): personal rules run.
+      const localRepo = folder("rerail-local-personal-scan-");
+      git(localRepo, "init", "--quiet", "--initial-branch=main");
+      writeFileSync(join(localRepo, "a.py"), "x = SECRET\n");
+      git(localRepo, "add", ".");
+      git(localRepo, "commit", "--quiet", "-m", "seed");
+      setUpTestRepository(localRepo, { packs: [] }, home.databasePath);
 
-    const localReport = await scanIn(home, localRepo);
-    expect(localReport.rules.map(rule => rule.ruleId)).toContain("personal-secret");
-    expect(localReport.violations.map(v => v.ruleId)).toContain("personal-secret");
+      const localReport = await scanIn(home, localRepo);
+      expect(localReport.rules.map(rule => rule.ruleId)).toContain("personal-secret");
+      expect(localReport.violations.map(v => v.ruleId)).toContain("personal-secret");
+    } finally {
+      if (prior === undefined) delete process.env.RERAIL_EXPERIMENTAL_PERSONAL_RULES;
+      else process.env.RERAIL_EXPERIMENTAL_PERSONAL_RULES = prior;
+    }
   });
 });

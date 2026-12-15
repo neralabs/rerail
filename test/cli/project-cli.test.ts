@@ -9,7 +9,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { preUpdateSnapshotPath, runResetCommand, runRulesCommand, type SnapshotUpdater, updateWithSnapshot } from "../../src/cli/project-cli.js";
 import type { UpdateResult, UpdateStatus } from "../../src/setup/index.js";
 import {
-  createdRulesDirectory, defaultRerailDatabasePath, loadPersonalCatalog, loadRuleCatalog, openRerailDatabase, personalRulesDirectory, readCreatedRerailRule, recordCheckout, STATUS_LINES_FOLDER, storeLibraryRule, upsertLibraryRule,
+  createdRulesDirectory, defaultRerailDatabasePath, getLibraryRule, loadRuleCatalog, openRerailDatabase, readCreatedRerailRule, recordCheckout, STATUS_LINES_FOLDER, storeLibraryRule, upsertLibraryRule,
 } from "../../src/engine/index.js";
 import { runRuleDraftCommand } from "../../src/cli/rule-draft.js";
 import { AGENT_SESSION_VARIABLES, agentSession, MOCK_CODE_RULES } from "../../src/cli/index.js";
@@ -211,13 +211,18 @@ describe("rerail rules import", () => {
     stdout = "";
     expect(await runRuleDraftCommand("show", ["local-no-print", "--repo", repo], () => "usage", io)).toBe(0);
     expect(stdout).toBe(source);
-    // The new home writes the rule and its lib/ out under its own `$RERAIL_HOME/rules/`, where the runner reads them.
-    const otherHome = dirname(defaultRerailDatabasePath());
-    const stored = loadPersonalCatalog(otherHome).rules.get("local-no-print")!.document;
-    if (stored.kind !== "rerail") throw new Error(`stored as ${stored.kind}`);
-    expect(dirname(stored.rule.path)).toBe(personalRulesDirectory(otherHome));
-    expect(readFileSync(stored.rule.path, "utf8")).toBe(source);
-    expect(readFileSync(join(dirname(stored.rule.path), "lib", "calls.rerail"), "utf8")).toBe(lib);
+    // The new home writes the rule and its lib/ out under its own created-rules/, where the runner reads them.
+    const database = openRerailDatabase(defaultRerailDatabasePath());
+    try {
+      const stored = getLibraryRule(database, "local-no-print")!.document;
+      if (stored.kind !== "rerail") throw new Error(`stored as ${stored.kind}`);
+      const createdRules = join(dirname(defaultRerailDatabasePath()), "created-rules");
+      expect(dirname(dirname(stored.rule.path))).toBe(createdRules);
+      expect(readFileSync(stored.rule.path, "utf8")).toBe(source);
+      expect(readFileSync(join(dirname(stored.rule.path), "lib", "calls.rerail"), "utf8")).toBe(lib);
+    } finally {
+      database.$client.close();
+    }
   });
 });
 

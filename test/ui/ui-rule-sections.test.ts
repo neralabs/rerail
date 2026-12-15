@@ -162,25 +162,37 @@ describe("Custom rules", () => {
     expect(["tslint:no-console", "money-in-cents", "mine:todo"].map(copies)).toEqual([true, false, false]);
   });
 
-  it("describes Custom rules as living in .rerail/rules and ~/.rerail/rules, mentioning legacy migration only for unmigrated rules", () => {
+  it("describes Custom rules as living in .rerail/rules (and ~/.rerail/rules when PERSONAL_RULES is enabled)", () => {
     data.packs = [ownRules("money-in-cents")];
-    load([fileRule("money-in-cents", "pack", "worktree")]);
-    const repoOnly = customPitch("acme", custom().all);
-    expect(repoOnly).toContain("Team rules live in acme’s .rerail/rules folder (shared via Git); personal rules live in ~/.rerail/rules.");
-    expect(repoOnly).not.toMatch(/on this computer/iu);
+    try {
+      // Flag off: original team-only Custom rules copy.
+      data.personalRulesExperiment = false;
+      load([fileRule("money-in-cents", "pack", "worktree")]);
+      const flagOffRepoOnly = customPitch("acme", custom().all);
+      expect(flagOffRepoOnly).toContain("Custom rules live in acme’s .rerail/rules folder, shared through Git once committed.");
+      expect(flagOffRepoOnly).not.toContain("~/.rerail/rules");
 
-    load([
-      fileRule("money-in-cents", "pack", "worktree"),
-      { ...fileRule("mine:personal", "library_rule"), personalOrigin: { fileName: "personal.json", scope: "all", repositories: ["*"] } },
-    ]);
-    const withPersonal = customPitch("acme", custom().all);
-    expect(withPersonal).toContain("personal rules live in ~/.rerail/rules.");
-    expect(withPersonal).not.toMatch(/on this computer/iu);
+      // Flag on: personal rules copy, mentioning legacy migration only for unmigrated rules.
+      data.personalRulesExperiment = true;
+      const repoOnly = customPitch("acme", custom().all);
+      expect(repoOnly).toContain("Team rules live in acme’s .rerail/rules folder (shared via Git); personal rules live in ~/.rerail/rules.");
+      expect(repoOnly).not.toMatch(/on this computer/iu);
 
-    load([fileRule("money-in-cents", "pack", "worktree"), fileRule("mine:todo", "library_rule")]);
-    const withLocal = customPitch("acme", custom().all);
-    expect(withLocal).toContain("Team rules live in acme’s .rerail/rules folder");
-    expect(withLocal).toContain("Rules tagged On this computer can be moved into .rerail/rules from their page.");
+      load([
+        fileRule("money-in-cents", "pack", "worktree"),
+        { ...fileRule("mine:personal", "library_rule"), personalOrigin: { fileName: "personal.json", scope: "all", repositories: ["*"] } },
+      ]);
+      const withPersonal = customPitch("acme", custom().all);
+      expect(withPersonal).toContain("personal rules live in ~/.rerail/rules.");
+      expect(withPersonal).not.toMatch(/on this computer/iu);
+
+      load([fileRule("money-in-cents", "pack", "worktree"), fileRule("mine:todo", "library_rule")]);
+      const withLocal = customPitch("acme", custom().all);
+      expect(withLocal).toContain("Team rules live in acme’s .rerail/rules folder");
+      expect(withLocal).toContain("Rules tagged On this computer can be moved into .rerail/rules from their page.");
+    } finally {
+      data.personalRulesExperiment = null;
+    }
   });
 });
 

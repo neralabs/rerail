@@ -154,17 +154,28 @@ describe("Create a rule page copy", () => {
     data.recommendations = null;
     data.attachedPacks = new Map();
     data.packs = [];
+    data.personalRulesExperiment = null;
+    data.defaultLocation = null;
   });
 
-  it("explains default rule location for team (.rerail/rules) and personal (~/.rerail/rules) rules", () => {
+  it("shows team-only copy when PERSONAL_RULES is off and default rule location copy when enabled", () => {
     const root = installDom();
     data.repository = { setUp: true, name: "storefront" };
-    data.defaultLocation = "team";
+    data.defaultLocation = "personal";
     data.recommendations = [];
     data.attachedPacks = new Map();
     data.packs = [];
     setScope({ repository: "repo-1" });
 
+    // Flag off: original team-only copy (even if defaultLocation were populated).
+    data.personalRulesExperiment = false;
+    renderCreate(root);
+    expect(root.textContent).toContain("A new rule goes in storefront’s .rerail/rules folder, shared through Git once committed, and is listed in Custom rules.");
+    expect(root.textContent).not.toContain("~/.rerail/rules");
+
+    // Flag on: explains team vs personal default location.
+    data.personalRulesExperiment = true;
+    data.defaultLocation = "team";
     renderCreate(root);
 
     expect(root.textContent).toContain("By default, new rules go in storefront’s .rerail/rules folder (shared through Git once committed), or you can save a personal rule in ~/.rerail/rules.");
@@ -466,7 +477,7 @@ describe("rule sheet rendering", () => {
     expect(root.findButtons("cleanlocalforce")).toHaveLength(0);
   });
 
-  it("shows personal origin details, shadowed-personal note, and calm explicit Move to repo without nagging move-all banner", () => {
+  it("gates personal origin, shadowed banner, and move-all banner on personalRulesExperiment", () => {
     const root = installDom();
     data.repository = { setUp: true, repositoryKey: "repo-1", name: "storefront" };
     data.checkoutBranch = "main";
@@ -495,26 +506,42 @@ describe("rule sheet rendering", () => {
     ]);
     data.shadowedPersonalRules = [{ ruleId: "shared:rule", fileName: "shared-rule.json", kind: "code" }];
 
-    // Custom rules page: no legacy move-all nag, but shows non-dismissible shadowed personal banner.
-    renderPack(root);
-    expect(root.findButtons("moveall")).toHaveLength(0);
-    expect(root.textContent).toContain("1 personal rule is shadowed by this repo’s .rerail/rules/.");
-    expect(root.textContent).toContain("shared:rule");
-    expect(root.textContent).toContain("~/.rerail/rules/shared-rule.json");
+    try {
+      // Flag off: shows legacy move-all banner for computer-local rules, hides shadowed personal banner & Personal origin.
+      data.personalRulesExperiment = false;
+      renderPack(root);
+      expect(root.findButtons("moveall").map(b => b.textContent)).toEqual(["Move all to repo"]);
+      expect(root.textContent).not.toContain("shadowed by this repo’s .rerail/rules/");
 
-    // Personal rule sheet: shows Personal origin + scope + calm Move to repo button.
-    ui.panel = { kind: "rule", id: "personal:one" };
-    renderPanel(root);
-    expect(root.textContent).toContain("Personal, in ~/.rerail/rules/one.json");
-    expect(root.textContent).toContain("Personal scope");
-    expect(root.textContent).toContain("All repositories");
-    expect(root.findButtons("movetorepo").map(b => b.textContent)).toEqual(["Move to repo"]);
+      ui.panel = { kind: "rule", id: "personal:one" };
+      renderPanel(root);
+      expect(root.textContent).toContain("On this computer");
+      expect(root.textContent).not.toContain("Personal, in ~/.rerail/rules/");
 
-    // Team rule shadowing a personal rule: explains shadowing and offers Remove local copy.
-    ui.panel = { kind: "rule", id: "shared:rule" };
-    renderPanel(root);
-    expect(root.textContent).toContain("This team rule shadows your personal rule with the same id in ~/.rerail/rules.");
-    expect(root.findButtons("cleanlocal").map(b => b.textContent)).toEqual(["Remove local copy"]);
-    data.shadowedPersonalRules = [];
+      // Flag on: hides move-all nag, shows shadowed personal banner and Personal origin details.
+      data.personalRulesExperiment = true;
+      renderPack(root);
+      expect(root.findButtons("moveall")).toHaveLength(0);
+      expect(root.textContent).toContain("1 personal rule is shadowed by this repo’s .rerail/rules/.");
+      expect(root.textContent).toContain("shared:rule");
+      expect(root.textContent).toContain("~/.rerail/rules/shared-rule.json");
+
+      // Personal rule sheet: shows Personal origin + scope + calm Move to repo button.
+      ui.panel = { kind: "rule", id: "personal:one" };
+      renderPanel(root);
+      expect(root.textContent).toContain("Personal, in ~/.rerail/rules/one.json");
+      expect(root.textContent).toContain("Personal scope");
+      expect(root.textContent).toContain("All repositories");
+      expect(root.findButtons("movetorepo").map(b => b.textContent)).toEqual(["Move to repo"]);
+
+      // Team rule shadowing a personal rule: explains shadowing and offers Remove local copy.
+      ui.panel = { kind: "rule", id: "shared:rule" };
+      renderPanel(root);
+      expect(root.textContent).toContain("This team rule shadows your personal rule with the same id in ~/.rerail/rules.");
+      expect(root.findButtons("cleanlocal").map(b => b.textContent)).toEqual(["Remove local copy"]);
+    } finally {
+      data.personalRulesExperiment = null;
+      data.shadowedPersonalRules = [];
+    }
   });
 });

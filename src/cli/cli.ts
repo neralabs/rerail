@@ -3,7 +3,7 @@
 import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { spawn } from "../engine/child-process.js";
-import { requireExperiment } from "../engine/experimental-features.js";
+import { personalRulesEnabled, requireExperiment } from "../engine/experimental-features.js";
 import { ADAPTER_CAPABILITIES, type RerailHost } from "../engine/adapter-contract.js";
 import { ENTRY_POINTS, PACKAGE_ROOT as packageRoot, RERAIL_PACKAGE_NAME } from "../engine/package-root.js";
 import { claudeWorkspace } from "../hosts/claude/claude-event-adapter.js";
@@ -409,6 +409,7 @@ function noRepoStatus(workspace: string): string {
 function ruleMigrationStatusLines(home: string, workspace: string): string[] {
   const databasePath = join(home, RERAIL_DATABASE_FILE);
   if (!existsSync(databasePath)) {
+    if (!personalRulesEnabled()) return [];
     const configRead = readPersonalConfig(home);
     return configRead.ok ? [] : [`Personal config (${personalConfigPath(home)}): ${configRead.reason}`];
   }
@@ -417,6 +418,7 @@ function ruleMigrationStatusLines(home: string, workspace: string): string[] {
     database = openRerailDatabase(databasePath, { readonly: true });
     const checkout = lookupCheckout(database, workspace);
     if (checkout === undefined) {
+      if (!personalRulesEnabled()) return [];
       const configRead = readPersonalConfig(home);
       return configRead.ok ? [] : [`Personal config (${personalConfigPath(home)}): ${configRead.reason}`];
     }
@@ -1054,7 +1056,7 @@ async function runCommand(args: readonly string[], base: Omit<CommandContext, "p
   const command = commandArgs[0];
   if (command === undefined) throw new Error(MISSING_COMMAND);
   if (needsActivationProfiles(command, commandArgs.slice(1), profileOption.value)) requireExperiment("ACTIVATION_PROFILES");
-  if (PERSONAL_MIGRATION_CLI_COMMANDS.has(command) && !(command === "rules" && commandArgs[1] === "migrate")) {
+  if (personalRulesEnabled() && PERSONAL_MIGRATION_CLI_COMMANDS.has(command) && !(command === "rules" && commandArgs[1] === "migrate")) {
     const migration = await ensurePersonalRulesMigrated(base.home);
     if (migration?.status === "failed") {
       process.stderr.write(`${formatPersonalMigrationFailure(migration)}\n`);

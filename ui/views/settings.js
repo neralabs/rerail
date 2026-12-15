@@ -71,7 +71,7 @@ function general() {
       row("Theme", null, seg("theme", [["", "System"], ["light", "Light"], ["dark", "Dark"]], ui.theme)),
       row("Footer", "Shows in Claude Code, OMP and Pi only.",
         data.presence === null ? h("span.val", null, "…") : seg("presence", [["compact", "Show"], ["silent", "Do not show"]], data.presence)),
-      defaultLocationRow(),
+      data.personalRulesExperiment === true ? defaultLocationRow() : null,
       historyRow(),
       gitignoreRow()));
 }
@@ -200,7 +200,7 @@ function refreshCounts() {
 export function render(root) {
   refreshCounts();
   const counts = data.repositories.map(repoCounts);
-  const sig = JSON.stringify([ui.theme, data.presence, data.defaultLocation, data.userConfigError, ui.scope, data.followGitignore, data.health?.installedAt, data.health?.version, data.health?.update, data.health?.database.path,
+  const sig = JSON.stringify([ui.theme, data.presence, data.personalRulesExperiment, data.defaultLocation, data.userConfigError, ui.scope, data.followGitignore, data.health?.installedAt, data.health?.version, data.health?.update, data.health?.database.path,
     data.repositories, data.repository?.repositoryKey, data.repository?.name, counts, data.agents, data.agentsError, clearAsk, clearing]);
   setContent(root, sig, () => h("div.settings", null, general(), repos(), agents(), about(), uninstall()));
   if (scrollToAbout) scrollToAboutSection();
@@ -226,7 +226,9 @@ export function enter(route) {
   data.agentsError = null;
   loadAgents().catch(error => { data.agentsError = error.message; }).then(() => { agentsAnswered = true; invalidate(); });
   loadPresence().then(invalidate, error => toast(failed("Couldn’t load the footer setting", error)));
-  loadUserConfig().then(invalidate, error => toast(failed("Couldn’t load default rule location", error)));
+  if (data.personalRulesExperiment === true) {
+    loadUserConfig().then(invalidate, error => toast(failed("Couldn’t load default rule location", error)));
+  }
   if (ui.scope !== null) loadFollowGitignore().then(invalidate, error => toast(failed("Couldn’t load Follow .gitignore", error)));
 }
 

@@ -10,6 +10,7 @@ import { basename, join, resolve } from "node:path";
 import { createInterface, type Interface as ReadlineInterface } from "node:readline";
 import { and, eq, inArray } from "drizzle-orm";
 import { agentRunsText, agentSession } from "../../engine/agent-session.js";
+import { experimentOffMessage, personalRulesEnabled } from "../../engine/experimental-features.js";
 import {
   cleanMigratedLibraryRules,
   findMovableLibraryRules,
@@ -808,13 +809,7 @@ export async function runRulesMigrateCommand(
   const ownsIo = io === undefined;
   try {
     const home = defaultRerailHome(env);
-    const outcome = await migratePersonalRulesIfNeeded(home);
-    if (outcome.status === "failed") {
-      (activeIo.warn ?? activeIo.say)(formatPersonalMigrationFailure(outcome));
-      return 1;
-    }
-    const summary = formatPersonalMigrationSummary(outcome);
-    if (summary !== undefined) activeIo.say(summary);
+    const personalEnabled = personalRulesEnabled(env);
 
     const targetDir = resolve(repo ?? process.cwd());
     if (repo !== undefined) {
@@ -832,12 +827,37 @@ export async function runRulesMigrateCommand(
     }
     const inRepo = location?.git === true;
     if (!inRepo || location === undefined) {
-      if (summary === undefined) {
+      if (!personalEnabled) {
+        (activeIo.warn ?? activeIo.say)(
+          `${experimentOffMessage("PERSONAL_RULES", "run with")} Run \`rerail rules migrate\` inside a repository checkout to validate its ${WORKTREE_RULES_FOLDER}/.`,
+        );
+        return 1;
+      }
+      const outcome = await migratePersonalRulesIfNeeded(home);
+      if (outcome.status === "failed") {
+        (activeIo.warn ?? activeIo.say)(formatPersonalMigrationFailure(outcome));
+        return 1;
+      }
+      const summary = formatPersonalMigrationSummary(outcome);
+      if (summary !== undefined) {
+        activeIo.say(summary);
+      } else {
         activeIo.say(
           `Personal rules are already up to date. Run \`rerail rules migrate\` inside a repository checkout to validate its ${WORKTREE_RULES_FOLDER}/.`,
         );
       }
       return 0;
+    }
+
+    let summary: string | undefined;
+    if (personalEnabled) {
+      const outcome = await migratePersonalRulesIfNeeded(home);
+      if (outcome.status === "failed") {
+        (activeIo.warn ?? activeIo.say)(formatPersonalMigrationFailure(outcome));
+        return 1;
+      }
+      summary = formatPersonalMigrationSummary(outcome);
+      if (summary !== undefined) activeIo.say(summary);
     }
 
     const installed = loadRuleCatalog(home);
@@ -852,7 +872,7 @@ export async function runRulesMigrateCommand(
       return 1;
     }
 
-    if (summary === undefined) activeIo.say("Personal rules are already up to date.");
+    if (personalEnabled && summary === undefined) activeIo.say("Personal rules are already up to date.");
     activeIo.say(`This repository's ${WORKTREE_RULES_FOLDER}/ loaded cleanly (no repository format migrations for this version).`);
     return 0;
   } finally {
@@ -872,7 +892,7 @@ export function libraryRuleMigrationStatusLines(
 ): string[] {
   try {
     const lines: string[] = [];
-    const home = personalHomeForDatabase(db.$client.name);
+    const home = personalRulesEnabled() ? personalHomeForDatabase(db.$client.name) : undefined;
     const personal = home === undefined ? undefined : loadPersonalCatalog(home);
     if (home !== undefined && personal !== undefined) {
       if (personal.configError !== null) {

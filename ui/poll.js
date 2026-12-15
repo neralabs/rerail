@@ -302,15 +302,35 @@ async function loadHealth() {
   const { body } = await get("/healthz");
   const changed = data.health?.version !== body.version || data.health?.pid !== body.pid;
   if (changed && data.health !== null) {
-    Object.assign(data, { mergeAssist: null, mergeAssistError: null, mergeAssistExperiment: null });
-  }
-  if (Array.isArray(body.experiments) && (changed || data.mergeAssistExperiment === null)) {
-    const enabled = body.experiments.includes("MERGE_ASSIST");
     Object.assign(data, {
-      mergeAssist: enabled ? data.mergeAssist : null,
-      mergeAssistError: enabled ? data.mergeAssistError : null,
-      mergeAssistExperiment: enabled,
+      mergeAssist: null,
+      mergeAssistError: null,
+      mergeAssistExperiment: null,
+      defaultLocation: null,
+      userConfigError: null,
+      personalRulesExperiment: null,
     });
+  }
+  if (Array.isArray(body.experiments)) {
+    if (changed || data.mergeAssistExperiment === null) {
+      const enabled = body.experiments.includes("MERGE_ASSIST");
+      Object.assign(data, {
+        mergeAssist: enabled ? data.mergeAssist : null,
+        mergeAssistError: enabled ? data.mergeAssistError : null,
+        mergeAssistExperiment: enabled,
+      });
+    }
+    if (changed || data.personalRulesExperiment === null) {
+      const personalEnabled = body.experiments.includes("PERSONAL_RULES");
+      Object.assign(data, {
+        defaultLocation: personalEnabled ? data.defaultLocation : null,
+        userConfigError: personalEnabled ? data.userConfigError : null,
+        personalRulesExperiment: personalEnabled,
+      });
+      if (personalEnabled && data.defaultLocation === null && (ui.view === "settings" || ui.view === "create")) {
+        loadUserConfig().then(() => onChange(), () => {});
+      }
+    }
   }
   data.health = body;
   return changed;
@@ -353,11 +373,20 @@ export async function saveFollowGitignore(follow, { toast, invalidate }) {
   invalidate();
 }
 
-/** Settings & Create: read default rule location from `~/.rerail/config.json`. */
+/** Settings & Create: read default rule location from `~/.rerail/config.json` when the experiment is enabled. */
 export async function loadUserConfig() {
-  const { body } = await get("/api/user-config");
-  data.defaultLocation = body.defaultLocation ?? "team";
-  data.userConfigError = body.error ?? null;
+  if (data.personalRulesExperiment !== true) return;
+  try {
+    const { body } = await get("/api/user-config");
+    data.defaultLocation = body.defaultLocation ?? "team";
+    data.userConfigError = body.error ?? null;
+  } catch (error) {
+    if (error.status === 404 && error.code === "experimental-off") {
+      Object.assign(data, { defaultLocation: null, userConfigError: null, personalRulesExperiment: false });
+      return;
+    }
+    throw error;
+  }
 }
 
 /** Settings: save default rule location (`"team" | "personal"`) in `~/.rerail/config.json`. */

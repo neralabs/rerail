@@ -13,6 +13,7 @@ import { repositoryIdentityLocation, repositoryName } from "../engine/catalog/re
 import type { RepositoryKey } from "../engine/catalog/repository-model.js";
 import { cliRecordedBy, lookupCheckout, recordCheckout, refuseUnacceptedForAgent } from "../engine/catalog/repository-registry.js";
 import { addAttachment, removeAttachment } from "../engine/catalog/rule-configuration.js";
+import { personalRulesEnabled } from "../engine/experimental-features.js";
 import {
   detachPersonalRuleInConfig,
   loadPersonalCatalog,
@@ -93,7 +94,7 @@ function fileOwner(file: string): "absent" | "demo" | "foreign" {
  * stored row, so a row this build cannot read back (quarantined) is still someone else's unless it is the demo's.
  */
 function ruleOwner(database: RerailDatabase): "absent" | "demo" | "foreign" {
-  const home = personalHomeForDatabase(database.$client.name);
+  const home = personalRulesEnabled() ? personalHomeForDatabase(database.$client.name) : undefined;
   if (home !== undefined) {
     const personal = loadPersonalCatalog(home);
     const entry = personal.rules.get(SHOW_ME_RULE_ID);
@@ -123,7 +124,7 @@ function removeDemoFile(file: string): boolean {
  */
 function removeDemoRule(database: RerailDatabase, repositoryKey: RepositoryKey | undefined): boolean {
   if (ruleOwner(database) !== "demo") return false;
-  const home = personalHomeForDatabase(database.$client.name);
+  const home = personalRulesEnabled() ? personalHomeForDatabase(database.$client.name) : undefined;
   if (home !== undefined) {
     const personal = loadPersonalCatalog(home);
     if (personal.rules.has(SHOW_ME_RULE_ID)) {
@@ -165,7 +166,7 @@ export function startShowMe(repo: string, databasePath = defaultRerailDatabasePa
     const checkout = recordCheckout(database, workspace, by);
     refuseUnacceptedForAgent(database, checkout, by);
     const { repositoryKey } = checkout;
-    const home = personalHomeForDatabase(database.$client.name);
+    const home = personalRulesEnabled() ? personalHomeForDatabase(database.$client.name) : undefined;
     if (home !== undefined) {
       const document = validateLibraryDocument(SHOW_ME_RULE, "code");
       writePersonalRuleFile(home, document, { attachRepository: { repositoryKey, folder: "" } });

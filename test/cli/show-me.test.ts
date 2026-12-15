@@ -8,17 +8,14 @@ import {
   checkoutStatus,
   codeRuleSchema,
   defaultRerailDatabasePath,
-  defaultRerailHome,
   getLibraryRule,
   libraryRules,
   listLibraryRules,
   listRepositoryRules,
-  loadPersonalCatalog,
   loadRuleCatalog,
   openRerailDatabase,
   recordCheckout,
   upsertLibraryRule,
-  withPersonalRules,
 } from "../../src/engine/index.js";
 import { parseRuleDraft, testRuleDraft } from "../../src/cli/rule-draft.js";
 import {
@@ -72,19 +69,13 @@ function run(args: string[]): { exit: number; stdout: string; stderr: string } {
 
 /** Your library's rule ids, and `repo`'s repository: whether it is set up and the rules added to it. */
 function rulesOf(repo: string) {
-  const home = defaultRerailHome();
   const database = openRerailDatabase(defaultRerailDatabasePath());
   try {
     const checkout = recordCheckout(database, repo, "person");
-    const personal = loadPersonalCatalog(home);
-    const libraryIds = new Set<string>(personal.rules.keys());
-    if (!personal.migrated) {
-      for (const rule of listLibraryRules(database)) libraryIds.add(rule.document.rule.id);
-    }
     return {
-      library: [...libraryIds].sort(),
+      library: listLibraryRules(database).map(rule => rule.document.rule.id).sort(),
       setUp: checkoutStatus(database, checkout).setUp,
-      repository: listRepositoryRules(database, withPersonalRules(loadRuleCatalog(), home), checkout.repositoryKey).rules.map(rule => rule.source.id).sort(),
+      repository: listRepositoryRules(database, loadRuleCatalog(), checkout.repositoryKey).rules.map(rule => rule.source.id).sort(),
     };
   } finally {
     database.$client.close();

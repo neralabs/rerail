@@ -9,7 +9,7 @@ import { resolve } from "node:path";
 import { and, desc, eq, inArray, or } from "drizzle-orm";
 import { loadRuleCatalog } from "../catalog/rule-catalog.js";
 import { ruleFilesGeneration, withRuleFilesRead } from "../rr/rr-rule-reads.js";
-import { conversationRulesEnabled } from "../experimental-features.js";
+import { conversationRulesEnabled, personalRulesEnabled } from "../experimental-features.js";
 import { worktreeRuleCatalog } from "../catalog/worktree-pack.js";
 import { sessionRuleCatalog } from "../catalog/packs-file/checkout-packs.js";
 import { personalHomeForDatabase, withPersonalRules } from "../catalog/personal-rules/personal-pack.js";
@@ -849,7 +849,7 @@ export class CheckoutCatalogs {
     this.#ruleCatalog = options.ruleCatalog;
     this.#checkoutRules = options.checkoutRules;
     this.#listedPacks = options.listedPacks ?? true;
-    this.#personalHome = options.checkoutRules === undefined ? personalHomeForDatabase(this.databasePath) : undefined;
+    this.#personalHome = options.checkoutRules === undefined && personalRulesEnabled() ? personalHomeForDatabase(this.databasePath) : undefined;
     this.#capabilities = options.capabilities ?? loadCodeRuleCapabilities();
     this.#recordedCheckoutsVersion = recordedCheckoutsVersionReader(this.database);
     this.#recorded = recordedCheckoutsReader(this.database);

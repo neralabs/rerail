@@ -260,18 +260,29 @@ describe("MCP callers and the agent guard", () => {
     expect((await call("repository_settings_set", { ...repositoryOff, owner: "checkout" }, caller)).result)
       .toMatchObject({ settings: [{ owner: "checkout", ownerId: parent }] });
 
-    // Personal config: agents can read defaultLocation (without configPath) but can never modify it.
-    expect((await call("user_config_get", {}, caller)).result).toEqual({ defaultLocation: "team" });
-    expect((await call("user_config_set", { defaultLocation: "personal" }, caller)).result)
-      .toMatch(/^agent-not-permitted:/u);
-
-    // An agent can create a personal rule for its own repository, never for "*" or another repository,
-    // and cannot edit, re-attach, or delete an existing rule used by a set-up repository.
+    // Brand-new custom rules live in `.rerail/rules/`, not in the local library (unless RERAIL_EXPERIMENTAL_PERSONAL_RULES=1).
     const created = MOCK_CODE_RULES[0]!;
-    expect((await call("library_rules_upsert", { id: "local:wildcard-refused", kind: "code", rule: { ...created, id: "local:wildcard-refused" }, repositories: ["*"] }, caller)).result)
-      .toMatch(/^agent-not-permitted:/u);
     expect((await call("library_rules_upsert", { id: created.id, kind: "code", rule: created, attach: true, folder: "web" }, caller)).result)
-      .toMatchObject({ rule: { kind: "code" }, attached: { repositoryKey: parentKey, folders: ["web"] } });
+      .toMatch(/^new-rules-in-repo:/u);
+
+    // With RERAIL_EXPERIMENTAL_PERSONAL_RULES=1: agents can read defaultLocation (without configPath) but can never
+    // modify it, and cannot scope a personal rule to all repositories ("*").
+    const priorPersonal = process.env.RERAIL_EXPERIMENTAL_PERSONAL_RULES;
+    process.env.RERAIL_EXPERIMENTAL_PERSONAL_RULES = "1";
+    try {
+      expect((await call("user_config_get", {}, caller)).result).toEqual({ defaultLocation: "team" });
+      expect((await call("user_config_set", { defaultLocation: "personal" }, caller)).result)
+        .toMatch(/^agent-not-permitted:/u);
+      expect((await call("library_rules_upsert", { id: "local:wildcard-refused", kind: "code", rule: { ...created, id: "local:wildcard-refused" }, repositories: ["*"] }, caller)).result)
+        .toMatch(/^agent-not-permitted:/u);
+    } finally {
+      if (priorPersonal === undefined) delete process.env.RERAIL_EXPERIMENTAL_PERSONAL_RULES;
+      else process.env.RERAIL_EXPERIMENTAL_PERSONAL_RULES = priorPersonal;
+    }
+
+    // An existing local rule attached to a set-up repository cannot be re-attached, edited, or deleted by an agent.
+    upsertLibraryRule(stores.database(), loadRuleCatalog(), created, "code");
+    addAttachment(stores.database(), { repositoryKey: parentKey, folder: "web", sourceKind: "library_rule", sourceId: created.id });
     expect((await call("library_rules_upsert", { id: created.id, kind: "code", rule: created, attach: true }, caller)).result)
       .toMatch(/^agent-not-permitted/u);
     expect((await call("library_rules_upsert", { id: created.id, kind: "code", rule: created }, caller)).result)

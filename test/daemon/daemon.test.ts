@@ -672,34 +672,53 @@ describe("Rerail daemon", () => {
     expect(await getJson(daemon, "/api/library-rules")).toEqual({ status: 200, body: { rules: [], quarantined: [] } });
     for (const removed of ["/api/rule-context", "/api/rules"]) expect((await getJson(daemon, removed)).status).toBe(404);
 
-    // Brand-new personal rules are written to ~/.rerail/rules/ via library_rules_upsert.
-    const createdCode = await sendJson(daemon, `/api/library-rules/${codeRule.id}`, "PUT", { kind: "code", rule: codeRule });
-    expect(createdCode).toMatchObject({ status: 200, body: { rule: { kind: "code", revision: codeRule.revision, rule: codeRule, copiedFromRuleId: null }, attached: null } });
-    expect(await sendJson(daemon, `/api/library-rules/${conversationRule.id}`, "PUT", { kind: "conversation", rule: conversationRule })).toMatchObject({
-      status: 200, body: { rule: { kind: "conversation", revision: 1, rule: conversationRule } },
+    // Brand-new non-pack rules cannot be created via library_rules_upsert (they live in .rerail/rules/) while
+    // RERAIL_EXPERIMENTAL_PERSONAL_RULES is unset.
+    expect(await sendJson(daemon, `/api/library-rules/${codeRule.id}`, "PUT", { kind: "code", rule: codeRule }))
+      .toMatchObject({ status: 409, body: { error: "new-rules-in-repo" } });
+
+    // Seed existing library rules so library_rules_upsert edits them in place, and verify restarting the daemon
+    // without RERAIL_EXPERIMENTAL_PERSONAL_RULES neither runs personal migration nor creates ~/.rerail/rules/.
+    const seededDb = openRerailDatabase(join(root, "rerail.sqlite"));
+    try {
+      const catalog = loadRuleCatalog();
+      upsertLibraryRule(seededDb, catalog, codeRule, "code");
+      upsertLibraryRule(seededDb, catalog, conversationRule, "conversation");
+    } finally {
+      seededDb.$client.close();
+    }
+    await daemon.close();
+    const restarted = await start();
+    expect(existsSync(join(root, "rules"))).toBe(false);
+    expect(existsSync(join(root, "personal-rules-migration.json"))).toBe(false);
+
+    const updated = await sendJson(restarted, `/api/library-rules/${codeRule.id}`, "PUT", { kind: "code", rule: codeRule });
+    expect(updated).toMatchObject({ status: 200, body: { rule: { kind: "code", revision: codeRule.revision, rule: codeRule, copiedFromRuleId: null }, attached: null } });
+    expect(await sendJson(restarted, `/api/library-rules/${conversationRule.id}`, "PUT", { kind: "conversation", rule: conversationRule })).toMatchObject({
+      status: 200, body: { rule: { kind: "conversation", revision: 2, rule: conversationRule } },
     });
 
-    expect(await sendJson(daemon, "/api/library-rules/other", "PUT", { kind: "code", rule: codeRule })).toMatchObject({ status: 400, body: { error: "rule-id-mismatch" } });
-    expect(await sendJson(daemon, `/api/library-rules/${conversationRule.id}`, "PUT", { kind: "code", rule: conversationRule })).toMatchObject({ status: 400, body: { error: "invalid-request" } });
-    expect(await sendJson(daemon, `/api/library-rules/${conversationRule.id}`, "PUT", { kind: "conversation", rule: { ...conversationRule, match: { operator: "gte", threshold: 2 } } }))
+    expect(await sendJson(restarted, "/api/library-rules/other", "PUT", { kind: "code", rule: codeRule })).toMatchObject({ status: 400, body: { error: "rule-id-mismatch" } });
+    expect(await sendJson(restarted, `/api/library-rules/${conversationRule.id}`, "PUT", { kind: "code", rule: conversationRule })).toMatchObject({ status: 400, body: { error: "invalid-request" } });
+    expect(await sendJson(restarted, `/api/library-rules/${conversationRule.id}`, "PUT", { kind: "conversation", rule: { ...conversationRule, match: { operator: "gte", threshold: 2 } } }))
       .toMatchObject({ status: 400, body: { error: "invalid-request" } });
     // One id keeps one kind.
-    expect(await sendJson(daemon, `/api/library-rules/${conversationRule.id}`, "PUT", { kind: "code", rule: { ...codeRule, id: conversationRule.id } })).toMatchObject({ status: 409, body: { error: "rule-conflict" } });
+    expect(await sendJson(restarted, `/api/library-rules/${conversationRule.id}`, "PUT", { kind: "code", rule: { ...codeRule, id: conversationRule.id } })).toMatchObject({ status: 409, body: { error: "rule-conflict" } });
     // Attaching names a repository Rerail knows.
-    expect(await sendJson(daemon, `/api/library-rules/${codeRule.id}`, "PUT", { kind: "code", rule: codeRule, attach: true })).toMatchObject({ status: 400, body: { error: "target-required" } });
+    expect(await sendJson(restarted, `/api/library-rules/${codeRule.id}`, "PUT", { kind: "code", rule: codeRule, attach: true })).toMatchObject({ status: 400, body: { error: "target-required" } });
 
-    expect((await getJson<{ rules: Array<{ rule: { id: string } }> }>(daemon, "/api/library-rules?kind=conversation")).body.rules.map(stored => stored.rule.id)).toEqual([conversationRule.id]);
-    expect(await getJson(daemon, "/api/library-rules?kind=nope")).toMatchObject({ status: 400 });
-    expect(await sendJson(daemon, `/api/library-rules/${conversationRule.id}`, "DELETE")).toEqual({ status: 200, body: { removed: 1 } });
-    expect(await sendJson(daemon, `/api/library-rules/${conversationRule.id}`, "DELETE")).toMatchObject({ status: 404, body: { error: "rule-not-found" } });
+    expect((await getJson<{ rules: Array<{ rule: { id: string } }> }>(restarted, "/api/library-rules?kind=conversation")).body.rules.map(stored => stored.rule.id)).toEqual([conversationRule.id]);
+    expect(await getJson(restarted, "/api/library-rules?kind=nope")).toMatchObject({ status: 400 });
+    expect(await sendJson(restarted, `/api/library-rules/${conversationRule.id}`, "DELETE")).toEqual({ status: 200, body: { removed: 1 } });
+    expect(await sendJson(restarted, `/api/library-rules/${conversationRule.id}`, "DELETE")).toMatchObject({ status: 404, body: { error: "rule-not-found" } });
 
-    expect(await sendJson(daemon, "/api/sessions/s1/work-links", "PUT", { kind: "linear-issue", reference: "ABC-1", url: "https://linear.app/example/issue/ABC-1" })).toMatchObject({
+    expect(await sendJson(restarted, "/api/sessions/s1/work-links", "PUT", { kind: "linear-issue", reference: "ABC-1", url: "https://linear.app/example/issue/ABC-1" })).toMatchObject({
       status: 200,
       body: { workLinks: [{ sessionId: "s1", kind: "linear-issue", reference: "ABC-1", url: "https://linear.app/example/issue/ABC-1" }] },
     });
-    expect(await sendJson(daemon, "/api/sessions/s1/work-links", "PUT", { kind: "git-branch" })).toMatchObject({ status: 400 });
-    expect((await getJson<{ workLinks: unknown[] }>(daemon, "/api/sessions/s1/work-links")).body.workLinks).toHaveLength(1);
-    expect((await getJson(daemon, "/healthz")).body).toMatchObject({ database: { exists: true } });
+    expect(await sendJson(restarted, "/api/sessions/s1/work-links", "PUT", { kind: "git-branch" })).toMatchObject({ status: 400 });
+    expect((await getJson<{ workLinks: unknown[] }>(restarted, "/api/sessions/s1/work-links")).body.workLinks).toHaveLength(1);
+    expect((await getJson(restarted, "/healthz")).body).toMatchObject({ database: { exists: true } });
   });
 
   it("saves workspace defaults and rejects unsupported one-shot audit controls", async () => {
@@ -1511,7 +1530,22 @@ describe("Rerail daemon", () => {
     }
   });
 
-  it("exposes the same operations as MCP tools over Streamable HTTP", async () => {
+  const MCP_URL = "http://localhost/mcp";
+  const ruleGet = operations.find(operation => operation.id === "library_rules_get")!;
+
+  function listInProcess(offered: readonly (typeof operations)[number][]): Promise<Tool[]> {
+    // Listing tools does not open the database.
+    const stores = new DatabaseApiStores(":memory:", { health: () => { throw new Error("not listing health"); }, origin: () => MCP_URL });
+    const mcp = createRerailMcpHandler(stores, offered, { version: "0.0.0-test" });
+    const request = toolsListRequest(MCP_URL);
+    request.headers.set("host", "localhost");
+    return mcp(request).then(listedTools);
+  }
+
+  describe("with PERSONAL_RULES enabled for full MCP operation surface", () => {
+    withExperiments("PERSONAL_RULES");
+
+    it("exposes the same operations as MCP tools over Streamable HTTP", async () => {
     root = await mkdtemp(join(tmpdir(), "rerail-daemon-"));
     const daemon = await start();
     const client = await mcpClient(daemon);
@@ -1541,18 +1575,6 @@ describe("Rerail daemon", () => {
     }
   });
 
-  const MCP_URL = "http://localhost/mcp";
-  const ruleGet = operations.find(operation => operation.id === "library_rules_get")!;
-
-  function listInProcess(offered: readonly (typeof operations)[number][]): Promise<Tool[]> {
-    // Listing tools does not open the database.
-    const stores = new DatabaseApiStores(":memory:", { health: () => { throw new Error("not listing health"); }, origin: () => MCP_URL });
-    const mcp = createRerailMcpHandler(stores, offered, { version: "0.0.0-test" });
-    const request = toolsListRequest(MCP_URL);
-    request.headers.set("host", "localhost");
-    return mcp(request).then(listedTools);
-  }
-
   it("lists each MCP tool as the SDK writes it, with shared output definitions", async () => {
     const tools = await listInProcess(operations);
     const sdk = new McpServer({ name: "rerail", version: "0.0.0-test" });
@@ -1575,6 +1597,7 @@ describe("Rerail daemon", () => {
     } finally {
       await sdk.close();
     }
+  });
   });
 
   it("lists a repeated output part once and refers to it from both fields", async () => {

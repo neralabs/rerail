@@ -228,6 +228,8 @@ declare module "*/ui/state.js" {
     /** Default location for new rules from `~/.rerail/config.json`. */
     defaultLocation: "team" | "personal" | null;
     userConfigError: string | null;
+    /** Whether `/healthz` reports the Personal rules experiment (`RERAIL_EXPERIMENTAL_PERSONAL_RULES=1`). */
+    personalRulesExperiment: boolean | null;
     /** Personal rules shadowed by `.rerail/rules/` in the current checkout. */
     shadowedPersonalRules: Array<{ ruleId: string; fileName: string; kind: string; shadowedBy?: string }>;
     sessionDetail: Map<string, SessionDetail>;
@@ -595,6 +597,8 @@ declare module "*/ui/views/settings.js" {
     gitignore(value: "on" | "off"): Promise<void>;
     defaultlocation(value: "team" | "personal"): Promise<void>;
   };
+  export function render(root: object): void;
+  export function enter(route?: { section?: string }): void;
 }
 
 declare module "*/ui/views/create.js" {

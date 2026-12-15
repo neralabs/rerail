@@ -4,7 +4,7 @@ import { mainCheckoutsOnDiskAsync } from "../engine/catalog/repository-rules/rec
 import type { CheckoutContext, RepositoryKey, RuleCatalog } from "../engine/catalog/repository-model.js";
 import { personalRulesStampAsync } from "../engine/catalog/personal-rules/personal-pack.js";
 import { worktreeRulesStamp } from "../engine/catalog/worktree-pack.js";
-import { mergeAssistExperimentEnabled } from "../engine/experimental-features.js";
+import { mergeAssistExperimentEnabled, personalRulesEnabled } from "../engine/experimental-features.js";
 import { branchFilesStamp } from "../engine/merge-assist/branch-git.js";
 import type { ChangeFeed, ChangeNotice } from "./change-feed.js";
 import type { RerailApiStores } from "./operation.js";
@@ -135,6 +135,7 @@ interface StreamToken {
  * never repeats a token.
  */
 async function personalRulesStampForStores(stores: RerailApiStores): Promise<string> {
+  if (!personalRulesEnabled()) return "";
   try {
     const home = stores.personalHome?.();
     return home === undefined ? "" : await personalRulesStampAsync(home);

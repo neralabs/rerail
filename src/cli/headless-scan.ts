@@ -38,6 +38,7 @@ import { rulePackPackageOf } from "../engine/catalog/rule-packs.js";
 import { resolveRrModes, setRuleSetting, setUpRepository } from "../engine/catalog/rule-configuration.js";
 import { storeLibraryRule, upsertLibraryRule } from "../engine/catalog/rule-library.js";
 import type { RuleDocument } from "../engine/catalog/rule-store.js";
+import { personalRulesEnabled } from "../engine/experimental-features.js";
 import { personalHomeForDatabase, withPersonalRules } from "../engine/catalog/personal-rules/personal-pack.js";
 import { isWorktreePack, MAX_RULE_DOCUMENT_BYTES, rrPayloadHash, WORKTREE_PACK_ID, WORKTREE_RULES_FOLDER, worktreeRuleCatalog, worktreeScanCatalog } from "../engine/catalog/worktree-pack.js";
 import { CheckoutCodeRuleRouter } from "../engine/code-rule/checkout-code-rule-router.js";
@@ -1055,8 +1056,8 @@ async function scanReport(
     return { useHome, refRuleIds, repository: repositoryOf(explicitRr ? home : database, root) };
   };
   const { useHome, refRuleIds, repository } = home === undefined ? readConfiguration() : home.$client.transaction(readConfiguration)();
-  if (useHome) {
-    // Only local home-configured scans include personal rules; CI/standalone scans stay 100% repo-only.
+  if (useHome && personalRulesEnabled()) {
+    // Only local home-configured scans with personal rules enabled include personal rules; CI/standalone scans stay 100% repo-only.
     personalHomeForScan = personalHomeForDatabase(databasePath);
     if (personalHomeForScan !== undefined) {
       pinned.set(root, withPersonalRules(pinned.get(root)!, personalHomeForScan));

@@ -64,7 +64,7 @@ import { readRuleFilesInBackground, withRuleFilesRead } from "../engine/rr/rr-ru
 import { repositoryRulesVersionReader } from "../engine/catalog/rule-configuration.js";
 import { defaultRerailDatabasePath, type RerailDatabase } from "../engine/storage/database.js";
 import { moveRuleProvenancesInWorker } from "../engine/storage/rule-provenance-move.js";
-import { enabledExperiments, mergeAssistExperimentEnabled, remoteSinkEnabled } from "../engine/experimental-features.js";
+import { enabledExperiments, mergeAssistExperimentEnabled, personalRulesEnabled, remoteSinkEnabled } from "../engine/experimental-features.js";
 import { defaultRerailHome } from "../engine/storage/rerail-home.js";
 import { openToOthers, type AccessReader } from "../engine/storage/private-files.js";
 import { holdHomeDaemonLock, type HolderRuns, type HomeDaemonLease } from "../engine/native/home-daemon-lock.js";
@@ -1951,7 +1951,7 @@ async function runRerailDaemon(argv: readonly string[], services: RerailDaemonSe
   const { dev, uiRoot } = daemonPage(arguments_);
   const databasePath = defaultRerailDatabasePath();
   // One-time idempotent fallback migration of legacy SQLite personal rules to `$RERAIL_HOME/rules/` + `config.json`.
-  const personalHome = personalHomeForDatabase(databasePath);
+  const personalHome = personalRulesEnabled() ? personalHomeForDatabase(databasePath) : undefined;
   if (personalHome !== undefined) {
     const migration = await ensurePersonalRulesMigrated(personalHome);
     if (migration?.status === "failed") {

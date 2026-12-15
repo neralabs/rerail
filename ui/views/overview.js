@@ -146,7 +146,7 @@ function renderUpdate(root) {
 /** The repo's `.rerail/` files and personal `~/.rerail/` config/rules left out, each with why; not dismissible. */
 function renderLeftOut(root) {
   const leftOut = data.loaded ? worktreeLeftOut(data.packsSkipped, data.checkout?.checkoutPath) : [];
-  const personal = data.loaded ? personalLeftOut(data.packsSkipped, data.checkout?.checkoutPath) : [];
+  const personal = data.loaded && data.personalRulesExperiment === true ? personalLeftOut(data.packsSkipped, data.checkout?.checkoutPath) : [];
   const banner = leftOutBanner(leftOut);
   setContent(root, JSON.stringify([leftOut, personal]), () => {
     const items = [];

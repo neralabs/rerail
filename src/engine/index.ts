@@ -340,5 +340,6 @@ export {
   experimentOffMessage,
   experimentVariable,
   ExperimentOffError,
+  personalRulesEnabled,
   type ExperimentalFeature,
 } from "./experimental-features.js";

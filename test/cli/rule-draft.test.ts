@@ -6,17 +6,17 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
-  attachPersonalRuleInConfig,
   defaultRerailHome,
-  detachPersonalRuleInConfig,
   getLibraryRule,
   loadPersonalCatalog,
   loadRuleCatalog,
+  personalRulesDirectory,
+  updatePersonalConfig,
+  WORKTREE_RULES_FOLDER,
   defaultRerailDatabasePath,
   openRerailDatabase,
   addAttachment,
   lookupCheckout,
-  personalRulesDirectory,
   recordCheckout,
   removeAttachment,
   listRepositoryRules,
@@ -30,11 +30,7 @@ import {
   createdRulesDirectory,
   readCreatedRerailRule,
   storeLibraryRule,
-  updatePersonalConfig,
   upsertLibraryRule,
-  withPersonalRules,
-  WORKTREE_RULES_FOLDER,
-  writePersonalRuleFile,
   LANGUAGE_REGISTRY,
 } from "../../src/engine/index.js";
 import { runRuleDraftCommand, type RuleDraftReport } from "../../src/cli/rule-draft.js";
@@ -150,21 +146,15 @@ async function testReportText(file: string, repo: string): Promise<{ exit: numbe
   return { exit, report, stdout };
 }
 
-/** Your personal/library rules, and `repo`'s repository: whether it is set up and the rules added to it, by id and folder. */
+/** Your library, and `repo`'s repository: whether it is set up and the rules added to it, by id and folder. */
 function rulesOf(repo: string) {
-  const home = defaultRerailHome();
   const database = openRerailDatabase(defaultRerailDatabasePath());
   try {
     const checkout = recordCheckout(database, repo, "person");
-    const personal = loadPersonalCatalog(home);
-    const libraryIds = new Set<string>(personal.rules.keys());
-    if (!personal.migrated) {
-      for (const rule of listLibraryRules(database)) libraryIds.add(rule.document.rule.id);
-    }
     return {
-      library: [...libraryIds],
+      library: listLibraryRules(database).map(rule => rule.document.rule.id),
       setUp: checkoutStatus(database, checkout).setUp,
-      repository: listRepositoryRules(database, withPersonalRules(loadRuleCatalog(), home), checkout.repositoryKey).rules
+      repository: listRepositoryRules(database, loadRuleCatalog(), checkout.repositoryKey).rules
         .map(rule => ({ id: rule.source.id, kind: rule.source.kind, folder: rule.attachmentFolder, on: rule.on })),
     };
   } finally {
@@ -172,10 +162,8 @@ function rulesOf(repo: string) {
   }
 }
 
-/** Personal or library rule `id`'s stored rule document. */
+/** Library rule `id`'s stored rule document. */
 function getLibraryRuleDocument(id: string) {
-  const personal = loadPersonalCatalog(defaultRerailHome()).rules.get(id);
-  if (personal !== undefined) return personal.document.rule;
   const database = openRerailDatabase(defaultRerailDatabasePath());
   try {
     return getLibraryRule(database, id)?.document.rule;
@@ -184,10 +172,8 @@ function getLibraryRuleDocument(id: string) {
   }
 }
 
-/** The mode personal or library rule `id`'s stored content sets. */
+/** The mode library rule `id`'s stored content sets. */
 function getLibraryRuleMode(id: string): string | undefined {
-  const personal = loadPersonalCatalog(defaultRerailHome()).rules.get(id);
-  if (personal !== undefined) return personal.document.rule.mode;
   const database = openRerailDatabase(defaultRerailDatabasePath());
   try {
     return getLibraryRule(database, id)?.document.rule.mode;
@@ -195,17 +181,11 @@ function getLibraryRuleMode(id: string): string | undefined {
     database.$client.close();
   }
 }
-/** Moves personal or library rule `id`, added to the whole of `repo`'s repository, to `folder`. */
+/** Moves library rule `id`, added to the whole of `repo`'s repository, to `folder`. */
 function setRuleFolder(repo: string, id: string, folder: string): void {
-  const home = defaultRerailHome();
   const database = openRerailDatabase(defaultRerailDatabasePath());
   try {
     const { repositoryKey } = recordCheckout(database, repo, "person");
-    if (loadPersonalCatalog(home).rules.has(id)) {
-      detachPersonalRuleInConfig(home, id, repositoryKey, "");
-      attachPersonalRuleInConfig(home, id, repositoryKey, folder);
-      return;
-    }
     removeAttachment(database, { repositoryKey, folder: "", sourceKind: "library_rule", sourceId: id });
     addAttachment(database, { repositoryKey, folder, sourceKind: "library_rule", sourceId: id });
   } finally {
@@ -223,24 +203,29 @@ function setUpEmpty(repo: string): void {
   }
 }
 
-/** Seed an existing personal JSON code rule in `$RERAIL_HOME/rules/` so `rules add` can update or attach it. */
+/** Seed an existing machine-local JSON code rule in `library_rules` so `rules add` can update or attach it. */
 function seedCodeLibraryRule(rule: object): void {
-  writePersonalRuleFile(defaultRerailHome(), { kind: "code", rule: rule as Parameters<typeof upsertLibraryRule>[2] & { id: string } } as never, {
-    repositories: [],
-  });
+  const database = openRerailDatabase(defaultRerailDatabasePath());
+  try {
+    upsertLibraryRule(database, loadRuleCatalog(), rule, "code");
+  } finally {
+    database.$client.close();
+  }
 }
 
-/** Seed an existing personal `.rerail` rule in `$RERAIL_HOME/rules/` so `rules add` can update or attach it. */
+/** Seed an existing machine-local `.rerail` rule in `library_rules` so `rules add` can update or attach it. */
 function seedRerailLibraryRule(id: string, source: string, files: Record<string, string> = {}): void {
   const database = openRerailDatabase(defaultRerailDatabasePath());
   try {
     const read = readCreatedRerailRule(createdRulesDirectory(database.$client.name), { id, source, files });
     if (!read.ok) throw new Error(read.reason);
-    writePersonalRuleFile(defaultRerailHome(), { kind: "rerail", rule: read.rule }, { repositories: [] });
+    storeLibraryRule(database, loadRuleCatalog(), { kind: "rerail", rule: read.rule });
   } finally {
     database.$client.close();
   }
 }
+
+const LEGACY_MOVE_NOTE = "This rule is still kept on this computer. Run `rerail rules move` in a terminal to move it into .rerail/rules/.";
 
 describe("rerail rules test", () => {
   it("passes when the rule catches its caught cases and passes its passed cases", async () => {
@@ -1147,8 +1132,8 @@ describe("rerail rules add", () => {
     expect(added.stderr).not.toMatch(/ENOENT|EISDIR|no such file or directory/u);
   });
 
-  it("saves a brand-new JSON custom rule to .rerail/rules/ by default and honors --team even when defaultLocation is personal", async () => {
-    const home = await mkdtemp(join(tmpdir(), "rerail-rule-draft-team-default-"));
+  it("refuses a brand-new JSON custom rule and directs the user to .rerail/rules/<slug>.json without writing to library_rules", async () => {
+    const home = await mkdtemp(join(tmpdir(), "rerail-rule-draft-new-refusal-"));
     directories.push(home);
     vi.stubEnv("RERAIL_HOME", home);
     try {
@@ -1161,35 +1146,74 @@ describe("rerail rules add", () => {
       });
 
       const localResult = await run("add", [localDraft, "--repo", repo]);
-      expect(localResult.exit).toBe(0);
-      expect(localResult.stderr).toBe("");
-      expect(localResult.stdout).toContain(".rerail/rules/no-console-log.json");
-      expect(existsSync(join(repo, WORKTREE_RULES_FOLDER, "no-console-log.json"))).toBe(true);
-      expect(rulesOf(repo).library).toEqual([]);
+      expect(localResult.exit).toBe(1);
+      expect(localResult.stdout).toBe("");
+      expect(localResult.stderr).toBe(
+        "● The rule was not added: New custom rules live in .rerail/rules/ inside your repository, not on this computer. Save this rule as .rerail/rules/no-console-log.json instead (rerail rules add only updates existing local rules or creates edited copies of By Rerail rules).\n",
+      );
 
-      updatePersonalConfig(home, current => ({ ...current, defaultLocation: "personal" }));
-      const teamDraft = writeDraft(repo, {
+      const scopedDraft = writeDraft(repo, {
         kind: "code",
-        rule: { ...noConsolePolicy(), id: "acme:team-explicit" },
+        rule: { ...noConsolePolicy(), id: "acme:no-console-log" },
       });
-      const teamResult = await run("add", [teamDraft, "--repo", repo, "--team"]);
-      expect(teamResult.exit).toBe(0);
-      expect(existsSync(join(repo, WORKTREE_RULES_FOLDER, "acme-team-explicit.json"))).toBe(true);
-      expect(rulesOf(repo).library).toEqual([]);
+      const scopedResult = await run("add", [scopedDraft, "--repo", repo]);
+      expect(scopedResult.exit).toBe(1);
+      expect(scopedResult.stderr).toContain("Save this rule as .rerail/rules/acme-no-console-log.json instead");
+
+      expect(rulesOf(repo)).toMatchObject({ library: [], setUp: true, repository: [] });
     } finally {
       vi.unstubAllEnvs();
     }
   });
 
-  it("saves personal rules to ~/.rerail/rules/ via --personal, --all-repos, or defaultLocation=personal, refuses team rule ids, and notes shadowing in rules show", async () => {
-    const home = await mkdtemp(join(tmpdir(), "rerail-rule-draft-personal-fs-"));
+  it("refuses --personal and --all-repos when RERAIL_EXPERIMENTAL_PERSONAL_RULES is unset", async () => {
+    const home = await mkdtemp(join(tmpdir(), "rerail-rule-draft-personal-off-"));
     directories.push(home);
     vi.stubEnv("RERAIL_HOME", home);
+    try {
+      const repo = await repository();
+      setUpEmpty(repo);
+      const draft = writeDraft(repo, { kind: "code", rule: { ...noConsolePolicy(), id: "personal:flag-off" } });
+
+      const personalRes = await run("add", [draft, "--repo", repo, "--personal"]);
+      expect(personalRes.exit).toBe(1);
+      expect(personalRes.stderr).toContain("RERAIL_EXPERIMENTAL_PERSONAL_RULES=1");
+
+      const allReposRes = await run("add", [draft, "--repo", repo, "--all-repos"]);
+      expect(allReposRes.exit).toBe(1);
+      expect(allReposRes.stderr).toContain("RERAIL_EXPERIMENTAL_PERSONAL_RULES=1");
+
+      // --team works even without the flag and refuses non-empty folder (F8).
+      const teamFolder = await run("add", [writeDraft(repo, { kind: "code", rule: { ...noConsolePolicy(), id: "acme:team-folder" }, folder: "apps/web" }), "--repo", repo, "--team"]);
+      expect(teamFolder.exit).toBe(1);
+      expect(teamFolder.stderr).toContain("cannot set folder");
+
+      const teamDraft = writeDraft(repo, { kind: "code", rule: { ...noConsolePolicy(), id: "personal:flag-off" } });
+      const teamRes = await run("add", [teamDraft, "--repo", repo, "--team"]);
+      expect(teamRes.exit).toBe(0);
+      expect(existsSync(join(repo, WORKTREE_RULES_FOLDER, "personal-flag-off.json"))).toBe(true);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("saves personal rules to ~/.rerail/rules/ when RERAIL_EXPERIMENTAL_PERSONAL_RULES=1, respects defaultLocation/--team, refuses team rule ids, and notes shadowing", async () => {
+    const home = await mkdtemp(join(tmpdir(), "rerail-rule-draft-personal-exp-"));
+    directories.push(home);
+    vi.stubEnv("RERAIL_HOME", home);
+    vi.stubEnv("RERAIL_EXPERIMENTAL_PERSONAL_RULES", "1");
     try {
       const teamRule = { ...noConsolePolicy(), id: "acme:team-rule" };
       const repo = await repository({ ".rerail/rules/team-rule.json": JSON.stringify(teamRule) });
       setUpEmpty(repo);
 
+      // Default location is team (.rerail/rules/).
+      const defaultTeamDraft = writeDraft(repo, { kind: "code", rule: { ...noConsolePolicy(), id: "local:team-default" } });
+      const defaultTeamRes = await run("add", [defaultTeamDraft, "--repo", repo]);
+      expect(defaultTeamRes.exit).toBe(0);
+      expect(existsSync(join(repo, WORKTREE_RULES_FOLDER, "team-default.json"))).toBe(true);
+
+      // --personal writes to ~/.rerail/rules/ without legacy move nags.
       const personalDraft = writeDraft(repo, {
         kind: "code",
         rule: { ...noConsolePolicy(), id: "personal:no-console-log" },
@@ -1198,10 +1222,11 @@ describe("rerail rules add", () => {
       expect(added.exit).toBe(0);
       expect(added.stderr).toBe("");
       expect(added.stdout).toContain("Saved as a personal rule at ");
-      expect(added.stdout).not.toContain("rerail rules move");
+      expect(added.stdout).not.toContain(LEGACY_MOVE_NOTE);
       expect(existsSync(join(personalRulesDirectory(home), "personal-no-console-log.json"))).toBe(true);
-      expect(rulesOf(repo).library).toContain("personal:no-console-log");
+      expect(loadPersonalCatalog(home).rules.has("personal:no-console-log")).toBe(true);
 
+      // --all-repos targets "*".
       const allReposDraft = writeDraft(repo, {
         kind: "code",
         rule: { ...noConsolePolicy(), id: "personal:global-rule" },
@@ -1211,23 +1236,37 @@ describe("rerail rules add", () => {
       expect(addedAll.stdout).toContain("all repositories");
       expect(loadPersonalCatalog(home).rules.get("personal:global-rule")?.repositories).toEqual(["*"]);
 
+      // defaultLocation=personal respects --team override.
+      updatePersonalConfig(home, current => ({ ...current, defaultLocation: "personal" }));
+      const teamExplicitDraft = writeDraft(repo, { kind: "code", rule: { ...noConsolePolicy(), id: "acme:team-explicit" } });
+      expect((await run("add", [teamExplicitDraft, "--repo", repo, "--team"])).exit).toBe(0);
+      expect(existsSync(join(repo, WORKTREE_RULES_FOLDER, "acme-team-explicit.json"))).toBe(true);
+
+      // Refuses creating a personal rule with an existing team rule's id.
       const collidingDraft = writeDraft(repo, { kind: "code", rule: teamRule });
       const refused = await run("add", [collidingDraft, "--repo", repo, "--personal"]);
       expect(refused.exit).toBe(1);
       expect(refused.stderr).toContain("acme:team-rule is already a team rule in .rerail/rules/");
-      expect(rulesOf(repo).library).not.toContain("acme:team-rule");
+      expect(loadPersonalCatalog(home).rules.has("acme:team-rule")).toBe(false);
 
-      // If a team later commits a rule with the same id as an existing personal rule, `rules show` notes the shadowing.
+      // If a team later commits a rule with the same id, `rules show` notes shadowing.
       writeFileSync(join(repo, WORKTREE_RULES_FOLDER, "personal-no-console-log.json"), JSON.stringify({ ...noConsolePolicy(), id: "personal:no-console-log" }));
       const shown = await run("show", ["personal:no-console-log", "--repo", repo]);
       expect(shown.exit).toBe(0);
       expect(shown.stderr).toContain("shadowed by this repository's .rerail/rules/");
+
+      // F4: Invalid config.json refuses untagged rules add instead of falling back to team (.rerail/rules/).
+      writeFileSync(join(home, "config.json"), "{ invalid json", "utf8");
+      const badCfg = await run("add", [writeDraft(repo, { kind: "code", rule: { ...noConsolePolicy(), id: "acme:invalid-cfg" } }), "--repo", repo]);
+      expect(badCfg.exit).toBe(1);
+      expect(badCfg.stderr).toContain("config.json");
+      expect(existsSync(join(repo, WORKTREE_RULES_FOLDER, "acme-invalid-cfg.json"))).toBe(false);
     } finally {
       vi.unstubAllEnvs();
     }
   });
 
-  it("updates an existing personal rule in ~/.rerail/rules/ and attaches it to a set-up repository without legacy move nags", async () => {
+  it("updates an existing local rule in the library, attaches it to a set-up repository, and notes rerail rules move", async () => {
     const repo = await repository();
     setUpEmpty(repo);
     seedCodeLibraryRule(noConsolePolicy());
@@ -1241,8 +1280,7 @@ describe("rerail rules add", () => {
 
     expect(exit).toBe(0);
     expect(stdout).toMatch(/^● Added acme:no-console-log to rerail-rule-draft-\w+\.\n/);
-    expect(stdout).toContain("Saved as a personal rule at ");
-    expect(stdout).not.toContain("rerail rules move");
+    expect(stdout).toContain(`  ${LEGACY_MOVE_NOTE}\n`);
     const after = rulesOf(repo);
     expect(after.library).toContain("acme:no-console-log");
     expect(after).toMatchObject({
@@ -1281,12 +1319,12 @@ describe("rerail rules add", () => {
     const reason = unsupportedCompilerReason(expectedRule);
     const placement = copy
       ? `● Saved your copy of ${id} as ${storedId}, added to ${basename(repo)} where ${id} is, and turned ${id} off there.\n`
-      : `● Added ${id} to ${basename(repo)}.\n`;
+      : `● Added ${id} to ${basename(repo)}.\n  ${LEGACY_MOVE_NOTE}\n`;
 
     const added = await run("add", [writeDraft(repo, draft), "--repo", repo]);
 
     expect(added.exit).toBe(0);
-    expect(added.stdout.startsWith(placement)).toBe(true);
+    expect(added.stdout).toBe(placement);
     expect(added.stderr.split("\n")[0]).toBe(`● ${storedId} is stored but does not run: ${reason}`);
     expect(getLibraryRuleDocument(storedId)).toEqual(expectedRule);
   });
@@ -1505,7 +1543,7 @@ describe("rerail rules add", () => {
     function rulesNamed(repo: string, prefix: string) {
       const database = openRerailDatabase(defaultRerailDatabasePath());
       try {
-        return listRepositoryRules(database, withPersonalRules(loadRuleCatalog(), defaultRerailHome()), recordCheckout(database, repo, "person").repositoryKey).rules
+        return listRepositoryRules(database, loadRuleCatalog(), recordCheckout(database, repo, "person").repositoryKey).rules
           .filter(rule => rule.document.rule.id.startsWith(prefix))
           .map(rule => ({ id: rule.document.rule.id, kind: rule.source.kind, folder: rule.attachmentFolder, on: rule.on }))
           .sort((a, b) => a.id.localeCompare(b.id));
@@ -1600,7 +1638,7 @@ describe("rerail rules add", () => {
       const { exit, stdout } = await run("add", [writeDraft(repo, { ...copy.draft, rule: { ...copy.draft.rule, scope } }), "--repo", repo]);
 
       expect(exit).toBe(0);
-      expect(stdout).toMatch(new RegExp(`^● Added ${id}-copy to rerail-rule-draft-\\w+/api\\.\\n`));
+      expect(stdout).toMatch(new RegExp(`^● Added ${id}-copy to rerail-rule-draft-\\w+/api\\.\\n$`));
       expect(stdout).not.toContain("rerail rules move");
       expect(getLibraryRuleDocument(`${id}-copy`)).toMatchObject({ scope });
       expect(rulesNamed(repo, `${id}-copy`)).toEqual([{ id: `${id}-copy`, kind: "library_rule", folder: "api", on: true }]);
@@ -1791,7 +1829,7 @@ describe("rerail rules add", () => {
     function running(repo: string): Record<string, { on: boolean; mode: string }> {
       const database = openRerailDatabase(defaultRerailDatabasePath());
       try {
-        return Object.fromEntries(listRepositoryRules(database, withPersonalRules(loadRuleCatalog(), defaultRerailHome()), recordCheckout(database, repo, "person").repositoryKey).rules
+        return Object.fromEntries(listRepositoryRules(database, loadRuleCatalog(), recordCheckout(database, repo, "person").repositoryKey).rules
           .map(rule => [rule.document.rule.id, { on: rule.on, mode: rule.mode }]));
       } finally {
         database.$client.close();
@@ -1813,7 +1851,7 @@ describe("rerail rules add", () => {
 
       expect(exit).toBe(0);
       expect(stdout).toMatch(new RegExp(`^● Added ${id} to rerail-rule-draft-\\w+\\.\\n`));
-      expect(stdout).not.toContain("rerail rules move");
+      expect(stdout).toContain(`  ${LEGACY_MOVE_NOTE}\n`);
       expect(getLibraryRuleDocument(id)).toEqual(edit(id));
       expect(running(repo)).toEqual({ [id]: { on: true, mode: "steer" } });
       expect(rulesOf(repo).library.filter(rule => rule.startsWith(`${id}-copy`))).toEqual([]);
@@ -1880,7 +1918,7 @@ describe("rerail rules add", () => {
       expect((await run("add", [writeDraft(nested, { kind: "code", rule: policy(id) }), "--repo", nested])).exit).toBe(0);
       const database = openRerailDatabase(defaultRerailDatabasePath());
       try {
-        expect(loadPersonalCatalog(defaultRerailHome()).rules.get(id)?.changedByAgent).toBe(true);
+        expect(getLibraryRule(database, id)?.changedByAgent).toBe(true);
         expect(lookupCheckout(database, nested)?.repositoryKey).toMatch(/^clone:/u);
       } finally {
         database.$client.close();
@@ -1898,40 +1936,28 @@ describe("rerail rules add", () => {
       const after = openRerailDatabase(defaultRerailDatabasePath());
       try {
         expect(lookupCheckout(after, victim)?.repositoryKey).toBe("remote:example.test/acme/victim");
-        expect(loadPersonalCatalog(defaultRerailHome()).rules.get(`${id}-person`)?.changedByAgent).toBe(false);
+        expect(getLibraryRule(after, `${id}-person`)?.changedByAgent).toBe(false);
       } finally {
         after.$client.close();
       }
     });
 
-    it("refuses untagged rules add on invalid config.json, refuses --team with folder, and blocks agents from editing wildcard or other-repo personal rules", async () => {
+    it("blocks agents from editing wildcard personal rules when RERAIL_EXPERIMENTAL_PERSONAL_RULES=1 (F10)", async () => {
       const own = await repository();
-      const other = await repository();
       setUpEmpty(own);
-      setUpEmpty(other);
-
-      // F8: --team refuses non-empty folder instead of silently dropping it.
-      const teamFolder = await run("add", [writeDraft(own, { kind: "code", rule: policy("acme:team-folder"), folder: "apps/web" }), "--repo", own, "--team"]);
-      expect(teamFolder.exit).toBe(1);
-      expect(teamFolder.stderr).toContain("cannot set folder");
-
-      // F10: Agent cannot edit a wildcard ("*") personal rule or one shared with another repository.
-      const home = defaultRerailHome();
-      mkdirSync(join(home, "rules"), { recursive: true });
-      writeFileSync(join(home, "rules", "wildcard.json"), JSON.stringify(policy("acme:wildcard-personal")), "utf8");
+      vi.stubEnv("RERAIL_EXPERIMENTAL_PERSONAL_RULES", "1");
       vi.stubEnv("CLAUDECODE", "1");
-      workIn(own);
-      const wildcardEdit = await run("add", [writeDraft(own, { kind: "code", rule: edit("acme:wildcard-personal") }), "--repo", own]);
-      expect(wildcardEdit.exit).toBe(1);
-      expect(wildcardEdit.stderr).toContain("applies to all repositories");
-
-      vi.unstubAllEnvs();
-      // F4: Invalid config.json refuses untagged rules add instead of falling back to team (.rerail/rules/).
-      writeFileSync(join(home, "config.json"), "{ invalid json", "utf8");
-      const badCfg = await run("add", [writeDraft(own, { kind: "code", rule: policy("acme:invalid-cfg") }), "--repo", own]);
-      expect(badCfg.exit).toBe(1);
-      expect(badCfg.stderr).toContain("config.json");
-      expect(existsSync(join(own, ".rerail", "rules", "invalid-cfg.json"))).toBe(false);
+      try {
+        const home = defaultRerailHome();
+        mkdirSync(join(home, "rules"), { recursive: true });
+        writeFileSync(join(home, "rules", "wildcard.json"), JSON.stringify(policy("acme:wildcard-personal")), "utf8");
+        workIn(own);
+        const wildcardEdit = await run("add", [writeDraft(own, { kind: "code", rule: edit("acme:wildcard-personal") }), "--repo", own]);
+        expect(wildcardEdit.exit).toBe(1);
+        expect(wildcardEdit.stderr).toContain("applies to all repositories");
+      } finally {
+        vi.unstubAllEnvs();
+      }
     });
   });
 });

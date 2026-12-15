@@ -118,9 +118,9 @@ test("Source shows when a rule created by you was added, with the year", async (
   await page.goto(await rerail.dashboard("mature", { hash: `rule/${BLOCK_LIBRARY_RULE}` }));
   // Added 30 days before the seed clock (Oct 22, 2026).
   await expect(sheet(page).locator("dl.kv")).toContainText("Sep 22, 2026");
-  // A personal rule says where it lives in ~/.rerail/rules/, not who made it.
+  // A rule kept on this computer says where it lives, not who made it.
   await expect(sheet(page).locator("dl.kv")).toContainText("Where it lives");
-  await expect(sheet(page).locator("dl.kv")).toContainText(`Personal, in ~/.rerail/rules/${BLOCK_LIBRARY_RULE}.json`);
+  await expect(sheet(page).locator("dl.kv")).toContainText("On this computer");
 });
 
 test("Edit with coding agent and the agent-sees Edit hand off prompts, one box at a time", async ({ page, rerail }) => {

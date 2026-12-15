@@ -7,7 +7,7 @@ import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { createInterface } from "node:readline";
 import Database from "better-sqlite3";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { openRerailDatabase } from "../../../src/engine/storage/database.js";
 import { codeRuleSchema, type CodeRule } from "../../../src/engine/code-rule/code-rule-schema.js";
 import { loadPackRuleDocuments } from "../../../src/engine/catalog/rule-documents.js";
@@ -16,7 +16,7 @@ import { exportRulesDump, importRulesDump, type RulesDump } from "../../../src/e
 import { personalConfigPath } from "../../../src/engine/catalog/personal-rules/personal-config.js";
 import { createdRulesDirectory, readCreatedRerailRule } from "../../../src/engine/catalog/rerail-rules/created-rerail-rule.js";
 import { loadPersonalCatalog, personalRulesDirectory, writePersonalRuleFile } from "../../../src/engine/catalog/personal-rules/personal-pack.js";
-import { writeLibraryRule } from "../../../src/engine/catalog/rule-library.js";
+import { getLibraryRule, writeLibraryRule } from "../../../src/engine/catalog/rule-library.js";
 import { testBundle } from "../../support/rule-configuration-builders.js";
 import { removeFolder } from "../../support/platform/remove-folder.js";
 
@@ -242,14 +242,26 @@ describe("rules dump", () => {
     const target = openRerailDatabase(await temporaryDatabase());
     try {
       importRulesDump(target, testBundle(), dump);
-      const personal = loadPersonalCatalog(dirname(target.$client.name));
-      expect(["acme:by-agent", "acme:by-person"].map(id => personal.rules.get(id)?.changedByAgent)).toEqual([true, false]);
+      expect(["acme:by-agent", "acme:by-person"].map(id => getLibraryRule(target, id)?.changedByAgent)).toEqual([true, false]);
     } finally {
       target.$client.close();
     }
   });
 
-  it("allows re-importing an existing personal .rerail rule with updated helper (B4) and refuses on-this-computer helper clashes before writing (F18)", async () => {
+  describe("with RERAIL_EXPERIMENTAL_PERSONAL_RULES=1", () => {
+    let priorPersonalEnv: string | undefined;
+
+    beforeEach(() => {
+      priorPersonalEnv = process.env.RERAIL_EXPERIMENTAL_PERSONAL_RULES;
+      process.env.RERAIL_EXPERIMENTAL_PERSONAL_RULES = "1";
+    });
+
+    afterEach(() => {
+      if (priorPersonalEnv === undefined) delete process.env.RERAIL_EXPERIMENTAL_PERSONAL_RULES;
+      else process.env.RERAIL_EXPERIMENTAL_PERSONAL_RULES = priorPersonalEnv;
+    });
+
+    it("allows re-importing an existing personal .rerail rule with updated helper (B4) and refuses on-this-computer helper clashes before writing (F18)", async () => {
     const dbPath = await temporaryDatabase();
     const home = dirname(dbPath);
     const db = openRerailDatabase(dbPath);
@@ -469,5 +481,6 @@ describe("rules dump", () => {
     } finally {
       db.$client.close();
     }
+  });
   });
 });

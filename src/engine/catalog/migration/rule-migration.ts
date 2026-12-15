@@ -46,6 +46,7 @@ import {
   removePersonalRuleFile,
 } from "../personal-rules/personal-pack.js";
 import { readPersonalConfig, resolvePersonalTargetFolders } from "../personal-rules/personal-config.js";
+import { personalRulesEnabled } from "../../experimental-features.js";
 import { repositoryIdentityLocationAsync, type RepositoryIdentityLocation } from "../repository-identity.js";
 import { listRepositories, lookupCheckoutAt } from "../repository-registry.js";
 import {
@@ -544,7 +545,7 @@ function collectMigrationRecords(
   readonly byRepo: Map<RepositoryKey, Map<string, MigrationRuleRecord>>;
   readonly repoAliases: Map<RepositoryKey, readonly string[]>;
 } {
-  const home = personalHomeForDatabase(db.$client.name);
+  const home = personalRulesEnabled() ? personalHomeForDatabase(db.$client.name) : undefined;
   const personal = home === undefined ? undefined : loadPersonalCatalog(home);
   const byRepo = new Map<RepositoryKey, Map<string, MigrationRuleRecord>>();
   const repoAliases = new Map<RepositoryKey, readonly string[]>();
@@ -1808,8 +1809,8 @@ export async function retireMergedLibraryRules(
   installedCatalog: RuleCatalog,
   options: RetireMergedLibraryRulesOptions,
 ): Promise<readonly CleanedLibraryRule[]> {
-  // Never auto-delete personal filesystem rules or archived SQLite rows once migrated.
-  const home = personalHomeForDatabase(db.$client.name);
+  // Never auto-delete personal filesystem rules or archived SQLite rows once migrated (when personal rules are enabled).
+  const home = personalRulesEnabled() ? personalHomeForDatabase(db.$client.name) : undefined;
   if (home !== undefined && isPersonalRulesMigrated(home)) return [];
 
   // Fast-path 1: zero git or filesystem calls when the repository has no movable library rules attached.

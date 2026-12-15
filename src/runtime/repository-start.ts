@@ -23,6 +23,7 @@ import {
 } from "../engine/catalog/repository-registry.js";
 import { listRepositoryRules } from "../engine/catalog/rule-configuration.js";
 import { loadRuleCatalog } from "../engine/catalog/rule-catalog.js";
+import { personalRulesEnabled } from "../engine/experimental-features.js";
 import { personalHomeForDatabase } from "../engine/catalog/personal-rules/personal-pack.js";
 import { sessionRuleCatalog } from "../engine/catalog/packs-file/checkout-packs.js";
 import { recordedRuleFiles } from "../engine/catalog/repository-rules/recorded-rules.js";
@@ -417,7 +418,7 @@ function checkoutRules(database: RerailDatabase, checkout: CheckoutContext): rea
     checkout.checkoutPath,
     recordedRuleFiles(database, installed, checkout),
     undefined,
-    personalHomeForDatabase(database.$client.name),
+    personalRulesEnabled() ? personalHomeForDatabase(database.$client.name) : undefined,
   );
   return listRepositoryRules(database, catalog, checkout.repositoryKey, { checkoutPath: checkout.checkoutPath, parentCheckoutPaths }).rules;
 }

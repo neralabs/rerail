@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSy
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   addAttachment,
   clearPersonalCatalogCache,
@@ -41,8 +41,16 @@ import { codeRule, testBundle } from "../../../support/rule-configuration-builde
 
 const dirs: string[] = [];
 const dbs: RerailDatabase[] = [];
+let priorPersonalEnv: string | undefined;
+
+beforeEach(() => {
+  priorPersonalEnv = process.env.RERAIL_EXPERIMENTAL_PERSONAL_RULES;
+  process.env.RERAIL_EXPERIMENTAL_PERSONAL_RULES = "1";
+});
 
 afterEach(async () => {
+  if (priorPersonalEnv === undefined) delete process.env.RERAIL_EXPERIMENTAL_PERSONAL_RULES;
+  else process.env.RERAIL_EXPERIMENTAL_PERSONAL_RULES = priorPersonalEnv;
   clearPersonalCatalogCache();
   for (const db of dbs.splice(0)) db.$client.close();
   await Promise.all(dirs.splice(0).map(dir => removeFolder(dir)));

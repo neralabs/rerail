@@ -30,6 +30,7 @@ import {
 } from "./repository-model.js";
 import { resolvePersonalTargetFolders } from "./personal-rules/personal-config.js";
 import { personalHomeForDatabase, personalRulesStampSync, withPersonalRules } from "./personal-rules/personal-pack.js";
+import { personalRulesEnabled } from "../experimental-features.js";
 import { readLibraryRow, storedLibraryRows, type StoredLibraryRow } from "./rule-library.js";
 import { outsideSecretPaths, runningLibraryRule } from "./agent-rule-scope.js";
 import { stderrRowLog, storedObject, type StoredRowLog } from "./rule-quarantine.js";
@@ -546,7 +547,7 @@ const KEPT_SIGNATURES = 1024;
  * checkout: a change made by any process is read at the next call.
  */
 function catalogWithPersonal(db: RerailDatabase, ruleCatalog: RuleCatalog): RuleCatalog {
-  if (ruleCatalog.personal !== undefined) return ruleCatalog;
+  if (ruleCatalog.personal !== undefined || !personalRulesEnabled()) return ruleCatalog;
   const home = personalHomeForDatabase(db.$client.name);
   return home === undefined ? ruleCatalog : withPersonalRules(ruleCatalog, home);
 }
@@ -600,7 +601,7 @@ export function ruleConfigurationVersionReader(db: RerailDatabase, personalHome?
   const home = personalHome === null ? undefined : (personalHome ?? personalHomeForDatabase(db.$client.name));
   return () => {
     const dbPart = JSON.stringify(statement.get());
-    if (home === undefined) return dbPart;
+    if (home === undefined || !personalRulesEnabled()) return dbPart;
     const personalStamp = personalRulesStampSync(home);
     return personalStamp === "" ? dbPart : `${dbPart}|${personalStamp}`;
   };

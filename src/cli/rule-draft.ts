@@ -50,7 +50,7 @@ import {
 import { runRerailPolicies, type RrDescription, type RrRunOutcome } from "../engine/rr/rr-runner.js";
 import { inRuleScope } from "../engine/rr/rr-rule-scope.js";
 import { BLOCK_STEERS_NOTE, type RuleMode } from "../engine/catalog/rule-mode.js";
-import { blockModeEnabled, conversationRulesEnabled, experimentOffMessage } from "../engine/experimental-features.js";
+import { blockModeEnabled, conversationRulesEnabled, experimentOffMessage, personalRulesEnabled } from "../engine/experimental-features.js";
 import { checkoutStatus, createCheckoutResolver, followsGitignore, listRepositories, lookupCheckout, placedCheckout, recordCheckout } from "../engine/catalog/repository-registry.js";
 import { recordedRuleFiles, teamRuleIdConflict } from "../engine/catalog/repository-rules/recorded-rules.js";
 import { addAttachment, listRepositoryRules, setUpRepository } from "../engine/catalog/rule-configuration.js";
@@ -340,8 +340,12 @@ function repoAliasesOf(database: RerailDatabase, repositoryKey: string): readonl
   return listRepositories(database).find(repo => repo.repositoryKey === repositoryKey)?.aliases ?? [];
 }
 
+function personalHome(database: RerailDatabase): string | undefined {
+  return personalRulesEnabled() ? personalHomeForDatabase(database.$client.name) : undefined;
+}
+
 function ownHoldsId(database: RerailDatabase, id: string): boolean {
-  const home = personalHomeForDatabase(database.$client.name);
+  const home = personalHome(database);
   if (home !== undefined) {
     const personal = loadPersonalCatalog(home);
     if (personal.rules.has(id)) return true;
@@ -351,7 +355,7 @@ function ownHoldsId(database: RerailDatabase, id: string): boolean {
 }
 
 function ownRuleDocumentAndMeta(database: RerailDatabase, id: string): { readonly document: RuleDocument; readonly copiedFromRuleId: string | null; readonly fileName?: string; readonly repositories?: readonly string[] } | undefined {
-  const home = personalHomeForDatabase(database.$client.name);
+  const home = personalHome(database);
   if (home !== undefined) {
     const personal = loadPersonalCatalog(home);
     const entry = personal.rules.get(id);
@@ -370,7 +374,7 @@ function ownRuleDocumentAndMeta(database: RerailDatabase, id: string): { readonl
 }
 
 function ownRuleFolders(database: RerailDatabase, repositoryKey: string, id: string): string[] {
-  const home = personalHomeForDatabase(database.$client.name);
+  const home = personalHome(database);
   if (home !== undefined) {
     const personal = loadPersonalCatalog(home);
     const entry = personal.rules.get(id);
@@ -384,7 +388,7 @@ function ownRuleFolders(database: RerailDatabase, repositoryKey: string, id: str
 
 function ownCopiesIn(database: RerailDatabase, repositoryKey: string, sourceId: string): string[] {
   const copies = new Set<string>();
-  const home = personalHomeForDatabase(database.$client.name);
+  const home = personalHome(database);
   const personal = home === undefined ? undefined : loadPersonalCatalog(home);
   if (personal !== undefined) {
     const aliases = repoAliasesOf(database, repositoryKey);
@@ -1152,7 +1156,7 @@ function addRerailRuleCopy(
 ): AddedRule {
   const refusal = copyRefusal(database, ruleCatalog, checkout, sourceId, folder);
   if (refusal !== undefined) throw new RuleDraftError(refusal);
-  const home = personalHomeForDatabase(database.$client.name);
+  const home = personalHome(database);
   if (home !== undefined) {
     let copied;
     try {
@@ -1409,10 +1413,13 @@ function addLibraryEdit(
   changedByAgent: boolean,
   options: AddRuleOptions = {},
 ): AddedRule {
+  if ((options.location === "personal" || options.allRepos) && !personalRulesEnabled()) {
+    throw new RuleDraftError(experimentOffMessage("PERSONAL_RULES", "run with"));
+  }
   if (options.allRepos && changedByAgent) {
     throw new RuleDraftError("A coding agent cannot create a personal rule that applies to all repositories (--all-repos).");
   }
-  const home = personalHomeForDatabase(database.$client.name);
+  const home = personalHome(database);
   const inOwn = ownHoldsId(database, edit.id);
   // A personal/library rule a later release bundled the id of wins over the By Rerail rule, so an edit with its id edits it.
   if (ruleCatalog.documents.has(edit.id) && !inOwn) {
@@ -1420,6 +1427,14 @@ function addLibraryEdit(
       throw new RuleDraftError("Edited copies of By Rerail rules are saved as personal rules (~/.rerail/rules/) so the original pack rule can be turned off in your settings. Omit --team or pass --personal.");
     }
     return addRerailRuleCopy(database, ruleCatalog, checkout, edit.id, edit.folder, edit.edited, changedByAgent);
+  }
+
+  if (!inOwn && options.location !== "team" && !personalRulesEnabled()) {
+    const slug = ruleFilenameSlug(edit.id);
+    const ext = typeof edit.edited === "function" ? RERAIL_DOCUMENT_EXTENSION : ".json";
+    throw new RuleDraftError(
+      `New custom rules live in .rerail/rules/ inside your repository, not on this computer. Save this rule as .rerail/rules/${slug}${ext} instead (rerail rules add only updates existing local rules or creates edited copies of By Rerail rules).`,
+    );
   }
 
   let defaultLoc: RuleLocation = "personal";
@@ -1457,7 +1472,7 @@ function addLibraryEdit(
     };
   }
 
-  if (changedByAgent && inOwn) {
+  if (changedByAgent && inOwn && personalRulesEnabled()) {
     const ownKeys = new Set<string>([checkout.repositoryKey, ...repoAliasesOf(database, checkout.repositoryKey)]);
     const personalEntry = home === undefined ? undefined : loadPersonalCatalog(home).rules.get(edit.id);
     if (personalEntry !== undefined) {
@@ -1524,9 +1539,12 @@ function addLibraryEdit(
 
   const stored = storedEdit(database, ruleCatalog, edit, changedByAgent);
   const { folders, setUp } = attachLibraryRule(database, checkout, edit.id, edit.folder);
+  const notes = stored.copiedFromRuleId === null && !personalRulesEnabled()
+    ? ["This rule is still kept on this computer. Run `rerail rules move` in a terminal to move it into .rerail/rules/."]
+    : [];
   return {
     ruleId: edit.id, repositoryName: repositoryName(checkout.checkoutPath), folders,
-    copiedFromRuleId: null, setUp, mode: stored.document.rule.mode, notes: [],
+    copiedFromRuleId: null, setUp, mode: stored.document.rule.mode, notes,
     inactiveNotes: storedCodeRuleNotes(stored.document),
   };
 }
@@ -1867,7 +1885,7 @@ export function showRule(
 ): ShownRule {
   const database = openRerailDatabase(databasePath);
   try {
-    const home = personalHomeForDatabase(database.$client.name);
+    const home = personalHome(database);
     const personal = home === undefined ? undefined : loadPersonalCatalog(home);
     const readable = session === undefined || agentReadsLibraryRule(database, id, cwd);
     const personalEntry = readable ? personal?.rules.get(id) : undefined;
@@ -1930,7 +1948,7 @@ export function showRule(
  * Whether a coding agent working in `cwd` may read your personal/library rule `id`.
  */
 function agentReadsLibraryRule(database: RerailDatabase, id: string, cwd: string): boolean {
-  const home = personalHomeForDatabase(database.$client.name);
+  const home = personalHome(database);
   const personal = home === undefined ? undefined : loadPersonalCatalog(home);
   const personalEntry = personal?.rules.get(id);
   if (personalEntry !== undefined) {
@@ -2171,9 +2189,11 @@ function ruleDraftHelp(): string {
     "Options:",
     "  --repo <dir>  the checkout whose repository the rule is shown for, tested against or added to (default: the current",
     "                directory)",
-    "  --personal    rules add only: save as a personal rule in ~/.rerail/rules/ (and ~/.rerail/config.json)",
+    "  --personal    rules add only (experimental: requires RERAIL_EXPERIMENTAL_PERSONAL_RULES=1): save as a personal rule",
+    "                in ~/.rerail/rules/ (and ~/.rerail/config.json)",
     "  --team        rules add only: save as a team rule in <repo>/.rerail/rules/",
-    "  --all-repos   rules add only: apply a personal rule to all repositories (\"*\")",
+    "  --all-repos   rules add only (experimental: requires RERAIL_EXPERIMENTAL_PERSONAL_RULES=1): apply a personal rule",
+    "                to all repositories (\"*\")",
     "  --json        rules test only: print the report as JSON, with every match and every unchecked file",
     "",
     "Example: a code rule that forbids console.log in src/**/*.ts, with one case of each kind.",

@@ -4,7 +4,8 @@ import { loadRepoRuleCounts, repoRuleCounts } from "../../ui/repo-rule-counts.js
 import { repoLine, repoTag, ruleCountsOf } from "../../ui/repo-rules.js";
 import { agentStatus, availableRelease, installedLabel, isNewerVersion, preReleaseNote, promotedNote, releaseHeadline, releaseUrl } from "../../ui/settings-model.js";
 import { data } from "../../ui/state.js";
-import { actions as settingsActions } from "../../ui/views/settings.js";
+import { actions as settingsActions, enter as enterSettings, render as renderSettings } from "../../ui/views/settings.js";
+import { installDom } from "./support/dom-stub.js";
 import type * as Shell from "../../ui/shell.js";
 
 const { toast } = vi.hoisted(() => ({ toast: vi.fn() }));
@@ -293,5 +294,46 @@ describe("a Settings switch after its write", () => {
 
     expect(shown()).toBe(was);
     expect(toast).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/^Couldn’t change .+ answered 403/u));
+  });
+});
+
+describe("Settings Default rule location row gating", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    data.personalRulesExperiment = null;
+    data.defaultLocation = null;
+    data.userConfigError = null;
+  });
+
+  it("hides Default rule location and skips /api/user-config when personalRulesExperiment is false, and shows it when true", async () => {
+    const requested: string[] = [];
+    vi.stubGlobal("location", { origin: "http://127.0.0.1:4000" });
+    vi.stubGlobal("fetch", async (input: URL | string) => {
+      const path = typeof input === "string" ? input : input.pathname;
+      requested.push(path);
+      if (path === "/api/coding-agents") return new Response(JSON.stringify({ agents: [] }), { status: 200 });
+      if (path === "/api/presentation-preferences") return new Response(JSON.stringify({ preferences: [] }), { status: 200 });
+      if (path === "/api/user-config") return new Response(JSON.stringify({ defaultLocation: "personal", error: null }), { status: 200 });
+      return new Response(JSON.stringify({}), { status: 200 });
+    });
+
+    const root = installDom();
+    data.repositories = [];
+    data.presence = "compact";
+
+    data.personalRulesExperiment = false;
+    enterSettings();
+    renderSettings(root);
+    await Promise.resolve();
+    expect(requested).not.toContain("/api/user-config");
+    expect(root.textContent).not.toContain("Default rule location");
+
+    data.personalRulesExperiment = true;
+    enterSettings();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    renderSettings(root);
+    expect(requested).toContain("/api/user-config");
+    expect(root.textContent).toContain("Default rule location");
+    expect(data.defaultLocation).toBe("personal");
   });
 });
