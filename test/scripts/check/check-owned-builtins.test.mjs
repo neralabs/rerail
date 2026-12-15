@@ -198,8 +198,14 @@ describe("check-owned-builtins", () => {
       { path: "src/engine/catalog/rule-packs.ts", text: stamps },
       { path: "src/engine/catalog/c.ts", text: stamps },
       { path: "src/engine/git.ts", text: stamps },
+      { path: "src/engine/catalog/worktree-pack.ts", text: 'import { ruleKindOf } from "./rule-store.js";\n' },
+      { path: "src/engine/catalog/rule-store.ts", text: 'import { readStoredCodeRule } from "./rule-quarantine.js";\n' },
+      { path: "src/engine/catalog/rule-quarantine.ts", text: stamps },
     ]);
-    expect(rules(problems)).toEqual(["src/engine/catalog/packs-file/packs-file.ts:1:rule-file-stamps"]);
+    expect(rules(problems)).toEqual([
+      "src/engine/catalog/packs-file/packs-file.ts:1:rule-file-stamps",
+      "src/engine/catalog/rule-quarantine.ts:1:rule-file-stamps",
+    ]);
     const root = fileURLToPath(new URL("../../../", import.meta.url));
     for (const [path, reason] of Object.entries(READ_ONLY_FOR_A_BUILD)) expect([existsSync(join(root, path)), reason !== ""], path).toEqual([true, true]);
   });

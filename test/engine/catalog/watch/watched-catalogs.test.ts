@@ -2,10 +2,10 @@
  * The daemon's catalogs through its file-system watch (`engineWorktreeWalks`, which keeps the rule file reads): a warm
  * catalog reads no file, on the engine's watch told each platform, and after another writer's edit, once the watch
  * reports it, each catalog, and an edit's check of the `.rerail` rules, is what a read with nothing kept gives. The
- * writes are made in this process: the engine's
- * watch is the system's, which tells no writer from another, and no hook reports them.
+ * hook reports the editor's write to a.py, never the other writer's change to the rules. Both write in this process:
+ * the system's watch tells no writer from another.
  */
-import { appendFileSync, cpSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
+import { appendFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import type * as Fs from "node:fs";
 import type * as FsPromises from "node:fs/promises";
 import { execFileSync } from "node:child_process";
@@ -22,7 +22,15 @@ import { openRerailDatabase } from "../../../../src/engine/storage/database.js";
 import { CURRENT_LINK, defaultRerailHome } from "../../../../src/engine/storage/rerail-home.js";
 import type { RuleCatalog } from "../../../../src/engine/catalog/repository-model.js";
 import { rerailRuleFiles } from "../../../../src/engine/catalog/rerail-rules/rerail-rule.js";
+import type { AuditResult } from "../../../../src/engine/audit/audit.js";
+import type { RuleFile } from "../../../../src/engine/catalog/worktree-pack.js";
+import { CodeRuleBridge } from "../../../../src/engine/code-rule/code-rule-bridge.js";
+import { CheckoutCatalogs } from "../../../../src/engine/code-rule/code-rule-dsl-catalog.js";
+import { NativeCodeRuleEnforcer } from "../../../../src/engine/code-rule/code-rule-enforcer.js";
+import type { CodeRuleViolation } from "../../../../src/engine/code-rule/code-rule.js";
 import { nativeTreeWatch } from "../../../../src/engine/code-rule/tree-watch.js";
+import { effectOf } from "../../../support/engine/tool-effects.js";
+import { setUpTestRepository } from "../../../support/repository-rules.js";
 import { unchangedRules } from "../../../../src/engine/rr/rr-rule-files.js";
 import { engineWorktreeWalks } from "../../../../src/runtime/index.js";
 import { StampTreeWatch } from "../../code-rule/worktree-walks/support/stamp-tree-watch.js";
@@ -124,7 +132,7 @@ function watchingAs(platform: NodeJS.Platform): void {
 const pathsIn = (calls: ReadonlyArray<readonly [string, unknown]>): string[] =>
   [...new Set(calls.flatMap(([, at]) => (typeof at === "string" ? [at] : [])))].sort();
 
-const session = (checkout: string): RuleCatalog => sessionRuleCatalog(loadRuleCatalog(), checkout, []);
+const session = (checkout: string, recorded: RuleFile[] = []): RuleCatalog => sessionRuleCatalog(loadRuleCatalog(), checkout, recorded);
 
 /** The `.rerail` rules of `catalog`, each with its files, as an edit's check asks of them (`unchangedRules`). */
 const rerailRules = (catalog: RuleCatalog): Array<{ id: string; files: ReturnType<typeof rerailRuleFiles> }> =>
@@ -148,18 +156,105 @@ function hookCatalog(checkout: string): () => RuleCatalog {
 }
 
 /** The checkout's catalog read with nothing kept: the installed packs read again, and a catalog no checkout's cache holds. */
-function freshSession(checkout: string): RuleCatalog {
+function freshSession(checkout: string, recorded: RuleFile[] = []): RuleCatalog {
   const directories = installedPackDirectories();
   const installed = readRuleCatalog(directories, { coreVersion: activeCoreVersion(), compile: true, localSources: localSources(defaultRerailHome(), directories) });
-  return sessionRuleCatalog({ ...installed }, checkout, []);
+  return sessionRuleCatalog(installed, checkout, recorded);
+}
+
+/** The only edit the hook reports. A rule in the other writer's change alone flags the call in the second write. */
+async function writePython(bridge: CodeRuleBridge, checkout: string, otherWrite?: () => Promise<void>): Promise<void> {
+  const input = { path: "a.py" };
+  const id = otherWrite === undefined ? "warm" : "edit";
+  await bridge.begin(id, effectOf("write", input), input);
+  writeFileSync(join(checkout, input.path), otherWrite === undefined ? "pass\n" : "TRACE()\n");
+  await otherWrite?.();
+  await bridge.finish(id);
+  await bridge.settleGeneratedEdits();
+  await bridge.settleUnwaitedChecks();
 }
 
 /** What a catalog runs and what it leaves out: its digest does not hold the packs and manifests it skipped, or why. */
 const view = (catalog: RuleCatalog): unknown => ({ digest: catalog.digest, skipped: catalog.skipped });
 
-const edits: ReadonlyArray<readonly [string, (scene: { readonly pack: string; readonly checkout: string }) => void]> = [
-  ["edits a .rerail rule file", ({ pack }) => appendFileSync(join(pack, RULE), "\n// an edit\n")],
-  ["edits a file a rule includes", ({ pack }) => appendFileSync(join(pack, LIBRARY, "sample-calls.rerail"), "\n// an edit\n")],
+type Scene = ReturnType<typeof scene>;
+
+type OtherWrite = (at: Scene, recorded: RuleFile[]) => void;
+
+function checked(results: AuditResult[]): CodeRuleViolation[] {
+  expect(results).not.toEqual([]);
+  for (const result of results) {
+    expect(result.failures ?? []).toEqual([]);
+    expect(result.unlistedFailureCount ?? 0).toBe(0);
+    expect(result.status).toBe("completed");
+  }
+  return results.flatMap(result => result.violations ?? []);
+}
+
+async function changeRules(at: Scene, recorded: RuleFile[], write: OtherWrite): Promise<void> {
+  // On Linux the hook itself must see the write on its first read. Elsewhere let the watch's thread report it first.
+  if (process.platform === "linux") return write(at, recorded);
+  const before = view(session(at.checkout, recorded));
+  write(at, recorded);
+  await vi.waitFor(() => expect(view(session(at.checkout, recorded))).not.toEqual(before));
+}
+
+/** Each run has its own evaluator. Only the hook run sees a warm catalog. */
+async function findings(at: Scene, database: string, recorded: RuleFile[], write?: OtherWrite): Promise<CodeRuleViolation[]> {
+  const { checkout } = at;
+  const rules = write === undefined ? freshSession : session;
+  const catalogs = new CheckoutCatalogs(database, { checkoutRules: root => rules(root, recorded) });
+  const results: AuditResult[] = [];
+  let next = 0;
+  const enforcer = new NativeCodeRuleEnforcer(catalogs.catalog(checkout), {
+    workspaceRoot: checkout, steerDelivery: { requestSteer: async () => undefined },
+    audits: {
+      start: () => `audit-${++next}`,
+      finish: (_, result) => results.push(result),
+      progress() {},
+      interrupt() {},
+    },
+  });
+  const bridge = new CodeRuleBridge(checkout, enforcer);
+  try {
+    await bridge.openWorkspace("editor");
+    if (write === undefined) await bridge.audit({ scope: "repository", mode: "log" });
+    else {
+      await writePython(bridge, checkout);
+      expect(checked(results.splice(0))).toEqual([]);
+      await writePython(bridge, checkout, () => changeRules(at, recorded, write));
+    }
+    return checked(results);
+  } finally {
+    await bridge.close();
+    catalogs.close();
+  }
+}
+
+const writers: ReadonlyArray<readonly [string, string, string, OtherWrite]> = [
+  ["renames a new .rerail file over the old one", "rr-sample-assert", "A001", ({ pack }) => {
+    const path = join(pack, RULE);
+    writeFileSync(`${path}.new`, readFileSync(path, "utf8").replace(".test", 'A001(a) :- kind(a, "call").\n\n.test'));
+    renameSync(`${path}.new`, path);
+  }],
+  ["deletes an include and makes it again", "rr-sample-print-call", "P001", ({ pack }) => {
+    const path = join(pack, LIBRARY, "sample-calls.rerail");
+    const library = readFileSync(path, "utf8");
+    unlinkSync(path);
+    writeFileSync(path, `${library}\nsample_call_named(c, "print") :- kind(c, "call"), field(c, "function", f), text(f, "TRACE").\n`);
+  }],
+  ["makes a folder .rerail/packs.json lists", "later-rule", "TRACE", ({ checkout }) => writeRule(join(checkout, "later", ".rerail", "rules"), "later-rule", "TRACE")],
+  ["records a rule from another checkout", "other-rule", "TRACE", ({ checkout }, recorded) => {
+    // A stored rule reaches the session without a write to this checkout or its installed packs.
+    const checkoutPath = `${checkout}-other`;
+    const name = "other-rule.json";
+    const path = join(checkoutPath, ".rerail", "rules", name);
+    const text = JSON.stringify(needle("other-rule", "TRACE"));
+    recorded.push({ name, path, text, size: Buffer.byteLength(text), regular: true, recorded: { from: path, checkoutPath } });
+  }],
+];
+
+const edits: ReadonlyArray<readonly [string, (at: Scene) => void]> = [
   ["deletes the folder of the files rules include and makes it again, edited", ({ pack }) => {
     const kept = join(folder("rerail-watched-library-"), "lib");
     cpSync(join(pack, LIBRARY), kept, { recursive: true });
@@ -169,7 +264,6 @@ const edits: ReadonlyArray<readonly [string, (scene: { readonly pack: string; re
   }],
   ["edits .rerail/packs.json", ({ checkout }) => writePacksFile(checkout, [...LISTED, { path: "extra/.rerail" }])],
   ["adds a rule to a folder .rerail/packs.json lists", ({ checkout }) => writeRule(join(checkout, "design", ".rerail", "rules"), "design-extra", "EXTRA")],
-  ["makes a folder .rerail/packs.json lists", ({ checkout }) => writeRule(join(checkout, "later", ".rerail", "rules"), "later-rule", "LATER")],
   ["adds a rule to the checkout's .rerail/rules/", ({ checkout }) => writeRule(join(checkout, ".rerail", "rules"), "checkout-extra", "MORE")],
   ["writes .rerail/rerail.json with a range the running core falls outside", ({ checkout }) => writeFileSync(join(checkout, ".rerail", "rerail.json"), JSON.stringify({ core: ">=999.0.0" }))],
 ];
@@ -201,16 +295,33 @@ describe.runIf(nativeTreeWatch() !== undefined)("the daemon's catalogs, kept whi
     });
   });
 
+  it.each(writers)("when another writer %s, the hook's findings for a.py match a fresh repository scan", async (_edit, ruleId, code, write) => {
+    const at = scene();
+    const database = join(folder("rerail-watched-database-"), "rerail.sqlite");
+    execFileSync("git", ["commit", "--quiet", "--allow-empty", "-m", "init"], { cwd: at.checkout });
+    setUpTestRepository(at.checkout, { packs: ["rr-sample"] }, database);
+    const recorded: RuleFile[] = [];
+    const stopWatching = watching();
+    const actual = await findings(at, database, recorded, write);
+    stopWatching();
+    const full = await findings(at, database, recorded);
+    expect(full).toMatchObject([{ ruleId, code, path: "a.py" }]);
+    expect(actual).toEqual(full);
+  });
+
   it.each(edits)("after another writer %s, are what a read with nothing kept gives", async (_edit, edit) => {
     const at = scene();
-    watching();
+    const stopWatching = watching();
     session(at.checkout);
     const before = session(at.checkout);
     edit(at);
-    // The fresh read builds the checkout's catalogs over a copy of the installed one, which replaces what the checkout
-    // keeps: it comes after the check, so the check meets the session catalog kept before the edit.
-    await afterTheWatchHasIt(() => expect(view(session(at.checkout))).not.toEqual(view(before)));
-    expect(view(session(at.checkout))).toEqual(view(freshSession(at.checkout)));
+    const actual = await afterTheWatchHasIt(() => {
+      const current = view(session(at.checkout));
+      expect(current).not.toEqual(view(before));
+      return current;
+    });
+    stopWatching();
+    expect(actual).toEqual(view(freshSession(at.checkout)));
   });
 
   it("leave out of an edit's check the .rerail rule whose include another writer edited, as a check with nothing kept does", () => {
@@ -227,9 +338,41 @@ describe.runIf(nativeTreeWatch() !== undefined)("the daemon's catalogs, kept whi
     expect(checked).toEqual(unchangedRules(rules));
   });
 
+  it("load a pack at the next hook once its background reading lands, without a file change", async () => {
+    scene();
+    // Background reads stay on for the life of the daemon. Give it its own modules, including its watch.
+    vi.resetModules();
+    const reads = await import("../../../../src/engine/rr/rr-rule-reads.js");
+    const { loadRuleCatalog: load } = await import("../../../../src/engine/catalog/rule-catalog.js");
+    const { watchRuleFiles: watch } = await import("../../../../src/engine/catalog/watch/rule-file-reads.js");
+    const tree = nativeTreeWatch()!;
+    cleanups.push(() => tree.close(), watch(tree));
+    reads.readRuleFilesInBackground();
+    const before = reads.ruleFilesGeneration();
+    await reads.withRuleFilesRead(() => {
+      if (reads.ruleFilesGeneration() !== before) return;
+      const pending = load();
+      expect(pending.skipped).toMatchObject([{ beingRead: true }]);
+      expect(pending.documents.has("rr-sample-assert")).toBe(false);
+      expect(load()).toBe(pending);
+    });
+    expect(reads.ruleFilesGeneration()).toBeGreaterThan(before);
+    expect(load().documents.has("rr-sample-assert")).toBe(true);
+  });
+
+  it("leave out the first home's packs on switching to an empty home with the same core", () => {
+    const other = folder("rerail-watched-home-");
+    scene();
+    watching();
+    const installed = loadRuleCatalog();
+    expect(installed.packs.has("rr-sample")).toBe(true);
+    expect(loadRuleCatalog()).toBe(installed);
+    expect([...loadRuleCatalog(other).packs.keys()]).toEqual([]);
+  });
+
   it("are read again for the core made active, with no rule file changed", async () => {
     const at = scene();
-    watching();
+    const stopWatching = watching();
     const before = session(at.checkout);
     await vi.waitFor(() => expect(session(at.checkout)).toBe(before));
     const current = join(defaultRerailHome(), CURRENT_LINK);
@@ -237,6 +380,7 @@ describe.runIf(nativeTreeWatch() !== undefined)("the daemon's catalogs, kept whi
     cleanups.push(() => removeFolderSync(current));
     writeFileSync(join(current, "package.json"), JSON.stringify({ name: RERAIL_PACKAGE_NAME, version: "0.0.1" }));
     const switched = view(session(at.checkout));
+    stopWatching();
     expect(switched).not.toEqual(view(before));
     expect(switched).toEqual(view(freshSession(at.checkout)));
   });
@@ -273,7 +417,6 @@ describe("the installed catalog's reads", () => {
  * `check`, once the engine's watch holds the change: Linux's take holds every change the kernel reported before it, so
  * the next check must pass; Windows' thread hands it over after the write returns, so a check passes once it has.
  */
-async function afterTheWatchHasIt(check: () => void): Promise<void> {
-  if (process.platform === "linux") check();
-  else await vi.waitFor(check);
+async function afterTheWatchHasIt(check: () => unknown): Promise<unknown> {
+  return process.platform === "linux" ? check() : vi.waitFor(check);
 }
