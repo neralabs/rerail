@@ -43,6 +43,7 @@ function needleCatalog() {
 it.each([
   { loss: "evaluation threw", revision: 1 },
   { loss: "queued steer was dropped", revision: 4 },
+  { loss: "append failed after dropping the first steer", revision: 2 },
 ])("steers the edit once without another write when its $loss", async ({ loss, revision }) => {
   const root = await realpath(await temporaryDirectory());
   const generatedText = "a = NEEDLE\n";
@@ -55,14 +56,22 @@ it.each([
   });
   try {
     await enforcer.openWorkspace("retry");
-    if (loss === "evaluation threw") {
-      vi.spyOn(loadNativeBinding().CodeRuleDslWorkspace.prototype, "tryApply").mockImplementationOnce(() => { throw new Error("evaluation failed"); });
-    }
+    const failOnce = () => vi.spyOn(loadNativeBinding().CodeRuleDslWorkspace.prototype, "tryApply").mockImplementationOnce(() => { throw new Error("evaluation failed"); });
+    if (loss === "evaluation threw") failOnce();
     await enforcer.auditGeneratedEdits("retry", {
       revision: 1, checkpoints: ["edit"], edits: [{ path: "a.py", language: "python", previousText: "a = 1\n", generatedText }],
     });
     await enforcer.settleGeneratedEdits();
-    if (loss === "queued steer was dropped") drops.drop(queued.shift(), revision);
+    if (loss !== "evaluation threw") drops.drop(queued.shift(), revision);
+    if (loss === "append failed after dropping the first steer") {
+      const appended = generatedText + "b = 2\n";
+      await writeFile(join(root, "a.py"), appended);
+      failOnce();
+      await enforcer.auditGeneratedEdits("retry", {
+        revision, checkpoints: ["edit"], edits: [{ path: "a.py", language: "python", previousText: generatedText, generatedText: appended }],
+      });
+      await enforcer.settleGeneratedEdits();
+    }
     expect(queued).toEqual([]);
 
     if (loss === "evaluation threw") enforcer.turnEnded();

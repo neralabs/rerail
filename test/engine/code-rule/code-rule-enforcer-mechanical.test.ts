@@ -1478,6 +1478,10 @@ describe("mechanical code rule regressions", () => {
         ["api/own1.py", "completed"], ["api/l0.py", "failed"], ["api/own2.py", "failed"],
       ]);
       expect(failures.filter(item => item.message.includes("injected steer failure")).map(item => item.path)).toEqual(["api/own2.py"]);
+      // The unreadable edit ended the revision. Only its readable sibling had a finding to send again.
+      enforcer.turnEnded();
+      await enforcer.settleGeneratedEdits();
+      expect(requestSteer.mock.calls.map(([, , , metadata]) => metadata?.scope)).toEqual([["api/own1.py"], ["api/own1.py"]]);
     } finally { await enforcer.close(); }
   });
 
