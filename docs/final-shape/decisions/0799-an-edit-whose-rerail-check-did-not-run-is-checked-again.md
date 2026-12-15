@@ -38,8 +38,10 @@ With eight agent sessions editing at once on an 8-core machine, seeded findings 
    session, as any failure is; a session's goes to the runs after edits, as before. Each retry runs only files still
    at their newest revision and still holding the edit's text. A file-local edit keeps its place in the queue past its
    deadline: its audit ends then, its caller goes on, and its check is rebuilt with the rules of its turn; a newer
-   write of the same files takes its place. This record covers the `.rerail` lanes alone: an edit whose native
-   evaluation throws is not checked again by it.
+   write of the same files takes its place. Native edit checks have their own `OwedEdits` record. A failed native
+   evaluation, including a call whose deadline closed the workspace, waits for the next event or turn end. Retrying
+   in the evaluator's own loop would keep a persistent failure running without a break. The retry starts a new
+   audit and reads the source's current package facts. Replaying previously applied edits alone would miss it.
 2. **A budget kill is final in every lane**, as 0781 §5 and 0796 say: the check or run killed at its deadline or memory
    ends `completed` with each rule's `budget-exceeded` gap and is not run again. A wait ends the same way and is
    retried; a failure that is no gap ends `failed` and is retried.

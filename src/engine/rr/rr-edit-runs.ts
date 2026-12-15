@@ -136,6 +136,8 @@ interface Pending {
   readonly file: Gathered;
   readonly run: Retry;
   readonly rulesRead: string | undefined;
+  /** Release a stored edit if a newer write or session close takes its turn away. */
+  readonly cancel?: () => void;
 }
 
 /** A check's files, the rules it runs, and a failure for each rule it leaves out as changed (`unchangedRules`). */
@@ -177,6 +179,21 @@ export class OwedEdits {
   constructor(root: string, dropped: (path: string, revision: number) => number | undefined = () => undefined) {
     this.#root = root;
     this.#dropped = dropped;
+  }
+
+  /** A new write takes over the file. The native evaluator keeps the preimage across supersessions and ties. */
+  supersede(path: string): void {
+    this.#pending.get(path)?.cancel?.();
+    this.#pending.delete(path);
+    this.#sent.delete(path);
+    this.#latest.delete(path);
+    this.#bases.delete(path);
+  }
+
+  /** Wait for the next event rather than retry inside the failing evaluator's own pump. */
+  defer(file: Gathered, run: Retry, cancel: () => void): void {
+    this.supersede(file.edit.path);
+    this.#pending.set(file.edit.path, { file: this.note(file), run, rulesRead: undefined, cancel });
   }
 
   note(file: Gathered, owner: AuditOwner = "session"): Gathered {
@@ -228,7 +245,7 @@ export class OwedEdits {
     const ready: Gathered[] = [];
     for (const file of this.current(files)) {
       if ((reason !== "waited" && this.#recovering.has(file)) || !asWritten(this.#root, file)) {
-        this.#pending.set(file.edit.path, { file, run, rulesRead: undefined });
+        this.#pending.set(file.edit.path, { ...this.#pending.get(file.edit.path), file, run, rulesRead: undefined });
       } else {
         this.#recovering.add(file);
         this.#pending.delete(file.edit.path);
@@ -299,6 +316,7 @@ export class OwedEdits {
   }
 
   close(): void {
+    for (const pending of this.#pending.values()) pending.cancel?.();
     this.#latest.clear();
     this.#bases.clear();
     this.#pending.clear();

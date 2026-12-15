@@ -1,1 +1,1 @@
-A `.rerail` check that missed its turn or failed runs again without another write; one that would skip a rule edited since Rerail read it runs every rule once Rerail reads them again. Dropped steers are reported again, file-local checks use one worker per core (at most 8), and a turn's end waits for no queued check.
+Rerail retries failed or missed native and `.rerail` edit checks without another write, checks edited rules once it reads them again and resends dropped findings. File-local checks use one worker per core (at most 8), and a turn's end waits for no queued check.

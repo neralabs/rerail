@@ -2798,7 +2798,8 @@ describe("mechanical code rule regressions", () => {
   }, 30_000);
 
   it("ends a result's wait for the steering edits when the evaluator stops before checking them", async () => {
-    const { enforcer, rules, requestSteer } = await fixture();
+    const { root, enforcer, rules, requestSteer } = await fixture();
+    await writeFile(join(root, "api/own.py"), "TWO\n");
     const unpaged = () => { throw new Error("the workspace is never paged"); };
     const cannotApply = async () => { throw new Error("the replacement cannot apply"); };
     const failing = Object.assign(pagingWorkspace(unpaged), { applyAsync: cannotApply, applyBufferAsync: cannotApply });
