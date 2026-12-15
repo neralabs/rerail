@@ -45,7 +45,7 @@ pub struct Case {
     /// The line of its `.test`.
     pub line: usize,
     pub exactly: bool,
-    /// Each fixture file's path under the run's root, and its text.
+    /// Each fixture file's path under the run's root, and its text, or the file beside the rule it is read from.
     pub fixtures: Vec<(String, Fixture)>,
     /// The tool calls the run is given, in order: each `{"tool", "input"}` (`.tool_call`); its id is its place, from 1.
     pub calls: Vec<serde_json::Value>,
@@ -133,14 +133,15 @@ struct Block {
     expects: Vec<Expect>,
 }
 
-fn block(path: &Path, items: Statements, test: bool) -> Result<Block, String> {
+/// The block `items`, a test's or (not `test`) a fixture set's, each `.fixture … from` file read from `dir` where given.
+fn block(path: &Path, items: Statements, test: bool, dir: Option<&Path>) -> Result<Block, String> {
     let mut b = Block::default();
     for st in items {
         let at = st.line();
         match st.read().map_err(|e| format!("{}:{at}: {e}", path.display()))? {
             // An `.input` or `.output` of the block's own is one of its statements.
             S::Setting { key, text } => {
-                if b.setting(path, at, key, text, test)? {
+                if b.setting((path, dir), at, key, text, test)? {
                     b.rules.push(st.clone());
                 }
             }
@@ -159,9 +160,9 @@ fn holds(test: bool) -> &'static str {
 impl Block {
     /// A directive of the block at line `at`: a fixture, a tool call, the relations given, an `.expect` (a test's
     /// only), or an `.input` or `.output` of its own, which is one of the block's statements (true).
-    fn setting(&mut self, path: &Path, at: usize, key: &str, text: &str, test: bool) -> Result<bool, String> {
+    fn setting(&mut self, (path, dir): (&Path, Option<&Path>), at: usize, key: &str, text: &str, test: bool) -> Result<bool, String> {
         match key {
-            "fixture" => self.fixtures.push(fixture(path, at, text)?),
+            "fixture" => self.fixtures.push(fixture(path, at, text, dir)?),
             "tool_call" => self.calls.push(tool_call(path, at, text)?),
             "given" => self.givens.extend(text.split(',').map(str::trim).filter(|r| !r.is_empty()).map(|r| (r.to_owned(), at))),
             "expect" if test => self.expects.push(expect(path, at, text)?),
@@ -173,17 +174,25 @@ impl Block {
 }
 
 /// The tests of the `.rerail` file at `path`, in order, each with the fixture sets it uses merged in (theirs first).
+/// Each `.fixture … from` file, a fixture set's too, is read as the file is parsed: a missing one fails the file at
+/// its line.
 pub fn tests(path: &Path) -> Result<Vec<Test>, String> {
-    cases(path)?.into_iter().map(|case| case.read(path)).collect()
+    let dir = path.parent().unwrap_or(Path::new("."));
+    parsed(path, Some(dir))?.into_iter().map(|case| case.read(path)).collect()
 }
 
 /// The tests of the `.rerail` file at `path` as `tests` reads them, with no fixture read from a file of its own.
 pub fn cases(path: &Path) -> Result<Vec<Case>, String> {
+    parsed(path, None)
+}
+
+/// The tests of the `.rerail` file at `path`, each `.fixture … from` file read from `dir` where given.
+fn parsed(path: &Path, dir: Option<&Path>) -> Result<Vec<Case>, String> {
     let (statements, _) = super::read(path).map_err(|e| e.to_string())?;
-    let sets = fixture_sets(path, &statements)?;
+    let sets = fixture_sets(path, &statements, dir)?;
     let mut out: Vec<Case> = Vec::new();
     for st in statements.iter().filter(|s| s.what() == Some(S::Test)) {
-        let case = case_of(path, &st, &sets)?;
+        let case = case_of((path, dir), &st, &sets)?;
         if out.iter().any(|t| t.name == case.name) {
             return bad(path, case.line, format!("a second test named {}", case.name));
         }
@@ -193,17 +202,17 @@ pub fn cases(path: &Path) -> Result<Vec<Case>, String> {
 }
 
 /// The test `st` writes, after the fixture sets it uses.
-fn case_of(path: &Path, st: &Stmt, sets: &BTreeMap<String, Block>) -> Result<Case, String> {
+fn case_of((path, dir): (&Path, Option<&Path>), st: &Stmt, sets: &BTreeMap<String, Block>) -> Result<Case, String> {
     let (name, exactly, uses, items) = block_of(path, st)?;
-    test(path, st.line(), (name, exactly), &uses, items, sets)
+    test(path, st.line(), (name, exactly), &uses, block(path, items, true, dir)?, sets)
 }
 
 /// The file's fixture sets (`.fixtures name` … `.end`), by name.
-fn fixture_sets(path: &Path, statements: &Statements) -> Result<BTreeMap<String, Block>, String> {
+fn fixture_sets(path: &Path, statements: &Statements, dir: Option<&Path>) -> Result<BTreeMap<String, Block>, String> {
     let mut sets: BTreeMap<String, Block> = BTreeMap::new();
     for st in statements.iter().filter(|s| s.what() == Some(S::Fixtures)) {
         let (name, _, _, items) = block_of(path, &st)?;
-        if sets.insert(name.clone(), block(path, items, false)?).is_some() {
+        if sets.insert(name.clone(), block(path, items, false, dir)?).is_some() {
             return bad(path, st.line(), format!("a second fixture set named {name}"));
         }
     }
@@ -218,9 +227,8 @@ fn block_of(path: &Path, st: &Stmt) -> Result<(String, bool, Vec<String>, Statem
         .map_err(|e| format!("{}:{}: {e}", path.display(), st.line()))
 }
 
-/// The test `name` (`exactly` or not) at `line`: its own block (`items`) after the fixture sets it uses.
-fn test(path: &Path, line: usize, (name, exactly): (String, bool), uses: &[String], items: Statements, sets: &BTreeMap<String, Block>) -> Result<Case, String> {
-    let own = block(path, items, true)?;
+/// The test `name` (`exactly` or not) at `line`: its own block (`own`) after the fixture sets it uses.
+fn test(path: &Path, line: usize, (name, exactly): (String, bool), uses: &[String], own: Block, sets: &BTreeMap<String, Block>) -> Result<Case, String> {
     let mut test = Case { name, line, exactly, fixtures: Vec::new(), calls: Vec::new(), givens: Vec::new(), rules: Statements::default(), expects: Vec::new() };
     for set in uses {
         let Some(b) = sets.get(set) else { return bad(path, line, format!("no fixture set named {set}")) };
@@ -252,7 +260,8 @@ impl Case {
         self.expects.extend(b.expects);
     }
 
-    /// The test as it runs, each fixture's text read from the file it names (beside the `.rerail` file at `path`).
+    /// The test as it runs, each fixture's text read from the file it names (beside the `.rerail` file at `path`)
+    /// where `tests` has not read it already.
     pub fn read(self, path: &Path) -> Result<Test, String> {
         let dir = path.parent().unwrap_or(Path::new("."));
         let fixtures = self
@@ -270,23 +279,36 @@ impl Case {
     }
 }
 
-/// `.fixture "path" <fenced text>` or `.fixture "path" from "file"` (beside the `.rerail` file, read when the test runs).
-fn fixture(path: &Path, line: usize, text: &str) -> Result<(String, Fixture), String> {
+/// `.fixture "path" <fenced text>` or `.fixture "path" from "file"` (beside the `.rerail` file: read here from `dir`
+/// where given, else when the test runs).
+fn fixture(path: &Path, line: usize, text: &str, dir: Option<&Path>) -> Result<(String, Fixture), String> {
     let spanned = syntax::tokens(text).map_err(|e| format!("{}:{line}: {e:?}", path.display()))?;
     let toks: Vec<&Tok> = spanned.iter().map(|(t, _, _)| t).collect();
-    let name = match toks.as_slice() {
+    let name = fixture_path(path, line, &toks)?;
+    let usage = "`.fixture \"<path>\"` then a fenced text or `from \"<file>\"`";
+    match toks.as_slice() {
+        [_, Tok::Tick(_)] => fence(text, spanned[1].1, spanned[1].2).map_or_else(|| bad(path, line, usage), |body| Ok((name, Fixture::Inline(dedent(body).into_bytes())))),
+        [_, Tok::Id(from), Tok::Str(file)] if *from == "from" => Ok((name, from_file(path, line, file, dir)?)),
+        _ => bad(path, line, usage),
+    }
+}
+
+/// The path a `.fixture` at `line` gives its file (its first token), which stays under the test's root.
+fn fixture_path(path: &Path, line: usize, toks: &[&Tok]) -> Result<String, String> {
+    let name = match toks {
         [Tok::Str(name), ..] => name.to_string(),
         _ => return bad(path, line, "`.fixture \"<path>\"` then its text"),
     };
     if !under_root(&name) {
         return bad(path, line, format!("a fixture's path is under the test's root: {name:?}"));
     }
-    let usage = "`.fixture \"<path>\"` then a fenced text or `from \"<file>\"`";
-    match toks.as_slice() {
-        [_, Tok::Tick(_)] => fence(text, spanned[1].1, spanned[1].2).map_or_else(|| bad(path, line, usage), |body| Ok((name, Fixture::Inline(dedent(body).into_bytes())))),
-        [_, Tok::Id(from), Tok::Str(file)] if *from == "from" => Ok((name, Fixture::From { file: file.to_string(), line })),
-        _ => bad(path, line, usage),
-    }
+    Ok(name)
+}
+
+/// The fixture `.fixture … from "file"` at `line` names: the file's text, read from `dir` where given, else the file.
+fn from_file(path: &Path, line: usize, file: &str, dir: Option<&Path>) -> Result<Fixture, String> {
+    let Some(dir) = dir else { return Ok(Fixture::From { file: file.to_owned(), line }) };
+    std::fs::read(dir.join(file)).map(Fixture::Inline).map_err(|e| format!("{}:{line}: {file}: {e}", path.display()))
 }
 
 /// Whether a fixture's path stays under the test's root: relative, and no `..` in it.

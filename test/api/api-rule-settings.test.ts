@@ -122,7 +122,7 @@ describe("rule settings: suppressions and config", () => {
       // What its page shows before it has a violation: the message its violations carry, and what its tests catch.
       messages: [{ violation: "P", code: "P1", template: "no print" }],
       tests: [{
-        name: "print_is_caught", exactly: false, fixtures: [{ path: "app.py", text: "print(1)\n" }], calls: [],
+        name: "print_is_caught", language: "python", exactly: false, fixtures: [{ path: "app.py", text: "print(1)\n" }], calls: [],
         expects: [
           { negated: false, code: "P1", path: "app.py", line: 1, column: null },
           { negated: true, code: "P1", path: "app.py", line: 2, column: null },

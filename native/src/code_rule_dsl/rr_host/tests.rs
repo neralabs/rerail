@@ -187,6 +187,8 @@ fn describe_gives_each_violations_template_and_the_tests_as_written() {
 
 .violation Shout(at: node, name: symbol) code \"S1\" \"Don't call {name}() here; {{quiet}} it.\"
 Shout(c, \"shout\") :- shout_call(c).
+.decl strict(on: symbol)
+strict(\"yes\").
 
 .test caught exactly
     .fixture \"app/a.py\" ```
@@ -200,6 +202,7 @@ Shout(c, \"shout\") :- shout_call(c).
     .fixture \"app/b.py\" from \"upstream/b.py\"
     .expect no _ at \"app/b.py\"
     .expect count S1 = 0
+    .expect strict(\"yes\")
 .end
 ";
     let root = folder("rr-host-examples", &[("lib/calls.rerail", CALLS), ("examples.rerail", rule)]);

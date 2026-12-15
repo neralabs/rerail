@@ -125,7 +125,7 @@ fn described(path: &Path) -> Result<Value, String> {
         "codes": codes(&program, &header.id).map_err(|e| format!("{}: {e}", path.display()))?,
         "tests": tests(path)?,
         "cases": cases(path),
-        "violations": violations(&program, &settings, &header.id, &templates(path, &files)),
+        "violations": violations(&program, &settings, &header.id, &templates(path, &files)).map_err(|e| format!("{}: {e}", path.display()))?,
         "options": options.names, "listOptions": options.lists, "anyOption": options.any, "runSettings": super::run::RUN_SETTINGS,
         "optionTakes": takes,
         "files": read_files(path, &files)?,
@@ -219,26 +219,27 @@ fn option_takes(program: &Version) -> Result<Vec<Value>, String> {
 
 /// The policy's `.violation`s, each once in the order its `violation` rules come (`finding_of`), with the `suppress`
 /// and `fix` lines lowering kept as settings of the findings layer (`suppress V tool "rule", … [over {c}]`,
-/// `fix V [safe] F "title"`), the code its findings carry (null when a column gives it) and its message template as
-/// the file writes it (`templates`; null for none): `{name, code, message, suppress: [{tool, rules}], fixes: [F]}`.
-fn violations(program: &Version, settings: &[(String, String)], policy: &str, templates: &std::collections::HashMap<String, String>) -> Vec<Value> {
-    let mut found: Vec<(&str, Option<String>)> = Vec::new();
+/// `fix V [safe] F "title"`), the code its findings carry (an error where a column gives it, as `codes`) and its
+/// message template as the file writes it (`templates`; null for none):
+/// `{name, code, message, suppress: [{tool, rules}], fixes: [F]}`.
+fn violations(program: &Version, settings: &[(String, String)], policy: &str, templates: &std::collections::HashMap<String, String>) -> Result<Vec<Value>, String> {
+    let mut found: Vec<(&str, String)> = Vec::new();
     for head in program.rules().map(|rule| rule.head()).filter(|&head| finding_of(program, head, policy)) {
         let Some(TermRef::Str(clause)) = head.args().nth(1) else { continue };
         let clause = program.text(clause);
         if !found.iter().any(|(name, _)| *name == clause) {
-            found.push((clause, code(program, head).ok()));
+            found.push((clause, code(program, head)?));
         }
     }
     let lines = |key: &'static str| settings.iter().filter(move |(k, _)| k == key).filter_map(|(_, text)| tokens(text).ok());
-    found
+    Ok(found
         .into_iter()
         .map(|(name, code)| {
             let suppress: Vec<Value> = lines("suppress").filter_map(|line| suppress_line(name, &line)).collect();
             let fixes: Vec<Value> = lines("fix").filter_map(|line| fix_line(name, &line)).collect();
             json!({"name": name, "code": code, "message": templates.get(name), "suppress": suppress, "fixes": fixes})
         })
-        .collect()
+        .collect())
 }
 
 /// Each `.violation`'s message template, by its name, as the rule file and the files it includes write it. Read from

@@ -429,12 +429,12 @@ export type RrDescription =
       /** Its `.test` blocks as they are written (`RrTestCase`); none when they do not read. Omitted by older engine builds. */
       cases?: RrTestCase[] | undefined;
       /**
-       * Each `.violation`, in the order the file and its includes state them: its name, the code its findings carry
-       * (null when a column gives it), its message template as written (null for none), its `suppress` lines (the
+       * Each `.violation`, in the order its `violation` rules come: its name, the code its findings carry (a rule
+       * whose code is a column does not describe), its message template as written (null for none), its `suppress` lines (the
        * linter's comments that silence it: the tool and its rule names) and the fix relations its `fix` lines offer.
        * `code` and `message` are omitted by older engine builds.
        */
-      violations: { name: string; code?: string | null | undefined; message?: string | null | undefined; suppress: { tool: string; rules: string[] }[]; fixes: string[] }[];
+      violations: { name: string; code?: string | undefined; message?: string | null | undefined; suppress: { tool: string; rules: string[] }[]; fixes: string[] }[];
       /** The options it takes: the names its rules read `option` and `option_item` by, sorted. Nothing declares them. */
       options: string[];
       /** Of `options`, those it reads by `option_item` alone: it reads their value only as a list's items, so a value that is no list reaches it as nothing. */

@@ -50,7 +50,7 @@ export interface RerailCalls {
  */
 export interface RerailViolation {
   readonly name: string;
-  /** The code its findings carry (`code "B101"`, else its name); null when a column of the finding gives it. */
+  /** The code its findings carry (`code "B101"`, else its name); null from an engine build before 0.3.1. */
   readonly code: string | null;
   /**
    * Its message template as the file writes it, each placeholder `{column}` (or `{column.line}`, …) where a finding
@@ -63,8 +63,11 @@ export interface RerailViolation {
   readonly fixes: readonly string[];
 }
 
-/** One `.test` of a `.rerail` rule, as the engine reads it (`RrTestCase`). */
-export type RerailTestCase = NonNullable<RerailDescription["cases"]>[number];
+/**
+ * One `.test` of a `.rerail` rule, as the engine reads it (`RrTestCase`), with the language of the rule's file it is
+ * in: each file is tested apart, so a test's name is its file's alone.
+ */
+export type RerailTestCase = NonNullable<RerailDescription["cases"]>[number] & { readonly language: string | null };
 
 /** What a `.rerail` rule states one of its options takes (`option_takes(name, pattern, what)`, core.rerail). */
 export interface RerailOptionTakes {
@@ -248,7 +251,7 @@ export function rerailRuleOf(documents: readonly [ReadRerailDocument, ...ReadRer
     violations: all.flatMap(described => described.violations.map(({ name, code, message, suppress, fixes }) => ({
       name, code: code ?? null, message: message ?? null, suppress, fixes,
     }))),
-    tests: all.flatMap(described => described.cases ?? []),
+    tests: all.flatMap(described => (described.cases ?? []).map(test => ({ ...test, language: described.language }))),
     parts: parts.map(documentOf),
   };
 }

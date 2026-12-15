@@ -32,7 +32,7 @@ export const keptDescriptionSchema = z.object({
   // None of these is in a reading kept by a build before decision 0720; such a reading is never read by this build either.
   violations: z.array(z.object({
     name: z.string(),
-    code: z.string().nullable().optional(),
+    code: z.string().optional(),
     message: z.string().nullable().optional(),
     suppress: z.array(z.object({ tool: z.string(), rules: z.array(z.string()) })),
     fixes: z.array(z.string()),
