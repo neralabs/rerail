@@ -80,12 +80,13 @@ Each version is built once and published under one npm dist-tag, its channel; a 
 same dist-tag as its core:
 
 ```text
-next    preview, opt-in
+canary  automatic build from main on every core-changing merge
+next    staging / promotable release candidate, opt-in
 beta    designated customer preview
 latest  stable customer release
 ```
 
-Every push to `main` that changes what core ships automatically publishes a `<next>-next.<run_number>` build of core, its six engine packages, and its GPU kernels packages to `next` via `.github/workflows/release-next.yml` (publish-only `release-next` environment; [release](release.md#automatic-next-builds)). Merging the **Release** pull request publishes a plain version of core and rule packs to `next`. That plain version is the promotable release candidate: once it is tested, a person approves its promotion to `latest` in the protected `release` environment, which `release.yml` waits for ([release](release.md#promoting)). Manual previews come from a hand-pushed `v<version>-next.N` or `-beta.N` tag.
+Channels progress `canary` → `next` → `latest` without colliding. Every push to `main` that changes what core ships automatically publishes a `<next>-canary.<run_number>` build of core, its six engine packages, and its eleven GPU kernels packages to `canary` via `.github/workflows/release-canary.yml` (publish-only `release-canary` environment; [release](release.md#automatic-canary-builds)). Merging the **Release** pull request publishes a plain version of core and rule packs to `next`. That plain version is the promotable release candidate: once it is tested, a person approves its promotion to `latest` in the protected `release` environment, which `release.yml` waits for ([release](release.md#promoting)). Manual previews come from a hand-pushed `v<version>-next.N` or `-beta.N` tag.
 
 <details>
 <summary>How a release runs</summary>
@@ -194,7 +195,7 @@ An update:
 
 **Safe failure:** failed resolution, authentication, installation or health checks leave the current version unchanged, so revoked npm access blocks only future updates. Concurrent updates share the lock and cannot race activation.
 
-**Channels** are dist-tags (`latest` stable; `beta`, `next` opt-in). Production activation profiles will eventually constrain the channel; until activation is implemented, local update state selects it.
+**Channels** are dist-tags (`latest` stable; `canary`, `beta`, `next` opt-in). Production activation profiles will eventually constrain the channel; until activation is implemented, local update state selects it.
 
 </details>
 

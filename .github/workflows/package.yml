@@ -25,7 +25,7 @@ name: Package
 # short-lived within-run artifact (`rerail-kernels-tool-<os>`) for the 11 `kernels` jobs to download on a miss, so
 # `kernels` never installs Rust, never pulls LFS, and never runs `cargo build`.
 #
-# With `reuse-engines` (release-next.yml, env-matrix.yml):
+# With `reuse-engines` (release-canary.yml, env-matrix.yml):
 #   - `native` looks for both an engine (.github/actions/engine-artifact) and a tray binary
 #     (.github/actions/tray-artifact) built from the same inputs on main or the dispatching branch; when both hit, it
 #     skips installing Rust and building either binary, still running every check and smoke below on them. On a miss it

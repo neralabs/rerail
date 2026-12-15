@@ -1,5 +1,5 @@
-// Automatic `next` release candidates from main (scripts/release/candidates/next-build.mjs and
-// scripts/release/dist-tags.mjs): version formatting, in-flight release race guard, plan branching, and CLI behavior.
+// Automatic `canary` builds from main (scripts/release/candidates/canary-build.mjs and scripts/release/dist-tags.mjs):
+// version formatting, independence from `next`, refusal guards, already-published skip, plan branching, and CLI behavior.
 // No network.
 
 import assert from "node:assert/strict";
@@ -9,11 +9,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, it } from "vitest";
 import semver from "semver";
-import { isNextBuildVersion, main, nextBuildVersion, planNextBuild } from "../../scripts/release/candidates/next-build.mjs";
-import { nextInFlightRefusal, nextPublishRefusal, publishRefusal } from "../../scripts/release/dist-tags.mjs";
+import { canaryBuildVersion, isCanaryBuildVersion, main, planCanaryBuild } from "../../scripts/release/candidates/canary-build.mjs";
+import { CANARY_TAG, publishRefusal } from "../../scripts/release/dist-tags.mjs";
 import { removeFolderSync } from "../support/platform/remove-folder.ts";
 
-const scratch = mkdtempSync(join(tmpdir(), "release-next-"));
+const scratch = mkdtempSync(join(tmpdir(), "release-canary-"));
 afterAll(() => removeFolderSync(scratch));
 
 const RELEASED = "# Changelog\n\n## 0.3.0 (2026-12-10)\n\n- A change.\n";
@@ -56,81 +56,76 @@ function makeGitCheckout(version, changelog = RELEASED) {
   return { root, head: () => git("rev-parse", "HEAD").trim(), commit };
 }
 
-async function runCli(root, argv, { env = {}, readDistTags = async () => ({ latest: "0.3.0", next: "0.3.0" }) } = {}) {
+function parseGithubOutput(text) {
+  return Object.fromEntries(
+    text.trim().split("\n").filter(Boolean).map((line) => {
+      const eq = line.indexOf("=");
+      return [line.slice(0, eq), line.slice(eq + 1)];
+    }),
+  );
+}
+
+async function runCli(
+  root,
+  argv,
+  {
+    env = {},
+    readDistTags = async () => ({ latest: "0.3.0", next: "0.3.0" }),
+    readPublishedManifest = async () => null,
+  } = {},
+) {
   const printed = [];
-  const code = await main(argv, { root, env, print: (line) => printed.push(line), readDistTags });
+  const code = await main(argv, { root, env, print: (line) => printed.push(line), readDistTags, readPublishedManifest });
   return { code, printed: printed.join("\n") };
 }
 
-describe("nextBuildVersion and isNextBuildVersion", () => {
-  it("formats <nextCoreVersion>-next.<N>, strictly increasing and below the next plain release", () => {
-    const first = nextBuildVersion("0.3.0", RELEASED, 101);
-    const second = nextBuildVersion("0.3.0", RELEASED, "102");
-    assert.equal(first, "0.3.1-next.101");
-    assert.equal(second, "0.3.1-next.102");
+describe("canaryBuildVersion and isCanaryBuildVersion", () => {
+  it("formats <nextCoreVersion>-canary.<N>, strictly increasing and below the next plain release", () => {
+    const first = canaryBuildVersion("0.3.0", RELEASED, 101);
+    const second = canaryBuildVersion("0.3.0", RELEASED, "102");
+    assert.equal(first, "0.3.1-canary.101");
+    assert.equal(second, "0.3.1-canary.102");
+    assert.equal(canaryBuildVersion("0.3.0", 101), "0.3.1-canary.101");
     assert.ok(semver.gt(first, "0.3.0"));
     assert.ok(semver.lt(first, second));
     assert.ok(semver.lt(second, "0.3.1"));
-    assert.equal(publishRefusal("0.3.1", "next", { latest: "0.3.0", next: second }), null);
+    assert.equal(publishRefusal("0.3.1", "next", { latest: "0.3.0", canary: second }), null);
   });
 
   it("uses the changelog's unreleased heading version when set", () => {
-    assert.equal(nextBuildVersion("0.3.0", "# Changelog\n\n## 0.4.0 (unreleased)\n\nLead.\n", 7), "0.4.0-next.7");
+    assert.equal(canaryBuildVersion("0.3.0", "# Changelog\n\n## 0.4.0 (unreleased)\n\nLead.\n", 7), "0.4.0-canary.7");
   });
 
   it.each([0, -1, 1.5, NaN, "0", "01", "-5", "abc", "", undefined])("refuses invalid runNumber %j", (runNumber) => {
-    assert.throws(() => nextBuildVersion("0.3.0", RELEASED, runNumber), /not a positive integer run number/u);
+    assert.throws(() => canaryBuildVersion("0.3.0", RELEASED, runNumber), /not a positive integer run number/u);
   });
 
   it("refuses a changelog unreleased heading that already carries a prerelease", () => {
     assert.throws(
-      () => nextBuildVersion("0.3.0", "# Changelog\n\n## 0.3.1-beta.1 (unreleased)\n", 5),
+      () => canaryBuildVersion("0.3.0", "# Changelog\n\n## 0.3.1-beta.1 (unreleased)\n", 5),
       /not a plain X\.Y\.Z version/u,
     );
   });
 
   it.each([
-    ["0.3.1-next.1", true],
-    ["0.3.1-next.102", true],
-    ["1.2.3-next.99999", true],
+    ["0.3.1-canary.1", true],
+    ["0.3.1-canary.102", true],
+    ["1.2.3-canary.99999", true],
     ["0.3.1", false],
-    ["0.3.1-next.0", false],
-    ["0.3.1-next.01", false],
-    ["0.3.1-next.1.2", false],
+    ["0.3.1-canary.0", false],
+    ["0.3.1-canary.01", false],
+    ["0.3.1-canary.1.2", false],
+    ["0.3.1-next.1", false],
     ["0.3.1-beta.1", false],
     ["0.3.1-main.g7c883c3", false],
-    ["v0.3.1-next.1", false],
+    ["v0.3.1-canary.1", false],
     ["", false],
-  ])("isNextBuildVersion(%j) is %s", (version, expected) => {
-    assert.equal(isNextBuildVersion(version), expected);
+  ])("isCanaryBuildVersion(%j) is %s", (version, expected) => {
+    assert.equal(isCanaryBuildVersion(version), expected);
   });
 });
 
-describe("nextInFlightRefusal and nextPublishRefusal", () => {
-  it.each([
-    ["next matches currentVersion", "0.3.0", { latest: "0.3.0", next: "0.3.0" }, false],
-    ["next is ahead of currentVersion on an earlier next candidate", "0.3.0", { latest: "0.3.0", next: "0.3.1-next.42" }, false],
-    ["next is unset", "0.3.0", { latest: "0.3.0" }, true],
-    ["next trails currentVersion (plain release in flight)", "0.3.1", { latest: "0.3.0", next: "0.3.0" }, true],
-    ["next holds prerelease of currentVersion (plain release in flight)", "0.3.1", { latest: "0.3.0", next: "0.3.1-next.42" }, true],
-  ])("%s", (_label, current, distTags, refused) => {
-    const result = nextInFlightRefusal(current, distTags);
-    assert.equal(result !== null, refused);
-  });
-
-  it.each([
-    ["allows moving forward on next", "0.3.1-next.43", "0.3.0", { latest: "0.3.0", next: "0.3.1-next.42" }, false],
-    ["allows idempotent re-run of the same version", "0.3.1-next.42", "0.3.0", { latest: "0.3.0", next: "0.3.1-next.42" }, false],
-    ["refuses when plain release is in flight", "0.3.2-next.43", "0.3.1", { latest: "0.3.0", next: "0.3.1-next.42" }, true],
-    ["refuses when plain release shipped while building", "0.3.1-next.42", "0.3.0", { latest: "0.3.0", next: "0.3.1" }, true],
-    ["refuses when a newer preview is already on next", "0.3.1-next.42", "0.3.0", { latest: "0.3.0", next: "0.3.1-next.99" }, true],
-    ["refuses when latest is ahead", "0.3.1-next.42", "0.3.0", { latest: "0.4.0", next: "0.4.0" }, true],
-  ])("nextPublishRefusal: %s", (_label, version, current, distTags, refused) => {
-    assert.equal(nextPublishRefusal(version, current, distTags) !== null, refused);
-  });
-});
-
-describe("planNextBuild", () => {
+describe("planCanaryBuild", () => {
   const base = {
     event: "push",
     currentVersion: "0.3.0",
@@ -141,23 +136,35 @@ describe("planNextBuild", () => {
     changedPaths: ["src/cli/cli.ts"],
   };
 
-  it("publishes <next>-next.<runNumber> for a core-changing push when next >= current", () => {
-    assert.deepEqual(planNextBuild(base), {
+  it("publishes <next>-canary.<runNumber> for a core-changing push", () => {
+    assert.deepEqual(planCanaryBuild(base), {
       publish: true,
       refused: false,
-      version: "0.3.1-next.42",
-      reason: "publishing 0.3.1-next.42 to next",
+      version: "0.3.1-canary.42",
+      reason: `publishing 0.3.1-canary.42 to ${CANARY_TAG}`,
     });
   });
 
-  it("publishes a newer run number when next already holds an earlier next candidate", () => {
-    const decision = planNextBuild({ ...base, runNumber: 43, distTags: { latest: "0.3.0", next: "0.3.1-next.42" } });
+  it("publishes a newer run number when canary already holds an earlier canary build", () => {
+    const decision = planCanaryBuild({ ...base, runNumber: 43, distTags: { latest: "0.3.0", canary: "0.3.1-canary.42" } });
     assert.equal(decision.publish, true);
-    assert.equal(decision.version, "0.3.1-next.43");
+    assert.equal(decision.version, "0.3.1-canary.43");
+  });
+
+  it.each([
+    ["next trails currentVersion (plain release in flight)", "0.3.1", "0.3.1", { latest: "0.3.0", next: "0.3.0" }, "0.3.2-canary.42"],
+    ["next is unset", "0.3.1", "0.3.1", { latest: "0.3.0" }, "0.3.2-canary.42"],
+    ["next holds an in-flight v0.3.1 awaiting promotion", "0.3.0", "0.3.0", { latest: "0.3.0", next: "0.3.1" }, "0.3.1-canary.42"],
+    ["next holds a newer preview than canary", "0.3.0", "0.3.0", { latest: "0.3.0", next: "0.4.0-next.1" }, "0.3.1-canary.42"],
+  ])("is not blocked by next state: %s", (_label, beforeVersion, currentVersion, distTags, expectedVersion) => {
+    const decision = planCanaryBuild({ ...base, beforeVersion, currentVersion, distTags });
+    assert.equal(decision.publish, true);
+    assert.equal(decision.refused, false);
+    assert.equal(decision.version, expectedVersion);
   });
 
   it("skips a push touching only docs, tests, packs, or CI", () => {
-    const decision = planNextBuild({
+    const decision = planCanaryBuild({
       ...base,
       changedPaths: ["docs/release.md", "test/scripts/main-build.test.mjs", "packs/python/pack.json", ".github/workflows/ci.yml"],
     });
@@ -167,7 +174,7 @@ describe("planNextBuild", () => {
   });
 
   it("skips a push when package-lock.json only changed pack workspace entries", () => {
-    const decision = planNextBuild({
+    const decision = planCanaryBuild({
       ...base,
       changedPaths: ["package-lock.json"],
       readLock: (ref) => makeLock("0.3.0", { "packs/python": { version: ref === "release" ? "0.1.0" : "0.1.1" } }),
@@ -177,17 +184,17 @@ describe("planNextBuild", () => {
   });
 
   it("publishes when package-lock.json changed non-pack entries", () => {
-    const decision = planNextBuild({
+    const decision = planCanaryBuild({
       ...base,
       changedPaths: ["package-lock.json"],
       readLock: (ref) => makeLock("0.3.0", { "node_modules/chalk": { version: ref === "release" ? "5.0.0" : "5.1.0" } }),
     });
     assert.equal(decision.publish, true);
-    assert.equal(decision.version, "0.3.1-next.42");
+    assert.equal(decision.version, "0.3.1-canary.42");
   });
 
   it("skips a Release PR merge push where package.json version changed", () => {
-    const decision = planNextBuild({
+    const decision = planCanaryBuild({
       ...base,
       beforeVersion: "0.3.0",
       currentVersion: "0.3.1",
@@ -198,58 +205,59 @@ describe("planNextBuild", () => {
     assert.match(decision.reason, /package\.json version changed \(0\.3\.0 -> 0\.3\.1\)/u);
   });
 
-  it.each([
-    ["next trails currentVersion", { latest: "0.3.0", next: "0.3.1-next.41" }],
-    ["next is missing", { latest: "0.3.0" }],
-  ])("skips a push when plain release is in flight (%s)", (_label, distTags) => {
-    const decision = planNextBuild({ ...base, beforeVersion: "0.3.1", currentVersion: "0.3.1", distTags });
+  it("skips cleanly when the planned version is already published on npm", () => {
+    const decision = planCanaryBuild({
+      ...base,
+      distTags: { latest: "0.3.0", canary: "0.3.1-canary.42" },
+      alreadyPublished: true,
+    });
     assert.equal(decision.publish, false);
     assert.equal(decision.refused, false);
-    assert.match(decision.reason, /has not reached npm's next dist-tag yet/u);
+    assert.equal(decision.version, "0.3.1-canary.42");
+    assert.match(decision.reason, /already published on npm/u);
   });
 
-  it("workflow_dispatch bypasses diff checks while still enforcing the in-flight guard", () => {
-    const allowed = planNextBuild({
+  it("workflow_dispatch bypasses diff checks while still enforcing publishRefusal", () => {
+    const allowed = planCanaryBuild({
       event: "workflow_dispatch",
-      currentVersion: "0.3.0",
+      currentVersion: "0.3.1",
       changelog: RELEASED,
       runNumber: 50,
       distTags: { latest: "0.3.0", next: "0.3.0" },
     });
     assert.equal(allowed.publish, true);
-    assert.equal(allowed.version, "0.3.1-next.50");
+    assert.equal(allowed.version, "0.3.2-canary.50");
 
-    const waiting = planNextBuild({
+    const refused = planCanaryBuild({
       event: "workflow_dispatch",
-      currentVersion: "0.3.1",
+      currentVersion: "0.3.0",
       changelog: RELEASED,
-      runNumber: 51,
-      distTags: { latest: "0.3.0", next: "0.3.1-next.50" },
+      runNumber: 50,
+      distTags: { latest: "0.4.0", next: "0.4.0" },
     });
-    assert.equal(waiting.publish, false);
-    assert.equal(waiting.refused, false);
-    assert.match(waiting.reason, /has not reached npm's next dist-tag yet/u);
+    assert.equal(refused.publish, false);
+    assert.equal(refused.refused, true);
+    assert.match(refused.reason, /older than latest 0\.4\.0/u);
   });
 
-  it("refuses when next is already ahead of the computed version", () => {
-    const decision = planNextBuild({
-      ...base,
-      runNumber: 42,
-      distTags: { latest: "0.3.0", next: "0.3.1-next.99" },
-    });
+  it.each([
+    ["canary is ahead of planned version", { latest: "0.3.0", canary: "0.3.1-canary.99" }, /older than canary 0\.3\.1-canary\.99/u],
+    ["latest is ahead of planned version", { latest: "0.4.0", next: "0.4.0" }, /older than latest 0\.4\.0/u],
+  ])("refuses when %s", (_label, distTags, pattern) => {
+    const decision = planCanaryBuild({ ...base, runNumber: 42, distTags });
     assert.equal(decision.publish, false);
     assert.equal(decision.refused, true);
-    assert.equal(decision.version, "0.3.1-next.42");
-    assert.match(decision.reason, /older than next 0\.3\.1-next\.99/u);
+    assert.equal(decision.version, "0.3.1-canary.42");
+    assert.match(decision.reason, pattern);
   });
 
   it("throws on an unsupported event", () => {
-    assert.throws(() => planNextBuild({ ...base, event: "pull_request" }), /unsupported event pull_request/u);
+    assert.throws(() => planCanaryBuild({ ...base, event: "pull_request" }), /unsupported event pull_request/u);
   });
 });
 
-describe("next-build.mjs CLI", () => {
-  it("plans a core-changing push and writes GITHUB_OUTPUT and GITHUB_STEP_SUMMARY", async () => {
+describe("canary-build.mjs CLI", () => {
+  it("plans a core-changing push and writes publish, version, reason to GITHUB_OUTPUT and summary to GITHUB_STEP_SUMMARY", async () => {
     const repo = makeGitCheckout("0.3.0");
     const before = repo.head();
     writeFileSync(join(repo.root, "src", "index.ts"), "export const v = 2;\n");
@@ -265,9 +273,13 @@ describe("next-build.mjs CLI", () => {
       { env: { GITHUB_OUTPUT: output, GITHUB_STEP_SUMMARY: summary } },
     );
     assert.equal(code, 0);
-    assert.match(printed, /Publishing 0\.3\.1-next\.12 to next/u);
-    assert.equal(readFileSync(output, "utf8"), "publish=true\nversion=0.3.1-next.12\n");
-    assert.match(readFileSync(summary, "utf8"), /Publishing `@neralabs\/rerail@0\.3\.1-next\.12` under `next`/u);
+    assert.match(printed, /Publishing 0\.3\.1-canary\.12 to canary/u);
+    assert.deepEqual(parseGithubOutput(readFileSync(output, "utf8")), {
+      publish: "true",
+      version: "0.3.1-canary.12",
+      reason: "publishing 0.3.1-canary.12 to canary",
+    });
+    assert.match(readFileSync(summary, "utf8"), /Publishing `@neralabs\/rerail@0\.3\.1-canary\.12` under `canary`/u);
   });
 
   it("skips a docs-only push without querying npm", async () => {
@@ -286,13 +298,20 @@ describe("next-build.mjs CLI", () => {
         env: { GITHUB_OUTPUT: output },
         readDistTags: async () => {
           queriedNpm = true;
-          return { latest: "0.3.0", next: "0.3.0" };
+          return { latest: "0.3.0" };
+        },
+        readPublishedManifest: async () => {
+          queriedNpm = true;
+          return null;
         },
       },
     );
     assert.equal(code, 0);
     assert.equal(queriedNpm, false);
-    assert.equal(readFileSync(output, "utf8"), "publish=false\n");
+    const out = parseGithubOutput(readFileSync(output, "utf8"));
+    assert.equal(out.publish, "false");
+    assert.equal(out.version, "");
+    assert.match(out.reason, /nothing core ships changed/u);
   });
 
   it("skips a Release PR version bump push without querying npm", async () => {
@@ -312,14 +331,39 @@ describe("next-build.mjs CLI", () => {
         env: { GITHUB_OUTPUT: output },
         readDistTags: async () => {
           queriedNpm = true;
-          return { latest: "0.3.0", next: "0.3.0" };
+          return { latest: "0.3.0" };
         },
       },
     );
     assert.equal(code, 0);
     assert.equal(queriedNpm, false);
     assert.match(printed, /package\.json version changed/u);
-    assert.equal(readFileSync(output, "utf8"), "publish=false\n");
+    const out = parseGithubOutput(readFileSync(output, "utf8"));
+    assert.equal(out.publish, "false");
+    assert.equal(out.version, "");
+    assert.match(out.reason, /package\.json version changed/u);
+  });
+
+  it("skips cleanly with exit 0 when readPublishedManifest reports the version already exists on npm", async () => {
+    const repo = makeGitCheckout("0.3.0");
+    const output = join(repo.root, "github-output");
+    writeFileSync(output, "");
+
+    const { code, printed } = await runCli(
+      repo.root,
+      ["plan", "--event", "workflow_dispatch", "--run-number", "15"],
+      {
+        env: { GITHUB_OUTPUT: output },
+        readDistTags: async () => ({ latest: "0.3.0", canary: "0.3.1-canary.15" }),
+        readPublishedManifest: async (name, version) => ({ name, version }),
+      },
+    );
+    assert.equal(code, 0);
+    assert.match(printed, /already published on npm/u);
+    const out = parseGithubOutput(readFileSync(output, "utf8"));
+    assert.equal(out.publish, "false");
+    assert.equal(out.version, "");
+    assert.match(out.reason, /already published on npm/u);
   });
 
   it("plans workflow_dispatch without a before SHA and fails with exit 1 when publishRefusal triggers", async () => {
@@ -330,20 +374,36 @@ describe("next-build.mjs CLI", () => {
     const ok = await runCli(
       repo.root,
       ["plan", "--event", "workflow_dispatch", "--before", "", "--after", repo.head(), "--run-number", "15"],
-      { env: { GITHUB_OUTPUT: output }, readDistTags: async () => ({ latest: "0.3.0", next: "0.3.0" }) },
+      { env: { GITHUB_OUTPUT: output }, readDistTags: async () => ({ latest: "0.3.0", next: "0.3.1" }) },
     );
     assert.equal(ok.code, 0);
-    assert.equal(readFileSync(output, "utf8"), "publish=true\nversion=0.3.1-next.15\n");
+    assert.deepEqual(parseGithubOutput(readFileSync(output, "utf8")), {
+      publish: "true",
+      version: "0.3.1-canary.15",
+      reason: "publishing 0.3.1-canary.15 to canary",
+    });
 
     writeFileSync(output, "");
+    let checkedManifest = false;
     const refused = await runCli(
       repo.root,
       ["plan", "--event", "workflow_dispatch", "--run-number", "15"],
-      { env: { GITHUB_OUTPUT: output }, readDistTags: async () => ({ latest: "0.3.0", next: "0.3.1-next.99" }) },
+      {
+        env: { GITHUB_OUTPUT: output },
+        readDistTags: async () => ({ latest: "0.3.0", canary: "0.3.1-canary.99" }),
+        readPublishedManifest: async () => {
+          checkedManifest = true;
+          return null;
+        },
+      },
     );
     assert.equal(refused.code, 1);
-    assert.match(refused.printed, /^::error::.*older than next 0\.3\.1-next\.99/u);
-    assert.equal(readFileSync(output, "utf8"), "publish=false\n");
+    assert.equal(checkedManifest, false);
+    assert.match(refused.printed, /^::error::.*older than canary 0\.3\.1-canary\.99/u);
+    const out = parseGithubOutput(readFileSync(output, "utf8"));
+    assert.equal(out.publish, "false");
+    assert.equal(out.version, "");
+    assert.match(out.reason, /older than canary 0\.3\.1-canary\.99/u);
   });
 
   it("returns exit code 2 with usage on missing or invalid CLI arguments", async () => {

@@ -1,16 +1,15 @@
 name: Next loads its packs
 
 # Whether the core on npm's `next` loads every pack on `next`: scripts/release/candidates/next-loads.mjs says how and
-# what a failure means. It runs after each core release (release.yml), automatic `next` build (release-next.yml), and
-# pack release (release-packs.yml), daily, by hand (`gh workflow run next-loads.yml --ref main`), and on a pull request
-# that changes it.
+# what a failure means. It runs after each core release (release.yml) and pack release (release-packs.yml), daily, by
+# hand (`gh workflow run next-loads.yml --ref main`), and on a pull request that changes it.
 #
 # The core it installs is code this repository did not build in the run, so the job has a read-only token and no
 # secret, as release-packs.yml's cores job does.
 
 on:
   workflow_run:
-    workflows: [Release, Release next, Release packs]
+    workflows: [Release, Release packs]
     types: [completed]
   schedule:
     - cron: "41 6 * * *"

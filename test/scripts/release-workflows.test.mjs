@@ -641,15 +641,16 @@ describe("journeys-nightly.yml", () => {
   });
 });
 
-describe("release-next.yml", () => {
-  const wf = workflow("release-next.yml");
+describe("release-canary.yml", () => {
+  const wf = workflow("release-canary.yml");
   const { jobs, on, concurrency, permissions } = wf;
 
   it("triggers on pushes to main and workflow_dispatch, with read-only default permissions and non-cancelling concurrency", () => {
+    expect(wf.name).toBe("Release canary");
     expect(Object.keys(on).sort()).toEqual(["push", "workflow_dispatch"]);
     expect(on.push).toEqual({ branches: ["main"] });
     expect(permissions).toEqual({ contents: "read" });
-    expect(concurrency).toEqual({ group: "release-next", "cancel-in-progress": false });
+    expect(concurrency).toEqual({ group: "release-canary", "cancel-in-progress": false });
   });
 
   it("plans only on neralabs main, passes GitHub context through env, and builds with reuse-engines: true", () => {
@@ -662,7 +663,7 @@ describe("release-next.yml", () => {
       AFTER: "${{ github.sha }}",
       RUN_NUMBER: "${{ github.run_number }}",
     });
-    expect(planStep.run).toContain("node scripts/release/candidates/next-build.mjs plan");
+    expect(planStep.run).toContain("node scripts/release/candidates/canary-build.mjs plan");
     expect(planStep.run).not.toContain("${{");
     expect(pkg.uses).toBe("./.github/workflows/package.yml");
     expect(pkg.needs).toBe("plan");
@@ -670,7 +671,7 @@ describe("release-next.yml", () => {
     expect(pkg.with).toEqual({ version: "${{ needs.plan.outputs.version }}", "reuse-engines": true });
   });
 
-  it("stamps the planned candidate version before checking the packed shrinkwrap against the artifact", () => {
+  it("stamps the planned canary version before checking the packed shrinkwrap against the artifact", () => {
     const { shrinkwrap, publish } = jobs;
     const steps = shrinkwrap.steps;
     const stamp = runs(steps, "main-build.mjs stamp");
@@ -685,49 +686,58 @@ describe("release-next.yml", () => {
     expect(publish.needs).toContain("shrinkwrap");
   });
 
-  it("publishes in the publish-only release-next environment: re-checks before publishing, orders engines -> kernels -> core, and never touches latest or dist-tags", () => {
+  it("publishes in the publish-only release-canary environment: re-checks publishRefusal for canary, orders engines -> kernels -> core, and never touches next or latest", () => {
     const { publish } = jobs;
     const steps = publish.steps;
-    expect(publish.environment).toBe("release-next");
+    expect(publish.environment).toBe("release-canary");
     expect(publish.permissions).toEqual({ contents: "read", "id-token": "write" });
     expect(publish["timeout-minutes"]).toBeGreaterThanOrEqual(30);
     // No node_modules installed in the id-token: write job.
     expect(runs(steps, "npm ci")).toBe(-1);
-    const guard = runs(steps, "nextPublishRefusal(");
+    const guard = runs(steps, "publishRefusal(");
     const engines = runs(steps, "engine/release.mjs publish");
     const kernels = runs(steps, "kernels/packages.mjs publish");
     const core = runs(steps, "npm publish");
     expect(guard).toBeGreaterThan(-1);
+    expect(steps[guard].run).toContain("CANARY_TAG");
+    expect(steps[guard].run).not.toMatch(/nextInFlightRefusal|nextPublishRefusal/u);
     expect(engines).toBeGreaterThan(guard);
     expect(kernels).toBeGreaterThan(engines);
     expect(core).toBeGreaterThan(kernels);
-    expect(steps[engines].env).toEqual({ RELEASE_CHANNEL: "next", RELEASE_VERSION: "${{ needs.plan.outputs.version }}" });
-    expect(steps[kernels].env).toEqual({ RELEASE_CHANNEL: "next", RELEASE_VERSION: "${{ needs.plan.outputs.version }}" });
+    expect(steps[engines].env).toEqual({ RELEASE_CHANNEL: "canary", RELEASE_VERSION: "${{ needs.plan.outputs.version }}" });
+    expect(steps[kernels].env).toEqual({ RELEASE_CHANNEL: "canary", RELEASE_VERSION: "${{ needs.plan.outputs.version }}" });
     expect(steps[core].env.PACKAGE_TARBALL).toBe("release/${{ needs.package.outputs.tarball }}");
-    expect(steps[core].run).toContain("--tag next --provenance");
+    expect(steps[core].env.RELEASE_CHANNEL).toBe("canary");
+    expect(steps[core].run).toContain("--tag canary --provenance");
     for (const step of steps.slice(engines)) {
       expect(step.if, step.name).toBeUndefined();
       expect(step["continue-on-error"], step.name).toBeUndefined();
     }
-    const text = readFileSync(join(WORKFLOWS, "release-next.yml"), "utf8");
+    const text = readFileSync(join(WORKFLOWS, "release-canary.yml"), "utf8");
     const code = text.split("\n").filter((line) => !/^\s*#/u.test(line)).join("\n");
     expect(code).not.toMatch(/npm dist-tag|raise-next\.mjs|github-release\.mjs|secrets: inherit|actions\/cache/u);
   });
 
-  it("verifies published dist-tags for core and all six engine packages under next", () => {
-    const { "dist-tags": distTags } = jobs;
+  it("verifies published dist-tags for core, all six engine packages, and all GPU kernels packages under canary", () => {
+    const { publish, "dist-tags": distTags } = jobs;
+    expect(publish.outputs.kernels).toBe("${{ steps.kernels-specs.outputs.specs }}");
+    const specsStep = publish.steps.find((step) => step.id === "kernels-specs");
+    expect(specsStep.run).toContain("node scripts/release/kernels/packages.mjs specs release canary");
     expect(distTags.needs).toEqual(["plan", "publish"]);
     const check = distTags.steps[runs(distTags.steps, "dist-tags-check.mjs")];
-    expect(check.env).toEqual({ VERSION: "${{ needs.plan.outputs.version }}" });
-    expect(check.run).toContain('node scripts/release/engine/release.mjs specs "$VERSION" next');
-    expect(check.run).toContain('RELEASED="@neralabs/rerail@${VERSION}:next ${engines}" node scripts/release/dist-tags-check.mjs');
+    expect(check.env).toEqual({
+      VERSION: "${{ needs.plan.outputs.version }}",
+      KERNELS: "${{ needs.publish.outputs.kernels }}",
+    });
+    expect(check.run).toContain('node scripts/release/engine/release.mjs specs "$VERSION" canary');
+    expect(check.run).toContain('RELEASED="@neralabs/rerail@${VERSION}:canary ${engines} ${KERNELS}" node scripts/release/dist-tags-check.mjs');
   });
 });
 
 describe("next-loads.yml", () => {
-  it("runs after Release, Release next, and Release packs", () => {
+  it("runs only after Release and Release packs (checking next, not canary)", () => {
     const { on } = workflow("next-loads.yml");
-    expect(on.workflow_run.workflows).toEqual(["Release", "Release next", "Release packs"]);
+    expect(on.workflow_run.workflows).toEqual(["Release", "Release packs"]);
   });
 });
 
@@ -737,12 +747,12 @@ describe("every release workflow", () => {
   it("spells no engine package's name", () => {
     const root = join(WORKFLOWS, "..", "..");
     const scripts = ["scripts/host/azure/guest.sh", "scripts/host/azure/guest.ps1", "scripts/host/azure/matrix.mjs", "scripts/host/windows-host.ps1", "scripts/host/windows-install-smoke.ps1"];
-    const workflows = ["package.yml", "release.yml", "release-next.yml", "env-matrix.yml", "release-pr.yml"].map((name) => `.github/workflows/${name}`);
+    const workflows = ["package.yml", "release.yml", "release-canary.yml", "env-matrix.yml", "release-pr.yml"].map((name) => `.github/workflows/${name}`);
     for (const path of [...workflows, ...scripts]) expect(readFileSync(join(root, path), "utf8").includes("@neralabs/rerail-engine-"), path).toBe(false);
   });
 
   it("reads only the outputs of the jobs each job needs, which are all GitHub gives it", () => {
-    for (const name of ["release.yml", "release-next.yml", "release-packs.yml", "journeys.yml", "journeys-nightly.yml", "release-prep.yml"]) {
+    for (const name of ["release.yml", "release-canary.yml", "release-packs.yml", "journeys.yml", "journeys-nightly.yml", "release-prep.yml"]) {
       for (const [id, job] of Object.entries(workflow(name).jobs)) {
         const needs = [job.needs ?? []].flat();
         const read = [...JSON.stringify(job).matchAll(/needs\.([a-z0-9-]+)\./gu)].map((match) => match[1]);

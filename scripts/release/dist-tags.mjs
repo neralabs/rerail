@@ -14,6 +14,9 @@ const REGISTRY = "https://registry.npmjs.org";
  */
 export const NEXT_TAG = "next";
 
+/** The dist-tag automatic per-merge `main` builds publish to. Independent of `next`. */
+export const CANARY_TAG = "canary";
+
 const SEMVER = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/u;
 
 /** `version`'s release numbers and prerelease identifiers; throws on one that is not a semantic version. */
@@ -51,36 +54,16 @@ export function compareVersions(a, b) {
 export const nextTrails = (next, version) => next === null || next === undefined || compareVersions(next, version) < 0;
 
 /**
- * Why `version` must not be published under `channel`, given the package's dist-tags (`{ latest, next }`, each absent
- * when unset), or null when it may be. One older than `latest` would leave its channel behind the stable one. Under
- * `next`, one older than `next` would move `next` back, as re-running an older release's publish would, or a release
- * while a newer preview is on `next`.
+ * Why `version` must not be published under `channel`, given the package's dist-tags (`{ latest, next, canary }`, each
+ * absent when unset), or null when it may be. One older than `latest` would leave its channel behind the stable one.
+ * Under `next`, one older than `next` would move `next` back, as re-running an older release's publish would, or a
+ * release while a newer preview is on `next`. Under `canary`, one older than `canary` would move `canary` back.
  */
-export function publishRefusal(version, channel, { latest, [NEXT_TAG]: next } = {}) {
+export function publishRefusal(version, channel, { latest, [NEXT_TAG]: next, [CANARY_TAG]: canary } = {}) {
   if (latest !== undefined && compareVersions(version, latest) < 0) return `${version} is older than latest ${latest}: a release on ${channel} must not trail latest`;
   if (channel === NEXT_TAG && next !== undefined && compareVersions(version, next) < 0) return `${version} is older than next ${next}: publishing it under next would move next back`;
+  if (channel === CANARY_TAG && canary !== undefined && compareVersions(version, canary) < 0) return `${version} is older than ${CANARY_TAG} ${canary}: publishing it under ${CANARY_TAG} would move ${CANARY_TAG} back`;
   return null;
-}
-
-/**
- * Why a `next` build from `main` must wait while `currentVersion` (main's `package.json` version) has not reached
- * npm's `next` dist-tag yet, or null when `next` is already at or ahead of it. Publishing `<next>-next.<N>` ahead of
- * an in-flight `v<currentVersion>` release would move `next` past `currentVersion` and make `release.yml` refuse it.
- */
-export function nextInFlightRefusal(currentVersion, { [NEXT_TAG]: next } = {}) {
-  if (next === undefined || compareVersions(next, currentVersion) < 0) {
-    return `package.json names ${currentVersion}, which has not reached npm's ${NEXT_TAG} dist-tag yet (${NEXT_TAG} is ${next ?? "not set"}): waiting for v${currentVersion} to publish`;
-  }
-  return null;
-}
-
-/**
- * Why a `next` build `version` from a commit whose `package.json` names `currentVersion` must not be published under
- * `next` given npm's `distTags`, or null when it may be: checks both that `currentVersion` has already reached `next`
- * ({@link nextInFlightRefusal}) and that `version` does not trail `latest` or `next` ({@link publishRefusal}).
- */
-export function nextPublishRefusal(version, currentVersion, distTags = {}) {
-  return nextInFlightRefusal(currentVersion, distTags) ?? publishRefusal(version, NEXT_TAG, distTags);
 }
 
 /**
@@ -208,8 +191,8 @@ export function parseExpectation(argument) {
  * What each `{ name, version, tag }` a release published has on npm, given `distTagsOf(name)` (null when unread):
  * a markdown table of every dist-tag, and a failure for each package whose `tag` does not point at `version`, or,
  * for a release under `latest` or `next` (the two that set `next`), whose `next` is unset or older than its `latest`
- * (the preview channel must never trail the stable one). A release under another tag (`beta`) never moves `next`, so
- * is not failed for it.
+ * (the preview channel must never trail the stable one). A release under another tag (`beta`, `canary`) never moves
+ * `next`, so is not failed for it.
  */
 export function distTagReport(expected, distTagsOf) {
   const failures = [];

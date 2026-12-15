@@ -160,14 +160,14 @@ plus every name in `names.txt`) need **two** GitHub Actions trusted publisher en
 | Environment name | `release` |
 | Allowed operations | **npm publish** and **npm dist-tag** |
 
-2. **Automatic `next` builds from `main` (`release-next.yml`):**
+2. **Automatic `canary` builds from `main` (`release-canary.yml`):**
 
 | Field | Value |
 |---|---|
 | Organization or user | `neralabs` |
 | Repository | `rerail` |
-| Workflow filename | `release-next.yml` |
-| Environment name | `release-next` |
+| Workflow filename | `release-canary.yml` |
+| Environment name | `release-canary` |
 | Allowed operations | **npm publish** only (do **not** grant **npm dist-tag**) |
 
 Save each entry. Under **Publishing access**, choose **Require two-factor authentication and disallow tokens**, then
@@ -190,10 +190,11 @@ done
 - Each package must show two GitHub entries, matching core's (only each entry's `id` differs):
   - `file: release.yml`, `repository: neralabs/rerail`, `environment: release`, and
     `permissions: publish, stage publish, manageDistTags`;
-  - `file: release-next.yml`, `repository: neralabs/rerail`, `environment: release-next`, and
-    `permissions: publish, stage publish` (no `manageDistTags`, so automatic `next` builds can never move `latest`).
+  - `file: release-canary.yml`, `repository: neralabs/rerail`, `environment: release-canary`, and
+    `permissions: publish, stage publish` (no `manageDistTags`, so automatic `canary` builds can never move `next` or
+    `latest`).
   No npm command reads the Publishing access setting, so check that on the web page.
-- **Core's workflows, not the packs' `release-packs.yml`:** `release.yml` and `release-next.yml` each publish the six
+- **Core's workflows, not the packs' `release-packs.yml`:** `release.yml` and `release-canary.yml` each publish the six
   engine packages, the eleven GPU kernels packages, and then core; `release.yml`'s promotion moves core's and the
   engines' seven `latest` dist-tags. A kernels package keeps the channel it was published under: set-up installs it by
   exact version.
@@ -211,9 +212,9 @@ workflow.
 
 - **For `release.yml`:** merge the Release pull request that releases core within the 2 days and approve the `release`
   environment when asked, or push a `<version>-next.1` preview tag by hand ([release.md](release.md#tags-and-channels)).
-- **For `release-next.yml`:** merge a core-changing pull request to `main`, or trigger a publish on demand with
-  `gh workflow run release-next.yml --ref main` ([release.md](release.md#automatic-next-builds)). It publishes all 18
-  packages under `next` and never touches `latest`.
+- **For `release-canary.yml`:** merge a core-changing pull request to `main`, or trigger a publish on demand with
+  `gh workflow run release-canary.yml --ref main` ([release.md](release.md#automatic-canary-builds)). It publishes all
+  18 packages under `canary` and never touches `next` or `latest`.
 
 <details>
 <summary>Checking the run, and if the 2 days pass</summary>

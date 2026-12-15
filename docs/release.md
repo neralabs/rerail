@@ -5,11 +5,12 @@ How core and the engine packages it depends on are built, versioned and publishe
 
 ## Release
 
-Every push to `main` that changes what core ships automatically publishes a `<next>-next.<run_number>` build to `next`
-([Automatic next builds](#automatic-next-builds)). Merging the Release pull request tags a plain version; the tag
-builds, checks and publishes core and its six [engine packages](#engine-packages) to `next`, and the packs publish to
-`next` beside it. That plain version is the promotable release candidate: once it is tested, a person promotes it to
-`latest` ([Before promoting](#before-promoting), [Promoting](#promoting)), and `main` stays open throughout.
+Every push to `main` that changes what core ships automatically publishes a `<next>-canary.<run_number>` build to
+`canary` ([Automatic canary builds](#automatic-canary-builds)). Merging the Release pull request tags a plain version;
+the tag builds, checks and publishes core and its six [engine packages](#engine-packages) to `next`, and the packs
+publish to `next` beside it. That plain version is the promotable release candidate: once it is tested, a person
+promotes it to `latest` ([Before promoting](#before-promoting), [Promoting](#promoting)), and `main` stays open
+throughout.
 
 ### Build
 
@@ -387,8 +388,8 @@ promotion is refused unless the release journeys passed on what it would promote
   the newest night writes on it: re-running an older night's failed jobs leaves the issue as it is. Read that issue,
   or the last nightly run's summary, before starting a release.
 - **The core on `next` loads every pack on `next`.** [`next-loads.yml`](../.github/workflows/next-loads.yml) checks
-  it after each release, automatic `next` build, and pack release, from npm alone, and names each pack the core
-  refuses. Anyone on `next` hits such a failure, so release the fix to `next` before promoting either side.
+  it after each release and pack release, from npm alone, and names each pack the core refuses. Anyone on `next` hits
+  such a failure, so release the fix to `next` before promoting either side.
 - **Exploratory testing of what changed.** The manual hour now goes to exploratory testing of what this release
   changed. `rerail update --channel next` installs its core, then updates your installed packs to their newest
   versions on `next`, so the packs under test are the release's too. Once it is promoted, the dashboard offers the
@@ -520,36 +521,35 @@ that version to npmjs on the channel it names, after a reviewer approves.
 
 </details>
 
-### Automatic next builds
+### Automatic canary builds
 
-`.github/workflows/release-next.yml` publishes a `next` release candidate automatically on every push to `main` that
-changes what core ships (`coreChanges` in `scripts/release/core-paths.mjs`).
+`.github/workflows/release-canary.yml` publishes a `canary` build automatically on every push to `main` that changes
+what core ships (`coreChanges` in `scripts/release/core-paths.mjs`). Channels progress `canary` → `next` → `latest`:
+`canary` carries per-merge builds from `main`, leaving `next` dedicated to curated `vX.Y.Z` release candidates waiting
+on release journeys and human approval to promote to `latest`.
 
-- **Version.** `<next>-next.<github.run_number>` (`scripts/release/candidates/next-build.mjs`), where `<next>` is
+- **Version.** `<next>-canary.<github.run_number>` (`scripts/release/candidates/canary-build.mjs`), where `<next>` is
   core's next release version (`nextCoreVersion` in `scripts/release/core.mjs`). Each run number strictly increases on
-  `next`, and every `<next>-next.<N>` sorts below `<next>`, so merging the Release pull request for `v<next>` still
-  moves `next` forward through `release.yml` without friction.
+  `canary`, and every `<next>-canary.<N>` sorts below `<next>`.
 - **Packages.** Builds via `.github/workflows/package.yml` with `reuse-engines: true` (reusing verified native engines,
   tray binaries, debug `rerail-engine` tools, and GPU kernels packages from earlier runs when their inputs are
-  unchanged), checks the packed shrinkwrap at the planned version, and
-  publishes all 18 packages under `next` with provenance: the six engine packages (with integrity read-back), the
-  eleven GPU kernels packages, and `@neralabs/rerail` last. Its `dist-tags` job verifies core and the six engine
-  packages under `next`, and `next-loads.yml` runs after it to confirm every pack on `next` loads.
-- **Race guard with Release pull requests.** On a push, `plan` skips when `package.json`'s version moved (a Release
-  pull request merge, handled by `release-pr.yml` and `release.yml`) or when nothing core ships changed. Both `plan`
-  and `publish` also refuse to publish while `main`'s `package.json` version has not reached npm's `next` dist-tag yet
-  (`nextInFlightRefusal` in `scripts/release/dist-tags.mjs`): if `release.yml` for `v<current>` is still in flight,
-  automatic `next` builds wait instead of moving `next` past `v<current>`. `publish` also re-checks `publishRefusal`
-  before uploading anything, so a stale re-run or a release that shipped while `package` was building never moves
-  `next` back.
-- **Manual trigger.** `gh workflow run release-next.yml --ref main` bypasses the push diff check so a maintainer can
-  publish `main` to `next` on demand (for example, to exercise newly configured trusted publishers within npm's 2-day
-  window), while still enforcing the in-flight release and `publishRefusal` guards.
-- **Approval boundary.** The `publish` job runs in the `release-next` GitHub environment (`main`-only deployment branch
-  policy, no required reviewers) with a publish-only npm Trusted Publisher (`npm publish` only, never `npm dist-tag`;
-  [runbook](publishing-the-engine-packages.md#set-up-the-trusted-publisher)). It never runs `npm dist-tag`, never
-  touches `latest`, and never creates a git tag or GitHub Release. Promoting a plain version to `latest` stays behind
-  the Release pull request, `release.yml`, and the protected `release` environment approval.
+  unchanged), checks the packed shrinkwrap at the planned version, and publishes all 18 packages under `canary` with
+  provenance: the six engine packages (with integrity read-back), the eleven GPU kernels packages, and
+  `@neralabs/rerail` last. Its `dist-tags` job verifies all 18 packages under `canary`.
+- **Guards.** On a push, `plan` skips when `package.json`'s version moved (a Release pull request merge, handled by
+  `release-pr.yml` and `release.yml`), when nothing core ships changed, or when the planned version is already
+  published on npm (`readPublishedManifestOrNone`). Both `plan` and `publish` enforce `publishRefusal`
+  (`scripts/release/dist-tags.mjs`), refusing any version older than `latest` or older than `canary`. Because `canary`
+  is independent of `next`, an in-flight `vX.Y.Z` release on `next` never blocks or races a `canary` publish.
+- **Manual trigger.** `gh workflow run release-canary.yml --ref main` bypasses the push diff check so a maintainer can
+  publish `main` to `canary` on demand (for example, to exercise newly configured trusted publishers within npm's 2-day
+  window), while still enforcing `publishRefusal` and already-published checks.
+- **Approval boundary.** The `publish` job runs in the `release-canary` GitHub environment (`main`-only deployment
+  branch policy, no required reviewers) with a publish-only npm Trusted Publisher (`npm publish` only, never
+  `npm dist-tag`; [runbook](publishing-the-engine-packages.md#set-up-the-trusted-publisher)). It never runs
+  `npm dist-tag`, never touches `next` or `latest`, and never creates a git tag or GitHub Release. Staging on `next`
+  and promoting a plain version to `latest` stay behind the Release pull request, `release.yml`, and the protected
+  `release` environment approval.
 
 ### Manual runs and put-back
 

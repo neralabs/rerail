@@ -1,23 +1,22 @@
-name: Release next
+name: Release canary
 
-# Automatically publishes a `next` release candidate of `@neralabs/rerail`, its six engine packages, and its eleven
-# GPU kernels packages on every push to `main` that changes what core ships (scripts/release/core-paths.mjs), reusing
-# verified native engines from earlier runs (`reuse-engines: true`).
+# Automatically publishes a `canary` build of `@neralabs/rerail`, its six engine packages, and its eleven GPU kernels
+# packages on every push to `main` that changes what core ships (scripts/release/core-paths.mjs), reusing verified
+# native engines, tray binaries, debug tools, and GPU kernels packages from earlier runs (`reuse-engines: true`).
 #
-# Each candidate takes `<nextCoreVersion>-next.<github.run_number>` (scripts/release/candidates/next-build.mjs):
-# strictly monotonic under `next`, and strictly older than `<nextCoreVersion>`, so merging the Release pull request for
-# `v<nextCoreVersion>` still moves `next` forward cleanly via release.yml.
+# Each build takes `<nextCoreVersion>-canary.<github.run_number>` (scripts/release/candidates/canary-build.mjs):
+# strictly monotonic under `canary`, and strictly older than `<nextCoreVersion>`, while leaving `next` untouched for
+# curated `vX.Y.Z` releases waiting on journeys and promotion to `latest` via release.yml.
 #
-# Race guard: both `plan` and `publish` refuse to publish while `main`'s `package.json` version has not reached npm's
-# `next` dist-tag yet (for example, while `release.yml` for a freshly merged Release pull request is still in flight),
-# and `plan` skips Release pull request merges (when `package.json`'s version changed) and pushes that change nothing
-# core ships. `workflow_dispatch` bypasses the commit diff check so maintainers can trigger a publish on demand, while
-# still enforcing the in-flight release and `publishRefusal` guards.
+# `plan` skips Release pull request merges (when `package.json`'s version changed), pushes that change nothing core
+# ships, and versions already published on npm. `workflow_dispatch` bypasses the commit diff check so maintainers can
+# trigger a publish on demand, while still enforcing `publishRefusal` (never trail `latest`, never move `canary` back)
+# and already-published checks.
 #
-# Trusted publishing: the `publish` job uses the `release-next` GitHub environment (main-only deployment branch policy,
-# no required reviewers) paired with an npm Trusted Publisher allowing `npm publish` only. This workflow never runs
-# `npm dist-tag`, never moves `latest`, and never creates a git tag or GitHub Release; stable promotions stay behind
-# release.yml and the protected `release` environment.
+# Trusted publishing: the `publish` job uses the `release-canary` GitHub environment (main-only deployment branch
+# policy, no required reviewers) paired with an npm Trusted Publisher allowing `npm publish` only. This workflow never
+# runs `npm dist-tag`, never touches `next` or `latest`, and never creates a git tag or GitHub Release; staging on
+# `next` and stable promotions to `latest` stay behind release.yml and the protected `release` environment.
 
 on:
   push:
@@ -30,18 +29,19 @@ permissions:
 # One publish at a time, queued rather than cancelled: never interrupt a mid-flight publish, and keep at most one
 # waiting run behind an active one.
 concurrency:
-  group: release-next
+  group: release-canary
   cancel-in-progress: false
 
 jobs:
   plan:
-    name: Plan next release
+    name: Plan canary release
     if: github.repository == 'neralabs/rerail' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
       publish: ${{ steps.plan.outputs.publish }}
       version: ${{ steps.plan.outputs.version }}
+      reason: ${{ steps.plan.outputs.reason }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -57,12 +57,12 @@ jobs:
         with:
           node-version: "24"
 
-      # next-build.mjs uses semver via core.mjs; no install script runs.
+      # canary-build.mjs uses semver via core.mjs; no install script runs.
       - name: Install the release scripts' dependencies
         run: npm ci --ignore-scripts
 
       - id: plan
-        name: Decide whether to publish next
+        name: Decide whether to publish canary
         env:
           EVENT: ${{ github.event_name }}
           BEFORE: ${{ github.event.before }}
@@ -73,7 +73,7 @@ jobs:
           if [ "$EVENT" = push ] && [ -n "$BEFORE" ] && [[ ! "$BEFORE" =~ ^0+$ ]] && ! git cat-file -e "${BEFORE}^{commit}" 2>/dev/null; then
             git fetch --no-tags --depth=1 origin "$BEFORE"
           fi
-          node scripts/release/candidates/next-build.mjs plan \
+          node scripts/release/candidates/canary-build.mjs plan \
             --event "$EVENT" \
             --before "$BEFORE" \
             --after "$AFTER" \
@@ -116,8 +116,8 @@ jobs:
       - name: Install the release scripts' dependencies
         run: npm ci --ignore-scripts
 
-      # Match package.yml's stamped version so shrinkwrap-pack.mjs compares against the planned candidate version.
-      - name: Stamp the planned candidate version
+      # Match package.yml's stamped version so shrinkwrap-pack.mjs compares against the planned canary version.
+      - name: Stamp the planned canary version
         env:
           VERSION: ${{ needs.plan.outputs.version }}
         run: node scripts/release/candidates/main-build.mjs stamp --version "$VERSION"
@@ -135,18 +135,20 @@ jobs:
         run: node scripts/release/shrinkwrap-pack.mjs check "$TARBALL"
 
   # Publishes the six engine packages (with integrity read-back), the eleven GPU kernels packages, and core last, all
-  # under `next` with provenance, using the `release-next` environment's OIDC trusted publisher (publish-only).
+  # under `canary` with provenance, using the `release-canary` environment's OIDC trusted publisher (publish-only).
   # Installs no node_modules so no third-party code runs beside id-token: write.
   publish:
-    name: Publish next to npmjs
+    name: Publish canary to npmjs
     needs: [plan, package, shrinkwrap]
     if: needs.plan.outputs.publish == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
-    environment: release-next
+    environment: release-canary
     permissions:
       contents: read
       id-token: write
+    outputs:
+      kernels: ${{ steps.kernels-specs.outputs.specs }}
     steps:
       - name: Set up Node.js v24
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -170,38 +172,48 @@ jobs:
           name: rerail-package
           path: release
 
-      # Re-checked here, not only in plan, so a stale re-run or a Release pull request that shipped while `package` was
-      # building can neither move `next` back nor race an in-flight plain release.
-      - name: Refuse a version that would move next back or race an in-flight release
+      - id: kernels-specs
+        name: List GPU kernels package dist-tag specs
+        run: |
+          set -euo pipefail
+          specs="$(node scripts/release/kernels/packages.mjs specs release canary)"
+          test -n "$specs" || { echo "::error::No GPU kernels packages found in release/kernels-packages.json" >&2; exit 1; }
+          echo "specs=${specs}" >> "$GITHUB_OUTPUT"
+
+      # Re-checked here, not only in plan, so a stale re-run or a newer release that shipped while `package` was
+      # building can neither trail `latest` nor move `canary` back.
+      - name: Refuse a version that would move canary back or trail latest
         env:
+          RELEASE_CHANNEL: canary
           RELEASE_VERSION: ${{ needs.plan.outputs.version }}
         run: |
           set -euo pipefail
           test -n "$RELEASE_VERSION" || { echo "::error::No release version was planned" >&2; exit 1; }
-          node --input-type=module -e 'import { readFileSync } from "node:fs"; import { nextPublishRefusal, readPublicDistTags } from "./scripts/release/dist-tags.mjs"; const current = JSON.parse(readFileSync("package.json", "utf8")).version; const refusal = nextPublishRefusal(process.env.RELEASE_VERSION, current, await readPublicDistTags("@neralabs/rerail")); if (refusal !== null) { console.log(`::error::${refusal}`); process.exit(1); }'
+          node --input-type=module -e 'import { CANARY_TAG, publishRefusal, readPublicDistTags } from "./scripts/release/dist-tags.mjs"; const refusal = publishRefusal(process.env.RELEASE_VERSION, CANARY_TAG, await readPublicDistTags("@neralabs/rerail")); if (refusal !== null) { console.log(`::error::${refusal}`); process.exit(1); }'
 
       # Fails, with core unpublished, unless npm ends up serving all six at the integrity core pins.
       - name: Publish the engine packages and read them back
         env:
-          RELEASE_CHANNEL: next
+          RELEASE_CHANNEL: canary
           RELEASE_VERSION: ${{ needs.plan.outputs.version }}
         run: node scripts/release/engine/release.mjs publish release
 
       # Before core, so set-up never asks npm for a kernels package at a version it lacks (decision 0651).
       - name: Publish the GPU kernels packages
         env:
-          RELEASE_CHANNEL: next
+          RELEASE_CHANNEL: canary
           RELEASE_VERSION: ${{ needs.plan.outputs.version }}
         run: node scripts/release/kernels/packages.mjs publish release
 
       - name: Publish core
         env:
           PACKAGE_TARBALL: release/${{ needs.package.outputs.tarball }}
+          RELEASE_CHANNEL: canary
           RELEASE_VERSION: ${{ needs.plan.outputs.version }}
         run: |
           set -euo pipefail
           errors="$RUNNER_TEMP/npm-publish.err"
-          if npm publish "./$PACKAGE_TARBALL" --registry https://registry.npmjs.org --access public --tag next --provenance 2> "$errors"; then
+          if npm publish "./$PACKAGE_TARBALL" --registry https://registry.npmjs.org --access public --tag canary --provenance 2> "$errors"; then
             cat "$errors" >&2
           else
             cat "$errors" >&2
@@ -210,7 +222,7 @@ jobs:
             echo "::notice::@neralabs/rerail@${RELEASE_VERSION} is already on npm (a re-run): not published again"
           fi
 
-  # Reads the `next` dist-tag of core and of the six engine packages published with it back from npm.
+  # Reads the `canary` dist-tag of all 18 packages (core, 6 engine packages, 11 GPU kernels packages) back from npm.
   dist-tags:
     name: Published dist-tags
     needs: [plan, publish]
@@ -228,10 +240,12 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
-      - name: Check the dist-tag of core and of each engine package
+      - name: Check the dist-tag of core, each engine package, and each GPU kernels package
         env:
           VERSION: ${{ needs.plan.outputs.version }}
+          KERNELS: ${{ needs.publish.outputs.kernels }}
         run: |
           set -euo pipefail
-          engines="$(node scripts/release/engine/release.mjs specs "$VERSION" next)"
-          RELEASED="@neralabs/rerail@${VERSION}:next ${engines}" node scripts/release/dist-tags-check.mjs
+          test -n "$KERNELS" || { echo "::error::No GPU kernels packages were reported by publish" >&2; exit 1; }
+          engines="$(node scripts/release/engine/release.mjs specs "$VERSION" canary)"
+          RELEASED="@neralabs/rerail@${VERSION}:canary ${engines} ${KERNELS}" node scripts/release/dist-tags-check.mjs

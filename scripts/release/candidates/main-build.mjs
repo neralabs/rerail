@@ -28,7 +28,7 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import semver from "semver";
 import { nextCoreVersion, setLockVersion, setPackageVersion } from "../core.mjs";
-import { isNextBuildVersion } from "./next-build.mjs";
+import { isCanaryBuildVersion } from "./canary-build.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 
@@ -76,10 +76,10 @@ function versionCommand(argv, io) {
 
 function stampCommand(argv, io) {
   const version = option(argv, "version");
-  // Only a build of main (`<version>-main.g<commit>` or `<version>-next.<N>`) is stamped: a plain release's version
+  // Only a build of main (`<version>-main.g<commit>` or `<version>-canary.<N>`) is stamped: a plain release's version
   // is written by the Release pull request, and reviewed.
-  if (!isMainBuildVersion(version) && !isNextBuildVersion(version)) {
-    throw new UsageError(`${version} is not the version of a build of main (<version>-${MAIN_BUILD}.g<commit> or <version>-next.<run>)`);
+  if (!isMainBuildVersion(version) && !isCanaryBuildVersion(version)) {
+    throw new UsageError(`${version} is not the version of a build of main (<version>-${MAIN_BUILD}.g<commit> or <version>-canary.<run>)`);
   }
   const packagePath = join(io.root, "package.json");
   const lockPath = join(io.root, "package-lock.json");
