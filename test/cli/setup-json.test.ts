@@ -394,6 +394,19 @@ describe("rerail setup, the command", { timeout: SETUP_TIMEOUT_MS }, () => {
     expect(installed.said.join("\n")).toContain("Find rule packs for acme api?");
   });
 
+  it("installs the GPU kernels package again on `rerail setup` run from the active version, and not on an answer run", async () => {
+    const { setup, context, io } = await commandFixture();
+    await context.updater.activateRoot(context.packageRoot);
+    const gpuKernels = vi.fn(async () => "GPU kernels: installed for this machine's GPU");
+    const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+    expect(await runSetupCommand([], { ...context, gpuKernels }, io)).toBe(0);
+    expect(gpuKernels).toHaveBeenCalledExactlyOnceWith(context.home, REPOSITORY_CORE_VERSION);
+    expect(stderr).toHaveBeenCalledWith("GPU kernels: installed for this machine's GPU\n");
+    // An answer, one run per question, leaves it to the run that asked.
+    expect(await runSetupCommand(["--json", "--repo", setup.repo], { ...context, gpuKernels }, io)).toBe(0);
+    expect(gpuKernels).toHaveBeenCalledOnce();
+  });
+
   it("names the repo Rerail is on in already when it installs where no repo is, instead of saying nothing is on", async () => {
     const { setup, context, said, io } = await commandFixture();
     vi.spyOn(context.updater, "install").mockResolvedValue(undefined as never);

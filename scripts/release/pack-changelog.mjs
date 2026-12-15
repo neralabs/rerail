@@ -13,13 +13,14 @@ const START = { steer: "in Steer", log: "in Log", block: "in Block", off: "off" 
 
 /**
  * A pack's rules as its release notes compare them, from its pack.json (`pack`) and `documentOf(entry)`, the rule
- * document an entry of pack.json's `rules` names (undefined where it has none): `{ id, start, description }`, `start`
- * `off` for a rule the pack starts off (`on: false`), else the mode it starts in: pack.json's `mode`, or its document's.
+ * document an entry of pack.json's `rules` names (undefined where it has none): `{ id, start, title, description }`,
+ * `start` `off` for a rule the pack starts off (`on: false`), else the mode it starts in: pack.json's `mode`, or its
+ * document's; `title` pack.json's, `description` the document's.
  */
 export function packRules(pack, documentOf) {
   return (pack.rules ?? []).map((rule) => {
     const document = documentOf(rule);
-    return { id: rule.id, start: rule.on === false ? "off" : (rule.mode ?? document?.mode), description: document?.description };
+    return { id: rule.id, start: rule.on === false ? "off" : (rule.mode ?? document?.mode), title: rule.title, description: document?.description };
   });
 }
 
@@ -81,10 +82,14 @@ function ruleCount(total, on) {
   return `${rules(total)}, ${all}${on === 0 ? "off" : "on"} by default.`;
 }
 
-/** A new rule's entry: its id, how it starts and what it wants. Throws without a description, which pack validation requires. */
+/**
+ * A new rule's entry: its id, how it starts and what it wants, in its description, or its title for a conversation rule,
+ * which has no description (docs/pack-format.md, "Conversation rules"). Throws without either, which pack validation requires.
+ */
 function addedEntry(rule) {
-  if (rule.description === undefined) throw new Error(`${rule.id}'s document gives it no description`);
-  return { type: "Added", entry: `- ${code(rule.id)} (starts ${START[rule.start]}): ${rule.description}` };
+  const wants = rule.description ?? (rule.title === undefined ? undefined : `${rule.title}.`);
+  if (wants === undefined) throw new Error(`${rule.id} has no description in its document and no title in pack.json`);
+  return { type: "Added", entry: `- ${code(rule.id)} (starts ${START[rule.start]}): ${wants}` };
 }
 
 /**

@@ -125,6 +125,8 @@ export const LEFT_OUT = {
       + " the separate session-record replacement; only their two callers may load it",
     "src/engine/native/file-lock.ts": "moves the folder that holds a lock into place once replaceFile has written and synced"
       + " the owner file in it: a folder, which no helper of the owner places",
+    "src/setup/gpu-kernels.ts": "moves the GPU kernels package's staging prefix into place once its signature is"
+      + " checked: a folder npm wrote, which no helper of the owner places",
     "src/setup/updater.ts": "moves an installed version's folder and the current link into place: npm wrote that"
       + " version's files and nothing syncs them, so a crash just after the move can leave one empty; no helper of the"
       + " owner places a folder",

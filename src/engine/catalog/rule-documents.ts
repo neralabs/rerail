@@ -31,15 +31,22 @@ class RefusedRuleFileError extends Error {
   override readonly name = "RefusedRuleFileError";
 }
 
-/** Why the file `info` (its lstat or fstat) describes is refused unread; undefined for a regular file of at most 1 MiB. */
-export function ruleFileProblem(info: Stats): string | undefined {
-  if (info.isSymbolicLink()) return "is a symbolic link";
-  if (!info.isFile()) return "is not a regular file";
-  return info.size > MAX_RULE_FILE_BYTES ? "is larger than 1 MiB" : undefined;
+/** Human-readable label for a byte limit (`1 MiB`, `16 KiB`, or `<n> bytes`). */
+function byteLimitLabel(maxBytes: number): string {
+  if (maxBytes % (1024 * 1024) === 0) return `${maxBytes / (1024 * 1024)} MiB`;
+  if (maxBytes % 1024 === 0) return `${maxBytes / 1024} KiB`;
+  return `${maxBytes} bytes`;
 }
 
-function refuseUnreadable(path: string, info: Stats): void {
-  const problem = ruleFileProblem(info);
+/** Why the file `info` (its lstat or fstat) describes is refused unread; undefined for a regular file of at most `maxBytes`. */
+export function ruleFileProblem(info: Stats, maxBytes: number = MAX_RULE_FILE_BYTES): string | undefined {
+  if (info.isSymbolicLink()) return "is a symbolic link";
+  if (!info.isFile()) return "is not a regular file";
+  return info.size > maxBytes ? `is larger than ${byteLimitLabel(maxBytes)}` : undefined;
+}
+
+function refuseUnreadable(path: string, info: Stats, maxBytes: number): void {
+  const problem = ruleFileProblem(info, maxBytes);
   if (problem !== undefined) throw new RefusedRuleFileError(`${path} ${problem}`);
 }
 
@@ -47,22 +54,24 @@ function refuseUnreadable(path: string, info: Stats): void {
 let scratch: Buffer | undefined;
 
 /**
- * The text of the file of rules at `path` (a rule document, a pack's `pack.json` or `package.json`): only a regular file
- * of at most 1 MiB, never through a symbolic link at its name. Its lstat is checked before it is opened, so a pipe or
- * device is never opened; the open follows no link (`openNoFollowSync`) and, where the system has the flag, waits for no
- * pipe's writer; the opened file is checked again, and at most 1 MiB of it is read, so what is read is such a file
- * whatever was put under the name in between. Throws {@link RefusedRuleFileError} for any other file.
+ * The text of the file of rules at `path` (a rule document, a pack's `pack.json` or `package.json`, or a repository
+ * manifest): only a regular file of at most `maxBytes` (default 1 MiB), never through a symbolic link at its name. Its
+ * lstat is checked before it is opened, so a pipe or device is never opened; the open follows no link
+ * (`openNoFollowSync`) and, where the system has the flag, waits for no pipe's writer; the opened file is checked again,
+ * and at most `maxBytes` of it is read, so what is read is such a file whatever was put under the name in between.
+ * Throws {@link RefusedRuleFileError} for any other file.
  */
-export function readRuleFileText(path: string): string {
-  refuseUnreadable(path, lstatSync(path));
+export function readRuleFileText(path: string, maxBytes: number = MAX_RULE_FILE_BYTES): string {
+  refuseUnreadable(path, lstatSync(path), maxBytes);
   const descriptor = openNoFollowSync(path, constants.O_RDONLY | constants.O_NONBLOCK);
   try {
-    refuseUnreadable(path, fstatSync(descriptor));
-    const buffer = (scratch ??= Buffer.allocUnsafe(MAX_RULE_FILE_BYTES + 1));
+    refuseUnreadable(path, fstatSync(descriptor), maxBytes);
+    const limit = maxBytes + 1;
+    const buffer = limit <= MAX_RULE_FILE_BYTES + 1 ? (scratch ??= Buffer.allocUnsafe(MAX_RULE_FILE_BYTES + 1)) : Buffer.allocUnsafe(limit);
     let length = 0;
-    for (let read = readSync(descriptor, buffer, 0, buffer.length, null); read > 0; read = readSync(descriptor, buffer, length, buffer.length - length, null)) {
+    for (let read = readSync(descriptor, buffer, 0, limit, null); read > 0; read = readSync(descriptor, buffer, length, limit - length, null)) {
       length += read;
-      if (length === buffer.length) throw new RefusedRuleFileError(`${path} is larger than 1 MiB`);
+      if (length === limit) throw new RefusedRuleFileError(`${path} is larger than ${byteLimitLabel(maxBytes)}`);
     }
     return buffer.toString("utf8", 0, length);
   } finally {

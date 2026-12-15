@@ -20,6 +20,7 @@ import {
   filePlacementInputs,
   forgetGoneConfigs,
   gitEntryFacts,
+  isBareCommonDirectory,
   linkedWorktreeFromFiles,
   lookupEnvironment,
   placementInputs,
@@ -535,6 +536,8 @@ export interface WorktreeRegistry {
   readonly commonDirectory: string;
   /** The main checkout and each linked worktree `git worktree add` made, as Git reports them. */
   readonly worktrees: readonly string[];
+  /** Whether the common repository is bare (`git clone --bare`), from Git's first worktree-list stanza. */
+  readonly bare: boolean;
 }
 
 /**
@@ -875,21 +878,28 @@ function listed(
       if (!isAbsolute(gitdir)) return undefined;
       worktrees.push(basename(gitdir) === ".git" ? dirname(gitdir) : gitdir);
     }
-    return { commonDirectory, worktrees, contents };
+    return { commonDirectory, worktrees, bare: isBareCommonDirectory(commonDirectory), contents };
   }
   if (status !== 0) return undefined;
   const worktrees: string[] = [];
+  let bare = false;
+  let inFirstStanza = true;
   const prefix = Buffer.from("worktree ");
+  const bareMarker = Buffer.from("bare");
   for (let start = 0; start < stdout.length;) {
     const end = stdout.indexOf(0, start);
     if (end < 0) return undefined;
-    if (stdout.subarray(start, start + prefix.length).equals(prefix)) {
+    if (end === start) {
+      inFirstStanza = false;
+    } else if (inFirstStanza && stdout.subarray(start, end).equals(bareMarker)) {
+      bare = true;
+    } else if (stdout.subarray(start, start + prefix.length).equals(prefix)) {
       const path = stdout.subarray(start + prefix.length, end);
       if (isUtf8(path)) worktrees.push(path.toString("utf8"));
     }
     start = end + 1;
   }
-  return { commonDirectory, worktrees, contents };
+  return { commonDirectory, worktrees, bare, contents };
 }
 
 /**

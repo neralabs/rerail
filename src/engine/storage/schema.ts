@@ -361,6 +361,23 @@ export const checkoutRuleFiles = sqliteTable(
   table => [primaryKey({ columns: [table.checkoutPath, table.fileName] })],
 );
 
+/**
+ * Optional repository version manifest (`.rerail/rerail.json`'s `"core"` semver range) recorded per checkout alongside
+ * `checkout_rule_files` (`recorded-rules.ts`), so linked worktrees on older branches receive the main checkout's
+ * version requirement and clear upgrade message instead of raw schema refusals on recorded rules. Purely additive
+ * (`CREATE TABLE IF NOT EXISTS`, `PRAGMA user_version` unchanged), cascading with its checkout.
+ */
+export const checkoutManifests = sqliteTable(
+  "checkout_manifests",
+  {
+    checkoutPath: text("checkout_path")
+      .primaryKey()
+      .references(() => checkouts.checkoutPath, { onDelete: "cascade", onUpdate: "cascade" }),
+    coreRange: text("core_range").notNull(),
+    recordedAt: integer("recorded_at").notNull(),
+  },
+);
+
 /** What a person approved, while rule approval existed: one rule's content, or one pack's content at one version. */
 export const RULE_APPROVAL_SUBJECTS = ["rule", "pack"] as const;
 
@@ -395,8 +412,10 @@ export const sessions = sqliteTable(
     sessionId: text("session_id").primaryKey(),
     host: text("host").$type<RerailHost>().notNull(),
     cwd: text("cwd").notNull(),
-    /** Canonical checkout root (`checkoutRealpath`) resolved when the session opened; null only for unmigrated/older rows. */
+    /** Canonical checkout root (`checkoutRealpath`) resolved when the session opened; null when no recorded checkout matched yet or for older rows. */
     checkoutPath: text("checkout_path"),
+    /** Canonical `physicalPath(cwd)` captured when the session opened, so the `checkout_path IS NULL` fallback preserves Windows case and macOS symlinks. */
+    canonicalCwd: text("canonical_cwd"),
     repositoryId: text("repository_id"),
     startedAt: integer("started_at").notNull(),
     endedAt: integer("ended_at"),
@@ -885,22 +904,25 @@ function pathWithinCheckout(column: SQL | SQLiteColumn, root: string): SQL {
 
 /**
  * Whether a session belongs to the checkout at canonical `checkoutPath`:
- * 1. Its canonical `checkout_path` equals `checkoutPath`, OR
- * 2. It is a legacy/older-build row with `checkout_path IS NULL` whose `cwd` falls inside `checkoutPath` and not inside
- *    a deeper recorded checkout nested under `checkoutPath`, OR
+ * 1. Its canonical `checkout_path` equals `checkoutPath` (the only match for sessions recorded under a checkout root,
+ *    so a pruned nested worktree's historical sessions never leak into an enclosing checkout), OR
+ * 2. Its `checkout_path` is `NULL` (opened before any recorded checkout matched it, or a legacy row) and its canonical
+ *    fallback path (`coalesce(canonical_cwd, cwd)`) falls inside `checkoutPath` and not inside a deeper recorded
+ *    checkout nested under `checkoutPath`, OR
  * 3. It ran an ongoing audit whose canonical `workspace_root` equals `checkoutPath`, OR
  * 4. It claimed (via `audit_claimants`) a repository-owned ongoing audit whose canonical `workspace_root` equals
  *    `checkoutPath` (keeping session counts, `sessions_list`, and `sessionsWithViolations` consistent).
  */
 export function sessionInCheckout(checkoutPath: string): SQL {
+  const fallbackPath = sql`coalesce(${sessions.canonicalCwd}, ${sessions.cwd})`;
   return sql`(${sessions.checkoutPath} = ${checkoutPath}
-    OR (${sessions.checkoutPath} IS NULL AND ${pathWithinCheckout(sessions.cwd, checkoutPath)} AND NOT EXISTS (
+    OR (${sessions.checkoutPath} IS NULL AND ${pathWithinCheckout(fallbackPath, checkoutPath)} AND NOT EXISTS (
       SELECT 1 FROM ${checkouts} nested
       WHERE nested.checkout_path <> ${checkoutPath}
         AND length(nested.checkout_path) > ${checkoutPath.length}
         AND ${pathWithinCheckout(sql`nested.checkout_path`, checkoutPath)}
-        AND (${sessions.cwd} = nested.checkout_path
-          OR substr(${sessions.cwd}, 1, length(nested.checkout_path) + 1) IN (nested.checkout_path || '/', nested.checkout_path || '\\'))
+        AND (${fallbackPath} = nested.checkout_path
+          OR substr(${fallbackPath}, 1, length(nested.checkout_path) + 1) IN (nested.checkout_path || '/', nested.checkout_path || '\\'))
     ))
     OR EXISTS (
       SELECT 1 FROM ${audits}
