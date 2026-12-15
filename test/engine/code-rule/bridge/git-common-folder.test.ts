@@ -2,17 +2,40 @@
  * The bridge's common Git folder lookup against Git itself: each layout is made with Git, and the lookup must name the
  * folder `git rev-parse --git-common-dir` names there, or none where Git finds no repository. A folder nested in the
  * checkout is left out of its walk exactly when Git takes it for a linked worktree of the repository Git names there
- * (`linkedWorktreeOf`), whichever way its `.git` names its Git folder.
+ * (`linkedWorktreeOf`), whichever way its `.git` names its Git folder, and a nested repository costs the walk one read.
  */
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import type * as FileSystem from "node:fs/promises";
 import { mkdtemp, readdir, realpath } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, beforeAll, expect, it } from "vitest";
+import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { gitCommonFolder, linkedWorktreeOf } from "../../../../src/engine/code-rule/code-rule-bridge.js";
 import { linkFolder } from "../../../support/platform/links.js";
 import { removeFolder } from "../../../support/platform/remove-folder.js";
 import { ProgramFailed, runProgram } from "../../../support/processes/run-program.js";
+
+/** Each read of a file's path made while `recording`, as the call's name and the path. */
+const reads = vi.hoisted(() => ({ recording: false, made: [] as string[] }));
+
+// The reads Git's folder rules make, each recorded and passed on unchanged.
+vi.mock("node:fs/promises", async importOriginal => {
+  const actual = await importOriginal<typeof FileSystem>();
+  const recorded = <Args extends unknown[], Result>(name: string, read: (...args: Args) => Result) => (...args: Args): Result => {
+    if (reads.recording) reads.made.push(`${name} ${typeof args[0] === "string" ? args[0] : "?"}`);
+    return read(...args);
+  };
+  return {
+    ...actual,
+    access: recorded("access", actual.access),
+    lstat: recorded("lstat", actual.lstat),
+    open: recorded("open", actual.open),
+    readFile: recorded("readFile", actual.readFile),
+    readlink: recorded("readlink", actual.readlink),
+    realpath: recorded("realpath", actual.realpath),
+    stat: recorded("stat", actual.stat),
+  };
+});
 
 let root = "";
 
@@ -171,4 +194,18 @@ it.each(nestedLayouts)("leaves %s out of the main checkout's walk exactly when G
   const own = await gitsAnswer(join(root, "outer"));
   const leftOut = await linkedWorktreeOf(nested, await readdir(nested, { withFileTypes: true }), async () => own);
   expect(leftOut).toBe(gits?.linked === true && gits.common === own);
+});
+
+it("walks a repository nested in the checkout after one read, of its Git folder's commondir", async () => {
+  const nested = join(root, "outer", "nested-repository");
+  mkdirSync(nested);
+  git(nested, "init", "--quiet");
+  const entries = await readdir(nested, { withFileTypes: true });
+  const own = await gitsAnswer(join(root, "outer"));
+  reads.made.length = 0;
+  reads.recording = true;
+  const leftOut = await linkedWorktreeOf(nested, entries, async () => own).finally(() => {
+    reads.recording = false;
+  });
+  expect({ leftOut, reads: reads.made }).toEqual({ leftOut: false, reads: [`readFile ${join(nested, ".git", "commondir")}`] });
 });

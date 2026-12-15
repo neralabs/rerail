@@ -39,7 +39,7 @@ import {
 } from "../git.js";
 import { readGitCrlfPaths } from "../git-crlf-reader.js";
 import { readGitHead } from "../git-head-reader.js";
-import { checkoutGitFolders, listedKind } from "../git-guard/git-folder.js";
+import { checkoutGitFolders, linkedWorktreeCommon, listedKind } from "../git-guard/git-folder.js";
 import type { RewoundPaths } from "./rerail-steer.js";
 import { compareDeterministicStrings } from "../stable-json.js";
 import { removeScratch, renameWithRetry } from "../file-replace.js";
@@ -2054,14 +2054,14 @@ async function wholeListing(walk: SourceWalk, folder: string, listing: AsyncIter
 /**
  * Whether the folder at `absolute`, listed as `entries`, is the top folder of a linked worktree of the repository whose
  * common Git folder `common` gives: its `.git` names a Git folder whose `commondir` names that common Git folder, as Git
- * reads them ({@link checkoutGitFolders}). A submodule's Git folder has no `commondir`, and another repository's
- * worktree names another common Git folder: each is walked as before.
+ * reads them ({@link linkedWorktreeCommon}). A repository's own Git folder and a submodule's have no `commondir`, which
+ * one read settles, and another repository's worktree names another common Git folder: each is walked as before.
  */
 export async function linkedWorktreeOf(absolute: string, entries: readonly Dirent[], common: () => Promise<string | undefined>): Promise<boolean> {
   const listed = entries.find(entry => entry.name === ".git");
   if (listed === undefined) return false;
-  const found = await checkoutGitFolders(absolute, listedKind(listed));
-  return typeof found === "object" && found.linked && found.common === await common();
+  const linked = await linkedWorktreeCommon(absolute, listedKind(listed));
+  return linked !== undefined && linked === await common();
 }
 
 /** `read`, run at the first call and kept for the calls after. */

@@ -128,7 +128,14 @@ export interface HeldRepository {
  */
 export function* repositoryCommon(gitFolder: string): GitSteps<HeldRepository | undefined, RepositoryRead> {
   if (!takesHead(yield* ask("head", join(gitFolder, "HEAD")))) return undefined;
-  const named = yield* ask("text", commondirAt(gitFolder));
+  return yield* commonNamed(gitFolder, yield* ask("text", commondirAt(gitFolder)));
+}
+
+/**
+ * {@link repositoryCommon} of `gitFolder` past its `HEAD`, its `commondir` holding `named`: null where it has none, so
+ * `gitFolder` is its own common Git folder; undefined where it could not be read.
+ */
+function* commonNamed(gitFolder: string, named: GitReads["text"]): GitSteps<HeldRepository | undefined, RepositoryRead> {
   if (named === undefined) return undefined;
   const common = named === null ? gitFolder : yield* ask("real", namedPath(gitFolder, commondirNames(named)));
   return common !== undefined && (yield* holdsObjects(common)) ? { common, linked: named !== null } : undefined;
@@ -146,22 +153,48 @@ function* holdsObjects(common: string): GitSteps<boolean, RepositoryRead> {
  */
 export type CheckoutGit = HeldRepository | "absent" | "gone" | "unknown";
 
+/** The Git folder a checkout's `.git` names, or what {@link CheckoutGit} says of a `.git` that names none. */
+type NamedGitFolder = { readonly gitFolder: string } | Exclude<CheckoutGit, HeldRepository>;
+
 /** {@link CheckoutGit} for the checkout at `folder`, its `.git` of the kind `known` where a listing already gave it. */
 function* checkoutGit(folder: string, known?: EntryKind): GitSteps<CheckoutGit> {
+  const named = yield* checkoutGitFolder(folder, known);
+  return typeof named === "object" ? yield* checkoutCommon(named.gitFolder) : named;
+}
+
+/**
+ * The Git folder the `.git` of the checkout at `folder` names, its kind `known` where a listing already gave it: a
+ * `.git` folder, or a link to one, as written; a `.git` file's by its real path.
+ */
+function* checkoutGitFolder(folder: string, known?: EntryKind): GitSteps<NamedGitFolder> {
   const dotGit = join(folder, ".git");
   const kind = known ?? (yield* ask("kind", dotGit));
-  if (kind === "folder") return yield* checkoutCommon(dotGit);
-  if (kind === "file") return yield* gitfileCommon(folder, yield* ask("text", dotGit));
+  if (kind === "folder") return { gitFolder: dotGit };
+  if (kind === "file") return yield* gitfileFolder(folder, yield* ask("text", dotGit));
   return kind === "absent" ? "absent" : "unknown";
 }
 
-/** {@link CheckoutGit} for the checkout at `folder` whose `.git` file holds `text`. */
-function* gitfileCommon(folder: string, text: GitReads["text"]): GitSteps<CheckoutGit> {
+/** {@link checkoutGitFolder} for the checkout at `folder` whose `.git` file holds `text`. */
+function* gitfileFolder(folder: string, text: GitReads["text"]): GitSteps<NamedGitFolder> {
   const named = gitfileNames(text);
   if (named === undefined) return "unknown";
   const gitFolder = yield* ask("real", namedPath(folder, named));
-  if (gitFolder !== undefined) return yield* checkoutCommon(gitFolder);
+  if (gitFolder !== undefined) return { gitFolder };
   return (yield* ask("kind", namedPath(folder, named))) === "absent" ? "gone" : "unknown";
+}
+
+/**
+ * The common Git folder of the checkout at `folder`, by its real path, where Git takes the checkout for a linked
+ * worktree: its Git folder has a `commondir` and holds a repository ({@link repositoryCommon}); undefined for any other.
+ * The `commondir` is read first, since a Git folder without one is its own common Git folder: one read settles a
+ * repository nested in a walk.
+ */
+function* linkedCommon(folder: string, known?: EntryKind): GitSteps<string | undefined> {
+  const named = yield* checkoutGitFolder(folder, known);
+  if (typeof named !== "object") return undefined;
+  const commondir = yield* ask("text", commondirAt(named.gitFolder));
+  if (typeof commondir !== "string" || !takesHead(yield* ask("head", join(named.gitFolder, "HEAD")))) return undefined;
+  return (yield* commonNamed(named.gitFolder, commondir))?.common;
 }
 
 /** {@link repositoryCommon} of a checkout's Git folder, its common Git folder by its real path. */
@@ -180,6 +213,11 @@ export function listedKind(entry: Dirent | undefined): EntryKind {
 /** {@link checkoutGit} of the checkout at `folder`, read off the caller's thread. */
 export async function checkoutGitFolders(folder: string, known?: EntryKind): Promise<CheckoutGit> {
   return await runAsync(checkoutGit(folder, known));
+}
+
+/** {@link linkedCommon} of the checkout at `folder`, read off the caller's thread. */
+export async function linkedWorktreeCommon(folder: string, known?: EntryKind): Promise<string | undefined> {
+  return await runAsync(linkedCommon(folder, known));
 }
 
 /** What a failed read's error says of its path: nothing there, or no answer. */
