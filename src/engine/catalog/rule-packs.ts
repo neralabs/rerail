@@ -46,6 +46,7 @@ import type { RuleKind } from "../storage/schema.js";
 import type { RrDescription } from "../rr/rr-runner.js";
 import { isBeingRead } from "../rr/rr-rule-reads.js";
 import { RULE_MODES, type RuleMode } from "./rule-mode.js";
+import type { RuleFileReads } from "./watch/rule-file-reads.js";
 
 export type { RulePackMatch, RulePackSignal } from "./rule-pack-matcher.js";
 
@@ -642,12 +643,13 @@ const PACK_ENTRIES: readonly string[] = ["pack.json", "package.json", "rules"];
  * The first entry of the pack folder `directory` the pack is read from (`pack.json`, `package.json`, `rules/` and all
  * below it, the `.rerail` library files its rules include among them) that it must not be: a symbolic link, or what is
  * neither a folder nor a regular file ({@link unreadableEntryAt}). With none, every file the pack reads is a file in
- * its folder. Throws {@link TooManyRuleEntriesError} for a folder past the entries a read lists.
+ * its folder. Throws {@link TooManyRuleEntriesError} for a folder past the entries a read lists. Read through `reads`
+ * (the disk unless a freshness check passes its own).
  */
-export function unreadablePackEntry(directory: string): UnreadableEntry | undefined {
+export function unreadablePackEntry(directory: string, reads?: RuleFileReads): UnreadableEntry | undefined {
   const budget = entryBudget();
   for (const inside of PACK_ENTRIES) {
-    const found = unreadableEntryAt(directory, inside, budget);
+    const found = unreadableEntryAt(directory, inside, budget, reads);
     if (found !== undefined) return found;
   }
   return undefined;

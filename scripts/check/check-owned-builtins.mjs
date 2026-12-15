@@ -38,12 +38,15 @@
 //                   level of the folder, each try at a folder removing its contents with a full set again: a file
 //                   Windows held one folder down kept a removal trying for minutes rather than 5.5 s.
 //   rule-file-stamps  lstatSync, statSync, readdirSync, opendirSync, existsSync, accessSync and readlinkSync of node:fs,
-//                   in the modules whose stamps decide whether a kept catalog is served (RULE_FILE_STAMPERS). The
+//                   in every module of the catalog's code that the modules deciding whether a kept catalog is served
+//                   (KEPT_CATALOG_BUILDERS) reach by value imports, but those READ_ONLY_FOR_A_BUILD names with why. The
 //                   daemon gives the installed and session catalogs back unstamped while its file watch reports no
-//                   change to what src/engine/catalog/watch/rule-file-reads.ts read for them, so a stamp read past it
-//                   is skipped too and goes stale with no sign: the repository manifest's stamp did, until its edit
-//                   reached a check only once another watched file changed. A read that must go to the disk (a
-//                   miss, a command) takes diskRuleFileReads() from the same module.
+//                   change to what src/engine/catalog/watch/rule-file-reads.ts read for them, so a read past it is
+//                   skipped too and goes stale with no sign: the repository manifest's stamp did, until its edit
+//                   reached a check only once another watched file changed, and so did packs-file.ts's look at the
+//                   folders `.rerail/packs.json` lists, until a listed folder made later was loaded only once another
+//                   watched file changed. A read that must go to the disk (a miss, a command) takes
+//                   diskRuleFileReads() from the same module.
 //   held-files      A `JSON.parse` of a file's text in the code a hook runs (src/hosts/, src/harness/), the text read
 //                   by node:fs's readFile or readFileSync, a FileHandle's readFile or readLedgerFile, and followed
 //                   through variables, `??`, `||`, `+`, templates, trims and slices, and the parameters of the file's
@@ -98,18 +101,55 @@ const inSrc = path => path.startsWith("src/");
 const inHookCode = path => path.startsWith("src/hosts/") || path.startsWith("src/harness/");
 
 /**
- * The modules whose stamps decide whether the daemon serves a kept catalog: the installed packs, a checkout's own rules,
- * the packs its `.rerail/packs.json` lists, its `.rerail/rerail.json`, and the `.rerail` files' digests an edit's check
- * compares. A new module that stamps for one of them is added here.
+ * The modules that decide whether the daemon serves a kept catalog: the installed packs (`loadRuleCatalog`), a
+ * checkout's session catalog (`sessionRuleCatalog`: the packs its `.rerail/packs.json` lists, its own rules, its
+ * `.rerail/rerail.json`), and the `.rerail` files' digests an edit's check compares (`unchangedRules`).
  */
-export const RULE_FILE_STAMPERS = [
+export const KEPT_CATALOG_BUILDERS = [
   "src/engine/catalog/rule-catalog.ts",
-  "src/engine/catalog/worktree-pack.ts",
   "src/engine/catalog/packs-file/checkout-packs.ts",
-  "src/engine/catalog/repository-rules/repository-manifest.ts",
+  "src/engine/catalog/worktree-pack.ts",
   "src/engine/rr/rr-rule-files.ts",
-  "src/engine/rr/rr-rule-reads.ts",
 ];
+
+/** The catalog's own code: the reach from {@link KEPT_CATALOG_BUILDERS} follows imports only into modules under these. */
+const CATALOG_CODE = ["src/engine/catalog/", "src/engine/rr/rr-rule-"];
+
+/**
+ * The modules a builder reaches that read the disk only where no kept catalog is checked, each with why: rule-file-stamps
+ * leaves them out. Each of them is a whole file, so a stamp read added to one passes the check; each function of theirs
+ * that a freshness check calls takes the check's reads instead.
+ */
+export const READ_ONLY_FOR_A_BUILD = {
+  "src/engine/catalog/checkout-control.ts": "resolves a path's physical folder, which the owner itself asks to place its watches",
+  "src/engine/catalog/rule-documents.ts": "reads a rule document's text and lists a folder of documents for a build, which runs once a stamp"
+    + " moved; unreadableEntryAt and listRulesFolderThrough, which a freshness check calls, take its reads",
+  "src/engine/catalog/rule-packs.ts": "checks a pack's documents while it reads the pack for a build, which runs once a stamp moved;"
+    + " unreadablePackEntry, which a freshness check calls, takes its reads",
+  "src/engine/catalog/rule-pack-matcher.ts": "lists a repository's folders and manifests to suggest packs, which no catalog reads",
+};
+
+/** The value imports of the module `source`, each relative one by its TypeScript source path. */
+function valueImports(source) {
+  return source.statements
+    .filter(node => (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) && node.moduleSpecifier !== undefined && loadsValues(node))
+    .map(node => specifierModule(node.moduleSpecifier.text, source.fileName));
+}
+
+/** Each module of `files` that `roots` reach by value imports through modules whose paths start with one of `within`. */
+export function reachedModules(files, roots, within) {
+  const texts = new Map(files.map(file => [file.path, file.text]));
+  const reached = new Set();
+  const next = roots.filter(path => texts.has(path));
+  while (next.length > 0) {
+    const path = next.pop();
+    if (reached.has(path)) continue;
+    reached.add(path);
+    const imported = valueImports(parseSource(path, texts.get(path)));
+    next.push(...imported.filter(module => texts.has(module) && within.some(prefix => module.startsWith(prefix))));
+  }
+  return reached;
+}
 
 /** The module of src/ that reads and writes session record files, by its repository path. */
 const LEDGER_PATHS = "src/engine/storage/ledger-paths.ts";
@@ -237,7 +277,8 @@ export const RULES = [
     owner: "src/engine/catalog/watch/rule-file-reads.ts",
     modules: FS,
     names: ["lstatSync", "statSync", "readdirSync", "opendirSync", "existsSync", "accessSync", "readlinkSync"],
-    covers: path => RULE_FILE_STAMPERS.includes(path),
+    reach: { from: KEPT_CATALOG_BUILDERS, within: CATALOG_CODE },
+    covers: (path, reached) => reached.has(path) && !Object.hasOwn(READ_ONLY_FOR_A_BUILD, path),
     message: "reads a file's or folder's stamp from the disk where a kept catalog is checked by its stamps, so the daemon, which skips its stamps while its watch reports nothing, would serve it stale; read it through src/engine/catalog/watch/rule-file-reads.ts: ruleFileReads() for a stamp, which the watch keeps, or diskRuleFileReads() for a read that must go to the disk",
   },
   {
@@ -797,9 +838,11 @@ class Walk {
  */
 export function ownedBuiltinProblems(files, rules = RULES) {
   const problems = [];
+  // A rule with `reach` covers modules by what reaches them: its `covers` is given the modules its roots reach.
+  const reached = new Map(rules.map(rule => [rule.id, rule.reach === undefined ? undefined : reachedModules(files, rule.reach.from, rule.reach.within)]));
   for (const { path, text } of files) {
     if (!CODE.test(path)) continue;
-    const applying = rules.filter(rule => rule.owner !== path && rule.covers(path));
+    const applying = rules.filter(rule => rule.owner !== path && rule.covers(path, reached.get(rule.id)));
     if (applying.length === 0) continue;
     const walk = new Walk(parseSource(path, text), applying);
     walk.bind();

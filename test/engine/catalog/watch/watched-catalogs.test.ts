@@ -1,7 +1,8 @@
 /**
  * The daemon's catalogs through its file-system watch (`engineWorktreeWalks`, which keeps the rule file reads): a warm
  * catalog reads no file, on the engine's watch told each platform, and after another writer's edit, once the watch
- * reports it, each catalog is what a read with nothing kept gives. The writes are made in this process: the engine's
+ * reports it, each catalog, and an edit's check of the `.rerail` rules, is what a read with nothing kept gives. The
+ * writes are made in this process: the engine's
  * watch is the system's, which tells no writer from another, and no hook reports them.
  */
 import { appendFileSync, cpSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
@@ -80,7 +81,13 @@ function writePacksFile(root: string, packs: unknown): void {
   writeFileSync(join(root, ".rerail", "packs.json"), JSON.stringify({ schema: "rerail.packs/1", packs }));
 }
 
-/** The installed sample pack (linked from a folder of its own, as `rerail packs add <folder>` links it) and a checkout whose `.rerail/packs.json` lists `design/.rerail`. */
+/** What the scene's `.rerail/packs.json` lists: `design/.rerail`, and `later/.rerail`, which the scene does not make. */
+const LISTED = [{ path: "design/.rerail", folders: ["design"] }, { path: "later/.rerail" }];
+
+/**
+ * The installed sample pack (linked from a folder of its own, as `rerail packs add <folder>` links it) and a checkout
+ * with a rule in its `.rerail/rules/`, whose `.rerail/packs.json` lists `design/.rerail` and `later/.rerail`.
+ */
 function scene(): { readonly pack: string; readonly checkout: string } {
   const pack = join(folder("rerail-watched-pack-"), "rr-sample");
   cpSync(SAMPLE, pack, { recursive: true });
@@ -89,15 +96,21 @@ function scene(): { readonly pack: string; readonly checkout: string } {
   execFileSync("git", ["init", "--quiet"], { cwd: checkout });
   writeRule(join(checkout, "design", ".rerail", "rules"), "design-rule", "DESIGN");
   writeRule(join(checkout, "extra", ".rerail", "rules"), "extra-rule", "EXTRA");
-  mkdirSync(join(checkout, ".rerail"));
-  writePacksFile(checkout, [{ path: "design/.rerail", folders: ["design"] }]);
+  writeRule(join(checkout, ".rerail", "rules"), "checkout-rule", "CHECKOUT");
+  writePacksFile(checkout, LISTED);
   return { pack, checkout };
 }
 
-/** The daemon's watch, keeping the rule file reads until the test ends. */
-function watching(): void {
+/** The daemon's watch, keeping the rule file reads until the test ends or the returned call lets go of it. */
+function watching(): () => void {
   const walks = engineWorktreeWalks();
-  cleanups.push(() => walks.close());
+  let open = true;
+  const close = (): void => {
+    if (open) walks.close();
+    open = false;
+  };
+  cleanups.push(close);
+  return close;
 }
 
 /** The engine's watch, keeping the rule file reads as the daemon does on `platform`, until the test ends. */
@@ -112,6 +125,10 @@ const pathsIn = (calls: ReadonlyArray<readonly [string, unknown]>): string[] =>
   [...new Set(calls.flatMap(([, at]) => (typeof at === "string" ? [at] : [])))].sort();
 
 const session = (checkout: string): RuleCatalog => sessionRuleCatalog(loadRuleCatalog(), checkout, []);
+
+/** The `.rerail` rules of `catalog`, each with its files, as an edit's check asks of them (`unchangedRules`). */
+const rerailRules = (catalog: RuleCatalog): Array<{ id: string; files: ReturnType<typeof rerailRuleFiles> }> =>
+  [...catalog.documents.values()].flatMap(document => (document.kind === "rerail" ? [{ id: document.rule.id, files: rerailRuleFiles(document.rule) }] : []));
 
 /**
  * A hook's catalog of the recorded checkout at `checkout`, built as the daemon's checkout catalogs build it
@@ -150,8 +167,10 @@ const edits: ReadonlyArray<readonly [string, (scene: { readonly pack: string; re
     cpSync(kept, join(pack, LIBRARY), { recursive: true });
     appendFileSync(join(pack, LIBRARY, "sample-calls.rerail"), "\n// made again\n");
   }],
-  ["edits .rerail/packs.json", ({ checkout }) => writePacksFile(checkout, [{ path: "design/.rerail", folders: ["design"] }, { path: "extra/.rerail" }])],
+  ["edits .rerail/packs.json", ({ checkout }) => writePacksFile(checkout, [...LISTED, { path: "extra/.rerail" }])],
   ["adds a rule to a folder .rerail/packs.json lists", ({ checkout }) => writeRule(join(checkout, "design", ".rerail", "rules"), "design-extra", "EXTRA")],
+  ["makes a folder .rerail/packs.json lists", ({ checkout }) => writeRule(join(checkout, "later", ".rerail", "rules"), "later-rule", "LATER")],
+  ["adds a rule to the checkout's .rerail/rules/", ({ checkout }) => writeRule(join(checkout, ".rerail", "rules"), "checkout-extra", "MORE")],
   ["writes .rerail/rerail.json with a range the running core falls outside", ({ checkout }) => writeFileSync(join(checkout, ".rerail", "rerail.json"), JSON.stringify({ core: ">=999.0.0" }))],
 ];
 
@@ -166,7 +185,7 @@ describe.runIf(nativeTreeWatch() !== undefined)("the daemon's catalogs, kept whi
     const coreStamp = ([name, at]: readonly [string, unknown]): boolean => name === "statSync" && typeof at === "string" && core.has(at);
     await vi.waitFor(() => {
       const kept = hook();
-      const rules = [...kept.documents.values()].flatMap(document => (document.kind === "rerail" ? [{ id: document.rule.id, files: rerailRuleFiles(document.rule) }] : []));
+      const rules = rerailRules(kept);
       expect(rules).not.toEqual([]);
       unchangedRules(rules);
       disk.calls.length = 0;
@@ -192,6 +211,20 @@ describe.runIf(nativeTreeWatch() !== undefined)("the daemon's catalogs, kept whi
     // keeps: it comes after the check, so the check meets the session catalog kept before the edit.
     await afterTheWatchHasIt(() => expect(view(session(at.checkout))).not.toEqual(view(before)));
     expect(view(session(at.checkout))).toEqual(view(freshSession(at.checkout)));
+  });
+
+  it("leave out of an edit's check the .rerail rule whose include another writer edited, as a check with nothing kept does", () => {
+    const { pack } = scene();
+    const stopWatching = watching();
+    const rules = rerailRules(loadRuleCatalog());
+    expect(unchangedRules(rules).failures).toEqual([]);
+    appendFileSync(join(pack, LIBRARY, "sample-calls.rerail"), "\n// an edit\n");
+    // Where the watch's take holds every change made before it (Linux), the check keeps each digest it read until the
+    // watch reports a change; elsewhere it reads the disk. Either way it must find what a read of the disk finds.
+    const checked = unchangedRules(rules);
+    stopWatching();
+    expect(checked.failures).not.toEqual([]);
+    expect(checked).toEqual(unchangedRules(rules));
   });
 
   it("are read again for the core made active, with no rule file changed", async () => {

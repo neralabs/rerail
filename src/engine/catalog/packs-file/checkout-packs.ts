@@ -97,15 +97,20 @@ function stampedFolders(
   });
 }
 
-/** The repository packs `.rerail/packs.json` at `checkoutRoot` lists, each with its folder; or why the file was not read. */
+/**
+ * The repository packs `.rerail/packs.json` at `checkoutRoot` lists, each with its folder; or why the file was not read.
+ * Every entry it looks at is read through the rule file reads (`ruleFileReads`), so a kept session catalog is read
+ * again once one changes: a listed folder made later, or a link or pipe that kept it out removed.
+ */
 function listedFolders(checkoutRoot: string): { listed: Array<{ pack: RepositoryPack; directory: string }>; skipped: SkippedRulePack[] } {
   const skipped: SkippedRulePack[] = [];
   const leaveOut = (path: string, reason: string): void => {
     skipped.push({ path, packageName: null, version: null, reason });
   };
+  const reads = ruleFileReads();
   let declared;
   try {
-    declared = readPacksFile(checkoutRoot) ?? [];
+    declared = readPacksFile(checkoutRoot, reads) ?? [];
   } catch (error) {
     // Any failure to read the file, the file system's too, leaves its packs out: a session runs on without them.
     leaveOut(join(checkoutRoot, PACKS_FILE), error instanceof Error ? error.message : String(error));
@@ -114,7 +119,7 @@ function listedFolders(checkoutRoot: string): { listed: Array<{ pack: Repository
   const listed = declared.flatMap(pack => {
     if (pack.kind !== "repository") return [];
     try {
-      return [{ pack, directory: repositoryPackDirectory(checkoutRoot, pack) }];
+      return [{ pack, directory: repositoryPackDirectory(checkoutRoot, pack, reads) }];
     } catch (error) {
       leaveOut(join(checkoutRoot, ...pack.path.split("/")), error instanceof Error ? error.message : String(error));
       return [];

@@ -6,7 +6,6 @@
  * option values for its rules (`config`, resolved by `pack-config.ts`). Reading the file only says which packs, where
  * and with which options: fetching them is the caller's.
  */
-import { lstatSync, type Stats } from "node:fs";
 import { join } from "node:path";
 import semver from "semver";
 import { z } from "zod";
@@ -15,7 +14,16 @@ import type { RuleCatalog, RuleConfig } from "../repository-model.js";
 import { readRuleCatalog } from "../rule-catalog.js";
 import { folderPackCatalog, WORKTREE_PACK_ID, type FolderPackIdentity } from "../worktree-pack.js";
 import { packIdOfPackage, rulePackPackageOf, unreadablePackEntry, type RulePackLocalSource } from "../rule-packs.js";
-import { entryBudget, listRulesFolder, readRuleFileText, TooManyRuleEntriesError, unreadableEntryAt, type UnreadableEntry } from "../rule-documents.js";
+import {
+  entryBudget,
+  listRulesFolderThrough,
+  lstatOrMissing,
+  readRuleFileText,
+  TooManyRuleEntriesError,
+  unreadableEntryAt,
+  type UnreadableEntry,
+} from "../rule-documents.js";
+import { diskRuleFileReads, type RuleFileReads } from "../watch/rule-file-reads.js";
 
 /** Where a repository declares its packs, relative to its top level. */
 export const PACKS_FILE = ".rerail/packs.json";
@@ -187,26 +195,17 @@ export function parsePacksFile(text: string, label: string = PACKS_FILE): Declar
   }
 }
 
-/** The lstat of `path`, or undefined when nothing is there. */
-function lstatOrMissing(path: string): Stats | undefined {
-  try {
-    return lstatSync(path);
-  } catch (error) {
-    if (error instanceof Error && "code" in error && (error.code === "ENOENT" || error.code === "ENOTDIR")) return undefined;
-    throw error;
-  }
-}
-
 /**
  * The packs the working tree at `root` declares, or undefined when it has no `.rerail/packs.json`. A symbolic link is
  * never followed, for `.rerail` or the file: the packs a checkout declares are a file inside it. Throws
  * `PacksFileError` for a file that is not a regular file, is larger than 1 MiB or does not parse (`parsePacksFile`).
+ * Its entries are looked at through `reads` (the disk unless a freshness check passes its own).
  */
-export function readPacksFile(root: string): DeclaredPack[] | undefined {
-  const folder = lstatOrMissing(join(root, ".rerail"));
+export function readPacksFile(root: string, reads: RuleFileReads = diskRuleFileReads()): DeclaredPack[] | undefined {
+  const folder = lstatOrMissing(join(root, ".rerail"), reads);
   if (folder === undefined || !folder.isDirectory()) return undefined;
   const path = join(root, PACKS_FILE);
-  const file = lstatOrMissing(path);
+  const file = lstatOrMissing(path, reads);
   if (file === undefined) return undefined;
   if (!file.isFile()) throw new PacksFileError(`${PACKS_FILE} is not a regular file`);
   if (file.size > MAX_PACKS_FILE_BYTES) throw new PacksFileError(`${PACKS_FILE} is larger than 1 MiB`);
@@ -215,17 +214,18 @@ export function readPacksFile(root: string): DeclaredPack[] | undefined {
 
 /**
  * `relative` (a folder inside the repository, `/`-separated) in the working tree at `root`. Throws `PacksFileError`,
- * naming it as `what`, when it is missing, a part of its path is a symbolic link, or it is not a folder.
+ * naming it as `what`, when it is missing, a part of its path is a symbolic link, or it is not a folder. Each part is
+ * looked at through `reads`.
  */
-function checkoutFolder(root: string, relative: string, what: string): string {
+function checkoutFolder(root: string, relative: string, what: string, reads: RuleFileReads): string {
   let at = root;
   for (const segment of relative.split("/")) {
     at = join(at, segment);
-    const info = lstatOrMissing(at);
+    const info = lstatOrMissing(at, reads);
     if (info === undefined) throw new PacksFileError(`${PACKS_FILE} lists ${what}, which is not in the repository`);
     if (info.isSymbolicLink()) throw new PacksFileError(`${PACKS_FILE} lists ${what}, whose path goes through a symbolic link`);
   }
-  if (!lstatSync(at).isDirectory()) throw new PacksFileError(`${PACKS_FILE} lists ${what}, which is not a folder`);
+  if (!reads.lstat(at).isDirectory()) throw new PacksFileError(`${PACKS_FILE} lists ${what}, which is not a folder`);
   return at;
 }
 
@@ -234,7 +234,7 @@ function checkoutFolder(root: string, relative: string, what: string): string {
  * symbolic link, as a pack's `path` must be: a typo must not pass as a pack that judges nothing.
  */
 export function checkPackFolders(root: string, pack: DeclaredPack): void {
-  for (const folder of pack.folders ?? []) checkoutFolder(root, folder, `the folder ${folder} for ${declaredPackLabel(pack)}`);
+  for (const folder of pack.folders ?? []) checkoutFolder(root, folder, `the folder ${folder} for ${declaredPackLabel(pack)}`, diskRuleFileReads());
 }
 
 /**
@@ -243,16 +243,19 @@ export function checkPackFolders(root: string, pack: DeclaredPack): void {
  */
 export type RepositoryPackLayout = { readonly kind: "pack" } | { readonly kind: "rules"; readonly rules: string };
 
-/** {@link RepositoryPackLayout} of the folder `directory`. A symbolic link counts as nothing there. */
-export function repositoryPackLayout(directory: string): RepositoryPackLayout {
-  if (lstatOrMissing(join(directory, "pack.json"))?.isFile() === true) return { kind: "pack" };
+/**
+ * {@link RepositoryPackLayout} of the folder `directory`. A symbolic link counts as nothing there. Looked at through
+ * `reads` (the disk unless a freshness check passes its own).
+ */
+export function repositoryPackLayout(directory: string, reads: RuleFileReads = diskRuleFileReads()): RepositoryPackLayout {
+  if (lstatOrMissing(join(directory, "pack.json"), reads)?.isFile() === true) return { kind: "pack" };
   const rules = join(directory, "rules");
-  return { kind: "rules", rules: lstatOrMissing(rules)?.isDirectory() === true ? rules : directory };
+  return { kind: "rules", rules: lstatOrMissing(rules, reads)?.isDirectory() === true ? rules : directory };
 }
 
 /** Whether the folder `directory` holds its rule documents itself: no `pack.json`, and no `rules/`. */
-function holdsItsRules(directory: string): boolean {
-  const layout = repositoryPackLayout(directory);
+function holdsItsRules(directory: string, reads: RuleFileReads): boolean {
+  const layout = repositoryPackLayout(directory, reads);
   return layout.kind === "rules" && layout.rules === directory;
 }
 
@@ -260,11 +263,11 @@ function holdsItsRules(directory: string): boolean {
  * The first entry among the rule documents directly in `directory` (`.json`, `.rerail`) and its `lib/` that a pack is
  * never read from ({@link unreadableEntryAt}).
  */
-function unreadableDocumentAt(directory: string): UnreadableEntry | undefined {
+function unreadableDocumentAt(directory: string, reads: RuleFileReads): UnreadableEntry | undefined {
   const budget = entryBudget();
-  const names = (listRulesFolder(directory, budget) ?? []).map(entry => entry.name).filter(name => name.endsWith(".json") || name.endsWith(".rerail") || name === "lib");
+  const names = (listRulesFolderThrough(reads, directory, budget) ?? []).map(entry => entry.name).filter(name => name.endsWith(".json") || name.endsWith(".rerail") || name === "lib");
   for (const name of names) {
-    const found = unreadableEntryAt(directory, name, budget);
+    const found = unreadableEntryAt(directory, name, budget, reads);
     if (found !== undefined) return found;
   }
   return undefined;
@@ -276,12 +279,14 @@ function unreadableDocumentAt(directory: string): UnreadableEntry | undefined {
  * `pack.json` nor `rules/`, the rule documents directly in it), is a symbolic link, so a pack is always files inside the checkout, as a scan of the
  * same commit with `--rules-ref` reads it; when one of those is neither a folder nor a regular file (a pipe, whose read
  * would wait forever); when the folder holds more entries than a read of rules lists; or when it is not a folder.
+ * Every entry it looks at, the parts of its path among them, is looked at through `reads`: a freshness check that
+ * passes its own is told when any of them changes, a folder made after the check among them.
  */
-export function repositoryPackDirectory(root: string, pack: RepositoryPack): string {
-  const at = checkoutFolder(root, pack.path, pack.path);
+export function repositoryPackDirectory(root: string, pack: RepositoryPack, reads: RuleFileReads = diskRuleFileReads()): string {
+  const at = checkoutFolder(root, pack.path, pack.path, reads);
   let found: UnreadableEntry | undefined;
   try {
-    found = unreadablePackEntry(at) ?? (holdsItsRules(at) ? unreadableDocumentAt(at) : undefined);
+    found = unreadablePackEntry(at, reads) ?? (holdsItsRules(at, reads) ? unreadableDocumentAt(at, reads) : undefined);
   } catch (error) {
     if (error instanceof TooManyRuleEntriesError) throw new PacksFileError(`${PACKS_FILE} lists ${pack.path}, which ${error.message}`);
     throw error;
