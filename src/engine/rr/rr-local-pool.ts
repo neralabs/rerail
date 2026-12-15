@@ -59,6 +59,11 @@ class LocalWorker implements PoolMember {
     return this.session.lost === undefined;
   }
 
+  /** Free to take a run now: no run holds it and its child is alive. */
+  get idle(): boolean {
+    return !this.busy && this.live;
+  }
+
   get wanted(): boolean {
     return this.#hasQueued();
   }
@@ -74,12 +79,46 @@ class LocalWorker implements PoolMember {
   }
 }
 
+/** A session's queued edit keeps its turn after the audit's wait ends. Rebuild the check only at that turn. */
+export interface RrLocalEdit {
+  readonly owner: object;
+  expired(waited: RrWaited): { run(): void; leave(): void };
+}
+
 /** A file-local check waiting for a free worker. */
 interface QueuedLocal {
-  readonly request: RrLocalRequest;
+  request: RrLocalRequest;
+  readonly edit: RrLocalEdit | undefined;
+  retry?: ReturnType<RrLocalEdit["expired"]>;
   readonly policyKey: string;
-  readonly resolve: (outcome: RrLocalOutcome) => void;
+  /** It waits for its rule set's warm-up to end (`#workerFor`), not for a busy worker. */
+  readonly warmUp: boolean;
+  readonly resolve: (outcome: RrLocalOutcome | Promise<RrLocalOutcome>) => void;
   readonly cleanup: () => void;
+}
+
+/** Workers the pool keeps once started; a surplus idle worker past these closes after `SURPLUS_IDLE_MS`. */
+const KEPT_WORKERS = 2;
+
+/**
+ * How long no worker finishes before the pool closes its surplus idle workers: 60 s. A worker's cold start compiles
+ * the pack's programs again, seconds of work, so a burst's workers outlive the pause between an agent's turns; once a
+ * minute passes with no check ending, the burst is over and their memory goes back.
+ */
+const SURPLUS_IDLE_MS = 60_000;
+
+/** The most queued checks of one checkout and rule set a worker runs together; each adds its files to the run. */
+const BATCH_MOST = 16;
+
+/** A batched run's outcome as one of its checks sees it: the findings in that check's files, paths compared with `/`. */
+function ownFindings(outcome: RrLocalOutcome, inputFiles: readonly string[]): RrLocalOutcome {
+  if (outcome.status !== "completed") return outcome;
+  const own = new Set(inputFiles.map(forwardSlashes));
+  return { ...outcome, files: inputFiles.length, findings: outcome.findings.filter(finding => own.has(forwardSlashes(finding.path))) };
+}
+
+function forwardSlashes(path: string): string {
+  return path.replaceAll("\\", "/");
 }
 
 /** Stable key identifying a file-local policy set and its option values. */
@@ -102,6 +141,8 @@ export class RrLocalPool {
   readonly #measured = new Map<string, number>();
   /** Checkouts share a warm-up by policy set, but only its starting checkout may run the second pass. */
   readonly #warming = new Map<string, { root: string; promise: Promise<void> }>();
+  /** Closes the surplus idle workers once no worker has finished for `SURPLUS_IDLE_MS`. */
+  #idle: NodeJS.Timeout | undefined;
   #holders = 0;
 
   constructor(
@@ -116,11 +157,17 @@ export class RrLocalPool {
     this.#deadlineMs = deadlineMs;
   }
 
-  /** Whether a check asked now can start immediately on an idle or newly spawned worker without queuing. */
+  /**
+   * Whether a check asked now starts without waiting behind busy workers: on an idle or new worker, or, for the
+   * checkout whose checks wait for their rule set's warm-up (`#workerFor`), on the warm-up's worker once it is warm.
+   */
   get hasCapacity(): boolean {
-    if (this.#queue.length > 0) return false;
+    return this.#queue.every(entry => entry.warmUp) && this.#canStart();
+  }
+
+  #canStart(): boolean {
     this.#pruneDead();
-    if (this.#workers.some(worker => !worker.busy && worker.live)) return true;
+    if (this.#workers.some(worker => worker.idle)) return true;
     try {
       return this.#workers.length < this.#limit();
     } catch {
@@ -170,9 +217,10 @@ export class RrLocalPool {
 
   /**
    * Primes an idle/new worker for this policy set (`inputFiles: []`, reading no files) and runs a second empty-input
-   * pass to record its warm fixed cost (`#measured`). Shared across all sessions and checkouts: returns immediately
-   * if this policy set is already measured, joins an in-flight warm-up for the same set, and never queues behind
-   * busy workers (so warm-ups never contend with live edit checks or flip `hasCapacity` false).
+   * pass on it to record its warm fixed cost (`#measured`), unless checks that waited for the warm-up took the worker
+   * first: their run records that cost. Shared across all sessions and checkouts: returns immediately if this policy
+   * set is already measured, joins an in-flight warm-up for the same set, and never queues behind busy workers (so
+   * warm-ups never contend with live edit checks or flip `hasCapacity` false).
    */
   warm(request: Omit<RrLocalRequest, "inputFiles" | "signal">): Promise<void> {
     if (request.policies.length === 0) return Promise.resolve();
@@ -188,10 +236,8 @@ export class RrLocalPool {
     const needed = (): boolean => current() && !this.#measured.has(policyKey);
     const promise: Promise<void> = (async () => {
       const cold = await this.#execute(first, warmRequest, policyKey);
-      if (cold.status !== "completed" || !needed()) return;
-      const second = this.#warmWorker(policyKey);
-      if (second === undefined) return;
-      const measured = await this.#execute(second, warmRequest, policyKey);
+      if (cold.status !== "completed" || !needed() || !first.idle) return;
+      const measured = await this.#execute(first, warmRequest, policyKey);
       if (measured.status === "completed" && needed()) this.#measured.set(policyKey, measured.wallMs);
     })().finally(() => {
       if (current()) this.#warming.delete(policyKey);
@@ -208,6 +254,7 @@ export class RrLocalPool {
 
   /** Closes all workers and settles any queued requests as `left`. */
   async closeAll(): Promise<void> {
+    clearTimeout(this.#idle);
     this.#warming.clear();
     this.#measured.clear();
     while (this.#queue.length > 0) {
@@ -221,13 +268,14 @@ export class RrLocalPool {
   }
 
   /**
-   * Runs `request` on an idle local worker (starting one lazily up to `limit`), or queues it until one frees up,
-   * bounded by its deadline. Never waits on `PROCESS_SLOTS`.
+   * Runs `request` on an idle local worker (starting one lazily up to `limit`, or waiting for its rule set's warm-up:
+   * `#workerFor`), or queues it until one frees up, bounded by its deadline. An edit can leave a retry in its place.
+   * Never waits on `PROCESS_SLOTS`.
    */
-  run(request: RrLocalRequest): Promise<RrLocalOutcome> {
+  run(request: RrLocalRequest, queuedEdit?: () => RrLocalEdit): Promise<RrLocalOutcome> {
     if (request.signal?.aborted === true) return Promise.resolve(LEFT_RUN);
     const policyKey = policySetKey(request.policies, request.options);
-    const acquired = this.#acquireWorker(policyKey);
+    const acquired = this.#workerFor(request.root, policyKey);
     if ("failed" in acquired) return Promise.resolve({ status: "failed", message: acquired.failed });
     if (acquired.worker !== undefined) return this.#execute(acquired.worker, request, policyKey);
 
@@ -254,17 +302,66 @@ export class RrLocalPool {
     const cleanup = (): void => {
       clearTimeout(timer);
       request.signal?.removeEventListener("abort", onAbort);
+      entry.retry?.leave();
     };
-    const entry: QueuedLocal = { request, policyKey, resolve: outcome => { settled = true; resolve(outcome); }, cleanup };
+    const edit = queuedEdit?.();
+    const warmUp = acquired.warmUp === true;
+    const entry: QueuedLocal = { request, edit, policyKey, warmUp, resolve: outcome => { settled = true; resolve(outcome); }, cleanup };
     request.signal?.addEventListener("abort", onAbort, { once: true });
     timer = setTimeout(() => {
       const waitedMs = Math.round(performance.now() - askedAt);
       const behind = this.#workers.filter(w => w.busy).length + Math.max(0, this.#queue.indexOf(entry));
-      finish({ status: "waited", waitedMs, waitMs, behind });
+      const waited: RrWaited = { status: "waited", waitedMs, waitMs, behind };
+      if (edit === undefined) finish(waited);
+      else {
+        entry.retry = edit.expired(waited);
+        // Stop waits only for this attempt. Keep the abort listener until the queued turn leaves.
+        resolve(waited);
+      }
     }, waitMs);
     timer.unref();
-    this.#queue.push(entry);
+    this.#enqueue(entry);
     return promise;
+  }
+
+  /** Replace pending revisions in place, leaving unrelated files of a batch in their original turn. */
+  #enqueue(entry: QueuedLocal): void {
+    if (entry.edit === undefined) {
+      this.#queue.push(entry);
+      return;
+    }
+    const paths = new Set(entry.request.inputFiles);
+    let at = this.#queue.length;
+    for (let i = this.#queue.length - 1; i >= 0; i -= 1) {
+      const prior = this.#queue[i]!;
+      if (prior.edit?.owner !== entry.edit.owner) continue;
+      if (!this.#replaced(prior, entry, paths)) continue;
+      prior.cleanup();
+      prior.resolve(LEFT_RUN);
+      this.#queue.splice(i, 1);
+      at = i;
+    }
+    this.#queue.splice(at, 0, entry);
+  }
+
+  #replaced(prior: QueuedLocal, entry: QueuedLocal, paths: ReadonlySet<string>): boolean {
+    if (!prior.request.inputFiles.some(path => paths.has(path))) return false;
+    const inputFiles = prior.request.inputFiles.filter(path => !paths.has(path));
+    if (inputFiles.length === 0) return true;
+    prior.request = { ...prior.request, inputFiles };
+    return false;
+  }
+
+  /**
+   * A worker for a check of `root` asked now, as `#acquireWorker` gives one, except while its rule set warms up and no
+   * worker is idle: the check then waits for the warm-up's worker rather than start a cold one beside it, since that
+   * worker is warm and free sooner than a new one has compiled the same programs. One checkout's checks wait for it
+   * and run there together; a check of another checkout starts a worker of its own.
+   */
+  #workerFor(root: string, policyKey: string): { worker: LocalWorker | undefined; warmUp?: true } | { failed: string } {
+    if (!this.#warming.has(policyKey) || this.#workers.some(worker => worker.idle)) return this.#acquireWorker(policyKey);
+    const taken = this.#queue.some(entry => entry.policyKey === policyKey && entry.request.root !== root);
+    return taken ? this.#acquireWorker(policyKey) : { worker: undefined, warmUp: true };
   }
 
   /** Returns an idle worker (preferring one warm for `policyKey`), spawns one if under limit, or reports a start error when no busy worker exists. */
@@ -325,22 +422,61 @@ export class RrLocalPool {
     }
   }
 
+  #armIdle(): void {
+    clearTimeout(this.#idle);
+    if (this.#workers.length <= KEPT_WORKERS) return;
+    this.#idle = setTimeout(() => {
+      const idle = this.#workers.filter(worker => !worker.busy);
+      for (const worker of idle.slice(0, this.#workers.length - KEPT_WORKERS)) {
+        this.#removeWorker(worker);
+        void worker.session.close();
+      }
+    }, SURPLUS_IDLE_MS);
+    this.#idle.unref();
+  }
+
   /** Starts queued checks while idle/available workers exist. */
   #drain(): void {
+    this.#armIdle();
     while (this.#queue.length > 0) {
       const next = this.#queue[0]!;
-      const acquired = this.#acquireWorker(next.policyKey);
-      if ("failed" in acquired) {
+      if (next.retry === undefined) {
+        if (!this.#startQueued(next)) return;
+      } else {
+        if (!this.#canStart()) return;
         this.#queue.shift();
         next.cleanup();
-        next.resolve({ status: "failed", message: acquired.failed });
-        continue;
+        // The new check acquires its own worker, so a start failure reaches its audit.
+        next.retry.run();
       }
-      if (acquired.worker === undefined) return;
-      this.#queue.shift();
-      next.cleanup();
-      void this.#execute(acquired.worker, next.request, next.policyKey).then(next.resolve);
     }
+  }
+
+  /** Starts `next` with the queued checks of its checkout and rule set behind it in one worker run, each told its own findings. */
+  #startQueued(next: QueuedLocal): boolean {
+    const acquired = this.#acquireWorker(next.policyKey);
+    const turn = "failed" in acquired ? acquired : acquired.worker;
+    if (turn === undefined) return false;
+    const batch = this.#takeBatch(next);
+    if ("failed" in turn) {
+      for (const entry of batch) entry.resolve({ status: "failed", message: turn.failed });
+      return true;
+    }
+    const { root, policies, options } = next.request;
+    const ran = this.#execute(turn, { root, policies, options, inputFiles: [...new Set(batch.flatMap(entry => entry.request.inputFiles))] }, next.policyKey);
+    for (const entry of batch) entry.resolve(ran.then(outcome => ownFindings(outcome, entry.request.inputFiles)));
+    return true;
+  }
+
+  /** Takes `next` and, behind it, the queued checks of the same checkout and rule set that keep no expired turn. */
+  #takeBatch(next: QueuedLocal): QueuedLocal[] {
+    const batch = this.#queue.filter(entry => entry === next || (entry.retry === undefined && entry.request.root === next.request.root
+      && entry.policyKey === next.policyKey && entry.request.signal?.aborted !== true)).slice(0, BATCH_MOST);
+    for (const entry of batch) {
+      this.#queue.splice(this.#queue.indexOf(entry), 1);
+      entry.cleanup();
+    }
+    return batch;
   }
 
   #removeWorker(worker: LocalWorker): void {

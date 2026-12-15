@@ -6,9 +6,12 @@ import type { AdapterDelivery } from "../../../src/engine/adapter-contract.js";
 import { NativeCodeRuleEnforcer } from "../../../src/engine/code-rule/code-rule-enforcer.js";
 import { SqliteAuditStore } from "../../../src/engine/audit/audit-store.js";
 import { codeRuleSchema } from "../../../src/engine/code-rule/code-rule-schema.js";
+import type { SteerMetadata } from "../../../src/engine/code-rule/code-rule.js";
+import { loadNativeBinding } from "../../../src/engine/native/native.js";
 import { RerailRuntime } from "../../../src/runtime/index.js";
 import { temporaryDirectories, testEmbedder } from "../../support/hook-events.js";
 import { testCodeRuleCatalog } from "../../support/repository-rules.js";
+import { droppedSteers } from "../../support/steers.js";
 
 /** Holds the enforcer's evaluation pump, which starts on a `setImmediate` yield, while `held` is set. */
 const pump = vi.hoisted(() => ({ held: undefined as PromiseWithResolvers<void> | undefined }));
@@ -25,6 +28,68 @@ vi.mock("node:timers/promises", async importOriginal => {
 
 const temporaryDirectory = temporaryDirectories("rerail-ai-output-redelivery-");
 
+function needleCatalog() {
+  return testCodeRuleCatalog([codeRuleSchema.parse({
+    format: "rerail.policy/v1", id: "test:needle", revision: 1, mode: "steer",
+    scope: { include: ["**/*.py"], exclude: [] },
+    clauses: [{
+      id: "needle",
+      violation: { code: "NEEDLE", anchor: "witness.span", message: "No needle" },
+      forbid: { regex: { pattern: "NEEDLE", source: "file.content" } },
+    }],
+  })]);
+}
+
+it.each([
+  { loss: "evaluation threw", revision: 1 },
+  { loss: "queued steer was dropped", revision: 4 },
+  { loss: "append failed after dropping the first steer", revision: 2 },
+])("steers the edit once without another write when its $loss", async ({ loss, revision }) => {
+  const root = await realpath(await temporaryDirectory());
+  const generatedText = "a = NEEDLE\n";
+  await writeFile(join(root, "a.py"), generatedText);
+  const drops = droppedSteers();
+  const queued: SteerMetadata[] = [];
+  const enforcer = new NativeCodeRuleEnforcer(needleCatalog(), {
+    workspaceRoot: root, scope: "ai-output", mode: "steer",
+    steerDelivery: { ...drops, requestSteer: async (_session, _delivery, _content, metadata) => { queued.push(metadata!); } },
+  });
+  try {
+    await enforcer.openWorkspace("retry");
+    const failOnce = () => vi.spyOn(loadNativeBinding().CodeRuleDslWorkspace.prototype, "tryApply").mockImplementationOnce(() => { throw new Error("evaluation failed"); });
+    if (loss === "evaluation threw") failOnce();
+    await enforcer.auditGeneratedEdits("retry", {
+      revision: 1, checkpoints: ["edit"], edits: [{ path: "a.py", language: "python", previousText: "a = 1\n", generatedText }],
+    });
+    await enforcer.settleGeneratedEdits();
+    if (loss !== "evaluation threw") drops.drop(queued.shift(), revision);
+    if (loss === "append failed after dropping the first steer") {
+      const appended = generatedText + "b = 2\n";
+      await writeFile(join(root, "a.py"), appended);
+      failOnce();
+      await enforcer.auditGeneratedEdits("retry", {
+        revision, checkpoints: ["edit"], edits: [{ path: "a.py", language: "python", previousText: generatedText, generatedText: appended }],
+      });
+      await enforcer.settleGeneratedEdits();
+    }
+    expect(queued).toEqual([]);
+
+    if (loss === "evaluation threw") enforcer.turnEnded();
+    else enforcer.refreshCodeRules();
+    await enforcer.settleGeneratedEdits();
+    expect(queued).toMatchObject([{ revision, generatedEdit: { violations: [
+      { ruleId: "test:needle", path: "a.py", span: { startLine: 0, startColumn: 4 } },
+    ] } }]);
+    enforcer.refreshCodeRules();
+    enforcer.turnEnded();
+    await enforcer.settleGeneratedEdits();
+    expect(queued).toHaveLength(1);
+  } finally {
+    vi.restoreAllMocks();
+    await enforcer.close();
+  }
+});
+
 /**
  * A hook host's second edit of a file reaches Rerail before the first edit's steer reaches the agent: the first edit's
  * evaluation is still queued when the second arrives (superseded), or its steer is queued when the second edit's
@@ -39,15 +104,7 @@ async function secondEditBeforeDelivery(timing: "superseded" | "dropped", second
   const runtime = new RerailRuntime({
     storageRoot: join(root, "sessions"), databasePath, workspaceRoot: root, autostart: false, embedder: testEmbedder,
     auditSettings: { scope: "ai-output", mode: "steer" },
-    createAuditor: options => new NativeCodeRuleEnforcer(testCodeRuleCatalog([codeRuleSchema.parse({
-      format: "rerail.policy/v1", id: "test:needle", revision: 1, mode: "steer",
-      scope: { include: ["**/*.py"], exclude: [] },
-      clauses: [{
-        id: "needle",
-        violation: { code: "NEEDLE", anchor: "witness.span", message: "No needle" },
-        forbid: { regex: { pattern: "NEEDLE", source: "file.content" } },
-      }],
-    })]), options),
+    createAuditor: options => new NativeCodeRuleEnforcer(needleCatalog(), options),
   });
   const audits = new SqliteAuditStore(databasePath);
   const sessionId = `redelivery-${timing}`;
@@ -100,4 +157,50 @@ describe("ai-output steers of an edit a second edit of its file overtook", () =>
       expect(await secondEditBeforeDelivery(timing, "a = 1\nb = 3\n")).toEqual([]);
     });
   }
+
+  it("retains the unreported base when a steer is discarded at publish time so the next append still steers", async () => {
+    const root = await realpath(await temporaryDirectory());
+    const file = join(root, "discarded.py");
+    await writeFile(file, "a = 1\n");
+    let nextResult: "queued" | "discarded" = "discarded";
+    const steered: string[] = [];
+    // An open session's runtime keeps the steer it discards as dropped, under its lane and revision.
+    const drops = droppedSteers();
+    const enforcer = new NativeCodeRuleEnforcer(needleCatalog(), {
+      workspaceRoot: root,
+      scope: "ai-output",
+      mode: "steer",
+      steerDelivery: {
+        requestSteer: async (_sid, _d, content, metadata) => {
+          const outcome = nextResult;
+          nextResult = "queued";
+          if (outcome === "queued") steered.push(content);
+          else drops.drop(metadata);
+          return outcome;
+        },
+        wasUndelivered: drops.wasUndelivered,
+      },
+    });
+    try {
+      await enforcer.openWorkspace("s-discard");
+      await enforcer.auditGeneratedEdits("s-discard", {
+        revision: 1,
+        checkpoints: [],
+        edits: [{ path: "discarded.py", language: "python", previousText: "a = 1\n", generatedText: "a = NEEDLE\n" }],
+      });
+      await enforcer.settleGeneratedEdits();
+      expect(steered).toEqual([]);
+
+      // Clean append at revision 2 must still recover line 1 because rev 1's steer returned "discarded".
+      await enforcer.auditGeneratedEdits("s-discard", {
+        revision: 2,
+        checkpoints: [],
+        edits: [{ path: "discarded.py", language: "python", previousText: "a = NEEDLE\n", generatedText: "a = NEEDLE\nb = 2\n" }],
+      });
+      await enforcer.settleGeneratedEdits();
+      expect(steered).toEqual([expect.stringContaining("discarded.py:1:5")]);
+    } finally {
+      await enforcer.close();
+    }
+  });
 });
