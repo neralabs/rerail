@@ -10,6 +10,7 @@ import { budgetStopReason } from "../engine/rr/rr-violations.js";
 import { codeRuleLanguageNotSupported } from "../engine/code-rule/code-rule-language-support.js";
 import { codeRuleSchema, codeRuleValueSchema } from "../engine/code-rule/code-rule-schema.js";
 import { RULE_SETTING_OWNER_KINDS, RULE_SETTING_TARGET_KINDS, RULE_SOURCE_KINDS, RULE_SUPPRESSIONS } from "../engine/catalog/repository-model.js";
+import { RULE_LOCATIONS } from "../engine/catalog/personal-rules/personal-config.js";
 import { RULE_MODES } from "../engine/catalog/rule-mode.js";
 import { conversationRuleSchema } from "../engine/catalog/rule-schema.js";
 import { engineRegexIssues, type RegexIssue } from "../engine/catalog/rule-regexes.js";
@@ -228,12 +229,29 @@ const effectiveRuleBase = {
     checkoutPath: z.string(),
   }).strict().optional()
     .describe("For a repository rule (.rerail/rules/), whether it came from the scoped checkout itself (`own`) or was recorded from a main checkout (`main`)."),
+  personalOrigin: z.object({
+    fileName: z.string(),
+    scope: z.enum(["all", "repositories"]),
+    repositories: z.array(z.string()),
+  }).strict().optional()
+    .describe("For a personal rule loaded from ~/.rerail/rules/, its file name and repository targeting."),
+  shadowsPersonalRule: z.boolean().optional()
+    .describe("Set to true on a repository rule (.rerail/rules/) when a personal rule with the same id also exists in ~/.rerail/rules/ and is shadowed."),
 };
 export const effectiveRuleSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("code"), rule: codeRuleSchema, ...effectiveRuleBase, ...inactiveField }).strict(),
   z.object({ kind: z.literal("conversation"), rule: conversationRuleSchema, ...effectiveRuleBase, ...inactiveField }).strict(),
   z.object({ kind: z.literal("rerail"), rule: rerailRuleBodySchema, ...effectiveRuleBase, ...inactiveField }).strict(),
 ]);
+
+export const shadowedPersonalRuleSchema = z.object({
+  ruleId: z.string(),
+  title: z.string(),
+  kind: z.enum(RULE_KINDS),
+  fileName: z.string(),
+  folders: z.array(z.string()),
+  shadowedBy: z.literal("worktree"),
+}).strict().describe("A personal rule in ~/.rerail/rules/ that is inactive in this repository because .rerail/rules/ defines the same id.");
 
 export const unavailableReferenceSchema = z.object({
   sourceKind: z.enum(RULE_SOURCE_KINDS),
@@ -250,6 +268,20 @@ export const repositoryRulesSchema = z.object({
   setUp: z.boolean(),
   rules: z.array(effectiveRuleSchema),
   unavailable: z.array(unavailableReferenceSchema),
+  shadowedPersonalRules: z.array(shadowedPersonalRuleSchema).optional()
+    .describe("Personal rules in ~/.rerail/rules/ shadowed by team rules with the same id in this repository's .rerail/rules/."),
+}).strict();
+
+export const userConfigSchema = z.object({
+  defaultLocation: z.enum(RULE_LOCATIONS)
+    .describe("Where new rules are created by default: team (<repo>/.rerail/rules/) or personal (~/.rerail/rules/)."),
+  configPath: z.string().optional().describe("Absolute path of ~/.rerail/config.json (omitted for coding agents)."),
+  error: z.string().nullable().optional().describe("Parse or validation problem in ~/.rerail/config.json, if any (omitted for coding agents)."),
+}).strict();
+
+export const userConfigSetBodySchema = z.object({
+  defaultLocation: z.enum(RULE_LOCATIONS)
+    .describe("Where new rules are created by default: team (<repo>/.rerail/rules/) or personal (~/.rerail/rules/). Only a person may change this."),
 }).strict();
 
 const settingValues = {
@@ -334,6 +366,8 @@ export const libraryUpsertBodySchema = z.object({
   ...targetShape,
   ...folderShape,
   attach: z.boolean().optional().describe("Also add the rule to the target repository, in folder."),
+  repositories: z.array(z.string().min(1)).optional()
+    .describe("Explicit personal-rule repository targeting in ~/.rerail/config.json ([\"*\"] for all repositories, or specific repository keys). Only a person may target \"*\" or repositories outside an agent's checkout."),
 }).strict().superRefine((value, context) => {
   if ((value.kind === "code") !== ("clauses" in value.rule)) {
     context.addIssue({ code: "custom", path: ["rule"], message: `rule body does not match kind ${value.kind}` });

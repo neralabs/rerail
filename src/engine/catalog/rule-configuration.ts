@@ -9,6 +9,8 @@ import type { RerailDatabase } from "../storage/database.js";
 import {
   folderContains,
   normalizeFolder,
+  type PersonalPackEntry,
+  type PersonalRuleEntry,
   type RuleCatalog,
   type RrPolicySource,
   type CheckoutContext,
@@ -23,8 +25,11 @@ import {
   type RuleSetting,
   type RuleSuppressions,
   type RuleSourceKind,
+  type ShadowedPersonalRule,
   type UnavailableReference,
 } from "./repository-model.js";
+import { resolvePersonalTargetFolders } from "./personal-rules/personal-config.js";
+import { personalHomeForDatabase, personalRulesStampSync } from "./personal-rules/personal-pack.js";
 import { readLibraryRow, storedLibraryRows, type StoredLibraryRow } from "./rule-library.js";
 import { outsideSecretPaths, runningLibraryRule } from "./agent-rule-scope.js";
 import { stderrRowLog, storedObject, type StoredRowLog } from "./rule-quarantine.js";
@@ -215,6 +220,8 @@ interface ConfigurationRows {
   readonly library: readonly LibraryEntry[];
   readonly recorded: readonly RecordedRow[];
   readonly recordedManifests: readonly RecordedManifestRow[];
+  readonly personalRules: ReadonlyMap<string, { readonly entry: PersonalRuleEntry; readonly folders: readonly string[] }>;
+  readonly personalPacks: readonly PersonalPackEntry[];
 }
 
 /**
@@ -267,9 +274,101 @@ function libraryIdsOf(ruleCatalog: RuleCatalog, attachments: readonly Pick<Attac
   }))];
 }
 
+/** Resolves filesystem personal rules and local personal packs targeting `repositoryKey` (or its `aliases`). */
+function personalTargetsFor(
+  ruleCatalog: RuleCatalog,
+  repositoryKey: RepositoryKey,
+  aliases: readonly RepositoryKey[],
+): {
+  readonly attachments: AttachmentRow[];
+  readonly library: LibraryEntry[];
+  readonly personalRules: Map<string, { readonly entry: PersonalRuleEntry; readonly folders: readonly string[] }>;
+  readonly personalPacks: PersonalPackEntry[];
+} {
+  const personal = ruleCatalog.personal;
+  if (personal === undefined) {
+    return { attachments: [], library: [], personalRules: new Map(), personalPacks: [] };
+  }
+  const attachments: AttachmentRow[] = [];
+  const library: LibraryEntry[] = [];
+  const personalRules = new Map<string, { readonly entry: PersonalRuleEntry; readonly folders: readonly string[] }>();
+  for (const entry of personal.rules.values()) {
+    const folders = resolvePersonalTargetFolders(entry, repositoryKey, aliases);
+    if (folders === undefined || folders.length === 0) continue;
+    personalRules.set(entry.ruleId, { entry, folders });
+    for (const folder of folders) {
+      attachments.push({ repositoryKey, folder, sourceKind: "library_rule", sourceId: entry.ruleId, createdAt: entry.createdAt });
+    }
+    library.push({
+      ruleId: entry.ruleId,
+      revision: entry.revision,
+      payloadHash: entry.payloadHash,
+      changedByAgent: entry.changedByAgent,
+      rule: {
+        document: entry.document,
+        revision: entry.revision,
+        payloadHash: entry.payloadHash,
+        copiedFromRuleId: entry.copiedFromRuleId,
+        createdAt: entry.createdAt,
+        updatedAt: entry.updatedAt,
+        changedByAgent: entry.changedByAgent,
+      },
+      beingRead: false,
+    });
+  }
+  const personalPacks: PersonalPackEntry[] = [];
+  for (const packEntry of personal.packs) {
+    const folders = resolvePersonalTargetFolders({ repositories: packEntry.repositories, folders: packEntry.folders }, repositoryKey, aliases);
+    if (folders === undefined || folders.length === 0) continue;
+    if (ruleCatalog.packs.has(packEntry.pack.id)) continue;
+    personalPacks.push(packEntry);
+    for (const folder of folders) {
+      attachments.push({ repositoryKey, folder, sourceKind: "pack", sourceId: packEntry.pack.id, createdAt: 0 });
+    }
+  }
+  return { attachments, library, personalRules, personalPacks };
+}
+
+/** Extra attachment folders contributed by `.rerail/packs.json` and `$RERAIL_HOME` personal rules/packs for `repositoryKey`. */
+export function catalogAttachmentFolders(
+  ruleCatalog: RuleCatalog,
+  repositoryKey: RepositoryKey,
+  aliases: readonly RepositoryKey[] = [],
+): string[] {
+  const folders = new Set<string>();
+  for (const pack of ruleCatalog.packs.values()) {
+    for (const folder of pack.checkoutFolders ?? []) folders.add(folder);
+  }
+  const personal = personalTargetsFor(ruleCatalog, repositoryKey, aliases);
+  for (const attachment of personal.attachments) folders.add(attachment.folder);
+  return [...folders].sort(compareDeterministicStrings);
+}
+
+function safeAliases(raw: unknown): string[] {
+  if (Array.isArray(raw)) return raw.filter((item): item is string => typeof item === "string");
+  if (typeof raw === "string") {
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === "string") : [];
+    } catch {
+      return [];
+    }
+  }
+  return [];
+}
+
 function readRows(db: RerailDatabase, ruleCatalog: RuleCatalog, repositoryKey: RepositoryKey, ownerCheckoutPaths: readonly string[]): ConfigurationRows {
-  const repository = db.select({ configuredAt: repositories.configuredAt }).from(repositories).where(eq(repositories.repositoryKey, repositoryKey)).get();
-  const attachments = [...db.select().from(ruleAttachments).where(eq(ruleAttachments.repositoryKey, repositoryKey)).all(), ...worktreeAttachments(ruleCatalog, repositoryKey)];
+  const repository = db.select({ configuredAt: repositories.configuredAt, aliases: sql<string | null>`${repositories.aliases}` })
+    .from(repositories).where(eq(repositories.repositoryKey, repositoryKey)).get();
+  const aliases = safeAliases(repository?.aliases);
+  const migrated = ruleCatalog.personal?.migrated === true;
+  const personal = personalTargetsFor(ruleCatalog, repositoryKey, aliases);
+  const personalRuleIds = new Set(ruleCatalog.personal?.rules.keys() ?? []);
+
+  // Once migrated, archived SQLite library_rule rows/attachments stay in place for rollback compatibility and are not loaded here.
+  const dbAttachments = db.select().from(ruleAttachments).where(eq(ruleAttachments.repositoryKey, repositoryKey)).all()
+    .filter(row => row.sourceKind !== "library_rule" || (!migrated && !personalRuleIds.has(row.sourceId)));
+  const attachments = [...dbAttachments, ...worktreeAttachments(ruleCatalog, repositoryKey), ...personal.attachments];
   const repositoryOwned = and(eq(ruleSettings.ownerKind, "repository"), eq(ruleSettings.ownerId, repositoryKey));
   const named = stderrRowLog(db);
   const settings = readSettings(db, {
@@ -278,8 +377,18 @@ function readRows(db: RerailDatabase, ruleCatalog: RuleCatalog, repositoryKey: R
       : or(repositoryOwned, and(eq(ruleSettings.ownerKind, "checkout"), inArray(ruleSettings.ownerId, [...ownerCheckoutPaths]))),
     named,
   });
-  const ids = libraryIdsOf(ruleCatalog, attachments);
-  const library = ids.length === 0 ? [] : storedLibraryRows(db, inArray(libraryRules.ruleId, ids)).map(row => libraryEntry(row, named));
+
+  const libraryById = new Map<string, LibraryEntry>();
+  for (const entry of personal.library) libraryById.set(entry.ruleId, entry);
+  if (!migrated) {
+    const ids = libraryIdsOf(ruleCatalog, attachments).filter(id => !libraryById.has(id));
+    if (ids.length > 0) {
+      for (const row of storedLibraryRows(db, inArray(libraryRules.ruleId, ids))) {
+        libraryById.set(row.ruleId, libraryEntry(row, named));
+      }
+    }
+  }
+  const library = [...libraryById.values()];
   const recorded = db.select({ ruleId: checkoutRuleFiles.ruleId, payloadHash: checkoutRuleFiles.payloadHash, checkoutPath: checkoutRuleFiles.checkoutPath })
     .from(checkoutRuleFiles)
     .innerJoin(checkouts, eq(checkouts.checkoutPath, checkoutRuleFiles.checkoutPath))
@@ -288,7 +397,16 @@ function readRows(db: RerailDatabase, ruleCatalog: RuleCatalog, repositoryKey: R
     .from(checkoutManifests)
     .innerJoin(checkouts, eq(checkouts.checkoutPath, checkoutManifests.checkoutPath))
     .where(eq(checkouts.repositoryKey, repositoryKey)).all();
-  return { configuredAt: repository?.configuredAt ?? null, attachments, settings, library, recorded, recordedManifests };
+  return {
+    configuredAt: repository?.configuredAt ?? null,
+    attachments,
+    settings,
+    library,
+    recorded,
+    recordedManifests,
+    personalRules: personal.personalRules,
+    personalPacks: personal.personalPacks,
+  };
 }
 
 /** What {@link signatureOf} hashes: {@link ConfigurationRows}, or the fields of them that one statement reads. */
@@ -343,6 +461,7 @@ function signatureStatement(db: RerailDatabase) {
   const owners = sql.placeholder("owners");
   return db.select({
     configuredAt: sql<number | null>`(SELECT ${repositories.configuredAt} FROM ${repositories} WHERE ${repositories.repositoryKey} = ${key})`,
+    aliases: sql<string | null>`(SELECT ${repositories.aliases} FROM ${repositories} WHERE ${repositories.repositoryKey} = ${key})`,
     attachments: sql<string>`(SELECT json_group_array(json_array(${ruleAttachments.folder}, ${ruleAttachments.sourceKind}, ${ruleAttachments.sourceId}))
       FROM ${ruleAttachments} WHERE ${ruleAttachments.repositoryKey} = ${key})`,
     settings: sql<string>`(SELECT json_group_array(json_array(${ruleSettings.ownerKind}, ${ruleSettings.ownerId}, ${ruleSettings.folder},
@@ -373,19 +492,36 @@ function configOfText(text: string | null): Record<string, unknown> | string | n
 
 /** {@link SignatureRows} from {@link signatureStatement}'s row: the same rows {@link readRows} gives the signature. */
 function signatureRowsOf(read: SignatureRead, ruleCatalog: RuleCatalog, repositoryKey: RepositoryKey): SignatureRows {
+  const aliases = safeAliases(read.aliases);
+  const migrated = ruleCatalog.personal?.migrated === true;
+  const personal = personalTargetsFor(ruleCatalog, repositoryKey, aliases);
+  const personalRuleIds = new Set(ruleCatalog.personal?.rules.keys() ?? []);
+
+  const dbAttachments = tuples<[string, AttachmentRow["sourceKind"], string]>(read.attachments)
+    .map(([folder, sourceKind, sourceId]) => ({ folder, sourceKind, sourceId }))
+    .filter(row => row.sourceKind !== "library_rule" || (!migrated && !personalRuleIds.has(row.sourceId)));
   const attachments = [
-    ...tuples<[string, AttachmentRow["sourceKind"], string]>(read.attachments).map(([folder, sourceKind, sourceId]) => ({ folder, sourceKind, sourceId })),
+    ...dbAttachments,
     ...worktreeAttachments(ruleCatalog, repositoryKey),
+    ...personal.attachments,
   ];
   const ids = new Set(libraryIdsOf(ruleCatalog, attachments));
+  const personalLibIds = new Set(personal.library.map(entry => entry.ruleId));
+  const dbLibrary = migrated
+    ? []
+    : tuples<[string, number, string, number]>(read.library)
+      .filter(([ruleId]) => ids.has(ruleId) && !personalLibIds.has(ruleId))
+      .map(([ruleId, revision, payloadHash, changedByAgent]) => ({ ruleId, revision, payloadHash, changedByAgent: changedByAgent === 1 }));
   type Setting = [SettingRow["ownerKind"], string, string, SettingRow["targetKind"], string, number | null, SettingRow["mode"], SettingRow["suppressions"], string | null];
   return {
     configuredAt: read.configuredAt,
     attachments,
     settings: tuples<Setting>(read.settings).map(([ownerKind, ownerId, folder, targetKind, targetId, on, mode, suppressions, config]) =>
       ({ ownerKind, ownerId, folder, targetKind, targetId, on: on === null ? null : on === 1, mode, suppressions, ...readConfig(configOfText(config)) })),
-    library: tuples<[string, number, string, number]>(read.library).filter(([ruleId]) => ids.has(ruleId))
-      .map(([ruleId, revision, payloadHash, changedByAgent]) => ({ ruleId, revision, payloadHash, changedByAgent: changedByAgent === 1 })),
+    library: [
+      ...personal.library.map(({ ruleId, revision, payloadHash, changedByAgent }) => ({ ruleId, revision, payloadHash, changedByAgent })),
+      ...dbLibrary,
+    ],
     recorded: tuples<[string, string, string]>(read.recorded).map(([ruleId, payloadHash, checkoutPath]) => ({ ruleId, payloadHash, checkoutPath })),
     recordedManifests: tuples<[string, string]>(read.recordedManifests).map(([checkoutPath, coreRange]) => ({ checkoutPath, coreRange })),
   };
@@ -437,9 +573,9 @@ export function ruleConfigurationSignature(
  * whenever any process changed what any checkout's {@link ruleConfigurationSignature} reads from the database, or the
  * rules recorded from another checkout of its repository. The tables hold a few rows per rule, never one per checkout.
  */
-export function ruleConfigurationVersionReader(db: RerailDatabase): () => string {
+export function ruleConfigurationVersionReader(db: RerailDatabase, personalHome?: string | null): () => string {
   const statement = db.select({
-    repositories: sql<string>`(SELECT json_group_array(json_array(${repositories.repositoryKey}, ${repositories.configuredAt})) FROM ${repositories})`,
+    repositories: sql<string>`(SELECT json_group_array(json_array(${repositories.repositoryKey}, ${repositories.configuredAt}, ${repositories.aliases})) FROM ${repositories})`,
     attachments: sql<string>`(SELECT json_group_array(json_array(${ruleAttachments.repositoryKey}, ${ruleAttachments.folder},
       ${ruleAttachments.sourceKind}, ${ruleAttachments.sourceId})) FROM ${ruleAttachments})`,
     settings: sql<string>`(SELECT json_group_array(json_array(${ruleSettings.ownerKind}, ${ruleSettings.ownerId}, ${ruleSettings.folder},
@@ -454,7 +590,13 @@ export function ruleConfigurationVersionReader(db: RerailDatabase): () => string
       checkout_manifests.core_range))
       FROM checkout_manifests INNER JOIN checkouts ON checkouts.checkout_path = checkout_manifests.checkout_path)`,
   }).from(sql`(SELECT 1)`).prepare();
-  return () => JSON.stringify(statement.get());
+  const home = personalHome === null ? undefined : (personalHome ?? personalHomeForDatabase(db.$client.name));
+  return () => {
+    const dbPart = JSON.stringify(statement.get());
+    if (home === undefined) return dbPart;
+    const personalStamp = personalRulesStampSync(home);
+    return personalStamp === "" ? dbPart : `${dbPart}|${personalStamp}`;
+  };
 }
 
 /**
@@ -517,10 +659,40 @@ function runningDocument(kind: RuleDocument["kind"], rule: RuleDocument["rule"],
   return document;
 }
 
+function personalRuleTitle(document: RuleDocument): string {
+  const described = document.kind === "conversation" ? undefined : document.rule.description?.trim();
+  const titled = document.kind === "rerail" ? undefined : document.rule.title?.trim();
+  return titled || described || document.rule.id;
+}
+
+/** Merges active local personal packs into the catalog view used by `ConfigurationResolver`. */
+function withActivePersonalPacks(ruleCatalog: RuleCatalog, personalPacks: readonly PersonalPackEntry[]): RuleCatalog {
+  if (personalPacks.length === 0) return ruleCatalog;
+  const documents = new Map(ruleCatalog.documents);
+  const packs = new Map(ruleCatalog.packs);
+  const packOf = new Map(ruleCatalog.packOf);
+  const sources = new Map(ruleCatalog.sources);
+  const notRun = new Map(ruleCatalog.notRun);
+  for (const entry of personalPacks) {
+    if (packs.has(entry.pack.id)) continue;
+    packs.set(entry.pack.id, entry.pack);
+    for (const [id, doc] of entry.documents) {
+      if (documents.has(id)) continue;
+      documents.set(id, doc);
+      packOf.set(id, entry.pack.id);
+      if (entry.sources.has(id)) sources.set(id, entry.sources.get(id));
+      if (entry.notRun.has(id)) notRun.set(id, entry.notRun.get(id)!);
+    }
+  }
+  return { ...ruleCatalog, documents, packs, packOf, sources, notRun };
+}
+
 /** Resolves effective rules at any path from rows read once. */
 class ConfigurationResolver {
   readonly unavailable: readonly UnavailableReference[];
+  readonly shadowedPersonal: readonly ShadowedPersonalRule[];
   readonly #ruleCatalog: RuleCatalog;
+  readonly #personalPackRuleConfigs: ReadonlyMap<string, ReadonlyMap<string, RuleConfig>>;
   readonly #attachments: readonly AttachmentRow[];
   readonly #owners: readonly Owner[];
   readonly #settingsByOwner: ReadonlyMap<string, readonly ReadSetting[]>;
@@ -536,13 +708,17 @@ class ConfigurationResolver {
   #checkoutHeldIds: ReadonlySet<string> | undefined;
 
   constructor(ruleCatalog: RuleCatalog, rows: ConfigurationRows, owners: readonly Owner[]) {
-    this.#ruleCatalog = ruleCatalog;
+    const effectiveCatalog = withActivePersonalPacks(ruleCatalog, rows.personalPacks);
+    this.#ruleCatalog = effectiveCatalog;
+    this.#personalPackRuleConfigs = new Map(
+      rows.personalPacks.flatMap(entry => (entry.ruleConfigs === undefined ? [] : [[entry.pack.id, entry.ruleConfigs] as const])),
+    );
     this.#owners = owners;
     // Deepest attachment first, so a rule present through two folders reports the deepest one.
     this.#attachments = [...rows.attachments].sort((left, right) => right.folder.length - left.folder.length);
     this.#settingsByOwner = settingsByOwner(rows.settings);
     this.#unreadOptions = unreadRuleOptions(rows.settings);
-    this.#worktreeRuleIds = worktreeRuleIds(ruleCatalog);
+    this.#worktreeRuleIds = worktreeRuleIds(effectiveCatalog);
     this.#libraryIds = new Set(rows.library.map(row => row.ruleId));
     for (const row of rows.library) {
       if (row.rule !== undefined) this.#library.set(row.ruleId, runningLibraryRule(row.rule));
@@ -550,7 +726,7 @@ class ConfigurationResolver {
     this.unavailable = rows.attachments.flatMap((row): UnavailableReference[] => {
       const reference = { sourceKind: row.sourceKind, sourceId: row.sourceId, folder: row.folder };
       if (row.sourceKind === "pack") {
-        const pack = ruleCatalog.packs.get(row.sourceId);
+        const pack = effectiveCatalog.packs.get(row.sourceId);
         if (pack === undefined) return [{ ...reference, reason: "missing" }];
         if (isWorktreePack(pack)) return [];
         // A pack rule a library rule shadows is reported by its own id, at the pack's folder.
@@ -563,8 +739,24 @@ class ConfigurationResolver {
         return [{ ...reference, reason: rows.library.some(entry => entry.ruleId === row.sourceId && entry.beingRead) ? "being-read" : "missing" }];
       }
       if (this.#libraryIds.has(row.sourceId)) return [{ ...reference, reason: "conflicts-with-library" }];
-      return ruleCatalog.documents.has(row.sourceId) ? [] : [{ ...reference, reason: "missing" }];
+      return effectiveCatalog.documents.has(row.sourceId) ? [] : [{ ...reference, reason: "missing" }];
     });
+    const shadowed: ShadowedPersonalRule[] = [];
+    for (const { entry, folders } of rows.personalRules.values()) {
+      if (!this.#worktreeRuleIds.has(entry.ruleId)) continue;
+      const shadowedFolders = folders.filter(folder => this.#worktreePackOn(folder));
+      if (shadowedFolders.length === 0) continue;
+      shadowed.push({
+        ruleId: entry.ruleId,
+        title: personalRuleTitle(entry.document),
+        kind: entry.document.kind,
+        fileName: entry.fileName,
+        filePath: entry.filePath,
+        folders: shadowedFolders,
+        shadowedBy: "worktree",
+      });
+    }
+    this.shadowedPersonal = shadowed.sort((a, b) => compareDeterministicStrings(a.ruleId, b.ruleId));
   }
 
   /** Every rule present at `path` (relative to the repository root), with its effective `on` and `mode`. */
@@ -691,7 +883,17 @@ class ConfigurationResolver {
    */
   #config(presence: Presence): { config: RuleConfig | null; deciders: Record<string, Decider> } {
     if (presence.document.kind === "conversation" || presence.source.kind === "library_rule") return { config: null, deciders: {} };
-    return this.#ruleConfig(presence.document.rule.id);
+    const fromSettings = this.#ruleConfig(presence.document.rule.id);
+    const packConfig = presence.source.packId === null ? undefined : this.#personalPackRuleConfigs.get(presence.source.packId)?.get(presence.document.rule.id);
+    if (packConfig === undefined) return fromSettings;
+    const merged: Record<string, CodeRuleDslValue> = { ...(fromSettings.config ?? {}) };
+    const deciders: Record<string, Decider> = { ...fromSettings.deciders };
+    for (const [name, value] of Object.entries(packConfig)) {
+      if (Object.hasOwn(merged, name)) continue;
+      merged[name] = value;
+      deciders[name] = { by: "pack-start", packId: presence.source.packId! };
+    }
+    return { config: Object.keys(merged).length === 0 ? null : merged, deciders };
   }
 
   /**
@@ -871,6 +1073,8 @@ export interface RepositoryRulesView {
   /** Each present rule at its attachment folder, both kinds, with the source of `on` and `mode`. */
   readonly rules: readonly EffectiveRule[];
   readonly unavailable: readonly UnavailableReference[];
+  /** Personal rules targeting this repository that are currently shadowed by a team rule in `.rerail/rules/`. */
+  readonly shadowedPersonal: readonly ShadowedPersonalRule[];
 }
 
 /**
@@ -890,5 +1094,5 @@ export function listRepositoryRules(
   const rules = folders.flatMap(folder => (["code", "conversation"] as const)
     .flatMap(kind => resolver.at(folder, kind))
     .filter(rule => rule.attachmentFolder === folder));
-  return { rules, unavailable: resolver.unavailable };
+  return { rules, unavailable: resolver.unavailable, shadowedPersonal: resolver.shadowedPersonal };
 }

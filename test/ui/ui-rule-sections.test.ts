@@ -14,6 +14,7 @@ interface StoredRule {
   folders: string[];
   enabled: boolean;
   rule: { id: string; mode: string; clauses: unknown[] };
+  personalOrigin?: { fileName: string; scope: "all" | "repositories"; repositories: string[] };
 }
 
 /** A rule as `poll.js` stores it: present through a pack, added on its own, or kept on this computer (the library). */
@@ -161,16 +162,24 @@ describe("Custom rules", () => {
     expect(["tslint:no-console", "money-in-cents", "mine:todo"].map(copies)).toEqual([true, false, false]);
   });
 
-  it("describes Custom rules as living in .rerail/rules, mentioning migration only when movable local rules exist", () => {
+  it("describes Custom rules as living in .rerail/rules and ~/.rerail/rules, mentioning legacy migration only for unmigrated rules", () => {
     data.packs = [ownRules("money-in-cents")];
     load([fileRule("money-in-cents", "pack", "worktree")]);
     const repoOnly = customPitch("acme", custom().all);
-    expect(repoOnly).toContain("Custom rules live in acme’s .rerail/rules folder");
+    expect(repoOnly).toContain("Team rules live in acme’s .rerail/rules folder (shared via Git); personal rules live in ~/.rerail/rules.");
     expect(repoOnly).not.toMatch(/on this computer/iu);
+
+    load([
+      fileRule("money-in-cents", "pack", "worktree"),
+      { ...fileRule("mine:personal", "library_rule"), personalOrigin: { fileName: "personal.json", scope: "all", repositories: ["*"] } },
+    ]);
+    const withPersonal = customPitch("acme", custom().all);
+    expect(withPersonal).toContain("personal rules live in ~/.rerail/rules.");
+    expect(withPersonal).not.toMatch(/on this computer/iu);
 
     load([fileRule("money-in-cents", "pack", "worktree"), fileRule("mine:todo", "library_rule")]);
     const withLocal = customPitch("acme", custom().all);
-    expect(withLocal).toContain("Custom rules live in acme’s .rerail/rules folder");
+    expect(withLocal).toContain("Team rules live in acme’s .rerail/rules folder");
     expect(withLocal).toContain("Rules tagged On this computer can be moved into .rerail/rules from their page.");
   });
 });

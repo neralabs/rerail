@@ -124,6 +124,10 @@ declare module "*/ui/poll.js" {
     copiedFromRuleId: string | null;
     /** True when a `.rerail/rules/` rule still has a movable local fallback copy in the library. */
     hasLocalFallback: boolean;
+    /** Personal rule origin metadata when the rule comes from `~/.rerail/rules/`. */
+    personalOrigin?: { fileName: string; scope: "all" | "repositories"; repositories: string[] };
+    /** True when a winning `.rerail/rules/` rule shadows a personal rule with the same id. */
+    shadowsPersonalRule?: boolean;
     suppressions: Suppressions;
     suppressionsSource: object;
     config: Record<string, unknown> | null;
@@ -149,12 +153,18 @@ declare module "*/ui/derive.js" {
   export function inPack(rule: object, packId: string): boolean;
   /** Whether a stored rule came in a rule pack (`origin` "pack"), rather than from the library ("user"). */
   export function isFromPack(stored: { origin: string }): boolean;
+  export function isPersonalPack(pack: { publisher: string }): boolean;
   export function publisherLabel(pack: { publisher: string }): string;
   /** The skipped entries that are files of the worktree at `checkoutPath`'s `.rerail/rules` or `.rerail/rerail.json`, by file name, with why; none still being read. */
   export function worktreeLeftOut(
     skipped: ReadonlyArray<{ path: string; reason: string; beingRead?: true }>,
     checkoutPath: string | null | undefined,
   ): Array<{ file: string; reason: string; manifest?: "checkout" | "main" | "repository" }>;
+  /** Personal config or personal rule files left out from `GET /api/rule-packs` `skipped`. */
+  export function personalLeftOut(
+    skipped: ReadonlyArray<{ path: string; packageName?: string | null; reason: string; beingRead?: true }>,
+    checkoutPath?: string | null,
+  ): Array<{ file: string; reason: string }>;
   /** Heading and Fix-the-file hint for Overview's left-out banner. */
   export function leftOutBanner(
     leftOut: ReadonlyArray<{ file: string; reason: string; manifest?: "checkout" | "main" | "repository" }>,
@@ -215,6 +225,11 @@ declare module "*/ui/state.js" {
     followGitignore: boolean | null;
     /** The status line's footer, as Settings shows it. */
     presence: "compact" | "silent" | null;
+    /** Default location for new rules from `~/.rerail/config.json`. */
+    defaultLocation: "team" | "personal" | null;
+    userConfigError: string | null;
+    /** Personal rules shadowed by `.rerail/rules/` in the current checkout. */
+    shadowedPersonalRules: Array<{ ruleId: string; fileName: string; kind: string; shadowedBy?: string }>;
     sessionDetail: Map<string, SessionDetail>;
     repositories: Array<{ repositoryKey: string; [k: string]: unknown }>;
     updatedAt: number;
@@ -574,8 +589,12 @@ declare module "*/ui/views/merge.js" {
 }
 
 declare module "*/ui/views/settings.js" {
-  /** Settings' controls by `data-act`: the footer's switch and Follow .gitignore's. */
-  export const actions: { presence(value: "compact" | "silent"): Promise<void>; gitignore(value: "on" | "off"): Promise<void> };
+  /** Settings' controls by `data-act`: the footer's switch, Follow .gitignore, and Default rule location. */
+  export const actions: {
+    presence(value: "compact" | "silent"): Promise<void>;
+    gitignore(value: "on" | "off"): Promise<void>;
+    defaultlocation(value: "team" | "personal"): Promise<void>;
+  };
 }
 
 declare module "*/ui/views/create.js" {

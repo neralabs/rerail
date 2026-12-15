@@ -11,7 +11,6 @@ import {
   firstRepositoryAuditEnabled,
   mergeAssistExperimentEnabled,
   missedSteerDigestEnabled,
-  personalRulesEnabled,
   remoteSinkEnabled,
   requireExperiment,
   semanticToolsEnabled,
@@ -36,7 +35,6 @@ const NAMED = {
   BLOCK_MODE: blockModeEnabled,
   REMOTE_SINK: remoteSinkEnabled,
   ACTIVATION_PROFILES: activationProfilesEnabled,
-  PERSONAL_RULES: personalRulesEnabled,
 } satisfies Partial<Record<ExperimentalFeature, (env: NodeJS.ProcessEnv) => boolean>>;
 
 describe("experimental features", () => {

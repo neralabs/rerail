@@ -7,7 +7,7 @@
  */
 import { h, setAttr, setText, setContent, icon } from "../dom.js";
 import { checkoutOf, fmt, whenLabel, clock, violationOwner } from "../format.js";
-import { ruleMode, modeLabel, isLog, IN_REPO, ON_COMPUTER, packOriginName, UNKNOWN_PACK_ORIGIN, notRunningReason, isBudgetStopped, scopeText, conditionText, messageText, MODE_PLAIN } from "../derive.js";
+import { ruleMode, modeLabel, isLog, IN_REPO, ON_COMPUTER, PERSONAL, packOriginName, UNKNOWN_PACK_ORIGIN, notRunningReason, isBudgetStopped, scopeText, conditionText, messageText, MODE_PLAIN } from "../derive.js";
 import { data, ui, rangeLabel, fires, allFires, isMeasured, ruleFindings, ruleFindingsTotal, titleOf, packOfRule, attachedPackOf, packDefinitionPending, packsAnswer, repoName, isCustomRule, isRepoRule, editIsCopy } from "../state.js";
 import { renderPackPanel } from "./pack-panel.js";
 import { editRows, editRowsKey } from "./rule-changes.js";
@@ -162,25 +162,42 @@ function packOriginRow(stored, pack) {
   return packDefinitionPending(stored) || packsAnswer() === null ? null : ["Origin", `${UNKNOWN_PACK_ORIGIN}, added on its own`];
 }
 
-/** The leading Source row ("Where it lives" for custom rules, else the pack origin); `null` while pending. */
-function sourceOriginRow(stored) {
+/** The leading Source rows ("Where it lives" for custom rules, else the pack origin); empty while pending. */
+function sourceOriginRows(stored) {
   if (isCustomRule(stored)) {
-    const where = isRepoRule(stored) ? IN_REPO : ON_COMPUTER;
-    return { key: where, row: ["Where it lives", where === IN_REPO ? [IN_REPO, ", in ", h("span.mono", null, ".rerail/rules")] : where] };
+    if (isRepoRule(stored)) {
+      return { key: IN_REPO, rows: [["Where it lives", [IN_REPO, ", in ", h("span.mono", null, ".rerail/rules")]]] };
+    }
+    const personal = stored.personalOrigin;
+    if (personal) {
+      const scope = personal.scope === "all"
+        ? "All repositories"
+        : personal.repositories.length <= 1
+          ? "This repository"
+          : `${personal.repositories.length} repositories`;
+      return {
+        key: `personal:${personal.fileName}:${scope}`,
+        rows: [
+          ["Where it lives", [PERSONAL, ", in ", h("span.mono", null, `~/.rerail/rules/${personal.fileName}`)]],
+          ["Personal scope", scope],
+        ],
+      };
+    }
+    return { key: ON_COMPUTER, rows: [["Where it lives", ON_COMPUTER]] };
   }
   const from = packOriginRow(stored, attachedPackOf(stored) ?? packOfRule(stored));
-  return { key: from, row: from };
+  return { key: from, rows: from === null ? [] : [from] };
 }
 
 /**
  * Where the rule comes from and when it was added here and last edited. A pack's rule names its pack. A custom rule
- * says where it lives, in the repo's own folder or on this computer, never who made it: Rerail cannot know that. A rule
+ * says where it lives, in the repo's own folder or in `~/.rerail/rules/`, never who made it: Rerail cannot know that. A rule
  * that was edited says what it was edited from, or that its edited copy runs in its place (`rule-changes.js`).
  */
 function renderSource(stored, id) {
-  const { key, row } = sourceOriginRow(stored);
+  const { key, rows } = sourceOriginRows(stored);
   setContent(p.source, JSON.stringify([id, key, editRowsKey(stored)]), () => kv([
-    ...(row === null ? [] : [row]),
+    ...rows,
     ["Rule id", id, "mono"],
     ...editRows(stored, fmtDay),
   ]));
@@ -201,7 +218,8 @@ function renderSourceAction(stored, id) {
   const needsCheckout = localCustom && !copiedFrom && canDelete(stored) && Boolean(stored.enabled) && !hasCheckout;
   const movable = localCustom && canMoveToRepo(stored, hasCheckout);
   const hasFallback = isRepoRule(stored) && canRemoveLocalCopy(stored, hasCheckout);
-  const show = movable || hasFallback || copiedFrom !== null || turnedOff || needsCheckout;
+  const shadowsPersonal = isRepoRule(stored) && stored.shadowsPersonalRule === true;
+  const show = movable || hasFallback || shadowsPersonal || copiedFrom !== null || turnedOff || needsCheckout;
   setAttr(p.sourceAction, "hidden", !show);
   if (!show) { setContent(p.sourceAction, "none", () => null); return; }
   const moving = sheetState.movingId === id;
@@ -209,7 +227,7 @@ function renderSourceAction(stored, id) {
   const wait = hasFallback && sheetState.cleanWait?.ruleId === id ? sheetState.cleanWait : null;
   const checkoutPath = ui.scope?.checkout ?? null;
   const branch = data.checkoutBranch ?? null;
-  setContent(p.sourceAction, JSON.stringify([id, movable, hasFallback, copiedFrom, turnedOff, needsCheckout, moving, cleaning, wait?.defaultBranch ?? null, wait?.diverged === true, wait !== null, checkoutPath, branch]), () => {
+  setContent(p.sourceAction, JSON.stringify([id, movable, hasFallback, shadowsPersonal, copiedFrom, turnedOff, needsCheckout, moving, cleaning, wait?.defaultBranch ?? null, wait?.diverged === true, wait !== null, checkoutPath, branch]), () => {
     if (copiedFrom !== null) {
       return h("div.psrc-act", null, h("p.muted", null, editedCopyNote(copiedFrom)));
     }
@@ -233,6 +251,14 @@ function renderSourceAction(stored, id) {
         h("div.psrc-btns", null,
           h("button.btn.sm", { "data-act": "cleancancel", disabled: cleaning }, "Cancel"),
           h("button.btn.sm", { "data-act": "cleanlocalforce", "data-i": id, disabled: cleaning }, cleaning ? "Removing…" : "Remove anyway")));
+    }
+    if (shadowsPersonal) {
+      return h("div.psrc-act", null,
+        h("p.muted", null, "This team rule shadows your personal rule with the same id in ", h("span.mono", null, "~/.rerail/rules"), "."),
+        hasFallback
+          ? h("div.psrc-btns", null,
+            h("button.btn.sm", { "data-act": "cleanlocal", "data-i": id, disabled: cleaning }, cleaning ? "Removing…" : "Remove local copy"))
+          : null);
     }
     return h("div.psrc-act", null,
       h("p.muted", null, "A local copy is still kept on this computer as a fallback for branches without ", h("span.mono", null, ".rerail/rules"), "."),

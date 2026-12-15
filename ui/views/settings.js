@@ -10,7 +10,7 @@ import { h, setContent, icon } from "../dom.js";
 import { andList, failed, fmt, plural } from "../format.js";
 import { madeButUnconfirmed, send } from "../api.js";
 import { data, ui, repoName } from "../state.js";
-import { captureScope, changeScope, inScope, loadAgents, loadPresence, loadFollowGitignore, saveFollowGitignore } from "../poll.js";
+import { captureScope, changeScope, inScope, loadAgents, loadPresence, loadFollowGitignore, saveFollowGitignore, loadUserConfig, saveDefaultLocation } from "../poll.js";
 import { applyTheme, invalidate, toast } from "../shell.js";
 import { loadRepoRuleCounts } from "../repo-rule-counts.js";
 import { repoTag } from "../repo-rules.js";
@@ -55,12 +55,23 @@ function historyRow() {
       h("button.btn.sm.danger.solid", { "data-act": "cleargo", disabled: clearing }, clearing ? "Clearing…" : "Clear history")));
 }
 
+function defaultLocationRow() {
+  const sub = data.userConfigError
+    ? [`Couldn’t read `, h("span.mono", null, "~/.rerail/config.json"), `: ${data.userConfigError}`]
+    : ["Where new rules go by default when you create one. Saved in ", h("span.mono", null, "~/.rerail/config.json"), "; coding agents cannot change this."];
+  return row("Default rule location", sub,
+    data.defaultLocation === null
+      ? h("span.val", null, "…")
+      : seg("defaultlocation", [["team", "Team (.rerail/rules)"], ["personal", "Personal (~/.rerail/rules)"]], data.defaultLocation));
+}
+
 function general() {
   return h("section", null, h("div.ghead", null, h("h2", null, "Settings")),
     h("div.list", null,
       row("Theme", null, seg("theme", [["", "System"], ["light", "Light"], ["dark", "Dark"]], ui.theme)),
       row("Footer", "Shows in Claude Code, OMP and Pi only.",
         data.presence === null ? h("span.val", null, "…") : seg("presence", [["compact", "Show"], ["silent", "Do not show"]], data.presence)),
+      defaultLocationRow(),
       historyRow(),
       gitignoreRow()));
 }
@@ -189,7 +200,7 @@ function refreshCounts() {
 export function render(root) {
   refreshCounts();
   const counts = data.repositories.map(repoCounts);
-  const sig = JSON.stringify([ui.theme, data.presence, ui.scope, data.followGitignore, data.health?.installedAt, data.health?.version, data.health?.update, data.health?.database.path,
+  const sig = JSON.stringify([ui.theme, data.presence, data.defaultLocation, data.userConfigError, ui.scope, data.followGitignore, data.health?.installedAt, data.health?.version, data.health?.update, data.health?.database.path,
     data.repositories, data.repository?.repositoryKey, data.repository?.name, counts, data.agents, data.agentsError, clearAsk, clearing]);
   setContent(root, sig, () => h("div.settings", null, general(), repos(), agents(), about(), uninstall()));
   if (scrollToAbout) scrollToAboutSection();
@@ -215,6 +226,7 @@ export function enter(route) {
   data.agentsError = null;
   loadAgents().catch(error => { data.agentsError = error.message; }).then(() => { agentsAnswered = true; invalidate(); });
   loadPresence().then(invalidate, error => toast(failed("Couldn’t load the footer setting", error)));
+  loadUserConfig().then(invalidate, error => toast(failed("Couldn’t load default rule location", error)));
   if (ui.scope !== null) loadFollowGitignore().then(invalidate, error => toast(failed("Couldn’t load Follow .gitignore", error)));
 }
 
@@ -259,6 +271,7 @@ async function clearHistory() {
 export const actions = {
   theme: v => applyTheme(v),
   presence: v => savePresence(v),
+  defaultlocation: v => saveDefaultLocation(v, { toast, invalidate }),
   gitignore: v => saveFollowGitignore(v === "on", { toast, invalidate }),
   clearask: () => { clearAsk = true; invalidate(); },
   clearcancel: () => { clearAsk = false; invalidate(); },

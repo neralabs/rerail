@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import type { z } from "zod";
+import { personalHomeForDatabase, personalRulesDirectory } from "../engine/catalog/personal-rules/personal-pack.js";
 import { installedPacksPrefix, loadRuleCatalog } from "../engine/catalog/rule-catalog.js";
 import { databaseInstalledAt, openRerailDatabase, openSqliteDatabase, type RerailDatabase } from "../engine/storage/database.js";
 import { syncHistoryLog } from "../engine/storage/log-sync.js";
@@ -139,6 +140,10 @@ export class DatabaseApiStores implements RerailApiStores {
     return loadRuleCatalog();
   }
 
+  personalHome(): string | undefined {
+    return personalHomeForDatabase(this.#path);
+  }
+
   mergeAssist(): MergeAssistService {
     if (this.#mergeAssist !== undefined) return this.#mergeAssist;
     if (this.#options.mergeAssist !== undefined) {
@@ -195,9 +200,13 @@ export class DatabaseApiStores implements RerailApiStores {
 
   changes(): ChangeFeed {
     if (this.#changes !== undefined) return this.#changes;
-    // An install or removal of a pack rewrites the prefix's package files and its node_modules.
+    // An install or removal of a pack rewrites the prefix's package files and its node_modules; personal rule edits touch `$RERAIL_HOME/rules/` and `config.json`.
     const packs = installedPacksPrefix();
-    const feed = databaseChangeFeed(this.#path, () => this.historyVersion(), { files: [packs, join(packs, "node_modules")], ...this.#options.changeFeed });
+    const personalHome = personalHomeForDatabase(this.#path);
+    const extraFiles = personalHome === undefined
+      ? [packs, join(packs, "node_modules")]
+      : [packs, join(packs, "node_modules"), personalRulesDirectory(personalHome)];
+    const feed = databaseChangeFeed(this.#path, () => this.historyVersion(), { files: extraFiles, ...this.#options.changeFeed });
     // A conflict event of the Merge Assist these stores answer with reaches the stream as it happens.
     this.#stopConflicts = this.#options.mergeAssist?.onConflictsChanged?.(() => feed.notify("conflicts"));
     // So does each commit of this process's record writer (a hook's records, the checks' audits), which its writer tells:

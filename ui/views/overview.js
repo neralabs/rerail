@@ -5,7 +5,7 @@
  */
 import { h, setText, setAttr, setClass, setContent, syncChildren, icon } from "../dom.js";
 import { ago, andList, clock, fmt, plural, shortSessionId, whenLabel, HOST_NAME, SHARED_COUNT_TITLE } from "../format.js";
-import { isBudgetStopped, isLog, isRunning, leftOutBanner, worktreeLeftOut, CUSTOM_RULES } from "../derive.js";
+import { isBudgetStopped, isLog, isRunning, leftOutBanner, personalLeftOut, worktreeLeftOut, CUSTOM_RULES } from "../derive.js";
 import { data, ui, ALL_TIME, activityAllOf, fires, hasPendingPackDefinitions, isSetUp, packById, rangeLabel, repoName, rulesArray, ruleSections, stateHere, titleOf } from "../state.js";
 import { availableRelease, promotedNote } from "../settings-model.js";
 import { ensureTitle } from "../poll.js";
@@ -143,14 +143,29 @@ function renderUpdate(root) {
   h("button.x", { "data-act": "dismissupdate", "aria-label": "Dismiss" }, "✕"))));
 }
 
-/** The repo's `.rerail/` files (`.rerail/rerail.json` or `.rerail/rules`) left out, each with why; they run nothing until fixed. Not dismissible. */
+/** The repo's `.rerail/` files and personal `~/.rerail/` config/rules left out, each with why; not dismissible. */
 function renderLeftOut(root) {
   const leftOut = data.loaded ? worktreeLeftOut(data.packsSkipped, data.checkout?.checkoutPath) : [];
+  const personal = data.loaded ? personalLeftOut(data.packsSkipped, data.checkout?.checkoutPath) : [];
   const banner = leftOutBanner(leftOut);
-  setContent(root, JSON.stringify(leftOut), () => (banner === null ? null : h("div.welcome.warn", { role: "status" }, icon("steered", 22), h("div", null,
-    h("b", null, banner.heading),
-    ...leftOut.map(({ file, reason, manifest }) => h("p", null, ...(manifest === "main" ? ["From main · "] : []), h("span.mono", null, file), `: ${reason}`)),
-    h("p", null, ...(banner.fixHint ? ["Fix the file and this updates on its own. "] : []), h("span.mono", null, "rerail packs list"), " in the repo says the same.")))));
+  setContent(root, JSON.stringify([leftOut, personal]), () => {
+    const items = [];
+    if (banner !== null) {
+      items.push(h("div.welcome.warn", { role: "status" }, icon("steered", 22), h("div", null,
+        h("b", null, banner.heading),
+        ...leftOut.map(({ file, reason, manifest }) => h("p", null, ...(manifest === "main" ? ["From main · "] : []), h("span.mono", null, file), `: ${reason}`)),
+        h("p", null, ...(banner.fixHint ? ["Fix the file and this updates on its own. "] : []), h("span.mono", null, "rerail packs list"), " in the repo says the same."))));
+    }
+    if (personal.length > 0) {
+      items.push(h("div.welcome.warn", { role: "status" }, icon("steered", 22), h("div", null,
+        h("b", null, personal.length === 1
+          ? "1 personal rule file or config could not be loaded."
+          : `${fmt(personal.length)} personal rule files or config entries could not be loaded.`),
+        ...personal.map(({ file, reason }) => h("p", null, h("span.mono", null, file), `: ${reason}`)),
+        h("p", null, "Fix the file and this updates on its own. ", h("span.mono", null, "rerail packs list"), " says the same."))));
+    }
+    return items.length === 0 ? null : items;
+  });
 }
 
 /**

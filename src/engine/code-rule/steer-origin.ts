@@ -1,4 +1,5 @@
 import type { RuleSourceKind } from "../catalog/repository-model.js";
+import { PERSONAL_PUBLISHER } from "../catalog/personal-rules/personal-pack.js";
 import { loadRulePacks, RERAIL_PUBLISHER, rulePackIdOf, type RulePack } from "../catalog/rule-packs.js";
 import { WORKTREE_PACK_ID } from "../catalog/worktree-pack.js";
 
@@ -58,6 +59,9 @@ export function steerOrigin(ruleId: string, source?: SteerRuleSource, packs: () 
   const loaded = packs();
   const packId = source === undefined || source.kind === "rerail_rule" ? rulePackIdOf(ruleId, loaded) : source.packId;
   const pack = loaded.find(found => found.id === packId);
+  if (pack !== undefined && pack.publisher === PERSONAL_PUBLISHER) {
+    return `From your personal ${pack.name} rule pack.`;
+  }
   if (pack !== undefined && (pack.publisher !== RERAIL_PUBLISHER || pack.localSource !== undefined)) {
     const by = pack.publisher === RERAIL_PUBLISHER ? "" : ` by ${pack.publisher}`;
     const from = pack.localSource === undefined ? "" : `, installed from a ${pack.localSource.kind}`;

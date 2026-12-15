@@ -19,6 +19,10 @@ Set-up copies Rerail out of npm's ephemeral `npx` cache into a durable install i
 ├── claude-status-lines/<session id>                   each Claude Code session's status line, kept by the daemon
 ├── daemon-port.json                                   the port the daemon comes back on after a restart
 ├── coding-agents.json                                 the coding agents set-up and rerail install have seen
+├── config.json                                        personal config: defaultLocation and personal rules/packs targeting
+├── rules/                                             personal .rerail and .json rules (same loader as <repo>/.rerail/rules/)
+├── personal-rules-migration.json                      one-time SQLite → filesystem personal rules migration marker
+├── backups/                                           pre-migration backups created before writing personal rules
 ├── packs/node_modules/@neralabs/rerail-pack-<id>/     Rerail's rule packs you installed (rerail packs)
 ├── packs/node_modules/[@<scope>/]rerail-pack-<id>/    third parties' rule packs you installed
 ├── kernels/node_modules/@neralabs/rerail-kernels-<family>/
@@ -598,16 +602,17 @@ as before with no working-tree changes.
   `"This repository needs Rerail <range> (you have <current>)."` — plus `Run rerail update.` when the running version is older
   than `<range>`; an invalid or unreadable manifest reports why. Main checkouts' requirements propagate to linked worktrees
   on older branches (recorded in `checkout_manifests`) while leaving `checkout_rule_files` rows intact.
-- **Breaking rule-format changes (`rerail.policy/v1` → `v2`, planned):** When a future release introduces a breaking rule format,
-  Rerail keeps reading both formats for at least one release and ships an explicit `rerail rules migrate` command (planned). One
+- **Breaking rule-format changes (`rerail.policy/v1` → `v2`):** When a future release introduces a breaking rule format,
+  Rerail keeps reading both formats for at least one release and provides `rerail rules migrate`. One
   person runs `rerail rules migrate` in a single checkout of the repository — updating `.rerail/rules/` (preserving rule
   IDs) and raising `.rerail/rerail.json`'s `"core"` minimum in the same commit — and merges it through normal Git
   review; teammates and other checkouts pick up the change via `git pull`, never through an automatic rewrite across
   checkouts.
-- **Personal rules on this computer (`$RERAIL_HOME`, planned):** Unlike team repositories (which `rerail update` never
-  writes), machine-local personal rules are planned to live under `$RERAIL_HOME` using the same `.rerail` folder layout
-  and loader (#1608), with upgrades/migrations running automatically on them once on first run if they have not already
-  been migrated. Until then, personal library rules remain experimental behind `RERAIL_EXPERIMENTAL_PERSONAL_RULES=1`.
+- **Personal rules on this computer (`$RERAIL_HOME`):** Unlike team repositories (which `rerail update` never
+  writes), machine-local personal rules live in `$RERAIL_HOME/rules/` with optional targeting and `defaultLocation` in
+  `$RERAIL_HOME/config.json` using the same `.rerail` folder loader (#1608). One-time migration from legacy SQLite
+  `library_rules` runs during `rerail update` refresh (and idempotently on first daemon/CLI run or `rerail rules migrate`),
+  backing up `rerail.sqlite` before writing and keeping legacy SQLite rows archived in place for rollback.
 - **Verification across releases:** Release journeys (`journeys/flows/update-and-leave.journey.ts`) verify `rerail update`
   across a rolling window of recent published stable releases plus the oldest supported updater release (`0.2.1`),
   checking that updates never touch repository files and keep rules, history, and worktree steering working.

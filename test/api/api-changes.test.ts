@@ -653,4 +653,37 @@ describe("the daemon's change stream (GET /api/changes)", () => {
       await wtStream.stop();
     }
   });
+
+  it("sends a new token when a personal rule in $RERAIL_HOME/rules/ or $RERAIL_HOME/config.json changes", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const stream = await open();
+    try {
+      const waitForMove = async (from: string): Promise<string | undefined> => {
+        for (let attempt = 0; attempt < 6; attempt += 1) {
+          const { data } = await stream.next();
+          if (data !== from) return data;
+        }
+        return undefined;
+      };
+      const first = await stream.next();
+
+      mkdirSync(join(root, "rules"), { recursive: true });
+      writeFileSync(join(root, "rules", "personal.json"), JSON.stringify({
+        format: "rerail.policy/v1", id: "personal:live-change", revision: 1, mode: "steer", title: "Personal live rule",
+        clauses: [{ id: "c", violation: { code: "C", anchor: "witness.span", message: "No." }, forbid: { regex: { pattern: "BAD", source: "file.content" } } }],
+      }));
+      await vi.advanceTimersByTimeAsync(BEAT_MS);
+      const afterRule = await waitForMove(first.data);
+      expect(afterRule).toBeDefined();
+
+      writeFileSync(join(root, "config.json"), JSON.stringify({
+        schema: "rerail.config/1",
+        defaultLocation: "personal",
+      }));
+      await vi.advanceTimersByTimeAsync(BEAT_MS);
+      expect(await waitForMove(afterRule!)).toBeDefined();
+    } finally {
+      await stream.stop();
+    }
+  });
 });

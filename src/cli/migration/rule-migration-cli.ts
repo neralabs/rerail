@@ -25,10 +25,20 @@ import { repositoryIdentityLocationAsync } from "../../engine/catalog/repository
 import { folderContains, type RepositoryKey, type RuleCatalog } from "../../engine/catalog/repository-model.js";
 import { lookupCheckoutAt } from "../../engine/catalog/repository-registry.js";
 import { loadRuleCatalog } from "../../engine/catalog/rule-catalog.js";
-import { readSettings, type ReadSetting } from "../../engine/catalog/rule-configuration.js";
+import { listRepositoryRules, readSettings, type ReadSetting } from "../../engine/catalog/rule-configuration.js";
 import { readLibraryRow, storedLibraryRows } from "../../engine/catalog/rule-library.js";
 import { stderrRowLog } from "../../engine/catalog/rule-quarantine.js";
 import { WORKTREE_PACK_ID, WORKTREE_RULES_FOLDER, worktreeRuleCatalog } from "../../engine/catalog/worktree-pack.js";
+import {
+  formatPersonalMigrationSummary,
+  migratePersonalRulesIfNeeded,
+} from "../../engine/catalog/personal-rules/personal-migration.js";
+import { personalConfigPath } from "../../engine/catalog/personal-rules/personal-config.js";
+import {
+  loadPersonalCatalog,
+  personalHomeForDatabase,
+  withPersonalRules,
+} from "../../engine/catalog/personal-rules/personal-pack.js";
 import { compareDeterministicStrings } from "../../engine/stable-json.js";
 import {
   defaultRerailDatabasePath,
@@ -278,14 +288,14 @@ function printWriteResult(
 
   if (written.length > 0) {
     io.say(`Commit and push the new files in ${WORKTREE_RULES_FOLDER}/ so teammates and every checkout share them.`);
-    io.say("Matching local copies retire automatically once merged and fetched, or you can remove them with `rerail rules move --remove-local`.");
+    io.say("To remove your personal copy once merged, run `rerail rules move --remove-local`.");
     for (const item of written) {
       if (item.inactive !== undefined) {
         io.warn?.(`● ${item.ruleId} is stored but does not run: ${clean(item.inactive.reason)}`);
       }
     }
   } else if (alreadyInRepo.length > 0) {
-    io.say("Matching local copies retire automatically once merged and fetched, or you can remove them with `rerail rules move --remove-local`.");
+    io.say("To remove your personal copy once merged, run `rerail rules move --remove-local`.");
   }
 }
 
@@ -592,8 +602,7 @@ async function runAllReposMove(
     if (alreadyMoved.length > 0) {
       io.say(
         `All movable custom rules across ${plural(alreadyMoved.length, "repository", "repositories")} `
-        + `are already in ${WORKTREE_RULES_FOLDER}/. Matching local copies retire automatically once merged and fetched, `
-        + "or run `rerail rules move --remove-local`.",
+        + `are already in ${WORKTREE_RULES_FOLDER}/. Run \`rerail rules move --remove-local\` to remove personal copies once merged.`,
       );
     } else if (plans.some(plan => plan.skipped.length > 0)) {
       for (const plan of plans) {
@@ -772,10 +781,68 @@ function resolveEffectiveOn(settings: readonly ReadSetting[], folders: readonly 
 }
 
 /**
- * Concise `rerail status` lines for machine-local custom rules attached to `repositoryKey`.
- *
- * Returns 0 lines when the repository has no movable library rules, or 1 concise line naming either unmoved rules
- * or dual-present local copies. Fast (single indexed query when clean) and never throws.
+ * `rerail rules migrate [--repo <dir>]`: migrates pending personal rules from SQLite to `$RERAIL_HOME/rules/` +
+ * `$RERAIL_HOME/config.json`, and when run inside a repository checkout checks `<repo>/.rerail/rules/` format.
+ */
+export async function runRulesMigrateCommand(
+  args: readonly string[],
+  usage: () => string,
+  io?: RuleMigrationIo,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<number> {
+  let repo: string | undefined;
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index] ?? "";
+    if (arg === "--repo") {
+      const value = args[index + 1];
+      if (value === undefined || value.startsWith("--")) throw new Error("--repo requires a directory");
+      repo = value;
+      index += 1;
+    } else {
+      throw new Error(`Unknown rules migrate option: ${arg}\n\n${usage()}`);
+    }
+  }
+
+  const activeIo = io ?? createDefaultIo(false);
+  const ownsIo = io === undefined;
+  try {
+    const home = defaultRerailHome(env);
+    const outcome = await migratePersonalRulesIfNeeded(home);
+    const summary = formatPersonalMigrationSummary(outcome);
+    if (summary !== undefined) activeIo.say(summary);
+
+    const targetDir = resolve(repo ?? process.cwd());
+    if (repo !== undefined) {
+      let info;
+      try {
+        info = await stat(targetDir);
+      } catch {
+        throw new Error(`Checkout path does not exist: ${targetDir}`);
+      }
+      if (!info.isDirectory()) throw new Error(`Checkout path is not a directory: ${targetDir}`);
+    }
+    const location = await repositoryIdentityLocationAsync(targetDir).catch(() => undefined);
+    const inRepo = repo !== undefined || location?.git === true;
+    if (!inRepo) {
+      if (summary === undefined) {
+        activeIo.say(
+          `Personal rules are already up to date. Run \`rerail rules migrate\` inside a repository checkout to migrate its ${WORKTREE_RULES_FOLDER}/.`,
+        );
+      }
+      return 0;
+    }
+
+    if (summary === undefined) activeIo.say("Personal rules are already up to date.");
+    activeIo.say(`This repository's ${WORKTREE_RULES_FOLDER}/ are already up to date.`);
+    return 0;
+  } finally {
+    if (ownsIo) activeIo.close?.();
+  }
+}
+
+/**
+ * Concise `rerail status` lines for personal rules (shadowed rules and invalid `~/.rerail/config.json`),
+ * and legacy unmigrated SQLite rules when migration has not yet run.
  */
 export function libraryRuleMigrationStatusLines(
   db: RerailDatabase,
@@ -784,6 +851,22 @@ export function libraryRuleMigrationStatusLines(
   repositoryKey: RepositoryKey,
 ): string[] {
   try {
+    const lines: string[] = [];
+    const home = personalHomeForDatabase(db.$client.name);
+    const personal = home === undefined ? undefined : loadPersonalCatalog(home);
+    if (home !== undefined && personal !== undefined) {
+      if (personal.configError !== null) {
+        lines.push(`Personal config (${personalConfigPath(home)}): ${personal.configError}`);
+      }
+      const catalog = withPersonalRules(worktreeRuleCatalog(installedCatalog, checkoutPath), home);
+      const view = listRepositoryRules(db, catalog, repositoryKey, { checkoutPath });
+      if (view.shadowedPersonal.length > 0) {
+        const ids = view.shadowedPersonal.map(rule => rule.ruleId);
+        lines.push(`Shadowed personal rules: ${formatRuleList(ids)} (${WORKTREE_RULES_FOLDER}/ takes precedence)`);
+      }
+      if (personal.migrated) return lines;
+    }
+
     const attachedRows = db
       .select({ sourceId: ruleAttachments.sourceId, folder: ruleAttachments.folder })
       .from(ruleAttachments)
@@ -798,7 +881,7 @@ export function libraryRuleMigrationStatusLines(
       foldersByRule.set(row.sourceId, existing);
     }
     const uniqueIds = [...foldersByRule.keys()];
-    if (uniqueIds.length === 0) return [];
+    if (uniqueIds.length === 0) return lines;
 
     const rows = storedLibraryRows(db, inArray(libraryRules.ruleId, uniqueIds));
     const readableIds: string[] = [];
@@ -808,7 +891,7 @@ export function libraryRuleMigrationStatusLines(
       if (read.rule.copiedFromRuleId !== null) continue;
       readableIds.push(read.rule.document.rule.id);
     }
-    if (readableIds.length === 0) return [];
+    if (readableIds.length === 0) return lines;
 
     const repoSettings = readSettings(db, {
       where: and(
@@ -837,16 +920,11 @@ export function libraryRuleMigrationStatusLines(
 
     if (notInCheckout > 0) {
       const repoName = repositoryDisplayName(db, repositoryKey, checkoutPath);
-      return [
-        `Custom rules on this computer: ${plural(notInCheckout, "rule")} in ${repoName} not yet in ${WORKTREE_RULES_FOLDER}/ — run rerail rules move`,
-      ];
+      lines.push(`Custom rules on this computer: ${plural(notInCheckout, "rule")} in ${repoName} not yet in ${WORKTREE_RULES_FOLDER}/ — run rerail rules move`);
+    } else if (inBoth > 0) {
+      lines.push(`Custom rules on this computer: ${plural(inBoth, "moved rule")} still ${inBoth === 1 ? "has" : "have"} a local copy — run rerail rules move --remove-local once merged`);
     }
-    if (inBoth > 0) {
-      return [
-        `Custom rules on this computer: ${plural(inBoth, "moved rule")} still ${inBoth === 1 ? "has" : "have"} a local copy — run rerail rules move --remove-local once merged`,
-      ];
-    }
-    return [];
+    return lines;
   } catch {
     return [];
   }

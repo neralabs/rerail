@@ -90,7 +90,7 @@ const packsFileSchema = z.object({
 }).strict();
 
 /** Why `path` is not a repository-relative folder inside the repository, or undefined when it is one. */
-function pathProblem(path: string): string | undefined {
+export function pathProblem(path: string): string | undefined {
   if (path === "") return "is empty";
   if (path.includes("\\")) return "uses \\; separate folders with /";
   if (path.startsWith("/") || /^[A-Za-z]:/u.test(path)) return "is absolute; give it relative to the repository's root";
@@ -99,7 +99,7 @@ function pathProblem(path: string): string | undefined {
 }
 
 /** An entry's `folders`: a non-empty list of distinct folders inside the repository, or undefined when it has none. */
-function declaredFolders(value: unknown, at: string): readonly string[] | undefined {
+export function declaredFolders(value: unknown, at: string): readonly string[] | undefined {
   if (value === undefined) return undefined;
   if (!Array.isArray(value) || value.length === 0) throw new PacksFileError(`${at}.folders must be a list of at least one folder; leave it out for the whole repository`);
   return value.map((folder: unknown, index) => {
@@ -112,7 +112,7 @@ function declaredFolders(value: unknown, at: string): readonly string[] | undefi
 }
 
 /** An entry's `config`: a non-empty object of option names and values, or undefined when it has none. */
-function declaredConfig(value: unknown, at: string): RuleConfig | undefined {
+export function declaredConfig(value: unknown, at: string): RuleConfig | undefined {
   if (value === undefined) return undefined;
   if (typeof value !== "object" || value === null || Array.isArray(value) || Object.keys(value).length === 0) {
     throw new PacksFileError(`${at}.config must be an object of option names and their values; leave it out for the rules' defaults`);
@@ -306,7 +306,7 @@ export const FOLDER_PACK_PUBLISHER = "folder";
  * What a listed folder of rules can hold beside its rule documents, never read as rules: Rerail's and npm's files, and
  * a `.rerail` folder of its own, which only the top level's packs.json can list.
  */
-const FOLDER_FILES_NOT_RULES: readonly string[] = ["packs.json", "rerail.json", "package.json", ".rerail"];
+export const FOLDER_FILES_NOT_RULES: readonly string[] = ["packs.json", "rerail.json", "package.json", ".rerail"];
 
 /** What the repository pack `pack`, a folder of rules without `pack.json`, is called as a pack. */
 export function folderPackIdentity(pack: RepositoryPack, checkoutPath: string): FolderPackIdentity {

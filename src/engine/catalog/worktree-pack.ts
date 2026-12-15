@@ -163,7 +163,7 @@ export function folderStamps(directory: string, folder = "", budget: EntryBudget
 }
 
 /** {@link folderStamps}, read without blocking: past `budget`'s entries it throws {@link TooManyRuleEntriesError}. */
-async function folderStampsAsync(directory: string, folder = "", budget: EntryBudget = entryBudget()): Promise<string[]> {
+export async function folderStampsAsync(directory: string, folder = "", budget: EntryBudget = entryBudget()): Promise<string[]> {
   const entries: Dirent[] = [];
   try {
     for await (const entry of await opendir(join(directory, folder))) {
@@ -188,7 +188,7 @@ async function folderStampsAsync(directory: string, folder = "", budget: EntryBu
 }
 
 /** The stamp of a rules folder past the entries a read lists: it is refused, whatever else changes in it. */
-const TOO_MANY_ENTRIES_STAMP = "\0too many entries";
+export const TOO_MANY_ENTRIES_STAMP = "\0too many entries";
 
 /**
  * Each entry in the checkout's rules folder and below it by path and stamp ({@link folderStamps}), plus
@@ -281,10 +281,10 @@ function fileProblem(file: RuleFile): string | undefined {
 }
 
 /** Why `id` cannot be one of the worktree's rules: a file read before it in the folder (`fileOf`) has it, or an installed pack does. */
-function idTaken(id: string, installed: RuleCatalog, fileOf: ReadonlyMap<string, string>): string | undefined {
+function idTaken(id: string, installed: RuleCatalog, fileOf: ReadonlyMap<string, string>, allowInstalledIdCollision = false): string | undefined {
   const earlier = fileOf.get(id);
   if (earlier !== undefined) return `rule ${id} is already in ${earlier}`;
-  if (!installed.documents.has(id)) return undefined;
+  if (allowInstalledIdCollision || !installed.documents.has(id)) return undefined;
   const packId = installed.packOf.get(id);
   const pack = packId === undefined ? undefined : installed.packs.get(packId);
   return `rule ${id} is already in the installed pack ${pack?.packageName ?? packId ?? "of another rule"}`;
@@ -307,9 +307,9 @@ function compileProblem(document: RuleDocument): string | typeof ENGINE_UNAVAILA
 }
 
 /** Why a file read as `read` is left out (the engine's compile asked only while `compile`); undefined when it loads. */
-function readProblem(read: ReadFile, installed: RuleCatalog, fileOf: ReadonlyMap<string, string>, compile: boolean): string | typeof ENGINE_UNAVAILABLE | undefined {
+function readProblem(read: ReadFile, installed: RuleCatalog, fileOf: ReadonlyMap<string, string>, compile: boolean, allowInstalledIdCollision = false): string | typeof ENGINE_UNAVAILABLE | undefined {
   if ("problem" in read) return read.problem;
-  return idTaken(read.document.rule.id, installed, fileOf) ?? (compile ? compileProblem(read.document) : undefined);
+  return idTaken(read.document.rule.id, installed, fileOf, allowInstalledIdCollision) ?? (compile ? compileProblem(read.document) : undefined);
 }
 
 /**
@@ -341,6 +341,7 @@ function readDocuments(
   described: ReadonlyMap<string, RrDescription>,
   leaveOut: (path: string, reason: string, beingRead: boolean) => void,
   ownCheckoutRoot?: string,
+  allowInstalledIdCollision = false,
 ): {
   documents: RuleDocument[];
   sources: Map<string, unknown>;
@@ -379,7 +380,7 @@ function readDocuments(
       if (typeof id === "string") ownIds.add(id);
       if (!("document" in read)) ownFailedFileNames.add(file.name);
     }
-    const problem = readProblem(read, installed, fileOf, compile);
+    const problem = readProblem(read, installed, fileOf, compile, allowInstalledIdCollision);
     if (problem === ENGINE_UNAVAILABLE) compile = false;
     else if (problem !== undefined) {
       if (file.recorded === undefined) ownFailedFileNames.add(file.name);
@@ -438,13 +439,14 @@ const WORKTREE_IDENTITY: FolderPackIdentity = {
  * (the first by file name keeps it) and no installed pack has, and a JSON code rule must compile, unless the engine
  * refuses it only as `language-not-supported`. No pack when no rule loads, or when an installed pack holds its id.
  */
-function readFolderPack(
+export function readFolderPack(
   installed: RuleCatalog,
   directory: string,
   files: readonly RuleFile[],
   describe: RerailDescriber,
   identity: FolderPackIdentity,
   ownCheckoutRoot?: string,
+  options: { readonly allowInstalledIdCollision?: boolean } = {},
 ): {
   loaded: LoadedRulePack | undefined;
   skipped: SkippedRulePack[];
@@ -471,7 +473,7 @@ function readFolderPack(
     return { loaded: undefined, skipped, ...empty };
   }
   const described = describedRerailFiles(files.filter(file => file.manifestGate !== true && fileProblem(file) === undefined), describe);
-  const { documents, sources, loadedOwnFiles, ownFileIds, ruleOrigins } = readDocuments(installed, files, described, leaveOut, ownCheckoutRoot);
+  const { documents, sources, loadedOwnFiles, ownFileIds, ruleOrigins } = readDocuments(installed, files, described, leaveOut, ownCheckoutRoot, options.allowInstalledIdCollision === true);
   if (documents.length === 0) return { loaded: undefined, skipped, loadedOwnFiles, ownFileIds, ruleOrigins };
   const pack: RulePack = {
     id: identity.id,

@@ -23,14 +23,18 @@ export const CUSTOM_RULES = "Custom rules";
 /** The two places a custom rule lives, as its row, its details and the Filter say them. */
 export const IN_REPO = "In the repo";
 export const ON_COMPUTER = "On this computer";
+export const PERSONAL = "Personal";
 /**
  * Who publishes a pack, as the page names it: "By Rerail", "In this repository", "By @acme · not reviewed", and for one
  * installed from a folder or tarball "From a folder · not reviewed" (a third party's: "By @acme · From a folder · not
  * reviewed"). A third party is always marked as one, so a scope that reads like Rerail's (`@rerail`) is never mistaken
  * for it, and a folder never passes for Rerail's published pack whatever its package.json says.
  */
+export const isPersonalPack = pack => pack.publisher === "personal";
+
 export const publisherLabel = pack => {
   if (isWorktreePack(pack)) return "In this repository";
+  if (isPersonalPack(pack)) return "Personal";
   if (isRerailPack(pack)) return "By Rerail";
   const by = pack.publisher === "rerail" ? "" : `By ${pack.publisher} · `;
   return pack.installedFrom === undefined ? `${by}not reviewed` : `${by}From a ${pack.installedFrom} · not reviewed`;
@@ -68,6 +72,27 @@ export function worktreeLeftOut(skipped, checkoutPath) {
     if (folder === null) return [];
     if (at === folder) return [{ file: ".rerail/rules", reason }];
     return at.startsWith(`${folder}/`) ? [{ file: at.slice(folder.length + 1), reason }] : [];
+  });
+}
+
+/**
+ * Personal config (`~/.rerail/config.json`) or personal rule files (`~/.rerail/rules/...`) left out from
+ * `GET /api/rule-packs` `skipped`. Excludes entries inside `checkoutPath/.rerail/` and installed npm packs.
+ */
+export function personalLeftOut(skipped, checkoutPath) {
+  const slashed = path => path.replaceAll("\\", "/");
+  const root = checkoutPath === undefined || checkoutPath === null ? null : slashed(checkoutPath).replace(/\/$/u, "");
+  return skipped.flatMap(({ path, packageName, reason, beingRead }) => {
+    if (beingRead === true || (packageName !== null && packageName !== undefined)) return [];
+    const at = slashed(path);
+    if (root !== null && (at === `${root}/.rerail` || at.startsWith(`${root}/.rerail/`))) return [];
+    if (at.endsWith("/config.json") || at === "config.json") return [{ file: "~/.rerail/config.json", reason }];
+    const rulesIdx = at.lastIndexOf("/rules/");
+    if (rulesIdx !== -1 && at.slice(0, rulesIdx).endsWith("/.rerail")) {
+      return [{ file: `~/.rerail/rules/${at.slice(rulesIdx + "/rules/".length)}`, reason }];
+    }
+    if (at.endsWith("/.rerail/rules")) return [{ file: "~/.rerail/rules", reason }];
+    return [];
   });
 }
 
@@ -274,6 +299,8 @@ function addFolder(known, entry) {
   known.addedAt = earliest(known.addedAt, entry.addedAt ?? null);
   known.updatedAt = latest(known.updatedAt, entry.updatedAt ?? null);
   known.hasLocalFallback = known.hasLocalFallback || entry.hasLocalFallback === true;
+  known.shadowsPersonalRule = known.shadowsPersonalRule || entry.shadowsPersonalRule === true;
+  known.personalOrigin ??= entry.personalOrigin ?? null;
 }
 
 /** The row of a rule from the first folder `entry` adds it at. */
@@ -304,6 +331,10 @@ function storedRule(entry) {
     hasLocalFallback: entry.hasLocalFallback === true,
     // For a `.rerail/rules/` rule, whether it came from the scoped checkout (`own`) or a main checkout (`main`).
     ruleOrigin: entry.ruleOrigin ?? null,
+    // For a personal rule loaded from `~/.rerail/rules/`, its file name and repository targeting.
+    personalOrigin: entry.personalOrigin ?? null,
+    // True on a `.rerail/rules/` rule when a personal rule with the same id in `~/.rerail/rules/` is shadowed.
+    shadowsPersonalRule: entry.shadowsPersonalRule === true,
   };
 }
 

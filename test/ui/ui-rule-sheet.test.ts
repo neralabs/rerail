@@ -156,9 +156,10 @@ describe("Create a rule page copy", () => {
     data.packs = [];
   });
 
-  it("says new rules go in the repo's .rerail/rules folder and does not offer keeping one on this computer", () => {
+  it("explains default rule location for team (.rerail/rules) and personal (~/.rerail/rules) rules", () => {
     const root = installDom();
     data.repository = { setUp: true, name: "storefront" };
+    data.defaultLocation = "team";
     data.recommendations = [];
     data.attachedPacks = new Map();
     data.packs = [];
@@ -166,14 +167,19 @@ describe("Create a rule page copy", () => {
 
     renderCreate(root);
 
-    expect(root.textContent).toContain("A new rule goes in storefront’s .rerail/rules folder, shared through Git once committed, and is listed in Custom rules.");
+    expect(root.textContent).toContain("By default, new rules go in storefront’s .rerail/rules folder (shared through Git once committed), or you can save a personal rule in ~/.rerail/rules.");
     expect(root.textContent).not.toMatch(/on this computer/iu);
-    expect(root.textContent).not.toMatch(/asks which you want/iu);
 
     // Without a named repository, it falls back to "the repo’s".
     data.repository = null;
     renderCreate(root);
-    expect(root.textContent).toContain("A new rule goes in the repo’s .rerail/rules folder, shared through Git once committed, and is listed in Custom rules.");
+    expect(root.textContent).toContain("By default, new rules go in the repo’s .rerail/rules folder (shared through Git once committed), or you can save a personal rule in ~/.rerail/rules.");
+
+    // When defaultLocation is personal, it leads with ~/.rerail/rules.
+    data.repository = { setUp: true, name: "storefront" };
+    data.defaultLocation = "personal";
+    renderCreate(root);
+    expect(root.textContent).toContain("By default, new rules go in your personal ~/.rerail/rules folder (not shared via Git), or you can pick .rerail/rules for the team.");
   });
 });
 
@@ -460,42 +466,55 @@ describe("rule sheet rendering", () => {
     expect(root.findButtons("cleanlocalforce")).toHaveLength(0);
   });
 
-  it("renders the Move all to repo banner on Custom rules only when 2+ movable local rules exist in a checkout scope", () => {
+  it("shows personal origin details, shadowed-personal note, and calm explicit Move to repo without nagging move-all banner", () => {
     const root = installDom();
     data.repository = { setUp: true, repositoryKey: "repo-1", name: "storefront" };
     data.checkoutBranch = "main";
     data.loaded = true;
     data.rulesAnswered = true;
     data.packsAnswered = true;
+    data.packs = [{ id: "worktree", name: "Custom rules", publisher: "worktree", category: "repository", rules: [] }];
     ui.view = "created";
 
-    // With 2 movable local rules + 1 edited copy in a checkout scope: banner appears for the 2 movable rules.
+    const wtSource = { kind: "pack", id: "worktree", packId: "worktree" };
     setScope({ repository: "repo-1", checkout: "/work/storefront" });
     data.rules = new Map([
-      ["local:one", ruleEntry("local:one")],
-      ["local:two", ruleEntry("local:two")],
-      ["local:copy", ruleEntry("local:copy", { copiedFromRuleId: "eslint-no-console" })],
+      ["personal:one", ruleEntry("personal:one", {
+        personalOrigin: { fileName: "one.json", scope: "all", repositories: ["*"] },
+      })],
+      ["personal:two", ruleEntry("personal:two", {
+        personalOrigin: { fileName: "two.json", scope: "repositories", repositories: ["repo-1"] },
+      })],
+      ["shared:rule", ruleEntry("shared:rule", {
+        origin: "pack",
+        source: wtSource,
+        folderStates: [{ folder: "", on: true, mode: "steer", suppressions: "honour", suppressionsSource: { by: "rule-default" }, source: wtSource }],
+        shadowsPersonalRule: true,
+        hasLocalFallback: true,
+      })],
     ]);
-    renderPack(root);
-    expect(root.findButtons("moveall").map(b => b.textContent)).toEqual(["Move all to repo"]);
-    expect(root.textContent).toContain("2 rules are still kept on this computer.");
-    expect(root.textContent).toContain("Move them into .rerail/rules in storefront (main) to share them through Git.");
+    data.shadowedPersonalRules = [{ ruleId: "shared:rule", fileName: "shared-rule.json", kind: "code" }];
 
-    // With only 1 movable local rule: banner does not appear.
-    data.rules = new Map([
-      ["local:one", ruleEntry("local:one")],
-      ["local:off", ruleEntry("local:off", { enabled: false })],
-    ]);
+    // Custom rules page: no legacy move-all nag, but shows non-dismissible shadowed personal banner.
     renderPack(root);
     expect(root.findButtons("moveall")).toHaveLength(0);
+    expect(root.textContent).toContain("1 personal rule is shadowed by this repo’s .rerail/rules/.");
+    expect(root.textContent).toContain("shared:rule");
+    expect(root.textContent).toContain("~/.rerail/rules/shared-rule.json");
 
-    // With 2 movable local rules but repository-only scope (no checkout): banner does not appear.
-    ui.scope = { repository: "repo-1", checkout: null };
-    data.rules = new Map([
-      ["local:one", ruleEntry("local:one")],
-      ["local:two", ruleEntry("local:two")],
-    ]);
-    renderPack(root);
-    expect(root.findButtons("moveall")).toHaveLength(0);
+    // Personal rule sheet: shows Personal origin + scope + calm Move to repo button.
+    ui.panel = { kind: "rule", id: "personal:one" };
+    renderPanel(root);
+    expect(root.textContent).toContain("Personal, in ~/.rerail/rules/one.json");
+    expect(root.textContent).toContain("Personal scope");
+    expect(root.textContent).toContain("All repositories");
+    expect(root.findButtons("movetorepo").map(b => b.textContent)).toEqual(["Move to repo"]);
+
+    // Team rule shadowing a personal rule: explains shadowing and offers Remove local copy.
+    ui.panel = { kind: "rule", id: "shared:rule" };
+    renderPanel(root);
+    expect(root.textContent).toContain("This team rule shadows your personal rule with the same id in ~/.rerail/rules.");
+    expect(root.findButtons("cleanlocal").map(b => b.textContent)).toEqual(["Remove local copy"]);
+    data.shadowedPersonalRules = [];
   });
 });

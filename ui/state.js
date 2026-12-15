@@ -43,6 +43,8 @@ export const data = {
   checkout: null,
   /** Current Git branch of the scoped checkout (e.g. "main" or "detached at abc1234"), when the repo has library rules; `null` otherwise. */
   checkoutBranch: null,
+  /** Personal rules in `~/.rerail/rules/` shadowed by `.rerail/rules/` rules with the same id in the scoped repository. */
+  shadowedPersonalRules: [],
   /** Every repository Rerail knows (`GET /api/repositories`): the picker and Settings. */
   repositories: [],
   /** id → stored rule, insertion order = catalog order. */
@@ -87,6 +89,10 @@ export const data = {
   presence: null,
   /** The scoped repository's Follow .gitignore setting (`repository_context_get`); loaded for Settings, `null` until then. */
   followGitignore: null,
+  /** Default location for new rules from `~/.rerail/config.json` (`"team" | "personal"`); `null` until loaded. */
+  defaultLocation: null,
+  /** Parse or validation error in `~/.rerail/config.json`, if any. */
+  userConfigError: null,
   /** Recommended packs for the scoped repository, each with its folder; fetched only when needed. */
   recommendations: null,
   /**

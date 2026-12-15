@@ -38,6 +38,7 @@ import { rulePackPackageOf } from "../engine/catalog/rule-packs.js";
 import { resolveRrModes, setRuleSetting, setUpRepository } from "../engine/catalog/rule-configuration.js";
 import { storeLibraryRule, upsertLibraryRule } from "../engine/catalog/rule-library.js";
 import type { RuleDocument } from "../engine/catalog/rule-store.js";
+import { personalHomeForDatabase, withPersonalRules } from "../engine/catalog/personal-rules/personal-pack.js";
 import { isWorktreePack, MAX_RULE_DOCUMENT_BYTES, rrPayloadHash, WORKTREE_PACK_ID, WORKTREE_RULES_FOLDER, worktreeRuleCatalog, worktreeScanCatalog } from "../engine/catalog/worktree-pack.js";
 import { CheckoutCodeRuleRouter } from "../engine/code-rule/checkout-code-rule-router.js";
 import { READS_LEFT_OUT_TOKEN_CODE } from "../engine/code-rule/code-rule-compile.js";
@@ -1037,10 +1038,11 @@ async function scanReport(
   const catalog = options.rulesRef !== undefined ? refRules?.rr?.catalog
     : explicitRr ? undefined : worktreeScanCatalog(installed, root, undefined, path => loadedRr.load(path));
   const pinned = new Map<string, RuleCatalog>([[root, refRules === undefined ? catalog ?? installed : installed]]);
+  let personalHomeForScan: string | undefined;
   const checkoutRules = (checkout: string): RuleCatalog => {
     const found = pinned.get(checkout);
     if (found !== undefined) return found;
-    const loaded = worktreeRuleCatalog(installed, checkout);
+    const loaded = withPersonalRules(worktreeRuleCatalog(installed, checkout), personalHomeForScan);
     pinned.set(checkout, loaded);
     return loaded;
   };
@@ -1053,6 +1055,13 @@ async function scanReport(
     return { useHome, refRuleIds, repository: repositoryOf(explicitRr ? home : database, root) };
   };
   const { useHome, refRuleIds, repository } = home === undefined ? readConfiguration() : home.$client.transaction(readConfiguration)();
+  if (useHome) {
+    // Only local home-configured scans include personal rules; CI/standalone scans stay 100% repo-only.
+    personalHomeForScan = personalHomeForDatabase(databasePath);
+    if (personalHomeForScan !== undefined) {
+      pinned.set(root, withPersonalRules(pinned.get(root)!, personalHomeForScan));
+    }
+  }
   home?.$client.close();
   const { failures: pathFailures = [], ...target } = await scanTarget(options, root, source);
   const { paths } = target;

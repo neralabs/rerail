@@ -282,6 +282,49 @@ const describeCreated: RerailDescriber = paths => {
 };
 
 /**
+ * Reads personal `.rerail` rules in `$RERAIL_HOME/rules/` as {@link describeCreated} does, caching readings per
+ * `(path, build)` in `$RERAIL_HOME/rules.readings.json` (`0o600`, outside `rules/`) so a fresh daemon process gets
+ * readings written by `rerail rules add` immediately without waiting for background reads.
+ */
+export const describePersonalRerail: RerailDescriber = paths => {
+  let build: string | undefined;
+  const buildOnce = (): string | undefined => (build ??= engineBuild());
+  const byFile = new Map<string, KeptReadings>();
+  const loadFor = (path: string): KeptReadings => {
+    const file = keptReadingsFile(path);
+    let list = byFile.get(file);
+    if (list === undefined) {
+      list = readKeptReadings(path);
+      byFile.set(file, list);
+    }
+    return list;
+  };
+  for (const path of paths) {
+    if (readings.has(path)) continue;
+    const current = buildOnce();
+    const kept = current === undefined ? undefined : loadFor(path).find(reading => reading.build === current && reading.description.path === path)?.description;
+    if (kept !== undefined) readings.set(path, kept);
+  }
+  return keptRerailDescriber(readings, (path, description) => {
+    if (readings.get(path) === description) return;
+    readings.set(path, description);
+    const current = buildOnce();
+    if (current === undefined) return;
+    const file = keptReadingsFile(path);
+    const existing = readKeptReadings(path);
+    const samePath = existing.filter(kept => kept.description.path === path && kept.build !== current).slice(0, KEPT_BUILDS - 1);
+    const otherPaths = existing.filter(kept => kept.description.path !== path);
+    const next = [{ build: current, description }, ...samePath, ...otherPaths];
+    try {
+      replaceFileSync(file, `${JSON.stringify(next, null, 2)}\n`, { mode: 0o600 });
+      byFile.set(file, next);
+    } catch {
+      // A reading not kept costs the next process a read, never a wrong answer.
+    }
+  })(paths);
+};
+
+/**
  * `stored` written out under `directory` and read by the engine there, as {@link createdRerailRuleOf} says. `describe`
  * replaces the engine's reading, for tests; without it, a reading of the same files this process made or another kept
  * (`describeCreated`) is reused.

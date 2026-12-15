@@ -25,7 +25,18 @@ import { INSTALLED_PACKS_DIR, installedPacksPrefix, loadRuleCatalog, packsWithRu
 import { PACK_COMPILE_CHECKS_FILE } from "../engine/catalog/pack-compile-checks.js";
 import { RR_CHILDREN_FOLDER } from "../engine/rr/rr-child-process.js";
 import { BUDGET_STOPS_FILE } from "../engine/rr/rr-over-budget.js";
-import { MACHINE_ID_FILE, REMOTE_CONFIG_FILE, REMOTE_OUTBOX_FILE, REMOTE_TOKENS_FOLDER, STATUS_LINES_FOLDER } from "../engine/storage/rerail-home.js";
+import {
+  MACHINE_ID_FILE,
+  PERSONAL_BACKUPS_FOLDER,
+  PERSONAL_CONFIG_FILE,
+  PERSONAL_MIGRATION_STATE_FILE,
+  PERSONAL_RULES_FOLDER,
+  REMOTE_CONFIG_FILE,
+  REMOTE_OUTBOX_FILE,
+  REMOTE_TOKENS_FOLDER,
+  STATUS_LINES_FOLDER,
+} from "../engine/storage/rerail-home.js";
+import { formatPersonalMigrationSummary, migratePersonalRulesIfNeeded } from "../engine/catalog/personal-rules/personal-migration.js";
 import { MAIN_INSTANCE_HOLDER_FILE } from "../engine/native/main-instance.js";
 import { LOCKS_DIR } from "../engine/native/file-lock.js";
 import { UNTAKEN_EVENTS_DIR } from "../engine/storage/hook-records/untaken-events.js";
@@ -102,7 +113,6 @@ import { UPDATE_CHECK_FILE } from "../setup/update-check.js";
 import { requireLfsContent } from "../setup/lfs-pointers.js";
 import { streamProgress } from "../runtime/progress.js";
 import { SCRUB_HINT_FILE, scrubHintOnce } from "./scrub-cli.js";
-import { migrateLibraryRulesOnRefresh } from "./migration/rule-migration-cli.js";
 import { HOOK_FAILURES_FILE } from "../engine/storage/hook-records/hook-failures.js";
 import { WAITED_START_FAILED_FILE } from "../runtime/daemon/daemon-waits.js";
 import { CURSOR_CLOUD_MARKER } from "../hosts/cursor/cursor-cloud.js";
@@ -541,6 +551,11 @@ const RERAIL_HOME_ENTRIES: readonly string[] = [
   WAITED_START_FAILED_FILE,
   RR_CHILDREN_FOLDER,
   BUDGET_STOPS_FILE,
+  PERSONAL_CONFIG_FILE,
+  PERSONAL_RULES_FOLDER,
+  `${PERSONAL_RULES_FOLDER}.readings.json`,
+  PERSONAL_MIGRATION_STATE_FILE,
+  PERSONAL_BACKUPS_FOLDER,
 ];
 
 /** What Rerail writes in its home under these names and longer ones: SQLite's `-wal` and `-shm`, `rerail update`'s `.pre-update` copy. */
@@ -934,9 +949,10 @@ async function refreshActiveVersion(context: SetupContext): Promise<void> {
   // The version it activated takes over the daemon too, so the dashboard and engine are that version's from now on,
   // not from a coding agent's next hook. The daemon is not the refresh's to fail on: an update goes on to the packs.
   printLine(await replaceOtherPackageDaemon(context).catch(daemonCheckFailed));
-  // Auto-retire merged local copies and print a short non-blocking notice if any custom rules remain on this computer.
-  // Migration is never allowed to fail the refresh or block `rerail packs update`.
-  await migrateLibraryRulesOnRefresh(context.home).catch(() => undefined);
+  // One-time migration of legacy SQLite personal rules into `$RERAIL_HOME/rules/` + `config.json`.
+  // Never touches repositories and never fails the refresh or blocks `rerail packs update`.
+  const migrationOutcome = await migratePersonalRulesIfNeeded(context.home).catch(() => undefined);
+  if (migrationOutcome !== undefined) printLine(formatPersonalMigrationSummary(migrationOutcome));
   // After an update to a version that scrubs what it stores: once, the hint to scrub what earlier versions stored. It
   // asks the person to run a command, so it comes last, where the update's other lines cannot bury it.
   const scrubHint = scrubHintOnce(context.home);

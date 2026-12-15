@@ -88,7 +88,9 @@ import { describeRemoteStatus, runRemoteCommand } from "./remote-cli.js";
 import { RemoteOutbox } from "../runtime/remote-outbox.js";
 import { runRuleDraftCommand } from "./rule-draft.js";
 import { runRuleEvidenceCommand } from "./rule-evidence.js";
-import { libraryRuleMigrationStatusLines, runRuleMigrationCommand } from "./migration/rule-migration-cli.js";
+import { ensurePersonalRulesMigrated } from "../engine/catalog/personal-rules/personal-migration.js";
+import { personalConfigPath, readPersonalConfig } from "../engine/catalog/personal-rules/personal-config.js";
+import { libraryRuleMigrationStatusLines, runRuleMigrationCommand, runRulesMigrateCommand } from "./migration/rule-migration-cli.js";
 import { runEngineCommand } from "./engine-cli.js";
 import { packageManifest, type PackageManifest, usage, usageLines } from "./usage/usage.js";
 import { runShowMeCommand } from "./show-me.js";
@@ -403,15 +405,21 @@ function noRepoStatus(workspace: string): string {
     : `Rerail needs Git to tell whether this is a repo, and found none where it looks: ${git.looked.join(", ")}. Install Git, then run rerail status again.\n`;
 }
 
-/** Concise status lines for machine-local library rules attached to `workspace`'s repository; empty when clean or unreadable. */
+/** Concise status lines for personal rules (shadowed rules and invalid config) in `workspace`. */
 function ruleMigrationStatusLines(home: string, workspace: string): string[] {
   const databasePath = join(home, RERAIL_DATABASE_FILE);
-  if (!existsSync(databasePath)) return [];
+  if (!existsSync(databasePath)) {
+    const configRead = readPersonalConfig(home);
+    return configRead.ok ? [] : [`Personal config (${personalConfigPath(home)}): ${configRead.reason}`];
+  }
   let database;
   try {
     database = openRerailDatabase(databasePath, { readonly: true });
     const checkout = lookupCheckout(database, workspace);
-    if (checkout === undefined) return [];
+    if (checkout === undefined) {
+      const configRead = readPersonalConfig(home);
+      return configRead.ok ? [] : [`Personal config (${personalConfigPath(home)}): ${configRead.reason}`];
+    }
     return libraryRuleMigrationStatusLines(database, loadRuleCatalog(home), checkout.checkoutPath, checkout.repositoryKey);
   } catch {
     return [];
@@ -1035,6 +1043,10 @@ function keepClaimOfLauncher(rawArgs: readonly string[], home: string): void {
  */
 const MISSING_COMMAND = "Missing command.\nTo get started, run rerail setup inside one of your repositories.\nrerail help lists every command.";
 
+const PERSONAL_MIGRATION_CLI_COMMANDS: ReadonlySet<string> = new Set([
+  "rules", "packs", "status", "start", "manage", "show-me", "feedback",
+]);
+
 /** Runs the command `args` name, in this package. */
 async function runCommand(args: readonly string[], base: Omit<CommandContext, "profile">): Promise<number> {
   const profileOption = takeOption(args, "--profile");
@@ -1042,6 +1054,9 @@ async function runCommand(args: readonly string[], base: Omit<CommandContext, "p
   const command = commandArgs[0];
   if (command === undefined) throw new Error(MISSING_COMMAND);
   if (needsActivationProfiles(command, commandArgs.slice(1), profileOption.value)) requireExperiment("ACTIVATION_PROFILES");
+  if (PERSONAL_MIGRATION_CLI_COMMANDS.has(command) && !(command === "rules" && commandArgs[1] === "migrate")) {
+    await ensurePersonalRulesMigrated(base.home);
+  }
   const context: CommandContext = { ...base, profile: profileOption.value };
   const commandArguments = commandArgs.slice(1);
   const exit = (await runAccountCommand(command, commandArguments, context))
@@ -1084,6 +1099,7 @@ async function runRulesFamilyCommand(args: readonly string[]): Promise<number> {
   if (subcommand === "show" || subcommand === "test" || subcommand === "add") return await runRuleDraftCommand(subcommand, args.slice(1), usage);
   if (subcommand === "evidence") return await runRuleEvidenceCommand(args.slice(1), usage);
   if (subcommand === "move") return await runRuleMigrationCommand(args.slice(1), usage);
+  if (subcommand === "migrate") return await runRulesMigrateCommand(args.slice(1), usage);
   return runRulesCommand(args, usage);
 }
 

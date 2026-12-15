@@ -1,0 +1,1 @@
+Personal rules now live in `~/.rerail/rules/` with targeting and default rule location in `~/.rerail/config.json`, using the same loader as `.rerail/rules/`. Existing personal rules migrate once automatically with a backup, team rules take precedence when IDs match, and Settings lets you choose whether new rules default to team or personal.

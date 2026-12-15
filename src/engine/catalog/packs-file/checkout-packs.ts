@@ -17,6 +17,7 @@ import { checkRepositoryManifest, repositoryManifestStamp } from "../repository-
 import { entryBudget, listRulesFolder, TooManyRuleEntriesError } from "../rule-documents.js";
 import { compareRulePacks, type RulePack } from "../rule-packs.js";
 import { describeKept } from "../rerail-rules/created-rerail-rule.js";
+import { withPersonalRules } from "../personal-rules/personal-pack.js";
 import { fileStamp, folderStamps, MAX_CACHED_CATALOGS, worktreeRuleCatalog, type RuleFile } from "../worktree-pack.js";
 import {
   declaredPackCatalog,
@@ -256,6 +257,10 @@ export function sessionRuleCatalog(
   checkoutRoot: string,
   recorded: readonly RuleFile[],
   coreVersion?: string,
+  personalHome?: string,
 ): RuleCatalog {
-  return worktreeRuleCatalog(listedPackCatalog(installed, checkoutRoot, coreVersion), checkoutRoot, describeKept, recorded, coreVersion);
+  const checkout = worktreeRuleCatalog(listedPackCatalog(installed, checkoutRoot, coreVersion), checkoutRoot, describeKept, recorded, coreVersion);
+  return personalHome === undefined
+    ? checkout
+    : withPersonalRules(checkout, personalHome, coreVersion === undefined ? {} : { coreVersion });
 }

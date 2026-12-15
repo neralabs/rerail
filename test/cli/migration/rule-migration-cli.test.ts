@@ -8,6 +8,7 @@ import {
   libraryRuleMigrationStatusLines,
   migrateLibraryRulesOnRefresh,
   runRuleMigrationCommand,
+  runRulesMigrateCommand,
   type RuleMigrationIo,
 } from "../../../src/cli/migration/rule-migration-cli.js";
 import { usage } from "../../../src/cli/usage/usage.js";
@@ -17,8 +18,12 @@ import {
   getLibraryRule,
   LANGUAGE_REGISTRY,
   libraryRules,
+  loadPersonalCatalog,
   loadRuleCatalog,
+  migratePersonalRulesIfNeeded,
   openRerailDatabase,
+  personalConfigPath,
+  personalRulesDirectory,
   readCreatedRerailRule,
   recordCheckout,
   RERAIL_DATABASE_FILE,
@@ -173,8 +178,7 @@ describe("rerail rules move CLI", () => {
     expect(firstOutput).toContain("copied-from-rerail");
     expect(firstOutput).toContain("local:edited-builtin");
     expect(firstOutput).toContain("Commit and push");
-    expect(firstOutput).toContain("retire automatically once merged and fetched");
-    expect(firstOutput).toContain("rerail rules move --remove-local");
+    expect(firstOutput).toContain("To remove your personal copy once merged, run `rerail rules move --remove-local`.");
     expect(firstOutput).not.toContain("local fallback");
     expect(firstOutput).not.toContain("--clean");
 
@@ -875,5 +879,107 @@ describe("libraryRuleMigrationStatusLines", () => {
 
     // Closed DB never throws.
     expect(libraryRuleMigrationStatusLines(db, catalog, repo, "remote:github.com/acme/orders")).toEqual([]);
+  });
+
+  it("retires the legacy move nag once migrated, and reports shadowed personal rules and invalid personal config", async () => {
+    const home = await makeTempDir("rerail-mig-status-personal-");
+    const repo = await initGitRepo({ remoteUrl: "https://github.com/acme/orders.git" });
+    let repositoryKey = "";
+    const db = openHomeDb(home);
+    try {
+      const checkout = recordCheckout(db, repo, "person");
+      repositoryKey = checkout.repositoryKey;
+      setUpRepository(db, repositoryKey, { packs: [], rules: [], settings: [] });
+      storeJsonLibraryRule(db, home, "local:orders-personal");
+      addAttachment(db, { repositoryKey, folder: "", sourceKind: "library_rule", sourceId: "local:orders-personal" });
+    } finally {
+      db.$client.close();
+    }
+
+    await migratePersonalRulesIfNeeded(home);
+
+    const dbAfter = openHomeDb(home);
+    const catalog = loadRuleCatalog(home);
+    try {
+      // Migrated personal rule produces NO legacy "not yet in .rerail/rules/" move nag.
+      expect(libraryRuleMigrationStatusLines(dbAfter, catalog, repo, repositoryKey)).toEqual([]);
+
+      // Adding a team rule with the same id surfaces the shadowed personal rule status line.
+      await mkdir(join(repo, WORKTREE_RULES_FOLDER), { recursive: true });
+      await writeFile(
+        join(repo, WORKTREE_RULES_FOLDER, "orders-personal.json"),
+        `${JSON.stringify(codeRule("local:orders-personal", { mode: "steer" }), null, 2)}\n`,
+      );
+      const shadowed = libraryRuleMigrationStatusLines(dbAfter, catalog, repo, repositoryKey);
+      expect(shadowed).toEqual([
+        "Shadowed personal rules: local:orders-personal (.rerail/rules/ takes precedence)",
+      ]);
+
+      // Malformed config.json is surfaced cleanly in status lines.
+      await writeFile(personalConfigPath(home), "{ broken");
+      const broken = libraryRuleMigrationStatusLines(dbAfter, catalog, repo, repositoryKey);
+      expect(broken.some(line => line.includes("Personal config") && line.includes("not valid JSON"))).toBe(true);
+    } finally {
+      dbAfter.$client.close();
+    }
+  });
+});
+
+describe("rerail rules migrate CLI", () => {
+  it("migrates SQLite library_rules to ~/.rerail/rules/ outside a repo, is idempotent, and reports repo status with --repo", async () => {
+    const home = await makeTempDir("rerail-rules-migrate-home-");
+    const repo = await initGitRepo({ branch: "main", remoteUrl: "https://github.com/acme/migrate-demo.git" });
+    const outsideDir = await makeTempDir("rerail-rules-migrate-outside-");
+    let repositoryKey = "";
+    const db = openHomeDb(home);
+    try {
+      const checkout = recordCheckout(db, repo, "person");
+      repositoryKey = checkout.repositoryKey;
+      setUpRepository(db, repositoryKey, { packs: [], rules: [], settings: [] });
+      storeJsonLibraryRule(db, home, "local:personal-one");
+      addAttachment(db, { repositoryKey, folder: "", sourceKind: "library_rule", sourceId: "local:personal-one" });
+    } finally {
+      db.$client.close();
+    }
+
+    const env = humanEnv(home);
+    vi.spyOn(process, "cwd").mockReturnValue(outsideDir);
+
+    const first = createMemoryIo({ interactive: false });
+    expect(await runRulesMigrateCommand([], usage, first.io, env)).toBe(0);
+    expect(first.lines.join("\n")).toContain("Migrated 1 personal rule");
+    expect(existsSync(join(personalRulesDirectory(home), "personal-one.json"))).toBe(true);
+    expect(loadPersonalCatalog(home).rules.has("local:personal-one")).toBe(true);
+
+    // Second run outside a repo is idempotent and mentions running inside a checkout.
+    const second = createMemoryIo({ interactive: false });
+    expect(await runRulesMigrateCommand([], usage, second.io, env)).toBe(0);
+    expect(second.lines.join("\n")).toContain("Personal rules are already up to date.");
+    expect(second.lines.join("\n")).toContain(".rerail/rules/");
+
+    // With --repo, reports both personal rules and repo .rerail/rules/ up to date.
+    const withRepo = createMemoryIo({ interactive: false });
+    expect(await runRulesMigrateCommand(["--repo", repo], usage, withRepo.io, env)).toBe(0);
+    expect(withRepo.lines.join("\n")).toContain("Personal rules are already up to date.");
+    expect(withRepo.lines.join("\n")).toContain("This repository's .rerail/rules/ are already up to date.");
+
+    // Explicit `rerail rules move` promotes the migrated personal rule into .rerail/rules/ and `--remove-local`
+    // removes the personal file while keeping archived SQLite rows intact.
+    const moveIo = createMemoryIo({ interactive: false });
+    expect(await runRuleMigrationCommand(["--repo", repo], usage, moveIo.io, env)).toBe(0);
+    expect(existsSync(join(repo, WORKTREE_RULES_FOLDER, "personal-one.json"))).toBe(true);
+    git(repo, "add", WORKTREE_RULES_FOLDER);
+    git(repo, "commit", "--quiet", "-m", "promote personal rule");
+
+    const cleanIo = createMemoryIo({ interactive: false });
+    expect(await runRuleMigrationCommand(["--repo", repo, "--remove-local"], usage, cleanIo.io, env)).toBe(0);
+    expect(existsSync(join(personalRulesDirectory(home), "personal-one.json"))).toBe(false);
+    const checkDb = openHomeDb(home);
+    try {
+      // Legacy SQLite row stays archived in place after migration.
+      expect(checkDb.select().from(libraryRules).where(eq(libraryRules.ruleId, "local:personal-one")).all()).toHaveLength(1);
+    } finally {
+      checkDb.$client.close();
+    }
   });
 });

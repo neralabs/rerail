@@ -21,6 +21,7 @@ import { addAttachment, recordSetUp } from "../engine/catalog/rule-configuration
 import { ruleAttachments } from "../engine/storage/schema.js";
 import { activeCoreVersion, installedPackDirectories, loadRuleCatalog } from "../engine/catalog/rule-catalog.js";
 import { isRepositoryManifestPath, REPOSITORY_MANIFEST_FILE } from "../engine/catalog/repository-rules/repository-manifest.js";
+import { loadPersonalCatalog, personalRulesDirectory } from "../engine/catalog/personal-rules/personal-pack.js";
 import { isWorktreePack, WORKTREE_PACK_ID, worktreeRuleCatalog, worktreeRulesDirectory, type RuleFile } from "../engine/catalog/worktree-pack.js";
 import { recordedRepositoryRules, recordedRuleFiles } from "../engine/catalog/repository-rules/recorded-rules.js";
 import { openRerailDatabase, RERAIL_DATABASE_FILE, type RerailDatabase } from "../engine/storage/database.js";
@@ -162,6 +163,24 @@ function installedLines(home: string): string[] {
     });
   for (const skipped of catalog.skipped) {
     lines.push(`  left out: ${clean(skipped.packageName ?? skipped.path)}${skipped.version === null ? "" : `@${clean(skipped.version)}`}: ${clean(skipped.reason)}`);
+  }
+  const personal = loadPersonalCatalog(home);
+  if (personal.rules.size > 0 || personal.packs.length > 0 || personal.skipped.length > 0) {
+    lines.push(`Personal rules in ${clean(personalRulesDirectory(home))}: ${personal.rules.size}`);
+    for (const entry of personal.rules.values()) {
+      const target = entry.repositories.includes("*")
+        ? "all repos"
+        : entry.repositories.length === 0
+          ? "unattached"
+          : `${entry.repositories.length} ${entry.repositories.length === 1 ? "repo" : "repos"}`;
+      lines.push(`  ${clean(entry.ruleId)} (${entry.document.kind === "conversation" ? "conversation" : "code"}, ${entry.document.rule.mode}, ${target})`);
+    }
+    for (const packEntry of personal.packs) {
+      lines.push(`  pack ${clean(packEntry.pack.id)} (${packEntry.pack.rules.length} ${packEntry.pack.rules.length === 1 ? "rule" : "rules"})`);
+    }
+    for (const skipped of personal.skipped) {
+      lines.push(`  left out: ${clean(skipped.path)}: ${clean(skipped.reason)}`);
+    }
   }
   return lines;
 }

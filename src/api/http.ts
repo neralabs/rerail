@@ -96,7 +96,7 @@ const jsonContent = (schema: z.ZodType, description: string) => ({
  * shared operation shape that MCP tools also read.
  */
 const DATABASE_ETAG_OPERATIONS: ReadonlySet<string> = new Set([
-  "repositories_list", "repository_rules_get", "library_rules_list", "library_rules_get", "rerail_rules_list",
+  "repositories_list", "repository_rules_get", "library_rules_list", "library_rules_get", "rerail_rules_list", "user_config_get",
 ]);
 
 /**

@@ -23,6 +23,7 @@ import {
 } from "../engine/catalog/repository-registry.js";
 import { listRepositoryRules } from "../engine/catalog/rule-configuration.js";
 import { loadRuleCatalog } from "../engine/catalog/rule-catalog.js";
+import { personalHomeForDatabase } from "../engine/catalog/personal-rules/personal-pack.js";
 import { sessionRuleCatalog } from "../engine/catalog/packs-file/checkout-packs.js";
 import { recordedRuleFiles } from "../engine/catalog/repository-rules/recorded-rules.js";
 import { checkouts, events, repositories, ruleAttachments, sessions } from "../engine/storage/schema.js";
@@ -411,7 +412,13 @@ export interface RepositoryStopOptions {
 function checkoutRules(database: RerailDatabase, checkout: CheckoutContext): readonly EffectiveRule[] {
   const parentCheckoutPaths = parentCheckouts(database, checkout).map(row => row.checkoutPath);
   const installed = loadRuleCatalog();
-  const catalog = sessionRuleCatalog(installed, checkout.checkoutPath, recordedRuleFiles(database, installed, checkout));
+  const catalog = sessionRuleCatalog(
+    installed,
+    checkout.checkoutPath,
+    recordedRuleFiles(database, installed, checkout),
+    undefined,
+    personalHomeForDatabase(database.$client.name),
+  );
   return listRepositoryRules(database, catalog, checkout.repositoryKey, { checkoutPath: checkout.checkoutPath, parentCheckoutPaths }).rules;
 }
 

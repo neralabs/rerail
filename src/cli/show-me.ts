@@ -13,7 +13,15 @@ import { repositoryIdentityLocation, repositoryName } from "../engine/catalog/re
 import type { RepositoryKey } from "../engine/catalog/repository-model.js";
 import { cliRecordedBy, lookupCheckout, recordCheckout, refuseUnacceptedForAgent } from "../engine/catalog/repository-registry.js";
 import { addAttachment, removeAttachment } from "../engine/catalog/rule-configuration.js";
-import { removeLibraryRule, storedLibraryRows, upsertLibraryRule } from "../engine/catalog/rule-library.js";
+import {
+  detachPersonalRuleInConfig,
+  loadPersonalCatalog,
+  personalHomeForDatabase,
+  removePersonalRuleFile,
+  writePersonalRuleFile,
+} from "../engine/catalog/personal-rules/personal-pack.js";
+import { readPersonalConfig } from "../engine/catalog/personal-rules/personal-config.js";
+import { removeLibraryRule, storedLibraryRows, upsertLibraryRule, validateLibraryDocument } from "../engine/catalog/rule-library.js";
 import { defaultRerailDatabasePath, openRerailDatabase, type RerailDatabase } from "../engine/storage/database.js";
 import { libraryRules, ruleAttachments } from "../engine/storage/schema.js";
 import { workspaceStartState } from "../runtime/repository-start.js";
@@ -85,6 +93,15 @@ function fileOwner(file: string): "absent" | "demo" | "foreign" {
  * stored row, so a row this build cannot read back (quarantined) is still someone else's unless it is the demo's.
  */
 function ruleOwner(database: RerailDatabase): "absent" | "demo" | "foreign" {
+  const home = personalHomeForDatabase(database.$client.name);
+  if (home !== undefined) {
+    const personal = loadPersonalCatalog(home);
+    const entry = personal.rules.get(SHOW_ME_RULE_ID);
+    if (entry !== undefined) {
+      return entry.document.kind === "code" && entry.document.rule.description === SHOW_ME_DESCRIPTION ? "demo" : "foreign";
+    }
+    if (personal.migrated) return "absent";
+  }
   const [row] = storedLibraryRows(database, eq(libraryRules.ruleId, SHOW_ME_RULE_ID));
   if (row === undefined) return "absent";
   const stored = row.document;
@@ -106,6 +123,19 @@ function removeDemoFile(file: string): boolean {
  */
 function removeDemoRule(database: RerailDatabase, repositoryKey: RepositoryKey | undefined): boolean {
   if (ruleOwner(database) !== "demo") return false;
+  const home = personalHomeForDatabase(database.$client.name);
+  if (home !== undefined) {
+    const personal = loadPersonalCatalog(home);
+    if (personal.rules.has(SHOW_ME_RULE_ID)) {
+      const detached = repositoryKey !== undefined
+        && detachPersonalRuleInConfig(home, SHOW_ME_RULE_ID, repositoryKey, "");
+      const configRead = readPersonalConfig(home);
+      const remaining = configRead.ok ? configRead.config.rules[SHOW_ME_RULE_ID]?.repositories ?? [] : [];
+      if (remaining.length > 0) return detached;
+      return removePersonalRuleFile(home, SHOW_ME_RULE_ID) || detached;
+    }
+    if (personal.migrated) return false;
+  }
   const detached = repositoryKey !== undefined
     && removeAttachment(database, { repositoryKey, sourceKind: "library_rule", sourceId: SHOW_ME_RULE_ID, folder: "" });
   const elsewhere = database.select({ key: ruleAttachments.repositoryKey }).from(ruleAttachments)
@@ -135,8 +165,14 @@ export function startShowMe(repo: string, databasePath = defaultRerailDatabasePa
     const checkout = recordCheckout(database, workspace, by);
     refuseUnacceptedForAgent(database, checkout, by);
     const { repositoryKey } = checkout;
-    upsertLibraryRule(database, loadRuleCatalog(), SHOW_ME_RULE, "code");
-    addAttachment(database, { repositoryKey, sourceKind: "library_rule", sourceId: SHOW_ME_RULE_ID, folder: "" });
+    const home = personalHomeForDatabase(database.$client.name);
+    if (home !== undefined) {
+      const document = validateLibraryDocument(SHOW_ME_RULE, "code");
+      writePersonalRuleFile(home, document, { attachRepository: { repositoryKey, folder: "" } });
+    } else {
+      upsertLibraryRule(database, loadRuleCatalog(), SHOW_ME_RULE, "code");
+      addAttachment(database, { repositoryKey, sourceKind: "library_rule", sourceId: SHOW_ME_RULE_ID, folder: "" });
+    }
   } finally {
     database.$client.close();
   }

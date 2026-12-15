@@ -7,7 +7,8 @@ import { SECRET_FILE_FINDING_MESSAGE, withheldViolation, type CodeRuleViolation,
 import { AUDIT_ATTRIBUTIONS, AUDIT_BLIND_REASONS, AUDIT_FAILURE_CODES, AUDIT_MODES, AUDIT_ORIGINS, AUDIT_SCOPES, AUDIT_STATUSES, LOG_REASONS, type AuditFailure } from "../engine/audit/audit.js";
 import type { AuditQuery, RepositoryAuditEntryQuery, RepositoryAuditQuery, ViolationFinding, ViolationHistoryEntry, ViolationHistoryQuery } from "../engine/audit/audit-store.js";
 import { checkoutRealpath, physicalPath, withinCheckout } from "../engine/catalog/checkout-control.js";
-import { checkoutAcceptance, placedCheckout } from "../engine/catalog/repository-registry.js";
+import { personalTargetMatchesRepository } from "../engine/catalog/personal-rules/personal-config.js";
+import { checkoutAcceptance, listRepositories, placedCheckout } from "../engine/catalog/repository-registry.js";
 import { budgetStops } from "../engine/rr/rr-over-budget.js";
 import { RERAIL_HOSTS, type AgentRef } from "../engine/adapter-contract.js";
 import { internalTesting } from "../engine/internal-testing.js";
@@ -815,14 +816,32 @@ export const operations: readonly Operation[] = [
       const checkout = named !== undefined ? named.checkout
         : caller.kind === "agent" && caller.checkout !== undefined ? stores.checkouts()(caller.checkout) : undefined;
       const catalog = checkoutRuleCatalog(stores, checkout, named?.repository.repositoryKey);
+      const allPacks = [...catalog.packs.values()];
+      const repoKey = named?.repository.repositoryKey ?? checkout?.repositoryKey;
+      if (repoKey !== undefined && catalog.personal !== undefined && catalog.personal.packs.length > 0) {
+        const aliases = named?.repository.aliases
+          ?? listRepositories(stores.database()).find(repo => repo.repositoryKey === repoKey)?.aliases
+          ?? [];
+        const existingIds = new Set(allPacks.map(pack => pack.id));
+        for (const personalPack of catalog.personal.packs) {
+          if (existingIds.has(personalPack.pack.id)) continue;
+          if (!personalTargetMatchesRepository(personalPack, repoKey, aliases)) continue;
+          allPacks.push(personalPack.pack);
+          existingIds.add(personalPack.pack.id);
+        }
+      }
       return {
         // Where a pack installed from disk came from is named by its kind; the path stays on this computer's CLI.
-        packs: [...catalog.packs.values()].map(pack => {
+        packs: allPacks.map(pack => {
           const { match: _match, localSource, rules, ...rest } = pack;
+          const personalDocs = catalog.personal?.packs.find(entry => entry.pack.id === pack.id)?.documents;
           return {
             ...rest,
             ...(localSource === undefined ? {} : { installedFrom: localSource.kind }),
-            rules: rules.map(rule => ({ ...rule, ...inactiveOf(rule.kind, catalog.documents.get(rule.id)?.rule, catalog.notRun.get(rule.id)) })),
+            rules: rules.map(rule => {
+              const doc = catalog.documents.get(rule.id) ?? personalDocs?.get(rule.id);
+              return { ...rule, ...inactiveOf(rule.kind, doc?.rule, catalog.notRun.get(rule.id)) };
+            }),
           };
         }),
         skipped: [...catalog.skipped],

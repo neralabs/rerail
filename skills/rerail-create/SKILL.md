@@ -259,8 +259,7 @@ Read [references/suggesting-rules.md](references/suggesting-rules.md) first, and
 
    - **Rows.** Listed as is the rule's `.description` word for word (a JSON rule's `title`), so the person sees the name
      they will find in the dashboard.
-     Where it lives is always `In the repo, in .rerail/rules/<file name>`, named for what it checks: new rules go in the
-     repo's `.rerail/rules/` folder, and the dashboard lists them in Custom rules. Where it runs names the
+     Where it lives defaults to the person's `defaultLocation` from `user_config_get` (default `"team"` → `In the repo, in .rerail/rules/<file name>`; `"personal"` → `Personal, in ~/.rerail/rules/<file name>`), unless the person explicitly asked for a team rule or a personal rule. Both appear in Custom rules; under "Change something", offer switching between Team (`.rerail/rules/`) and Personal (`~/.rerail/rules/`). Where it runs names the
      excludes that matter: "When I edit a file under src/ (not src/scripts/ or tests)", "When I edit any .py file (not
      under .venv/)", and both sides of a rule across
      files: "When I edit a module in src/cli/ or its test in test/cli/". How often is "Every time" for a code
@@ -291,18 +290,20 @@ Read [references/suggesting-rules.md](references/suggesting-rules.md) first, and
    - **"Change something".** Offer Steer and Log, each with what it means; the file name under `.rerail/rules/`; the
      title; and any other row the person names.
    - **"Show me the rule".** Print the rule file (the draft's JSON for a JSON rule), then ask again.
-7. **Add it, only after the person says yes.** Write the rule into the repository's `.rerail/rules/` folder:
-   - Copy the rule file, tests and all, to `<checkout top level>/.rerail/rules/<short-kebab-name>.rerail` (`git rev-parse
-     --show-toplevel` gives the top level). A file it includes from beside it goes in `.rerail/rules/lib/`. A JSON rule is
-     the draft's `rule` object alone, without `kind` or `cases`, in `.rerail/rules/<short-kebab-name>.json`.
-   - Run `rerail packs list` there. The rule must be listed under "This repository's own rules". A `left out:` line naming the
-     file says why it did not load; fix the file, or delete it and tell the person. A `Not running:` line means Rerail is off
-     here or the repo is not set up; pass it on as written.
-   - If `git check-ignore -q .rerail/rules/<short-kebab-name>.rerail` succeeds, Git ignores the file: tell the person
-     clearly that Git ignores it so it runs in this checkout only until unignored, and change nothing in Git.
-   - Reply in one line, `● <what it checks> is in the repo, in .rerail/rules/<file name>, set to <Steer|Log>.` It runs as
-     it is set from the next edit here. Then say that committing the file on this branch, like any other change, gives
-     the rule to everyone using Rerail in the repo once it is merged. Commit nothing yourself unless the person asks.
+7. **Add it, only after the person says yes.**
+   - **Team rule (default, or when chosen):** write the rule into the repository's `.rerail/rules/` folder (or run `rerail rules add --team <tmp>/<name>.rerail`):
+     - Copy the rule file, tests and all, to `<checkout top level>/.rerail/rules/<short-kebab-name>.rerail` (`git rev-parse
+       --show-toplevel` gives the top level). A file it includes from beside it goes in `.rerail/rules/lib/`. A JSON rule is
+       the draft's `rule` object alone, without `kind` or `cases`, in `.rerail/rules/<short-kebab-name>.json`.
+     - Run `rerail packs list` there. The rule must be listed under "This repository's own rules". A `left out:` line naming the
+       file says why it did not load; fix the file, or delete it and tell the person. A `Not running:` line means Rerail is off
+       here or the repo is not set up; pass it on as written.
+     - If `git check-ignore -q .rerail/rules/<short-kebab-name>.rerail` succeeds, Git ignores the file: tell the person
+       clearly that Git ignores it so it runs in this checkout only until unignored, and change nothing in Git.
+     - Reply in one line, `● <what it checks> is in the repo, in .rerail/rules/<file name>, set to <Steer|Log>.` It runs as
+       it is set from the next edit here. Then say that committing the file on this branch, like any other change, gives
+       the rule to everyone using Rerail in the repo once it is merged. Commit nothing yourself unless the person asks.
+   - **Personal rule (when `defaultLocation` is `"personal"` or the person chose personal):** run `rerail rules add --personal <tmp>/<name>.rerail` (or the draft JSON). It saves the rule in `~/.rerail/rules/` and targets this repository in `~/.rerail/config.json` (never pass `--all-repos` from an agent session; the person can widen it in `~/.rerail/config.json` or their own terminal). Team rules in `.rerail/rules/` take precedence over a personal rule with the same id.
 8. **Offer to show it working (code rules only)**, for a rule set to Steer. Ask: "Want to see it fire?
    I'll write a throwaway file that breaks the rule, show you Rerail's message, then delete it."
    - On yes, write the file under the rule's scope. A `.rerail` rule runs once the checkout has had no write for 10 seconds,
@@ -329,13 +330,11 @@ back and written over its file as [Tune](#tune) does.
    - A rule in this repository's `.rerail/rules/` (`rerail packs list` lists them under "This repository's own rules", and
      `rules show` says so) is the person's, whatever its id. Copy its file to `<tmp>`, change and test the copy, and after
      the read-back write it over the file; Rerail reads it again at the next edit.
-   - Any other `local:` rule, or any rule in `rerail rules export`, is the person's existing rule kept on this computer.
+   - Any other `local:` rule, or any rule in `~/.rerail/rules/` (or `rerail rules export`), is the person's personal rule.
      `rerail rules show <id>` prints it: a rule written in `.rerail` as its file, tests included, which you save as
-     `<tmp>/<name>.rerail` and change; a JSON rule as a draft. `rerail rules add` only edits existing rules kept on this
-     computer or creates edited copies of By Rerail rules; new custom rules always go in `.rerail/rules/`. When tuning
-     one, offer to let the person move it into `.rerail/rules/` instead of keeping it on this computer; to move an
-     existing rule kept on this computer into `.rerail/rules/`, tell the person to run `rerail rules move`
-     in a terminal of their own (never run it from the agent session).
+     `<tmp>/<name>.rerail` and change; a JSON rule as a draft. Update it in place with `rerail rules add --personal <file>`.
+     If the person wants to promote a personal rule to a shared team rule in `.rerail/rules/`, tell them to run `rerail rules move`
+     in a terminal of their own (or use "Move to repo" in the dashboard).
    - Any other rule ships with Rerail. Its file can't change, but the person can run their own copy of it in this repo:
      `rerail rules show <id>` prints it (a rule written in `.rerail` as its file, a JSON one as a draft), and `rules add` of
      it with its id kept stores the person's copy (`<id>-copy`) where the original is, and turns the original off

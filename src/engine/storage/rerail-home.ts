@@ -10,6 +10,14 @@ export function defaultRerailHome(environment: NodeJS.ProcessEnv = process.env):
 export const RERAIL_DATABASE_FILE = "rerail.sqlite";
 /** Beside the database: the files of each rule created by you written in `.rerail`, one folder per content. */
 export const CREATED_RULES_FOLDER = "created-rules";
+/** User-authored personal rules on this computer (`$RERAIL_HOME/rules/`), loaded with the same loader as `<repo>/.rerail/rules/`. */
+export const PERSONAL_RULES_FOLDER = "rules";
+/** Machine-local user config (`$RERAIL_HOME/config.json`): `defaultLocation` and personal rule/pack targeting. */
+export const PERSONAL_CONFIG_FILE = "config.json";
+/** Idempotent completion marker for one-time personal-rules migrations (`$RERAIL_HOME/personal-rules-migration.json`). */
+export const PERSONAL_MIGRATION_STATE_FILE = "personal-rules-migration.json";
+/** Pre-migration backups written before modifying `$RERAIL_HOME` personal rules (`$RERAIL_HOME/backups/`). */
+export const PERSONAL_BACKUPS_FOLDER = "backups";
 /** The daemon's files in the Rerail home: its state, its log, and the capability a loopback daemon keeps across restarts. */
 export const DAEMON_STATE_FILE = "daemon.json";
 export const DAEMON_LOG_FILE = "daemon.log";

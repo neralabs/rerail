@@ -41,6 +41,8 @@ interface EffectiveRuleView {
   readonly mode: string;
   readonly copiedFromRuleId: string | null;
   readonly hasLocalFallback?: boolean;
+  readonly personalOrigin?: { readonly fileName: string; readonly scope: string; readonly repositories: readonly string[] };
+  readonly shadowsPersonalRule?: boolean;
 }
 
 describe("migrating and cleaning library rules through the API", () => {
@@ -86,95 +88,112 @@ describe("migrating and cleaning library rules through the API", () => {
     return { status: response.status, body: await response.json() as Record<string, unknown> };
   }
 
-  async function rulesResponse(): Promise<{ checkoutBranch?: string; rules: EffectiveRuleView[] }> {
+  async function rulesResponse(): Promise<{
+    checkoutBranch?: string;
+    rules: EffectiveRuleView[];
+    shadowedPersonalRules?: Array<{ ruleId: string; title: string; kind: string; fileName: string; folders: string[]; shadowedBy: string }>;
+  }> {
     const response = await app.request(`/api/repository/rules?${new URLSearchParams({ repository: repositoryKey, checkout })}`);
     expect(response.status).toBe(200);
-    return (await response.json()) as { checkoutBranch?: string; rules: EffectiveRuleView[] };
+    return (await response.json()) as {
+      checkoutBranch?: string;
+      rules: Array<EffectiveRuleView & { personalOrigin?: { fileName: string; scope: string; repositories: string[] }; shadowsPersonalRule?: boolean }>;
+      shadowedPersonalRules?: Array<{ ruleId: string; title: string; kind: string; fileName: string; folders: string[]; shadowedBy: string }>;
+    };
   }
 
   async function rulesForCheckout(): Promise<EffectiveRuleView[]> {
     return (await rulesResponse()).rules;
   }
 
-  it("refuses creating a brand-new non-pack rule via PUT /api/library-rules/:id with 409 new-rules-in-repo", async () => {
-    const freshId = "local:brand-new-rule";
-    const freshRule = { ...MOCK_CODE_RULES[0]!, id: freshId, title: "Brand new custom rule", mode: "steer" as const };
-    const response = await app.request(`/api/library-rules/${encodeURIComponent(freshId)}`, {
+  it("creates personal rules in ~/.rerail/rules/ without any experimental flag, refuses team rule ids, and surfaces shadowed state", async () => {
+    const personalId = "local:my-personal-rule";
+    const personalRule = { ...MOCK_CODE_RULES[0]!, id: personalId, title: "My personal rule", mode: "steer" as const };
+    const created = await app.request(`/api/library-rules/${encodeURIComponent(personalId)}`, {
       method: "PUT",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ kind: "code", rule: freshRule }),
+      body: JSON.stringify({ kind: "code", rule: personalRule, attach: true, checkout }),
     });
-    expect(response.status).toBe(409);
-    expect(await response.json()).toMatchObject({
-      error: "new-rules-in-repo",
-      message: expect.stringContaining(".rerail/rules/"),
+    expect(created.status).toBe(200);
+    expect((await (await app.request(`/api/library-rules/${encodeURIComponent(personalId)}`)).json())).toMatchObject({
+      rule: { kind: "code", rule: { id: personalId } },
     });
-    expect(getLibraryRule(stores.database(), freshId)).toBeUndefined();
+
+    const withPersonal = await rulesResponse();
+    const personalView = withPersonal.rules.find(rule => rule.rule.id === personalId);
+    expect(personalView?.personalOrigin).toMatchObject({ scope: "repositories", repositories: [repositoryKey] });
+
+    // A personal rule cannot take an existing team rule's id in .rerail/rules/.
+    const teamId = "local:team-only-rule";
+    const teamRule = { ...MOCK_CODE_RULES[0]!, id: teamId, title: "Team rule", mode: "steer" as const };
+    mkdirSync(join(checkout, ".rerail", "rules"), { recursive: true });
+    writeFileSync(join(checkout, ".rerail", "rules", "team-only-rule.json"), `${JSON.stringify(teamRule, null, 2)}\n`);
+    const clash = await app.request(`/api/library-rules/${encodeURIComponent(teamId)}`, {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ kind: "code", rule: teamRule, attach: true, checkout }),
+    });
+    expect(clash.status).toBe(409);
+    expect(await clash.json()).toMatchObject({ error: "team-rule-id-taken" });
+
+    // Omitting attach must still refuse taking a team rule's id.
+    const unattachedClash = await app.request(`/api/library-rules/${encodeURIComponent(teamId)}`, {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ kind: "code", rule: teamRule }),
+    });
+    expect(unattachedClash.status).toBe(409);
+    expect(await unattachedClash.json()).toMatchObject({ error: "team-rule-id-taken" });
+
+    // An unattached upsert naming a repository skips resolveTarget (no 404/403) and runs the targetless conflict scan.
+    const unattachedNamedClash = await app.request(`/api/library-rules/${encodeURIComponent(teamId)}`, {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ kind: "code", rule: teamRule, repository: "remote:example.com/nonexistent/repo" }),
+    });
+    expect(unattachedNamedClash.status).toBe(409);
+    expect(await unattachedNamedClash.json()).toMatchObject({ error: "team-rule-id-taken" });
+
+    const unattachedNamedOkId = "local:unattached-named-repo-rule";
+    const unattachedNamedOk = await app.request(`/api/library-rules/${encodeURIComponent(unattachedNamedOkId)}`, {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        kind: "code",
+        rule: { ...MOCK_CODE_RULES[0]!, id: unattachedNamedOkId, title: "Unattached personal rule", mode: "steer" as const },
+        repository: "remote:example.com/nonexistent/repo",
+      }),
+    });
+    expect(unattachedNamedOk.status).toBe(200);
+
+    // When a team later commits a `.rerail/rules/` file with the same id as an existing personal rule,
+    // `.rerail/rules/` wins and the personal rule is surfaced as shadowed.
+    writeFileSync(join(checkout, ".rerail", "rules", "my-personal-rule.json"), `${JSON.stringify({ ...personalRule, title: "Team version" }, null, 2)}\n`);
+    const shadowedView = await rulesResponse();
+    const winningTeam = shadowedView.rules.find(rule => rule.rule.id === personalId);
+    expect(winningTeam?.source).toEqual({ kind: "pack", id: "worktree", packId: "worktree" });
+    expect(winningTeam?.shadowsPersonalRule).toBe(true);
+    expect(shadowedView.shadowedPersonalRules).toEqual([
+      expect.objectContaining({ ruleId: personalId, shadowedBy: "worktree" }),
+    ]);
   });
 
-  it("allows creating brand-new personal rules when RERAIL_EXPERIMENTAL_PERSONAL_RULES=1, while refusing a team rule's id", async () => {
-    const previous = process.env.RERAIL_EXPERIMENTAL_PERSONAL_RULES;
-    process.env.RERAIL_EXPERIMENTAL_PERSONAL_RULES = "1";
-    try {
-      const personalId = "local:my-personal-rule";
-      const personalRule = { ...MOCK_CODE_RULES[0]!, id: personalId, title: "My personal rule", mode: "steer" as const };
-      const created = await app.request(`/api/library-rules/${encodeURIComponent(personalId)}`, {
-        method: "PUT",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ kind: "code", rule: personalRule, attach: true, checkout }),
-      });
-      expect(created.status).toBe(200);
-      expect(getLibraryRule(stores.database(), personalId)).toBeDefined();
+  it("reads and updates defaultLocation via GET/PUT /api/user-config", async () => {
+    const initial = await app.request("/api/user-config");
+    expect(initial.status).toBe(200);
+    expect(await initial.json()).toMatchObject({ defaultLocation: "team", error: null });
 
-      // A personal rule cannot take an existing team rule's id in .rerail/rules/.
-      const teamId = "local:team-only-rule";
-      const teamRule = { ...MOCK_CODE_RULES[0]!, id: teamId, title: "Team rule", mode: "steer" as const };
-      mkdirSync(join(checkout, ".rerail", "rules"), { recursive: true });
-      writeFileSync(join(checkout, ".rerail", "rules", "team-only-rule.json"), `${JSON.stringify(teamRule, null, 2)}\n`);
-      const clash = await app.request(`/api/library-rules/${encodeURIComponent(teamId)}`, {
-        method: "PUT",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ kind: "code", rule: teamRule, attach: true, checkout }),
-      });
-      expect(clash.status).toBe(409);
-      expect(await clash.json()).toMatchObject({ error: "team-rule-id-taken" });
-      expect(getLibraryRule(stores.database(), teamId)).toBeUndefined();
+    const saved = await app.request("/api/user-config", {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ defaultLocation: "personal" }),
+    });
+    expect(saved.status).toBe(200);
+    expect(await saved.json()).toMatchObject({ defaultLocation: "personal", error: null });
 
-      // Omitting attach must still refuse taking a team rule's id.
-      const unattachedClash = await app.request(`/api/library-rules/${encodeURIComponent(teamId)}`, {
-        method: "PUT",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ kind: "code", rule: teamRule }),
-      });
-      expect(unattachedClash.status).toBe(409);
-      expect(await unattachedClash.json()).toMatchObject({ error: "team-rule-id-taken" });
-      expect(getLibraryRule(stores.database(), teamId)).toBeUndefined();
-
-      // An unattached upsert naming a repository skips resolveTarget (no 404/403) and runs the targetless conflict scan.
-      const unattachedNamedClash = await app.request(`/api/library-rules/${encodeURIComponent(teamId)}`, {
-        method: "PUT",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ kind: "code", rule: teamRule, repository: "remote:example.com/nonexistent/repo" }),
-      });
-      expect(unattachedNamedClash.status).toBe(409);
-      expect(await unattachedNamedClash.json()).toMatchObject({ error: "team-rule-id-taken" });
-
-      const unattachedNamedOkId = "local:unattached-named-repo-rule";
-      const unattachedNamedOk = await app.request(`/api/library-rules/${encodeURIComponent(unattachedNamedOkId)}`, {
-        method: "PUT",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          kind: "code",
-          rule: { ...MOCK_CODE_RULES[0]!, id: unattachedNamedOkId, title: "Unattached personal rule", mode: "steer" as const },
-          repository: "remote:example.com/nonexistent/repo",
-        }),
-      });
-      expect(unattachedNamedOk.status).toBe(200);
-      expect(getLibraryRule(stores.database(), unattachedNamedOkId)).toBeDefined();
-    } finally {
-      if (previous === undefined) delete process.env.RERAIL_EXPERIMENTAL_PERSONAL_RULES;
-      else process.env.RERAIL_EXPERIMENTAL_PERSONAL_RULES = previous;
-    }
+    const reread = await app.request("/api/user-config");
+    expect(reread.status).toBe(200);
+    expect(await reread.json()).toMatchObject({ defaultLocation: "personal", error: null });
   });
 
   it("moves a movable library rule into .rerail/rules/, reports checkoutBranch and hasLocalFallback, and removes local copy when forced", async () => {
@@ -255,7 +274,7 @@ describe("migrating and cleaning library rules through the API", () => {
     expect(afterClean[0]!.mode).toBe("log");
   });
 
-  it("auto-retires a matching merged local copy during GET /api/repository/rules once committed on main", async () => {
+  it("keeps GET /api/repository/rules side-effect-free after commit on main and removes the local copy cleanly via remove-local", async () => {
     setRuleSetting(stores.database(), {
       owner: { kind: "repository", repositoryKey },
       folder: "",
@@ -275,15 +294,25 @@ describe("migrating and cleaning library rules through the API", () => {
     expect(beforeCommit[0]!.hasLocalFallback).toBe(true);
     expect(getLibraryRule(stores.database(), RULE_ID)).toBeDefined();
 
-    // After committing `.rerail/rules` to `main`, GET /api/repository/rules retires the matching local copy automatically.
+    // After committing `.rerail/rules` to `main`, GET does not silently mutate state; explicit remove-local cleans up and preserves rule_settings.
     execFileSync("git", ["add", ".rerail/rules"], { cwd: checkout, stdio: "ignore" });
     execFileSync("git", ["commit", "-q", "-m", "commit rule on main"], { cwd: checkout, stdio: "ignore" });
 
-    const afterCommit = await rulesForCheckout();
-    expect(afterCommit).toHaveLength(1);
-    expect(afterCommit[0]!.source.packId).toBe(WORKTREE_PACK_ID);
-    expect("hasLocalFallback" in afterCommit[0]!).toBe(false);
-    expect(afterCommit[0]!.mode).toBe("log");
+    const beforeRemove = await rulesForCheckout();
+    expect(beforeRemove).toHaveLength(1);
+    expect(beforeRemove[0]!.source.packId).toBe(WORKTREE_PACK_ID);
+    expect(beforeRemove[0]!.hasLocalFallback).toBe(true);
+    expect(beforeRemove[0]!.mode).toBe("log");
+
+    const removed = await post(`/api/library-rules/${encodeURIComponent(RULE_ID)}/remove-local`, { checkout });
+    expect(removed.status).toBe(200);
+    expect(removed.body).toMatchObject({ ruleId: RULE_ID, cleaned: true });
+
+    const afterClean = await rulesForCheckout();
+    expect(afterClean).toHaveLength(1);
+    expect(afterClean[0]!.source.packId).toBe(WORKTREE_PACK_ID);
+    expect("hasLocalFallback" in afterClean[0]!).toBe(false);
+    expect(afterClean[0]!.mode).toBe("log");
     expect(getLibraryRule(stores.database(), RULE_ID)).toBeUndefined();
   });
 

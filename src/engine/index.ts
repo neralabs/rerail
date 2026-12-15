@@ -54,12 +54,71 @@ export {
   type RepositoryManifestCheck,
 } from "./catalog/repository-rules/repository-manifest.js";
 export { WORKTREE_PACK_ID, WORKTREE_PUBLISHER, WORKTREE_RULES_FOLDER, worktreeRuleCatalog } from "./catalog/worktree-pack.js";
+export {
+  DEFAULT_PERSONAL_CONFIG,
+  defaultRuleLocation,
+  MAX_PERSONAL_CONFIG_BYTES,
+  parsePersonalConfigText,
+  PERSONAL_CONFIG_SCHEMA,
+  personalConfigPath,
+  PersonalConfigError,
+  personalConfigStampAsync,
+  personalConfigStampSync,
+  personalTargetMatchesRepository,
+  readPersonalConfig,
+  resolvePersonalTargetFolders,
+  RULE_LOCATIONS,
+  serializePersonalConfig,
+  updatePersonalConfig,
+  writePersonalConfig,
+  type PersonalConfig,
+  type PersonalConfigRead,
+  type PersonalPackConfig,
+  type PersonalRuleConfig,
+  type RuleLocation,
+} from "./catalog/personal-rules/personal-config.js";
+export {
+  attachPersonalRuleInConfig,
+  clearPersonalCatalogCache,
+  copyRerailRuleToPersonal,
+  detachPersonalRuleInConfig,
+  findPersonalRuleFileName,
+  isPersonalRulesMigrated,
+  loadPersonalCatalog,
+  PERSONAL_PACK_ID,
+  PERSONAL_PUBLISHER,
+  personalHomeForDatabase,
+  personalMigrationStatePath,
+  personalRulesDirectory,
+  personalRulesStampAsync,
+  personalRulesStampSync,
+  removePersonalRuleFile,
+  withPersonalRules,
+  writePersonalRuleFile,
+  type CopiedPersonalRule,
+  type WritePersonalRuleOptions,
+  type WrittenPersonalRule,
+} from "./catalog/personal-rules/personal-pack.js";
+export {
+  ensurePersonalRulesMigrated,
+  formatPersonalMigrationSummary,
+  migratePersonalRulesIfNeeded,
+  PERSONAL_MIGRATION_SCHEMA,
+  PERSONAL_MIGRATION_VERSION,
+  readPersonalMigrationState,
+  type PersonalMigrationOutcome,
+  type PersonalMigrationSkipped,
+  type PersonalMigrationState,
+} from "./catalog/personal-rules/personal-migration.js";
 export { RULE_PACK_LIST } from "./catalog/pack-list.generated.js";
 export { ConversationRuleRegistry } from "./catalog/registry.js";
 export { repositoryIdentityLocation, resolveCloneId } from "./catalog/repository-identity.js";
 export { isHomeFolder } from "./catalog/checkout-control.js";
 export { parseXml, xmlChildren, type XmlElement } from "./catalog/lint-config/formats/xml-format.js";
 export {
+  type PersonalCatalog,
+  type PersonalPackEntry,
+  type PersonalRuleEntry,
   type RuleCatalog,
   CALLER_CWD_HEADER,
   type CheckoutContext,
@@ -69,6 +128,7 @@ export {
   type RepositoryStartState,
   type RepositoryStatus,
   type RuleSetting,
+  type ShadowedPersonalRule,
 } from "./catalog/repository-model.js";
 export { adoptRemote, checkoutAcceptance, checkoutStatus, listRepositories, lookupCheckout, recordCheckout } from "./catalog/repository-registry.js";
 export { exportRulesDump, importRulesDump, RULES_DUMP_FILE, type RulesDump } from "./catalog/rule-bootstrap.js";
@@ -200,7 +260,14 @@ export {
   resetRepositoryHistory,
   resetRepositoryHistoryIn,
 } from "./storage/database.js";
-export { defaultRerailHome, STATUS_LINES_FOLDER } from "./storage/rerail-home.js";
+export {
+  defaultRerailHome,
+  PERSONAL_BACKUPS_FOLDER,
+  PERSONAL_CONFIG_FILE,
+  PERSONAL_MIGRATION_STATE_FILE,
+  PERSONAL_RULES_FOLDER,
+  STATUS_LINES_FOLDER,
+} from "./storage/rerail-home.js";
 export { launcherRecordedNode } from "./node/launcher-node.js";
 export { pinnedNodePath } from "./node/node-path.js";
 export { RERAIL_BASELINE_SCHEMA_VERSION, addColumn, type Migration } from "./storage/migrations.js";

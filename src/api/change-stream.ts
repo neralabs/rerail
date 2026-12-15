@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import type { OpenAPIHono } from "@hono/zod-openapi";
 import { mainCheckoutsOnDiskAsync } from "../engine/catalog/repository-rules/recorded-rules.js";
 import type { CheckoutContext, RepositoryKey, RuleCatalog } from "../engine/catalog/repository-model.js";
+import { personalRulesStampAsync } from "../engine/catalog/personal-rules/personal-pack.js";
 import { worktreeRulesStamp } from "../engine/catalog/worktree-pack.js";
 import { mergeAssistExperimentEnabled } from "../engine/experimental-features.js";
 import { branchFilesStamp } from "../engine/merge-assist/branch-git.js";
@@ -133,6 +134,15 @@ interface StreamToken {
  * `refresh`, one read at a time, at the stream's start and at each beat). `salt` is the daemon's, so a restarted daemon
  * never repeats a token.
  */
+async function personalRulesStampForStores(stores: RerailApiStores): Promise<string> {
+  try {
+    const home = stores.personalHome?.();
+    return home === undefined ? "" : await personalRulesStampAsync(home);
+  } catch {
+    return "";
+  }
+}
+
 function streamToken(stores: RerailApiStores, salt: string, checkout: string | undefined, repository: string | undefined): StreamToken {
   let installed: RuleCatalog | undefined;
   const foundInitial = recordedCheckout(stores, checkout);
@@ -140,6 +150,8 @@ function streamToken(stores: RerailApiStores, salt: string, checkout: string | u
   const repoKeyInitial = streamRepositoryKey(stores, foundInitial, repository);
   const parts = Object.entries(FILE_READS).map(([name, read]) => ({ read, part: readPart(recorded === undefined ? undefined : `${name}\u0000${recorded}`) }));
   const repoRulesPart = readPart(repoKeyInitial === undefined ? undefined : `repo-rules\u0000${repoKeyInitial}`);
+  const personalHomeInitial = stores.personalHome?.();
+  const personalPart = readPart(personalHomeInitial === undefined ? undefined : `personal-rules\u0000${personalHomeInitial}`);
   /** The digest of the catalog and the parts, and what it was taken of: hashed again only when that moved. */
   let hashed = { of: "", digest: "" };
   const digestOf = (input: string): string => {
@@ -149,7 +161,7 @@ function streamToken(stores: RerailApiStores, salt: string, checkout: string | u
   return {
     now(notice) {
       if (installed === undefined || notice === "files" || notice === "beat") installed = stores.ruleCatalog();
-      const input = [installed.digest, ...parts.map(({ part }) => part.value()), repoRulesPart.value()].join("\u0000");
+      const input = [installed.digest, ...parts.map(({ part }) => part.value()), repoRulesPart.value(), personalPart.value()].join("\u0000");
       return `${salt}.${stores.historyVersion() ?? "none"}.${digestOf(input)}`;
     },
     refresh() {
@@ -157,6 +169,7 @@ function streamToken(stores: RerailApiStores, salt: string, checkout: string | u
       return [
         ...parts.map(({ read, part }) => part.refresh(() => (found === undefined ? Promise.resolve("") : read(stores, found)))),
         repoRulesPart.refresh(() => repositoryMainRulesStamp(stores, found, repository)),
+        personalPart.refresh(() => personalRulesStampForStores(stores)),
       ];
     },
   };
@@ -208,7 +221,7 @@ function changeStream(feed: ChangeFeed, token: StreamToken): Response {
       send(() => `data: ${token.now("start")}\n\n`);
       stop = feed.listen(notice => {
         send(() => message(notice, token.now(notice)));
-        if (notice === "beat") readFiles();
+        if (notice === "beat" || notice === "files") readFiles();
       });
       readFiles();
     },

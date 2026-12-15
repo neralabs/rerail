@@ -4,7 +4,7 @@
  */
 import { h, setAttr, setText, setClass, syncChildren } from "../dom.js";
 import { fmt, plural, whenLabel } from "../format.js";
-import { INTERNAL_TESTING, isBudgetStopped, isFromPack, isInternalTesting, isLog, isRunning, notRunningReason, ON_COMPUTER, riskLabel, violationOutcomes } from "../derive.js";
+import { INTERNAL_TESTING, isBudgetStopped, isFromPack, isInternalTesting, isLog, isRunning, notRunningReason, ON_COMPUTER, PERSONAL, riskLabel, violationOutcomes } from "../derive.js";
 import { isMeasured, isAudited, fires, allFires, activityOf, activityAllOf, rangeLabel, titleOf, panelRuleId, dimensionsOf, rulesArray, ui, data } from "../state.js";
 import { enforcementTag, ruleTableHead, updateEnforcementTag } from "./enforcement.js";
 import { editedCopiesIn } from "./rule-changes.js";
@@ -23,8 +23,10 @@ function createRow(stored) {
   // A rule that is off while its edited copy runs in its place, from Custom rules.
   const edited = h("span.badge", { hidden: true, title: "Your edited copy of this rule runs from Custom rules. Open the rule to see it." }, "Edited");
   const internal = h("span.badge", { hidden: true, title: "Not in this release." }, INTERNAL_TESTING);
-  // On Custom rules, a rule that is not in the repo: usually the few among many, and the ones nobody else gets.
+  // On Custom rules, a personal or legacy computer-local rule.
   const local = h("span.badge", { hidden: true }, ON_COMPUTER);
+  // On a `.rerail/rules/` rule that shadows a personal rule with the same id in `~/.rerail/rules/`.
+  const shadows = h("span.badge", { hidden: true, title: "Shadows your personal rule with the same id in ~/.rerail/rules/." }, "Shadows personal");
   // In a checkout-scoped view of a multi-checkout repo, show whether a `.rerail/rules/` rule came from main or only here.
   const ruleOrigin = h("span.badge", { hidden: true });
   const folder = h("span.mono", { title: "Added at" });
@@ -32,8 +34,8 @@ function createRow(stored) {
   const last = h("span");
   const row = h("div.row", { "data-act": "detail", "data-i": id },
     h("div.rmain", null, h("div.rtitle", null, title), h("div.rside", null, enforcement, count, sw),
-      h("div.rmeta", null, local, ruleOrigin, internal, stopped, edited, h("span.mono", null, id), risk, folder, last)));
-  row._r = { title, count, sw, enforcement, local, ruleOrigin, internal, stopped, edited, folder, risk, last };
+      h("div.rmeta", null, local, shadows, ruleOrigin, internal, stopped, edited, h("span.mono", null, id), risk, folder, last)));
+  row._r = { title, count, sw, enforcement, local, shadows, ruleOrigin, internal, stopped, edited, folder, risk, last };
   return row;
 }
 
@@ -80,8 +82,16 @@ function updateRow(row, stored) {
   const id = stored.rule.id, r = row._r, title = titleOf(stored);
   setClass(row, "off", !isRunning(stored));
   updateStopped(r.stopped, stored);
-  // Only a rule of the library comes from no pack at all: the checkout's own rules are in the repo.
+  // Only a personal/library rule comes from no pack at all: the checkout's own rules are in the repo.
   setAttr(r.local, "hidden", isFromPack(stored));
+  if (!isFromPack(stored)) {
+    const personal = stored.personalOrigin;
+    setText(r.local, personal ? PERSONAL : ON_COMPUTER);
+    setAttr(r.local, "title", personal
+      ? `~/.rerail/rules/${personal.fileName} (${personal.scope === "all" ? "all repositories" : "selected repositories"})`
+      : null);
+  }
+  setAttr(r.shadows, "hidden", stored.shadowsPersonalRule !== true);
   const scopedCheckout = ui.scope?.checkout;
   const shownRepo = data.repositories.find(repo => repo.repositoryKey === data.repository?.repositoryKey);
   const multiCheckout = shownRepo !== undefined && (shownRepo.activeCheckoutCount ?? shownRepo.checkoutCount) > 1;

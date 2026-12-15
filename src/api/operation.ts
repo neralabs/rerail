@@ -41,6 +41,8 @@ export interface RerailApiStores {
   writeWhenFree(write: (database: RerailDatabase) => void): Promise<boolean>;
   /** The rules and packs that ship with Rerail. */
   ruleCatalog(): RuleCatalog;
+  /** The filesystem `$RERAIL_HOME` backing these stores, if on disk; never creates the database. */
+  personalHome?(): string | undefined;
   /** Passive checkout lookup (never records), with each workspace's git location cached. */
   checkouts(): (workspace: string) => CheckoutContext | undefined;
   /** Change token over the whole database: other connections' commits and writes through these stores. */

@@ -7,7 +7,7 @@ import { h, setContent, icon } from "../dom.js";
 import { CUSTOM_RULES } from "../derive.js";
 import { data, ui, packsAnswer, repoName, rulesAnswer } from "../state.js";
 import { failed } from "../format.js";
-import { loadRecommendations } from "../poll.js";
+import { loadRecommendations, loadUserConfig } from "../poll.js";
 import { invalidate, toast } from "../shell.js";
 import { CREATE_COMMAND } from "../render/rules.js";
 import { commandBlock } from "../render/command.js";
@@ -39,20 +39,22 @@ function placesToStart(suggestions) {
 
 export function render(root) {
   const suggestions = createSuggestions(data.recommendations, rulesAnswer() === null ? null : data.attachedPacks, packsAnswer()), repo = repoName();
-  setContent(root, JSON.stringify(["create", suggestions, repo]), () => h("div.cpage.pbody", null,
+  const isPersonalDefault = data.defaultLocation === "personal";
+  setContent(root, JSON.stringify(["create", suggestions, repo, data.defaultLocation]), () => h("div.cpage.pbody", null,
     h("h1", null, "Create a rule"),
     h("p.pintro", null, "Rules are written with your coding agent. Open a session in this repo and type:"),
     commandBlock(CREATE_COMMAND),
     h("p.pintro", null, "Your coding agent writes a rule in your own words, changes one, or gets rule suggestions for this repo from its sessions and standards. Each is tested on this repo and read back before it’s added."),
-    // Where a new rule goes: the repo's .rerail/rules folder, shared through Git once committed.
-    h("p.pintro", null, `A new rule goes in ${repo ? `${repo}’s` : "the repo’s"} `, h("span.mono", null, ".rerail/rules"),
-      " folder, shared through Git once committed, and is listed in ",
-      h("b", null, CUSTOM_RULES), "."),
+    h("p.pintro", null,
+      isPersonalDefault
+        ? ["By default, new rules go in your personal ", h("span.mono", null, "~/.rerail/rules"), " folder (not shared via Git), or you can pick ", h("span.mono", null, ".rerail/rules"), " for the team. Both appear in ", h("b", null, CUSTOM_RULES), ". Change the default in ", h("button.btn.sm.ghost.link", { "data-act": "nav", "data-i": "settings" }, "Settings"), "."]
+        : [`By default, new rules go in ${repo ? `${repo}’s` : "the repo’s"} `, h("span.mono", null, ".rerail/rules"), " folder (shared through Git once committed), or you can save a personal rule in ", h("span.mono", null, "~/.rerail/rules"), ". Both appear in ", h("b", null, CUSTOM_RULES), ". Change the default in ", h("button.btn.sm.ghost.link", { "data-act": "nav", "data-i": "settings" }, "Settings"), "."]),
     placesToStart(suggestions)));
 }
 
-/** Read the recommendations once per repository, for Places to start. */
+/** Read the recommendations once per repository, for Places to start, and load default rule location. */
 export function enter() {
+  if (data.defaultLocation === null) loadUserConfig().then(invalidate, () => {});
   if (ui.scope === null || data.recommendations !== null) return;
   loadRecommendations().then(invalidate, error => toast(failed(`Couldn’t read ${repoName() || "this repo"} to suggest rule packs`, error)));
 }

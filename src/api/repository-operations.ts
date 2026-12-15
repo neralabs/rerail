@@ -19,6 +19,7 @@ import {
   type CheckoutContext,
   type EffectiveRule,
   type LibraryRule,
+  type PersonalRuleEntry,
   type RepositoryKey,
   type RepositoryStatus,
   type RuleAttachment,
@@ -28,6 +29,26 @@ import {
   type RuleSettingTargetKind,
   type RuleSuppressions,
 } from "../engine/catalog/repository-model.js";
+import {
+  attachPersonalRuleInConfig,
+  copyRerailRuleToPersonal,
+  detachPersonalRuleInConfig,
+  isPersonalRulesMigrated,
+  loadPersonalCatalog,
+  personalHomeForDatabase,
+  removePersonalRuleFile,
+  withPersonalRules,
+  writePersonalRuleFile,
+} from "../engine/catalog/personal-rules/personal-pack.js";
+import {
+  PersonalConfigError,
+  personalConfigPath,
+  personalTargetMatchesRepository,
+  readPersonalConfig,
+  resolvePersonalTargetFolders,
+  updatePersonalConfig,
+} from "../engine/catalog/personal-rules/personal-config.js";
+import { compareDeterministicStrings } from "../engine/stable-json.js";
 import { checkoutRealpath, physicalPath } from "../engine/catalog/checkout-control.js";
 import { idRefusedNotice, repositoryIdentityLocationAsync } from "../engine/catalog/repository-identity.js";
 import {
@@ -57,7 +78,7 @@ import {
 import { configureBundledCodeRule } from "../engine/catalog/rule-config.js";
 import { BLOCK_STEERS_NOTE, type RuleMode } from "../engine/catalog/rule-mode.js";
 import { untitledRuleRefusal } from "../engine/catalog/rule-schema.js";
-import { blockModeEnabled, conversationRulesEnabled, experimentOffMessage, personalRulesEnabled, type ExperimentalFeature } from "../engine/experimental-features.js";
+import { blockModeEnabled, conversationRulesEnabled, experimentOffMessage, type ExperimentalFeature } from "../engine/experimental-features.js";
 import { cachedRecommendRulePacks, recentScan, rulePacksThatFit } from "../engine/catalog/rule-packs.js";
 import { sessionRuleCatalog } from "../engine/catalog/packs-file/checkout-packs.js";
 import { cachedIsDirectory, checkoutRecordedRules, checkoutsOnDisk, recordCheckoutRules, recordedRepositoryRules, recordedRuleFiles, teamRuleIdConflict } from "../engine/catalog/repository-rules/recorded-rules.js";
@@ -65,7 +86,6 @@ import {
   checkoutBranchName,
   cleanMigratedLibraryRules,
   migrateLibraryRulesToCheckout,
-  retireMergedLibraryRules,
 } from "../engine/catalog/migration/rule-migration.js";
 import { recordedRuleCatalog, WORKTREE_PACK_ID, WORKTREE_RULES_FOLDER, worktreeRuleOrigin, worktreeRulesDirectory } from "../engine/catalog/worktree-pack.js";
 import { rerailRuleFiles } from "../engine/catalog/rerail-rules/rerail-rule.js";
@@ -106,6 +126,8 @@ import {
   targetShape,
   tryAgainBodySchema,
   tryAgainResultSchema,
+  userConfigSchema,
+  userConfigSetBodySchema,
 } from "./repository-contracts.js";
 import { publishedRulePacksSchema, rulePackRecommendationsSchema } from "./rule-pack-contracts.js";
 import { rulesDashboardUrl } from "./session-contracts.js";
@@ -235,21 +257,27 @@ function guardAgentRepository(stores: RerailApiStores, caller: ApiCaller, target
     `a coding agent ${does} only in the repository it works in${own === undefined ? "" : `, ${own}`}; a person can see ${repository.displayName} in the dashboard`);
 }
 
+function personalHomeOf(stores: RerailApiStores): string | undefined {
+  return stores.personalHome !== undefined ? stores.personalHome() : personalHomeForDatabase(stores.database().$client.name);
+}
+
 /**
  * The catalog an operation reads. On `checkout`: the installed packs, the packs its `.rerail/packs.json` keeps in the
- * repository and its own rules, with those its repository's main checkouts hold (`sessionRuleCatalog`). On the
- * repository `repositoryKey` alone: the installed packs and the rules its main checkouts hold, as pack `worktree`
- * (`recordedRuleCatalog`). Either records what the main checkouts hold first, so the dashboard's repository view shows a
- * file edited there with no session at work; a recording that changes nothing costs a stat of each main checkout's
- * rules folder. Neither: the installed packs.
+ * repository, its own rules with those its repository's main checkouts hold (`sessionRuleCatalog`), and personal rules
+ * from `$RERAIL_HOME`. On the repository `repositoryKey` alone: installed packs, main checkouts' `.rerail/rules`, and
+ * personal rules. Neither: installed packs and personal rules.
  */
 export function checkoutRuleCatalog(stores: RerailApiStores, checkout: CheckoutContext | undefined, repositoryKey?: RepositoryKey): RuleCatalog {
   const installed = stores.ruleCatalog();
+  const personalHome = personalHomeOf(stores);
   if (checkout !== undefined) {
-    return sessionRuleCatalog(installed, checkout.checkoutPath, recordedRuleFiles(stores.database(), installed, checkout));
+    return sessionRuleCatalog(installed, checkout.checkoutPath, recordedRuleFiles(stores.database(), installed, checkout), undefined, personalHome);
   }
-  if (repositoryKey === undefined) return installed;
-  return recordedRuleCatalog(installed, repositoryKey, recordedRuleFiles(stores.database(), installed, { repositoryKey }));
+  if (repositoryKey === undefined) return withPersonalRules(installed, personalHome);
+  return withPersonalRules(
+    recordedRuleCatalog(installed, repositoryKey, recordedRuleFiles(stores.database(), installed, { repositoryKey })),
+    personalHome,
+  );
 }
 
 /** The key of the repository `key` (a key or an alias names), or undefined where Rerail knows none. */
@@ -415,22 +443,41 @@ interface RuleDates {
   readonly localFallbacks: ReadonlySet<string>;
 }
 
-function ruleDatesOf(db: RerailDatabase, repositoryKey: string): RuleDates {
+function ruleDatesOf(db: RerailDatabase, repositoryKey: string, catalog: RuleCatalog): RuleDates {
   const attachments = db.select({
     sourceKind: ruleAttachments.sourceKind, sourceId: ruleAttachments.sourceId, folder: ruleAttachments.folder, createdAt: ruleAttachments.createdAt,
   }).from(ruleAttachments).where(eq(ruleAttachments.repositoryKey, repositoryKey)).all();
-  const library = db.select({ ruleId: libraryRules.ruleId, updatedAt: libraryRules.updatedAt, copiedFromRuleId: libraryRules.copiedFromRuleId })
-    .from(libraryRules).all();
+  const migrated = catalog.personal?.migrated === true;
+  const library = migrated
+    ? []
+    : db.select({ ruleId: libraryRules.ruleId, updatedAt: libraryRules.updatedAt, copiedFromRuleId: libraryRules.copiedFromRuleId })
+      .from(libraryRules).all();
   const movableLibraryIds = new Set(library.filter(row => row.copiedFromRuleId === null).map(row => row.ruleId));
   const localFallbacks = new Set(
-    attachments
-      .filter(row => row.sourceKind === "library_rule" && movableLibraryIds.has(row.sourceId))
-      .map(row => row.sourceId),
+    migrated
+      ? []
+      : attachments
+        .filter(row => row.sourceKind === "library_rule" && movableLibraryIds.has(row.sourceId))
+        .map(row => row.sourceId),
   );
+  const repo = findRepository(db, repositoryKey);
+  const repoAliases = repo?.aliases ?? [];
+  const updated = new Map(library.map(row => [row.ruleId, row.updatedAt]));
+  const copiedFrom = new Map(library.flatMap(row => (row.copiedFromRuleId === null ? [] : [[row.ruleId, row.copiedFromRuleId] as const])));
+  if (catalog.personal !== undefined) {
+    for (const entry of catalog.personal.rules.values()) {
+      updated.set(entry.ruleId, entry.updatedAt);
+      if (entry.copiedFromRuleId !== null) copiedFrom.set(entry.ruleId, entry.copiedFromRuleId);
+      else copiedFrom.delete(entry.ruleId);
+      if (entry.copiedFromRuleId === null && personalTargetMatchesRepository(entry, repositoryKey, repoAliases)) {
+        localFallbacks.add(entry.ruleId);
+      }
+    }
+  }
   return {
     added: new Map(attachments.map(row => [`${row.sourceKind}\0${row.sourceId}\0${row.folder}`, row.createdAt])),
-    updated: new Map(library.map(row => [row.ruleId, row.updatedAt])),
-    copiedFrom: new Map(library.flatMap(row => (row.copiedFromRuleId === null ? [] : [[row.ruleId, row.copiedFromRuleId] as const]))),
+    updated,
+    copiedFrom,
     localFallbacks,
   };
 }
@@ -581,16 +628,28 @@ function effectiveRuleRecord(
   dates: RuleDates,
   catalog: RuleCatalog,
   stopped: StoppedRules,
+  shadowedIds: ReadonlySet<string>,
 ): z.infer<typeof repositoryRulesSchema>["rules"][number] {
   const isWorktreeRule = rule.source.kind === "pack" && rule.source.packId === WORKTREE_PACK_ID;
   const hasLocalFallback = isWorktreeRule && dates.localFallbacks.has(rule.document.rule.id);
   const ruleOrigin = isWorktreeRule ? worktreeRuleOrigin(catalog, rule.document.rule.id) : undefined;
+  const shadowsPersonalRule = isWorktreeRule && shadowedIds.has(rule.document.rule.id);
+  const personalEntry = rule.source.kind === "library_rule" ? catalog.personal?.rules.get(rule.source.id) : undefined;
+  const personalOrigin = personalEntry === undefined
+    ? undefined
+    : {
+      fileName: personalEntry.fileName,
+      scope: personalEntry.repositories.includes("*") ? "all" as const : "repositories" as const,
+      repositories: [...personalEntry.repositories],
+    };
   const shared = {
-    addedAt: dates.added.get(`${rule.source.kind}\0${rule.source.id}\0${rule.attachmentFolder}`) ?? null,
+    addedAt: dates.added.get(`${rule.source.kind}\0${rule.source.id}\0${rule.attachmentFolder}`) ?? (personalEntry?.updatedAt ?? null),
     updatedAt: rule.source.kind === "library_rule" ? dates.updated.get(rule.source.id) ?? null : null,
     copiedFromRuleId: rule.source.kind === "library_rule" ? dates.copiedFrom.get(rule.source.id) ?? null : null,
     ...(hasLocalFallback ? { hasLocalFallback: true } : {}),
     ...(ruleOrigin === undefined ? {} : { ruleOrigin }),
+    ...(personalOrigin === undefined ? {} : { personalOrigin }),
+    ...(shadowsPersonalRule ? { shadowsPersonalRule: true } : {}),
     source: { ...rule.source },
     folder: rule.attachmentFolder,
     on: rule.on,
@@ -666,6 +725,21 @@ function libraryRecord(rule: LibraryRule): z.infer<typeof libraryRuleRecordSchem
   }
 }
 
+function personalRuleRecord(entry: PersonalRuleEntry): z.infer<typeof libraryRuleRecordSchema> {
+  const shared = {
+    revision: entry.revision,
+    payloadHash: entry.payloadHash,
+    copiedFromRuleId: entry.copiedFromRuleId,
+    createdAt: entry.updatedAt,
+    updatedAt: entry.updatedAt,
+  };
+  switch (entry.document.kind) {
+    case "code": return { kind: "code", rule: entry.document.rule, ...shared, ...inactiveOf("code", entry.document.rule) };
+    case "conversation": return { kind: "conversation", rule: entry.document.rule, ...shared, ...inactiveOf("conversation", entry.document.rule) };
+    case "rerail": return { kind: "rerail", rule: rerailRuleBody(entry.document.rule), ...shared };
+  }
+}
+
 interface SettingChange {
   readonly folder: string;
   readonly targetKind: RuleSettingTargetKind;
@@ -698,8 +772,14 @@ function foldedChanges(changes: readonly SettingChange[]): SettingChange[] {
   return [...folded.values()];
 }
 
-/** Why options for `id` do not apply where it is your library rule, JSON or `.rerail`, which takes none; undefined where it is not one. */
+/** Why options for `id` do not apply where it is your library or personal rule, JSON or `.rerail`, which takes none; undefined where it is not one. */
 function libraryOptionsRefusal(stores: RerailApiStores, id: string): string | undefined {
+  const home = personalHomeOf(stores);
+  if (home !== undefined) {
+    const personal = loadPersonalCatalog(home);
+    if (personal.rules.has(id)) return `config applies to rules by Rerail; ${id} is your personal rule`;
+    if (personal.migrated) return undefined;
+  }
   const library = stores.database().select({ ruleId: libraryRules.ruleId }).from(libraryRules).where(eq(libraryRules.ruleId, id)).get();
   return library === undefined ? undefined : `config applies to rules by Rerail; ${id} is your library rule`;
 }
@@ -725,9 +805,13 @@ function checkConfig(stores: RerailApiStores, catalog: RuleCatalog, change: Sett
  */
 function rerailRulesOf(stores: RerailApiStores, catalog: RuleCatalog, change: SettingChange): string[] {
   if (change.targetKind === "rule") {
-    const library = stores.database().select({ kind: sql<unknown>`json_extract(${libraryRules.document}, '$.kind')` })
-      .from(libraryRules).where(eq(libraryRules.ruleId, change.targetId)).get();
-    if (library !== undefined) return library.kind === "rerail" ? [change.targetId] : [];
+    const personalEntry = catalog.personal?.rules.get(change.targetId);
+    if (personalEntry !== undefined) return personalEntry.document.kind === "rerail" ? [change.targetId] : [];
+    if (catalog.personal?.migrated !== true) {
+      const library = stores.database().select({ kind: sql<unknown>`json_extract(${libraryRules.document}, '$.kind')` })
+        .from(libraryRules).where(eq(libraryRules.ruleId, change.targetId)).get();
+      if (library !== undefined) return library.kind === "rerail" ? [change.targetId] : [];
+    }
   }
   const ids = change.targetKind === "rule" ? [change.targetId] : (catalog.packs.get(change.targetId)?.rules ?? []).map(rule => rule.id);
   return ids.filter(id => catalog.documents.get(id)?.kind === "rerail");
@@ -826,10 +910,32 @@ function settingRecord(setting: RuleSetting): z.infer<typeof ruleSettingRecordSc
   };
 }
 
-function attachmentsOf(db: RerailDatabase, repositoryKey: string): z.infer<typeof attachmentRecordSchema>[] {
-  return db.select({ folder: ruleAttachments.folder, sourceKind: ruleAttachments.sourceKind, sourceId: ruleAttachments.sourceId })
-    .from(ruleAttachments).where(eq(ruleAttachments.repositoryKey, repositoryKey))
-    .orderBy(ruleAttachments.folder, ruleAttachments.sourceKind, ruleAttachments.sourceId).all();
+function attachmentsOf(db: RerailDatabase, repository: RepositoryListing, home: string | undefined): z.infer<typeof attachmentRecordSchema>[] {
+  const personal = home === undefined ? undefined : loadPersonalCatalog(home);
+  const migrated = personal?.migrated === true;
+  const rows = db.select({ folder: ruleAttachments.folder, sourceKind: ruleAttachments.sourceKind, sourceId: ruleAttachments.sourceId })
+    .from(ruleAttachments).where(eq(ruleAttachments.repositoryKey, repository.repositoryKey))
+    .orderBy(ruleAttachments.folder, ruleAttachments.sourceKind, ruleAttachments.sourceId).all()
+    .filter(row => !(migrated && row.sourceKind === "library_rule"));
+  const seen = new Set(rows.map(row => `${row.folder}\0${row.sourceKind}\0${row.sourceId}`));
+  if (personal !== undefined) {
+    for (const entry of personal.rules.values()) {
+      const folders = resolvePersonalTargetFolders(entry, repository.repositoryKey, repository.aliases);
+      if (folders === undefined) continue;
+      for (const folder of folders) {
+        const key = `${folder}\0library_rule\0${entry.ruleId}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        rows.push({ folder, sourceKind: "library_rule", sourceId: entry.ruleId });
+      }
+    }
+  }
+  rows.sort((a, b) =>
+    compareDeterministicStrings(a.folder, b.folder)
+    || compareDeterministicStrings(a.sourceKind, b.sourceKind)
+    || compareDeterministicStrings(a.sourceId, b.sourceId),
+  );
+  return rows;
 }
 
 /**
@@ -863,6 +969,7 @@ function libraryWrite<T>(write: () => T): T {
     return write();
   } catch (error) {
     if (error instanceof ApiError) throw error;
+    if (error instanceof PersonalConfigError) throw new ApiError(409, "invalid-personal-config", error.message);
     if (error instanceof CodeRuleCompileError || error instanceof ZodError) throw new ApiError(400, "invalid-rule", error.message);
     if (error instanceof EngineUnavailableError) throw new ApiError(503, "kernel-unavailable", error.message);
     throw new ApiError(409, "rule-conflict", (error as Error).message);
@@ -873,6 +980,12 @@ function ruleSourceExists(stores: RerailApiStores, kind: "pack" | "rerail_rule" 
   const ruleCatalog = stores.ruleCatalog();
   if (kind === "pack") return ruleCatalog.packs.has(id);
   if (kind === "rerail_rule") return ruleCatalog.documents.has(id);
+  const home = personalHomeOf(stores);
+  if (home !== undefined) {
+    const personal = loadPersonalCatalog(home);
+    if (personal.rules.has(id)) return true;
+    if (personal.migrated) return false;
+  }
   return getLibraryRule(stores.database(), id) !== undefined;
 }
 
@@ -880,6 +993,55 @@ const libraryRuleId = z.object({ id: z.string().min(1) });
 const kindFilter = z.object({ kind: z.enum(RULE_KINDS).optional() }).strict();
 
 export const repositoryOperations: readonly Operation[] = [
+  defineOperation({
+    id: "user_config_get",
+    method: "GET",
+    path: "/api/user-config",
+    summary: "Read the person's user config from ~/.rerail/config.json: defaultLocation (team or personal) for new rules. Coding agents see only defaultLocation.",
+    output: userConfigSchema,
+    handler: (stores, _input, caller) => {
+      const home = personalHomeOf(stores);
+      if (home === undefined) {
+        return {
+          defaultLocation: "team" as const,
+          ...(caller.kind === "person" ? { error: null } : {}),
+        };
+      }
+      const read = readPersonalConfig(home);
+      return {
+        defaultLocation: read.ok ? read.config.defaultLocation : "team" as const,
+        ...(caller.kind === "person" ? { configPath: personalConfigPath(home), error: read.ok ? null : read.reason } : {}),
+      };
+    },
+  }),
+  defineOperation({
+    id: "user_config_set",
+    method: "PUT",
+    path: "/api/user-config",
+    summary: "Update defaultLocation (team or personal) in ~/.rerail/config.json. People only: a coding agent may never change personal config.",
+    body: userConfigSetBodySchema,
+    output: userConfigSchema,
+    handler: (stores, input, caller) => {
+      if (caller.kind === "agent") {
+        throw new ApiError(403, "agent-not-permitted", "only a person can change the default rule location, in the dashboard's Settings or ~/.rerail/config.json");
+      }
+      const home = personalHomeOf(stores);
+      if (home === undefined) {
+        throw new ApiError(409, "no-personal-home", "cannot save ~/.rerail/config.json without a filesystem Rerail home");
+      }
+      try {
+        updatePersonalConfig(home, current => ({ ...current, defaultLocation: input.defaultLocation }));
+      } catch (error) {
+        if (error instanceof PersonalConfigError) throw new ApiError(409, "invalid-personal-config", error.message);
+        throw error;
+      }
+      return {
+        defaultLocation: input.defaultLocation,
+        configPath: personalConfigPath(home),
+        error: null,
+      };
+    },
+  }),
   defineOperation({
     id: "repositories_list",
     method: "GET",
@@ -970,20 +1132,15 @@ export const repositoryOperations: readonly Operation[] = [
       const target = resolveTarget(stores, input, caller, false);
       const db = stores.database();
       const checkoutOnDiskNow = target.checkout !== undefined && existsSync(target.checkout.checkoutPath);
-      if (checkoutOnDiskNow) {
-        await retireMergedLibraryRules(db, stores.ruleCatalog(), {
-          repositoryKey: target.repository.repositoryKey,
-          checkoutPath: target.checkout!.checkoutPath,
-        }).catch(() => undefined);
-      }
       const catalog = checkoutRuleCatalog(stores, target.checkout, target.repository.repositoryKey);
       const view = listRepositoryRules(db, catalog, target.repository.repositoryKey, target.checkout === undefined ? {} : {
         checkoutPath: target.checkout.checkoutPath,
         parentCheckoutPaths: parentCheckouts(db, target.checkout).map(parent => parent.checkoutPath),
       });
-      const dates = ruleDatesOf(db, target.repository.repositoryKey);
+      const dates = ruleDatesOf(db, target.repository.repositoryKey, catalog);
       const stopped = stoppedRules(stores, target.repository.repositoryKey, target.checkout);
-      const rules = view.rules.map(rule => effectiveRuleRecord(rule, dates, catalog, stopped));
+      const shadowedIds = new Set(view.shadowedPersonal.map(entry => entry.ruleId));
+      const rules = view.rules.map(rule => effectiveRuleRecord(rule, dates, catalog, stopped, shadowedIds));
       const checkoutBranch = checkoutOnDiskNow && rules.some(rule => rule.source.kind === "library_rule")
         ? await checkoutBranchName(target.checkout!.checkoutPath).catch(() => null)
         : null;
@@ -994,6 +1151,16 @@ export const repositoryOperations: readonly Operation[] = [
         setUp: target.repository.configuredAt !== null,
         rules,
         unavailable: view.unavailable.map(reference => ({ ...reference })),
+        ...(view.shadowedPersonal.length === 0 ? {} : {
+          shadowedPersonalRules: view.shadowedPersonal.map(entry => ({
+            ruleId: entry.ruleId,
+            title: entry.title,
+            kind: entry.kind === "rerail" ? "code" as const : entry.kind,
+            fileName: entry.fileName,
+            folders: [...entry.folders],
+            shadowedBy: entry.shadowedBy,
+          })),
+        }),
       };
     },
   }),
@@ -1058,23 +1225,36 @@ export const repositoryOperations: readonly Operation[] = [
       refuseExperimentsOff(changes.map(change => settingModeWrite(db, owner, change)));
       const catalog = checkoutRuleCatalog(stores, target.checkout, target.repository.repositoryKey);
       for (const change of changes) checkSetting(stores, catalog, change);
+      const home = personalHomeOf(stores);
+      const personal = home === undefined ? undefined : loadPersonalCatalog(home);
+      const personalAdd = add.filter(entry => entry.sourceKind === "library_rule" && personal?.rules.has(entry.sourceId) === true);
+      const sqliteAdd = add.filter(entry => !(entry.sourceKind === "library_rule" && personal?.rules.has(entry.sourceId) === true));
+      const personalRemove = remove.filter(entry => entry.sourceKind === "library_rule" && personal?.rules.has(entry.sourceId) === true);
+      const sqliteRemove = remove.filter(entry => !(entry.sourceKind === "library_rule" && personal?.rules.has(entry.sourceId) === true));
+      if (home !== undefined) {
+        libraryWrite(() => {
+          for (const entry of personalAdd) attachPersonalRuleInConfig(home, entry.sourceId, repositoryKey, entry.folder);
+          for (const entry of personalRemove) detachPersonalRuleInConfig(home, entry.sourceId, repositoryKey, entry.folder, target.repository.aliases);
+        });
+      }
       // The attachments and the settings that go with them are one change: nobody sees a pack before its settings.
       db.transaction(tx => {
         const settings = writeKeptOptions(tx, owner, changes);
         if (notSetUp(tx, repositoryKey) && (add.length > 0 || input.configure === true)) {
           recordSetUp(tx, repositoryKey, {
-            packs: add.filter(entry => entry.sourceKind === "pack").map(entry => ({ packId: entry.sourceId, folder: entry.folder })),
-            rules: add.filter(entry => entry.sourceKind !== "pack"),
+            packs: sqliteAdd.filter(entry => entry.sourceKind === "pack").map(entry => ({ packId: entry.sourceId, folder: entry.folder })),
+            rules: sqliteAdd.filter(entry => entry.sourceKind !== "pack"),
             settings,
           });
         } else {
-          addWithSettings(tx, repositoryKey, add, settings);
+          addWithSettings(tx, repositoryKey, sqliteAdd, settings);
         }
-        for (const entry of remove) removeAttachment(tx, { repositoryKey, ...entry });
+        for (const entry of sqliteRemove) removeAttachment(tx, { repositoryKey, ...entry });
       }, { behavior: "immediate" });
+      const latestRepo = requireRepository(db, repositoryKey);
       return {
-        repository: repositorySummary(requireRepository(db, repositoryKey), db),
-        attachments: attachmentsOf(db, repositoryKey),
+        repository: repositorySummary(latestRepo, db),
+        attachments: attachmentsOf(db, latestRepo, home),
         ...blockNote(changes.map(change => change.mode)),
       };
     },
@@ -1253,7 +1433,7 @@ export const repositoryOperations: readonly Operation[] = [
     id: "library_rules_list",
     method: "GET",
     path: "/api/library-rules",
-    summary: "List the rules created by you (the library). Library rules run only where they are added to a repository. A coding agent sees only those its own repository adds and those no repository adds.",
+    summary: "List personal rules in ~/.rerail/rules/ (and any unmigrated library rules). A coding agent sees only those that apply to its own repository or to no repository.",
     query: kindFilter,
     output: z.object({
       rules: z.array(libraryRuleRecordSchema),
@@ -1261,22 +1441,46 @@ export const repositoryOperations: readonly Operation[] = [
     }),
     handler: (stores, input, caller) => {
       const readable = libraryRuleReadable(stores, caller);
-      return {
-        rules: listLibraryRules(stores.database(), input.kind === undefined ? {} : { kind: input.kind })
-          .filter(rule => readable(rule.document.rule.id)).map(libraryRecord),
-        quarantined: quarantinedLibraryRules(stores.database())
-          .filter(entry => (input.kind === undefined || entry.kind === input.kind) && readable(entry.ruleId)),
-      };
+      const home = personalHomeOf(stores);
+      const personal = home === undefined ? undefined : loadPersonalCatalog(home);
+      const byId = new Map<string, z.infer<typeof libraryRuleRecordSchema>>();
+      if (personal === undefined || !personal.migrated) {
+        for (const rule of listLibraryRules(stores.database(), input.kind === undefined ? {} : { kind: input.kind })) {
+          if (readable(rule.document.rule.id)) byId.set(rule.document.rule.id, libraryRecord(rule));
+        }
+      }
+      if (personal !== undefined) {
+        for (const entry of personal.rules.values()) {
+          if (input.kind !== undefined && ruleKindOf(entry.document) !== input.kind) continue;
+          if (readable(entry.ruleId)) byId.set(entry.ruleId, personalRuleRecord(entry));
+        }
+      }
+      const rules = [...byId.entries()]
+        .sort(([a], [b]) => compareDeterministicStrings(a, b))
+        .map(([, record]) => record);
+      const quarantined = personal?.migrated === true
+        ? []
+        : quarantinedLibraryRules(stores.database())
+          .filter(entry => (input.kind === undefined || entry.kind === input.kind) && readable(entry.ruleId));
+      return { rules, quarantined };
     },
   }),
   defineOperation({
     id: "library_rules_get",
     method: "GET",
     path: "/api/library-rules/{id}",
-    summary: "Fetch one rule created by you. A coding agent fetches only one its own repository adds or one no repository adds.",
+    summary: "Fetch one personal rule from ~/.rerail/rules/ (or an unmigrated library rule). A coding agent fetches only one that applies to its own repository or to no repository.",
     params: libraryRuleId,
     output: z.object({ rule: libraryRuleRecordSchema }),
     handler: (stores, input, caller) => {
+      const home = personalHomeOf(stores);
+      const personal = home === undefined ? undefined : loadPersonalCatalog(home);
+      const personalEntry = personal?.rules.get(input.id);
+      if (personalEntry !== undefined) {
+        if (!libraryRuleReadable(stores, caller)(input.id)) throw new ApiError(404, "rule-not-found", `library rule ${input.id} does not exist`);
+        return { rule: personalRuleRecord(personalEntry) };
+      }
+      if (personal?.migrated === true) throw new ApiError(404, "rule-not-found", `library rule ${input.id} does not exist`);
       const rule = getLibraryRule(stores.database(), input.id);
       // Another repository's rule answers as one that does not exist.
       if (rule === undefined || !libraryRuleReadable(stores, caller)(input.id)) throw new ApiError(404, "rule-not-found", `library rule ${input.id} does not exist`);
@@ -1287,23 +1491,49 @@ export const repositoryOperations: readonly Operation[] = [
     id: "library_rules_upsert",
     method: "PUT",
     path: "/api/library-rules/{id}",
-    summary: "Replace an existing rule kept on this computer (the library), or save an edited copy of a By Rerail rule; a code rule is compiled in the kernel first. New custom rules live in the repository's .rerail/rules/ folder and are refused here. The rule needs a title (rule.title): the rule in the person's own words, which the dashboard lists it by; one without is refused. With attach: true an existing local rule is also added to the target repository in folder, setting the repository up if it is not yet. Writing the id of a By Rerail rule that is not also in your library stores an edited copy instead, added wherever the original is in the target repository, and switches the original off there.",
+    summary: "Create or update a personal rule in ~/.rerail/rules/ (and its targeting in ~/.rerail/config.json), or save an edited copy of a By Rerail rule; a code rule is compiled in the kernel first. Refuses creating a personal rule with the id of an existing team rule in .rerail/rules/. The rule needs a title (rule.title). With attach: true the rule is also targeted to the repository in folder, setting the repository up if it is not yet. Writing the id of a By Rerail rule that is not also a personal rule stores an edited copy instead, targeted wherever the original is in the target repository, and switches the original off there.",
     params: libraryRuleId,
     body: libraryUpsertBodySchema,
     output: libraryUpsertResultSchema,
     handler: (stores, input, caller) => {
       if (input.rule.id !== input.id) throw new ApiError(400, "rule-id-mismatch", `path id ${input.id} does not match rule.id ${input.rule.id}`);
       const db = stores.database();
-      refuseExperimentsOff([{ mode: input.rule.mode, stored: getLibraryRule(db, input.id)?.document.rule.mode }], input.kind);
+      const home = personalHomeOf(stores);
+      const personal = home === undefined ? undefined : loadPersonalCatalog(home);
+      const existingPersonal = personal?.rules.get(input.id);
+      const existingSqlite = personal?.migrated === true
+        ? undefined
+        : db.select({ copiedFrom: libraryRules.copiedFromRuleId }).from(libraryRules).where(eq(libraryRules.ruleId, input.id)).get();
+      const existingCopiedFrom = existingPersonal !== undefined
+        ? existingPersonal.copiedFromRuleId
+        : existingSqlite !== undefined
+          ? existingSqlite.copiedFrom
+          : undefined;
+      const existsAlready = existingPersonal !== undefined || existingSqlite !== undefined;
+      const priorMode = existingPersonal !== undefined
+        ? existingPersonal.document.rule.mode
+        : existingSqlite !== undefined
+          ? getLibraryRule(db, input.id)?.document.rule.mode
+          : undefined;
+
+      refuseExperimentsOff([{ mode: input.rule.mode, stored: priorMode }], input.kind);
       const untitled = untitledRuleRefusal(input.rule);
       if (untitled !== undefined) throw new ApiError(400, "rule-title-required", untitled);
       const ruleCatalog = stores.ruleCatalog();
-      const existing = db.select({ copiedFrom: libraryRules.copiedFromRuleId }).from(libraryRules).where(eq(libraryRules.ruleId, input.id)).get();
-      // A library rule a later release bundled the id of wins over the By Rerail rule, so writing it edits it.
-      if (existing === undefined && ruleCatalog.documents.has(input.id)) {
+      // A personal/library rule a later release bundled the id of wins over the By Rerail rule, so writing it edits it.
+      if (!existsAlready && ruleCatalog.documents.has(input.id)) {
         // Copy-on-edit: an agent may add the copy to its own repository, set up or not, as people may.
         const target = resolveTarget(stores, input, caller, true);
         guardAgent(stores, caller, target, true);
+        if (home !== undefined) {
+          const copied = libraryWrite(() => copyRerailRuleToPersonal(db, home, ruleCatalog, target.repository.repositoryKey, input.id, input.rule, { changedByAgent: caller.kind === "agent" }));
+          return {
+            rule: personalRuleRecord(copied.entry),
+            copiedFromRuleId: input.id,
+            attached: { repositoryKey: target.repository.repositoryKey, folders: [...copied.folders] },
+            ...blockNote([input.rule.mode]),
+          };
+        }
         const copied = libraryWrite(() => copyRerailRuleToLibrary(db, ruleCatalog, target.repository.repositoryKey, input.id, input.rule, { changedByAgent: caller.kind === "agent" }));
         return {
           rule: libraryRecord(copied.rule),
@@ -1312,20 +1542,25 @@ export const repositoryOperations: readonly Operation[] = [
           ...blockNote([input.rule.mode]),
         };
       }
+      if (input.repositories !== undefined && caller.kind === "agent") {
+        const own = callerRepositoryKey(stores, caller);
+        if (input.repositories.includes("*")) {
+          throw new ApiError(403, "agent-not-permitted", "a coding agent cannot scope a personal rule to all repositories");
+        }
+        for (const repo of input.repositories) {
+          const resolved = findRepository(db, repo)?.repositoryKey ?? repo;
+          if (own === undefined || resolved !== own) {
+            throw new ApiError(403, "agent-not-permitted", "a coding agent can only target its own repository");
+          }
+        }
+      }
       // An agent editing an existing rule changes it in every repository that runs it, so each must be its own, and
       // set-up ones must allow it. Edits to a copy of a By Rerail rule are allowed as making the copy was, so a set-up
       // repository of its own does not refuse them; a rule the agent creates in this call may be added where it likes.
-      if (caller.kind === "agent" && existing !== undefined) guardRepositoriesUsing(stores, caller, input.id, existing.copiedFrom !== null);
+      if (caller.kind === "agent" && existsAlready) guardRepositoriesUsing(stores, caller, input.id, existingCopiedFrom !== null);
       const target = input.attach === true ? resolveTarget(stores, input, caller, true) : undefined;
-      if (target !== undefined) guardAgent(stores, caller, target, existing === undefined || existing.copiedFrom !== null);
-      if (existing === undefined && !personalRulesEnabled()) {
-        throw new ApiError(
-          409,
-          "new-rules-in-repo",
-          "New custom rules live in the repository's .rerail/rules/ folder, not on this computer. Save the rule file to .rerail/rules/ instead (only edits to existing local rules or By Rerail pack rules use library_rules_upsert).",
-        );
-      }
-      if (existing === undefined) {
+      if (target !== undefined) guardAgent(stores, caller, target, !existsAlready || existingCopiedFrom !== null);
+      if (!existsAlready) {
         const collisionTarget = target === undefined
           ? undefined
           : { repositoryKey: target.repository.repositoryKey, ...(target.checkout === undefined ? {} : { checkoutPath: target.checkout.checkoutPath }) };
@@ -1337,8 +1572,40 @@ export const repositoryOperations: readonly Operation[] = [
           );
         }
       }
+      if (existingPersonal !== undefined && ruleKindOf(existingPersonal.document) !== input.kind) {
+        throw new ApiError(409, "rule-conflict", `rule ${input.id} is a ${ruleKindOf(existingPersonal.document)} rule and cannot change kind to ${input.kind}`);
+      }
       const document = libraryWrite(() => validateLibraryDocument(input.rule, input.kind));
-      // The rule, its attachment and a first set-up are one change.
+      const note = blockNote([input.rule.mode]);
+      if (home !== undefined) {
+        const explicitRepositories = input.repositories !== undefined
+          ? input.repositories
+          : !existsAlready && target === undefined
+            ? []
+            : undefined;
+        libraryWrite(() => writePersonalRuleFile(home, document, {
+          ...(explicitRepositories === undefined ? {} : { repositories: explicitRepositories }),
+          ...(input.repositories !== undefined && input.folder !== undefined ? { folders: [folderOf(input.folder)] } : {}),
+          ...(input.repositories === undefined && target !== undefined
+            ? { attachRepository: { repositoryKey: target.repository.repositoryKey, folder: target.folder } }
+            : {}),
+          changedByAgent: caller.kind === "agent",
+          ...(input.kind === "conversation"
+            ? { revision: input.revision ?? (existingPersonal === undefined ? 1 : existingPersonal.revision + 1) }
+            : {}),
+        }));
+        if (target !== undefined) {
+          const repositoryKey = target.repository.repositoryKey;
+          db.transaction(tx => {
+            if (notSetUp(tx, repositoryKey)) recordSetUp(tx, repositoryKey, { packs: [], rules: [] });
+          }, { behavior: "immediate" });
+        }
+        const entry = loadPersonalCatalog(home).rules.get(input.id);
+        if (entry === undefined) throw new ApiError(500, "internal", `personal rule ${input.id} was not stored`);
+        if (target === undefined) return { rule: personalRuleRecord(entry), copiedFromRuleId: null, attached: null, ...note };
+        return { rule: personalRuleRecord(entry), copiedFromRuleId: null, attached: { repositoryKey: target.repository.repositoryKey, folders: [target.folder] }, ...note };
+      }
+      // In-memory database fallback for unit tests without a filesystem Rerail home.
       libraryWrite(() => db.transaction(tx => {
         writeLibraryRule(tx, ruleCatalog, document, { ...(input.revision === undefined ? {} : { revision: input.revision }), changedByAgent: caller.kind === "agent" });
         if (target === undefined) return;
@@ -1349,7 +1616,6 @@ export const repositoryOperations: readonly Operation[] = [
       }, { behavior: "immediate" }));
       const rule = getLibraryRule(db, input.id);
       if (rule === undefined) throw new ApiError(500, "internal", `library rule ${input.id} was not stored`);
-      const note = blockNote([input.rule.mode]);
       if (target === undefined) return { rule: libraryRecord(rule), copiedFromRuleId: null, attached: null, ...note };
       return { rule: libraryRecord(rule), copiedFromRuleId: null, attached: { repositoryKey: target.repository.repositoryKey, folders: [target.folder] }, ...note };
     },
@@ -1358,12 +1624,19 @@ export const repositoryOperations: readonly Operation[] = [
     id: "library_rules_remove",
     method: "DELETE",
     path: "/api/library-rules/{id}",
-    summary: "Delete a rule created by you, with every repository's attachments and settings for it. A coding agent can't delete a rule a set-up repository uses.",
+    summary: "Delete a personal rule from ~/.rerail/rules/ and ~/.rerail/config.json (or an unmigrated library rule). A coding agent can't delete a rule a set-up repository or all repositories use.",
     params: libraryRuleId,
     output: z.object({ removed: z.literal(1) }),
     handler: (stores, input, caller) => {
       const db = stores.database();
       if (caller.kind === "agent") guardRepositoriesUsing(stores, caller, input.id);
+      const home = personalHomeOf(stores);
+      if (home !== undefined) {
+        const removedPersonal = libraryWrite(() => removePersonalRuleFile(home, input.id));
+        const removedSqlite = isPersonalRulesMigrated(home) ? false : removeLibraryRule(db, input.id);
+        if (!removedPersonal && !removedSqlite) throw new ApiError(404, "rule-not-found", `library rule ${input.id} does not exist`);
+        return { removed: 1 as const };
+      }
       if (!removeLibraryRule(db, input.id)) throw new ApiError(404, "rule-not-found", `library rule ${input.id} does not exist`);
       return { removed: 1 as const };
     },
@@ -1490,6 +1763,12 @@ export const repositoryOperations: readonly Operation[] = [
       if (result.notInRepo.includes(input.id)) {
         throw new ApiError(409, "not-in-repo", `Rule "${input.id}" is not in ${WORKTREE_RULES_FOLDER}/ in this checkout yet. Move it to the repo before removing the local copy.`);
       }
+      const home = personalHomeOf(stores);
+      const personalCopied = home === undefined ? null : loadPersonalCatalog(home).rules.get(input.id)?.copiedFromRuleId ?? null;
+      if (personalCopied !== null) {
+        throw new ApiError(409, "copied-from-rerail",
+          `Rule "${input.id}" is an edited copy of By Rerail rule "${personalCopied}" and cannot be cleaned as a migrated rule.`);
+      }
       const existing = db.select({ copiedFrom: libraryRules.copiedFromRuleId }).from(libraryRules).where(eq(libraryRules.ruleId, input.id)).get();
       if (existing !== undefined && existing.copiedFrom !== null) {
         throw new ApiError(409, "copied-from-rerail",
@@ -1501,29 +1780,58 @@ export const repositoryOperations: readonly Operation[] = [
 ];
 
 /**
- * Refuse an agent's change to a library rule that another repository has added, or a set-up one unless `allowed` says
- * why it may.
+ * Refuse an agent's change to a personal/library rule that applies to all repositories, another repository, or a
+ * set-up one unless `allowed` says why it may.
  */
 function guardRepositoriesUsing(stores: RerailApiStores, caller: ApiCaller, ruleId: string, allowed = false): void {
   const db = stores.database();
+  const home = personalHomeOf(stores);
+  const personal = home === undefined ? undefined : loadPersonalCatalog(home);
+  const personalEntry = personal?.rules.get(ruleId);
+  if (personalEntry !== undefined) {
+    if (personalEntry.repositories.includes("*")) {
+      throw new ApiError(403, "agent-not-permitted", "a coding agent cannot edit or delete a personal rule that applies to all repositories");
+    }
+    const own = callerRepositoryKey(stores, caller);
+    for (const repo of personalEntry.repositories) {
+      const found = findRepository(db, repo);
+      if (found !== undefined) {
+        guardAgent(stores, caller, { repository: found, checkout: undefined, recorded: false, folder: "" }, allowed);
+      } else if (own === undefined || repo !== own) {
+        throw new ApiError(403, "agent-not-permitted", "a coding agent cannot edit or delete a personal rule targeted to another repository");
+      }
+    }
+  }
+  if (personal?.migrated === true) return;
   const users = db.selectDistinct({ key: ruleAttachments.repositoryKey }).from(ruleAttachments)
     .where(and(eq(ruleAttachments.sourceKind, "library_rule"), eq(ruleAttachments.sourceId, ruleId))).all();
   for (const { key } of users) guardAgent(stores, caller, { repository: requireRepository(db, key), checkout: undefined, recorded: false, folder: "" }, allowed);
 }
 
 /**
- * Whether `caller` may read a library rule, by its id: a person reads every one; a coding agent only one its own
- * repository adds or one no repository adds, as its rules elsewhere are its own repository's ({@link activityRules}):
- * a rule another repository adds carries that repository's steer text and the patterns it guards.
+ * Whether `caller` may read a personal/library rule, by its id: a person reads every one; a coding agent only one
+ * that applies to its own repository (including `"*"`) or to no repository.
  */
 function libraryRuleReadable(stores: RerailApiStores, caller: ApiCaller): (ruleId: string) => boolean {
   if (caller.kind === "person") return () => true;
   const own = callerRepositoryKey(stores, caller);
+  const ownRepo = own === undefined ? undefined : findRepository(stores.database(), own);
+  const ownAliases = ownRepo?.aliases ?? [];
+  const home = personalHomeOf(stores);
+  const personal = home === undefined ? undefined : loadPersonalCatalog(home);
   const users = new Map<string, Set<string>>();
-  const rows = stores.database().selectDistinct({ id: ruleAttachments.sourceId, key: ruleAttachments.repositoryKey }).from(ruleAttachments)
-    .where(eq(ruleAttachments.sourceKind, "library_rule")).all();
-  for (const { id, key } of rows) users.set(id, (users.get(id) ?? new Set<string>()).add(key));
+  if (personal?.migrated !== true) {
+    const rows = stores.database().selectDistinct({ id: ruleAttachments.sourceId, key: ruleAttachments.repositoryKey }).from(ruleAttachments)
+      .where(eq(ruleAttachments.sourceKind, "library_rule")).all();
+    for (const { id, key } of rows) users.set(id, (users.get(id) ?? new Set<string>()).add(key));
+  }
   return ruleId => {
+    const entry = personal?.rules.get(ruleId);
+    if (entry !== undefined) {
+      if (entry.repositories.length === 0) return true;
+      if (entry.repositories.includes("*")) return true;
+      return own !== undefined && personalTargetMatchesRepository(entry, own, ownAliases);
+    }
     const keys = users.get(ruleId);
     return keys === undefined || (own !== undefined && keys.has(own));
   };
@@ -1542,11 +1850,24 @@ export function activityRules(
   const db = stores.database();
   const ruleCatalog = stores.ruleCatalog();
   if (key === undefined) {
+    const home = personalHomeOf(stores);
+    const personal = home === undefined ? undefined : loadPersonalCatalog(home);
+    const customById = new Map<string, { id: string; kind: RuleDocument["kind"]; rule: unknown; notRun: string | null }>();
+    if (personal === undefined || !personal.migrated) {
+      for (const rule of listLibraryRules(db)) {
+        customById.set(rule.document.rule.id, { id: rule.document.rule.id, kind: rule.document.kind, rule: rule.document.rule as unknown, notRun: null });
+      }
+    }
+    if (personal !== undefined) {
+      for (const entry of personal.rules.values()) {
+        customById.set(entry.ruleId, { id: entry.ruleId, kind: entry.document.kind, rule: entry.document.rule as unknown, notRun: null });
+      }
+    }
     return [
       ...[...ruleCatalog.documents.values()].map(document => ({
         id: document.rule.id, kind: document.kind, rule: document.rule as unknown, notRun: ruleCatalog.notRun.get(document.rule.id) ?? null,
       })),
-      ...listLibraryRules(db).map(rule => ({ id: rule.document.rule.id, kind: rule.document.kind, rule: rule.document.rule as unknown, notRun: null })),
+      ...customById.values(),
     ];
   }
   const repository = findRepository(db, key);

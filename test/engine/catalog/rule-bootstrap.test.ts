@@ -12,7 +12,8 @@ import { codeRuleSchema, type CodeRule } from "../../../src/engine/code-rule/cod
 import { loadPackRuleDocuments } from "../../../src/engine/catalog/rule-documents.js";
 import { RERAIL_SCHEMA_VERSION } from "../../../src/engine/storage/migrations.js";
 import { exportRulesDump, importRulesDump, type RulesDump } from "../../../src/engine/catalog/rule-bootstrap.js";
-import { getLibraryRule, writeLibraryRule } from "../../../src/engine/catalog/rule-library.js";
+import { loadPersonalCatalog } from "../../../src/engine/catalog/personal-rules/personal-pack.js";
+import { writeLibraryRule } from "../../../src/engine/catalog/rule-library.js";
 import { testBundle } from "../../support/rule-configuration-builders.js";
 import { removeFolder } from "../../support/platform/remove-folder.js";
 
@@ -238,7 +239,8 @@ describe("rules dump", () => {
     const target = openRerailDatabase(await temporaryDatabase());
     try {
       importRulesDump(target, testBundle(), dump);
-      expect(["acme:by-agent", "acme:by-person"].map(id => getLibraryRule(target, id)?.changedByAgent)).toEqual([true, false]);
+      const personal = loadPersonalCatalog(dirname(target.$client.name));
+      expect(["acme:by-agent", "acme:by-person"].map(id => personal.rules.get(id)?.changedByAgent)).toEqual([true, false]);
     } finally {
       target.$client.close();
     }

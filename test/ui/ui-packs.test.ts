@@ -3,7 +3,7 @@ import { changeScope, toStoredRules, type StoredRule } from "../../ui/poll.js";
 import { data, ui } from "../../ui/state.js";
 import { catalogEntries, catalogKinds, catalogPacks, catalogSuggestions, installCommand, packSwitch, pageRiskFilters, pageRules, sheetRules, shownRules, sortPageRules, startGroups, suggestedAddition, suggestedReason, suggestedSplit, switchTurnsOn } from "../../ui/pack-model.js";
 import { packSwitchWrites, settingWrites } from "../../ui/settings-writes.js";
-import { isFromPack, leftOutBanner, publisherLabel, RISK_LABELS, worktreeLeftOut } from "../../ui/derive.js";
+import { isFromPack, isPersonalPack, leftOutBanner, personalLeftOut, publisherLabel, RISK_LABELS, worktreeLeftOut } from "../../ui/derive.js";
 import { RULE_RISKS } from "../../src/engine/index.js";
 import { packKind } from "../../ui/render/pack-panel.js";
 import { changeOwner } from "../../ui/shell.js";
@@ -514,5 +514,18 @@ describe("the catalog", () => {
     const rules = toStoredRules([entry("p", ""), entry("r", "", { source: { kind: "rerail_rule", id: "r", packId: null } }), entry("u", "", { source: { kind: "library_rule", id: "u", packId: null } })]);
 
     expect(["p", "r", "u"].map(id => isFromPack(rules.get(id)!))).toEqual([true, true, false]);
+  });
+
+  it("identifies personal packs and personal rules left out from ~/.rerail/", () => {
+    expect(isPersonalPack({ publisher: "personal" })).toBe(true);
+    expect(isPersonalPack({ publisher: "rerail" })).toBe(false);
+    expect(personalLeftOut([
+      { path: ".rerail/rules/bad.json", reason: "invalid" },
+      { path: "/Users/alice/.rerail/rules/bad.json", reason: "invalid" },
+      { path: "/Users/alice/.rerail/config.json", reason: "not valid JSON" },
+    ])).toEqual([
+      { file: "~/.rerail/rules/bad.json", reason: "invalid" },
+      { file: "~/.rerail/config.json", reason: "not valid JSON" },
+    ]);
   });
 });

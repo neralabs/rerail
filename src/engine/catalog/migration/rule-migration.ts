@@ -33,12 +33,21 @@ import {
 import { physicalPath } from "../checkout-control.js";
 import {
   folderContains,
-  type LibraryRule,
+  type PersonalCatalog,
+  type PersonalRuleEntry,
   type RepositoryKey,
   type RuleCatalog,
 } from "../repository-model.js";
+import {
+  detachPersonalRuleInConfig,
+  isPersonalRulesMigrated,
+  loadPersonalCatalog,
+  personalHomeForDatabase,
+  removePersonalRuleFile,
+} from "../personal-rules/personal-pack.js";
+import { readPersonalConfig, resolvePersonalTargetFolders } from "../personal-rules/personal-config.js";
 import { repositoryIdentityLocationAsync, type RepositoryIdentityLocation } from "../repository-identity.js";
-import { lookupCheckoutAt } from "../repository-registry.js";
+import { listRepositories, lookupCheckoutAt } from "../repository-registry.js";
 import {
   policyIdOf,
   storedRerailRuleOf,
@@ -421,24 +430,67 @@ function attachedLibraryFolders(
   return byRepo;
 }
 
-/** Read and classify attached library rules for a repository. */
+/** Read and classify attached library or personal filesystem rules for a repository. */
+type MigrationRuleRecord =
+  | { readonly storage: "sqlite"; readonly row: StoredLibraryRow; readonly folders: readonly string[] }
+  | { readonly storage: "personal"; readonly entry: PersonalRuleEntry; readonly folders: readonly string[] };
+
+interface MovableRuleInfo {
+  readonly ruleId: string;
+  readonly document: RuleDocument;
+  readonly payloadHash: string;
+  readonly storedRerail: StoredRerailRule | undefined;
+}
+
 interface ClassifiedLibraryRule {
-  readonly row: StoredLibraryRow;
+  readonly record: MigrationRuleRecord;
   readonly folders: readonly string[];
   readonly state:
-    | { readonly status: "movable"; readonly rule: LibraryRule }
+    | { readonly status: "movable"; readonly rule: MovableRuleInfo }
     | { readonly status: "skipped"; readonly skipped: SkippedMigrationRule };
 }
 
-function classifyLibraryRow(
+function classifyLibraryRecord(
   db: RerailDatabase,
-  row: StoredLibraryRow,
-  folders: readonly string[],
+  record: MigrationRuleRecord,
 ): ClassifiedLibraryRule {
+  if (record.storage === "personal") {
+    const { entry, folders } = record;
+    if (entry.copiedFromRuleId !== null) {
+      return {
+        record,
+        folders,
+        state: {
+          status: "skipped",
+          skipped: {
+            ruleId: entry.ruleId,
+            reason: "copied-from-rerail",
+            detail: copiedFromRerailDetail(entry.copiedFromRuleId),
+            copiedFromRuleId: entry.copiedFromRuleId,
+          },
+        },
+      };
+    }
+    return {
+      record,
+      folders,
+      state: {
+        status: "movable",
+        rule: {
+          ruleId: entry.ruleId,
+          document: entry.document,
+          payloadHash: entry.payloadHash,
+          storedRerail: entry.document.kind === "rerail" ? storedRerailRuleOf(entry.document.rule) : undefined,
+        },
+      },
+    };
+  }
+
+  const { row, folders } = record;
   const read = readLibraryRow(row, db.$client.name, stderrRowLog(db));
   if (!read.ok) {
     return {
-      row,
+      record,
       folders,
       state: {
         status: "skipped",
@@ -452,7 +504,7 @@ function classifyLibraryRow(
   }
   if (read.rule.copiedFromRuleId !== null) {
     return {
-      row,
+      record,
       folders,
       state: {
         status: "skipped",
@@ -465,7 +517,78 @@ function classifyLibraryRow(
       },
     };
   }
-  return { row, folders, state: { status: "movable", rule: read.rule } };
+  const storedRerail = read.rule.document.kind === "rerail" && typeof row.document !== "string" && row.document.kind === "rerail"
+    ? storedRerailRuleSchema.safeParse(row.document.rule).data
+    : undefined;
+  return {
+    record,
+    folders,
+    state: {
+      status: "movable",
+      rule: {
+        ruleId: read.rule.document.rule.id,
+        document: read.rule.document,
+        payloadHash: read.rule.payloadHash,
+        storedRerail,
+      },
+    },
+  };
+}
+
+function collectMigrationRecords(
+  db: RerailDatabase,
+  repositoryKey?: RepositoryKey,
+): {
+  readonly home: string | undefined;
+  readonly personal: PersonalCatalog | undefined;
+  readonly byRepo: Map<RepositoryKey, Map<string, MigrationRuleRecord>>;
+  readonly repoAliases: Map<RepositoryKey, readonly string[]>;
+} {
+  const home = personalHomeForDatabase(db.$client.name);
+  const personal = home === undefined ? undefined : loadPersonalCatalog(home);
+  const byRepo = new Map<RepositoryKey, Map<string, MigrationRuleRecord>>();
+  const repoAliases = new Map<RepositoryKey, readonly string[]>();
+
+  const allRepos = listRepositories(db);
+  const repoRows = repositoryKey === undefined
+    ? allRepos
+    : allRepos.filter(repo => repo.repositoryKey === repositoryKey);
+  for (const row of repoRows) repoAliases.set(row.repositoryKey, row.aliases);
+
+  const useSqlite = personal === undefined || !personal.migrated;
+  if (useSqlite) {
+    const attachmentsByRepo = attachedLibraryFolders(db, repositoryKey);
+    const allRuleIds = [...new Set([...attachmentsByRepo.values()].flatMap(byRule => [...byRule.keys()]))];
+    const libraryById = allRuleIds.length === 0
+      ? new Map<string, StoredLibraryRow>()
+      : new Map(storedLibraryRows(db, inArray(libraryRules.ruleId, allRuleIds)).map(row => [row.ruleId, row]));
+    for (const [repoKey, byRule] of attachmentsByRepo) {
+      const map = new Map<string, MigrationRuleRecord>();
+      for (const [ruleId, folders] of byRule) {
+        const row = libraryById.get(ruleId);
+        if (row !== undefined) map.set(ruleId, { storage: "sqlite", row, folders });
+      }
+      if (map.size > 0) byRepo.set(repoKey, map);
+    }
+  }
+
+  if (personal !== undefined && personal.rules.size > 0) {
+    for (const repo of repoRows) {
+      const aliases = repoAliases.get(repo.repositoryKey) ?? [];
+      for (const entry of personal.rules.values()) {
+        const folders = resolvePersonalTargetFolders(entry, repo.repositoryKey, aliases);
+        if (folders === undefined || folders.length === 0) continue;
+        let map = byRepo.get(repo.repositoryKey);
+        if (map === undefined) {
+          map = new Map();
+          byRepo.set(repo.repositoryKey, map);
+        }
+        map.set(entry.ruleId, { storage: "personal", entry, folders });
+      }
+    }
+  }
+
+  return { home, personal, byRepo, repoAliases };
 }
 
 /**
@@ -478,10 +601,10 @@ export async function findMovableLibraryRules(
   installedCatalog: RuleCatalog,
   options: FindMovableLibraryRulesOptions = {},
 ): Promise<RepositoryMigrationPlan[]> {
-  const attachmentsByRepo = attachedLibraryFolders(db, options.repositoryKey);
-  if (attachmentsByRepo.size === 0) return [];
+  const { byRepo } = collectMigrationRecords(db, options.repositoryKey);
+  if (byRepo.size === 0) return [];
 
-  const repoKeys = [...attachmentsByRepo.keys()].sort(compareDeterministicStrings);
+  const repoKeys = [...byRepo.keys()].sort(compareDeterministicStrings);
   const repoRows = db
     .select({ repositoryKey: repositories.repositoryKey, displayName: repositories.displayName })
     .from(repositories)
@@ -489,14 +612,9 @@ export async function findMovableLibraryRules(
     .all();
   const displayNames = new Map(repoRows.map(row => [row.repositoryKey, row.displayName]));
 
-  const allRuleIds = [...new Set([...attachmentsByRepo.values()].flatMap(byRule => [...byRule.keys()]))];
-  const libraryById = new Map(
-    storedLibraryRows(db, inArray(libraryRules.ruleId, allRuleIds)).map(row => [row.ruleId, row]),
-  );
-
   const plans: RepositoryMigrationPlan[] = [];
   for (const repositoryKey of repoKeys) {
-    const byRule = attachmentsByRepo.get(repositoryKey);
+    const byRule = byRepo.get(repositoryKey);
     if (byRule === undefined || byRule.size === 0) continue;
 
     const repoCheckouts = await existingRepositoryCheckouts(db, repositoryKey);
@@ -521,15 +639,15 @@ export async function findMovableLibraryRules(
     const skipped: SkippedMigrationRule[] = [];
 
     for (const ruleId of [...byRule.keys()].sort(compareDeterministicStrings)) {
-      const row = libraryById.get(ruleId);
-      if (row === undefined) continue;
-      const folders = byRule.get(ruleId) ?? [];
-      const classified = classifyLibraryRow(db, row, folders);
+      const record = byRule.get(ruleId);
+      if (record === undefined) continue;
+      const classified = classifyLibraryRecord(db, record);
       if (classified.state.status === "skipped") {
         skipped.push(classified.state.skipped);
         continue;
       }
       const { rule } = classified.state;
+      const { folders } = record;
       const settingsForRule = repositoryRuleSettings(repoSettings, ruleId);
       const effectiveMode = resolveEffectiveField(settingsForRule, folders, s => s.mode, rule.document.rule.mode);
       const effectiveOn = resolveEffectiveField(settingsForRule, folders, s => s.on, true);
@@ -931,8 +1049,8 @@ export async function migrateLibraryRulesToCheckout(
   const existingCatalog = worktreeRuleCatalog(installedCatalog, checkoutRoot);
   const existingPaths = existingWorktreeRulePaths(checkoutRoot, existingCatalog);
 
-  const attachmentsByRepo = attachedLibraryFolders(db, options.repositoryKey);
-  const byRule = attachmentsByRepo.get(options.repositoryKey) ?? new Map<string, string[]>();
+  const { personal, byRepo } = collectMigrationRecords(db, options.repositoryKey);
+  const byRule = byRepo.get(options.repositoryKey) ?? new Map<string, MigrationRuleRecord>();
 
   const repoSettings = readSettings(db, {
     where: and(
@@ -947,9 +1065,18 @@ export async function migrateLibraryRulesToCheckout(
     ? [...byRule.keys()].sort(compareDeterministicStrings)
     : [...new Set(options.ruleIds)];
 
-  const rowsById = targetRuleIds.length === 0
-    ? new Map<string, StoredLibraryRow>()
-    : new Map(storedLibraryRows(db, inArray(libraryRules.ruleId, targetRuleIds)).map(row => [row.ruleId, row]));
+  const knownUnattachedIds = new Set<string>();
+  if (options.ruleIds !== undefined) {
+    if (personal !== undefined) {
+      for (const id of targetRuleIds) {
+        if (personal.rules.has(id)) knownUnattachedIds.add(id);
+      }
+    }
+    if (personal === undefined || !personal.migrated) {
+      const rows = targetRuleIds.length === 0 ? [] : storedLibraryRows(db, inArray(libraryRules.ruleId, targetRuleIds));
+      for (const row of rows) knownUnattachedIds.add(row.ruleId);
+    }
+  }
 
   const written: WrittenMigratedRule[] = [];
   const alreadyInRepo: AlreadyInRepoRule[] = [];
@@ -957,24 +1084,24 @@ export async function migrateLibraryRulesToCheckout(
   const failed: FailedMigrationRule[] = [];
 
   for (const ruleId of targetRuleIds) {
-    const row = rowsById.get(ruleId);
-    const folders = byRule.get(ruleId);
-    if (row === undefined) {
-      failed.push({ ruleId, reason: `Library rule "${ruleId}" does not exist.` });
-      continue;
-    }
-    if (folders === undefined) {
-      failed.push({ ruleId, reason: `Library rule "${ruleId}" is not attached to repository ${options.repositoryKey}.` });
+    const record = byRule.get(ruleId);
+    if (record === undefined) {
+      if (knownUnattachedIds.has(ruleId)) {
+        failed.push({ ruleId, reason: `Library rule "${ruleId}" is not attached to repository ${options.repositoryKey}.` });
+      } else {
+        failed.push({ ruleId, reason: `Library rule "${ruleId}" does not exist.` });
+      }
       continue;
     }
 
-    const classified = classifyLibraryRow(db, row, folders);
+    const classified = classifyLibraryRecord(db, record);
     if (classified.state.status === "skipped") {
       skipped.push(classified.state.skipped);
       continue;
     }
 
     const { rule } = classified.state;
+    const { folders } = record;
     const settingsForRule = repositoryRuleSettings(repoSettings, ruleId);
     const effectiveMode = resolveEffectiveField(settingsForRule, folders, s => s.mode, rule.document.rule.mode);
     const effectiveOn = resolveEffectiveField(settingsForRule, folders, s => s.on, true);
@@ -1016,9 +1143,7 @@ export async function migrateLibraryRulesToCheckout(
     let helpers: PreparedHelperFile[] = [];
 
     if (rule.document.kind === "rerail") {
-      const rawStored = typeof row.document !== "string" && row.document.kind === "rerail"
-        ? storedRerailRuleSchema.parse(row.document.rule)
-        : undefined;
+      const rawStored = rule.storedRerail;
       if (rawStored === undefined) {
         failed.push({ ruleId, reason: `Stored .rerail rule "${ruleId}" could not be read for migration.` });
         continue;
@@ -1392,8 +1517,7 @@ function rerailHelperFilesMatch(
  */
 function defaultBranchRuleMatchesLibrary(
   branchRule: LoadedDefaultBranchRule,
-  libraryRule: LibraryRule,
-  row: StoredLibraryRow,
+  libraryRule: MovableRuleInfo,
   effectiveMode: RuleMode,
   folders: readonly string[],
 ): boolean {
@@ -1416,10 +1540,8 @@ function defaultBranchRuleMatchesLibrary(
   }
 
   if (branchRule.kind !== "rerail") return false;
-  if (typeof row.document === "string" || row.document.kind !== "rerail") return false;
-  const parsedStored = storedRerailRuleSchema.safeParse(row.document.rule);
-  if (!parsedStored.success) return false;
-  const rawStored = parsedStored.data;
+  const rawStored = libraryRule.storedRerail;
+  if (rawStored === undefined) return false;
 
   if (!rerailHelperFilesMatch(branchRule.stored.files, rawStored.files)) return false;
   const branchSource = normalizeRerailText(branchRule.stored.source);
@@ -1459,30 +1581,25 @@ export async function cleanMigratedLibraryRules(
   const worktreeCatalog = worktreeRuleCatalog(installedCatalog, checkoutRoot);
   const defaultBranch = await findDefaultBranch(checkoutRoot);
 
-  const attachmentsByRepo = attachedLibraryFolders(db, options.repositoryKey);
-  const byRule = attachmentsByRepo.get(options.repositoryKey) ?? new Map<string, string[]>();
+  const { home, byRepo, repoAliases } = collectMigrationRecords(db, options.repositoryKey);
+  const byRule = byRepo.get(options.repositoryKey) ?? new Map<string, MigrationRuleRecord>();
 
   const candidateIds = options.ruleIds === undefined
     ? [...byRule.keys()].sort(compareDeterministicStrings)
     : [...new Set(options.ruleIds)].filter(id => byRule.has(id));
 
-  const rowsById = candidateIds.length === 0
-    ? new Map<string, StoredLibraryRow>()
-    : new Map(storedLibraryRows(db, inArray(libraryRules.ruleId, candidateIds)).map(row => [row.ruleId, row]));
-
   const movableCandidates: Array<{
     readonly ruleId: string;
-    readonly row: StoredLibraryRow;
+    readonly record: MigrationRuleRecord;
     readonly folders: readonly string[];
-    readonly rule: LibraryRule;
+    readonly rule: MovableRuleInfo;
   }> = [];
   for (const ruleId of candidateIds) {
-    const row = rowsById.get(ruleId);
-    if (row === undefined) continue;
-    const folders = byRule.get(ruleId) ?? [];
-    const classified = classifyLibraryRow(db, row, folders);
+    const record = byRule.get(ruleId);
+    if (record === undefined) continue;
+    const classified = classifyLibraryRecord(db, record);
     if (classified.state.status !== "movable") continue;
-    movableCandidates.push({ ruleId, row, folders, rule: classified.state.rule });
+    movableCandidates.push({ ruleId, record, folders: record.folders, rule: classified.state.rule });
   }
 
   const defaultBranchRules = !force && defaultBranch !== undefined && movableCandidates.length > 0
@@ -1500,15 +1617,20 @@ export async function cleanMigratedLibraryRules(
       })
     : [];
 
-  const eligibleToClean: Array<{ readonly ruleId: string; readonly expectedPayloadHash: string }> = [];
+  const eligibleSqlite: Array<{ readonly ruleId: string; readonly expectedPayloadHash: string }> = [];
+  const eligiblePersonal: Array<{ readonly ruleId: string; readonly expectedPayloadHash: string }> = [];
   const waitingForMerge: WaitingMigrationRule[] = [];
   const notInRepo: string[] = [];
 
-  for (const { ruleId, row, folders, rule } of movableCandidates) {
+  for (const { ruleId, record, folders, rule } of movableCandidates) {
     const inCheckout = worktreeCatalog.packOf.get(ruleId) === WORKTREE_PACK_ID;
+    const pushEligible = (): void => {
+      if (record.storage === "personal") eligiblePersonal.push({ ruleId, expectedPayloadHash: rule.payloadHash });
+      else eligibleSqlite.push({ ruleId, expectedPayloadHash: rule.payloadHash });
+    };
 
     if (force) {
-      if (inCheckout) eligibleToClean.push({ ruleId, expectedPayloadHash: row.payloadHash });
+      if (inCheckout) pushEligible();
       else notInRepo.push(ruleId);
       continue;
     }
@@ -1517,8 +1639,8 @@ export async function cleanMigratedLibraryRules(
     if (branchRule !== undefined) {
       const settingsForRule = repositoryRuleSettings(repoSettings, ruleId);
       const effectiveMode = resolveEffectiveField(settingsForRule, folders, s => s.mode, rule.document.rule.mode);
-      if (defaultBranchRuleMatchesLibrary(branchRule, rule, row, effectiveMode, folders)) {
-        eligibleToClean.push({ ruleId, expectedPayloadHash: row.payloadHash });
+      if (defaultBranchRuleMatchesLibrary(branchRule, rule, effectiveMode, folders)) {
+        pushEligible();
       } else {
         const friendly = formatDefaultBranchName(defaultBranch!);
         waitingForMerge.push({
@@ -1554,11 +1676,44 @@ export async function cleanMigratedLibraryRules(
   }
 
   const changedConcurrently: WaitingMigrationRule[] = [];
-  const cleaned: CleanedLibraryRule[] = eligibleToClean.length === 0
-    ? []
-    : db.transaction(tx => {
+  const cleaned: CleanedLibraryRule[] = [];
+
+  if (eligiblePersonal.length > 0 && home !== undefined) {
+    const aliases = repoAliases.get(options.repositoryKey) ?? [];
+    for (const candidate of eligiblePersonal) {
+      const latest = loadPersonalCatalog(home).rules.get(candidate.ruleId);
+      if (latest === undefined || latest.payloadHash !== candidate.expectedPayloadHash) {
+        changedConcurrently.push({
+          ruleId: candidate.ruleId,
+          defaultBranch,
+          diverged: true,
+          detail: latest === undefined
+            ? `Rule "${candidate.ruleId}" was removed concurrently before cleanup could finish.`
+            : `Rule "${candidate.ruleId}" changed in your personal rules while verifying cleanup. Review your local changes and re-run cleanup.`,
+        });
+        continue;
+      }
+      if (latest.repositories.includes("*")) {
+        removePersonalRuleFile(home, candidate.ruleId);
+        cleaned.push({ ruleId: candidate.ruleId, removedFromLibrary: true });
+      } else {
+        detachPersonalRuleInConfig(home, candidate.ruleId, options.repositoryKey, undefined, aliases);
+        const configRead = readPersonalConfig(home);
+        const remaining = configRead.ok ? configRead.config.rules[candidate.ruleId]?.repositories ?? [] : [];
+        if (remaining.length === 0) {
+          removePersonalRuleFile(home, candidate.ruleId);
+          cleaned.push({ ruleId: candidate.ruleId, removedFromLibrary: true });
+        } else {
+          cleaned.push({ ruleId: candidate.ruleId, removedFromLibrary: false });
+        }
+      }
+    }
+  }
+
+  if (eligibleSqlite.length > 0) {
+    const sqliteCleaned = db.transaction(tx => {
         const result: CleanedLibraryRule[] = [];
-        for (const candidate of eligibleToClean) {
+        for (const candidate of eligibleSqlite) {
           const current = tx
             .select({ payloadHash: libraryRules.payloadHash })
             .from(libraryRules)
@@ -1601,6 +1756,8 @@ export async function cleanMigratedLibraryRules(
         }
         return result;
       }, { behavior: "immediate" });
+    cleaned.push(...sqliteCleaned);
+  }
 
   waitingForMerge.push(...changedConcurrently);
 
@@ -1651,6 +1808,10 @@ export async function retireMergedLibraryRules(
   installedCatalog: RuleCatalog,
   options: RetireMergedLibraryRulesOptions,
 ): Promise<readonly CleanedLibraryRule[]> {
+  // Never auto-delete personal filesystem rules or archived SQLite rows once migrated.
+  const home = personalHomeForDatabase(db.$client.name);
+  if (home !== undefined && isPersonalRulesMigrated(home)) return [];
+
   // Fast-path 1: zero git or filesystem calls when the repository has no movable library rules attached.
   const attachedRows = db
     .select({

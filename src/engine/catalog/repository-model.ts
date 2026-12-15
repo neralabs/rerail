@@ -256,6 +256,62 @@ export interface RrPolicySource {
   readonly inputs: readonly { path: string; sha256: string | null }[];
 }
 
+/** One personal rule loaded from `$RERAIL_HOME/rules/` alongside its targeting from `$RERAIL_HOME/config.json`. */
+export interface PersonalRuleEntry {
+  readonly ruleId: string;
+  readonly document: RuleDocument;
+  readonly fileName: string;
+  readonly filePath: string;
+  /** Repository keys/aliases or `"*"` for all repositories; `[]` means unattached. */
+  readonly repositories: readonly string[];
+  readonly folders: readonly string[];
+  readonly repositoryFolders?: Readonly<Record<string, readonly string[]>>;
+  readonly copiedFromRuleId: string | null;
+  readonly changedByAgent: boolean;
+  readonly revision: number;
+  readonly payloadHash: string;
+  readonly createdAt: number;
+  readonly updatedAt: number;
+}
+
+/** One local personal pack declared in `$RERAIL_HOME/config.json` (`packs[]`). */
+export interface PersonalPackEntry {
+  readonly pack: RulePack;
+  readonly documents: ReadonlyMap<string, RuleDocument>;
+  readonly sources: ReadonlyMap<string, unknown>;
+  readonly notRun: ReadonlyMap<string, string>;
+  readonly repositories: readonly string[];
+  readonly folders: readonly string[];
+  readonly config?: RuleConfig;
+  /** Validated per-rule option values resolved from `config` via `declaredPackRuleConfigs`. */
+  readonly ruleConfigs?: ReadonlyMap<string, RuleConfig>;
+}
+
+/** Personal rules and packs loaded from `$RERAIL_HOME/rules/` and `$RERAIL_HOME/config.json`. */
+export interface PersonalCatalog {
+  readonly home: string;
+  readonly defaultLocation: "team" | "personal";
+  readonly rules: ReadonlyMap<string, PersonalRuleEntry>;
+  readonly packs: readonly PersonalPackEntry[];
+  readonly skipped: readonly SkippedRulePack[];
+  readonly digest: string;
+  /** True when `$RERAIL_HOME/personal-rules-migration.json` exists, so archived SQLite `library_rules` rows are ignored. */
+  readonly migrated: boolean;
+  /** Non-null when `$RERAIL_HOME/config.json` could not be read or failed validation. */
+  readonly configError: string | null;
+}
+
+/** A personal rule targeting a repository that is currently shadowed by a team rule in `<repo>/.rerail/rules/`. */
+export interface ShadowedPersonalRule {
+  readonly ruleId: string;
+  readonly title: string;
+  readonly kind: "code" | "conversation" | "rerail";
+  readonly fileName: string;
+  readonly filePath: string;
+  readonly folders: readonly string[];
+  readonly shadowedBy: "worktree";
+}
+
 export interface RuleCatalog {
   readonly rrPolicies?: readonly RrPolicySource[];
   readonly documents: ReadonlyMap<string, RuleDocument>;
@@ -276,6 +332,8 @@ export interface RuleCatalog {
    * (`readsLeftOutToken`). The rule stays in `documents` and keeps its settings; it is shown as not running.
    */
   readonly notRun: ReadonlyMap<string, string>;
+  /** Personal rules and packs loaded from `$RERAIL_HOME/rules/` and `$RERAIL_HOME/config.json`, when attached. */
+  readonly personal?: PersonalCatalog;
 }
 
 /**

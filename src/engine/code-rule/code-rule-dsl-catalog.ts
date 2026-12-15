@@ -12,6 +12,7 @@ import { ruleFilesGeneration, withRuleFilesRead } from "../rr/rr-rule-reads.js";
 import { conversationRulesEnabled } from "../experimental-features.js";
 import { worktreeRuleCatalog } from "../catalog/worktree-pack.js";
 import { sessionRuleCatalog } from "../catalog/packs-file/checkout-packs.js";
+import { personalHomeForDatabase, withPersonalRules } from "../catalog/personal-rules/personal-pack.js";
 import { RecordedRuleCache } from "../catalog/repository-rules/recorded-rules.js";
 import { physicalPath } from "../catalog/checkout-control.js";
 import { CheckoutOwners, type CheckoutOwner } from "../catalog/checkout-owner.js";
@@ -45,12 +46,12 @@ import {
   type RecordedCheckouts,
   type RecordedCheckoutStatus,
 } from "../catalog/repository-registry.js";
-import { loadCheckoutRuleSet, ruleConfigurationSignature, ruleConfigurationVersionReader } from "../catalog/rule-configuration.js";
+import { catalogAttachmentFolders, loadCheckoutRuleSet, ruleConfigurationSignature, ruleConfigurationVersionReader } from "../catalog/rule-configuration.js";
 import { LIBRARY_OWNER, quarantinedLibraryRules } from "../catalog/rule-library.js";
 import type { ConversationRule } from "../catalog/rule-schema.js";
 import { rerailRuleDocuments, rerailRuleFiles, type RerailRule, type RerailScope } from "../catalog/rerail-rules/rerail-rule.js";
 import type { RerailToolCallRule } from "../rr/rr-tool-calls.js";
-import { audits, checkouts, ruleAttachments, ruleSettings } from "../storage/schema.js";
+import { audits, checkouts, repositories, ruleAttachments, ruleSettings } from "../storage/schema.js";
 import { compareDeterministicStrings, ruleSourceText, stableJsonText } from "../stable-json.js";
 
 export { bundledCodeRuleDslDirectory };
@@ -821,6 +822,7 @@ export class CheckoutCatalogs {
   readonly #ruleCatalog: RuleCatalog | undefined;
   readonly #checkoutRules: ((root: string) => RuleCatalog) | undefined;
   readonly #listedPacks: boolean;
+  readonly #personalHome: string | undefined;
   readonly #capabilities: CodeRuleCapabilities;
   readonly #entries = new Map<string, CheckoutEntry>();
   readonly #recordedCheckoutsVersion: () => string;
@@ -847,10 +849,11 @@ export class CheckoutCatalogs {
     this.#ruleCatalog = options.ruleCatalog;
     this.#checkoutRules = options.checkoutRules;
     this.#listedPacks = options.listedPacks ?? true;
+    this.#personalHome = options.checkoutRules === undefined ? personalHomeForDatabase(this.databasePath) : undefined;
     this.#capabilities = options.capabilities ?? loadCodeRuleCapabilities();
     this.#recordedCheckoutsVersion = recordedCheckoutsVersionReader(this.database);
     this.#recorded = recordedCheckoutsReader(this.database);
-    this.#configurationVersion = ruleConfigurationVersionReader(this.database);
+    this.#configurationVersion = ruleConfigurationVersionReader(this.database, this.#personalHome ?? null);
     this.#recordedRules = new RecordedRuleCache(this.database);
   }
 
@@ -864,9 +867,11 @@ export class CheckoutCatalogs {
     if (this.#checkoutRules !== undefined) return this.#checkoutRules(checkout.checkoutPath);
     const installed = this.#ruleCatalog ?? loadRuleCatalog();
     const recorded = this.#recordedRules.files(installed, checkout);
-    return this.#listedPacks
-      ? sessionRuleCatalog(installed, checkout.checkoutPath, recorded)
-      : worktreeRuleCatalog(installed, checkout.checkoutPath, undefined, recorded);
+    if (this.#listedPacks) {
+      return sessionRuleCatalog(installed, checkout.checkoutPath, recorded, undefined, this.#personalHome);
+    }
+    const base = worktreeRuleCatalog(installed, checkout.checkoutPath, undefined, recorded);
+    return this.#personalHome === undefined ? base : withPersonalRules(base, this.#personalHome);
   }
 
   /** The checkout at `root` (a physical checkout top level) as last read; refreshed with `refresh`. */
@@ -1130,10 +1135,15 @@ export class CheckoutCatalogs {
   #load(entry: CheckoutEntry): LoadedCheckoutRules {
     // Loaded when the configuration signature changed, which a change of the recorded rules another process made does.
     if (entry.checkout !== undefined) this.#recordedRules.forget(entry.checkout.repositoryKey);
-    const ruleSet = this.#ruleSet(entry);
-    if (ruleSet === undefined || entry.eligibility !== "ok") return { ruleSet, folders: [""], quarantined: [] };
+    const catalog = entry.checkout === undefined ? undefined : this.#ruleCatalogOf(entry.checkout);
+    const ruleSet = entry.checkout === undefined || entry.status === undefined || catalog === undefined
+      ? undefined
+      : loadCheckoutRuleSet(this.database, catalog, entry.checkout, entry.status, entry.parents);
+    if (ruleSet === undefined || entry.eligibility !== "ok" || catalog === undefined) return { ruleSet, folders: [""], quarantined: [] };
     const key = ruleSet.checkout.repositoryKey;
     const owners = this.ownerCheckoutPaths(entry.root);
+    const repoAliases = this.database.select({ aliases: repositories.aliases }).from(repositories)
+      .where(eq(repositories.repositoryKey, key)).get()?.aliases ?? [];
     const attachmentFolders = this.database.selectDistinct({ folder: ruleAttachments.folder }).from(ruleAttachments)
       .where(eq(ruleAttachments.repositoryKey, key)).all();
     const settingFolders = this.database.selectDistinct({ folder: ruleSettings.folder }).from(ruleSettings)
@@ -1141,12 +1151,15 @@ export class CheckoutCatalogs {
         and(eq(ruleSettings.ownerKind, "repository"), eq(ruleSettings.ownerId, key)),
         and(eq(ruleSettings.ownerKind, "checkout"), inArray(ruleSettings.ownerId, [...owners])),
       )).all();
-    const folders = [...new Set(["", ...attachmentFolders.map(row => row.folder), ...settingFolders.map(row => row.folder)])]
+    const catalogFolders = catalogAttachmentFolders(catalog, key, Array.isArray(repoAliases) ? repoAliases : []);
+    const folders = [...new Set(["", ...attachmentFolders.map(row => row.folder), ...settingFolders.map(row => row.folder), ...catalogFolders])]
       .sort(compareDeterministicStrings);
     const missingLibrary = new Set(ruleSet.unavailable
       .filter(reference => reference.sourceKind === "library_rule" && reference.reason === "missing")
       .map(reference => reference.sourceId));
-    const quarantined = quarantinedLibraryRules(this.database).filter(rule => rule.kind === "code" && missingLibrary.has(rule.ruleId));
+    const quarantined = catalog.personal?.migrated === true
+      ? []
+      : quarantinedLibraryRules(this.database).filter(rule => rule.kind === "code" && missingLibrary.has(rule.ruleId));
     return { ruleSet, folders, quarantined };
   }
 }

@@ -260,6 +260,7 @@ async function loadRules() {
   data.rules = keepRestoredDates(toStoredRules(body.rules), scopeTarget().repository ?? "", sentAt);
   data.attachedPacks = attachedPacksOf(body.rules, body.unavailable);
   data.checkoutBranch = body.checkoutBranch ?? null;
+  data.shadowedPersonalRules = Array.isArray(body.shadowedPersonalRules) ? body.shadowedPersonalRules : [];
   data.rulesAnswered = true;
   if (data.packsAnswered && !data.packsPending) recordMissingPacks();
   return true;
@@ -348,6 +349,31 @@ export async function saveFollowGitignore(follow, { toast, invalidate }) {
   } catch (error) {
     if (!madeButUnconfirmed(error)) data.followGitignore = was;
     toast(failed("Couldn’t change Follow .gitignore", error));
+  }
+  invalidate();
+}
+
+/** Settings & Create: read default rule location from `~/.rerail/config.json`. */
+export async function loadUserConfig() {
+  const { body } = await get("/api/user-config");
+  data.defaultLocation = body.defaultLocation ?? "team";
+  data.userConfigError = body.error ?? null;
+}
+
+/** Settings: save default rule location (`"team" | "personal"`) in `~/.rerail/config.json`. */
+export async function saveDefaultLocation(location, { toast, invalidate }) {
+  const was = data.defaultLocation;
+  data.defaultLocation = location;
+  invalidate();
+  try {
+    await send("PUT", "/api/user-config", { defaultLocation: location });
+    data.userConfigError = null;
+    toast(location === "personal"
+      ? "New rules default to Personal (~/.rerail/rules)."
+      : "New rules default to Team (.rerail/rules).");
+  } catch (error) {
+    if (!madeButUnconfirmed(error)) data.defaultLocation = was;
+    toast(failed("Couldn’t change default rule location", error));
   }
   invalidate();
 }
@@ -1266,7 +1292,7 @@ export function changeScope(scope) {
   ui.mergeSwitching = false;
   ui.mergeScanning = false;
   Object.assign(data, {
-    repository: null, checkout: null, checkoutBranch: null, rules: new Map(), attachedPacks: new Map(), rulesAnswered: false,
+    repository: null, checkout: null, checkoutBranch: null, shadowedPersonalRules: [], rules: new Map(), attachedPacks: new Map(), rulesAnswered: false,
     packs: [], packsSkipped: [], packsAnswered: false, packsPending: false, missingPacks: new Set(), activity: {}, activityAll: {},
     activitySessions: null, activityAllSessions: null, findings: pagedList(), ruleFindings: pagedList(), sessions: pagedList(),
     sessionFindings: pagedList(), recentSessions: null, recommendations: null, publishedPacks: null, followGitignore: null, loaded: false, missing: false,

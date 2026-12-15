@@ -1,5 +1,6 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, type Dirent } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, type Dirent } from "node:fs";
 import { tmpdir } from "node:os";
+import { replaceFileSync } from "../engine/file-replace.js";
 import { skippedTests, withFixturesAt, type SkippedTests } from "../engine/catalog/rerail-rules/test-blocks.js";
 import { opendir, readFile, stat } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
@@ -49,12 +50,27 @@ import {
 import { runRerailPolicies, type RrDescription, type RrRunOutcome } from "../engine/rr/rr-runner.js";
 import { inRuleScope } from "../engine/rr/rr-rule-scope.js";
 import { BLOCK_STEERS_NOTE, type RuleMode } from "../engine/catalog/rule-mode.js";
-import { blockModeEnabled, conversationRulesEnabled, experimentOffMessage, personalRulesEnabled } from "../engine/experimental-features.js";
-import { checkoutStatus, createCheckoutResolver, followsGitignore, lookupCheckout, placedCheckout, recordCheckout } from "../engine/catalog/repository-registry.js";
+import { blockModeEnabled, conversationRulesEnabled, experimentOffMessage } from "../engine/experimental-features.js";
+import { checkoutStatus, createCheckoutResolver, followsGitignore, listRepositories, lookupCheckout, placedCheckout, recordCheckout } from "../engine/catalog/repository-registry.js";
 import { recordedRuleFiles, teamRuleIdConflict } from "../engine/catalog/repository-rules/recorded-rules.js";
 import { addAttachment, listRepositoryRules, setUpRepository } from "../engine/catalog/rule-configuration.js";
-import { WORKTREE_PACK_ID, WORKTREE_RULES_FOLDER, worktreeRuleCatalog } from "../engine/catalog/worktree-pack.js";
+import { ruleFilesIn, WORKTREE_PACK_ID, WORKTREE_RULES_FOLDER, worktreeRuleCatalog, worktreeRulesDirectory } from "../engine/catalog/worktree-pack.js";
+import { readJsonDocument } from "../engine/catalog/rule-documents.js";
 import { ruleFilenameSlug } from "../engine/catalog/migration/rule-migration.js";
+import {
+  defaultRuleLocation,
+  PersonalConfigError,
+  personalTargetMatchesRepository,
+  resolvePersonalTargetFolders,
+  type RuleLocation,
+} from "../engine/catalog/personal-rules/personal-config.js";
+import {
+  copyRerailRuleToPersonal,
+  loadPersonalCatalog,
+  personalHomeForDatabase,
+  personalRulesDirectory,
+  writePersonalRuleFile,
+} from "../engine/catalog/personal-rules/personal-pack.js";
 import {
   copyRerailRuleToLibrary,
   getLibraryRule,
@@ -308,9 +324,77 @@ function refuseExperimentsOff(draft: RuleDraft): RuleDraft {
   return draft;
 }
 
-/** The mode of the library rule stored as `id`, read without recording anything; undefined where none is. */
+/** The mode of the personal or library rule stored as `id`, read without recording anything; undefined where none is. */
 function storedLibraryMode(id: string): RuleMode | undefined {
+  const home = defaultRerailHome();
+  const personal = loadPersonalCatalog(home);
+  const personalEntry = personal.rules.get(id);
+  if (personalEntry !== undefined) return personalEntry.document.rule.mode;
+  if (personal.migrated) return undefined;
   return readRecorded(database => getLibraryRule(database, id)?.document.rule.mode, () => undefined);
+}
+
+function repoAliasesOf(database: RerailDatabase, repositoryKey: string): readonly string[] {
+  return listRepositories(database).find(repo => repo.repositoryKey === repositoryKey)?.aliases ?? [];
+}
+
+function ownHoldsId(database: RerailDatabase, id: string): boolean {
+  const home = personalHomeForDatabase(database.$client.name);
+  if (home !== undefined) {
+    const personal = loadPersonalCatalog(home);
+    if (personal.rules.has(id)) return true;
+    if (personal.migrated) return false;
+  }
+  return libraryHoldsId(database, id);
+}
+
+function ownRuleDocumentAndMeta(database: RerailDatabase, id: string): { readonly document: RuleDocument; readonly copiedFromRuleId: string | null; readonly fileName?: string; readonly repositories?: readonly string[] } | undefined {
+  const home = personalHomeForDatabase(database.$client.name);
+  if (home !== undefined) {
+    const personal = loadPersonalCatalog(home);
+    const entry = personal.rules.get(id);
+    if (entry !== undefined) {
+      return {
+        document: entry.document,
+        copiedFromRuleId: entry.copiedFromRuleId,
+        fileName: entry.fileName,
+        repositories: entry.repositories,
+      };
+    }
+    if (personal.migrated) return undefined;
+  }
+  const sqlite = getLibraryRule(database, id);
+  return sqlite === undefined ? undefined : { document: sqlite.document, copiedFromRuleId: sqlite.copiedFromRuleId };
+}
+
+function ownRuleFolders(database: RerailDatabase, repositoryKey: string, id: string): string[] {
+  const home = personalHomeForDatabase(database.$client.name);
+  if (home !== undefined) {
+    const personal = loadPersonalCatalog(home);
+    const entry = personal.rules.get(id);
+    if (entry !== undefined) {
+      return [...(resolvePersonalTargetFolders(entry, repositoryKey, repoAliasesOf(database, repositoryKey)) ?? [])];
+    }
+    if (personal.migrated) return [];
+  }
+  return libraryRuleFolders(database, repositoryKey, id);
+}
+
+function ownCopiesIn(database: RerailDatabase, repositoryKey: string, sourceId: string): string[] {
+  const copies = new Set<string>();
+  const home = personalHomeForDatabase(database.$client.name);
+  const personal = home === undefined ? undefined : loadPersonalCatalog(home);
+  if (personal !== undefined) {
+    const aliases = repoAliasesOf(database, repositoryKey);
+    for (const entry of personal.rules.values()) {
+      if (entry.copiedFromRuleId !== sourceId) continue;
+      if (personalTargetMatchesRepository(entry, repositoryKey, aliases)) copies.add(entry.ruleId);
+    }
+  }
+  if (personal === undefined || !personal.migrated) {
+    for (const id of rerailRuleCopiesIn(database, repositoryKey, sourceId)) copies.add(id);
+  }
+  return [...copies].sort();
 }
 
 /** The draft in `file`; with `bareRule`, a rule document on its own is read as a draft with no cases (`asDraft`), marked `bare`. */
@@ -574,7 +658,7 @@ function draftPlacement(id: string, folder: string | undefined, root: string): D
   return readRecorded<DraftPlacement>(database => {
     const checkout = readableCheckout(database, root);
     if (checkout === undefined) return { folders: named, refusal: undefined, unread: undefined };
-    if (RULE_PACK_RULE_ID.test(id) && !libraryHoldsId(database, id)) {
+    if (RULE_PACK_RULE_ID.test(id) && !ownHoldsId(database, id)) {
       const ruleCatalog = listedRuleCatalog();
       if (ruleCatalog.documents.has(id)) {
         const folders = rerailRuleFolders(database, ruleCatalog, checkout.repositoryKey, id);
@@ -582,7 +666,7 @@ function draftPlacement(id: string, folder: string | undefined, root: string): D
       }
     }
     const elsewhere = copyFromElsewhereRefusal(database, checkout, id, listedRuleCatalog);
-    const folders = [...libraryRuleFolders(database, checkout.repositoryKey, id), ...named];
+    const folders = [...ownRuleFolders(database, checkout.repositoryKey, id), ...named];
     return { folders, refusal: elsewhere, unread: undefined };
   }, error => ({ folders: named, refusal: undefined, unread: error === undefined ? undefined : errorMessage(error) }));
 }
@@ -900,7 +984,7 @@ function testsRefusal(file: RerailFile, tests: AddedRuleTests): string | undefin
 
 /** The rule `id` holds where `rules add` would read the edit of it from, read in `database`: yours, else a pack's. */
 function editedRuleOf(database: RerailDatabase, id: string): RuleDocument | undefined {
-  return libraryHoldsId(database, id) ? getLibraryRule(database, id)?.document : listedRuleCatalog().documents.get(id);
+  return ownHoldsId(database, id) ? ownRuleDocumentAndMeta(database, id)?.document : listedRuleCatalog().documents.get(id);
 }
 
 /**
@@ -996,6 +1080,11 @@ function rerailTestOk(tests: AddedRuleTests, repository: NonNullable<RuleDraftRe
   return repository.notCompleted === undefined && tests.results.length > 0 && tests.results.every(result => result.status === "pass");
 }
 
+export interface AddRuleOptions {
+  readonly location?: RuleLocation;
+  readonly allRepos?: boolean;
+}
+
 export interface AddedRule {
   ruleId: string;
   repositoryName: string;
@@ -1007,6 +1096,12 @@ export interface AddedRule {
   setUp: boolean;
   /** The mode the rule's content sets; `block` steers until block enforcement lands. */
   mode: RuleMode;
+  /** Where the rule was saved (`team` in `.rerail/rules/` or `personal` in `~/.rerail/rules/`). */
+  location?: RuleLocation;
+  /** Absolute path of the rule file on disk when written as a filesystem team or personal rule. */
+  filePath?: string;
+  /** Repository-relative path when saved as a team rule in `.rerail/rules/`. */
+  relativePath?: string;
   /** What else the person should know: for a `.rerail` rule, that its `.test` blocks could not run, and why. */
   notes: readonly string[];
   /** The compiler's reason the stored rule does not run, printed separately on stderr. */
@@ -1041,21 +1136,38 @@ function placeText(name: string, folder: string): string {
 function copyRefusal(database: RerailDatabase, ruleCatalog: RuleCatalog, checkout: CheckoutContext, sourceId: string, folder: string | undefined): string | undefined {
   const name = repositoryName(checkout.checkoutPath);
   if (folder !== undefined) return `folder: your copy of ${sourceId} is added where ${sourceId} is, so the draft cannot name a folder`;
-  const copies = rerailRuleCopiesIn(database, checkout.repositoryKey, sourceId);
+  const copies = ownCopiesIn(database, checkout.repositoryKey, sourceId);
   if (copies.length > 0) return copyAddedText(sourceId, name, copies);
   return rerailRuleFolders(database, ruleCatalog, checkout.repositoryKey, sourceId).length === 0 ? notAddedText(sourceId, name) : undefined;
 }
 
 /**
- * Store an edit of the By Rerail rule `sourceId` as your copy, as `library_rules_upsert` does for its id: added wherever
- * the original is in the checkout's repository, and switches the original off there. Refused as
- * {@link copyRefusal} says. `edited`: a draft's rule, or a `.rerail` file read under the copy's id ({@link RerailEdit}).
+ * Store an edit of the By Rerail rule `sourceId` as your copy: added wherever
+ * the original is in the checkout's repository, and switches the original off there.
  */
 function addRerailRuleCopy(
   database: RerailDatabase, ruleCatalog: RuleCatalog, checkout: CheckoutContext, sourceId: string, folder: string | undefined, edited: unknown, changedByAgent: boolean,
 ): AddedRule {
   const refusal = copyRefusal(database, ruleCatalog, checkout, sourceId, folder);
   if (refusal !== undefined) throw new RuleDraftError(refusal);
+  const home = personalHomeForDatabase(database.$client.name);
+  if (home !== undefined) {
+    let copied;
+    try {
+      copied = copyRerailRuleToPersonal(database, home, ruleCatalog, checkout.repositoryKey, sourceId, edited, { changedByAgent });
+    } catch (error) {
+      throw error instanceof RuleDraftError ? error : libraryWriteError(error, sourceId);
+    }
+    const document = copied.entry.document;
+    return {
+      ruleId: document.rule.id, repositoryName: repositoryName(checkout.checkoutPath),
+      folders: copied.folders, copiedFromRuleId: sourceId, setUp: false, mode: document.rule.mode,
+      location: "personal",
+      filePath: join(personalRulesDirectory(home), copied.entry.fileName),
+      notes: [],
+      inactiveNotes: storedCodeRuleNotes(document),
+    };
+  }
   let copied: CopiedRule;
   try {
     copied = copyRerailRuleToLibrary(database, ruleCatalog, checkout.repositoryKey, sourceId, edited, { changedByAgent });
@@ -1101,9 +1213,9 @@ function validatedEdit(edit: LibraryEdit): RuleDocument {
  * reports the same. `ruleCatalog` is read only for a copy whose original is not added as your rule.
  */
 function copyFromElsewhereRefusal(database: RerailDatabase, checkout: CheckoutContext, id: string, ruleCatalog: () => RuleCatalog): string | undefined {
-  const copiedFrom = getLibraryRule(database, id)?.copiedFromRuleId ?? null;
-  if (copiedFrom === null || libraryRuleFolders(database, checkout.repositoryKey, id).length > 0) return undefined;
-  const originalRuns = libraryRuleFolders(database, checkout.repositoryKey, copiedFrom).length > 0
+  const copiedFrom = ownRuleDocumentAndMeta(database, id)?.copiedFromRuleId ?? null;
+  if (copiedFrom === null || ownRuleFolders(database, checkout.repositoryKey, id).length > 0) return undefined;
+  const originalRuns = ownRuleFolders(database, checkout.repositoryKey, copiedFrom).length > 0
     || rerailRuleFolders(database, ruleCatalog(), checkout.repositoryKey, copiedFrom).length > 0;
   if (!originalRuns) return undefined;
   const name = repositoryName(checkout.checkoutPath);
@@ -1176,49 +1288,211 @@ export function addRuleDraft(
   databasePath = defaultRerailDatabasePath(),
   session: AgentSession | undefined = agentSession(),
   cwd: string = process.cwd(),
+  options: AddRuleOptions = {},
 ): AddedRule {
   const untitled = untitledRuleRefusal(draft.rule);
   if (untitled !== undefined) throw new RuleDraftError(untitled);
   const database = openRerailDatabase(databasePath);
   try {
-    return addLibraryEdit(database, loadRuleCatalog(), addTarget(database, repo, session, cwd), draftEdit(draft), session !== undefined);
+    return addLibraryEdit(database, loadRuleCatalog(), addTarget(database, repo, session, cwd), draftEdit(draft), session !== undefined, options);
   } finally {
     database.$client.close();
   }
+}
+
+function assertSafeTeamRulesDir(checkoutPath: string): string {
+  const dotRerail = join(checkoutPath, ".rerail");
+  const dotInfo = lstatSync(dotRerail, { throwIfNoEntry: false });
+  if (dotInfo !== undefined) {
+    if (dotInfo.isSymbolicLink()) throw new RuleDraftError(`Refusing to follow symbolic link at ${dotRerail}`);
+    if (!dotInfo.isDirectory()) throw new RuleDraftError(`${dotRerail} exists and is not a directory`);
+  }
+  const rulesDir = worktreeRulesDirectory(checkoutPath);
+  const rulesInfo = lstatSync(rulesDir, { throwIfNoEntry: false });
+  if (rulesInfo !== undefined) {
+    if (rulesInfo.isSymbolicLink()) throw new RuleDraftError(`Refusing to follow symbolic link at ${rulesDir}`);
+    if (!rulesInfo.isDirectory()) throw new RuleDraftError(`${rulesDir} exists and is not a directory`);
+  }
+  return rulesDir;
+}
+
+function existingWorktreeFileName(rulesDir: string, ruleId: string, ext: ".rerail" | ".json"): string | undefined {
+  const files = ruleFilesIn(rulesDir) ?? [];
+  for (const file of files) {
+    if (!file.regular || !file.name.endsWith(ext)) continue;
+    try {
+      const id = ext === RERAIL_DOCUMENT_EXTENSION
+        ? policyIdOf(readFileSync(file.path, "utf8"))
+        : (() => {
+          const parsed = readJsonDocument(file.path);
+          return typeof parsed === "object" && parsed !== null && "id" in parsed && typeof parsed.id === "string" ? parsed.id : undefined;
+        })();
+      if (id === ruleId) return file.name;
+    } catch {
+      // Ignore unreadable files here; worktreeRuleCatalog surfaces them.
+    }
+  }
+  return undefined;
+}
+
+function writeTeamRuleToWorktree(
+  ruleCatalog: RuleCatalog,
+  checkout: CheckoutContext,
+  document: RuleDocument,
+): { readonly filePath: string; readonly relativePath: string } {
+  const rulesDir = assertSafeTeamRulesDir(checkout.checkoutPath);
+  const ext: ".rerail" | ".json" = document.kind === "rerail" ? RERAIL_DOCUMENT_EXTENSION : ".json";
+  const existing = existingWorktreeFileName(rulesDir, document.rule.id, ext);
+  const slug = ruleFilenameSlug(document.rule.id);
+  let fileName = existing;
+  if (fileName === undefined) {
+    for (let suffix = 1; ; suffix += 1) {
+      const candidate = suffix === 1 ? `${slug}${ext}` : `${slug}-${suffix}${ext}`;
+      if (lstatSync(join(rulesDir, candidate), { throwIfNoEntry: false }) === undefined) {
+        fileName = candidate;
+        break;
+      }
+    }
+  }
+  const filePath = join(rulesDir, fileName);
+  const relativePath = `${WORKTREE_RULES_FOLDER}/${fileName}`;
+
+  const createdFiles: string[] = [];
+  mkdirSync(rulesDir, { recursive: true });
+  try {
+    if (document.kind === "rerail") {
+      const stored = storedRerailRuleOf(document.rule);
+      for (const [relPath, text] of Object.entries(stored.files)) {
+        const helperPath = join(rulesDir, ...relPath.split("/"));
+        const info = lstatSync(helperPath, { throwIfNoEntry: false });
+        if (info !== undefined) {
+          if (info.isSymbolicLink() || !info.isFile()) throw new RuleDraftError(`Refusing to overwrite non-regular helper file at ${WORKTREE_RULES_FOLDER}/${relPath}`);
+          if (readFileSync(helperPath, "utf8") !== text) {
+            throw new RuleDraftError(`Included helper file ${WORKTREE_RULES_FOLDER}/${relPath} already exists with different contents.`);
+          }
+          continue;
+        }
+        mkdirSync(dirname(helperPath), { recursive: true });
+        replaceFileSync(helperPath, text, { mode: 0o644 });
+        createdFiles.push(helperPath);
+      }
+      replaceFileSync(filePath, stored.source, { mode: 0o644 });
+    } else {
+      replaceFileSync(filePath, `${JSON.stringify(document.rule, null, 2)}\n`, { mode: 0o644 });
+    }
+    if (existing === undefined) createdFiles.push(filePath);
+  } catch (error) {
+    for (const file of createdFiles) rmSync(file, { force: true });
+    throw error instanceof RuleDraftError ? error : new RuleDraftError(errorMessage(error));
+  }
+
+  const verified = worktreeRuleCatalog(ruleCatalog, checkout.checkoutPath);
+  if (verified.packOf.get(document.rule.id) !== WORKTREE_PACK_ID) {
+    for (const file of createdFiles) rmSync(file, { force: true });
+    const match = verified.skipped.find(entry => physicalPath(entry.path) === physicalPath(filePath) || entry.path === filePath);
+    throw new RuleDraftError(match?.reason ?? `Written team rule ${relativePath} failed to load.`);
+  }
+  return { filePath, relativePath };
 }
 
 /**
  * What {@link addRuleDraft} does with a draft, for any edit `rules add` stores; `changedByAgent` where a coding agent's
  * session runs it, so the rule as stored runs on no secret-like file.
  */
-function addLibraryEdit(database: RerailDatabase, ruleCatalog: RuleCatalog, checkout: CheckoutContext, edit: LibraryEdit, changedByAgent: boolean): AddedRule {
-  const inLibrary = libraryHoldsId(database, edit.id);
-  // A library rule a later release bundled the id of wins over the By Rerail rule, so an edit with its id edits it.
-  if (ruleCatalog.documents.has(edit.id) && !inLibrary) {
+function addLibraryEdit(
+  database: RerailDatabase,
+  ruleCatalog: RuleCatalog,
+  checkout: CheckoutContext,
+  edit: LibraryEdit,
+  changedByAgent: boolean,
+  options: AddRuleOptions = {},
+): AddedRule {
+  if (options.allRepos && changedByAgent) {
+    throw new RuleDraftError("A coding agent cannot create a personal rule that applies to all repositories (--all-repos).");
+  }
+  const home = personalHomeForDatabase(database.$client.name);
+  const inOwn = ownHoldsId(database, edit.id);
+  // A personal/library rule a later release bundled the id of wins over the By Rerail rule, so an edit with its id edits it.
+  if (ruleCatalog.documents.has(edit.id) && !inOwn) {
+    if (options.location === "team") {
+      throw new RuleDraftError("Edited copies of By Rerail rules are saved as personal rules (~/.rerail/rules/) so the original pack rule can be turned off in your settings. Omit --team or pass --personal.");
+    }
     return addRerailRuleCopy(database, ruleCatalog, checkout, edit.id, edit.folder, edit.edited, changedByAgent);
   }
-  if (!inLibrary && !personalRulesEnabled()) {
-    const slug = ruleFilenameSlug(edit.id);
-    const ext = typeof edit.edited === "function" ? RERAIL_DOCUMENT_EXTENSION : ".json";
-    throw new RuleDraftError(
-      `New custom rules live in .rerail/rules/ inside your repository, not on this computer. Save this rule as .rerail/rules/${slug}${ext} instead (rerail rules add only updates existing local rules or creates edited copies of By Rerail rules).`,
-    );
+
+  const defaultLoc: RuleLocation = home === undefined ? "personal" : defaultRuleLocation(home);
+  const targetLocation: RuleLocation = options.location ?? (options.allRepos ? "personal" : inOwn ? "personal" : defaultLoc);
+
+  if (targetLocation === "team") {
+    const document = validatedEdit(edit);
+    const { filePath, relativePath } = writeTeamRuleToWorktree(ruleCatalog, checkout, document);
+    return {
+      ruleId: edit.id,
+      repositoryName: repositoryName(checkout.checkoutPath),
+      folders: [edit.folder ?? ""],
+      copiedFromRuleId: null,
+      setUp: false,
+      mode: document.rule.mode,
+      location: "team",
+      filePath,
+      relativePath,
+      notes: [`Saved to ${relativePath}. Commit and push it so teammates share it.`],
+      inactiveNotes: storedCodeRuleNotes(document),
+    };
   }
-  if (!inLibrary && teamRuleIdConflict(database, ruleCatalog, edit.id, checkout)) {
+
+  if (!inOwn && teamRuleIdConflict(database, ruleCatalog, edit.id, checkout)) {
     throw new RuleDraftError(
       `Rule ${edit.id} is already a team rule in ${WORKTREE_RULES_FOLDER}/. Override it with settings instead of creating a personal rule with the same id.`,
     );
   }
   const refusal = copyFromElsewhereRefusal(database, checkout, edit.id, () => ruleCatalog);
   if (refusal !== undefined) throw new RuleDraftError(refusal);
+
+  if (home !== undefined) {
+    const document = validatedEdit(edit);
+    const existingFolders = ownRuleFolders(database, checkout.repositoryKey, edit.id);
+    const preserveExisting = inOwn && !options.allRepos && edit.folder === undefined && existingFolders.length > 0;
+    let written;
+    try {
+      written = writePersonalRuleFile(home, document, {
+        ...(options.allRepos
+          ? { repositories: ["*"], ...(edit.folder === undefined ? {} : { folders: [edit.folder] }) }
+          : preserveExisting
+            ? {}
+            : { attachRepository: { repositoryKey: checkout.repositoryKey, folder: edit.folder ?? "" } }),
+        changedByAgent,
+      });
+    } catch (error) {
+      if (error instanceof PersonalConfigError) throw new RuleDraftError(error.message);
+      throw libraryWriteError(error, edit.id);
+    }
+    const setUp = checkoutStatus(database, checkout).setUp === false;
+    if (setUp) setUpRepository(database, checkout.repositoryKey, { packs: [], rules: [] });
+    const folders = options.allRepos
+      ? [edit.folder ?? ""]
+      : preserveExisting
+        ? existingFolders
+        : [edit.folder ?? ""];
+    return {
+      ruleId: edit.id,
+      repositoryName: repositoryName(checkout.checkoutPath),
+      folders,
+      copiedFromRuleId: null,
+      setUp,
+      mode: document.rule.mode,
+      location: "personal",
+      filePath: written.filePath,
+      notes: [options.allRepos ? `Saved as a personal rule for all repositories at ${written.filePath}.` : `Saved as a personal rule at ${written.filePath}.`],
+      inactiveNotes: storedCodeRuleNotes(document),
+    };
+  }
+
   const stored = storedEdit(database, ruleCatalog, edit, changedByAgent);
   const { folders, setUp } = attachLibraryRule(database, checkout, edit.id, edit.folder);
-  const notes = stored.copiedFromRuleId === null && !personalRulesEnabled()
-    ? ["This rule is still kept on this computer. Run `rerail rules move` in a terminal to move it into .rerail/rules/."]
-    : [];
   return {
     ruleId: edit.id, repositoryName: repositoryName(checkout.checkoutPath), folders,
-    copiedFromRuleId: null, setUp, mode: stored.document.rule.mode, notes,
+    copiedFromRuleId: null, setUp, mode: stored.document.rule.mode, notes: [],
     inactiveNotes: storedCodeRuleNotes(stored.document),
   };
 }
@@ -1410,15 +1684,16 @@ export function addRerailRuleFile(
   databasePath = defaultRerailDatabasePath(),
   session: AgentSession | undefined = agentSession(),
   cwd: string = process.cwd(),
+  options: AddRuleOptions = {},
 ): AddedRule {
   const read = readRerailFile(file, ADD_FILE_EXPECTED);
   const database = openRerailDatabase(databasePath);
   try {
     const checkout = addTarget(database, repo, session, cwd);
     const ruleCatalog = loadRuleCatalog();
-    const base = libraryHoldsId(database, read.id) ? getLibraryRule(database, read.id)?.document : ruleCatalog.documents.get(read.id);
+    const base = ownHoldsId(database, read.id) ? ownRuleDocumentAndMeta(database, read.id)?.document : ruleCatalog.documents.get(read.id);
     const { edit, notes } = rerailEdit(read, base, database.$client.name);
-    const added = addLibraryEdit(database, ruleCatalog, checkout, edit, session !== undefined);
+    const added = addLibraryEdit(database, ruleCatalog, checkout, edit, session !== undefined, options);
     return { ...added, notes: [...notes, ...added.notes] };
   } finally {
     database.$client.close();
@@ -1478,7 +1753,7 @@ function rerailRuleShown(database: RerailDatabase, ruleCatalog: RuleCatalog, bun
   const checkout = readableCheckout(database, repo);
   if (checkout === undefined) return { draft: bundled, notes: [notAddedText(id, repositoryName(repo))] };
   const name = repositoryName(checkout.checkoutPath);
-  const copies = rerailRuleCopiesIn(database, checkout.repositoryKey, id);
+  const copies = ownCopiesIn(database, checkout.repositoryKey, id);
   if (copies.length > 0) return { draft: bundled, notes: [copyAddedText(id, name, copies)] };
   // The repository's settings only, not this checkout's: the copy runs in the whole repository, as its settings do.
   const presences = listRepositoryRules(database, ruleCatalog, checkout.repositoryKey).rules
@@ -1558,13 +1833,57 @@ export function showRule(
 ): ShownRule {
   const database = openRerailDatabase(databasePath);
   try {
+    const home = personalHomeForDatabase(database.$client.name);
+    const personal = home === undefined ? undefined : loadPersonalCatalog(home);
     const readable = session === undefined || agentReadsLibraryRule(database, id, cwd);
-    const own = readable ? getLibraryRule(database, id) : undefined;
-    if (own !== undefined) return ownRuleShown(database, own, repo);
-    if (readable && libraryHoldsId(database, id)) throw new RuleDraftError(`your rule ${id} could not be read; the dashboard shows why`);
+    const personalEntry = readable ? personal?.rules.get(id) : undefined;
     const ruleCatalog = loadRuleCatalog();
     const worktree = worktreeRuleShown(ruleCatalog, repo, id);
-    if (worktree !== undefined) return worktree;
+    if (worktree !== undefined) {
+      if (personalEntry !== undefined && home !== undefined) {
+        return {
+          ...worktree,
+          notes: [
+            ...worktree.notes,
+            `You also have a personal rule with id ${id} at ${join(personalRulesDirectory(home), personalEntry.fileName)}, which is shadowed by this repository's ${WORKTREE_RULES_FOLDER}/.`,
+          ],
+        };
+      }
+      return worktree;
+    }
+    if (personalEntry !== undefined && home !== undefined) {
+      const checkout = readableCheckout(database, repo);
+      const repoName = repositoryName(checkout?.checkoutPath ?? repo);
+      const key = checkout?.repositoryKey;
+      const aliases = key === undefined ? [] : repoAliasesOf(database, key);
+      const allRepos = listRepositories(database);
+      const nameOfRepo = (repoKey: string): string => allRepos.find(r => r.repositoryKey === repoKey || r.aliases.includes(repoKey))?.displayName ?? repoKey;
+      let note: string;
+      if (personalEntry.repositories.includes("*")) {
+        note = `${id} is yours, applies to all repositories (at ${join(personalRulesDirectory(home), personalEntry.fileName)}); saving changes it where it is.`;
+      } else {
+        const matchesHere = key !== undefined && personalTargetMatchesRepository(personalEntry, key, aliases);
+        const elsewhere = personalEntry.repositories
+          .filter(repoKey => key === undefined || (repoKey !== key && !aliases.includes(repoKey)))
+          .map(nameOfRepo);
+        if (!matchesHere) {
+          const original = personalEntry.copiedFromRuleId;
+          note = original === null
+            ? `${id} is yours and not added to ${repoName}: rules add adds it to the whole repository, or to the draft's folder.`
+            : `${id} is your copy of ${original} for another repository, and is not added to ${repoName}. To change ${original} here: rerail rules show ${original}`;
+        } else {
+          const also = elsewhere.length === 0 ? "" : ` It is also added to ${elsewhere.join(", ")}, where saving changes it too.`;
+          note = `${id} is yours, added to ${repoName}; saving changes it where it is.${also}`;
+        }
+      }
+      if (personalEntry.document.kind === "rerail") return rerailShown(personalEntry.document.rule, [note]);
+      return { draft: personalEntry.document, notes: [...storedCodeRuleNotes(personalEntry.document), note, ...untitledNotes(personalEntry.document)] };
+    }
+    if (personal?.migrated !== true) {
+      const own = readable ? getLibraryRule(database, id) : undefined;
+      if (own !== undefined) return ownRuleShown(database, own, repo);
+      if (readable && libraryHoldsId(database, id)) throw new RuleDraftError(`your rule ${id} could not be read; the dashboard shows why`);
+    }
     const bundled = ruleCatalog.documents.get(id);
     if (bundled !== undefined) return byRerailShown(database, ruleCatalog, bundled, repo, id);
     throw new RuleDraftError(`there is no rule ${id}: it is neither yours, nor in an installed pack, nor in this repository's ${WORKTREE_RULES_FOLDER}`);
@@ -1574,11 +1893,19 @@ export function showRule(
 }
 
 /**
- * Whether a coding agent working in `cwd` may read your library rule `id`: one no repository adds, or one the repository
- * what Rerail recorded places `cwd` in adds ({@link placedCheckout}). A rule only other repositories add carries their
- * steer text and the patterns they guard.
+ * Whether a coding agent working in `cwd` may read your personal/library rule `id`.
  */
 function agentReadsLibraryRule(database: RerailDatabase, id: string, cwd: string): boolean {
+  const home = personalHomeForDatabase(database.$client.name);
+  const personal = home === undefined ? undefined : loadPersonalCatalog(home);
+  const personalEntry = personal?.rules.get(id);
+  if (personalEntry !== undefined) {
+    if (personalEntry.repositories.length === 0 || personalEntry.repositories.includes("*")) return true;
+    const placed = placedCheckout(createCheckoutResolver(database), cwd);
+    if (placed?.recorded !== true) return false;
+    return personalTargetMatchesRepository(personalEntry, placed.checkout.repositoryKey, repoAliasesOf(database, placed.checkout.repositoryKey));
+  }
+  if (personal?.migrated === true) return true;
   const users = libraryRuleRepositories(database, id).map(user => user.repositoryKey);
   if (users.length === 0) return true;
   const placed = placedCheckout(createCheckoutResolver(database), cwd);
@@ -1769,7 +2096,7 @@ function ruleDraftHelp(): string {
     "Usage:",
     "  rerail rules show <rule id> [--repo <dir>]",
     "  rerail rules test <draft.json | rule.json | rule.rerail> [--repo <dir>] [--json]",
-    "  rerail rules add <draft.json | rule.rerail> [--repo <dir>]",
+    "  rerail rules add <draft.json | rule.rerail> [--repo <dir>] [--personal | --team] [--all-repos]",
     "",
     "rules show prints a rule as a draft: one of yours, or a By Rerail rule from an installed pack. A rule written in",
     ".rerail, yours, a pack's or this repository's own, is printed as its file.",
@@ -1810,6 +2137,9 @@ function ruleDraftHelp(): string {
     "Options:",
     "  --repo <dir>  the checkout whose repository the rule is shown for, tested against or added to (default: the current",
     "                directory)",
+    "  --personal    rules add only: save as a personal rule in ~/.rerail/rules/ (and ~/.rerail/config.json)",
+    "  --team        rules add only: save as a team rule in <repo>/.rerail/rules/",
+    "  --all-repos   rules add only: apply a personal rule to all repositories (\"*\")",
     "  --json        rules test only: print the report as JSON, with every match and every unchecked file",
     "",
     "Example: a code rule that forbids console.log in src/**/*.ts, with one case of each kind.",
@@ -1821,18 +2151,36 @@ type RuleDraftAction = "show" | "test" | "add";
 type CommandOutput = NonNullable<RuleDraftCommandIo["stdout"]>;
 
 /** The command's operand (the rule id for `show`, else the draft file), the checkout it acts for, and `--json`. */
-function draftArguments(action: RuleDraftAction, args: readonly string[], usage: () => string): { operand: string; repo: string; json: boolean } {
+function draftArguments(
+  action: RuleDraftAction,
+  args: readonly string[],
+  usage: () => string,
+): { operand: string; repo: string; json: boolean; addOptions: AddRuleOptions } {
   const operand = args[0];
   if (operand === undefined || operand.startsWith("--")) {
     const needs = action === "show" ? "a rule id" : "a draft file";
     throw new Error(`rules ${action} needs ${needs}; rerail rules ${action} --help shows its format\n\n${usage()}`);
   }
+  const flags = action === "test"
+    ? ["--json"]
+    : action === "add"
+      ? ["--personal", "--team", "--all-repos"]
+      : [];
   const parsed = parseArguments(
     args.slice(1),
-    { flags: action === "test" ? ["--json"] : [], options: ["--repo"] },
+    { flags, options: ["--repo"] },
     argument => `Unknown rules ${action} option: ${argument}\n\n${usage()}`,
   );
-  return { operand, repo: resolve(parsed.options.get("--repo") ?? process.cwd()), json: parsed.flags.has("--json") };
+  const personal = parsed.flags.has("--personal");
+  const team = parsed.flags.has("--team");
+  const allRepos = parsed.flags.has("--all-repos");
+  if (personal && team) throw new Error("rules add takes --personal or --team, not both");
+  if (team && allRepos) throw new Error("rules add --all-repos can only be used with personal rules, not --team");
+  const addOptions: AddRuleOptions = {
+    ...(personal ? { location: "personal" } : team ? { location: "team" } : {}),
+    ...(allRepos ? { allRepos: true } : {}),
+  };
+  return { operand, repo: resolve(parsed.options.get("--repo") ?? process.cwd()), json: parsed.flags.has("--json"), addOptions };
 }
 
 /** Where an added rule went: the repository, or its folders. */
@@ -1872,16 +2220,16 @@ function addedLines(added: AddedRule): string[] {
 }
 
 /** `rules add` of `file`: a `.rerail` rule file, or a draft. */
-function addFile(file: string, repo: string): AddedRule {
+function addFile(file: string, repo: string, options: AddRuleOptions): AddedRule {
   return file.endsWith(RERAIL_DOCUMENT_EXTENSION)
-    ? addRerailRuleFile(file, repo)
-    : addRuleDraft(refuseExperimentsOff(readRuleDraft(file)), repo);
+    ? addRerailRuleFile(file, repo, undefined, undefined, undefined, options)
+    : addRuleDraft(refuseExperimentsOff(readRuleDraft(file)), repo, undefined, undefined, undefined, options);
 }
 
-async function runAdd(file: string, repo: string, stdout: CommandOutput, stderr: CommandOutput): Promise<number> {
+async function runAdd(file: string, repo: string, options: AddRuleOptions, stdout: CommandOutput, stderr: CommandOutput): Promise<number> {
   let added: AddedRule;
   try {
-    added = addFile(file, repo);
+    added = addFile(file, repo, options);
   } catch (error) {
     if (!(error instanceof RuleDraftError)) throw error;
     stderr.write(`● The rule was not added: ${error.message}\n`);
@@ -1926,8 +2274,8 @@ export async function runRuleDraftCommand(
     stdout.write(`${ruleDraftHelp()}\n`);
     return 0;
   }
-  const { operand, repo, json } = draftArguments(action, args, usage);
+  const { operand, repo, json, addOptions } = draftArguments(action, args, usage);
   if (action === "show") return runShow(operand, repo, stdout, stderr);
-  if (action === "add") return await runAdd(operand, repo, stdout, stderr);
+  if (action === "add") return await runAdd(operand, repo, addOptions, stdout, stderr);
   return await runTest(operand, repo, json, stdout);
 }

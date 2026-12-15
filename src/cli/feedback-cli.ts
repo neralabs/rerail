@@ -4,6 +4,7 @@ import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import type { RerailHost } from "../engine/adapter-contract.js";
 import { listRepositories, lookupCheckout, repositoryHistoryIds } from "../engine/catalog/repository-registry.js";
 import { gitExecutable } from "../engine/git.js";
+import { loadPersonalCatalog } from "../engine/catalog/personal-rules/personal-pack.js";
 import { activeCoreVersion, installedPackDirectories, readRuleCatalog } from "../engine/catalog/rule-catalog.js";
 import { scrubSecrets } from "../engine/secret-scrub.js";
 import { defaultRerailDatabasePath, openRerailDatabase, type RerailDatabase } from "../engine/storage/database.js";
@@ -113,6 +114,7 @@ function record(database: RerailDatabase, ruleId: string, words: readonly string
   const catalog = readRuleCatalog(installedPackDirectories(home), { coreVersion: activeCoreVersion(home) });
   const packId = catalog.packOf.get(ruleId) ?? null;
   const known = session !== undefined || packId !== null
+    || loadPersonalCatalog(home).rules.has(ruleId)
     || database.select({ id: rules.id }).from(rules).where(eq(rules.id, ruleId)).get() !== undefined
     || database.select({ id: libraryRules.ruleId }).from(libraryRules).where(eq(libraryRules.ruleId, ruleId)).get() !== undefined;
   if (!known) throw new Error(`Rerail has no rule ${ruleId}; use the id in brackets at the end of the steer's line`);
