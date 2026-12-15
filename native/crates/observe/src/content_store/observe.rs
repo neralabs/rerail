@@ -4407,10 +4407,8 @@ mod tests {
         assert_eq!(o.canonical(&file), dunce::canonicalize(&file).ok());
     }
 
-    /// A path's changes the observer's own journal logged under two spellings (`<root>//b.py`, as the text key logged
-    /// a caller's spelling, and the path's own key): the later is read, whichever spelling holds it. The other
-    /// spelling's row sorts first, and with the older one read a run record taken between the two was told nothing
-    /// changed.
+    /// A record at L1 must hear about each change at L2, whether the later row has the path's own key or a spelling
+    /// 0.3.0 logged. A different spelling of the root itself sorts outside the range of the root's key.
     #[cfg(any(unix, windows))]
     #[test]
     fn a_change_logged_under_another_spelling_does_not_hide_a_later_one() {
@@ -4420,14 +4418,30 @@ mod tests {
         let store = dir.path().join("p0.files");
         let db = Connection::open(&store).unwrap();
         db.execute_batch(SCHEMA).unwrap();
-        let other = |name: &str| format!("{}//{name}", stored(&root));
-        for (key, generation) in [(other("b.py"), 1), (stored(&root.join("b.py")), 2), (other("c.py"), 2), (stored(&root.join("c.py")), 1)] {
-            db.execute("INSERT INTO observed_changes VALUES (?1, ?2)", params![key, generation]).unwrap();
+        let base = stored(dir.path());
+        let mut rows = vec![
+            ("b.py", format!("{base}/r//b.py"), 1, 2),
+            ("c.py", format!("{base}/r//c.py"), 2, 1),
+            ("dot.py", format!("{base}/./r/dot.py"), 2, 1),
+            ("double.py", format!("{base}//r/double.py"), 2, 1),
+            ("pkg", format!("{base}/r/pkg/"), 2, 1),
+        ];
+        if cfg!(windows) {
+            let mut drive = format!("{base}/r/drive.py");
+            drive[..1].make_ascii_lowercase();
+            rows.push(("drive.py", drive, 2, 1));
+        }
+        let mut expected = Vec::new();
+        for (name, other, old_key_gen, own_key_gen) in rows {
+            expected.push(root.join(name));
+            for (key, n) in [(other, old_key_gen), (format!("{base}/r/{name}"), own_key_gen)] {
+                db.execute("INSERT INTO observed_changes VALUES (?1, ?2)", params![key, n]).unwrap();
+            }
         }
         drop(db);
         let mut o = Observer::open(Some(&store));
         o.begin();
         let told = o.changed_since("test-record", std::slice::from_ref(&root), &["L1".into()]).map(|mut v| { v.sort(); v });
-        assert_eq!(told, Some(named(&[&root.join("b.py"), &root.join("c.py")])));
+        assert_eq!(told, Some(named(&expected.iter().collect::<Vec<_>>())));
     }
 }
