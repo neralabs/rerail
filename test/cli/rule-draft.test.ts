@@ -1903,5 +1903,35 @@ describe("rerail rules add", () => {
         after.$client.close();
       }
     });
+
+    it("refuses untagged rules add on invalid config.json, refuses --team with folder, and blocks agents from editing wildcard or other-repo personal rules", async () => {
+      const own = await repository();
+      const other = await repository();
+      setUpEmpty(own);
+      setUpEmpty(other);
+
+      // F8: --team refuses non-empty folder instead of silently dropping it.
+      const teamFolder = await run("add", [writeDraft(own, { kind: "code", rule: policy("acme:team-folder"), folder: "apps/web" }), "--repo", own, "--team"]);
+      expect(teamFolder.exit).toBe(1);
+      expect(teamFolder.stderr).toContain("cannot set folder");
+
+      // F10: Agent cannot edit a wildcard ("*") personal rule or one shared with another repository.
+      const home = defaultRerailHome();
+      mkdirSync(join(home, "rules"), { recursive: true });
+      writeFileSync(join(home, "rules", "wildcard.json"), JSON.stringify(policy("acme:wildcard-personal")), "utf8");
+      vi.stubEnv("CLAUDECODE", "1");
+      workIn(own);
+      const wildcardEdit = await run("add", [writeDraft(own, { kind: "code", rule: edit("acme:wildcard-personal") }), "--repo", own]);
+      expect(wildcardEdit.exit).toBe(1);
+      expect(wildcardEdit.stderr).toContain("applies to all repositories");
+
+      vi.unstubAllEnvs();
+      // F4: Invalid config.json refuses untagged rules add instead of falling back to team (.rerail/rules/).
+      writeFileSync(join(home, "config.json"), "{ invalid json", "utf8");
+      const badCfg = await run("add", [writeDraft(own, { kind: "code", rule: policy("acme:invalid-cfg") }), "--repo", own]);
+      expect(badCfg.exit).toBe(1);
+      expect(badCfg.stderr).toContain("config.json");
+      expect(existsSync(join(own, ".rerail", "rules", "invalid-cfg.json"))).toBe(false);
+    });
   });
 });

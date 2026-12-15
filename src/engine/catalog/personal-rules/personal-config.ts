@@ -10,6 +10,7 @@ import { lstatSync, mkdirSync, type Stats } from "node:fs";
 import { lstat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { replaceFileSync } from "../../file-replace.js";
+import { withHomeLockSync } from "../../native/file-lock.js";
 import { keepFolderPrivate, keepPrivate } from "../../storage/private-files.js";
 import { defaultRerailHome, PERSONAL_CONFIG_FILE } from "../../storage/rerail-home.js";
 import { compareDeterministicStrings } from "../../stable-json.js";
@@ -418,25 +419,42 @@ export function writePersonalConfig(home: string, config: PersonalConfig): void 
   keepPrivate(path);
 }
 
+/** Acquires the synchronous home lock around read-modify-write operations on `$RERAIL_HOME/config.json`. */
+export function withPersonalConfigLockSync<T>(home: string, action: () => T): T {
+  return withHomeLockSync(
+    home,
+    {
+      name: "personal-config",
+      waitMs: 5_000,
+      withoutEngine: "folder",
+      busy: () => new PersonalConfigError("another Rerail process is updating config.json"),
+    },
+    action,
+  );
+}
+
 /**
  * Reads, transforms, and atomically writes `$RERAIL_HOME/config.json`, preserving unknown top-level keys.
+ * Holds the home's `personal-config` lock across read-modify-write so concurrent writers cannot clobber each other.
  * Throws `PersonalConfigError` if the existing `config.json` is invalid so Rerail never clobbers a broken hand-edit.
  */
 export function updatePersonalConfig(
   home: string,
   updater: (current: PersonalConfig) => PersonalConfig,
 ): PersonalConfig {
-  const read = readPersonalConfig(home);
-  if (!read.ok) throw new PersonalConfigError(read.reason);
-  const next = updater(read.config);
-  const merged: PersonalConfig = {
-    defaultLocation: next.defaultLocation,
-    rules: next.rules,
-    packs: next.packs,
-    ...(read.config.extra !== undefined && next.extra === undefined ? { extra: read.config.extra } : next.extra !== undefined ? { extra: next.extra } : {}),
-  };
-  writePersonalConfig(home, merged);
-  return merged;
+  return withPersonalConfigLockSync(home, () => {
+    const read = readPersonalConfig(home);
+    if (!read.ok) throw new PersonalConfigError(read.reason);
+    const next = updater(read.config);
+    const merged: PersonalConfig = {
+      defaultLocation: next.defaultLocation,
+      rules: next.rules,
+      packs: next.packs,
+      ...(read.config.extra !== undefined && next.extra === undefined ? { extra: read.config.extra } : next.extra !== undefined ? { extra: next.extra } : {}),
+    };
+    writePersonalConfig(home, merged);
+    return merged;
+  });
 }
 
 /**

@@ -94,7 +94,7 @@ describe("rerail-create skill", () => {
     expect(skill).toContain("Add this rule?\n     1. Yes, add it\n     2. Change something\n     3. Show me the rule\n     4. Cancel");
   });
 
-  it("writes new rules from Suggest and Write into .rerail/rules/ only, keeping rules add for Tune and Scope", () => {
+  it("writes team rules from Suggest and Write into .rerail/rules/, using rules add --personal for personal rules and rules add for Tune and Scope", () => {
     const skill = texts.get(join(SKILL, "SKILL.md"))!;
     const suggest = section("Suggest");
     const write = section("Write");
@@ -108,14 +108,17 @@ describe("rerail-create skill", () => {
     expect(suggest).not.toMatch(/rerail rules add/u);
     expect(suggest).not.toMatch(/on this computer only/iu);
 
-    // Write puts new rules only in .rerail/rules/, never offers "On this computer only", and never calls `rerail rules add`.
+    // Write defaults to .rerail/rules/ (based on user_config_get defaultLocation), supports personal rules via
+    // `rerail rules add --personal`, and never offers the retired "On this computer only" phrasing.
     expect(write).toContain("Where it lives   In the repo, in .rerail/rules/<file name>\n");
     expect(write).toContain(".rerail/rules/<short-kebab-name>.rerail");
     expect(write).toContain("git check-ignore");
-    expect(write).not.toMatch(/rerail rules add/u);
+    expect(write).toContain("user_config_get");
+    expect(write).toContain("rerail rules add --personal <tmp>/<name>.rerail");
+    expect(write).not.toMatch(/rerail rules add(?! --personal)/u);
     expect(write).not.toMatch(/on this computer only/iu);
 
-    // Tune and Scope still save existing on-this-computer rules and By Rerail copies via `rerail rules add`,
+    // Tune and Scope still save existing personal rules and By Rerail copies via `rerail rules add`,
     // and Tune directs the person to run `rerail rules move` in their own terminal rather than running it from the agent.
     expect(tune).toContain("rerail rules add <tmp>/<name>.rerail");
     expect(tune).toContain("rerail rules move");

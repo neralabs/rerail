@@ -70,6 +70,7 @@ export {
   RULE_LOCATIONS,
   serializePersonalConfig,
   updatePersonalConfig,
+  withPersonalConfigLockSync,
   writePersonalConfig,
   type PersonalConfig,
   type PersonalConfigRead,
@@ -101,11 +102,13 @@ export {
 } from "./catalog/personal-rules/personal-pack.js";
 export {
   ensurePersonalRulesMigrated,
+  formatPersonalMigrationFailure,
   formatPersonalMigrationSummary,
   migratePersonalRulesIfNeeded,
   PERSONAL_MIGRATION_SCHEMA,
   PERSONAL_MIGRATION_VERSION,
   readPersonalMigrationState,
+  type PersonalMigrationOptions,
   type PersonalMigrationOutcome,
   type PersonalMigrationSkipped,
   type PersonalMigrationState,

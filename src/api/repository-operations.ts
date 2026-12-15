@@ -47,6 +47,7 @@ import {
   readPersonalConfig,
   resolvePersonalTargetFolders,
   updatePersonalConfig,
+  withPersonalConfigLockSync,
 } from "../engine/catalog/personal-rules/personal-config.js";
 import { compareDeterministicStrings } from "../engine/stable-json.js";
 import { checkoutRealpath, physicalPath } from "../engine/catalog/checkout-control.js";
@@ -1218,6 +1219,12 @@ export const repositoryOperations: readonly Operation[] = [
       guardAgent(stores, caller, target, packsOnly);
       const db = stores.database();
       const repositoryKey = target.repository.repositoryKey;
+      const home = personalHomeOf(stores);
+      const personal = home === undefined ? undefined : loadPersonalCatalog(home);
+      if (home !== undefined && personal?.configError !== null && personal?.configError !== undefined
+        && [...add, ...remove].some(entry => entry.sourceKind === "library_rule")) {
+        throw new ApiError(409, "invalid-personal-config", `${personalConfigPath(home)}: ${personal.configError}`);
+      }
       const missing = add.find(entry => !ruleSourceExists(stores, entry.sourceKind, entry.sourceId));
       if (missing !== undefined) throw new ApiError(404, "rule-source-not-found", `${missing.sourceKind} ${missing.sourceId} does not exist`);
       const owner = { kind: "repository" as const, repositoryKey };
@@ -1225,32 +1232,37 @@ export const repositoryOperations: readonly Operation[] = [
       refuseExperimentsOff(changes.map(change => settingModeWrite(db, owner, change)));
       const catalog = checkoutRuleCatalog(stores, target.checkout, target.repository.repositoryKey);
       for (const change of changes) checkSetting(stores, catalog, change);
-      const home = personalHomeOf(stores);
-      const personal = home === undefined ? undefined : loadPersonalCatalog(home);
       const personalAdd = add.filter(entry => entry.sourceKind === "library_rule" && personal?.rules.has(entry.sourceId) === true);
       const sqliteAdd = add.filter(entry => !(entry.sourceKind === "library_rule" && personal?.rules.has(entry.sourceId) === true));
       const personalRemove = remove.filter(entry => entry.sourceKind === "library_rule" && personal?.rules.has(entry.sourceId) === true);
       const sqliteRemove = remove.filter(entry => !(entry.sourceKind === "library_rule" && personal?.rules.has(entry.sourceId) === true));
-      if (home !== undefined) {
-        libraryWrite(() => {
+      const commitAll = (): void => {
+        if (home !== undefined && (personalAdd.length > 0 || personalRemove.length > 0)) {
+          const configRead = readPersonalConfig(home);
+          if (!configRead.ok) throw new PersonalConfigError(`${personalConfigPath(home)}: ${configRead.reason}`);
+        }
+        // The attachments and the settings that go with them are one change: nobody sees a pack before its settings.
+        db.transaction(tx => {
+          const settings = writeKeptOptions(tx, owner, changes);
+          if (notSetUp(tx, repositoryKey) && (add.length > 0 || input.configure === true)) {
+            recordSetUp(tx, repositoryKey, {
+              packs: sqliteAdd.filter(entry => entry.sourceKind === "pack").map(entry => ({ packId: entry.sourceId, folder: entry.folder })),
+              rules: sqliteAdd.filter(entry => entry.sourceKind !== "pack"),
+              settings,
+            });
+          } else {
+            addWithSettings(tx, repositoryKey, sqliteAdd, settings);
+          }
+          for (const entry of sqliteRemove) removeAttachment(tx, { repositoryKey, ...entry });
+        }, { behavior: "immediate" });
+        if (home !== undefined && (personalAdd.length > 0 || personalRemove.length > 0)) {
           for (const entry of personalAdd) attachPersonalRuleInConfig(home, entry.sourceId, repositoryKey, entry.folder);
           for (const entry of personalRemove) detachPersonalRuleInConfig(home, entry.sourceId, repositoryKey, entry.folder, target.repository.aliases);
-        });
-      }
-      // The attachments and the settings that go with them are one change: nobody sees a pack before its settings.
-      db.transaction(tx => {
-        const settings = writeKeptOptions(tx, owner, changes);
-        if (notSetUp(tx, repositoryKey) && (add.length > 0 || input.configure === true)) {
-          recordSetUp(tx, repositoryKey, {
-            packs: sqliteAdd.filter(entry => entry.sourceKind === "pack").map(entry => ({ packId: entry.sourceId, folder: entry.folder })),
-            rules: sqliteAdd.filter(entry => entry.sourceKind !== "pack"),
-            settings,
-          });
-        } else {
-          addWithSettings(tx, repositoryKey, sqliteAdd, settings);
         }
-        for (const entry of sqliteRemove) removeAttachment(tx, { repositoryKey, ...entry });
-      }, { behavior: "immediate" });
+      };
+      libraryWrite(() => (home !== undefined && (personalAdd.length > 0 || personalRemove.length > 0)
+        ? withPersonalConfigLockSync(home, commitAll)
+        : commitAll()));
       const latestRepo = requireRepository(db, repositoryKey);
       return {
         repository: repositorySummary(latestRepo, db),

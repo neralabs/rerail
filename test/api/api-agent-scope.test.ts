@@ -94,6 +94,8 @@ function probes(victim: Victim, ownSession: string, ownCheckout: string): Record
     library_rules_remove: [["refuses", { id: ruleId }]],
     library_rule_move: [["refuses", { id: ruleId, repository }], ["refuses", { id: ruleId, checkout: ownCheckout }]],
     library_rule_remove_local: [["refuses", { id: ruleId, repository }], ["refuses", { id: ruleId, checkout: ownCheckout }]],
+    user_config_get: [["answers", {}]],
+    user_config_set: [["refuses", { defaultLocation: "personal" }]],
     merge_assist_get: [["refuses", { checkout }]],
     merge_assist_scan: [["refuses", { checkout }]],
     merge_assist_settings_get: [["refuses", { checkout }]],

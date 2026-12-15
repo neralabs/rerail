@@ -1,6 +1,7 @@
 import Database from "better-sqlite3";
 import { eq } from "drizzle-orm";
 import { describe, expect, it, vi } from "vitest";
+import { loadPersonalCatalog, personalHomeForDatabase } from "../../../src/engine/catalog/personal-rules/personal-pack.js";
 import { exportRulesDump, importRulesDump } from "../../../src/engine/catalog/rule-bootstrap.js";
 import {
   addAttachment,
@@ -228,7 +229,7 @@ describe("rules dump", () => {
     expect(importRulesDump(target, ruleCatalog, dump)).toMatchObject({ library: 1, repositories: 1, onBlock: ["mine"] });
 
     expect(exportRulesDump(target, new Date(0)).repositories).toEqual(exportRulesDump(source, new Date(0)).repositories);
-    expect(getLibraryRule(target, "mine")?.document).toEqual(getLibraryRule(source, "mine")?.document);
+    expect(loadPersonalCatalog(personalHomeForDatabase(target.$client.name)!).rules.get("mine")?.document).toEqual(getLibraryRule(source, "mine")?.document);
     expect(target.select().from(repositories).get()?.started).toBe(true);
     expect(target.select().from(ruleSettings).all().map(row => row.ownerKind)).toEqual(["repository"]);
   });
@@ -265,7 +266,7 @@ describe("rules dump", () => {
     expect(importRulesDump(source, withShared, dump)).toMatchObject({ library: 1, repositories: 0, onBlock: [] });
     const target = await temporaryDatabase();
     expect(importRulesDump(target, withShared, dump)).toMatchObject({ library: 1, repositories: 0, onBlock: [] });
-    expect(getLibraryRule(target, "shared")?.document.rule.mode).toBe("steer");
+    expect(loadPersonalCatalog(personalHomeForDatabase(target.$client.name)!).rules.get("shared")?.document.rule.mode).toBe("steer");
   });
 
   it("switches off the original of a copy a dump adds where the dump sets no on for it there, as an older Rerail's dump of a copy still waiting", async () => {

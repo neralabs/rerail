@@ -291,7 +291,7 @@ Read [references/suggesting-rules.md](references/suggesting-rules.md) first, and
      title; and any other row the person names.
    - **"Show me the rule".** Print the rule file (the draft's JSON for a JSON rule), then ask again.
 7. **Add it, only after the person says yes.**
-   - **Team rule (default, or when chosen):** write the rule into the repository's `.rerail/rules/` folder (or run `rerail rules add --team <tmp>/<name>.rerail`):
+   - **Team rule (default, or when chosen):** write the rule into the repository's `.rerail/rules/` folder:
      - Copy the rule file, tests and all, to `<checkout top level>/.rerail/rules/<short-kebab-name>.rerail` (`git rev-parse
        --show-toplevel` gives the top level). A file it includes from beside it goes in `.rerail/rules/lib/`. A JSON rule is
        the draft's `rule` object alone, without `kind` or `cases`, in `.rerail/rules/<short-kebab-name>.json`.

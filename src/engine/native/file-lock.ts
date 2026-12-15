@@ -18,10 +18,10 @@
  * Rerail versions update the home at the same moment.
  */
 import { randomUUID } from "node:crypto";
-import { readFileSync, rmdirSync, rmSync, unlinkSync } from "node:fs";
+import { mkdirSync, readFileSync, rmdirSync, rmSync, unlinkSync } from "node:fs";
 import { mkdir, readdir, readFile, rm, rmdir, unlink } from "node:fs/promises";
 import { join } from "node:path";
-import { heldOnWindows, removeWithRetry, renameWithRetry, replaceFile } from "../file-replace.js";
+import { heldOnWindows, removeWithRetry, renameWithRetry, replaceFile, replaceFileSync } from "../file-replace.js";
 import { processState } from "../process-liveness.js";
 import { keepFolderPrivate, type PrivateMachine } from "../storage/private-files.js";
 import { loadNativeBinding, type NativeBinding } from "./native.js";
@@ -72,6 +72,89 @@ interface Held {
 }
 
 type Taken = Held | { readonly kind: "busy"; readonly holder: LockHolder | undefined };
+
+const heldSyncLocks = new Set<string>();
+const SLEEP_BUFFER = new Int32Array(new SharedArrayBuffer(4));
+
+function sleepSync(ms: number): void {
+  Atomics.wait(SLEEP_BUFFER, 0, 0, Math.max(1, ms));
+}
+
+/**
+ * Synchronous home lock for short read-modify-write sections (such as `$RERAIL_HOME/config.json`).
+ * Re-entrant for the same `(home, name)` within one JS thread; uses OS `tryLockExclusive` (polling briefly up to
+ * `request.waitMs`) and falls back to a folder lock when `withoutEngine: "folder"` and the native addon is unavailable.
+ */
+export function withHomeLockSync<T>(home: string, request: LockRequest, action: () => T): T {
+  const locks = join(home, LOCKS_DIR);
+  const key = `${locks}\0${request.name}`;
+  if (heldSyncLocks.has(key)) return action();
+
+  const made = mkdirSync(locks, { recursive: true, mode: 0o700 }) !== undefined;
+  keepFolderPrivate(home, { ...request.machine, made });
+
+  const deadline = Date.now() + (request.waitMs ?? 0);
+  const lockPath = join(locks, `${request.name}.lock`);
+  const recordPath = join(locks, `${request.name}.json`);
+
+  let tryLock: ((path: string) => ReturnType<NativeBinding["tryLockExclusive"]>) | undefined;
+  try {
+    const binding = (request.engine ?? loadNativeBinding)() as Partial<NativeBinding>;
+    if (typeof binding.tryLockExclusive === "function") tryLock = p => binding.tryLockExclusive!(p);
+  } catch (error) {
+    if (request.withoutEngine !== "folder") throw error;
+  }
+
+  let release: (() => void) | undefined;
+  if (tryLock !== undefined) {
+    for (;;) {
+      const lock = tryLock(lockPath);
+      if (lock !== null) {
+        try {
+          replaceFileSync(recordPath, holderText(), { mode: 0o600 });
+        } catch {
+          // Lock is held even if the advisory holder record could not be written.
+        }
+        release = () => {
+          try {
+            rmSync(recordPath, { force: true });
+          } catch {
+            // Release OS lock regardless.
+          } finally {
+            lock.release();
+          }
+        };
+        break;
+      }
+      if (Date.now() >= deadline) throw request.busy(runningHolder(recordPath));
+      sleepSync(15);
+    }
+  } else {
+    const folder = join(locks, `${request.name}-without-engine`);
+    for (;;) {
+      try {
+        mkdirSync(folder, { mode: 0o700 });
+        release = () => {
+          try { rmdirSync(folder); } catch { /* already gone */ }
+        };
+        break;
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code !== "EEXIST") throw error;
+        if (Date.now() >= deadline) throw request.busy(undefined);
+        sleepSync(15);
+      }
+    }
+  }
+
+  heldSyncLocks.add(key);
+  try {
+    return action();
+  } finally {
+    heldSyncLocks.delete(key);
+    release();
+  }
+}
 
 /**
  * Runs `action` holding `home`'s lock `request.name`, waiting up to `request.waitMs`; throws `request.busy` past that.

@@ -51,7 +51,11 @@ import { repositoriesWithRuleCounts } from "../api/repository-operations.js";
 import type { ChangeFeedOptions } from "../api/change-feed.js";
 import { nativeHealth as loadNativeHealth, type NativeHealth } from "../engine/native/native.js";
 import { modelStatus } from "../engine/native/model-status.js";
-import { ensurePersonalRulesMigrated, formatPersonalMigrationSummary } from "../engine/catalog/personal-rules/personal-migration.js";
+import {
+  ensurePersonalRulesMigrated,
+  formatPersonalMigrationFailure,
+  formatPersonalMigrationSummary,
+} from "../engine/catalog/personal-rules/personal-migration.js";
 import { personalHomeForDatabase } from "../engine/catalog/personal-rules/personal-pack.js";
 import { loadRuleCatalog } from "../engine/catalog/rule-catalog.js";
 import { type LeftoverChildFolders, removeLeftoverChildFolders } from "../engine/rr/rr-child-process.js";
@@ -1950,8 +1954,12 @@ async function runRerailDaemon(argv: readonly string[], services: RerailDaemonSe
   const personalHome = personalHomeForDatabase(databasePath);
   if (personalHome !== undefined) {
     const migration = await ensurePersonalRulesMigrated(personalHome);
-    const summary = migration === undefined ? undefined : formatPersonalMigrationSummary(migration);
-    if (summary !== undefined) process.stdout.write(`${summary}\n`);
+    if (migration?.status === "failed") {
+      process.stderr.write(`${formatPersonalMigrationFailure(migration)}\n`);
+    } else {
+      const summary = migration === undefined ? undefined : formatPersonalMigrationSummary(migration);
+      if (summary !== undefined) process.stdout.write(`${summary}\n`);
+    }
   }
   // Read from the environment before anything starts, so a value it does not take stops the start, saying why.
   const memoryCeiling = daemonMemoryBytes();

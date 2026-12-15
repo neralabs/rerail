@@ -7,11 +7,9 @@ import Database from "better-sqlite3";
 import {
   NativeSemanticEmbedder,
   SemanticWorkspace,
-  loadRuleCatalog,
+  attachPersonalRuleInConfig,
   defaultRerailDatabasePath,
-  openRerailDatabase,
-  addAttachment,
-  upsertLibraryRule,
+  writePersonalRuleFile,
   type ConversationRule,
 } from "../src/engine/index.js";
 import { OmpMessageContentSource, OmpWatermarkStore, SqlitePresentationPreferenceStore } from "../src/runtime/index.js";
@@ -99,10 +97,10 @@ describe("installed OMP extension in standalone host", () => {
 
   test("steers on a conversation rule added to the repository after the session started", async () => {
     const cwd = await isolate();
-    // In the library, and the repository is set up, but the rule is not added anywhere yet.
+    const home = join(cwd, "home");
+    // In personal rules (`~/.rerail/rules/`), and the repository is set up, but the rule is not added anywhere yet.
     const repositoryKey = setUpTestRepository(cwd);
-    const store = openRerailDatabase(defaultRerailDatabasePath());
-    upsertLibraryRule(store, loadRuleCatalog(), checkoutRule("db:checkout"), "conversation");
+    writePersonalRuleFile(home, { kind: "conversation", rule: checkoutRule("db:checkout") }, { repositories: [] });
     let host: OmpHost | undefined;
     try {
       host = await OmpHost.start(cwd, [
@@ -114,14 +112,14 @@ describe("installed OMP extension in standalone host", () => {
       expectNoExtensionErrors(host);
       expect(before.calls).toHaveLength(1);
       expect(matches(before)).toHaveLength(0);
-      addAttachment(store, { repositoryKey, folder: "", sourceKind: "library_rule", sourceId: "db:checkout" });
+      attachPersonalRuleInConfig(home, "db:checkout", repositoryKey, "");
       await host.prompt("Describe it again.");
       const after = await host.snapshot();
       expectNoExtensionErrors(host);
       expect(after.calls).toHaveLength(3);
       expect(matches(after)).toHaveLength(1);
       expect(JSON.stringify(after.calls[2]?.context.messages)).toContain("Check checkout requirements.");
-    } finally { try { await host?.close(); } finally { store.$client.close(); } }
+    } finally { await host?.close(); }
   }, 90_000);
 
   test("survives a rerail reset run underneath it and keeps recording", async () => {

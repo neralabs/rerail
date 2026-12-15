@@ -29,7 +29,7 @@ import {
   type UnavailableReference,
 } from "./repository-model.js";
 import { resolvePersonalTargetFolders } from "./personal-rules/personal-config.js";
-import { personalHomeForDatabase, personalRulesStampSync } from "./personal-rules/personal-pack.js";
+import { personalHomeForDatabase, personalRulesStampSync, withPersonalRules } from "./personal-rules/personal-pack.js";
 import { readLibraryRow, storedLibraryRows, type StoredLibraryRow } from "./rule-library.js";
 import { outsideSecretPaths, runningLibraryRule } from "./agent-rule-scope.js";
 import { stderrRowLog, storedObject, type StoredRowLog } from "./rule-quarantine.js";
@@ -545,12 +545,19 @@ const KEPT_SIGNATURES = 1024;
  * once per connection, and hashes again only when that statement's row differs from the one it hashed last for the same
  * checkout: a change made by any process is read at the next call.
  */
+function catalogWithPersonal(db: RerailDatabase, ruleCatalog: RuleCatalog): RuleCatalog {
+  if (ruleCatalog.personal !== undefined) return ruleCatalog;
+  const home = personalHomeForDatabase(db.$client.name);
+  return home === undefined ? ruleCatalog : withPersonalRules(ruleCatalog, home);
+}
+
 export function ruleConfigurationSignature(
   db: RerailDatabase,
   ruleCatalog: RuleCatalog,
   repositoryKey: RepositoryKey,
   ownerCheckoutPaths: readonly string[],
 ): string {
+  const effectiveCatalog = catalogWithPersonal(db, ruleCatalog);
   let reader = signatureReaders.get(db);
   if (reader === undefined) {
     reader = { statement: signatureStatement(db), last: new Map() };
@@ -558,10 +565,10 @@ export function ruleConfigurationSignature(
   }
   const row = reader.statement.get({ key: repositoryKey, owners: JSON.stringify(ownerCheckoutPaths) })!;
   const read = JSON.stringify(row);
-  const checkout = JSON.stringify([ruleCatalog.digest, repositoryKey, ownerCheckoutPaths]);
+  const checkout = JSON.stringify([effectiveCatalog.digest, repositoryKey, ownerCheckoutPaths]);
   const last = reader.last.get(checkout);
   if (last?.read === read) return last.signature;
-  const signature = signatureOf(ruleCatalog.digest, ownerCheckoutPaths, signatureRowsOf(row, ruleCatalog, repositoryKey));
+  const signature = signatureOf(effectiveCatalog.digest, ownerCheckoutPaths, signatureRowsOf(row, effectiveCatalog, repositoryKey));
   if (reader.last.size >= KEPT_SIGNATURES) reader.last.clear();
   reader.last.set(checkout, { read, signature });
   return signature;
@@ -1023,9 +1030,10 @@ function ownersOf(repositoryKey: RepositoryKey, checkoutPaths: readonly string[]
 }
 
 export function resolveRrModes(db: RerailDatabase, catalog: RuleCatalog, checkout: CheckoutContext, parents: readonly string[], fromRef = false) {
+  const effectiveCatalog = catalogWithPersonal(db, catalog);
   const paths = [checkout.checkoutPath, ...parents];
-  const rows = readRows(db, catalog, checkout.repositoryKey, paths);
-  const resolver = new ConfigurationResolver(catalog, rows, ownersOf(checkout.repositoryKey, paths));
+  const rows = readRows(db, effectiveCatalog, checkout.repositoryKey, paths);
+  const resolver = new ConfigurationResolver(effectiveCatalog, rows, ownersOf(checkout.repositoryKey, paths));
   const folders = ["", ...new Set(rows.settings.map(setting => setting.folder))];
   const at = (policy: RrPolicySource, path: string): RuleMode | null => resolver.rrMode(policy, normalizeFolder(path), fromRef ? null : WORKTREE_PACK_ID);
   return { at, enabled: (policy: RrPolicySource) => folders.some(folder => at(policy, folder) !== null) };
@@ -1043,11 +1051,12 @@ export function loadCheckoutRuleSet(
   status: RepositoryStatus,
   parentCheckoutPaths: readonly string[],
 ): CheckoutRuleSet {
+  const effectiveCatalog = catalogWithPersonal(db, ruleCatalog);
   const ownerCheckoutPaths = [checkout.checkoutPath, ...parentCheckoutPaths];
-  const rows = readRows(db, ruleCatalog, checkout.repositoryKey, ownerCheckoutPaths);
-  const signature = `${signatureOf(ruleCatalog.digest, ownerCheckoutPaths, rows)}:${status.started ? "started" : "stopped"}:${status.setUp ? "set-up" : "not-set-up"}`;
+  const rows = readRows(db, effectiveCatalog, checkout.repositoryKey, ownerCheckoutPaths);
+  const signature = `${signatureOf(effectiveCatalog.digest, ownerCheckoutPaths, rows)}:${status.started ? "started" : "stopped"}:${status.setUp ? "set-up" : "not-set-up"}`;
   const active = status.started && status.setUp;
-  const resolver = new ConfigurationResolver(ruleCatalog, rows, ownersOf(checkout.repositoryKey, ownerCheckoutPaths));
+  const resolver = new ConfigurationResolver(effectiveCatalog, rows, ownersOf(checkout.repositoryKey, ownerCheckoutPaths));
   const codeRules = new Map<string, readonly EffectiveRule[]>();
   const conversationRules = new Map<string, readonly EffectiveRule[]>();
   const memoised = (cache: Map<string, readonly EffectiveRule[]>, path: string, kind: RuleKind): readonly EffectiveRule[] => {
@@ -1087,9 +1096,10 @@ export function listRepositoryRules(
   repositoryKey: RepositoryKey,
   options: { readonly checkoutPath?: string; readonly parentCheckoutPaths?: readonly string[] } = {},
 ): RepositoryRulesView {
+  const effectiveCatalog = catalogWithPersonal(db, ruleCatalog);
   const checkoutPaths = options.checkoutPath === undefined ? [] : [options.checkoutPath, ...(options.parentCheckoutPaths ?? [])];
-  const rows = readRows(db, ruleCatalog, repositoryKey, checkoutPaths);
-  const resolver = new ConfigurationResolver(ruleCatalog, rows, ownersOf(repositoryKey, checkoutPaths));
+  const rows = readRows(db, effectiveCatalog, repositoryKey, checkoutPaths);
+  const resolver = new ConfigurationResolver(effectiveCatalog, rows, ownersOf(repositoryKey, checkoutPaths));
   const folders = [...new Set(rows.attachments.map(row => row.folder))].sort(compareDeterministicStrings);
   const rules = folders.flatMap(folder => (["code", "conversation"] as const)
     .flatMap(kind => resolver.at(folder, kind))

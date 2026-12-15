@@ -88,7 +88,7 @@ import { describeRemoteStatus, runRemoteCommand } from "./remote-cli.js";
 import { RemoteOutbox } from "../runtime/remote-outbox.js";
 import { runRuleDraftCommand } from "./rule-draft.js";
 import { runRuleEvidenceCommand } from "./rule-evidence.js";
-import { ensurePersonalRulesMigrated } from "../engine/catalog/personal-rules/personal-migration.js";
+import { ensurePersonalRulesMigrated, formatPersonalMigrationFailure } from "../engine/catalog/personal-rules/personal-migration.js";
 import { personalConfigPath, readPersonalConfig } from "../engine/catalog/personal-rules/personal-config.js";
 import { libraryRuleMigrationStatusLines, runRuleMigrationCommand, runRulesMigrateCommand } from "./migration/rule-migration-cli.js";
 import { runEngineCommand } from "./engine-cli.js";
@@ -1055,7 +1055,10 @@ async function runCommand(args: readonly string[], base: Omit<CommandContext, "p
   if (command === undefined) throw new Error(MISSING_COMMAND);
   if (needsActivationProfiles(command, commandArgs.slice(1), profileOption.value)) requireExperiment("ACTIVATION_PROFILES");
   if (PERSONAL_MIGRATION_CLI_COMMANDS.has(command) && !(command === "rules" && commandArgs[1] === "migrate")) {
-    await ensurePersonalRulesMigrated(base.home);
+    const migration = await ensurePersonalRulesMigrated(base.home);
+    if (migration?.status === "failed") {
+      process.stderr.write(`${formatPersonalMigrationFailure(migration)}\n`);
+    }
   }
   const context: CommandContext = { ...base, profile: profileOption.value };
   const commandArguments = commandArgs.slice(1);

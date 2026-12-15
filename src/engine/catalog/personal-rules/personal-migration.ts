@@ -4,14 +4,17 @@
  *
  * Invariants:
  * - Never writes inside any user repository or worktree.
- * - Always backs up `rerail.sqlite` (and any existing `config.json`) before writing files when there are rows to migrate.
- * - Keeps legacy SQLite `library_rules` and `rule_attachments` rows archived in place so rollbacks to older Rerail
- *   binaries continue working cleanly.
- * - Writes `$RERAIL_HOME/personal-rules-migration.json` only after all files and `config.json` succeed, so each machine
- *   migrates once and runtime stops reading archived SQLite `library_rules` rows to prevent double-running.
+ * - Validates preconditions (`config.json`, `$RERAIL_HOME/rules/` directory) before backing up, and reuses an
+ *   existing pre-migration backup on retry rather than copying SQLite repeatedly.
+ * - Commits `config.json` entries BEFORE writing any new rule file so partial failures or concurrent readers never
+ *   see a repo-scoped or unattached rule default to `"*"`.
+ * - Preserves each migrated rule's `updatedAt` mtime so Dashboard Overview does not report migrated rules as edited.
+ * - Keeps legacy SQLite `library_rules` and `rule_attachments` rows archived in place for clean rollback.
+ * - Writes `$RERAIL_HOME/personal-rules-migration.json` only when no recoverable conflicts remain, so helper
+ *   conflicts stay incomplete and retryable instead of silently dropping active rules.
  */
-import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync } from "node:fs";
-import { dirname, join, relative, resolve } from "node:path";
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { asc, eq } from "drizzle-orm";
 import { replaceFileSync } from "../../file-replace.js";
 import { withHomeLock } from "../../native/file-lock.js";
@@ -26,24 +29,29 @@ import {
 } from "../../storage/rerail-home.js";
 import { ruleAttachments } from "../../storage/schema.js";
 import { storedRerailRuleOf } from "../rerail-rules/created-rerail-rule.js";
+import type { LibraryRule } from "../repository-model.js";
 import { readLibraryRow, storedLibraryRows } from "../rule-library.js";
 import {
   personalConfigPath,
   readPersonalConfig,
-  writePersonalConfig,
-  type PersonalConfig,
+  updatePersonalConfig,
   type PersonalRuleConfig,
 } from "./personal-config.js";
 import {
   clearPersonalCatalogCache,
   findPersonalRuleFileName,
+  helperConflict,
   personalMigrationStatePath,
   personalRulesDirectory,
   writePersonalRuleFile,
+  type WritePersonalRuleOptions,
+  type WrittenPersonalRule,
 } from "./personal-pack.js";
+import type { RuleDocument } from "../rule-store.js";
 
 export const PERSONAL_MIGRATION_SCHEMA = "rerail.personal-migration/1" as const;
 export const PERSONAL_MIGRATION_VERSION = 1 as const;
+const BACKUP_PREFIX = "pre-personal-rules-migration-";
 
 export interface PersonalMigrationSkipped {
   readonly ruleId: string;
@@ -68,7 +76,20 @@ export type PersonalMigrationOutcome =
     readonly backupPath: string;
     readonly skipped: readonly PersonalMigrationSkipped[];
   }
-  | { readonly status: "failed"; readonly migratedCount: 0; readonly error: string; readonly skipped: readonly PersonalMigrationSkipped[] };
+  | {
+    readonly status: "failed";
+    readonly migratedCount: number;
+    readonly error: string;
+    readonly backupPath?: string;
+    readonly skipped: readonly PersonalMigrationSkipped[];
+  };
+
+export interface PersonalMigrationOptions {
+  readonly now?: Date;
+  readonly lockWaitMs?: number;
+  /** Test seam to simulate partial file-write failures during migration. */
+  readonly writeRuleFile?: (home: string, document: RuleDocument, options: WritePersonalRuleOptions) => WrittenPersonalRule;
+}
 
 export function readPersonalMigrationState(home: string = defaultRerailHome()): PersonalMigrationState | undefined {
   const path = personalMigrationStatePath(home);
@@ -96,12 +117,36 @@ function backupTimestamp(now: Date): string {
   return now.toISOString().replaceAll(":", "-").replaceAll(".", "-");
 }
 
-async function createMigrationBackup(home: string, db: RerailDatabase, now: Date): Promise<string> {
+/** Returns an existing pre-migration backup directory containing `rerail.sqlite` if one was already created. */
+function findExistingMigrationBackup(home: string): string | undefined {
+  const backupsRoot = join(home, PERSONAL_BACKUPS_FOLDER);
+  const info = lstatSync(backupsRoot, { throwIfNoEntry: false });
+  if (info === undefined || info.isSymbolicLink() || !info.isDirectory()) return undefined;
+  let entries: string[];
+  try {
+    entries = readdirSync(backupsRoot).filter(name => name.startsWith(BACKUP_PREFIX)).sort(compareDeterministicStrings);
+  } catch {
+    return undefined;
+  }
+  for (let index = entries.length - 1; index >= 0; index -= 1) {
+    const candidate = join(backupsRoot, entries[index]!);
+    const dirInfo = lstatSync(candidate, { throwIfNoEntry: false });
+    if (dirInfo === undefined || dirInfo.isSymbolicLink() || !dirInfo.isDirectory()) continue;
+    const dbInfo = lstatSync(join(candidate, RERAIL_DATABASE_FILE), { throwIfNoEntry: false });
+    if (dbInfo?.isFile() === true) return candidate;
+  }
+  return undefined;
+}
+
+async function ensureMigrationBackup(home: string, db: RerailDatabase, now: Date): Promise<string> {
+  const existing = findExistingMigrationBackup(home);
+  if (existing !== undefined) return existing;
+
   const backupsRoot = join(home, PERSONAL_BACKUPS_FOLDER);
   const madeRoot = mkdirSync(backupsRoot, { recursive: true, mode: 0o700 }) !== undefined;
   keepFolderPrivate(backupsRoot, { made: madeRoot });
 
-  const backupDir = join(backupsRoot, `pre-personal-rules-migration-${backupTimestamp(now)}`);
+  const backupDir = join(backupsRoot, `${BACKUP_PREFIX}${backupTimestamp(now)}`);
   const madeDir = mkdirSync(backupDir, { recursive: true, mode: 0o700 }) !== undefined;
   keepFolderPrivate(backupDir, { made: madeDir });
 
@@ -147,12 +192,12 @@ function attachmentsByRule(db: RerailDatabase): Map<string, Map<string, string[]
 
 function ruleConfigFromAttachments(
   byRepo: ReadonlyMap<string, readonly string[]> | undefined,
-  copiedFromRuleId: string | null,
-  changedByAgent: boolean,
+  rule: LibraryRule,
 ): PersonalRuleConfig {
   const metadata = {
-    ...(copiedFromRuleId === null ? {} : { copiedFromRuleId }),
-    ...(changedByAgent ? { changedByAgent: true as const } : {}),
+    ...(rule.copiedFromRuleId === null ? {} : { copiedFromRuleId: rule.copiedFromRuleId }),
+    ...(rule.changedByAgent ? { changedByAgent: true as const } : {}),
+    ...(rule.document.kind === "conversation" && rule.revision !== 1 ? { revision: rule.revision } : {}),
   };
   if (byRepo === undefined || byRepo.size === 0) {
     return { repositories: [], ...metadata };
@@ -182,22 +227,18 @@ function ruleConfigFromAttachments(
   };
 }
 
-/** Detects whether writing `files` into `rulesDir` would overwrite a helper file with different bytes or follow a symlink. */
-function helperConflict(rulesDir: string, files: Readonly<Record<string, string>>): string | undefined {
-  for (const [relPath, content] of Object.entries(files)) {
-    const target = join(rulesDir, ...relPath.split("/"));
-    const rel = relative(rulesDir, target);
-    if (rel === "" || rel.startsWith("..") || rel.startsWith("/") || rel.includes("\\..")) {
-      return `helper file ${relPath} escapes ${rulesDir}`;
-    }
-    const info = lstatSync(target, { throwIfNoEntry: false });
-    if (info === undefined) continue;
-    if (info.isSymbolicLink()) return `helper path ${relPath} is a symbolic link`;
-    if (!info.isFile()) return `helper path ${relPath} is not a regular file`;
-    const existing = readFileSync(target, "utf8");
-    if (existing !== content) return `helper file ${relPath} already exists with different content`;
+/** Verifies `$RERAIL_HOME/rules/` is not a symlink/regular file and creates it before taking a backup. */
+function validateRulesDirectory(home: string): string {
+  const rulesDir = personalRulesDirectory(home);
+  const info = lstatSync(rulesDir, { throwIfNoEntry: false });
+  if (info !== undefined) {
+    if (info.isSymbolicLink()) throw new Error(`${rulesDir} is a symbolic link`);
+    if (!info.isDirectory()) throw new Error(`${rulesDir} is not a directory`);
+    return rulesDir;
   }
-  return undefined;
+  const made = mkdirSync(rulesDir, { recursive: true, mode: 0o700 }) !== undefined;
+  keepFolderPrivate(rulesDir, { made });
+  return rulesDir;
 }
 
 /**
@@ -206,7 +247,7 @@ function helperConflict(rulesDir: string, files: Readonly<Record<string, string>
  */
 export async function migratePersonalRulesIfNeeded(
   home: string = defaultRerailHome(),
-  options: { readonly now?: Date } = {},
+  options: PersonalMigrationOptions = {},
 ): Promise<PersonalMigrationOutcome> {
   const resolvedHome = resolve(home);
   const existingState = readPersonalMigrationState(resolvedHome);
@@ -224,11 +265,11 @@ export async function migratePersonalRulesIfNeeded(
       resolvedHome,
       {
         name: "personal-rules-migration",
-        waitMs: 5_000,
+        waitMs: options.lockWaitMs ?? 5_000,
         withoutEngine: "folder",
         busy: () => new Error("another Rerail process is migrating personal rules"),
       },
-      async () => await runMigrationLocked(resolvedHome, dbPath, options.now ?? new Date()),
+      async () => await runMigrationLocked(resolvedHome, dbPath, options),
     );
   } catch (error) {
     return {
@@ -240,13 +281,30 @@ export async function migratePersonalRulesIfNeeded(
   }
 }
 
-async function runMigrationLocked(home: string, dbPath: string, now: Date): Promise<PersonalMigrationOutcome> {
+interface PlannedMigrationRule {
+  readonly rule: LibraryRule;
+  readonly ruleId: string;
+  readonly alreadyOnDisk: boolean;
+  readonly configEntry: PersonalRuleConfig;
+}
+
+async function runMigrationLocked(
+  home: string,
+  dbPath: string,
+  options: PersonalMigrationOptions,
+): Promise<PersonalMigrationOutcome> {
+  const now = options.now ?? new Date();
+  const writeRule = options.writeRuleFile ?? writePersonalRuleFile;
+
   const recheck = readPersonalMigrationState(home);
   if (recheck !== undefined && recheck.version >= PERSONAL_MIGRATION_VERSION) {
     return { status: "already-migrated", migratedCount: 0, skipped: [] };
   }
 
   let db: RerailDatabase | undefined;
+  let backupPath: string | undefined;
+  let migratedCount = 0;
+  const skipped: PersonalMigrationSkipped[] = [];
   try {
     db = openRerailDatabase(dbPath, { readonly: true });
     const rows = storedLibraryRows(db);
@@ -262,17 +320,17 @@ async function runMigrationLocked(home: string, dbPath: string, now: Date): Prom
       return { status: "nothing-to-migrate", migratedCount: 0, skipped: [] };
     }
 
-    const configRead = readPersonalConfig(home);
-    if (!configRead.ok) {
-      return { status: "failed", migratedCount: 0, error: configRead.reason, skipped: [] };
+    // Validate preconditions BEFORE creating any backup so repeated failures do not copy SQLite repeatedly.
+    const preflightConfig = readPersonalConfig(home);
+    if (!preflightConfig.ok) {
+      return { status: "failed", migratedCount: 0, error: preflightConfig.reason, skipped: [] };
     }
+    const rulesDir = validateRulesDirectory(home);
 
-    const backupPath = await createMigrationBackup(home, db, now);
     const attached = attachmentsByRule(db);
-    const rulesDir = personalRulesDirectory(home);
-    const nextRules: Record<string, PersonalRuleConfig> = { ...configRead.config.rules };
-    const skipped: PersonalMigrationSkipped[] = [];
-    let migratedCount = 0;
+    const planned: PlannedMigrationRule[] = [];
+    const helperConflicts: PersonalMigrationSkipped[] = [];
+    const batchHelpers = new Map<string, string>();
 
     for (const row of rows) {
       const read = readLibraryRow(row, dbPath);
@@ -283,29 +341,70 @@ async function runMigrationLocked(home: string, dbPath: string, now: Date): Prom
       const { rule } = read;
       const ruleId = rule.document.rule.id;
       const alreadyOnDisk = findPersonalRuleFileName(home, ruleId) !== undefined;
-      if (!alreadyOnDisk) {
-        if (rule.document.kind === "rerail") {
-          const conflict = helperConflict(rulesDir, storedRerailRuleOf(rule.document.rule).files);
-          if (conflict !== undefined) {
-            skipped.push({ ruleId, reason: conflict });
-            continue;
+      if (!alreadyOnDisk && rule.document.kind === "rerail") {
+        const files = storedRerailRuleOf(rule.document.rule).files;
+        let conflict = helperConflict(rulesDir, files);
+        if (conflict === undefined) {
+          for (const [relPath, content] of Object.entries(files)) {
+            const prior = batchHelpers.get(relPath);
+            if (prior !== undefined && prior !== content) {
+              conflict = `helper file ${relPath} conflicts with another migrated rule`;
+              break;
+            }
           }
         }
-        writePersonalRuleFile(home, rule.document, { skipConfigUpdate: true });
+        if (conflict !== undefined) {
+          const item = { ruleId, reason: conflict };
+          helperConflicts.push(item);
+          skipped.push(item);
+          continue;
+        }
+        for (const [relPath, content] of Object.entries(files)) batchHelpers.set(relPath, content);
       }
-      if (!Object.hasOwn(nextRules, ruleId)) {
-        nextRules[ruleId] = ruleConfigFromAttachments(attached.get(ruleId), rule.copiedFromRuleId, rule.changedByAgent);
+      planned.push({
+        rule,
+        ruleId,
+        alreadyOnDisk,
+        configEntry: ruleConfigFromAttachments(attached.get(ruleId), rule),
+      });
+    }
+
+    backupPath = await ensureMigrationBackup(home, db, now);
+
+    // Commit `config.json` entries under the config lock BEFORE creating any rule files so a partial failure
+    // or concurrent read never sees a new repo-scoped or unattached rule file default to "*".
+    if (planned.length > 0) {
+      updatePersonalConfig(home, current => {
+        const nextRules: Record<string, PersonalRuleConfig> = { ...current.rules };
+        for (const item of planned) {
+          if (!Object.hasOwn(nextRules, item.ruleId)) {
+            nextRules[item.ruleId] = item.configEntry;
+          }
+        }
+        return { ...current, rules: nextRules };
+      });
+    }
+
+    for (const item of planned) {
+      if (!item.alreadyOnDisk) {
+        writeRule(home, item.rule.document, { skipConfigUpdate: true, mtimeMs: item.rule.updatedAt });
       }
       migratedCount += 1;
     }
 
-    const updatedConfig: PersonalConfig = {
-      defaultLocation: configRead.config.defaultLocation,
-      rules: nextRules,
-      packs: configRead.config.packs,
-      ...(configRead.config.extra === undefined ? {} : { extra: configRead.config.extra }),
-    };
-    writePersonalConfig(home, updatedConfig);
+    if (helperConflicts.length > 0) {
+      // Leave migration incomplete so the user sees the conflict + backup path and can resolve and retry.
+      clearPersonalCatalogCache(home);
+      const conflictSummary = helperConflicts.map(item => `${item.ruleId} (${item.reason})`).join("; ");
+      return {
+        status: "failed",
+        migratedCount,
+        backupPath,
+        error: `helper file conflict kept ${helperConflicts.length} ${helperConflicts.length === 1 ? "rule" : "rules"} from migrating: ${conflictSummary}`,
+        skipped,
+      };
+    }
+
     writeMigrationState(home, {
       schema: PERSONAL_MIGRATION_SCHEMA,
       version: PERSONAL_MIGRATION_VERSION,
@@ -317,23 +416,49 @@ async function runMigrationLocked(home: string, dbPath: string, now: Date): Prom
     clearPersonalCatalogCache(home);
     return { status: "migrated", migratedCount, backupPath, skipped };
   } catch (error) {
+    clearPersonalCatalogCache(home);
     return {
       status: "failed",
-      migratedCount: 0,
+      migratedCount,
+      ...(backupPath === undefined ? {} : { backupPath }),
       error: error instanceof Error ? error.message : String(error),
-      skipped: [],
+      skipped,
     };
   } finally {
     db?.$client.close();
   }
 }
 
-/** Concise one-line summary printed after migrating personal rules during `rerail update` or first run. */
+/** Concise summary printed after migrating personal rules (includes backup path and any skipped rules). */
 export function formatPersonalMigrationSummary(outcome: PersonalMigrationOutcome): string | undefined {
-  if (outcome.status !== "migrated" || outcome.migratedCount === 0) return undefined;
-  const noun = outcome.migratedCount === 1 ? "personal rule" : "personal rules";
-  const skipNote = outcome.skipped.length > 0 ? ` (${outcome.skipped.length} skipped)` : "";
-  return `Migrated ${outcome.migratedCount} ${noun} to ~/.rerail/rules/${skipNote} (backup saved).`;
+  if (outcome.status !== "migrated") return undefined;
+  if (outcome.migratedCount === 0 && outcome.skipped.length === 0) return undefined;
+  const lines: string[] = [];
+  if (outcome.migratedCount > 0) {
+    const noun = outcome.migratedCount === 1 ? "personal rule" : "personal rules";
+    const skipNote = outcome.skipped.length > 0 ? ` (${outcome.skipped.length} skipped)` : "";
+    lines.push(`Migrated ${outcome.migratedCount} ${noun} to ~/.rerail/rules/${skipNote} (backup: ${outcome.backupPath}).`);
+  } else {
+    const noun = outcome.skipped.length === 1 ? "personal rule" : "personal rules";
+    lines.push(`Skipped ${outcome.skipped.length} ${noun} during migration (backup: ${outcome.backupPath}):`);
+  }
+  for (const item of outcome.skipped) {
+    lines.push(`  Skipped ${item.ruleId}: ${item.reason}`);
+  }
+  return lines.join("\n");
+}
+
+/** Concise stderr message for a failed personal rules migration, naming the error, backup path, and any skipped rules. */
+export function formatPersonalMigrationFailure(outcome: Extract<PersonalMigrationOutcome, { readonly status: "failed" }>): string;
+export function formatPersonalMigrationFailure(outcome: PersonalMigrationOutcome): string | undefined;
+export function formatPersonalMigrationFailure(outcome: PersonalMigrationOutcome): string | undefined {
+  if (outcome.status !== "failed") return undefined;
+  const backupNote = outcome.backupPath === undefined ? "" : ` (backup: ${outcome.backupPath})`;
+  const lines = [`Personal rules migration failed: ${outcome.error}${backupNote}`];
+  for (const item of outcome.skipped) {
+    lines.push(`  Skipped ${item.ruleId}: ${item.reason}`);
+  }
+  return lines.join("\n");
 }
 
 /**

@@ -58,9 +58,10 @@ import { ruleFilesIn, WORKTREE_PACK_ID, WORKTREE_RULES_FOLDER, worktreeRuleCatal
 import { readJsonDocument } from "../engine/catalog/rule-documents.js";
 import { ruleFilenameSlug } from "../engine/catalog/migration/rule-migration.js";
 import {
-  defaultRuleLocation,
   PersonalConfigError,
+  personalConfigPath,
   personalTargetMatchesRepository,
+  readPersonalConfig,
   resolvePersonalTargetFolders,
   type RuleLocation,
 } from "../engine/catalog/personal-rules/personal-config.js";
@@ -1420,16 +1421,30 @@ function addLibraryEdit(
     return addRerailRuleCopy(database, ruleCatalog, checkout, edit.id, edit.folder, edit.edited, changedByAgent);
   }
 
-  const defaultLoc: RuleLocation = home === undefined ? "personal" : defaultRuleLocation(home);
+  let defaultLoc: RuleLocation = "personal";
+  if (options.location === undefined && !options.allRepos && !inOwn && home !== undefined) {
+    const configRead = readPersonalConfig(home);
+    if (!configRead.ok) {
+      throw new RuleDraftError(
+        `Could not read ${personalConfigPath(home)}: ${configRead.reason}. Fix config.json or pass --team or --personal explicitly.`,
+      );
+    }
+    defaultLoc = configRead.config.defaultLocation;
+  }
   const targetLocation: RuleLocation = options.location ?? (options.allRepos ? "personal" : inOwn ? "personal" : defaultLoc);
 
   if (targetLocation === "team") {
+    if (edit.folder !== undefined && edit.folder !== "") {
+      throw new RuleDraftError(
+        `Team rules in ${WORKTREE_RULES_FOLDER}/ apply to the whole repository and cannot set folder (${edit.folder}). Omit folder or pass --personal.`,
+      );
+    }
     const document = validatedEdit(edit);
     const { filePath, relativePath } = writeTeamRuleToWorktree(ruleCatalog, checkout, document);
     return {
       ruleId: edit.id,
       repositoryName: repositoryName(checkout.checkoutPath),
-      folders: [edit.folder ?? ""],
+      folders: [""],
       copiedFromRuleId: null,
       setUp: false,
       mode: document.rule.mode,
@@ -1439,6 +1454,24 @@ function addLibraryEdit(
       notes: [`Saved to ${relativePath}. Commit and push it so teammates share it.`],
       inactiveNotes: storedCodeRuleNotes(document),
     };
+  }
+
+  if (changedByAgent && inOwn) {
+    const ownKeys = new Set<string>([checkout.repositoryKey, ...repoAliasesOf(database, checkout.repositoryKey)]);
+    const personalEntry = home === undefined ? undefined : loadPersonalCatalog(home).rules.get(edit.id);
+    if (personalEntry !== undefined) {
+      if (personalEntry.repositories.includes("*")) {
+        throw new RuleDraftError(`A coding agent cannot edit personal rule ${edit.id} because it applies to all repositories.`);
+      }
+      const otherRepo = personalEntry.repositories.find(repo => !ownKeys.has(repo));
+      if (otherRepo !== undefined) {
+        throw new RuleDraftError(`A coding agent cannot edit personal rule ${edit.id} because another repository (${otherRepo}) uses it.`);
+      }
+    }
+    const otherSqliteRepo = libraryRuleRepositories(database, edit.id).find(repo => !ownKeys.has(repo.repositoryKey));
+    if (otherSqliteRepo !== undefined) {
+      throw new RuleDraftError(`A coding agent cannot edit personal rule ${edit.id} because another repository (${otherSqliteRepo.repositoryKey}) uses it.`);
+    }
   }
 
   if (!inOwn && teamRuleIdConflict(database, ruleCatalog, edit.id, checkout)) {

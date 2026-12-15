@@ -1,18 +1,23 @@
-import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  attachPersonalRuleInConfig,
   clearPersonalCatalogCache,
+  createdRulesDirectory,
   loadPersonalCatalog,
   PERSONAL_CONFIG_SCHEMA,
   PERSONAL_PUBLISHER,
   personalConfigPath,
   personalRulesDirectory,
   personalRulesStampSync,
+  readCreatedRerailRule,
+  readPersonalConfig,
   withPersonalRules,
   writePersonalConfig,
+  writePersonalRuleFile,
 } from "../../../../src/engine/index.js";
 import { removeFolder } from "../../../support/platform/remove-folder.js";
 import { codeRule, testBundle } from "../../../support/rule-configuration-builders.js";
@@ -173,5 +178,107 @@ describe("personal pack loader ($RERAIL_HOME/rules/ + config.json)", () => {
     const composed2 = withPersonalRules(installed, home);
     expect(composed2).toBe(composed1);
     expect(composed1.digest).not.toBe(installed.digest);
+  });
+
+  it("invalidates cached personal catalog and changes digest when editing a rule inside a personal pack", async () => {
+    const home = await tempHome();
+    const installed = testBundle();
+    const packDir = join(home, "custom-packs", "live-pack");
+    mkdirSync(join(packDir, "rules"), { recursive: true });
+    writeFileSync(join(packDir, "package.json"), JSON.stringify({
+      name: "@personal/rerail-pack-live-pack",
+      version: "0.1.0",
+      license: "Apache-2.0",
+      files: ["pack.json", "rules"],
+      peerDependencies: { "@neralabs/rerail": ">=0.1.0-0" },
+    }), "utf8");
+    writeFileSync(join(packDir, "pack.json"), JSON.stringify({
+      format: "rerail.rule-pack/v1",
+      id: "live-pack",
+      name: "Live Pack",
+      category: "repository",
+      covers: "Live personal pack",
+      reason: "Personal pack",
+      honourSuppressionComments: true,
+      match: { any: [{ files: ["**/*.ts"], label: "TypeScript" }] },
+      rules: [{ id: "live-rule", title: "Live rule", group: "General", mode: "steer", on: true, document: "rules/live-rule.json" }],
+    }), "utf8");
+    const ruleFile = join(packDir, "rules", "live-rule.json");
+    writeFileSync(ruleFile, JSON.stringify({
+      ...codeRule("live-rule", { mode: "steer", message: "Original message" }),
+      title: "Live rule",
+    }), "utf8");
+    writePersonalConfig(home, {
+      defaultLocation: "team",
+      rules: {},
+      packs: [{ path: "custom-packs/live-pack", repositories: ["*"] }],
+    });
+
+    const before = withPersonalRules(installed, home);
+    expect(before.personal?.packs[0]?.documents.get("live-rule")).toMatchObject({ rule: { clauses: [expect.objectContaining({ violation: expect.objectContaining({ message: "Original message" }) })] } });
+
+    // Edit the pack rule file (advance mtime so stamp changes even within the same tick).
+    writeFileSync(ruleFile, JSON.stringify({
+      ...codeRule("live-rule", { mode: "log", message: "Updated message" }),
+      title: "Live rule",
+    }), "utf8");
+    const future = new Date(Date.now() + 2000);
+    utimesSync(ruleFile, future, future);
+
+    const after = withPersonalRules(installed, home);
+    expect(after.digest).not.toBe(before.digest);
+    expect(after.personal?.packs[0]?.documents.get("live-rule")).toMatchObject({
+      rule: { mode: "log", clauses: [expect.objectContaining({ violation: expect.objectContaining({ message: "Updated message" }) })] },
+    });
+  });
+
+  it("keeps wildcard (*) repositories when attaching a folder to a hand-dropped personal rule", async () => {
+    const home = await tempHome();
+    const rulesDir = personalRulesDirectory(home);
+    mkdirSync(rulesDir, { recursive: true });
+    writeFileSync(join(rulesDir, "global.json"), JSON.stringify({
+      ...codeRule("personal:global", { mode: "steer" }),
+      title: "Global rule",
+    }), "utf8");
+
+    attachPersonalRuleInConfig(home, "personal:global", "remote:github.com/acme/web", "packages/app");
+    const read = readPersonalConfig(home);
+    expect(read.ok).toBe(true);
+    if (read.ok) {
+      expect(read.config.rules["personal:global"]).toMatchObject({
+        repositories: ["*"],
+        repositoryFolders: { "remote:github.com/acme/web": ["packages/app"] },
+      });
+    }
+  });
+
+  it("refuses to overwrite another personal .rerail rule's conflicting helper file", async () => {
+    const home = await tempHome();
+    const helperDir = createdRulesDirectory(join(home, "rerail.sqlite"));
+    const lib1 = '.decl named_call(c: node, name: symbol)\nnamed_call(c, name) :- kind(c, "call"), field(c, "function", f), text(f, name).\n';
+    const lib2 = '.decl named_call(c: node, name: symbol)\nnamed_call(c, name) :- kind(c, "call"), field(c, "function", f), text(f, name), name != "ok".\n';
+    const makeRule = (id: string, lib: string) => {
+      const read = readCreatedRerailRule(helperDir, {
+        id,
+        source: [
+          `.policy "${id}" revision 1`,
+          `.description "Rule ${id}"`,
+          ".language python",
+          ".mode steer",
+          '#include "lib/shared.rerail"',
+          '.violation P(at: node) code "P1" "No print."',
+          'P(c) :- named_call(c, "print").',
+          "",
+        ].join("\n"),
+        files: { "lib/shared.rerail": lib },
+      });
+      if (!read.ok) throw new Error(read.reason);
+      return { kind: "rerail" as const, rule: read.rule };
+    };
+
+    writePersonalRuleFile(home, makeRule("personal:first-rr", lib1), { repositories: ["*"] });
+    expect(() => writePersonalRuleFile(home, makeRule("personal:second-rr", lib2), { repositories: ["*"] }))
+      .toThrow(/lib\/shared\.rerail.*different content/i);
+    expect(readFileSync(join(personalRulesDirectory(home), "lib", "shared.rerail"), "utf8")).toBe(lib1);
   });
 });

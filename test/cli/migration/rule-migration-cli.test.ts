@@ -1,5 +1,5 @@
 import { existsSync, realpathSync, writeFileSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { eq } from "drizzle-orm";
@@ -86,10 +86,12 @@ function makeRerailSource(id: string, mode: "steer" | "log" = "steer"): string {
 function createMemoryIo(options: { interactive: boolean; answers?: readonly (string | undefined)[] }): {
   readonly io: RuleMigrationIo;
   readonly lines: string[];
+  readonly warnings: string[];
   readonly prompts: string[];
   readonly askedCount: () => number;
 } {
   const lines: string[] = [];
+  const warnings: string[] = [];
   const prompts: string[] = [];
   const queue = [...(options.answers ?? [])];
   let asked = 0;
@@ -100,6 +102,7 @@ function createMemoryIo(options: { interactive: boolean; answers?: readonly (str
       lines.push(text);
     },
     warn: text => {
+      warnings.push(text);
       lines.push(text);
     },
     ...(options.interactive
@@ -113,7 +116,7 @@ function createMemoryIo(options: { interactive: boolean; answers?: readonly (str
       : {}),
   };
 
-  return { io, lines, prompts, askedCount: () => asked };
+  return { io, lines, warnings, prompts, askedCount: () => asked };
 }
 
 function humanEnv(home: string): NodeJS.ProcessEnv {
@@ -957,11 +960,23 @@ describe("rerail rules migrate CLI", () => {
     expect(second.lines.join("\n")).toContain("Personal rules are already up to date.");
     expect(second.lines.join("\n")).toContain(".rerail/rules/");
 
-    // With --repo, reports both personal rules and repo .rerail/rules/ up to date.
+    // With --repo, reports both personal rules and repo .rerail/rules/ validated cleanly.
     const withRepo = createMemoryIo({ interactive: false });
     expect(await runRulesMigrateCommand(["--repo", repo], usage, withRepo.io, env)).toBe(0);
     expect(withRepo.lines.join("\n")).toContain("Personal rules are already up to date.");
-    expect(withRepo.lines.join("\n")).toContain("This repository's .rerail/rules/ are already up to date.");
+    expect(withRepo.lines.join("\n")).toContain("This repository's .rerail/rules/ loaded cleanly");
+
+    // Non-git folder with --repo is rejected (F7).
+    await expect(runRulesMigrateCommand(["--repo", outsideDir], usage, createMemoryIo({ interactive: false }).io, env))
+      .rejects.toThrow(/Not a Git repository/i);
+
+    // Invalid file in .rerail/rules/ fails validation and exits 1 (F7).
+    await mkdir(join(repo, WORKTREE_RULES_FOLDER), { recursive: true });
+    await writeFile(join(repo, WORKTREE_RULES_FOLDER, "broken.json"), "{ invalid json");
+    const invalidRepoIo = createMemoryIo({ interactive: false });
+    expect(await runRulesMigrateCommand(["--repo", repo], usage, invalidRepoIo.io, env)).toBe(1);
+    expect(invalidRepoIo.warnings.join("\n")).toContain("broken.json");
+    await rm(join(repo, WORKTREE_RULES_FOLDER, "broken.json"));
 
     // Explicit `rerail rules move` promotes the migrated personal rule into .rerail/rules/ and `--remove-local`
     // removes the personal file while keeping archived SQLite rows intact.
@@ -981,5 +996,23 @@ describe("rerail rules migrate CLI", () => {
     } finally {
       checkDb.$client.close();
     }
+  });
+
+  it("prints migration failure to stderr and exits 1 when personal migration fails (B3)", async () => {
+    const home = await makeTempDir("rerail-rules-migrate-fail-home-");
+    const outsideDir = await makeTempDir("rerail-rules-migrate-fail-outside-");
+    const db = openHomeDb(home);
+    try {
+      storeJsonLibraryRule(db, home, "local:cannot-migrate");
+    } finally {
+      db.$client.close();
+    }
+    await writeFile(personalConfigPath(home), "{ broken json");
+
+    vi.spyOn(process, "cwd").mockReturnValue(outsideDir);
+    const io = createMemoryIo({ interactive: false });
+    expect(await runRulesMigrateCommand([], usage, io.io, humanEnv(home))).toBe(1);
+    expect(io.warnings.join("\n")).toContain("Personal rules migration failed:");
+    expect(io.lines.join("\n")).not.toContain("already up to date");
   });
 });

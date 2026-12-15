@@ -420,4 +420,30 @@ describe("migrating and cleaning library rules through the API", () => {
       waitingForMerge: { defaultBranch: "refs/remotes/origin/main", reason: "Differs from local copy.", diverged: true },
     });
   });
+
+  it("refuses PUT /api/repository/attachments when personal config.json is invalid before writing SQLite settings (F6)", async () => {
+    const api = createRerailApi(stores, operations, { version: "0.0.0-test" });
+    const createRes = await api.request(`/api/library-rules/${encodeURIComponent("local:atomic-attach")}`, {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        kind: "code",
+        rule: { ...MOCK_CODE_RULES[0]!, id: "local:atomic-attach", title: "Atomic attach" },
+      }),
+    });
+    expect(createRes.status).toBe(200);
+    writeFileSync(join(root, "config.json"), "{ invalid json", "utf8");
+    const res = await api.request("/api/repository/attachments", {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        checkout,
+        add: [{ sourceKind: "library_rule", sourceId: "local:atomic-attach", folder: "" }],
+        settings: [{ targetKind: "rule", targetId: "local:atomic-attach", folder: "", mode: "log" }],
+      }),
+    });
+    expect(res.status).toBe(409);
+    const settingsAfter = stores.database().$client.prepare("SELECT * FROM rule_settings WHERE target_id = ?").all("local:atomic-attach");
+    expect(settingsAfter).toEqual([]);
+  });
 });

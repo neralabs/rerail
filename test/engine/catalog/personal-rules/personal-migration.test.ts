@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -6,7 +6,9 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   addAttachment,
   clearPersonalCatalogCache,
+  createdRulesDirectory,
   exportRulesDump,
+  formatPersonalMigrationFailure,
   formatPersonalMigrationSummary,
   importRulesDump,
   libraryRules,
@@ -14,17 +16,23 @@ import {
   migratePersonalRulesIfNeeded,
   openRerailDatabase,
   PERSONAL_BACKUPS_FOLDER,
+  personalConfigPath,
   personalMigrationStatePath,
   personalRulesDirectory,
+  readCreatedRerailRule,
   readPersonalConfig,
   readPersonalMigrationState,
   recordCheckout,
   removePersonalRuleFile,
   ruleAttachments,
+  ruleSettings,
   setRuleSetting,
   setUpRepository,
+  storeLibraryRule,
   upsertLibraryRule,
+  withHomeLock,
   withPersonalRules,
+  writePersonalRuleFile,
   type RerailDatabase,
 } from "../../../../src/engine/index.js";
 import { removeFolder } from "../../../support/platform/remove-folder.js";
@@ -107,7 +115,15 @@ describe("personal rules migration (SQLite library_rules → $RERAIL_HOME/rules/
       expect(outcome.backupPath).toBeDefined();
       expect(existsSync(join(outcome.backupPath, "rerail.sqlite"))).toBe(true);
     }
-    expect(formatPersonalMigrationSummary(outcome)).toContain("Migrated 3 personal rules");
+    const summary = formatPersonalMigrationSummary(outcome);
+    expect(summary).toContain("Migrated 3 personal rules");
+    expect(summary).toContain("local:broken");
+    if (outcome.status === "migrated") expect(summary).toContain(outcome.backupPath);
+
+    // Preserving SQLite updatedAt as file mtime prevents migrated rules from looking newly edited.
+    const dbUpdatedAt = (db.$client.prepare("SELECT updated_at AS updatedAt FROM library_rules WHERE rule_id = ?").get("local:unattached") as { updatedAt: number }).updatedAt;
+    const migratedStat = statSync(join(personalRulesDirectory(home), "unattached.json"));
+    expect(Math.abs(migratedStat.mtimeMs - dbUpdatedAt)).toBeLessThan(2000);
 
     // Legacy SQLite rows stay archived in place for rollback.
     expect((db.$client.prepare("SELECT COUNT(*) AS count FROM library_rules").get() as { count: number }).count).toBe(4);
@@ -186,5 +202,185 @@ describe("personal rules migration (SQLite library_rules → $RERAIL_HOME/rules/
     }
     const files = readdirSync(personalRulesDirectory(home2));
     expect(files.some(name => name.endsWith(".json") && readFileSync(join(personalRulesDirectory(home2), name), "utf8").includes("personal:global"))).toBe(true);
+  });
+
+  it.each([
+    "partial-write-failure-keeps-scope-and-retries",
+    "helper-conflict-leaves-incomplete-until-resolved",
+    "busy-lock-returns-failed",
+    "invalid-config-blocks-before-backup",
+    "repeated-failure-reuses-existing-backup",
+  ] as const)("handles migration failure path: %s", async scenario => {
+    const home = await tempDir(`rerail-mig-fail-${scenario}-`);
+    const repoA = await tempDir("rerail-mig-fail-a-");
+    const repoOther = await tempDir("rerail-mig-fail-other-");
+    const dbPath = join(home, "rerail.sqlite");
+    const db = openRerailDatabase(dbPath);
+    dbs.push(db);
+
+    const bundle = testBundle();
+    const checkoutA = recordCheckout(db, repoA, "person");
+    const checkoutOther = recordCheckout(db, repoOther, "person");
+    setUpRepository(db, checkoutA.repositoryKey, { packs: [], rules: [] });
+    setUpRepository(db, checkoutOther.repositoryKey, { packs: [], rules: [] });
+
+    if (scenario === "partial-write-failure-keeps-scope-and-retries") {
+      upsertLibraryRule(db, bundle, { ...codeRule("local:first", { mode: "steer" }), title: "First" }, "code");
+      upsertLibraryRule(db, bundle, { ...codeRule("local:second", { mode: "steer" }), title: "Second" }, "code");
+      addAttachment(db, { repositoryKey: checkoutA.repositoryKey, folder: "", sourceKind: "library_rule", sourceId: "local:first" });
+      addAttachment(db, { repositoryKey: checkoutA.repositoryKey, folder: "", sourceKind: "library_rule", sourceId: "local:second" });
+
+      let writes = 0;
+      const failed = await migratePersonalRulesIfNeeded(home, {
+        writeRuleFile: (h, doc, opts) => {
+          writes += 1;
+          if (writes === 2) throw new Error("simulated disk error on second file");
+          return writePersonalRuleFile(h, doc, opts);
+        },
+      });
+      expect(failed.status).toBe("failed");
+      expect(existsSync(personalMigrationStatePath(home))).toBe(false);
+      // Because config.json was committed BEFORE rule files, local:first MUST stay scoped to repoA and never widen to "*".
+      const otherView = listRepositoryRules(db, withPersonalRules(bundle, home), checkoutOther.repositoryKey);
+      expect(otherView.rules.some(rule => rule.document.rule.id === "local:first")).toBe(false);
+      const aView = listRepositoryRules(db, withPersonalRules(bundle, home), checkoutA.repositoryKey);
+      expect(aView.rules.some(rule => rule.document.rule.id === "local:first")).toBe(true);
+
+      const retried = await migratePersonalRulesIfNeeded(home);
+      expect(retried.status).toBe("migrated");
+      expect(existsSync(personalMigrationStatePath(home))).toBe(true);
+      expect(existsSync(join(personalRulesDirectory(home), "second.json"))).toBe(true);
+      return;
+    }
+
+    if (scenario === "helper-conflict-leaves-incomplete-until-resolved") {
+      const lib = '.decl named_call(c: node, name: symbol)\nnamed_call(c, name) :- kind(c, "call"), field(c, "function", f), text(f, name).\n';
+      const source = [
+        '.policy "local:with-helper" revision 1',
+        '.description "No print via helper"',
+        ".language python",
+        ".mode steer",
+        '#include "lib/shared.rerail"',
+        '.violation P(at: node) code "P1" "No print."',
+        'P(c) :- named_call(c, "print").',
+        "",
+      ].join("\n");
+      const read = readCreatedRerailRule(createdRulesDirectory(db.$client.name), {
+        id: "local:with-helper",
+        source,
+        files: { "lib/shared.rerail": lib },
+      });
+      if (!read.ok) throw new Error(read.reason);
+      storeLibraryRule(db, bundle, { kind: "rerail", rule: read.rule });
+      addAttachment(db, { repositoryKey: checkoutA.repositoryKey, folder: "", sourceKind: "library_rule", sourceId: "local:with-helper" });
+
+      mkdirSync(join(personalRulesDirectory(home), "lib"), { recursive: true });
+      writeFileSync(join(personalRulesDirectory(home), "lib", "shared.rerail"), "// different helper content\n", "utf8");
+
+      const blocked = await migratePersonalRulesIfNeeded(home);
+      expect(blocked.status).toBe("failed");
+      expect(existsSync(personalMigrationStatePath(home))).toBe(false);
+      if (blocked.status === "failed") {
+        expect(blocked.skipped).toEqual([expect.objectContaining({ ruleId: "local:with-helper" })]);
+        const msg = formatPersonalMigrationFailure(blocked);
+        expect(msg).toContain("local:with-helper:");
+        expect(msg).toContain(blocked.backupPath ?? "");
+      }
+
+      // Resolving the helper file allows retry to complete.
+      writeFileSync(join(personalRulesDirectory(home), "lib", "shared.rerail"), lib, "utf8");
+      const retried = await migratePersonalRulesIfNeeded(home);
+      expect(retried.status).toBe("migrated");
+      expect(existsSync(personalMigrationStatePath(home))).toBe(true);
+      return;
+    }
+
+    if (scenario === "busy-lock-returns-failed") {
+      upsertLibraryRule(db, bundle, { ...codeRule("local:locked", { mode: "steer" }), title: "Locked" }, "code");
+      const outcome = await withHomeLock(
+        home,
+        {
+          name: "personal-rules-migration",
+          busy: () => new Error("lock busy"),
+          waitMs: 0,
+          withoutEngine: "folder",
+        },
+        async () => await migratePersonalRulesIfNeeded(home, { lockWaitMs: 30 }),
+      );
+      expect(outcome.status).toBe("failed");
+      expect(existsSync(personalMigrationStatePath(home))).toBe(false);
+      return;
+    }
+
+    if (scenario === "invalid-config-blocks-before-backup") {
+      upsertLibraryRule(db, bundle, { ...codeRule("local:bad-cfg", { mode: "steer" }), title: "Bad cfg" }, "code");
+      writeFileSync(personalConfigPath(home), "{ broken json", "utf8");
+      const outcome = await migratePersonalRulesIfNeeded(home);
+      expect(outcome.status).toBe("failed");
+      expect(existsSync(personalMigrationStatePath(home))).toBe(false);
+      // Preflight catches invalid config.json before taking a backup.
+      expect(existsSync(join(home, PERSONAL_BACKUPS_FOLDER))).toBe(false);
+      return;
+    }
+
+    // repeated-failure-reuses-existing-backup
+    upsertLibraryRule(db, bundle, { ...codeRule("local:retry-backup", { mode: "steer" }), title: "Retry backup" }, "code");
+    const failWrite = (): never => {
+      throw new Error("disk full");
+    };
+    const first = await migratePersonalRulesIfNeeded(home, { writeRuleFile: failWrite });
+    const second = await migratePersonalRulesIfNeeded(home, { writeRuleFile: failWrite });
+    expect(first.status).toBe("failed");
+    expect(second.status).toBe("failed");
+    const backups = readdirSync(join(home, PERSONAL_BACKUPS_FOLDER));
+    expect(backups).toHaveLength(1);
+    if (first.status === "failed" && second.status === "failed") {
+      expect(second.backupPath).toBe(first.backupPath);
+    }
+  });
+
+  it("refuses export on invalid config or skipped personal files, preserves unmigrated SQLite rules alongside hand-dropped files, and validates config before import DB writes", async () => {
+    const home = await tempDir("rerail-export-guards-");
+    const repo = await tempDir("rerail-export-guards-repo-");
+    const db = openRerailDatabase(join(home, "rerail.sqlite"));
+    dbs.push(db);
+    const bundle = testBundle();
+    const checkout = recordCheckout(db, repo, "person");
+    setUpRepository(db, checkout.repositoryKey, { packs: [], rules: [] });
+
+    // Before migration, adding a personal file must NOT drop unmigrated SQLite library rules from export.
+    upsertLibraryRule(db, bundle, { ...codeRule("sqlite:kept", { mode: "steer" }), title: "SQLite kept" }, "code");
+    mkdirSync(personalRulesDirectory(home), { recursive: true });
+    writeFileSync(join(personalRulesDirectory(home), "dropped.json"), JSON.stringify({
+      ...codeRule("personal:dropped", { mode: "log" }),
+      title: "Dropped personal",
+    }), "utf8");
+    const preMigrationDump = exportRulesDump(db);
+    expect(preMigrationDump.library.map(entry => (entry.rule as { id: string }).id).sort()).toEqual(["personal:dropped", "sqlite:kept"]);
+
+    // Skipped personal file refuses export.
+    writeFileSync(join(personalRulesDirectory(home), "broken.json"), "{ invalid json", "utf8");
+    clearPersonalCatalogCache(home);
+    expect(() => exportRulesDump(db)).toThrow(/skipped personal rule/i);
+
+    // Invalid config.json refuses export.
+    writeFileSync(personalConfigPath(home), "{ broken", "utf8");
+    clearPersonalCatalogCache(home);
+    expect(() => exportRulesDump(db)).toThrow(/invalid personal config/i);
+
+    // Invalid config.json also refuses importRulesDump BEFORE mutating SQLite repositories/settings.
+    const targetHome = await tempDir("rerail-import-invalid-cfg-");
+    const targetDb = openRerailDatabase(join(targetHome, "rerail.sqlite"));
+    dbs.push(targetDb);
+    writeFileSync(personalConfigPath(targetHome), "{ broken", "utf8");
+    const dumpWithSetting = {
+      ...preMigrationDump,
+      repositories: [{
+        ...preMigrationDump.repositories[0]!,
+        settings: [{ folder: "", targetKind: "rule" as const, targetId: "sqlite:kept", on: false, mode: null }],
+      }],
+    };
+    expect(() => importRulesDump(targetDb, bundle, dumpWithSetting)).toThrow(/valid JSON/i);
+    expect(targetDb.select().from(ruleSettings).all()).toEqual([]);
   });
 });

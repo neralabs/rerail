@@ -36,7 +36,11 @@ import {
   REMOTE_TOKENS_FOLDER,
   STATUS_LINES_FOLDER,
 } from "../engine/storage/rerail-home.js";
-import { formatPersonalMigrationSummary, migratePersonalRulesIfNeeded } from "../engine/catalog/personal-rules/personal-migration.js";
+import {
+  formatPersonalMigrationFailure,
+  formatPersonalMigrationSummary,
+  migratePersonalRulesIfNeeded,
+} from "../engine/catalog/personal-rules/personal-migration.js";
 import { MAIN_INSTANCE_HOLDER_FILE } from "../engine/native/main-instance.js";
 import { LOCKS_DIR } from "../engine/native/file-lock.js";
 import { UNTAKEN_EVENTS_DIR } from "../engine/storage/hook-records/untaken-events.js";
@@ -951,8 +955,12 @@ async function refreshActiveVersion(context: SetupContext): Promise<void> {
   printLine(await replaceOtherPackageDaemon(context).catch(daemonCheckFailed));
   // One-time migration of legacy SQLite personal rules into `$RERAIL_HOME/rules/` + `config.json`.
   // Never touches repositories and never fails the refresh or blocks `rerail packs update`.
-  const migrationOutcome = await migratePersonalRulesIfNeeded(context.home).catch(() => undefined);
-  if (migrationOutcome !== undefined) printLine(formatPersonalMigrationSummary(migrationOutcome));
+  const migrationOutcome = await migratePersonalRulesIfNeeded(context.home);
+  if (migrationOutcome.status === "failed") {
+    process.stderr.write(`${formatPersonalMigrationFailure(migrationOutcome)}\n`);
+  } else {
+    printLine(formatPersonalMigrationSummary(migrationOutcome));
+  }
   // After an update to a version that scrubs what it stores: once, the hint to scrub what earlier versions stored. It
   // asks the person to run a command, so it comes last, where the update's other lines cannot bury it.
   const scrubHint = scrubHintOnce(context.home);

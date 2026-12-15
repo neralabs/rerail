@@ -8,7 +8,7 @@
  * zero file reads or parses.
  */
 import { createHash } from "node:crypto";
-import { lstatSync, mkdirSync, unlinkSync, type Stats } from "node:fs";
+import { lstatSync, mkdirSync, readFileSync, unlinkSync, utimesSync, type Stats } from "node:fs";
 import { lstat } from "node:fs/promises";
 import { dirname, join, relative, resolve } from "node:path";
 import { eq } from "drizzle-orm";
@@ -73,6 +73,7 @@ import {
   personalConfigStampSync,
   readPersonalConfig,
   updatePersonalConfig,
+  withPersonalConfigLockSync,
   type PersonalConfig,
   type PersonalPackConfig,
   type PersonalRuleConfig,
@@ -331,7 +332,13 @@ function personalCatalogDigest(
     ...packs.map(pack => [
       "pack",
       pack.pack.id,
-      pack.pack.rules.map(rule => rule.id).join(","),
+      pack.pack.rules
+        .map(rule => {
+          const doc = pack.documents.get(rule.id);
+          const hash = doc === undefined ? "missing" : doc.kind === "rerail" ? libraryRuleDigest(doc) : ruleDocumentDigest(doc);
+          return `${rule.id}:${hash}`;
+        })
+        .join(","),
       pack.repositories.join(","),
       pack.folders.join(","),
       stableJsonText(pack.config ?? null) ?? "null",
@@ -545,7 +552,8 @@ export function loadPersonalCatalog(
           const filePath = join(directory, fileName);
           const statInfo = lstatOrMissing(filePath);
           const mtimeMs = Math.round(statInfo?.mtimeMs ?? Date.now());
-          const birthtimeMs = Math.round(statInfo?.birthtimeMs ?? mtimeMs);
+          const rawBirthMs = Math.round(statInfo?.birthtimeMs ?? mtimeMs);
+          const birthtimeMs = rawBirthMs > 0 ? Math.min(rawBirthMs, mtimeMs) : mtimeMs;
           const entryConfig = config.rules[ruleId];
           const document = loaded.document;
           const revision = document.kind === "conversation" ? (entryConfig?.revision ?? 1) : document.rule.revision;
@@ -701,8 +709,28 @@ export interface WritePersonalRuleOptions {
   readonly copiedFromRuleId?: string | null;
   readonly changedByAgent?: boolean;
   readonly revision?: number;
-  /** When `true`, do not touch `config.json` (used by batch migration that writes `config.json` once). */
+  /** Optional modification timestamp (ms since epoch) to preserve on the written rule file (used by migration/import). */
+  readonly mtimeMs?: number;
+  /** When `true`, do not touch `config.json` (used by batch migration that writes `config.json` before rule files). */
   readonly skipConfigUpdate?: boolean;
+}
+
+/** Detects whether writing `files` into `rulesDir` would overwrite a helper file with different bytes or follow a symlink. */
+export function helperConflict(rulesDir: string, files: Readonly<Record<string, string>>): string | undefined {
+  for (const [relPath, content] of Object.entries(files)) {
+    const target = join(rulesDir, ...relPath.split("/"));
+    const rel = relative(rulesDir, target);
+    if (rel === "" || rel.startsWith("..") || rel.startsWith("/") || rel.includes("\\..")) {
+      return `helper file ${relPath} escapes ${rulesDir}`;
+    }
+    const info = lstatOrMissing(target);
+    if (info === undefined) continue;
+    if (info.isSymbolicLink()) return `helper path ${relPath} is a symbolic link`;
+    if (!info.isFile()) return `helper path ${relPath} is not a regular file`;
+    const existing = readFileSync(target, "utf8");
+    if (existing !== content) return `helper file ${relPath} already exists with different content`;
+  }
+  return undefined;
 }
 
 export interface WrittenPersonalRule {
@@ -722,75 +750,102 @@ export function writePersonalRuleFile(
   options: WritePersonalRuleOptions = {},
 ): WrittenPersonalRule {
   const resolvedHome = resolve(home);
-  const directory = ensurePersonalRulesDir(resolvedHome);
-  const ruleId = document.rule.id;
-  const existingName = findPersonalRuleFileName(resolvedHome, ruleId);
-  const ext: ".json" | ".rerail" = document.kind === "rerail" ? RERAIL_DOCUMENT_EXTENSION : ".json";
-  const fileName = choosePersonalFileName(directory, ruleId, ext, existingName);
-  const filePath = join(directory, fileName);
-  const existingStat = lstatOrMissing(filePath);
-  if (existingStat !== undefined && existingStat.isSymbolicLink()) {
-    throw new Error(`Refusing to follow symbolic link at ${filePath}`);
-  }
-
-  const helperPaths: string[] = [];
-  if (document.kind === "rerail") {
-    const stored: StoredRerailRule = storedRerailRuleOf(document.rule);
-    for (const [relPath, content] of Object.entries(stored.files)) {
-      const target = join(directory, ...relPath.split("/"));
-      const rel = relative(directory, target);
-      if (rel === "" || rel.startsWith("..") || rel.startsWith("/") || rel.includes("\\..")) {
-        throw new Error(`Helper file ${relPath} escapes ${directory}`);
-      }
-      const helperStat = lstatOrMissing(target);
-      if (helperStat !== undefined && helperStat.isSymbolicLink()) {
-        throw new Error(`Refusing to follow symbolic link at ${target}`);
-      }
-      const helperDir = dirname(target);
-      const madeDir = mkdirSync(helperDir, { recursive: true, mode: 0o700 }) !== undefined;
-      keepFolderPrivate(helperDir, { made: madeDir });
-      replaceFileSync(target, content, { mode: 0o600 });
-      keepPrivate(target);
-      helperPaths.push(target);
+  const runWrite = (): WrittenPersonalRule => {
+    const directory = ensurePersonalRulesDir(resolvedHome);
+    const ruleId = document.rule.id;
+    const existingName = findPersonalRuleFileName(resolvedHome, ruleId);
+    const ext: ".json" | ".rerail" = document.kind === "rerail" ? RERAIL_DOCUMENT_EXTENSION : ".json";
+    const fileName = choosePersonalFileName(directory, ruleId, ext, existingName);
+    const filePath = join(directory, fileName);
+    const existingStat = lstatOrMissing(filePath);
+    if (existingStat !== undefined && existingStat.isSymbolicLink()) {
+      throw new Error(`Refusing to follow symbolic link at ${filePath}`);
     }
-    replaceFileSync(filePath, stored.source, { mode: 0o600 });
-  } else {
-    replaceFileSync(filePath, `${JSON.stringify(document.rule, null, 2)}\n`, { mode: 0o600 });
-  }
-  keepPrivate(filePath);
-  if (document.kind === "rerail") {
+
+    const storedRerail: StoredRerailRule | undefined = document.kind === "rerail" ? storedRerailRuleOf(document.rule) : undefined;
+    if (storedRerail !== undefined) {
+      const conflict = helperConflict(directory, storedRerail.files);
+      if (conflict !== undefined) throw new Error(conflict);
+    }
+
+    // Commit `config.json` BEFORE writing any new rule file so a partial failure or concurrent reader
+    // never sees a repo-scoped or unattached rule file without its entry (which would default to "*").
+    let priorConfigEntry: PersonalRuleConfig | undefined;
+    let hadPriorConfigEntry = false;
+    let configCommitted = false;
+    if (!options.skipConfigUpdate) {
+      updatePersonalConfig(resolvedHome, current => {
+        hadPriorConfigEntry = Object.hasOwn(current.rules, ruleId);
+        priorConfigEntry = current.rules[ruleId];
+        const nextEntry = buildNextRuleConfig(priorConfigEntry, options, existingName !== undefined);
+        const nextRules = { ...current.rules };
+        if (isDefaultRuleConfig(nextEntry)) {
+          delete nextRules[ruleId];
+        } else {
+          nextRules[ruleId] = nextEntry;
+        }
+        return { ...current, rules: nextRules };
+      });
+      configCommitted = true;
+    }
+
+    const helperPaths: string[] = [];
     try {
-      describePersonalRerail([filePath]);
-    } catch {
-      // Best-effort reading persistence so a fresh daemon does not wait on a background read.
-    }
-  }
-
-  // If replacing a `.json` rule with a `.rerail` file (or vice versa), remove the superseded file with the old extension.
-  if (existingName !== undefined && existingName !== fileName) {
-    try {
-      unlinkSync(join(directory, existingName));
-    } catch {
-      // Best-effort cleanup of old extension file.
-    }
-  }
-
-  if (!options.skipConfigUpdate) {
-    updatePersonalConfig(resolvedHome, current => {
-      const prior = current.rules[ruleId];
-      const nextEntry = buildNextRuleConfig(prior, options);
-      const nextRules = { ...current.rules };
-      if (isDefaultRuleConfig(nextEntry)) {
-        delete nextRules[ruleId];
+      if (storedRerail !== undefined) {
+        for (const [relPath, content] of Object.entries(storedRerail.files)) {
+          const target = join(directory, ...relPath.split("/"));
+          const helperDir = dirname(target);
+          const madeDir = mkdirSync(helperDir, { recursive: true, mode: 0o700 }) !== undefined;
+          keepFolderPrivate(helperDir, { made: madeDir });
+          replaceFileSync(target, content, { mode: 0o600 });
+          keepPrivate(target);
+          helperPaths.push(target);
+        }
+        replaceFileSync(filePath, storedRerail.source, { mode: 0o600 });
       } else {
-        nextRules[ruleId] = nextEntry;
+        replaceFileSync(filePath, `${JSON.stringify(document.rule, null, 2)}\n`, { mode: 0o600 });
       }
-      return { ...current, rules: nextRules };
-    });
-  }
+      keepPrivate(filePath);
+      if (options.mtimeMs !== undefined && Number.isFinite(options.mtimeMs) && options.mtimeMs > 0) {
+        const at = new Date(options.mtimeMs);
+        utimesSync(filePath, at, at);
+      }
+      if (document.kind === "rerail") {
+        try {
+          describePersonalRerail([filePath]);
+        } catch {
+          // Best-effort reading persistence so a fresh daemon does not wait on a background read.
+        }
+      }
 
-  clearPersonalCatalogCache(resolvedHome);
-  return { ruleId, fileName, filePath, helperPaths };
+      // If replacing a `.json` rule with a `.rerail` file (or vice versa), remove the superseded file with the old extension.
+      if (existingName !== undefined && existingName !== fileName) {
+        try {
+          unlinkSync(join(directory, existingName));
+        } catch {
+          // Best-effort cleanup of old extension file.
+        }
+      }
+    } catch (error) {
+      if (configCommitted && existingName === undefined) {
+        try {
+          updatePersonalConfig(resolvedHome, current => {
+            const restored = { ...current.rules };
+            if (hadPriorConfigEntry && priorConfigEntry !== undefined) restored[ruleId] = priorConfigEntry;
+            else delete restored[ruleId];
+            return { ...current, rules: restored };
+          });
+        } catch {
+          // Best-effort rollback of newly added config entry.
+        }
+      }
+      throw error;
+    }
+
+    clearPersonalCatalogCache(resolvedHome);
+    return { ruleId, fileName, filePath, helperPaths };
+  };
+  return options.skipConfigUpdate ? runWrite() : withPersonalConfigLockSync(resolvedHome, runWrite);
 }
 
 function isDefaultRuleConfig(entry: PersonalRuleConfig): boolean {
@@ -801,7 +856,11 @@ function isDefaultRuleConfig(entry: PersonalRuleConfig): boolean {
   return isAllRepos && isWholeRepo && noRepoFolders && entry.copiedFromRuleId === undefined && entry.changedByAgent !== true && (entry.revision === undefined || entry.revision === 1);
 }
 
-function buildNextRuleConfig(prior: PersonalRuleConfig | undefined, options: WritePersonalRuleOptions): PersonalRuleConfig {
+function buildNextRuleConfig(
+  prior: PersonalRuleConfig | undefined,
+  options: WritePersonalRuleOptions,
+  existingFile = false,
+): PersonalRuleConfig {
   let repositories: readonly string[] | undefined = options.repositories ?? prior?.repositories;
   let folders: readonly string[] | undefined = options.folders ?? prior?.folders;
   let repositoryFolders: Record<string, readonly string[]> | undefined = options.repositoryFolders !== undefined
@@ -812,10 +871,22 @@ function buildNextRuleConfig(prior: PersonalRuleConfig | undefined, options: Wri
 
   if (options.attachRepository !== undefined) {
     const { repositoryKey, folder } = options.attachRepository;
+    // An existing hand-dropped rule file without a config.json entry defaults to all repositories ("*").
+    if (repositories === undefined && existingFile) {
+      repositories = ["*"];
+    }
     if (repositories === undefined) {
       repositories = [repositoryKey];
       if (folder !== "") folders = [folder];
-    } else if (!repositories.includes("*")) {
+    } else if (repositories.includes("*")) {
+      // Keep "*" targeting intact; record a per-repo folder override when attaching a specific folder.
+      if (folder !== "") {
+        repositoryFolders = repositoryFolders ?? {};
+        const existingFolders = repositoryFolders[repositoryKey] ?? [];
+        const nextFolders = existingFolders.includes(folder) ? [...existingFolders] : [...existingFolders, folder].sort(compareDeterministicStrings);
+        repositoryFolders[repositoryKey] = nextFolders;
+      }
+    } else {
       const nextRepos = repositories.includes(repositoryKey) ? [...repositories] : [...repositories, repositoryKey];
       repositories = nextRepos;
       const existingFolders = repositoryFolders?.[repositoryKey] ?? (prior?.repositories?.includes(repositoryKey) ? (folders ?? [""]) : []);
@@ -865,7 +936,8 @@ export function attachPersonalRuleInConfig(
 ): void {
   const resolvedHome = resolve(home);
   updatePersonalConfig(resolvedHome, current => {
-    const nextEntry = buildNextRuleConfig(current.rules[ruleId], { attachRepository: { repositoryKey, folder } });
+    const existingFile = findPersonalRuleFileName(resolvedHome, ruleId) !== undefined;
+    const nextEntry = buildNextRuleConfig(current.rules[ruleId], { attachRepository: { repositoryKey, folder } }, existingFile);
     const nextRules = { ...current.rules };
     if (isDefaultRuleConfig(nextEntry)) delete nextRules[ruleId];
     else nextRules[ruleId] = nextEntry;

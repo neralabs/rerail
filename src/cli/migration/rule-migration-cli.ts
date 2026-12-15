@@ -30,6 +30,7 @@ import { readLibraryRow, storedLibraryRows } from "../../engine/catalog/rule-lib
 import { stderrRowLog } from "../../engine/catalog/rule-quarantine.js";
 import { WORKTREE_PACK_ID, WORKTREE_RULES_FOLDER, worktreeRuleCatalog } from "../../engine/catalog/worktree-pack.js";
 import {
+  formatPersonalMigrationFailure,
   formatPersonalMigrationSummary,
   migratePersonalRulesIfNeeded,
 } from "../../engine/catalog/personal-rules/personal-migration.js";
@@ -808,6 +809,10 @@ export async function runRulesMigrateCommand(
   try {
     const home = defaultRerailHome(env);
     const outcome = await migratePersonalRulesIfNeeded(home);
+    if (outcome.status === "failed") {
+      (activeIo.warn ?? activeIo.say)(formatPersonalMigrationFailure(outcome));
+      return 1;
+    }
     const summary = formatPersonalMigrationSummary(outcome);
     if (summary !== undefined) activeIo.say(summary);
 
@@ -822,18 +827,33 @@ export async function runRulesMigrateCommand(
       if (!info.isDirectory()) throw new Error(`Checkout path is not a directory: ${targetDir}`);
     }
     const location = await repositoryIdentityLocationAsync(targetDir).catch(() => undefined);
-    const inRepo = repo !== undefined || location?.git === true;
-    if (!inRepo) {
+    if (repo !== undefined && location?.git !== true) {
+      throw new Error(`Not a Git repository: ${targetDir}`);
+    }
+    const inRepo = location?.git === true;
+    if (!inRepo || location === undefined) {
       if (summary === undefined) {
         activeIo.say(
-          `Personal rules are already up to date. Run \`rerail rules migrate\` inside a repository checkout to migrate its ${WORKTREE_RULES_FOLDER}/.`,
+          `Personal rules are already up to date. Run \`rerail rules migrate\` inside a repository checkout to validate its ${WORKTREE_RULES_FOLDER}/.`,
         );
       }
       return 0;
     }
 
+    const installed = loadRuleCatalog(home);
+    const checked = worktreeRuleCatalog(installed, location.workspaceRoot);
+    const repoIssues = checked.skipped.slice(installed.skipped.length);
+    if (repoIssues.length > 0) {
+      const warn = activeIo.warn ?? activeIo.say;
+      warn(`Repository ${WORKTREE_RULES_FOLDER}/ validation failed:`);
+      for (const issue of repoIssues) {
+        warn(`  - ${issue.path}: ${issue.reason}`);
+      }
+      return 1;
+    }
+
     if (summary === undefined) activeIo.say("Personal rules are already up to date.");
-    activeIo.say(`This repository's ${WORKTREE_RULES_FOLDER}/ are already up to date.`);
+    activeIo.say(`This repository's ${WORKTREE_RULES_FOLDER}/ loaded cleanly (no repository format migrations for this version).`);
     return 0;
   } finally {
     if (ownsIo) activeIo.close?.();

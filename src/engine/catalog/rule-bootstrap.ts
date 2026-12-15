@@ -1,3 +1,4 @@
+import { lstatSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { and, asc, eq } from "drizzle-orm";
 import { z } from "zod";
@@ -23,15 +24,22 @@ import { createdRulesDirectory, readCreatedRerailRule, storedRerailRuleOf, store
 import { mainCheckoutsOnDisk, recordedRepositoryRules, recordRepositoryRules, writeRuleIntoCheckout } from "./repository-rules/recorded-rules.js";
 import { parseJsonWithoutDuplicateKeys } from "../json-duplicate-keys.js";
 import { clearSetupReview } from "./setup-review.js";
+import { compareDeterministicStrings } from "../stable-json.js";
 import {
+  PersonalConfigError,
+  personalConfigPath,
+  readPersonalConfig,
   resolvePersonalTargetFolders,
   RULE_LOCATIONS,
   updatePersonalConfig,
+  withPersonalConfigLockSync,
   type PersonalRuleConfig,
 } from "./personal-rules/personal-config.js";
 import {
+  helperConflict,
   loadPersonalCatalog,
   personalHomeForDatabase,
+  personalRulesDirectory,
   writePersonalRuleFile,
 } from "./personal-rules/personal-pack.js";
 
@@ -188,32 +196,48 @@ export interface RulesDumpImportReport {
 export function exportRulesDump(db: RerailDatabase, now = new Date()): RulesDump {
   const home = personalHomeForDatabase(db.$client.name);
   const personal = home === undefined ? undefined : loadPersonalCatalog(home);
-  const useFilesystemPersonal = personal !== undefined && (personal.migrated || personal.rules.size > 0);
+  if (personal !== undefined) {
+    if (personal.configError !== null) {
+      throw new Error(`cannot export: invalid personal config (${personalConfigPath(home!)}): ${personal.configError}`);
+    }
+    if (personal.skipped.length > 0) {
+      throw new Error(
+        `cannot export ${personal.skipped.length} skipped personal rule file(s): ${personal.skipped.map(entry => `${entry.path} (${entry.reason})`).join(", ")}`,
+      );
+    }
+  }
+  const useFilesystemPersonal = personal !== undefined && personal.migrated;
   if (!useFilesystemPersonal) {
     const quarantined = quarantinedLibraryRules(db);
     if (quarantined.length > 0) throw new Error(`cannot export ${quarantined.length} quarantined library rule(s)`);
   }
-  const library = useFilesystemPersonal
-    ? [...personal.rules.values()].map(rule => ({
-      ...rule.document.kind === "rerail"
-        ? { kind: "code" as const, written: "rerail" as const, rule: storedRerailRuleOf(rule.document.rule) as unknown }
-        : { kind: rule.document.kind, rule: rule.document.rule as unknown },
-      revision: rule.revision,
-      copiedFromRuleId: rule.copiedFromRuleId,
-      createdAt: rule.createdAt,
-      updatedAt: rule.updatedAt,
-      ...(rule.changedByAgent ? { changedByAgent: true as const } : {}),
-    }))
-    : listLibraryRules(db).map(rule => ({
-      ...rule.document.kind === "rerail"
-        ? { kind: "code" as const, written: "rerail" as const, rule: storedRerailRuleOf(rule.document.rule) as unknown }
-        : { kind: rule.document.kind, rule: rule.document.rule as unknown },
-      revision: rule.revision,
-      copiedFromRuleId: rule.copiedFromRuleId,
-      createdAt: rule.createdAt,
-      updatedAt: rule.updatedAt,
-      ...(rule.changedByAgent ? { changedByAgent: true as const } : {}),
-    }));
+  const formatLibraryEntry = (rule: {
+    readonly document: RuleDocument;
+    readonly revision: number;
+    readonly copiedFromRuleId: string | null;
+    readonly createdAt: number;
+    readonly updatedAt: number;
+    readonly changedByAgent: boolean;
+  }) => ({
+    ...rule.document.kind === "rerail"
+      ? { kind: "code" as const, written: "rerail" as const, rule: storedRerailRuleOf(rule.document.rule) as unknown }
+      : { kind: rule.document.kind, rule: rule.document.rule as unknown },
+    revision: rule.revision,
+    copiedFromRuleId: rule.copiedFromRuleId,
+    createdAt: rule.createdAt,
+    updatedAt: rule.updatedAt,
+    ...(rule.changedByAgent ? { changedByAgent: true as const } : {}),
+  });
+  const libraryById = new Map<string, ReturnType<typeof formatLibraryEntry>>();
+  if (!useFilesystemPersonal) {
+    for (const rule of listLibraryRules(db)) libraryById.set(rule.document.rule.id, formatLibraryEntry(rule));
+  }
+  if (personal !== undefined) {
+    for (const rule of personal.rules.values()) libraryById.set(rule.ruleId, formatLibraryEntry(rule));
+  }
+  const library = [...libraryById.entries()]
+    .sort(([a], [b]) => compareDeterministicStrings(a, b))
+    .map(([, entry]) => entry);
   const attachments = db.select().from(ruleAttachments)
     .orderBy(asc(ruleAttachments.repositoryKey), asc(ruleAttachments.folder), asc(ruleAttachments.sourceKind), asc(ruleAttachments.sourceId)).all();
   const settings = readSettings(db, {
@@ -230,15 +254,23 @@ export function exportRulesDump(db: RerailDatabase, now = new Date()): RulesDump
     const baseAttachments = attachments
       .filter(attachment => attachment.repositoryKey === row.repositoryKey && (!useFilesystemPersonal || attachment.sourceKind !== "library_rule"))
       .map(({ folder, sourceKind, sourceId }) => ({ folder, sourceKind, sourceId }));
-    if (useFilesystemPersonal) {
+    if (personal !== undefined) {
+      const seen = new Set(baseAttachments.map(item => `${item.folder}\0${item.sourceKind}\0${item.sourceId}`));
       for (const entry of personal.rules.values()) {
         if (entry.repositories.includes("*")) continue;
         const folders = resolvePersonalTargetFolders(entry, row.repositoryKey, row.aliases);
         if (folders === undefined) continue;
         for (const folder of folders) {
+          const key = `${folder}\0library_rule\0${entry.ruleId}`;
+          if (seen.has(key)) continue;
+          seen.add(key);
           baseAttachments.push({ folder, sourceKind: "library_rule", sourceId: entry.ruleId });
         }
       }
+      baseAttachments.sort((a, b) =>
+        compareDeterministicStrings(a.folder, b.folder)
+        || compareDeterministicStrings(a.sourceKind, b.sourceKind)
+        || compareDeterministicStrings(a.sourceId, b.sourceId));
     }
     return {
       repositoryKey: row.repositoryKey,
@@ -361,123 +393,165 @@ export function importRulesDump(db: RerailDatabase, ruleCatalog: RuleCatalog, va
   const keptExisting: Array<RulesDumpImportReport["repositoryRules"]["keptExisting"][number]> = [];
   const refused: Array<RulesDumpImportReport["repositoryRules"]["refused"][number]> = [];
   const home = personalHomeForDatabase(db.$client.name);
-  const personalBefore = home === undefined ? undefined : loadPersonalCatalog(home);
   const useFilesystemPersonal = home !== undefined;
-  let importedKeys: string[] = [];
-
-  db.transaction(tx => {
-    if (!useFilesystemPersonal) {
-      for (const { document, entry } of documents) {
-        writeLibraryRule(tx, ruleCatalog, document, {
-          revision: entry.revision,
-          copiedFromRuleId: entry.copiedFromRuleId,
-          createdAt: entry.createdAt,
-          now: entry.updatedAt,
-          shadowBundled: true,
-          changedByAgent: entry.changedByAgent === true,
-        });
+  const runImport = (): RulesDumpImportReport => {
+    const personalBefore = home === undefined ? undefined : loadPersonalCatalog(home);
+    if (useFilesystemPersonal) {
+      const configRead = readPersonalConfig(home);
+      if (!configRead.ok) throw new PersonalConfigError(`${personalConfigPath(home)}: ${configRead.reason}`);
+      const rulesDir = personalRulesDirectory(home);
+      const rulesInfo = lstatSync(rulesDir, { throwIfNoEntry: false });
+      if (rulesInfo !== undefined && (rulesInfo.isSymbolicLink() || !rulesInfo.isDirectory())) {
+        throw new Error(`Personal rules path ${rulesDir} is ${rulesInfo.isSymbolicLink() ? "a symbolic link" : "not a directory"}`);
+      }
+      // Validate helper files for all library `.rerail` documents up front so a conflict aborts before touching the DB.
+      const batchHelpers = new Map<string, string>();
+      for (const { document } of documents) {
+        if (document.kind !== "rerail") continue;
+        const stored = storedRerailRuleOf(document.rule);
+        const diskConflict = helperConflict(rulesDir, stored.files);
+        if (diskConflict !== undefined) throw new Error(`${document.rule.id}: ${diskConflict}`);
+        for (const [relPath, text] of Object.entries(stored.files)) {
+          const prior = batchHelpers.get(relPath);
+          if (prior !== undefined && prior !== text) {
+            throw new Error(`${document.rule.id}: included helper file ${relPath} conflicts with another rule in this dump`);
+          }
+          batchHelpers.set(relPath, text);
+        }
       }
     }
-    const copiedFrom = new Map(documents.flatMap(({ document, entry }) => (entry.copiedFromRuleId === null ? [] : [[document.rule.id, entry.copiedFromRuleId] as const])));
-    const keys = importRepositories(tx, db, dump.repositories, copiedFrom, now, useFilesystemPersonal);
-    importedKeys = keys;
-    const importedIds = new Map<string, { readonly hash: string; readonly copied: boolean }>(
-      documents.map(({ document, entry }) => [document.rule.id, { hash: libraryRuleDigest(document), copied: entry.copiedFromRuleId !== null }] as const),
-    );
-    for (const { at, entry, document } of ownRules) {
-      const repositoryKey = keys[at]!;
-      const checkoutPath = mainCheckoutsOnDisk(tx, repositoryKey)[0];
-      if (checkoutPath !== undefined) {
-        toCheckouts.push({ repositoryKey, checkoutPath, entry });
-        continue;
+    let importedKeys: string[] = [];
+
+    db.transaction(tx => {
+      if (!useFilesystemPersonal) {
+        for (const { document, entry } of documents) {
+          writeLibraryRule(tx, ruleCatalog, document, {
+            revision: entry.revision,
+            copiedFromRuleId: entry.copiedFromRuleId,
+            createdAt: entry.createdAt,
+            now: entry.updatedAt,
+            shadowBundled: true,
+            changedByAgent: entry.changedByAgent === true,
+          });
+        }
       }
-      const id = document.rule.id;
-      if (ruleCatalog.documents.has(id)) {
-        refused.push({ repositoryKey, ruleId: id, reason: `a By Rerail rule has the id ${id}` });
-        continue;
-      }
-      const docHash = libraryRuleDigest(document);
-      if (useFilesystemPersonal) {
-        const existingPersonal = personalBefore?.rules.get(id);
-        const existingImport = importedIds.get(id);
-        const keptHash = existingImport?.hash ?? existingPersonal?.payloadHash;
-        const keptCopied = existingImport?.copied ?? (existingPersonal?.copiedFromRuleId !== null && existingPersonal?.copiedFromRuleId !== undefined);
-        if (keptHash !== undefined && (keptHash !== docHash || keptCopied)) {
+      const copiedFrom = new Map(documents.flatMap(({ document, entry }) => (entry.copiedFromRuleId === null ? [] : [[document.rule.id, entry.copiedFromRuleId] as const])));
+      const keys = importRepositories(tx, db, dump.repositories, copiedFrom, now, useFilesystemPersonal);
+      importedKeys = keys;
+      const importedIds = new Map<string, { readonly hash: string; readonly copied: boolean }>(
+        documents.map(({ document, entry }) => [document.rule.id, { hash: libraryRuleDigest(document), copied: entry.copiedFromRuleId !== null }] as const),
+      );
+      for (const { at, entry, document } of ownRules) {
+        const repositoryKey = keys[at]!;
+        const checkoutPath = mainCheckoutsOnDisk(tx, repositoryKey)[0];
+        if (checkoutPath !== undefined) {
+          toCheckouts.push({ repositoryKey, checkoutPath, entry });
+          continue;
+        }
+        const id = document.rule.id;
+        if (ruleCatalog.documents.has(id)) {
+          refused.push({ repositoryKey, ruleId: id, reason: `a By Rerail rule has the id ${id}` });
+          continue;
+        }
+        const docHash = libraryRuleDigest(document);
+        if (useFilesystemPersonal) {
+          const existingPersonal = personalBefore?.rules.get(id);
+          const existingSqlite = personalBefore?.migrated === true
+            ? undefined
+            : tx.select({ payloadHash: libraryRules.payloadHash, copiedFromRuleId: libraryRules.copiedFromRuleId }).from(libraryRules)
+              .where(eq(libraryRules.ruleId, id)).get();
+          const existingImport = importedIds.get(id);
+          const keptHash = existingImport?.hash ?? existingPersonal?.payloadHash ?? existingSqlite?.payloadHash;
+          const keptCopied = existingImport?.copied
+            ?? (existingPersonal !== undefined ? existingPersonal.copiedFromRuleId !== null : undefined)
+            ?? (existingSqlite !== undefined ? existingSqlite.copiedFromRuleId !== null : false);
+          if (keptHash !== undefined && (keptHash !== docHash || keptCopied)) {
+            refused.push({ repositoryKey, ruleId: id, reason: `a rule kept on this computer already has the id ${id}, with other content` });
+            continue;
+          }
+          if (document.kind === "rerail") {
+            const conflict = helperConflict(personalRulesDirectory(home), storedRerailRuleOf(document.rule).files);
+            if (conflict !== undefined) {
+              refused.push({ repositoryKey, ruleId: id, reason: conflict });
+              continue;
+            }
+          }
+          if (keptHash === undefined) importedIds.set(id, { hash: docHash, copied: false });
+          onThisComputerDocs.push({ repositoryKey, document });
+          onThisComputer.push({ repositoryKey, ruleId: id });
+          continue;
+        }
+        // A library row with the id: one this computer had, one of the dump's library, or one another repository's own rule took just now.
+        const kept = tx.select({ payloadHash: libraryRules.payloadHash, copiedFromRuleId: libraryRules.copiedFromRuleId }).from(libraryRules)
+          .where(eq(libraryRules.ruleId, id)).get();
+        if (kept !== undefined && (kept.payloadHash !== docHash || kept.copiedFromRuleId !== null)) {
           refused.push({ repositoryKey, ruleId: id, reason: `a rule kept on this computer already has the id ${id}, with other content` });
           continue;
         }
-        if (keptHash === undefined) importedIds.set(id, { hash: docHash, copied: false });
-        onThisComputerDocs.push({ repositoryKey, document });
+        // A repository's own rule runs on no secret-like file (`rule-configuration.ts`); kept on this computer, it still does not.
+        if (kept === undefined) writeLibraryRule(tx, ruleCatalog, document, { now, changedByAgent: true });
+        tx.insert(ruleAttachments).values({ repositoryKey, folder: "", sourceKind: "library_rule", sourceId: id, createdAt: now })
+          .onConflictDoNothing().run();
         onThisComputer.push({ repositoryKey, ruleId: id });
-        continue;
       }
-      // A library row with the id: one this computer had, one of the dump's library, or one another repository's own rule took just now.
-      const kept = tx.select({ payloadHash: libraryRules.payloadHash, copiedFromRuleId: libraryRules.copiedFromRuleId }).from(libraryRules)
-        .where(eq(libraryRules.ruleId, id)).get();
-      if (kept !== undefined && (kept.payloadHash !== docHash || kept.copiedFromRuleId !== null)) {
-        refused.push({ repositoryKey, ruleId: id, reason: `a rule kept on this computer already has the id ${id}, with other content` });
-        continue;
-      }
-      // A repository's own rule runs on no secret-like file (`rule-configuration.ts`); kept on this computer, it still does not.
-      if (kept === undefined) writeLibraryRule(tx, ruleCatalog, document, { now, changedByAgent: true });
-      tx.insert(ruleAttachments).values({ repositoryKey, folder: "", sourceKind: "library_rule", sourceId: id, createdAt: now })
-        .onConflictDoNothing().run();
-      onThisComputer.push({ repositoryKey, ruleId: id });
-    }
-  }, { behavior: "immediate" });
+    }, { behavior: "immediate" });
 
-  if (useFilesystemPersonal) {
-    // Build per-rule repository/folder targets from the imported repositories' library_rule attachments + optional `personal` metadata.
-    const ruleRepoFolders = new Map<string, Map<string, string[]>>();
-    dump.repositories.forEach((repo, at) => {
-      const key = importedKeys[at]!;
-      for (const att of repo.attachments) {
-        if (att.sourceKind !== "library_rule") continue;
-        let byRepo = ruleRepoFolders.get(att.sourceId);
-        if (byRepo === undefined) {
-          byRepo = new Map();
-          ruleRepoFolders.set(att.sourceId, byRepo);
+    if (useFilesystemPersonal) {
+      // Build per-rule repository/folder targets from the imported repositories' library_rule attachments + optional `personal` metadata.
+      const ruleRepoFolders = new Map<string, Map<string, string[]>>();
+      dump.repositories.forEach((repo, at) => {
+        const key = importedKeys[at]!;
+        for (const att of repo.attachments) {
+          if (att.sourceKind !== "library_rule") continue;
+          let byRepo = ruleRepoFolders.get(att.sourceId);
+          if (byRepo === undefined) {
+            byRepo = new Map();
+            ruleRepoFolders.set(att.sourceId, byRepo);
+          }
+          const folder = normalizeFolder(att.folder);
+          const list = byRepo.get(key) ?? [];
+          if (!list.includes(folder)) list.push(folder);
+          byRepo.set(key, list);
         }
-        const folder = normalizeFolder(att.folder);
-        const list = byRepo.get(key) ?? [];
-        if (!list.includes(folder)) list.push(folder);
-        byRepo.set(key, list);
+      });
+      for (const { document, entry } of documents) {
+        const id = document.rule.id;
+        const meta = dump.personal?.rules?.[id];
+        const byRepo = ruleRepoFolders.get(id);
+        const targeting = buildImportedPersonalTargeting(meta, byRepo);
+        writePersonalRuleFile(home, document, {
+          ...targeting,
+          copiedFromRuleId: entry.copiedFromRuleId,
+          changedByAgent: entry.changedByAgent === true,
+          revision: entry.revision,
+          mtimeMs: entry.updatedAt,
+        });
       }
-    });
-    for (const { document, entry } of documents) {
-      const id = document.rule.id;
-      const meta = dump.personal?.rules?.[id];
-      const byRepo = ruleRepoFolders.get(id);
-      const targeting = buildImportedPersonalTargeting(meta, byRepo);
-      writePersonalRuleFile(home, document, {
-        ...targeting,
-        copiedFromRuleId: entry.copiedFromRuleId,
-        changedByAgent: entry.changedByAgent === true,
-      });
+      for (const { repositoryKey, document } of onThisComputerDocs) {
+        writePersonalRuleFile(home, document, {
+          attachRepository: { repositoryKey, folder: "" },
+          changedByAgent: true,
+        });
+      }
+      if (dump.personal?.defaultLocation !== undefined) {
+        updatePersonalConfig(home, current => ({ ...current, defaultLocation: dump.personal!.defaultLocation! }));
+      }
     }
-    for (const { repositoryKey, document } of onThisComputerDocs) {
-      writePersonalRuleFile(home, document, {
-        attachRepository: { repositoryKey, folder: "" },
-        changedByAgent: true,
-      });
+    for (const { repositoryKey, checkoutPath, entry } of toCheckouts) {
+      const wrote = writeRuleIntoCheckout(checkoutPath, entry, { ...(options.replace === true ? { replace: true } : {}) });
+      if ("refused" in wrote) refused.push({ repositoryKey, ruleId: entry.ruleId, reason: wrote.refused });
+      else if (wrote.keptExisting !== undefined && wrote.keptExisting.length > 0) keptExisting.push({ repositoryKey, ruleId: entry.ruleId, files: wrote.keptExisting });
+      else written.push({ repositoryKey, ruleId: entry.ruleId, files: wrote.written });
     }
-    if (dump.personal?.defaultLocation !== undefined) {
-      updatePersonalConfig(home, current => ({ ...current, defaultLocation: dump.personal!.defaultLocation! }));
-    }
-  }
-  for (const { repositoryKey, checkoutPath, entry } of toCheckouts) {
-    const wrote = writeRuleIntoCheckout(checkoutPath, entry, { ...(options.replace === true ? { replace: true } : {}) });
-    if ("refused" in wrote) refused.push({ repositoryKey, ruleId: entry.ruleId, reason: wrote.refused });
-    else if (wrote.keptExisting !== undefined && wrote.keptExisting.length > 0) keptExisting.push({ repositoryKey, ruleId: entry.ruleId, files: wrote.keptExisting });
-    else written.push({ repositoryKey, ruleId: entry.ruleId, files: wrote.written });
-  }
-  for (const repositoryKey of new Set(toCheckouts.map(rule => rule.repositoryKey))) recordRepositoryRules(db, ruleCatalog, repositoryKey);
-  const onBlock = new Set([
-    ...documents.filter(({ document }) => document.rule.mode === "block").map(({ document }) => document.rule.id),
-    ...dump.repositories.flatMap(repository => repository.settings.filter(setting => setting.mode === "block")
-      .map(setting => (setting.targetKind === "pack" ? `pack ${setting.targetId}` : setting.targetId))),
-  ]);
-  return { library: documents.length, repositories: dump.repositories.length, onBlock: [...onBlock], repositoryRules: { written, keptExisting, onThisComputer, refused } };
+    for (const repositoryKey of new Set(toCheckouts.map(rule => rule.repositoryKey))) recordRepositoryRules(db, ruleCatalog, repositoryKey);
+    const onBlock = new Set([
+      ...documents.filter(({ document }) => document.rule.mode === "block").map(({ document }) => document.rule.id),
+      ...dump.repositories.flatMap(repository => repository.settings.filter(setting => setting.mode === "block")
+        .map(setting => (setting.targetKind === "pack" ? `pack ${setting.targetId}` : setting.targetId))),
+    ]);
+    return { library: documents.length, repositories: dump.repositories.length, onBlock: [...onBlock], repositoryRules: { written, keptExisting, onThisComputer, refused } };
+  };
+  return useFilesystemPersonal ? withPersonalConfigLockSync(home, runImport) : runImport();
 }
 
 type DumpRepository = RulesDump["repositories"][number];

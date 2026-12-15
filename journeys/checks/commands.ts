@@ -218,6 +218,13 @@ export const COMMAND_CASES: Record<string, CommandCase> = {
       expect(removed.stdout).toMatch(/^Removed 1 local copy /mu);
     },
   },
+  "rules migrate": {
+    run: ["rules", "migrate"],
+    status: 0,
+    check: async ({ stdout }) => {
+      expect(stdout).toContain(".rerail/rules/");
+    },
+  },
   "support-bundle": {
     run: ["support-bundle", "--json", "--output", "journey-bundle.json"],
     status: 0,
