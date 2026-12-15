@@ -182,12 +182,15 @@ type Scene = ReturnType<typeof scene>;
 type OtherWrite = (at: Scene, recorded: RuleFile[]) => void;
 
 function checked(results: AuditResult[]): CodeRuleViolation[] {
-  expect(results).not.toEqual([]);
+  // A catalog change can supersede an audit. Only a completed check can supply findings.
+  expect(results.map(result => result.status)).toContain("completed");
   for (const result of results) {
     expect(result.failures ?? []).toEqual([]);
     expect(result.unlistedFailureCount ?? 0).toBe(0);
-    expect(result.status).toBe("completed");
+    expect(["completed", "superseded"]).toContain(result.status);
   }
+  const superseded = results.filter(result => result.status === "superseded");
+  expect(superseded.flatMap(result => result.violations ?? [])).toEqual([]);
   return results.flatMap(result => result.violations ?? []);
 }
 
