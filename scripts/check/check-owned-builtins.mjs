@@ -37,6 +37,13 @@
 //                   (a spread, a variable), anywhere in src/; any other rm is free. That rm repeats the retries at every
 //                   level of the folder, each try at a folder removing its contents with a full set again: a file
 //                   Windows held one folder down kept a removal trying for minutes rather than 5.5 s.
+//   rule-file-stamps  lstatSync, statSync, readdirSync, opendirSync, existsSync, accessSync and readlinkSync of node:fs,
+//                   in the modules whose stamps decide whether a kept catalog is served (RULE_FILE_STAMPERS). The
+//                   daemon gives the installed and session catalogs back unstamped while its file watch reports no
+//                   change to what src/engine/catalog/watch/rule-file-reads.ts read for them, so a stamp read past it
+//                   is skipped too and goes stale with no sign: the repository manifest's stamp did, until its edit
+//                   reached a check only once another watched file changed. A read that must go to the disk (a
+//                   miss, a command) takes diskRuleFileReads() from the same module.
 //   held-files      A `JSON.parse` of a file's text in the code a hook runs (src/hosts/, src/harness/), the text read
 //                   by node:fs's readFile or readFileSync, a FileHandle's readFile or readLedgerFile, and followed
 //                   through variables, `??`, `||`, `+`, templates, trims and slices, and the parameters of the file's
@@ -89,6 +96,20 @@ export const KEYED = [
 
 const inSrc = path => path.startsWith("src/");
 const inHookCode = path => path.startsWith("src/hosts/") || path.startsWith("src/harness/");
+
+/**
+ * The modules whose stamps decide whether the daemon serves a kept catalog: the installed packs, a checkout's own rules,
+ * the packs its `.rerail/packs.json` lists, its `.rerail/rerail.json`, and the `.rerail` files' digests an edit's check
+ * compares. A new module that stamps for one of them is added here.
+ */
+export const RULE_FILE_STAMPERS = [
+  "src/engine/catalog/rule-catalog.ts",
+  "src/engine/catalog/worktree-pack.ts",
+  "src/engine/catalog/packs-file/checkout-packs.ts",
+  "src/engine/catalog/repository-rules/repository-manifest.ts",
+  "src/engine/rr/rr-rule-files.ts",
+  "src/engine/rr/rr-rule-reads.ts",
+];
 
 /** The module of src/ that reads and writes session record files, by its repository path. */
 const LEDGER_PATHS = "src/engine/storage/ledger-paths.ts";
@@ -210,6 +231,14 @@ export const RULES = [
     names: ["writeLedgerFile", "openLedgerFile"],
     covers: inSrc,
     message: "writes a session record file itself; write it through its store in src/runtime/session-records.ts, whose disk form rerail scrub writes back from the same list of stores, adding the store there if it is new",
+  },
+  {
+    id: "rule-file-stamps",
+    owner: "src/engine/catalog/watch/rule-file-reads.ts",
+    modules: FS,
+    names: ["lstatSync", "statSync", "readdirSync", "opendirSync", "existsSync", "accessSync", "readlinkSync"],
+    covers: path => RULE_FILE_STAMPERS.includes(path),
+    message: "reads a file's or folder's stamp from the disk where a kept catalog is checked by its stamps, so the daemon, which skips its stamps while its watch reports nothing, would serve it stale; read it through src/engine/catalog/watch/rule-file-reads.ts: ruleFileReads() for a stamp, which the watch keeps, or diskRuleFileReads() for a read that must go to the disk",
   },
   {
     id: "held-files",

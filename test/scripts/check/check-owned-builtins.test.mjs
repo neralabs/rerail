@@ -55,6 +55,7 @@ const FORMS = {
 /** A file each named rule covers, the owner aside. */
 const COVERED = {
   "file-replace": "src/a.ts", "file-link": "src/a.ts", "file-place": "src/a.ts", "checkout-paths": "src/engine/catalog/a.ts", "no-follow": "src/a.ts",
+  "rule-file-stamps": "src/engine/catalog/worktree-pack.ts",
 };
 
 /** A repository whose src/ loads node:child_process only in its owner, and whose test/ loads it too. */

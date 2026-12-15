@@ -6,13 +6,14 @@
  * evaluation installed packs use (`satisfiesCoreRange` / `isOlderThanCoreRange` in `rule-catalog.ts`), and enforces
  * bounded regular-file no-follow reads (`readRuleFileText` in `rule-documents.ts`).
  */
-import { lstatSync, type Stats } from "node:fs";
+import type { Stats } from "node:fs";
 import { lstat } from "node:fs/promises";
 import { join } from "node:path";
 import semver from "semver";
 import { z } from "zod";
 import { activeCoreVersion, isOlderThanCoreRange, satisfiesCoreRange } from "../rule-catalog.js";
 import { readJsonDocument, readRuleFileText } from "../rule-documents.js";
+import { ruleFileReads } from "../watch/rule-file-reads.js";
 
 /** Where a repository declares the Rerail core versions its `.rerail/` folder needs, relative to its top level. */
 export const REPOSITORY_MANIFEST_FILE = ".rerail/rerail.json";
@@ -135,10 +136,13 @@ export function checkRepositoryManifestText(
   return coreCheck ?? checkRepositoryManifestRange(parsed.data.core, path, coreVersion, label);
 }
 
-/** The lstat of `path`, or undefined when nothing is there. */
+/**
+ * The lstat of `path`, or undefined when nothing is there. Read through the rule file reads (`ruleFileReads`), so in the
+ * daemon its watch keeps the stamp a catalog compares and reports an edit of `.rerail/rerail.json` alone.
+ */
 function lstatOrMissing(path: string): Stats | undefined {
   try {
-    return lstatSync(path);
+    return ruleFileReads().lstat(path);
   } catch (error) {
     if (error instanceof Error && "code" in error && (error.code === "ENOENT" || error.code === "ENOTDIR")) return undefined;
     throw error;
