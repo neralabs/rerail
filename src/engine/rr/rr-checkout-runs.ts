@@ -98,7 +98,9 @@ export class CheckoutRerailRuns {
     this.#local = new RerailLocalChecks({ ...host, rules: localRules, catalogRevision, pool: this.#localPool });
     this.#edits = new RerailEditRuns({ ...host, rules: crossRules, catalogRevision, queue: editQueue(host.workspaceRoot) });
     this.#session = holdCheckoutRrSession(host.workspaceRoot);
-    this.#checks = new RerailEditChecks({ ...host, rules: crossRules, catalogRevision, session: this.#session, fallBack: files => this.#fallBack(files) });
+    this.#checks = new RerailEditChecks({
+      ...host, rules: crossRules, catalogRevision, session: this.#session, fallBack: files => this.#fallBack(files),
+    }, this.#edits.owed);
   }
 
   /**
@@ -167,10 +169,13 @@ export class CheckoutRerailRuns {
     const localTaken = edits.filter(edit => this.#local.takes(edit.path));
     if (localTaken.length > 0) {
       // Read before `check` starts, which takes a worker synchronously when one is free.
-      const waitLocal = waitMs !== undefined && this.#localPool.hasCapacity && this.#local.quickWithin(waitMs, localTaken);
+      const free = this.#localPool.hasCapacity;
+      const waitLocal = waitMs !== undefined && free && this.#local.quickWithin(waitMs, localTaken);
       const localCheck = this.#local.check(localTaken, revision, scope, mode, owner);
       if (waitLocal) waited.push(localCheck);
-      else this.#leaveUnwaited(localCheck, owner === "session" && mode !== "log");
+      // A turn's end waits only for a check that started at once: one queued behind busy workers steers at the next
+      // event after it ends rather than holding the end of the turn.
+      else this.#leaveUnwaited(localCheck, owner === "session" && mode !== "log", free);
     }
 
     const crossTaken = edits.filter(edit => this.#edits.takes(edit.path));
@@ -192,12 +197,15 @@ export class CheckoutRerailRuns {
     return Promise.all(waited).then(() => undefined);
   }
 
-  /** `check`, which no boundary waits for, left to end; one a turn's end waits for (`settled`) is kept until it does. */
-  #leaveUnwaited(check: Promise<void>, settled: boolean): void {
+  /**
+   * `check`, which no boundary waits for, left to end; one a turn's end waits for (`settled`) is kept until it does,
+   * unless no worker took it at once (`started` false): it steers at the next event after it ends.
+   */
+  #leaveUnwaited(check: Promise<void>, settled: boolean, started = true): void {
     const ended = check.catch((error: unknown) => {
       process.stderr.write(`rerail: a .rerail check failed: ${error instanceof Error ? error.message : String(error)}\n`);
     });
-    if (!settled) return;
+    if (!settled || !started) return;
     this.#unwaited.add(ended);
     void ended.then(() => this.#unwaited.delete(ended));
   }
@@ -214,12 +222,15 @@ export class CheckoutRerailRuns {
    * The checkout's rules were read again: a run after edits that carries rules since changed starts again, and where
    * the rules changed, or the session starts again (`CheckoutRrSession.startsAgain`), the session runs them in the
    * background, a run the boundary that read them may wait for (`takeRulesWarming`). The first rules the session warms
-   * are opening's to wait for (`open`), not a boundary's.
+   * are opening's to wait for (`open`), not a boundary's. An edit none of whose rules ran, as each had changed since
+   * the catalog's last reading, is checked again once that reading is another, after the warm-up asked for its worker.
    */
   rulesChanged(): void {
     this.#edits.rulesChanged();
     const changed = this.#warmed !== undefined;
     const warmed = this.#warm();
+    this.#local.rulesChanged();
+    this.#checks.rulesChanged();
     if (!changed || warmed === undefined) return;
     const runs = [warmed.cross, warmed.local].filter((run): run is Promise<void> => run !== undefined);
     if (runs.length > 0) this.#rulesWarming = runs.length === 1 ? runs[0] : Promise.all(runs).then(() => undefined);
@@ -257,6 +268,7 @@ export class CheckoutRerailRuns {
 
   /** The agent's turn ended: a run after edits waiting for quiet starts now, and deferred local edits retry if disk matches. */
   turnEnded(): void {
+    this.#checks.turnEnded();
     this.#edits.turnEnded();
     const retried = this.#local.turnEnded();
     if (retried !== undefined) this.#leaveUnwaited(retried, true);

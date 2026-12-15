@@ -55,6 +55,19 @@ describe("a session's .rerail runs of one checkout", () => {
     }
   });
 
+  it("has each lane check again, at each read of the rules, an edit none of whose rules ran as each had changed", async () => {
+    vi.spyOn(CheckoutRrSession.prototype, "warm").mockResolvedValue(undefined);
+    const local = vi.spyOn(RerailLocalChecks.prototype, "rulesChanged");
+    const resident = vi.spyOn(RerailEditChecks.prototype, "rulesChanged");
+    const runs = checkoutRuns();
+    try {
+      runs.rulesChanged();
+      expect([local.mock.calls.length, resident.mock.calls.length]).toEqual([1, 1]);
+    } finally {
+      await runs.close();
+    }
+  });
+
   it("waits to open for its first run, 5 s at most, while the pool can start that run at once", async () => {
     vi.useFakeTimers();
     // The first run and the check that measures it go on past the wait.
@@ -193,6 +206,35 @@ describe("a session's .rerail runs of one checkout", () => {
     } finally {
       release();
       await holding;
+      await runs.close();
+    }
+  });
+
+  it.each([
+    { free: true, holds: true },
+    { free: false, holds: false },
+  ])("holds the turn's end for an unwaited file-local check only when a worker took it at once ($free)", async ({ free, holds }) => {
+    const localRule: RerailRuleEntry = {
+      id: "local-py", fileLocal: true, files: [], config: null, placement: [{ folder: "", mode: "steer" }],
+      documents: [{ path: "/rules/local-py.rerail", scope: { include: ["**/*.py"], exclude: [], text: [] }, language: "python" }],
+      provenance: { ruleId: "local-py", revision: 1, payloadHash: "h", source: { kind: "pack", id: "sample", packId: "sample" }, repositoryKey: "repo", checkoutPath: "/rr-checkout-runs", placement: [] },
+    };
+    const check = Promise.withResolvers<void>();
+    vi.spyOn(RerailLocalChecks.prototype, "check").mockReturnValue(check.promise);
+    vi.spyOn(RerailLocalChecks.prototype, "quickWithin").mockReturnValue(false);
+    vi.spyOn(RrLocalPool.prototype, "hasCapacity", "get").mockReturnValue(free);
+    const runs = checkoutRuns([localRule], new RrLocalPool());
+    try {
+      expect(runs.gather([{ path: "a.py", language: "python", generatedText: "assert x\n" }], 1, "ai-output", "steer", "session")).toBeUndefined();
+      let ended = false;
+      const settling = runs.settleUnwaited().then(() => {
+        ended = true;
+      });
+      await new Promise(resolve => setImmediate(resolve));
+      expect(ended).toBe(!holds);
+      check.resolve();
+      await settling;
+    } finally {
       await runs.close();
     }
   });

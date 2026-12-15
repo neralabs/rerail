@@ -1,0 +1,1 @@
+A `.rerail` check that missed its turn, failed, or ran no rule because each was edited since Rerail read it runs again without another write. A steer dropped before delivery is reported again, file-local checks use one worker per core (at most 8), and a turn's end no longer waits for a queued check. Budget-stopped checks are not retried.
