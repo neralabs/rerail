@@ -9,5 +9,6 @@ a `.test` block. The rule reads two options (`option`, `option2`), offers a fix 
 
 `rules/eslint-curly.rerail` is derived from ESLint (MIT, OpenJS Foundation and other contributors), as its source is,
 and `REUSE.toml` annotates it so; the pack's `license` names both licences. The pack is never published and never
-validated as a whole pack: its core range stays `>=0.2.1-0` beside the `rerail.core` it states, as a pack's range does
-until core is at the release it states, so this checkout's core loads it.
+validated as a whole pack: its core range is `>=0.3.0-0`, the `rerail.core` it states, as a pack's range is once core
+is at the release it states. `package.stale.json` is a manifest whose range admits a core older than
+the `rerail.core` it states, which pack validation refuses.
