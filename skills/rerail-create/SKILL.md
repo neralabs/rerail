@@ -206,7 +206,8 @@ Read [references/suggesting-rules.md](references/suggesting-rules.md) first, and
      again before the card. `repository.notNarrowed`, when there, means the count may not be what the rule would catch:
      say so on the card.
    - **`valid: null`** (with `ok: false`): the draft was not checked, so it is neither invalid nor passing. `error` says
-     why: the engine is unavailable, or a feature the draft needs is experimental and off. Do not change the draft for
+     why: the engine is unavailable, a feature the draft needs is experimental and off, or the compiler stops at a language
+     or feature it does not support yet (`inactive` then gives the code and reason, and `error` is absent). Do not change the draft for
      it, and never set an experimental variable yourself. Tell the person the reason in one line; a draft that was never
      checked does not reach the card. An engine that stays unavailable is for `/rerail-bug-report`.
    - An `error` that names a relation, a column type or a directive 0.3.0 removed: change it as

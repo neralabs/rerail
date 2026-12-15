@@ -11,7 +11,7 @@ Versions are numbered as in [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - `engine-block-layout-fields` (starts in Steer): Give a block's layout (a Pod type) fixed-width fields and no addresses: no usize, isize, pointer or reference.
-- `engine-device-addresses` (starts in Steer): Store a block reference (descriptor and offset, decision 0740) instead of a raw device address in any record a device reads.
+- `engine-device-addresses` (starts in Steer): Store a block reference (descriptor and offset) instead of a raw device address in any record a device reads.
 - `engine-host-never-sorts` (starts in Steer): Leave every sort to the program: the delta executor and its device runner take runs as they lie and sort nothing.
 - `engine-no-128bit-simd-lanes` (starts in Steer): Use wide generic SIMD shapes (64-byte Simd, Simd8x64, or rerail_ukl_lanes wide_ops) instead of hardcoded 128-bit NEON or SSE lane widths.
 - `engine-no-device-readback` (starts in Steer): Leave what a device wrote in the device's memory: no flush or launch brings a block back to the host.
@@ -41,8 +41,8 @@ Versions are numbered as in [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `rerail-ui-color-tokens` (starts in Steer): Use Nera's design tokens for dashboard colours instead of raw colour values, and don't redefine a Nera token outside its generated sheet.
 - `rerail-walk-limits` (starts in Steer): Take a TypeScript repository walk's skipped folders and file and byte limits from the code rule enforcer instead of restating them; budgets for other inputs may differ.
 - `rr-aggregate-pitfalls` (starts in Steer): Avoid min/max aggregates over symbol columns that compare intern IDs and avoid binding two aggregates to the same variable.
-- `rr-cross-part-reads-a-base-relation` (starts in Steer): A cross-file relation's rule reads a base relation: the cross part reads none (decision 0727).
-- `rr-document-columns` (starts in Steer): Placement is declared, never inferred: a cross-file relation reads relations that name their document, holds no place, and a per-file rule reads it only when staged (decision 0729).
+- `rr-cross-part-reads-a-base-relation` (starts in Steer): Keep a cross-file relation's rule from reading a base relation directly: derive the facts in a per-file relation and join that.
+- `rr-document-columns` (starts in Steer): Placement is declared, never inferred: a cross-file relation reads relations that name their document, holds no place, and a per-file rule reads it only when staged.
 - `rr-input-outside-repository` (starts in Steer): A rule's input file is read from outside the repository: an absolute path, or one that climbs out of it.
 - `rr-join-by-part-of-a-name` (starts in Steer): Key a relation by its prefix or suffix instead of joining through a part test, and avoid duplicate split_dot calls on one name.
 - `rr-legacy-column-types` (starts in Steer): Replace 0.2.x loc and span place aliases with place, node, line, token, or match, and declare document columns as doc instead of number.
