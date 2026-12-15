@@ -1,5 +1,33 @@
-import { describe, expect, expectTypeOf, it } from "vitest";
+import { mkdtemp, readFile, realpath } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, expectTypeOf, it, vi } from "vitest";
 import * as records from "../../../src/runtime/session-records.js";
+import { watchPublication } from "../../support/platform/durable-writes.js";
+import { removeFolder } from "../../support/platform/remove-folder.js";
+
+vi.mock("node:fs/promises", async original => {
+  const { observingPromises } = await import("../../support/platform/durable-writes.js");
+  const fs = observingPromises(await original<typeof import("node:fs/promises")>());
+  return { ...fs, default: fs };
+});
+
+it("syncs the held steers before each rename", async ({ onTestFinished }) => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "rerail-held-steers-")));
+  onTestFinished(() => removeFolder(root));
+  const record = join(root, "held-steers.json");
+  const steer = { sessionId: "s1", mechanism: "additionalContext", content: "Use the logger." };
+  const first = watchPublication(root, record);
+  await records.writeRecord(records.HELD_STEERS, record, [steer]);
+  const second = watchPublication(root, record);
+  const both = [steer, { ...steer, content: "Keep the test." }];
+  await records.writeRecord(records.HELD_STEERS, record, both);
+
+  expect(first.publication()?.recovered?.toString()).toBe(JSON.stringify([steer]));
+  expect(second.publication()?.old?.toString()).toBe(JSON.stringify([steer]));
+  expect(second.publication()?.recovered?.toString()).toBe(JSON.stringify(both));
+  expect(await readFile(record, "utf8")).toBe(JSON.stringify(both));
+});
 
 /** Checked by tsc, not run by Vitest. A copy of a listed store cannot stand in for the store itself. */
 function checkStoreTypes(path: string): void {
