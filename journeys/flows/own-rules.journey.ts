@@ -37,7 +37,7 @@ import { expect as expectPage, type Page } from "@playwright/test";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { APPROVAL_GUARD_SKIP_REASON, assertNothingAsksForApproval, candidatePredatesApprovalRemoval, skippedPart } from "../support/approvals.js";
 import { auditSettled, type RecordedFinding } from "../support/audit.js";
-import { FIRST_CORE_ADDING_RERAIL_RULES, FIRST_CORE_LISTING_RERAIL_RULES_WHEN_ADDED, FIRST_CORE_READING_RERAIL_FILES_IN_A_CHILD_PROCESS, FIRST_CORE_SETTING_A_RULE_MODE_IN_THE_DASHBOARD, FIRST_CORE_TOASTING_A_MODE_CHANGE_IN_ONE_LINE, predatesRelease } from "../support/candidate-features.js";
+import { FIRST_CORE_ADDING_RERAIL_RULES, FIRST_CORE_LISTING_RERAIL_RULES_WHEN_ADDED, FIRST_CORE_NAMING_THE_MODE_LOG_ONLY, FIRST_CORE_READING_RERAIL_FILES_IN_A_CHILD_PROCESS, FIRST_CORE_SETTING_A_RULE_MODE_IN_THE_DASHBOARD, FIRST_CORE_TOASTING_A_MODE_CHANGE_IN_ONE_LINE, predatesRelease } from "../support/candidate-features.js";
 import { CORE_PACKAGE } from "../support/candidate-set.js";
 import { addCreatedRule, breakingFile, keepsNewRulesInTheRepository, type CreatedRule } from "../support/created-rule.js";
 import { daemonClient } from "../support/daemon-client.js";
@@ -551,7 +551,8 @@ async function flipSwitch(page: Page, to: "true" | "false", toast: RegExp): Prom
 /** What the dashboard's toast says once a rule's mode changed to `to`, in the words of `core`'s dashboard. */
 function modeToast(core: string, to: "Steer" | "Log only"): RegExp {
   if (predatesRelease(core, FIRST_CORE_TOASTING_A_MODE_CHANGE_IN_ONE_LINE)) return to === "Steer" ? /steers: Rerail tells your coding agent/u : /is Log only: Rerail records its violations/u;
-  return to === "Steer" ? /Changed from Log to Steer/u : /Changed from Steer to Log/u;
+  const log = predatesRelease(core, FIRST_CORE_NAMING_THE_MODE_LOG_ONLY) ? "Log" : "Log only";
+  return to === "Steer" ? new RegExp(`Changed from ${log} to Steer`, "u") : new RegExp(`Changed from Steer to ${log}(?! only)`, "u");
 }
 
 /** Presses the sheet's `label` mode choice and waits for the dashboard's write to be answered, the choice to read pressed and the toast. */
