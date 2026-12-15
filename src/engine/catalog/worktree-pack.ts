@@ -6,7 +6,7 @@
  * The folder is read again whenever a file in it is added, removed or changed, so an edit applies on the next event.
  */
 import { createHash } from "node:crypto";
-import { lstatSync, type Dirent, type Stats } from "node:fs";
+import type { Dirent, Stats } from "node:fs";
 import { lstat, opendir } from "node:fs/promises";
 import { join } from "node:path";
 import { ZodError } from "zod";
@@ -36,7 +36,7 @@ import { compareRulePacks, type LoadedRulePack, type RulePack, type RulePackLoca
 import { createdRerailRuleOf, describeKept, policyIdOf } from "./rerail-rules/created-rerail-rule.js";
 import { RERAIL_DOCUMENT_EXTENSION, type RerailDescriber } from "./rerail-rules/rerail-rule.js";
 import { ruleKindOf, type RuleDocument } from "./rule-store.js";
-import { ruleFileReads, type RuleFileReads } from "./watch/rule-file-reads.js";
+import { diskRuleFileReads, ruleFileReads, type RuleFileReads } from "./watch/rule-file-reads.js";
 
 /** Where a checkout keeps its own rules, relative to its top level. */
 export const WORKTREE_RULES_FOLDER = ".rerail/rules";
@@ -129,15 +129,17 @@ function rulesFolder(checkoutRoot: string): string | undefined {
 /**
  * The `.json` and `.rerail` entries directly in `directory`, by name, bounded by `entryBudget()` (5,000 entries);
  * undefined when it is not a folder, cannot be listed, or exceeds the entry budget. A symbolic link is never followed.
+ * Read from the disk (`diskRuleFileReads`): the files a catalog is built from, after its stamps moved.
  */
 export function ruleFilesIn(directory: string): readonly RuleFile[] | undefined {
+  const disk = diskRuleFileReads();
   try {
-    if (!lstatSync(directory).isDirectory()) return undefined;
+    if (!disk.lstat(directory).isDirectory()) return undefined;
     const entries = listRulesFolder(directory, entryBudget());
     if (entries === undefined) return undefined;
     return ruleNames(entries.map(entry => entry.name)).map(name => {
       const path = join(directory, name);
-      const info = lstatSync(path);
+      const info = disk.lstat(path);
       return { name, path, regular: info.isFile(), size: info.size };
     });
   } catch {
@@ -652,10 +654,13 @@ export function recordedFilesStamp(recorded: readonly RuleFile[]): string {
   return recorded.map(file => `${file.name}\0${file.recorded?.checkoutPath ?? ""}\0${file.recorded?.payloadHash ?? file.path}\0${file.problem ?? ""}\0${file.recorded?.payloadHash === undefined ? (file.text ?? "") : ""}`).join("\n");
 }
 
-/** Whether `directory` exists on disk as a directory (even if unreadable/unlistable). */
+/**
+ * Whether `directory` exists on disk as a directory (even if unreadable/unlistable). Read through the rule file reads
+ * (`ruleFileReads`): each hook asks it of a checkout with no rules folder.
+ */
 function directoryExists(directory: string): boolean {
   try {
-    return lstatSync(directory).isDirectory();
+    return ruleFileReads().lstat(directory).isDirectory();
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
     return code === "EACCES" || code === "EPERM";

@@ -6,7 +6,7 @@
  */
 import type { AuditFailure } from "../audit/audit.js";
 import type { RerailRuleEntry } from "../code-rule/code-rule-dsl-catalog.js";
-import { ruleFileReads, type RuleFileReads } from "../catalog/watch/rule-file-reads.js";
+import { currentRuleFileReads, type RuleFileReads } from "../catalog/watch/rule-file-reads.js";
 import { ruleFileDigest } from "./rr-rule-reads.js";
 
 /** A `.rerail` rule as the catalog read it: its id, and its files (each of its documents, then each file they include). */
@@ -15,7 +15,8 @@ type ReadRule = Pick<RerailRuleEntry, "id" | "files">;
 /**
  * The first of `rule`'s files (each of its documents, then each file they include) that no longer holds what the
  * catalog read; `hashes` keeps each file's hash for the other rules of the same call, which share their includes, and
- * `reads` keeps it across calls while the daemon's watch reports no change to the file.
+ * `reads` keeps it across calls while the daemon's watch reports no change to the file, where its take holds every
+ * change made before it (`currentRuleFileReads`): a kept digest elsewhere could pass a file edited after it.
  */
 function changedFile(rule: ReadRule, hashes: Map<string, string | undefined>, reads: RuleFileReads): string | undefined {
   return rule.files.find(file => {
@@ -32,7 +33,7 @@ export function unchangedRules<Rule extends ReadRule>(rules: readonly Rule[]): {
   const unchanged: Rule[] = [];
   const failures: AuditFailure[] = [];
   const hashes = new Map<string, string | undefined>();
-  const reads = ruleFileReads();
+  const reads = currentRuleFileReads();
   for (const rule of rules) {
     const changed = changedFile(rule, hashes, reads);
     if (changed === undefined) unchanged.push(rule);

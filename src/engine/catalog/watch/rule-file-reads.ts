@@ -15,15 +15,23 @@
  *   and links are looked up again;
  * - a rename-over save, a deleted and recreated file: the watch is on the folder, never on the file, so the new entry
  *   under the same name is reported as the old one's change;
- * - a symbolic link on the path (a pack linked from a folder, `$RERAIL_HOME/current`): the folder holding the link is
- *   watched for its name, so pointing it elsewhere drops the reads through it;
+ * - a symbolic link on the path (a pack linked from a folder): the folder holding the link is watched for its name, so
+ *   pointing it elsewhere drops the reads through it;
+ * - a folder made, or a link pointed elsewhere, between a read's lookup of its folders and their watch: the folders are
+ *   looked up again once watched, and a read whose folders moved is not kept;
+ * - the Rerail home's top folder, and each folder above it: never watched, so a read placed there is not kept. Windows
+ *   holds an oplock on a watched folder that every write to a file at its top breaks and waits on, and the home's top
+ *   holds the database and the daemon's log; a watch above the home reports every write in it on Windows and macOS;
+ * - a Windows notice that names an entry by its short (8.3) name, `RR-SAM~1.RER`: every read of its folder is dropped;
  * - Windows and macOS hand a change over on the engine's thread, which a `take` does not wait for: a check that starts
  *   before the thread has it reads the kept answer, and the next check after the thread has it reads again. Linux's
- *   `take` holds every change the kernel reported before it.
+ *   `take` holds every change the kernel reported before it. A check that must see every write made before it (the
+ *   edit guard's digests) takes `currentRuleFileReads`, which reads the disk where the take does not.
  */
 import { lstatSync, opendirSync, readFileSync, statSync, type Dir, type Dirent, type Stats } from "node:fs";
-import { basename, dirname } from "node:path";
+import { basename, dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import type { TreeNotice, TreeWatch } from "../../code-rule/tree-watch.js";
+import { defaultRerailHome } from "../../storage/rerail-home.js";
 import { checkoutRealpath } from "../checkout-control.js";
 
 /** A folder's entries as a bounded read lists them: at most `limit`, and whether there were more. */
@@ -119,6 +127,23 @@ function listFolder(path: string, limit: number): FolderEntries {
 /** The first segment of a notice's path: the entry of the watched folder it is in (`""` for the folder itself). */
 const entryOf = (path: string): string => path.split("/", 1)[0] ?? "";
 
+/**
+ * A Windows short (8.3) name: a base of two to eight characters ending in `~` and digits, and an extension of at most
+ * three. Windows may name an entry by it in a notice, where it matches no name a read was kept under.
+ */
+const SHORT_NAME = /^(?=[^.]{2,8}(?:\.[^.]{1,3})?$)[^.]*~\d+(?:\.|$)/u;
+
+/** Whether the folder `top` is `folder` or holds it, at any depth. */
+function holds(top: string, folder: string): boolean {
+  const path = relative(top, folder);
+  return path === "" || (path !== ".." && !path.startsWith(`..${sep}`) && !isAbsolute(path));
+}
+
+/** Whether `left` and `right` name the same folders and names, in order. */
+function samePlaces(left: readonly Place[], right: readonly Place[] | undefined): boolean {
+  return right?.length === left.length && left.every((place, index) => place.root === right[index]?.root && place.name === right[index]?.name);
+}
+
 /** The reads of a check with no watch: each goes to the disk, and `seen` is new at every check. */
 class DiskReads implements RuleFileReads {
   readonly seen: number;
@@ -156,6 +181,15 @@ const nextChange = (): number => (changes += 1);
 export class WatchedRuleFiles {
   readonly #watch: TreeWatch;
   readonly #fold: (name: string) => string;
+  /** The Rerail home's physical folder, folded as names are: no read watches it, nor a folder above it. */
+  readonly #home: string;
+  /** Whether a notice may name an entry by its short name (Windows). */
+  readonly #shortNames: boolean;
+  /**
+   * Whether a kept read is as new as the disk when a check starts: the watch's take holds every change the system made
+   * before it (Linux). Windows' and macOS' watches hand a change over later, on their own thread.
+   */
+  readonly keptIsCurrent: boolean;
   readonly #roots = new Map<string, Root>();
   readonly #kept = new Map<string, Outcome>();
   /** Each folder read in, with where its entries' changes are reported; undefined where no watch can cover them. */
@@ -163,10 +197,13 @@ export class WatchedRuleFiles {
   #seen = nextChange();
   #closed = false;
 
-  constructor(watch: TreeWatch, platform: NodeJS.Platform = process.platform) {
+  constructor(watch: TreeWatch, platform: NodeJS.Platform = process.platform, home: string = defaultRerailHome()) {
     this.#watch = watch;
     // Windows' and macOS's file systems match names in any case: a notice may spell a name as the entry was made.
     this.#fold = platform === "win32" || platform === "darwin" ? name => name.toLowerCase() : name => name;
+    this.#home = this.#fold(physicalFolder(home) ?? resolve(home));
+    this.#shortNames = platform === "win32";
+    this.keptIsCurrent = platform === "linux";
   }
 
   /** Takes the watch's notices, then gives the reads of one check. */
@@ -199,12 +236,22 @@ export class WatchedRuleFiles {
   #read<T>(key: string, findPlaces: () => readonly Place[] | undefined, run: () => T): T {
     const kept = this.#kept.get(key);
     if (kept !== undefined) return valueOf<T>(kept);
-    const places = findPlaces();
-    const watched = places !== undefined && places.every(place => this.#watchAt(place));
+    const places = this.#watchedPlaces(findPlaces);
     const outcome = outcomeOf(run);
-    if (watched) this.#keep(key, places, outcome);
+    if (places !== undefined) this.#keep(key, places, outcome);
     else this.#seen = nextChange();
     return valueOf<T>(outcome);
+  }
+
+  /**
+   * The places `findPlaces` gives, once each is watched and a lookup after the watches gives the same: a folder made, or
+   * a link pointed elsewhere, between the first lookup and the watch it names is reported by no watch, and the second
+   * lookup finds it. Undefined when a place cannot be watched or the two lookups differ.
+   */
+  #watchedPlaces(findPlaces: () => readonly Place[] | undefined): readonly Place[] | undefined {
+    const places = findPlaces();
+    if (places === undefined || !places.every(place => this.#watchAt(place))) return undefined;
+    return samePlaces(places, findPlaces()) ? places : undefined;
   }
 
   /** Keeps `outcome` under each of `places`' folders; past the bound, drops every read instead, this one too. */
@@ -217,8 +264,12 @@ export class WatchedRuleFiles {
     for (const place of places) this.#roots.get(place.root)?.keys.add(key);
   }
 
-  /** Watches `place`'s folder (before its entry is read) and notes its name; false when it cannot be watched. */
+  /**
+   * Watches `place`'s folder (before its entry is read) and notes its name; false when it cannot be watched, or is the
+   * Rerail home's top folder or one above it.
+   */
   #watchAt(place: Place): boolean {
+    if (holds(this.#fold(place.root), this.#home)) return false;
     let root = this.#roots.get(place.root);
     if (root === undefined) {
       if (!this.#watch.watch(place.root, [""])) return false;
@@ -245,7 +296,7 @@ export class WatchedRuleFiles {
     if (notice.ended || notice.lost || root.names.has("*")) return true;
     return [...notice.changed, ...notice.renamed].some(path => {
       const entry = entryOf(path);
-      return entry === "" || root.names.has(this.#fold(entry));
+      return entry === "" || root.names.has(this.#fold(entry)) || (this.#shortNames && SHORT_NAME.test(entry));
     });
   }
 
@@ -328,15 +379,27 @@ export function ruleFileReads(): RuleFileReads {
   return installed?.check() ?? diskRuleFileReads();
 }
 
+/**
+ * The reads of a check that must see every write made before it (the edit guard's digests, `unchangedRules`): the kept
+ * reads where the watch's take holds every change made before it (Linux), else the disk. On Windows and macOS a kept
+ * read can be older than a write the watch has not handed over yet.
+ */
+export function currentRuleFileReads(): RuleFileReads {
+  return installed?.keptIsCurrent === true ? installed.check() : diskRuleFileReads();
+}
+
 /** Reads that go to the disk each time, for a caller outside a freshness check (a command, a scan). */
 export function diskRuleFileReads(): RuleFileReads {
   return new DiskReads(nextChange());
 }
 
-/** Keeps rule file reads while `watch` reports nothing about them, until the returned call lets go of it. */
-export function watchRuleFiles(watch: TreeWatch, platform: NodeJS.Platform = process.platform): () => void {
+/**
+ * Keeps rule file reads while `watch` reports nothing about them, until the returned call lets go of it. `home` is the
+ * Rerail home, whose top folder no read watches.
+ */
+export function watchRuleFiles(watch: TreeWatch, platform: NodeJS.Platform = process.platform, home: string = defaultRerailHome()): () => void {
   const previous = installed;
-  const files = new WatchedRuleFiles(watch, platform);
+  const files = new WatchedRuleFiles(watch, platform, home);
   installed = files;
   return () => {
     files.close();

@@ -194,12 +194,54 @@ function coreVersionAt(root: string): string | undefined {
 }
 
 /**
+ * Which file is at `path` and when it last changed (`-` when nothing is there), read from the disk: making another core
+ * active points `current` at another file (another device, number or change time), and an edit in place moves its
+ * times and size.
+ */
+function manifestStamp(path: string): string {
+  try {
+    const info = diskRuleFileReads().stat(path);
+    return `${info.dev}:${info.ino}:${info.size}:${info.mtimeMs}:${info.ctimeMs}`;
+  } catch {
+    return "-";
+  }
+}
+
+const OWN_MANIFEST = join(PACKAGE_ROOT, "package.json");
+
+/**
+ * The active core version as last read: the path of `current`'s manifest and its stamp, this package's manifest's
+ * stamp when the version came from it, and the version.
+ */
+interface CoreReading {
+  readonly current: string;
+  readonly stamp: string;
+  readonly own: string | undefined;
+  readonly version: string;
+}
+
+let coreReading: CoreReading | undefined;
+
+/** Whether `kept` was read from the manifests as they are now: `current`'s, with `stamp`, and this package's when it was read. */
+function coreReadingHolds(kept: CoreReading | undefined, current: string, stamp: string): kept is CoreReading {
+  return kept?.current === current && kept.stamp === stamp && (kept.own === undefined || kept.own === manifestStamp(OWN_MANIFEST));
+}
+
+/**
  * The core version installed packs must fit: the active install's (`$RERAIL_HOME/current`), which the daemon runs,
- * else this package's. A coding agent's extension may run an older package than the active one after an update.
+ * else this package's. A coding agent's extension may run an older package than the active one after an update. Each
+ * call stamps the manifest it was read from (one `stat`, two when `current` gives none) and reads it again only when
+ * the stamp moved, so a hook that asks at each check reads no file while no core is made active.
  */
 export function activeCoreVersion(home: string = defaultRerailHome()): string {
-  const version = coreVersionAt(join(home, CURRENT_LINK)) ?? coreVersionAt(PACKAGE_ROOT);
+  const current = join(home, CURRENT_LINK, "package.json");
+  const stamp = manifestStamp(current);
+  if (coreReadingHolds(coreReading, current, stamp)) return coreReading.version;
+  const fromCurrent = coreVersionAt(join(home, CURRENT_LINK));
+  const own = fromCurrent === undefined ? manifestStamp(OWN_MANIFEST) : undefined;
+  const version = fromCurrent ?? coreVersionAt(PACKAGE_ROOT);
   if (version === undefined) throw new Error(`${PACKAGE_ROOT}/package.json is not ${RERAIL_PACKAGE_NAME}'s`);
+  coreReading = { current, stamp, own, version };
   return version;
 }
 
@@ -581,15 +623,13 @@ function fileStamp(path: string, reads: RuleFileReads): string {
  * A cheap stamp of what is installed and what checks it: changes when npm installs, removes or updates a pack, a pack's
  * files move, or another core version becomes active (its range decides which packs load). It does not see an edit to
  * a JSON rule document inside a pack linked from a folder (`rerail packs add <folder>`); touch its `pack.json` to
- * reload. An edit to a `.rerail` rule's files is seen by `rerailFilesStamp`. The core manifests `activeCoreVersion`
- * reads are stamped too, so a check that keeps the catalog unstamped (`loadRuleCatalog`) watches them.
+ * reload. An edit to a `.rerail` rule's files is seen by `rerailFilesStamp`.
  */
 function installedStamp(home: string, directories: readonly string[], coreVersion: string, reads: RuleFileReads): string {
   const prefix = installedPacksPrefix(home);
   const lock = join(prefix, "node_modules", ".package-lock.json");
   const stampOf = (path: string): string => fileStamp(path, reads);
-  const cores = [join(home, CURRENT_LINK, "package.json"), join(PACKAGE_ROOT, "package.json")].map(stampOf);
-  return [home, coreVersion, ...cores, stampOf(lock), stampOf(join(prefix, "package.json")), ...directories.flatMap(directory => [directory, stampOf(join(directory, "package.json")), stampOf(join(directory, "pack.json"))])].join("\0");
+  return [home, coreVersion, stampOf(lock), stampOf(join(prefix, "package.json")), ...directories.flatMap(directory => [directory, stampOf(join(directory, "package.json")), stampOf(join(directory, "pack.json"))])].join("\0");
 }
 
 /**
@@ -623,6 +663,7 @@ function readRerailFilesStamp(catalog: RuleCatalog, reads: RuleFileReads): strin
  */
 interface InstalledCatalog {
   readonly home: string;
+  readonly coreVersion: string;
   readonly seen: number | undefined;
   readonly stamp: string;
   readonly rerailFiles: string;
@@ -631,6 +672,14 @@ interface InstalledCatalog {
 }
 
 let installed: InstalledCatalog | undefined;
+
+/**
+ * Whether `kept` was read from `home` for `coreVersion`, and nothing it read changed since: no rule file the reads keep
+ * (`seen`), and no reading (`ruleFilesGeneration`).
+ */
+function installedHolds(kept: InstalledCatalog, home: string, coreVersion: string, reads: RuleFileReads): boolean {
+  return kept.home === home && kept.coreVersion === coreVersion && kept.seen === reads.seen && kept.readings === ruleFilesGeneration();
+}
 
 /** Whether `kept` still holds for `home`: the same stamps, and no reading landed since (`ruleFilesGeneration`). */
 function stampsHold(kept: InstalledCatalog | undefined, home: string, stamp: string, reads: RuleFileReads): kept is InstalledCatalog {
@@ -648,7 +697,7 @@ function readInstalled(home: string, stamp: string, coreVersion: string, reads: 
   const catalog = readRuleCatalog(directories, { coreVersion, compile: true, compileChecks, localSources: localSources(home, directories) });
   compileChecks.save();
   const rerailFiles = readRerailFilesStamp(catalog, reads);
-  return { home, seen: undefined, stamp, rerailFiles, readings, catalog: { ...catalog, skipped: [...catalog.skipped, ...unrecordedPacks(home)] } };
+  return { home, coreVersion, seen: undefined, stamp, rerailFiles, readings, catalog: { ...catalog, skipped: [...catalog.skipped, ...unrecordedPacks(home)] } };
 }
 
 /**
@@ -659,13 +708,15 @@ function readInstalled(home: string, stamp: string, coreVersion: string, reads: 
  * otherwise each call returns the same one. A pack on disk the person did not install is left out with why
  * (`unrecordedPacks`), after those the catalog read. The engine's verdict on each pack is kept in the home
  * (`packCompileChecks`), so only a pack it has not seen under this engine is compiled. The stamps are taken through
- * the rule file reads (`ruleFileReads`): in the daemon, while its watch reports no change to anything they read, the
- * last load's catalog is returned without stamping a file.
+ * the rule file reads (`ruleFileReads`): in the daemon, while its watch reports no change to anything they read and the
+ * active core version is the same (`activeCoreVersion`, which stamps the core's manifest from the disk at each call:
+ * the home's top folder, where `current` is, is never watched), the last load's catalog is returned without stamping
+ * a file.
  */
 export function loadRuleCatalog(home: string = defaultRerailHome()): RuleCatalog {
   const reads = ruleFileReads();
-  if (installed?.home === home && installed.seen === reads.seen && installed.readings === ruleFilesGeneration()) return installed.catalog;
   const coreVersion = activeCoreVersion(home);
+  if (installed !== undefined && installedHolds(installed, home, coreVersion, reads)) return installed.catalog;
   const stamp = installedStamp(home, packDirectoriesOnDisk(home, reads), coreVersion, reads);
   // A reading the daemon took off its thread landed since (`ruleFilesGeneration`): a rule left out as being read loads
   // now, and every catalog built on this one is read again with it.
