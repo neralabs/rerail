@@ -24,6 +24,9 @@ inputs:
   ref:
     description: The branch whose runs' kernels `find` reads besides this run's own branch.
     default: main
+  trusted-workflow:
+    description: Optional workflow path (e.g. .github/workflows/release-canary.yml) whose runs alone may supply reused artifacts, verified by zip digest and per-file SHA256SUMS.
+    default: ""
 
 outputs:
   hit:
@@ -43,9 +46,21 @@ runs:
         PKG: ${{ inputs.package }}
         RUNNER: ${{ inputs.runner }}
         TOOLCHAIN: ${{ inputs.toolchain }}
+        TRUSTED_WORKFLOW: ${{ inputs.trusted-workflow }}
       run: |
+        prefix=""
+        if [ -n "$TRUSTED_WORKFLOW" ]; then
+          wf_base="$(basename "$TRUSTED_WORKFLOW")"
+          wf_base="${wf_base%.*}"
+          wf_slug="$(printf '%s' "$wf_base" | tr -cs 'A-Za-z0-9._-' '-' | sed 's/^-//; s/-$//')"
+          if [ -z "$wf_slug" ]; then
+            echo "::error::kernels-artifact: invalid trusted-workflow $TRUSTED_WORKFLOW"
+            exit 1
+          fi
+          prefix="${wf_slug}-"
+        fi
         hash="$(node scripts/check/ci/kernels-inputs.mjs --package "$PKG" --runner "$RUNNER" --toolchain "$TOOLCHAIN")"
-        echo "name=kernels-v1-$PKG-$hash" >> "$GITHUB_OUTPUT"
+        echo "name=${prefix}kernels-v1-$PKG-$hash" >> "$GITHUB_OUTPUT"
 
     - id: find
       name: Find a kernels package built from these inputs
@@ -56,11 +71,28 @@ runs:
         NAME: ${{ steps.hash.outputs.name }}
         REF: ${{ inputs.ref }}
         OWN: ${{ github.head_ref || github.ref_name }}
+        TRUSTED_WORKFLOW: ${{ inputs.trusted-workflow }}
       run: |
-        read -r id run_id <<< "$(node scripts/check/ci/trusted-artifact.mjs "$NAME" "$REF" "$OWN")" || true
-        if [ -n "$id" ]; then echo "$NAME from artifact $id (run $run_id)"; else echo "No $NAME on $REF or $OWN: shipping"; fi
+        id=""
+        run_id=""
+        digest=""
+        if [ -n "$TRUSTED_WORKFLOW" ]; then
+          read -r id run_id digest <<< "$(node scripts/check/ci/trusted-artifact.mjs "$NAME" "$REF" --workflow "$TRUSTED_WORKFLOW" --with-digest)" || true
+          if [ -n "$id" ] && [ -n "$digest" ]; then
+            echo "$NAME from artifact $id (run $run_id, workflow $TRUSTED_WORKFLOW, $digest)"
+          else
+            id=""
+            run_id=""
+            digest=""
+            echo "No $NAME from $TRUSTED_WORKFLOW on $REF: shipping"
+          fi
+        else
+          read -r id run_id <<< "$(node scripts/check/ci/trusted-artifact.mjs "$NAME" "$REF" "$OWN")" || true
+          if [ -n "$id" ]; then echo "$NAME from artifact $id (run $run_id)"; else echo "No $NAME on $REF or $OWN: shipping"; fi
+        fi
         echo "id=$id" >> "$GITHUB_OUTPUT"
         echo "run-id=$run_id" >> "$GITHUB_OUTPUT"
+        echo "digest=$digest" >> "$GITHUB_OUTPUT"
 
     - id: download
       name: Download the kernels package
@@ -71,12 +103,23 @@ runs:
         NAME: ${{ steps.hash.outputs.name }}
         ID: ${{ steps.find.outputs.id }}
         RUN_ID: ${{ steps.find.outputs.run-id }}
+        DIGEST: ${{ steps.find.outputs.digest }}
+        TRUSTED_WORKFLOW: ${{ inputs.trusted-workflow }}
       run: |
-        if node scripts/check/ci/download-artifact.mjs --id "$ID" --dest kernels-package --require-kind kernels; then
+        extra_args=()
+        if [ -n "$TRUSTED_WORKFLOW" ]; then
+          extra_args=(--expected-digest "$DIGEST" --require-manifest)
+        fi
+        if node scripts/check/ci/download-artifact.mjs --id "$ID" --dest kernels-package --require-kind kernels "${extra_args[@]}"; then
           echo "ok=true" >> "$GITHUB_OUTPUT"
         else
-          echo "::warning::kernels-artifact: $NAME (artifact $ID, run $RUN_ID) did not download; shipping."
+          echo "::warning::kernels-artifact: $NAME (artifact $ID, run $RUN_ID) did not download or failed verification; shipping."
         fi
+
+    - name: Write SHA256SUMS manifest
+      if: inputs.mode == 'upload'
+      shell: bash
+      run: node scripts/check/ci/download-artifact.mjs --write-manifest kernels-package kernels-package/package.json kernels-package/gpu
 
     # A week on main, where later runs read it; three days elsewhere, for the branch's next pushes.
     - name: Upload the kernels package for later runs
@@ -87,6 +130,12 @@ runs:
         path: |
           kernels-package/package.json
           kernels-package/gpu
+          kernels-package/SHA256SUMS
         if-no-files-found: error
         overwrite: true
         retention-days: ${{ github.ref == 'refs/heads/main' && 7 || 3 }}
+
+    - name: Remove temporary SHA256SUMS manifest
+      if: inputs.mode == 'upload' && always()
+      shell: bash
+      run: rm -f kernels-package/SHA256SUMS

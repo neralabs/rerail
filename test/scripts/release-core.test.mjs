@@ -64,13 +64,13 @@ describe("publishRetryRefusal", () => {
   it("retries the version main names, tagged, with nothing shipped changed since", () => {
     expect(publishRetryRefusal(retry)).toBeNull();
     expect(publishRetryRefusal({ ...retry, version: "0.2.0-next.1", packageVersion: "0.2.0-next.1" })).toBeNull();
-    expect(publishRetryRefusal({ ...retry, version: "0.2.0-canary.1", packageVersion: "0.2.0-canary.1" })).toBeNull();
   });
 
-  it("refuses another branch, a malformed version and a version main has moved past", () => {
+  it("refuses another branch, a malformed or canary version, and a version main has moved past", () => {
     expect(publishRetryRefusal({ ...retry, ref: "refs/heads/fix" })).toBe("a retry runs from main, not refs/heads/fix");
-    expect(publishRetryRefusal({ ...retry, version: "v0.1.2" })).toBe("v0.1.2 is not X.Y.Z, X.Y.Z-beta.N, X.Y.Z-next.N or X.Y.Z-canary.N");
-    expect(publishRetryRefusal({ ...retry, version: "0.1.2-rc.1" })).toBe("0.1.2-rc.1 is not X.Y.Z, X.Y.Z-beta.N, X.Y.Z-next.N or X.Y.Z-canary.N");
+    expect(publishRetryRefusal({ ...retry, version: "v0.1.2" })).toBe("v0.1.2 is not X.Y.Z, X.Y.Z-beta.N or X.Y.Z-next.N");
+    expect(publishRetryRefusal({ ...retry, version: "0.1.2-rc.1" })).toBe("0.1.2-rc.1 is not X.Y.Z, X.Y.Z-beta.N or X.Y.Z-next.N");
+    expect(publishRetryRefusal({ ...retry, version: "0.2.0-canary.1", packageVersion: "0.2.0-canary.1" })).toBe("0.2.0-canary.1 is not X.Y.Z, X.Y.Z-beta.N or X.Y.Z-next.N");
     expect(publishRetryRefusal({ ...retry, packageVersion: "0.1.3" })).toBe("main's package.json says 0.1.3, so 0.1.2 can't be retried from it");
   });
 

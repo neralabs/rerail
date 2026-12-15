@@ -3,12 +3,14 @@
 // Replaces repeated shell curl/unzip/touch blocks across composite actions and ci.yml, and avoids
 // actions/download-artifact v8's intermittent 180 s post-download hang under concurrent shard fan-out.
 //
-//   node scripts/check/ci/download-artifact.mjs --id <id> --dest <dir> [--require-kind addon|binary|debug-binary|kernels|tray]
+//   node scripts/check/ci/download-artifact.mjs --id <id> --dest <dir> [--require-kind addon|binary|debug-binary|kernels|tray] [--expected-digest sha256:<hex>] [--require-manifest]
 //   node scripts/check/ci/download-artifact.mjs --run <run-id> --name <name> --dest <dir> [--only <subpath>] [--touch <dir>] [--clean-dest]
+//   node scripts/check/ci/download-artifact.mjs --write-manifest <dir> [file-or-dir ...]
 import { spawnSync } from "node:child_process";
-import { cpSync, createWriteStream, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { closeSync, cpSync, createWriteStream, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
@@ -16,6 +18,165 @@ import { fileURLToPath } from "node:url";
 const DEFAULT_TIMEOUT_SEC = 300;
 const DEFAULT_RETRIES = 3;
 const RETRY_DELAY_MS = 2_000;
+const HASH_CHUNK_BYTES = 1 << 20;
+
+export const MANIFEST_FILE = "SHA256SUMS";
+const SHA256_DIGEST = /^sha256:[0-9a-f]{64}$/u;
+const SHA256_LINE = /^([0-9a-f]{64})  (.+)$/u;
+
+const lexSort = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+
+/** Computes the lowercase hex SHA-256 digest of a file on disk without buffering the whole file in memory. */
+export function sha256File(filePath) {
+  const hash = createHash("sha256");
+  const buffer = Buffer.allocUnsafe(HASH_CHUNK_BYTES);
+  const fd = openSync(filePath, "r");
+  try {
+    for (;;) {
+      const bytesRead = readSync(fd, buffer, 0, buffer.length, null);
+      if (bytesRead === 0) break;
+      hash.update(buffer.subarray(0, bytesRead));
+    }
+  } finally {
+    closeSync(fd);
+  }
+  return hash.digest("hex");
+}
+
+/** Collects sorted POSIX-relative paths of all regular files under `rootDir` (excluding root `SHA256SUMS`); rejects symlinks. */
+function collectRegularFiles(rootDir, subDir = "") {
+  const current = subDir ? join(rootDir, ...subDir.split("/")) : rootDir;
+  const files = [];
+  for (const entry of readdirSync(current, { withFileTypes: true })) {
+    const rel = subDir ? `${subDir}/${entry.name}` : entry.name;
+    if (entry.isSymbolicLink()) {
+      throw new Error(`download-artifact: refusing symbolic link in artifact: ${rel}`);
+    }
+    if (entry.isDirectory()) {
+      files.push(...collectRegularFiles(rootDir, rel));
+    } else if (entry.isFile()) {
+      if (rel !== MANIFEST_FILE) files.push(rel);
+    } else {
+      throw new Error(`download-artifact: refusing non-regular file in artifact: ${rel}`);
+    }
+  }
+  return files.sort(lexSort);
+}
+
+/** Resolves a file or directory argument to a safe path inside `rootDir`. */
+function resolveWithin(rootDir, input) {
+  const asGiven = resolve(input);
+  const asRel = resolve(rootDir, input);
+  const inside = (candidate) => {
+    const rel = relative(rootDir, candidate);
+    return rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
+  };
+  let target;
+  if (isAbsolute(input)) target = asGiven;
+  else if (inside(asGiven) && existsSync(asGiven)) target = asGiven;
+  else target = asRel;
+  if (!inside(target)) {
+    throw new Error(`download-artifact: manifest input escapes ${rootDir}: ${input}`);
+  }
+  return target;
+}
+
+/**
+ * Writes `<dir>/SHA256SUMS` containing sorted `<64-hex-sha256>  <posix-relative-path>` lines for every regular file
+ * under `dir` (or the specified `files` / directories inside `dir`), excluding `SHA256SUMS` itself.
+ */
+export function writeManifest(dir, files) {
+  const rootDir = resolve(dir);
+  let relPaths;
+  if (files === undefined || files.length === 0) {
+    relPaths = collectRegularFiles(rootDir);
+  } else {
+    const unique = new Set();
+    for (const input of files) {
+      const target = resolveWithin(rootDir, input);
+      const stats = lstatSync(target);
+      if (stats.isSymbolicLink()) {
+        throw new Error(`download-artifact: refusing symbolic link in manifest: ${input}`);
+      }
+      const rel = relative(rootDir, target).split(sep).join("/");
+      if (stats.isDirectory()) {
+        for (const nested of collectRegularFiles(rootDir, rel)) unique.add(nested);
+      } else if (stats.isFile()) {
+        if (rel !== "" && rel !== MANIFEST_FILE) unique.add(rel);
+      } else {
+        throw new Error(`download-artifact: refusing non-regular file in manifest: ${input}`);
+      }
+    }
+    relPaths = [...unique].sort(lexSort);
+  }
+  if (relPaths.length === 0) {
+    throw new Error(`download-artifact: no regular files found under ${dir} for ${MANIFEST_FILE}`);
+  }
+  const lines = relPaths.map((rel) => `${sha256File(join(rootDir, ...rel.split("/")))}  ${rel}`);
+  const manifestPath = join(rootDir, MANIFEST_FILE);
+  writeFileSync(manifestPath, `${lines.join("\n")}\n`, "utf8");
+  return { path: manifestPath, count: relPaths.length };
+}
+
+/**
+ * Verifies `<stagingDir>/SHA256SUMS`: requires exact file-set equality against every regular file under `stagingDir`
+ * (excluding `SHA256SUMS`) and byte-for-byte SHA-256 match for each file.
+ */
+export function verifyManifest(stagingDir) {
+  const manifestPath = join(stagingDir, MANIFEST_FILE);
+  if (!existsSync(manifestPath) || !lstatSync(manifestPath).isFile()) {
+    throw new Error(`download-artifact: artifact lacks ${MANIFEST_FILE}`);
+  }
+  const raw = readFileSync(manifestPath, "utf8");
+  const lines = raw.split(/\r?\n/u).filter((line) => line !== "");
+  if (lines.length === 0) {
+    throw new Error(`download-artifact: ${MANIFEST_FILE} is empty`);
+  }
+  const expected = new Map();
+  for (const line of lines) {
+    const match = SHA256_LINE.exec(line);
+    if (match === null) {
+      throw new Error(`download-artifact: malformed ${MANIFEST_FILE} line: ${line}`);
+    }
+    const [, hex, relPath] = match;
+    if (
+      relPath.startsWith("/") ||
+      relPath.startsWith("\\") ||
+      /^[A-Za-z]:/u.test(relPath) ||
+      relPath.includes("\\") ||
+      relPath.includes("\0") ||
+      relPath === MANIFEST_FILE
+    ) {
+      throw new Error(`download-artifact: invalid path in ${MANIFEST_FILE}: ${relPath}`);
+    }
+    const segments = relPath.split("/");
+    if (segments.some((segment) => segment === "" || segment === "." || segment === "..")) {
+      throw new Error(`download-artifact: invalid path in ${MANIFEST_FILE}: ${relPath}`);
+    }
+    if (expected.has(relPath)) {
+      throw new Error(`download-artifact: duplicate path in ${MANIFEST_FILE}: ${relPath}`);
+    }
+    expected.set(relPath, hex);
+  }
+
+  const actualFiles = new Set(collectRegularFiles(stagingDir));
+  for (const relPath of expected.keys()) {
+    if (!actualFiles.has(relPath)) {
+      throw new Error(`download-artifact: ${MANIFEST_FILE} lists missing file ${relPath}`);
+    }
+  }
+  for (const relPath of actualFiles) {
+    if (!expected.has(relPath)) {
+      throw new Error(`download-artifact: unexpected file not listed in ${MANIFEST_FILE}: ${relPath}`);
+    }
+  }
+  for (const [relPath, expectedHex] of expected) {
+    const actualHex = sha256File(join(stagingDir, ...relPath.split("/")));
+    if (actualHex !== expectedHex) {
+      throw new Error(`download-artifact: SHA-256 mismatch for ${relPath} (expected ${expectedHex}, got ${actualHex})`);
+    }
+  }
+}
 
 /** Parses CLI flags into an options object. */
 export function parseArgs(argv) {
@@ -26,6 +187,10 @@ export function parseArgs(argv) {
     dest: ".",
     only: "",
     requireKind: "",
+    expectedDigest: "",
+    requireManifest: false,
+    writeManifest: "",
+    manifestFiles: [],
     touch: "",
     cleanDest: false,
     timeoutSec: DEFAULT_TIMEOUT_SEC,
@@ -39,14 +204,22 @@ export function parseArgs(argv) {
     else if (arg === "--dest") opts.dest = argv[++i] ?? ".";
     else if (arg === "--only") opts.only = argv[++i] ?? "";
     else if (arg === "--require-kind") opts.requireKind = argv[++i] ?? "";
+    else if (arg === "--expected-digest") opts.expectedDigest = argv[++i] ?? "";
+    else if (arg === "--require-manifest") opts.requireManifest = true;
+    else if (arg === "--write-manifest") opts.writeManifest = argv[++i] ?? "";
     else if (arg === "--touch") opts.touch = argv[++i] ?? "";
     else if (arg === "--clean-dest") opts.cleanDest = true;
     else if (arg === "--timeout") opts.timeoutSec = Number(argv[++i]);
     else if (arg === "--retries") opts.retries = Number(argv[++i]);
+    else if (opts.writeManifest && !arg.startsWith("-")) opts.manifestFiles.push(arg);
     else throw new Error(`download-artifact: unknown argument ${arg}`);
   }
+  if (opts.writeManifest) return opts;
   if (!opts.id && (!opts.run || !opts.name)) {
     throw new Error("download-artifact: pass --id <id> or both --run <run-id> and --name <name>");
+  }
+  if (opts.expectedDigest && !SHA256_DIGEST.test(opts.expectedDigest)) {
+    throw new Error(`download-artifact: invalid --expected-digest ${opts.expectedDigest}`);
   }
   if (!Number.isFinite(opts.timeoutSec) || opts.timeoutSec <= 0) {
     throw new Error(`download-artifact: invalid --timeout ${opts.timeoutSec}`);
@@ -224,7 +397,18 @@ export async function downloadArtifact(
     const stagingDir = join(workDir, "in");
     mkdirSync(stagingDir, { recursive: true });
     await fetchZip({ apiUrl, repo, token, id, zipPath, deadline, retries: opts.retries, retryDelayMs, fetchImpl });
+    if (opts.expectedDigest) {
+      if (!SHA256_DIGEST.test(opts.expectedDigest)) {
+        throw new Error(`download-artifact: invalid --expected-digest ${opts.expectedDigest}`);
+      }
+      const actualDigest = `sha256:${sha256File(zipPath)}`;
+      if (actualDigest !== opts.expectedDigest) {
+        throw new Error(`download-artifact: artifact ${id} zip digest mismatch (expected ${opts.expectedDigest}, got ${actualDigest})`);
+      }
+    }
     extractImpl(zipPath, stagingDir);
+    if (opts.requireManifest) verifyManifest(stagingDir);
+    rmSync(join(stagingDir, MANIFEST_FILE), { force: true });
     verifyKind(stagingDir, opts.requireKind);
 
     const source = opts.only ? join(stagingDir, opts.only) : stagingDir;
@@ -248,8 +432,13 @@ export async function downloadArtifact(
 
 if (process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const opts = parseArgs(process.argv.slice(2));
-  const { id, elapsedSec } = await downloadArtifact(opts);
-  const label = opts.name || `artifact ${id}`;
-  const fromRun = opts.run ? ` from run ${opts.run}` : "";
-  console.log(`Downloaded ${label} (artifact ${id}${fromRun}) in ${elapsedSec} s.`);
+  if (opts.writeManifest) {
+    const { path, count } = writeManifest(opts.writeManifest, opts.manifestFiles);
+    console.log(`Wrote ${path} (${count} file(s)).`);
+  } else {
+    const { id, elapsedSec } = await downloadArtifact(opts);
+    const label = opts.name || `artifact ${id}`;
+    const fromRun = opts.run ? ` from run ${opts.run}` : "";
+    console.log(`Downloaded ${label} (artifact ${id}${fromRun}) in ${elapsedSec} s.`);
+  }
 }

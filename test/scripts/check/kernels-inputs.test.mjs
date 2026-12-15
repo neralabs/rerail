@@ -78,13 +78,51 @@ describe("kernelsInputs and kernelsHash", () => {
     expect(hashOf({ "src/index.ts": "export const x = 2;\n", "native/README.md": "docs\n" })).toBe(base);
   });
 
-  it("includes package, runner, toolchain, and engine inputs on this repository", { timeout: 30_000 }, () => {
+  it("changes when package.yml's kernels job, kernels-artifact action, or scripts/release/kernels/ changes, but ignores other jobs in package.yml", () => {
+    const workflow = ({ nativeCmd = "echo native", kernelsEnv = 'ROCM_VERSION: "7.2"', kernelsCmd = "rerail-engine kernels ship", packageCmd = "npm pack" } = {}) =>
+      [
+        "name: Package",
+        "jobs:",
+        "  native:",
+        "    steps:",
+        `      - run: ${nativeCmd}`,
+        "  kernels:",
+        "    env:",
+        `      ${kernelsEnv}`,
+        "    steps:",
+        `      - run: ${kernelsCmd}`,
+        "  package:",
+        "    steps:",
+        `      - run: ${packageCmd}`,
+        "",
+      ].join("\n");
+
+    const baseFiles = {
+      ".github/workflows/package.yml": workflow(),
+      ".github/actions/kernels-artifact/action.yml": "name: Kernels artifact\n",
+      "scripts/release/kernels/packages.mjs": "// v1\n",
+    };
+    const hashOf = (overrides) => kernelsHash(repository({ ...baseFiles, ...overrides }), baseOpts);
+    const base = hashOf({});
+
+    expect(hashOf({ ".github/workflows/package.yml": workflow({ kernelsCmd: "rerail-engine kernels ship --strict" }) })).not.toBe(base);
+    expect(hashOf({ ".github/workflows/package.yml": workflow({ kernelsEnv: 'ROCM_VERSION: "7.3"' }) })).not.toBe(base);
+    expect(hashOf({ ".github/actions/kernels-artifact/action.yml": "name: Kernels artifact v2\n" })).not.toBe(base);
+    expect(hashOf({ "scripts/release/kernels/packages.mjs": "// v2\n" })).not.toBe(base);
+    // Editing unrelated jobs in package.yml leaves the kernels hash unchanged.
+    expect(hashOf({ ".github/workflows/package.yml": workflow({ nativeCmd: "echo changed", packageCmd: "npm pack --json" }) })).toBe(base);
+  });
+
+  it("includes package, runner, toolchain, workflow kernels block, kernels scripts, and engine inputs on this repository", { timeout: 30_000 }, () => {
     const blobs = trackedBlobs(ROOT);
     const entries = kernelsInputs(ROOT, baseOpts, blobs);
     expect(entries).toContain("metal kernels#package");
     expect(entries).toContain("macos-15 kernels#runner");
     expect(entries).toContain("metal:xcode26 kernels#toolchain");
     expect(entries.some((line) => line.endsWith(" native/Cargo.toml"))).toBe(true);
+    expect(entries.some((line) => line.endsWith(" .github/actions/kernels-artifact/action.yml"))).toBe(true);
+    expect(entries.some((line) => line.endsWith(" scripts/release/kernels/packages.mjs"))).toBe(true);
+    expect(entries.some((line) => /^[0-9a-f]{64} \.github\/workflows\/package\.yml#kernels$/u.test(line))).toBe(true);
     expect(kernelsHash(ROOT, baseOpts, blobs)).toMatch(/^[0-9a-f]{64}$/u);
   });
 });

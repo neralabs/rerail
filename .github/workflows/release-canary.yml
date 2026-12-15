@@ -1,8 +1,10 @@
 name: Release canary
 
 # Automatically publishes a `canary` build of `@neralabs/rerail`, its six engine packages, and its eleven GPU kernels
-# packages on every push to `main` that changes what core ships (scripts/release/core-paths.mjs), reusing verified
-# native engines, tray binaries, debug tools, and GPU kernels packages from earlier runs (`reuse-engines: true`).
+# packages on every push to `main` that changes what core ships (scripts/release/core-paths.mjs), reusing only
+# artifacts uploaded by earlier `release-canary.yml` runs on `main` (`reuse-engines: true`,
+# `trusted-workflow: .github/workflows/release-canary.yml`) verified by artifact zip SHA-256 digest and per-file
+# `SHA256SUMS`.
 #
 # Each build takes `<nextCoreVersion>-canary.<github.run_number>` (scripts/release/candidates/canary-build.mjs):
 # strictly monotonic under `canary`, and strictly older than `<nextCoreVersion>`, while leaving `next` untouched for
@@ -46,7 +48,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 2
+          fetch-depth: 0
           persist-credentials: false
 
       - name: Check every tracked path checks out on Windows
@@ -87,7 +89,8 @@ jobs:
     with:
       version: ${{ needs.plan.outputs.version }}
       reuse-engines: true
-    # package.yml's native builds read main's compile cache store and earlier runs' verified engines from artifacts.
+      trusted-workflow: .github/workflows/release-canary.yml
+    # package.yml's builds read main's compile cache store and earlier release-canary.yml runs' verified artifacts.
     permissions:
       contents: read
       actions: read

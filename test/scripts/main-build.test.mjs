@@ -82,23 +82,35 @@ describe("main-build.mjs", () => {
     assert.equal(readFileSync(output, "utf8"), "version=0.2.5-main.g7c883c3\n");
   });
 
-  it("stamps the version into package.json and the lockfile's root entries, and nothing else", () => {
-    const root = checkout("0.2.4");
-    assert.equal(run(root, ["stamp", "--version", "0.2.5-main.g7c883c3"]).code, 0);
-    assert.deepEqual(JSON.parse(readFileSync(join(root, "package.json"), "utf8")), { name: "@neralabs/rerail", version: "0.2.5-main.g7c883c3", dependencies: {} });
-    assert.deepEqual(JSON.parse(readFileSync(join(root, "package-lock.json"), "utf8")), {
-      name: "@neralabs/rerail",
-      version: "0.2.5-main.g7c883c3",
-      packages: { "": { name: "@neralabs/rerail", version: "0.2.5-main.g7c883c3" }, "node_modules/semver": { version: "7.8.5" } },
-    });
-  });
+  it.each(["0.2.5-main.g7c883c3", "0.2.5-canary.42"])(
+    "stamps %s into package.json and the lockfile's root entries, and nothing else",
+    (version) => {
+      const root = checkout("0.2.4");
+      assert.equal(run(root, ["stamp", "--version", version]).code, 0);
+      assert.deepEqual(JSON.parse(readFileSync(join(root, "package.json"), "utf8")), { name: "@neralabs/rerail", version, dependencies: {} });
+      assert.deepEqual(JSON.parse(readFileSync(join(root, "package-lock.json"), "utf8")), {
+        name: "@neralabs/rerail",
+        version,
+        packages: { "": { name: "@neralabs/rerail", version }, "node_modules/semver": { version: "7.8.5" } },
+      });
+    },
+  );
 
-  it("stamps a canary build version into package.json and the lockfile's root entries", () => {
+  it("writes gitHead into package.json when stamp receives --commit, and refuses non-40-hex commits", () => {
     const root = checkout("0.2.4");
-    assert.equal(run(root, ["stamp", "--version", "0.2.5-canary.42"]).code, 0);
-    assert.equal(JSON.parse(readFileSync(join(root, "package.json"), "utf8")).version, "0.2.5-canary.42");
-    assert.equal(JSON.parse(readFileSync(join(root, "package-lock.json"), "utf8")).version, "0.2.5-canary.42");
-    assert.equal(JSON.parse(readFileSync(join(root, "package-lock.json"), "utf8")).packages[""].version, "0.2.5-canary.42");
+    assert.equal(run(root, ["stamp", "--version", "0.2.5-canary.42", "--commit", COMMIT]).code, 0);
+    assert.deepEqual(JSON.parse(readFileSync(join(root, "package.json"), "utf8")), {
+      name: "@neralabs/rerail",
+      version: "0.2.5-canary.42",
+      dependencies: {},
+      gitHead: COMMIT,
+    });
+
+    const badRoot = checkout("0.2.4");
+    const bad = run(badRoot, ["stamp", "--version", "0.2.5-canary.42", "--commit", "7c883c3"]);
+    assert.equal(bad.code, 2);
+    assert.match(bad.printed, /--commit must be a 40-character hexadecimal commit sha/u);
+    assert.equal(JSON.parse(readFileSync(join(badRoot, "package.json"), "utf8")).version, "0.2.4");
   });
 
   it.each(["0.2.5", "0.2.5-beta.1", "0.2.5-next.1", "0.2.5-canary.0", "0.2.5-alpha.1"])(

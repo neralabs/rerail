@@ -27,6 +27,9 @@ inputs:
   ref:
     description: The branch whose runs' engines `find` reads besides this run's own branch.
     default: main
+  trusted-workflow:
+    description: Optional workflow path (e.g. .github/workflows/release-canary.yml) whose runs alone may supply reused artifacts, verified by zip digest and per-file SHA256SUMS.
+    default: ""
 
 outputs:
   hit:
@@ -45,17 +48,29 @@ runs:
       env:
         TARGET: ${{ inputs.target }}
         KIND: ${{ inputs.kind }}
+        TRUSTED_WORKFLOW: ${{ inputs.trusted-workflow }}
       run: |
+        prefix=""
+        if [ -n "$TRUSTED_WORKFLOW" ]; then
+          wf_base="$(basename "$TRUSTED_WORKFLOW")"
+          wf_base="${wf_base%.*}"
+          wf_slug="$(printf '%s' "$wf_base" | tr -cs 'A-Za-z0-9._-' '-' | sed 's/^-//; s/-$//')"
+          if [ -z "$wf_slug" ]; then
+            echo "::error::engine-artifact: invalid trusted-workflow $TRUSTED_WORKFLOW"
+            exit 1
+          fi
+          prefix="${wf_slug}-"
+        fi
         hash="$(node scripts/check/ci/engine-inputs.mjs)"
         case "$KIND" in
-          addon) name="engine-$TARGET-$hash" dir=native paths=$'native/*.node\nnative/index.js\nnative/index.d.ts' ;;
-          binary) name="rerail-engine-$TARGET-$hash" dir=target/release paths=target/release/rerail-engine ;;
+          addon) name="${prefix}engine-$TARGET-$hash" dir=native paths=$'native/*.node\nnative/index.js\nnative/index.d.ts\nnative/SHA256SUMS' ;;
+          binary) name="${prefix}rerail-engine-$TARGET-$hash" dir=target/release paths=$'target/release/rerail-engine\ntarget/release/SHA256SUMS' ;;
           debug-binary)
-            name="rerail-engine-debug-$TARGET-$hash"
+            name="${prefix}rerail-engine-debug-$TARGET-$hash"
             dir=target/debug
             case "$TARGET" in
-              *-windows-*) paths=target/debug/rerail-engine.exe ;;
-              *) paths=target/debug/rerail-engine ;;
+              *-windows-*) paths=$'target/debug/rerail-engine.exe\ntarget/debug/SHA256SUMS' ;;
+              *) paths=$'target/debug/rerail-engine\ntarget/debug/SHA256SUMS' ;;
             esac
             ;;
           *) echo "::error::engine-artifact: kind is addon, binary or debug-binary, not $KIND"; exit 1 ;;
@@ -71,14 +86,31 @@ runs:
         NAME: ${{ steps.hash.outputs.name }}
         REF: ${{ inputs.ref }}
         OWN: ${{ github.head_ref || github.ref_name }}
-      # A push, schedule or dispatch on `ref` of a commit in its history, or any earlier run of this pull request's own
-      # branch, in this repository (scripts/check/ci/trusted-artifact.mjs); never a pull request whose head branch, or a
-      # tag, is named `ref`.
+        TRUSTED_WORKFLOW: ${{ inputs.trusted-workflow }}
+      # A push, schedule or dispatch on `ref` of a commit in its history, or (when trusted-workflow is unset) any
+      # earlier run of this pull request's own branch, in this repository (scripts/check/ci/trusted-artifact.mjs);
+      # never a pull request whose head branch, or a tag, is named `ref`.
       run: |
-        read -r id run_id <<< "$(node scripts/check/ci/trusted-artifact.mjs "$NAME" "$REF" "$OWN")" || true
-        if [ -n "$id" ]; then echo "$NAME from artifact $id (run $run_id)"; else echo "No $NAME on $REF or $OWN: building"; fi
+        id=""
+        run_id=""
+        digest=""
+        if [ -n "$TRUSTED_WORKFLOW" ]; then
+          read -r id run_id digest <<< "$(node scripts/check/ci/trusted-artifact.mjs "$NAME" "$REF" --workflow "$TRUSTED_WORKFLOW" --with-digest)" || true
+          if [ -n "$id" ] && [ -n "$digest" ]; then
+            echo "$NAME from artifact $id (run $run_id, workflow $TRUSTED_WORKFLOW, $digest)"
+          else
+            id=""
+            run_id=""
+            digest=""
+            echo "No $NAME from $TRUSTED_WORKFLOW on $REF: building"
+          fi
+        else
+          read -r id run_id <<< "$(node scripts/check/ci/trusted-artifact.mjs "$NAME" "$REF" "$OWN")" || true
+          if [ -n "$id" ]; then echo "$NAME from artifact $id (run $run_id)"; else echo "No $NAME on $REF or $OWN: building"; fi
+        fi
         echo "id=$id" >> "$GITHUB_OUTPUT"
         echo "run-id=$run_id" >> "$GITHUB_OUTPUT"
+        echo "digest=$digest" >> "$GITHUB_OUTPUT"
 
     # The download gets 5 minutes, as the compile cache's and cargo target's (.github/actions/rust-compile-cache,
     # .github/actions/cargo-target): GitHub's artifact downloads ran 15 to 25 minutes at times, and a composite
@@ -95,11 +127,17 @@ runs:
         KIND: ${{ inputs.kind }}
         ID: ${{ steps.find.outputs.id }}
         RUN_ID: ${{ steps.find.outputs.run-id }}
+        DIGEST: ${{ steps.find.outputs.digest }}
+        TRUSTED_WORKFLOW: ${{ inputs.trusted-workflow }}
       run: |
-        if node scripts/check/ci/download-artifact.mjs --id "$ID" --dest "$DIR" --require-kind "$KIND"; then
+        extra_args=()
+        if [ -n "$TRUSTED_WORKFLOW" ]; then
+          extra_args=(--expected-digest "$DIGEST" --require-manifest)
+        fi
+        if node scripts/check/ci/download-artifact.mjs --id "$ID" --dest "$DIR" --require-kind "$KIND" "${extra_args[@]}"; then
           echo "ok=true" >> "$GITHUB_OUTPUT"
         else
-          echo "::warning::engine-artifact: $NAME (artifact $ID, run $RUN_ID) did not download; building."
+          echo "::warning::engine-artifact: $NAME (artifact $ID, run $RUN_ID) did not download or failed verification; building."
         fi
 
     # An artifact keeps no file modes.
@@ -109,6 +147,25 @@ runs:
       env:
         DIR: ${{ steps.hash.outputs.dir }}
       run: chmod +x "$DIR/rerail-engine"
+
+    - name: Write SHA256SUMS manifest
+      if: inputs.mode == 'upload'
+      shell: bash
+      env:
+        TARGET: ${{ inputs.target }}
+        KIND: ${{ inputs.kind }}
+      run: |
+        case "$KIND" in
+          addon) node scripts/check/ci/download-artifact.mjs --write-manifest native native/*.node native/index.js native/index.d.ts ;;
+          binary) node scripts/check/ci/download-artifact.mjs --write-manifest target/release target/release/rerail-engine ;;
+          debug-binary)
+            case "$TARGET" in
+              *-windows-*) node scripts/check/ci/download-artifact.mjs --write-manifest target/debug target/debug/rerail-engine.exe ;;
+              *) node scripts/check/ci/download-artifact.mjs --write-manifest target/debug target/debug/rerail-engine ;;
+            esac
+            ;;
+          *) echo "::error::engine-artifact: kind is addon, binary or debug-binary, not $KIND"; exit 1 ;;
+        esac
 
     # A week on main, where later pull requests read it; three days elsewhere, for the branch's next pushes.
     - name: Upload the engine for later runs
@@ -120,3 +177,10 @@ runs:
         if-no-files-found: error
         overwrite: true
         retention-days: ${{ github.ref == 'refs/heads/main' && 7 || 3 }}
+
+    - name: Remove temporary SHA256SUMS manifest
+      if: inputs.mode == 'upload' && always()
+      shell: bash
+      env:
+        DIR: ${{ steps.hash.outputs.dir }}
+      run: rm -f "$DIR/SHA256SUMS"

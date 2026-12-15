@@ -37,11 +37,16 @@ name: Package
 #   - `kernels-tool` looks for a debug `rerail-engine` binary (.github/actions/engine-artifact, kind: debug-binary) and
 #     uploads one on a miss.
 #   - `kernels` looks for each GPU kernels package (.github/actions/kernels-artifact, scripts/check/ci/kernels-inputs.mjs)
-#     keyed by engine inputs, package name, runner image and GPU compiler toolchain; on a hit it skips downloading the
-#     tool and installing GPU compilers, and on a miss it ships and uploads the package for later runs.
-# release.yml passes nothing (`reuse-engines: false`), so builds every engine, tray binary, tool and kernels package
-# fresh and uploads or saves none for reuse: what it publishes comes from its own run, never from an artifact another
-# workflow uploaded.
+#     keyed by engine inputs, the kernels job definition and packaging scripts, package name, runner image and GPU
+#     compiler toolchain; on a hit it skips downloading the tool and installing GPU compilers, and on a miss it ships and
+#     uploads the package for later runs.
+#   - When `trusted-workflow` is also set (release-canary.yml passes `.github/workflows/release-canary.yml`), every
+#     artifact lookup namespaces its artifact name to that workflow, accepts only runs of that workflow on `main`
+#     (never `ci.yml`, `env-matrix.yml`, or any PR branch), and verifies both the GitHub artifact zip SHA-256 digest and
+#     the per-file `SHA256SUMS` manifest before using the downloaded files.
+# release.yml passes nothing (`reuse-engines: false`, `trusted-workflow: ""`), so builds every engine, tray binary,
+# tool and kernels package fresh and uploads or saves none for reuse: what it publishes comes from its own run, never
+# from an artifact another workflow uploaded.
 
 on:
   workflow_call:
@@ -55,6 +60,11 @@ on:
         description: Download each target's engine an earlier run built from the same engine inputs instead of building it again, and upload each engine built on a miss for later runs
         type: boolean
         default: false
+      trusted-workflow:
+        description: Optional workflow path (e.g. .github/workflows/release-canary.yml) whose runs alone may supply reused artifacts, verified by zip digest and per-file SHA256SUMS
+        required: false
+        default: ""
+        type: string
     outputs:
       tarball:
         description: File name of core's tarball inside the rerail-package artifact, which holds the engine packages' tarballs and their manifest beside it
@@ -122,6 +132,7 @@ jobs:
         with:
           target: ${{ matrix.target }}
           mode: find
+          trusted-workflow: ${{ inputs.trusted-workflow }}
 
       - id: tray
         if: inputs.reuse-engines
@@ -129,6 +140,7 @@ jobs:
         with:
           target: ${{ matrix.target }}
           mode: find
+          trusted-workflow: ${{ inputs.trusted-workflow }}
 
       # No npm cache: on a tag, setup-node's cache misses on every runner but macOS arm64, and it saves on a miss.
       - name: Set up Node.js v24
@@ -298,6 +310,7 @@ jobs:
         with:
           target: ${{ matrix.target }}
           mode: upload
+          trusted-workflow: ${{ inputs.trusted-workflow }}
 
       - name: Upload the tray program for later runs
         if: inputs.reuse-engines && steps.tray.outputs.hit != 'true'
@@ -305,6 +318,7 @@ jobs:
         with:
           target: ${{ matrix.target }}
           mode: upload
+          trusted-workflow: ${{ inputs.trusted-workflow }}
 
       # An artifact keeps no file mode: packing the engine package makes the tray program executable again.
       - name: Upload native engine and tray program
@@ -356,6 +370,7 @@ jobs:
           target: ${{ matrix.target }}
           kind: debug-binary
           mode: find
+          trusted-workflow: ${{ inputs.trusted-workflow }}
 
       - if: steps.tool.outputs.hit != 'true'
         uses: ./.github/actions/lfs
@@ -399,6 +414,7 @@ jobs:
           target: ${{ matrix.target }}
           kind: debug-binary
           mode: upload
+          trusted-workflow: ${{ inputs.trusted-workflow }}
 
       - name: Upload the engine's tool
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -484,6 +500,7 @@ jobs:
           runner: ${{ matrix.runner }}
           toolchain: ${{ steps.meta.outputs.toolchain }}
           mode: find
+          trusted-workflow: ${{ inputs.trusted-workflow }}
 
       - name: Download the engine's tool
         if: steps.kernels.outputs.hit != 'true'
@@ -551,6 +568,7 @@ jobs:
           runner: ${{ matrix.runner }}
           toolchain: ${{ steps.meta.outputs.toolchain }}
           mode: upload
+          trusted-workflow: ${{ inputs.trusted-workflow }}
 
       - name: Upload the kernels package
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -592,7 +610,8 @@ jobs:
         if: inputs.version != ''
         env:
           VERSION: ${{ inputs.version }}
-        run: node scripts/release/candidates/main-build.mjs stamp --version "$VERSION"
+          COMMIT: ${{ github.sha }}
+        run: node scripts/release/candidates/main-build.mjs stamp --version "$VERSION" --commit "$COMMIT"
 
       - name: Assemble release package
         run: |

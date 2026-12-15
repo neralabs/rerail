@@ -531,16 +531,22 @@ on release journeys and human approval to promote to `latest`.
 - **Version.** `<next>-canary.<github.run_number>` (`scripts/release/candidates/canary-build.mjs`), where `<next>` is
   core's next release version (`nextCoreVersion` in `scripts/release/core.mjs`). Each run number strictly increases on
   `canary`, and every `<next>-canary.<N>` sorts below `<next>`.
-- **Packages.** Builds via `.github/workflows/package.yml` with `reuse-engines: true` (reusing verified native engines,
-  tray binaries, debug `rerail-engine` tools, and GPU kernels packages from earlier runs when their inputs are
-  unchanged), checks the packed shrinkwrap at the planned version, and publishes all 18 packages under `canary` with
+- **Packages.** Builds via `.github/workflows/package.yml` with `reuse-engines: true` and
+  `trusted-workflow: .github/workflows/release-canary.yml`: unlike `release.yml` (which builds every engine, tray
+  binary, tool, and GPU kernels package fresh in its own run), `release-canary.yml` may reuse unchanged artifacts only
+  from earlier `release-canary.yml` runs on `main` (never from `ci.yml`, `env-matrix.yml`, or any pull request),
+  verifying both the GitHub artifact zip SHA-256 digest and a per-file `SHA256SUMS` manifest before unpacking and
+  publishing. It checks the packed shrinkwrap at the planned version and publishes all 18 packages under `canary` with
   provenance: the six engine packages (with integrity read-back), the eleven GPU kernels packages, and
   `@neralabs/rerail` last. Its `dist-tags` job verifies all 18 packages under `canary`.
 - **Guards.** On a push, `plan` skips when `package.json`'s version moved (a Release pull request merge, handled by
-  `release-pr.yml` and `release.yml`), when nothing core ships changed, or when the planned version is already
-  published on npm (`readPublishedManifestOrNone`). Both `plan` and `publish` enforce `publishRefusal`
-  (`scripts/release/dist-tags.mjs`), refusing any version older than `latest` or older than `canary`. Because `canary`
-  is independent of `next`, an in-flight `vX.Y.Z` release on `next` never blocks or races a `canary` publish.
+  `release-pr.yml` and `release.yml`), when nothing core ships changed since the commit recorded in the current
+  `canary` build's `gitHead` (falling back to the push's `before` commit when `canary` has no qualifying `gitHead` at
+  the current version, so a cancelled or failed core push is picked up by the next push without walking back across a
+  Release pull request bump), or when the planned version is already published on npm (`readPublishedManifestOrNone`).
+  Both `plan` and `publish` enforce `publishRefusal` (`scripts/release/dist-tags.mjs`), refusing any version older than
+  `latest` or older than `canary`. Because `canary` is independent of `next`, an in-flight `vX.Y.Z` release on `next`
+  never blocks or races a `canary` publish.
 - **Manual trigger.** `gh workflow run release-canary.yml --ref main` bypasses the push diff check so a maintainer can
   publish `main` to `canary` on demand (for example, to exercise newly configured trusted publishers within npm's 2-day
   window), while still enforcing `publishRefusal` and already-published checks.

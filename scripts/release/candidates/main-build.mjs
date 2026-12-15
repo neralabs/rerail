@@ -16,10 +16,11 @@
 //         gates name (journeys/support/candidate-features.ts counts a prerelease as its release), and which a pack's
 //         core range written for that release (`>=<next>-0`) admits.
 //     The `g` keeps the identifier from being read as a number: semver refuses a numeric one with a leading zero.
-//   stamp --version <version>
+//   stamp --version <version> [--commit <sha>]
 //     Writes <version> as core's version into package.json and package-lock.json's root entries, as the Release pull
-//     request writes a release's (setPackageVersion and setLockVersion in ../core.mjs). Run in the job that packs the
-//     build, never committed.
+//     request writes a release's (setPackageVersion and setLockVersion in ../core.mjs). When `--commit <40-hex>` is
+//     given, also writes `"gitHead"` into package.json so published canary manifests record the exact commit they were
+//     built from. Run in the job that packs the build, never committed.
 //
 //   node scripts/release/candidates/main-build.mjs version --commit "$GITHUB_SHA"
 import { appendFileSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
@@ -49,20 +50,25 @@ export function isMainBuildVersion(version) {
   return semver.valid(version) === version && semver.prerelease(version)?.[0] === MAIN_BUILD;
 }
 
+const FULL_COMMIT = /^[0-9a-f]{40}$/u;
+
 const USAGE = [
   "usage: node scripts/release/candidates/main-build.mjs version --commit <sha>",
-  "       node scripts/release/candidates/main-build.mjs stamp --version <version>",
+  "       node scripts/release/candidates/main-build.mjs stamp --version <version> [--commit <sha>]",
 ].join("\n");
 
 class UsageError extends Error {}
 
-function option(argv, name) {
-  let values;
+function parseOptions(argv, options) {
   try {
-    ({ values } = parseArgs({ args: argv, options: { [name]: { type: "string" } } }));
+    return parseArgs({ args: argv, options }).values;
   } catch (error) {
     throw new UsageError(error instanceof Error ? error.message : String(error));
   }
+}
+
+function option(argv, name) {
+  const values = parseOptions(argv, { [name]: { type: "string" } });
   if (values[name] === undefined || values[name] === "") throw new UsageError(`--${name} is required`);
   return values[name];
 }
@@ -75,7 +81,13 @@ function versionCommand(argv, io) {
 }
 
 function stampCommand(argv, io) {
-  const version = option(argv, "version");
+  const values = parseOptions(argv, { version: { type: "string" }, commit: { type: "string" } });
+  const version = values.version;
+  if (version === undefined || version === "") throw new UsageError("--version is required");
+  const commit = values.commit;
+  if (commit !== undefined && !FULL_COMMIT.test(commit)) {
+    throw new UsageError(`--commit must be a 40-character hexadecimal commit sha, not ${commit}`);
+  }
   // Only a build of main (`<version>-main.g<commit>` or `<version>-canary.<N>`) is stamped: a plain release's version
   // is written by the Release pull request, and reviewed.
   if (!isMainBuildVersion(version) && !isCanaryBuildVersion(version)) {
@@ -83,7 +95,14 @@ function stampCommand(argv, io) {
   }
   const packagePath = join(io.root, "package.json");
   const lockPath = join(io.root, "package-lock.json");
-  writeFileSync(packagePath, setPackageVersion(readFileSync(packagePath, "utf8"), version));
+  const packageText = setPackageVersion(readFileSync(packagePath, "utf8"), version);
+  if (commit !== undefined) {
+    const pkg = JSON.parse(packageText);
+    pkg.gitHead = commit;
+    writeFileSync(packagePath, `${JSON.stringify(pkg, null, 2)}\n`);
+  } else {
+    writeFileSync(packagePath, packageText);
+  }
   writeFileSync(lockPath, `${JSON.stringify(setLockVersion(JSON.parse(readFileSync(lockPath, "utf8")), version), null, 2)}\n`);
   io.print(`core is ${version} in package.json and package-lock.json`);
 }

@@ -18,6 +18,9 @@ inputs:
   ref:
     description: The branch whose runs' tray binaries `find` reads besides this run's own branch.
     default: main
+  trusted-workflow:
+    description: Optional workflow path (e.g. .github/workflows/release-canary.yml) whose runs alone may supply reused artifacts, verified by zip digest and per-file SHA256SUMS.
+    default: ""
 
 outputs:
   hit:
@@ -35,9 +38,21 @@ runs:
       shell: bash
       env:
         TARGET: ${{ inputs.target }}
+        TRUSTED_WORKFLOW: ${{ inputs.trusted-workflow }}
       run: |
+        prefix=""
+        if [ -n "$TRUSTED_WORKFLOW" ]; then
+          wf_base="$(basename "$TRUSTED_WORKFLOW")"
+          wf_base="${wf_base%.*}"
+          wf_slug="$(printf '%s' "$wf_base" | tr -cs 'A-Za-z0-9._-' '-' | sed 's/^-//; s/-$//')"
+          if [ -z "$wf_slug" ]; then
+            echo "::error::tray-artifact: invalid trusted-workflow $TRUSTED_WORKFLOW"
+            exit 1
+          fi
+          prefix="${wf_slug}-"
+        fi
         hash="$(node scripts/check/ci/tray-inputs.mjs)"
-        echo "name=tray-v1-$TARGET-$hash" >> "$GITHUB_OUTPUT"
+        echo "name=${prefix}tray-v1-$TARGET-$hash" >> "$GITHUB_OUTPUT"
 
     - id: find
       name: Find a tray binary built from these inputs
@@ -48,11 +63,28 @@ runs:
         NAME: ${{ steps.hash.outputs.name }}
         REF: ${{ inputs.ref }}
         OWN: ${{ github.head_ref || github.ref_name }}
+        TRUSTED_WORKFLOW: ${{ inputs.trusted-workflow }}
       run: |
-        read -r id run_id <<< "$(node scripts/check/ci/trusted-artifact.mjs "$NAME" "$REF" "$OWN")" || true
-        if [ -n "$id" ]; then echo "$NAME from artifact $id (run $run_id)"; else echo "No $NAME on $REF or $OWN: building"; fi
+        id=""
+        run_id=""
+        digest=""
+        if [ -n "$TRUSTED_WORKFLOW" ]; then
+          read -r id run_id digest <<< "$(node scripts/check/ci/trusted-artifact.mjs "$NAME" "$REF" --workflow "$TRUSTED_WORKFLOW" --with-digest)" || true
+          if [ -n "$id" ] && [ -n "$digest" ]; then
+            echo "$NAME from artifact $id (run $run_id, workflow $TRUSTED_WORKFLOW, $digest)"
+          else
+            id=""
+            run_id=""
+            digest=""
+            echo "No $NAME from $TRUSTED_WORKFLOW on $REF: building"
+          fi
+        else
+          read -r id run_id <<< "$(node scripts/check/ci/trusted-artifact.mjs "$NAME" "$REF" "$OWN")" || true
+          if [ -n "$id" ]; then echo "$NAME from artifact $id (run $run_id)"; else echo "No $NAME on $REF or $OWN: building"; fi
+        fi
         echo "id=$id" >> "$GITHUB_OUTPUT"
         echo "run-id=$run_id" >> "$GITHUB_OUTPUT"
+        echo "digest=$digest" >> "$GITHUB_OUTPUT"
 
     - id: download
       name: Download the tray binary
@@ -63,11 +95,17 @@ runs:
         NAME: ${{ steps.hash.outputs.name }}
         ID: ${{ steps.find.outputs.id }}
         RUN_ID: ${{ steps.find.outputs.run-id }}
+        DIGEST: ${{ steps.find.outputs.digest }}
+        TRUSTED_WORKFLOW: ${{ inputs.trusted-workflow }}
       run: |
-        if node scripts/check/ci/download-artifact.mjs --id "$ID" --dest native --require-kind tray; then
+        extra_args=()
+        if [ -n "$TRUSTED_WORKFLOW" ]; then
+          extra_args=(--expected-digest "$DIGEST" --require-manifest)
+        fi
+        if node scripts/check/ci/download-artifact.mjs --id "$ID" --dest native --require-kind tray "${extra_args[@]}"; then
           echo "ok=true" >> "$GITHUB_OUTPUT"
         else
-          echo "::warning::tray-artifact: $NAME (artifact $ID, run $RUN_ID) did not download; building."
+          echo "::warning::tray-artifact: $NAME (artifact $ID, run $RUN_ID) did not download or failed verification; building."
         fi
 
     # An artifact keeps no file modes.
@@ -76,13 +114,25 @@ runs:
       shell: bash
       run: chmod +x native/rerail-tray.*
 
+    - name: Write SHA256SUMS manifest
+      if: inputs.mode == 'upload'
+      shell: bash
+      run: node scripts/check/ci/download-artifact.mjs --write-manifest native native/rerail-tray.*
+
     # A week on main, where later runs read it; three days elsewhere, for the branch's next pushes.
     - name: Upload the tray binary for later runs
       if: inputs.mode == 'upload'
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: ${{ steps.hash.outputs.name }}
-        path: native/rerail-tray.*
+        path: |
+          native/rerail-tray.*
+          native/SHA256SUMS
         if-no-files-found: error
         overwrite: true
         retention-days: ${{ github.ref == 'refs/heads/main' && 7 || 3 }}
+
+    - name: Remove temporary SHA256SUMS manifest
+      if: inputs.mode == 'upload' && always()
+      shell: bash
+      run: rm -f native/SHA256SUMS

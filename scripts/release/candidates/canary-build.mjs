@@ -32,16 +32,16 @@ export const CANARY_BUILD = CANARY_TAG;
 
 const POSITIVE_INT = /^[1-9]\d*$/u;
 const ZERO_SHA = /^0+$/u;
+const FULL_SHA = /^[0-9a-f]{40}$/u;
 const PLAIN_VERSION = /^\d+\.\d+\.\d+$/u;
 const CANARY_BUILD_VERSION = /^\d+\.\d+\.\d+-canary\.[1-9]\d*$/u;
 
 /**
  * The version of a `canary` build from `main` for workflow run `runNumber`: `<nextCoreVersion>-canary.<N>`,
- * strictly newer than `current` and strictly older than `<nextCoreVersion>`. Accepts `(current, runNumber)` or
- * `(current, changelog, runNumber)`. Throws on a non-positive-integer `runNumber` or a non-plain next release version.
+ * strictly newer than `current` and strictly older than `<nextCoreVersion>`. Matches `nextCoreVersion(current, changelog)`.
+ * Throws on a non-positive-integer `runNumber` or a non-plain next release version.
  */
-export function canaryBuildVersion(current, ...rest) {
-  const [changelog, runNumber] = rest.length >= 2 ? rest : ["", rest[0]];
+export function canaryBuildVersion(current, changelog, runNumber) {
   const number = typeof runNumber === "number" ? (Number.isSafeInteger(runNumber) && runNumber > 0 ? String(runNumber) : "") : String(runNumber ?? "");
   if (!POSITIVE_INT.test(number)) throw new Error(`${runNumber} is not a positive integer run number`);
   const next = nextCoreVersion(current, changelog);
@@ -137,17 +137,56 @@ function parsePlanArgs(argv) {
   };
 }
 
-function readGitDiff(root, before, after) {
-  const git = (...args) => execFileSync("git", args, { cwd: root, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
-  const beforeVersion = JSON.parse(git("show", `${before}:package.json`)).version;
-  const changedPaths = git("diff", "--name-only", "--no-renames", before, after).split("\n").filter(Boolean);
+function gitShow(root, rev, file) {
+  return execFileSync("git", ["show", `${rev}:${file}`], {
+    cwd: root,
+    encoding: "utf8",
+    maxBuffer: 64 * 1024 * 1024,
+    stdio: ["ignore", "pipe", "ignore"],
+  });
+}
+
+function isGitAncestor(root, ancestor, descendant) {
+  try {
+    execFileSync("git", ["merge-base", "--is-ancestor", ancestor, descendant], { cwd: root, stdio: "ignore" });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Resolves the git diff base for a `push`: uses `canaryCommit` (from the published `canary` build's `gitHead`) when it
+ * is a valid 40-hex commit SHA, an ancestor of `after`, and its `package.json` version equals `currentVersion` (never
+ * walking back across a Release PR version bump). Otherwise falls back to `before` when non-empty and non-zero, or null.
+ */
+export function resolveCanaryDiffBase(root, { canaryCommit = null, before = "", after = "HEAD", currentVersion }) {
+  if (typeof canaryCommit === "string" && FULL_SHA.test(canaryCommit) && isGitAncestor(root, canaryCommit, after)) {
+    try {
+      const canaryVersion = JSON.parse(gitShow(root, canaryCommit, "package.json")).version;
+      if (canaryVersion === currentVersion) return canaryCommit;
+    } catch {
+      // Fall back to `before` if package.json at canaryCommit cannot be read.
+    }
+  }
+  return before !== "" && !ZERO_SHA.test(before) ? before : null;
+}
+
+function readGitDiff(root, base, after) {
+  const changedPaths = execFileSync("git", ["diff", "--name-only", "--no-renames", base, after], {
+    cwd: root,
+    encoding: "utf8",
+    maxBuffer: 64 * 1024 * 1024,
+  })
+    .split("\n")
+    .filter(Boolean);
   const lockCache = new Map();
   const readLock = (ref) => {
-    const rev = ref === "release" ? before : after;
-    if (!lockCache.has(rev)) lockCache.set(rev, git("show", `${rev}:package-lock.json`));
+    const rev = ref === "release" ? base : after;
+    if (!lockCache.has(rev)) lockCache.set(rev, gitShow(root, rev, "package-lock.json"));
     return lockCache.get(rev);
   };
-  return { beforeVersion, changedPaths, readLock };
+  return { changedPaths, readLock };
 }
 
 function writeOutputs(env, decision) {
@@ -171,18 +210,17 @@ function writeOutputs(env, decision) {
 
 async function planCommand(argv, io) {
   const { event, before, after, runNumber } = parsePlanArgs(argv);
+  const afterRef = after || "HEAD";
   const read = (file) => readFileSync(join(io.root, file), "utf8");
   const currentVersion = JSON.parse(read("package.json")).version;
   const changelog = read("CHANGELOG.md");
 
   let beforeVersion = null;
-  let changedPaths = null;
-  let readLock = () => "";
   if (event === "push" && before !== "" && !ZERO_SHA.test(before)) {
-    ({ beforeVersion, changedPaths, readLock } = readGitDiff(io.root, before, after || "HEAD"));
-    // Skip local-only no-ops without contacting npm.
-    const skip = pushSkipReason({ currentVersion, beforeVersion, changedPaths, readLock });
-    if (skip !== null) {
+    beforeVersion = JSON.parse(gitShow(io.root, before, "package.json")).version;
+    // Skip a Release PR version bump on the triggering push without contacting npm.
+    if (beforeVersion !== currentVersion) {
+      const skip = pushSkipReason({ currentVersion, beforeVersion });
       const decision = { publish: false, refused: false, reason: skip };
       writeOutputs(io.env, decision);
       io.print(`Skipping ${CANARY_TAG} publish: ${decision.reason}`);
@@ -191,8 +229,24 @@ async function planCommand(argv, io) {
   }
 
   const readDistTags = io.readDistTags ?? readPublicDistTags;
-  const readPublishedManifest = io.readPublishedManifest ?? readPublishedManifestOrNone;
+  const readPublishedManifest = io.readPublishedManifest ?? io.readManifest ?? readPublishedManifestOrNone;
   const distTags = await readDistTags(CORE_NAME);
+
+  let changedPaths = null;
+  let readLock = () => "";
+  if (event === "push") {
+    let canaryCommit = null;
+    const currentCanary = distTags[CANARY_TAG];
+    if (typeof currentCanary === "string" && currentCanary !== "") {
+      const canaryManifest = await readPublishedManifest(CORE_NAME, currentCanary);
+      canaryCommit = canaryManifest?.gitHead ?? null;
+    }
+    const diffBase = resolveCanaryDiffBase(io.root, { canaryCommit, before, after: afterRef, currentVersion });
+    if (diffBase !== null) {
+      ({ changedPaths, readLock } = readGitDiff(io.root, diffBase, afterRef));
+    }
+  }
+
   let decision = planCanaryBuild({ event, currentVersion, beforeVersion, changelog, runNumber, distTags, changedPaths, readLock });
   if (decision.publish) {
     const manifest = await readPublishedManifest(CORE_NAME, decision.version);

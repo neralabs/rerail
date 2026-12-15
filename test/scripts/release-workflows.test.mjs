@@ -52,12 +52,13 @@ describe("package.yml", () => {
     expect(on.workflow_call.outputs.tarball.value).toBe("${{ jobs.package.outputs.tarball }}");
   });
 
-  it("packs a build of main at the version its caller gives, set before anything is built or packed", () => {
+  it("packs a build of main at the version its caller gives, set with gitHead before anything is built or packed", () => {
     expect(on.workflow_call.inputs.version).toMatchObject({ required: false, default: "", type: "string" });
     const stamp = runs(steps, "main-build.mjs stamp");
     expect(steps[stamp].if).toBe("inputs.version != ''");
     expect(steps[stamp].env.VERSION).toBe("${{ inputs.version }}");
-    expect(steps[stamp].run).toBe('node scripts/release/candidates/main-build.mjs stamp --version "$VERSION"');
+    expect(steps[stamp].env.COMMIT).toBe("${{ github.sha }}");
+    expect(steps[stamp].run).toBe('node scripts/release/candidates/main-build.mjs stamp --version "$VERSION" --commit "$COMMIT"');
     expect(stamp).toBeGreaterThan(runs(steps, "npm ci"));
     expect(stamp).toBeLessThan(runs(steps, "npm run build:clean"));
   });
@@ -254,7 +255,8 @@ describe("release.yml", () => {
     const pkg = workflow("package.yml");
     const input = pkg.on.workflow_call.inputs["reuse-engines"];
     expect(input).toMatchObject({ type: "boolean", default: false });
-    // Every artifact-reuse action step in package.yml must run only when the caller asked (never `||`).
+    expect(pkg.on.workflow_call.inputs["trusted-workflow"]).toMatchObject({ type: "string", default: "" });
+    // Every artifact-reuse action step in package.yml must run only when the caller asked (never `||`) and forward trusted-workflow.
     const reuseActions = new Set([
       "./.github/actions/engine-artifact",
       "./.github/actions/kernels-artifact",
@@ -271,6 +273,7 @@ describe("release.yml", () => {
     for (const step of steps) {
       expect(String(step.if ?? ""), step.name ?? step.id).toMatch(/^inputs\.reuse-engines(\s*&&\s|$)/u);
       expect(String(step.if ?? ""), step.name ?? step.id).not.toContain("||");
+      expect(step.with?.["trusted-workflow"], step.name ?? step.id).toBe("${{ inputs.trusted-workflow }}");
     }
     const calls = Object.entries(jobs).filter(([, job]) => job.uses === "./.github/workflows/package.yml");
     expect(calls.length).toBeGreaterThan(0);
@@ -653,9 +656,11 @@ describe("release-canary.yml", () => {
     expect(concurrency).toEqual({ group: "release-canary", "cancel-in-progress": false });
   });
 
-  it("plans only on neralabs main, passes GitHub context through env, and builds with reuse-engines: true", () => {
+  it("plans only on neralabs main with full history, passes GitHub context through env, and restricts reuse to release-canary.yml", () => {
     const { plan, package: pkg } = jobs;
     expect(plan.if).toBe("github.repository == 'neralabs/rerail' && github.ref == 'refs/heads/main'");
+    const checkout = plan.steps.find((step) => String(step.uses ?? "").startsWith("actions/checkout@"));
+    expect(checkout.with["fetch-depth"]).toBe(0);
     const planStep = plan.steps.find((step) => step.id === "plan");
     expect(planStep.env).toEqual({
       EVENT: "${{ github.event_name }}",
@@ -668,7 +673,11 @@ describe("release-canary.yml", () => {
     expect(pkg.uses).toBe("./.github/workflows/package.yml");
     expect(pkg.needs).toBe("plan");
     expect(pkg.if).toBe("needs.plan.outputs.publish == 'true'");
-    expect(pkg.with).toEqual({ version: "${{ needs.plan.outputs.version }}", "reuse-engines": true });
+    expect(pkg.with).toEqual({
+      version: "${{ needs.plan.outputs.version }}",
+      "reuse-engines": true,
+      "trusted-workflow": ".github/workflows/release-canary.yml",
+    });
   });
 
   it("stamps the planned canary version before checking the packed shrinkwrap against the artifact", () => {

@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, it } from "vitest";
 import semver from "semver";
-import { canaryBuildVersion, isCanaryBuildVersion, main, planCanaryBuild } from "../../scripts/release/candidates/canary-build.mjs";
+import { canaryBuildVersion, isCanaryBuildVersion, main, planCanaryBuild, resolveCanaryDiffBase } from "../../scripts/release/candidates/canary-build.mjs";
 import { CANARY_TAG, publishRefusal } from "../../scripts/release/dist-tags.mjs";
 import { removeFolderSync } from "../support/platform/remove-folder.ts";
 
@@ -85,7 +85,6 @@ describe("canaryBuildVersion and isCanaryBuildVersion", () => {
     const second = canaryBuildVersion("0.3.0", RELEASED, "102");
     assert.equal(first, "0.3.1-canary.101");
     assert.equal(second, "0.3.1-canary.102");
-    assert.equal(canaryBuildVersion("0.3.0", 101), "0.3.1-canary.101");
     assert.ok(semver.gt(first, "0.3.0"));
     assert.ok(semver.lt(first, second));
     assert.ok(semver.lt(second, "0.3.1"));
@@ -217,20 +216,24 @@ describe("planCanaryBuild", () => {
     assert.match(decision.reason, /already published on npm/u);
   });
 
-  it("workflow_dispatch bypasses diff checks while still enforcing publishRefusal", () => {
+  it("workflow_dispatch bypasses diff and version-change skip checks while still enforcing publishRefusal", () => {
     const allowed = planCanaryBuild({
       event: "workflow_dispatch",
-      currentVersion: "0.3.1",
+      currentVersion: "0.3.0",
+      beforeVersion: "0.2.9",
+      changedPaths: ["docs/release.md"],
       changelog: RELEASED,
       runNumber: 50,
       distTags: { latest: "0.3.0", next: "0.3.0" },
     });
     assert.equal(allowed.publish, true);
-    assert.equal(allowed.version, "0.3.2-canary.50");
+    assert.equal(allowed.version, "0.3.1-canary.50");
 
     const refused = planCanaryBuild({
       event: "workflow_dispatch",
       currentVersion: "0.3.0",
+      beforeVersion: "0.2.9",
+      changedPaths: ["docs/release.md"],
       changelog: RELEASED,
       runNumber: 50,
       distTags: { latest: "0.4.0", next: "0.4.0" },
@@ -282,36 +285,117 @@ describe("canary-build.mjs CLI", () => {
     assert.match(readFileSync(summary, "utf8"), /Publishing `@neralabs\/rerail@0\.3\.1-canary\.12` under `canary`/u);
   });
 
-  it("skips a docs-only push without querying npm", async () => {
+  it("skips a docs-only push when no prior canary commit has pending core changes", async () => {
     const repo = makeGitCheckout("0.3.0");
     const before = repo.head();
     writeFileSync(join(repo.root, "docs", "notes.md"), "updated\n");
     const after = repo.commit("docs only");
     const output = join(repo.root, "github-output");
     writeFileSync(output, "");
-    let queriedNpm = false;
+    let readManifest = false;
 
     const { code } = await runCli(
       repo.root,
       ["plan", "--event", "push", "--before", before, "--after", after, "--run-number", "13"],
       {
         env: { GITHUB_OUTPUT: output },
-        readDistTags: async () => {
-          queriedNpm = true;
-          return { latest: "0.3.0" };
-        },
+        readDistTags: async () => ({ latest: "0.3.0" }),
         readPublishedManifest: async () => {
-          queriedNpm = true;
+          readManifest = true;
           return null;
         },
       },
     );
     assert.equal(code, 0);
-    assert.equal(queriedNpm, false);
+    assert.equal(readManifest, false);
     const out = parseGithubOutput(readFileSync(output, "utf8"));
     assert.equal(out.publish, "false");
     assert.equal(out.version, "");
     assert.match(out.reason, /nothing core ships changed/u);
+  });
+
+  it("diffs against the published canary gitHead so a docs-only push picks up a previously cancelled core push", async () => {
+    const repo = makeGitCheckout("0.3.0");
+    const commitA = repo.head();
+    writeFileSync(join(repo.root, "src", "index.ts"), "export const v = 2;\n");
+    const commitB = repo.commit("core change whose canary run failed");
+    writeFileSync(join(repo.root, "docs", "notes.md"), "docs followup\n");
+    const commitC = repo.commit("docs only");
+    const output = join(repo.root, "github-output");
+    writeFileSync(output, "");
+
+    assert.equal(
+      resolveCanaryDiffBase(repo.root, { canaryCommit: commitA, before: commitB, after: commitC, currentVersion: "0.3.0" }),
+      commitA,
+    );
+
+    const { code } = await runCli(
+      repo.root,
+      ["plan", "--event", "push", "--before", commitB, "--after", commitC, "--run-number", "20"],
+      {
+        env: { GITHUB_OUTPUT: output },
+        readDistTags: async () => ({ latest: "0.3.0", canary: "0.3.1-canary.10" }),
+        readPublishedManifest: async (_name, version) => (version === "0.3.1-canary.10" ? { version, gitHead: commitA } : null),
+      },
+    );
+    assert.equal(code, 0);
+    assert.deepEqual(parseGithubOutput(readFileSync(output, "utf8")), {
+      publish: "true",
+      version: "0.3.1-canary.20",
+      reason: "publishing 0.3.1-canary.20 to canary",
+    });
+  });
+
+  it("does not walk back across a Release PR version bump when resolving canary gitHead", async () => {
+    const repo = makeGitCheckout("0.3.0");
+    const commitA = repo.head();
+    writeFileSync(join(repo.root, "src", "index.ts"), "export const v = 2;\n");
+    repo.commit("core change before release");
+    writeFileSync(join(repo.root, "package.json"), `${JSON.stringify({ name: "@neralabs/rerail", version: "0.3.1" }, null, 2)}\n`);
+    writeFileSync(join(repo.root, "package-lock.json"), makeLock("0.3.1"));
+    const releaseCommit = repo.commit("Release 0.3.1");
+    writeFileSync(join(repo.root, "docs", "notes.md"), "docs after release\n");
+    const docsCommit = repo.commit("docs only after release");
+    const output = join(repo.root, "github-output");
+    writeFileSync(output, "");
+
+    assert.equal(
+      resolveCanaryDiffBase(repo.root, { canaryCommit: commitA, before: releaseCommit, after: docsCommit, currentVersion: "0.3.1" }),
+      releaseCommit,
+    );
+
+    const { code } = await runCli(
+      repo.root,
+      ["plan", "--event", "push", "--before", releaseCommit, "--after", docsCommit, "--run-number", "21"],
+      {
+        env: { GITHUB_OUTPUT: output },
+        readDistTags: async () => ({ latest: "0.3.0", next: "0.3.1", canary: "0.3.1-canary.10" }),
+        readPublishedManifest: async (_name, version) => (version === "0.3.1-canary.10" ? { version, gitHead: commitA } : null),
+      },
+    );
+    assert.equal(code, 0);
+    const out = parseGithubOutput(readFileSync(output, "utf8"));
+    assert.equal(out.publish, "false");
+    assert.equal(out.version, "");
+    assert.match(out.reason, /nothing core ships changed/u);
+  });
+
+  it("publishes on push when --before is the all-zero SHA", async () => {
+    const repo = makeGitCheckout("0.3.0");
+    const output = join(repo.root, "github-output");
+    writeFileSync(output, "");
+
+    const { code } = await runCli(
+      repo.root,
+      ["plan", "--event", "push", "--before", "0".repeat(40), "--after", repo.head(), "--run-number", "16"],
+      { env: { GITHUB_OUTPUT: output } },
+    );
+    assert.equal(code, 0);
+    assert.deepEqual(parseGithubOutput(readFileSync(output, "utf8")), {
+      publish: "true",
+      version: "0.3.1-canary.16",
+      reason: "publishing 0.3.1-canary.16 to canary",
+    });
   });
 
   it("skips a Release PR version bump push without querying npm", async () => {
@@ -366,21 +450,39 @@ describe("canary-build.mjs CLI", () => {
     assert.match(out.reason, /already published on npm/u);
   });
 
-  it("plans workflow_dispatch without a before SHA and fails with exit 1 when publishRefusal triggers", async () => {
+  it("plans workflow_dispatch even with a docs-only or version-bump --before SHA, and fails with exit 1 when publishRefusal triggers", async () => {
     const repo = makeGitCheckout("0.3.0");
+    const beforeDocs = repo.head();
+    writeFileSync(join(repo.root, "docs", "notes.md"), "docs only\n");
+    const afterDocs = repo.commit("docs only");
     const output = join(repo.root, "github-output");
     writeFileSync(output, "");
 
-    const ok = await runCli(
+    const okDocs = await runCli(
       repo.root,
-      ["plan", "--event", "workflow_dispatch", "--before", "", "--after", repo.head(), "--run-number", "15"],
+      ["plan", "--event", "workflow_dispatch", "--before", beforeDocs, "--after", afterDocs, "--run-number", "15"],
       { env: { GITHUB_OUTPUT: output }, readDistTags: async () => ({ latest: "0.3.0", next: "0.3.1" }) },
     );
-    assert.equal(ok.code, 0);
+    assert.equal(okDocs.code, 0);
     assert.deepEqual(parseGithubOutput(readFileSync(output, "utf8")), {
       publish: "true",
       version: "0.3.1-canary.15",
       reason: "publishing 0.3.1-canary.15 to canary",
+    });
+
+    writeFileSync(join(repo.root, "package.json"), `${JSON.stringify({ name: "@neralabs/rerail", version: "0.3.1" }, null, 2)}\n`);
+    const afterBump = repo.commit("version bump");
+    writeFileSync(output, "");
+    const okBump = await runCli(
+      repo.root,
+      ["plan", "--event", "workflow_dispatch", "--before", afterDocs, "--after", afterBump, "--run-number", "16"],
+      { env: { GITHUB_OUTPUT: output }, readDistTags: async () => ({ latest: "0.3.0", next: "0.3.1" }) },
+    );
+    assert.equal(okBump.code, 0);
+    assert.deepEqual(parseGithubOutput(readFileSync(output, "utf8")), {
+      publish: "true",
+      version: "0.3.2-canary.16",
+      reason: "publishing 0.3.2-canary.16 to canary",
     });
 
     writeFileSync(output, "");
@@ -390,7 +492,7 @@ describe("canary-build.mjs CLI", () => {
       ["plan", "--event", "workflow_dispatch", "--run-number", "15"],
       {
         env: { GITHUB_OUTPUT: output },
-        readDistTags: async () => ({ latest: "0.3.0", canary: "0.3.1-canary.99" }),
+        readDistTags: async () => ({ latest: "0.3.0", canary: "0.3.2-canary.99" }),
         readPublishedManifest: async () => {
           checkedManifest = true;
           return null;
@@ -399,11 +501,11 @@ describe("canary-build.mjs CLI", () => {
     );
     assert.equal(refused.code, 1);
     assert.equal(checkedManifest, false);
-    assert.match(refused.printed, /^::error::.*older than canary 0\.3\.1-canary\.99/u);
+    assert.match(refused.printed, /^::error::.*older than canary 0\.3\.2-canary\.99/u);
     const out = parseGithubOutput(readFileSync(output, "utf8"));
     assert.equal(out.publish, "false");
     assert.equal(out.version, "");
-    assert.match(out.reason, /older than canary 0\.3\.1-canary\.99/u);
+    assert.match(out.reason, /older than canary 0\.3\.2-canary\.99/u);
   });
 
   it("returns exit code 2 with usage on missing or invalid CLI arguments", async () => {
