@@ -713,8 +713,13 @@ export interface WritePersonalRuleOptions {
   readonly mtimeMs?: number;
   /** When `true`, do not touch `config.json` (used by batch migration that writes `config.json` before rule files). */
   readonly skipConfigUpdate?: boolean;
-  /** @internal Test hook invoked after `config.json` commits and before writing rule files. */
-  readonly beforeFileWrite?: () => void;
+  /**
+   * Rule IDs being updated together in one batch (e.g., `importRulesDump`), excluded when checking whether another
+   * personal rule shares a helper file so a batch update of a shared helper succeeds cleanly.
+   */
+  readonly replacingRuleIds?: ReadonlySet<string>;
+  /** @internal Test hook invoked after rule/helper files are written and before finalizing, to exercise rollback. */
+  readonly afterFileWrite?: () => void;
 }
 
 /**
@@ -797,10 +802,15 @@ export function writePersonalRuleFile(
 
     const storedRerail: StoredRerailRule | undefined = document.kind === "rerail" ? storedRerailRuleOf(document.rule) : undefined;
     if (storedRerail !== undefined) {
-      const allowOverwrite = editablePersonalHelpers(resolvedHome, ruleId);
+      const allowOverwrite = editablePersonalHelpers(resolvedHome, ruleId, options.replacingRuleIds);
       const conflict = helperConflict(directory, storedRerail.files, { allowOverwrite });
       if (conflict !== undefined) throw new Error(conflict);
     }
+
+    // Read any existing rule bytes BEFORE modifying `config.json` so a read error (`EACCES`, Windows sharing lock)
+    // fails cleanly without leaving `config.json` mutated.
+    const ruleFileExistedBefore = existingStat !== undefined && existingStat.isFile();
+    const priorRuleBytes = ruleFileExistedBefore ? readFileSync(filePath, "utf8") : undefined;
 
     // Commit `config.json` BEFORE writing any new rule file so a partial failure or concurrent reader
     // never sees a repo-scoped or unattached rule file without its entry (which would default to "*").
@@ -827,10 +837,7 @@ export function writePersonalRuleFile(
     const createdHelperPaths: string[] = [];
     const priorHelpers = new Map<string, string>();
     let ruleFileWritten = false;
-    const ruleFileExistedBefore = existingStat !== undefined && existingStat.isFile();
-    const priorRuleBytes = ruleFileExistedBefore ? readFileSync(filePath, "utf8") : undefined;
     try {
-      options.beforeFileWrite?.();
       if (storedRerail !== undefined) {
         for (const [relPath, content] of Object.entries(storedRerail.files)) {
           const target = join(directory, ...relPath.split("/"));
@@ -853,6 +860,7 @@ export function writePersonalRuleFile(
         replaceFileSync(filePath, `${JSON.stringify(document.rule, null, 2)}\n`, { mode: 0o600 });
         ruleFileWritten = true;
       }
+      options.afterFileWrite?.();
       keepPrivate(filePath);
       if (options.mtimeMs !== undefined && Number.isFinite(options.mtimeMs) && options.mtimeMs > 0) {
         const at = new Date(options.mtimeMs);

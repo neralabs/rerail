@@ -319,4 +319,67 @@ describe("rules dump", () => {
       db.$client.close();
     }
   });
+
+  it("updates a shared helper file cleanly when a dump replaces both personal .rerail rules that include it (B5)", async () => {
+    const dbPath = await temporaryDatabase();
+    const home = dirname(dbPath);
+    const db = openRerailDatabase(dbPath);
+    const lib1 = '.decl named_call(c: node, name: symbol)\nnamed_call(c, name) :- kind(c, "call"), field(c, "function", f), text(f, name).\n';
+    const lib2 = '.decl named_call(c: node, name: symbol)\nnamed_call(c, name) :- kind(c, "call"), field(c, "function", f), text(f, name), name != "allowed".\n';
+    const makeSource = (id: string, fn: string) => [
+      `.policy "${id}" revision 1`,
+      `.description "Rule ${id}"`,
+      ".language python",
+      ".mode steer",
+      '#include "lib/shared.rerail"',
+      `.violation P(at: node) code "P1" "No ${fn}."`,
+      `P(c) :- named_call(c, "${fn}").`,
+      "",
+    ].join("\n");
+    try {
+      for (const [id, fn] of [["local:shared-a", "print"], ["local:shared-b", "eval"]] as const) {
+        const read = readCreatedRerailRule(createdRulesDirectory(db.$client.name), {
+          id,
+          source: makeSource(id, fn),
+          files: { "lib/shared.rerail": lib1 },
+        });
+        if (!read.ok) throw new Error(read.reason);
+        writePersonalRuleFile(home, { kind: "rerail", rule: read.rule }, { repositories: ["*"] });
+      }
+
+      const dump = {
+        version: 1,
+        exportedAt: new Date(0).toISOString(),
+        library: [
+          {
+            kind: "code",
+            written: "rerail",
+            rule: { id: "local:shared-a", source: makeSource("local:shared-a", "print"), files: { "lib/shared.rerail": lib2 } },
+            revision: 1,
+            copiedFromRuleId: null,
+            createdAt: 1,
+            updatedAt: 2,
+          },
+          {
+            kind: "code",
+            written: "rerail",
+            rule: { id: "local:shared-b", source: makeSource("local:shared-b", "eval"), files: { "lib/shared.rerail": lib2 } },
+            revision: 1,
+            copiedFromRuleId: null,
+            createdAt: 1,
+            updatedAt: 2,
+          },
+        ],
+        repositories: [],
+      };
+
+      const report = importRulesDump(db, testBundle(), dump);
+      expect(report.library).toBe(2);
+      expect(readFileSync(join(personalRulesDirectory(home), "lib", "shared.rerail"), "utf8")).toBe(lib2);
+      const personal = loadPersonalCatalog(home);
+      expect([...personal.rules.keys()].sort()).toEqual(["local:shared-a", "local:shared-b"]);
+    } finally {
+      db.$client.close();
+    }
+  });
 });

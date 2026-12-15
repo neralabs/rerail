@@ -13,12 +13,13 @@
  * - Writes `$RERAIL_HOME/personal-rules-migration.json` only when no recoverable conflicts remain, so helper
  *   conflicts stay incomplete and retryable instead of silently dropping active rules.
  */
-import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { asc, eq } from "drizzle-orm";
 import { replaceFileSync } from "../../file-replace.js";
 import { withHomeLock } from "../../native/file-lock.js";
-import { compareDeterministicStrings } from "../../stable-json.js";
+import { compareDeterministicStrings, stableJsonText } from "../../stable-json.js";
 import { openRerailDatabase, type RerailDatabase } from "../../storage/database.js";
 import { keepFolderPrivate, keepPrivate } from "../../storage/private-files.js";
 import {
@@ -30,11 +31,12 @@ import {
 import { ruleAttachments } from "../../storage/schema.js";
 import { storedRerailRuleOf } from "../rerail-rules/created-rerail-rule.js";
 import type { LibraryRule } from "../repository-model.js";
-import { readLibraryRow, storedLibraryRows } from "../rule-library.js";
+import { readLibraryRow, storedLibraryRows, type StoredLibraryRow } from "../rule-library.js";
 import {
   personalConfigPath,
   readPersonalConfig,
   updatePersonalConfig,
+  type PersonalConfig,
   type PersonalRuleConfig,
 } from "./personal-config.js";
 import {
@@ -114,10 +116,11 @@ function writeMigrationState(home: string, state: PersonalMigrationState): void 
 }
 
 const BACKUP_COMPLETE_FILE = "backup-complete.json";
+const MAX_KEPT_MIGRATION_BACKUPS = 2;
 
 interface BackupCompleteMarker {
-  readonly dbMtimeMs: number;
-  readonly dbSize: number;
+  /** SHA-256 digest of `library_rules` + `rule_attachments` rows and `config.json` bytes at backup time. */
+  readonly inputDigest: string;
   readonly completedAt: string;
 }
 
@@ -127,13 +130,43 @@ function readBackupCompleteMarker(backupDir: string): BackupCompleteMarker | und
   if (info === undefined || info.isSymbolicLink() || !info.isFile()) return undefined;
   try {
     const parsed = JSON.parse(readFileSync(markerPath, "utf8")) as Record<string, unknown>;
-    if (typeof parsed.dbMtimeMs !== "number" || typeof parsed.dbSize !== "number" || typeof parsed.completedAt !== "string") {
+    if (typeof parsed.inputDigest !== "string" || typeof parsed.completedAt !== "string") {
       return undefined;
     }
-    return { dbMtimeMs: parsed.dbMtimeMs, dbSize: parsed.dbSize, completedAt: parsed.completedAt };
+    return { inputDigest: parsed.inputDigest, completedAt: parsed.completedAt };
   } catch {
     return undefined;
   }
+}
+
+/**
+ * Computes a deterministic SHA-256 digest of the inputs this migration reads (`library_rules` rows, `library_rule`
+ * rows in `rule_attachments`, and the parsed `$RERAIL_HOME/config.json`). Reading through SQLite captures
+ * uncheckpointed WAL writes (`rerail.sqlite-wal`) while ignoring unrelated daemon/session writes in `rerail.sqlite`,
+ * and hashing the parsed config treats an absent `config.json` identically to a default-valued one.
+ */
+function migrationInputDigest(
+  config: PersonalConfig,
+  rows: readonly StoredLibraryRow[],
+  attached: ReadonlyMap<string, ReadonlyMap<string, readonly string[]>>,
+): string {
+  const hash = createHash("sha256");
+  const sortedRows = [...rows].sort((a, b) => compareDeterministicStrings(a.ruleId, b.ruleId));
+  for (const row of sortedRows) {
+    const docText = typeof row.document === "string" ? row.document : (stableJsonText(row.document) ?? "");
+    hash.update(
+      `rule\0${row.ruleId}\0${row.kind}\0${row.revision}\0${row.payloadHash}\0${row.copiedFromRuleId ?? ""}\0${row.updatedAt}\0${row.changedByAgent ? "1" : "0"}\0${docText}\n`,
+    );
+  }
+  for (const ruleId of [...attached.keys()].sort(compareDeterministicStrings)) {
+    const byRepo = attached.get(ruleId)!;
+    for (const repoKey of [...byRepo.keys()].sort(compareDeterministicStrings)) {
+      const folders = [...byRepo.get(repoKey)!].sort(compareDeterministicStrings);
+      hash.update(`attach\0${ruleId}\0${repoKey}\0${folders.join("\0")}\n`);
+    }
+  }
+  hash.update(`config\0${stableJsonText(config) ?? ""}\n`);
+  return `sha256:${hash.digest("hex")}`;
 }
 
 function sqliteTableExists(db: RerailDatabase, tableName: string): boolean {
@@ -148,11 +181,11 @@ function backupTimestamp(now: Date): string {
 }
 
 /**
- * Returns an existing completed pre-migration backup directory whose completion marker matches the current DB's
- * `(mtimeMs, size)`. Incomplete backups (without `backup-complete.json`) or stale backups from an earlier DB state
- * are ignored so a fresh backup is taken.
+ * Returns an existing completed pre-migration backup directory whose `backup-complete.json` marker matches
+ * `inputDigest` (the SHA-256 of `library_rules`, `rule_attachments`, and `config.json`). Incomplete backups
+ * (missing `backup-complete.json`) or backups from earlier migration inputs are ignored so a fresh backup is taken.
  */
-function findExistingMigrationBackup(home: string, dbMtimeMs: number, dbSize: number): string | undefined {
+function findExistingMigrationBackup(home: string, inputDigest: string): string | undefined {
   const backupsRoot = join(home, PERSONAL_BACKUPS_FOLDER);
   const info = lstatSync(backupsRoot, { throwIfNoEntry: false });
   if (info === undefined || info.isSymbolicLink() || !info.isDirectory()) return undefined;
@@ -169,23 +202,62 @@ function findExistingMigrationBackup(home: string, dbMtimeMs: number, dbSize: nu
     const dbInfo = lstatSync(join(candidate, RERAIL_DATABASE_FILE), { throwIfNoEntry: false });
     if (dbInfo?.isFile() !== true) continue;
     const marker = readBackupCompleteMarker(candidate);
-    if (marker !== undefined && marker.dbMtimeMs === dbMtimeMs && marker.dbSize === dbSize) {
+    if (marker !== undefined && marker.inputDigest === inputDigest) {
       return candidate;
     }
   }
   return undefined;
 }
 
-async function ensureMigrationBackup(home: string, db: RerailDatabase, dbPath: string, now: Date): Promise<string> {
-  const dbStat = lstatSync(dbPath);
-  const dbMtimeMs = Math.round(dbStat.mtimeMs);
-  const dbSize = dbStat.size;
-  const existing = findExistingMigrationBackup(home, dbMtimeMs, dbSize);
+/**
+ * Removes incomplete stale backup folders and caps older complete pre-migration backups so at most
+ * `MAX_KEPT_MIGRATION_BACKUPS` complete backups exist on disk after creating a new one.
+ */
+function pruneOldMigrationBackups(backupsRoot: string): void {
+  const info = lstatSync(backupsRoot, { throwIfNoEntry: false });
+  if (info === undefined || info.isSymbolicLink() || !info.isDirectory()) return;
+  let entries: string[];
+  try {
+    entries = readdirSync(backupsRoot).filter(name => name.startsWith(BACKUP_PREFIX)).sort(compareDeterministicStrings);
+  } catch {
+    return;
+  }
+  const complete: string[] = [];
+  for (const name of entries) {
+    const candidate = join(backupsRoot, name);
+    const dirInfo = lstatSync(candidate, { throwIfNoEntry: false });
+    if (dirInfo === undefined || dirInfo.isSymbolicLink() || !dirInfo.isDirectory()) continue;
+    const dbInfo = lstatSync(join(candidate, RERAIL_DATABASE_FILE), { throwIfNoEntry: false });
+    const marker = readBackupCompleteMarker(candidate);
+    if (dbInfo?.isFile() === true && marker !== undefined) {
+      complete.push(candidate);
+    } else {
+      try {
+        rmSync(candidate, { recursive: true, force: true });
+      } catch {
+        // Best-effort cleanup of incomplete backup directory.
+      }
+    }
+  }
+  const keepBeforeNew = Math.max(0, MAX_KEPT_MIGRATION_BACKUPS - 1);
+  const toDrop = complete.length > keepBeforeNew ? complete.slice(0, complete.length - keepBeforeNew) : [];
+  for (const stale of toDrop) {
+    try {
+      rmSync(stale, { recursive: true, force: true });
+    } catch {
+      // Best-effort pruning of older backup directory.
+    }
+  }
+}
+
+async function ensureMigrationBackup(home: string, db: RerailDatabase, inputDigest: string, now: Date): Promise<string> {
+  const existing = findExistingMigrationBackup(home, inputDigest);
   if (existing !== undefined) return existing;
 
   const backupsRoot = join(home, PERSONAL_BACKUPS_FOLDER);
   const madeRoot = mkdirSync(backupsRoot, { recursive: true, mode: 0o700 }) !== undefined;
   keepFolderPrivate(backupsRoot, { made: madeRoot });
+  pruneOldMigrationBackups(backupsRoot);
 
   const baseName = `${BACKUP_PREFIX}${backupTimestamp(now)}`;
   let backupDir = join(backupsRoot, baseName);
@@ -207,8 +279,7 @@ async function ensureMigrationBackup(home: string, db: RerailDatabase, dbPath: s
     keepPrivate(backupConfigPath);
   }
   const marker: BackupCompleteMarker = {
-    dbMtimeMs,
-    dbSize,
+    inputDigest,
     completedAt: now.toISOString(),
   };
   const markerPath = join(backupDir, BACKUP_COMPLETE_FILE);
@@ -428,7 +499,8 @@ async function runMigrationLocked(
       });
     }
 
-    backupPath = await ensureMigrationBackup(home, db, dbPath, now);
+    const inputDigest = migrationInputDigest(preflightConfig.config, rows, attached);
+    backupPath = await ensureMigrationBackup(home, db, inputDigest, now);
 
     // Commit `config.json` entries under the config lock BEFORE creating any rule files so a partial failure
     // or concurrent read never sees a new repo-scoped or unattached rule file default to "*".

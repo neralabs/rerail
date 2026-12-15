@@ -29,6 +29,7 @@ import {
   setRuleSetting,
   setUpRepository,
   storeLibraryRule,
+  updatePersonalConfig,
   upsertLibraryRule,
   withHomeLock,
   withPersonalRules,
@@ -246,7 +247,13 @@ describe("personal rules migration (SQLite library_rules → $RERAIL_HOME/rules/
       const aView = listRepositoryRules(db, withPersonalRules(bundle, home), checkoutA.repositoryKey);
       expect(aView.rules.some(rule => rule.document.rule.id === "local:first")).toBe(true);
 
-      // F16: A SQLite attachment added to the unwritten second rule before retry MUST be reflected after retry.
+      // F16 / F21: Even if a stale config.json entry survived a hard crash for the unwritten second rule (no file on
+      // disk), a new SQLite attachment added before retry MUST overwrite that stale entry when migration retries.
+      updatePersonalConfig(home, current => ({
+        ...current,
+        rules: { ...current.rules, "local:second": { repositories: [checkoutA.repositoryKey] } },
+      }));
+      expect(existsSync(join(personalRulesDirectory(home), "second.json"))).toBe(false);
       addAttachment(db, { repositoryKey: checkoutOther.repositoryKey, folder: "pkg", sourceKind: "library_rule", sourceId: "local:second" });
 
       const retried = await migratePersonalRulesIfNeeded(home);
@@ -393,10 +400,14 @@ describe("personal rules migration (SQLite library_rules → $RERAIL_HOME/rules/
     expect(targetDb.select().from(ruleSettings).all()).toEqual([]);
   });
 
-  it("ignores incomplete backup folders lacking backup-complete.json (F17) and treats databases without library_rules table as nothing-to-migrate", async () => {
+  it("keys backups on migration input digest, reuses across unrelated DB writes, prunes stale/incomplete backups (F17/F19), and treats missing library_rules table as nothing-to-migrate", async () => {
     const home = await tempDir("rerail-mig-incomplete-backup-");
+    const repoA = await tempDir("rerail-mig-backup-repo-a-");
+    const repoB = await tempDir("rerail-mig-backup-repo-b-");
     const db = openRerailDatabase(join(home, "rerail.sqlite"));
     dbs.push(db);
+    const checkoutA = recordCheckout(db, repoA, "person");
+    const checkoutB = recordCheckout(db, repoB, "person");
     upsertLibraryRule(db, testBundle(), { ...codeRule("local:fresh-backup", { mode: "steer" }), title: "Fresh backup" }, "code");
 
     // Simulate a crashed earlier backup containing rerail.sqlite but no backup-complete.json marker.
@@ -404,12 +415,35 @@ describe("personal rules migration (SQLite library_rules → $RERAIL_HOME/rules/
     mkdirSync(incompleteDir, { recursive: true });
     writeFileSync(join(incompleteDir, "rerail.sqlite"), "partial", "utf8");
 
-    const outcome = await migratePersonalRulesIfNeeded(home);
-    expect(outcome.status).toBe("migrated");
-    if (outcome.status === "migrated") {
-      expect(outcome.backupPath).not.toBe(incompleteDir);
-      expect(existsSync(join(outcome.backupPath, "backup-complete.json"))).toBe(true);
-    }
+    const failWrite = (): never => {
+      throw new Error("simulated failure");
+    };
+    const first = await migratePersonalRulesIfNeeded(home, { writeRuleFile: failWrite, now: new Date("2026-01-02T00:00:00.000Z") });
+    expect(first.status).toBe("failed");
+    const firstBackup = first.status === "failed" ? first.backupPath! : "";
+    expect(firstBackup).not.toBe(incompleteDir);
+    expect(existsSync(incompleteDir)).toBe(false);
+    expect(existsSync(join(firstBackup, "backup-complete.json"))).toBe(true);
+
+    // Unrelated DB write + WAL checkpoint does NOT change migration inputDigest, so existing backup is reused.
+    db.$client.prepare("INSERT INTO repositories (repository_key, display_name, created_at, updated_at) VALUES (?, ?, 1, 1)").run("remote:github.com/acme/unrelated", "unrelated");
+    db.$client.pragma("wal_checkpoint(TRUNCATE)");
+    const second = await migratePersonalRulesIfNeeded(home, { writeRuleFile: failWrite, now: new Date("2026-01-02T00:01:00.000Z") });
+    expect(second.status).toBe("failed");
+    if (second.status === "failed") expect(second.backupPath).toBe(firstBackup);
+
+    // Changing rule_attachments (even uncheckpointed in WAL) changes inputDigest -> fresh backup; repeated distinct
+    // inputs prune older backups so at most 2 complete backups remain on disk.
+    addAttachment(db, { repositoryKey: checkoutA.repositoryKey, folder: "", sourceKind: "library_rule", sourceId: "local:fresh-backup" });
+    const third = await migratePersonalRulesIfNeeded(home, { writeRuleFile: failWrite, now: new Date("2026-01-02T00:02:00.000Z") });
+    expect(third.status).toBe("failed");
+    if (third.status === "failed") expect(third.backupPath).not.toBe(firstBackup);
+
+    addAttachment(db, { repositoryKey: checkoutB.repositoryKey, folder: "", sourceKind: "library_rule", sourceId: "local:fresh-backup" });
+    const final = await migratePersonalRulesIfNeeded(home, { now: new Date("2026-01-02T00:03:00.000Z") });
+    expect(final.status).toBe("migrated");
+    const remainingBackups = readdirSync(join(home, PERSONAL_BACKUPS_FOLDER));
+    expect(remainingBackups.length).toBeLessThanOrEqual(2);
 
     // An empty 0-byte rerail.sqlite lacking the library_rules table (as in CLI status tests) is a clean no-op.
     const minimalHome = await tempDir("rerail-mig-no-table-");

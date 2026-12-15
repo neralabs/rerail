@@ -543,12 +543,14 @@ export function importRulesDump(db: RerailDatabase, ruleCatalog: RuleCatalog, va
           changedByAgent: entry.changedByAgent === true,
           revision: entry.revision,
           mtimeMs: entry.updatedAt,
+          replacingRuleIds: replacingIds,
         });
       }
       for (const { repositoryKey, document } of onThisComputerDocs) {
         writePersonalRuleFile(home, document, {
           attachRepository: { repositoryKey, folder: "" },
           changedByAgent: true,
+          replacingRuleIds: replacingIds,
         });
       }
       if (dump.personal?.defaultLocation !== undefined) {

@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -287,33 +287,66 @@ describe("personal pack loader ($RERAIL_HOME/rules/ + config.json)", () => {
     expect(readFileSync(join(personalRulesDirectory(home), "lib", "shared.rerail"), "utf8")).toBe(lib2);
   });
 
-  it("rolls back config.json and preserves files when writing an existing personal rule fails (F14)", async () => {
+  it("rolls back config.json, existing rule file, overwritten helper, and newly created helper on post-write failure (F14/F21)", async () => {
     const home = await tempHome();
-    const original = {
-      kind: "code" as const,
-      rule: { ...codeRule("personal:rollback-me", { mode: "steer" }), title: "Original" },
-    };
-    const written = writePersonalRuleFile(home, original, { repositories: ["remote:github.com/acme/repo-a"] });
-    const originalBytes = readFileSync(written.filePath, "utf8");
+    const helperDir = createdRulesDirectory(join(home, "rerail.sqlite"));
+    const lib1 = '.decl named_call(c: node, name: symbol)\nnamed_call(c, name) :- kind(c, "call"), field(c, "function", f), text(f, name).\n';
+    const lib2 = '.decl named_call(c: node, name: symbol)\nnamed_call(c, name) :- kind(c, "call"), field(c, "function", f), text(f, name), name != "ok".\n';
+    const extraLib = '.decl extra_flag(n: node)\nextra_flag(n) :- kind(n, "identifier").\n';
 
-    const updated = {
-      kind: "code" as const,
-      rule: { ...codeRule("personal:rollback-me", { mode: "log" }), title: "Updated" },
-    };
+    const originalRead = readCreatedRerailRule(helperDir, {
+      id: "personal:rollback-rr",
+      source: [
+        '.policy "personal:rollback-rr" revision 1',
+        '.description "Original rr"',
+        ".language python",
+        ".mode steer",
+        '#include "lib/existing.rerail"',
+        '.violation P(at: node) code "P1" "Original"',
+        'P(c) :- named_call(c, "print").',
+        "",
+      ].join("\n"),
+      files: { "lib/existing.rerail": lib1 },
+    });
+    if (!originalRead.ok) throw new Error(originalRead.reason);
+    const written = writePersonalRuleFile(home, { kind: "rerail", rule: originalRead.rule }, {
+      repositories: ["remote:github.com/acme/repo-a"],
+    });
+    const originalRuleBytes = readFileSync(written.filePath, "utf8");
+
+    const updatedRead = readCreatedRerailRule(helperDir, {
+      id: "personal:rollback-rr",
+      source: [
+        '.policy "personal:rollback-rr" revision 2',
+        '.description "Updated rr"',
+        ".language python",
+        ".mode log",
+        '#include "lib/existing.rerail"',
+        '#include "lib/added.rerail"',
+        '.violation P(at: node) code "P1" "Updated"',
+        'P(c) :- named_call(c, "print").',
+        "",
+      ].join("\n"),
+      files: { "lib/existing.rerail": lib2, "lib/added.rerail": extraLib },
+    });
+    if (!updatedRead.ok) throw new Error(updatedRead.reason);
+
     expect(() =>
-      writePersonalRuleFile(home, updated, {
+      writePersonalRuleFile(home, { kind: "rerail", rule: updatedRead.rule }, {
         repositories: ["remote:github.com/acme/repo-b"],
-        beforeFileWrite: () => {
-          throw new Error("simulated write failure");
+        afterFileWrite: () => {
+          throw new Error("post-write failure");
         },
       }),
-    ).toThrow("simulated write failure");
+    ).toThrow("post-write failure");
 
     const configAfter = readPersonalConfig(home);
     expect(configAfter.ok).toBe(true);
     if (configAfter.ok) {
-      expect(configAfter.config.rules["personal:rollback-me"]?.repositories).toEqual(["remote:github.com/acme/repo-a"]);
+      expect(configAfter.config.rules["personal:rollback-rr"]?.repositories).toEqual(["remote:github.com/acme/repo-a"]);
     }
-    expect(readFileSync(written.filePath, "utf8")).toBe(originalBytes);
+    expect(readFileSync(written.filePath, "utf8")).toBe(originalRuleBytes);
+    expect(readFileSync(join(personalRulesDirectory(home), "lib", "existing.rerail"), "utf8")).toBe(lib1);
+    expect(existsSync(join(personalRulesDirectory(home), "lib", "added.rerail"))).toBe(false);
   });
 });
