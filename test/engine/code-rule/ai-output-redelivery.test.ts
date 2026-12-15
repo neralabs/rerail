@@ -41,17 +41,17 @@ function needleCatalog() {
 }
 
 it.each([
-  { loss: "evaluation threw", revision: 1 },
-  { loss: "queued steer was dropped", revision: 4 },
-  { loss: "append failed after dropping the first steer", revision: 2 },
-])("steers the edit once without another write when its $loss", async ({ loss, revision }) => {
+  { loss: "evaluation threw", revision: 1, scope: "ai-output", line: 0 },
+  { loss: "queued steer was dropped", revision: 2, scope: "touched-files", line: 1 },
+  { loss: "append failed after dropping the first steer", revision: 2, scope: "ai-output", line: 0 },
+] as const)("steers the edit once without another write when its $loss", async ({ loss, revision, scope, line }) => {
   const root = await realpath(await temporaryDirectory());
   const generatedText = "a = NEEDLE\n";
   await writeFile(join(root, "a.py"), generatedText);
   const drops = droppedSteers();
   const queued: SteerMetadata[] = [];
   const enforcer = new NativeCodeRuleEnforcer(needleCatalog(), {
-    workspaceRoot: root, scope: "ai-output", mode: "steer",
+    workspaceRoot: root, scope, mode: "steer",
     steerDelivery: { ...drops, requestSteer: async (_session, _delivery, _content, metadata) => { queued.push(metadata!); } },
   });
   try {
@@ -62,10 +62,15 @@ it.each([
       revision: 1, checkpoints: ["edit"], edits: [{ path: "a.py", language: "python", previousText: "a = 1\n", generatedText }],
     });
     await enforcer.settleGeneratedEdits();
-    if (loss !== "evaluation threw") drops.drop(queued.shift(), revision);
+    if (loss === "queued steer was dropped") {
+      // Another session fixes the first line and introduces a different finding. Only the revision reaches this session.
+      await writeFile(join(root, "a.py"), "a = 1\nb = NEEDLE\n");
+      drops.drop(queued.shift(), revision);
+    }
     if (loss === "append failed after dropping the first steer") {
       const appended = generatedText + "b = 2\n";
       await writeFile(join(root, "a.py"), appended);
+      drops.drop(queued.shift(), revision);
       failOnce();
       await enforcer.auditGeneratedEdits("retry", {
         revision, checkpoints: ["edit"], edits: [{ path: "a.py", language: "python", previousText: generatedText, generatedText: appended }],
@@ -78,7 +83,7 @@ it.each([
     else enforcer.refreshCodeRules();
     await enforcer.settleGeneratedEdits();
     expect(queued).toMatchObject([{ revision, generatedEdit: { violations: [
-      { ruleId: "test:needle", path: "a.py", span: { startLine: 0, startColumn: 4 } },
+      { ruleId: "test:needle", path: "a.py", span: { startLine: line, startColumn: 4 } },
     ] } }]);
     enforcer.refreshCodeRules();
     enforcer.turnEnded();
