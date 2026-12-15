@@ -109,7 +109,7 @@ export class RerailEditChecks {
     this.#owed.repository.turnEnded();
   }
 
-  /** The catalog read the rules: a check none of whose rules ran, each changed since an earlier reading, runs now. */
+  /** The catalog read the rules: a check that waited for that reading, as a rule of it had changed, runs now. */
   rulesChanged(): void {
     this.#owed.session.rulesChanged(this.#host.catalogRevision());
     this.#owed.repository.rulesChanged(this.#host.catalogRevision());
@@ -133,13 +133,13 @@ export class RerailEditChecks {
 
   async #runWritten(written: readonly Gathered[], owner: AuditOwner): Promise<void> {
     const check = this.#begin(written, owner);
-    if (check.rules.length === 0) return this.#rulesChangedAll(check);
+    if (this.#owed[owner].holds(check)) return this.#awaitRules(check);
     const ran = await this.#host.session.check({ policies: rrRunPolicies(check.rules), options: rrRunOptions(check.rules), fingerprints: ruleSetFingerprints(check.rules) });
     await this.#settle(check, ran);
   }
 
-  /** Every rule `check` carries changed since the catalog read it: none ran, and its files wait for the catalog's next read. */
-  #rulesChangedAll(check: Check): void {
+  /** `check` waits for the catalog's next reading of its rules (`OwedEdits.holds`): no rule ran, and its files run then. */
+  #awaitRules(check: Check): void {
     this.#finish(check, { status: "failed", violations: [], failures: [...check.changed] });
     this.#owed[check.owner].awaitRules(check.files, this.#host.catalogRevision(), files => this.#runWritten(files, check.owner));
   }

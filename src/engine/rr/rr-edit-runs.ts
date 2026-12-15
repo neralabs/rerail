@@ -130,12 +130,19 @@ type Retry = (files: Gathered[]) => Promise<void>;
 
 /**
  * A file whose check did not run, and what checks it again: the agent's turn end, or, where `rulesRead` names the
- * catalog's reading its rules had all changed since, the catalog's next other reading of them.
+ * catalog's reading of the rules when its check was held for them (`OwedEdits.awaitRules`), the catalog's next reading.
  */
 interface Pending {
   readonly file: Gathered;
   readonly run: Retry;
   readonly rulesRead: string | undefined;
+}
+
+/** A check's files, the rules it runs, and a failure for each rule it leaves out as changed (`unchangedRules`). */
+interface RulesOfCheck {
+  readonly files: readonly Gathered[];
+  readonly rules: readonly RerailRuleEntry[];
+  readonly changed: readonly AuditFailure[];
 }
 
 /** The lane name the runtime keeps a checkout's cross-file steers' drops under: the resident checks' and the runs after edits'. */
@@ -152,6 +159,8 @@ export class OwedEdits {
   readonly #latest = new Map<string, number>();
   readonly #bases = new Map<string, ReportBase>();
   readonly #recovering = new WeakSet<Gathered>();
+  /** Files a reading of the rules released from a hold: their next check runs the rules unchanged by then (`holds`). */
+  readonly #released = new WeakSet<Gathered>();
   readonly #pending = new Map<string, Pending>();
   /** Per file, the base of its last steer the runtime queued, until the next write asks whether it was dropped. */
   readonly #sent = new Map<string, { base: ReportBase; revision: number }>();
@@ -223,16 +232,26 @@ export class OwedEdits {
   }
 
   /**
-   * `files` none of whose rules ran, as each had a file changed since the catalog's reading `version` of them: they wait
-   * for another reading (`rulesChanged`), since a run before it would leave the same rules out again.
+   * Whether `check` waits for the catalog's next reading of the rules rather than run: when no rule runs, or when some
+   * rule changed since the catalog read it, so that the changed rule checks the edit too once read again. Files a
+   * reading released already run the rules unchanged by then: that reading did not take the change (a rule file edited
+   * by hand under created-rules is read again only at the daemon's start or a change to the rule), so a longer wait
+   * gains nothing.
    */
+  holds({ files, rules, changed }: RulesOfCheck): boolean {
+    return rules.length === 0 || (changed.length > 0 && !files.every(file => this.#released.has(file)));
+  }
+
+  /** `files`, whose check `holds` kept from running while the catalog's reading of the rules was `version`. */
   awaitRules(files: readonly Gathered[], version: string, run: Retry): void {
     for (const file of this.current(files)) this.#pending.set(file.edit.path, { file, run, rulesRead: version });
   }
 
   /** The catalog read the rules, as `version`: each file that waits for a reading other than the one it had is checked. */
   rulesChanged(version: string): void {
-    this.#checkAgain([...this.#pending.values()].filter(item => item.rulesRead !== undefined && item.rulesRead !== version));
+    const due = [...this.#pending.values()].filter(item => item.rulesRead !== undefined && item.rulesRead !== version);
+    for (const item of due) this.#released.add(item.file);
+    this.#checkAgain(due);
   }
 
   turnEnded(): void {
@@ -306,8 +325,7 @@ export class RerailEditRuns implements RrRunOwner {
    * After the checkout's rules were read again: where the rules that take a running run's files changed (one of them
    * changed or left, or another now takes them), that run is left (killed when no other session is in it) and its
    * files wait for the next run, with the new rules. A change to rules the run does not carry leaves it running. Files
-   * no run took because each rule that takes them had changed are gathered again once the catalog's reading of the
-   * rules is another (`OwedEdits.awaitRules`).
+   * no run took because a rule that takes them had changed are gathered again (`OwedEdits.rulesChanged`).
    */
   rulesChanged(): void {
     if (this.#closed) return;
@@ -350,8 +368,8 @@ export class RerailEditRuns implements RrRunOwner {
   /**
    * The files gathered by now, handed to a run as its turn comes, with the rules that take them: a rule whose file
    * changed since the catalog read it is left out, with a failure, so the child never reads text the catalog did not read.
-   * Where every rule was left out, no run starts and the files wait for the catalog's next reading of the rules
-   * (`rulesChanged`). None where the checkout was removed by then (`#removed`).
+   * Where a rule was left out, no run starts and the files wait for the catalog's next reading of the rules, so that
+   * rule runs on them too (`OwedEdits.holds`). None where the checkout was removed by then (`#removed`).
    */
   claim(): RrClaim | undefined {
     if (this.#closed) return undefined;
@@ -361,7 +379,7 @@ export class RerailEditRuns implements RrRunOwner {
     if (taken.length === 0) return undefined;
     const { rules, failures } = unchangedRules(taken);
     const flight: Flight = { files, taken, rules, changed: failures, auditId: this.#startAudit(files, taken), requeued: false };
-    if (rules.length === 0) {
+    if (this.owed.holds(flight)) {
       this.#finish(flight, { status: "failed", violations: [], failures });
       this.owed.awaitRules(files, this.#host.catalogRevision(), this.#retry);
       return undefined;

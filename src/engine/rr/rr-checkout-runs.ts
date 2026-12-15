@@ -222,8 +222,8 @@ export class CheckoutRerailRuns {
    * The checkout's rules were read again: a run after edits that carries rules since changed starts again, and where
    * the rules changed, or the session starts again (`CheckoutRrSession.startsAgain`), the session runs them in the
    * background, a run the boundary that read them may wait for (`takeRulesWarming`). The first rules the session warms
-   * are opening's to wait for (`open`), not a boundary's. An edit none of whose rules ran, as each had changed since
-   * the catalog's last reading, is checked again once that reading is another, after the warm-up asked for its worker.
+   * are opening's to wait for (`open`), not a boundary's. An edit whose check waited for this reading, as a rule of it
+   * had changed since the catalog's last one, is checked again, after the warm-up asked for its worker.
    */
   rulesChanged(): void {
     this.#edits.rulesChanged();

@@ -112,11 +112,11 @@ describe("RerailLocalChecks", () => {
     expect(checks.quickWithin(100)).toBe(false);
   });
 
-  // The warm-up holds the only worker. Each file has the same finding on its first line.
-  function busyChecks() {
+  // The warm-up holds the only worker. Each file has the same finding of each rule run on its first line.
+  function busyChecks(ids = ["no-assert"]) {
     vi.useFakeTimers();
     const root = tempDir("rr-local-wait-");
-    const rules = [makeRule(root, "no-assert", ["**/*.py"], "python")];
+    const rules = ids.map(id => makeRule(root, id, ["**/*.py"], "python"));
     const held = Promise.withResolvers<void>();
     const runs: (readonly string[])[] = [];
     const worker: ResidentRrSession = {
@@ -124,11 +124,12 @@ describe("RerailLocalChecks", () => {
       async run(_root, run) {
         if (run.inputFiles?.length) runs.push(run.inputFiles);
         await held.promise;
-        const findings = (run.inputFiles ?? []).map(path => ({
-          policy: "no-assert", clause: "Assert", code: "assert", message: "avoid assert", path, line: 1,
+        const ran = rules.filter(rule => run.policies.includes(rule.documents[0]!.path));
+        const findings = (run.inputFiles ?? []).flatMap(path => ran.map(({ id }) => ({
+          policy: id, clause: "Assert", code: "assert", message: "avoid assert", path, line: 1,
           span: { startByte: 0, endByte: 8, startLine: 0, startColumn: 0, endLine: 0, endColumn: 8 },
           tag: null, parameters: {}, fix: null,
-        }));
+        })));
         return { status: "completed", files: findings.length, wallMs: 1, peakRssBytes: 1024, failures: [], findings };
       },
     };
@@ -226,6 +227,38 @@ describe("RerailLocalChecks", () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(runs).toEqual([["a.py"]]);
     expect(results.map(result => [result.status, result.violations?.length])).toEqual([["failed", 0], ["completed", 1]]);
+  });
+
+  type Read = { rules: RerailRuleEntry[]; policy: string; catalog: { version: string } };
+  it.each([
+    {
+      reading: "reads it again, and runs every rule", read: ({ rules, policy, catalog }: Read) => {
+        rules[1] = { ...rules[1]!, files: [{ path: policy, sha256: ruleFileSha256(policy)! }] };
+        catalog.version = "v2";
+      },
+      ran: [["no-assert", "no-assert-2"], []],
+    },
+    {
+      // A rule file edited by hand where Rerail keeps its rules is read again only at the daemon's start.
+      reading: "leaves it changed, and runs the other", read: ({ catalog }: Read) => {
+        catalog.version = "v2";
+      },
+      ran: [["no-assert"], ["no-assert-2"]],
+    },
+  ])("holds an edit one of whose rules changed before its check for the catalog's next reading, which $reading", async ({ read, ran }) => {
+    const { checks, edit, busy, release, results, runs, rules, catalog } = busyChecks(["no-assert", "no-assert-2"]);
+    release();
+    await busy;
+    const policy = rules[1]!.files[0]!.path;
+    writeFileSync(policy, `.policy "no-assert-2" revision 2\n`);
+    await checks.check([edit("a.py")], 1, "ai-output", "steer");
+    expect(runs).toEqual([]);
+    read({ rules, policy, catalog });
+    checks.rulesChanged();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(runs).toEqual([["a.py"]]);
+    expect(results.map(result => [result.violations?.map(violation => violation.ruleId), result.failures?.map(failure => failure.ruleId)]))
+      .toEqual([[[], ["no-assert-2"]], ran]);
   });
 
   it("cancels an expired edit on close without ending its audit twice", async () => {

@@ -481,11 +481,11 @@ describe("a session's edits checked by its .rerail rules in the checkout's sessi
     expect(fake.handedOver).toEqual([]);
   });
 
-  it.each(["session", "repository"] as const)("checks a %s edit again at the catalog's next reading of its rules, each having changed since the last one", async owner => {
+  it.each(["session", "repository"] as const)("checks a %s edit with all its rules at the catalog's next reading of them, one having changed before its check", async owner => {
     const library = join(root, `reread-${owner}.rerail`);
     onDisk(`reread-${owner}.rerail`, "// as read\n");
     const read = () => ({ ...rule("assert"), files: [{ path: library, sha256: ruleFileSha256(library)! }] });
-    const rules = [read()];
+    const rules = [read(), rule("other")];
     const fake = checks(rules);
     await warmed(fake);
     onDisk(`reread-${owner}.rerail`, "// edited after the read\n");

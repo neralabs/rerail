@@ -283,20 +283,35 @@ describe("a session's .rerail runs after its edits", () => {
     expect(steers.map(s => [s.metadata?.revision, s.metadata?.scope])).toEqual([[1, ["a.py"]], [3, ["b.py"]]]);
   });
 
-  it("leaves out a rule whose file changed since the catalog read it, with a failure naming the file, and runs the others", async () => {
+  it("runs no rule while one changed since the catalog read it, with a failure naming its file, and every rule at the next reading", async () => {
+    vi.useFakeTimers();
     const library = join(root, "changed-lib.rerail");
-    writeFileSync(library, "// as approved\n");
-    const approved = createHash("sha256").update("// as approved\n").digest("hex");
-    const changed = { ...rule("rr-changed", [{ folder: "", mode: "steer" }]), files: [{ path: library, sha256: approved }] };
+    const read = (text: string): RerailRuleEntry => {
+      writeFileSync(library, text);
+      return { ...rule("rr-changed", [{ folder: "", mode: "steer" }]), files: [{ path: library, sha256: createHash("sha256").update(text).digest("hex") }] };
+    };
     const assert = rule("rr-sample-assert", [{ folder: "", mode: "steer" }]);
+    const rules = [read("// as approved\n"), assert];
     writeFileSync(library, "// edited after approval\n");
-    const { runs, finished, write } = session([changed, assert]);
-    write(1, written("a.py"));
-    await vi.waitFor(() => expect(runs).toHaveLength(1));
-    expect(runs[0]!.run.policies).toEqual([policyOf(assert)]);
-    runs[0]!.end(completed([]));
-    await vi.waitFor(() => expect(finished).toHaveLength(1));
-    expect(finished[0]).toMatchObject({ status: "failed", failures: [{ ruleId: "rr-changed", message: expect.stringContaining(`${library} changed since Rerail read it`) }] });
+    const { runs, finished, write, edits, catalog } = session(rules);
+    try {
+      write(1, written("a.py"));
+      // The queue's quiet period of 1 ms passes, and its turn finds one rule changed.
+      await vi.advanceTimersByTimeAsync(1);
+      expect(runs).toEqual([]);
+      expect(finished).toMatchObject([{ status: "failed", failures: [{ ruleId: "rr-changed", message: expect.stringContaining(`${library} changed since Rerail read it`) }] }]);
+      rules[0] = read("// edited after approval\n");
+      catalog.version = "reread";
+      edits.rulesChanged();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(runs.map(run => run.run.policies)).toEqual([[policyOf(rules[0]), policyOf(assert)]]);
+      runs[0]!.end(completed([finding("rr-changed", "a.py", 0, 0, 5)]));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(finished[1]).toMatchObject({ status: "completed", failures: [], violations: [{ ruleId: "rr-changed", path: "a.py" }] });
+    } finally {
+      edits.close();
+      vi.useRealTimers();
+    }
   });
 
   it("runs a gathered edit at the catalog's next reading of its rules, when each had changed since the last one and none ran", async () => {
@@ -329,7 +344,7 @@ describe("a session's .rerail runs after its edits", () => {
     }
   });
 
-  it("checks a rule's files when its run's turn comes: a file edited while the run waits for the slot leaves that rule out", async () => {
+  it("checks a rule's files when its run's turn comes: a file edited while the run waits for the slot holds the run", async () => {
     const library = join(root, "waiting-lib.rerail");
     writeFileSync(library, "// as approved\n");
     const approved = createHash("sha256").update("// as approved\n").digest("hex");
@@ -344,12 +359,10 @@ describe("a session's .rerail runs after its edits", () => {
     writeFileSync(library, "// edited while the run waited\n");
     runs[0]!.end(completed([]));
     await holding;
-    await vi.waitFor(() => expect(runs).toHaveLength(2));
-    expect(runs[1]!.run.policies).toEqual([policyOf(assert)]);
+    await vi.waitFor(() => expect(finished).toHaveLength(1));
+    expect(runs).toHaveLength(1);
     // Its audit, started as its turn came, carries both rules.
     expect(started[0]!.ruleProvenance?.map(entry => entry.ruleId)).toEqual(["rr-edited-while-waiting", "rr-sample-assert"]);
-    runs[1]!.end(completed([]));
-    await vi.waitFor(() => expect(finished).toHaveLength(1));
     expect(finished[0]).toMatchObject({ status: "failed", failures: [{ ruleId: "rr-edited-while-waiting", message: expect.stringContaining(`${library} changed since Rerail read it`) }] });
   });
 
