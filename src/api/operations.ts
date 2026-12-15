@@ -595,8 +595,8 @@ function steersOf(findings: readonly ViolationFinding[], ruleId: string, steers:
 /** A `violations_list` record of one violation (`ViolationHistoryEntry`), with what its steers and claimants say. */
 /**
  * The steer the coding agent reads for `violation` alone, as an edit's check sends it (`renderSteer`), in the shell
- * of `host`, its session's coding agent, on this computer. A violation recorded on Log is rendered as Steer would
- * send it: Log sends nothing.
+ * of `host`, its session's coding agent, on this computer. A violation the agent was not told of (`logged`) is rendered
+ * as Steer would send it.
  */
 function steerOf(violation: CodeRuleViolation, host: string | null): string {
   const agent = RERAIL_HOSTS.find(known => known === host);
@@ -630,7 +630,7 @@ const violationRecordSchema = z.object({
   code: z.string(),
   mode: z.enum(RULE_MODES),
   message: z.string(),
-  steer: z.string().describe("What the coding agent is told of this violation, built by the code that builds the steers it reads: an edit's steer of this violation alone (\"Rerail found 1 problem in your last edit:\", the violation's line, any suggested fix, then what the agent may do), its command written for `host`'s shell on this computer. A steer the agent got may name other violations of the same edit too. In a file named like one holding secrets, the message, fix and line are withheld, as the agent's steer withholds them. A violation seen on Log was not sent: this is what Steer would have sent. Since 0.3.1."),
+  steer: z.string().describe("What the coding agent is told of this violation, built by the code that builds the steers it reads: an edit's steer of this violation alone (\"Rerail found 1 problem in your last edit:\", the violation's line, any suggested fix, then what the agent may do), its command written for `host`'s shell on this computer. A steer the agent got may name other violations of the same edit too. In a file named like one holding secrets, the message, fix and line are withheld, as the agent's steer withholds them. For a violation the agent was not told of (`logged`), this is what Steer would have sent. Since 0.3.1."),
   path: z.string().nullable(),
   span: codeRuleSourceSpanSchema.nullable(),
   fix: codeRuleViolationFixSchema.nullable(),
