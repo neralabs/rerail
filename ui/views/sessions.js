@@ -1,7 +1,7 @@
 /**
  * History, by session (`#sessions`, `?sessionId=<id>&host=<agent>` selects one): the repository's coding agent
  * sessions by the day each was last active (All · With violations · Declined steers, `?filter=`), and the selected one's
- * transcript with the violations Rerail found and steered in it and the steers the coding agent declined with its
+ * transcript with the violations Rerail saw and steered in it and the steers the coding agent declined with its
  * reasons, filtered to one rule from its dropdown in either Show all events state.
  */
 import { h, setAttr, setText, setClass, chevron, searchIcon, syncChildren } from "../dom.js";
