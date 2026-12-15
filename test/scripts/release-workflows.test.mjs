@@ -741,6 +741,43 @@ describe("release-canary.yml", () => {
     expect(check.run).toContain('node scripts/release/engine/release.mjs specs "$VERSION" canary');
     expect(check.run).toContain('RELEASED="@neralabs/rerail@${VERSION}:canary ${engines} ${KERNELS}" node scripts/release/dist-tags-check.mjs');
   });
+
+  it("notifies downstream consumers after dist-tags using a downscoped actions:write app token and env-only inputs", () => {
+    const notify = jobs["notify-downstream"];
+    expect(notify.needs).toEqual(["plan", "publish", "dist-tags"]);
+    expect(notify.if).toBe("needs.plan.outputs.publish == 'true'");
+    expect(notify.environment).toBe("release-canary");
+    expect(notify.permissions).toEqual({ contents: "read" });
+
+    const tokenStep = notify.steps.find((step) => step.id === "app-token");
+    expect(tokenStep.uses).toMatch(/^actions\/create-github-app-token@[0-9a-f]{40}$/u);
+    expect(tokenStep.if).toBe("vars.CANARY_DISPATCH_REPO != '' && vars.CANARY_DISPATCH_WORKFLOWS != ''");
+    expect(tokenStep.with).toEqual({
+      "client-id": "${{ vars.RELEASE_APP_CLIENT_ID }}",
+      "private-key": "${{ secrets.RELEASE_APP_PRIVATE_KEY }}",
+      owner: "${{ github.repository_owner }}",
+      repositories: "${{ vars.CANARY_DISPATCH_REPO }}",
+      "permission-actions": "write",
+    });
+    const permissionKeys = Object.keys(tokenStep.with).filter((key) => key.startsWith("permission-"));
+    expect(permissionKeys).toEqual(["permission-actions"]);
+
+    const dispatchStep = notify.steps.find((step) => String(step.run ?? "").includes("gh api -X POST"));
+    expect(dispatchStep.if).toBe("vars.CANARY_DISPATCH_REPO != '' && vars.CANARY_DISPATCH_WORKFLOWS != ''");
+    expect(dispatchStep.env).toEqual({
+      GH_TOKEN: "${{ steps.app-token.outputs.token }}",
+      OWNER: "${{ github.repository_owner }}",
+      REPO: "${{ vars.CANARY_DISPATCH_REPO }}",
+      WORKFLOWS: "${{ vars.CANARY_DISPATCH_WORKFLOWS }}",
+      VERSION: "${{ needs.plan.outputs.version }}",
+    });
+    expect(dispatchStep.run).toContain('repos/$OWNER/$REPO/actions/workflows/$wf/dispatches');
+    expect(dispatchStep.run).toContain('inputs[rerail_version]=$VERSION');
+
+    for (const step of notify.steps) {
+      if (step.run !== undefined) expect(String(step.run), step.name ?? step.id).not.toContain("${{");
+    }
+  });
 });
 
 describe("next-loads.yml", () => {

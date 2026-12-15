@@ -556,6 +556,10 @@ on release journeys and human approval to promote to `latest`.
   `npm dist-tag`, never touches `next` or `latest`, and never creates a git tag or GitHub Release. Staging on `next`
   and promoting a plain version to `latest` stay behind the Release pull request, `release.yml`, and the protected
   `release` environment approval.
+- **Downstream notifications.** After `dist-tags` verifies the published packages, the optional `notify-downstream` job
+  (in the `release-canary` environment) dispatches each comma-separated workflow in `vars.CANARY_DISPATCH_WORKFLOWS` on
+  `vars.CANARY_DISPATCH_REPO` with `rerail_version`, minting a downscoped `permission-actions: write` GitHub App token
+  from `RELEASE_APP_CLIENT_ID` and `RELEASE_APP_PRIVATE_KEY` when both variables are set.
 
 ### Manual runs and put-back
 

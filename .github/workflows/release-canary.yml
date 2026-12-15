@@ -252,3 +252,46 @@ jobs:
           test -n "$KERNELS" || { echo "::error::No GPU kernels packages were reported by publish" >&2; exit 1; }
           engines="$(node scripts/release/engine/release.mjs specs "$VERSION" canary)"
           RELEASED="@neralabs/rerail@${VERSION}:canary ${engines} ${KERNELS}" node scripts/release/dist-tags-check.mjs
+
+  # Optionally notifies downstream consumers immediately once a canary publish is verified on npm.
+  notify-downstream:
+    name: Notify downstream consumers
+    needs: [plan, publish, dist-tags]
+    if: needs.plan.outputs.publish == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: release-canary
+    permissions:
+      contents: read
+    steps:
+      - id: app-token
+        name: Mint downscoped dispatch token
+        if: vars.CANARY_DISPATCH_REPO != '' && vars.CANARY_DISPATCH_WORKFLOWS != ''
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ vars.CANARY_DISPATCH_REPO }}
+          permission-actions: write
+
+      - name: Dispatch downstream consumer workflows
+        if: vars.CANARY_DISPATCH_REPO != '' && vars.CANARY_DISPATCH_WORKFLOWS != ''
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          OWNER: ${{ github.repository_owner }}
+          REPO: ${{ vars.CANARY_DISPATCH_REPO }}
+          WORKFLOWS: ${{ vars.CANARY_DISPATCH_WORKFLOWS }}
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          set -euo pipefail
+          IFS=',' read -r -a workflows <<< "$WORKFLOWS"
+          for raw in "${workflows[@]}"; do
+            wf="${raw#"${raw%%[![:space:]]*}"}"
+            wf="${wf%"${wf##*[![:space:]]}"}"
+            [ -n "$wf" ] || continue
+            gh api -X POST "repos/$OWNER/$REPO/actions/workflows/$wf/dispatches" \
+              -f ref=main \
+              -f "inputs[rerail_version]=$VERSION"
+            echo "Dispatched \`$OWNER/$REPO/$wf\` for \`$VERSION\`." >> "$GITHUB_STEP_SUMMARY"
+          done
