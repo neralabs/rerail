@@ -482,6 +482,44 @@ function damageAudits(
 }
 
 describe("rerail scrub alongside running sessions", () => {
+  it("scrubs past unreadable event copies, rebuilding only those with a JSON payload", async () => {
+    const { home, checkout, token, live, printed } = await scrubFixture();
+    try {
+      const path = join(home, "rerail.sqlite");
+      const payload = { text: `use ${token}` };
+      const copy = serialize(payload);
+      const damaged = Buffer.from(copy);
+      damaged[0] = 0x00;
+      live.$client.prepare("UPDATE events SET payload_v8 = ? WHERE event_id = 'e1'").run(copy);
+      const event = live.$client.prepare("INSERT INTO events (session_id, event_id, kind, observed_at, payload_json, payload_v8) VALUES ('s1', ?, 'user-prompt', 1, ?, ?)");
+      event.run("middle", JSON.stringify(payload), damaged);
+      event.run("after", JSON.stringify(payload), copy);
+      event.run("clean", "false", copy.subarray(0, 3));
+      event.run("placeholder", '{"encoding":"node:v8"}', damaged);
+      event.run("plain", `use ${token}`, damaged);
+      live.$client.prepare(
+        "INSERT INTO audits (audit_id, session_id, workspace_root, scope, mode, revision, rule_provenance_json, paths_json, started_at, finished_at, status, violations_json, failures_json) "
+          + "VALUES ('a1', 's1', ?, 'repository', 'log', 1, '[]', '[]', 1, 2, 'completed', '[]', ?)",
+      ).run(checkout, JSON.stringify([{ message: `read ${token} failed` }]));
+
+      expect(await runScrubCommand([], () => "usage"), printed()).toBe(0);
+      expect(databaseBytes(path)).not.toContain(token);
+      const rows = live.$client.prepare<[], { json: string; v8: Buffer | null }>("SELECT payload_json AS json, payload_v8 AS v8 FROM events ORDER BY sequence").all();
+      const clean = { text: redacted(payload.text, token) };
+      const pair = [JSON.stringify(clean), clean];
+      expect(rows.map(row => row.v8 === null ? [row.json] : [row.json, deserialize(row.v8)]))
+        .toEqual([pair, pair, pair, ["false", false], ['{"encoding":"node:v8"}'], [clean.text]]);
+      expect(printed()).toContain(`Removed unreadable binary copies from 4 events in ${path}.\n`);
+
+      const first = printed();
+      expect(await runScrubCommand([], () => "usage")).toBe(0);
+      expect(printed().slice(first.length)).toContain("0 of 6 events, 0 of 1 audit,");
+      expect(printed().slice(first.length)).not.toContain("Removed unreadable binary copies");
+    } finally {
+      live.$client.close();
+    }
+  });
+
   it("scrubs a stored event whose text is no JSON as text, and the events after it", async () => {
     const { token, live } = await scrubFixture();
     try {

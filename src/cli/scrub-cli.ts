@@ -40,6 +40,7 @@ export const SCRUB_HINT_FILE = "scrub-hint.json";
 /** What `rerail scrub` rewrote in one database: rows changed, of those it read. */
 interface DatabaseReport {
   events: { scrubbed: number; read: number };
+  unreadableCopies: number;
   audits: { scrubbed: number; read: number };
   auditPages: { scrubbed: number; read: number };
   /** Each audit or result page whose stored findings list does not read (`UnreadList`), with the list and why. */
@@ -72,10 +73,13 @@ function message(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-/** A stored payload text that is no JSON, scrubbed as text; undefined when that changes nothing. */
-function scrubbedText(json: string): { json: string; v8: null } | undefined {
-  const text = scrubSecrets(json);
-  return text === json ? undefined : { json: text, v8: null };
+/** A readable copy can itself hold `undefined`. Only a failed decode returns no value. */
+function eventCopy(v8: Buffer): { value: unknown } | undefined {
+  try {
+    return { value: deserialize(v8) };
+  } catch {
+    return undefined;
+  }
 }
 
 /** The JSON value `json` holds, or undefined when it is no JSON. */
@@ -87,9 +91,30 @@ function jsonValue(json: string): { value: unknown } | undefined {
   }
 }
 
+const V8_ONLY_PAYLOAD = JSON.stringify({ encoding: "node:v8" });
+
 /** A stored event payload's text, as `persistEvent` writes `payload`. */
 function payloadText(payload: unknown): string {
-  return stableJsonText(payload) ?? JSON.stringify({ encoding: "node:v8" });
+  return stableJsonText(payload) ?? V8_ONLY_PAYLOAD;
+}
+
+interface PayloadUpdate {
+  json: string;
+  v8: Buffer | null;
+  unreadableCopy?: true;
+}
+
+/** Replace an unreadable copy even when the text is clean. The placeholder holds no payload to recover. */
+function scrubbedText(json: string, v8: Buffer | null): PayloadUpdate | undefined {
+  if (v8 !== null) {
+    const read = jsonValue(json);
+    if (read === undefined) return { json: scrubSecrets(json), v8: null, unreadableCopy: true };
+    const value = scrubValue(read.value);
+    const text = payloadText(value);
+    return { json: text, v8: text === V8_ONLY_PAYLOAD ? null : serialize(value), unreadableCopy: true };
+  }
+  const text = scrubSecrets(json);
+  return text === json ? undefined : { json: text, v8: null };
 }
 
 /** The members of every object in `value`, at any depth: as many as a JSON text that reads as `value` holds. */
@@ -147,14 +172,12 @@ function payloadTextHoldsMore(json: string, v8: Buffer | null, stored: { value: 
 }
 
 /**
- * A stored event payload as `persistEvent` would now write it; undefined when it holds no secret. A text with no
- * `node:v8` copy that is no JSON (a damaged file or a hand edit) is scrubbed as text, so a secret in it goes as one in
- * any other row does, and the rows after it are still read. A text holding what its value lacks
- * (`payloadTextHoldsMore`) is written again from the value, the `node:v8` copy where there is one.
+ * Prefer a readable `node:v8` copy. Rewrite text holding what its value lacks (`payloadTextHoldsMore`), and
+ * fall back to the stored text if the copy does not read. Return undefined when neither form needs a rewrite.
  */
-function scrubbedPayload(json: string, v8: Buffer | null): { json: string; v8: Buffer | null } | undefined {
-  const stored = v8 === null ? jsonValue(json) : { value: deserialize(v8) as unknown };
-  if (stored === undefined) return scrubbedText(json);
+function scrubbedPayload(json: string, v8: Buffer | null): PayloadUpdate | undefined {
+  const stored = v8 === null ? jsonValue(json) : eventCopy(v8);
+  if (stored === undefined) return scrubbedText(json, v8);
   const payload = stored.value;
   const scrubbed = scrubValue(payload);
   if (scrubbed !== payload) return { json: payloadText(scrubbed), v8: v8 === null ? null : serialize(scrubbed) };
@@ -335,6 +358,7 @@ function scrubTextColumn(database: RerailDatabase, [table, key, column]: readonl
  */
 function scrubDatabase(database: RerailDatabase): DatabaseReport {
   type EventRow = { sequence: number; payloadJson: string; payloadV8: Buffer | null };
+  let unreadableCopies = 0;
   const events = rewriteRows<EventRow>(database, {
     columns: ["events", "sequence", "payload_json", "payload_v8"],
     select: "SELECT sequence, CAST(payload_json AS TEXT) AS payloadJson, CAST(payload_v8 AS BLOB) AS payloadV8 FROM events "
@@ -343,6 +367,7 @@ function scrubDatabase(database: RerailDatabase): DatabaseReport {
     start: [null],
   }, row => [row.sequence], row => {
     const payload = scrubbedPayload(row.payloadJson, row.payloadV8);
+    if (payload?.unreadableCopy) unreadableCopies += 1;
     return payload === undefined ? undefined : [payload.json, payload.v8];
   });
   const { audits, auditPages, unreadAudits } = scrubAudits(database);
@@ -360,7 +385,7 @@ function scrubDatabase(database: RerailDatabase): DatabaseReport {
     eraseFailure = message(error);
   }
   return {
-    events, audits, auditPages, unreadAudits, errors, workLinks, feedbackNotes, erased,
+    events, unreadableCopies, audits, auditPages, unreadAudits, errors, workLinks, feedbackNotes, erased,
     ...(eraseFailure === undefined ? {} : { eraseFailure }),
   };
 }
@@ -943,6 +968,9 @@ function printDatabaseReport(path: string, report: DatabaseReport): boolean {
     + `${plural(report.errors, "error message")}, ${plural(report.workLinks, "work-link URL")}, `
     + `${plural(report.feedbackNotes, "feedback note")}.\n`,
   );
+  if (report.unreadableCopies > 0) {
+    process.stdout.write(`Removed unreadable binary copies from ${plural(report.unreadableCopies, "event")} in ${path}.\n`);
+  }
   const scrubbedAll = printUnreadAudits(path, report.unreadAudits);
   if (report.eraseFailure !== undefined) {
     process.stdout.write(

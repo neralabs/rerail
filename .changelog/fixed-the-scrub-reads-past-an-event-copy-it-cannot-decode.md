@@ -1,0 +1,1 @@
+`rerail scrub` now reports and removes unreadable binary event copies instead of stopping before later events and audits. It rebuilds each copy from scrubbed JSON when possible, but removing the only copy of a payload loses that payload.
