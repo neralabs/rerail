@@ -1,7 +1,8 @@
 /**
  * Git's rules for the Git folder a checkout's `.git` names and the common Git folder a Git folder belongs to, the one
  * `git rev-parse --git-common-dir` names (setup.c's `read_gitfile_gently`, `get_common_dir_noenv` and
- * `is_git_directory`, Git 2.31 to 2.53). Every reader of a common Git folder in process takes them from here:
+ * `is_git_directory`, Git 2.31 to 2.53). Every reader in src/ of a `.git` file's `gitdir:` line or a `commondir` takes them
+ * from here, which `npm run check:git-folder-rules` holds:
  *
  * - A `gitdir:` line and a `commondir` name a folder by their text joined to the folder they sit in, never cleaned
  *   first ({@link namedPath}); the system resolves the joined path, so on Linux and macOS a link is followed before the
@@ -75,6 +76,39 @@ export function namedPath(base: string, named: string): string {
   return GIT_ABSOLUTE.test(named) ? named : `${base}/${named}`;
 }
 
+/** The line ends Git takes off the end of a `.git` file's or a `commondir`'s text. */
+const LINE_ENDS = /[\r\n]+$/u;
+const GITFILE_START = "gitdir: ";
+
+/** How Git refuses a `.git` file's text, in its own words (`read_gitfile_error_die`). */
+export type GitfileFailure = "invalid gitfile format" | "no path in gitfile";
+
+/**
+ * The path a `.git` file's text names (`read_gitfile_gently`): after `gitdir: `, its line ends taken off; or how Git
+ * refuses it: with no `gitdir: ` first, or no path after it.
+ */
+export function gitfileLine(text: string): { readonly named: string } | { readonly failure: GitfileFailure } {
+  if (!text.startsWith(GITFILE_START)) return { failure: "invalid gitfile format" };
+  const named = text.slice(GITFILE_START.length).replace(LINE_ENDS, "");
+  return named === "" ? { failure: "no path in gitfile" } : { named };
+}
+
+/** The path a `.git` file's text names ({@link gitfileLine}); none where Git refuses it, or where it could not be read. */
+export function gitfileNames(text: string | null | undefined): string | undefined {
+  const line = typeof text === "string" ? gitfileLine(text) : undefined;
+  return line !== undefined && "named" in line ? line.named : undefined;
+}
+
+/** The file of the Git folder `gitFolder` that names its common Git folder, when it is a linked worktree's. */
+export function commondirAt(gitFolder: string): string {
+  return join(gitFolder, "commondir");
+}
+
+/** The path a `commondir`'s text names (`get_common_dir_noenv`): the text with its line ends taken off. */
+export function commondirNames(text: string): string {
+  return text.replace(LINE_ENDS, "");
+}
+
 /** Whether Git takes a `HEAD` read as `head` (`validate_headref`): a link into `refs/`, `ref: refs/…`, or an object id first. */
 function takesHead(head: GitReads["head"]): boolean {
   if (head === undefined) return false;
@@ -94,9 +128,9 @@ export interface HeldRepository {
  */
 export function* repositoryCommon(gitFolder: string): GitSteps<HeldRepository | undefined, RepositoryRead> {
   if (!takesHead(yield* ask("head", join(gitFolder, "HEAD")))) return undefined;
-  const named = yield* ask("text", join(gitFolder, "commondir"));
+  const named = yield* ask("text", commondirAt(gitFolder));
   if (named === undefined) return undefined;
-  const common = named === null ? gitFolder : yield* ask("real", namedPath(gitFolder, named.replace(/[\r\n]+$/u, "")));
+  const common = named === null ? gitFolder : yield* ask("real", namedPath(gitFolder, commondirNames(named)));
   return common !== undefined && (yield* holdsObjects(common)) ? { common, linked: named !== null } : undefined;
 }
 
@@ -111,13 +145,6 @@ function* holdsObjects(common: string): GitSteps<boolean, RepositoryRead> {
  * `git worktree prune`; "unknown" for any other `.git` Git takes for no repository, or that cannot be read.
  */
 export type CheckoutGit = HeldRepository | "absent" | "gone" | "unknown";
-
-/** The path a `.git` file's text names (`read_gitfile_gently`): after `gitdir: `, its line ends taken off; none if empty. */
-function gitfileNames(text: GitReads["text"]): string | undefined {
-  if (typeof text !== "string" || !text.startsWith("gitdir: ")) return undefined;
-  const named = text.slice("gitdir: ".length).replace(/[\r\n]+$/u, "");
-  return named === "" ? undefined : named;
-}
 
 /** {@link CheckoutGit} for the checkout at `folder`, its `.git` of the kind `known` where a listing already gave it. */
 function* checkoutGit(folder: string, known?: EntryKind): GitSteps<CheckoutGit> {

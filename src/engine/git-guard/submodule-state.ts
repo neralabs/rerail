@@ -21,7 +21,7 @@ import { open } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { lastValue, type ListedEntry } from "./filter-drivers.js";
 import {
-  type GitReads, type HeldRepository, namedPath, repositoryCommon, type RepositoryRead, runSync, type SyncGitReads,
+  gitfileLine, type GitReads, type HeldRepository, namedPath, repositoryCommon, type RepositoryRead, runSync, type SyncGitReads,
 } from "./git-folder.js";
 
 /** How a diff treats a submodule's worktree: Git's `--ignore-submodules` values. */
@@ -870,9 +870,9 @@ function namedGitFolder(folder: string, path: string, size: number): string | Gi
   const dotGit = `${path}/.git`;
   const text = gitfileText(join(folder, ".git"), size, dotGit);
   if (typeof text !== "string") return text;
-  if (!text.startsWith("gitdir: ")) return fatal(`invalid gitfile format: ${dotGit}`);
-  const named = text.slice("gitdir: ".length).replace(/[\r\n]+$/u, "");
-  if (named === "") return fatal(`no path in gitfile: ${dotGit}`);
+  const line = gitfileLine(text);
+  if ("failure" in line) return fatal(`${line.failure}: ${dotGit}`);
+  const { named } = line;
   const gitFolder = namedFolder(folder, named);
   return gitFolder !== undefined && holdsRepository(gitFolder) ? gitFolder : notARepository(namedPath(path, named));
 }

@@ -25,6 +25,7 @@ import { type FileHandle, lstat, open, realpath, stat } from "node:fs/promises";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileStamp } from "./file-stamp.js";
 import { gitHead, gitHome, type GitReadOptions, type GitResult, runGitAsync } from "./git.js";
+import { commondirAt, commondirNames, gitfileNames, namedPath } from "./git-guard/git-folder.js";
 import { openNoFollow } from "./no-follow.js";
 
 /** Where a checkout's Git files are, as its `.git` entry and its Git folder's `commondir` name them. */
@@ -154,31 +155,28 @@ async function layoutOf(cwd: string): Promise<Layout | undefined> {
 
 /** The Git folder a `.git` file's `gitdir:` line names, from the checkout's folder that holds the file (`asGitResolves`). */
 async function namedGitDir(cwd: string, text: string | undefined): Promise<string | undefined> {
-  const named = /^gitdir: (.+?)\r?\n?$/u.exec(text ?? "")?.[1];
+  const named = gitfileNames(text);
   return named === undefined ? undefined : await asGitResolves(cwd, named);
 }
 
 /** The common folder `gitDir`'s `commondir` names from it (`asGitResolves`), `gitDir` itself without one. */
 async function commonDirOf(gitDir: string): Promise<string | undefined> {
-  const common = await fileText(join(gitDir, "commondir"));
+  const common = await fileText(commondirAt(gitDir));
   if (common === "absent") return gitDir;
-  const named = common?.trimEnd() ?? "";
+  const named = common === undefined ? "" : commondirNames(common);
   return named === "" ? undefined : await asGitResolves(gitDir, named);
 }
 
 /**
  * The folder a `gitdir:` line or a `commondir` names from `base`, as Git finds it. On Linux and macOS Git takes the real
- * path of the joined text, so a link in it is followed before the `..` after it, where `resolve` cancels `link/..` as
- * text and names another folder; nothing is taken off the text before the system resolves it. Git for Windows opens
- * the joined path, which Windows cleans as text. Undefined, so Git answers, where the system cannot resolve it.
+ * path of the joined text ({@link namedPath}), so a link in it is followed before the `..` after it, where `resolve`
+ * cancels `link/..` as text and names another folder. Git for Windows opens the joined path, which Windows cleans as
+ * text, and prints it as the checkout spells it, which {@link sameLayout} compares. Undefined, so Git answers, where
+ * the system cannot resolve it.
  */
 async function asGitResolves(base: string, named: string): Promise<string | undefined> {
   if (process.platform === "win32") return resolve(base, named);
-  try {
-    return await realpath(isAbsolute(named) ? named : `${base}/${named}`);
-  } catch {
-    return undefined;
-  }
+  return await realpath(namedPath(base, named)).catch(() => undefined);
 }
 
 /** The branch `HEAD` names (`refs/heads/...`), the commit it holds detached, or undefined where only Git can say. */
