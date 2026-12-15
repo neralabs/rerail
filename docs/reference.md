@@ -945,8 +945,8 @@ one and each worktree) share.
   and records each of its rules as not checked, saying how long it waited behind how many runs, so every check's audit
   ends within its wait and its deadline. An edit check that missed its turn, or whose worker or run failed, is checked
   again without another write of the file: a file-local check keeps its place in the queue, and an attempt that fails
-  again waits for the agent's next turn end. One that ran none of its rules, as each had a file edited since Rerail
-  read it, runs once Rerail has read them again. The check reports the lines written since the oldest edit no check
+  again waits for the agent's next turn end. One with a rule whose file was edited since Rerail read it runs no rule
+  until Rerail reads the rules again, then runs them all. The check reports the lines written since the oldest edit no check
   reported, once the file on disk still holds them. Ending the turn does not wait for it. A check or run stopped at a
   budget is not tried again. The children's memory together is bounded (`RERAIL_RR_MEMORY_MB`, half the
   machine's by default, which also bounds each child on its own; past it, the session no check used for longest and

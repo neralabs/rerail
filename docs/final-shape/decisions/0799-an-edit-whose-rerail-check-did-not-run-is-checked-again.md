@@ -10,10 +10,11 @@ boundary's wait).
 With eight agent sessions editing at once on an 8-core machine, seeded findings never reached the agent in three ways:
 
 1. **A check that did not run was dropped.** A file-local check that waited past its 60 s queue deadline, a worker
-   that failed, a cross-file check whose turn did not come, a run after edits that waited or failed, a check none of
-   whose rules ran because each had a file changed since the catalog read it, and a change no session made whose
-   resident run failed each kept at most the edit's preimage. Only the session's next write of the file checked it
-   again, so an agent that did not write the file again never heard the finding.
+   that failed, a cross-file check whose turn did not come, a run after edits that waited or failed, a check some of
+   whose rules were left out because a file of each had changed since the catalog read it, and a change no session
+   made whose resident run failed each kept at most the edit's preimage. Only the session's next write of the file
+   checked it again (and a left-out rule never), so an agent that did not write the file again never heard the
+   finding.
 2. **A steer lost before delivery lost its lines.** Each lane forgot an edit's base before its steer went out. When a
    newer write dropped that steer before the agent read it, or the runtime discarded it as it arrived, the next check
    measured from the newer preimage and reported nothing for the older lines. One lane's drop was also read by every
@@ -27,16 +28,18 @@ With eight agent sessions editing at once on an 8-core machine, seeded findings 
    revision, the oldest preimage whose lines no check reported, and the retries pending. The resident checks and the
    runs after edits share the session's record; the file-local checks keep their own; a repository's change has its
    own. A check that waited or failed asks again at once without another write; one that fails again waits for the
-   agent's turn end. A check none of whose rules ran, as each had a file changed since the catalog read it, waits for
-   the catalog's next other reading of the rules (each event reads them; `rulesChanged`) and then runs with them, as
-   its failure says: a run before that would leave the same rules out, so neither a read that finds the same reading
-   nor the turn's end runs it. A change no session made whose resident run failed is checked again in the resident
+   agent's turn end. A check one of whose rules had a file changed since the catalog read it runs no rule: it waits
+   for the catalog's next reading of the rules (each event reads them; `rulesChanged`), whether or not that reading's
+   version moved (a rule file changed and changed back leaves it as it was), and then runs every rule
+   (`OwedEdits.holds`), so the changed rule checks the edit too. Where that reading left a rule changed (a rule file
+   edited by hand under `created-rules/` is read again only at the daemon's start or a change to the rule), the check
+   runs the others, as before, rather than wait for good; with none unchanged it waits for the next version, so no
+   event records it failed again. A change no session made whose resident run failed is checked again in the resident
    session, as any failure is; a session's goes to the runs after edits, as before. Each retry runs only files still
    at their newest revision and still holding the edit's text. A file-local edit keeps its place in the queue past its
    deadline: its audit ends then, its caller goes on, and its check is rebuilt with the rules of its turn; a newer
-   write of the same files takes its place. A check that ran some of its rules, the others left out as changed,
-   reports what those ran; the changed rules run on the next edits once read again, not on that one. This record
-   covers the `.rerail` lanes alone: an edit whose native evaluation throws is not checked again by it.
+   write of the same files takes its place. This record covers the `.rerail` lanes alone: an edit whose native
+   evaluation throws is not checked again by it.
 2. **A budget kill is final in every lane**, as 0781 §5 and 0796 say: the check or run killed at its deadline or memory
    ends `completed` with each rule's `budget-exceeded` gap and is not run again. A wait ends the same way and is
    retried; a failure that is no gap ends `failed` and is retried.
@@ -66,15 +69,18 @@ and none at eight).
 - `rr-local-checks.test.ts`: an edit that outwaited the worker is checked at its place in the queue and steers before
   later work, its first audit a completed gap; a failed worker is checked again, a killed one is not; a worker start
   failure at the retry waits for the turn end; the newest write takes an expired edit's place; only current, as-written
-  files run; a dropped steer's line is reported at the next write; an edit none of whose rules ran, each changed, is
-  checked at the catalog's next other reading of them, and not at a read that finds the same one nor at the turn end.
+  files run; a dropped steer's line is reported at the next write; an edit one of whose two rules changed before its
+  check runs no rule, then both at the catalog's next reading, whether it reads the rule again or finds it changed
+  back, and the other alone where that reading left it changed; an edit whose only rule a reading left changed waits
+  for the next version, not for the same one again nor the turn end.
 - `rr-edit-checks.test.ts`: a cross-file check whose turn did not come steers its oldest lines without another write,
-  and at a newer write; a dropped steer's line is reported at the next check; an edit none of whose rules ran is
-  checked at the catalog's next reading; a change no session made whose run failed is checked again in the session.
+  and at a newer write; a dropped steer's line is reported at the next check; an edit one of whose rules changed
+  before its check runs no rule, then all of them at the catalog's next reading; a change no session made whose run
+  failed is checked again in the session.
 - `rr-edit-runs.test.ts`: a run killed past its deadline is a gap and runs no more after the turn end; a run that waited
   or failed is checked again; a line whose steer was dropped or discarded is reported at the next write, one that was
-  queued is not; files of different revisions steer one steer each; a gathered edit none of whose rules ran runs at
-  the catalog's next reading.
+  queued is not; files of different revisions steer one steer each; a gathered edit one of whose rules changed, before
+  the write or while the run waited for its turn, starts no run, and every rule runs at the catalog's next reading.
 - `rr-local-pool.test.ts`, `rr-budgets.test.ts`, `rr-checkout-runs.test.ts`: waiting checks of one checkout and rule
   set run together, each told its own findings; checks asked during the warm-up run on its worker; surplus workers
   close after an idle minute; the worker count; a turn's end does not wait for a queued file-local check; each read
