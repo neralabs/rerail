@@ -8,7 +8,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { deserialize, serialize } from "node:v8";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { rewriteAppendedFile, runScrubCommand, scrubHintOnce } from "../../src/cli/scrub-cli.js";
-import { openRerailDatabase, recordCheckout, RR_CHILDREN_FOLDER, stableJsonText, TEMP_CHILD_FOLDER_PREFIX } from "../../src/engine/index.js";
+import { HOOK_FAILURES_FILE, openRerailDatabase, readHookFailures, recordCheckout, RR_CHILDREN_FOLDER, stableJsonText, TEMP_CHILD_FOLDER_PREFIX } from "../../src/engine/index.js";
 import { withPendingFileLock } from "../../src/harness/index.js";
 import { backupPrivilegeSwitch } from "../support/platform/backup-privileges.js";
 import { NO_POSIX_MODES, POSIX_MODES } from "../support/platform/file-mode.js";
@@ -138,6 +138,27 @@ function databaseBytes(path: string): string {
 }
 
 describe("rerail scrub", () => {
+  it("scrubs both parts of the hook failure log and keeps the failures readable", async () => {
+    const home = await temporaryRoot();
+    vi.stubEnv("RERAIL_HOME", home);
+    const output = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+    const path = join(home, HOOK_FAILURES_FILE);
+    const key = "AKIA" + "Z3MPLE7Q2XK4RT6W";
+    const marker = "[redacted:aws-access-key:2e9119]";
+    const first = { at: 1, host: "codex", event: "SessionStart", session: "s1", rerail: "0.2.4", agent: null };
+    const last = { ...first, at: 2, event: "Stop" };
+    writeFileSync(`${path}.1`, `${JSON.stringify({ ...first, reason: `read ${key} failed` })}\n`);
+    writeFileSync(path, `{"startedAt":2}\ncut ${key}\n${JSON.stringify({ ...last, reason: key, agent: `agent ${key}` })}\n`);
+
+    expect(await runScrubCommand([], () => "usage")).toBe(0);
+    for (const file of [path, `${path}.1`]) expect(readFileSync(file, "utf8")).not.toContain(key);
+    expect(readFileSync(path, "utf8")).toContain(`{"startedAt":2}\ncut ${marker}\n`);
+    expect(readHookFailures(home, 0).failures).toEqual([
+      { ...first, reason: `read ${marker} failed` }, { ...last, reason: marker, agent: `agent ${marker}` },
+    ]);
+    expect(output).toHaveBeenCalledWith("Scrubbed 3 lines in the hook failure log.\n");
+  });
+
   // The daemon holds the database open across a scrub, so no closing connection checkpoints for it.
   it("redacts secrets earlier builds stored in the database, the session ledgers and daemon.log, and a second run changes nothing", async () => {
     const root = await temporaryRoot();
