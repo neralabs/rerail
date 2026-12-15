@@ -2925,7 +2925,9 @@ mod tests {
     /// Keeps `value` as the setting `key` of the observer at `store`, as another process would.
     fn put_meta(store: &Path, key: String, value: rusqlite::types::Value) {
         let f = facts::Facts::open(store).expect("the observer's facts");
-        f.apply(facts::Change { meta_put: vec![(key, value)], ..Default::default() }, "kept facts");
+        // A cursor as this version writes it, with the mark its keys are `stored`'s (`Kept::apply`).
+        let mark = key.starts_with("journal:").then(|| (KEYS_BY_COMPONENT.to_owned(), rusqlite::types::Value::Integer(1)));
+        f.apply(facts::Change { meta_put: std::iter::once((key, value)).chain(mark).collect(), ..Default::default() }, "kept facts");
         f.written();
     }
 
