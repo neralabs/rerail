@@ -750,7 +750,7 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
    * steer that a later revision may have dropped before delivery (`published: true`, confirmed by the runtime's
    * `undelivered`). The source's next edit reports what it generated since then (`#reportBase`).
    */
-  readonly #unreported = new Map<string, { base: ReportBase; published: boolean; revision?: number }>();
+  readonly #unreported = new Map<string, { base: ReportBase; published: boolean; revision?: number; after?: ReportBase }>();
   #spoolDirectory: string | undefined;
   #spoolSequence = 0;
   readonly #spoolRemovals = new Set<Promise<void>>();
@@ -1739,10 +1739,16 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
   /** A failed publish still owes its base. An older steer that reached the agent owes nothing. */
   #failedBase(path: string, stored: StoredEdit, edit: CodeRuleEdit): ReportBase {
     this.#markUnreported(path, stored.revision);
-    const base = this.#reportBase(path, edit);
-    // A spool still owns its own preimage. Keep an earlier dropped steer's base even if this append failed.
-    if (stored.edit !== undefined || base !== edit) this.#unreported.set(path, { base, published: false });
-    return base;
+    // The runtime's drop query may itself have thrown. Leave it to the next check. If the earlier steer
+    // reached the agent, the first failed edit after it is still owed, even across a newer write.
+    const prior = this.#unreported.get(path);
+    if (prior !== undefined) {
+      if (prior.published && stored.edit !== undefined) prior.after ??= stored.edit;
+      return prior.base;
+    }
+    // A spool owns its preimage until the pump loads it again.
+    if (stored.edit !== undefined) this.#unreported.set(path, { base: edit, published: false });
+    return edit;
   }
 
   /** Transfer one reference into the pump, with a fresh audit but the original attribution and reporting scope. */
@@ -2045,7 +2051,7 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
     const outstanding = this.#unreported.get(path);
     const dropped = this.#steerDropped(path, outstanding?.revision);
     if (outstanding === undefined) return edit;
-    return !outstanding.published || dropped ? outstanding.base : edit;
+    return !outstanding.published || dropped ? outstanding.base : outstanding.after ?? edit;
   }
   /** Whether the runtime dropped this auditor's steer of `path`, at or after `revision` where it can say, before delivery. */
   #steerDropped(path: string, revision: number | undefined): boolean {
