@@ -216,17 +216,20 @@ describe("RerailLocalChecks", () => {
     await checks.check([edit("a.py")], 1, "ai-output", "steer", owner);
     expect(results).toMatchObject([{ status: "failed", violations: [], failures: [{ ruleId: "no-assert", code: "adapter-error" }] }]);
     expect(results[0]!.failures?.[0]?.message).toBe(`The .rerail rule was not run: ${policy} changed since Rerail read it. It runs again once Rerail reads the rule again.`);
-    // Neither a read that leaves the catalog's reading as it was nor the turn's end runs the same rules out again.
-    checks.rulesChanged();
-    await checks.turnEnded();
-    await vi.advanceTimersByTimeAsync(0);
-    expect([runs, results.length]).toEqual([[], 1]);
-    rules[0] = { ...rules[0]!, files: [{ path: policy, sha256: ruleFileSha256(policy)! }] };
+    // A reading that leaves the rule changed holds it again; neither the same reading nor the turn's end runs it again.
     catalog.version = "v2";
     checks.rulesChanged();
     await vi.advanceTimersByTimeAsync(0);
+    checks.rulesChanged();
+    await checks.turnEnded();
+    await vi.advanceTimersByTimeAsync(0);
+    expect([runs, results.length]).toEqual([[], 2]);
+    rules[0] = { ...rules[0]!, files: [{ path: policy, sha256: ruleFileSha256(policy)! }] };
+    catalog.version = "v3";
+    checks.rulesChanged();
+    await vi.advanceTimersByTimeAsync(0);
     expect(runs).toEqual([["a.py"]]);
-    expect(results.map(result => [result.status, result.violations?.length])).toEqual([["failed", 0], ["completed", 1]]);
+    expect(results.map(result => [result.status, result.violations?.length])).toEqual([["failed", 0], ["failed", 0], ["completed", 1]]);
   });
 
   type Read = { rules: RerailRuleEntry[]; policy: string; catalog: { version: string } };
@@ -244,6 +247,13 @@ describe("RerailLocalChecks", () => {
         catalog.version = "v2";
       },
       ran: [["no-assert"], ["no-assert-2"]],
+    },
+    {
+      // Its catalog's version, a digest of the rules' content, is as before.
+      reading: "finds it changed back, and runs every rule", read: ({ policy }: Read) => {
+        writeFileSync(policy, `.policy "no-assert-2" revision 1\n`);
+      },
+      ran: [["no-assert", "no-assert-2"], []],
     },
   ])("holds an edit one of whose rules changed before its check for the catalog's next reading, which $reading", async ({ read, ran }) => {
     const { checks, edit, busy, release, results, runs, rules, catalog } = busyChecks(["no-assert", "no-assert-2"]);

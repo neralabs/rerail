@@ -247,9 +247,13 @@ export class OwedEdits {
     for (const file of this.current(files)) this.#pending.set(file.edit.path, { file, run, rulesRead: version });
   }
 
-  /** The catalog read the rules, as `version`: each file that waits for a reading other than the one it had is checked. */
+  /**
+   * The catalog read the rules, as `version`: each held file is checked, whether or not the version moved, since a rule
+   * file changed and changed back leaves it as it was. A file held again after such a reading, none of its rules
+   * unchanged, waits for another version, so a rule the catalog does not read again fails no check at each reading.
+   */
   rulesChanged(version: string): void {
-    const due = [...this.#pending.values()].filter(item => item.rulesRead !== undefined && item.rulesRead !== version);
+    const due = [...this.#pending.values()].filter(item => item.rulesRead !== undefined && (item.rulesRead !== version || !this.#released.has(item.file)));
     for (const item of due) this.#released.add(item.file);
     this.#checkAgain(due);
   }
