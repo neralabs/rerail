@@ -1576,6 +1576,11 @@ export interface RuleSteerDelivery {
    */
   wasUndelivered?(sessionId: string, path: string, revision: number, lane?: string): boolean;
   /**
+   * The revision the session holds `path` at now: a steer of it at an older revision no longer speaks for it, and is
+   * dropped. Undefined once the session closed.
+   */
+  sourceRevision?(sessionId: string, path: string): number | undefined;
+  /**
    * A note to the session's agent naming no finding: `.rerail` rules Rerail turned off because a run of them passed
    * its budget (decision 0796). It rides the agent's next answer, as a steer does, and is said once.
    */

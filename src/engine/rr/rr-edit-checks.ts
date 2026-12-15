@@ -279,7 +279,7 @@ export class RerailEditChecks {
       process.stderr.write(`rerail: a .rerail steer was not delivered: ${error instanceof Error ? error.message : String(error)}\n`);
       return "failed" as const;
     });
-    if (sent === "queued") this.#owed.session.sent(steering, new Set(steering.map(file => file.edit.path)));
+    if (sent === "queued") this.#owed.session.sent(steering, new Set(steering.map(file => file.edit.path)), files => this.#runWritten(files, "session"));
   }
 
   /** The audit of a check, started as it is asked for: whose change it is, the rules its run carries and its files. */

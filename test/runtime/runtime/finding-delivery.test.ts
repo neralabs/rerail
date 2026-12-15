@@ -156,7 +156,7 @@ describe("exact finding delivery in RerailRuntime", () => {
     }
   });
 
-  it("lets multiple lanes observe a dropped steer via wasUndelivered without consuming it, at the dropped revision and not a later one", async () => {
+  it("lets every lane observe a dropped steer that named none, without consuming it, at the dropped revision and not a later one, and the revision that dropped it", async () => {
     const { root, runtime, session, delivery } = await openDeliverySession(undefined, { "a.py": "assert x\n" });
     try {
       const vA = violation("a.py", 0, "assert x");
@@ -190,11 +190,12 @@ describe("exact finding delivery in RerailRuntime", () => {
         output: { filePath: join(root, "a.py") },
       });
 
-      // Two independent lanes both query wasUndelivered at revision 0 and both observe the drop.
-      expect(delivery.wasUndelivered?.(session.sessionId, "a.py", 0)).toBe(true);
-      expect(delivery.wasUndelivered?.(session.sessionId, "a.py", 0)).toBe(true);
+      // A steer that named no lane answers each lane that asks, and asking consumes nothing; revision 1 dropped it.
+      const lanes = ["rr-local", "rr-checkout", "rr-local"];
+      expect(lanes.map(lane => delivery.wasUndelivered?.(session.sessionId, "a.py", 0, lane))).toEqual([true, true, true]);
+      expect(delivery.sourceRevision?.(session.sessionId, "a.py")).toBe(1);
       // A newer revision (rev 1) that was NOT dropped returns false.
-      expect(delivery.wasUndelivered?.(session.sessionId, "a.py", 1)).toBe(false);
+      expect(delivery.wasUndelivered?.(session.sessionId, "a.py", 1, "rr-local")).toBe(false);
     } finally {
       await runtime.dispose();
     }

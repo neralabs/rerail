@@ -3159,6 +3159,10 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
         const current = this.#sessions.get(sessionId);
         return current === opened && droppedSince(current, path, revision, lane);
       },
+      sourceRevision: (sessionId, path) => {
+        const current = this.#sessions.get(sessionId);
+        return current === opened ? current.codeRuleSourceVersions.get(path) ?? 0 : undefined;
+      },
     };
     let auditor: CodeRuleAuditor | undefined;
     let bridge: CodeRuleBridge | undefined;

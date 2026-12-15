@@ -57,10 +57,20 @@ function secretPaths(target: SteerTarget, violations: readonly CodeRuleViolation
     path !== undefined && steers(mode) && boundary.sensitive(path) ? [target.presentPath(path)] : []));
 }
 
-/** Whether `lane`'s steer of `path` (relative to the checkout) at `revision` or later was dropped before it reached the agent. */
-export function steerDropped(target: SteerTarget, path: string, revision: number, lane: string): boolean {
-  const presented = target.presentPath(path);
+/** Whether `lane`'s steer of `presented` (a path as the session names it) at `revision` or later was dropped before it reached the agent. */
+function wasDropped(target: SteerTarget, presented: string, revision: number, lane: string): boolean {
   return target.delivery.wasUndelivered?.(target.sessionId, presented, revision, lane) ?? target.delivery.undelivered?.(target.sessionId, presented) ?? false;
+}
+
+/**
+ * Where `lane`'s steer of `path` (relative to the checkout) at `revision` or later was dropped before it reached the
+ * agent: the revision the session holds the file at now (`revision` where the runtime does not say); undefined where
+ * none was dropped.
+ */
+export function steerDropped(target: SteerTarget, path: string, revision: number, lane: string): number | undefined {
+  const presented = target.presentPath(path);
+  if (!wasDropped(target, presented, revision, lane)) return undefined;
+  return Math.max(revision, target.delivery.sourceRevision?.(target.sessionId, presented) ?? revision);
 }
 
 /**

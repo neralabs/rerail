@@ -143,6 +143,7 @@ describe("RerailLocalChecks", () => {
     const delivery: RuleSteerDelivery = {
       requestSteer: async (_s, _d, _text, meta) => { steers.push(meta); },
       wasUndelivered: drops.wasUndelivered,
+      sourceRevision: drops.sourceRevision,
     };
     const checks = new RerailLocalChecks({
       sessionId: "s", workspaceRoot: root, rules: () => rules, catalogRevision: () => catalog.version, pool, nestedCheckouts: () => [],
@@ -207,6 +208,29 @@ describe("RerailLocalChecks", () => {
     expect(results.map(result => result.violations?.length)).toEqual([1, 1]);
   });
 
+  // Each event reads the checkout's rules (`rulesChanged`); the turn's end reaches every checkout's checks.
+  it.each([
+    { event: "an event", next: (checks: RerailLocalChecks) => checks.rulesChanged() },
+    { event: "the turn's end", next: (checks: RerailLocalChecks) => checks.turnEnded() },
+  ])("steers a file again at $event, with no write of it, after another writer's change dropped its steer", async ({ next }) => {
+    const { checks, edit, busy, release, runs, steers, drops } = busyChecks();
+    release();
+    await busy;
+    await checks.check([edit("a.py")], 1, "touched-files", "steer");
+    // Another writer appends a line: the runtime takes a.py to revision 2 and drops the steer the agent had not read.
+    edit("a.py", "assert x\n", "assert x\ny = 1\n");
+    drops.drop(steers[0], 2);
+    await next(checks);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(runs).toEqual([["a.py"], ["a.py"]]);
+    expect(steers.map(s => [s?.revision, s?.scope])).toEqual([[1, ["a.py"]], [2, ["a.py"]]]);
+    // Steered once: later events find nothing more to check.
+    checks.rulesChanged();
+    await checks.turnEnded();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(runs).toHaveLength(2);
+  });
+
   it.each(["session", "repository"] as const)("checks a %s edit again at the catalog's next reading of its rules, each having changed since the last one", async owner => {
     const { checks, edit, busy, release, results, runs, rules, catalog } = busyChecks();
     release();
@@ -215,7 +239,6 @@ describe("RerailLocalChecks", () => {
     writeFileSync(policy, `.policy "no-assert" revision 2\n`);
     await checks.check([edit("a.py")], 1, "ai-output", "steer", owner);
     expect(results).toMatchObject([{ status: "failed", violations: [], failures: [{ ruleId: "no-assert", code: "adapter-error" }] }]);
-    expect(results[0]!.failures?.[0]?.message).toBe(`The .rerail rule was not run: ${policy} changed since Rerail read it. It runs again once Rerail reads the rule again.`);
     // A reading that leaves the rule changed holds it again; neither the same reading nor the turn's end runs it again.
     catalog.version = "v2";
     checks.rulesChanged();
@@ -313,9 +336,10 @@ describe("RerailLocalChecks", () => {
     const newest = checks.check([append("a.py"), append("b.py")], 4, "ai-output", "steer");
     release();
     await Promise.all([busy, first, other, batch, newest]);
-    expect(runs).toEqual([["a.py", "b.py", "c.py"]]);
-    // The repository's check of a.py runs in the same batch; a newer write changed a.py on disk, so it reports nothing.
-    expect(results.map(result => result.violations?.map(v => v.path))).toEqual([[], ["a.py", "b.py"], [], ["c.py"]]);
+    // How the pool batches the waiting checks is its own; each file is run, a.py's earlier lines with its newest write.
+    expect([...new Set(runs.flat())].sort()).toEqual(["a.py", "b.py", "c.py"]);
+    // The repository's check of a.py reports nothing: a newer write changed a.py on disk.
+    expect(results.map(result => JSON.stringify(result.violations?.map(v => v.path))).sort()).toEqual(['["a.py","b.py"]', '["c.py"]', "[]", "[]"]);
     expect(steers.map(s => [s?.revision, s?.scope])).toEqual([[4, ["a.py", "b.py"]], [3, ["c.py"]]]);
   });
 

@@ -82,7 +82,7 @@ export class RerailLocalChecks {
 
   constructor(host: RerailLocalChecksHost) {
     this.#host = host;
-    const dropped = (path: string, revision: number): boolean => steerDropped(host.steerTarget, path, revision, LOCAL_LANE);
+    const dropped = (path: string, revision: number): number | undefined => steerDropped(host.steerTarget, path, revision, LOCAL_LANE);
     this.#owed = { session: new OwedEdits(host.workspaceRoot, dropped), repository: new OwedEdits(host.workspaceRoot) };
   }
 
@@ -306,7 +306,8 @@ export class RerailLocalChecks {
   /** The steering findings of `steering`, one background steer per revision; a queued one's base is set aside. */
   async #steer(check: LocalCheck, steering: readonly Gathered[], violations: readonly CodeRuleViolation[]): Promise<void> {
     const sourceOf = steerSourceOf(check.rules.map(rule => rule.provenance));
-    this.#owed.session.sent(steering, await steerByRevision(this.#host.steerTarget, steering, violations, { sourceOf, lane: LOCAL_LANE }));
+    const queued = await steerByRevision(this.#host.steerTarget, steering, violations, { sourceOf, lane: LOCAL_LANE });
+    this.#owed.session.sent(steering, queued, files => this.#runWritten(files, "session"));
   }
 
   #startAudit(files: readonly Gathered[], owner: AuditOwner, rules: readonly RerailRuleEntry[]): string | undefined {

@@ -162,13 +162,19 @@ export class OwedEdits {
   /** Files a reading of the rules released from a hold: their next check runs the rules unchanged by then (`holds`). */
   readonly #released = new WeakSet<Gathered>();
   readonly #pending = new Map<string, Pending>();
-  /** Per file, the base of its last steer the runtime queued, until the next write asks whether it was dropped. */
-  readonly #sent = new Map<string, { base: ReportBase; revision: number }>();
+  /**
+   * Per file, its last steer the runtime queued: the file as checked, the base of the lines it reported, and what checks
+   * it again, until a write of the file or an event finds whether the runtime dropped it (`note`, `#recoverDropped`).
+   */
+  readonly #sent = new Map<string, { file: Gathered; base: ReportBase; run: Retry }>();
   readonly #root: string;
-  readonly #dropped: (path: string, revision: number) => boolean;
+  readonly #dropped: (path: string, revision: number) => number | undefined;
 
-  /** `dropped` says whether this record's steer of a file at a revision or later was dropped before reaching the agent. */
-  constructor(root: string, dropped: (path: string, revision: number) => boolean = () => false) {
+  /**
+   * `dropped` says where this record's steer of a file at a revision or later was dropped before reaching the agent: the
+   * revision the session holds the file at now (`steerDropped`); undefined where it was not.
+   */
+  constructor(root: string, dropped: (path: string, revision: number) => number | undefined = () => undefined) {
     this.#root = root;
     this.#dropped = dropped;
   }
@@ -180,17 +186,20 @@ export class OwedEdits {
     if (owner !== "session") return file;
     const sent = this.#sent.get(path);
     this.#sent.delete(path);
-    const base = this.#bases.get(path) ?? (sent !== undefined && this.#dropped(path, sent.revision) ? sent.base : file.base);
+    const base = this.#bases.get(path) ?? (sent !== undefined && this.#dropped(path, sent.file.revision) !== undefined ? sent.base : file.base);
     this.#bases.set(path, base);
     return { ...file, base };
   }
 
-  /** `files` steered and their steer was queued: each still current keeps its base aside for `note`'s question. */
-  sent(files: readonly Gathered[], queued: ReadonlySet<string>): void {
+  /**
+   * `files` steered and their steer was queued: each still current keeps its base aside, with `run` that checks it
+   * again, for `note`'s and `#recoverDropped`'s question.
+   */
+  sent(files: readonly Gathered[], queued: ReadonlySet<string>, run: Retry): void {
     for (const file of this.current(files)) {
       const base = this.#bases.get(file.edit.path);
       if (!queued.has(file.edit.path) || base === undefined) continue;
-      this.#sent.set(file.edit.path, { base, revision: file.revision });
+      this.#sent.set(file.edit.path, { file, base, run });
       this.#bases.delete(file.edit.path);
     }
   }
@@ -251,15 +260,37 @@ export class OwedEdits {
    * The catalog read the rules, as `version`: each held file is checked, whether or not the version moved, since a rule
    * file changed and changed back leaves it as it was. A file held again after such a reading, none of its rules
    * unchanged, waits for another version, so a rule the catalog does not read again fails no check at each reading.
+   * The session's checkout reads its rules at each event, so a dropped steer is also looked for here (`#recoverDropped`).
    */
   rulesChanged(version: string): void {
     const due = [...this.#pending.values()].filter(item => item.rulesRead !== undefined && (item.rulesRead !== version || !this.#released.has(item.file)));
     for (const item of due) this.#released.add(item.file);
     this.#checkAgain(due);
+    this.#recoverDropped();
   }
 
   turnEnded(): void {
     this.#checkAgain([...this.#pending.values()].filter(item => item.rulesRead === undefined));
+    this.#recoverDropped();
+  }
+
+  /**
+   * Each file whose queued steer the runtime dropped before the agent had it, as a change this session did not write
+   * moved the file to a newer revision, is checked again from that steer's base at the file's revision now: its lines
+   * steer at the next event that can carry them, not at a write of the file that may never come. One that no longer
+   * holds the text the session wrote waits for it (`missed`). A write of the file asks for itself (`note`).
+   */
+  #recoverDropped(): void {
+    const due: Pending[] = [];
+    for (const [path, sent] of [...this.#sent]) {
+      const now = this.#dropped(path, sent.file.revision);
+      if (now === undefined || now <= sent.file.revision) continue;
+      this.#sent.delete(path);
+      this.#bases.set(path, sent.base);
+      this.#latest.set(path, now);
+      due.push({ file: { ...sent.file, base: sent.base, revision: now }, run: sent.run, rulesRead: undefined });
+    }
+    this.#checkAgain(due);
   }
 
   #checkAgain(due: readonly Pending[]): void {
@@ -465,7 +496,7 @@ export class RerailEditRuns implements RrRunOwner {
   /** The steering findings of `steering`, one background steer per revision; a queued one's base is set aside. */
   async #steer(flight: Flight, steering: readonly Gathered[], violations: readonly CodeRuleViolation[]): Promise<void> {
     const sourceOf = steerSourceOf(flight.rules.map(rule => rule.provenance));
-    this.owed.sent(steering, await steerByRevision(this.#host.steerTarget, steering, violations, { sourceOf, lane: CHECKOUT_LANE }));
+    this.owed.sent(steering, await steerByRevision(this.#host.steerTarget, steering, violations, { sourceOf, lane: CHECKOUT_LANE }), this.#retry);
   }
 
   /** The audit of a flight, started as it claims its files: the rules it carries and the files it was run for. */
