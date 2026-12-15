@@ -1,0 +1,1 @@
+Rerail's file observer keeps one stored answer per file for the spellings of its path that Rust's `Path` reads as one: through a `.`, with a doubled separator, and on Windows with a drive letter in either case. Before, an older answer could stay under one spelling, and a later run trusted it after the file changed.

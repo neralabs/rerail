@@ -1827,7 +1827,8 @@ jobs:
   # Windows-neutral tests beside them: the process, path owner and pipe lookup tests are the engine's, the tree watch's
   # rerail-tree-watch's, the import roots' rerail-lang-ecma's, which mounts `import_target`. The restore's
   # (`git_workspace::`) are rerail-store's, the walk's (`code_rule_dsl::module_graph::`) the engine's and, for its
-  # folder listing, rerail-lang-ecma's, and the warm index's four the engine's.
+  # folder listing, rerail-lang-ecma's, and the warm index's four the engine's. The observer's store-key case is
+  # rerail-observe's: its row for a drive letter in lower case runs only on Windows.
   # `discovers_current_repository_without_a_git_process` stays out: it fails on Windows on `main` as well. So does
   # `a_folder_git_does_not_ignore_that_this_account_may_not_list_still_stops_discovery`: it denies a folder's listing,
   # which a token with the Backup privilege on, as this runner's administrator holds it, lists all the same (run on
@@ -1914,6 +1915,7 @@ jobs:
           code_rule_dsl::workspace::context_tests::a_warm_index_restores_a_clean_file_whose_read_is_denied
           code_rule_dsl::workspace::context_tests::a_warm_index_reads_a_file_whose_change_time_moved_at_every_index
           code_rule_dsl::workspace::context_tests::a_warm_index_restores_a_file_whose_data_is_offline_with_no_read
+          content_store::observe::tests::rechecking_another_spelling_replaces_the_answer_the_next_run_trusts
           --skip git_workspace_tests::discovers_current_repository_without_a_git_process
           --skip git_workspace_tests::a_folder_git_does_not_ignore_that_this_account_may_not_list_still_stops_discovery
 
