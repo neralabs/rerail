@@ -1,1 +1,0 @@
-Repositories can declare a required Rerail core semver range in an optional `.rerail/rerail.json` file (`{ "core": ">=0.4.0" }`). When the installed Rerail falls outside that range (or the manifest is invalid), sessions skip `.rerail/`, `rerail scan` fails, and `rerail packs list` and the dashboard report why (including `rerail update` when older), across linked worktrees too.
