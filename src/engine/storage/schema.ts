@@ -867,6 +867,12 @@ export const mergeAssistState = sqliteTable("merge_assist_state", {
   updatedAt: integer("updated_at"),
 });
 
+/** Rows an upgrade left out of the history it derived, in the order the steps reported them. */
+export const upgradeNotices = sqliteTable("upgrade_notices", {
+  id: integer("id").primaryKey(),
+  message: text("message").notNull(),
+});
+
 /** The `migrations.ts` steps a file has run, by id. */
 export const schemaMigrations = sqliteTable("schema_migrations", {
   id: text("id").primaryKey(),

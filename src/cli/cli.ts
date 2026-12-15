@@ -41,7 +41,7 @@ import {
   parsePublicHosts,
   type ParsedArguments,
 } from "../daemon/daemon.js";
-import { commitEveryWriteDurably, DatabaseUpgradeWaitError, defaultRerailDatabasePath, openRerailDatabase, RERAIL_DATABASE_FILE } from "../engine/storage/database.js";
+import { commitEveryWriteDurably, DatabaseUpgradeWaitError, defaultRerailDatabasePath, openRerailDatabase, RERAIL_DATABASE_FILE, upgradeNoticeLines } from "../engine/storage/database.js";
 import {
   commandOpeningLine,
   dashboardAccessLink,
@@ -332,7 +332,7 @@ async function runStatusCommand(home: string): Promise<number> {
   const code = printStartingDaemon(home, lookup) ?? printDaemonStatus(lookup);
   const result = printDatabaseDamage(code, lookup, checkout.damagedFile);
   for (const line of hookHealthLines(home, lookup, install, agents)) process.stdout.write(`${line}\n`);
-  for (const line of ruleMigrationStatusLines(home, process.cwd())) process.stdout.write(`${line}\n`);
+  for (const line of migrationStatusLines(home, process.cwd())) process.stdout.write(`${line}\n`);
   printRemoteStatus(home);
   printCodingAgentDataAccess(agents);
   return result;
@@ -415,18 +415,20 @@ function noRepoStatus(workspace: string): string {
     : `Rerail needs Git to tell whether this is a repo, and found none where it looks: ${git.looked.join(", ")}. Install Git, then run rerail status again.\n`;
 }
 
-/** Concise status lines for machine-local library rules attached to `workspace`'s repository; empty when clean or unreadable. */
-function ruleMigrationStatusLines(home: string, workspace: string): string[] {
+/** Upgrade notices belong to the file, even outside a checkout or when the library rules cannot be read. */
+function migrationStatusLines(home: string, workspace: string): string[] {
   const databasePath = join(home, RERAIL_DATABASE_FILE);
   if (!existsSync(databasePath)) return [];
   let database;
+  let notices: string[] = [];
   try {
     database = openRerailDatabase(databasePath, { readonly: true });
+    notices = upgradeNoticeLines(database);
     const checkout = lookupCheckout(database, workspace);
-    if (checkout === undefined) return [];
-    return libraryRuleMigrationStatusLines(database, loadRuleCatalog(home), checkout.checkoutPath, checkout.repositoryKey);
+    if (checkout === undefined) return notices;
+    return notices.concat(libraryRuleMigrationStatusLines(database, loadRuleCatalog(home), checkout.checkoutPath, checkout.repositoryKey));
   } catch {
-    return [];
+    return notices;
   } finally {
     database?.$client.close();
   }

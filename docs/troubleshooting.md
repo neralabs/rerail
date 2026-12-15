@@ -1331,7 +1331,7 @@ read it first and replace anything you'd rather not post with `<redacted>`.
 | Installed packs and load failures; the repository's state; rule ids and modes | Tool input and output; source code |
 | Session timeline: event kinds, tool names, times, what it dropped or could not check | Rule text; a violation's message, captures and fix |
 | Steers as the agent got them; violations by rule, file and line | Paths named like secrets |
-| The last 200 lines of `daemon.log`, scrubbed | Capabilities and tokens |
+| Rows a database upgrade skipped and the last 200 lines of `daemon.log`, both scrubbed | Capabilities and tokens |
 
 In what stays, Rerail replaces the daemon's capabilities, home folders (anyone's `/Users/…`, `/home/…` or
 `C:\Users\…`), recorded repositories' paths and names, the session id, your user name and the computer's name. It

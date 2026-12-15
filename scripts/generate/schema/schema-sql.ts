@@ -23,6 +23,7 @@ import {
   ruleAttachments,
   ruleSettings,
   schemaMigrations,
+  upgradeNotices,
   libraryRules,
   checkoutManifests,
   checkoutRuleFiles,
@@ -92,6 +93,7 @@ export async function renderRerailSchemaStatements(): Promise<string[]> {
   ruleApprovals,
   mergeAssistState,
   schemaMigrations,
+  upgradeNotices,
   });
   const statements = await generateSQLiteMigration(empty, current);
   return [

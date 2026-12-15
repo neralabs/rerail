@@ -33,8 +33,8 @@ export interface Migration {
    * table others reference keeps them valid (or sets `PRAGMA defer_foreign_keys`); `rebuildTable` is only for a
    * table nothing references. It must tolerate a table this step changes not existing yet: the generated DDL that
    * runs after the steps creates it in its current shape. `addColumn` and `rebuildTable` do both. A line for the
-   * person, naming a damaged row the step left out, goes to `say`: the open writes it on its error output once its
-   * transaction has committed, so a row is named once, and only by a step the file records as run.
+   * person, naming a damaged row the step left out, goes to `say` without the filename or newline. The open saves
+   * it with the step and prints it on its error output once the transaction commits.
    */
   up(database: RerailDatabase, say: (line: string) => void): void;
 }
@@ -505,11 +505,10 @@ function markRecordedScans(database: RerailDatabase, say: (line: string) => void
  */
 function markRequestedScans(database: RerailDatabase, say: (line: string) => void): void {
   database.run(sql.raw(MARK_REQUESTED_SCANS));
-  const file = database.$client.name;
   for (const request of unreadRows(database, "audit_requests", "audit_ids_json", "id || ' of session ' || session_id")) {
-    say(`rerail: ${file}: marking the scans recorded before this Rerail's upgrade leaves out scan request ${request}: `
+    say(`marking the scans recorded before this Rerail's upgrade leaves out scan request ${request}: `
       + "the audit_ids_json of its audit_requests row is not a JSON array, which only a damaged file or a hand edit leaves, so "
-      + "the audits it ran stay in the session's history, even once the row is mended.\n");
+      + "the audits it ran stay in the session's history, even once the row is mended.");
   }
 }
 
@@ -523,12 +522,11 @@ const MARK_REQUESTED_SCANS = `UPDATE audits SET origin = 'scan' WHERE audit_id I
  * or none of the rules it ran; its own row is left as it is.
  */
 function sayHistoryLeftOut(database: RerailDatabase, say: (line: string) => void): void {
-  const file = database.$client.name;
   const lists = [["violations_json", "the violations of audit"], ["rule_revisions_json", "the rules run by audit"]] as const;
   for (const [column, what] of lists) {
     for (const auditId of unreadRows(database, "audits", column, "audit_id")) {
-      say(`rerail: ${file}: filling the violation history from the audits recorded before this Rerail's upgrade leaves `
-        + `out ${what} ${auditId}: the ${column} of its audits row is not a JSON array, which only a damaged file or a hand edit leaves.\n`);
+      say(`filling the violation history from the audits recorded before this Rerail's upgrade leaves `
+        + `out ${what} ${auditId}: the ${column} of its audits row is not a JSON array, which only a damaged file or a hand edit leaves.`);
     }
   }
 }
