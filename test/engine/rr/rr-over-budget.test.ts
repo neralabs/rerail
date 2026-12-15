@@ -184,6 +184,19 @@ describe("budget stops of .rerail rule sets", () => {
     expect(budgetStops()).toEqual([]);
   });
 
+  it("follows a change of common folder without a change of .git entry", () => {
+    const outer = join(folders, "parent");
+    const nested = join(outer, "nested");
+    git(folders, "init", "-q", outer);
+    git(outer, "init", "-q", nested);
+    rememberStop(outer, set("a"), "deadline", BUDGETS);
+    expect(blockingStop(nested, set("a"))).toBeUndefined();
+
+    writeFileSync(join(nested, ".git", "commondir"), "../../.git\n");
+    const common = git(nested, "rev-parse", "--path-format=absolute", "--git-common-dir");
+    expect(blockingStop(nested, set("a"))?.repository).toBe(realpathSync(common));
+  });
+
   // Git for Windows does not recognise a junction to a linked worktree's Git folder as a checkout.
   it.skipIf(process.platform === "win32")("shares a budget stop with the repository Git names through a .git folder link", () => {
     const outer = join(folders, "outer");

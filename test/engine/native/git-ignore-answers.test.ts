@@ -304,6 +304,7 @@ describe("Git's ignore answers kept per checkout", () => {
       await writeFile(join(cwd, ".git"), "gitdir: link/../worktrees/linked\n");
       await writeFile(join(cwd, ".gitignore"), "*.log\n");
       const logs = ["run.log", "other.log"];
+      const asked = countedIgnoreQuestions();
       const matchers = new GitIgnoreMatchers();
       const matcher = matchers.matcher(cwd, {})!;
       const ignored = () => {
@@ -311,6 +312,8 @@ describe("Git's ignore answers kept per checkout", () => {
         return logs.filter(path => look.ignored(matcher, path, false));
       };
       expect(ignored()).toEqual(logs);
+      asked.length = 0;
+      expect([ignored(), asked]).toEqual([logs, []]);
 
       await writeFile(join(cwd, "run.log"), "kept\n");
       git(cwd, "add", "--force", "--", "run.log");
