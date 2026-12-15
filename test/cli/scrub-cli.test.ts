@@ -1134,6 +1134,24 @@ describe("rerail scrub under a key the record's writer does not use", () => {
     }
   });
 
+  it("scrubs a joined ledger line as text but leaves the same unfinished entry at the end", async () => {
+    const { ledger, token, live, printed } = await scrubFixture();
+    try {
+      const cut = `{"type":"sample","item":{"text":"use ${token}`;
+      const joined = cut + sampleLine("next").trimEnd();
+      const before = sampleLine("before");
+      const after = sampleLine("after");
+      writeFileSync(ledger, `${before}${joined}\n${after}${cut}`);
+
+      expect(await runScrubCommand([], () => "usage"), printed()).toBe(0);
+      expect(readFileSync(ledger, "utf8")).toBe(`${before}${redacted(joined, token).padEnd(joined.length)}\n${after}${cut}`);
+      expect(printed()).toContain("Scrubbed 1 line in 1 session ledger ");
+      expect(printed()).not.toContain(`Left ${ledger}`);
+    } finally {
+      live.$client.close();
+    }
+  });
+
   it("scrubs a ledger line's secret under a renamed or added key of a sample, a delivery and an owed finding, and leaves a conversation rule's line as made", async () => {
     const { ledger, token, live, printed } = await scrubFixture();
     try {
