@@ -72,6 +72,7 @@ import {
   type CommandOpening,
   type RunningDaemon,
 } from "../runtime/daemon-control.js";
+import { databaseDamageLine, DATABASE_RECOVERY_ADVICE, sqliteCorruption } from "../runtime/daemon/database-damage.js";
 import { deviceSecretStore } from "../activation/device-keystore.js";
 import { runRerailMcpBridge } from "../api/mcp-bridge.js";
 import { runResetCommand, runRulesCommand, updateWithSnapshot } from "./project-cli.js";
@@ -326,13 +327,15 @@ async function runStatusCommand(home: string): Promise<number> {
   const agents = await connectedCodingAgents(home, install);
   // First, since every other step a line below names runs through the launcher, which needs the install back.
   if (install === "gone") process.stdout.write(`${goneInstallLine(home, agents)}\n`);
-  process.stdout.write(workspaceStatusBesideUpgrade(process.cwd()));
+  const checkout = readWorkspaceStatus(process.cwd());
+  process.stdout.write(checkout.line);
   const code = printStartingDaemon(home, lookup) ?? printDaemonStatus(lookup);
+  const result = printDatabaseDamage(code, lookup, checkout.damagedFile);
   for (const line of hookHealthLines(home, lookup, install, agents)) process.stdout.write(`${line}\n`);
   for (const line of ruleMigrationStatusLines(home, process.cwd())) process.stdout.write(`${line}\n`);
   printRemoteStatus(home);
   printCodingAgentDataAccess(agents);
-  return code;
+  return result;
 }
 
 /**
@@ -362,17 +365,26 @@ function neverSetUp(home: string, lookup: DaemonLookup, install: ManagedInstall)
   return lookup.status === "absent" && install === "absent" && !existsSync(join(home, RERAIL_DATABASE_FILE));
 }
 
-/**
- * {@link workspaceStatus}, or, while another process holds the database's write lock to upgrade it, that it cannot tell
- * yet and why. Only this line reads the database, so the rest of the status still prints.
- */
-function workspaceStatusBesideUpgrade(workspace: string): string {
+/** Report a damaged file once, keeping the exit codes for a missing or unresponsive daemon. */
+function printDatabaseDamage(code: number, lookup: DaemonLookup, local: string | undefined): number {
+  const database = lookup.status === "running" ? lookup.health.database : undefined;
+  const path = database?.damageObserved ? database.path : local;
+  if (path === undefined) return code;
+  process.stdout.write(`${databaseDamageLine(path)}. Hook events may not be recorded. ${DATABASE_RECOVERY_ADVICE}\n`);
+  return code === 0 ? 5 : code;
+}
+
+/** A locked or damaged database can hide the checkout state. Still print the daemon's status and any recovery steps. */
+function readWorkspaceStatus(workspace: string): { line: string; damagedFile?: string } {
   try {
-    return workspaceStatus(workspace);
+    return { line: workspaceStatus(workspace) };
   } catch (error) {
+    if (sqliteCorruption(error) !== undefined) {
+      return { line: `Rerail in ${repositoryName(workspace)}: unknown, since its database is damaged.\n`, damagedFile: defaultRerailDatabasePath() };
+    }
     if (!(error instanceof DatabaseUpgradeWaitError)) throw error;
     const until = error.underway === undefined ? "while another process holds the database" : "until the database upgrade finishes";
-    return `Rerail in ${repositoryFolderName(repositoryIdentityLocation(workspace))}: unknown ${until}. Run rerail status again then.\n`;
+    return { line: `Rerail in ${repositoryName(workspace)}: unknown ${until}. Run rerail status again then.\n` };
   }
 }
 

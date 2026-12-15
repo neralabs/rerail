@@ -1544,6 +1544,8 @@ export interface RerailRuntimeOptions {
    * steers an evaluator that just opened lets go), so a host that collects them asks then instead of on a timer.
    */
   deliveriesWaiting?: (sessionId: string) => void;
+  /** True when the service has reported a settings read failure for the database. */
+  reportControlError?: (error: unknown) => boolean;
   /** Transfers a prepared session's host ownership before durable publication. */
   beforeSessionPublish?: (session: AdapterSession) => Promise<void> | void;
   /** Test and alternate-runtime seam for audits. */
@@ -1677,6 +1679,7 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
   readonly #createAuditor: NonNullable<RerailRuntimeOptions["createAuditor"]>;
   readonly #deliverBackground: RerailRuntimeOptions["deliverBackground"];
   readonly #deliveriesWaiting: RerailRuntimeOptions["deliveriesWaiting"];
+  readonly #reportControlError: RerailRuntimeOptions["reportControlError"];
   readonly #beforeSessionPublish: RerailRuntimeOptions["beforeSessionPublish"];
   readonly #auditSettings: CheckoutAuditSettings;
   readonly #controls: SqliteAuditControlStore;
@@ -1718,6 +1721,7 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
     this.#nativeSession = options.nativeSession;
     this.#deliverBackground = options.deliverBackground;
     this.#deliveriesWaiting = options.deliveriesWaiting;
+    this.#reportControlError = options.reportControlError;
     this.#mergeAssist = options.mergeAssist;
     this.#ownsMergeAssist = options.mergeAssist === undefined;
     this.#mergeAssistWaitMs = options.mergeAssistWaitMs ?? MERGE_ASSIST_WAIT_MS;
@@ -1845,6 +1849,11 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
 
   /** Writes why the control timer could not read to the daemon's log, once for each cause until a tick in which nothing threw. */
   #controlsUnread(error: unknown): void {
+    // A query can wrap different SQLite errors in the same class. Check its cause before grouping failures.
+    if (this.#reportControlError?.(error)) {
+      this.#controlErrors.add("SQLITE_CORRUPT");
+      return;
+    }
     const cause = controlErrorCause(error);
     if (this.#controlErrors.has(cause)) return;
     this.#controlErrors.add(cause);

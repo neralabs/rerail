@@ -1,12 +1,15 @@
 /** What `rerail status` says of the folder it runs in. */
 import { spawnSync, type SpawnSyncReturns } from "node:child_process";
-import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  chmodSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync,
+} from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import Database from "better-sqlite3";
-import { afterAll, describe, expect, it, type TestContext } from "vitest";
+import { afterAll, describe, expect, it, type TestContext, vi } from "vitest";
+import { stubUserHome } from "../../support/user-home.js";
 import { LOCKS_DIR, PACKAGE_ROOT, RERAIL_DATABASE_FILE, repositoryIdentityLocation } from "../../../src/engine/index.js";
 import { holdHomeAsDaemon } from "../../support/processes/home-lock.js";
 import { registerHarnesses } from "../../../src/setup/index.js";
@@ -32,6 +35,8 @@ function status(cwd: string, env: NodeJS.ProcessEnv): SpawnSyncReturns<string> {
     timeout: 50_000,
   });
 }
+
+const RECOVERY = "Pause coding agents, then run rerail daemon stop. Before trying recovery, keep the original database and any -wal and -shm files together. Work on a copy or restore a known-good backup.";
 
 describe("rerail status", () => {
   const home = mkdtempSync(join(tmpdir(), "rerail-status-home-"));
@@ -140,6 +145,49 @@ describe("rerail status", () => {
       holder?.close();
       releaseHome();
       for (const directory of [own, clone]) removeFolderSync(directory);
+    }
+  });
+
+  it.each(["daemon health", "checkout read"])("names the damaged file and exits nonzero after %s reports corruption", async source => {
+    const own = mkdtempSync(join(tmpdir(), "rerail-status-damaged-"));
+    users.push(own);
+    const local = source === "checkout read";
+    const path = join(own, local ? RERAIL_DATABASE_FILE : "daemon.sqlite");
+    vi.stubEnv("RERAIL_HOME", own);
+    stubUserHome(own);
+    vi.spyOn(process, "cwd").mockReturnValue(folder);
+    if (local) {
+      writeFileSync(path, "");
+      vi.doMock("../../../src/runtime/repository-start.js", async importOriginal => ({
+        ...await importOriginal<Record<string, unknown>>(),
+        workspaceStartState() { throw new Database.SqliteError("database disk image is malformed", "SQLITE_CORRUPT"); },
+      }));
+    } else {
+      vi.doMock("../../../src/runtime/daemon-control.js", async importOriginal => ({
+        ...await importOriginal<Record<string, unknown>>(),
+        lookupDaemon: async () => ({
+          status: "running", state: { version: "test", pid: 123, url: "http://127.0.0.1:1/" },
+          health: { ui: "bundled", database: { path, exists: true, damageObserved: true }, healthy: true, native: { ok: true, kernelVersion: "test" }, model: { ok: true, message: "ok" } },
+        }),
+      }));
+    }
+    const stdout = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+    const { argv, exitCode } = process;
+    try {
+      process.argv = [process.execPath, "rerail", "--rerail-managed-child", "status"];
+      vi.resetModules();
+      await import("../../../src/cli/cli.js");
+      const lines = stdout.mock.calls.map(([chunk]) => String(chunk)).join("").split("\n");
+      expect(lines).toContain(`SQLite reported damage in ${path}. Hook events may not be recorded. ${RECOVERY}`);
+      expect(process.exitCode).toBe(local ? 3 : 5);
+      if (local) expect(lines[0]).toBe(`Rerail in ${basename(folder)}: unknown, since its database is damaged.`);
+    } finally {
+      process.argv = argv;
+      process.exitCode = exitCode;
+      vi.doUnmock("../../../src/runtime/daemon-control.js");
+      vi.doUnmock("../../../src/runtime/repository-start.js");
+      vi.restoreAllMocks();
+      vi.unstubAllEnvs();
     }
   });
 
