@@ -1,0 +1,1 @@
+Rerail's file observer keeps one stored answer per file however its path is spelled: through a `.` or with a doubled separator, and on Windows with a drive letter in either case. Before, a run that read a file under one spelling could leave an older answer under another, which a later run trusted after the file changed.

@@ -114,14 +114,33 @@ pub struct ListingRead {
     started: i64,
 }
 
-/// A path as the store keys it (`observed`, `observed_changes`, a canonical form's record): its text, spelled with `/`
-/// between components on Windows too, as a document's path is. A root's answers are then the range under `root/`,
-/// whichever separator a caller joined a path with (`C:\\w\\pkg/m1.py`); the paths read back are the same paths.
+/// A path as the store keys it (`observed`, `observed_changes`, a canonical form's record): the components `Path`
+/// compares, joined with `/` on Windows too, as a document's path is. Each spelling memory takes for one path
+/// (`C:\\w\\pkg/m1.py`, `/w/./pkg//m1.py`, a trailing separator, a drive letter in either case) is then one key, and
+/// a root's answers are the range under `root/`; the paths read back are the same paths. `..` stays: through a link
+/// it can name another folder.
 fn stored(path: &Path) -> String {
-    let text = path.to_string_lossy();
-    #[cfg(windows)]
-    let text = std::borrow::Cow::<str>::Owned(text.replace('\\', "/"));
-    text.into_owned()
+    use std::path::{Component, Prefix};
+    let mut key = String::with_capacity(path.as_os_str().len());
+    let mut named = false;
+    for part in path.components() {
+        match part {
+            // std parses a drive letter upper-cased, as `Path` compares it.
+            Component::Prefix(p) => match p.kind() {
+                Prefix::Disk(letter) => key.extend([char::from(letter), ':']),
+                _ => key.push_str(&p.as_os_str().to_string_lossy().replace('\\', "/")),
+            },
+            Component::RootDir => key.push('/'),
+            name => {
+                if named {
+                    key.push('/');
+                }
+                key.push_str(&name.as_os_str().to_string_lossy());
+                named = true;
+            }
+        }
+    }
+    key
 }
 
 /// What the observer knows of a path: its stat when observed, and the answer computed then.
@@ -4231,5 +4250,77 @@ mod tests {
         let (_, told, counts) = run(std::slice::from_ref(&c3));
         assert_eq!(told, [Some(vec![])], "the racy answer's bytes are still the file's: {counts}");
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// An answer rechecked under another spelling of its path (through `.`, with a doubled separator, on Windows with
+    /// its drive letter in lower case) is the one the next run trusts: each spelling memory takes for the path is one
+    /// store key, and the earlier answer is not left beside it.
+    #[test]
+    fn rechecking_another_spelling_replaces_the_answer_the_next_run_trusts() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path();
+        let mut drive = base.join("drive").to_str().unwrap().to_owned();
+        if cfg!(windows) {
+            drive[..1].make_ascii_lowercase();
+        }
+        let volume = *b"rerail-watchman\0";
+        let sep = std::path::MAIN_SEPARATOR;
+        let double = PathBuf::from(format!("{}{sep}{sep}double", base.display()));
+        for alias in [PathBuf::from(drive), base.join(".").join("dot"), double] {
+            let root = base.join(alias.file_name().unwrap());
+            let store = root.with_extension("p0.files");
+            std::fs::create_dir(&root).unwrap();
+            let file = root.join("b.py");
+            std::fs::write(&file, "old").unwrap();
+            let mut first = Observer::open(Some(&store));
+            first.digest(&file).unwrap();
+            first.listing(&root).unwrap();
+            first.flush();
+            first.written();
+            drop(first);
+
+            std::fs::write(&file, "edited").unwrap();
+            std::fs::write(root.join("a.py"), "").unwrap();
+            let mut changed = Observer::open(Some(&store));
+            changed.preload(&root);
+            changed.roots.push(Root { path: root.clone(), real: root.clone(), asked: 0, trusted: false, cursor: None, pending: Some((Some(volume), "c:1:2".into())), checked: Default::default(), resolved: Default::default(), listed: false });
+            changed.digest(&alias.join("b.py")).unwrap();
+            changed.listing(&alias).unwrap();
+            changed.flush();
+            changed.written();
+            drop(changed);
+
+            let mut next = journal_observer(&store);
+            next.preload(&root);
+            let cursor = next.db.as_ref().unwrap().stored.get(&cursor_key(&root, volume)).cloned();
+            assert_eq!(cursor.as_deref(), Some("c:1:2"), "{alias:?}");
+            next.roots.push(Root { path: root.clone(), real: root.clone(), asked: 0, trusted: true, cursor, pending: None, checked: Default::default(), resolved: Default::default(), listed: false });
+            assert_eq!(next.digest(&file), Some(Sha256::digest(b"edited").into()), "{alias:?}");
+            assert_eq!(next.listing(&root).unwrap().as_slice(), &[("a.py".into(), false), ("b.py".into(), false)], "{alias:?}");
+            assert_eq!(next.counts.trusted, 2, "both answers came from the store: {alias:?}");
+        }
+    }
+
+    /// A row an earlier key kept under another spelling of a path (`<root>//b.py`, as the text key wrote a caller's
+    /// spelling) is not read: the path's own key never replaces or deletes it, so its answer may be older than the file.
+    #[test]
+    fn a_row_kept_under_another_spelling_is_not_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("r");
+        std::fs::create_dir(&root).unwrap();
+        let file = root.join("b.py");
+        std::fs::write(&file, "edited").unwrap();
+        let store = dir.path().join("p0.files");
+        let odd = format!("{}//b.py", stored(&root));
+        let f = facts::Facts::open(&store).expect("the observer's facts");
+        let answer = (odd.clone(), Kind::File.code(), Stat::default(), Sha256::digest(b"old").to_vec(), None, 0);
+        let form = (odd, root.join("old.py").to_string_lossy().into_owned(), 0);
+        f.apply(facts::Change { answers: facts::Edit { put: vec![answer], ..Default::default() }, canon: facts::Edit { put: vec![form], ..Default::default() }, ..Default::default() }, "kept facts");
+        f.written();
+        drop(f);
+        let mut o = journal_observer(&store);
+        o.roots.push(Root { path: root.clone(), real: root.clone(), asked: 0, trusted: true, cursor: Some("c:1:2".into()), pending: None, checked: Default::default(), resolved: Default::default(), listed: false });
+        assert_eq!(o.digest(&file), Some(Sha256::digest(b"edited").into()));
+        assert_eq!(o.canonical(&file), dunce::canonicalize(&file).ok());
     }
 }
