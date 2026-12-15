@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   addAttachment,
@@ -432,18 +432,30 @@ describe("personal rules migration (SQLite library_rules → $RERAIL_HOME/rules/
     expect(second.status).toBe("failed");
     if (second.status === "failed") expect(second.backupPath).toBe(firstBackup);
 
-    // Changing rule_attachments (even uncheckpointed in WAL) changes inputDigest -> fresh backup; repeated distinct
-    // inputs prune older backups so at most 2 complete backups remain on disk.
+    // Changing rule_attachments (even uncheckpointed in WAL) changes inputDigest -> fresh backup; after 3 distinct
+    // failed backups (firstBackup, secondBackup, thirdBackup), pruning keeps [firstBackup, thirdBackup] and drops the
+    // middle backup so the original pre-migration snapshot is never deleted (B6).
     addAttachment(db, { repositoryKey: checkoutA.repositoryKey, folder: "", sourceKind: "library_rule", sourceId: "local:fresh-backup" });
     const third = await migratePersonalRulesIfNeeded(home, { writeRuleFile: failWrite, now: new Date("2026-01-02T00:02:00.000Z") });
     expect(third.status).toBe("failed");
-    if (third.status === "failed") expect(third.backupPath).not.toBe(firstBackup);
+    const secondBackup = third.status === "failed" ? third.backupPath! : "";
+    expect(secondBackup).not.toBe(firstBackup);
 
     addAttachment(db, { repositoryKey: checkoutB.repositoryKey, folder: "", sourceKind: "library_rule", sourceId: "local:fresh-backup" });
-    const final = await migratePersonalRulesIfNeeded(home, { now: new Date("2026-01-02T00:03:00.000Z") });
+    const fourth = await migratePersonalRulesIfNeeded(home, { writeRuleFile: failWrite, now: new Date("2026-01-02T00:03:00.000Z") });
+    expect(fourth.status).toBe("failed");
+    const thirdBackup = fourth.status === "failed" ? fourth.backupPath! : "";
+    expect(thirdBackup).not.toBe(firstBackup);
+    expect(thirdBackup).not.toBe(secondBackup);
+
+    expect(existsSync(firstBackup)).toBe(true);
+    expect(existsSync(secondBackup)).toBe(false);
+    expect(existsSync(thirdBackup)).toBe(true);
+    const remainingBackups = readdirSync(join(home, PERSONAL_BACKUPS_FOLDER)).sort();
+    expect(remainingBackups).toEqual([basename(firstBackup), basename(thirdBackup)].sort());
+
+    const final = await migratePersonalRulesIfNeeded(home, { now: new Date("2026-01-02T00:04:00.000Z") });
     expect(final.status).toBe("migrated");
-    const remainingBackups = readdirSync(join(home, PERSONAL_BACKUPS_FOLDER));
-    expect(remainingBackups.length).toBeLessThanOrEqual(2);
 
     // An empty 0-byte rerail.sqlite lacking the library_rules table (as in CLI status tests) is a clean no-op.
     const minimalHome = await tempDir("rerail-mig-no-table-");

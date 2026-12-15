@@ -1,4 +1,4 @@
-import { lstatSync } from "node:fs";
+import { lstatSync, readFileSync, rmSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { and, asc, eq } from "drizzle-orm";
 import { z } from "zod";
@@ -23,6 +23,8 @@ import type { RuleDocument } from "./rule-store.js";
 import { createdRulesDirectory, readCreatedRerailRule, storedRerailRuleOf, storedRerailRuleSchema } from "./rerail-rules/created-rerail-rule.js";
 import { mainCheckoutsOnDisk, recordedRepositoryRules, recordRepositoryRules, writeRuleIntoCheckout } from "./repository-rules/recorded-rules.js";
 import { parseJsonWithoutDuplicateKeys } from "../json-duplicate-keys.js";
+import { replaceFileSync } from "../file-replace.js";
+import { keepPrivate } from "../storage/private-files.js";
 import { clearSetupReview } from "./setup-review.js";
 import { compareDeterministicStrings } from "../stable-json.js";
 import {
@@ -36,7 +38,9 @@ import {
   type PersonalRuleConfig,
 } from "./personal-rules/personal-config.js";
 import {
+  clearPersonalCatalogCache,
   editablePersonalHelpers,
+  findPersonalRuleFileName,
   helperConflict,
   loadPersonalCatalog,
   personalHomeForDatabase,
@@ -532,29 +536,88 @@ export function importRulesDump(db: RerailDatabase, ruleCatalog: RuleCatalog, va
           byRepo.set(key, list);
         }
       });
-      for (const { document, entry } of documents) {
-        const id = document.rule.id;
-        const meta = dump.personal?.rules?.[id];
-        const byRepo = ruleRepoFolders.get(id);
-        const targeting = buildImportedPersonalTargeting(meta, byRepo);
-        writePersonalRuleFile(home, document, {
-          ...targeting,
-          copiedFromRuleId: entry.copiedFromRuleId,
-          changedByAgent: entry.changedByAgent === true,
-          revision: entry.revision,
-          mtimeMs: entry.updatedAt,
-          replacingRuleIds: replacingIds,
-        });
+      const rulesDir = personalRulesDirectory(home);
+      const snapshots = new Map<string, string | null>();
+      const snapshotPath = (targetPath: string): void => {
+        if (snapshots.has(targetPath)) return;
+        const info = lstatSync(targetPath, { throwIfNoEntry: false });
+        if (info === undefined) snapshots.set(targetPath, null);
+        else if (info.isFile()) snapshots.set(targetPath, readFileSync(targetPath, "utf8"));
+      };
+      snapshotPath(personalConfigPath(home));
+      for (const { document } of [...documents, ...onThisComputerDocs]) {
+        const existingFile = findPersonalRuleFileName(home, document.rule.id);
+        if (existingFile !== undefined) snapshotPath(join(rulesDir, existingFile));
+        if (document.kind === "rerail") {
+          for (const relPath of Object.keys(storedRerailRuleOf(document.rule).files)) {
+            snapshotPath(join(rulesDir, ...relPath.split("/")));
+          }
+        }
       }
-      for (const { repositoryKey, document } of onThisComputerDocs) {
-        writePersonalRuleFile(home, document, {
-          attachRepository: { repositoryKey, folder: "" },
-          changedByAgent: true,
-          replacingRuleIds: replacingIds,
-        });
-      }
-      if (dump.personal?.defaultLocation !== undefined) {
-        updatePersonalConfig(home, current => ({ ...current, defaultLocation: dump.personal!.defaultLocation! }));
+      const createdPaths = new Set<string>();
+      let wroteAny = false;
+      try {
+        for (const { document, entry } of documents) {
+          const id = document.rule.id;
+          const meta = dump.personal?.rules?.[id];
+          const byRepo = ruleRepoFolders.get(id);
+          const targeting = buildImportedPersonalTargeting(meta, byRepo);
+          const writtenFile = writePersonalRuleFile(home, document, {
+            ...targeting,
+            copiedFromRuleId: entry.copiedFromRuleId,
+            changedByAgent: entry.changedByAgent === true,
+            revision: entry.revision,
+            mtimeMs: entry.updatedAt,
+            replacingRuleIds: replacingIds,
+          });
+          if (!snapshots.has(writtenFile.filePath)) createdPaths.add(writtenFile.filePath);
+          for (const helperPath of writtenFile.helperPaths) {
+            if (!snapshots.has(helperPath)) createdPaths.add(helperPath);
+          }
+          wroteAny = true;
+        }
+        for (const { repositoryKey, document } of onThisComputerDocs) {
+          const writtenFile = writePersonalRuleFile(home, document, {
+            attachRepository: { repositoryKey, folder: "" },
+            changedByAgent: true,
+            replacingRuleIds: replacingIds,
+          });
+          if (!snapshots.has(writtenFile.filePath)) createdPaths.add(writtenFile.filePath);
+          for (const helperPath of writtenFile.helperPaths) {
+            if (!snapshots.has(helperPath)) createdPaths.add(helperPath);
+          }
+          wroteAny = true;
+        }
+        if (dump.personal?.defaultLocation !== undefined) {
+          updatePersonalConfig(home, current => ({ ...current, defaultLocation: dump.personal!.defaultLocation! }));
+          wroteAny = true;
+        }
+      } catch (error) {
+        if (wroteAny) {
+          try {
+            withPersonalConfigLockSync(home, () => {
+              for (const createdPath of createdPaths) {
+                try { rmSync(createdPath, { force: true }); } catch { /* best-effort rollback */ }
+              }
+              for (const [snapPath, priorBytes] of snapshots) {
+                try {
+                  if (priorBytes === null) {
+                    rmSync(snapPath, { force: true });
+                  } else {
+                    replaceFileSync(snapPath, priorBytes, { mode: 0o600 });
+                    keepPrivate(snapPath);
+                  }
+                } catch {
+                  // Best-effort rollback so original error is never masked.
+                }
+              }
+            });
+          } catch {
+            // Best-effort rollback so original error is never masked.
+          }
+          clearPersonalCatalogCache(home);
+        }
+        throw error;
       }
     }
     for (const { repositoryKey, checkoutPath, entry } of toCheckouts) {

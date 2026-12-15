@@ -715,7 +715,9 @@ export interface WritePersonalRuleOptions {
   readonly skipConfigUpdate?: boolean;
   /**
    * Rule IDs being updated together in one batch (e.g., `importRulesDump`), excluded when checking whether another
-   * personal rule shares a helper file so a batch update of a shared helper succeeds cleanly.
+   * personal rule shares a helper file so a batch update of a shared helper succeeds cleanly. Callers passing
+   * `replacingRuleIds` across a multi-rule batch are responsible for rolling back earlier writes if a later write in
+   * the batch fails.
    */
   readonly replacingRuleIds?: ReadonlySet<string>;
   /** @internal Test hook invoked after rule/helper files are written and before finalizing, to exercise rollback. */

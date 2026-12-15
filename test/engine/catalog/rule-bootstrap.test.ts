@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -13,6 +13,7 @@ import { codeRuleSchema, type CodeRule } from "../../../src/engine/code-rule/cod
 import { loadPackRuleDocuments } from "../../../src/engine/catalog/rule-documents.js";
 import { RERAIL_SCHEMA_VERSION } from "../../../src/engine/storage/migrations.js";
 import { exportRulesDump, importRulesDump, type RulesDump } from "../../../src/engine/catalog/rule-bootstrap.js";
+import { personalConfigPath } from "../../../src/engine/catalog/personal-rules/personal-config.js";
 import { createdRulesDirectory, readCreatedRerailRule } from "../../../src/engine/catalog/rerail-rules/created-rerail-rule.js";
 import { loadPersonalCatalog, personalRulesDirectory, writePersonalRuleFile } from "../../../src/engine/catalog/personal-rules/personal-pack.js";
 import { writeLibraryRule } from "../../../src/engine/catalog/rule-library.js";
@@ -378,6 +379,93 @@ describe("rules dump", () => {
       expect(readFileSync(join(personalRulesDirectory(home), "lib", "shared.rerail"), "utf8")).toBe(lib2);
       const personal = loadPersonalCatalog(home);
       expect([...personal.rules.keys()].sort()).toEqual(["local:shared-a", "local:shared-b"]);
+    } finally {
+      db.$client.close();
+    }
+  });
+
+  it("rolls back earlier rule and shared helper writes when a later rule in the same import batch fails (F22)", async () => {
+    const dbPath = await temporaryDatabase();
+    const home = dirname(dbPath);
+    const db = openRerailDatabase(dbPath);
+    const lib1 = '.decl named_call(c: node, name: symbol)\nnamed_call(c, name) :- kind(c, "call"), field(c, "function", f), text(f, name).\n';
+    const lib2 = '.decl named_call(c: node, name: symbol)\nnamed_call(c, name) :- kind(c, "call"), field(c, "function", f), text(f, name), name != "allowed".\n';
+    const extraLib = '.decl extra_call(n: node)\nextra_call(n) :- kind(n, "call").\n';
+    const makeSource = (id: string, fn: string, extraInclude = false, mode: "steer" | "log" = "steer") => [
+      `.policy "${id}" revision 1`,
+      `.description "Rule ${id}"`,
+      ".language python",
+      `.mode ${mode}`,
+      '#include "lib/shared.rerail"',
+      ...(extraInclude ? ['#include "blocked/extra.rerail"'] : []),
+      `.violation P(at: node) code "P1" "No ${fn}."`,
+      `P(c) :- named_call(c, "${fn}").`,
+      "",
+    ].join("\n");
+    try {
+      const writtenById = new Map<string, string>();
+      for (const [id, fn] of [["local:batch-a", "print"], ["local:batch-b", "eval"]] as const) {
+        const read = readCreatedRerailRule(createdRulesDirectory(db.$client.name), {
+          id,
+          source: makeSource(id, fn),
+          files: { "lib/shared.rerail": lib1 },
+        });
+        if (!read.ok) throw new Error(read.reason);
+        const written = writePersonalRuleFile(home, { kind: "rerail", rule: read.rule }, {
+          repositories: ["remote:github.com/acme/original"],
+        });
+        writtenById.set(id, written.filePath);
+      }
+      const ruleAPath = writtenById.get("local:batch-a")!;
+      const ruleBPath = writtenById.get("local:batch-b")!;
+      const ruleABefore = readFileSync(ruleAPath, "utf8");
+      const ruleBBefore = readFileSync(ruleBPath, "utf8");
+      const configBefore = readFileSync(personalConfigPath(home), "utf8");
+
+      // Place a regular file at `$RERAIL_HOME/rules/blocked` (no .json/.rerail extension so the catalog ignores it).
+      // When batch-b tries to create helper `blocked/extra.rerail`, mkdirSync fails deterministically AFTER batch-a
+      // has already overwritten `lib/shared.rerail` with lib2 and updated `batch-a.rerail` + `config.json`.
+      writeFileSync(join(personalRulesDirectory(home), "blocked"), "blocker", "utf8");
+
+      const dump = {
+        version: 1,
+        exportedAt: new Date(0).toISOString(),
+        library: [
+          {
+            kind: "code",
+            written: "rerail",
+            rule: { id: "local:batch-a", source: makeSource("local:batch-a", "print", false, "log"), files: { "lib/shared.rerail": lib2 } },
+            revision: 1,
+            copiedFromRuleId: null,
+            createdAt: 1,
+            updatedAt: 2,
+          },
+          {
+            kind: "code",
+            written: "rerail",
+            rule: {
+              id: "local:batch-b",
+              source: makeSource("local:batch-b", "eval", true, "log"),
+              files: { "lib/shared.rerail": lib2, "blocked/extra.rerail": extraLib },
+            },
+            revision: 1,
+            copiedFromRuleId: null,
+            createdAt: 1,
+            updatedAt: 2,
+          },
+        ],
+        repositories: [],
+        personal: { defaultLocation: "personal" as const },
+      };
+
+      expect(() => importRulesDump(db, testBundle(), dump)).toThrow();
+
+      // Batch rollback must restore lib/shared.rerail, batch-a, batch-b, and config.json to their exact pre-batch state.
+      expect(readFileSync(join(personalRulesDirectory(home), "lib", "shared.rerail"), "utf8")).toBe(lib1);
+      expect(readFileSync(ruleAPath, "utf8")).toBe(ruleABefore);
+      expect(readFileSync(ruleBPath, "utf8")).toBe(ruleBBefore);
+      expect(readFileSync(personalConfigPath(home), "utf8")).toBe(configBefore);
+      expect(existsSync(join(personalRulesDirectory(home), "blocked", "extra.rerail"))).toBe(false);
     } finally {
       db.$client.close();
     }

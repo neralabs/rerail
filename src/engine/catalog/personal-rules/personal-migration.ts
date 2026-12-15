@@ -210,10 +210,15 @@ function findExistingMigrationBackup(home: string, inputDigest: string): string 
 }
 
 /**
- * Removes incomplete stale backup folders and caps older complete pre-migration backups so at most
- * `MAX_KEPT_MIGRATION_BACKUPS` complete backups exist on disk after creating a new one.
+ * Removes incomplete stale backup folders and caps complete pre-migration backups to `maxKept`, always preserving
+ * the oldest complete backup (the original pre-migration snapshot), the most recent complete backup(s), and
+ * `protectedDir` (the just-written backup). Must be called AFTER the new backup's completion marker is written.
  */
-function pruneOldMigrationBackups(backupsRoot: string): void {
+function pruneOldMigrationBackups(
+  backupsRoot: string,
+  maxKept: number = MAX_KEPT_MIGRATION_BACKUPS,
+  protectedDir?: string,
+): void {
   const info = lstatSync(backupsRoot, { throwIfNoEntry: false });
   if (info === undefined || info.isSymbolicLink() || !info.isDirectory()) return;
   let entries: string[];
@@ -222,7 +227,7 @@ function pruneOldMigrationBackups(backupsRoot: string): void {
   } catch {
     return;
   }
-  const complete: string[] = [];
+  const complete: Array<{ readonly path: string; readonly name: string; readonly completedAt: string }> = [];
   for (const name of entries) {
     const candidate = join(backupsRoot, name);
     const dirInfo = lstatSync(candidate, { throwIfNoEntry: false });
@@ -230,8 +235,8 @@ function pruneOldMigrationBackups(backupsRoot: string): void {
     const dbInfo = lstatSync(join(candidate, RERAIL_DATABASE_FILE), { throwIfNoEntry: false });
     const marker = readBackupCompleteMarker(candidate);
     if (dbInfo?.isFile() === true && marker !== undefined) {
-      complete.push(candidate);
-    } else {
+      complete.push({ path: candidate, name, completedAt: marker.completedAt });
+    } else if (candidate !== protectedDir) {
       try {
         rmSync(candidate, { recursive: true, force: true });
       } catch {
@@ -239,13 +244,23 @@ function pruneOldMigrationBackups(backupsRoot: string): void {
       }
     }
   }
-  const keepBeforeNew = Math.max(0, MAX_KEPT_MIGRATION_BACKUPS - 1);
-  const toDrop = complete.length > keepBeforeNew ? complete.slice(0, complete.length - keepBeforeNew) : [];
+  complete.sort((a, b) => {
+    const aMs = Date.parse(a.completedAt);
+    const bMs = Date.parse(b.completedAt);
+    if (Number.isFinite(aMs) && Number.isFinite(bMs) && aMs !== bMs) return aMs - bMs;
+    const byText = compareDeterministicStrings(a.completedAt, b.completedAt);
+    return byText !== 0 ? byText : compareDeterministicStrings(a.name, b.name);
+  });
+  if (complete.length <= maxKept) return;
+  // Always keep complete[0] (the original pre-migration backup) and the newest (maxKept - 1) complete backups.
+  const keepNewest = Math.max(1, maxKept - 1);
+  const toDrop = complete.slice(1, complete.length - keepNewest);
   for (const stale of toDrop) {
+    if (stale.path === protectedDir) continue;
     try {
-      rmSync(stale, { recursive: true, force: true });
+      rmSync(stale.path, { recursive: true, force: true });
     } catch {
-      // Best-effort pruning of older backup directory.
+      // Best-effort pruning of middle backup directory.
     }
   }
 }
@@ -257,7 +272,6 @@ async function ensureMigrationBackup(home: string, db: RerailDatabase, inputDige
   const backupsRoot = join(home, PERSONAL_BACKUPS_FOLDER);
   const madeRoot = mkdirSync(backupsRoot, { recursive: true, mode: 0o700 }) !== undefined;
   keepFolderPrivate(backupsRoot, { made: madeRoot });
-  pruneOldMigrationBackups(backupsRoot);
 
   const baseName = `${BACKUP_PREFIX}${backupTimestamp(now)}`;
   let backupDir = join(backupsRoot, baseName);
@@ -285,6 +299,7 @@ async function ensureMigrationBackup(home: string, db: RerailDatabase, inputDige
   const markerPath = join(backupDir, BACKUP_COMPLETE_FILE);
   replaceFileSync(markerPath, `${JSON.stringify(marker, null, 2)}\n`, { mode: 0o600 });
   keepPrivate(markerPath);
+  pruneOldMigrationBackups(backupsRoot, MAX_KEPT_MIGRATION_BACKUPS, backupDir);
   return backupDir;
 }
 
