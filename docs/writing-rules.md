@@ -162,6 +162,10 @@ A new rule goes in the repository's `.rerail/rules/` folder ([a repository's own
 where the rule is added already, and run as it is set at once. Its `.policy` id is its id, and its `.description` is
 how the dashboard lists it, so `rules add` refuses a file without one.
 
+- **Tags.** `.tags "logging", "error-handling"` names the topics the dashboard's search finds the rule by, from
+  Rerail's fixed list ([rule dimensions](rule-dimensions.md#tags)). A rule naming a tag
+  outside the list is refused, with the list.
+
 - **Includes.** `#include` finds core's `.rerail` library, then files beside the rule (`lib/<name>.rerail`). Those
   files are stored with the rule.
 - **Tests.** Its `.test` blocks run where the file is, so fixtures beside it are found. One that fails refuses the
