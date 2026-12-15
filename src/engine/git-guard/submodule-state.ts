@@ -21,7 +21,7 @@ import { open } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { lastValue, type ListedEntry } from "./filter-drivers.js";
 import {
-  gitfileLine, type GitReads, type HeldRepository, namedPath, repositoryCommon, type RepositoryRead, runSync, type SyncGitReads,
+  gitfileLine, type GitReads, type HeldRepository, listedKind, namedPath, repositoryCommon, runSync, type SyncGitReads,
 } from "./git-folder.js";
 
 /** How a diff treats a submodule's worktree: Git's `--ignore-submodules` values. */
@@ -799,7 +799,9 @@ function readWithin(file: number, most: number, size: number, more: MoreToRead):
  * The reads the guard gives the rules of git-folder.ts, each at once, a file opened without waiting
  * ({@link openedFile}): a `commondir` that is not there names none, one that cannot be read fails the read.
  */
-const GUARD_READS: SyncGitReads<RepositoryRead> = {
+export const GUARD_READS: SyncGitReads = {
+  // Follow a .git link. The synchronous readers need no distinction between a missing entry and an unreadable one.
+  kind: path => listedKind(statOf(path)),
   text: path => (existsSync(path) ? textOf(path) : null),
   head: headOf,
   real: physicalPath,

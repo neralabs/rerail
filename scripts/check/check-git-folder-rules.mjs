@@ -24,17 +24,12 @@ export const OWNER = "src/engine/git-guard/git-folder.ts";
 export const EXPERIMENTS = "src/engine/experimental-features.ts";
 
 /**
- * The files that still read one of them themselves, each with its reason; one left out for an experiment names its
- * switch's suffix in EXPERIMENTAL_FEATURES. Each path names a file in src/.
+ * Experiments that still read one of them themselves, by file in src/ and switch suffix in EXPERIMENTAL_FEATURES.
  */
 export const LEFT_OUT = {
   "src/engine/merge-assist/branch-git.ts": {
     reason: "Merge Assist's branch view, an experiment a regular install does not run (docs/internal-testing.md)",
     experiment: "MERGE_ASSIST",
-  },
-  "src/engine/native/git-ignore-answers.ts": {
-    reason: "the native engine's ignore answers, kept by the index file of the Git folder a `.git` file names; it"
-      + " changes with the engine's bindings, not with this owner",
   },
 };
 
@@ -72,9 +67,9 @@ function literalText(node) {
   return ts.isTemplateHead(node) || ts.isTemplateMiddle(node) || ts.isTemplateTail(node) ? node.text : undefined;
 }
 
-/** Whether {@link LEFT_OUT} names the file at `path`, for no experiment or for one of the experiments `listed`. */
+/** Whether {@link LEFT_OUT} names the file at `path` for one of the experiments still `listed`. */
 function leftOut(path, listed) {
-  return Object.hasOwn(LEFT_OUT, path) && (LEFT_OUT[path].experiment === undefined || listed.has(LEFT_OUT[path].experiment));
+  return Object.hasOwn(LEFT_OUT, path) && listed.has(LEFT_OUT[path].experiment);
 }
 
 /**

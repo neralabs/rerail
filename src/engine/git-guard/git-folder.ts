@@ -157,7 +157,7 @@ export type CheckoutGit = HeldRepository | "absent" | "gone" | "unknown";
 type NamedGitFolder = { readonly gitFolder: string } | Exclude<CheckoutGit, HeldRepository>;
 
 /** {@link CheckoutGit} for the checkout at `folder`, its `.git` of the kind `known` where a listing already gave it. */
-function* checkoutGit(folder: string, known?: EntryKind): GitSteps<CheckoutGit> {
+export function* checkoutGit(folder: string, known?: EntryKind): GitSteps<CheckoutGit> {
   const named = yield* checkoutGitFolder(folder, known);
   return typeof named === "object" ? yield* checkoutCommon(named.gitFolder) : named;
 }
@@ -166,7 +166,7 @@ function* checkoutGit(folder: string, known?: EntryKind): GitSteps<CheckoutGit> 
  * The Git folder the `.git` of the checkout at `folder` names, its kind `known` where a listing already gave it: a
  * `.git` folder, or a link to one, as written; a `.git` file's by its real path.
  */
-function* checkoutGitFolder(folder: string, known?: EntryKind): GitSteps<NamedGitFolder> {
+export function* checkoutGitFolder(folder: string, known?: EntryKind): GitSteps<NamedGitFolder> {
   const dotGit = join(folder, ".git");
   const kind = known ?? (yield* ask("kind", dotGit));
   if (kind === "folder") return { gitFolder: dotGit };
@@ -204,8 +204,8 @@ function* checkoutCommon(gitFolder: string): GitSteps<CheckoutGit> {
   return held === undefined || common === undefined ? "unknown" : { common, linked: held.linked };
 }
 
-/** The kind a listing's `entry` gives without a read: a link's is read, since Git follows it. */
-export function listedKind(entry: Dirent | undefined): EntryKind {
+/** The kind given by a listing or a stat. A link in a listing needs a stat, since Git follows it. */
+export function listedKind(entry: Pick<Dirent, "isDirectory" | "isFile"> | undefined): EntryKind {
   if (entry?.isDirectory() === true) return "folder";
   return entry?.isFile() === true ? "file" : undefined;
 }
