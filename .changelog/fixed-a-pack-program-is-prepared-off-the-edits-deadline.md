@@ -1,1 +1,1 @@
-The first edit checked by a new worker spends less time preparing large rule packs such as Python. The worker now looks up each rule's settings in the program's index instead of rebuilding the list for every read.
+A new worker checks node reads in large packs such as Python without rebuilding the settings list for every read. Cross-file rules such as the Node pack's defaults share the file list for one check. The next edit gets a fresh list.

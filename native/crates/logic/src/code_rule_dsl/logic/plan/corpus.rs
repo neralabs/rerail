@@ -1473,12 +1473,14 @@ fn apply_manifest(cx: &crate::content_store::record::Apply<'_>, body: crate::con
 /// A batch of runs (`tools::run_policies`) is one run for the file observer while it lives: each root is asked of
 /// the journal once for the batch, one cookie's wait each, where every policy's run asked again. The batch's runs
 /// read the tree as of the batch's first ask; what changes under it meanwhile is named to the next batch.
-pub struct ObservedBatch(());
+pub struct ObservedBatch {
+    _listings: Option<crate::code_rule_dsl::logic::profile::Bound>,
+}
 
 impl ObservedBatch {
     pub fn begin() -> ObservedBatch {
         observe(|o| o.begin());
-        ObservedBatch(())
+        ObservedBatch { _listings: share_listings() }
     }
 }
 
@@ -15018,6 +15020,35 @@ pub mod tests {
     fn a_walked_path_is_named_with_slashes() {
         assert_eq!(super::slashed_by(r"pkg\sub\a.py", '\\'), "pkg/sub/a.py");
         assert_eq!(super::slashed_by(r"pkg/odd\name.py", '/'), r"pkg/odd\name.py");
+    }
+
+    #[test]
+    fn an_edit_lists_the_corpus_once_across_policy_groups() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let repo = gix::init(root).unwrap();
+        let who = gix::actor::SignatureRef { name: "t".into(), email: "t@t".into(), time: "1 +0000" };
+        repo.commit_as(who, who, "HEAD", "empty", repo.empty_tree().id(), std::iter::empty::<gix::ObjectId>()).unwrap();
+        let label = crate::code_rule_dsl::language::label_of_path("a.ts").unwrap();
+        std::fs::write(root.join("a.ts"), "export const n = 1;").unwrap();
+        {
+            let _check = super::ObservedBatch::begin();
+            assert_eq!(super::corpus_files(root).unwrap().of(label), ["a.ts"]);
+        }
+        std::fs::write(root.join("a.ts"), "export const n = 2;").unwrap();
+        std::fs::write(root.join("b.ts"), "export const m = 1;").unwrap();
+        let decisions = crate::code_rule_dsl::logic::profile::Deciding::open();
+        let _check = super::ObservedBatch::begin();
+        assert_eq!(super::corpus_files(root).unwrap().of(label), ["a.ts", "b.ts"]);
+        let _group = super::ObservedBatch::begin();
+        let options = serde_json::json!({"secretNames": {"files": ["b.ts"], "folders": []}});
+        assert_eq!(super::run_listing(root, &options).unwrap().of(label), ["a.ts"]);
+        assert_eq!(super::run_listing(root, &serde_json::Value::Null).unwrap().of(label), ["a.ts", "b.ts"]);
+        let listings: u64 = decisions.close().into_iter().filter(|((topic, _), _)| topic == "phase 0: corpus files").map(|(_, count)| count).sum();
+        assert_eq!(listings, 1);
+        let other = tempfile::tempdir().unwrap();
+        std::fs::write(other.path().join("c.ts"), "export const k = 3;").unwrap();
+        assert_eq!(super::corpus_files(other.path()).unwrap().of(label), ["c.ts"]);
     }
 
     /// A corpus in a directory Git ignores has no file Git sees, and that answer is kept too (`git_files`'s record):
