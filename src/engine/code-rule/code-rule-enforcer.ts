@@ -719,8 +719,8 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
   readonly #versions = new Map<string, number>();
   readonly #workspaceRevisions = new Map<NativeCodeRuleDslWorkspace, number>();
   readonly #workspaceEvaluations = new Map<NativeCodeRuleDslWorkspace, Evaluation>();
-  /** The `package` (as JSON, `null` for none) of each ECMA source `#apply` gave a workspace, by path. */
-  readonly #workspacePackages = new Map<NativeCodeRuleDslWorkspace, Map<string, string>>();
+  /** Package facts at the last edit check, by source. Quiet replay rebuilds the workspace but reports no findings. */
+  readonly #checkedPackages = new Map<string, string>();
   readonly #workspaceStorage = new Map<NativeCodeRuleDslWorkspace, Promise<boolean>>();
   readonly #pending = new PendingEdits();
   /** Native attempts waiting for another event, outside the pump that drains `#pending`. */
@@ -1442,7 +1442,7 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
     this.#workspaceRevisions.clear();
     this.#workspaceStorage.clear();
     this.#workspaceEvaluations.clear();
-    this.#workspacePackages.clear();
+    this.#checkedPackages.clear();
     this.#ownedAudits?.close();
   }
 
@@ -1537,7 +1537,6 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
     this.#workspaceStorage.set(workspace, storage);
     this.#workspaceRevisions.set(workspace, 0);
     this.#workspaceEvaluations.set(workspace, emptyEvaluation());
-    this.#workspacePackages.set(workspace, new Map());
     const crossFile = snapshot.codeRules.some(rule => rule.crossFile);
     return { workspace, version: snapshot.version, provenance: snapshot.provenance, codeRules: snapshot.codeRules, storage, crossFile };
   }
@@ -1546,7 +1545,6 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
     workspace.close();
     this.#workspaceRevisions.delete(workspace);
     this.#workspaceEvaluations.delete(workspace);
-    this.#workspacePackages.delete(workspace);
     this.#workspaceStorage.delete(workspace);
   }
 
@@ -2677,8 +2675,7 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
     edit: CodeRuleEdit,
     pass?: SourceFactsCache,
   ): Promise<{ evaluation: Evaluation; repackaged: CodeRuleEdit[]; unreported: () => void }> {
-    const packages = this.#workspacePackages.get(workspace);
-    if (packages === undefined) throw new Error("Policy workspace was disposed");
+    const packages = this.#checkedPackages;
     const serverGraph = workspace.readsServerGraph();
     const cache = pass ?? sourceFactsCache();
     const overlay = pass === undefined ? overlayOf(edit) : undefined;
@@ -2697,8 +2694,10 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
       : await this.#repackagedSources(edit, directory, { packages, cache, serverGraph, overlay });
     const files = [...own, ...rechecked];
     const evaluation = await this.#sendFiles(workspace, edit, files, pass);
-    recordSentPackages(packages, edit, files);
-    if (pass === undefined) workspace.evictInactive();
+    if (pass === undefined) {
+      recordSentPackages(packages, edit, files);
+      workspace.evictInactive();
+    }
     // A superseded evaluation's repackaged sources: no facts match the mark, so the next edit reaching them resends them.
     const unreported = () => {
       for (const { path } of repackaged) if (packages.has(path)) packages.set(path, UNREPORTED_FACTS);
@@ -2711,8 +2710,7 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
    * removed, and the applied sources an edit gives other facts (`#recheckedFolder`), each once, none of `edits` again.
    */
   async #applyTogether(workspace: NativeCodeRuleDslWorkspace, edits: readonly CodeRuleEdit[]): Promise<AppliedTogether> {
-    const packages = this.#workspacePackages.get(workspace);
-    if (packages === undefined) throw new Error("Policy workspace was disposed");
+    const packages = this.#checkedPackages;
     const context = { packages, cache: sourceFactsCache(), serverGraph: workspace.readsServerGraph(), sent: new Set(edits.map(edit => edit.path)) };
     const files: WorkspaceFile[] = [];
     const repackaged = new Map<string, CodeRuleEdit[]>();
