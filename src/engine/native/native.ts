@@ -404,6 +404,8 @@ export type RrDescription =
       id: string;
       revision: number;
       description: string | null;
+      /** The words of its `.tags` lines, in order; omitted by engine builds before tags. Core checks them (`RULE_TAGS`). */
+      tags?: string[];
       mode: "block" | "steer" | "log";
       language: string | null;
       /** Optional `.engine "<semver>"` header declared by the rule or its includes (highest version), or null when omitted. */
