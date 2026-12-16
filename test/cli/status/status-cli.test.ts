@@ -40,7 +40,7 @@ function status(cwd: string, env: NodeJS.ProcessEnv): SpawnSyncReturns<string> {
   });
 }
 
-const RECOVERY = "Pause coding agents, then run rerail daemon stop. Before trying recovery, keep the original database and any -wal and -shm files together. Work on a copy or restore a known-good backup.";
+const RECOVERY = "Pause coding agents, then run rerail daemon stop. Before trying recovery, keep the original database and any -wal and -shm files together. Work on a copy or restore a known-good backup. Restart the daemon to clear the warning if SQLite's quick check passes.";
 
 describe("rerail status", () => {
   const home = mkdtempSync(join(tmpdir(), "rerail-status-home-"));
@@ -201,6 +201,13 @@ describe("rerail status", () => {
     } finally {
       stderr.mockRestore();
     }
+    // A fresh scan would now find nothing. The upgrade still left these audits in history.
+    const repaired = new Database(databasePath);
+    try {
+      repaired.exec(`UPDATE audit_requests SET audit_ids_json = '["a1","a2"]' WHERE id = 'request-1'`);
+    } finally {
+      repaired.close();
+    }
     const { lines } = await commandHere(own);
     const { bundle } = await collectSupportBundle({ repo: folder, home: own, databasePath, sessionId: undefined, packageVersion: "test", packageRoot: PACKAGE_ROOT });
     expect(omissions(lines)).toEqual([expect.stringContaining(notice)]);
@@ -222,17 +229,25 @@ describe("rerail status", () => {
       db.pragma("ignore_check_constraints = ON");
       db.prepare(`INSERT INTO sessions (session_id, host, cwd, repository_id, started_at)
         VALUES ('a', 'codex', ?, ?, 1), ('b', 'codex', ?, ?, 1)`).run(folder, here, own, other);
-      db.exec(`INSERT INTO audit_requests (id, session_id, workspace_root, scope, mode, paths_json, status, created_at, audit_ids_json)
+      // These audits predate the trigger that fills the history tables on insert.
+      db.exec(`DROP TRIGGER audits_history_insert;
+        INSERT INTO audits (audit_id, session_id, workspace_root, scope, mode, revision, rule_provenance_json,
+          paths_json, started_at, status, violations_json, failures_json)
+        SELECT 'audit-' || session_id, session_id, cwd, 'repository', 'log', 1, '[]', '[]', 1, 'completed', '[', '[]' FROM sessions;
+        INSERT INTO audit_requests (id, session_id, workspace_root, scope, mode, paths_json, status, created_at, audit_ids_json)
         SELECT 'request-' || session_id, session_id, cwd, 'repository', 'log', '[]', 'completed', 1, '[' FROM sessions;
-        DELETE FROM schema_migrations WHERE id = 'audits-origin'`);
+        DELETE FROM schema_migrations WHERE id IN ('audit-history-derived-tables', 'audits-origin')`);
     } finally {
       db.close();
     }
     workspaceStartState(folder, path);
-    const notices = async () => (await commandHere(own)).lines.filter(line => line.includes("scan request request-"));
-    expect(await notices()).toHaveLength(2);
+    const notices = async () => (await commandHere(own)).lines.filter(line => line.includes(`rerail: ${path}: `));
+    expect(await notices()).toHaveLength(4);
     expect((await commandHere(own, ["reset"])).code).toBe(0);
-    expect(await notices()).toEqual([expect.stringContaining("request-b")]);
+    expect(await notices()).toEqual([
+      expect.stringContaining("violations of audit audit-b:"),
+      expect.stringContaining("scan request request-b of session b:"),
+    ]);
   });
 
   it.each(["events", "sessions"])("session reports %s damage instead of saying the daemon is stopped", async table => {
@@ -252,8 +267,7 @@ describe("rerail status", () => {
       await startNativeTestDaemon(folder);
       await putBackDamagedTable(path, table);
       const { lines } = await commandHere(own, ["session", "codex", "s"]);
-      expect(lines[0]).toContain(`SQLite reported damage in ${path}`);
-      expect(lines.join("\n")).not.toContain("Rerail is not running");
+      expect(lines.slice(0, 2)).toEqual([`SQLite reported damage in ${path}`, `  ${RECOVERY}`]);
     } finally {
       await closeNativeTestDaemons();
       vi.unstubAllEnvs();
@@ -291,6 +305,33 @@ describe("rerail status", () => {
       setUpTestRepository(folder, {}, path);
       expect((await commandHere(own)).lines.join("\n")).not.toContain("SQLite reported damage");
     } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("status clears a damage report at daemon start after an in-place restore", async () => {
+    const own = realpathSync(mkdtempSync(join(tmpdir(), "rerail-restore-")));
+    users.push(own);
+    const path = join(own, RERAIL_DATABASE_FILE);
+    setUpTestRepository(folder, {}, path);
+    const backup = readFileSync(path);
+    damageTable(path, "events");
+    const db = openRerailDatabase(path, { readonly: true });
+    try {
+      expect(() => db.$client.prepare("SELECT * FROM events").all()).toThrow("database disk image is malformed");
+    } finally {
+      db.$client.close();
+    }
+    expect((await commandHere(own)).lines.join("\n")).toContain(`SQLite reported damage in ${path}`);
+    writeFileSync(path, backup);
+    vi.stubEnv("RERAIL_HOME", own);
+    try {
+      await startNativeTestDaemon(folder);
+      const { code, lines } = await commandHere(own);
+      expect(code).toBe(0);
+      expect(lines.join("\n")).not.toContain("SQLite reported damage");
+    } finally {
+      await closeNativeTestDaemons();
       vi.unstubAllEnvs();
     }
   });

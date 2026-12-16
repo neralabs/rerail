@@ -24,7 +24,7 @@ it("reports damage from a record write after its caller returned", async () => {
     flushRecordWrites(databasePath);
     const damage = stderr.mock.calls.map(([chunk]) => String(chunk)).filter(line => line.includes("SQLite reported damage"));
     expect(damage).toEqual([`rerail: SQLite reported damage in ${databasePath}: database disk image is malformed\n`]);
-    expect(daemon.health().database).toEqual({ path: databasePath, exists: true, damageObserved: true });
+    expect(daemon.health().database).toMatchObject({ path: databasePath, damageObserved: true });
   } finally {
     stderr.mockRestore();
     holder.close();

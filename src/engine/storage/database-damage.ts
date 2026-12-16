@@ -1,8 +1,8 @@
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, statSync } from "node:fs";
 import Database from "better-sqlite3";
 import { replaceFileSync } from "../file-replace.js";
 
-export const DATABASE_RECOVERY_ADVICE = "Pause coding agents, then run rerail daemon stop. Before trying recovery, keep the original database and any -wal and -shm files together. Work on a copy or restore a known-good backup.";
+export const DATABASE_RECOVERY_ADVICE = "Pause coding agents, then run rerail daemon stop. Before trying recovery, keep the original database and any -wal and -shm files together. Work on a copy or restore a known-good backup. Restart the daemon to clear the warning if SQLite's quick check passes.";
 
 /** The original error passes through unchanged, including on the native HTTP routes. */
 const files = new WeakMap<Error, string>();
@@ -42,6 +42,19 @@ export function databaseDamageObserved(path: string): boolean {
   if (!logged.has(path) && !existsSync(record)) return false;
   const id = fileId(path);
   return id !== undefined && (logged.get(path) === id || recorded(record, id));
+}
+
+/** An in-place restore keeps the file's identity. Only scan a reported file, once at daemon startup. */
+export function recheckReportedDamage(client: Database.Database): void {
+  const path = client.name;
+  if (!databaseDamageObserved(path)) return;
+  try {
+    if (client.pragma("quick_check", { simple: true }) !== "ok") return;
+    rmSync(`${path}.damage-reported`, { force: true });
+    logged.delete(path);
+  } catch {
+    // Keep the warning if SQLite cannot finish the check or the directory refuses the removal.
+  }
 }
 
 function recorded(record: string, id: string): boolean {
@@ -95,10 +108,12 @@ function observed<Args extends unknown[], Result>(path: string, call: (...args: 
 
 /** SQLite reads pages as it steps a statement, including on the iterator's next call. Modes like raw() return this same statement. */
 function watchStatement(path: string, statement: Database.Statement): void {
-  statement.run = observed(path, statement.run);
-  statement.get = observed(path, statement.get);
-  statement.all = observed(path, statement.all);
-  statement.iterate = observed(path, statement.iterate, rows => {
+  // Look up each method at execution time so a SQL counter sees statements prepared before counting began.
+  const methods: Database.Statement = Object.getPrototypeOf(statement);
+  statement.run = observed(path, (...args: unknown[]) => methods.run.apply(statement, args));
+  statement.get = observed(path, (...args: unknown[]) => methods.get.apply(statement, args));
+  statement.all = observed(path, (...args: unknown[]) => methods.all.apply(statement, args));
+  statement.iterate = observed(path, (...args: unknown[]) => methods.iterate.apply(statement, args), rows => {
     rows.next = observed(path, rows.next);
   });
 }

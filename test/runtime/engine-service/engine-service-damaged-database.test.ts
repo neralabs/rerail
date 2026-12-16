@@ -41,6 +41,7 @@ it("refuses a damaged settings page over the socket and logs the file once but r
     const damage = stderr.mock.calls.map(([chunk]) => String(chunk)).filter(line => line.includes("SQLite reported damage"));
     expect(damage).toEqual([`rerail: ${message}\n`]);
     expect(service.databaseDamageObserved()).toBe(true);
+    // The other checkout has no saved settings. Its index lookup never reaches the damaged table page.
     await start("readable", other);
     expect(eventRows(cwd, ["session-start"])).toEqual([["readable", "session-start"]]);
   } finally {
@@ -55,7 +56,7 @@ it("reports damage first seen by the settings timer before another event arrives
     await start("idle");
     await putBackDamagedTable(databasePath, "audit_settings");
     const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
-    vi.advanceTimersToNextTimer();
+    vi.runOnlyPendingTimers();
     const damage = stderr.mock.calls.map(([chunk]) => String(chunk)).filter(line => line.includes("SQLite reported damage"));
     expect(damage).toEqual([`rerail: ${message}\n`]);
     expect(service.databaseDamageObserved()).toBe(true);

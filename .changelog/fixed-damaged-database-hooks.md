@@ -1,1 +1,1 @@
-When SQLite reports damage, `rerail status` names the file and explains how to preserve it, even after a daemon restart. Affected session starts and `rerail session` give recovery advice, and after `rerail reset`, status and the support bundle no longer show upgrade notices for deleted history.
+`rerail status`, affected session starts and `rerail session` explain how to preserve a damaged database. Restarting the daemon clears the warning when SQLite's quick check passes. `rerail reset` also removes upgrade notices for deleted history from status and the support bundle.
