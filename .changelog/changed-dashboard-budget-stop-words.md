@@ -1,0 +1,1 @@
+The dashboard explains a rule Rerail turned off for its time or memory budget in two short sentences: which checkout's run passed which limit and when, and how to run it again, with the setting's exact value to beat. It used to show the longer explanation written for coding agents and the command line.
