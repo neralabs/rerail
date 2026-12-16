@@ -1375,3 +1375,24 @@ fn run_kept_with_input_files_lists_only_non_secret_input_files_and_matches_full_
     let kept_a: Vec<&Value> = kept["findings"].as_array().unwrap().iter().collect();
     assert_eq!(kept_a, full_a, "{kept:#} vs {full:#}");
 }
+
+/// A run given `sourcePaths` reads only the files of the corpus's own listing under them: a file a whole run reads
+/// gives the same findings, the rest are not read, and a named file the listing leaves out (in an ignored folder,
+/// or deleted) is not read either, as `inputFiles` would read it.
+#[test]
+fn a_run_given_source_paths_reads_only_the_listed_files_under_them() {
+    let root = folder("rr-host-source-paths", &[("a.py", "shout(1)\n"), ("b.py", "shout(2)\n"), ("node_modules/c.py", "shout(3)\n")]);
+    let rules = folder("rr-host-source-paths-rules", &[("lib/calls.rerail", CALLS), ("shout.rerail", &SHOUT)]);
+    let policy = rules.join("shout.rerail");
+    let full = run_over(&root, std::slice::from_ref(&policy));
+    let out = root.with_extension("source-paths-out");
+    let _ = std::fs::remove_dir_all(&out);
+    std::fs::create_dir_all(&out).unwrap();
+    let request = json!({"root": root, "policies": [policy], "out": out, "sourcePaths": ["a.py", "node_modules/c.py", "gone.py"]});
+    let given: Value = serde_json::from_str(&run::run(&request.to_string()).unwrap()).unwrap();
+    let _ = (std::fs::remove_dir_all(&root), std::fs::remove_dir_all(&rules), std::fs::remove_dir_all(&out));
+    assert_eq!((full["files"].as_u64(), given["files"].as_u64()), (Some(2), Some(1)), "{given:#} vs {full:#}");
+    let full_a: Vec<&Value> = full["findings"].as_array().unwrap().iter().filter(|f| f["path"] == "a.py").collect();
+    assert!(!full_a.is_empty(), "{full:#}");
+    assert_eq!(given["findings"].as_array().unwrap().iter().collect::<Vec<_>>(), full_a, "{given:#} vs {full:#}");
+}
