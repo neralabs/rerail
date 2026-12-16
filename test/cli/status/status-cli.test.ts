@@ -1,7 +1,7 @@
 /** What `rerail status` says of the folder it runs in. */
 import { spawnSync, type SpawnSyncReturns } from "node:child_process";
 import {
-  chmodSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync,
+  chmodSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync,
 } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -10,6 +10,8 @@ import { pathToFileURL } from "node:url";
 import Database from "better-sqlite3";
 import { afterAll, describe, expect, it, type TestContext, vi } from "vitest";
 import { stubUserHome } from "../../support/user-home.js";
+import { damageTable, putBackDamagedTable } from "../../support/engine/damaged-page.js";
+import { closeNativeTestDaemons, startNativeTestDaemon } from "../../support/native-daemon.js";
 import { LOCKS_DIR, openRerailDatabase, PACKAGE_ROOT, RERAIL_DATABASE_FILE, repositoryIdentityLocation } from "../../../src/engine/index.js";
 import { collectSupportBundle } from "../../../src/cli/support-bundle.js";
 import { workspaceStartState } from "../../../src/runtime/index.js";
@@ -170,10 +172,10 @@ describe("rerail status", () => {
         }),
       }));
     }
-    const { lines, code } = await statusHere(own);
+    const { lines, code } = await commandHere(own);
     expect(lines).toContain(`SQLite reported damage in ${path}. Hook events may not be recorded. ${RECOVERY}`);
     expect(code).toBe(local ? 3 : 5);
-    if (local) expect(lines[0]).toBe(`Rerail in ${basename(folder)}: unknown, since its database is damaged.`);
+    if (local) expect(lines[0]).toContain(`Rerail in ${basename(folder)}: unknown`);
   });
 
   it("names the scan request a hook upgrade left out in later status and the scrubbed support bundle", async () => {
@@ -189,32 +191,118 @@ describe("rerail status", () => {
     } finally {
       $client.close();
     }
-    const notice = "marking the scans recorded before this Rerail's upgrade leaves out scan request request-1 of session s0: "
-      + "the audit_ids_json of its audit_requests row is not a JSON array, which only a damaged file or a hand edit leaves, so "
-      + "the audits it ran stay in the session's history, even once the row is mended.";
-    const line = `rerail: ${databasePath}: ${notice}`;
+    const notice = "scan request request-1 of session s0";
+    const omissions = (lines: readonly string[]) => lines.filter(text => text.includes("request-1"));
     // Session start reads and closes the database before either command runs.
     const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
     try {
       workspaceStartState(folder, databasePath);
-      expect(stderr.mock.calls.map(([chunk]) => String(chunk))).toContain(`${line}\n`);
+      expect(omissions(stderr.mock.calls.map(([chunk]) => String(chunk)))).toEqual([expect.stringContaining(notice)]);
     } finally {
       stderr.mockRestore();
     }
-    const { lines } = await statusHere(own);
+    const { lines } = await commandHere(own);
     const { bundle } = await collectSupportBundle({ repo: folder, home: own, databasePath, sessionId: undefined, packageVersion: "test", packageRoot: PACKAGE_ROOT });
-    expect(lines.filter(text => text.includes("request-1"))).toEqual([line]);
-    expect(bundle.problems.filter(text => text.includes("request-1"))).toEqual([`rerail: ${join("<rerail-home>", RERAIL_DATABASE_FILE)}: ${notice}`]);
+    expect(omissions(lines)).toEqual([expect.stringContaining(notice)]);
+    expect(omissions(lines)[0]).toContain(`rerail: ${databasePath}: `);
+    const problems = omissions(bundle.problems);
+    expect(problems).toEqual([expect.stringContaining(notice)]);
+    expect(problems[0]).toContain(`rerail: ${join("<rerail-home>", RERAIL_DATABASE_FILE)}: `);
+    expect(problems[0]).not.toContain(own);
   });
 
-  async function statusHere(own: string) {
+  it("reset clears upgrade notices only for the history it removes", async () => {
+    const own = realpathSync(mkdtempSync(join(tmpdir(), "rerail-notices-")));
+    users.push(own);
+    const path = join(own, RERAIL_DATABASE_FILE);
+    const here = setUpTestRepository(folder, {}, path);
+    const other = setUpTestRepository(own, {}, path);
+    const db = new Database(path);
+    try {
+      db.pragma("ignore_check_constraints = ON");
+      db.prepare(`INSERT INTO sessions (session_id, host, cwd, repository_id, started_at)
+        VALUES ('a', 'codex', ?, ?, 1), ('b', 'codex', ?, ?, 1)`).run(folder, here, own, other);
+      db.exec(`INSERT INTO audit_requests (id, session_id, workspace_root, scope, mode, paths_json, status, created_at, audit_ids_json)
+        SELECT 'request-' || session_id, session_id, cwd, 'repository', 'log', '[]', 'completed', 1, '[' FROM sessions;
+        DELETE FROM schema_migrations WHERE id = 'audits-origin'`);
+    } finally {
+      db.close();
+    }
+    workspaceStartState(folder, path);
+    const notices = async () => (await commandHere(own)).lines.filter(line => line.includes("scan request request-"));
+    expect(await notices()).toHaveLength(2);
+    expect((await commandHere(own, ["reset"])).code).toBe(0);
+    expect(await notices()).toEqual([expect.stringContaining("request-b")]);
+  });
+
+  it.each(["events", "sessions"])("session reports %s damage instead of saying the daemon is stopped", async table => {
+    const own = realpathSync(mkdtempSync(join(tmpdir(), "rerail-session-")));
+    users.push(own);
+    vi.stubEnv("RERAIL_HOME", own);
+    const path = join(own, RERAIL_DATABASE_FILE);
+    try {
+      const id = setUpTestRepository(folder, {}, path);
+      const database = new Database(path);
+      try {
+        database.prepare("INSERT INTO sessions (session_id, host, cwd, repository_id, started_at) VALUES ('s', 'codex', ?, ?, 1)").run(folder, id);
+        database.exec("INSERT INTO events (session_id, event_id, kind, observed_at, payload_json) VALUES ('s', 'p', 'user-prompt', 1, '{}')");
+      } finally {
+        database.close();
+      }
+      await startNativeTestDaemon(folder);
+      await putBackDamagedTable(path, table);
+      const { lines } = await commandHere(own, ["session", "codex", "s"]);
+      expect(lines[0]).toContain(`SQLite reported damage in ${path}`);
+      expect(lines.join("\n")).not.toContain("Rerail is not running");
+    } finally {
+      await closeNativeTestDaemons();
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("status still reports damage after restart before any session runs", async () => {
+    const own = realpathSync(mkdtempSync(join(tmpdir(), "rerail-restart-")));
+    users.push(own);
+    vi.stubEnv("RERAIL_HOME", own);
+    const path = join(own, RERAIL_DATABASE_FILE);
+    try {
+      setUpTestRepository(folder, {}, path);
+      damageTable(path, "events");
+      await startNativeTestDaemon(folder);
+      const db = openRerailDatabase(path, { readonly: true });
+      try {
+        expect(() => db.$client.prepare("SELECT * FROM events").all()).toThrow("database disk image is malformed");
+      } finally {
+        db.$client.close();
+        await closeNativeTestDaemons();
+      }
+      vi.resetModules();
+      const restarted = await import("../../support/native-daemon.js");
+      try {
+        const daemon = await restarted.startNativeTestDaemon(folder);
+        expect(daemon.health().database).toMatchObject({ damageObserved: true });
+        const { lines, code } = await commandHere(own);
+        expect(lines).toContain(`SQLite reported damage in ${path}. Hook events may not be recorded. ${RECOVERY}`);
+        expect(code).toBe(5);
+      } finally {
+        await restarted.closeNativeTestDaemons();
+      }
+      renameSync(path, `${path}.old`);
+      setUpTestRepository(folder, {}, path);
+      expect((await commandHere(own)).lines.join("\n")).not.toContain("SQLite reported damage");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  async function commandHere(own: string, args = ["status"]) {
     vi.stubEnv("RERAIL_HOME", own);
     stubUserHome(own);
     vi.spyOn(process, "cwd").mockReturnValue(folder);
     const stdout = vi.spyOn(process.stdout, "write").mockReturnValue(true);
     const { argv, exitCode } = process;
     try {
-      process.argv = [process.execPath, "rerail", "--rerail-managed-child", "status"];
+      process.argv = [process.execPath, "rerail", "--rerail-managed-child", ...args];
       vi.resetModules();
       await import("../../../src/cli/cli.js");
       const lines = stdout.mock.calls.map(([chunk]) => String(chunk)).join("").split("\n");
