@@ -2502,60 +2502,23 @@ pub fn compile_cone(v: &Version, strata: &Strata, disc: &DiscoveredCone) -> Resu
     let mut forbidden_is_or_within: FxHashSet<usize> = FxHashSet::default();
     for &r in &disc.relations {
         for rule in rules_by_head.get(&r).into_iter().flatten() {
-            // Track which variable slots are bound by some positive non-span-cmp literal in `rule` so we only
-            // virtualize `node_span_cmp` relations whose callers all bind both arguments elsewhere.
-            let body_lits: Vec<Lit<'_>> = rule.body().map(|l| l.view()).collect();
-            for (li, lv) in body_lits.iter().enumerate() {
+            for lv in rule.body().map(|l| l.view()) {
                 match lv {
                     Lit::Atom(a) if a.neg() => {
                         if let Some(&rid) = rel_id_of.get(v.rel_name(a.rel())) {
                             forbidden_node_start.insert(rid);
-                            if a.args().any(|t| matches!(t, TermRef::Wild)) {
+                            if a.args().count() != 2 || !a.args().all(|t| matches!(t, TermRef::Var(_))) {
                                 forbidden_span_cmp.insert(rid);
                                 forbidden_is_or_within.insert(rid);
                             }
                         }
                     }
                     Lit::Atom(a) => {
-                        if let Some(&rid) = rel_id_of.get(v.rel_name(a.rel())) {
-                            let av: Vec<TermRef<'_>> = a.args().collect();
-                            if av.len() != 2 || av.iter().any(|t| !matches!(t, TermRef::Var(_))) {
-                                forbidden_span_cmp.insert(rid);
-                                forbidden_is_or_within.insert(rid);
-                            } else {
-                                // Check that every var in `av` appears in at least one other positive literal/cmp in `rule`.
-                                let mut other_vars: FxHashSet<Slot> = FxHashSet::default();
-                                for (oj, olv) in body_lits.iter().enumerate() {
-                                    if oj == li {
-                                        continue;
-                                    }
-                                    match olv {
-                                        Lit::Atom(oa) if !oa.neg() => {
-                                            for t in oa.args() { collect_term_vars(t, &mut other_vars); }
-                                        }
-                                        Lit::Nearest { n, a, .. } => {
-                                            other_vars.insert(*n);
-                                            other_vars.insert(*a);
-                                        }
-                                        Lit::Cmp { l, op: CmpOp::Eq, r } => {
-                                            collect_term_vars(*l, &mut other_vars);
-                                            collect_term_vars(*r, &mut other_vars);
-                                        }
-                                        Lit::Agg { var, .. } => {
-                                            other_vars.insert(*var);
-                                        }
-                                        _ => {}
-                                    }
-                                }
-                                let mut needed = FxHashSet::default();
-                                for t in &av { collect_term_vars(*t, &mut needed); }
-                                if !needed.iter().all(|s| other_vars.contains(s)) {
-                                    forbidden_span_cmp.insert(rid);
-                                }
-                                if !needed.iter().any(|s| other_vars.contains(s)) {
-                                    forbidden_is_or_within.insert(rid);
-                                }
-                            }
+                        if let Some(&rid) = rel_id_of.get(v.rel_name(a.rel()))
+                            && (a.args().count() != 2 || !a.args().all(|t| matches!(t, TermRef::Var(_))))
+                        {
+                            forbidden_span_cmp.insert(rid);
+                            forbidden_is_or_within.insert(rid);
                         }
                     }
                     Lit::Agg { atom, .. } => {
@@ -2712,6 +2675,74 @@ pub fn compile_cone(v: &Version, strata: &Strata, disc: &DiscoveredCone) -> Resu
                     },
                 );
                 vs_changed = true;
+            }
+        }
+    }
+
+    // Prune any virtual `node_span_cmp` / `is_or_within` relation whose positive caller does not bind its required
+    // arguments via non-virtual binders (ignoring `@doc(x)` and other virtual `node_span_cmp` / `is_or_within` atoms).
+    let mut prune_changed = true;
+    while prune_changed {
+        prune_changed = false;
+        for &r in &disc.relations {
+            for rule in rules_by_head.get(&r).into_iter().flatten() {
+                let body_lits: Vec<Lit<'_>> = rule.body().map(|l| l.view()).collect();
+                for (li, lv) in body_lits.iter().enumerate() {
+                    let Lit::Atom(a) = lv else { continue };
+                    if a.neg() {
+                        continue;
+                    }
+                    let Some(&rid) = rel_id_of.get(v.rel_name(a.rel())) else { continue };
+                    let is_sc = virtual_rels.node_span_cmp.contains_key(&rid);
+                    let is_iw = virtual_rels.is_or_within.contains_key(&rid);
+                    if !is_sc && !is_iw {
+                        continue;
+                    }
+                    let mut other_vars: FxHashSet<Slot> = FxHashSet::default();
+                    for (oj, olv) in body_lits.iter().enumerate() {
+                        if oj == li {
+                            continue;
+                        }
+                        match olv {
+                            Lit::Atom(oa) if !oa.neg() => {
+                                let orid = rel_id_of.get(v.rel_name(oa.rel())).copied();
+                                if orid.is_some_and(|id| {
+                                    virtual_rels.node_span_cmp.contains_key(&id)
+                                        || virtual_rels.is_or_within.contains_key(&id)
+                                }) {
+                                    continue;
+                                }
+                                for t in oa.args() {
+                                    collect_term_vars(t, &mut other_vars);
+                                }
+                            }
+                            Lit::Nearest { n, a, .. } => {
+                                other_vars.insert(*n);
+                                other_vars.insert(*a);
+                            }
+                            Lit::Cmp { l, op: CmpOp::Eq, r } => {
+                                collect_eval_vars(v, *l, &mut other_vars);
+                                collect_eval_vars(v, *r, &mut other_vars);
+                            }
+                            Lit::Agg { var, .. } => {
+                                other_vars.insert(*var);
+                            }
+                            _ => {}
+                        }
+                    }
+                    let mut needed = FxHashSet::default();
+                    for t in a.args() {
+                        collect_term_vars(t, &mut needed);
+                    }
+                    if is_sc && !needed.iter().all(|s| other_vars.contains(s)) {
+                        virtual_rels.node_span_cmp.remove(&rid);
+                        prune_changed = true;
+                    }
+                    if is_iw && !needed.iter().any(|s| other_vars.contains(s)) {
+                        virtual_rels.is_or_within.remove(&rid);
+                        prune_changed = true;
+                    }
+                }
             }
         }
     }
@@ -4185,6 +4216,9 @@ fn try_compile_keyed_walk(
         let mut neg_guards = Vec::new();
         for oa in other_atoms {
             let arid = rel_id_of[v.rel_name(oa.rel())];
+            if virtual_rels.contains(arid) {
+                return Ok(None);
+            }
             let Some(ovars) = oa.args().map(|t| t.var()).collect::<Option<Vec<_>>>() else { return Ok(None) };
             if !oa.neg() && ovars.len() == 2 && ((ovars[0] == cur_var && ovars[1] == next_var) || (ovars[1] == cur_var && ovars[0] == next_var)) {
                 if step_info.is_some() {

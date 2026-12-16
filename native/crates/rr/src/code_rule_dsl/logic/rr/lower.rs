@@ -6084,7 +6084,7 @@ impl Lowerer {
             // A redundant 1-variable cover group whose positive atoms are only unconstrained `node` / `nearest`
             // predicates or 2-node helpers defined purely over them (e.g. `src_before(t, c)`, `rcx_before(m, n)`,
             // `hook_before(x, n)`, `same_scope(m, u)`): without narrowing, materializing a standalone `no_inline`
-            // `rr_h_cover_*` relation joins O(N^2) node pairs per file (58M+ rows/chunk), while leaving it out of
+            // `rr_h_cover_*` relation joins O(N^2) node pairs per file, while leaving it out of
             // a demand context is sound (the rule itself still enforces it).
             let unbounded_node_cover = || -> bool {
                 if bound.len() > 1 {

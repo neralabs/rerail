@@ -1,1 +1,1 @@
-Multi-pack scans and rules that compare node order or scopes no longer time out, blow up memory, or fail join-model training on large TypeScript, React, and Rust repositories.
+Multi-pack scans and rules comparing node order or scopes run faster and use less memory, and join-model training no longer fails on duplicate split points.

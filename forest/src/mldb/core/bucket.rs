@@ -411,18 +411,18 @@ impl BucketDescriptions {
             let mut f32_values: Vec<f32> = numeric_values.iter().map(|&v| v as f32).filter(|v| !v.is_nan()).collect();
             f32_values.sort_by(|a, b| a.total_cmp(b));
             f32_values.dedup_by(|a, b| crate::buckets::bit_equal(*a, *b));
+            let mut split_points: Vec<f32> = Vec::new();
             if !f32_values.is_empty() {
                 let freqs = BucketFreqs::new(f32_values.iter().map(|&v| (v, 1.0)).collect());
-                let mut split_points: Vec<f32> = Vec::new();
                 if num_buckets != -1 && f32_values.len() > num_buckets as usize {
                     bucket_dist_reduced(&mut split_points, &freqs, num_buckets as usize)?;
                 } else {
                     bucket_dist_full(&mut split_points, &freqs);
                 }
-                self.numeric.active = true;
-                self.numeric.splits = split_points.into_iter().map(|v| v as f64).collect();
-                n += self.numeric.splits.len() + 1;
             }
+            self.numeric.active = true;
+            self.numeric.splits = split_points.into_iter().map(|v| v as f64).collect();
+            n += self.numeric.splits.len() + 1;
         }
 
         // Get string values
@@ -586,5 +586,12 @@ mod tests {
                 d.numeric.splits
             );
         }
+        // An all-NaN numeric column still activates a single numeric bucket so `get_bucket` succeeds.
+        let mut nan_only = BucketDescriptions::default();
+        nan_only.initialize(vec![CellValue::Float(f64::NAN)], 16).expect("all-NaN column must succeed");
+        assert!(nan_only.numeric.active);
+        assert!(nan_only.numeric.splits.is_empty());
+        assert_eq!(nan_only.num_buckets(), 1);
+        assert_eq!(nan_only.get_bucket(&CellValue::Float(f64::NAN)).expect("get_bucket on NaN"), 0);
     }
 }

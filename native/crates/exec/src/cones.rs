@@ -670,11 +670,46 @@ mod tests {
 
     #[test]
     fn fuse_specs_demotes_demand_multi_seed_and_projecting_expanding_join_to_local() {
-        // 1) Demand head (`rr_demand_agg_x`) feeding an expanding join must stay `Local` so keys deduplicate.
+        // 1) Demand head (`rr_demand_agg_x`) is non-projecting and feeds a pure semi-join filter so only the demand
+        //    prefix check demotes it to `Local`.
         let d0 = ComponentSpec {
             name: "d0".into(),
             lines: vec![
                 Line::Rel { name: "rr_demand_agg_x".into(), types: "i".into(), start: Start::Empty },
+                Line::Seed {
+                    head: 0,
+                    join: jspec(vec![
+                        JoinItem::Atom { neg: false, src: Source::Native("base".into()), args: vec![Arg::Tok(Tok::Slot(0))] },
+                        JoinItem::Head(vec![HeadTok::Tok(Tok::Slot(0))]),
+                    ]),
+                    est: Est(Vector::new()),
+                },
+            ],
+        };
+        let d1 = ComponentSpec {
+            name: "d1".into(),
+            lines: vec![
+                Line::Rel { name: "out".into(), types: "i".into(), start: Start::Empty },
+                Line::Seed {
+                    head: 0,
+                    join: jspec(vec![
+                        JoinItem::Atom { neg: false, src: Source::Native("rr_demand_agg_x".into()), args: vec![Arg::Tok(Tok::Slot(0))] },
+                        JoinItem::Atom { neg: false, src: Source::Native("ok".into()), args: vec![Arg::Tok(Tok::Slot(0))] },
+                        JoinItem::Head(vec![HeadTok::Tok(Tok::Slot(0))]),
+                    ]),
+                    est: Est(Vector::new()),
+                },
+            ],
+        };
+        let exits: BTreeSet<String> = ["out".to_owned()].into_iter().collect();
+        let fused = fuse_specs("demand_cone", &[&d0, &d1], &exits).expect("fuse");
+        assert_eq!(fused.roles, vec![HeadRole::Local, HeadRole::Exit]);
+
+        // 1b) A non-demand projecting head feeding a pure semi-join filter (`ok(x)` binds no new slot) stays `Streamed`.
+        let s0 = ComponentSpec {
+            name: "s0".into(),
+            lines: vec![
+                Line::Rel { name: "proj_ok".into(), types: "i".into(), start: Start::Empty },
                 Line::Seed {
                     head: 0,
                     join: jspec(vec![
@@ -685,24 +720,23 @@ mod tests {
                 },
             ],
         };
-        let d1 = ComponentSpec {
-            name: "d1".into(),
+        let s1 = ComponentSpec {
+            name: "s1".into(),
             lines: vec![
-                Line::Rel { name: "out".into(), types: "ii".into(), start: Start::Empty },
+                Line::Rel { name: "out".into(), types: "i".into(), start: Start::Empty },
                 Line::Seed {
                     head: 0,
                     join: jspec(vec![
-                        JoinItem::Atom { neg: false, src: Source::Native("rr_demand_agg_x".into()), args: vec![Arg::Tok(Tok::Slot(0))] },
-                        JoinItem::Atom { neg: false, src: Source::Native("edge".into()), args: vec![Arg::Tok(Tok::Slot(0)), Arg::Tok(Tok::Slot(1))] },
-                        JoinItem::Head(vec![HeadTok::Tok(Tok::Slot(0)), HeadTok::Tok(Tok::Slot(1))]),
+                        JoinItem::Atom { neg: false, src: Source::Native("proj_ok".into()), args: vec![Arg::Tok(Tok::Slot(0))] },
+                        JoinItem::Atom { neg: false, src: Source::Native("ok".into()), args: vec![Arg::Tok(Tok::Slot(0))] },
+                        JoinItem::Head(vec![HeadTok::Tok(Tok::Slot(0))]),
                     ]),
                     est: Est(Vector::new()),
                 },
             ],
         };
-        let exits: BTreeSet<String> = ["out".to_owned()].into_iter().collect();
-        let fused = fuse_specs("demand_cone", &[&d0, &d1], &exits).expect("fuse");
-        assert_eq!(fused.roles, vec![HeadRole::Local, HeadRole::Exit]);
+        let fused_semi = fuse_specs("semi_cone", &[&s0, &s1], &exits).expect("fuse");
+        assert_eq!(fused_semi.roles, vec![HeadRole::Streamed, HeadRole::Exit]);
 
         // 2) Non-demand projecting head feeding an expanding join (`edge(x, y)` introduces new slot 1) must stay `Local`.
         let p0 = ComponentSpec {
