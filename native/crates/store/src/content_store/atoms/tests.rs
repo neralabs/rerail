@@ -1102,13 +1102,13 @@ fn enter_run_releases_the_atoms_lease_when_dropped_early() {
     let path = path("enter-run-guard");
     let store = ContentStore::open(&path).unwrap();
     let atoms = store.atoms_handle();
-    let result: Result<(), &'static str> = (|| {
+    fn failing_run(atoms: &std::sync::Arc<super::Atoms>) -> Result<(), &'static str> {
         let (complete, _guard) = atoms.enter_run().unwrap();
         assert!(complete);
         assert!(atoms.leased_now());
         Err("simulated early failure")
-    })();
-    assert!(result.is_err());
+    }
+    assert!(failing_run(&atoms).is_err());
     assert!(!atoms.leased_now(), "dropping RunLease must release the lease when pending == 0");
     let lock = std::fs::OpenOptions::new()
         .read(true)
