@@ -388,6 +388,23 @@ describe.runIf(nativeTreeWatch() !== undefined)("the daemon's catalogs, kept whi
     expect(switched).toEqual(view(freshSession(at.checkout)));
   });
 
+  it("pick up the first rule in a referenced folder without an edit to either configuration file", async () => {
+    const checkout = folder("rerail-watched-config-");
+    const rules = join(checkout, "web", ".rerail", "rules");
+    mkdirSync(join(checkout, ".rerail"));
+    mkdirSync(rules, { recursive: true });
+    writeFileSync(join(checkout, ".rerail", "rerail.json"), JSON.stringify({ core: ">=0.3.2-0", configs: ["web"] }));
+    writeFileSync(join(checkout, "web", ".rerail", "rerail.json"), JSON.stringify({ packs: [] }));
+    watching();
+    const installed = readRuleCatalog([]);
+    const catalog = (): RuleCatalog => sessionRuleCatalog(installed, checkout, [], "0.3.2");
+    const empty = catalog();
+    expect(empty.documents.has("web-rule")).toBe(false);
+    expect(catalog()).toBe(empty);
+    writeRule(rules, "web-rule", "WEB");
+    await afterTheWatchHasIt(() => expect(catalog().documents.has("web-rule")).toBe(true));
+  });
+
   it("check .rerail/rerail.json's range again for another core version, with nothing changed on disk", async () => {
     const { checkout } = scene();
     const manifest = join(checkout, ".rerail", "rerail.json");
