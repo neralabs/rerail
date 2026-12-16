@@ -1,9 +1,11 @@
-import { mkdtemp, readFile, realpath } from "node:fs/promises";
+import { appendFileSync, truncateSync } from "node:fs";
+import { mkdtemp, readFile, realpath, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, expectTypeOf, it, vi } from "vitest";
+import { describe, expect, expectTypeOf, it, onTestFinished, vi } from "vitest";
+import { readSessionLedger } from "../../../src/runtime/runtime.js";
 import * as records from "../../../src/runtime/session-records.js";
-import { watchPublication } from "../../support/platform/durable-writes.js";
+import { refuseFileOperation, watchFileCalls, watchPublication } from "../../support/platform/durable-writes.js";
 import { removeFolder } from "../../support/platform/remove-folder.js";
 
 vi.mock("node:fs/promises", async original => {
@@ -12,21 +14,85 @@ vi.mock("node:fs/promises", async original => {
   return { ...fs, default: fs };
 });
 
-it("syncs the held steers before each rename", async ({ onTestFinished }) => {
-  const root = await realpath(await mkdtemp(join(tmpdir(), "rerail-held-steers-")));
+async function scratch(): Promise<string> {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "rerail-record-")));
   onTestFinished(() => removeFolder(root));
-  const record = join(root, "held-steers.json");
-  const steer = { sessionId: "s1", requested: "steer", ruleIds: ["logger"], mechanism: "additionalContext", content: "Use the logger." };
-  const first = watchPublication(root, record);
-  await records.writeRecord(records.HELD_STEERS, record, [steer]);
-  const second = watchPublication(root, record);
-  const both = [steer, { ...steer, content: "Keep the test." }];
-  await records.writeRecord(records.HELD_STEERS, record, both);
+  return root;
+}
 
-  expect(first.publication()?.recovered?.toString()).toBe(JSON.stringify([steer]));
-  expect(second.publication()?.old?.toString()).toBe(JSON.stringify([steer]));
-  expect(second.publication()?.recovered?.toString()).toBe(JSON.stringify(both));
-  expect(await readFile(record, "utf8")).toBe(JSON.stringify(both));
+const event = (eventId: string) => ({ type: "event", eventId });
+const full = Object.assign(new Error("disk full"), { code: "ENOSPC" });
+
+async function ledger(ending = "\n") {
+  const root = await scratch();
+  const path = join(root, records.SESSION_LEDGER.file);
+  const first = JSON.stringify(event("A")) + ending;
+  await writeFile(path, first);
+  const read = () => readSessionLedger(path, { sampleText: false });
+  const { appendState } = await read();
+  const append = (id: string) => records.appendRecordLine(records.SESSION_LEDGER, path, event(id), appendState);
+  return { root, path, first, append, read };
+}
+
+it("keeps a whole entry missing its newline and the next entry after a partial write", async () => {
+  const { root, path, first, append, read } = await ledger("");
+  // Cut the real write after its first few bytes, before the caller learns it failed.
+  let cut = false;
+  watchFileCalls(root, call => {
+    if (cut || call.kind !== "write" || call.path !== path) return;
+    cut = true;
+    return () => {
+      truncateSync(path, Buffer.byteLength(first) + 6);
+      throw full;
+    };
+  });
+  await expect(append("B")).rejects.toBe(full);
+  await append("C");
+  expect(await read()).toMatchObject({ entries: [event("A"), event("C")], lines: 2 });
+});
+
+it("starts a fresh line after a cut scrub reserve in a live ledger", async () => {
+  const { path, append, read } = await ledger();
+  appendFileSync(path, '{"rerail-scrub-reserve":"  ');
+  await append("C");
+  expect((await read()).entries).toEqual([event("A"), event("C")]);
+});
+
+it("keeps a longer scrub rewrite after an append wrote nothing", async () => {
+  const { root, path, append, read } = await ledger();
+  refuseFileOperation(root, "write", full);
+  await expect(append("B")).rejects.toBe(full);
+  const longer = `${JSON.stringify(event("A"))}        \n`;
+  await writeFile(path, longer);
+  await append("C");
+  expect((await read()).entries).toEqual([event("A"), event("C")]);
+});
+
+it.each([
+  { store: records.HELD_STEERS, value: [{ sessionId: "s1", requested: "steer", ruleIds: ["logger"], mechanism: "additionalContext", content: "Use the logger." }] },
+  { store: records.CODEX_PATCH_CALLS, value: ["call"] },
+  { store: records.CURSOR_TOOL_CALLS, value: [{ key: "k", toolUseId: "id" }] },
+  { store: records.CURSOR_CLOUD_START, value: { sent: true } },
+  { store: records.CURSOR_TRANSCRIPT_MARK, value: { path: "log", offset: 1, latestAssistantText: "ok", nativeTextMode: false } },
+])("syncs the new $store.noun before replacing the old one", async ({ store, value }) => {
+  const root = await scratch();
+  const path = join(root, `session${store.file}`);
+  await writeFile(path, "[]");
+  const crash = watchPublication(root, path);
+  await records.writeRecord(store, path, value);
+  expect(crash.publication()?.old?.toString()).toBe("[]");
+  expect(crash.publication()?.recovered?.toString()).toBe(JSON.stringify(value));
+  expect(crash.barriers()).toBe(1);
+});
+
+it.each([records.RECORDS_GITIGNORE, records.CLAUDE_BACKGROUND_MARK])("publishes the $noun and syncs only the file with contents", async store => {
+  const root = await scratch();
+  const path = join(root, store.file);
+  const crash = watchPublication(root, path);
+  await records.writeFixedRecord(store, path);
+  expect(await readFile(path, "utf8")).toBe(store.text);
+  if (store === records.RECORDS_GITIGNORE) expect(crash.publication()?.recovered?.toString()).toBe(store.text);
+  expect(crash.barriers()).toBe(store === records.CLAUDE_BACKGROUND_MARK ? 0 : 1);
 });
 
 /** Checked by tsc, not run by Vitest. A copy of a listed store cannot stand in for the store itself. */

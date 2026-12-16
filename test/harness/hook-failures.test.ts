@@ -125,6 +125,13 @@ describe("what rerail status says of hook failures", () => {
 });
 
 describe("the hook failure log", () => {
+  it("keeps the failures on either side of a cut log entry", async () => {
+    const root = await home();
+    writeFileSync(join(root, HOOK_FAILURES_FILE), `${JSON.stringify(failure(1_000))}\n{"at":`);
+    recordHookFailure({ host: "claude-code", event: "Stop", reason: "new" }, { home: root, now: 3_000 });
+    expect(readHookFailures(root, 0).failures.map(item => item.at)).toEqual([1_000, 3_000]);
+  });
+
   it("keeps each failure with the agent's own name and version, and reads back only those since the given time", async () => {
     const rerailHome = await home();
     recordHookFailure({ host: "claude-code", event: "Stop", reason: "old" }, { home: rerailHome, now: 1_000, env: {} });

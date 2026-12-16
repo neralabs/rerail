@@ -1,21 +1,10 @@
-import { mkdir, mkdtemp, readFile, realpath, stat } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { writeLedgerFile } from "../../../src/engine/storage/ledger-paths.js";
-import { watchPublication } from "../../support/platform/durable-writes.js";
 import { NO_POSIX_MODES, POSIX_MODES } from "../../support/platform/file-mode.js";
 import { removeFolder } from "../../support/platform/remove-folder.js";
-
-vi.mock("node:fs", async original => {
-  const { observingFs } = await import("../../support/platform/durable-writes.js");
-  return observingFs(await original<typeof import("node:fs")>());
-});
-vi.mock("node:fs/promises", async original => {
-  const { observingPromises } = await import("../../support/platform/durable-writes.js");
-  const fs = observingPromises(await original<typeof import("node:fs/promises")>());
-  return { ...fs, default: fs };
-});
 
 const roots: string[] = [];
 afterEach(async () => {
@@ -29,19 +18,6 @@ async function scratch(): Promise<string> {
 }
 
 describe("writeLedgerFile", () => {
-  it("publishes an empty background marker without making the hook wait for a sync", async () => {
-    const root = await scratch();
-    const folder = join(root, "sessions", "claude-code-pending");
-    const record = join(folder, "held-steers.json.background");
-    const crash = watchPublication(folder, record);
-
-    await writeLedgerFile(record, folder, "");
-
-    expect(crash.publication()?.hadTarget).toBe(false);
-    expect(await readFile(record, "utf8")).toBe("");
-    expect(crash.barriers()).toBe(0);
-  });
-
   it("keeps a session record 0600 under a umask that clears the owner's read bit, so Rerail can still read it", async ({ skip }) => {
     skip(!POSIX_MODES, NO_POSIX_MODES);
     const root = await scratch();

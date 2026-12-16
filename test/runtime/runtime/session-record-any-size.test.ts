@@ -5,12 +5,11 @@
  */
 import { constants as bufferConstants } from "node:buffer";
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, open, readFile, stat, writeFile, type FileHandle } from "node:fs/promises";
+import { mkdir, mkdtemp, open, readFile, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { readSessionLedger, RerailRuntime } from "../../../src/runtime/runtime.js";
-import { appendRecordLine, SESSION_LEDGER } from "../../../src/runtime/session-records.js";
 import { SqliteSessionReader } from "../../../src/runtime/session-store.js";
 import { withExperiments } from "../../support/environment/experiments.js";
 import { removeFolder } from "../../support/platform/remove-folder.js";
@@ -151,29 +150,6 @@ describe("a session record of any size", () => {
     expect(await openedRules(at)).toContain("kept");
     expect((await readFile(at.record)).subarray(0, whole.length).equals(whole)).toBe(true);
     expect((await linesAfter(at.record, whole.length))[0]).toEqual(TRACKING);
-  });
-
-  it("keeps the entries before and after a partial write in the same session", async () => {
-    const { record } = await world();
-    const { appendState } = await readSessionLedger(record, { sampleText: false });
-    const append = (eventId: string) => appendRecordLine(SESSION_LEDGER, record, { type: "event", eventId }, appendState);
-    await append("A");
-
-    await using file = await open(record, "r");
-    const prototype: FileHandle = Object.getPrototypeOf(file);
-    const full = Object.assign(new Error("disk full"), { code: "ENOSPC" });
-    using partial = vi.spyOn(prototype, "appendFile").mockImplementationOnce(async function (this: FileHandle, data) {
-      const text = String(data);
-      await this.writeFile(text.slice(0, text.length / 2));
-      throw full;
-    });
-    await expect(append("B")).rejects.toBe(full);
-    await append("C");
-
-    const { entries, lines } = await readSessionLedger(record, { sampleText: false });
-    expect(entries).toEqual([{ type: "event", eventId: "A" }, { type: "event", eventId: "C" }]);
-    expect(lines).toBe(2);
-    expect(await readFile(record, "utf8")).toBe('{"type":"event","eventId":"A"}\n{"type":"event","eventId":"C"}\n');
   });
 
   it("gives a whole last line with no newline its newline before the next line", async () => {
