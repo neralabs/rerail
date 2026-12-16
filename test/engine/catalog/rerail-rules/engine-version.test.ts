@@ -1,7 +1,7 @@
 /**
  * The optional `.engine "<semver>"` header on `.rerail` files:
  * - optional (omission yields `engine: null`, `engineWarning: null`);
- * - `.engine "0.3.0"` (current) succeeds with no warning;
+ * - `.engine` of the current engine (the core package's version, which a release sets it to) succeeds with no warning;
  * - older `.engine` warns via `engineWarning` without refusing;
  * - newer `.engine` is refused by both `describeRr` and `runRr`;
  * - malformed or duplicate `.engine` in one file is refused;
@@ -10,10 +10,15 @@
 import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import semver from "semver";
 import { afterEach, describe, expect, it } from "vitest";
 import { describeRerailRules } from "../../../../src/engine/catalog/rerail-rules/rerail-rule.js";
 import { runRerailPolicies } from "../../../../src/engine/rr/rr-runner.js";
+import { REPOSITORY_CORE_VERSION } from "../../../support/directory-pack-store.js";
 import { removeFolderSync } from "../../../support/platform/remove-folder.js";
+
+/** The engine's current version: the core package's `<major>.<minor>.<patch>`, as a release writes it (`setRustEngineVersion`). */
+const CURRENT = `${semver.major(REPOSITORY_CORE_VERSION)}.${semver.minor(REPOSITORY_CORE_VERSION)}.${semver.patch(REPOSITORY_CORE_VERSION)}`;
 
 const temporary: string[] = [];
 afterEach(() => {
@@ -62,15 +67,15 @@ describe(".engine header on .rerail files", { timeout: 120_000 }, () => {
     const withNewerLib = join(rulesDir, "with-newer-lib.rerail");
 
     writeFileSync(omitted, ruleText(""));
-    writeFileSync(current, ruleText(`.engine "0.3.0"`));
+    writeFileSync(current, ruleText(`.engine "${CURRENT}"`));
     writeFileSync(older, ruleText(`.engine "0.2.4"`));
     writeFileSync(newer, ruleText(`.engine "0.4.0"`));
-    writeFileSync(malformed, ruleText(`.engine "v0.3.0"`));
-    writeFileSync(duplicate, ruleText(`.engine "0.3.0"\n.engine "0.3.0"`));
-    writeFileSync(libCurrent, `.engine "0.3.0"\n.decl helper(n: node)\nhelper(n) :- kind(n, "call").\n`);
+    writeFileSync(malformed, ruleText(`.engine "v${CURRENT}"`));
+    writeFileSync(duplicate, ruleText(`.engine "${CURRENT}"\n.engine "${CURRENT}"`));
+    writeFileSync(libCurrent, `.engine "${CURRENT}"\n.decl helper(n: node)\nhelper(n) :- kind(n, "call").\n`);
     writeFileSync(libNewer, `.engine "0.9.0"\n.decl helper(n: node)\nhelper(n) :- kind(n, "call").\n`);
     writeFileSync(withCurrentLib, `${ruleText(`.engine "0.2.4"\n#include "lib/ok.rerail"`)}`);
-    writeFileSync(withNewerLib, `${ruleText(`.engine "0.3.0"\n#include "lib/future.rerail"`)}`);
+    writeFileSync(withNewerLib, `${ruleText(`.engine "${CURRENT}"\n#include "lib/future.rerail"`)}`);
 
     const described = describeRerailRules([
       omitted,
@@ -86,7 +91,7 @@ describe(".engine header on .rerail files", { timeout: 120_000 }, () => {
     const [dOmitted, dCurrent, dOlder, dNewer, dMalformed, dDuplicate, dWithCurrentLib, dWithNewerLib] = described;
 
     expect(dOmitted).toMatchObject({ ok: true, engine: null, engineWarning: null });
-    expect(dCurrent).toMatchObject({ ok: true, engine: "0.3.0", engineWarning: null });
+    expect(dCurrent).toMatchObject({ ok: true, engine: CURRENT, engineWarning: null });
     expect(dOlder).toMatchObject({ ok: true, engine: "0.2.4" });
     expect(dOlder!.ok && dOlder!.engineWarning).toContain("0.2.4");
 
@@ -99,8 +104,8 @@ describe(".engine header on .rerail files", { timeout: 120_000 }, () => {
     expect(dDuplicate?.ok).toBe(false);
     expect(!dDuplicate!.ok && dDuplicate!.error).toContain("at most one `.engine`");
 
-    // Policy (0.2.4) + included lib (0.3.0): highest version is 0.3.0, allowed with no warning.
-    expect(dWithCurrentLib).toMatchObject({ ok: true, engine: "0.3.0", engineWarning: null });
+    // Policy (0.2.4) + included lib (current): the highest version is the current one, allowed with no warning.
+    expect(dWithCurrentLib).toMatchObject({ ok: true, engine: CURRENT, engineWarning: null });
     // Included lib requiring 0.9.0 is refused.
     expect(dWithNewerLib?.ok).toBe(false);
     expect(!dWithNewerLib!.ok && dWithNewerLib!.error).toContain("requires Rerail engine 0.9.0");
