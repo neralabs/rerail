@@ -4,9 +4,10 @@
  * Assumptions and limits:
  * - Supports only the subset of DOM APIs that `ui/dom.js`, `ui/render/`, `ui/frame/`, and `ui/views/` call
  *   (`createElement`, `createElementNS`, `createTextNode`, `append`, `replaceChildren`, `before`, `remove`,
- *   attributes, `dataset`, `classList`, `hidden`, `value`, `placeholder`, and `oninput`).
+ *   attributes, `dataset`, `classList`, `hidden`, `value`, `placeholder`, `checked`, `oninput`, `contains`,
+ *   `querySelectorAll` by tag name, and a `document.addEventListener` that ignores what it is given).
  * - `textContent` and `findAll` / `findButtons` skip nodes with `hidden === true` so assertions reflect visible output.
- * - Does not implement CSS selectors (`querySelector`), event bubbling, layout, or focus management; tests needing
+ * - Does not implement other CSS selectors, event bubbling, layout, or focus management; tests needing
  *   real browser DOM behaviour belong in `e2e/`.
  */
 import { vi } from "vitest";
@@ -17,6 +18,7 @@ export class StubDomNode {
   hidden = false;
   value = "";
   placeholder = "";
+  checked = false;
   oninput: (() => void) | null = null;
   dataset: Record<string, string> = {};
   children: StubDomNode[] = [];
@@ -45,6 +47,11 @@ export class StubDomNode {
     if (this.parentNode === null) return null;
     const index = this.parentNode.children.indexOf(this);
     return index === -1 ? null : (this.parentNode.children[index + 1] ?? null);
+  }
+
+  contains(node: StubDomNode | null | undefined): boolean {
+    for (let at = node ?? null; at !== null; at = at.parentNode) if (at === this) return true;
+    return false;
   }
 
   remove(): void {
@@ -112,6 +119,11 @@ export class StubDomNode {
     return out;
   }
 
+  /** Every element under this one with tag `tag`, hidden or not: all the page's filter menus ask for. */
+  querySelectorAll(tag: string): StubDomNode[] {
+    return this.children.flatMap(child => [...(child.tag === tag ? [child] : []), ...child.querySelectorAll(tag)]);
+  }
+
   findButtons(act?: string): StubDomNode[] {
     return this.findAll(node => node.tag === "button" && (act === undefined || node.getAttribute("data-act") === act));
   }
@@ -126,6 +138,8 @@ export function installDom(): StubDomNode {
     createElement: (tag: string) => new StubDomNode(tag),
     createElementNS: (_ns: string, tag: string) => new StubDomNode(tag),
     createTextNode: (text: string) => new StubDomNode("#text", text),
+    // The page's filter menus close on a click or Esc anywhere, so the page listens on the document.
+    addEventListener: () => {},
   });
   return new StubDomNode("div");
 }

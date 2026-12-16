@@ -33,7 +33,7 @@ test.describe("History by session", () => {
     await expect(page.locator('#content .shead .state[data-state="live"]')).toBeVisible();
     // The lead counts the sessions the daemon reports.
     await expect(page.locator("#content .hhead p")).toContainText(`${manifest.sessionIds.length} sessions, most recently active first.`);
-    // A row with violations logged says on its meta line how many steers reached its agent (events, so they can
+    // A row with violations says on its meta line how many steers reached its agent (events, so they can
     // outnumber its violations), and nothing where none did; the row shows no event count or session id.
     const withViolations = page.locator("#content .srow").filter({ has: page.locator(".c:not(.zero)") });
     await expect(withViolations.first()).toBeVisible();

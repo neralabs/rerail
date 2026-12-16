@@ -12,14 +12,18 @@
 // commit is in the branch's history, and ci.yml saves nothing from a run on a tag. A run whose head repository is not
 // this one (a fork) is never read.
 //
-//   node scripts/check/ci/trusted-artifact.mjs <name> <ref> [<own>]
-//     `<artifact id> <run id>` on stdout, or nothing when no artifact qualifies or the lookup fails (a cold build).
+//   node scripts/check/ci/trusted-artifact.mjs <name> <ref> [<own>] [--workflow <path>] [--with-digest]
+//     `<artifact id> <run id>` (or `<artifact id> <run id> <sha256:digest>` with `--with-digest`) on stdout, or nothing
+//     when no artifact qualifies or the lookup fails (a cold build).
 import { spawnSync } from "node:child_process";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 /** The events of a run that only a branch's own history makes, never a pull request. */
 export const BRANCH_EVENTS = new Set(["push", "schedule", "workflow_dispatch"]);
+
+/** Format of a GitHub Actions artifact SHA-256 zip digest. */
+export const SHA256_DIGEST = /^sha256:[0-9a-f]{64}$/u;
 
 /** Whether `run` (the API's workflow run) ran this repository's code, not a fork's. */
 const ownRepository = (run) => run.head_repository?.id === run.repository?.id;
@@ -31,17 +35,26 @@ const onRef = (run, ref) => run.head_branch === ref && BRANCH_EVENTS.has(run.eve
 const onOwn = (run, { ref, own }) => own !== undefined && own !== "" && own !== ref && run.head_branch === own;
 
 /**
- * Whether a build on `branches` (`{ ref, own }`) may start from what `run` uploaded, by the run alone: a run on `ref`
- * qualifies only when its commit is in the branch's history too (`findArtifact` reads that).
+ * Whether a build on `branches` (`{ ref, own, workflow }`) may start from what `run` uploaded, by the run alone: a run
+ * on `ref` qualifies only when its commit is in the branch's history too (`findArtifact` reads that). When
+ * `branches.workflow` is non-empty, only runs of that workflow path qualify (never falling back to `onOwn` for another
+ * workflow).
  */
 export function trusted(run, branches) {
-  return ownRepository(run) && (onRef(run, branches.ref) || onOwn(run, branches));
+  const workflow = branches.workflow ?? "";
+  return ownRepository(run) && (workflow === "" || run.path === workflow) && (onRef(run, branches.ref) || onOwn(run, branches));
 }
 
 /** Whether an artifact's summary of its run can name a trusted run at all, before the run is read. */
-function candidate(artifact, { ref, own }) {
+function candidate(artifact, { ref, own, requireDigest = false }) {
   const run = artifact.workflow_run;
-  return run != null && !artifact.expired && run.head_repository_id === run.repository_id && [ref, own].includes(run.head_branch);
+  if (run == null || artifact.expired || run.head_repository_id !== run.repository_id || ![ref, own].includes(run.head_branch)) {
+    return false;
+  }
+  if (requireDigest && (typeof artifact.digest !== "string" || !SHA256_DIGEST.test(artifact.digest))) {
+    return false;
+  }
+  return true;
 }
 
 /** `ref`'s tip, or null when it can't be read (a dispatch naming a ref that is no branch): then no run on it qualifies. */
@@ -84,7 +97,10 @@ function firstQualifying(api, artifacts, branches, inHistory) {
   for (const artifact of artifacts) {
     if (!candidate(artifact, branches)) continue;
     const run = api(`actions/runs/${artifact.workflow_run.id}`);
-    if (qualifies(run, branches, inHistory)) return { artifact: artifact.id, run: run.id };
+    if (qualifies(run, branches, inHistory)) {
+      const digest = typeof artifact.digest === "string" && artifact.digest.length > 0 ? artifact.digest : null;
+      return { artifact: artifact.id, run: run.id, digest };
+    }
   }
   return undefined;
 }
@@ -97,7 +113,7 @@ export const PER_PAGE = 100;
 const MAX_PAGES = 10;
 
 /**
- * The newest artifact named `name` that a trusted run uploaded: `{ artifact, run }` ids, or undefined. `api(path)`
+ * The newest artifact named `name` that a trusted run uploaded: `{ artifact, run, digest }`, or undefined. `api(path)`
  * returns the parsed JSON of a GET of the repository's REST path (`actions/artifacts?…`, `actions/runs/<id>`,
  * `branches/<ref>`, `compare/<sha>...<sha>`).
  */
@@ -111,6 +127,31 @@ export function findArtifact(api, name, branches) {
   return undefined;
 }
 
+/** Parses CLI arguments: `<name> <ref> [<own>] [--workflow <path>] [--with-digest]`. */
+export function parseArgs(argv) {
+  const positional = [];
+  let workflow = "";
+  let withDigest = false;
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === "--workflow") {
+      const value = argv[++i];
+      if (value === undefined || value === "") throw new Error("trusted-artifact: --workflow requires a value");
+      workflow = value;
+    } else if (arg === "--with-digest") {
+      withDigest = true;
+    } else if (arg.startsWith("-")) {
+      throw new Error(`trusted-artifact: unknown argument ${arg}`);
+    } else {
+      positional.push(arg);
+    }
+  }
+  const [name, ref, own] = positional;
+  if (!name || !ref) throw new Error("trusted-artifact: <name> and <ref> are required");
+  if (positional.length > 3) throw new Error(`trusted-artifact: unexpected argument ${positional[3]}`);
+  return { name, ref, own, workflow, withDigest };
+}
+
 /** A GET of `path` under this repository through gh (GH_TOKEN, GITHUB_REPOSITORY). */
 function gh(path) {
   const out = spawnSync("gh", ["api", `repos/${process.env.GITHUB_REPOSITORY}/${path}`], { encoding: "utf8", maxBuffer: 1 << 26 });
@@ -119,10 +160,18 @@ function gh(path) {
 }
 
 if (process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const [name, ref, own] = process.argv.slice(2);
   try {
-    const found = findArtifact(gh, name, { ref, own });
-    if (found !== undefined) console.log(`${found.artifact} ${found.run}`);
+    const { name, ref, own, workflow, withDigest } = parseArgs(process.argv.slice(2));
+    const found = findArtifact(gh, name, { ref, own, workflow, requireDigest: withDigest });
+    if (found !== undefined) {
+      if (withDigest) {
+        if (found.digest !== null && SHA256_DIGEST.test(found.digest)) {
+          console.log(`${found.artifact} ${found.run} ${found.digest}`);
+        }
+      } else {
+        console.log(`${found.artifact} ${found.run}`);
+      }
+    }
   } catch (error) {
     console.error(`trusted-artifact: ${error.message}`);
   }

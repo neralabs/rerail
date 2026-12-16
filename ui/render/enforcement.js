@@ -1,7 +1,7 @@
 /**
  * A rule's enforcement: what Rerail does with it on a violation, as it runs now. A tag in the Enforcement column of a
  * rule table (a pack's page, Custom rules, Overview) and on the "On a violation" line of the rule's sheet, where
- * the Steer · Log only choice under it changes the mode. The tag takes the mode's own outcome colours and icon, as
+ * the Steer · Log choice under it changes the mode. The tag takes the mode's own outcome colours and icon, as
  * History shows them.
  */
 import { h, icon, setAttr } from "../dom.js";
@@ -11,7 +11,7 @@ import { isBudgetStopped, notRunningReason, ruleMode } from "../derive.js";
 export const MODE_CHANGE_HINT = "Open the rule to change it.";
 
 /** The modes the sheet offers, by the setting each writes: Block is not offered until it ships. */
-export const MODE_CHOICES = [["steer", "Steer"], ["log", "Log only"]];
+export const MODE_CHOICES = [["steer", "Steer"], ["log", "Log"]];
 
 /** The choice pressed for `stored`: Block, which steers for now, shows as Steer. */
 export const shownMode = stored => (ruleMode(stored) === "log" ? "log" : "steer");
@@ -30,7 +30,7 @@ export function enforcementOf(stored) {
 /** What a rule does once it runs, by its mode: Block steers until blocking ships. */
 export function modeEnforcementOf(stored) {
   if (ruleMode(stored) === "log") {
-    return { kind: "log", glyph: "logged", label: "Log only", tip: "Log only: Rerail records its violations; your coding agent isn’t told." };
+    return { kind: "log", glyph: "logged", label: "Log", tip: "Log: Rerail records its violations; your coding agent isn’t told." };
   }
   return { kind: "steer", glyph: "steered", label: "Steer",
     tip: ruleMode(stored) === "block" ? "Set to Block, which steers for now." : "Steer: Rerail tells your coding agent as it works." };
@@ -50,7 +50,7 @@ export function updateEnforcementTag(el, stored, hint = MODE_CHANGE_HINT) {
   el.replaceChildren(...e.glyph === null ? [] : [icon(e.glyph, 12)], e.label);
 }
 
-/** The sheet's Steer · Log only choice, each a `setmode` button; `updateModeChoice` marks the one the rule is set to. */
+/** The sheet's Steer · Log choice, each a `setmode` button; `updateModeChoice` marks the one the rule is set to. */
 export const modeChoice = () => h("div.modechoice", { role: "group", "aria-label": "Mode" },
   MODE_CHOICES.map(([mode, label]) => h("button.chip", { "data-act": "setmode", "data-i": mode, "aria-pressed": "false" }, label)));
 
