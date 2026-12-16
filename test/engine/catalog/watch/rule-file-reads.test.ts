@@ -1,8 +1,8 @@
-import { mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { watchRuleFiles, WatchedRuleFiles } from "../../../../src/engine/catalog/watch/rule-file-reads.js";
+import { type RuleFileReads, watchRuleFiles, WatchedRuleFiles } from "../../../../src/engine/catalog/watch/rule-file-reads.js";
 import type { TreeNotice, TreeWatch } from "../../../../src/engine/code-rule/tree-watch.js";
 import { unchangedRules } from "../../../../src/engine/rr/rr-rule-files.js";
 import { ruleFileSha256 } from "../../../../src/engine/rr/rr-rule-reads.js";
@@ -28,6 +28,10 @@ function rulesFolder(text = "one", name = "a.rerail"): { readonly root: string; 
   return { root, rules, file };
 }
 
+function text(reads: RuleFileReads, path: string): string {
+  return reads.derived("text", path, file => readFileSync(file, "utf8"));
+}
+
 /** A watch whose takes hand on what a test queued (`tell`), and which watches every root it is asked to. */
 class ToldWatch implements TreeWatch {
   readonly #told: TreeNotice[] = [];
@@ -50,13 +54,13 @@ describe("the rule file reads every catalog's freshness check takes", () => {
     const watch = new StampTreeWatch();
     const reads = new WatchedRuleFiles(watch);
     const first = reads.check();
-    expect(first.readText(file)).toBe("one");
+    expect(text(first, file)).toBe("one");
     await watch.unnoticed(rules, async () => writeFileSync(file, "two"));
     const kept = reads.check();
-    expect([kept.readText(file), kept.seen]).toEqual(["one", first.seen]);
+    expect([text(kept, file), kept.seen]).toEqual(["one", first.seen]);
     writeFileSync(file, "three");
     const after = reads.check();
-    expect(after.readText(file)).toBe("three");
+    expect(text(after, file)).toBe("three");
     expect(after.seen).not.toBe(first.seen);
   });
 
@@ -77,11 +81,11 @@ describe("the rule file reads every catalog's freshness check takes", () => {
     const watch = new StampTreeWatch();
     const reads = new WatchedRuleFiles(watch);
     const first = reads.check();
-    first.readText(file);
+    text(first, file);
     await watch.unnoticed(rules, async () => writeFileSync(file, "two"));
     fail(watch, rules);
     const after = reads.check();
-    expect([after.readText(file), after.seen === first.seen]).toEqual(["two", false]);
+    expect([text(after, file), after.seen === first.seen]).toEqual(["two", false]);
   });
 
   it("keeps nothing it read where no watch is had, and moves what it saw at each check that reads there", () => {
@@ -90,11 +94,11 @@ describe("the rule file reads every catalog's freshness check takes", () => {
     watch.unwatchable(rules);
     const reads = new WatchedRuleFiles(watch);
     const first = reads.check();
-    first.readText(file);
+    text(first, file);
     const second = reads.check();
     expect(second.seen).not.toBe(first.seen);
     writeFileSync(file, "two");
-    expect(second.readText(file)).toBe("two");
+    expect(text(second, file)).toBe("two");
   });
 
   it.each(["throws", "gives no digest"])("retries a read that %s without a change notice", failure => {
@@ -111,19 +115,19 @@ describe("the rule file reads every catalog's freshness check takes", () => {
     expect(next.seen).not.toBe(first.seen);
   });
 
-  it("sees a linked pack when its missing target returns outside the link's folder", () => {
+  it.each(["pack", "manifest"])("sees the linked %s when the target returns outside the link's folder", entry => {
     const { root, rules } = rulesFolder();
     const target = join(root, "pack");
     const link = join(rules, "linked");
     linkFolder(target, link);
     const reads = new WatchedRuleFiles(new StampTreeWatch());
     const first = reads.check();
-    const manifest = join(link, "pack.json");
-    expect(() => first.stat(manifest)).toThrow(/ENOENT/u);
+    const path = entry === "pack" ? link : join(link, "pack.json");
+    expect(() => first.stat(path)).toThrow(/ENOENT/u);
     mkdirSync(target);
     writeFileSync(join(target, "pack.json"), "{}");
     const next = reads.check();
-    expect(next.stat(manifest).size).toBe(2);
+    expect(next.stat(path).isDirectory()).toBe(entry === "pack");
     expect(next.seen).not.toBe(first.seen);
   });
 
@@ -137,12 +141,12 @@ describe("the rule file reads every catalog's freshness check takes", () => {
     const kind = process.platform === "win32" ? "junction" : "dir";
     symlinkSync(rules, link, kind);
     const reads = new WatchedRuleFiles(new StampTreeWatch());
-    expect(reads.check().readText(join(link, "a.rerail"))).toBe("one");
+    expect(text(reads.check(), join(link, "a.rerail"))).toBe("one");
     removeFolderSync(link);
     symlinkSync(other, link, kind);
-    expect(reads.check().readText(join(link, "a.rerail"))).toBe("elsewhere");
+    expect(text(reads.check(), join(link, "a.rerail"))).toBe("elsewhere");
     writeFileSync(join(other, "a.rerail"), "elsewhere, edited");
-    expect(reads.check().readText(join(link, "a.rerail"))).toBe("elsewhere, edited");
+    expect(text(reads.check(), join(link, "a.rerail"))).toBe("elsewhere, edited");
   });
 
   it("reads through a folder put back as a link, and again when that link is pointed elsewhere", () => {
@@ -154,25 +158,25 @@ describe("the rule file reads every catalog's freshness check takes", () => {
     });
     const kind = process.platform === "win32" ? "junction" : "dir";
     const reads = new WatchedRuleFiles(new StampTreeWatch());
-    expect(reads.check().readText(join(rules, "a.rerail"))).toBe("one");
+    expect(text(reads.check(), join(rules, "a.rerail"))).toBe("one");
     removeFolderSync(rules);
     symlinkSync(first!, rules, kind);
-    expect(reads.check().readText(join(rules, "a.rerail"))).toBe("first-target");
+    expect(text(reads.check(), join(rules, "a.rerail"))).toBe("first-target");
     removeFolderSync(rules);
     symlinkSync(second!, rules, kind);
-    expect(reads.check().readText(join(rules, "a.rerail"))).toBe("second-target-folder");
+    expect(text(reads.check(), join(rules, "a.rerail"))).toBe("second-target-folder");
   });
 
   it("watches a folder not there yet in the nearest one above it, and reads it once it is made", () => {
     const { root } = rulesFolder();
     const missing = join(root, "lib", "b.rerail");
     const reads = new WatchedRuleFiles(new StampTreeWatch({ byFolder: true }));
-    expect(() => reads.check().readText(missing)).toThrow(/ENOENT/u);
+    expect(() => text(reads.check(), missing)).toThrow(/ENOENT/u);
     mkdirSync(join(root, "lib"));
     writeFileSync(missing, "made");
-    expect(reads.check().readText(missing)).toBe("made");
+    expect(text(reads.check(), missing)).toBe("made");
     writeFileSync(missing, "made again");
-    expect(reads.check().readText(missing)).toBe("made again");
+    expect(text(reads.check(), missing)).toBe("made again");
   });
 
   it("reads a folder made between its lookup and its watch again at each edit in it", () => {
@@ -187,9 +191,9 @@ describe("the rule file reads every catalog's freshness check takes", () => {
       return watchRoot(at, folders);
     });
     const reads = new WatchedRuleFiles(watch);
-    expect(reads.check().readText(missing)).toBe("made");
+    expect(text(reads.check(), missing)).toBe("made");
     writeFileSync(missing, "edited");
-    expect(reads.check().readText(missing)).toBe("edited");
+    expect(text(reads.check(), missing)).toBe("edited");
   });
 
   it.each([
@@ -201,7 +205,7 @@ describe("the rule file reads every catalog's freshness check takes", () => {
     const watch = new ToldWatch();
     const reads = new WatchedRuleFiles(watch, platform);
     const first = reads.check();
-    first.readText(file);
+    text(first, file);
     watch.tell({ root: rules, changed: [named] });
     expect(reads.check().seen !== first.seen).toBe(dropped);
   });
