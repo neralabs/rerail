@@ -22,77 +22,88 @@
       "document": "rules/sqlfluff-al04-aliasing-unique-table.rerail",
       "title": "SQLFluff AL04: Aliasing unique table",
       "group": "SQLFluff",
-      "tags": ["database-queries", "naming"]
+      "tags": ["database-queries", "naming"],
+      "dimensions": { "risk": "correctness", "layer": "data-access", "severity": "medium" }
     },
     {
       "id": "sqlfluff-al05-aliasing-unused",
       "document": "rules/sqlfluff-al05-aliasing-unused.rerail",
       "title": "SQLFluff AL05: Aliasing unused",
       "group": "SQLFluff",
-      "tags": ["database-queries", "dead-code"]
+      "tags": ["database-queries", "dead-code"],
+      "dimensions": { "risk": "maintainability", "layer": "data-access", "severity": "low" }
     },
     {
       "id": "sqlfluff-al08-aliasing-unique-column",
       "document": "rules/sqlfluff-al08-aliasing-unique-column.rerail",
       "title": "SQLFluff AL08: Aliasing unique column",
       "group": "SQLFluff",
-      "tags": ["database-queries", "naming"]
+      "tags": ["database-queries", "naming"],
+      "dimensions": { "risk": "correctness", "layer": "data-access", "severity": "medium" }
     },
     {
       "id": "sqlfluff-al09-aliasing-self-alias-column",
       "document": "rules/sqlfluff-al09-aliasing-self-alias-column.rerail",
       "title": "SQLFluff AL09: Aliasing self alias column",
       "group": "SQLFluff",
-      "tags": ["database-queries", "dead-code"]
+      "tags": ["database-queries", "dead-code"],
+      "dimensions": { "risk": "maintainability", "layer": "data-access", "severity": "low" }
     },
     {
       "id": "sqlfluff-am01-ambiguous-distinct",
       "document": "rules/sqlfluff-am01-ambiguous-distinct.rerail",
       "title": "SQLFluff AM01: Ambiguous distinct",
       "group": "SQLFluff",
-      "tags": ["database-queries", "dead-code"]
+      "tags": ["database-queries", "dead-code"],
+      "dimensions": { "risk": "maintainability", "layer": "data-access", "severity": "low" }
     },
     {
       "id": "sqlfluff-am05-ambiguous-join",
       "document": "rules/sqlfluff-am05-ambiguous-join.rerail",
       "title": "SQLFluff AM05: Ambiguous join",
       "group": "SQLFluff",
-      "tags": ["database-queries"]
+      "tags": ["database-queries"],
+      "dimensions": { "risk": "maintainability", "layer": "data-access", "severity": "low" }
     },
     {
       "id": "sqlfluff-am09-ambiguous-order-by-limit",
       "document": "rules/sqlfluff-am09-ambiguous-order-by-limit.rerail",
       "title": "SQLFluff AM09: Ambiguous order by limit",
       "group": "SQLFluff",
-      "tags": ["database-queries"]
+      "tags": ["database-queries"],
+      "dimensions": { "risk": "correctness", "layer": "data-access", "severity": "medium" }
     },
     {
       "id": "sqlfluff-cv02-convention-coalesce",
       "document": "rules/sqlfluff-cv02-convention-coalesce.rerail",
       "title": "SQLFluff CV02: Convention coalesce",
       "group": "SQLFluff",
-      "tags": ["database-queries", "idioms"]
+      "tags": ["database-queries", "idioms"],
+      "dimensions": { "risk": "maintainability", "layer": "data-access", "severity": "low" }
     },
     {
       "id": "sqlfluff-cv04-convention-count-rows",
       "document": "rules/sqlfluff-cv04-convention-count-rows.rerail",
       "title": "SQLFluff CV04: Convention count rows",
       "group": "SQLFluff",
-      "tags": ["database-queries", "idioms"]
+      "tags": ["database-queries", "idioms"],
+      "dimensions": { "risk": "maintainability", "layer": "data-access", "severity": "low" }
     },
     {
       "id": "sqlfluff-cv05-convention-is-null",
       "document": "rules/sqlfluff-cv05-convention-is-null.rerail",
       "title": "SQLFluff CV05: Convention is null",
       "group": "SQLFluff",
-      "tags": ["database-queries", "null-handling"]
+      "tags": ["database-queries", "null-handling"],
+      "dimensions": { "risk": "correctness", "layer": "data-access", "severity": "high" }
     },
     {
       "id": "sqlfluff-cv08-convention-left-join",
       "document": "rules/sqlfluff-cv08-convention-left-join.rerail",
       "title": "SQLFluff CV08: Convention left join",
       "group": "SQLFluff",
-      "tags": ["database-queries", "idioms"]
+      "tags": ["database-queries", "idioms"],
+      "dimensions": { "risk": "maintainability", "layer": "data-access", "severity": "low" }
     },
     {
       "id": "sqlfluff-pg01-postgres-excessive-locks",
@@ -100,6 +111,7 @@
       "title": "SQLFluff PG01: Postgres excessive locks",
       "group": "SQLFluff",
       "tags": ["database-queries"],
+      "dimensions": { "risk": "availability", "layer": "migrations", "severity": "high", "hazard": "pg.index-blocks-writes" },
       "on": false
     },
     {
@@ -108,6 +120,7 @@
       "title": "SQLFluff PG02: Postgres not valid foreign key",
       "group": "SQLFluff",
       "tags": ["database-queries"],
+      "dimensions": { "risk": "availability", "layer": "migrations", "severity": "high", "hazard": "pg.constraint-without-not-valid" },
       "on": false
     },
     {
@@ -115,56 +128,64 @@
       "document": "rules/sqlfluff-rf01-references-from.rerail",
       "title": "SQLFluff RF01: References from",
       "group": "SQLFluff",
-      "tags": ["database-queries"]
+      "tags": ["database-queries"],
+      "dimensions": { "risk": "correctness", "layer": "data-access", "severity": "medium" }
     },
     {
       "id": "sqlfluff-rf04-references-keywords",
       "document": "rules/sqlfluff-rf04-references-keywords.rerail",
       "title": "SQLFluff RF04: References keywords",
       "group": "SQLFluff",
-      "tags": ["database-queries", "naming"]
+      "tags": ["database-queries", "naming"],
+      "dimensions": { "risk": "maintainability", "layer": "data-access", "severity": "low" }
     },
     {
       "id": "sqlfluff-rf05-references-special-chars",
       "document": "rules/sqlfluff-rf05-references-special-chars.rerail",
       "title": "SQLFluff RF05: References special chars",
       "group": "SQLFluff",
-      "tags": ["database-queries", "naming"]
+      "tags": ["database-queries", "naming"],
+      "dimensions": { "risk": "maintainability", "layer": "data-access", "severity": "low" }
     },
     {
       "id": "sqlfluff-rf06-references-quoting",
       "document": "rules/sqlfluff-rf06-references-quoting.rerail",
       "title": "SQLFluff RF06: References quoting",
       "group": "SQLFluff",
-      "tags": ["database-queries", "formatting"]
+      "tags": ["database-queries", "formatting"],
+      "dimensions": { "risk": "maintainability", "layer": "data-access", "severity": "low" }
     },
     {
       "id": "sqlfluff-st01-structure-else-null",
       "document": "rules/sqlfluff-st01-structure-else-null.rerail",
       "title": "SQLFluff ST01: Structure else null",
       "group": "SQLFluff",
-      "tags": ["database-queries", "dead-code"]
+      "tags": ["database-queries", "dead-code"],
+      "dimensions": { "risk": "maintainability", "layer": "data-access", "severity": "low" }
     },
     {
       "id": "sqlfluff-st02-structure-simple-case",
       "document": "rules/sqlfluff-st02-structure-simple-case.rerail",
       "title": "SQLFluff ST02: Structure simple case",
       "group": "SQLFluff",
-      "tags": ["database-queries", "idioms"]
+      "tags": ["database-queries", "idioms"],
+      "dimensions": { "risk": "maintainability", "layer": "data-access", "severity": "low" }
     },
     {
       "id": "sqlfluff-st08-structure-distinct",
       "document": "rules/sqlfluff-st08-structure-distinct.rerail",
       "title": "SQLFluff ST08: Structure distinct",
       "group": "SQLFluff",
-      "tags": ["database-queries", "idioms"]
+      "tags": ["database-queries", "idioms"],
+      "dimensions": { "risk": "maintainability", "layer": "data-access", "severity": "low" }
     },
     {
       "id": "sqlfluff-st10-structure-constant-expression",
       "document": "rules/sqlfluff-st10-structure-constant-expression.rerail",
       "title": "SQLFluff ST10: Structure constant expression",
       "group": "SQLFluff",
-      "tags": ["database-queries", "comparisons"]
+      "tags": ["database-queries", "comparisons"],
+      "dimensions": { "risk": "correctness", "layer": "data-access", "severity": "medium" }
     }
   ]
 }
