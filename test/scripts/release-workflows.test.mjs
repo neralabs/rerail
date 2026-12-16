@@ -146,11 +146,16 @@ describe("release.yml", () => {
     expect(publish.needs).toContain("shrinkwrap");
   });
 
-  it("reads back the dist-tag of core and of each engine package published with it", () => {
+  it("reads back the dist-tag of core and of each engine and GPU kernels package published with it", () => {
+    const { publish } = jobs;
+    expect(publish.outputs.kernels).toBe("${{ steps.kernels-specs.outputs.specs }}");
+    const specs = publish.steps.find((step) => step.id === "kernels-specs");
+    expect(specs.run).toContain('node scripts/release/kernels/packages.mjs specs release "$RELEASE_CHANNEL"');
+    expect(specs.env).toEqual({ RELEASE_CHANNEL: "${{ needs.metadata.outputs.channel }}" });
     const check = jobs["dist-tags"].steps[runs(jobs["dist-tags"].steps, "dist-tags-check.mjs")];
     expect(check.run).toContain('node scripts/release/engine/release.mjs specs "$VERSION" "$CHANNEL"');
-    expect(check.run).toContain('RELEASED="@neralabs/rerail@${VERSION}:${CHANNEL} ${engines}" node scripts/release/dist-tags-check.mjs');
-    expect(check.env).toEqual({ VERSION: "${{ needs.metadata.outputs.version }}", CHANNEL: "${{ needs.metadata.outputs.channel }}" });
+    expect(check.run).toContain('RELEASED="@neralabs/rerail@${VERSION}:${CHANNEL} ${engines} ${KERNELS}" node scripts/release/dist-tags-check.mjs');
+    expect(check.env).toEqual({ VERSION: "${{ needs.metadata.outputs.version }}", CHANNEL: "${{ needs.metadata.outputs.channel }}", KERNELS: "${{ needs.publish.outputs.kernels }}" });
   });
 
   it("moves latest for core and then each engine package of the version, raises next for all of them and reads all of them back", () => {
@@ -795,6 +800,20 @@ describe("every release workflow", () => {
     const scripts = ["scripts/host/azure/guest.sh", "scripts/host/azure/guest.ps1", "scripts/host/azure/matrix.mjs", "scripts/host/windows-host.ps1", "scripts/host/windows-install-smoke.ps1"];
     const workflows = ["package.yml", "release.yml", "release-canary.yml", "env-matrix.yml", "release-pr.yml"].map((name) => `.github/workflows/${name}`);
     for (const path of [...workflows, ...scripts]) expect(readFileSync(join(root, path), "utf8").includes("@neralabs/rerail-engine-"), path).toBe(false);
+  });
+
+  // dist-tags-check.mjs reads again for up to 20 minutes while npm does not show a publish yet; a job that ends first
+  // fails with no summary.
+  it("gives every job that reads dist-tags back more time than dist-tags-check.mjs waits", () => {
+    const checking = [];
+    for (const name of ["release.yml", "release-canary.yml", "release-packs.yml"]) {
+      for (const [id, job] of Object.entries(workflow(name).jobs)) {
+        if (runs(job.steps ?? [], "dist-tags-check.mjs") === -1) continue;
+        checking.push(`${name} ${id}`);
+        expect(job["timeout-minutes"], `${name} ${id}`).toBeGreaterThanOrEqual(25);
+      }
+    }
+    expect(checking).toEqual(["release.yml dist-tags", "release.yml promote", "release-canary.yml dist-tags", "release-packs.yml dist-tags", "release-packs.yml promote"]);
   });
 
   it("reads only the outputs of the jobs each job needs, which are all GitHub gives it", () => {
