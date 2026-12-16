@@ -12,7 +12,9 @@
  * place, with its numbers and the way into it, and each rule with its own switch, the same one as on its own page. A
  * typed word or a tick narrows the list at once. A long list shows each place's first rules and a line that lists
  * the rest. Neither page has a whole-page switch or a share of the violations: they find rules, they do not manage
- * them in bulk. A pack with two or more groups lists its rules under them. A custom pack's page has no Remove pack:
+ * them in bulk. A pack with two or more groups lists its rules under them. Under the heading, a pack's page and a
+ * language's say what a Rerail update did to the rules there while they are marked, and while the Update filter lists
+ * the new rules a line over the table sets them together (`render/pack-updates.js`). A custom pack's page has no Remove pack:
  * the repo's file lists it.
  */
 import { h, setAttr, setClass, setContent, setText, icon } from "../dom.js";
@@ -28,6 +30,7 @@ import { CREATE_COMMAND, renderRuleTable } from "../render/rules.js";
 import { ruleControls, ruleControlActions, ruleControlInput, ruleControlChange } from "../render/rule-controls.js";
 import { removePackControl } from "../render/pack-panel.js";
 import { dismissPackEdits, packEditsKey, packEditsNotice } from "../render/rule-changes.js";
+import { bulkBar, packUpdateActions, packUpdateNote, packUpdateNoteKey } from "../render/pack-updates.js";
 import { moveAllRules } from "../render/rule-migrate.js";
 import { canMoveToRepo, checkoutTargetLabel } from "../render/rule-sheet-model.js";
 
@@ -103,7 +106,7 @@ function build() {
   const packAll = h("div.packall", null, packAllText, h("button.sw", { role: "switch", "data-act": "ptoggle" }));
   const controls = h("div");
   const table = h("div");
-  // Under the heading: the pack's rules that are off while their edited copy runs in their place.
+  // Under the heading: what a Rerail update did here, and the pack's rules that are off while their edited copy runs in their place.
   const edits = h("div.banners");
   page = { root: h("div.ppage", null, head, edits, controls, table), title, removeButton, count, share, ask, pitch, also, packAll, edits, controls, table };
   notice = h("div.ppage");
@@ -195,12 +198,15 @@ export function render(root) {
   const moveKey = movable.length >= 2
     ? [movable.length, ui.scope?.checkout ?? null, data.checkoutBranch ?? null, movingAll]
     : null;
-  setContent(page.edits, JSON.stringify([packEditsKey(editsOf), moveKey]), () => [
+  // A Rerail update's notice is the pack's own, or on a language's page the language's one; Custom rules and Search have none.
+  setContent(page.edits, JSON.stringify([packEditsKey(editsOf), moveKey, packUpdateNoteKey(pack)]), () => [
+    packUpdateNote(pack),
     packEditsNotice(editsOf),
     moveAllBanner(movable),
   ]);
   renderControls(all, pack);
   renderRuleTable(page.table, tableRows(shown));
+  bulkBar(page.table, shown, pack);
 }
 
 /**
@@ -246,6 +252,7 @@ async function moveAllCustom() {
 
 export const actions = {
   ...ruleControlActions,
+  ...packUpdateActions,
   ptoggle: togglePage,
   dismisspackedits: id => { dismissPackEdits(id); invalidate(); },
   moveall: moveAllCustom,

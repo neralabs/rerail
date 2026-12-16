@@ -18,6 +18,7 @@ import { data, ui, sinceFor, setScope, pagedList, packById, panelRuleId, keepRes
 import { toStoredRules } from "./derive.js";
 import { findingsOutcome, findingsOwner, historyRuleId } from "./history-model.js";
 import { promptText } from "./sessions-model.js";
+import { toPackUpdates } from "./models/pack-updates.js";
 import { failed } from "./format.js";
 
 export { toStoredRules };
@@ -228,6 +229,8 @@ async function loadContext() {
   if (body === undefined) return false;
   data.repository = body.repository;
   data.checkout = body.checkout;
+  // What Rerail's updates did to the rule packs added here; a daemon that records none sends none.
+  data.packUpdates = toPackUpdates(body.packUpdates);
   if (hadRepo && multiCheckout() !== before) {
     for (const slot of ["activity", "activityAll", "recentSessions", "findings", "ruleFindings", "sessions", "sessionFindings"]) {
       etags.delete(slot);
@@ -1266,7 +1269,7 @@ export function changeScope(scope) {
   ui.mergeSwitching = false;
   ui.mergeScanning = false;
   Object.assign(data, {
-    repository: null, checkout: null, checkoutBranch: null, rules: new Map(), attachedPacks: new Map(), rulesAnswered: false,
+    repository: null, checkout: null, packUpdates: [], checkoutBranch: null, rules: new Map(), attachedPacks: new Map(), rulesAnswered: false,
     packs: [], packsSkipped: [], packsAnswered: false, packsPending: false, missingPacks: new Set(), activity: {}, activityAll: {},
     activitySessions: null, activityAllSessions: null, findings: pagedList(), ruleFindings: pagedList(), sessions: pagedList(),
     sessionFindings: pagedList(), recentSessions: null, recommendations: null, publishedPacks: null, followGitignore: null, loaded: false, missing: false,

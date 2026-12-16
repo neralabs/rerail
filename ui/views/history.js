@@ -16,6 +16,7 @@ import { data, ui, ALL_TIME, rangeLabel, allFires, activityAllOf } from "../stat
 import { MODE_LABEL, ruleMode, messageText, violationOutcome } from "../derive.js";
 import { loadMoreFindings, readHistoryRule, refreshNow } from "../poll.js";
 import { invalidate, loadMore } from "../shell.js";
+import { removedMark, removedMarkKey } from "../render/pack-updates.js";
 import { rangeControl, syncRange } from "../render/range.js";
 import {
   OUTCOME_CHIPS, outcomesOf, rankedRules, filterRanked, historyRuleId, historyTitle, historyOrigin, historyEmpty, unattributedOf, findingsOutcome, findingsOwner,
@@ -139,9 +140,10 @@ function renderMeta(a, id, told) {
   const mode = stored ? ruleMode(stored) : null;
   setAttr(a.open, "hidden", !stored);
   setAttr(a.open.firstChild, "data-i", id);
-  setContent(a.meta, JSON.stringify([id, stored?.enabled, origin]), () => [
+  setContent(a.meta, JSON.stringify([id, stored?.enabled, origin, stored ? null : removedMarkKey(id)]), () => [
     h("span", null, origin), h("span.mono", null, id),
-    stored ? h("span", null, stored.enabled ? "On" : "Off") : h("span", null, "Deleted rule"),
+    // A rule a Rerail update removed says so, with when and why, in place of "Deleted rule".
+    stored ? h("span", null, stored.enabled ? "On" : "Off") : removedMark(id) ?? h("span", null, "Deleted rule"),
   ]);
   setAttr(a.kvs, "hidden", mode === null && told === "");
   setContent(a.kvs, JSON.stringify([mode, told]), () => [

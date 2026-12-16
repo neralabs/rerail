@@ -11,6 +11,7 @@ import { ruleMode, modeLabel, isLog, IN_REPO, ON_COMPUTER, packOriginName, UNKNO
 import { data, ui, rangeLabel, fires, allFires, isMeasured, ruleFindings, ruleFindingsTotal, titleOf, packOfRule, attachedPackOf, packDefinitionPending, packsAnswer, dimensionsOf, repoName, isCustomRule, isRepoRule, editIsCopy } from "../state.js";
 import { renderPackPanel } from "./pack-panel.js";
 import { editRows, editRowsKey } from "./rule-changes.js";
+import { updateRows, updateRowsKey } from "./pack-updates.js";
 import { tagsOf } from "../models/rule-search.js";
 import { riskChip } from "./search-rows.js";
 import { enforcementTag, modeChoice, updateEnforcementTag, updateModeChoice } from "./enforcement.js";
@@ -185,12 +186,12 @@ function renderSource(stored, id) {
   const tags = tagsOf(stored).map(tagLabel).sort((a, b) => a.localeCompare(b));
   // Its risk comes first, as the chip its row shows, with the same hover; a rule with no risk has no such row.
   const dimensions = dimensionsOf(stored);
-  setContent(p.source, JSON.stringify([id, key, tags, dimensions ?? null, editRowsKey(stored)]), () => kv([
+  setContent(p.source, JSON.stringify([id, key, tags, dimensions ?? null, editRowsKey(stored), updateRowsKey(stored)]), () => kv([
     ...(dimensions === undefined ? [] : [["Risk", riskChip(dimensions)]]),
     ...(row === null ? [] : [row]),
     ["Rule id", id, "mono"],
     ...(tags.length > 0 ? [["Tags", tags.join(", ")]] : []),
-    ...editRows(stored, fmtDay),
+    ...updateRows(editRows(stored, fmtDay), stored, fmtDay),
   ]));
   renderSourceAction(stored, id);
 }

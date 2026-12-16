@@ -1,6 +1,6 @@
 /**
  * Overview (`#overview`, the default; `#rules` before v8): the banner the repository's first-open state calls for
- * (`first-open.js`), what changed in the rules created by you, a newer Rerail once the daemon reports one, the range's four tiles, then the rules with the most violations and the newest sessions,
+ * (`first-open.js`), what a Rerail update did to the rule packs added here, what changed in the rules created by you, a newer Rerail once the daemon reports one, the range's four tiles, then the rules with the most violations and the newest sessions,
  * or the empty block that says what to do next.
  */
 import { h, setText, setAttr, setClass, setContent, syncChildren, icon } from "../dom.js";
@@ -15,6 +15,7 @@ import { rangeControl, syncRange } from "../render/range.js";
 import { loggedTip } from "../render/rules.js";
 import { rowLabels } from "../render/search-rows.js";
 import { dismissRuleChanges, ruleChangesKey, ruleChangesNotice } from "../render/rule-changes.js";
+import { packUpdateActions, packUpdateNotice, packUpdateNoticeKey, rowMark } from "../render/pack-updates.js";
 import { enforcementTag, ruleTableHead, updateEnforcementTag } from "../render/enforcement.js";
 import { bannerFor, firstOpenState, liveState, overviewBody, removedRuleTally, removedRulesNote, rulesOnSource, steerTally, topRules, welcomeButton, welcomeSources } from "../first-open.js";
 
@@ -204,6 +205,14 @@ function renderChanges(root) {
   setContent(root, ruleChangesKey(), ruleChangesNotice);
 }
 
+/**
+ * What Rerail's updates did to the rule packs added here, while their rules are marked (`render/pack-updates.js`). It
+ * sits above "Your rules changed": both say what changed without the person asking, and the update's is the newer kind.
+ */
+function renderPackUpdate(root) {
+  setContent(root, packUpdateNoticeKey(), packUpdateNotice);
+}
+
 /* ---------- tiles ---------- */
 
 /** Each tile lands on the list that produced its number; Rules on opens the first rule pack (`rulesOnHash`). */
@@ -284,7 +293,7 @@ function ruleRow(item) {
         h("span.count.num", null, h("b")),
         h("button.sw", { role: "switch", "data-act": "toggle", "data-i": item.id })),
       // The rule table's second line (`render/rules.js`): the rule's labels first, then its id on one line.
-      h("div.rmeta", null, h("span.rlabels", { hidden: true }), h("span.mono.rid", { title: item.id }, item.id))));
+      h("div.rmeta", null, h("span.badge.rmark", { hidden: true }), h("span.rlabels", { hidden: true }), h("span.mono.rid", { title: item.id }, item.id))));
 }
 
 function updateRuleRow(row, item) {
@@ -298,6 +307,8 @@ function updateRuleRow(row, item) {
   setText(row.querySelector(".count b"), fmt(item.fires));
   const tip = loggedTip(item.stored, item.fires);
   setAttr(row.querySelector(".count"), "title", last === null ? tip : `${tip}\n${last}`);
+  // New or Updated with a Rerail update: a new rule is known where it shows up first.
+  rowMark(row.querySelector(".rmark"), item.stored);
   rowLabels(row.querySelector(".rlabels"), item.stored);
   updateEnforcementTag(row.querySelector(".enftag"), item.stored);
   const sw = row.querySelector(".sw");
@@ -387,6 +398,7 @@ function build() {
   const banner = h("div.banners");
   const leftOut = h("div.banners");
   const budgetStops = h("div.banners");
+  const packUpdate = h("div.banners");
   const changes = h("div.banners");
   const update = h("div.banners");
   const range = rangeControl();
@@ -406,10 +418,10 @@ function build() {
     h("div.colhead.srhead", { "aria-hidden": "true" }, h("span", null, "Session"), h("span", null, "Violations")),
     recentList);
   const lists = h("div.ovlists", null, top, recent);
-  const root = h("div.ov", null, banner, budgetStops, leftOut, changes, update,
+  const root = h("div.ov", null, banner, budgetStops, leftOut, packUpdate, changes, update,
     h("div.rollup", null, h("div.rollhead", null, h("h2", null, "Overview"), range), h("div.tiles", null, tiles)),
     empty, lists);
-  page = { root, banner, budgetStops, leftOut, changes, update, range, tiles, empty, lists, top, topList, topNote, recent, recentNote, recentAll, recentList };
+  page = { root, banner, budgetStops, leftOut, packUpdate, changes, update, range, tiles, empty, lists, top, topList, topNote, recent, recentNote, recentAll, recentList };
 }
 
 function renderTop(top) {
@@ -446,6 +458,7 @@ export function render(root) {
   renderBanner(page.banner, state);
   renderBudgetStops(page.budgetStops);
   renderLeftOut(page.leftOut);
+  renderPackUpdate(page.packUpdate);
   renderChanges(page.changes);
   renderUpdate(page.update);
   syncRange(page.range);
@@ -469,6 +482,7 @@ function renderBody({ ruleCount, sessionsEver }, sources, repo) {
 }
 
 export const actions = {
+  ...packUpdateActions,
   dismisswelcome: () => { dismissWelcome(); invalidate(); },
   dismissupdate: () => { dismissUpdate(); invalidate(); },
   dismissrulechanges: () => { dismissRuleChanges(); invalidate(); },

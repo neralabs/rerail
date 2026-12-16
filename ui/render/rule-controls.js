@@ -2,7 +2,7 @@
  * The controls over a rule list (a pack's page, a language's page, Custom rules and Search rules): the search box,
  * with an X while it holds a word; then the filters as menus of tick boxes (Language or framework, which on a
  * language's page is Rule pack, and Source, both only where the page lists rules from several places; Risk, Tag,
- * State), with Sort and a slot at the right end of their row (the page's whole-pack switch, on the On/off column);
+ * State, and Update while a Rerail update's rules are marked), with Sort and a slot at the right end of their row (the page's whole-pack switch, on the On/off column);
  * then one line that says what is applied: how many rules are shown, the typed word and each tick as a pill that
  * removes it, and Clear all. The line reads as a sentence: the ticks of one filter are joined by "or", in one outline
  * when there are two or more, and the filters by "and". On Search with nothing asked it says every rule is shown and
@@ -32,7 +32,7 @@ function build() {
     const n = h("span.n"), pop = h("div.fpop"), name = h("span", null, label);
     return { key, n, pop, name, d: h("details.fmenu", null, h("summary", null, name, n), pop) };
   };
-  const menus = [menu("pack", "Language or framework"), menu("risk", "Risk"), menu("tag", "Tag"), menu("source", "Source"), menu("state", "State")];
+  const menus = [menu("pack", "Language or framework"), menu("risk", "Risk"), menu("tag", "Tag"), menu("source", "Source"), menu("state", "State"), menu("update", "Update")];
   const filters = h("span.fmenus", null, menus.map(m => m.d));
   const sort = h("select", { id: "sort", "aria-label": "Sort" }, PAGE_SORTS.map(([v, label]) => h("option", { value: v }, label)));
   const sortCtl = h("label.sortctl", null, h("span", null, "Sort"), sort);
