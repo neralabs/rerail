@@ -7,8 +7,6 @@
 
 #include "tsx/eslint-a-functions.rerail"
 //   holder_key, member_kind, is_static, ctor, fn_param, deparen, static_string; through tsx/names: ref_site
-#include "tsx/next-01.rerail"
-//   src_before
 
 // typescript-eslint's no-unused-private-class-members: a `private` or `#private` member that nothing reads. Fields,
 // methods, accessors and `constructor(private x)` parameter properties count. Reads are found the way
@@ -65,7 +63,7 @@ literal_text(s, v) :- kind(s, "template_string"), static_string(s, _), text(s, t
 .decl final_member(c: node, m: node, k: symbol, st: symbol)  // the last member under a key: the analyser's Map
 final_member(c, m, k, st) :- member(c, m, k, _, _, st), !later_member(c, m, k, st).
 .decl later_member(c: node, m: node, k: symbol, st: symbol)
-later_member(c, m, k, st) :- member(c, m, k, _, _, st), member(c, o, k, _, _, st), src_before(m, o).
+later_member(c, m, k, st) :- member(c, m, k, _, _, st), member(c, o, k, _, _, st), node(sbd, m, _, sba, _), node(sbd, o, _, sbb, _), sba < sbb.
 .decl private_member(m: node)
 private_member(m) :- child(m, a, _), kind(a, "accessibility_modifier"), text(a, "private").
 private_member(m) :- holder_key(m, k), kind(k, "private_property_identifier").

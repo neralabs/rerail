@@ -14,6 +14,10 @@
 // counts named children only, so in `[, setV]` the setter is child 0.
 #include "tsx/react-compiler.rerail"
 
+// Cost: unbound, this relation is every two nodes of every file, and the engine can make it whole whatever its
+// readers bind (react-no-access-state-in-setstate took 170 s over one 4,860-line file reading it). The packs' own
+// rules compare the two nodes' start offsets in the rule that binds them instead (node(d, m, _, a, _),
+// node(d, n, _, b, _), a < b); this stays for the rules of packs published before them.
 .decl rcx_before(m: node, n: node)
 rcx_before(m, n) :- node(d, m, _, i, _), node(d, n, _, j, _), i < j.
 

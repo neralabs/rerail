@@ -12,13 +12,11 @@
 //   const { state } = this; this.setState({ value: state.value + 1 });     through `state` destructured from this
 //   getNext() { return this.state.value; }  …  this.setState(getNext());    through a method, called by bare name
 // The plugin walks the file once, in order, so a variable or method counts only once its this.state read has
-// been seen (src_before: core's earlier has no rows on JavaScript and TypeScript yet); and only a bare call
+// been seen (by start offset: core's earlier has no rows on JavaScript and TypeScript yet); and only a bare call
 // `getNext()` is matched to a method, `this.getNext()` is not.
 //   this.setState(s => ({ value: s.value + 1 }));                           not reported
 #include "tsx/react-class.rerail"
 //   comp_owner(n, k)  n is in class component or spec k;  this_call(c, x, f): c calls this.x(…)
-#include "tsx/next-01.rerail"
-//   src_before(m, n)  m starts before n in the same document
 
 .violation direct(at: node)
     code "react/no-access-state-in-setstate"
@@ -54,12 +52,12 @@ direct(m) :- read(m, c), kind(c, "call_expression").
 // Through a variable: `next` read as an object (next.x) or a property value ({ value: next }), maybe inside
 // a binary expression, in a setState's first argument, in the scope the read was in.
 variable(m, x) :- read(m, v), kind(v, "variable_declarator"), field(v, "name", n), kind(n, "identifier"), text(n, x),
-    use_in_set_state(u, x), same_scope(m, u), src_before(m, u).
+    use_in_set_state(u, x), same_scope(m, u), node(sbd, m, _, sba, _), node(sbd, u, _, sbb, _), sba < sbb.
 // `const { state } = this` counts anywhere, in a component or not: the plugin's ObjectPattern visitor asks for none
 // (React.createClass({ onClick() { var { state } = this; this.setState({ v: state.v }); } }) is reported).
 destructured_state(k) :- kind(o, "object_pattern"), estree_parent(o, v), kind(v, "variable_declarator"),
     field(v, "value", t), kind(t, "this"), child(o, p, _), state_key(p, k), docof(o, d), react_doc(d),
-    use_in_set_state(u, "state"), same_scope(o, u), src_before(o, u).
+    use_in_set_state(u, "state"), same_scope(o, u), node(sbd, o, _, sba, _), node(sbd, u, _, sbb, _), sba < sbb.
 .decl state_key(p: node, k: node)  // { state }, { state: s }, { state = x }: the key named state
 state_key(p, p) :- kind(p, "shorthand_property_identifier_pattern"), text(p, "state").
 state_key(p, k) :- kind(p, "pair_pattern"), field(p, "key", k), estree_name(k, "state").
@@ -84,7 +82,7 @@ above_binary(u, b) :- above_binary(u, t), estree_parent(t, b), kind(b, "binary_e
 // method whose key has no `.name` (['compute']() {}, 'compute'() {}) is recorded as undefined, as is a call whose
 // callee is no identifier (Object.assign(…), this.helper()): those match each other. "" stands for undefined.
 method_call(m, s) :- holds_read(x, m, t), callee_name(c, x), comp_owner(c, _), this_call(sc, "setState", _),
-    in_first_arg(c, sc), src_before(t, c), (x != "", s = cat(x, "()") ; x = "", s = "a method whose key has no name").
+    in_first_arg(c, sc), node(sbd, t, _, sba, _), node(sbd, c, _, sbb, _), sba < sbb, (x != "", s = cat(x, "()") ; x = "", s = "a method whose key has no name").
 .decl callee_name(c: node, x: symbol)  // ESTree's callee.name of call c: an identifier's text, else undefined ("")
 callee_name(c, x) :- called(c, f), kind(f, "identifier"), text(f, x).
 callee_name(c, "") :- called(c, f), !kind(f, "identifier"), !kind(f, "import").
@@ -92,7 +90,7 @@ callee_name(c, "") :- called(c, f), !kind(f, "identifier"), !kind(f, "import").
 holds_read(x, m, m) :- read(m, s), (kind(s, "method_definition") ; kind(s, "function_expression")), method_name_of(s,
     x).
 // The caller is the nearest class method around the call (an object literal's method is a Property, not one).
-holds_read(y, m, c) :- holds_read(x, m, t), x != "", callee_name(c, x), comp_owner(c, _), src_before(t, c),
+holds_read(y, m, c) :- holds_read(x, m, t), x != "", callee_name(c, x), comp_owner(c, _), node(sbd, t, _, sba, _), node(sbd, c, _, sbb, _), sba < sbb,
     nearest(c, g, class_method), key_name(g, y).
 .decl class_method(g: node)
 class_method(g) :- kind(g, "method_definition"), child(b, g, _), kind(b, "class_body").

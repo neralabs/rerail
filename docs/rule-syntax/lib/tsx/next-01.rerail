@@ -12,10 +12,14 @@
 //
 // Builds on core.
 
+// Cost: unbound, this relation is every two nodes of every file, and the engine can make it whole whatever its
+// readers bind (react-no-access-state-in-setstate took 170 s over one 4,860-line file reading it). The packs' own
+// rules compare the two nodes' start offsets in the rule that binds them instead (node(d, m, _, a, _),
+// node(d, n, _, b, _), a < b); this stays for the rules of packs published before them.
 .decl src_before(m: node, n: node)
 src_before(m, n) :- node(d, m, _, a, _), node(d, n, _, b, _), a < b.
 
-// Examples, one per rule that uses this library (packs/next):
+// Examples, one per rule that used this library (packs/next):
 //   no-async-client-component      "use client"; export default async function Page() {}       "use client" first
 //   no-duplicate-head              <Html><Head /><Head /></Html>                                  the first Head
 //   no-location-assign-relative-destination  let u = "https://x"; u = "/a"; location.href = u    the last write

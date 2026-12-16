@@ -3,8 +3,9 @@
  * pack spent most of its time on the files without React: react-hooks-set-state-in-effect related every call of every
  * function to every `if` before it (`branch_after`), the React Compiler's library climbed from every node of every
  * file to its function, and the class-component library climbed from every node to its function component
- * (`parent_component`), quadratic in the file's depth. A file without React now costs about what reading it costs, and
- * a planted case beside it is still reported.
+ * (`parent_component`), quadratic in the file's depth. The Rules of Hooks paired every two nodes of every file to
+ * order a Hook call after an earlier `return` (`hook_before`): 17 s and 1.8 GB for a 1,000-line file. A file without
+ * React now costs about what reading it costs, and a planted case beside it is still reported.
  */
 import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -25,6 +26,20 @@ function manyBranches(ifs: number): string {
   for (let i = 0; i < ifs; i++) lines.push(`  if (a) { f(${i}); }`);
   return `${lines.join("\n")}\n}\n`;
 }
+
+/** A call of a Hook after a `return` that skips it, and one inside a `try` after a call that may throw into the catch. */
+const HOOK_AFTER_EXIT = [
+  'import { useState } from "react";',
+  "export function Counter({ hidden }: { hidden: boolean }) {",
+  "  if (hidden) return null;",
+  "  const [count] = useState(0);",
+  "  return <b>{count}</b>;",
+  "}",
+  "export function useLoaded(load: () => void) {",
+  "  try { load(); useState(1); } catch {}",
+  "}",
+  "",
+].join("\n");
 
 const PLANTED = [
   'import { useEffect, useState } from "react";',
@@ -55,6 +70,23 @@ const MUTATED = [
 ].join("\n");
 
 describe("the react pack over code without React", () => {
+  it("react-hooks-rules-of-hooks finishes on a function of thousands of branches and reports the planted Hooks", async () => {
+    const root = await mkdtemp(join(tmpdir(), "rerail-react-scale-"));
+    directories.push(root);
+    await mkdir(join(root, "src"));
+    await writeFile(join(root, "src", "check.ts"), manyBranches(4_000));
+    await writeFile(join(root, "src", "Counter.tsx"), HOOK_AFTER_EXIT);
+    // Before, the pairs of the branches' nodes alone ran past the deadline; the run now ends in seconds.
+    const outcome = await runRerailPolicies({
+      root,
+      policies: packRulePolicies("react", "react-hooks-rules-of-hooks"),
+      deadlineMs: 40_000,
+    });
+    if (outcome.status !== "completed") throw new Error(`the run did not complete: ${JSON.stringify(outcome)}`);
+    expect(outcome.failures).toEqual([]);
+    expect(outcome.findings.map(finding => `${finding.path}:${finding.line}`)).toEqual(["src/Counter.tsx:4", "src/Counter.tsx:8"]);
+  }, 120_000);
+
   it("react-hooks-set-state-in-effect finishes on a function of thousands of branches and reports a planted case", async () => {
     const root = await mkdtemp(join(tmpdir(), "rerail-react-scale-"));
     directories.push(root);

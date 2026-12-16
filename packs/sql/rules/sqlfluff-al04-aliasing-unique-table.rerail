@@ -13,11 +13,10 @@
 // UNNEST and generate_series calls take no part. Names compare as written, "x" and x alike.
 
 #include "sql/syntax.rerail"
-#include "sql/sql-01.rerail"
 
 .violation AL04(at: node, alias: node) code "AL04" "Give this table a different alias; '{alias}' already names another table in this query."
     suppress sqlfluff "AL04", "L020", "aliasing", "aliasing.unique", "aliasing.unique.table", "all", "core"
-AL04(a, a) :- named(f, r, a, x), named(f, s, _, x), src_before(s, r).
+AL04(a, a) :- named(f, r, a, x), named(f, s, _, x), node(sbd, s, _, sba, _), node(sbd, r, _, sbb, _), sba < sbb.
 AL04(a, a) :- named(f, r, a, x), child(b, f, _), within_stop(q, b, "subquery"), kind(q, "subquery"),
     !child(r, q, _), child(q, g, _), named(g, _, _, x).
 

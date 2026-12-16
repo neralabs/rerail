@@ -11,8 +11,6 @@
 //   space, fn_owner
 #include "tsx/eslint-b-scope.rerail"
 //   global_item
-#include "tsx/next-01.rerail"
-//   src_before
 #include "tsx/typescript-03.rerail"
 //   variable for `using`, reexport_name
 
@@ -239,7 +237,7 @@ bare_param(id, f) :- variable(f, _, id, "param"), field(f, "parameter", id).
 // later_param_used(id, f): a parameter after id has a reference that is not type-only (a default is a write
 // reference; `typeof y` does not count), or is marked used.
 .decl later_param_used(id: node, f: node)
-later_param_used(id, f) :- bare_param(id, f), variable(f, y, j, "param"), src_before(id, j),
+later_param_used(id, f) :- bare_param(id, f), variable(f, y, j, "param"), node(sbd, id, _, sba, _), node(sbd, j, _, sbb, _), sba < sbb,
     (resolves(r, f, y), !type_query(r) ; marked(f, y) ; initialised(j)).
 // rest_sibling(id): id is a property's value in an object pattern that ends in `...rest`: `{ a, ...r }`,
 // `{ k: a, ...r }`. With a default (`{ a = 1, ...r }`) id's parent is the default, no Property: not a sibling.

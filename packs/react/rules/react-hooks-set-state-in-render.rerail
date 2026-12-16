@@ -27,10 +27,10 @@ set_state_in_render(c, m) :- rcx_set_state(c), rc_own(c, g), !op(g, "async"), re
 set_state_in_render(g, m) :- rendered_memo(g), op(g, "async"), rcx_set_state(c), always(c, g), says("async-memo", m).
 .decl rendered_memo(g: node)  // g is the callback of a useMemo in a compiled function's render code
 rendered_memo(g) :- rc_memo_callback(g, u), rc_own(u, h), rc_render_fn(h, _).
-// always(n, g): rc_always, with "no return or throw before n" read off start offsets (tsx/react-02).
+// always(n, g): rc_always, with "no return or throw before n" read off start offsets.
 //   if (x) return null; setN(1);   not always
 .decl always(n: node, g: node)
-always(n, g) :- rc_always(n, g), count : { has(g, r, rc_exit_kind), rc_own(r, g), rcx_before(r, n) } = 0.
+always(n, g) :- rc_always(n, g), count : { has(g, r, rc_exit_kind), rc_own(r, g), node(sbd, r, _, sba, _), node(sbd, n, _, sbb, _), sba < sbb } = 0.
 
 .decl says(id: symbol, m: symbol)
 says("render", "Don't set state unconditionally during render; it re-renders forever. Compute the value during render, or call the setter only when a stored previous value differs.").

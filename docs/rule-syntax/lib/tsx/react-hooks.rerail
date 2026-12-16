@@ -179,8 +179,9 @@ hook_after_exit(n) :- hook_path(n, p), kind(x, "return_statement"), hook_same_pa
 hook_after_exit(n) :- hook_path(n, p), kind(x, "break_statement"), child(x, l, _), kind(l, "statement_identifier"),
     text(l, y), kind(s, "labeled_statement"), field(s, "label", sl), text(sl, y), within(x, s), within(n, s),
     hook_same_path(x, p), hook_before(x, n).
-.decl hook_before(x: node, n: node)  // x ends before n starts, in one document
-hook_before(x, n) :- node(d, x, _, _, e), node(d, n, _, s, _), e <= s.
+// n is a Hook call, as every reader has it (hook_path(n, _)): unbound, the pair is every two nodes of every file.
+.decl hook_before(x: node, n: node)  // x ends before Hook call n starts, in one document
+hook_before(x, n) :- hook_call(n, _), node(d, n, _, s, _), node(d, x, _, _, e), e <= s.
 .decl hook_loop_part(r: node)
 hook_loop_part(r) :- kind(l, "for_statement"), (field(l, "condition", r) ; field(l, "increment", r) ; field(l, "body", r)).
 hook_loop_part(r) :- kind(l, "for_in_statement"), field(l, "body", r).

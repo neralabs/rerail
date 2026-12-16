@@ -60,7 +60,7 @@ checked(l) :- local_fn(_, l).
 //   direct_first(g, c): over g's own setter calls; sets_state(l): local function l sets state.
 //   first(g, c): over an effect's setter calls and its calls of local functions that set state.
 .decl direct(g: node, c: node)  // a setter call in g's own code, after the setter's useState
-direct(g, c) :- checked(g), rcx_set_state(c), rc_own(c, g), field(c, "function", n), ref_site(n, s), rcx_before(s, c).
+direct(g, c) :- checked(g), rcx_set_state(c), rc_own(c, g), field(c, "function", n), ref_site(n, s), node(sbd, s, _, sba, _), node(sbd, c, _, sbb, _), sba < sbb.
 .decl direct_first(g: node, c: node)
 direct_first(g, c) :- checked(g), i = min j : { direct(g, x), counts(g, x), node(_, x, _, j, _) }, direct(g, c),
     node(_, c, _, i, _).
