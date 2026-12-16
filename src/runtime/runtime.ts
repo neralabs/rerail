@@ -1681,6 +1681,15 @@ function distinctDigestFindings(findings: readonly MissedFinding[]): GeneratedEd
   return { violations, sourceOf: ruleId => sources.get(ruleId)?.(ruleId) };
 }
 
+/** Fall back to the session's own agent only when no agent here or in another session claims the change. */
+function steerRecipients(bridge: CodeRuleBridge | undefined, metadata: SteerMetadata | undefined): {
+  agents: readonly (string | undefined)[]; others: readonly string[];
+} {
+  const agents = bridge?.agentsOf(metadata?.scope ?? []) ?? [];
+  const others = bridge !== undefined && metadata !== undefined ? bridge.tiedWith(metadata.scope) : [];
+  return { agents: agents.length === 0 && others.length === 0 ? [undefined] : agents, others };
+}
+
 /** A steer's lane and generated-edit findings, kept on its pending steer. */
 function steerTags(metadata: Pick<SteerMetadata, "lane" | "generatedEdit"> | undefined): Pick<PendingSteer, "lane" | "generatedEdit"> {
   return {
@@ -3104,35 +3113,32 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
       });
     // Set when the evaluator failed to open: what it observed while opening belongs to no live evaluator.
     let retired = false;
+    const acceptsSteers = (sessionId: string): boolean => this.#sessions.get(sessionId) === opened && !opened.closed && !retired;
     const steerDelivery: RuleSteerDelivery = {
       requestSteer: async (sessionId, requested, content, metadata) => {
-        const activeState = this.#sessions.get(sessionId);
-        if (activeState !== opened || activeState.closed || retired) return "discarded";
-        // The steer goes to each agent whose change its audits checked, as its own; to the session's own when the audits
-        // name no agent, nor another session's (an audit of a change only an unheld session claims steers this one not).
-        const bridge = activeState.codeRuleBridge;
-        const agents = bridge?.agentsOf(metadata?.scope ?? []) ?? [];
-        const others = bridge !== undefined && metadata !== undefined ? bridge.tiedWith(metadata.scope) : [];
-        let queued = false;
-        for (const agentId of agents.length === 0 && others.length === 0 ? [undefined] : agents) {
-          const pending: PendingSteer = {
-            delivery: {
-              sessionId,
-              ...(agentId === undefined ? {} : { agentId }),
-              requested,
-              mechanism: ADAPTER_CAPABILITIES[activeState.descriptor.host].delivery[requested],
-              content,
-              ruleIds: metadata?.ruleIds ?? [],
-              rules: metadata?.rules ?? [],
-              strategy: "message",
-            },
-            revision: metadata?.revision ?? activeState.codeRuleRevision,
-            scope: [...(metadata?.scope ?? [])],
-            ...steerTags(metadata),
-          };
-          const placed = await this.#placeSteer(activeState, pending, content, metadata, () => retired);
+        if (!acceptsSteers(sessionId)) return "discarded";
+        const bridge = opened.codeRuleBridge;
+        const { agents, others } = steerRecipients(bridge, metadata);
+        const pendingFor = (agentId: string | undefined): PendingSteer => ({
+          delivery: {
+            sessionId,
+            ...(agentId === undefined ? {} : { agentId }),
+            requested,
+            mechanism: ADAPTER_CAPABILITIES[opened.descriptor.host].delivery[requested],
+            content,
+            ruleIds: metadata?.ruleIds ?? [],
+            rules: metadata?.rules ?? [],
+            strategy: "message",
+          },
+          revision: metadata?.revision ?? opened.codeRuleRevision,
+          scope: [...(metadata?.scope ?? [])],
+          ...steerTags(metadata),
+        });
+        let outcome: "queued" | "discarded" = "discarded";
+        for (const agentId of agents) {
+          const placed = await this.#placeSteer(opened, pendingFor(agentId), content, metadata, () => retired);
           if (placed === "discarded") continue;
-          queued = true;
+          outcome = "queued";
           if (typeof placed !== "string" && placed.boundaryDelivery !== undefined) await placed.boundaryDelivery;
         }
         // An audit for other claimants steers each of them: a session a reader holds takes the steer at its own revision,
@@ -3144,12 +3150,11 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
             if (unheld !== undefined) await this.#worktreeWalks.readers.ownerOf(tied)?.({ ...unheld, content, metadata });
           }
         }
-        return queued ? "queued" : "discarded";
+        return outcome;
       },
       requestNote: (sessionId, content) => {
-        const activeState = this.#sessions.get(sessionId);
-        if (activeState !== opened || activeState.closed || retired || this.#stopped()) return;
-        activeState.pendingSteers.push({ delivery: noteDelivery(activeState.descriptor, content), revision: Number.POSITIVE_INFINITY, scope: [], note: "budget-stop" });
+        if (!acceptsSteers(sessionId) || this.#stopped()) return;
+        opened.pendingSteers.push({ delivery: noteDelivery(opened.descriptor, content), revision: Number.POSITIVE_INFINITY, scope: [], note: "budget-stop" });
       },
       revised: (sessionId, revision, paths) => {
         const current = this.#sessions.get(sessionId);
