@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { randomUUID } from "../node/crypto.js";
 import { open, rm } from "node:fs/promises";
 import { renameWithRetry, type RenameOptions } from "../file-replace.js";
 
