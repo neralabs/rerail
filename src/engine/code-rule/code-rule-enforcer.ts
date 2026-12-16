@@ -1686,10 +1686,13 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
    * What of `entry` and the `log` edits `ahead` of it is checked next. Where no rule of the lane reads other files,
    * `entry` alone, before them: its findings do not depend on theirs. Where one does (`crossFile`), all of them in one
    * apply (`#checkTogether`): `entry` is checked with their texts held, as in the order they came, and waits for
-   * one apply, not one per edit.
+   * one apply, not one per edit. A shared deadline cannot say which file held up the call. Retry alone in queue
+   * order so each successful log edit still supplies its text to the steering check.
    */
   #takenWith(entry: [string, StoredEdit], ahead: [string, StoredEdit][]): [string, StoredEdit][] {
-    return this.#workspace?.crossFile === false ? [entry] : [...ahead, entry];
+    if (this.#workspace?.crossFile === false) return [entry];
+    const batch = [...ahead, entry];
+    return batch.some(([, stored]) => stored.timedOut) ? [batch[0]!] : batch;
   }
 
   /**
