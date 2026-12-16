@@ -90,8 +90,9 @@ export interface MigrationCheckout {
   readonly branch: string | null;
   readonly lastSeenAt: number;
   readonly accepted: boolean;
-  readonly dirty: boolean;
-  readonly inProgressGitOp: InProgressGitOp | null;
+  /** Undefined when Git could not report changes or locate the operation markers, respectively. */
+  readonly dirty: boolean | undefined;
+  readonly inProgressGitOp: InProgressGitOp | null | undefined;
 }
 
 /** A readable, non-copied library rule attached to a repository that can be migrated into `.rerail/rules/`. */
@@ -316,35 +317,27 @@ export async function checkoutBranchName(checkoutPath: string): Promise<string |
   }
 }
 
-/** Whether `checkoutPath` has uncommitted working-tree or index changes (`git status --porcelain`). */
-async function checkoutDirty(checkoutPath: string, git: boolean): Promise<boolean> {
+/** Only a successful status with empty output means the checkout is clean. */
+async function checkoutGitOutput(checkoutPath: string, args: readonly string[]): Promise<string | undefined> {
+  const result = await runGitAsync(checkoutPath, args).catch(() => undefined);
+  return result?.status === 0 ? result.stdout.trim() : undefined;
+}
+
+async function checkoutDirty(checkoutPath: string, git: boolean): Promise<boolean | undefined> {
   if (!git) return false;
-  try {
-    const status = await runGitAsync(checkoutPath, ["status", "--porcelain"]);
-    return status.status === 0 && status.stdout.trim().length > 0;
-  } catch (error) {
-    if (error instanceof GitUnavailableError) return false;
-    return false;
-  }
+  const status = await checkoutGitOutput(checkoutPath, ["status", "--porcelain"]);
+  return status === undefined ? undefined : status.length > 0;
 }
 
 /** Detect an in-progress rebase, merge, or cherry-pick in `checkoutPath`'s git directory. */
-async function checkoutInProgressGitOp(checkoutPath: string, git: boolean): Promise<InProgressGitOp | null> {
-  if (!git) return null;
-  try {
-    const gitDirResult = await runGitAsync(checkoutPath, ["rev-parse", "--git-dir"]);
-    if (gitDirResult.status !== 0) return null;
-    const rawGitDir = gitDirResult.stdout.trim();
-    if (rawGitDir.length === 0) return null;
-    const gitDir = resolve(checkoutPath, rawGitDir);
-    if (existsSync(join(gitDir, "rebase-merge")) || existsSync(join(gitDir, "rebase-apply"))) return "rebase";
-    if (existsSync(join(gitDir, "MERGE_HEAD"))) return "merge";
-    if (existsSync(join(gitDir, "CHERRY_PICK_HEAD"))) return "cherry-pick";
-    return null;
-  } catch (error) {
-    if (error instanceof GitUnavailableError) return null;
-    return null;
-  }
+async function checkoutInProgressGitOp(checkoutPath: string): Promise<InProgressGitOp | null | undefined> {
+  const rawGitDir = await checkoutGitOutput(checkoutPath, ["rev-parse", "--git-dir"]);
+  if (!rawGitDir) return undefined;
+  const gitDir = resolve(checkoutPath, rawGitDir);
+  if (existsSync(join(gitDir, "rebase-merge")) || existsSync(join(gitDir, "rebase-apply"))) return "rebase";
+  if (existsSync(join(gitDir, "MERGE_HEAD"))) return "merge";
+  if (existsSync(join(gitDir, "CHERRY_PICK_HEAD"))) return "cherry-pick";
+  return null;
 }
 
 /** Recorded checkouts of `repositoryKey` that currently exist on disk, main first then most recently seen. */
@@ -363,10 +356,12 @@ async function existingRepositoryCheckouts(db: RerailDatabase, repositoryKey: Re
   for (const row of rows) {
     if (!(await directoryExists(row.checkoutPath))) continue;
     const location = await repositoryIdentityLocationAsync(row.checkoutPath);
+    // An unanswered lookup would offer a linked checkout as both main and clean.
+    if (location.unanswered !== undefined) continue;
     const [branch, dirty, inProgressGitOp] = await Promise.all([
       checkoutBranch(row.checkoutPath, location.git),
       checkoutDirty(row.checkoutPath, location.git),
-      checkoutInProgressGitOp(row.checkoutPath, location.git),
+      location.git ? checkoutInProgressGitOp(row.checkoutPath) : null,
     ]);
     present.push({
       checkoutPath: row.checkoutPath,

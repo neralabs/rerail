@@ -480,6 +480,32 @@ describe("rerail rules move CLI", () => {
     }
   });
 
+  it.each(["status --porcelain", "rev-parse --git-dir"])("Enter skips the write when Git cannot answer %s", async command => {
+    const home = await makeTempDir("rerail-mig-cli-home-");
+    const repo = await initGitRepo();
+    if (command.startsWith("status")) await writeFile(join(repo, "README.md"), "unfinished work\n");
+    else await mkdir(join(repo, ".git", "rebase-merge"));
+    const db = openHomeDb(home);
+    try {
+      const { repositoryKey } = recordCheckout(db, repo, "person");
+      setUpRepository(db, repositoryKey, { packs: [], rules: [], settings: [] });
+      storeJsonLibraryRule(db, home, "local:pending");
+      addAttachment(db, { repositoryKey, folder: "", sourceKind: "library_rule", sourceId: "local:pending" });
+    } finally {
+      db.$client.close();
+    }
+    const engine = await vi.importActual<typeof import("../../../src/engine/git.js")>("../../../src/engine/git.js");
+    const { runGitAsync } = engine;
+    vi.spyOn(engine, "runGitAsync").mockImplementation(async (cwd, args, options) => cwd === repo && args.join(" ") === command
+      ? { status: 127, stdout: "", stderr: "loader failed" } : runGitAsync(cwd, args, options));
+    const { io, prompts, lines } = createMemoryIo({ interactive: true, answers: [""] });
+    expect(await runRuleMigrationCommand(["--all"], usage, io, humanEnv(home))).toBe(0);
+    expect(existsSync(join(repo, WORKTREE_RULES_FOLDER, "pending.json"))).toBe(false);
+    const warning = command.startsWith("status") ? "Git status unknown" : "Git operation unknown";
+    expect(lines).toContain(`  1. Write to ${repo} (main checkout, branch main, ${warning})`);
+    expect(prompts).toEqual(["Choose [1/2/3] (Enter to skip): "]);
+  });
+
   it("shows dirty and in-progress git state in interactive prompts and defaults Enter to skip unless 1 is entered", async () => {
     const home = await makeTempDir("rerail-mig-cli-home-");
     const dirtyRepo = await initGitRepo({ remoteUrl: "https://github.com/acme/alpha-dirty.git" });
