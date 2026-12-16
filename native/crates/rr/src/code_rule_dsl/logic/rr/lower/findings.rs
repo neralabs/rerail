@@ -551,8 +551,10 @@ impl<'p> Findings<'_, 'p> {
         // rr_scope_drop(p): a document's path out of the scope.
         self.b.fields().declare("rr_scope_drop", &[("p", "sym")]);
         let (d, p) = (self.v("d"), self.v("p"));
+        let mut doc_rels: Vec<&str> = Vec::new();
         if !within.is_empty() {
             self.b.fields().declare("rr_scope_in", &[("d", "int")]);
+            doc_rels.push("rr_scope_in");
             for g in &within {
                 let mut o = self.open("rr_scope_in", std::slice::from_ref(&d));
                 self.scope_doc(&mut o);
@@ -574,6 +576,7 @@ impl<'p> Findings<'_, 'p> {
         // pack that reads more documents than this policy's scope, the policy's rules see only the others' rows.
         if !within.is_empty() || !out.is_empty() {
             self.b.fields().declare(SCOPE_NOT, &[("d", "int")]);
+            doc_rels.push(SCOPE_NOT);
             if !within.is_empty() {
                 let mut o = self.open(SCOPE_NOT, std::slice::from_ref(&d));
                 self.scope_doc(&mut o);
@@ -590,6 +593,7 @@ impl<'p> Findings<'_, 'p> {
         // `.scope report dirs`: a finding in a document under none of them is dropped too.
         if !report.is_empty() {
             self.b.fields().declare("rr_report_in", &[("d", "int")]);
+            doc_rels.push("rr_report_in");
             for g in &report {
                 let mut o = self.open("rr_report_in", std::slice::from_ref(&d));
                 self.scope_doc(&mut o);
@@ -600,6 +604,13 @@ impl<'p> Findings<'_, 'p> {
             self.scope_doc(&mut o);
             self.put(&mut o, "rr_report_in", std::slice::from_ref(&d), true);
             self.close(o)?;
+        }
+        if !doc_rels.is_empty() {
+            let mut types = self.b.column_types();
+            for rel in doc_rels {
+                types.entry(rel.to_owned()).or_default().insert(0, "doc".to_owned());
+            }
+            self.b.fields().set_field(crate::code_rule_dsl::logic::program_facts::Field::ColumnTypes(&types));
         }
         Ok(true)
     }

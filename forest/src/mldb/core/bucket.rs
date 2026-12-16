@@ -399,7 +399,7 @@ impl BucketDescriptions {
         self.initialize_from(has_nulls, numerics, string_values, num_buckets)
     }
 
-    pub fn initialize_from(&mut self, has_nulls: bool, mut numeric_values: Vec<f64>, mut string_values: Vec<String>, num_buckets: i32) -> Result<(), String> {
+    pub fn initialize_from(&mut self, has_nulls: bool, numeric_values: Vec<f64>, mut string_values: Vec<String>, num_buckets: i32) -> Result<(), String> {
         self.has_nulls = has_nulls;
         let mut n = has_nulls as usize;
 
@@ -408,18 +408,21 @@ impl BucketDescriptions {
         self.numeric.splits.clear();
 
         if !numeric_values.is_empty() {
-            numeric_values.sort_by(|a, b| a.total_cmp(b));
-            numeric_values.dedup();
-            let freqs = BucketFreqs::new(numeric_values.iter().map(|&v| (v as f32, 1.0)).collect());
-            let mut split_points: Vec<f32> = Vec::new();
-            if num_buckets != -1 && numeric_values.len() > num_buckets as usize {
-                bucket_dist_reduced(&mut split_points, &freqs, num_buckets as usize)?;
-            } else {
-                bucket_dist_full(&mut split_points, &freqs);
+            let mut f32_values: Vec<f32> = numeric_values.iter().map(|&v| v as f32).filter(|v| !v.is_nan()).collect();
+            f32_values.sort_by(|a, b| a.total_cmp(b));
+            f32_values.dedup_by(|a, b| crate::buckets::bit_equal(*a, *b));
+            if !f32_values.is_empty() {
+                let freqs = BucketFreqs::new(f32_values.iter().map(|&v| (v, 1.0)).collect());
+                let mut split_points: Vec<f32> = Vec::new();
+                if num_buckets != -1 && f32_values.len() > num_buckets as usize {
+                    bucket_dist_reduced(&mut split_points, &freqs, num_buckets as usize)?;
+                } else {
+                    bucket_dist_full(&mut split_points, &freqs);
+                }
+                self.numeric.active = true;
+                self.numeric.splits = split_points.into_iter().map(|v| v as f64).collect();
+                n += self.numeric.splits.len() + 1;
             }
-            self.numeric.active = true;
-            self.numeric.splits = split_points.into_iter().map(|v| v as f64).collect();
-            n += self.numeric.splits.len() + 1;
         }
 
         // Get string values
@@ -554,5 +557,34 @@ mod tests {
         assert_eq!(d.get_bucket(&CellValue::String("b".into())).unwrap(), 5);
         assert!(d.get_bucket(&CellValue::String("c".into())).is_err());
         assert!(matches!(d.get_split(2).unwrap(), CellValue::Float(v) if v == 1.5));
+    }
+
+    #[test]
+    fn initialize_from_handles_f64_values_colliding_in_f32_and_large_floats() {
+        // Distinct f64 values that round to identical f32 values, plus 1-ULP neighbors and large values near f32::MAX
+        // whose f32 midpoint addition would overflow to INFINITY if not computed in f64.
+        let mut values = Vec::new();
+        for i in 0..300u64 {
+            values.push(CellValue::Float(1000.0 + (i as f64) * 1e-12));
+        }
+        values.push(CellValue::Float(1.0));
+        values.push(CellValue::Float(f64::from(f32::from_bits(1.0f32.to_bits() + 1))));
+        values.push(CellValue::Float(f64::from(f32::MAX / 2.0)));
+        values.push(CellValue::Float(f64::from(f32::MAX)));
+        values.push(CellValue::Float(f64::NAN));
+        for num_buckets in [4, 16, 255] {
+            let mut d = BucketDescriptions::default();
+            d.initialize(values.clone(), num_buckets).expect("deduped f32 splits must succeed");
+            assert!(
+                d.numeric.splits.windows(2).all(|w| w[0] < w[1]),
+                "splits must be strictly increasing for num_buckets={num_buckets}: {:?}",
+                d.numeric.splits
+            );
+            assert!(
+                d.numeric.splits.iter().all(|v| v.is_finite()),
+                "splits must be finite: {:?}",
+                d.numeric.splits
+            );
+        }
     }
 }

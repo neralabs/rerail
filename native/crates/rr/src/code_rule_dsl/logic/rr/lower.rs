@@ -6081,7 +6081,71 @@ impl Lowerer {
                 };
                 args.get(key_col).is_some_and(|a| matches!(self.tv(a), T::Var(v) if bound.contains(&v)))
             };
-            if bound.is_empty() && asked_in(g, false).len() <= 1 {
+            // A redundant 1-variable cover group whose positive atoms are only unconstrained `node` / `nearest`
+            // predicates or 2-node helpers defined purely over them (e.g. `src_before(t, c)`, `rcx_before(m, n)`,
+            // `hook_before(x, n)`, `same_scope(m, u)`): without narrowing, materializing a standalone `no_inline`
+            // `rr_h_cover_*` relation joins O(N^2) node pairs per file (58M+ rows/chunk), while leaving it out of
+            // a demand context is sound (the rule itself still enforces it).
+            let unbounded_node_cover = || -> bool {
+                if bound.len() > 1 {
+                    return false;
+                }
+                let is_node_only_helper = |rel: &str| -> bool {
+                    let mut any = false;
+                    let mut all_ok = true;
+                    for d in self.deps.get(rel).into_iter().flatten().chain(
+                        self.seed_deps.as_deref().and_then(|sd| sd.get(rel)).into_iter().flatten(),
+                    ) {
+                        any = true;
+                        if d != "node" && d != "nearest" && d != "doc" && !d.starts_with("rr_nearest_") && !self.sets.contains(d) {
+                            all_ok = false;
+                            break;
+                        }
+                    }
+                    any && all_ok
+                };
+                let mut node_vars: Vec<String> = Vec::new();
+                let mut has_helper = false;
+                let mut has_other_pos = false;
+                for k in (0..context.len()).filter(|&k| groups[k] == g) {
+                    match self.lit(&context[k]) {
+                        L::Atom { rel, args, neg: false } => {
+                            if rel == "node" && args.len() == 5 && !matches!(self.tv(&args[2]), T::Str(_)) {
+                                if let T::Var(v) = self.tv(&args[1]) {
+                                    if !node_vars.contains(&v) {
+                                        node_vars.push(v);
+                                    }
+                                } else {
+                                    has_other_pos = true;
+                                }
+                            } else if (rel == "nearest" || rel.starts_with("rr_nearest_")) && args.len() >= 2 {
+                                if let T::Var(v) = self.tv(&args[0]) {
+                                    if !node_vars.contains(&v) {
+                                        node_vars.push(v);
+                                    }
+                                } else {
+                                    has_other_pos = true;
+                                }
+                            } else if args.len() == 2 && is_node_only_helper(&rel) {
+                                has_helper = true;
+                                for a in &args {
+                                    if let T::Var(v) = self.tv(a)
+                                        && !node_vars.contains(&v)
+                                    {
+                                        node_vars.push(v);
+                                    }
+                                }
+                            } else if rel != "doc" {
+                                has_other_pos = true;
+                            }
+                        }
+                        L::Cmp { .. } | L::Atom { neg: true, .. } => {}
+                        _ => has_other_pos = true,
+                    }
+                }
+                !has_other_pos && (node_vars.len() >= 2 || has_helper)
+            };
+            if (bound.is_empty() && asked_in(g, false).len() <= 1) || (bound.is_subset(&covered) && unbounded_node_cover()) {
                 left.insert(g);
             } else if bound.is_empty() || !bound.is_subset(&covered) {
                 covered.extend(bound);

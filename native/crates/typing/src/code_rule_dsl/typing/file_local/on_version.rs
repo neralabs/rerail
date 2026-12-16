@@ -2155,7 +2155,7 @@ pub(super) fn crossing(v: &Version, f: Fields<'_>, local: &BTreeSet<String>, vie
                 match (body.next().map(|l| l.view()), body.next()) {
                     (Some(L::Atom(a)), None) => {
                         let input = v.rel_name(a.rel());
-                        !a.neg() && f.is_input(input) && super::run_constant(v, input)
+                        !a.neg() && f.is_input(input) && super::run_constant_fields(&f, input)
                     }
                     _ => false,
                 }

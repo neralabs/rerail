@@ -304,6 +304,338 @@ fn resolve_transduced_ks<'a>(name: &'a str, kind_sets: &'a FxHashMap<String, Vec
     None
 }
 
+/// Strips per-document guards from `rule`'s body (`!guest_of(n, _)`, `@doc(_) < C`, and `$g = @doc(_), !scope_not($g)`),
+/// returning `(max_doc_lt, require_host, scope_not_name, remaining_body)`.
+fn strip_doc_guards<'v>(
+    v: &'v Version,
+    rule: RuleRef<'v>,
+    head_vars: &[Slot],
+) -> (i64, bool, Option<&'v str>, Vec<Lit<'v>>) {
+    let mut max_doc_lt = i64::MAX;
+    let mut require_host = false;
+    let mut body: Vec<Lit<'v>> = Vec::new();
+    for l in rule.body() {
+        let lv = l.view();
+        match lv {
+            Lit::Atom(a) if is_neg_guest_check(v, a) => {
+                require_host = true;
+            }
+            Lit::Cmp { l: TermRef::Call(f, _), op: CmpOp::Lt, r: TermRef::Int(lim) }
+                if v.text(f) == "doc" =>
+            {
+                max_doc_lt = max_doc_lt.min(lim);
+            }
+            Lit::Cmp { l: TermRef::Call(f, _), op: CmpOp::Le, r: TermRef::Int(lim) }
+                if v.text(f) == "doc" =>
+            {
+                max_doc_lt = max_doc_lt.min(lim.saturating_add(1));
+            }
+            _ => body.push(lv),
+        }
+    }
+    // Strip one `$g = @doc(_)` + `!scope_not($g)` guard pair when `$g` appears nowhere else.
+    let mut scope_not_name: Option<&'v str> = None;
+    let doc_bind_slot = |lit: &Lit<'v>| -> Option<Slot> {
+        let Lit::Cmp { l, op: CmpOp::Eq, r } = lit else { return None };
+        match (*l, *r) {
+            (TermRef::Var(g), TermRef::Call(f, xs)) | (TermRef::Call(f, xs), TermRef::Var(g))
+                if v.text(f) == "doc" =>
+            {
+                (xs.count() == 1).then_some(g)
+            }
+            _ => None,
+        }
+    };
+    'outer: for ci in 0..body.len() {
+        let Some(g) = doc_bind_slot(&body[ci]) else { continue };
+        if head_vars.contains(&g) {
+            continue;
+        }
+        let mut neg_idx = None;
+        let mut other_use = false;
+        for (j, lit) in body.iter().enumerate() {
+            if j == ci {
+                continue;
+            }
+            if let Lit::Atom(a) = lit
+                && a.neg()
+                && a.args().count() == 1
+                && a.args().next().and_then(|t| t.var()) == Some(g)
+            {
+                if neg_idx.is_none() {
+                    neg_idx = Some((j, v.rel_name(a.rel())));
+                    continue;
+                }
+            }
+            let mut vs = FxHashSet::default();
+            match lit {
+                Lit::Atom(a) => { for t in a.args() { collect_term_vars(t, &mut vs); } }
+                Lit::Cmp { l, r, .. } => { collect_term_vars(*l, &mut vs); collect_term_vars(*r, &mut vs); }
+                Lit::Nearest { n, a, .. } => { vs.insert(*n); vs.insert(*a); }
+                Lit::Agg { var, op, over, atom } => {
+                    vs.insert(*var);
+                    if let Some(o) = over { vs.insert(*o); }
+                    if let Some(b) = op.bound() { vs.insert(b); }
+                    for t in atom.args() { collect_term_vars(t, &mut vs); }
+                }
+                Lit::Ast { .. } => {}
+            }
+            if vs.contains(&g) {
+                other_use = true;
+                break;
+            }
+        }
+        if !other_use && let Some((ni, rel_name)) = neg_idx {
+            scope_not_name = Some(rel_name);
+            let (hi, lo) = if ci > ni { (ci, ni) } else { (ni, ci) };
+            body.remove(hi);
+            body.remove(lo);
+            break 'outer;
+        }
+    }
+    (max_doc_lt, require_host, scope_not_name, body)
+}
+
+/// Matches a 2-node span-comparison rule `R(a, b) :- node(d, a, _, s1, e1), node(d, b, _, s2, e2), cmp(v1, v2)`
+/// (such as `hook_before`, `src_before`, `rcx_before`, `bw_after`). Returns `(a_end, op, b_end, max_doc_lt, require_host, scope_not_name)`.
+fn match_node_span_cmp_rule<'v>(
+    v: &'v Version,
+    rule: RuleRef<'v>,
+) -> Option<(bool, CmpOp, bool, i64, bool, Option<&'v str>)> {
+    let hargs: Vec<TermRef<'_>> = rule.head().args().collect();
+    if hargs.len() != 2 {
+        return None;
+    }
+    let (Some(ha), Some(hb)) = (hargs[0].var(), hargs[1].var()) else { return None };
+    if ha == hb {
+        return None;
+    }
+    let (max_doc_lt, require_host, scope_not_name, body) = strip_doc_guards(v, rule, &[ha, hb]);
+    if body.len() != 3 {
+        return None;
+    }
+    let mut node_a: Option<(Option<Slot>, bool, Slot)> = None; // (doc_slot, is_end, val_slot)
+    let mut node_b: Option<(Option<Slot>, bool, Slot)> = None;
+    let mut cmp_lit: Option<(Slot, CmpOp, Slot)> = None;
+    let mut unused_vars: Vec<Slot> = Vec::new();
+    for lit in &body {
+        match lit {
+            Lit::Atom(a) if !a.neg() && v.rel_name(a.rel()) == "node" => {
+                let av: Vec<TermRef<'_>> = a.args().collect();
+                if av.len() != 5 {
+                    return None;
+                }
+                let doc_slot = match av[0] {
+                    TermRef::Wild => None,
+                    TermRef::Var(s) if s != ha && s != hb => Some(s),
+                    _ => return None,
+                };
+                match av[2] {
+                    TermRef::Wild => {}
+                    TermRef::Var(s) if s != ha && s != hb && Some(s) != doc_slot => unused_vars.push(s),
+                    _ => return None,
+                }
+                let node_var = av[1].var()?;
+                let (is_end, val_slot, other_term) = match (av[3], av[4]) {
+                    (TermRef::Var(s), o) if s != ha && s != hb && Some(s) != doc_slot => {
+                        match o {
+                            TermRef::Wild => (false, s, None),
+                            TermRef::Var(u) if u != ha && u != hb && u != s && Some(u) != doc_slot => (false, s, Some(u)),
+                            _ => return None,
+                        }
+                    }
+                    (o, TermRef::Var(e)) if e != ha && e != hb && Some(e) != doc_slot => {
+                        match o {
+                            TermRef::Wild => (true, e, None),
+                            TermRef::Var(u) if u != ha && u != hb && u != e && Some(u) != doc_slot => (true, e, Some(u)),
+                            _ => return None,
+                        }
+                    }
+                    _ => return None,
+                };
+                if let Some(u) = other_term {
+                    unused_vars.push(u);
+                }
+                if node_var == ha && node_a.is_none() {
+                    node_a = Some((doc_slot, is_end, val_slot));
+                } else if node_var == hb && node_b.is_none() {
+                    node_b = Some((doc_slot, is_end, val_slot));
+                } else {
+                    return None;
+                }
+            }
+            Lit::Cmp { l: TermRef::Var(ls), op, r: TermRef::Var(rs) } if cmp_lit.is_none() => {
+                cmp_lit = Some((*ls, *op, *rs));
+            }
+            _ => return None,
+        }
+    }
+    let ((da, a_end, va), (db, b_end, vb), (cl, cop, cr)) = (node_a?, node_b?, cmp_lit?);
+    if va == vb {
+        return None;
+    }
+    // `da` and `db` must either be identical (same-doc join) or unused distinct variables.
+    if let (Some(x), Some(y)) = (da, db) {
+        if x != y && (x == va || x == vb || y == va || y == vb) {
+            return None;
+        }
+    }
+    if da.is_some_and(|x| x == va || x == vb) || db.is_some_and(|x| x == va || x == vb) {
+        return None;
+    }
+    // Every wildcard/unused variable must be distinct from va, vb, da, db and from each other.
+    for (i, &u) in unused_vars.iter().enumerate() {
+        if u == va || u == vb || Some(u) == da || Some(u) == db || unused_vars[..i].contains(&u) {
+            return None;
+        }
+    }
+    let op = if cl == va && cr == vb {
+        cop
+    } else if cl == vb && cr == va {
+        match cop {
+            CmpOp::Lt => CmpOp::Gt,
+            CmpOp::Le => CmpOp::Ge,
+            CmpOp::Gt => CmpOp::Lt,
+            CmpOp::Ge => CmpOp::Le,
+            CmpOp::Eq => CmpOp::Eq,
+            CmpOp::Ne => CmpOp::Ne,
+        }
+    } else {
+        return None;
+    };
+    Some((a_end, op, b_end, max_doc_lt, require_host, scope_not_name))
+}
+
+/// Matches a 2-rule reflexive-within helper:
+/// `R(c, c) :- kind(c, _)` (or `node(_, c, _, _, _)`) and `R(c, e) :- within(c, e)`, with matching optional
+/// per-document guards. Returns `(max_doc_lt, require_host, scope_not_name)`.
+fn match_is_or_within_rules<'v>(
+    v: &'v Version,
+    rs: &[RuleRef<'v>],
+) -> Option<(i64, bool, Option<&'v str>)> {
+    if rs.len() != 2 {
+        return None;
+    }
+    let mut self_guard: Option<(i64, bool, Option<&'v str>)> = None;
+    let mut within_guard: Option<(i64, bool, Option<&'v str>)> = None;
+    for &rule in rs {
+        let hargs: Vec<TermRef<'_>> = rule.head().args().collect();
+        if hargs.len() != 2 {
+            return None;
+        }
+        let (Some(ha), Some(hb)) = (hargs[0].var(), hargs[1].var()) else { return None };
+        let (max_doc_lt, require_host, scope_not_name, body) = strip_doc_guards(v, rule, &[ha, hb]);
+        if body.len() != 1 {
+            return None;
+        }
+        let Lit::Atom(a) = body[0] else { return None };
+        if a.neg() {
+            return None;
+        }
+        let aname = v.rel_name(a.rel());
+        let aargs: Vec<TermRef<'_>> = a.args().collect();
+        if ha == hb && self_guard.is_none() {
+            let ok = match aname {
+                "kind" if aargs.len() == 2 => {
+                    aargs[0].var() == Some(ha)
+                        && match aargs[1] {
+                            TermRef::Wild => true,
+                            TermRef::Var(u) => u != ha,
+                            _ => false,
+                        }
+                }
+                "node" if aargs.len() == 5 => {
+                    aargs[1].var() == Some(ha)
+                        && [aargs[0], aargs[2], aargs[3], aargs[4]].iter().enumerate().all(|(i, t)| match *t {
+                            TermRef::Wild => true,
+                            TermRef::Var(u) => {
+                                u != ha
+                                    && [aargs[0], aargs[2], aargs[3], aargs[4]][..i]
+                                        .iter()
+                                        .all(|p| p.var() != Some(u))
+                            }
+                            _ => false,
+                        })
+                }
+                _ => false,
+            };
+            if ok {
+                self_guard = Some((max_doc_lt, require_host, scope_not_name));
+                continue;
+            }
+            return None;
+        } else if ha != hb && within_guard.is_none() && aname == "within" && aargs.len() == 2 {
+            if aargs[0].var() == Some(ha) && aargs[1].var() == Some(hb) {
+                within_guard = Some((max_doc_lt, require_host, scope_not_name));
+                continue;
+            }
+            return None;
+        } else {
+            return None;
+        }
+    }
+    let sg = self_guard?;
+    let wg = within_guard?;
+    if sg != wg {
+        return None;
+    }
+    Some(sg)
+}
+
+/// Detects non-virtualized unbounded all-pairs node self-joins
+/// (e.g. `R(a, b) :- node(d, a, _, ...), node(d, b, _, ...), ...` or
+/// `same_scope(a, b) :- nearest(a, s, escope_node), nearest(b, s, escope_node)` lowered to
+/// `rr_m_up_*(a, s), escope_node(s), rr_m_up_*(b, s)`) where >= 2 distinct node variables appear ONLY in
+/// unconstrained `node` / `nearest` / climb atoms, so `cone_vm` never materializes an O(N^2) table per document.
+fn is_unbounded_node_self_join(v: &Version, rule: RuleRef<'_>) -> bool {
+    if match_node_span_cmp_rule(v, rule).is_some() {
+        return false;
+    }
+    let mut unconstrained_nodes: Vec<Slot> = Vec::new();
+    let mut constrained_vars: FxHashSet<Slot> = FxHashSet::default();
+    for l in rule.body() {
+        match l.view() {
+            Lit::Atom(a) if !a.neg() => {
+                let name = v.rel_name(a.rel());
+                let av: Vec<TermRef<'_>> = a.args().collect();
+                if name == "node" && av.len() == 5 && !matches!(av[2], TermRef::Str(_)) {
+                    if let Some(nv) = av[1].var() {
+                        if !unconstrained_nodes.contains(&nv) {
+                            unconstrained_nodes.push(nv);
+                        }
+                    } else {
+                        for t in &av { collect_term_vars(*t, &mut constrained_vars); }
+                    }
+                } else if (name.starts_with("rr_nearest_")
+                    || name.contains("rr_m_up_")
+                    || name.contains("rr_h_up_"))
+                    && av.len() == 2
+                {
+                    if let Some(nv) = av[0].var() {
+                        if !unconstrained_nodes.contains(&nv) {
+                            unconstrained_nodes.push(nv);
+                        }
+                    } else {
+                        for t in &av { collect_term_vars(*t, &mut constrained_vars); }
+                    }
+                } else if name != "doc" {
+                    for t in &av { collect_term_vars(*t, &mut constrained_vars); }
+                }
+            }
+            Lit::Nearest { n, .. } => {
+                if !unconstrained_nodes.contains(&n) {
+                    unconstrained_nodes.push(n);
+                }
+            }
+            Lit::Ast { .. } => {
+                return false;
+            }
+            _ => {}
+        }
+    }
+    unconstrained_nodes.iter().filter(|s| !constrained_vars.contains(*s)).count() >= 2
+}
+
 /// A discovered compilable per-file cone before lowering into `CompiledCone`.
 pub struct DiscoveredCone {
     pub relations: BTreeSet<RelId>,
@@ -1005,6 +1337,8 @@ pub fn discover_per_file_cones(
                         Some("no_rules".into())
                     } else if let Some(bad) = rs.iter().find(|rule| !rule_supported(v, **rule, &kind_sets)) {
                         Some(format!("rule_unsupported({})", v.show_rule(*bad)))
+                    } else if rs.iter().any(|rule| is_unbounded_node_self_join(v, *rule)) {
+                        Some("unbounded_node_self_join".into())
                     } else if is_scf && !rs.iter().all(|rule| is_doc_local_rule(v, *rule, &doc_pins, &is_global_const)) {
                         Some("staged_not_doc_local".into())
                     } else {
@@ -1233,8 +1567,14 @@ pub fn discover_per_file_cones(
     };
     let is_trivial_tape_alias = |r: RelId| -> bool {
         let Some(rs) = rules_by_head.get(&r) else { return false };
+        if match_is_or_within_rules(v, rs).is_some() {
+            return true;
+        }
         if rs.len() != 1 {
             return false;
+        }
+        if match_node_span_cmp_rule(v, rs[0]).is_some() {
+            return true;
         }
         let body: Vec<Lit<'_>> = rs[0].body().map(|l| l.view()).filter(|l| !is_doc_guard(l)).collect();
         if body.len() != 1 {
@@ -2159,23 +2499,76 @@ pub fn compile_cone(v: &Version, strata: &Strata, disc: &DiscoveredCone) -> Resu
         if ordered.len() == n_sccs { ordered } else { cone_sccs }
     };
 
-    // Identify virtual `node_start` internal aliases: non-exit 2-col relations defined by a single rule
-    // `R(n, s) :- node(_, n, _, s, _), [doc_guards...]` (or a transitive 1-literal alias `R2(n, s) :- R(n, s)`),
-    // never read negatively or directly inside a `Lit::Agg`. Inlining these to `Op::NodeStart` avoids materializing
-    // millions of rows (e.g., `start(n, s)` / `rf_start(n, s)` — 8.96M rows / ~350 ms!).
-    let mut forbidden_virtual: FxHashSet<usize> = FxHashSet::default();
+    // Identify virtual `node_start` / `node_end` internal aliases (`R(n, s) :- node(_, n, _, s, _)`,
+    // `R(n, e) :- node(_, n, _, _, e)`) and 2-node span-comparison helpers (`hook_before`, `src_before`, `rcx_before`,
+    // `bw_after`: `R(a, b) :- node(d, a, _, s1, e1), node(d, b, _, s2, e2), cmp(v1, v2)`).
+    // Inlining these avoids materializing millions (or O(N^2) = hundreds of millions!) of rows per document.
+    let mut forbidden_node_start: FxHashSet<usize> = FxHashSet::default();
+    let mut forbidden_span_cmp: FxHashSet<usize> = FxHashSet::default();
+    let mut forbidden_is_or_within: FxHashSet<usize> = FxHashSet::default();
     for &r in &disc.relations {
         for rule in rules_by_head.get(&r).into_iter().flatten() {
-            for l in rule.body() {
-                match l.view() {
+            // Track which variable slots are bound by some positive non-span-cmp literal in `rule` so we only
+            // virtualize `node_span_cmp` relations whose callers all bind both arguments elsewhere.
+            let body_lits: Vec<Lit<'_>> = rule.body().map(|l| l.view()).collect();
+            for (li, lv) in body_lits.iter().enumerate() {
+                match lv {
                     Lit::Atom(a) if a.neg() => {
                         if let Some(&rid) = rel_id_of.get(v.rel_name(a.rel())) {
-                            forbidden_virtual.insert(rid);
+                            forbidden_node_start.insert(rid);
+                            if a.args().any(|t| matches!(t, TermRef::Wild)) {
+                                forbidden_span_cmp.insert(rid);
+                                forbidden_is_or_within.insert(rid);
+                            }
+                        }
+                    }
+                    Lit::Atom(a) => {
+                        if let Some(&rid) = rel_id_of.get(v.rel_name(a.rel())) {
+                            let av: Vec<TermRef<'_>> = a.args().collect();
+                            if av.len() != 2 || av.iter().any(|t| !matches!(t, TermRef::Var(_))) {
+                                forbidden_span_cmp.insert(rid);
+                                forbidden_is_or_within.insert(rid);
+                            } else {
+                                // Check that every var in `av` appears in at least one other positive literal/cmp in `rule`.
+                                let mut other_vars: FxHashSet<Slot> = FxHashSet::default();
+                                for (oj, olv) in body_lits.iter().enumerate() {
+                                    if oj == li {
+                                        continue;
+                                    }
+                                    match olv {
+                                        Lit::Atom(oa) if !oa.neg() => {
+                                            for t in oa.args() { collect_term_vars(t, &mut other_vars); }
+                                        }
+                                        Lit::Nearest { n, a, .. } => {
+                                            other_vars.insert(*n);
+                                            other_vars.insert(*a);
+                                        }
+                                        Lit::Cmp { l, op: CmpOp::Eq, r } => {
+                                            collect_term_vars(*l, &mut other_vars);
+                                            collect_term_vars(*r, &mut other_vars);
+                                        }
+                                        Lit::Agg { var, .. } => {
+                                            other_vars.insert(*var);
+                                        }
+                                        _ => {}
+                                    }
+                                }
+                                let mut needed = FxHashSet::default();
+                                for t in &av { collect_term_vars(*t, &mut needed); }
+                                if !needed.iter().all(|s| other_vars.contains(s)) {
+                                    forbidden_span_cmp.insert(rid);
+                                }
+                                if !needed.iter().any(|s| other_vars.contains(s)) {
+                                    forbidden_is_or_within.insert(rid);
+                                }
+                            }
                         }
                     }
                     Lit::Agg { atom, .. } => {
                         if let Some(&rid) = rel_id_of.get(v.rel_name(atom.rel())) {
-                            forbidden_virtual.insert(rid);
+                            forbidden_node_start.insert(rid);
+                            forbidden_span_cmp.insert(rid);
+                            forbidden_is_or_within.insert(rid);
                         }
                     }
                     _ => {}
@@ -2183,7 +2576,7 @@ pub fn compile_cone(v: &Version, strata: &Strata, disc: &DiscoveredCone) -> Resu
             }
         }
     }
-    let mut node_start_rels: FxHashMap<usize, NodeStartGuard> = FxHashMap::default();
+    let mut virtual_rels = VirtualTapeRels::default();
     let mut vs_changed = true;
     while vs_changed {
         vs_changed = false;
@@ -2193,10 +2586,23 @@ pub fn compile_cone(v: &Version, strata: &Strata, disc: &DiscoveredCone) -> Resu
             }
             let r = scc[0];
             let rid = rel_id_of[v.rel_name(r)];
-            if rels[rid].is_exit || node_start_rels.contains_key(&rid) || forbidden_virtual.contains(&rid) {
+            if rels[rid].is_exit || virtual_rels.contains(rid) {
                 continue;
             }
             let Some(rs) = rules_by_head.get(&r) else { continue };
+            if !forbidden_is_or_within.contains(&rid)
+                && let Some((max_doc_lt, require_host, scope_not_name)) = match_is_or_within_rules(v, rs)
+            {
+                let scope_not_rel = match scope_not_name {
+                    None => Some(None),
+                    Some(sn) => rel_id_of.get(sn).copied().filter(|&srid| rels[srid].cols.len() == 1).map(Some),
+                };
+                if let Some(scope_not_rel) = scope_not_rel {
+                    virtual_rels.is_or_within.insert(rid, IsOrWithinSpec { max_doc_lt, require_host, scope_not_rel });
+                    vs_changed = true;
+                    continue;
+                }
+            }
             if rs.len() != 1 {
                 continue;
             }
@@ -2209,40 +2615,68 @@ pub fn compile_cone(v: &Version, strata: &Strata, disc: &DiscoveredCone) -> Resu
             if hn == hs {
                 continue;
             }
-            let mut guard = NodeStartGuard { max_doc_lt: i64::MAX, require_host: false };
-            let mut body: Vec<Lit<'_>> = Vec::new();
-            for l in rule.body() {
-                let lv = l.view();
-                match lv {
-                    Lit::Atom(a) if is_neg_guest_check(v, a) => {
-                        guard.require_host = true;
-                    }
-                    Lit::Cmp { l: TermRef::Call(f, _), op: CmpOp::Lt, r: TermRef::Int(lim) }
-                        if v.text(f) == "doc" =>
-                    {
-                        guard.max_doc_lt = guard.max_doc_lt.min(lim);
-                    }
-                    Lit::Cmp { l: TermRef::Call(f, _), op: CmpOp::Le, r: TermRef::Int(lim) }
-                        if v.text(f) == "doc" =>
-                    {
-                        guard.max_doc_lt = guard.max_doc_lt.min(lim.saturating_add(1));
-                    }
-                    _ => body.push(lv),
+            // Check 2-node span-comparison helper (`hook_before`, `src_before`, `rcx_before`, `bw_after`).
+            if !forbidden_span_cmp.contains(&rid)
+                && let Some((a_end, op, b_end, max_doc_lt, require_host, scope_not_name)) = match_node_span_cmp_rule(v, rule)
+            {
+                let scope_not_rel = match scope_not_name {
+                    None => Some(None),
+                    Some(sn) => rel_id_of.get(sn).copied().filter(|&srid| rels[srid].cols.len() == 1).map(Some),
+                };
+                if let Some(scope_not_rel) = scope_not_rel {
+                    virtual_rels.node_span_cmp.insert(
+                        rid,
+                        NodeSpanCmpSpec { a_end, op, b_end, max_doc_lt, require_host, scope_not_rel },
+                    );
+                    vs_changed = true;
+                    continue;
                 }
             }
+            let (max_doc_lt, require_host, scope_not_name, body) = strip_doc_guards(v, rule, &[hn, hs]);
             if body.len() != 1 {
                 continue;
             }
+            let scope_not_rel = match scope_not_name {
+                None => None,
+                Some(sn) => match rel_id_of.get(sn).copied().filter(|&srid| rels[srid].cols.len() == 1) {
+                    Some(srid) => Some(srid),
+                    None => continue,
+                },
+            };
             let Lit::Atom(a) = body[0] else { continue };
             if a.neg() {
                 continue;
             }
             let aname = v.rel_name(a.rel());
             let aargs: Vec<TermRef<'_>> = a.args().collect();
-            // Lowered wildcards in `node(_, n, _, s, _)` may be either `TermRef::Wild` or fresh distinct unused `Var`s.
-            let unused_distinct = |t0: TermRef<'_>, t2: TermRef<'_>, t4: TermRef<'_>| -> bool {
+            // Transitive 1-literal alias of a virtual `node_span_cmp` relation (`R2(a, b) :- R(a, b)`).
+            if !forbidden_span_cmp.contains(&rid)
+                && aargs.len() == 2
+                && aargs[0].var() == Some(hn)
+                && aargs[1].var() == Some(hs)
+                && let Some(&ag) = rel_id_of.get(aname).and_then(|id| virtual_rels.node_span_cmp.get(id))
+            {
+                if scope_not_rel.is_none() || ag.scope_not_rel.is_none() || scope_not_rel == ag.scope_not_rel {
+                    virtual_rels.node_span_cmp.insert(
+                        rid,
+                        NodeSpanCmpSpec {
+                            max_doc_lt: max_doc_lt.min(ag.max_doc_lt),
+                            require_host: require_host || ag.require_host,
+                            scope_not_rel: scope_not_rel.or(ag.scope_not_rel),
+                            ..ag
+                        },
+                    );
+                    vs_changed = true;
+                    continue;
+                }
+            }
+            if forbidden_node_start.contains(&rid) {
+                continue;
+            }
+            // Lowered wildcards in `node(_, n, _, s, _)` / `node(_, n, _, _, e)` may be `TermRef::Wild` or fresh distinct unused `Var`s.
+            let unused_distinct = |t0: TermRef<'_>, t2: TermRef<'_>, t_other: TermRef<'_>| -> bool {
                 let mut seen = [None, None, None];
-                for (idx, t) in [t0, t2, t4].into_iter().enumerate() {
+                for (idx, t) in [t0, t2, t_other].into_iter().enumerate() {
                     match t {
                         TermRef::Wild => {}
                         TermRef::Var(s) if s != hn && s != hs && !seen[..idx].contains(&Some(s)) => {
@@ -2253,25 +2687,35 @@ pub fn compile_cone(v: &Version, strata: &Strata, disc: &DiscoveredCone) -> Resu
                 }
                 true
             };
-            let is_direct = aname == "node"
-                && aargs.len() == 5
-                && aargs[1].var() == Some(hn)
-                && aargs[3].var() == Some(hs)
-                && unused_distinct(aargs[0], aargs[2], aargs[4]);
-            let alias_guard = if aargs.len() == 2 && aargs[0].var() == Some(hn) && aargs[1].var() == Some(hs) {
-                rel_id_of.get(aname).and_then(|id| node_start_rels.get(id)).copied()
+            let direct_end = if aname == "node" && aargs.len() == 5 && aargs[1].var() == Some(hn) {
+                if aargs[3].var() == Some(hs) && unused_distinct(aargs[0], aargs[2], aargs[4]) {
+                    Some(false)
+                } else if aargs[4].var() == Some(hs) && unused_distinct(aargs[0], aargs[2], aargs[3]) {
+                    Some(true)
+                } else {
+                    None
+                }
             } else {
                 None
             };
-            if is_direct {
-                node_start_rels.insert(rid, guard);
+            let alias_guard = if aargs.len() == 2 && aargs[0].var() == Some(hn) && aargs[1].var() == Some(hs) {
+                rel_id_of.get(aname).and_then(|id| virtual_rels.node_start.get(id)).copied()
+            } else {
+                None
+            };
+            if let Some(is_end) = direct_end {
+                virtual_rels.node_start.insert(rid, NodeStartGuard { is_end, max_doc_lt, require_host, scope_not_rel });
                 vs_changed = true;
-            } else if let Some(ag) = alias_guard {
-                node_start_rels.insert(
+            } else if let Some(ag) = alias_guard
+                && (scope_not_rel.is_none() || ag.scope_not_rel.is_none() || scope_not_rel == ag.scope_not_rel)
+            {
+                virtual_rels.node_start.insert(
                     rid,
                     NodeStartGuard {
-                        max_doc_lt: guard.max_doc_lt.min(ag.max_doc_lt),
-                        require_host: guard.require_host || ag.require_host,
+                        is_end: ag.is_end,
+                        max_doc_lt: max_doc_lt.min(ag.max_doc_lt),
+                        require_host: require_host || ag.require_host,
+                        scope_not_rel: scope_not_rel.or(ag.scope_not_rel),
                     },
                 );
                 vs_changed = true;
@@ -2307,7 +2751,7 @@ pub fn compile_cone(v: &Version, strata: &Strata, disc: &DiscoveredCone) -> Resu
     let mut strata_plans: Vec<StratumPlan> = Vec::with_capacity(cone_sccs.len());
     for scc in &cone_sccs {
         let scc_ids: Vec<usize> = scc.iter().map(|r| rel_id_of[v.rel_name(*r)]).collect();
-        if scc_ids.len() == 1 && node_start_rels.contains_key(&scc_ids[0]) {
+        if scc_ids.len() == 1 && virtual_rels.contains(scc_ids[0]) {
             rel_est_card[scc_ids[0]] = 95;
             continue;
         }
@@ -2391,7 +2835,7 @@ pub fn compile_cone(v: &Version, strata: &Strata, disc: &DiscoveredCone) -> Resu
                         && !a.neg()
                         && let Some(&target_rid) = rel_id_of.get(v.rel_name(a.rel()))
                         && target_rid != rid
-                        && !node_start_rels.contains_key(&target_rid)
+                        && !virtual_rels.contains(target_rid)
                         && rels[target_rid].cols == rels[rid].cols
                         && a.args().count() == hvars.len()
                         && a.args().zip(&hvars).all(|(arg, &hv)| arg.var() == Some(hv))
@@ -2404,7 +2848,7 @@ pub fn compile_cone(v: &Version, strata: &Strata, disc: &DiscoveredCone) -> Resu
             let mut compiled = Vec::with_capacity(active_rules.len());
             for rule in active_rules {
                 compiled.push(
-                    compile_rule(v, rule, &rels, &rel_id_of, &rel_est_card, &static_str_sets, &node_start_rels, &is_global_ext, &kind_sets_map, &mut tape_schema, &mut intern_const, None)
+                    compile_rule(v, rule, &rels, &rel_id_of, &rel_est_card, &static_str_sets, &virtual_rels, &is_global_ext, &kind_sets_map, &mut tape_schema, &mut intern_const, None)
                         .map_err(|e| (Some(rule.head().rel()), e))?,
                 );
             }
@@ -2432,7 +2876,7 @@ pub fn compile_cone(v: &Version, strata: &Strata, disc: &DiscoveredCone) -> Resu
             &rel_id_of,
             &rel_est_card,
             &static_str_sets,
-            &node_start_rels,
+            &virtual_rels,
             &is_global_ext,
             &kind_sets_map,
             &mut tape_schema,
@@ -2447,14 +2891,14 @@ pub fn compile_cone(v: &Version, strata: &Strata, disc: &DiscoveredCone) -> Resu
         let mut seed_rules = Vec::with_capacity(seed_raw.len());
         for rule in seed_raw {
             seed_rules.push(
-                compile_rule(v, rule, &rels, &rel_id_of, &rel_est_card, &static_str_sets, &node_start_rels, &is_global_ext, &kind_sets_map, &mut tape_schema, &mut intern_const, None)
+                compile_rule(v, rule, &rels, &rel_id_of, &rel_est_card, &static_str_sets, &virtual_rels, &is_global_ext, &kind_sets_map, &mut tape_schema, &mut intern_const, None)
                     .map_err(|e| (Some(rule.head().rel()), e))?,
             );
         }
         let mut rec_rules = Vec::with_capacity(rec_raw.len());
         for rule in rec_raw {
             rec_rules.push(
-                compile_rule(v, rule, &rels, &rel_id_of, &rel_est_card, &static_str_sets, &node_start_rels, &is_global_ext, &kind_sets_map, &mut tape_schema, &mut intern_const, Some(&scc_set))
+                compile_rule(v, rule, &rels, &rel_id_of, &rel_est_card, &static_str_sets, &virtual_rels, &is_global_ext, &kind_sets_map, &mut tape_schema, &mut intern_const, Some(&scc_set))
                     .map_err(|e| (Some(rule.head().rel()), e))?,
             );
         }
@@ -2599,7 +3043,10 @@ pub fn compile_cone(v: &Version, strata: &Strata, disc: &DiscoveredCone) -> Resu
                         sparse_ok = false;
                     }
                 }
-                Op::WithinDescendants { .. } | Op::TapeFromParent { .. } | Op::NearChildFromAnc { .. } => {
+                Op::WithinDescendants { .. }
+                | Op::IsOrWithinDescendants { .. }
+                | Op::TapeFromParent { .. }
+                | Op::NearChildFromAnc { .. } => {
                     needs_children = true;
                     sparse_ok = false;
                 }
@@ -2625,6 +3072,8 @@ pub fn compile_cone(v: &Version, strata: &Strata, disc: &DiscoveredCone) -> Resu
                 | Op::HasKs { .. }
                 | Op::CheckWithin { .. }
                 | Op::WithinAncestors { .. }
+                | Op::CheckIsOrWithin { .. }
+                | Op::IsOrWithinAncestors { .. }
                 | Op::CheckPrecedes { .. } => {
                     sparse_ok = false;
                 }
@@ -3222,6 +3671,12 @@ fn compute_stratum_dead_rels(
                 | Op::AntiRel { rel_id, .. }
                 | Op::AggRel { rel_id, .. }
                 | Op::AggStrJoin { rel_id, .. } => touch(last_use, *rel_id, si),
+                Op::NodeStart { scope_not_rel: Some(rel_id), .. }
+                | Op::ScanNodeStart { scope_not_rel: Some(rel_id), .. }
+                | Op::NodeSpanCmp { scope_not_rel: Some(rel_id), .. }
+                | Op::CheckIsOrWithin { scope_not_rel: Some(rel_id), .. }
+                | Op::IsOrWithinAncestors { scope_not_rel: Some(rel_id), .. }
+                | Op::IsOrWithinDescendants { scope_not_rel: Some(rel_id), .. } => touch(last_use, *rel_id, si),
                 _ => {}
             }
         }
@@ -3621,8 +4076,42 @@ fn compute_stratum_req_kinds(rels: &[RelMeta], strata: &[StratumPlan]) -> (Vec<V
 
 #[derive(Clone, Copy)]
 struct NodeStartGuard {
+    is_end: bool,
     max_doc_lt: i64,
     require_host: bool,
+    scope_not_rel: Option<usize>,
+}
+
+#[derive(Clone, Copy)]
+struct NodeSpanCmpSpec {
+    a_end: bool,
+    op: CmpOp,
+    b_end: bool,
+    max_doc_lt: i64,
+    require_host: bool,
+    scope_not_rel: Option<usize>,
+}
+
+#[derive(Clone, Copy)]
+struct IsOrWithinSpec {
+    max_doc_lt: i64,
+    require_host: bool,
+    scope_not_rel: Option<usize>,
+}
+
+#[derive(Default)]
+struct VirtualTapeRels {
+    node_start: FxHashMap<usize, NodeStartGuard>,
+    node_span_cmp: FxHashMap<usize, NodeSpanCmpSpec>,
+    is_or_within: FxHashMap<usize, IsOrWithinSpec>,
+}
+
+impl VirtualTapeRels {
+    fn contains(&self, rid: usize) -> bool {
+        self.node_start.contains_key(&rid)
+            || self.node_span_cmp.contains_key(&rid)
+            || self.is_or_within.contains_key(&rid)
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3635,7 +4124,7 @@ fn try_compile_keyed_walk(
     rel_id_of: &FxHashMap<String, usize>,
     rel_est_card: &[u32],
     static_str_sets: &FxHashMap<usize, Vec<String>>,
-    node_start_rels: &FxHashMap<usize, NodeStartGuard>,
+    virtual_rels: &VirtualTapeRels,
     is_global_ext: &[bool],
     kind_sets_map: &FxHashMap<String, Vec<String>>,
     tape_schema: &mut TapeSchema,
@@ -3740,7 +4229,7 @@ fn try_compile_keyed_walk(
     };
     let mut seed_rules = Vec::with_capacity(seed_raw.len());
     for &sr in seed_raw {
-        seed_rules.push(compile_rule(v, sr, rels, rel_id_of, rel_est_card, static_str_sets, node_start_rels, is_global_ext, kind_sets_map, tape_schema, intern_const, None)?);
+        seed_rules.push(compile_rule(v, sr, rels, rel_id_of, rel_est_card, static_str_sets, virtual_rels, is_global_ext, kind_sets_map, tape_schema, intern_const, None)?);
     }
     Ok(Some(KeyedWalkPlan {
         walk_rel,
@@ -4277,7 +4766,7 @@ fn compile_rule(
     rel_id_of: &FxHashMap<String, usize>,
     rel_est_card: &[u32],
     static_str_sets: &FxHashMap<usize, Vec<String>>,
-    node_start_rels: &FxHashMap<usize, NodeStartGuard>,
+    virtual_rels: &VirtualTapeRels,
     is_global_ext: &[bool],
     kind_sets_map: &FxHashMap<String, Vec<String>>,
     tape_schema: &mut TapeSchema,
@@ -4352,7 +4841,7 @@ fn compile_rule(
         })
         .collect();
 
-    let ops = plan_body(v, &body, &head_vars, rels, rel_id_of, rel_est_card, static_str_sets, node_start_rels, is_global_ext, &reg_of, &slot_ty, kind_sets_map, tape_schema, intern_const, &mut next_reg, None)
+    let ops = plan_body(v, &body, &head_vars, rels, rel_id_of, rel_est_card, static_str_sets, virtual_rels, is_global_ext, &reg_of, &slot_ty, kind_sets_map, tape_schema, intern_const, &mut next_reg, None)
         .map_err(|e| format!("{e} in rule: {}", v.show_rule(rule)))?;
 
     let mut delta_variants = Vec::new();
@@ -4363,7 +4852,7 @@ fn compile_rule(
                 && let Some(&rid) = rel_id_of.get(v.rel_name(a.rel()))
                 && scc.contains(&rid)
             {
-                let d_ops = plan_body(v, &body, &head_vars, rels, rel_id_of, rel_est_card, static_str_sets, node_start_rels, is_global_ext, &reg_of, &slot_ty, kind_sets_map, tape_schema, intern_const, &mut next_reg, Some(bi))
+                let d_ops = plan_body(v, &body, &head_vars, rels, rel_id_of, rel_est_card, static_str_sets, virtual_rels, is_global_ext, &reg_of, &slot_ty, kind_sets_map, tape_schema, intern_const, &mut next_reg, Some(bi))
                     .map_err(|e| format!("{e} in delta rule: {}", v.show_rule(rule)))?;
                 delta_variants.push((rid, d_ops));
             }
@@ -4388,7 +4877,7 @@ fn plan_body(
     rel_id_of: &FxHashMap<String, usize>,
     rel_est_card: &[u32],
     static_str_sets: &FxHashMap<usize, Vec<String>>,
-    node_start_rels: &FxHashMap<usize, NodeStartGuard>,
+    virtual_rels: &VirtualTapeRels,
     is_global_ext: &[bool],
     reg_of: &FxHashMap<Slot, u8>,
     slot_ty: &FxHashMap<Slot, ColType>,
@@ -4500,7 +4989,7 @@ fn plan_body(
     }
 
     if let Some(di) = delta_body_idx {
-        emit_lit(v, &body[di], true, rels, rel_id_of, node_start_rels, reg_of, slot_ty, kind_sets_map, tape_schema, intern_const, next_reg, &mut bound, &mut ops)?;
+        emit_lit(v, &body[di], true, rels, rel_id_of, virtual_rels, reg_of, slot_ty, kind_sets_map, tape_schema, intern_const, next_reg, &mut bound, &mut ops)?;
         done[di] = true;
     }
 
@@ -4513,7 +5002,7 @@ fn plan_body(
             if done[i] {
                 continue;
             }
-            if let Some(cost) = lit_cost(v, l, rels, rel_id_of, rel_est_card, node_start_rels, is_global_ext, &doc_path_slots, &bound)
+            if let Some(cost) = lit_cost(v, l, rels, rel_id_of, rel_est_card, virtual_rels, is_global_ext, &doc_path_slots, &bound)
                 && best_lit.is_none_or(|(bc, _)| cost < bc)
             {
                 best_lit = Some((cost, i));
@@ -4536,11 +5025,11 @@ fn plan_body(
         }
         match (best_lit, best_fused) {
             (Some((lc, li)), Some((fc, _))) if lc <= fc => {
-                emit_lit(v, &body[li], false, rels, rel_id_of, node_start_rels, reg_of, slot_ty, kind_sets_map, tape_schema, intern_const, next_reg, &mut bound, &mut ops)?;
+                emit_lit(v, &body[li], false, rels, rel_id_of, virtual_rels, reg_of, slot_ty, kind_sets_map, tape_schema, intern_const, next_reg, &mut bound, &mut ops)?;
                 done[li] = true;
             }
             (Some((_, li)), None) => {
-                emit_lit(v, &body[li], false, rels, rel_id_of, node_start_rels, reg_of, slot_ty, kind_sets_map, tape_schema, intern_const, next_reg, &mut bound, &mut ops)?;
+                emit_lit(v, &body[li], false, rels, rel_id_of, virtual_rels, reg_of, slot_ty, kind_sets_map, tape_schema, intern_const, next_reg, &mut bound, &mut ops)?;
                 done[li] = true;
             }
             (_, Some((_, fi))) => {
@@ -4601,6 +5090,26 @@ fn is_bind_sym_set<'a>(
     }
 }
 
+/// Variables required to evaluate `t` inside `cone_vm`: `@doc(_)` compiles to `Expr::DocOf` (`tape.doc_key`),
+/// reading no registers, so document-level scope guards (`$d = @doc($n), !rr_scope_not($d)`) schedule before scans.
+fn collect_eval_vars(v: &Version, t: TermRef<'_>, out: &mut FxHashSet<Slot>) {
+    match t {
+        TermRef::Var(s) => {
+            out.insert(s);
+        }
+        TermRef::Call(f, args) => {
+            let av: Vec<TermRef<'_>> = args.collect();
+            if v.text(f) == "doc" && av.len() == 1 {
+                return;
+            }
+            for a in av {
+                collect_eval_vars(v, a, out);
+            }
+        }
+        TermRef::Wild | TermRef::Int(_) | TermRef::Str(_) | TermRef::Branded(_) | TermRef::Top => {}
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn lit_cost(
     v: &Version,
@@ -4608,14 +5117,14 @@ fn lit_cost(
     rels: &[RelMeta],
     rel_id_of: &FxHashMap<String, usize>,
     rel_est_card: &[u32],
-    node_start_rels: &FxHashMap<usize, NodeStartGuard>,
+    virtual_rels: &VirtualTapeRels,
     is_global_ext: &[bool],
     doc_path_slots: &FxHashSet<Slot>,
     bound: &FxHashSet<Slot>,
 ) -> Option<u32> {
     let vars_bound = |t: TermRef<'_>| {
         let mut vs = FxHashSet::default();
-        collect_term_vars(t, &mut vs);
+        collect_eval_vars(v, t, &mut vs);
         vs.iter().all(|s| bound.contains(s))
     };
     let cart_pen: u32 = if bound.is_empty() { 0 } else { 45 };
@@ -4794,9 +5303,20 @@ fn lit_cost(
                 }
                 _ => {
                     let rid = *rel_id_of.get(name)?;
-                    if node_start_rels.contains_key(&rid) {
+                    if virtual_rels.node_start.contains_key(&rid) {
                         let n_b = args.first().and_then(|t| t.var()).is_some_and(|s| bound.contains(&s));
                         return Some(if n_b { 2 } else { 90 + cart_pen });
+                    }
+                    if virtual_rels.node_span_cmp.contains_key(&rid) {
+                        let both_b = args.len() == 2
+                            && args[0].var().is_some_and(|s| bound.contains(&s))
+                            && args[1].var().is_some_and(|s| bound.contains(&s));
+                        return both_b.then_some(2);
+                    }
+                    if virtual_rels.is_or_within.contains_key(&rid) {
+                        let n_b = args.first().and_then(|t| t.var()).is_some_and(|s| bound.contains(&s));
+                        let a_b = args.get(1).and_then(|t| t.var()).is_some_and(|s| bound.contains(&s));
+                        return if n_b && a_b { Some(2) } else if a_b { Some(12) } else if n_b { Some(18) } else { None };
                     }
                     let bound_keys = args
                         .iter()
@@ -4867,7 +5387,7 @@ fn emit_lit(
     delta_only: bool,
     rels: &[RelMeta],
     rel_id_of: &FxHashMap<String, usize>,
-    node_start_rels: &FxHashMap<usize, NodeStartGuard>,
+    virtual_rels: &VirtualTapeRels,
     reg_of: &FxHashMap<Slot, u8>,
     slot_ty: &FxHashMap<Slot, ColType>,
     kind_sets_map: &FxHashMap<String, Vec<String>>,
@@ -4907,8 +5427,8 @@ fn emit_lit(
         Lit::Cmp { l, op, r } => {
             let mut lv = FxHashSet::default();
             let mut rv = FxHashSet::default();
-            collect_term_vars(*l, &mut lv);
-            collect_term_vars(*r, &mut rv);
+            collect_eval_vars(v, *l, &mut lv);
+            collect_eval_vars(v, *r, &mut rv);
             let lb = lv.iter().all(|s| bound.contains(s));
             let rb = rv.iter().all(|s| bound.contains(s));
             if *op == CmpOp::Eq {
@@ -5116,6 +5636,39 @@ fn emit_lit(
             let name = v.rel_name(a.rel());
             let args: Vec<TermRef<'_>> = a.args().collect();
             if a.neg() {
+                if let Some(&rid) = rel_id_of.get(name)
+                    && let Some(&spec) = virtual_rels.node_span_cmp.get(&rid)
+                    && args.len() == 2
+                    && let (Some(sa), Some(sb)) = (args[0].var(), args[1].var())
+                {
+                    ops.push(Op::NodeSpanCmp {
+                        a_reg: reg_of[&sa],
+                        a_end: spec.a_end,
+                        op: spec.op,
+                        b_reg: reg_of[&sb],
+                        b_end: spec.b_end,
+                        neg: true,
+                        max_doc_lt: spec.max_doc_lt,
+                        require_host: spec.require_host,
+                        scope_not_rel: spec.scope_not_rel,
+                    });
+                    return Ok(());
+                }
+                if let Some(&rid) = rel_id_of.get(name)
+                    && let Some(&spec) = virtual_rels.is_or_within.get(&rid)
+                    && args.len() == 2
+                    && let (Some(sn), Some(sa)) = (args[0].var(), args[1].var())
+                {
+                    ops.push(Op::CheckIsOrWithin {
+                        node_reg: reg_of[&sn],
+                        anc_reg: reg_of[&sa],
+                        neg: true,
+                        max_doc_lt: spec.max_doc_lt,
+                        require_host: spec.require_host,
+                        scope_not_rel: spec.scope_not_rel,
+                    });
+                    return Ok(());
+                }
                 return emit_neg_atom(v, name, &args, rel_id_of, reg_of, slot_ty, kind_sets_map, tape_schema, intern_const, next_reg, ops);
             }
             match name {
@@ -5478,14 +6031,16 @@ fn emit_lit(
                 }
                 _ => {
                     let rid = rel_id_of.get(name).copied().ok_or_else(|| format!("cone_vm: missing rel {name}"))?;
-                    if let Some(&guard) = node_start_rels.get(&rid) && args.len() == 2 {
+                    if let Some(&guard) = virtual_rels.node_start.get(&rid) && args.len() == 2 {
                         if let Some(ns) = args[0].var() && bound.contains(&ns) {
                             let start_bind = make_bind(args[1], bound, intern_const, next_reg, ops)?;
                             ops.push(Op::NodeStart {
                                 node_reg: reg_of[&ns],
                                 start_bind,
+                                is_end: guard.is_end,
                                 max_doc_lt: guard.max_doc_lt,
                                 require_host: guard.require_host,
+                                scope_not_rel: guard.scope_not_rel,
                             });
                         } else {
                             let node_bind = make_bind(args[0], bound, intern_const, next_reg, ops)?;
@@ -5493,9 +6048,60 @@ fn emit_lit(
                             ops.push(Op::ScanNodeStart {
                                 node_bind,
                                 start_bind,
+                                is_end: guard.is_end,
                                 max_doc_lt: guard.max_doc_lt,
                                 require_host: guard.require_host,
+                                scope_not_rel: guard.scope_not_rel,
                             });
+                        }
+                        return Ok(());
+                    }
+                    if let Some(&spec) = virtual_rels.node_span_cmp.get(&rid) && args.len() == 2 {
+                        let sa = args[0].var().ok_or("cone_vm: node_span_cmp arg0 not var")?;
+                        let sb = args[1].var().ok_or("cone_vm: node_span_cmp arg1 not var")?;
+                        ops.push(Op::NodeSpanCmp {
+                            a_reg: reg_of[&sa],
+                            a_end: spec.a_end,
+                            op: spec.op,
+                            b_reg: reg_of[&sb],
+                            b_end: spec.b_end,
+                            neg: false,
+                            max_doc_lt: spec.max_doc_lt,
+                            require_host: spec.require_host,
+                            scope_not_rel: spec.scope_not_rel,
+                        });
+                        return Ok(());
+                    }
+                    if let Some(&spec) = virtual_rels.is_or_within.get(&rid) && args.len() == 2 {
+                        let ns = args[0].var().ok_or("cone_vm: is_or_within arg0 not var")?;
+                        let as_ = args[1].var().ok_or("cone_vm: is_or_within arg1 not var")?;
+                        if bound.contains(&ns) && bound.contains(&as_) {
+                            ops.push(Op::CheckIsOrWithin {
+                                node_reg: reg_of[&ns],
+                                anc_reg: reg_of[&as_],
+                                neg: false,
+                                max_doc_lt: spec.max_doc_lt,
+                                require_host: spec.require_host,
+                                scope_not_rel: spec.scope_not_rel,
+                            });
+                        } else if bound.contains(&ns) {
+                            ops.push(Op::IsOrWithinAncestors {
+                                node_reg: reg_of[&ns],
+                                anc_reg: reg_of[&as_],
+                                max_doc_lt: spec.max_doc_lt,
+                                require_host: spec.require_host,
+                                scope_not_rel: spec.scope_not_rel,
+                            });
+                            bound.insert(as_);
+                        } else {
+                            ops.push(Op::IsOrWithinDescendants {
+                                anc_reg: reg_of[&as_],
+                                node_reg: reg_of[&ns],
+                                max_doc_lt: spec.max_doc_lt,
+                                require_host: spec.require_host,
+                                scope_not_rel: spec.scope_not_rel,
+                            });
+                            bound.insert(ns);
                         }
                         return Ok(());
                     }
@@ -5779,5 +6385,193 @@ fn emit_neg_atom(
             ops.push(Op::AntiRel { rel_id: rid, key_cols, key_srcs, const_checks, reg_checks, eq_checks });
             Ok(())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::code_rule_dsl::logic::program_image::{About, analyses};
+    use crate::code_rule_dsl::logic::rr::parse_version;
+
+    fn discover_and_compile(src: &str) -> (std::sync::Arc<Version>, Vec<(DiscoveredCone, CompiledCone)>) {
+        let v = parse_version(src).expect("parse program");
+        let about = About::of(&v);
+        let strata = analyses::strata(&v, &about).expect("strata");
+        let cones = discover_per_file_cones(&v, &about, &strata, &BTreeSet::new());
+        let mut out = Vec::new();
+        for c in cones {
+            let compiled = compile_cone(&v, &strata, &c).expect("compile cone");
+            out.push((c, compiled));
+        }
+        (v, out)
+    }
+
+    #[test]
+    fn virtualizes_span_cmp_and_is_or_within_and_rejects_unbounded_self_joins() {
+        let src = r#"
+.decl node(d: doc, n: node, k: symbol, s: number, e: number)
+.decl kind(n: node, k: symbol)
+.decl within(n: node, a: node)
+.decl doc(d: doc, p: symbol, l: symbol)
+.input node, kind, within, doc
+
+.decl hook_before(x: node, n: node)
+hook_before(x, n) :- node(d, x, _, _, e), node(d, n, _, s, _), e <= s.
+
+.decl is_or_in(c: node, e: node)
+is_or_in(c, c) :- kind(c, _).
+is_or_in(c, e) :- within(c, e).
+
+.decl call_pair(a: node, b: node)
+call_pair(a, b) :- kind(a, "return_statement"), kind(b, "call_expression"), within(b, a).
+
+.decl pair_hit(a: node, b: node)
+pair_hit(a, b) :- call_pair(a, b), hook_before(a, b), !hook_before(b, a).
+
+.decl ref_hit(a: node, b: node)
+ref_hit(a, b) :- call_pair(a, c), is_or_in(c, b), kind(b, "call_expression").
+
+.decl rr_m_up_test(n: node, s: node)
+.input rr_m_up_test
+.decl escope_node(s: node)
+escope_node(s) :- kind(s, "block").
+.decl same_scope(a: node, b: node)
+same_scope(a, b) :- rr_m_up_test(a, s), escope_node(s), rr_m_up_test(b, s).
+
+.output pair_hit, ref_hit, same_scope
+"#;
+        let (v, compiled) = discover_and_compile(src);
+        let all_cone_rels: FxHashSet<String> = compiled
+            .iter()
+            .flat_map(|(d, _)| d.relations.iter().map(|&r| v.rel_name(r).to_owned()))
+            .collect();
+        assert!(all_cone_rels.contains("pair_hit"), "pair_hit should be in cone_vm: {all_cone_rels:?}");
+        assert!(all_cone_rels.contains("ref_hit"), "ref_hit should be in cone_vm: {all_cone_rels:?}");
+        assert!(
+            !all_cone_rels.contains("same_scope"),
+            "unbounded climb self-join same_scope must be rejected from cone_vm: {all_cone_rels:?}"
+        );
+
+        let all_ops: Vec<&Op> = compiled
+            .iter()
+            .flat_map(|(_, c)| c.strata.iter())
+            .flat_map(|sp| match sp {
+                StratumPlan::NonRecursive { rules, .. } => rules.iter().flat_map(|r| r.ops.iter()).collect::<Vec<_>>(),
+                StratumPlan::Recursive { seed_rules, rec_rules, .. } => seed_rules
+                    .iter()
+                    .chain(rec_rules.iter())
+                    .flat_map(|r| r.ops.iter())
+                    .collect(),
+                StratumPlan::KeyedWalk(_) => Vec::new(),
+            })
+            .collect();
+        assert!(
+            all_ops.iter().any(|op| matches!(op, Op::NodeSpanCmp { neg: false, a_end: true, b_end: false, .. })),
+            "expected positive Op::NodeSpanCmp for hook_before"
+        );
+        assert!(
+            all_ops.iter().any(|op| matches!(op, Op::NodeSpanCmp { neg: true, a_end: true, b_end: false, .. })),
+            "expected negated Op::NodeSpanCmp for !hook_before"
+        );
+        assert!(
+            all_ops.iter().any(|op| matches!(
+                op,
+                Op::CheckIsOrWithin { .. } | Op::IsOrWithinAncestors { .. } | Op::IsOrWithinDescendants { .. }
+            )),
+            "expected virtualized IsOrWithin op for is_or_in"
+        );
+    }
+
+    #[test]
+    fn scope_relations_typed_as_doc_keep_scoped_rules_in_cone_vm() {
+        let src = r#"
+.policy "scoped-doc-col-test" revision 1
+.description "test"
+.language rust
+.mode steer
+.scope include "src/**/*.rs"
+.scope report dirs "src"
+.decl node(d: doc, n: node, k: symbol, s: number, e: number)
+.decl doc(d: doc, p: symbol, l: symbol)
+.decl kind(n: node, k: symbol)
+.decl within(n: node, a: node)
+.decl line(n: node, l: number)
+.decl col(n: node, c: number)
+.decl docof(n: node, d: doc)
+.input node, doc, kind, within, line, col, docof
+.decl in_fn(n: node, f: node)
+in_fn(n, f) :- kind(n, "identifier"), within(n, f), kind(f, "function_item").
+.decl checked_a(n: node)
+checked_a(n) :- in_fn(n, f), node(d, f, _, _, _), !rr_scope_not(d).
+.decl checked_b(n: node)
+checked_b(n) :- in_fn(n, f), node(d, f, _, _, _), !rr_scope_not(d), kind(n, "identifier").
+.violation hit_a(at: node) code "test-a" "hit a"
+hit_a(n) :- checked_a(n).
+.violation hit_b(at: node) code "test-b" "hit b"
+hit_b(n) :- checked_b(n).
+"#;
+        let (version, compiled) = discover_and_compile(src);
+        let column_types = version.column_types();
+        let docs = version.docs();
+        for rel in ["rr_scope_in", "rr_scope_not", "rr_report_in"] {
+            let ct = column_types.get(rel).unwrap_or_else(|| panic!("{rel} missing column_types"));
+            assert_eq!(
+                ct.get(&0).map(String::as_str),
+                Some("doc"),
+                "{rel} col 0 must be typed as doc, got {ct:?}"
+            );
+            assert!(
+                docs.get(rel).is_some_and(|cols| cols.contains(&0)),
+                "{rel} col 0 must appear in docs(), got {docs:?}"
+            );
+        }
+        let all_cone_rels: FxHashSet<String> = compiled
+            .iter()
+            .flat_map(|(d, _)| d.relations.iter().map(|&r| version.rel_name(r).to_owned()))
+            .collect();
+        assert!(
+            all_cone_rels.contains("checked_a") && all_cone_rels.contains("checked_b"),
+            "scoped rules must stay in cone_vm; compiled={all_cone_rels:?}"
+        );
+    }
+
+    #[test]
+    fn unbounded_node_self_join_helper_dropped_from_demand_cover() {
+        let src = r#"
+.decl node(d: doc, n: node, k: symbol, s: number, e: number)
+.decl kind(n: node, k: symbol)
+.decl tape(n: node, p: node, f: symbol, i: number)
+.input node, kind, tape
+.decl src_before(m: node, n: node)
+src_before(m, n) :- node(d, m, _, i, _), node(d, n, _, j, _), i < j.
+.decl target_set(g: node)
+target_set(g) :- kind(g, "fn").
+.decl seed(n: node)
+seed(n) :- kind(n, "call").
+.decl reach(m: node, c: node)
+reach(m, m) :- seed(m).
+reach(m, c) :- reach(m, t), seed(c), src_before(t, c), nearest(c, g, target_set), kind(g, "fn").
+.output reach
+"#;
+        let version = parse_version(src).expect("parse");
+        let covers: Vec<String> = version
+            .rules()
+            .filter_map(|r| {
+                let h = version.rel_name(r.head().rel());
+                if h.contains("rr_h_cover_") {
+                    Some(format!(
+                        "{h} :- {}",
+                        r.reads().map(|a| version.rel_name(a.rel())).collect::<Vec<_>>().join(", ")
+                    ))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        assert!(
+            covers.iter().all(|c| !c.contains("src_before") && !c.contains("node")),
+            "must not materialize an unbounded node×node rr_h_cover: {covers:?}"
+        );
     }
 }
