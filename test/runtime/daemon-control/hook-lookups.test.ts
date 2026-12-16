@@ -10,12 +10,13 @@ import {
 import { HOOK_DAEMON_WAIT_MS } from "../../../src/runtime/daemon/daemon-waits.js";
 import { fakeMachine } from "../../support/platform/daemon-machine.js";
 import { removeFolder } from "../../support/platform/remove-folder.js";
+import { stubDaemonRequest } from "../support/daemon-request.js";
 
 vi.mock("node:fs/promises", { spy: true });
 
 const homes: string[] = [];
 afterEach(async () => {
-  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
   await Promise.all(homes.splice(0).map(root => removeFolder(root)));
 });
 
@@ -35,7 +36,7 @@ it("lists pipes and proves the Windows engine once for the start check and event
   const pipe = "rerail-hook-proof-test";
   const socketPath = `\\\\.\\pipe\\${pipe}`;
   const { home, state } = await recordDaemon(socketPath);
-  vi.stubGlobal("fetch", async (url: URL) => {
+  stubDaemonRequest(async (url: URL) => {
     expect(url.pathname).toBe("/healthz");
     return Response.json({
       status: "ok", pid: state.pid, version: state.version, ui: state.ui, uptimeMs: 100,
