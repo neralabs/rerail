@@ -105,7 +105,7 @@ What building it takes:
 - Set-up offers side packs after the stack packs it matched, with the rules each would turn on in this repository.
 - Enough tagged rules for each side pack to be worth adding. Today: Data safety has 5 Django rules, 2 Celery and 1
   each from FastAPI, Pydantic, SQLAlchemy and Prisma; Security 49 Python (47 of them Bandit's), 4 JavaScript, 4 React,
-  3 Django (all DRF), 3 PHP, 2 Blade, 2 `rerail` and 1 each from Vue, Next.js, Celery, FastAPI, Pydantic and Prisma;
+  4 `rerail`, 3 Django (all DRF), 3 PHP, 2 Blade and 1 each from Vue, Next.js, Celery, FastAPI, Pydantic and Prisma;
   Zero-downtime Postgres 4 Postgres migrations, 3 Alembic, 2 SQL (SQLFluff) and 1 Django.
 
 ## Tags

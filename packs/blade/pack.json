@@ -49,7 +49,7 @@
       "title": "tlint NoRayDirective: No @ray directive",
       "group": "tlint",
       "tags": ["debug-code", "templates"],
-      "dimensions": { "risk": "maintainability", "layer": "ui", "severity": "medium" }
+      "dimensions": { "risk": "maintainability", "layer": "ui", "severity": "low" }
     },
     {
       "id": "tlint-space-after-blade-directives",
