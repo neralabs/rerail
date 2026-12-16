@@ -4,8 +4,10 @@ import { replaceFileSync } from "../../file-replace.js";
 
 export const DATABASE_RECOVERY_ADVICE = "Pause coding agents, then run rerail daemon stop. Before trying recovery, keep the original database and any -wal and -shm files together. Work on a copy or restore a known-good backup. Restart the daemon to clear the warning if SQLite's quick check passes.";
 
-/** The original error passes through unchanged, including on the native HTTP routes. */
-const files = new WeakMap<Error, string>();
+/** The fallback observes the error and the command hook explains it. Each bundle has its own copy of this module. */
+const FILES = Symbol.for("rerail.sqlite.damagedFiles");
+const shared: typeof globalThis & { [FILES]?: WeakMap<Error, string> } = globalThis;
+const files = shared[FILES] ??= new WeakMap<Error, string>();
 const logged = new Map<string, string>();
 
 export function databaseDamageLine(path: string): string {
