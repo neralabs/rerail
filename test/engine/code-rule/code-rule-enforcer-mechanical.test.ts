@@ -1433,7 +1433,7 @@ describe("mechanical code rule regressions", () => {
     try {
       await enforcer.openWorkspace("lost-in-several");
       await settled(enforcer);
-      vi.mocked(readFile).mockRejectedValueOnce(new Error("Retained source is unavailable"));
+      const reads = vi.mocked(readFile).mockClear().mockRejectedValueOnce(new Error("Retained source is unavailable"));
       await enforcer.auditGeneratedEdits("lost-in-several", {
         revision: 1, checkpoints: ["edit"], mode: "log", edits: logged.map(path => ({ path, language: "python" as const, generatedText: text(path) })),
       });
@@ -1443,6 +1443,8 @@ describe("mechanical code rule regressions", () => {
       expect(auditForPath(audits, "api/z_big.py")).toMatchObject({
         result: { status: "failed", failures: [expect.objectContaining({ message: "Retained source is unavailable" })] },
       });
+      // A retry can still read the spool while an early removal is in flight.
+      expect(vi.mocked(rm).mock.calls.map(([path]) => path)).not.toContain(reads.mock.calls[0]![0]);
       const before = audits.size;
       enforcer.turnEnded();
       await enforcer.settleGeneratedEdits();
