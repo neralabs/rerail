@@ -2883,9 +2883,37 @@ pub fn corpus_listing(root: &Path) -> Result<Vec<(String, Option<&'static str>)>
     }).collect())
 }
 
+/// The observer reads one live tree per root for a batch. Keep the classified files before any program
+/// applies its own scope, dialect or withheld names. The next batch starts without a listing.
+type RootListings = parking_lot::Mutex<HashMap<PathBuf, Arc<CorpusFiles>>>;
+
+#[derive(Clone, Default)]
+struct BatchListings(Option<Arc<RootListings>>);
+
+/// Nested policy groups use the listing the enclosing request read for its report.
+pub fn share_listings() -> Option<crate::code_rule_dsl::logic::profile::Bound> {
+    use crate::code_rule_dsl::logic::profile;
+    profile::bound::<BatchListings>().0.is_none().then(|| profile::bind(BatchListings(Some(Arc::default()))))
+}
+
+/// The corpus's files under `root`. A pinned tree can have the same path as the live tree.
+pub fn corpus_files(root: &Path) -> Result<CorpusFiles> {
+    let Some(batch) = crate::code_rule_dsl::logic::profile::bound::<BatchListings>().0 else { return listed_files(root) };
+    if crate::git_workspace::snapshot::contains(root) {
+        return listed_files(root);
+    }
+    if let Some(files) = batch.lock().get(root).cloned() {
+        return Ok((*files).clone());
+    }
+    // Listing can run work on the pool. Publish only a successful read, without holding a lock across that work.
+    let found = listed_files(root)?;
+    let files = batch.lock().entry(root.to_path_buf()).or_insert_with(|| Arc::new(found)).clone();
+    Ok((*files).clone())
+}
+
 /// The corpus's files under `root` (`corpus_listing`), relative and in path order: each grammar's, by the language
 /// registry's suffixes (`languages/<id>.json`: Python's include stubs, `.pyi`), and the others as text.
-pub fn corpus_files(root: &Path) -> Result<CorpusFiles> {
+fn listed_files(root: &Path) -> Result<CorpusFiles> {
     let (mut by_label, mut text): (BTreeMap<&'static str, Vec<String>>, Vec<String>) = (BTreeMap::new(), Vec::new());
     for (relative, grammar) in corpus_listing(root)? {
         match grammar {

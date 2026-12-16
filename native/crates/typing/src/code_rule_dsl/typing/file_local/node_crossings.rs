@@ -400,15 +400,20 @@ fn entered(nodes: &NodeColumns, f: &Fields<'_>, cross: &Version, local: &BTreeSe
     }
 }
 
-/// The rules of `program` reading a node column of a setting or earlier phase's export (`run_constant`),
-/// which every file reads.
+/// `run_constant` without options. Use the split's index: collecting the whole program's qualifiers and
+/// input names for each atom makes this check quadratic in a pack's size.
+fn setting_or_export(f: &Fields<'_>, rel: &str) -> bool {
+    !super::option_input(rel) && (super::setting_of_fields(f, rel).is_some()
+        || (crate::code_rule_dsl::logic::plan::phased::is_phased(rel) && f.is_input(rel)))
+}
+
+/// The rules of `program` reading a node column of a setting or earlier phase's export, which every file reads.
 fn setting_reads(nodes: &NodeColumns, f: &Fields<'_>, program: &Version, found: &mut BTreeMap<String, String>) {
-    let settings = |rel: &str| super::run_constant(program, rel) && !super::option_input(rel);
     let node_read = |a: &crate::code_rule_dsl::logic::program_image::AtomRef<'_>| {
         let rel = program.rel_name(a.rel());
-        (settings(rel) && a.args().enumerate().any(|(i, t)| matches!(t, TermRef::Var(_)) && nodes.holds(rel, i))).then_some(rel)
+        let reads_node = a.args().enumerate().any(|(i, t)| matches!(t, TermRef::Var(_)) && nodes.holds(rel, i));
+        (reads_node && setting_or_export(f, rel)).then_some(rel)
     };
-    let _ = f;
     for r in program.rules() {
         let head = program.rel_name(r.head().rel());
         if found.contains_key(head) {

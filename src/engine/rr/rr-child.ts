@@ -10,10 +10,12 @@
  * repository's), until its parent is gone.
  */
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { dirname, join } from "node:path";
 import { Worker } from "node:worker_threads";
-import { loadNativeBinding, type NativeRrSession, type RrRunRequest } from "../native/native.js";
+import { loadNativeBinding, type NativeRrSession, type RrRunRequest, type RrRunResult } from "../native/native.js";
 import { SENSITIVE_FILE_NAMES, SENSITIVE_FOLDER_NAMES } from "../path-boundary.js";
+import { defaultRerailHome } from "../storage/rerail-home.js";
+import { restoreImage } from "./rr-program-image.js";
 import type { RrChildRequest, RrChildResult, RrMemoryReport, RrSessionAnswer, RrSessionRequest } from "./rr-messages.js";
 
 /** How often the child reports its resident memory: often enough that a run growing by gigabytes a second is caught. */
@@ -28,8 +30,28 @@ function engineRequest(run: RrRunRequest): string {
   return JSON.stringify({ ...run, secretNames: { files: SENSITIVE_FILE_NAMES, folders: SENSITIVE_FOLDER_NAMES } });
 }
 
+function openSession(directory: string): NativeRrSession {
+  const Session = loadNativeBinding().RrSession;
+  if (Session === undefined) throw new Error("this build of the engine keeps no .rerail session (it has no RrSession)");
+  const session = new Session(directory);
+  if (typeof session.retireOutput !== "function") throw new Error("this build of the engine cannot release .rerail outputs (it has no retireOutput)");
+  return session;
+}
+
+/** No checkout or input can be supplied to a preparer. Only the store goes in the image folder. */
+async function prepareProgram({ policies, options, out }: Extract<RrChildRequest, { kind: "prepare" }>): Promise<boolean> {
+  const root = join(dirname(out), "empty");
+  const store = join(dirname(out), "image", "store");
+  mkdirSync(root);
+  mkdirSync(store, { recursive: true });
+  const run = engineRequest({ root, out, policies, options: options ?? {}, inputFiles: [] });
+  const result: RrRunResult = JSON.parse(await openSession(store).run(run));
+  return result.files === 0 && result.findings.length === 0 && result.failures.length === 0;
+}
+
 /** The addon's answer to `request`, parsed. */
 async function answer(request: RrChildRequest): Promise<unknown> {
+  if (request.kind === "prepare") return await prepareProgram(request);
   const runtime = loadNativeBinding().CodeRuleDslRuntime;
   if (request.kind === "describe") return JSON.parse(runtime.describeRr(JSON.stringify(request.paths)));
   return JSON.parse(await runtime.runRr(engineRequest(request.run)));
@@ -126,12 +148,15 @@ async function serveSession(directory: string | undefined): Promise<never> {
   if (directory === undefined) throw new Error("usage: rr-child --session <directory>");
   reportToParent(directory);
   endWithParent(directory);
-  const Session = loadNativeBinding().RrSession;
-  if (Session === undefined) throw new Error("this build of the engine keeps no .rerail session (it has no RrSession)");
-  const session = new Session(directory);
-  if (typeof session.retireOutput !== "function") throw new Error("this build of the engine cannot release .rerail outputs (it has no retireOutput)");
-  process.on("message", (request: RrSessionRequest) => {
-    void sessionAnswer(session, request).then(answer => process.send?.(answer));
+  // The first request identifies the program. Later requests use the resident session, never the published store.
+  let session: NativeRrSession | undefined;
+  process.on("message", async (request: RrSessionRequest) => {
+    if (session === undefined) {
+      const key = request.programKey;
+      const copy = key === undefined ? undefined : await restoreImage(defaultRerailHome(), key, directory);
+      session = openSession(copy ?? directory);
+    }
+    process.send?.(await sessionAnswer(session, request));
   });
   return await new Promise<never>(() => {});
 }

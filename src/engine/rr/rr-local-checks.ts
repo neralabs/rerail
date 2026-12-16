@@ -15,6 +15,8 @@ import { editViolations, type ReportBase } from "../code-rule/edit-findings/gene
 import { deliverSteer, steerSourceOf, type SteerTarget } from "../code-rule/edit-findings/steer-publication.js";
 import { asWritten, reportScope, type Gathered } from "./rr-edit-runs.js";
 import type { RrLocalOutcome, RrLocalPool } from "./rr-local-pool.js";
+import { defaultRerailHome } from "../storage/rerail-home.js";
+import { defaultGroup, localProgram, prepareLocalProgram } from "./rr-pack-program.js";
 import { checkoutRemoved, removedCheckoutResult } from "./rr-removed-checkout.js";
 import { unchangedRules } from "./rr-rule-files.js";
 import { insideAny, takes } from "./rr-rule-scope.js";
@@ -144,11 +146,17 @@ export class RerailLocalChecks {
     if (this.#closed || checkoutRemoved(this.#host.workspaceRoot)) return Promise.resolve();
     const { rules } = unchangedRules(this.#host.rules().filter(isOn));
     if (rules.length === 0) return Promise.resolve();
-    return this.#host.pool.warm({
-      root: this.#host.workspaceRoot,
-      policies: rrRunPolicies(rules),
-      options: rrRunOptions(rules),
-    });
+    const group = defaultGroup(rules);
+    const program = localProgram(group);
+    if (group.every(rule => rule.provenance.source.kind === "pack")) {
+      return this.#warmPack(program);
+    }
+    return this.#host.pool.warm({ root: this.#host.workspaceRoot, ...program });
+  }
+
+  async #warmPack(program: ReturnType<typeof localProgram>): Promise<void> {
+    const prepared = await prepareLocalProgram(defaultRerailHome(), program);
+    if (!this.#closed) await this.#host.pool.warm({ root: this.#host.workspaceRoot, ...program, prepared });
   }
 
   /** Ends all open local checks immediately as `interrupted` while the audit store is still open. */
@@ -178,8 +186,7 @@ export class RerailLocalChecks {
     if (check.rules.length === 0) return this.#finish(check, { status: "failed", violations: [], failures: [...check.changed] });
     const outcome = await this.#host.pool.run({
       root: this.#host.workspaceRoot,
-      policies: rrRunPolicies(check.rules),
-      options: rrRunOptions(check.rules),
+      ...localProgram(check.rules),
       inputFiles: written.map(file => file.edit.path),
       signal: check.controller.signal,
     });

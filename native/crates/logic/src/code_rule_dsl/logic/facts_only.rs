@@ -404,6 +404,8 @@ const STATE: &[(&str, &str)] = &[
     ("code_rule_dsl/logic/strings/git.rs", "GitEvaluation"),
     // The invoking audit's store path while its inventory program runs.
     ("code_rule_dsl/logic/plan/corpus/base.rs", "SelectedStore"),
+    // The unfiltered files of each root for one observer batch, dropped with the request.
+    ("code_rule_dsl/logic/plan/corpus/base.rs", "BatchListings"),
     // The engine's own answers (`rr::lower::World`), listed once from its constants.
     ("code_rule_dsl/logic/rr/lower.rs", "ENGINE"),
     // A run's plans, its derived values and its observed keeps, in the run's context (decisions 0038, 0113, 0301),

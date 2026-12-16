@@ -1,0 +1,1 @@
+Installing a large pack such as Python prepares its rules before the first edit. A new worker reads a private copy and checks node reads without rebuilding the settings list for every read. Cross-file rules such as the Node pack's defaults share the file list for one check. The next edit gets a fresh list.

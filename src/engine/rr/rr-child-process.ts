@@ -331,7 +331,11 @@ function watch(child: ChildProcess, resultFile: string, options: RrChildOptions)
 }
 
 /** The child started on the request `requestOf` makes, and its outcome once it ends; its temporary directory is gone by then. */
-export async function runChild(requestOf: RrChildRequestOf, options: RrChildOptions): Promise<RrChildOutcome> {
+export async function runChild(
+  requestOf: RrChildRequestOf,
+  options: RrChildOptions,
+  afterExit?: (directory: string, outcome: RrChildOutcome) => Promise<void>,
+): Promise<RrChildOutcome> {
   if (options.signal?.aborted === true) return { status: "killed", reason: "aborted", wallMs: 0, peakRssBytes: 0 };
   const found = nodeForChildren();
   if ("missing" in found) return notStarted(found.missing);
@@ -344,7 +348,9 @@ export async function runChild(requestOf: RrChildRequestOf, options: RrChildOpti
       stdio: ["ignore", "ignore", "pipe", "ipc"],
     });
     live.set(child, directory);
-    return await watch(child, resultFile, options);
+    const outcome = await watch(child, resultFile, options);
+    await afterExit?.(directory, outcome);
+    return outcome;
   } finally {
     removeDirectory(directory);
   }

@@ -125,6 +125,20 @@ describe("RrLocalPool", () => {
     }
   });
 
+  it("waits for a failed worker's exit at shutdown even after removing it from the pool", async () => {
+    const exit = Promise.withResolvers<void>();
+    const { session } = makeWorker(async () => ({ status: "failed", message: "boom" }));
+    const pool = new RrLocalPool(() => ({ ...session, close: () => exit.promise }), new PoolMemory());
+    await pool.run({ root: "/repo", policies: ["/a.rerail"], options: {}, inputFiles: ["a.ts"] });
+    const order: string[] = [];
+    const closed = pool.closeAll().then(() => order.push("closed"));
+    await new Promise<void>(resolve => setImmediate(resolve));
+    order.push("exit");
+    exit.resolve();
+    await closed;
+    expect(order).toEqual(["exit", "closed"]);
+  });
+
   it("retires a failed worker and starts a fresh one on the next check without locking out later checks", async () => {
     const workers: FakeWorker[] = [];
     const pool = new RrLocalPool(
@@ -177,6 +191,27 @@ describe("RrLocalPool", () => {
       await p1;
     } finally {
       await pool.release();
+    }
+  });
+
+  it("hands the first matching edit to the worker opening the prepared program instead of opening it twice", async () => {
+    const opened = Promise.withResolvers<RrRunOutcome>();
+    const workers: FakeWorker[] = [];
+    const pool = new RrLocalPool(() => {
+      const worker = makeWorker(() => opened.promise);
+      workers.push(worker);
+      return worker.session;
+    }, new PoolMemory(), () => 2);
+    const request = { root: "/repo", policies: ["/a.rerail"], options: {} };
+    const warming = pool.warm({ ...request, prepared: true });
+    const edit = pool.run({ ...request, inputFiles: ["a.py"] });
+    try {
+      opened.resolve(OK);
+      await warming;
+      expect(await edit).toEqual(OK);
+      expect(workers.map(worker => worker.calls.map(call => call.inputFiles))).toEqual([[[], ["a.py"]]]);
+    } finally {
+      await pool.closeAll();
     }
   });
 

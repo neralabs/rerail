@@ -1,7 +1,10 @@
 import type { RrRunRequest } from "../native/native.js";
 
 /** What the runner asks its child process (`rr-child.ts`), in the request file. */
-export type RrChildRequest = { kind: "describe"; paths: string[] } | { kind: "run"; run: RrRunRequest };
+export type RrChildRequest =
+  | { kind: "describe"; paths: string[] }
+  | { kind: "run"; run: RrRunRequest }
+  | ({ kind: "prepare" } & Pick<RrRunRequest, "policies" | "options" | "out">);
 
 /** What the child answers, in the result file: the addon's answer, parsed, or the error it threw; and its peak resident memory. */
 export type RrChildResult = ({ ok: true; value: unknown } | { ok: false; message: string }) & { peakRssBytes: number };
@@ -12,7 +15,7 @@ export interface RrMemoryReport {
 }
 
 /** A resident child runs a check or releases an output, one request at a time. */
-export type RrSessionRequest = { id: number } & ({ run: RrRunRequest } | { retireOutput: string });
+export type RrSessionRequest = { id: number; programKey?: string | undefined } & ({ run: RrRunRequest } | { retireOutput: string });
 
 /** What the session child answers a request: the addon's answer, parsed, or the error it threw. */
 export type RrSessionAnswer = { id: number } & ({ ok: true; value: unknown } | { ok: false; message: string });
