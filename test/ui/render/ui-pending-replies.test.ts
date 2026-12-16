@@ -19,6 +19,7 @@ const tsPack = {
   covers: "TypeScript rules.",
   publisher: "rerail",
   version: "0.2.2",
+  languages: ["typescript"],
   rules: [
     { id: "ts:no-any", title: "No any", group: "Types", mode: "steer", on: true },
     { id: "ts:opt-in", title: "Opt-in rule", group: "Types", mode: "log", on: false },
@@ -31,6 +32,7 @@ const worktreePack = {
   category: "repository",
   covers: "Checkout rules.",
   publisher: "worktree",
+  languages: [],
   rules: [{ id: "repo:checkout-one", title: "Checkout rule", group: "Other", mode: "steer", on: true }],
 };
 
@@ -57,6 +59,7 @@ function storedRule(id: string, sourceKind: "library_rule" | "pack", sourceId: s
     hasLocalFallback: false,
     configError: null,
     inactive: null,
+    languages: ["typescript"],
   };
 }
 

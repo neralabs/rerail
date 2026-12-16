@@ -8,7 +8,7 @@
  */
 import { h, setAttr, setText, setContent, icon } from "../dom.js";
 import { checkoutOf, fmt, whenLabel, clock, violationOwner } from "../format.js";
-import { isLog, IN_REPO, ON_COMPUTER, packOriginName, UNKNOWN_PACK_ORIGIN, isBudgetStopped, conditionText, messageText } from "../derive.js";
+import { isLog, IN_REPO, ON_COMPUTER, packOriginName, UNKNOWN_PACK_ORIGIN, isBudgetStopped, conditionText, messageText, tagLabel } from "../derive.js";
 import { data, ui, rangeLabel, fires, allFires, isMeasured, ruleFindings, ruleFindingsTotal, titleOf, packOfRule, attachedPackOf, packDefinitionPending, packsAnswer, dimensionsOf, repoName, isCustomRule, isRepoRule, editIsCopy } from "../state.js";
 import { renderPackPanel } from "./pack-panel.js";
 import { editRows, editRowsKey } from "./rule-changes.js";
@@ -155,7 +155,7 @@ function sourceOriginRow(stored) {
 function renderSource(stored, id) {
   const { key, row } = sourceOriginRow(stored);
   // A rule's tags are listed here, since its row does not show them.
-  const tags = [...tagsOf(stored)].sort((a, b) => a.localeCompare(b));
+  const tags = tagsOf(stored).map(tagLabel).sort((a, b) => a.localeCompare(b));
   // Its risk comes first, as the chip its row shows, with the same hover; a rule with no risk has no such row.
   const dimensions = dimensionsOf(stored);
   setContent(p.source, JSON.stringify([id, key, tags, dimensions ?? null, editRowsKey(stored)]), () => kv([
