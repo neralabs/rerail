@@ -664,8 +664,8 @@ export class CheckoutCodeRuleRouter implements CodeRuleAuditor {
   }
 
   /** Settles once every lane's `.rerail` checks of the session's edits that no boundary waited for have ended. */
-  async settleUnwaitedChecks(): Promise<void> {
-    await this.#settleLanes(lane => lane.enforcer.settleUnwaitedChecks());
+  async settleUnwaitedChecks(budgetMs?: number): Promise<void> {
+    await this.#settleLanes(lane => lane.enforcer.settleUnwaitedChecks(budgetMs));
   }
 
   /**

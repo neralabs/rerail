@@ -171,6 +171,57 @@ function editCheckWaitMs(host: RerailHost): number {
 const RUN_END_WAIT_MS = 15_000;
 
 /**
+ * End-to-end budget (ms) for a deliverable hook Stop or SubagentStop inside the daemon. Queue wait, rules opening,
+ * source walk, steering edit checks, and quick unwaited checks share this one timer so a Stop never stalls the agent.
+ * Unfinished walks and checks keep running and deliver their findings at the session's next event.
+ */
+export const STOP_WAIT_BUDGET_MS = 50;
+
+const CONTINUED_STOP = /:continued:[0-9a-f]{16}$/;
+
+/**
+ * Whether a hook host's stop event can deliver steers in its own answer. Codex holds every Stop steer for the next
+ * context event; Claude Code does the same for StopFailure and for a Stop or SubagentStop after a stop hook already
+ * continued the turn (`stop_hook_active`).
+ */
+export function stopCanDeliver(
+  host: RerailHost,
+  event: Extract<AdapterEvent, { kind: "turn-end" | "agent-stop" }>,
+): boolean {
+  if (host === "codex") return false;
+  if (host === "claude-code") {
+    if (CONTINUED_STOP.test(event.eventId)) return false;
+    if (event.kind === "turn-end" && event.eventId.startsWith(`${event.sessionId}:turn-failure:`)) return false;
+  }
+  return true;
+}
+
+interface StopBudget {
+  readonly deliverable: boolean;
+  readonly signal: AbortSignal;
+  readonly remainingMs: () => number;
+  readonly close: () => void;
+}
+
+function createStopBudget(deliverable: boolean, budgetMs = STOP_WAIT_BUDGET_MS): StopBudget {
+  const controller = new AbortController();
+  if (!deliverable || budgetMs <= 0) {
+    controller.abort();
+    return { deliverable, signal: controller.signal, remainingMs: () => 0, close: () => undefined };
+  }
+  const startedAt = performance.now();
+  const timer = setTimeout(() => controller.abort(), budgetMs);
+  return {
+    deliverable: true,
+    signal: controller.signal,
+    remainingMs: () => (controller.signal.aborted
+      ? 0
+      : Math.max(1, Math.min(budgetMs, Math.ceil(budgetMs - (performance.now() - startedAt))))),
+    close: () => clearTimeout(timer),
+  };
+}
+
+/**
  * The longest a user prompt waits for the run of the checkout's `.rerail` rules that the rules it read again started,
  * where they changed (`settleRulesWarming`): 5 s, as opening waits for the first run (`OPEN_WAIT_MS`). The next edit
  * then finds them warm, and its check is waited for at its own answer, within the edit's own wait (a hook's 1 s); one
@@ -228,18 +279,26 @@ function whileRulesOpen(wait: RulesWait, event: AdapterEvent, pending: readonly 
  * have no window until then, and opened as it goes on, none until its hook's give-up has been noticed and the call
  * recorded, which its tool can beat: a walk that finds its write first would take it for another writer's.
  */
-async function rulesOpenWithin(workspace: Promise<unknown>, signal: AbortSignal | undefined): Promise<"open" | "late" | "gone"> {
+async function rulesOpenWithin(
+  workspace: Promise<unknown>,
+  signal: AbortSignal | undefined,
+  budgetSignal?: AbortSignal | undefined,
+): Promise<"open" | "late" | "gone"> {
   if (signal?.aborted === true) return "gone";
+  if (budgetSignal?.aborted === true) return "late";
   const { promise: gone, resolve } = Promise.withResolvers<"gone">();
   const abandon = (): void => resolve("gone");
   signal?.addEventListener("abort", abandon, { once: true });
   const { promise: late, resolve: elapse } = Promise.withResolvers<"late">();
-  const timer = setTimeout(() => elapse("late"), RULES_OPEN_WAIT_MS);
+  const expire = (): void => elapse("late");
+  budgetSignal?.addEventListener("abort", expire, { once: true });
+  const timer = setTimeout(expire, RULES_OPEN_WAIT_MS);
   try {
     return await Promise.race([workspace.then(() => "open" as const, () => "open" as const), late, gone]);
   } finally {
     clearTimeout(timer);
     signal?.removeEventListener("abort", abandon);
+    budgetSignal?.removeEventListener("abort", expire);
   }
 }
 
@@ -287,6 +346,32 @@ async function settledBefore(work: Promise<void>, signal: AbortSignal | undefine
     return await Promise.race([work.then(() => true as const), gaveUp.promise]);
   } finally {
     signal.removeEventListener("abort", giveUp);
+  }
+}
+
+/**
+ * Waits for `work` (never rejecting) until either `signal` (hook disconnected) or `budgetSignal` (Stop budget spent)
+ * aborts, returning whether `work` settled first.
+ */
+async function settledBeforeSignals(
+  work: Promise<unknown>,
+  signal: AbortSignal | undefined,
+  budgetSignal: AbortSignal | undefined,
+): Promise<boolean> {
+  if (signal?.aborted === true || budgetSignal?.aborted === true) return false;
+  if (signal === undefined && budgetSignal === undefined) {
+    await work.then(() => undefined, () => undefined);
+    return true;
+  }
+  const stopped = Promise.withResolvers<false>();
+  const stop = (): void => stopped.resolve(false);
+  signal?.addEventListener("abort", stop, { once: true });
+  budgetSignal?.addEventListener("abort", stop, { once: true });
+  try {
+    return await Promise.race([work.then(() => true, () => true), stopped.promise]);
+  } finally {
+    signal?.removeEventListener("abort", stop);
+    budgetSignal?.removeEventListener("abort", stop);
   }
 }
 
@@ -998,6 +1083,8 @@ interface RuntimeSessionState {
   /** Set while `repositoryAudit` runs: the idle close lets it finish (`#owesScan`). */
   repositoryAuditRunning?: true;
   pendingCodeRuleCalls: PendingCodeRuleCall[];
+  /** Set when a hook Stop returned with a deferred turn-end walk or steering check so the session's next event drains it. */
+  deferredTurnEnd?: boolean;
   /**
    * The tool calls of the session's current turn still waiting for their result, which may come long after the call
    * (a permission prompt, a long command). The turn's end settles them all: a call the user refused gets no result.
@@ -1930,26 +2017,41 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
     return this.#startWatch !== undefined && !this.#startWatch.started();
   }
 
+  #hookStopBudget(event: AdapterEvent, host: RerailHost | undefined, elapsedMs = 0): StopBudget | undefined {
+    if (host === undefined || ADAPTER_CAPABILITIES[host].toolSurface === "native") return undefined;
+    if (event.kind !== "turn-end" && event.kind !== "agent-stop") return undefined;
+    return createStopBudget(stopCanDeliver(host, event), Math.max(0, STOP_WAIT_BUDGET_MS - elapsedMs));
+  }
+
   ingest(event: AdapterEvent, options: IngestOptions = {}): Promise<readonly AdapterDelivery[]> {
     const sessionId = event.kind === "session-start" ? event.session.sessionId : event.sessionId;
     if (this.#stopped() && event.kind !== "session-end") return Promise.resolve([]);
+    const arrivedAt = performance.now();
+    const knownHost = event.kind === "session-start"
+      ? event.session.host
+      : event.session?.host ?? this.#sessions.get(sessionId)?.descriptor.host;
+    const stopBudget = this.#hookStopBudget(event, knownHost);
     const { waits } = options;
     const queued = waits?.begin("earlier-events");
     return this.#ingestLanes.run(sessionId, async () => {
-      queued?.();
-      // Checked again in the lane: an event accepted while started can run after a stop committed elsewhere.
-      if (this.#stopped()) {
-        if (event.kind === "session-end") await this.#endWhileStopped(sessionId);
-        return [];
+      try {
+        queued?.();
+        // Checked again in the lane: an event accepted while started can run after a stop committed elsewhere.
+        if (this.#stopped()) {
+          if (event.kind === "session-end") await this.#endWhileStopped(sessionId);
+          return [];
+        }
+        const sourceSignature = this.#sessions.get(sessionId)?.ruleSync?.sourceSignature;
+        const deliveries = await this.#ingestOrDropOwed(event, options, stopBudget, arrivedAt);
+        if (event.kind !== "assistant-delta" || event.final
+            || sourceSignature !== this.#sessions.get(sessionId)?.ruleSync?.sourceSignature) {
+          await waitingFor(waits, "rules", () => this.#sessionRulesBuilt(sessionId));
+          this.recordRuleCoverage(sessionId);
+        }
+        return deliveries;
+      } finally {
+        stopBudget?.close();
       }
-      const sourceSignature = this.#sessions.get(sessionId)?.ruleSync?.sourceSignature;
-      const deliveries = await this.#ingestOrDropOwed(event, options);
-      if (event.kind !== "assistant-delta" || event.final
-          || sourceSignature !== this.#sessions.get(sessionId)?.ruleSync?.sourceSignature) {
-        await waitingFor(waits, "rules", () => this.#sessionRulesBuilt(sessionId));
-        this.recordRuleCoverage(sessionId);
-      }
-      return deliveries;
     });
   }
 
@@ -1970,9 +2072,11 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
    * `owed` entry its ledger keeps emptied before the failure goes on: an end drops what the session owed, as any end
    * does, and the session's next start under the same id would take it back. Its engine service ends its record.
    */
-  async #ingestOrDropOwed(event: AdapterEvent, options: IngestOptions): Promise<readonly AdapterDelivery[]> {
+  async #ingestOrDropOwed(
+    event: AdapterEvent, options: IngestOptions, stopBudget: StopBudget | undefined, arrivedAt: number,
+  ): Promise<readonly AdapterDelivery[]> {
     try {
-      return await this.#ingest(event, options);
+      return await this.#ingest(event, options, stopBudget, arrivedAt);
     } catch (error) {
       if (event.kind === "session-end" && !this.#sessions.has(event.sessionId)) {
         // An ended session is owed nothing from now on.
@@ -2031,36 +2135,51 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
   }
 
   /** One event in its session's lane, waited for and timed as `IngestOptions` says. */
-  async #ingest(event: AdapterEvent, { signal, observedAt, waits }: IngestOptions): Promise<readonly AdapterDelivery[]> {
+  async #ingest(
+    event: AdapterEvent, { signal, observedAt, waits }: IngestOptions, initialStopBudget: StopBudget | undefined, arrivedAt: number,
+  ): Promise<readonly AdapterDelivery[]> {
     if (event.kind === "session-start") return await this.#ingestSessionStart(event, observedAt, waits);
 
     const { active, descriptor } = this.#resolveEventSession(event);
-    if (active === undefined) {
-      await waitingFor(waits, "session-open", () => this.#asOf(descriptor.sessionId, observedAt, () => this.#router(descriptor.host).start(descriptor)));
-    }
-    const state = this.#session(event.sessionId);
-    const agentId = answeringAgent(state.pendingCodeRuleCalls, event);
-    // A hook host's stop hook is the end of the agent's run; OMP and Pi end a turn at every model call, and yield later.
-    const yields = event.kind === "turn-end" && ADAPTER_CAPABILITIES[descriptor.host].toolSurface !== "native";
-    // The event's records, a boundary it met before the code rules opened included, and the run of its tool call, at the
-    // time it happened.
-    state.observedAt = observedAt;
+    const lateStopBudget = initialStopBudget === undefined
+      ? this.#hookStopBudget(event, descriptor.host, performance.now() - arrivedAt)
+      : undefined;
+    const stopBudget = initialStopBudget ?? lateStopBudget;
     try {
-      await this.#ingestInSession(state, event, yields, signal, waits);
+      if (active === undefined) {
+        await waitingFor(waits, "session-open", () => this.#asOf(descriptor.sessionId, observedAt, () => this.#router(descriptor.host).start(descriptor)));
+      }
+      const state = this.#session(event.sessionId);
+      const agentId = answeringAgent(state.pendingCodeRuleCalls, event);
+      // A hook host's stop hook is the end of the agent's run; OMP and Pi end a turn at every model call, and yield later.
+      const yields = event.kind === "turn-end" && ADAPTER_CAPABILITIES[descriptor.host].toolSurface !== "native";
+      // The event's records, a boundary it met before the code rules opened included, and the run of its tool call, at the
+      // time it happened.
+      state.observedAt = observedAt;
+      try {
+        await this.#ingestInSession(state, event, yields, signal, waits, stopBudget);
+      } finally {
+        state.observedAt = undefined;
+      }
+      if (event.kind === "session-end") return [];
+      const deliveries = await this.#boundaryDeliveries(state, event.eventId, yields, signal, agentId, NOTE_POINTS[event.kind] === true);
+      // Once this answer is out, a reader looks again where a changed-file note waits for its file to be quiet: the note
+      // rides a later answer, as a person still editing the file changes it meanwhile.
+      if (state.codeRuleReady && (event.kind === "result" || event.kind === "user-prompt")) state.codeRuleBridge?.lookAgainForQuietFiles();
+      return deliveries;
     } finally {
-      state.observedAt = undefined;
+      lateStopBudget?.close();
     }
-    if (event.kind === "session-end") return [];
-    const deliveries = await this.#boundaryDeliveries(state, event.eventId, yields, signal, agentId, NOTE_POINTS[event.kind] === true);
-    // Once this answer is out, a reader looks again where a changed-file note waits for its file to be quiet: the note
-    // rides a later answer, as a person still editing the file changes it meanwhile.
-    if (state.codeRuleReady && (event.kind === "result" || event.kind === "user-prompt")) state.codeRuleBridge?.lookAgainForQuietFiles();
-    return deliveries;
   }
 
   /** The work of `event` in its open session, before what its answer delivers. */
   async #ingestInSession(
-    state: RuntimeSessionState, event: Exclude<AdapterEvent, { kind: "session-start" }>, yields: boolean, signal: AbortSignal | undefined, waits: EventWaits | undefined,
+    state: RuntimeSessionState,
+    event: Exclude<AdapterEvent, { kind: "session-start" }>,
+    yields: boolean,
+    signal: AbortSignal | undefined,
+    waits: EventWaits | undefined,
+    stopBudget: StopBudget | undefined,
   ): Promise<void> {
     this.#writeOwedClaim(state);
     this.#scheduleAuditRequests(state.descriptor.sessionId);
@@ -2068,7 +2187,7 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
     await waitingFor(waits, "rules", () => withRuleFilesRead(() => state.ruleSync?.refresh()));
     // A code-rule boundary reached while the session's evaluator is still opening (indexing) goes on without code rules.
     const { bridge, since } = CODE_RULE_BOUNDARIES[event.kind] === true
-      ? await waitingFor(waits, "code-rules", () => this.#codeRuleWorkspaceNow(state, event, signal))
+      ? await waitingFor(waits, "code-rules", () => this.#codeRuleWorkspaceNow(state, event, signal, stopBudget))
       : { bridge: state.codeRuleBridge, since: undefined };
     // A rule file the daemon reads off its thread (`withRuleFilesRead`): this event waits for the readings its own
     // checkout's rules asked for, and no other session waits with it.
@@ -2076,8 +2195,9 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
       await withRuleFilesRead(() => bridge?.refreshCodeRules());
       if (event.kind === "user-prompt" && bridge !== undefined) await settledWithin(bridge.settleRulesWarming(), RULES_CHANGED_WAIT_MS);
     });
+    await this.#settleDeferredTurnEnd(state, bridge, event, signal);
     await this.#noteTurnWindow(state, event);
-    await this.#ingestEventWork(state, bridge, event, yields, signal, since, waits);
+    await this.#ingestEventWork(state, bridge, event, yields, signal, since, waits, stopBudget);
   }
 
   /**
@@ -2121,7 +2241,7 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
    */
   async #ingestEventWork(
     state: RuntimeSessionState, bridge: CodeRuleBridge | undefined, event: AdapterEvent, yields: boolean, signal: AbortSignal | undefined, since: number | undefined,
-    waits: EventWaits | undefined,
+    waits: EventWaits | undefined, stopBudget: StopBudget | undefined,
   ): Promise<void> {
     if (event.kind === "call") await this.#recordCall(state, bridge, event, signal, since);
     if (event.kind === "agent-start" && state.codeRuleReady) await state.codeRuleBridge?.agentStarted(event.agentId, event.cwd);
@@ -2130,55 +2250,89 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
     await this.#router(state.descriptor.host).ingest(event);
     noteCallsAwaitingResult(state.callsAwaitingResult, event);
     if (event.kind === "result") await waitingFor(waits, "edit-checks", () => this.#ingestResult(state, bridge, event));
-    if (event.kind === "turn-end") await waitingFor(waits, "edit-checks", () => this.#ingestTurnEnd(state, bridge, yields, signal));
-    if (event.kind === "agent-stop") await waitingFor(waits, "edit-checks", () => this.#ingestAgentStop(state, signal));
+    if (event.kind === "turn-end") await waitingFor(waits, "edit-checks", () => this.#ingestTurnEnd(state, bridge, yields, signal, stopBudget));
+    if (event.kind === "agent-stop") await waitingFor(waits, "edit-checks", () => this.#ingestAgentStop(state, signal, stopBudget));
   }
 
   /**
-   * A turn's end: the boundary waits for the source walk, then for the turn's own edit checks (all of them where it
-   * `yields`, until `signal` says no one waits for the answer).
+   * A turn's end: the boundary waits for the source walk, then for the turn's steering edit checks. For a hook Stop,
+   * both share the single end-to-end `stopBudget` (and a non-delivering Stop waits for neither while still running the
+   * ordered checkpoint and keeping unfinished checks running for the session's next event).
    */
-  async #ingestTurnEnd(state: RuntimeSessionState, bridge: CodeRuleBridge | undefined, yields: boolean, signal: AbortSignal | undefined): Promise<void> {
+  async #ingestTurnEnd(
+    state: RuntimeSessionState,
+    bridge: CodeRuleBridge | undefined,
+    yields: boolean,
+    signal: AbortSignal | undefined,
+    stopBudget: StopBudget | undefined,
+  ): Promise<void> {
     const { sessionId } = state.descriptor;
     // The source walk checks the shell writes it finds as generated edits, so the boundary waits from its start.
     await this.#waitingForEditChecks(state, yields, async () => {
       // Before the walk, which checks their files again from here on.
       if (yields) await this.#settleUnresolvedCalls(state);
       const walkStartedAt = performance.now();
-      await bridge?.checkpoint("turn");
+      await bridge?.checkpoint("turn", stopBudget === undefined ? undefined : {
+        signal: stopBudget.signal,
+        preferNoticed: true,
+        ...(stopBudget.deliverable ? {} : { waitMs: 0 }),
+      });
       this.#reportSlowTurnEndWait(sessionId, "the source walk", walkStartedAt);
-      // The turn's own edits, not unrelated audits: the session-start repository audit runs for minutes on a
-      // large checkout, and a turn boundary that waited for it held the session's request lane past the host's timeout.
-      // A hook host's stop hook ends the agent's run and carries the turn's steers, so it waits for them within the
-      // budget of a run's end (`RUN_END_WAIT_MS`); OMP and Pi, whose turn ends at every model call, wait within the cap.
       const settleStartedAt = performance.now();
-      if (yields) await this.#settleWhileAnswerWaited(state, bridge, signal);
+      if (yields) await this.#settleWhileAnswerWaited(state, bridge, signal, stopBudget);
       else await this.#awaitEditChecks(state, bridge, NATIVE_EDIT_CHECK_MS);
       this.#reportSlowTurnEndWait(sessionId, "generated-edit audits", settleStartedAt);
+      state.deferredTurnEnd = stopBudget !== undefined
+        && (!stopBudget.deliverable || stopBudget.signal.aborted || bridge?.pendingTurnWalk() !== undefined);
     });
   }
 
   /**
-   * A subagent's stop, a boundary of that agent alone: it waits for the walks as a turn end does, within the same limit,
-   * so what the subagent's shell wrote is found, then for the session's edit checks while its answer is waited for. It
-   * ends no call and no turn: the session's own agent and its other subagents go on.
+   * Drains a deferred turn-end walk and its steering edit checks on the session's next prompt or tool call before
+   * opening the next turn window or collecting deliveries, so findings from a budgeted Stop arrive no later than the
+   * session's next event. Resolves immediately when the background work already finished between turns.
    */
-  async #ingestAgentStop(state: RuntimeSessionState, signal: AbortSignal | undefined): Promise<void> {
+  async #settleDeferredTurnEnd(
+    state: RuntimeSessionState,
+    bridge: CodeRuleBridge | undefined,
+    event: Exclude<AdapterEvent, { kind: "session-start" }>,
+    signal: AbortSignal | undefined,
+  ): Promise<void> {
+    if (!state.deferredTurnEnd || bridge === undefined) return;
+    if (event.kind !== "user-prompt" && event.kind !== "call") return;
+    state.deferredTurnEnd = false;
+    const drain = (async () => {
+      await bridge.pendingTurnWalk();
+      await bridge.settleGeneratedEdits("steering");
+    })();
+    await settledBeforeSignals(settledWithin(drain, editCheckWaitMs(state.descriptor.host)), signal, undefined);
+  }
+
+  /**
+   * A subagent's stop, a boundary of that agent alone: when deliverable, it waits for the walks and steering checks
+   * within `stopBudget`. It ends no call and no turn: the session's own agent and its other subagents go on.
+   */
+  async #ingestAgentStop(state: RuntimeSessionState, signal: AbortSignal | undefined, stopBudget: StopBudget | undefined): Promise<void> {
     const bridge = state.codeRuleReady ? state.codeRuleBridge : undefined;
     if (bridge === undefined) return;
     await this.#waitingForEditChecks(state, true, async () => {
-      await this.#walksWithin(bridge);
-      await this.#settleWhileAnswerWaited(state, bridge, signal);
+      await this.#walksWithin(bridge, stopBudget);
+      await this.#settleWhileAnswerWaited(state, bridge, signal, stopBudget);
     }, /* ownYield */ false);
   }
 
-  /** The bridge's walks (`awaitWalks`), waited for as long as a turn end waits for its walk; past that they carry on. */
-  async #walksWithin(bridge: CodeRuleBridge): Promise<void> {
+  /** The bridge's walks (`awaitWalks`), bounded by `stopBudget` when present and `#discoveryWaitMs`. */
+  async #walksWithin(bridge: CodeRuleBridge, stopBudget?: StopBudget): Promise<void> {
+    if (stopBudget?.signal.aborted === true) return;
     const walks = bridge.awaitWalks();
     const ms = this.#discoveryWaitMs ?? BOUNDARY_DISCOVERY_WAIT_MS;
-    // `discoveryWaitMs: Infinity` waits for them however long they take, which no timer does.
-    if (Number.isFinite(ms)) await settledWithin(walks, ms);
-    else await walks.catch(() => undefined);
+    if (stopBudget === undefined) {
+      if (Number.isFinite(ms)) await settledWithin(walks, ms);
+      else await walks.catch(() => undefined);
+      return;
+    }
+    const work = Number.isFinite(ms) ? settledWithin(walks, ms) : walks;
+    await settledBeforeSignals(work, undefined, stopBudget.signal);
   }
 
   /**
@@ -2295,28 +2449,31 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
   }
 
   /**
-   * A hook host's stop waits for every edit check of the session, so the turn's steers ride its answer, then for the
-   * `.rerail` checks no boundary waited for (`settleUnwaitedChecks`), the two within one budget
-   * (`RUN_END_WAIT_MS`) and while its answer is waited for (`signal`): past either, the stop answers with what
-   * has come, and the session's next event runs at once. The edit checks carry on, overdue as past a cap
-   * (`#awaitEditChecks`); the `.rerail` checks are never overdue, so no later boundary stops waiting for any check
-   * behind them. Their steers wait for that next event.
+   * A deliverable hook Stop waits for steering edit checks (skipping log-only walk batches that never steer) and then
+   * for quick unwaited `.rerail` checks that fit in what remains of `stopBudget`, while the hook still waits (`signal`).
+   * Past either bound, or when `stopBudget` is non-deliverable, unfinished checks keep running and steer at the
+   * session's next event.
    */
-  async #settleWhileAnswerWaited(state: RuntimeSessionState, bridge: CodeRuleBridge | undefined, signal: AbortSignal | undefined): Promise<void> {
+  async #settleWhileAnswerWaited(
+    state: RuntimeSessionState,
+    bridge: CodeRuleBridge | undefined,
+    signal: AbortSignal | undefined,
+    stopBudget: StopBudget | undefined,
+  ): Promise<void> {
     if (bridge === undefined) return;
-    const spent = Promise.withResolvers<false>();
-    const budget = setTimeout(() => spent.resolve(false), RUN_END_WAIT_MS);
-    const inBudget = async (work: Promise<unknown>): Promise<boolean> => {
-      const ended = Promise.race([work.then(() => true, () => true), spent.promise]);
-      return (await settledBefore(ended.then(() => undefined), signal)) && (await ended);
-    };
-    try {
-      const settled = bridge.settleGeneratedEdits();
-      if (await inBudget(settled)) await inBudget(bridge.settleUnwaitedChecks());
-      else this.#leaveOverdue(state, settled, overdueKinds(undefined, bridge.steeringWaitsForLog()));
-    } finally {
-      clearTimeout(budget);
+    if (stopBudget !== undefined && (!stopBudget.deliverable || stopBudget.signal.aborted)) return;
+    const budgetSignal = stopBudget?.signal;
+    const settled = bridge.settleGeneratedEdits("steering");
+    if (await settledBeforeSignals(settled, signal, budgetSignal)) {
+      const leftMs = stopBudget?.remainingMs();
+      if (leftMs === undefined || leftMs > 0) {
+        await settledBeforeSignals(bridge.settleUnwaitedChecks(leftMs), signal, budgetSignal);
+      }
+      return;
     }
+    // Keep unfinished checks tracked under `all` so idle close knows the session owes them without blocking a later
+    // 1 s tool-result wait behind a shorter Stop budget.
+    this.#leaveOverdue(state, settled, ["all"]);
   }
 
   /**
@@ -2466,18 +2623,22 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
    * its hook gives up meanwhile, its tool may write before the call goes on, and its window opens from then.
    */
   async #codeRuleWorkspaceNow(
-    state: RuntimeSessionState, event: AdapterEvent, signal?: AbortSignal,
+    state: RuntimeSessionState, event: AdapterEvent, signal?: AbortSignal, stopBudget?: StopBudget,
   ): Promise<{ bridge: CodeRuleBridge | undefined; since?: number | undefined }> {
     if (!state.codeRuleOpening) return { bridge: await state.codeRuleWorkspace };
     const step = whileRulesOpen(state.rulesWait, event, state.pendingCodeRuleCalls);
     let since: number | undefined;
     if (step === "wait") {
+      if (stopBudget !== undefined && (!stopBudget.deliverable || stopBudget.signal.aborted)) {
+        this.#recordRulesPending(state, event);
+        return { bridge: undefined };
+      }
       // Only a hook that can give up needs it; an event that happened earlier opens its window then (`eventTime`).
       const takenUp = event.kind === "call" && signal !== undefined && state.observedAt === undefined ? await filesystemClock() : undefined;
-      const waited = await rulesOpenWithin(state.codeRuleWorkspace, signal);
+      const waited = await rulesOpenWithin(state.codeRuleWorkspace, signal, stopBudget?.signal);
       if (waited === "open") return { bridge: await state.codeRuleWorkspace };
-      if (waited === "late") state.rulesWait = "turn-end";
-      else since = takenUp;
+      if (waited === "late" && stopBudget === undefined) state.rulesWait = "turn-end";
+      else if (waited === "gone") since = takenUp;
     }
     if (step !== "pass") this.#recordRulesPending(state, event);
     return { bridge: undefined, since };
