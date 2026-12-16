@@ -6,7 +6,15 @@ import { delimiter, join, resolve } from "node:path";
 import { text } from "node:stream/consumers";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
-import { nativePlatformSuffix, RERAIL_PACK_CORE_FLOOR } from "../src/engine/index.js";
+import {
+  libraryRules,
+  nativePlatformSuffix,
+  openRerailDatabase,
+  recordCheckout,
+  RERAIL_PACK_CORE_FLOOR,
+  setUpRepository,
+  type StoredLibraryDocument,
+} from "../src/engine/index.js";
 import { runNpm } from "../src/runtime/index.js";
 import { thirdPartyPack } from "../test/support/installed-packs.js";
 import { removeFolder } from "../test/support/platform/remove-folder.js";
@@ -489,5 +497,71 @@ describe("Rerail managed launcher", () => {
     expect(forwarded.exitCode).toBe(1);
     expect(forwarded.stderr).toContain(`Active Rerail launcher is missing: ${join(root, "missing", "dist", "cli", "cli.js")}. Run npx ${manifest.name} setup`);
   });
+});
+
+describe("rerail install --refresh", () => {
+  test("warns during install --refresh when a registered repository has an incompatible custom .rerail rule", async () => {
+    const root = await mkdtemp(join(tmpdir(), "rerail-refresh-rules-"));
+    temporaryDirectories.push(root);
+    const home = join(root, "home");
+    const userHome = join(root, "user");
+    const repo = join(root, "repo");
+    await mkdir(join(repo, ".rerail", "rules"), { recursive: true });
+    await mkdir(home, { recursive: true });
+    await mkdir(userHome, { recursive: true });
+    await promisify(execFile)("git", ["init", "--quiet"], { cwd: repo });
+
+    const rr324Source = [
+      '.policy "mine:rr324-refresh" revision 1',
+      ".language python",
+      ".mode steer",
+      '.scope include "**/*.py"',
+      ".decl seen(x: symbol)",
+      'seen(x) :- kind(n, "identifier"), text(n, x).',
+      ".decl missing(x: symbol)",
+      'missing("flag") :- !seen("flag").',
+      '.violation Missing(at: node) code "M1" "flag missing"',
+      'Missing(n) :- kind(n, "module"), missing("flag").',
+      "",
+    ].join("\n");
+    await writeFile(join(repo, ".rerail", "rules", "repo-rr324.rerail"), rr324Source.replace("mine:rr324-refresh", "mine:repo-rr324"));
+
+    const db = openRerailDatabase(join(home, "rerail.sqlite"));
+    try {
+      const now = Date.now();
+      const recorded = recordCheckout(db, repo, "person", now);
+      db.insert(libraryRules).values({
+        ruleId: "mine:rr324-refresh",
+        kind: "code",
+        document: {
+          kind: "rerail",
+          rule: { id: "mine:rr324-refresh", source: rr324Source, files: {} },
+        } as unknown as StoredLibraryDocument,
+        revision: 1,
+        payloadHash: "rr324-refresh-hash",
+        createdAt: now,
+        updatedAt: now,
+      }).run();
+      setUpRepository(db, recorded.repositoryKey, {
+        packs: [],
+        rules: [{ sourceKind: "library_rule", sourceId: "mine:rr324-refresh", folder: "" }],
+      }, now);
+    } finally {
+      db.$client.close();
+    }
+
+    const environment = {
+      ...process.env,
+      RERAIL_HOME: home,
+      HOME: userHome,
+      USERPROFILE: userHome,
+    };
+    const refreshed = await run(["node", "dist/cli/cli.js", "install", "--refresh"], environment);
+    expect(refreshed.exitCode).toBe(0);
+    expect(refreshed.stderr).toContain("mine:rr324-refresh");
+    expect(refreshed.stderr).toContain("repo-rr324.rerail");
+    expect(refreshed.stderr).toContain("RR324");
+    expect(refreshed.stderr).toContain("rerail rules test");
+  }, 30_000);
 
 });

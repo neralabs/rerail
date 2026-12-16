@@ -9,6 +9,8 @@ import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } fr
 import { createRerailApi } from "../../src/api/http.js";
 import { operations } from "../../src/api/operations.js";
 import { DatabaseApiStores } from "../../src/api/stores.js";
+import { showRule } from "../../src/cli/index.js";
+import { RerailRuntime } from "../../src/runtime/index.js";
 import {
   loadRuleCatalog,
   openRerailDatabase,
@@ -114,9 +116,13 @@ describe("quarantined code rule rows", () => {
     await mkdir(join(checkout, "api"));
     const catalogs = new CheckoutCatalogs(databasePath);
     const { recorder, audits } = recordingAudits();
+    const notes: Array<{ sessionId: string; content: string }> = [];
     const enforcer = new NativeCodeRuleEnforcer(catalogs.catalog(checkout), {
       workspaceRoot: checkout,
-      steerDelivery: { requestSteer: async () => undefined },
+      steerDelivery: {
+        requestSteer: async () => undefined,
+        requestNote: (sessionId, content) => { notes.push({ sessionId, content }); },
+      },
       audits: recorder,
       mode: "log",
     });
@@ -125,6 +131,10 @@ describe("quarantined code rule rows", () => {
       await enforcer.openWorkspace("session");
       expect(enforcer.snapshotStatus().failures).toEqual([quarantineFailure]);
       expect(reports()).toEqual([expect.objectContaining({ paths: [], result: { status: "failed", violations: [], failures: [quarantineFailure] } })]);
+      expect(notes).toEqual([{
+        sessionId: "session",
+        content: expect.stringMatching(/policy rule test:broken \(library\) is skipped.*clauses\/0/su),
+      }]);
 
       for (const revision of [1, 2]) {
         await enforcer.auditGeneratedEdits("session", {
@@ -133,6 +143,7 @@ describe("quarantined code rule rows", () => {
         await enforcer.settle();
       }
       expect(reports()).toHaveLength(1);
+      expect(notes).toHaveLength(1);
       expect(enforcer.snapshotStatus().failures).toEqual([quarantineFailure]);
 
       // Fixing a library rule writes a new revision, which the catalog sees as a configuration change.
@@ -171,6 +182,148 @@ describe("quarantined code rule rows", () => {
       expect(conversationOnly.quarantined).toEqual([]);
     } finally {
       stores.close();
+    }
+  });
+
+  it("prints the quarantine reason in showRule and delivers it once to the session's agent on session-start", async () => {
+    const { checkout, databasePath } = repositoryWithBrokenRow();
+    expect(() => showRule("test:broken", checkout, databasePath, undefined, checkout))
+      .toThrow(/your rule test:broken could not be read: .*clauses\/0/u);
+
+    const runtime = new RerailRuntime({
+      autostart: false,
+      workspaceRoot: checkout,
+      storageRoot: join(root, "sessions"),
+      databasePath,
+      embedder: {
+        fingerprint: () => ({
+          modelId: "test", revision: "1", dimensions: 2,
+          weightsSha256: "test", tokenizerSha256: "test", kernelFormatVersion: 1,
+        }),
+        embed: async texts => texts.map(() => new Float32Array([1, 0])),
+      },
+    });
+    const session = { host: "claude-code" as const, sessionId: "quarantined-session", cwd: checkout };
+    try {
+      const onStart = await runtime.ingest({ kind: "session-start", eventId: "start", session });
+      expect(onStart).toEqual([expect.objectContaining({
+        content: expect.stringMatching(/policy rule test:broken \(library\) is skipped.*clauses\/0/su),
+        ruleIds: [],
+      })]);
+      await runtime.codeRulesOpened(session.sessionId);
+      // Opening the code-rule workspace must not repeat the exact same quarantine note already delivered on session-start.
+      expect(await runtime.collectDeliveries(session.sessionId)).toEqual([]);
+    } finally {
+      await runtime.dispose();
+    }
+  });
+
+  it("surfaces a real RR324-incompatible .rerail library rule consistently across catalog, agent hook, CLI show, HTTP rules/library-rules, and session audit", async () => {
+    const checkout = realpathSync(root);
+    execFileSync("git", ["init", "--quiet"], { cwd: checkout });
+    const databasePath = join(checkout, ".rerail", "rerail.sqlite");
+    const repositoryKey = setUpTestRepository(checkout, {}, databasePath);
+    const rr324Source = [
+      '.policy "mine:rr324-cross-file" revision 1',
+      '.description "Cross-file negation rule valid in 0.2.6, refused by 0.3.0 RR324."',
+      ".language python",
+      ".mode steer",
+      '.scope include "**/*.py"',
+      ".decl seen(x: symbol)",
+      'seen(x) :- kind(n, "identifier"), text(n, x).',
+      ".decl missing(x: symbol)",
+      'missing("flag") :- !seen("flag").',
+      '.violation Missing(at: node) code "M1" "flag missing"',
+      'Missing(n) :- kind(n, "module"), missing("flag").',
+      "",
+    ].join("\n");
+    const db = openRerailDatabase(databasePath);
+    try {
+      const now = Date.now();
+      db.insert(libraryRules).values({
+        ruleId: "mine:rr324-cross-file",
+        kind: "code",
+        document: {
+          kind: "rerail",
+          rule: { id: "mine:rr324-cross-file", source: rr324Source, files: {} },
+        } as unknown as StoredLibraryDocument,
+        revision: 1,
+        payloadHash: "rr324-hash",
+        createdAt: now,
+        updatedAt: now,
+      }).run();
+      setUpRepository(db, repositoryKey, {
+        packs: [],
+        rules: [{ sourceKind: "library_rule", sourceId: "mine:rr324-cross-file", folder: "" }],
+      });
+    } finally {
+      db.$client.close();
+    }
+
+    // 1. CLI `rerail rules show <id>` names the exact RR324 reason.
+    expect(() => showRule("mine:rr324-cross-file", checkout, databasePath, undefined, checkout))
+      .toThrow(/mine:rr324-cross-file.*RR324/su);
+
+    // 2. Agent receives the skipped-rule note immediately on session-start (deduplicated once workspace opens),
+    //    and the failed audit is persisted on the session.
+    const runtime = new RerailRuntime({
+      autostart: false,
+      workspaceRoot: checkout,
+      storageRoot: join(root, "sessions"),
+      databasePath,
+      embedder: {
+        fingerprint: () => ({
+          modelId: "test", revision: "1", dimensions: 2,
+          weightsSha256: "test", tokenizerSha256: "test", kernelFormatVersion: 1,
+        }),
+        embed: async texts => texts.map(() => new Float32Array([1, 0])),
+      },
+    });
+    const stores = new DatabaseApiStores(databasePath, {
+      health: () => ({ pid: process.pid, database: { path: databasePath, exists: true }, native: { ok: true } }),
+      origin: () => "http://127.0.0.1:4737",
+    });
+    const session = { host: "claude-code" as const, sessionId: "rr324-parity-session", cwd: checkout };
+    try {
+      const onStart = await runtime.ingest({ kind: "session-start", eventId: "start", session });
+      expect(onStart).toEqual([expect.objectContaining({
+        content: expect.stringMatching(/policy rule mine:rr324-cross-file \(library\) is skipped.*RR324/su),
+        ruleIds: [],
+      })]);
+      await runtime.codeRulesOpened(session.sessionId);
+      expect(await runtime.collectDeliveries(session.sessionId)).toEqual([]);
+
+      // 3. Dashboard HTTP endpoints expose the skipped library rule and failed session audit.
+      const app = createRerailApi(stores, operations, { version: "0.0.0-test" });
+      const repoRules = await (await app.request(`/api/repository/rules?${new URLSearchParams({ repository: repositoryKey })}`)).json() as {
+        unavailable: Array<{ sourceKind: string; sourceId: string; reason: string }>;
+      };
+      expect(repoRules.unavailable).toContainEqual(expect.objectContaining({
+        sourceKind: "library_rule",
+        sourceId: "mine:rr324-cross-file",
+        reason: "missing",
+      }));
+      const lib = await (await app.request("/api/library-rules")).json() as {
+        quarantined: Array<{ ruleId: string; reason: string }>;
+      };
+      expect(lib.quarantined).toContainEqual(expect.objectContaining({
+        ruleId: "mine:rr324-cross-file",
+        reason: expect.stringMatching(/RR324/u),
+      }));
+      const sess = await (await app.request(`/api/sessions/${encodeURIComponent(session.sessionId)}`)).json() as {
+        audit: { status: string; failureCount: number; onlyFailure: { path: string | null; message: string } | null } | null;
+      };
+      expect(sess.audit).toMatchObject({
+        status: "failed",
+        failureCount: 1,
+        onlyFailure: {
+          path: null,
+          message: expect.stringMatching(/mine:rr324-cross-file.*RR324/su),
+        },
+      });
+    } finally {
+      stores.close();
+      await runtime.dispose();
     }
   });
 });

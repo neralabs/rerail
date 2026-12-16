@@ -260,6 +260,24 @@ async function loadRules() {
   data.rules = keepRestoredDates(toStoredRules(body.rules), scopeTarget().repository ?? "", sentAt);
   data.attachedPacks = attachedPacksOf(body.rules, body.unavailable);
   data.checkoutBranch = body.checkoutBranch ?? null;
+  const unavailableLibraryIds = new Set(
+    body.unavailable
+      .filter(reference => reference.sourceKind === "library_rule" && reference.reason === "missing")
+      .map(reference => reference.sourceId),
+  );
+  if (unavailableLibraryIds.size === 0) {
+    data.quarantinedRules = [];
+  } else {
+    try {
+      const libraryBody = (await get("/api/library-rules")).body;
+      data.quarantinedRules = (libraryBody?.quarantined ?? [])
+        .filter(entry => unavailableLibraryIds.has(entry.ruleId) && entry.code === undefined);
+    } catch {
+      data.quarantinedRules = [...unavailableLibraryIds].map(ruleId => ({
+        ruleId, kind: "code", owner: "library", reason: "could not be read",
+      }));
+    }
+  }
   data.rulesAnswered = true;
   if (data.packsAnswered && !data.packsPending) recordMissingPacks();
   return true;
@@ -727,12 +745,14 @@ async function sessionHead(id, detail) {
 
 /** Stores the head, its gaps and its declined steers, patches its list row, and says whether any of them changed. */
 function applySessionHead(detail, body) {
-  const before = [detail.head?.eventCount, detail.head?.endedAt, detail.gaps, detail.declined];
+  const audit = body.audit ?? null;
+  const before = [detail.head?.eventCount, detail.head?.endedAt, detail.gaps, detail.declined, detail.audit];
   detail.head = body.session;
   detail.gaps = body.gaps;
   detail.declined = body.declined;
+  detail.audit = audit;
   patchSessionRow({ ...body.session, declinedViolations: body.declined.violations });
-  return JSON.stringify(before) !== JSON.stringify([body.session.eventCount, body.session.endedAt, body.gaps, body.declined]);
+  return JSON.stringify(before) !== JSON.stringify([body.session.eventCount, body.session.endedAt, body.gaps, body.declined, audit]);
 }
 
 /** The newest transcript page on a first load, else the events after the last loaded one; whether any arrived. */
@@ -1267,7 +1287,7 @@ export function changeScope(scope) {
   ui.mergeScanning = false;
   Object.assign(data, {
     repository: null, checkout: null, checkoutBranch: null, rules: new Map(), attachedPacks: new Map(), rulesAnswered: false,
-    packs: [], packsSkipped: [], packsAnswered: false, packsPending: false, missingPacks: new Set(), activity: {}, activityAll: {},
+    packs: [], packsSkipped: [], quarantinedRules: [], packsAnswered: false, packsPending: false, missingPacks: new Set(), activity: {}, activityAll: {},
     activitySessions: null, activityAllSessions: null, findings: pagedList(), ruleFindings: pagedList(), sessions: pagedList(),
     sessionFindings: pagedList(), recentSessions: null, recommendations: null, publishedPacks: null, followGitignore: null, loaded: false, missing: false,
     mergeAssist: null, mergeAssistError: null, behindSince: 0,

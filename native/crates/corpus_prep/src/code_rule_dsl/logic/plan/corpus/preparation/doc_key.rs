@@ -86,7 +86,7 @@ pub fn keyed(v: &Version, f: &Fields<'_>) -> BTreeSet<String> {
     let engine_request = |h: &str| h.ends_with("_req") && (h.starts_with("rr_") || h.split_once("_rr_").is_some_and(|(p, _)| p.len() > 1 && p[1..].bytes().all(|b| b.is_ascii_digit())));
     // The findings' places no file holds (`rr_unplaced*`, `rr_placed*`, decision 0431 R9): a node of no document's.
     let unplaced = |h: &str| h.contains("rr_unplaced") || h.contains("rr_placed");
-    held.extend(v.rules().map(|r| v.rel_name(r.head().rel())).filter(|h| f.request(h) || engine_request(h) || unplaced(h)).map(str::to_owned));
+    held.extend(v.rules().map(|r| v.rel_name(r.head().rel())).filter(|h| f.request(h)).map(str::to_owned));
     held.extend(crate::code_rule_dsl::logic::program_image::fields::ProgramFields::settings(v).into_iter().filter(|(k, _)| k == super::callable::SETTING).filter_map(|(_, t)| t.split_whitespace().next().map(str::to_owned)));
     let reaches: Vec<String> = f.decls_by_name().into_iter().filter(|(r, _)| f.qualified(r, "reach")).map(|(r, _)| r.to_owned()).collect();
     held.extend(reaches.iter().cloned());
@@ -102,6 +102,10 @@ pub fn keyed(v: &Version, f: &Fields<'_>) -> BTreeSet<String> {
             }
         }
     }
+    // Engine requests (`rr_value_req`, `rr_str_req`, `rr_embed_req`, …) and unplaced-finding checks (`rr_unplaced_at`,
+    // `rr_placed_value`, …) stay unkeyed themselves without exempting their transitive reads: `rr_unplaced_at` reads
+    // every `.violation`, so walking its cone exempted the entire policy from Decision 0729 rule 2 (`DocKey`).
+    held.extend(v.rules().map(|r| v.rel_name(r.head().rel())).filter(|h| engine_request(h) || unplaced(h)).map(str::to_owned));
     // A view of one document's fact (`under(x, y) :- within(x, y)`), holding a place: each row is its node's
     // document's already, and it is held in place (decisions 0329, 0353), not made a relation of each document.
     let view = |h: &str| {
@@ -114,14 +118,11 @@ pub fn keyed(v: &Version, f: &Fields<'_>) -> BTreeSet<String> {
                 matches!(body.as_slice(), [l] if matches!(l.view(), L::Atom(a) if !a.neg() && document_facts(f, v.rel_name(a.rel())) && a.args().all(|t| matches!(t, TermRef::Var(_) | TermRef::Wild))))
             })
     };
-    // A relation with a rule that reads a `staged` relation (a route into each file, decision 0729 rule 4): until a
-    // stage has made the route, its rows are every file's (`assoc(e, y, "variant", v) :- variant(e, y, v)`), and a key
-    // over every document would put `doc` in the cross part.
-    let staged = |x: &str| f.qualified(x, crate::code_rule_dsl::typing::file_local::STAGED);
-    let routed: BTreeSet<&str> = v.rules().filter(|r| r.reads().any(|a| staged(v.rel_name(a.rel())))).map(|r| v.rel_name(r.head().rel())).collect();
     // Each head that may be keyed, decided once; then the least set, by a worklist over the readers: a head is keyed
-    // once one of its rules reads a document's facts or a keyed relation.
-    let eligible: BTreeSet<&str> = by_head.keys().copied().filter(|h| per_file(h) && !held.contains(*h) && !view(h) && !routed.contains(h)).collect();
+    // once one of its rules reads a document's facts or a keyed relation. A per-file relation reading a `staged`
+    // relation stays eligible: `staged` is a route into each file (decision 0729 rule 4), not a license to read other
+    // per-file relations across documents in a chunk (`_`). One reading only staged relations never enters `out`.
+    let eligible: BTreeSet<&str> = by_head.keys().copied().filter(|h| per_file(h) && !held.contains(*h) && !view(h)).collect();
     let mut readers: std::collections::HashMap<&str, Vec<&str>> = std::collections::HashMap::new();
     let mut out: BTreeSet<String> = BTreeSet::new();
     let mut todo: Vec<&str> = Vec::new();
@@ -374,27 +375,30 @@ fn ties(v: &Version, f: &Fields<'_>, keyed: &BTreeSet<String>, own: &BTreeMap<St
         let types = if f.declared(rel) { f.types(rel) } else { Vec::new() };
         a.args().enumerate().filter(|(c, _)| types.get(*c).is_some_and(|t| is_place(t) || *t == "doc") || crate::code_rule_dsl::typing::file_local::document_column(rel) == Some(*c)).filter_map(|(_, x)| x.var()).collect()
     };
-    // A keyed relation's column of another document's place (`far_columns`), where the rule asks its document
-    // (`docof(m, a)`), or reads another keyed relation at it (`ann_parse(s, r), pt_q_aleaf(r, m)`: the guest's rows,
-    // keyed by the guest's document, not the host's): as its link. A rule that only passes the node on (a context's
-    // roots, read by the pass's kept and fresh roots, decision 0597 rule 8) reads it at its own document, as before.
-    let asked: BTreeSet<Slot> = r.body().filter_map(|l| match l.view() {
-        L::Atom(a) if !a.neg() && v.rel_name(a.rel()) == "docof" => var_at(a, 0),
-        L::Atom(a) if !a.neg() && !keyed.contains(v.rel_name(a.rel())) => {
-            crate::code_rule_dsl::typing::file_local::document_column(v.rel_name(a.rel())).and_then(|c| var_at(a, c))
-        }
-        L::Ast { document, .. } => Some(document),
-        _ => None,
-    }).collect();
+    // A keyed relation's column of another document's place (`far_columns`): always foreign, without making the
+    // relation that carries that `far` column `apart` (below: `apart` checks only a keyed atom's non-`far` places, so
+    // a rule passing the node on, such as `ann_tree` -> `rr_pass_annotation_rr_nodes` -> `ann_in`, stays keyed by the
+    // host document while carrying `far` on to readers that join it with a guest-keyed relation).
+    let non_far_place_vars = |a: AtomRef<'_>| -> Vec<Slot> {
+        let rel = v.rel_name(a.rel());
+        let far_cols = far.get(rel);
+        let types = if f.declared(rel) { f.types(rel) } else { Vec::new() };
+        a.args()
+            .enumerate()
+            .filter(|(c, _)| {
+                !far_cols.is_some_and(|cs| cs.contains(c))
+                    && (types.get(*c).is_some_and(|t| is_place(t) || *t == "doc")
+                        || crate::code_rule_dsl::typing::file_local::document_column(rel) == Some(*c))
+            })
+            .filter_map(|(_, x)| x.var())
+            .collect()
+    };
     for l in r.body() {
         if let L::Atom(a) = l.view()
             && !a.neg()
             && let Some(cols) = far.get(v.rel_name(a.rel()))
         {
-            let read_keyed_at = |x: &Slot| {
-                r.body().any(|m| matches!(m.view(), L::Atom(b) if b.node() != a.node() && keyed.contains(v.rel_name(b.rel())) && place_vars(b).contains(x)))
-            };
-            foreign.extend(cols.iter().filter_map(|&c| var_at(a, c)).filter(|x| asked.contains(x) || read_keyed_at(x)));
+            foreign.extend(cols.iter().filter_map(|&c| var_at(a, c)));
         }
     }
     // How many body atoms read each variable: a place only one keyed atom reads is that atom's document's.
@@ -420,13 +424,19 @@ fn ties(v: &Version, f: &Fields<'_>, keyed: &BTreeSet<String>, own: &BTreeMap<St
                     foreign.extend(vs);
                 }
             }
-            // A keyed atom read at another document's place, its other places its own alone (`pt_q_aleaf(r, m)`, `m`
-            // bound by it): every place of it is that document's.
+            // Equality (`n = r`): a variable equal to another document's place is that document's too.
+            if let L::Cmp { l: TermRef::Var(x), op: CmpOp::Eq, r: TermRef::Var(y) } = l.view()
+                && (foreign.contains(&x) || foreign.contains(&y))
+            {
+                foreign.extend([x, y]);
+            }
+            // A keyed atom read at another document's place (in a non-`far` column), its other non-`far` places its
+            // own alone (`pt_q_aleaf(r, m)`, `m` bound by it): every non-`far` place of it is that document's.
             if let L::Atom(a) = l.view()
                 && !a.neg()
                 && keyed.contains(v.rel_name(a.rel()))
             {
-                let vs = place_vars(a);
+                let vs = non_far_place_vars(a);
                 if vs.iter().any(|x| foreign.contains(x)) && vs.iter().all(|x| foreign.contains(x) || own_only(x)) {
                     foreign.extend(vs);
                 }
@@ -446,7 +456,7 @@ fn ties(v: &Version, f: &Fields<'_>, keyed: &BTreeSet<String>, own: &BTreeMap<St
         if let L::Atom(a) = l.view()
             && keyed.contains(v.rel_name(a.rel()))
         {
-            let vs = place_vars(a);
+            let vs = non_far_place_vars(a);
             if !vs.is_empty() && vs.iter().all(|x| foreign.contains(x)) {
                 t.apart.insert(a.node());
             }
@@ -477,7 +487,7 @@ fn ties(v: &Version, f: &Fields<'_>, keyed: &BTreeSet<String>, own: &BTreeMap<St
                 let places: Vec<Slot> = a.args().enumerate().filter(|(c, _)| types.get(*c).is_some_and(|t| is_place(t))).filter_map(|(_, x)| x.var()).collect();
                 if keyed.contains(rel) {
                     bound = true;
-                    tied.extend(places);
+                    tied.extend(places.into_iter().filter(|x| !foreign.contains(x)));
                     // Its own `doc` column is the key: a variable there is the rule's document.
                     if let Some(&c) = own.get(rel)
                         && let Some(x) = a.args().nth(c).and_then(|x| x.var())

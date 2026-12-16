@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createRerailApi, DatabaseApiStores, operations } from "../../src/api/index.js";
 import { type RuleCatalog, PACKAGE_ROOT, readRuleCatalog, recordCheckout, ruleSettings, setUpRepository } from "../../src/engine/index.js";
-import { toStoredRules } from "../../ui/poll.js";
+import { loadSession, refreshNow, setNeeds, toStoredRules } from "../../ui/poll.js";
 import { enforcementOf } from "../../ui/render/enforcement.js";
 import { renderPanel } from "../../ui/render/panel.js";
 import { sheetState } from "../../ui/render/rule-sheet-actions.js";
@@ -14,7 +14,9 @@ import { renderRuleTable } from "../../ui/render/rules.js";
 import { isBudgetStopped, isRunning, notRunningReason } from "../../ui/derive.js";
 import { data, runningCount, setScope, ui } from "../../ui/state.js";
 import { clearCriteria, matches, tick } from "../../ui/models/rule-search.js";
-import { renderBudgetStops } from "../../ui/views/overview.js";
+import { renderBudgetStops, renderLeftOut } from "../../ui/views/overview.js";
+import { render as renderPack } from "../../ui/views/pack.js";
+import { renderAuditFailure } from "../../ui/views/sessions.js";
 import { removeFolder } from "../support/platform/remove-folder.js";
 import { installDom } from "./support/dom-stub.js";
 
@@ -136,6 +138,9 @@ describe("a .rerail rule Rerail turned off for its budget, in the dashboard", ()
     vi.unstubAllGlobals();
     setScope(null);
     data.rules = new Map();
+    data.quarantinedRules = [];
+    data.sessionDetail.clear();
+    data.sessions = { key: null, owner: null, rows: [], total: 0, next: null, pages: 0 };
     data.repository = null;
     data.loaded = false;
     ui.view = "overview";
@@ -187,5 +192,101 @@ describe("a .rerail rule Rerail turned off for its budget, in the dashboard", ()
     expect(tagged.map(node => node.getAttribute("title"))).toEqual([REASON, REASON, REASON, REASON]);
     expect(enforcementOf(data.rules.get("complexity-cyclomatic-typescript") as Parameters<typeof enforcementOf>[0]))
       .toMatchObject({ label: "Turned off by Rerail", tip: REASON });
+  });
+
+  it("shows quarantined custom library rules on Overview and Custom rules, and shows failed audits in Sessions", () => {
+    const root = installDom();
+    data.repository = { setUp: true, repositoryKey: "repo-1", name: "acme-app" };
+    data.loaded = true;
+    data.rulesAnswered = true;
+    data.packsAnswered = true;
+    data.quarantinedRules = [{
+      ruleId: "local:test-timeout-within-suite",
+      kind: "code",
+      owner: "library",
+      reason: "line 46: RR324: `web_test`, a per-file relation, binds no document",
+    }];
+    setScope({ repository: "repo-1", checkout: "/work/app" });
+
+    // Overview shows the quarantined library rule and its exact reason.
+    renderLeftOut(root);
+    expect(root.textContent).toContain("1 custom rule on this computer could not be loaded and is skipped.");
+    expect(root.textContent).toContain("local:test-timeout-within-suite");
+    expect(root.textContent).toContain("line 46: RR324");
+    expect(root.textContent).toContain("rerail rules show local:test-timeout-within-suite");
+
+    // Custom rules page shows it too even when no readable custom rules remain.
+    ui.view = "created";
+    ui.pack = null;
+    renderPack(root);
+    expect(root.textContent).toContain("local:test-timeout-within-suite");
+    expect(root.textContent).toContain("line 46: RR324");
+
+    // Sessions view shows the failed audit banner from `detail.audit` (and clears when completed).
+    const auditRoot = installDom();
+    renderAuditFailure(auditRoot, {
+      status: "failed",
+      failureCount: 1,
+      onlyFailure: { path: null, message: "policy rule local:test-timeout-within-suite (library) is skipped: line 46: RR324" },
+    });
+    expect(auditRoot.textContent).toContain("Audit failed");
+    expect(auditRoot.textContent).toContain("policy rule local:test-timeout-within-suite (library) is skipped: line 46: RR324");
+    renderAuditFailure(auditRoot, { status: "completed", failureCount: 0, onlyFailure: null });
+    expect(auditRoot.textContent).toBe("");
+  });
+
+  it("hydrates quarantined library rules from /api/library-rules and audit failures from /api/sessions/:id in poll.js", async () => {
+    const json = (body: unknown): Response => new Response(JSON.stringify(body), { status: 200 });
+    const seen: string[] = [];
+    vi.stubGlobal("location", { origin: "http://127.0.0.1:4737" });
+    vi.stubGlobal("fetch", async (input: string | URL) => {
+      const url = new URL(String(input), "http://127.0.0.1:4737");
+      seen.push(url.pathname);
+      if (url.pathname === "/healthz") return json({ version: "0.3.1", pid: 1 });
+      if (url.pathname === "/api/repositories") return json({ repositories: [] });
+      if (url.pathname === "/api/repository") return json({ repository: { setUp: true, repositoryKey: "repo-1", name: "acme-app" }, checkout: null });
+      if (url.pathname === "/api/repository/rules") {
+        return json({
+          rules: [],
+          unavailable: [{ sourceKind: "library_rule", sourceId: "local:test-timeout-within-suite", folder: "", reason: "missing" }],
+        });
+      }
+      if (url.pathname === "/api/library-rules") {
+        return json({
+          rules: [],
+          quarantined: [
+            { ruleId: "local:test-timeout-within-suite", kind: "code", owner: "library", reason: "line 46: RR324" },
+            { ruleId: "local:unrelated-other-repo", kind: "code", owner: "library", reason: "ignored" },
+          ],
+        });
+      }
+      if (url.pathname === "/api/sessions/sess-1") {
+        return json({
+          session: { sessionId: "sess-1", host: "claude-code", cwd: "/work/app", startedAt: 1, endedAt: null, eventCount: 2, violationCount: 0, steeredViolations: 0 },
+          gaps: { droppedEvents: 0, uncheckedBoundaries: 0, codeRulesPendingBoundaries: 0, ignoredEdits: 0, ignoreRuleChanges: 0 },
+          declined: { violations: 0, notes: [] },
+          audit: {
+            status: "failed",
+            failureCount: 1,
+            onlyFailure: { path: null, message: "policy rule local:test-timeout-within-suite (library) is skipped: line 46: RR324" },
+          },
+        });
+      }
+      if (url.pathname === "/api/sessions/sess-1/events") return json({ events: [], nextAfter: 0 });
+      throw new Error(`unexpected ${url.pathname}`);
+    });
+    setScope({ repository: "repo-1" });
+    setNeeds(() => ["rules"]);
+    await refreshNow();
+    expect(seen).toContain("/api/library-rules");
+    expect(data.quarantinedRules).toEqual([
+      { ruleId: "local:test-timeout-within-suite", kind: "code", owner: "library", reason: "line 46: RR324" },
+    ]);
+    await loadSession("sess-1");
+    expect(data.sessionDetail.get("sess-1")?.audit).toEqual({
+      status: "failed",
+      failureCount: 1,
+      onlyFailure: { path: null, message: "policy rule local:test-timeout-within-suite (library) is skipped: line 46: RR324" },
+    });
   });
 });

@@ -3446,6 +3446,88 @@ unreported(n, p, x) :- kind(n, "function_definition"), field(n, "name", i), text
     assert!(staged(&report, "reported", 1), "`reported` is staged: {:?}", stages(&report));
 }
 
+/// Decision 0729 rule 2 when a per-file relation also reads a `staged` relation: `limit` has one rule reading a
+/// `staged` relation (`web_lim`) and another reading a per-file relation (`cfg_lim`) whose rows live in another file.
+/// Before the fix, `DocKey` exempted heads reading a `staged` relation (`routed`), so `limit` read `cfg_lim_rr_dk` at
+/// `_` and leaked rows across whichever files landed in the same chunk. Keyed like every other per-file relation,
+/// `limit` evaluates over one document: `b.py` reads the staged `web_lim` row, and `a.py` never sees `cfg.py`'s row.
+#[test]
+fn a_per_file_relation_reading_a_staged_relation_stays_per_document() {
+    const PROGRAM: &str = r#"
+.decl cfg_lim(x: symbol)
+cfg_lim(x) :- doc(d, "cfg.py", _), kind(n, "function_definition"), field(n, "name", i), text(i, x), docof(n, d).
+.decl web_src(d: doc, x: symbol)
+web_src(d, x) :- doc(d, "web.py", _), kind(n, "function_definition"), field(n, "name", i), text(i, x), docof(n, d).
+.decl web_given(x: symbol) cross_file
+web_given(x) :- web_src(_, x).
+.decl web_lim(x: symbol) cross_file staged
+web_lim(x) :- web_given(x).
+.decl limit(d: number, x: symbol)
+limit(d, x) :- doc(d, "a.py", _), cfg_lim(x).
+limit(d, x) :- doc(d, "b.py", _), web_lim(x).
+.decl hit(n: node, p: symbol, x: symbol)
+hit(n, p, x) :- kind(n, "call"), field(n, "function", f), text(f, x), docof(n, d), doc(d, p, _), limit(d, x).
+.output hit
+"#;
+    let files = [
+        ("cfg.py", "def from_cfg():\n    pass\n"),
+        ("web.py", "def from_web():\n    pass\n"),
+        ("a.py", "from_cfg()\n"),
+        ("b.py", "from_web()\n"),
+    ];
+    let (report, rows) = staged_rows("staged-reader-stays-per-document", PROGRAM, &files, "hit");
+    assert_eq!(rows, [vec!["b.py".to_owned(), "from_web".to_owned()]], "{rows:?}");
+    assert!(staged(&report, "web_lim", 1), "`web_lim` is staged: {:?}", stages(&report));
+
+    // Also under `.policy` + `.violation` (which lowers `rr_unplaced_at` reading the violation): `rr_unplaced_at`
+    // must NOT walk its cone into `held` and exempt the policy's relations from Decision 0729 rule 2 (`DocKey`).
+    const POLICY: &str = r#"
+.policy "test:staged-reader-per-doc" revision 1
+.language python
+.mode steer
+.decl cfg_lim(x: symbol)
+cfg_lim(x) :- doc(d, "cfg.py", _), kind(n, "function_definition"), field(n, "name", i), text(i, x), docof(n, d).
+.decl web_src(d: doc, x: symbol)
+web_src(d, x) :- doc(d, "web.py", _), kind(n, "function_definition"), field(n, "name", i), text(i, x), docof(n, d).
+.decl web_given(x: symbol) cross_file
+web_given(x) :- web_src(_, x).
+.decl web_lim(x: symbol) cross_file staged
+web_lim(x) :- web_given(x).
+.decl limit(d: number, x: symbol)
+limit(d, x) :- doc(d, "a.py", _), cfg_lim(x).
+limit(d, x) :- doc(d, "b.py", _), web_lim(x).
+.violation Hit(at: node, x: symbol) "hit {x}"
+Hit(n, x) :- kind(n, "call"), field(n, "function", f), text(f, x), docof(n, d), limit(d, x).
+"#;
+    let version = crate::code_rule_dsl::logic::rr::parse_version(POLICY).unwrap();
+    let placed = crate::code_rule_dsl::logic::plan::body::Placed::whole(version.clone());
+    let keyed = crate::code_rule_dsl::logic::plan::corpus::preparation::doc_key::keyed(&version, &placed.fields().unwrap());
+    for rel in ["cfg_lim", "limit", "Hit"] {
+        assert!(keyed.contains(rel), "`{rel}` must stay keyed under Decision 0729 rule 2, got: {keyed:?}");
+    }
+    for rel in ["rr_unplaced", "rr_unplaced_node", "web_given", "web_lim"] {
+        assert!(!keyed.contains(rel), "`{rel}` must stay unkeyed, got: {keyed:?}");
+    }
+    let expected = [vec!["Hit".to_owned(), "Hit".to_owned(), "b.py".to_owned(), "1".to_owned(), "0".to_owned()]];
+    let (_, policy_rows) = staged_rows("staged-reader-policy-stays-per-document", POLICY, &files, "violation");
+    assert_eq!(policy_rows, expected, "only b.py's staged hit should fire, never a.py's cross-chunk leak: {policy_rows:?}");
+    // Chunk-size invariance: one chunk (1 << 18) and one file per chunk (1) must produce identical findings.
+    let dir = crate::code_rule_dsl::fixtures::temp().with_extension("staged-reader-policy-chunk-invariance");
+    let _ = std::fs::remove_dir_all(&dir);
+    for (path, text) in &files {
+        let to = dir.join("ws").join(path);
+        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        std::fs::write(to, text).unwrap();
+    }
+    let one_file_out = dir.join("out-1");
+    let options = serde_json::json!({ "memo": "off" });
+    super::run_with_options(&[POLICY], &dir.join("ws"), None, &one_file_out, "program", crate::code_rule_dsl::typing::file_local::Binding::Cpu, 1, &Default::default(), &options).unwrap();
+    let mut one_file_rows: Vec<Vec<String>> = super::super::output::Outputs::open(&one_file_out).unwrap().get("violation").map(|r| r.shown()).unwrap_or_default().into_iter().map(|r| r[1..].to_vec()).collect();
+    one_file_rows.sort();
+    assert_eq!(one_file_rows, policy_rows, "1-file chunks vs 1-chunk output diverged");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Stages in layers: a staged relation whose cone holds a per-file relation reading another staged one (`called`
 /// over `call_of`, which reads `defined`; the data layer's `la_over` over `la_hit`) is made by a stage after the one
 /// making `defined`, each file's `call_of` reading the first stage's rows, and the program reads both stages' exports.

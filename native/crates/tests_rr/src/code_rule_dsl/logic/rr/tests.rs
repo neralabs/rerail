@@ -1198,6 +1198,91 @@ seen(n, m) :- ast(n, {{\"rule\": {{\"kind\": \"identifier\"}}}}), node(_, n, _, 
     parse(&node_alone).unwrap();
 }
 
+/// Redeclaring a relation from an `#include`d library file with an incompatible `doc`/place column type fails at the
+/// conflicting `.decl` and names the conflict (and the included file & line when inlined), rather than silently
+/// overwriting the library declaration and blaming an unrelated line number inside the included file.
+#[test]
+fn conflicting_redeclaration_with_included_library_names_both_locations() {
+    let bad = concat!(
+        "#include \"tsx/ts-b-scope.rerail\"\n",
+        ".decl limit(d: doc, lim: number, hlim: number)\n",
+        "limit(d, 1, 1) :- doc(d, _, _).\n",
+        ".output limit\n",
+    );
+    // Seeded module path (`parse_version`): catches the conflict against `given` at line 2.
+    let err = parse(bad).map(|_| ()).unwrap_err().to_string();
+    assert!(err.contains("line 2"), "expected user's line 2, got: {err}");
+    assert!(err.contains("incompatible column types"), "expected conflict explanation, got: {err}");
+    assert!(!err.contains("line 210"), "must not blame included clause line 210: {err}");
+
+    // Inlined policy file path (`parse_file`): names the included library file and line too.
+    let root = crate::code_rule_dsl::fixtures::temp().with_extension("rr-redecl");
+    std::fs::create_dir_all(&root).unwrap();
+    let rule = root.join("rule.rerail");
+    std::fs::write(&rule, concat!(
+        ".policy \"local:redecl-test\" revision 1\n",
+        ".language typescript\n",
+        "#include \"tsx/ts-b-scope.rerail\"\n",
+        ".decl limit(d: doc, lim: number, hlim: number)\n",
+        "limit(d, 1, 1) :- doc(d, _, _).\n",
+        ".violation Hit(at: node) \"hit\"\n",
+        "Hit(n) :- kind(n, \"identifier\"), docof(n, d), limit(d, _, _).\n",
+    )).unwrap();
+    let file_err = parse_file_version(&rule).map(|_| ()).unwrap_err().to_string();
+    assert!(file_err.contains("line 4"), "expected user's line 4, got: {file_err}");
+    assert!(file_err.contains("tsx/eslint-a-common.rerail: line 209"), "expected included file & line, got: {file_err}");
+    assert!(file_err.contains("incompatible column types"), "expected conflict explanation, got: {file_err}");
+    assert!(!file_err.contains("line 210"), "must not blame included clause line 210: {file_err}");
+    // Arity mismatch against an included library names both locations too.
+    let arity_rule = root.join("arity.rerail");
+    std::fs::write(&arity_rule, concat!(
+        ".policy \"local:arity-test\" revision 1\n",
+        ".language typescript\n",
+        "#include \"tsx/ts-b-scope.rerail\"\n",
+        ".decl limit(x: symbol, n: number)\n",
+        "limit(\"a\", 1).\n",
+        ".violation Hit(at: node) \"hit\"\n",
+        "Hit(n) :- kind(n, \"identifier\"), limit(\"a\", _).\n",
+    )).unwrap();
+    let arity_err = parse_file_version(&arity_rule).map(|_| ()).unwrap_err().to_string();
+    assert!(arity_err.contains("line 4"), "expected user's line 4, got: {arity_err}");
+    assert!(arity_err.contains("tsx/eslint-a-common.rerail: line 209"), "expected included file & line, got: {arity_err}");
+    assert!(arity_err.contains("incompatible column types"), "expected conflict explanation, got: {arity_err}");
+
+    // A clause error inside an included local file carries the included file's name (never a bare `line N`).
+    let bad_lib = root.join("bad_inc.rerail");
+    std::fs::write(&bad_lib, concat!(
+        ".decl bad_doc(d: doc)\n",
+        "bad_doc(x) :- kind(x, \"identifier\").\n",
+    )).unwrap();
+    let main_inc = root.join("main_inc.rerail");
+    std::fs::write(&main_inc, concat!(
+        ".policy \"local:inc-clause-err\" revision 1\n",
+        ".language python\n",
+        "#include \"bad_inc.rerail\"\n",
+        ".violation Hit(at: node) \"hit\"\n",
+        "Hit(n) :- kind(n, \"identifier\"), docof(n, d), bad_doc(d).\n",
+    )).unwrap();
+    let inc_err = parse_file_version(&main_inc).map(|_| ()).unwrap_err().to_string();
+    let _ = std::fs::remove_dir_all(&root);
+    assert!(inc_err.contains("bad_inc.rerail: line 2"), "clause error in included file must name that file & line, got: {inc_err}");
+
+    // RR326 mentions both rewrites: declaring a `doc` column OR reading through a non-staged `cross_file` relation.
+    let rr326 = concat!(
+        ".decl node(d: doc, n: node, kind: symbol, start: number, end: number)\n",
+        ".decl text(n: node, s: symbol)\n",
+        ".input node, text\n",
+        ".decl imp(d: doc, m: symbol)\n",
+        "imp(d, m) :- node(d, n, \"import\", _, _), text(n, m).\n",
+        ".decl bad_staged(m: symbol) cross_file staged\n",
+        "bad_staged(m) :- imp(_, m).\n",
+        ".output bad_staged\n",
+    );
+    let rr326_err = parse(rr326).map(|_| ()).unwrap_err().to_string();
+    assert!(rr326_err.contains("RR326"), "{rr326_err}");
+    assert!(rr326_err.contains("non-staged `cross_file` relation"), "{rr326_err}");
+}
+
 /// A column's declared type that the engine's names collapse (a place, `doc`, `float`, `unsigned`, `tape`, …) is the
 /// program's (`Field::ColumnTypes`): `docs` reads it, and the program prints each column as it was declared.
 #[test]
@@ -2583,10 +2668,17 @@ fn outputs_do_not_depend_on_the_chunk_size() {
     std::fs::write(&rule, r#"
 .decl defined(d: doc, x: symbol) cross_file staged  // by the definition's document (RR326)
 defined(d, x) :- kind(n, "function_definition"), field(n, "name", m), text(m, x), docof(n, d).
+.decl local_def(x: symbol)
+local_def(x) :- kind(n, "function_definition"), field(n, "name", m), text(m, x).
+.decl seen_by_either(d: number, x: symbol)
+seen_by_either(d, x) :- doc(d, _, _), local_def(x).
+seen_by_either(d, x) :- doc(d, "m0.py", _), defined(_, x).
 .decl called(x: symbol, p: symbol)
 called(x, p) :- kind(c, "call"), field(c, "function", f), text(f, x), defined(_, x), docof(c, d), doc(d, p, _).
 .violation UNKNOWN(at: node, x: symbol) "call of {x}"
 UNKNOWN(c, x) :- kind(c, "call"), field(c, "function", f), text(f, x), !defined(_, x).
+.violation LOCAL_OR_STAGED(at: node, x: symbol) "seen {x}"
+LOCAL_OR_STAGED(c, x) :- kind(c, "call"), field(c, "function", f), text(f, x), docof(c, d), seen_by_either(d, x).
 .output called
 "#).unwrap();
     let program = crate::code_rule_dsl::logic::rr::print_version(&crate::code_rule_dsl::logic::rr::parse_file_version(&rule).unwrap()).unwrap();
@@ -2605,7 +2697,10 @@ UNKNOWN(c, x) :- kind(c, "call"), field(c, "function", f), text(f, x), !defined(
     };
     let whole = run(1 << 18);
     assert_eq!(whole[0].len(), 12 + 2 * 29, "every call of a defined function: {:?}", whole[0]);
-    assert_eq!(whole[1].len(), 6, "len, once per Python file: {:?}", whole[1]);
+    let unknown: Vec<_> = whole[1].iter().filter(|r| r.get(1).map(String::as_str) == Some("UNKNOWN")).collect();
+    let local_or_staged: Vec<_> = whole[1].iter().filter(|r| r.get(1).map(String::as_str) == Some("LOCAL_OR_STAGED")).collect();
+    assert_eq!(unknown.len(), 6, "len, once per Python file: {unknown:?}");
+    assert_eq!(local_or_staged.len(), 2 + 5 + 2 * 29, "only local calls plus m0's staged call (never cross-file local_def leaks): {local_or_staged:?}");
     for chunk_nodes in [60, 400] {
         assert_eq!(run(chunk_nodes), whole, "chunks of {chunk_nodes} nodes");
     }
@@ -9036,8 +9131,10 @@ fn a_dialects_run_reads_the_others_files_as_text() {
     std::fs::write(&file, r#".policy "contract:lanes" revision 1
 .language typescript
 .scope include "**/*"
+.decl saw_a(d: doc) cross_file staged
+saw_a(d) :- doc(d, "a.ts", _), src_line(d, 1, _).
 .violation SeesA(at: node) code "A" "sees a.ts"
-SeesA(n) :- kind(n, "program"), doc(d, "a.ts", _), src_line(d, 1, _).
+SeesA(n) :- kind(n, "program"), saw_a(_).
 .violation Doc(at: span) code "D" "a document"
 Doc(@place(p, 1)) :- doc(_, p, _).
 .test lanes exactly

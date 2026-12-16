@@ -800,6 +800,35 @@ describe("migrateLibraryRulesOnRefresh", () => {
     }
   });
 
+  it("warns with each quarantined library rule and skipped .rerail/rules file on refresh, even with zero movable rules", async () => {
+    const home = await makeTempDir("rerail-mig-quarantined-home-");
+    const repo = await initGitRepo({ remoteUrl: "https://github.com/acme/webapp.git" });
+    await mkdir(join(repo, WORKTREE_RULES_FOLDER), { recursive: true });
+    await writeFile(join(repo, WORKTREE_RULES_FOLDER, "bad.json"), "{ not valid json\n");
+
+    const db = openHomeDb(home);
+    try {
+      const checkout = recordCheckout(db, repo, "person");
+      setUpRepository(db, checkout.repositoryKey, { packs: [], rules: [], settings: [] });
+      storeJsonLibraryRule(db, home, "local:broken-timeout");
+      addAttachment(db, { repositoryKey: checkout.repositoryKey, folder: "", sourceKind: "library_rule", sourceId: "local:broken-timeout" });
+      db.update(libraryRules)
+        .set({ document: { kind: "code", rule: { ...codeRule("local:broken-timeout"), clauses: [{ id: "x" }] } } as never })
+        .where(eq(libraryRules.ruleId, "local:broken-timeout"))
+        .run();
+    } finally {
+      db.$client.close();
+    }
+
+    const refreshIo = createMemoryIo({ interactive: false });
+    await migrateLibraryRulesOnRefresh(home, { io: refreshIo.io, env: {} });
+    const output = refreshIo.lines.join("\n");
+    expect(output).toContain("Warning: 2 custom rules could not be loaded and are skipped:");
+    expect(output).toContain("local:broken-timeout (webapp):");
+    expect(output).toContain(".rerail/rules/bad.json (webapp):");
+    expect(output).toContain("rerail rules show local:broken-timeout");
+  });
+
   it("returns silently when no database exists and warns concisely without throwing when the database is unreadable", async () => {
     const missingHome = await makeTempDir("rerail-mig-empty-home-");
     const missingIo = createMemoryIo({ interactive: true });
@@ -869,6 +898,19 @@ describe("libraryRuleMigrationStatusLines", () => {
       expect(dual[0]).toContain("1 moved rule still has a local copy");
       expect(dual[0]).toContain("rerail rules move --remove-local once merged");
       expect(dual[0]).not.toContain("fallback");
+
+      // 4. Quarantined library rule + broken .rerail/rules/ file surface in `rerail status`.
+      storeJsonLibraryRule(db, home, "local:broken-status");
+      addAttachment(db, { repositoryKey: checkout.repositoryKey, folder: "", sourceKind: "library_rule", sourceId: "local:broken-status" });
+      db.update(libraryRules)
+        .set({ document: { kind: "code", rule: { ...codeRule("local:broken-status"), clauses: [{ id: "x" }] } } as never })
+        .where(eq(libraryRules.ruleId, "local:broken-status"))
+        .run();
+      await writeFile(join(repo, WORKTREE_RULES_FOLDER, "broken.json"), "{ broken\n");
+      const withBroken = libraryRuleMigrationStatusLines(db, catalog, checkout.checkoutPath, checkout.repositoryKey);
+      expect(withBroken.join("\n")).toContain("Skipped custom rules (2):");
+      expect(withBroken.join("\n")).toContain("local:broken-status:");
+      expect(withBroken.join("\n")).toContain(".rerail/rules/broken.json:");
     } finally {
       db.$client.close();
     }

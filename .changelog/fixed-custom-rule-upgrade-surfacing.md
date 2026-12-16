@@ -1,0 +1,1 @@
+Custom rules that fail to load after an upgrade now warn during rerail update and rerail status, report their full error in rerail rules show and rerail session, notify coding agents at session start, and appear in the dashboard on Overview, Custom rules, and failed session headers.

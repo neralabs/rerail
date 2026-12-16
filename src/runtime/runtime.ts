@@ -39,6 +39,7 @@ import {
   buildSteer, type AuditorCloseOptions, type CodeRuleAuditor, type AuditSettings, type CodeRuleViolation, type RuleSteerDelivery,
   type RepositoryAuditHooks, type SteerMetadata, type SteerSourceOf,
 } from "../engine/code-rule/code-rule.js";
+import { quarantinedRulesNote } from "../engine/code-rule/rerail-steer.js";
 import type { AuditSettings as CheckoutAuditSettings } from "../engine/audit/audit-control-schema.js";
 import { conversationRulesEnabled, firstRepositoryAuditEnabled, missedSteerDigestEnabled, requireExperiment, steerStrategiesEnabled } from "../engine/experimental-features.js";
 import type { AuditRecorder, AuditRecord } from "../engine/audit/audit.js";
@@ -938,6 +939,8 @@ interface RuntimeSessionState {
   turn: number;
   eventDeliveries: Map<string, AdapterDelivery[]>;
   pendingSteers: PendingSteer[];
+  /** Note bodies already sent or queued for this session (avoids repeating the same quarantine note after session-start). */
+  reportedNotes: Set<string>;
   /** How the session's code-rule steers reach the agent; read with its audit settings. */
   steerStrategy: SteerStrategy;
   /** Open while a tool call's result is ingested; unset otherwise. */
@@ -3081,6 +3084,8 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
       requestNote: (sessionId, content) => {
         const activeState = this.#sessions.get(sessionId);
         if (activeState !== opened || activeState.closed || retired || this.#stopped()) return;
+        if (activeState.reportedNotes.has(content)) return;
+        activeState.reportedNotes.add(content);
         activeState.pendingSteers.push({ delivery: noteDelivery(activeState.descriptor, content), revision: Number.POSITIVE_INFINITY, scope: [], note: "budget-stop" });
       },
       revised: (sessionId, revision, paths) => {
@@ -3473,6 +3478,7 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
       turn,
       eventDeliveries: new Map(),
       pendingSteers: [],
+      reportedNotes: new Set(),
       steerStrategy,
       resultWindow: undefined,
       observedAt: this.#startsAt.get(session.sessionId),
@@ -4439,6 +4445,22 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
     assertEventHost(session.host);
     if (this.#autostart) autostartDaemon();
     await waitingFor(waits, "session-open", () => this.#asOf(session.sessionId, observedAt, () => this.#router(session.host).ingest(event)));
+    const state = this.#sessions.get(session.sessionId);
+    if (state !== undefined && !state.closed && !this.#stopped() && this.#catalogs.eligibility(state.checkout.root) === "ok") {
+      const quarantined = this.#catalogs.catalog(state.checkout.root).quarantined().filter(entry => entry.code === undefined);
+      if (quarantined.length > 0) {
+        const note = quarantinedRulesNote(quarantined);
+        const queuedIndex = state.pendingSteers.findIndex(pending => pending.delivery.content === note);
+        if (queuedIndex >= 0) {
+          const [queued] = state.pendingSteers.splice(queuedIndex, 1);
+          return [queued!.delivery];
+        }
+        if (!state.reportedNotes.has(note)) {
+          state.reportedNotes.add(note);
+          return [noteDelivery(state.descriptor, note)];
+        }
+      }
+    }
     return [];
   }
 
