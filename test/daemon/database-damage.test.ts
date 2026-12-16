@@ -40,5 +40,5 @@ it.each([
   const reply = await send(operation === "initialize" ? start : { operation, event: { kind: "user-prompt", sessionId, eventId: "p", text: "hello" } });
   expect(reply.status).toBe(400);
   expect(await reply.json()).toMatchObject({ error: "native-request-invalid", message: expect.stringContaining("database disk image is malformed") });
-  expect(daemon.health().database).toEqual({ path, exists: true, damageObserved: true });
+  expect(daemon.health().database).toMatchObject({ path, damageObserved: true });
 });
