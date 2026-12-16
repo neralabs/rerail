@@ -17,7 +17,7 @@ import { realpathSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { compareVersions, readPublishedManifestOrNone } from "../dist-tags.mjs";
+import { compareVersions, NPM_SERVE_WAIT_MS, readPublishedManifestOrNone } from "../dist-tags.mjs";
 import { alreadyOnRegistry, REGISTRY } from "../packs.mjs";
 import { absentEnginePackages, ENGINE_PACKAGES, engineTarballsProblem, readEngineManifest } from "./packages.mjs";
 
@@ -103,9 +103,12 @@ export function rebuildRefusal(version, published) {
   return `npm already has ${published.join(", ")} at ${version}, and a retry builds the engines again, to other bytes than those: re-run the failed publish job of the run that published them, which still holds their tarballs, or release the next version, through the Release pull request`;
 }
 
-/** How often the read-back asks the registry for a version it does not serve yet, and how long it waits between. */
-const READ_BACK_ATTEMPTS = 20;
+/**
+ * How often the read-back asks the registry for a version it does not serve yet, and how long it waits between: for
+ * NPM_SERVE_WAIT_MS (20 minutes), since npm can take many minutes to serve a version it accepted.
+ */
 const READ_BACK_PAUSE_MS = 15_000;
+const READ_BACK_ATTEMPTS = NPM_SERVE_WAIT_MS / READ_BACK_PAUSE_MS;
 
 /** A manifest entry as npm names a version: `<name>@<version>`. */
 const specOf = ({ name, version }) => `${name}@${version}`;

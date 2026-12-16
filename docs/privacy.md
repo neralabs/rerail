@@ -184,7 +184,7 @@ Secret-like file names match `SENSITIVE_FILE_NAMES` in `src/engine/path-boundary
   resumed from the ledger cannot rewind it.
 - **Rules** written in `.rerail` never read such a file, wherever their findings point, nor one reached through a link
   (judged where the link leads) or one outside the checkout. JSON rules a coding agent last wrote, through its tools or
-  `rerail rules add` in its session, and a checkout's own rules (`.rerail/rules/`, and packs its `.rerail/packs.json`
+  `rerail rules add` in its session, and a checkout's own rules (`.rerail/rules/`, and packs its `.rerail/rerail.json` or `.rerail/packs.json`
   lists), skip them too.
 - **Findings** in such a file reach your coding agent, and its provider, as the rule and the file only: no message,
   fix, line or matched code. You see them whole in the dashboard.
