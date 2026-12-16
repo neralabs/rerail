@@ -6,12 +6,14 @@ Versions are numbered as in [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## 0.3.1 (2026-12-16)
 
+0.3.1 is a breaking update to `.rerail`, the language Rerail's rules are written in. A rule file can now name the engine version it targets, so a Rerail too old for it refuses it instead of misreading it. The dashboard now lists rule packs by language and searches every rule in the repo. Every rule pack is rewritten for 0.3.0, and packs written for earlier versions are reported as incompatible: run `rerail packs update` after you update. If you wrote your own `.rerail` rules, port them with the table of changes in docs/writing-rules.md.
+
 ### Added
 
 - The dashboard finds a rule across rule packs. Search rules, beside Overview in the menu, lists every rule in the repo under where it lives: the custom rules, the repo's custom packs and every rule pack added. A word or a filter narrows the list, and each rule has its own switch.
-- A rule pack can say which languages it is for in a new `languages` field of `pack.json`, and every pack Rerail publishes now does. Add rule packs files each pack under the first, or under More when a pack is for many, and `GET /api/rule-packs` and `GET /api/rule-packs/published` return them.
-- Add rule packs shows which risks a pack's rules guard against before you add it, not only once it is added. `GET /api/rule-packs/published` counts them for each pack (`risks`).
-- The dashboard lists every folder of rules your repository lists in `.rerail/packs.json` under Custom, now also one that has its own `pack.json`. `GET /api/rule-packs` with a checkout marks each such pack with the path its entry gives (`repositoryPath`).
+- A rule pack can say which languages it is for in a new `languages` field of `pack.json`, and every pack Rerail publishes now does. Add rule packs files each pack under the first language it states, or under More when a pack is for many, and `GET /api/rule-packs` and `GET /api/rule-packs/published` return them.
+- Add rule packs shows which risks a pack's rules guard against, also for a pack you have not added yet. `GET /api/rule-packs/published` counts them for each pack (`risks`).
+- The dashboard lists every folder of rules your repository lists in `.rerail/packs.json` under Custom, whether or not it has its own `pack.json`. `GET /api/rule-packs` with a checkout marks each such pack with the path its entry gives (`repositoryPath`).
 - The dashboard's language pages and filters take the languages a rule reads from Rerail, which works them out the way it routes files: a rule over `**/*.blade.php` reads Blade, not PHP. `GET /api/repository/rules` returns them for each rule (`languages`), as ids in the language registry.
 - Every rule in Rerail's packs now carries tags from a fixed list of topics, such as `error-handling`, `logging` and `secrets`, and the dashboard's search and Tag filter find rules by them, named in words ("Error handling"). Your own rules can carry them too, in `.tags` or `tags`; Rerail refuses a tag outside the list.
 
@@ -48,9 +50,9 @@ Versions are numbered as in [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - When refreshing Claude Code status lines, Rerail now skips finished sessions whose status lines are already gone.
-- When a language feature stops compilation, `rerail rules show` explains why a repository or library rule cannot run, and `rerail rules add` gives the same reason after updating a library rule or saving a pack copy. Both keep stdout unchanged. `rerail rules test` reports unfinished validation, exits 1, and gives `valid: null` and the reason in JSON.
+- When a language feature stops compilation, `rerail rules show` explains why a repository or library rule cannot run, and `rerail rules add` gives the same reason after updating a library rule or saving a pack copy, both keeping stdout unchanged. `rerail rules test` reports unfinished validation, exits 1, and gives `valid: null` and the reason in JSON.
 - Repository `.rerail/rules/` now spread from a person-started primary worktree in bare clones (`git clone --bare`), preferring the worktree on the bare repository's `HEAD` branch without allowing coding agents to self-promote. Worktrees that delete or rename a committed rule on their branch are no longer steered by main's copy, while uncommitted and newly committed main rules still spread.
-- In History by rule, Log only, Steered, and Declined filter the selected rule's rows, count, and Load more. History keeps the matching count if it cannot show the rows. Dashboard counts use found for violations detected in any mode.
+- In History by rule, Log, Steered, and Declined filter the selected rule's rows, count, and Load more, with History keeping the matching count if it cannot show the rows. Dashboard counts say seen for violations detected in any mode.
 - Rule checks now let go of old results after edits, even when another program keeps the files open.
 - The daemon keeps fewer files open when you work in several checkouts, even after you end the sessions.
 

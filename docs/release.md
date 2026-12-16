@@ -62,7 +62,7 @@ rule pack bumps ([docs/pack-format.md](pack-format.md#release)).
   `scripts/release/core.mjs`), so any rule it refuses counts, a rule written in `.rerail` that reads a library relation
   it lacks included. So does what `core.mjs` maps to the release that first reads it, all that counts for the cores
   before 0.1.5: a rule held off, a rule in a language or with an ast rule key added since, a rule written in `.rerail`
-  and a rule's `dimensions`. The range leaves out every core before the newer of the two. The description lists each
+  and a rule's `dimensions`, a pack's `languages` and a rule's `tags` (`PACK_FIELD_SINCE`, `TAG_SINCE`). The range leaves out every core before the newer of the two. The description lists each
   raised range, and the run log names what each core refuses. The release run checks the packed pack again
   ([pack-format.md](pack-format.md#release), step 2), since it can pack a later commit.
 - **Merge:** tags the merge commit `v<version>`, which starts `release.yml`. Core and the packs publish to `next`.
