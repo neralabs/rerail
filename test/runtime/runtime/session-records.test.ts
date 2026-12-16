@@ -31,21 +31,31 @@ async function ledger(ending = "\n") {
   const read = () => readSessionLedger(path, { sampleText: false });
   const { appendState } = await read();
   const append = (id: string) => records.appendRecordLine(records.SESSION_LEDGER, path, event(id), appendState);
-  return { root, path, first, append, read };
+  // Cut the real write before the caller learns it failed, whichever write method the file uses.
+  function cutNextWrite(bytes: number): void {
+    if (bytes === 0) {
+      refuseFileOperation(root, "write", full);
+      return;
+    }
+    let cut = false;
+    watchFileCalls(root, call => {
+      if (cut || call.kind !== "write" || call.path !== path) return;
+      cut = true;
+      return () => {
+        truncateSync(path, Buffer.byteLength(first) + bytes);
+        throw full;
+      };
+    });
+  }
+  return { path, append, read, cutNextWrite };
 }
 
-it("keeps a whole entry missing its newline and the next entry after a partial write", async () => {
-  const { root, path, first, append, read } = await ledger("");
-  // Cut the real write after its first few bytes, before the caller learns it failed.
-  let cut = false;
-  watchFileCalls(root, call => {
-    if (cut || call.kind !== "write" || call.path !== path) return;
-    cut = true;
-    return () => {
-      truncateSync(path, Buffer.byteLength(first) + 6);
-      throw full;
-    };
-  });
+it.each([
+  { ending: "\n", prior: "ending in a newline" },
+  { ending: "", prior: "missing its newline" },
+])("keeps a whole entry $prior and the next entry after a partial write", async ({ ending }) => {
+  const { append, read, cutNextWrite } = await ledger(ending);
+  cutNextWrite(6);
   await expect(append("B")).rejects.toBe(full);
   await append("C");
   expect(await read()).toMatchObject({ entries: [event("A"), event("C")], lines: 2 });
@@ -58,9 +68,12 @@ it("starts a fresh line after a cut scrub reserve in a live ledger", async () =>
   expect((await read()).entries).toEqual([event("A"), event("C")]);
 });
 
-it("keeps a longer scrub rewrite after an append wrote nothing", async () => {
-  const { root, path, append, read } = await ledger();
-  refuseFileOperation(root, "write", full);
+it.each([
+  { ending: "\n", bytes: 0, written: "nothing" },
+  { ending: "", bytes: 1, written: "only the missing newline" },
+])("keeps a longer scrub rewrite after an append wrote $written", async ({ ending, bytes }) => {
+  const { path, append, read, cutNextWrite } = await ledger(ending);
+  cutNextWrite(bytes);
   await expect(append("B")).rejects.toBe(full);
   // The old end now falls inside the rewritten JSON, not just in the padding after it.
   const rewritten = { ...event("A"), note: "[redacted]" };
