@@ -68,16 +68,19 @@ it("starts a fresh line after a cut scrub reserve in a live ledger", async () =>
   expect((await read()).entries).toEqual([event("A"), event("C")]);
 });
 
+// Scrub can move the first entry past the old end, keeping the fragment its reserve joined.
+const longer = `${JSON.stringify({ ...event("A"), note: "[redacted]" })}        \n`;
 it.each([
-  { ending: "\n", bytes: 0, written: "nothing" },
-  { ending: "", bytes: 1, written: "only the missing newline" },
-])("keeps a longer scrub rewrite after an append wrote $written", async ({ ending, bytes }) => {
+  { change: "a longer scrub rewrite after nothing landed", ending: "\n", bytes: 0, replacement: longer },
+  { change: "a longer scrub rewrite after only the newline landed", ending: "", bytes: 1, replacement: longer },
+  { change: "a longer scrub rewrite after a partial write", ending: "\n", bytes: 6, replacement: `${longer}{"type{"rerail-scrub-reserve":"  "}\n` },
+  { change: "a complete line of the same size", ending: "\n", bytes: 6, replacement: `      ${JSON.stringify(event("A"))}\n` },
+  { change: "a shorter replacement without padding it", ending: "\n", bytes: 6, replacement: JSON.stringify(event("A")) },
+])("keeps $change", async ({ ending, bytes, replacement }) => {
   const { path, append, read, cutNextWrite } = await ledger(ending);
   cutNextWrite(bytes);
   await expect(append("B")).rejects.toBe(full);
-  // The old end now falls inside the rewritten JSON, not just in the padding after it.
-  const rewritten = { ...event("A"), note: "[redacted]" };
-  await writeFile(path, `${JSON.stringify(rewritten)}        \n`);
+  await writeFile(path, replacement);
   await append("C");
   expect((await read()).entries).toEqual([event("A"), event("C")]);
 });
