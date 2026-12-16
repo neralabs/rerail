@@ -20,6 +20,9 @@ import {
 import { open } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { lastValue, type ListedEntry } from "./filter-drivers.js";
+import {
+  gitfileLine, type GitReads, type HeldRepository, listedKind, namedPath, repositoryCommon, runSync, type SyncGitReads,
+} from "./git-folder.js";
 
 /** How a diff treats a submodule's worktree: Git's `--ignore-submodules` values. */
 export type SubmoduleIgnore = "none" | "untracked" | "dirty" | "all";
@@ -255,9 +258,6 @@ function physicalPath(path: string): string | undefined {
   }
 }
 
-/** A path Git takes as absolute (`is_absolute_path`): from the root, and on Windows from a drive (`C:`) too. */
-const GIT_ABSOLUTE = process.platform === "win32" ? /^(?:[\\/]|[A-Za-z]:)/u : /^\//u;
-
 /**
  * The folder a Git file names with `named` from the folder `base`, as Git finds it: {@link namedPath}, resolved by the
  * system ({@link physicalPath}, Git's `strbuf_realpath`), so on Linux and macOS each `..` goes up from where the links
@@ -268,9 +268,14 @@ function namedFolder(base: string, named: string): string | undefined {
   return physicalPath(namedPath(base, named));
 }
 
-/** The path a Git file's `named` names from the folder `base`, as Git joins it: `base/named` as text, or `named` when absolute. */
-function namedPath(base: string, named: string): string {
-  return GIT_ABSOLUTE.test(named) ? named : `${base}/${named}`;
+/**
+ * The common Git folder, by its real path, of the repository a Git started in `folder` opens ({@link worktreeGitFolder},
+ * with no variable that places it); undefined where that Git folder is not found so.
+ */
+export function worktreeCommonFolder(folder: string): string | undefined {
+  const gitFolder = worktreeGitFolder(folder, {});
+  const held = gitFolder === undefined ? undefined : heldRepository(gitFolder);
+  return held === undefined ? undefined : physicalPath(held.common);
 }
 
 /**
@@ -648,13 +653,17 @@ export function submoduleGitFolder(folder: string, path: string): string | GitFa
   return stats?.isFile() === true ? namedGitFolder(folder, path, stats.size) : undefined;
 }
 
-/**
- * Whether `gitFolder` holds a repository as Git's `is_git_directory` decides it, read in process: a `HEAD` Git takes
- * ({@link validHead}), and an `objects` and a `refs` it can enter in the repository's common directory.
- */
+/** Whether `gitFolder` holds a repository as Git's `is_git_directory` decides it, read in process ({@link heldRepository}). */
 function holdsRepository(gitFolder: string): boolean {
-  const common = validHead(join(gitFolder, "HEAD")) ? commonDirectory(gitFolder) : undefined;
-  return common !== undefined && enterable(join(common, "objects")) && enterable(join(common, "refs"));
+  return heldRepository(gitFolder) !== undefined;
+}
+
+/**
+ * `gitFolder`'s common directory, as Git's `get_common_dir` finds it, where it holds a repository, read in process by
+ * the rules of git-folder.ts ({@link repositoryCommon}) with {@link GUARD_READS}.
+ */
+function heldRepository(gitFolder: string): HeldRepository | undefined {
+  return runSync(repositoryCommon(gitFolder), GUARD_READS);
 }
 
 /**
@@ -662,8 +671,8 @@ function holdsRepository(gitFolder: string): boolean {
  * directory. Undefined when `gitFolder`, read again now, holds no repository ({@link holdsRepository}).
  */
 export function repositoryConfig(gitFolder: string): string | undefined {
-  const common = holdsRepository(gitFolder) ? commonDirectory(gitFolder) : undefined;
-  return common === undefined ? undefined : join(common, "config");
+  const held = heldRepository(gitFolder);
+  return held === undefined ? undefined : join(held.common, "config");
 }
 
 /**
@@ -787,23 +796,24 @@ function readWithin(file: number, most: number, size: number, more: MoreToRead):
 }
 
 /**
- * The common directory of the repository in `gitFolder`, as Git's `get_common_dir` finds it: the folder its `commondir`
- * file names from it ({@link namedFolder}), else `gitFolder`; undefined when that file or the folder it names cannot be
- * read.
+ * The reads the guard gives the rules of git-folder.ts, each at once, a file opened without waiting
+ * ({@link openedFile}): a `commondir` that is not there names none, one that cannot be read fails the read.
  */
-function commonDirectory(gitFolder: string): string | undefined {
-  const file = join(gitFolder, "commondir");
-  if (!existsSync(file)) return gitFolder;
-  const named = textOf(file)?.replace(/[\r\n]+$/u, "");
-  return named === undefined ? undefined : namedFolder(gitFolder, named);
-}
+export const GUARD_READS: SyncGitReads = {
+  // Follow a .git link. The synchronous readers need no distinction between a missing entry and an unreadable one.
+  kind: path => listedKind(statOf(path)),
+  text: path => (existsSync(path) ? textOf(path) : null),
+  head: headOf,
+  real: physicalPath,
+  enter: enterable,
+};
 
-/** Whether Git takes the `HEAD` at `path` (`validate_headref`): a link into `refs/`, `ref: refs/…`, or an object id first. */
-function validHead(path: string): boolean {
-  const stats = lstatOf(path);
-  if (stats?.isSymbolicLink() === true) return linkOf(path)?.startsWith("refs/") === true;
+/** The `HEAD` at `path` as Git reads it (`validate_headref`): a link's target, or the file's first bytes ({@link headText}). */
+function headOf(path: string): GitReads["head"] {
+  const link = lstatOf(path)?.isSymbolicLink() === true ? linkOf(path) ?? "" : undefined;
+  if (link !== undefined) return { link };
   const text = headText(path);
-  return text !== undefined && (/^ref:[ \t\n\r]*refs\//u.test(text) || /^[0-9a-fA-F]{40}/u.test(text));
+  return text === undefined ? undefined : { text };
 }
 
 /**
@@ -862,9 +872,9 @@ function namedGitFolder(folder: string, path: string, size: number): string | Gi
   const dotGit = `${path}/.git`;
   const text = gitfileText(join(folder, ".git"), size, dotGit);
   if (typeof text !== "string") return text;
-  if (!text.startsWith("gitdir: ")) return fatal(`invalid gitfile format: ${dotGit}`);
-  const named = text.slice("gitdir: ".length).replace(/[\r\n]+$/u, "");
-  if (named === "") return fatal(`no path in gitfile: ${dotGit}`);
+  const line = gitfileLine(text);
+  if ("failure" in line) return fatal(`${line.failure}: ${dotGit}`);
+  const { named } = line;
   const gitFolder = namedFolder(folder, named);
   return gitFolder !== undefined && holdsRepository(gitFolder) ? gitFolder : notARepository(namedPath(path, named));
 }

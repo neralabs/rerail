@@ -22,8 +22,9 @@ import {
   statSync,
   type BigIntStats,
 } from "node:fs";
-import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
+import { basename, dirname, join, resolve, sep } from "node:path";
 import { isRepositoryVariable } from "../../git.js";
+import { commondirAt, commondirNames, gitfileNames, namedPath } from "../../git-guard/git-folder.js";
 import { pathsOwnedByCurrentUser } from "../../native/native.js";
 import { checkoutRealpath, realpathNamesInTurn, storedForm, storedPath } from "../checkout-control.js";
 
@@ -200,8 +201,6 @@ interface FoundGitFolder extends NamedGitFolder {
   readonly entries: readonly BigIntStats[];
 }
 
-const GITDIR = "gitdir: ";
-
 /**
  * The Git folder a `.git` entry is, or the one a `.git` file names, as Git reads the file and reaches that folder
  * ({@link gitFolderReached}); undefined when the file names none, or names it in a form left to Git.
@@ -221,9 +220,13 @@ function gitFileNames(at: string, entry: BigIntStats): { readonly text: string; 
   return written === undefined || !isText(read) ? undefined : { text: read.text, written };
 }
 
-/** The path a `.git` file's text `read` names its Git folder by, as written; undefined where it names none Git reads. */
+/**
+ * The path a `.git` file's text `read` names its Git folder by, as written ({@link gitfileNames}); undefined where it
+ * names none Git reads, or one {@link readPath} leaves to Git.
+ */
 function gitdirIn(read: FileText | "none" | undefined): string | undefined {
-  return isText(read) && read.text.startsWith(GITDIR) ? readPath(read.text.slice(GITDIR.length)) : undefined;
+  const named = isText(read) ? gitfileNames(read.text) : undefined;
+  return named === undefined ? undefined : readPath(named);
 }
 
 /**
@@ -250,25 +253,25 @@ interface CommonFolder {
  * ({@link commonFolderOf}); undefined when it cannot be read or resolved.
  */
 function commonOf(gitFolder: string): CommonFolder | undefined {
-  const read = fileText(join(gitFolder, "commondir"));
+  const read = fileText(commondirAt(gitFolder));
   if (read === "none") return { linked: undefined, stamp: "-" };
-  const named = isText(read) ? readPath(read.text) : undefined;
+  const named = isText(read) ? readPath(commondirNames(read.text)) : undefined;
   const linked = named === undefined ? undefined : commonFolderOf(gitFolder, named);
   return named === undefined || linked === undefined ? undefined : { linked, stamp: named };
 }
 
 /**
  * The folder a `commondir` holding `named` leads to from the Git folder `gitFolder`, as Git resolves it
- * (`get_common_dir_noenv` takes the real path of the two joined). Git on Linux and macOS resolves the names in turn,
- * each link before the `..` after it, so the joined text is never cleaned first: `x/link/../y` leaves the folder the
- * link reaches, where cleaning the text would cancel `link` and `..`. Undefined when that real path cannot be read,
- * where Git finds no `objects` or stops. Git for Windows opens the joined path, and Windows takes a `..` off the path
- * as written before it follows a link.
+ * (`get_common_dir_noenv` takes the real path of the two joined, {@link namedPath}). Git on Linux and macOS resolves
+ * the names in turn, each link before the `..` after it, so the joined text is never cleaned first: `x/link/../y` leaves
+ * the folder the link reaches, where cleaning the text would cancel `link` and `..`. Undefined when that real path
+ * cannot be read, where Git finds no `objects` or stops. Git for Windows opens the joined path, and Windows takes a `..`
+ * off the path as written before it follows a link.
  */
 function commonFolderOf(gitFolder: string, named: string): string | undefined {
   if (process.platform === "win32") return resolve(gitFolder, named);
   try {
-    return realpathNamesInTurn(isAbsolute(named) ? named : `${gitFolder}/${named}`);
+    return realpathNamesInTurn(namedPath(gitFolder, named));
   } catch {
     return undefined;
   }
@@ -692,7 +695,7 @@ function namedBehind(realFolder: string, dotGit: string, facts: string, resolved
  */
 function gitFolderRaw(gitFolder: string | undefined): string {
   if (gitFolder === undefined) return "-";
-  const commondir = fileText(join(gitFolder, "commondir"));
+  const commondir = fileText(commondirAt(gitFolder));
   return [gitFolder, described(look(gitFolder)), headRaw(join(gitFolder, "HEAD")), textFact(commondir), configRaw(join(gitFolder, "config.worktree")), commonRaw(gitFolder, commondir)].join("\n");
 }
 
@@ -720,7 +723,7 @@ function headRaw(head: string): string {
  * lines of `config` that place a checkout ({@link configRaw}).
  */
 function commonRaw(gitFolder: string, commondir: FileText | "none" | undefined): string {
-  const named = isText(commondir) ? readPath(commondir.text) : undefined;
+  const named = isText(commondir) ? readPath(commondirNames(commondir.text)) : undefined;
   const linked = named === undefined ? gitFolder : commonFolderOf(gitFolder, named);
   const common = linked === undefined ? undefined : realOf(linked);
   if (common === undefined) return "?";

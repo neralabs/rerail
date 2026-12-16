@@ -6,6 +6,7 @@
 import { existsSync, lstatSync, readFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { physicalPath, storedForm } from "./checkout-control.js";
+import { gitfileNames, namedPath } from "../git-guard/git-folder.js";
 import type { RerailDatabase } from "../storage/database.js";
 import { recordedCheckoutsVersionReader, recordedPlainRoot, recordedPlainRootAt } from "./repository-registry.js";
 import { declaredSubmodulePaths } from "./checkouts/declared-submodules.js";
@@ -57,9 +58,9 @@ function gitEntryAt(directory: string): GitEntry | undefined {
   let gitFolder: string | undefined;
   if (file) {
     try {
-      // A `.git` file holds `gitdir: <path>`, relative to the folder or absolute.
-      const named = /^gitdir: (.+)/u.exec(readFileSync(entry, "utf8"))?.[1]?.trim();
-      gitFolder = named === undefined ? undefined : resolve(directory, named);
+      // A `.git` file names its Git folder by a path relative to the folder or absolute, which the system resolves.
+      const named = gitfileNames(readFileSync(entry, "utf8"));
+      gitFolder = named === undefined ? undefined : namedPath(directory, named);
     } catch {
       gitFolder = undefined;
     }
