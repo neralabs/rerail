@@ -3,11 +3,15 @@
  * layers above it provide, such as set-up's coding agent check and presentation's status lines, which the daemon layer
  * may not import.
  */
+import { channel } from "node:diagnostics_channel";
 import { join } from "node:path";
+import Database from "better-sqlite3";
 import { PACKAGE_ROOT } from "../engine/package-root.js";
 import { defaultRerailHome, STATUS_LINES_FOLDER } from "../engine/storage/rerail-home.js";
 import { startGitWithoutCopying } from "../engine/git-start.js";
 import { startGitInThread } from "../engine/git-starter/git-thread.js";
+import { gitExecutable, gitHead, runGit } from "../engine/git.js";
+import { gitAsksEnded } from "../engine/native/git-access.js";
 import { loadNativeBinding } from "../engine/native/native.js";
 import { scrubWrites } from "../engine/secret-scrub.js";
 import { runHomeDaemon } from "../daemon/daemon.js";
@@ -44,10 +48,18 @@ if (!node.ok) {
 startGitWithoutCopying(loadNativeBinding);
 startGitInThread();
 
+// test/engine/git-start.test.ts subscribes before the entry runs. It exercises the daemon's configured Git without
+// importing a second copy of the bundled code or starting another daemon.
+const configuredGit = channel("rerail:daemon:git");
+if (configuredGit.hasSubscribers) configuredGit.publish({ gitExecutable, gitHead, runGit, gitAsksEnded });
+
 // A home runs one daemon, whatever starts it (`runHomeDaemon`). A TLS key other accounts can read keeps the daemon from
 // other machines only: it then serves this one (`serveRerailDaemon`). Claude Code's status line on Windows still starts
 // Node, which asks the daemon, so no status lines are kept there.
 try {
+  // Load the native binding before the daemon takes its home lock. If it fails, the launcher can repair it and
+  // start again under the same start lock. An in-memory open touches no file in the home.
+  new Database(":memory:").close();
   await runHomeDaemon(process.argv.slice(2), {
     codingAgents: () => codingAgentStates(registrationRoot(defaultRerailHome(), PACKAGE_ROOT), codingAgentHome()),
     // The hook failure log, where `rerail status` says which events the daemon checked late.

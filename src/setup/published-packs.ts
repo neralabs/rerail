@@ -7,8 +7,10 @@
  * registry that never answers ends the read with why (#633). A failed read, and each pack a read leaves out, is
  * logged to the daemon log, as the update check logs its failures.
  */
+import { join } from "node:path";
 import { Worker } from "node:worker_threads";
 import type { PublishedRulePack, PublishedRulePackReader, PublishedRulePacks } from "../engine/catalog/rule-packs.js";
+import { ENTRY_POINTS, PACKAGE_ROOT } from "../engine/package-root.js";
 import type { PackDiscovery } from "./rule-pack-store.js";
 
 /** How long a list read from npm is shown before a person's read asks npm again. */
@@ -107,14 +109,10 @@ export function publishedPackReader(options: PublishedPackReaderOptions): Publis
   };
 }
 
-/**
- * The worker beside this module: its JavaScript as the package ships it, or, where this module runs from its
- * TypeScript source as the tests run it, that source through `tsx`.
- */
+/** The compiled worker stays under dist/setup even when this module runs inside the daemon bundle. */
 function publishedPacksWorker(data: PublishedPacksWorkerData): Worker {
-  const fromSource = new URL(import.meta.url).pathname.endsWith(".ts");
-  const entry = new URL(`./published-packs-worker.${fromSource ? "ts" : "js"}`, import.meta.url);
-  return new Worker(entry, { workerData: data, ...(fromSource ? { execArgv: ["--import", "tsx"] } : {}) });
+  if (!import.meta.url.endsWith(".ts")) return new Worker(join(PACKAGE_ROOT, ENTRY_POINTS.publishedPacksWorker), { workerData: data });
+  return new Worker(new URL("./published-packs-worker.ts", import.meta.url), { workerData: data, execArgv: ["--import", "tsx"] });
 }
 
 /** One discovery on a worker thread, which ends with it. Unreferenced, it never keeps a closing daemon alive. */
