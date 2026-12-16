@@ -1,13 +1,16 @@
 /**
  * Whether a rule file, a pack or an include changed since a catalog last read it: the one answer every catalog's
  * freshness check asks (`loadRuleCatalog`, a checkout's own rules, the packs its `.rerail/packs.json` lists, the
- * `.rerail` files' digests). A check reads through `RuleFileReads.check()`; each read is kept, and served again, while
- * the engine's file-system watch (`TreeWatch`) reports nothing about it. Every kept read names the folder its entry is
+ * `.rerail` files' digests). A check takes `WatchedRuleFiles.check()` and reuses a read while the engine's file-system
+ * watch (`TreeWatch`) reports nothing about it. Every kept read names the folder its entry is
  * in, with the entry's name, and the folder and name of each symbolic link on its path, and is watched there before it
  * is read, so a change made after the read is reported and one made before it is in it.
  *
  * Where a watch can miss a change, nothing is kept and the read goes to the disk each time, so a catalog is read again
  * rather than served stale:
+ * - a failed read or a digest that returned nothing: the next read can succeed without a change to any file. Only a
+ *   missing entry can be kept, and only where the watch sees its creation. A broken link is itself present: the target
+ *   can return without a change in the folder holding the link;
  * - a place the engine cannot watch (a network or remote file system, a WSL path, past Linux's watch budget, Windows
  *   with no oplock): `watch` is false, the read is not kept, and `seen` moves, so the check that read it runs again;
  * - a watch that ended (its folder, or one above it, deleted, renamed or replaced: a deleted and recreated folder) or
@@ -27,12 +30,15 @@
  *   before the thread has it reads the kept answer, and the next check after the thread has it reads again. Linux's
  *   `take` holds every change the kernel reported before it. A check that must see every write made before it (the
  *   edit guard's digests) takes `currentRuleFileReads`, which reads the disk where the take does not.
+ *
+ * On macOS a notice can spell a name in a different Unicode form. Matching folds case but does not normalise names,
+ * so such a notice can leave a stale read in place.
  */
-import { lstatSync, opendirSync, readFileSync, statSync, type Dir, type Dirent, type Stats } from "node:fs";
+import { lstatSync, opendirSync, statSync, type Dir, type Dirent, type Stats } from "node:fs";
 import { basename, dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import type { TreeNotice, TreeWatch } from "../../code-rule/tree-watch.js";
 import { defaultRerailHome } from "../../storage/rerail-home.js";
-import { checkoutRealpath } from "../checkout-control.js";
+import { checkoutRealpath, pathMissing } from "../checkout-control.js";
 
 /** A folder's entries as a bounded read lists them: at most `limit`, and whether there were more. */
 export interface FolderEntries {
@@ -49,7 +55,6 @@ export interface RuleFileReads {
   readonly seen: number;
   lstat(path: string): Stats;
   stat(path: string): Stats;
-  readText(path: string): string;
   /** The first `limit` entries of the folder at `path`, unsorted, and whether it holds more. */
   list(path: string, limit: number): FolderEntries;
   /** `read(path)`, a pure read of the file at `path` (a digest), kept as the file's other reads are. */
@@ -80,6 +85,12 @@ function outcomeOf(read: () => unknown): Outcome {
   } catch (error) {
     return { error };
   }
+}
+
+/** A watch can report the creation of a missing entry, not the end of a read error. */
+function canKeep(outcome: Outcome): boolean {
+  if ("error" in outcome) return pathMissing(outcome.error);
+  return outcome.value !== undefined;
 }
 
 function valueOf<T>(outcome: Outcome): T {
@@ -156,9 +167,6 @@ class DiskReads implements RuleFileReads {
   stat(path: string): Stats {
     return statSync(path);
   }
-  readText(path: string): string {
-    return readFileSync(path, "utf8");
-  }
   list(path: string, limit: number): FolderEntries {
     return listFolder(path, limit);
   }
@@ -216,7 +224,6 @@ export class WatchedRuleFiles {
       seen,
       lstat: path => read(`lstat\0${path}`, () => this.#entryPlaces(path), () => lstatSync(path)),
       stat: path => read(`stat\0${path}`, () => this.#followedPlaces(path), () => statSync(path)),
-      readText: path => read(`text\0${path}`, () => this.#followedPlaces(path), () => readFileSync(path, "utf8")),
       list: (path, limit) => read(`list\0${limit}\0${path}`, () => this.#folderPlaces(path, "*"), () => listFolder(path, limit)),
       derived: (kind, path, run) => read(`${kind}\0${path}`, () => this.#followedPlaces(path), () => run(path)),
     };
@@ -238,7 +245,7 @@ export class WatchedRuleFiles {
     if (kept !== undefined) return valueOf<T>(kept);
     const places = this.#watchedPlaces(findPlaces);
     const outcome = outcomeOf(run);
-    if (places !== undefined) this.#keep(key, places, outcome);
+    if (places !== undefined && canKeep(outcome)) this.#keep(key, places, outcome);
     else this.#seen = nextChange();
     return valueOf<T>(outcome);
   }
@@ -321,7 +328,7 @@ export class WatchedRuleFiles {
     try {
       real = checkoutRealpath(path);
     } catch {
-      return own;
+      return missingEntry(path) ? own : undefined;
     }
     if (real === path || own === undefined) return own;
     const target = this.#entryPlaces(real);
@@ -339,7 +346,7 @@ export class WatchedRuleFiles {
     const physical = physicalFolder(folder);
     if (physical !== undefined) return [{ root: physical, name }, ...links];
     const above = dirname(folder);
-    return above === folder ? undefined : this.#folderPlaces(above, basename(folder));
+    return above === folder || !missingEntry(folder) ? undefined : this.#folderPlaces(above, basename(folder));
   }
 
   /** The folder and name of each symbolic link on `folder`'s path, from its top; kept until a watch reports a change. */
@@ -358,6 +365,16 @@ export class WatchedRuleFiles {
     if (dirname(above) === above) return upper;
     const holder = physicalFolder(above);
     return holder === undefined ? undefined : [...upper, { root: holder, name: basename(folder) }];
+  }
+}
+
+/** Only climb past an absent entry. Unlike stat, lstat still sees a link whose target is missing. */
+function missingEntry(path: string): boolean {
+  try {
+    lstatSync(path);
+    return false;
+  } catch (error) {
+    return pathMissing(error);
   }
 }
 
