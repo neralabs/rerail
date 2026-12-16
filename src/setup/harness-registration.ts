@@ -1515,14 +1515,24 @@ async function claudeLocalDirectory(workspaceDir: string, context: Context): Pro
  */
 async function mainCheckoutRoot(directory: string): Promise<string | undefined> {
   if (checkoutOutput(directory, ["rev-parse", "--show-toplevel"]) === undefined) return undefined;
-  const first = checkoutOutput(directory, ["worktree", "list", "--porcelain", "-z"])?.split("\0", 1)[0];
+  const listed = checkoutOutput(directory, ["worktree", "list", "--porcelain", "-z"], GIT_UNKNOWN_OPTION);
+  const first = listed?.split("\0", 1)[0];
   return first?.startsWith("worktree ") ? realpath(first.slice("worktree ".length)).catch(() => undefined) : undefined;
 }
 
-/** Only Git's own refusal, or no Git program to ask, lets setup choose the workspace instead of the main checkout. */
-function checkoutOutput(directory: string, args: readonly string[]): string | undefined {
+/**
+ * Git's exit for a command line it does not accept. Git before 2.36 knows no `-z` for `worktree list` and exits so: it
+ * answered, and setup keeps the workspace there as it did before, rather than stopping on a Git it cannot ask that way.
+ */
+const GIT_UNKNOWN_OPTION = 129;
+
+/**
+ * Only Git's own refusal (or `refused`, an exit by which Git declined this question), or no Git program to ask, lets
+ * setup choose the workspace instead of the main checkout.
+ */
+function checkoutOutput(directory: string, args: readonly string[], refused?: number): string | undefined {
   const result = installedGitResult(directory, args);
-  if (result === undefined) return undefined;
+  if (result === undefined || (refused !== undefined && result.status === refused)) return undefined;
   const answer = locateAnswer(directory, result);
   if (answer.kind === "no-answer") throw new Error(`git ${args.join(" ")}: ${answer.error.ending}`, { cause: answer.error });
   return answer.kind === "placed" ? answer.printed : undefined;

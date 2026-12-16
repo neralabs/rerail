@@ -1253,6 +1253,20 @@ describe("Claude Code status-line ownership", () => {
     await expect(lstat(rootPath)).rejects.toMatchObject({ code: "ENOENT" });
   });
 
+  it.skipIf(WINDOWS)("installs the local status line in the workspace when Git is too old to list worktrees with -z", async () => {
+    const { options, cwdPath, rootPath, sharedPath } = await worktreeFixture();
+    const shared = { type: "command", command: "printf shared" };
+    await seed(sharedPath, { statusLine: shared });
+    const engine = await vi.importActual<typeof import("../../src/engine/git.js")>("../../src/engine/git.js");
+    const { runGit } = engine;
+    // Git 2.31 to 2.35 exit 129 for an unknown switch.
+    vi.spyOn(engine, "runGit").mockImplementation((cwd, args) => args.join(" ") === "worktree list --porcelain -z"
+      ? { status: 129, stdout: "", stderr: "error: unknown switch `z'" } : runGit(cwd, args));
+    await registerHarnesses(options);
+    expect(readClaudeStatusCommand(options.home, cwdPath, options.workspaceDir)).toEqual(shared);
+    await expect(lstat(rootPath)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
   it.skipIf(WINDOWS).each(["alone", "alongside other settings", "after the shared command goes"])("moves a generated local status line to the main checkout %s", async kind => {
     const { options, cwdPath, rootPath, sharedPath } = await worktreeFixture();
     const shared = { type: "command", command: "printf shared", padding: 2 };
