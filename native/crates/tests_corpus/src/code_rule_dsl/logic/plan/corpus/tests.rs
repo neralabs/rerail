@@ -48,6 +48,9 @@ fn an_edit_lists_the_corpus_once_across_policy_groups() {
     repo.commit_as(who, who, "HEAD", "initial", tree, std::iter::empty::<gix::ObjectId>()).unwrap();
     let label = crate::code_rule_dsl::language::label_of_path("a.ts").unwrap();
     std::fs::write(root.join("a.ts"), source).unwrap();
+    // Both roots must exist before the observer can retain their parent's listing.
+    let other = tempfile::tempdir().unwrap();
+    std::fs::write(other.path().join("c.ts"), "export const k = 3;").unwrap();
     {
         let _check = super::ObservedBatch::begin();
         assert_eq!(super::corpus_files(root).unwrap().of(label), ["a.ts"]);
@@ -63,8 +66,6 @@ fn an_edit_lists_the_corpus_once_across_policy_groups() {
     assert_eq!(super::run_listing(root, &serde_json::Value::Null).unwrap().of(label), ["a.ts", "b.ts"]);
     let listings: u64 = decisions.close().into_iter().filter(|((topic, _), _)| topic == "phase 0: corpus files").map(|(_, count)| count).sum();
     assert_eq!(listings, 1);
-    let other = tempfile::tempdir().unwrap();
-    std::fs::write(other.path().join("c.ts"), "export const k = 3;").unwrap();
     assert_eq!(super::corpus_files(other.path()).unwrap().of(label), ["c.ts"]);
 
     // The same pinned root can select different paths during the batch.
