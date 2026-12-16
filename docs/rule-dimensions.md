@@ -80,12 +80,12 @@ without `CONCURRENTLY` is the same hazard in a Prisma `migration.sql`, an Alembi
   search box finds a rule by its risk
   (its name or its value: `data safety` or `data-safety`), severity, layer or hazard.
 - **API.** `GET /api/rule-packs` (`rule_packs_list`) returns each rule's `dimensions` where its pack gives them.
-- **Packs.** Every rule Rerail ships gives them. That covers Rerail's own rules (the `django`, `rerail`, `prisma`,
-  `tanstack-query`, `postgres-migrations`, `alembic`, `celery`, `fastapi`, `pydantic`, `pytest` and `sqlalchemy`
-  packs, and the practice and security rules of the `python`, `react` and `next` packs) and the ports in the
-  `javascript`, `typescript`, `node`, `python`, `react`, `vue`, `next`, `php`, `blade`, `rust`, `sql` and `complexity`
-  packs. A port's upstream categories (Clippy's groups, Ruff's prefixes, ESLint's rule types) are too coarse or
-  disagree on what they sort by, so ports are tagged by hand.
+- **Packs.** Every rule a pack in this repository publishes gives them, Rerail's own rules and ports alike: a test
+  (`test/engine/catalog/packs.test.ts`, "gives every rule a pack ships a risk") fails a `pack.json` that lists a rule
+  without a risk, so a rule gets its dimensions when it is promoted from a candidate or added. A port's upstream
+  categories (Clippy's groups, Ruff's prefixes, ESLint's rule types) are too coarse or disagree on what they sort by,
+  so a port's are assigned by hand from what the rule catches. A third party's pack may leave them out: the field
+  stays optional in the pack format.
 
 ## Side packs
 
