@@ -127,11 +127,11 @@ rules it cannot edit, give `--rules-ref` the base branch ([In CI](#in-ci)).
 
 `packs` in `.rerail/rerail.json`, beside `.rerail/rules/`, names the packs a repository runs, so every machine scanning
 a commit runs the same rules ([design](repository-packs.md)). A file that lists packs needs a `core` that admits no
-Rerail before 0.3.1, the first that reads them there:
+Rerail before 0.3.2, the first that reads them there:
 
 ```json
 {
-  "core": ">=0.3.1-0",
+  "core": ">=0.3.2-0",
   "packs": [
     { "id": "complexity", "version": "0.1.9", "config": { "ceiling": 10 } },
     { "id": "typescript", "version": "0.1.8", "folders": ["web"] },

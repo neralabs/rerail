@@ -29,13 +29,14 @@ export const REPOSITORY_MANIFEST_SIZE_LABEL = "16 KiB";
 export const MAX_REPOSITORY_MANIFEST_CORE_LENGTH = 256;
 
 /**
- * The first Rerail core release that reads `packs` in `.rerail/rerail.json`. A manifest that lists packs must exclude
- * every release before it (`core` as `>=0.3.1-0`), so an older one stops at the upgrade message instead of scanning
- * without them (Decision 0800 §2).
+ * The first Rerail core release that reads `packs` and `configs` in `.rerail/rerail.json`: the release Decision 0800
+ * ships in. 0.3.1 shipped without them, so this is 0.3.2; a merge after 0.3.2 is cut without this change must raise it
+ * to the next release. A manifest that lists packs must exclude every release before it (`core` as `>=0.3.2-0`), so an
+ * older one stops at the upgrade message instead of scanning without them (Decision 0800 §2).
  */
-export const REPOSITORY_MANIFEST_PACKS_FLOOR = "0.3.1";
+export const REPOSITORY_MANIFEST_PACKS_FLOOR = "0.3.2";
 
-/** The `core` a manifest that lists packs is written with when it has none to keep: `>=0.3.1-0`, canary builds included. */
+/** The `core` a manifest that lists packs is written with when it has none to keep: `>=0.3.2-0`, canary builds included. */
 export const REPOSITORY_MANIFEST_PACKS_CORE = `>=${REPOSITORY_MANIFEST_PACKS_FLOOR}-0`;
 
 /** Validated contents of `.rerail/rerail.json`. */

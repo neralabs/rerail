@@ -27,7 +27,7 @@ its packs (decision 0800):
 
 ```json
 {
-  "core": ">=0.3.1-0",
+  "core": ">=0.3.2-0",
   "packs": [
     { "id": "complexity", "version": "0.1.9", "config": { "ceiling": 10 } },
     { "id": "typescript", "version": "0.1.8", "folders": ["web", "admin"] },
@@ -37,10 +37,11 @@ its packs (decision 0800):
 }
 ```
 
-- **`core`**: required. A file that lists `packs` must admit no Rerail release before 0.3.1, the first that reads
-  them there: `>=0.3.1-0` (the `-0` admits that release's canary builds). A file whose `core` admits an earlier one is
-  refused, naming the `core` to write, so Rerail 0.3.0 answers `This repository needs Rerail >=0.3.1-0 (you have
-  0.3.0). Run rerail update.` instead of scanning without the packs.
+- **`core`**: required. A file that lists `packs` must admit no Rerail release before 0.3.2, the first that reads
+  them there: `>=0.3.2-0` (the `-0` admits that release's canary builds). A file whose `core` admits an earlier one is
+  refused, naming the `core` to write, so Rerail 0.3.0 and 0.3.1 answer `This repository needs Rerail >=0.3.2-0 (you
+  have 0.3.1). Run rerail update.` instead of scanning without the packs. A canary of 0.3.2 built before Rerail read
+  the key refuses the file for a key it does not know.
 - **`packs`**: optional. `"packs": []` declares that the repository runs no packs; a file without the key says nothing
   about packs, and `.rerail/packs.json` is read instead (below). The file stays at most 16 KiB.
 
@@ -130,7 +131,7 @@ In a monorepo whose folders have their own owners, each folder's owners can choo
 `<folder>/.rerail/rerail.json` of its own, which the file above it references (decision 0800 §9):
 
 ```json
-{ "core": ">=0.3.1-0", "packs": [{ "id": "python", "version": "0.3.0" }], "configs": ["web", "services/billing"] }
+{ "core": ">=0.3.2-0", "packs": [{ "id": "python", "version": "0.3.0" }], "configs": ["web", "services/billing"] }
 ```
 
 - **`configs`** lists folders, each inside the folder of the file that lists it, under the rules a `path` follows. Each
@@ -293,14 +294,14 @@ the top level's first and each referenced folder's after it; and `list`, each en
 installs Rerail can read the range it needs. A tool outside Rerail calls this command rather than parsing either file.
 
 `rerail config migrate` moves the entries of `.rerail/packs.json`, as written and in order, into `packs` of
-`.rerail/rerail.json`, and removes `.rerail/packs.json`. Without a manifest it writes one with `"core": ">=0.3.1-0"`;
-a `core` that already admits no release before 0.3.1 is kept, and any other stops the command, naming the `core` to
+`.rerail/rerail.json`, and removes `.rerail/packs.json`. Without a manifest it writes one with `"core": ">=0.3.2-0"`;
+a `core` that already admits no release before 0.3.2 is kept, and any other stops the command, naming the `core` to
 write. It writes nothing unless the result is valid and fits in 16 KiB, and says when there is nothing to move.
 `rerail update` never runs it: a person runs it in one checkout and commits the change through review.
 
 A Rerail release before 0.3.0 reads neither `.rerail/rerail.json` nor its packs: it scans a migrated repository with
 `.rerail/rules/` alone and can pass without the packs. Migrate a repository once every machine that scans it runs
-0.3.1 or later; this repository's own `.rerail/packs.json` stays until the hosted check that scans it does.
+0.3.2 or later; this repository's own `.rerail/packs.json` stays until the hosted check that scans it does.
 
 ## What it changes for existing installations
 

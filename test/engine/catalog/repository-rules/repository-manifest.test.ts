@@ -184,13 +184,13 @@ describe(".rerail/rerail.json repository version manifest", () => {
     ];
 
     it("reads the entries as .rerail/packs.json reads the same entries, in their order", () => {
-      const result = checkRepositoryManifestText(JSON.stringify({ core: ">=0.3.1-0", packs: ENTRIES }), PATH, "0.3.1");
-      expect(result).toEqual({ ok: true, manifest: { core: ">=0.3.1-0", packs: parsePacksFile(JSON.stringify({ schema: "rerail.packs/1", packs: ENTRIES })) } });
+      const result = checkRepositoryManifestText(JSON.stringify({ core: ">=0.3.2-0", packs: ENTRIES }), PATH, "0.3.2");
+      expect(result).toEqual({ ok: true, manifest: { core: ">=0.3.2-0", packs: parsePacksFile(JSON.stringify({ schema: "rerail.packs/1", packs: ENTRIES })) } });
     });
 
     it("reads \"packs\": [] as declaring no packs, and a file without the key as saying nothing of them", () => {
-      expect(checkRepositoryManifestText('{"core":">=0.3.1-0","packs":[]}', PATH, "0.3.1")).toEqual({ ok: true, manifest: { core: ">=0.3.1-0", packs: [] } });
-      const without = checkRepositoryManifestText('{"core":">=0.3.0"}', PATH, "0.3.1");
+      expect(checkRepositoryManifestText('{"core":">=0.3.2-0","packs":[]}', PATH, "0.3.2")).toEqual({ ok: true, manifest: { core: ">=0.3.2-0", packs: [] } });
+      const without = checkRepositoryManifestText('{"core":">=0.3.0"}', PATH, "0.3.2");
       expect(without.ok && without.manifest !== undefined && !("packs" in without.manifest)).toBe(true);
     });
 
@@ -201,25 +201,27 @@ describe(".rerail/rerail.json repository version manifest", () => {
       { label: "a path outside the repository", packs: [{ path: "../elsewhere" }], reason: /^\.rerail\/rerail\.json packs\[0\]\.path "\.\.\/elsewhere" must name a folder inside the repository/u },
       { label: "a list that is not one", packs: { path: "packs/rerail" }, reason: /^\.rerail\/rerail\.json is invalid: packs: /u },
     ])("refuses the file for $label, naming the entry", ({ packs, reason }) => {
-      const result = checkRepositoryManifestText(JSON.stringify({ core: ">=0.3.1-0", packs }), PATH, "0.3.1");
-      expect(result).toMatchObject({ ok: false, path: PATH, reason: expect.stringMatching(reason), core: ">=0.3.1-0" });
+      const result = checkRepositoryManifestText(JSON.stringify({ core: ">=0.3.2-0", packs }), PATH, "0.3.2");
+      expect(result).toMatchObject({ ok: false, path: PATH, reason: expect.stringMatching(reason), core: ">=0.3.2-0" });
     });
 
-    it.each([">=0.3.0", "^0.3.0", "*", ">=0.2.0 <1.0.0", ">=0.3.1-alpha.0 || >=0.2.0"])("refuses core %s with packs, which admits a release before 0.3.1, naming the core to write", core => {
-      expect(checkRepositoryManifestText(JSON.stringify({ core, packs: [] }), PATH, "0.3.1")).toEqual({
+    it.each([">=0.3.1", "^0.3.0", "*", ">=0.2.0 <1.0.0", ">=0.3.2-alpha.0 || >=0.2.0"])("refuses core %s with packs, which admits a release before 0.3.2, naming the core to write", core => {
+      expect(checkRepositoryManifestText(JSON.stringify({ core, packs: [] }), PATH, "0.3.2")).toEqual({
         ok: false,
         path: PATH,
-        reason: `.rerail/rerail.json lists packs, which Rerail reads there from 0.3.1, but its core ${core} admits earlier releases, which would scan without them. Write "core": ">=0.3.1-0".`,
+        reason: `.rerail/rerail.json lists packs, which Rerail reads there from 0.3.2, but its core ${core} admits earlier releases, which would scan without them. Write "core": ">=0.3.2-0".`,
         core,
       });
     });
 
-    it.each([">=0.3.1-0", ">=0.3.1", ">=0.3.1-0 <1.0.0", ">=0.4.0-0 <1.0.0"])("accepts core %s with packs, which admits no release before 0.3.1", core => {
+    it.each([">=0.3.2-0", ">=0.3.2", ">=0.3.2-0 <1.0.0", ">=0.4.0-0 <1.0.0"])("accepts core %s with packs, which admits no release before 0.3.2", core => {
       expect(checkRepositoryManifestText(JSON.stringify({ core, packs: [] }), PATH, "0.4.0")).toEqual({ ok: true, manifest: { core, packs: [] } });
     });
 
     it.each([
-      { current: "0.3.0", core: ">=0.3.1-0", reason: "This repository needs Rerail >=0.3.1-0 (you have 0.3.0). Run rerail update." },
+      { current: "0.3.0", core: ">=0.3.2-0", reason: "This repository needs Rerail >=0.3.2-0 (you have 0.3.0). Run rerail update." },
+      // 0.3.1 shipped before the manifest could list packs: it knows the manifest, and stops at its core.
+      { current: "0.3.1", core: ">=0.3.2-0", reason: "This repository needs Rerail >=0.3.2-0 (you have 0.3.1). Run rerail update." },
       { current: "0.3.1", core: ">=9.0.0", reason: "This repository needs Rerail >=9.0.0 (you have 0.3.1). Run rerail update." },
     ])("answers Rerail $current outside $core with the upgrade message before reading packs", ({ current, core, reason }) => {
       const text = JSON.stringify({ core, packs: [{ unread: true }], later: "a key of a later release" });
@@ -229,8 +231,8 @@ describe(".rerail/rerail.json repository version manifest", () => {
     it("refuses a file that lists packs past 16 KiB unread", async () => {
       const root = await tempCheckout();
       const packs = Array.from({ length: 1000 }, (_, index) => ({ path: `packs/pack-${index}` }));
-      const path = writeManifest(root, { core: ">=0.3.1-0", packs });
-      expect(checkRepositoryManifest(root, "0.3.1")).toEqual({ ok: false, path, reason: ".rerail/rerail.json is larger than 16 KiB" });
+      const path = writeManifest(root, { core: ">=0.3.2-0", packs });
+      expect(checkRepositoryManifest(root, "0.3.2")).toEqual({ ok: false, path, reason: ".rerail/rerail.json is larger than 16 KiB" });
     });
   });
 

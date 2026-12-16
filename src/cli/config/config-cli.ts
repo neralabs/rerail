@@ -257,7 +257,7 @@ function say(out: ConfigPlace["out"], lines: readonly string[]): void {
 /**
  * `rerail config migrate`: moves the entries of `.rerail/packs.json`, as written and in order, into `packs` of
  * `.rerail/rerail.json`, and removes `.rerail/packs.json`. Keeps a `core` that already excludes every release before
- * {@link REPOSITORY_MANIFEST_PACKS_FLOOR} and writes `>=0.3.1-0` without one; stops, naming the `core` to write, rather
+ * {@link REPOSITORY_MANIFEST_PACKS_FLOOR} and writes `>=0.3.2-0` without one; stops, naming the `core` to write, rather
  * than rewrite another. Writes nothing unless the result is valid as `rerail config check` reads it and fits in 16 KiB.
  */
 function runMigrate(args: readonly string[], usage: () => string, place: ConfigPlace): number {

@@ -40,12 +40,12 @@ function writePacksFile(root: string, packs: unknown): void {
 }
 
 /** The running Rerail in the tests of packs `.rerail/rerail.json` lists: the first release that reads them there. */
-const READS_MANIFEST_PACKS = "0.3.1";
+const READS_MANIFEST_PACKS = "0.3.2";
 
 /** `.rerail/rerail.json` at `root` listing `packs`, in place of its `.rerail/packs.json`. */
 function writeManifestPacks(root: string, packs: unknown): void {
   rmSync(join(root, ".rerail", "packs.json"), { force: true });
-  writeFileSync(join(root, ".rerail", "rerail.json"), JSON.stringify({ core: ">=0.3.1-0", packs }));
+  writeFileSync(join(root, ".rerail", "rerail.json"), JSON.stringify({ core: ">=0.3.2-0", packs }));
 }
 
 /**
@@ -171,7 +171,7 @@ describe("the packs a checkout's .rerail/packs.json keeps in the repository, in 
   it("runs a referenced folder's own rules and packs in that folder, and sees an edit to its file at the next read", () => {
     const root = checkout();
     rmSync(join(root, ".rerail", "packs.json"));
-    writeFileSync(join(root, ".rerail", "rerail.json"), JSON.stringify({ core: ">=0.3.1-0", configs: ["design"] }));
+    writeFileSync(join(root, ".rerail", "rerail.json"), JSON.stringify({ core: ">=0.3.2-0", configs: ["design"] }));
     writeFileSync(join(root, "design", ".rerail", "rerail.json"), JSON.stringify({ packs: [] }));
     writeRules(join(root, "design", "lib"), { "lib-rule": "LIB" });
     const installed = loadRuleCatalog();
@@ -189,7 +189,7 @@ describe("the packs a checkout's .rerail/packs.json keeps in the repository, in 
     const root = folder();
     execFileSync("git", ["init", "--quiet"], { cwd: root });
     mkdirSync(join(root, ".rerail"));
-    writeFileSync(join(root, ".rerail", "rerail.json"), JSON.stringify({ core: ">=0.3.1-0", configs: ["web"] }));
+    writeFileSync(join(root, ".rerail", "rerail.json"), JSON.stringify({ core: ">=0.3.2-0", configs: ["web"] }));
     mkdirSync(join(root, "web", ".rerail", "rules"), { recursive: true });
     writeFileSync(join(root, "web", ".rerail", "rerail.json"), JSON.stringify({ packs: [] }));
     writeRules(join(root, "web", ".rerail", "rules"), rules);
@@ -237,7 +237,7 @@ describe("the packs a checkout's .rerail/packs.json keeps in the repository, in 
   it.each([
     {
       name: "a reference with a NUL in it",
-      edit: (root: string) => writeFileSync(join(root, ".rerail", "rerail.json"), JSON.stringify({ core: ">=0.3.1-0", configs: ["a\u0000b"] })),
+      edit: (root: string) => writeFileSync(join(root, ".rerail", "rerail.json"), JSON.stringify({ core: ">=0.3.2-0", configs: ["a\u0000b"] })),
       reason: '.rerail/rerail.json configs[0] "a\\u0000b" has a control character',
     },
     ...process.platform === "win32" || process.getuid?.() === 0 ? [] : [{
@@ -259,7 +259,7 @@ describe("the packs a checkout's .rerail/packs.json keeps in the repository, in 
 
   it("leaves every pack out of a checkout whose manifest and .rerail/packs.json both list packs, naming both files", () => {
     const root = checkout();
-    writeFileSync(join(root, ".rerail", "rerail.json"), JSON.stringify({ core: ">=0.3.1-0", packs: [{ path: "design/.rerail" }] }));
+    writeFileSync(join(root, ".rerail", "rerail.json"), JSON.stringify({ core: ">=0.3.2-0", packs: [{ path: "design/.rerail" }] }));
     const catalog = listedPackCatalog(loadRuleCatalog(), root, READS_MANIFEST_PACKS);
     expect(catalog.packs.has("design-rerail")).toBe(false);
     expect(catalog.skipped.at(-1)).toMatchObject({
