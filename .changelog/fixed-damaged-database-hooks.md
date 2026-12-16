@@ -1,0 +1,1 @@
+When SQLite reports damage, `rerail status` names the file, explains how to preserve it and exits nonzero. Affected sessions start with the same advice. Status and the scrubbed support bundle also name scan requests and audits a database upgrade left out, even if a hook ran the upgrade first.

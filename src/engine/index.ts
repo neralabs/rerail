@@ -240,6 +240,7 @@ export {
   ruleCatalogIdentities,
   ruleApprovals,
   schemaMigrations,
+  upgradeNotices,
   rules,
   ruleSettings,
   sessions,

@@ -466,7 +466,18 @@ function applySchema(database: RerailDatabase, path: string, migrations: readonl
   beginUpgrade(database, path, change);
   const said = runSteps(database, path, migrations, checkedStamp(database, path, supported).version);
   // Said only now that the steps committed; a failed open said only that the upgrade began.
-  for (const line of said) process.stderr.write(line);
+  for (const message of said) process.stderr.write(`${upgradeLine(database, message)}\n`);
+}
+
+/** The file can move after the upgrade. Name the database this process opened. */
+function upgradeLine(database: RerailDatabase, message: string): string {
+  return `rerail: ${database.$client.name}: ${message}`;
+}
+
+/** A hook can run the upgrade before any process whose error output the person sees. */
+export function upgradeNoticeLines(database: RerailDatabase): string[] {
+  return database.select().from(schema.upgradeNotices).orderBy(schema.upgradeNotices.id).all()
+    .map(row => upgradeLine(database, row.message));
 }
 
 /**
@@ -480,6 +491,8 @@ function runSteps(database: RerailDatabase, path: string, migrations: readonly M
   const said: string[] = [];
   try {
     const floor = migrate(database, { fresh: version === 0, floor: version, say: line => said.push(line) }, RERAIL_SCHEMA_STATEMENTS, migrations);
+    // The DDL has created the table. Keep each omission in the same commit as the step that will not run again.
+    for (const message of said) database.insert(schema.upgradeNotices).values({ message }).run();
     if (floor !== version) database.run(sql.raw(`PRAGMA user_version = ${floor}`));
     database.run(sql.raw("COMMIT"));
   } catch (error) {

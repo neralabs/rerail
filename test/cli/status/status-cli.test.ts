@@ -1,13 +1,18 @@
 /** What `rerail status` says of the folder it runs in. */
 import { spawnSync, type SpawnSyncReturns } from "node:child_process";
-import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  chmodSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync,
+} from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import Database from "better-sqlite3";
-import { afterAll, describe, expect, it, type TestContext } from "vitest";
-import { LOCKS_DIR, PACKAGE_ROOT, RERAIL_DATABASE_FILE, repositoryIdentityLocation } from "../../../src/engine/index.js";
+import { afterAll, describe, expect, it, type TestContext, vi } from "vitest";
+import { stubUserHome } from "../../support/user-home.js";
+import { LOCKS_DIR, openRerailDatabase, PACKAGE_ROOT, RERAIL_DATABASE_FILE, repositoryIdentityLocation } from "../../../src/engine/index.js";
+import { collectSupportBundle } from "../../../src/cli/support-bundle.js";
+import { workspaceStartState } from "../../../src/runtime/index.js";
 import { holdHomeAsDaemon } from "../../support/processes/home-lock.js";
 import { registerHarnesses } from "../../../src/setup/index.js";
 import { symlinkOrSkip } from "../../support/platform/links.js";
@@ -32,6 +37,8 @@ function status(cwd: string, env: NodeJS.ProcessEnv): SpawnSyncReturns<string> {
     timeout: 50_000,
   });
 }
+
+const RECOVERY = "Pause coding agents, then run rerail daemon stop. Before trying recovery, keep the original database and any -wal and -shm files together. Work on a copy or restore a known-good backup.";
 
 describe("rerail status", () => {
   const home = mkdtempSync(join(tmpdir(), "rerail-status-home-"));
@@ -142,6 +149,85 @@ describe("rerail status", () => {
       for (const directory of [own, clone]) removeFolderSync(directory);
     }
   });
+
+  it.each(["daemon health", "checkout read"])("names the damaged file and exits nonzero after %s reports corruption", async source => {
+    const own = mkdtempSync(join(tmpdir(), "rerail-status-damaged-"));
+    users.push(own);
+    const local = source === "checkout read";
+    const path = join(own, local ? RERAIL_DATABASE_FILE : "daemon.sqlite");
+    if (local) {
+      writeFileSync(path, "");
+      vi.doMock("../../../src/runtime/repository-start.js", async importOriginal => ({
+        ...await importOriginal<Record<string, unknown>>(),
+        workspaceStartState() { throw new Database.SqliteError("database disk image is malformed", "SQLITE_CORRUPT"); },
+      }));
+    } else {
+      vi.doMock("../../../src/runtime/daemon-control.js", async importOriginal => ({
+        ...await importOriginal<Record<string, unknown>>(),
+        lookupDaemon: async () => ({
+          status: "running", state: { version: "test", pid: 123, url: "http://127.0.0.1:1/" },
+          health: { ui: "bundled", database: { path, exists: true, damageObserved: true }, healthy: true, native: { ok: true, kernelVersion: "test" }, model: { ok: true, message: "ok" } },
+        }),
+      }));
+    }
+    const { lines, code } = await statusHere(own);
+    expect(lines).toContain(`SQLite reported damage in ${path}. Hook events may not be recorded. ${RECOVERY}`);
+    expect(code).toBe(local ? 3 : 5);
+    if (local) expect(lines[0]).toBe(`Rerail in ${basename(folder)}: unknown, since its database is damaged.`);
+  });
+
+  it("names the scan request a hook upgrade left out in later status and the scrubbed support bundle", async () => {
+    const own = realpathSync(mkdtempSync(join(tmpdir(), "rerail-upgrade-")));
+    users.push(own);
+    const databasePath = join(own, RERAIL_DATABASE_FILE);
+    const { $client } = openRerailDatabase(databasePath);
+    try {
+      $client.exec(`PRAGMA ignore_check_constraints = ON;
+        INSERT INTO audit_requests (id, session_id, workspace_root, scope, mode, paths_json, status, created_at, audit_ids_json)
+        VALUES ('request-1', 's0', '/w', 'repository', 'log', '[]', 'completed', 1, '["a1","a2');
+        DELETE FROM schema_migrations WHERE id = 'audits-origin'`);
+    } finally {
+      $client.close();
+    }
+    const notice = "marking the scans recorded before this Rerail's upgrade leaves out scan request request-1 of session s0: "
+      + "the audit_ids_json of its audit_requests row is not a JSON array, which only a damaged file or a hand edit leaves, so "
+      + "the audits it ran stay in the session's history, even once the row is mended.";
+    const line = `rerail: ${databasePath}: ${notice}`;
+    // Session start reads and closes the database before either command runs.
+    const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+    try {
+      workspaceStartState(folder, databasePath);
+      expect(stderr.mock.calls.map(([chunk]) => String(chunk))).toContain(`${line}\n`);
+    } finally {
+      stderr.mockRestore();
+    }
+    const { lines } = await statusHere(own);
+    const { bundle } = await collectSupportBundle({ repo: folder, home: own, databasePath, sessionId: undefined, packageVersion: "test", packageRoot: PACKAGE_ROOT });
+    expect(lines.filter(text => text.includes("request-1"))).toEqual([line]);
+    expect(bundle.problems.filter(text => text.includes("request-1"))).toEqual([`rerail: ${join("<rerail-home>", RERAIL_DATABASE_FILE)}: ${notice}`]);
+  });
+
+  async function statusHere(own: string) {
+    vi.stubEnv("RERAIL_HOME", own);
+    stubUserHome(own);
+    vi.spyOn(process, "cwd").mockReturnValue(folder);
+    const stdout = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+    const { argv, exitCode } = process;
+    try {
+      process.argv = [process.execPath, "rerail", "--rerail-managed-child", "status"];
+      vi.resetModules();
+      await import("../../../src/cli/cli.js");
+      const lines = stdout.mock.calls.map(([chunk]) => String(chunk)).join("").split("\n");
+      return { lines, code: process.exitCode };
+    } finally {
+      process.argv = argv;
+      process.exitCode = exitCode;
+      vi.doUnmock("../../../src/runtime/daemon-control.js");
+      vi.doUnmock("../../../src/runtime/repository-start.js");
+      vi.restoreAllMocks();
+      vi.unstubAllEnvs();
+    }
+  }
 
   it("in a set-up clone whose id file is emptied, says Rerail is on there as recorded, and nothing of set-up", { timeout: 60_000 }, () => {
     const own = mkdtempSync(join(tmpdir(), "rerail-status-id-home-"));

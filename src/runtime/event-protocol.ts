@@ -7,9 +7,10 @@ import { RULE_MODES } from "../engine/catalog/rule-mode.js";
 
 export const RERAIL_EVENT_PROTOCOL_PREFACE = "RERAIL-EVENTS/1";
 export const INACTIVE_SESSION = "inactive-session";
+export const DATABASE_CORRUPT = "database-corrupt";
 
 /** The codes an error frame of the event stream may carry. */
-const RERAIL_EVENT_ERROR_CODES = ["invalid-event", INACTIVE_SESSION, "unsupported-version", "internal-error", "overloaded"] as const;
+const RERAIL_EVENT_ERROR_CODES = ["invalid-event", INACTIVE_SESSION, DATABASE_CORRUPT, "unsupported-version", "internal-error", "overloaded"] as const;
 export type RerailEventErrorCode = (typeof RERAIL_EVENT_ERROR_CODES)[number];
 const EventErrorCodeSchema = z.enum(RERAIL_EVENT_ERROR_CODES);
 

@@ -10,7 +10,8 @@
  * writes commit in the order they were made: an audit never lands before the session row it names.
  *
  * What a waiting write cannot have: a caller that needs its result or its failure. A write made at once throws as
- * before; one made later reports its failure on stderr, as `CodeRuleEnforcer` reports a record it could not make.
+ * before; one made later reports its failure on stderr, as `CodeRuleEnforcer` reports a record it could not make, and
+ * to whoever listens for its file (`onRecordWriteFailed`).
  * A read of what this process recorded makes the waiting writes first (`flushRecordWrites`), as does a write on another
  * connection that must not commit ahead of them (`requireRecordWritesMade`). A thread waits for a waiting write no
  * longer than `BUSY_TIMEOUT_MS` from when the write was asked, as the write itself waited before, so the reads, the
@@ -99,6 +100,25 @@ export function onRecordsWritten(path: string, listener: () => void): () => void
 function tellWritten(path: string): void {
   const listeners = written.get(path);
   if (listeners !== undefined) for (const listener of [...listeners]) listener();
+}
+
+/** Who hears a record write fail after its caller moved on, by database file (`onRecordWriteFailed`). */
+const failed = new Map<string, Set<(error: unknown) => boolean>>();
+
+/**
+ * Calls `listener` with the error of each record write to the database at `path` that fails after waiting for the lock,
+ * where no caller is left to throw to. A listener returns true if it reported the failure in place of the generic line.
+ * Returns the call that stops listening.
+ */
+export function onRecordWriteFailed(path: string, listener: (error: unknown) => boolean): () => void {
+  const key = resolve(path);
+  const listeners = failed.get(key) ?? new Set<(error: unknown) => boolean>();
+  failed.set(key, listeners);
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+    if (listeners.size === 0 && failed.get(key) === listeners) failed.delete(key);
+  };
 }
 
 /** The record writer for the database at `path`, shared by every store of this process that writes there. */
@@ -299,12 +319,17 @@ class FileRecordWriter {
     for (const settle of this.#settled.splice(0)) settle();
   }
 
-  /** As `#makeNow`, a failure other than the lock reported rather than thrown: its caller has moved on. */
+  /**
+   * As `#makeNow`, a failure other than the lock reported rather than thrown: its caller has moved on, so the failure goes
+   * to stderr and to whoever listens for this file (`onRecordWriteFailed`).
+   */
   #makeReported(write: RecordWrite): boolean {
     try {
       return this.#makeNow(write);
     } catch (error) {
-      process.stderr.write(`rerail: record write failed: ${messageOf(error)}\n`);
+      let reported = false;
+      for (const listener of failed.get(this.#path) ?? []) if (listener(error)) reported = true;
+      if (!reported) process.stderr.write(`rerail: record write failed: ${messageOf(error)}\n`);
       return true;
     }
   }

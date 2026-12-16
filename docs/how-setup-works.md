@@ -841,10 +841,11 @@ run `rerail daemon start`.
 
 A scan request or an audit whose stored JSON is not a JSON array, which only a damaged file or a hand edit leaves,
 fails no step. A step that reads that JSON (a scan request's audit ids, an audit's violations and rule revisions)
-leaves the row out of what it derives, and the process that ran the step names the row once on its error output, which
-is `daemon.log` for the daemon and the terminal for a `rerail` command; a hook's error output reaches no one. The
-audits such a scan request names stay in its session's history, even once the row is mended, since each step runs
-once.
+leaves the row out of what it derives. The process that ran the step names the row once on its error output. The step
+also saves the notice in the database. Even if a hook ran it first, `rerail status` shows the notice and the support
+bundle includes it under `problems`, scrubbed. A notice records what the upgrade skipped, not whether the row still
+needs repair. The audits such a scan request names stay in its session's history even once the row is mended, since
+each step runs once.
 
 Storing each new audit's rule provenance once sets no floor, so coding agents on different Rerail versions keep
 sharing the file. An older Rerail reads an empty rule provenance for each audit a newer one wrote or moved, in its
