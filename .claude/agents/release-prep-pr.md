@@ -45,11 +45,11 @@ settle, item `stale <n>: not reached`.
      read that behaviour in the stable tree and cite its file and line in `evidence`. The PR's own before and after,
      and the lines its diff removes, show `main` when it merged, not `v<stable>`. With no such line, cut the
      comparison and keep what the upgrader gets, or report `needs-you`.
-   - A fix for something no release had: find the commit that brought the bug: Grep `context/diffs/` for the lines the
-     fix changed or removed, as added lines. When a commit since stable added them, `commits.md` names the first release
-     that has it: "In no release yet" means no release had it, so remove the bullet; a release candidate above `stable`
-     means keep it, unless that is also the first release that has the fix (the PR's own line in `commits.md`): then
-     both shipped together, no release had the bug, and the bullet goes. When none did, look for them in the stable tree. Never remove an entry, or say no release had it,
+   - A fix for something `stable` did not have: find the commit that brought the bug: Grep `context/diffs/` for the lines the
+     fix changed or removed, as added lines. When a commit since stable added them, `stable` never had the bug, so
+     remove the bullet, whatever release `commits.md` names for that commit: a release candidate above `stable` is on
+     `next`, and is not stable. When an entry since stable describes the broken behaviour, correct that entry. When
+     none did, look for them in the stable tree. Never remove an entry, or say no release had it,
      because a name (a helper, a flag) is absent from the stable tree: that needs the stable tree's code for the
      behaviour, read, showing it already behaved as the entry says. When unsure, `needs-you`, never a removal.
    - Under the right `### <Type>` heading: the change type that matters most to the person upgrading
