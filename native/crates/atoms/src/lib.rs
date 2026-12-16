@@ -617,6 +617,7 @@ impl Drop for Reservation {
 
 /// RAII guard for [`Atoms::ready_for_run`] / [`Atoms::run_over`]: guarantees `run_over()` runs even when
 /// a run returns early with an error or unwinds, so `<db>-atoms.lock` is never leaked.
+#[must_use = "dropping RunLease ends the run"]
 pub struct RunLease(Arc<Atoms>);
 
 impl Drop for RunLease {
@@ -1693,15 +1694,9 @@ impl Atoms {
                 self.notify_lease_acquired();
             }
         } else if self.runs.fetch_add(1, Ordering::AcqRel) == 0 && !self.leased.load(Ordering::Acquire) && !rerail_store_base::content_store::hazards::inside_waves() {
-            let _lease = self.lease.lock();
-            if let Some(rows) = self.read_rows()? {
-                let end = stored::end_of(&rows) as usize;
-                let (base, pending) = { let s = self.state.read(); (s.atoms.base(), s.atoms.pending().0) };
-                if end > base && end != self.wrote.load(Ordering::Acquire) && pending > 0 && !self.forked() {
-                    self.fork_reading()?;
-                } else if pending == 0 && !self.forked() {
-                    self.advance_reading(rows)?;
-                }
+            if let Err(error) = self.sync_lease_free() {
+                let _ = self.runs.try_update(Ordering::AcqRel, Ordering::Acquire, |n| n.checked_sub(1));
+                return Err(error);
             }
         }
         // Inside another run's waves (decision 0160's trial) nothing is read: what is mapped stays as it was.
@@ -1712,6 +1707,20 @@ impl Atoms {
             self.complete.store(true, Ordering::Release);
         }
         Ok(true)
+    }
+
+    fn sync_lease_free(&self) -> StoreResult<()> {
+        let _lease = self.lease.lock();
+        if let Some(rows) = self.read_rows()? {
+            let end = stored::end_of(&rows) as usize;
+            let (base, pending) = { let s = self.state.read(); (s.atoms.base(), s.atoms.pending().0) };
+            if end > base && end != self.wrote.load(Ordering::Acquire) && pending > 0 && !self.forked() {
+                self.fork_reading()?;
+            } else if pending == 0 && !self.forked() {
+                self.advance_reading(rows)?;
+            }
+        }
+        Ok(())
     }
 
     /// Calls [`Self::ready_for_run`] and returns a guard that calls [`Self::run_over`] when dropped so an early

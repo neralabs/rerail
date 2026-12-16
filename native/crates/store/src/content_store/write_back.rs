@@ -1134,7 +1134,9 @@ impl ContentStore {
                 // arena (which DatabaseSymbols may keep alive) never pins `<db>-atoms.lock` with no writer running.
                 if store.atoms.flush_wanted() {
                     let _scope = super::hazards::warm_scope();
-                    let _ = super::atoms::mapped(|| store.immediate_transaction(|t| store.atoms.begin_write(t)));
+                    if let Err(error) = super::atoms::mapped(|| store.immediate_transaction(|t| store.atoms.begin_write(t))) {
+                        eprintln!("rerail: atoms: writing the pending atoms at the writer's close failed: {error}");
+                    }
                 }
                 store.atoms.yield_if_wanted();
                 // The queue is closed (the last handle's drop): the checkpointer ends with the writer.
