@@ -1,7 +1,7 @@
 import { mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { AuditRecorder, AuditResult } from "../../../src/engine/audit/audit.js";
 import type { CodeRuleEdit, RuleSteerDelivery, SteerMetadata } from "../../../src/engine/code-rule/code-rule.js";
 import type { RerailRuleEntry } from "../../../src/engine/code-rule/code-rule-dsl-catalog.js";
@@ -11,6 +11,7 @@ import { RrLocalPool, type RrLocalOutcome, type RrLocalRequest } from "../../../
 import { PoolMemory } from "../../../src/engine/rr/rr-run-slots.js";
 import { ruleFileSha256 } from "../../../src/engine/rr/rr-rule-reads.js";
 import { removeFolder } from "../../support/platform/remove-folder.js";
+import { droppedSteers } from "../../support/steers.js";
 
 const tempDirs: string[] = [];
 
@@ -109,6 +110,267 @@ describe("RerailLocalChecks", () => {
     // Before its first check nothing says a check is quick; after one of 18 ms, a 1 s wait may wait for the next.
     expect(checks.quickWithin(10_000)).toBe(true);
     expect(checks.quickWithin(100)).toBe(false);
+  });
+
+  // The warm-up holds the only worker. Each file has the same finding of each rule run on its first line.
+  function busyChecks(ids = ["no-assert"], overBudget?: string) {
+    vi.useFakeTimers();
+    const root = tempDir("rr-local-wait-");
+    const rules = ids.map(id => makeRule(root, id, ["**/*.py"], "python"));
+    const held = Promise.withResolvers<void>();
+    const runs: (readonly string[])[] = [];
+    const worker: ResidentRrSession = {
+      lost: undefined, forget: () => undefined, close: async () => undefined,
+      async run(_root, run) {
+        if (run.inputFiles?.length) runs.push(run.inputFiles);
+        await held.promise;
+        if (overBudget !== undefined && run.inputFiles?.includes(overBudget)) return killed;
+        const ran = rules.filter(rule => run.policies.includes(rule.documents[0]!.path));
+        const findings = (run.inputFiles ?? []).flatMap(path => ran.map(({ id }) => ({
+          policy: id, clause: "Assert", code: "assert", message: "avoid assert", path, line: 1,
+          span: { startByte: 0, endByte: 8, startLine: 0, startColumn: 0, endLine: 0, endColumn: 8 },
+          tag: null, parameters: {}, fix: null,
+        })));
+        return { status: "completed", files: findings.length, wallMs: 1, peakRssBytes: 1024, failures: [], findings };
+      },
+    };
+    const start = vi.fn(() => worker);
+    const pool = new RrLocalPool(start, new PoolMemory(), () => 1, () => 1_000);
+    const results: AuditResult[] = [];
+    const steers: (SteerMetadata | undefined)[] = [];
+    const drops = droppedSteers();
+    // The catalog's reading of the rules: a new one each time it reads a changed rule.
+    const catalog = { version: "v1" };
+    const delivery: RuleSteerDelivery = {
+      requestSteer: async (_s, _d, _text, meta) => { steers.push(meta); },
+      wasUndelivered: drops.wasUndelivered,
+      sourceRevision: drops.sourceRevision,
+    };
+    const checks = new RerailLocalChecks({
+      sessionId: "s", workspaceRoot: root, rules: () => rules, catalogRevision: () => catalog.version, pool, nestedCheckouts: () => [],
+      audits: { start: () => "audit", finish: (_id, result) => { results.push(result); }, progress: () => undefined, interrupt: () => undefined },
+      steerTarget: { sessionId: "s", delivery, workspaceRoot: root, presentPath: path => path, steerShell: undefined },
+    });
+    const edit = (path: string, previousText = "", generatedText = "assert x\n"): CodeRuleEdit => {
+      writeFileSync(join(root, path), generatedText);
+      return { path, language: "python", generatedText, previousText };
+    };
+    onTestFinished(async () => {
+      vi.useRealTimers();
+      checks.close();
+      held.resolve();
+      await pool.closeAll();
+    });
+    return { checks, edit, busy: checks.warm(), release: held.resolve, failWarm: held.reject, results, steers, runs, pool, start, worker, drops, rules, catalog };
+  }
+
+  it("steers an edit that outwaited the worker, before later work and without another write to that file", async () => {
+    const { checks, edit, busy, release, results, steers } = busyChecks();
+    let settled = false;
+    const first = checks.check([edit("a.py")], 1, "ai-output", "steer").then(() => { settled = true; });
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(results).toMatchObject([{ status: "completed", failures: [{ code: "budget-exceeded" }] }]);
+    expect(settled).toBe(true);
+    const later = checks.check([edit("b.py")], 2, "ai-output", "steer");
+    release();
+    await Promise.all([busy, first, later]);
+    await checks.turnEnded();
+    await checks.turnEnded();
+    expect(steers.map(s => [s?.revision, s?.scope, s?.ruleIds])).toEqual([[1, ["a.py"], ["no-assert"]], [2, ["b.py"], ["no-assert"]]]);
+    expect(results.map(r => r.status)).toEqual(["completed", "completed", "completed"]);
+  });
+
+  const killed = { status: "killed", reason: "deadline", wallMs: 1_000, peakRssBytes: 1, budgets: { deadlineMs: 1_000, threads: 1, memoryBytes: 1024, store: false } } as const;
+
+  it("runs each check alone after a batch hits its budget and stops only the check that hits it alone", async () => {
+    const { checks, edit, busy, release, runs, steers } = busyChecks(undefined, "big.py");
+    const paths = ["big.py", "b.py", "c.py"];
+    const queued = paths.map((path, i) => checks.check([edit(path)], i + 1, "ai-output", "steer"));
+    release();
+    await Promise.all([busy, ...queued]);
+    await vi.advanceTimersByTimeAsync(0);
+    await checks.turnEnded();
+    expect(runs).toEqual([paths, ["big.py"], ["b.py"], ["c.py"]]);
+    expect(steers.map(s => [s?.revision, s?.scope])).toEqual([[2, ["b.py"]], [3, ["c.py"]]]);
+  });
+
+  it.each([
+    { outcome: { status: "failed", message: "worker stopped" }, statuses: ["failed", "completed"], retries: 1, steered: [[1, ["a.py"]]] },
+    {
+      outcome: killed,
+      statuses: ["completed"], retries: 0, steered: [],
+    },
+  ] as const)("after a $outcome.status worker, checks again without another write only what did not pass a budget", async ({ outcome, statuses, retries, steered }) => {
+    const { checks, edit, busy, release, worker, results, steers, runs } = busyChecks();
+    release();
+    await busy;
+    vi.spyOn(worker, "run").mockResolvedValueOnce(outcome);
+    await checks.check([edit("a.py")], 1, "ai-output", "steer");
+    await vi.advanceTimersByTimeAsync(0);
+    await checks.turnEnded();
+    expect(results.map(r => r.status)).toEqual(statuses);
+    expect(runs).toHaveLength(retries);
+    expect(steers.map(s => [s?.revision, s?.scope])).toEqual(steered);
+  });
+
+  it("reports a line again at the file's next write when the runtime dropped its steer before it reached the agent", async () => {
+    const { checks, edit, busy, release, results, steers, drops } = busyChecks();
+    release();
+    await busy;
+    await checks.check([edit("a.py")], 1, "ai-output", "steer");
+    drops.drop(steers[0]);
+    await checks.check([edit("a.py", "assert x\n", "assert x\ny = 1\n")], 2, "ai-output", "steer");
+    expect(results.map(result => result.violations?.length)).toEqual([1, 1]);
+  });
+
+  // Each event reads the checkout's rules (`rulesChanged`); the turn's end reaches every checkout's checks.
+  it.each([
+    { event: "an event", next: (checks: RerailLocalChecks) => checks.rulesChanged() },
+    { event: "the turn's end", next: (checks: RerailLocalChecks) => checks.turnEnded() },
+  ])("steers a file again at $event, with no write of it, after another writer's change dropped its steer", async ({ next }) => {
+    const { checks, edit, busy, release, runs, steers, drops } = busyChecks();
+    release();
+    await busy;
+    await checks.check([edit("a.py")], 1, "touched-files", "steer");
+    // Another writer appends a line: the runtime takes a.py to revision 2 and drops the steer the agent had not read.
+    edit("a.py", "assert x\n", "assert x\ny = 1\n");
+    drops.drop(steers[0], 2);
+    await next(checks);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(runs).toEqual([["a.py"], ["a.py"]]);
+    expect(steers.map(s => [s?.revision, s?.scope])).toEqual([[1, ["a.py"]], [2, ["a.py"]]]);
+    // Steered once: later events find nothing more to check.
+    checks.rulesChanged();
+    await checks.turnEnded();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(runs).toHaveLength(2);
+  });
+
+  it.each(["session", "repository"] as const)("checks a %s edit again at the catalog's next reading of its rules, each having changed since the last one", async owner => {
+    const { checks, edit, busy, release, results, runs, rules, catalog } = busyChecks();
+    release();
+    await busy;
+    const policy = rules[0]!.files[0]!.path;
+    writeFileSync(policy, `.policy "no-assert" revision 2\n`);
+    await checks.check([edit("a.py")], 1, "ai-output", "steer", owner);
+    expect(results).toMatchObject([{ status: "failed", violations: [], failures: [{ ruleId: "no-assert", code: "adapter-error" }] }]);
+    // A reading that leaves the rule changed holds it again; neither the same reading nor the turn's end runs it again.
+    catalog.version = "v2";
+    checks.rulesChanged();
+    await vi.advanceTimersByTimeAsync(0);
+    checks.rulesChanged();
+    await checks.turnEnded();
+    await vi.advanceTimersByTimeAsync(0);
+    expect([runs, results.length]).toEqual([[], 2]);
+    rules[0] = { ...rules[0]!, files: [{ path: policy, sha256: ruleFileSha256(policy)! }] };
+    catalog.version = "v3";
+    checks.rulesChanged();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(runs).toEqual([["a.py"]]);
+    expect(results.map(result => [result.status, result.violations?.length])).toEqual([["failed", 0], ["failed", 0], ["completed", 1]]);
+  });
+
+  type Read = { rules: RerailRuleEntry[]; policy: string; catalog: { version: string } };
+  it.each([
+    {
+      reading: "reads it again, and runs every rule", read: ({ rules, policy, catalog }: Read) => {
+        rules[1] = { ...rules[1]!, files: [{ path: policy, sha256: ruleFileSha256(policy)! }] };
+        catalog.version = "v2";
+      },
+      ran: [["no-assert", "no-assert-2"], []],
+    },
+    {
+      // A rule file edited by hand where Rerail keeps its rules is read again only at the daemon's start.
+      reading: "leaves it changed, and runs the other", read: ({ catalog }: Read) => {
+        catalog.version = "v2";
+      },
+      ran: [["no-assert"], ["no-assert-2"]],
+    },
+    {
+      // Its catalog's version, a digest of the rules' content, is as before.
+      reading: "finds it changed back, and runs every rule", read: ({ policy }: Read) => {
+        writeFileSync(policy, `.policy "no-assert-2" revision 1\n`);
+      },
+      ran: [["no-assert", "no-assert-2"], []],
+    },
+  ])("holds an edit one of whose rules changed before its check for the catalog's next reading, which $reading", async ({ read, ran }) => {
+    const { checks, edit, busy, release, results, runs, rules, catalog } = busyChecks(["no-assert", "no-assert-2"]);
+    release();
+    await busy;
+    const policy = rules[1]!.files[0]!.path;
+    writeFileSync(policy, `.policy "no-assert-2" revision 2\n`);
+    await checks.check([edit("a.py")], 1, "ai-output", "steer");
+    expect(runs).toEqual([]);
+    read({ rules, policy, catalog });
+    checks.rulesChanged();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(runs).toEqual([["a.py"]]);
+    expect(results.map(result => [result.violations?.map(violation => violation.ruleId), result.failures?.map(failure => failure.ruleId)]))
+      .toEqual([[[], ["no-assert-2"]], ran]);
+  });
+
+  it("cancels an expired edit on close without ending its audit twice", async () => {
+    const { checks, edit, busy, release, results, pool, runs } = busyChecks();
+    const checked = checks.check([edit("a.py")], 1, "ai-output", "steer");
+    await vi.advanceTimersByTimeAsync(1_000);
+    checks.close();
+    expect(pool.queued).toBe(0);
+    release();
+    await Promise.all([busy, checked]);
+    expect(runs).toEqual([]);
+    expect(results.map(r => r.status)).toEqual(["completed"]);
+  });
+
+  it("records a worker start failure at the expired edit's turn without spinning", async () => {
+    const { checks, edit, busy, failWarm, start, results, worker } = busyChecks();
+    const checked = checks.check([edit("a.py")], 1, "ai-output", "steer");
+    await vi.advanceTimersByTimeAsync(1_000);
+    start.mockImplementationOnce(() => { throw new Error("cannot start"); });
+    vi.spyOn(worker, "run").mockResolvedValue({
+      status: "completed", files: 1, wallMs: 1, peakRssBytes: 1024, failures: [], findings: [],
+    });
+    failWarm(new Error("worker lost"));
+    await Promise.all([busy, checked]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(results).toMatchObject([
+      { status: "completed", failures: [{ code: "budget-exceeded" }] },
+      { status: "failed", failures: [{ code: "adapter-error" }] },
+    ]);
+    checks.turnEnded();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(results.map(result => result.status)).toEqual(["completed", "failed", "completed"]);
+  });
+
+  it("checks the newest write in the expired edit's turn without losing earlier lines or another owner's check", async () => {
+    const { checks, edit, busy, release, runs, steers, results } = busyChecks();
+    const first = checks.check([edit("a.py")], 1, "ai-output", "steer");
+    await vi.advanceTimersByTimeAsync(1_000);
+    const other = checks.check([edit("a.py")], 2, "ai-output", "log", "repository");
+    const batch = checks.check([edit("b.py"), edit("c.py")], 3, "ai-output", "steer");
+    const append = (path: string) => edit(path, "assert x\n", "assert x\ny = 1\n");
+    const newest = checks.check([append("a.py"), append("b.py")], 4, "ai-output", "steer");
+    release();
+    await Promise.all([busy, first, other, batch, newest]);
+    // How the pool batches the waiting checks is its own; each file is run, a.py's earlier lines with its newest write.
+    expect([...new Set(runs.flat())].sort()).toEqual(["a.py", "b.py", "c.py"]);
+    // The repository's check of a.py reports nothing: a newer write changed a.py on disk.
+    expect(results.map(result => JSON.stringify(result.violations?.map(v => v.path))).sort()).toEqual(['["a.py","b.py"]', '["c.py"]', "[]", "[]"]);
+    expect(steers.map(s => [s?.revision, s?.scope])).toEqual([[4, ["a.py", "b.py"]], [3, ["c.py"]]]);
+  });
+
+  it("retries only current files and leaves a disk mismatch for turn end", async () => {
+    const { checks, edit, busy, release, runs, steers } = busyChecks();
+    const batch = checks.check([edit("a.py"), edit("b.py"), edit("c.py")], 1, "ai-output", "steer");
+    await vi.advanceTimersByTimeAsync(1_000);
+    const newer = checks.check([edit("b.py")], 2, "ai-output", "steer");
+    edit("c.py", "assert x\n", "x = 1\n");
+    release();
+    await Promise.all([busy, batch, newer]);
+    expect(runs.flat().sort()).toEqual(["a.py", "b.py"]);
+    edit("c.py");
+    checks.turnEnded();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(steers.map(s => [s?.revision, s?.scope])).toEqual([[1, ["a.py"]], [2, ["b.py"]], [1, ["c.py"]]]);
   });
 
   it("is not quick before its first completed check", () => {
