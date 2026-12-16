@@ -490,8 +490,15 @@ const DIFF_LIMIT = 400_000;
 /** The pull request numbers shipping-prs.md names. */
 const shippingNumbers = (lines) => lines.map((line) => Number(/^- #(\d+) /u.exec(line)[1]));
 
-/** The first core release tag that has `sha`, or "" with none. */
-const firstTag = (sha) => run("git", ["tag", "--contains", sha, "--list", "v*", "--sort=creatordate"]).split("\n")[0] ?? "";
+/**
+ * The first core release among `tags` (oldest first), or "" with none. Only a plain `vX.Y.Z` counts: the Release pull
+ * request makes those, and each has its section in `CHANGELOG.md`. A `-beta.N` or `-next.N` preview is tagged by hand
+ * (docs/release.md, "Tags and channels") and has no section, so a commit only a preview has is in no release yet.
+ */
+export const firstReleaseTag = (tags) => tags.find((tag) => /^v\d+\.\d+\.\d+$/u.test(tag)) ?? "";
+
+/** The first core release tag that has `sha` (firstReleaseTag), or "" with none. */
+const firstTag = (sha) => firstReleaseTag(run("git", ["tag", "--contains", sha, "--list", "v*", "--sort=creatordate"]).split("\n"));
 
 /** How long one `npm view` may take, in milliseconds; past it, the plan step stops (npmViewResult). */
 const NPM_VIEW_TIMEOUT = 120_000;

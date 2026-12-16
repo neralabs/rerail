@@ -4,9 +4,57 @@ Every notable change to Rerail's core package, `@neralabs/rerail`, latest first.
 
 Versions are numbered as in [Semantic Versioning](https://semver.org/spec/v2.0.0.html), which promises nothing about compatibility below 1.0.0. A release is a patch unless it names a later version, and a patch can change or remove what you use, so read the notes before you update.
 
-## 0.3.0 (unreleased)
+## 0.3.1 (2026-12-16)
+
+0.3.1 is a breaking update to `.rerail`, the language Rerail's rules are written in. A rule file can now name the engine version it targets, so a Rerail too old for it refuses it instead of misreading it. The dashboard now lists rule packs by language and searches every rule in the repo. Every rule pack is rewritten for 0.3.0, and packs written for earlier versions are reported as incompatible: run `rerail packs update` after you update. If you wrote your own `.rerail` rules, port them with the table of changes in docs/writing-rules.md.
+
+### Added
+
+- The dashboard finds a rule across rule packs. Search rules, beside Overview in the menu, lists every rule in the repo under where it lives: the custom rules, the repo's custom packs and every rule pack added. A word or a filter narrows the list, and each rule has its own switch.
+- A rule pack can say which languages it is for in a new `languages` field of `pack.json`, and every pack Rerail publishes now does. Add rule packs files each pack under the first language it states, or under More when a pack is for many, and `GET /api/rule-packs` and `GET /api/rule-packs/published` return them.
+- Add rule packs shows which risks a pack's rules guard against, also for a pack you have not added yet. `GET /api/rule-packs/published` counts them for each pack (`risks`).
+- The dashboard lists every folder of rules your repository lists in `.rerail/packs.json` under Custom, whether or not it has its own `pack.json`. `GET /api/rule-packs` with a checkout marks each such pack with the path its entry gives (`repositoryPath`).
+- The dashboard's language pages and filters take the languages a rule reads from Rerail, which works them out the way it routes files: a rule over `**/*.blade.php` reads Blade, not PHP. `GET /api/repository/rules` returns them for each rule (`languages`), as ids in the language registry.
+- Every rule in Rerail's packs now carries tags from a fixed list of topics, such as `error-handling`, `logging` and `secrets`, and the dashboard's search and Tag filter find rules by them, named in words ("Error handling"). Your own rules can carry them too, in `.tags` or `tags`; Rerail refuses a tag outside the list.
+
+### Changed
+
+- The dashboard calls the mode Log everywhere; its choice and History's chip said Log only. It also says a violation was seen, not found: a violation is seen in either mode, and the mode decides whether your coding agent is told.
+- The dashboard's menu lists Custom rules and the repo's custom packs under Custom, and one row per language under Rule packs. A language's page lists every rule that runs on its code, under the rule pack it lives in. Add rule packs groups packs by language and leaves custom packs out. A custom pack's page has no Remove pack.
+- The dashboard's rule lists filter by risk and by state with several ticks at once, in place of the single Filter. One line says what is applied and how many rules it shows. A language's pack page counts the rules for its language that live in other packs.
+- A rule's row in the dashboard leads with its risk as a label, then its id on one line. Its details show the same risk first under Source. Its last violation's date is in the hover on its name and on its count. The day-one welcome counts custom packs apart from rule packs and names no pack.
+
+### Removed
+
+- The dashboard's rule rows no longer carry the On this computer tag; a rule's details still say where it lives. The rule lists' Filter no longer offers On or Has violations: tick Steer and Log under State, or sort by Most violations.
+
+## 0.3.0 (2026-12-15)
 
 0.3.0 is a breaking update to `.rerail`, the language Rerail's rules are written in. A rule file can now name the engine version it targets, so a Rerail too old for it refuses it instead of misreading it. Every rule pack is rewritten for 0.3.0, and packs written for earlier versions are reported as incompatible: run `rerail packs update` after you update. If you wrote your own `.rerail` rules, port them with the table of changes in docs/writing-rules.md.
+
+### Added
+
+- On a computer whose GPU Rerail has compiled kernels for, set-up and `rerail update` now install that GPU's kernels package into `~/.rerail/kernels`, or say why they could not and go on. `RERAIL_GPU_KERNELS_PACKAGE=0` turns the step off.
+- Repositories can declare a required Rerail core semver range in an optional `.rerail/rerail.json` file (`{ "core": ">=0.4.0" }`). When the installed Rerail falls outside that range (or the manifest is invalid), sessions skip `.rerail/`, `rerail scan` fails, and `rerail packs list` and the dashboard report why (including `rerail update` when older), across linked worktrees too.
+- `rerail start --agents none` and `rerail setup --agents none` set a repository up and start it without connecting any coding agent, leaving each agent's config as it is, for scripts and throwaway Rerail homes. The summary says how to connect one later.
+
+### Changed
+
+- Hooks skip reading the daemon's record for an untaken-event check when there is no event file to check.
+- When checking an edit, Rerail can now reuse file patterns across rules. It keeps the last 512 lists it compiled.
+- The content store's file is now `content-v11.sqlite`. Sources, syntax trees, check results, call summaries, names, strings and facts are kept uncompressed in files beside it and read in place. Running several policies over one repository keeps each one's work. Older `content-v*.sqlite` files (with their `-wal` and `-shm`) are no longer read and can be deleted.
+- Rerail 0.3.0 changes `.rerail`: a rule file declares `.engine "0.3.0"`, cross-file relations are declared `cross_file` or `staged`, document and place columns are typed, and the legacy guest and line relations are removed (replacements in docs/writing-rules.md). Pre-0.3.0 `.rerail` packs are reported as incompatible; run `rerail packs update`.
+- `/rerail-create` no longer argues against a rule for a convention your code does not follow yet. When most of the repository does the opposite, it asks once whether you are adopting the convention, then offers Log or a scope that leaves existing code alone, and names what following the rule needs, such as a missing dependency.
+- When you resume a session, its first event no longer waits for Rerail to find the Git folder. When Rerail scans a linked worktree that contains another worktree, it looks up the shared Git folder once instead of twice.
+
+### Fixed
+
+- When refreshing Claude Code status lines, Rerail now skips finished sessions whose status lines are already gone.
+- When a language feature stops compilation, `rerail rules show` explains why a repository or library rule cannot run, and `rerail rules add` gives the same reason after updating a library rule or saving a pack copy, both keeping stdout unchanged. `rerail rules test` reports unfinished validation, exits 1, and gives `valid: null` and the reason in JSON.
+- Repository `.rerail/rules/` now spread from a person-started primary worktree in bare clones (`git clone --bare`), preferring the worktree on the bare repository's `HEAD` branch without allowing coding agents to self-promote. Worktrees that delete or rename a committed rule on their branch are no longer steered by main's copy, while uncommitted and newly committed main rules still spread.
+- In History by rule, Log, Steered, and Declined filter the selected rule's rows, count, and Load more, with History keeping the matching count if it cannot show the rows. Dashboard counts say seen for violations detected in any mode.
+- Rule checks now let go of old results after edits, even when another program keeps the files open.
+- The daemon keeps fewer files open when you work in several checkouts, even after you end the sessions.
 
 ## 0.2.7 (2026-12-11)
 

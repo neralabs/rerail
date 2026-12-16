@@ -13,7 +13,8 @@ import { sheetState } from "../../ui/render/rule-sheet-actions.js";
 import { renderRuleTable } from "../../ui/render/rules.js";
 import { budgetStopWords, isBudgetStopped, isRunning, notRunningReason } from "../../ui/derive.js";
 import { limitLabel, shortStamp } from "../../ui/format.js";
-import { data, matches, runningCount, setScope, ui } from "../../ui/state.js";
+import { data, runningCount, setScope, ui } from "../../ui/state.js";
+import { clearCriteria, matches, tick } from "../../ui/models/rule-search.js";
 import { renderBudgetStops } from "../../ui/views/overview.js";
 import { removeFolder } from "../support/platform/remove-folder.js";
 import { installDom } from "./support/dom-stub.js";
@@ -55,11 +56,11 @@ describe("a rule whose stored options no longer apply, on the page", () => {
     const app = createRerailApi(stores, operations, { version: "0.0.0-test" });
     body = await (await app.request(`/api/repository/rules?${new URLSearchParams({ repository: repositoryKey })}`)).json() as RulesBody;
     data.rules = toStoredRules(body.rules);
-    ui.filter = "all";
+    clearCriteria();
   });
 
   afterEach(async () => {
-    ui.filter = "all";
+    clearCriteria();
     data.rules = new Map();
     stores.close();
     await removeFolder(root);
@@ -76,9 +77,12 @@ describe("a rule whose stored options no longer apply, on the page", () => {
     const running = body.rules.filter(candidate => candidate.on && candidate.configError === null).length;
     expect(running).toBeGreaterThan(0);
     expect(runningCount()).toBe(running);
-    ui.filter = "on";
+    // The State filter counts it as Off, not as Steer or Log.
+    tick("state:steer");
+    tick("state:log");
     expect(matches(stored)).toBe(false);
-    ui.filter = "off";
+    clearCriteria();
+    tick("state:off");
     expect(matches(stored)).toBe(true);
   });
 

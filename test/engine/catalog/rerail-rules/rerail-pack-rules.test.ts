@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type * as RrRunner from "../../../../src/engine/rr/rr-runner.js";
-import { keptRerailDescriber } from "../../../../src/engine/catalog/rerail-rules/kept-rerail-descriptions.js";
+import { keptDescriptionSchema, keptRerailDescriber } from "../../../../src/engine/catalog/rerail-rules/kept-rerail-descriptions.js";
 import { packCompileChecks, PACK_COMPILE_CHECKS_FILE } from "../../../../src/engine/catalog/pack-compile-checks.js";
 import type { RerailDescription } from "../../../../src/engine/catalog/rerail-rules/rerail-rule.js";
 import { catalogDigest, loadRuleCatalog, readRuleCatalog } from "../../../../src/engine/catalog/rule-catalog.js";
@@ -211,6 +211,13 @@ describe("the engine's readings kept between processes", () => {
     appendFileSync(join(directory, LIBRARY), "// an edit\n");
     describer([rule]);
     expect(asked).toEqual([[rule], [rule]]);
+  });
+
+  it("keeps a reading's tags, an unknown one too, so the next process lists them and still refuses the rule for it", () => {
+    const directory = samplePack();
+    const path = join(directory, "rules", "rr-sample-print-call.rerail");
+    const tagged = { ...reading(directory, path), tags: ["logging", "style"] };
+    expect(keptDescriptionSchema.parse(JSON.parse(JSON.stringify(tagged))).tags).toEqual(["logging", "style"]);
   });
 
   it("writes each reading beside the compile verdicts, for the next process", { timeout: CHILD_TIMEOUT }, () => {

@@ -609,4 +609,48 @@ describe("the daemon's change stream (GET /api/changes)", () => {
       await wtStream.stop();
     }
   });
+
+  it("surfaces .rerail/rerail.json in /api/rule-packs skipped and moves /api/changes tokens when the manifest changes", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const base = realpathSync(root);
+    const main = gitRepository(join(base, "manifest-main"));
+    const linked = join(base, "manifest-wt");
+    execFileSync("git", ["worktree", "add", "-q", "-b", "older", linked], { cwd: main });
+    const mainCtx = recordCheckout(database, main, "person");
+    recordCheckout(database, linked, "person");
+
+    mkdirSync(join(main, ".rerail", "rules"), { recursive: true });
+    writeFileSync(join(main, ".rerail", "rules", "own.json"), JSON.stringify({
+      format: "rerail.policy/v1", id: "own:rule", revision: 1, mode: "steer",
+      clauses: [{ id: "c", violation: { code: "C", anchor: "witness.span", message: "No." }, forbid: { regex: { pattern: "BAD", source: "file.content" } } }],
+    }));
+
+    const wtStream = await open(`?${new URLSearchParams({ checkout: linked })}`);
+    try {
+      const wtFirst = await filesRead(wtStream);
+
+      const manifestPath = join(main, ".rerail", "rerail.json");
+      writeFileSync(manifestPath, JSON.stringify({ core: ">=99.0.0" }));
+      await vi.advanceTimersByTimeAsync(BEAT_MS);
+      expect(await movedFrom(wtStream, wtFirst.data)).toBeDefined();
+
+      // Both the main checkout, linked worktree, and repository-level /api/rule-packs surface the manifest gate cleanly.
+      for (const query of [
+        new URLSearchParams({ checkout: main }),
+        new URLSearchParams({ checkout: linked }),
+        new URLSearchParams({ repository: mainCtx.repositoryKey }),
+      ]) {
+        const res = await app.request(`/api/rule-packs?${query}`);
+        expect(res.status).toBe(200);
+        const body = await res.json() as { packs: Array<{ id: string }>; skipped: Array<{ path: string; reason: string }> };
+        expect(body.packs.some(pack => pack.id === "worktree")).toBe(false);
+        expect(body.skipped).toContainEqual(expect.objectContaining({
+          path: manifestPath,
+          reason: expect.stringMatching(/^This repository needs Rerail >=99\.0\.0 \(you have .+\)\. Run rerail update\.$/u),
+        }));
+      }
+    } finally {
+      await wtStream.stop();
+    }
+  });
 });

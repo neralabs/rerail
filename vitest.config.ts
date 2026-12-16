@@ -33,7 +33,8 @@ export default defineConfig({
     // RERAIL_DEVICE_SECRET_STORE keeps activation tests, and every CLI they spawn, out of the system keychain.
     // RERAIL_MODIFY_PATH keeps set-up out of the shell startup files and the Windows user Path.
     // RERAIL_TRAY keeps every daemon a test starts from putting an icon up, whatever the developer's shell exported.
-    env: { RERAIL_AUTOSTART: "0", RERAIL_DEVICE_SECRET_STORE: "file", RERAIL_MODIFY_PATH: "0", RERAIL_TRAY: "0" },
+    // RERAIL_GPU_KERNELS_PACKAGE keeps set-up from installing a GPU kernels package from npm on a machine with a GPU.
+    env: { RERAIL_AUTOSTART: "0", RERAIL_DEVICE_SECRET_STORE: "file", RERAIL_GPU_KERNELS_PACKAGE: "0", RERAIL_MODIFY_PATH: "0", RERAIL_TRAY: "0" },
     // Points the temp folder at one folder per run, which the run removes when it ends and the next run removes if a
     // kill ended this one first, so no test's temporary folder outlives the run. On Windows, the stores' cleanup too.
     // Then, in CI, reads every shipped pack's `.rerail` rules once into that folder's image store, so no test pays a

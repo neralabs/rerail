@@ -2,7 +2,7 @@
  * Page-side derivations from a rule as `toStoredRules` maps it from `GET /api/repository/rules`. Nothing
  * here is persisted; the rule document, its effective `mode`, `origin`, `source` and per-folder states are the inputs.
  */
-import { checkoutOf, collapse, limitLabel, shortStamp } from "./format.js";
+import { checkoutOf, collapse, fmt, limitLabel, plural, shortStamp } from "./format.js";
 
 /** `origin`: "pack" for rules that come in an installed rule pack, "user" for rules created by you (the library). */
 export const isFromPack = stored => stored.origin === "pack";
@@ -16,11 +16,19 @@ export const isRerailPack = pack => pack.publisher === "rerail" && pack.installe
 /** Whether a pack is the checkout's own rules (`.rerail/rules`): never installed or added, it runs in that worktree alone. */
 export const isWorktreePack = pack => pack.publisher === "worktree";
 /**
+ * Whether a pack is a custom pack: a folder of rules kept in the repo, which the repo's `.rerail/packs.json` lists by
+ * `path`. The daemon marks such a pack with that path (`repositoryPath`), whatever its publisher: a listed folder with
+ * its own pack.json keeps that file's. People get it with the repo, so it is not added or removed from the dashboard,
+ * and the menu lists it with Custom rules.
+ */
+export const isCustomPack = pack => pack?.repositoryPath !== undefined;
+export const CUSTOM_PACK = "Custom pack";
+/**
  * The list of the rules that come from no installed pack: the checkout's own (`.rerail/rules`) and the ones kept on
  * this computer (the library). It is named for what it holds, never for who wrote a rule: Rerail cannot know that.
  */
 export const CUSTOM_RULES = "Custom rules";
-/** The two places a custom rule lives, as its row, its details and the Filter say them. */
+/** The two places a custom rule lives, as its details say them. Search rules' Source filter says In the repo for every custom rule and custom pack. */
 export const IN_REPO = "In the repo";
 export const ON_COMPUTER = "On this computer";
 /**
@@ -45,20 +53,62 @@ export const packOriginName = pack => (isWorktreePack(pack) ? CUSTOM_RULES : isR
 export const UNKNOWN_PACK_ORIGIN = "From a rule pack";
 
 /**
- * The files of the worktree at `checkoutPath` in its `.rerail/rules` that were left out (`GET /api/rule-packs?checkout=`
- * `skipped`), each by its name in the folder (the folder's own name when the whole folder was), with why. A file left
- * out only while Rerail reads it (`beingRead`) is not: nothing is wrong with it, and it loads once read.
+ * The files of the worktree at `checkoutPath` in its `.rerail/rules` (or its `.rerail/rerail.json` repository version
+ * manifest, including one propagated from its repository's main checkout) that were left out (`GET /api/rule-packs`
+ * `skipped`), each by its name in the folder (the folder's own name when the whole folder was), with why. Manifest
+ * entries carry `manifest`: `"checkout"` for this checkout's own `.rerail/rerail.json`, `"main"` when propagated from
+ * a main checkout into a linked worktree, or `"repository"` in repository scope. A file left out only while Rerail
+ * reads it (`beingRead`) is not: nothing is wrong with it, and it loads once read.
  */
 export function worktreeLeftOut(skipped, checkoutPath) {
-  if (checkoutPath === undefined || checkoutPath === null) return [];
   const slashed = path => path.replaceAll("\\", "/");
-  const folder = `${slashed(checkoutPath).replace(/\/$/u, "")}/.rerail/rules`;
+  const root = checkoutPath === undefined || checkoutPath === null ? null : slashed(checkoutPath).replace(/\/$/u, "");
+  const folder = root === null ? null : `${root}/.rerail/rules`;
   return skipped.flatMap(({ path, reason, beingRead }) => {
     if (beingRead === true) return [];
     const at = slashed(path);
+    if (at === ".rerail/rerail.json" || at.endsWith("/.rerail/rerail.json")) {
+      const manifest = root === null
+        ? "repository"
+        : (at === ".rerail/rerail.json" || at === `${root}/.rerail/rerail.json` ? "checkout" : "main");
+      return [{ file: ".rerail/rerail.json", reason, manifest }];
+    }
+    if (folder === null) return [];
     if (at === folder) return [{ file: ".rerail/rules", reason }];
     return at.startsWith(`${folder}/`) ? [{ file: at.slice(folder.length + 1), reason }] : [];
   });
+}
+
+/** Whether a manifest left-out reason asks for another Rerail version rather than fixing the file itself. */
+const isManifestVersionMismatch = reason => typeof reason === "string" && reason.startsWith("This repository needs Rerail ");
+
+/**
+ * Heading and footer hint for Overview's left-out banner (`worktreeLeftOut`). Distinguishes this checkout's own (or
+ * repository-scoped) `.rerail/rerail.json` from a main checkout's propagated manifest, excludes manifest entries from
+ * the `.rerail/rules` file count, and keeps the "Fix the file" hint whenever any rule file or invalid/unreadable
+ * manifest needs editing (omitting it only when every entry is a Rerail version mismatch).
+ */
+export function leftOutBanner(leftOut) {
+  if (leftOut.length === 0) return null;
+  const manifests = leftOut.filter(entry => entry.manifest !== undefined);
+  const ruleFiles = leftOut.filter(entry => entry.manifest === undefined);
+  const ownManifest = manifests.some(entry => entry.manifest === "checkout" || entry.manifest === "repository");
+  const mainManifest = manifests.some(entry => entry.manifest === "main");
+  const r = ruleFiles.length;
+  let heading;
+  if (manifests.length === 0) {
+    heading = `${fmt(r)} ${plural(r, "file")} in the repo's .rerail/rules ${r === 1 ? "was" : "were"} left out, so ${r === 1 ? "its rule does" : "their rules do"} not run.`;
+  } else if (ownManifest && r === 0) {
+    heading = "This repository's .rerail/ configuration was left out, so its rules do not run.";
+  } else if (ownManifest) {
+    heading = `This repository's .rerail/ configuration and ${fmt(r)} ${plural(r, "file")} in the repo's .rerail/rules were left out, so those rules do not run.`;
+  } else if (mainManifest && r === 0) {
+    heading = "The main checkout's recorded rules were left out, so they do not run in this checkout.";
+  } else {
+    heading = `The main checkout's recorded rules and ${fmt(r)} ${plural(r, "file")} in this checkout's .rerail/rules were left out, so those rules do not run.`;
+  }
+  const fixHint = leftOut.some(entry => entry.manifest === undefined || !isManifestVersionMismatch(entry.reason));
+  return { heading, fixHint };
 }
 
 /** Pack category as the origin chip names it: "By Rerail · Language", "By Rerail · Repository". */
@@ -77,6 +127,11 @@ export const RISK_LABELS = [
 ];
 const RISK_LABEL = Object.fromEntries(RISK_LABELS);
 export const riskLabel = risk => RISK_LABEL[risk] ?? risk;
+
+/** The tags whose name is not their id written as words (`RULE_TAGS` in src/engine/catalog/rule-schema.ts). */
+const TAG_LABEL = { http: "HTTP", datetime: "Dates and times" };
+/** A rule's tag as the dashboard names it: its id as words, capitalised (`error-handling` is "Error handling"). */
+export const tagLabel = tag => TAG_LABEL[tag] ?? `${tag.charAt(0).toUpperCase()}${tag.slice(1).replaceAll("-", " ")}`;
 
 /**
  * Whether the rule runs: switched on, its options apply to its document, and Rerail runs that document. A rule whose
@@ -154,7 +209,7 @@ export function rulePrefix(id) {
 export const ruleMode = stored => stored.rule.mode;
 
 /** A mode as the dashboard names it. Block steers until blocking ships, so it says so wherever a rule is on it. */
-export const MODE_LABEL = { log: "Log only", steer: "Steer", block: "Block (steers for now)" };
+export const MODE_LABEL = { log: "Log", steer: "Steer", block: "Block (steers for now)" };
 export const modeLabel = stored => MODE_LABEL[ruleMode(stored)] ?? ruleMode(stored);
 export const isLog = stored => ruleMode(stored) === "log";
 /**
@@ -268,6 +323,8 @@ function storedRule(entry) {
     enabled: entry.on,
     origin: entry.source.kind === "library_rule" ? "user" : "pack",
     source: entry.source,
+    // The languages whose files the rule reads, as the daemon works them out (`languagesOf` in models/rule-search.js).
+    languages: entry.languages,
     folders: [entry.folder],
     folderStates: [folderState(entry)],
     mixed: false,
@@ -312,7 +369,7 @@ export const violationsOf = a => a.violations ?? a.distinctViolations ?? 0;
 
 /**
  * A rule's violations in a range (one `rules_activity` entry), each in exactly one outcome: Declined (any steer of it
- * the agent declined with `rerail feedback`), else Log only (every check recorded it on Log, so the agent was never
+ * the agent declined with `rerail feedback`), else Log (every check recorded it on Log, so the agent was never
  * told), else Steered (a steer of it reached the agent), else Not sent (on Steer, and no steer of it reached the agent).
  * Unattributed violations are in none of them. History by rule's chips and Overview's Steers tile read it. An answer
  * without the declined counts reads none declined; one without `deliveredViolations` reads none not sent.
@@ -329,7 +386,7 @@ export function violationOutcomes(a) {
 }
 
 /**
- * Of a rule's delivered violations (`deliveredViolations`: a steer reached the agent, so none is Log only), those
+ * Of a rule's delivered violations (`deliveredViolations`: a steer reached the agent, so none is on Log), those
  * not declined: the daemon counts the declined ones among them (`declinedDeliveredViolations`), since a declined
  * violation is not always a delivered one. Undefined without the delivered count.
  */
