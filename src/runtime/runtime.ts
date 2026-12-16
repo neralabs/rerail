@@ -160,13 +160,11 @@ function editCheckWaitMs(host: RerailHost): number {
 }
 
 /**
- * The longest the end of an agent's run waits, in all, for the session's edit checks and then the `.rerail` checks no
- * boundary waited for (`settleUnwaitedChecks`): 15 s, one budget for both, in every host. A hook host's stop is that
- * end: its answer is waited for 30 s (`ENGINE_ANSWER_WAIT_MS`), and a stop still waiting then answers nothing, the
- * steers of the checks it did wait for included; half the answer's wait leaves the source walk before it the rest. OMP
- * and Pi end their run after their last turn end (`yieldDeliveries`), whose walk has already answered, inside the 25 s
- * their hook holds it for (`HOOK_BUDGET_MS`). A check that outlasts this (one behind a checkout's cold run, or the
- * Python pack's, about 15 s a check) steers at the session's next event.
+ * The longest the end of an OMP or Pi agent's run (`yieldDeliveries`) waits, in all, for the session's edit checks and
+ * then the `.rerail` checks no boundary waited for (`settleUnwaitedChecks`): 15 s, one budget for both. OMP and Pi end
+ * their run after their last turn end, whose walk has already answered, inside the 25 s their hook holds it for
+ * (`HOOK_BUDGET_MS`). A hook host's stop waits within `STOP_WAIT_BUDGET_MS` instead. A check that outlasts this (one
+ * behind a checkout's cold run, or the Python pack's, about 15 s a check) steers at the session's next event.
  */
 const RUN_END_WAIT_MS = 15_000;
 
@@ -327,26 +325,6 @@ async function settledWithin(work: Promise<unknown>, ms: number): Promise<boolea
 /** When the event `state` is ingesting happened, for its record: only for one that reaches the runtime later (`IngestOptions.observedAt`). */
 function happenedAt(state: Pick<RuntimeSessionState, "observedAt">): { observedAt?: number } {
   return state.observedAt === undefined ? {} : { observedAt: state.observedAt };
-}
-
-/**
- * Waits for `work` until `signal` aborts (no one waits for the answer any more), and says whether it finished first;
- * without a signal, until it finishes. A failure of `work` before then is raised, as waiting on it raises it.
- */
-async function settledBefore(work: Promise<void>, signal: AbortSignal | undefined): Promise<boolean> {
-  if (signal === undefined) {
-    await work;
-    return true;
-  }
-  if (signal.aborted) return false;
-  const gaveUp = Promise.withResolvers<false>();
-  const giveUp = (): void => gaveUp.resolve(false);
-  signal.addEventListener("abort", giveUp, { once: true });
-  try {
-    return await Promise.race([work.then(() => true as const), gaveUp.promise]);
-  } finally {
-    signal.removeEventListener("abort", giveUp);
-  }
 }
 
 /**
@@ -2675,7 +2653,7 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
 
   /**
    * The end of an OMP or Pi agent's run, which their turn end is not (they end a turn at every model call). Finishes
-   * the calls still waiting for their result, as a hook host's stop does; waits within a stop's budget
+   * the calls still waiting for their result, as a hook host's stop does; waits within the end of a run's budget
    * (`RUN_END_WAIT_MS`) for the session's edit checks, and for what is left of it for the `.rerail` checks no boundary
    * waited for (`settleUnwaitedChecks`, never overdue), then answers with the steers still pending and the digest of
    * the findings no earlier boundary waited for. Unlike a stop, it does not wait again for edit checks its last turn
