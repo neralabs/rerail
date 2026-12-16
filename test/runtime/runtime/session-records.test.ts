@@ -116,7 +116,7 @@ function checkStoreTypes(path: string): void {
   // @ts-expect-error: a spread lacks the store's mark.
   void records.writeRecord({ ...records.HELD_STEERS, file: ".made" }, path, {});
   // @ts-expect-error: a spread lacks the store's mark.
-  void records.appendRecordLine({ ...records.SESSION_LEDGER, file: "made.jsonl" }, path, {}, { prefix: "", truncateTo: null });
+  void records.appendRecordLine({ ...records.SESSION_LEDGER, file: "made.jsonl" }, path, {}, { cut: null });
   // @ts-expect-error: a spread lacks the store's mark.
   void records.writeFixedRecord({ ...records.RECORDS_GITIGNORE, file: ".made" }, path);
   expectTypeOf(records.HELD_STEERS.form("input")).toBeUnknown();

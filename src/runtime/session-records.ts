@@ -8,7 +8,7 @@ import { ledgerPreimage, type Preimage } from "../engine/code-rule/code-rule-bri
 import type { SteerRuleSource } from "../engine/code-rule/steer-origin.js";
 import type { ContentItem, ContentMetadata, ContentRef, Watermark, WatermarkAssignment } from "../engine/native/semantic-types.js";
 import { scrubValue, scrubValueBut } from "../engine/secret-scrub.js";
-import { linePrefix } from "../engine/storage/file-lines.js";
+import { linePrefix, type LastLine } from "../engine/storage/file-lines.js";
 import { makeLedgerFolder, openLedgerFile, writeLedgerFile } from "../engine/storage/ledger-paths.js";
 import type { OwedEntry, OwedFinding, OwedSteer } from "./owed-ledger.js";
 import type { LedgerEntry } from "./runtime.js";
@@ -418,48 +418,48 @@ function assertListed(store: RecordStore): void {
   }
 }
 
-/** Where the next line of a JSON-lines record file goes: after a newline its last line lacks, or over a write cut short. */
+type Cut = Pick<LastLine, "start" | "end">;
+
+/** The unfinished bytes seen on open or after a failed append, if any. */
 export interface JsonlAppendState {
-  prefix: "" | "\n";
-  truncateTo: number | null;
+  cut: Cut | null;
 }
 
 /**
- * Appends `value` to the file of `store` at `path` as one line in the store's form, through a descriptor that follows
- * no symlink, in a folder checked as `makeLedgerFolder` checks it, first cutting off a last line a write left unfinished
- * (`truncateTo`) through a descriptor of its own: on Windows one opened to append may only append, and its truncate
- * fails with EPERM.
+ * Appends `value` as one line in the store's form, without following symlinks. Check any unfinished write against
+ * the live file before trimming it. The last byte on the append descriptor decides whether the new line needs a
+ * separator: scrub can leave a cut reserve after the session reads the file.
  */
 export async function appendRecordLine(store: LineStore, path: string, value: unknown, state: JsonlAppendState): Promise<void> {
   assertListed(store);
   await makeLedgerFolder(dirname(path));
-  if (state.truncateTo !== null) await truncateLedgerFile(path, state.truncateTo);
-  state.truncateTo = null;
+  if (state.cut !== null) await trimUnfinishedLine(path, state.cut);
+  state.cut = null;
   const handle = await openLedgerFile(path, constants.O_RDWR | constants.O_APPEND | constants.O_CREAT);
   try {
     const text = JSON.stringify(store.form(value));
     const { size } = await handle.stat();
-    // A live scrub can leave a cut reserve after the session read the file.
-    state.prefix = linePrefix(handle.fd, size);
+    const prefix = linePrefix(handle.fd, size);
     try {
-      await handle.appendFile(`${state.prefix}${text}\n`, "utf8");
+      await handle.appendFile(`${prefix}${text}\n`, "utf8");
     } catch (error) {
-      // Scrub can grow a file ending in a newline. Never save a cut there, even if only the prefix landed.
+      // A write of just the separator leaves no unfinished bytes.
       const { size: end } = await handle.stat();
-      if (end > size && linePrefix(handle.fd, end)) state.truncateTo = size;
+      if (end > size && linePrefix(handle.fd, end)) state.cut = { start: size, end };
       throw error;
     }
-    state.prefix = "";
   } finally {
     await handle.close();
   }
 }
 
-/** Cuts the session record file at `path` to its first `bytes` bytes, through a descriptor that follows no symlink. */
-async function truncateLedgerFile(path: string, bytes: number): Promise<void> {
-  const handle = await openLedgerFile(path, constants.O_WRONLY | constants.O_CREAT);
+/** Windows refuses truncation on an append descriptor. Check and trim on a separate descriptor to the same file. */
+async function trimUnfinishedLine(path: string, cut: Cut): Promise<void> {
+  const handle = await openLedgerFile(path, constants.O_RDWR | constants.O_CREAT);
   try {
-    await handle.truncate(bytes);
+    // Scrub can move good entries past the old offset. Truncating a shorter replacement would pad it with zeros.
+    const { size } = await handle.stat();
+    if (size === cut.end && linePrefix(handle.fd, size)) await handle.truncate(cut.start);
   } finally {
     await handle.close();
   }

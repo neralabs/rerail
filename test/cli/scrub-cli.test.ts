@@ -1527,7 +1527,7 @@ describe("rerail scrub over each store of a session's records", () => {
     ["a line store built by Object.assign from the ledger", join(sessionDigest, "notes.jsonl"), async (file, token) =>
       await sessionRecords.appendRecordLine(
         Object.assign({}, sessionRecords.SESSION_LEDGER, { file: "notes.jsonl", noun: "notes file", form: asGiven }), file, { note: `key ${token}` },
-        { prefix: "", truncateTo: null },
+        { cut: null },
       )],
     ["a fixed store built by a cast", heldNotes, async (file, token) =>
       await sessionRecords.writeFixedRecord({ ...notes, kind: "fixed", text: `key ${token}` } as typeof sessionRecords.RECORDS_GITIGNORE, file)],

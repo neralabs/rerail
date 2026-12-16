@@ -1302,8 +1302,8 @@ function unreadLinesNote(path: string, { count, first }: { count: number; first:
  * and `daemon.log` names the file and the first such line once for each read (`unreadLinesNote`). The entry that line
  * held is lost: when it was the newest `owed` entry or watermark snapshot, the one before it stands, so a steer the lost
  * entry no longer listed can go out again, and the watermarks open at the revision before it, whose number the next
- * change takes again. The last line, when no newline ends it and it is no JSON, is a write cut short, which the next
- * append cuts off (`truncateTo`, its first byte); a last line that is whole gets its newline first (`prefix`).
+ * change takes again. Keep the byte range of a last line that lacks a newline and is no JSON. The next append checks
+ * the file's size and last byte before cutting it off, and supplies any missing newline from the live file.
  */
 async function readLines(path: string, take: (value: unknown) => void): Promise<{ appendState: JsonlAppendState; unread: number }> {
   const unread = { count: 0, first: 0 };
@@ -1320,16 +1320,12 @@ async function readLines(path: string, take: (value: unknown) => void): Promise<
     if (unread.count === 1) unread.first = number;
   });
   if (unread.count > 0) process.stderr.write(unreadLinesNote(path, unread));
-  const appendState: JsonlAppendState = { prefix: "", truncateTo: null };
+  const appendState: JsonlAppendState = { cut: null };
   const result = { appendState, unread: unread.count };
   if (last === undefined || last.text === "") return result;
   const read = lineValue(last.text);
-  if (read === undefined) {
-    appendState.truncateTo = last.start;
-    return result;
-  }
-  appendState.prefix = "\n";
-  take(read.value);
+  if (read === undefined) appendState.cut = { start: last.start, end: last.end };
+  else take(read.value);
   return result;
 }
 
