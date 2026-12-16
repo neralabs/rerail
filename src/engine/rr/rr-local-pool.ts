@@ -11,16 +11,15 @@
  */
 import { localWorkerBudgets, localWorkerCount } from "./rr-budgets.js";
 import type { ResidentRrSession, StartResidentSession } from "./rr-checkout-session.js";
+import { type LocalProgram, programKey } from "./rr-pack-program.js";
 import { mib, told } from "./rr-repository-session.js";
 import type { RrRunOutcome } from "./rr-runner.js";
 import { LEFT_RUN, type LeftRunEnd, type PoolMember, type PoolMemory, type PoolPressure, PROCESS_SLOTS, type RrWaited } from "./rr-run-slots.js";
 import { RrSession } from "./rr-session.js";
 
 /** One file-local check request: the checkout root, the file-local policies taking `inputFiles`, and their options. */
-export interface RrLocalRequest {
+export interface RrLocalRequest extends LocalProgram {
   readonly root: string;
-  readonly policies: readonly string[];
-  readonly options: Readonly<Record<string, Readonly<Record<string, unknown>>>>;
   readonly inputFiles: readonly string[];
   readonly signal?: AbortSignal | undefined;
 }
@@ -300,13 +299,14 @@ export class RrLocalPool {
     } catch (error) {
       return { status: "failed", message: error instanceof Error ? error.message : String(error) };
     }
+    const key = worker.lastPolicies === "" ? programKey(request) : undefined;
     worker.busy = true;
     worker.lastPolicies = policyKey;
     this.#memory.used(worker);
     try {
       const outcome = await worker.session.run(
         request.root,
-        { policies: [...request.policies], options: { ...request.options }, inputFiles: [...request.inputFiles] },
+        { policies: [...request.policies], options: { ...request.options }, inputFiles: [...request.inputFiles], programKey: key },
         deadlineMs,
       );
       if (outcome.status === "completed" && request.inputFiles.length > 0) this.#measured.set(policyKey, outcome.wallMs);

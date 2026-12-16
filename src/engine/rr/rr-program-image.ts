@@ -1,0 +1,96 @@
+/** A closed, empty-input program store. Only the preparer writes one. Each worker writes to its own copy. */
+import { createHash } from "node:crypto";
+import { constants, createReadStream, existsSync } from "node:fs";
+import { copyFile, lstat, mkdir, readdir, readFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import { removeScratch, renameWithRetry, replaceFile } from "../file-replace.js";
+
+const KEY = /^[0-9a-f]{64}$/u;
+// Leave room for a second selection across an update. Bound logical bytes, including sparse files a copy could fill.
+const KEPT = 2;
+const MAX_BYTES = 512 * 1024 ** 2;
+const MAX_ENTRIES = 16_384;
+
+function image(home: string, key: string): string {
+  if (!KEY.test(key)) throw new Error("Invalid program key");
+  return join(home, "rr-programs", key);
+}
+
+export function hasImage(home: string, key: string): boolean {
+  const folder = image(home, key);
+  return existsSync(join(folder, "digest")) && existsSync(join(folder, "store", "session.sqlite"));
+}
+
+async function entries(store: string): Promise<string[]> {
+  if (!(await lstat(store)).isDirectory()) throw new Error("Missing program store");
+  const names = await readdir(store, { recursive: true });
+  if (names.length > MAX_ENTRIES || !names.includes("session.sqlite")) throw new Error("Incomplete program store");
+  if (!(await lstat(join(store, "session.sqlite"))).isFile()) throw new Error("Missing session database");
+  return names.sort();
+}
+
+/** Hash what the worker will open, not a list of paths supplied by an image. Never follow a link out of it. */
+async function digest(store: string, copy?: string): Promise<string> {
+  const hash = createHash("sha256");
+  let left = MAX_BYTES;
+  for (const name of await entries(store)) {
+    const path = join(store, name);
+    const file = await lstat(path);
+    if (file.isDirectory()) {
+      await copyFolder(copy, name);
+      continue;
+    }
+    left -= file.size;
+    if (!file.isFile() || left < 0) throw new Error("Invalid or oversized program store");
+    const target = copy === undefined ? path : await copyInto(path, join(copy, name));
+    hash.update(JSON.stringify([name, file.size]));
+    await hashFile(target, hash);
+  }
+  return hash.digest("hex");
+}
+
+async function copyFolder(copy: string | undefined, name: string): Promise<void> {
+  if (copy !== undefined) await mkdir(join(copy, name), { recursive: true, mode: 0o700 });
+}
+
+async function hashFile(path: string, hash: ReturnType<typeof createHash>): Promise<void> {
+  for await (const chunk of createReadStream(path)) hash.update(chunk);
+}
+
+async function copyInto(path: string, target: string): Promise<string> {
+  await mkdir(dirname(target), { recursive: true, mode: 0o700 });
+  await copyFile(path, target, constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE);
+  return target;
+}
+
+/** The child has exited. Move only the store, never its request, empty root or outputs. */
+export async function publishImage(home: string, key: string, stage: string): Promise<void> {
+  const destination = image(home, key);
+  const folder = dirname(destination);
+  await mkdir(folder, { recursive: true, mode: 0o700 });
+  await replaceFile(join(stage, "digest"), await digest(join(stage, "store")), { mode: 0o600 });
+  // Only the preparer holding the home lock can replace a broken image or evict an old selection.
+  if (existsSync(destination)) await removeScratch(destination);
+  await makeRoom(folder);
+  await renameWithRetry(stage, destination);
+}
+
+async function makeRoom(folder: string): Promise<void> {
+  const others = (await readdir(folder)).filter(name => KEY.test(name));
+  const ages = await Promise.all(others.map(async name => ({ name, time: (await lstat(join(folder, name))).mtimeMs })));
+  for (const old of ages.sort((a, b) => b.time - a.time).slice(KEPT - 1)) await removeScratch(join(folder, old.name));
+}
+
+/** A missing, evicted or damaged image is a cold start. Leave partial copies under the child's own cleanup. */
+export async function restoreImage(home: string, key: string, directory: string): Promise<string | undefined> {
+  const source = image(home, key);
+  const copy = join(directory, "program");
+  try {
+    const expected = await readFile(join(source, "digest"), "utf8");
+    if (await digest(join(source, "store"), copy) === expected) return copy;
+    await removeScratch(source);
+  } catch {
+    // A concurrent eviction can remove any of the files between listing and copying.
+  }
+  return undefined;
+}

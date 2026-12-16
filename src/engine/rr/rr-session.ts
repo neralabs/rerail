@@ -18,7 +18,7 @@ import type { RrMemoryReport, RrSessionAnswer, RrSessionRequest } from "./rr-mes
 import type { RrRunOutcome } from "./rr-runner.js";
 
 /** A run of the session: the request less its checkout, which the run names, and its outputs, which are the session's own. */
-export type RrSessionRun = Omit<RrRunRequest, "root" | "out">;
+export type RrSessionRun = Omit<RrRunRequest, "root" | "out"> & { programKey?: string | undefined };
 
 /** A whole-checkout run can keep its outputs while the rules and options stay the same. */
 interface CheckoutOutput {
@@ -145,7 +145,8 @@ export class RrSession {
     const out = await this.#outputsFor(root, run);
     if (this.#lost !== undefined) return this.#unsent(deadlineMs);
     const asked = { startedAt: performance.now(), deadlineMs };
-    const answer = await this.#ask({ id: this.#next++, run: { ...run, root, out } }, deadlineMs);
+    const { programKey, ...input } = run;
+    const answer = await this.#ask({ id: this.#next++, programKey, run: { ...input, root, out } }, deadlineMs);
     if (answer === undefined) return this.#lostOutcome(asked);
     return this.#outcome(answer, asked);
   }
