@@ -909,7 +909,7 @@ describe("a session's start where RERAIL_AUTOSTART keeps hooks from starting or 
 
 describe("a session's start where Rerail is off and the module holding its note does not load", () => {
   afterEach(() => {
-    vi.doUnmock("../../src/presentation/session-presentation.js");
+    vi.doUnmock("../../src/presentation/hook-presentation.js");
     vi.doUnmock("../../src/harness/hook-fallback.js");
   });
 
@@ -918,7 +918,7 @@ describe("a session's start where Rerail is off and the module holding its note 
   it("answers nothing and writes no hook error", async () => {
     const repository = gitRepository(join(await temporaryDirectory({ started: false }), "acme-api"));
     vi.resetModules();
-    vi.doMock("../../src/presentation/session-presentation.js", async importOriginal => ({ ...await importOriginal<object>(), readRepositoryState: async () => "stopped" }));
+    vi.doMock("../../src/presentation/hook-presentation.js", async importOriginal => ({ ...await importOriginal<object>(), readRepositoryState: async () => "stopped" }));
     vi.doMock("../../src/harness/hook-fallback.js", () => {
       throw new Error("Cannot find module 'dist/harness/hook-fallback.js'");
     });
