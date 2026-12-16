@@ -1164,3 +1164,79 @@ out_hit(p) :- file_seen(_, p), pinned("").
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(after, [["a.py"]], "after pyproject.toml appears, staged constant must recompute");
     }
+
+    /// A constant that does not read a phase's handed-down relation keeps its folded frame when that unrelated
+    /// handed-down relation changes (`handed_down_digest_of`), and recomputes when a non-measurement engine switch
+    /// changes (`reuse::switches()` in `constants::key`).
+    #[test]
+    fn a_constant_reuses_its_frame_across_unrelated_handed_down_changes_and_recomputes_on_switch_change() {
+        use crate::code_rule_dsl::logic::profile;
+        let dir = crate::code_rule_dsl::fixtures::temp().with_extension("constants-scoped-key");
+        let _ = std::fs::remove_dir_all(&dir);
+        let (src, phases) = (dir.join("src"), dir.join("phases"));
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::create_dir_all(&phases).unwrap();
+        std::fs::write(src.join("a.py"), "x = 1\n").unwrap();
+        std::fs::write(src.join("cfg.txt"), "ok\n").unwrap();
+        std::fs::write(
+            phases.join("p0.rerail"),
+            r#"#include "core.rerail"
+.phase p0
+.export other
+.decl other(name: symbol) cross_file
+other("present") :- dir_entry(".", "other.txt", 0).
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            phases.join("p1.rerail"),
+            r#"#include "core.rerail"
+.phase p1
+.export hit
+.decl p0__other(name: symbol) cross_file
+.decl cfg_flag(v: symbol) cross_file
+cfg_flag(l) :- file_line("cfg.txt", 1, l).
+.decl file_seen(d: doc, path: symbol)
+file_seen(d, p) :- doc(d, p, _).
+.decl hit(path: symbol, v: symbol) cross_file
+hit(p, v) :- file_seen(_, p), cfg_flag(v), p0__other(_).
+"#,
+        )
+        .unwrap();
+        let program = ".decl p1__hit(path: symbol, v: symbol) cross_file\n.decl r(path: symbol, v: symbol) cross_file\nr(p, v) :- p1__hit(p, v).\n.output r\n";
+        let text = crate::code_rule_dsl::logic::rr::print_version(&crate::code_rule_dsl::logic::rr::parse_version(program).unwrap()).unwrap();
+        let out = dir.join("out");
+        crate::code_rule_dsl::logic::plan::corpus::TEST_TAPE_CACHE.with(|p| *p.borrow_mut() = Some(dir.join("store.sqlite")));
+        let options = serde_json::json!({ "phase_dir": phases.to_string_lossy(), "reuse": true });
+        let run = || -> (Vec<Vec<String>>, Vec<String>) {
+            let _scope = crate::code_rule_dsl::logic::run::scope(crate::code_rule_dsl::logic::native::width::Settings::from_env);
+            profile::set(true);
+            profile::take_decisions();
+            crate::code_rule_dsl::logic::plan::corpus::run_with_options(&[&text], &src, None, &out, "program", Binding::Cpu, 1 << 18, &Default::default(), &options).unwrap();
+            let decisions: Vec<String> = profile::take_decisions()
+                .into_keys()
+                .filter(|(title, line)| title == "the run's constants (decision 0094 §6)" && line.contains("cfg_flag"))
+                .map(|(_, line)| line)
+                .collect();
+            profile::set(false);
+            (crate::code_rule_dsl::logic::plan::output::shown(&out, "r").unwrap(), decisions)
+        };
+        let session = crate::code_rule_dsl::logic::plan::corpus::session::start(&dir.join("session")).unwrap();
+        let (first_rows, first_decisions) = run();
+        assert!(first_rows.is_empty(), "without other.txt, p1__hit is empty: {first_rows:?}");
+        assert!(first_decisions.iter().any(|d| d.contains("derived first")), "cold run derives cfg_flag: {first_decisions:?}");
+        // Unrelated handed-down relation p0__other changes: p1 re-runs, but cfg_flag does not read p0__other so its frame is reused.
+        std::fs::write(src.join("other.txt"), "changed\n").unwrap();
+        let (second_rows, second_decisions) = run();
+        assert_eq!(second_rows, [["a.py", "ok"]], "after other.txt appears, p1 re-runs and emits hit");
+        assert!(second_decisions.iter().any(|d| d.contains("kept from an earlier run")), "cfg_flag keeps its frame when unrelated p0__other changes: {second_decisions:?}");
+        // Flipping a non-measurement switch changes `reuse::switches()` in `constants::key`, forcing recomputation.
+        let (third_rows, third_decisions) = {
+            let _switched = crate::code_rule_dsl::logic::plan::corpus::switches::set(&[("RERAIL_AST_PARTS", "off")]);
+            run()
+        };
+        drop(session);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(third_rows, [["a.py", "ok"]]);
+        assert!(third_decisions.iter().any(|d| d.contains("derived first")), "a switch flip invalidates cfg_flag's constants frame: {third_decisions:?}");
+    }

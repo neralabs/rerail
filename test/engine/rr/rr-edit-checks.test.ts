@@ -442,6 +442,38 @@ describe("a session's edits checked by its .rerail rules in the checkout's sessi
     expect(fake.steers).toHaveLength(1);
   });
 
+  it("drops a waited session preimage when a repository edit changes file content so external lines are not attributed to the session", async () => {
+    const assert = rule("assert");
+    const slots = new RrRunSlots();
+    const fake = checks([assert], "ai-output", root, slots);
+    await warmed(fake);
+    vi.stubEnv("RERAIL_RR_DEADLINE_MS", "50");
+    const { promise: otherRun, resolve: endOtherRun } = Promise.withResolvers<void>();
+    void slots.take(() => otherRun);
+    try {
+      onDisk("a.py", "x = 1\n");
+      await fake.check(1, written("a.py", "x = 1\n", ""));
+      expect(fake.finished[0]).toMatchObject({ status: "completed", violations: [] });
+      endOtherRun();
+      // External write introduces a violating line after the session check ended `waited`.
+      onDisk("a.py", "x = 1\nassert external\n");
+      const repoCheck = fake.edits.check([written("a.py", "x = 1\nassert external\n", "x = 1\n")], 2, "ai-output", "log", "repository");
+      await vi.waitFor(() => expect(fake.runs).toHaveLength(2));
+      fake.runs[1]!(completed([finding("assert", "a.py", 1, 6, 21)]));
+      await repoCheck;
+      // Next session edit appends a clean line; the external `assert external` line must not be attributed to the session.
+      onDisk("a.py", "x = 1\nassert external\ny = 2\n");
+      const next = fake.check(3, written("a.py", "x = 1\nassert external\ny = 2\n", "x = 1\nassert external\n"));
+      await vi.waitFor(() => expect(fake.runs).toHaveLength(3));
+      fake.runs[2]!(completed([finding("assert", "a.py", 1, 6, 21)]));
+      await next;
+      expect(fake.finished[2]).toMatchObject({ status: "completed", violations: [] });
+      expect(fake.steers).toEqual([]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("reports nothing once the session's checks end", async () => {
     const assert = rule("assert");
     const fake = checks([assert]);

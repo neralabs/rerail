@@ -299,6 +299,35 @@ pub fn state_references(v: &mut std::sync::Arc<Version>) -> Result<()> {
     Ok(())
 }
 
+/// The relations `wanted` read, transitively through rules, natives, world answer/request pairs and phase answers.
+fn needed_by<'a>(v: &Version, wanted: impl IntoIterator<Item = &'a String>) -> BTreeSet<String> {
+    use crate::code_rule_dsl::logic::program_image::{About, RelId, analyses};
+    let about = About::of(v);
+    let reached = |roots: &BTreeSet<String>| -> BTreeSet<String> {
+        let need = analyses::needed(v, &about, roots.iter().filter_map(|r| v.rel(r)));
+        (0..v.rel_end()).filter(|&i| need[i as usize]).map(|i| v.rel_name(RelId(i)).to_owned()).collect()
+    };
+    let mut roots: BTreeSet<String> = wanted.into_iter().cloned().collect();
+    loop {
+        let cur = reached(&roots);
+        let prev = roots.len();
+        roots.extend(
+            crate::code_rule_dsl::logic::rr::WORLD
+                .iter()
+                .filter(|(answer, _)| cur.contains(*answer))
+                .map(|(_, request)| request.to_string()),
+        );
+        for &(q, a) in &about.answers {
+            if cur.contains(v.rel_name(a)) {
+                roots.insert(v.rel_name(q).to_owned());
+            }
+        }
+        if roots.len() == prev {
+            return cur;
+        }
+    }
+}
+
 /// The constants' run's program: its outputs are a copy of each wanted relation, made by a rule of its own. The copy
 /// reads the relation as any rule outside the requests' cone does, so the cone hands it on wherever it is made.
 pub fn as_outputs_of(v: &std::sync::Arc<Version>, wanted: &[String]) -> Result<std::sync::Arc<Version>> {
@@ -318,31 +347,7 @@ pub fn as_outputs_of(v: &std::sync::Arc<Version>, wanted: &[String]) -> Result<s
     b.fields().set_outputs(&outputs);
     // An included core library declares Git inputs for the whole policy. Only inputs used by this derivation
     // (including its world requests) can make its result depend on the revision.
-    use crate::code_rule_dsl::logic::program_image::{About, RelId, analyses};
-    let about = About::of(v);
-    let reached = |roots: &BTreeSet<String>| -> BTreeSet<String> {
-        let need = analyses::needed(v, &about, roots.iter().filter_map(|r| v.rel(r)));
-        (0..v.rel_end()).filter(|&i| need[i as usize]).map(|i| v.rel_name(RelId(i)).to_owned()).collect()
-    };
-    let mut roots: BTreeSet<String> = wanted.iter().cloned().collect();
-    let needed = loop {
-        let cur = reached(&roots);
-        let prev = roots.len();
-        roots.extend(
-            crate::code_rule_dsl::logic::rr::WORLD
-                .iter()
-                .filter(|(answer, _)| cur.contains(*answer))
-                .map(|(_, request)| request.to_string()),
-        );
-        for &(q, a) in &about.answers {
-            if cur.contains(v.rel_name(a)) {
-                roots.insert(v.rel_name(q).to_owned());
-            }
-        }
-        if roots.len() == prev {
-            break cur;
-        }
-    };
+    let needed = needed_by(v, wanted);
     for rule in v.rules() {
         if !needed.contains(v.rel_name(rule.head().rel())) {
             b.remove(rule.id());
@@ -380,7 +385,8 @@ pub fn fold(
         return Ok(Default::default());
     }
     let _span = crate::code_rule_dsl::logic::profile::span(|| "fold the run's constants".into());
-    let key = key(programs, added, root, options, &wanted);
+    let needed = needed_by(v, &wanted);
+    let key = key(programs, added, root, options, &wanted, &needed);
     let revision = crate::git_workspace::snapshot::contains(root);
     // The frame the constants are kept as, outside a revision: the outer run's manifest names it.
     let frame = (!revision).then(|| frame_key(&key));
@@ -481,11 +487,12 @@ fn derive(
 }
 
 /// What the constants are keyed by, beside what their run consulted.
-fn key(programs: &[&str], added: &super::added::Added, root: &Path, options: &serde_json::Value, wanted: &BTreeSet<String>) -> String {
+fn key(programs: &[&str], added: &super::added::Added, root: &Path, options: &serde_json::Value, wanted: &BTreeSet<String>, needed: &BTreeSet<String>) -> String {
     use sha2::{Digest, Sha256};
     let mut h = Sha256::new();
-    // v6: includes handed-down facts and engine switches (like `reuse::key`), so a later stage's constants that read
-    // an earlier stage's exports recompute when those handed-down facts change.
+    // v6: includes handed-down facts read by `wanted` and engine switches (like `reuse::key`), so a later stage's
+    // constants that read an earlier stage's exports recompute when those handed-down facts change while constants
+    // that do not read them keep their frame across unrelated upstream changes.
     h.update(b"rerail.constants/v6\0");
     for p in programs {
         h.update(p.as_bytes());
@@ -511,7 +518,7 @@ fn key(programs: &[&str], added: &super::added::Added, root: &Path, options: &se
         h.update(crate::git_workspace::snapshot::canonicalize(root).unwrap_or_else(|_| root.to_path_buf()).to_string_lossy().as_bytes());
     }
     h.update([0]);
-    if let Some(d) = super::phases::handed_down_digest() {
+    if let Some(d) = super::phases::handed_down_digest_of(needed) {
         h.update(d);
     }
     h.update([0]);

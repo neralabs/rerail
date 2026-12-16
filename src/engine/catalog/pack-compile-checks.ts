@@ -53,9 +53,9 @@ export interface PackCompileChecks {
   /** Reads `.rerail` rules as `describeRerailRules` does, from the readings kept under this build where their files are unchanged. */
   readonly describe: RerailDescriber;
   /**
-   * Writes back the verdicts and readings this read used or made, dropping this build's others (unless `merge` is true,
-   * which preserves existing entries for installed paths while updating/replacing missing paths), when they differ from
-   * the file's.
+   * Writes back the verdicts and readings this read used or made, dropping this build's others when they differ from
+   * the file's. With `merge: true`, keeps this build's other verdicts and readings, dropping any kept reading whose
+   * rule id was re-read at another path and whose file is gone; the next `save()` without `merge` prunes the rest.
    */
   save(options?: { readonly merge?: boolean }): void;
 }

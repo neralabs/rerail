@@ -1663,6 +1663,7 @@ describe("backgrounded shell outputs and compatible earlier pack releases", () =
     expect(await compatibleEarlierRelease(["0.1.0", "0.2.0", "0.3.0", "0.3.1"], "0.3.1", "0.3.1-main.g49f7555", peerOf)).toBe("0.3.0");
     expect(await compatibleEarlierRelease(["0.1.0", "0.2.0"], "0.2.0", "0.2.5", peerOf)).toBe("0.1.0");
     expect(awaitingPostBreakingPackRelease("0.3.1-main.g49f7555", { "@neralabs/rerail-pack-alembic": "0.3.0" })).toBe(true);
+    expect(awaitingPostBreakingPackRelease("0.3.1-main.g49f7555", { "@neralabs/rerail-pack-alembic": "0.2.0" })).toBe(false);
     expect(awaitingPostBreakingPackRelease("0.3.1-main.g49f7555", { "@neralabs/rerail-pack-alembic": "0.3.1" })).toBe(false);
     expect(awaitingPostBreakingPackRelease("0.2.5", { "@neralabs/rerail-pack-alembic": "0.2.0" })).toBe(false);
   });

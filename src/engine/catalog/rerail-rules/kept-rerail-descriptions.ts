@@ -4,7 +4,7 @@
  * one engine build and for the bytes of the rule file and of every file it includes: each is hashed again on every
  * read, so an edit to any of them, core's library after an update among them, asks the engine again.
  */
-import { dirname, isAbsolute, relative, resolve } from "node:path";
+import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import { z } from "zod";
 import type { RrDescription } from "../../rr/rr-runner.js";
 import { ruleFileSha256 } from "../../rr/rr-rule-reads.js";
@@ -58,7 +58,7 @@ function fileDigests(): (path: string) => string | undefined {
 
 /** Whether `rel` stays inside its base directory (no `..` escape, not absolute). */
 function isWithin(rel: string): boolean {
-  return rel !== "" && !rel.startsWith("..") && !isAbsolute(rel);
+  return rel !== "" && rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
 }
 
 /**

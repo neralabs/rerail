@@ -149,10 +149,15 @@ export class RerailEditChecks {
     for (const check of [...this.#open]) this.#finish(check, { status: "interrupted" });
   }
 
-  /** `edit` as a check's file: session edits keep their oldest unreported preimage; repository edits never touch session tracking. */
+  /**
+   * `edit` as a check's file: session edits keep their oldest unreported preimage; repository edits never supersede a
+   * session check, and drop any waiting session preimage only when the external edit actually changed the file so
+   * external lines are not later attributed to the session.
+   */
   #gathered(edit: CodeRuleEdit, revision: number, scope: AuditScope, mode: AuditMode, owner: AuditOwner): Gathered {
     if (owner !== "session") {
       this.#repoNewest.set(edit.path, revision);
+      if (edit.deleted === true || edit.generatedText !== edit.previousText) this.#bases.delete(edit.path);
       return { edit, base: edit, revision, scope, mode };
     }
     const base = this.#bases.get(edit.path) ?? edit;
