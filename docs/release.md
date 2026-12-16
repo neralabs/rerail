@@ -5,10 +5,12 @@ How core and the engine packages it depends on are built, versioned and publishe
 
 ## Release
 
-Merging the Release pull request tags a version; the tag builds, checks and publishes core and its six
-[engine packages](#engine-packages) to `next`, and the packs publish to `next` beside it. That published version is
-the release candidate. Once it is tested, a person promotes it to `latest` ([Before promoting](#before-promoting),
-[Promoting](#promoting)), and `main` stays open throughout.
+Every push to `main` that changes what core ships automatically publishes a `<next>-canary.<run_number>` build to
+`canary` ([Automatic canary builds](#automatic-canary-builds)). Merging the Release pull request tags a plain version;
+the tag builds, checks and publishes core and its six [engine packages](#engine-packages) to `next`, and the packs
+publish to `next` beside it. That plain version is the promotable release candidate: once it is tested, a person
+promotes it to `latest` ([Before promoting](#before-promoting), [Promoting](#promoting)), and `main` stays open
+throughout.
 
 ### Build
 
@@ -32,7 +34,8 @@ publishing.
 2. Smoke-test native loading and device storage on each host.
 3. Compile the fixed GPU kernels ahead of time for every target a release ships (decision 0645), without a GPU:
    Metal's tiers on macOS, CUDA's (NVRTC 13, and 12 for the V100) and AMD's (ROCm's hiprtc) on Linux, CUDA's on
-   Windows. They are packed in core, in `native/rerail-kernels/`; the engines are packed apart (step 4).
+   Windows. Each job ships one GPU kernels package (decision 0651), packed at core's version beside the engine
+   packages ([GPU kernels packages](#gpu-kernels-packages)).
 4. Build the runtime and bundled UI. Pack the six engine packages from the six `native/*.node` files and their tray
    programs, which fails if one is absent, then pack core against them, so core pins each one's version and integrity
    ([Engine packages](#engine-packages)).
@@ -385,8 +388,8 @@ promotion is refused unless the release journeys passed on what it would promote
   the newest night writes on it: re-running an older night's failed jobs leaves the issue as it is. Read that issue,
   or the last nightly run's summary, before starting a release.
 - **The core on `next` loads every pack on `next`.** [`next-loads.yml`](../.github/workflows/next-loads.yml) checks
-  it after each release, from npm alone, and names each pack the core refuses. Anyone on `next` hits such a failure,
-  so release the fix to `next` before promoting either side.
+  it after each release and pack release, from npm alone, and names each pack the core refuses. Anyone on `next` hits
+  such a failure, so release the fix to `next` before promoting either side.
 - **Exploratory testing of what changed.** The manual hour now goes to exploratory testing of what this release
   changed. `rerail update --channel next` installs its core, then updates your installed packs to their newest
   versions on `next`, so the packs under test are the release's too. Once it is promoted, the dashboard offers the
@@ -517,6 +520,46 @@ that version to npmjs on the channel it names, after a reviewer approves.
   the new version, or, for a `next` release, its `next` is unset or older than its `latest`.
 
 </details>
+
+### Automatic canary builds
+
+`.github/workflows/release-canary.yml` publishes a `canary` build automatically on every push to `main` that changes
+what core ships (`coreChanges` in `scripts/release/core-paths.mjs`). Channels progress `canary` → `next` → `latest`:
+`canary` carries per-merge builds from `main`, leaving `next` dedicated to curated `vX.Y.Z` release candidates waiting
+on release journeys and human approval to promote to `latest`.
+
+- **Version.** `<next>-canary.<github.run_number>` (`scripts/release/candidates/canary-build.mjs`), where `<next>` is
+  core's next release version (`nextCoreVersion` in `scripts/release/core.mjs`). Each run number strictly increases on
+  `canary`, and every `<next>-canary.<N>` sorts below `<next>`.
+- **Packages.** Builds via `.github/workflows/package.yml` with `reuse-engines: true` and
+  `trusted-workflow: .github/workflows/release-canary.yml`: unlike `release.yml` (which builds every engine, tray
+  binary, tool, and GPU kernels package fresh in its own run), `release-canary.yml` may reuse unchanged artifacts only
+  from earlier `release-canary.yml` runs on `main` (never from `ci.yml`, `env-matrix.yml`, or any pull request),
+  verifying both the GitHub artifact zip SHA-256 digest and a per-file `SHA256SUMS` manifest before unpacking and
+  publishing. It checks the packed shrinkwrap at the planned version and publishes all 18 packages under `canary` with
+  provenance: the six engine packages (with integrity read-back), the eleven GPU kernels packages, and
+  `@neralabs/rerail` last. Its `dist-tags` job verifies all 18 packages under `canary`.
+- **Guards.** On a push, `plan` skips when `package.json`'s version moved (a Release pull request merge, handled by
+  `release-pr.yml` and `release.yml`), when nothing core ships changed since the commit recorded in the current
+  `canary` build's `gitHead` (falling back to the push's `before` commit when `canary` has no qualifying `gitHead` at
+  the current version, so a cancelled or failed core push is picked up by the next push without walking back across a
+  Release pull request bump), or when the planned version is already published on npm (`readPublishedManifestOrNone`).
+  Both `plan` and `publish` enforce `publishRefusal` (`scripts/release/dist-tags.mjs`), refusing any version older than
+  `latest` or older than `canary`. Because `canary` is independent of `next`, an in-flight `vX.Y.Z` release on `next`
+  never blocks or races a `canary` publish.
+- **Manual trigger.** `gh workflow run release-canary.yml --ref main` bypasses the push diff check so a maintainer can
+  publish `main` to `canary` on demand (for example, to exercise newly configured trusted publishers within npm's 2-day
+  window), while still enforcing `publishRefusal` and already-published checks.
+- **Approval boundary.** The `publish` job runs in the `release-canary` GitHub environment (`main`-only deployment
+  branch policy, no required reviewers) with a publish-only npm Trusted Publisher (`npm publish` only, never
+  `npm dist-tag`; [runbook](publishing-the-engine-packages.md#set-up-the-trusted-publisher)). It never runs
+  `npm dist-tag`, never touches `next` or `latest`, and never creates a git tag or GitHub Release. Staging on `next`
+  and promoting a plain version to `latest` stay behind the Release pull request, `release.yml`, and the protected
+  `release` environment approval.
+- **Downstream notifications.** After `dist-tags` verifies the published packages, the optional `notify-downstream` job
+  (in the `release-canary` environment) dispatches each comma-separated workflow in `vars.CANARY_DISPATCH_WORKFLOWS` on
+  `vars.CANARY_DISPATCH_REPO` with `rerail_version`, minting a downscoped `permission-actions: write` GitHub App token
+  from `RELEASE_APP_CLIENT_ID` and `RELEASE_APP_PRIVATE_KEY` when both variables are set.
 
 ### Manual runs and put-back
 
@@ -820,6 +863,26 @@ of the six, re-run the failed job of the same run.
   ([runbook](publishing-the-engine-packages.md#set-up-the-trusted-publisher)), then re-run the failed job.
 
 </details>
+
+### GPU kernels packages
+
+The fixed GPU kernels are packages of their own too, `@neralabs/rerail-kernels-<family>`: one per generation of GPUs
+and system (decision 0651), from one table, `rerail_ukl::target::PACKAGES`. They are not dependencies of core, since
+npm cannot select a package by GPU: `rerail setup` and `rerail update` install the one this computer's GPU needs, at
+core's exact version, into `~/.rerail/kernels` ([how set-up works](how-setup-works.md#gpu-kernels)).
+
+- **Ship.** The package job's kernels matrix has an entry per row of the table, and
+  `native/crates/ukl/src/tests.rs` fails when the two differ. Each entry runs
+  `rerail-engine kernels ship <folder> --package <name>`, which compiles the package's targets and writes its `gpu/`
+  and a `package.json` of the table's name, `os` and `cpu`. It refuses a target that compiled nothing and a package
+  over 50 MB.
+- **Pack.** `node scripts/release/kernels/packages.mjs pack` completes each at core's version (license, repository,
+  README, `NOTICE`), packs it beside the engine packages and writes `kernels-packages.json`.
+- **Publish.** After the engine packages and before core, under core's channel
+  (`node scripts/release/kernels/packages.mjs publish`). Every name is asked first, and one npm never had stops the
+  run at **First publish needed** ([runbook](publishing-the-engine-packages.md)). Core pins none, so nothing is read
+  back; set-up checks the registry signature of the one it installs.
+- **Promotion** leaves them on the channel they were published under: set-up installs one by exact version.
 
 ### Promotion and put-back
 

@@ -80,16 +80,19 @@ pub fn shipped_path(dir: &std::path::Path, target: &rerail_ukl::Target, source: 
     Some(dir.join("gpu").join(&target.name).join(format!("{key}.{form}")))
 }
 
-/// The library shipped for the device's text `source` (decision 0645 §4): compiled for its own target, else for
-/// the best target it runs whose text was the same; None where none ships (or `RERAIL_CUDA_OPTIONS` changes the
-/// compile). A shipped form that does not load (a PTX newer than the driver) is passed over.
-pub(crate) fn shipped(device: &crate::device::Device, dir: &std::path::Path, source: &str) -> Option<ComputeFunctionLibrary> {
+/// The library shipped for the device's text `source` (decision 0645 §4) in one of `dirs` (`store::shipped_dirs`):
+/// compiled for its own target, else for the best target it runs whose text was the same; None where none ships (or
+/// `RERAIL_CUDA_OPTIONS` changes the compile). A shipped form that does not load (a PTX newer than the driver) is
+/// passed over.
+pub(crate) fn shipped(device: &crate::device::Device, dirs: &[std::path::PathBuf], source: &str) -> Option<ComputeFunctionLibrary> {
     if std::env::var_os("RERAIL_CUDA_OPTIONS").is_some_and(|v| !v.is_empty()) {
         return None;
     }
     device.target().runs().iter().filter_map(|n| rerail_ukl::Target::named(n)).find_map(|t| {
-        let code = std::fs::read(shipped_path(dir, &t, source)?).ok()?;
-        ComputeFunctionLibrary::from_compiled(device, &code).ok()
+        dirs.iter().find_map(|dir| {
+            let code = std::fs::read(shipped_path(dir, &t, source)?).ok()?;
+            ComputeFunctionLibrary::from_compiled(device, &code).ok()
+        })
     })
 }
 
@@ -238,7 +241,7 @@ fn compile_into_slot(slot: &ProgramSlot, key: &str, name: &str, text: &str, defi
                 let source = preprocess_with(name, text, defines)?;
                 let preprocessed = started.elapsed();
                 // Shipped (decision 0645 §4), else the store's or compiled (the device layer's).
-                let library = match rerail_device::store::shipped_dir().and_then(|dir| shipped(&shared.device, dir, &source)) {
+                let library = match shipped(&shared.device, rerail_device::store::shipped_dirs(), &source) {
                     Some(l) => l,
                     None => ComputeFunctionLibrary::compile_from_source(&shared.device, &source, name)?,
                 };

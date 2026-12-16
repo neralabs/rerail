@@ -3,7 +3,7 @@
 // `latest` (docs/release.md, "Promoting"), and where the release-prep agent's token, model and tools end
 // (docs/release.md, "Release pull request").
 
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
@@ -52,14 +52,47 @@ describe("package.yml", () => {
     expect(on.workflow_call.outputs.tarball.value).toBe("${{ jobs.package.outputs.tarball }}");
   });
 
-  it("packs a build of main at the version its caller gives, set before anything is built or packed", () => {
+  it("packs a build of main at the version its caller gives, set with gitHead before anything is built or packed", () => {
     expect(on.workflow_call.inputs.version).toMatchObject({ required: false, default: "", type: "string" });
     const stamp = runs(steps, "main-build.mjs stamp");
     expect(steps[stamp].if).toBe("inputs.version != ''");
     expect(steps[stamp].env.VERSION).toBe("${{ inputs.version }}");
-    expect(steps[stamp].run).toBe('node scripts/release/candidates/main-build.mjs stamp --version "$VERSION"');
+    expect(steps[stamp].env.COMMIT).toBe("${{ github.sha }}");
+    expect(steps[stamp].run).toBe('node scripts/release/candidates/main-build.mjs stamp --version "$VERSION" --commit "$COMMIT"');
     expect(stamp).toBeGreaterThan(runs(steps, "npm ci"));
     expect(stamp).toBeLessThan(runs(steps, "npm run build:clean"));
+  });
+
+  it("builds the debug kernels tool once per OS in kernels-tool and never runs cargo build inside kernels", () => {
+    const { "kernels-tool": tool, kernels } = jobs;
+    expect(tool.permissions).toEqual({ contents: "read", actions: "read" });
+    expect(tool.strategy.matrix.include).toHaveLength(3);
+    for (const entry of tool.strategy.matrix.include) {
+      expect(entry.package).toBeUndefined();
+    }
+    expect(runs(tool.steps, "cargo build --bin rerail-engine")).toBeGreaterThan(-1);
+
+    expect(kernels.needs).toEqual(["kernels-tool"]);
+    expect(kernels.permissions).toEqual({ contents: "read", actions: "read" });
+    expect(runs(kernels.steps, "cargo build")).toBe(-1);
+    expect(kernels.steps.filter((step) => String(step.uses ?? "").startsWith("dtolnay/rust-toolchain@"))).toEqual([]);
+    expect(kernels.steps.filter((step) => step.uses === "./.github/actions/lfs")).toEqual([]);
+    const kernelReuse = kernels.steps.filter((step) => step.uses === "./.github/actions/kernels-artifact");
+    expect(kernelReuse.map((step) => step.with.mode).sort()).toEqual(["find", "upload"]);
+    for (const step of kernelReuse) {
+      expect(String(step.if ?? ""), step.name ?? step.id).toMatch(/^inputs\.reuse-engines(\s*&&\s|$)/u);
+      expect(String(step.if ?? ""), step.name ?? step.id).not.toContain("||");
+    }
+  });
+
+  it("skips Rust toolchain setup in native when both engine and tray hit, and gates tray build on tray miss", () => {
+    const nativeSteps = jobs.native.steps;
+    const readToolchain = nativeSteps.find((step) => step.id === "rust-toolchain");
+    const installToolchain = nativeSteps.find((step) => String(step.uses ?? "").startsWith("dtolnay/rust-toolchain@"));
+    const buildTray = nativeSteps[runs(nativeSteps, "scripts/build/release-tray.mjs")];
+    expect(readToolchain.if).toBe("steps.engine.outputs.hit != 'true' || steps.tray.outputs.hit != 'true'");
+    expect(installToolchain.if).toBe("steps.engine.outputs.hit != 'true' || steps.tray.outputs.hit != 'true'");
+    expect(buildTray.if).toBe("steps.tray.outputs.hit != 'true'");
   });
 });
 
@@ -218,18 +251,29 @@ describe("release.yml", () => {
     expect(guard).toBeLessThan(runs(steps, "npm dist-tag add"));
   });
 
-  it("builds every engine fresh: package.yml reuses and uploads engines only when its caller asks, and release.yml never does", () => {
+  it("builds every artifact fresh: package.yml reuses and uploads engines, trays, tools, and kernels only when its caller asks, and release.yml never does", () => {
     const pkg = workflow("package.yml");
     const input = pkg.on.workflow_call.inputs["reuse-engines"];
     expect(input).toMatchObject({ type: "boolean", default: false });
-    // The steps that download an engine and upload one built on a miss are what reuse it: each one runs only when the
-    // caller asked.
-    const steps = Object.values(pkg.jobs).flatMap((job) => job.steps ?? []).filter((step) => step.uses === "./.github/actions/engine-artifact");
-    expect(steps.map((step) => step.with.mode).sort()).toEqual(["find", "upload"]);
+    expect(pkg.on.workflow_call.inputs["trusted-workflow"]).toMatchObject({ type: "string", default: "" });
+    // Every artifact-reuse action step in package.yml must run only when the caller asked (never `||`) and forward trusted-workflow.
+    const reuseActions = new Set([
+      "./.github/actions/engine-artifact",
+      "./.github/actions/kernels-artifact",
+      "./.github/actions/tray-artifact",
+    ]);
+    const steps = Object.values(pkg.jobs)
+      .flatMap((job) => job.steps ?? [])
+      .filter((step) => reuseActions.has(step.uses));
+    const modesFor = (action) => steps.filter((step) => step.uses === action).map((step) => step.with.mode).sort();
+    expect(modesFor("./.github/actions/engine-artifact")).toEqual(["find", "find", "upload", "upload"]);
+    expect(modesFor("./.github/actions/kernels-artifact")).toEqual(["find", "upload"]);
+    expect(modesFor("./.github/actions/tray-artifact")).toEqual(["find", "upload"]);
     // Exactly the input, or the input and more: `||` would run the step for a caller that did not ask.
     for (const step of steps) {
       expect(String(step.if ?? ""), step.name ?? step.id).toMatch(/^inputs\.reuse-engines(\s*&&\s|$)/u);
       expect(String(step.if ?? ""), step.name ?? step.id).not.toContain("||");
+      expect(step.with?.["trusted-workflow"], step.name ?? step.id).toBe("${{ inputs.trusted-workflow }}");
     }
     const calls = Object.entries(jobs).filter(([, job]) => job.uses === "./.github/workflows/package.yml");
     expect(calls.length).toBeGreaterThan(0);
@@ -240,22 +284,35 @@ describe("release.yml", () => {
   it("never saves a compile cache store: package.yml saves only on a main push with reuse-engines after a miss", () => {
     const pkg = workflow("package.yml");
     const nativeSteps = pkg.jobs.native.steps;
+    const toolSteps = pkg.jobs["kernels-tool"].steps;
     const saves = Object.values(pkg.jobs)
       .flatMap((job) => job.steps ?? [])
       .filter((step) => step.uses === "./.github/actions/rust-compile-cache/save");
-    expect(saves).toHaveLength(1);
-    const [save] = saves;
+    expect(saves).toHaveLength(2);
+
+    const nativeSave = nativeSteps.find((step) => step.uses === "./.github/actions/rust-compile-cache/save");
     const buildEngine = runs(nativeSteps, "scripts/build/release-engine.mjs");
     const buildTray = runs(nativeSteps, "scripts/build/release-tray.mjs");
-    const saveIndex = nativeSteps.indexOf(save);
-    expect(saveIndex).toBeGreaterThan(buildEngine);
-    expect(saveIndex).toBeLessThan(buildTray);
-    expect(save.with).toEqual({
+    expect(nativeSteps.indexOf(nativeSave)).toBeGreaterThan(buildEngine);
+    expect(nativeSteps.indexOf(nativeSave)).toBeLessThan(buildTray);
+    expect(nativeSave.with).toEqual({
       artifact: "${{ steps.cc.outputs.artifact }}",
       dir: "${{ steps.cc.outputs.dir }}",
     });
-    expect(save.if).toBe("inputs.reuse-engines && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.engine.outputs.hit != 'true'");
-    expect(save.if).not.toContain("||");
+    expect(nativeSave.if).toBe("inputs.reuse-engines && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.engine.outputs.hit != 'true'");
+    expect(nativeSave.if).not.toContain("||");
+
+    const toolSave = toolSteps.find((step) => step.uses === "./.github/actions/rust-compile-cache/save");
+    const buildTool = runs(toolSteps, "cargo build --bin rerail-engine");
+    const uploadTool = toolSteps.findIndex((step) => step.uses === "./.github/actions/engine-artifact" && step.with?.mode === "upload");
+    expect(toolSteps.indexOf(toolSave)).toBeGreaterThan(buildTool);
+    expect(toolSteps.indexOf(toolSave)).toBeLessThan(uploadTool);
+    expect(toolSave.with).toEqual({
+      artifact: "${{ steps.cc.outputs.artifact }}",
+      dir: "${{ steps.cc.outputs.dir }}",
+    });
+    expect(toolSave.if).toBe("inputs.reuse-engines && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.tool.outputs.hit != 'true'");
+    expect(toolSave.if).not.toContain("||");
   });
 });
 
@@ -587,24 +644,192 @@ describe("journeys-nightly.yml", () => {
   });
 });
 
+describe("release-canary.yml", () => {
+  const wf = workflow("release-canary.yml");
+  const { jobs, on, concurrency, permissions } = wf;
+
+  it("triggers on pushes to main and workflow_dispatch, with read-only default permissions and non-cancelling concurrency", () => {
+    expect(wf.name).toBe("Release canary");
+    expect(Object.keys(on).sort()).toEqual(["push", "workflow_dispatch"]);
+    expect(on.push).toEqual({ branches: ["main"] });
+    expect(permissions).toEqual({ contents: "read" });
+    expect(concurrency).toEqual({ group: "release-canary", "cancel-in-progress": false });
+  });
+
+  it("plans only on neralabs main with full history, passes GitHub context through env, and restricts reuse to release-canary.yml", () => {
+    const { plan, package: pkg } = jobs;
+    expect(plan.if).toBe("github.repository == 'neralabs/rerail' && github.ref == 'refs/heads/main'");
+    const checkout = plan.steps.find((step) => String(step.uses ?? "").startsWith("actions/checkout@"));
+    expect(checkout.with["fetch-depth"]).toBe(0);
+    const planStep = plan.steps.find((step) => step.id === "plan");
+    expect(planStep.env).toEqual({
+      EVENT: "${{ github.event_name }}",
+      BEFORE: "${{ github.event.before }}",
+      AFTER: "${{ github.sha }}",
+      RUN_NUMBER: "${{ github.run_number }}",
+    });
+    expect(planStep.run).toContain("node scripts/release/candidates/canary-build.mjs plan");
+    expect(planStep.run).not.toContain("${{");
+    expect(pkg.uses).toBe("./.github/workflows/package.yml");
+    expect(pkg.needs).toBe("plan");
+    expect(pkg.if).toBe("needs.plan.outputs.publish == 'true'");
+    expect(pkg.with).toEqual({
+      version: "${{ needs.plan.outputs.version }}",
+      "reuse-engines": true,
+      "trusted-workflow": ".github/workflows/release-canary.yml",
+    });
+  });
+
+  it("stamps the planned canary version before checking the packed shrinkwrap against the artifact", () => {
+    const { shrinkwrap, publish } = jobs;
+    const steps = shrinkwrap.steps;
+    const stamp = runs(steps, "main-build.mjs stamp");
+    const download = steps.findIndex((step) => String(step.uses ?? "").startsWith("actions/download-artifact@"));
+    const check = runs(steps, "shrinkwrap-pack.mjs check");
+    expect(stamp).toBeGreaterThan(runs(steps, "npm ci --ignore-scripts"));
+    expect(steps[stamp].env.VERSION).toBe("${{ needs.plan.outputs.version }}");
+    expect(steps[download].with).toEqual({ name: "rerail-package", path: "release" });
+    expect(check).toBeGreaterThan(stamp);
+    expect(check).toBeGreaterThan(download);
+    expect(steps[check].env.RERAIL_ENGINE_PACKAGES).toBe("release");
+    expect(publish.needs).toContain("shrinkwrap");
+  });
+
+  it("publishes in the publish-only release-canary environment: re-checks publishRefusal for canary, orders engines -> kernels -> core, and never touches next or latest", () => {
+    const { publish } = jobs;
+    const steps = publish.steps;
+    expect(publish.environment).toBe("release-canary");
+    expect(publish.permissions).toEqual({ contents: "read", "id-token": "write" });
+    expect(publish["timeout-minutes"]).toBeGreaterThanOrEqual(30);
+    // No node_modules installed in the id-token: write job.
+    expect(runs(steps, "npm ci")).toBe(-1);
+    const guard = runs(steps, "publishRefusal(");
+    const engines = runs(steps, "engine/release.mjs publish");
+    const kernels = runs(steps, "kernels/packages.mjs publish");
+    const core = runs(steps, "npm publish");
+    expect(guard).toBeGreaterThan(-1);
+    expect(steps[guard].run).toContain("CANARY_TAG");
+    expect(steps[guard].run).not.toMatch(/nextInFlightRefusal|nextPublishRefusal/u);
+    expect(engines).toBeGreaterThan(guard);
+    expect(kernels).toBeGreaterThan(engines);
+    expect(core).toBeGreaterThan(kernels);
+    expect(steps[engines].env).toEqual({ RELEASE_CHANNEL: "canary", RELEASE_VERSION: "${{ needs.plan.outputs.version }}" });
+    expect(steps[kernels].env).toEqual({ RELEASE_CHANNEL: "canary", RELEASE_VERSION: "${{ needs.plan.outputs.version }}" });
+    expect(steps[core].env.PACKAGE_TARBALL).toBe("release/${{ needs.package.outputs.tarball }}");
+    expect(steps[core].env.RELEASE_CHANNEL).toBe("canary");
+    expect(steps[core].run).toContain("--tag canary --provenance");
+    for (const step of steps.slice(engines)) {
+      expect(step.if, step.name).toBeUndefined();
+      expect(step["continue-on-error"], step.name).toBeUndefined();
+    }
+    const text = readFileSync(join(WORKFLOWS, "release-canary.yml"), "utf8");
+    const code = text.split("\n").filter((line) => !/^\s*#/u.test(line)).join("\n");
+    expect(code).not.toMatch(/npm dist-tag|raise-next\.mjs|github-release\.mjs|secrets: inherit|actions\/cache/u);
+  });
+
+  it("verifies published dist-tags for core, all six engine packages, and all GPU kernels packages under canary", () => {
+    const { publish, "dist-tags": distTags } = jobs;
+    expect(publish.outputs.kernels).toBe("${{ steps.kernels-specs.outputs.specs }}");
+    const specsStep = publish.steps.find((step) => step.id === "kernels-specs");
+    expect(specsStep.run).toContain("node scripts/release/kernels/packages.mjs specs release canary");
+    expect(distTags.needs).toEqual(["plan", "publish"]);
+    const check = distTags.steps[runs(distTags.steps, "dist-tags-check.mjs")];
+    expect(check.env).toEqual({
+      VERSION: "${{ needs.plan.outputs.version }}",
+      KERNELS: "${{ needs.publish.outputs.kernels }}",
+    });
+    expect(check.run).toContain('node scripts/release/engine/release.mjs specs "$VERSION" canary');
+    expect(check.run).toContain('RELEASED="@neralabs/rerail@${VERSION}:canary ${engines} ${KERNELS}" node scripts/release/dist-tags-check.mjs');
+  });
+
+  it("notifies downstream consumers after dist-tags using a downscoped actions:write app token and env-only inputs", () => {
+    const notify = jobs["notify-downstream"];
+    expect(notify.needs).toEqual(["plan", "publish", "dist-tags"]);
+    expect(notify.if).toBe("needs.plan.outputs.publish == 'true'");
+    expect(notify.environment).toBe("release-canary");
+    expect(notify.permissions).toEqual({ contents: "read" });
+
+    const tokenStep = notify.steps.find((step) => step.id === "app-token");
+    expect(tokenStep.uses).toMatch(/^actions\/create-github-app-token@[0-9a-f]{40}$/u);
+    expect(tokenStep.if).toBe("vars.CANARY_DISPATCH_REPO != '' && vars.CANARY_DISPATCH_WORKFLOWS != ''");
+    expect(tokenStep.with).toEqual({
+      "client-id": "${{ vars.RELEASE_APP_CLIENT_ID }}",
+      "private-key": "${{ secrets.RELEASE_APP_PRIVATE_KEY }}",
+      owner: "${{ github.repository_owner }}",
+      repositories: "${{ vars.CANARY_DISPATCH_REPO }}",
+      "permission-actions": "write",
+    });
+    const permissionKeys = Object.keys(tokenStep.with).filter((key) => key.startsWith("permission-"));
+    expect(permissionKeys).toEqual(["permission-actions"]);
+
+    const dispatchStep = notify.steps.find((step) => String(step.run ?? "").includes("gh api -X POST"));
+    expect(dispatchStep.if).toBe("vars.CANARY_DISPATCH_REPO != '' && vars.CANARY_DISPATCH_WORKFLOWS != ''");
+    expect(dispatchStep.env).toEqual({
+      GH_TOKEN: "${{ steps.app-token.outputs.token }}",
+      OWNER: "${{ github.repository_owner }}",
+      REPO: "${{ vars.CANARY_DISPATCH_REPO }}",
+      WORKFLOWS: "${{ vars.CANARY_DISPATCH_WORKFLOWS }}",
+      VERSION: "${{ needs.plan.outputs.version }}",
+    });
+    expect(dispatchStep.run).toContain('repos/$OWNER/$REPO/actions/workflows/$wf/dispatches');
+    expect(dispatchStep.run).toContain('inputs[rerail_version]=$VERSION');
+
+    for (const step of notify.steps) {
+      if (step.run !== undefined) expect(String(step.run), step.name ?? step.id).not.toContain("${{");
+    }
+  });
+});
+
+describe("next-loads.yml", () => {
+  it("runs only after Release and Release packs (checking next, not canary)", () => {
+    const { on } = workflow("next-loads.yml");
+    expect(on.workflow_run.workflows).toEqual(["Release", "Release packs"]);
+  });
+});
+
 describe("every release workflow", () => {
   // One table names the engine packages (ENGINE_PACKAGES in scripts/release/engine/packages.mjs), and a name is
   // permanent once published: a workflow or a host script asks the scripts for the names.
   it("spells no engine package's name", () => {
     const root = join(WORKFLOWS, "..", "..");
     const scripts = ["scripts/host/azure/guest.sh", "scripts/host/azure/guest.ps1", "scripts/host/azure/matrix.mjs", "scripts/host/windows-host.ps1", "scripts/host/windows-install-smoke.ps1"];
-    const workflows = ["package.yml", "release.yml", "env-matrix.yml", "release-pr.yml"].map((name) => `.github/workflows/${name}`);
+    const workflows = ["package.yml", "release.yml", "release-canary.yml", "env-matrix.yml", "release-pr.yml"].map((name) => `.github/workflows/${name}`);
     for (const path of [...workflows, ...scripts]) expect(readFileSync(join(root, path), "utf8").includes("@neralabs/rerail-engine-"), path).toBe(false);
   });
 
   it("reads only the outputs of the jobs each job needs, which are all GitHub gives it", () => {
-    for (const name of ["release.yml", "release-packs.yml", "journeys.yml", "journeys-nightly.yml", "release-prep.yml"]) {
+    for (const name of ["release.yml", "release-canary.yml", "release-packs.yml", "journeys.yml", "journeys-nightly.yml", "release-prep.yml"]) {
       for (const [id, job] of Object.entries(workflow(name).jobs)) {
         const needs = [job.needs ?? []].flat();
         const read = [...JSON.stringify(job).matchAll(/needs\.([a-z0-9-]+)\./gu)].map((match) => match[1]);
         for (const job_ of new Set(read)) expect(needs, `${name} ${id} reads needs.${job_}`).toContain(job_);
       }
     }
+  });
+
+  // dtolnay/rust-toolchain installs with `--profile minimal`: omitting any component rust-toolchain.toml lists leaves
+  // the first `cargo` call to auto-install it via the rustup proxy, which intermittently fails on Ubuntu runners with
+  // `detected conflict: 'bin/cargo-fmt'`.
+  it("installs every component rust-toolchain.toml lists in every workflow step that uses dtolnay/rust-toolchain", () => {
+    const toolchain = readFileSync(join(WORKFLOWS, "..", "..", "rust-toolchain.toml"), "utf8");
+    const match = /^components\s*=\s*\[([^\]]*)\]/mu.exec(toolchain);
+    const required = match === null ? [] : [...match[1].matchAll(/"([^"]+)"/gu)].map(([, name]) => name);
+    expect(required.length).toBeGreaterThan(0);
+
+    let checked = 0;
+    for (const name of readdirSync(WORKFLOWS).filter((file) => file.endsWith(".yml")).sort()) {
+      for (const [id, job] of Object.entries(workflow(name).jobs ?? {})) {
+        for (const step of job.steps ?? []) {
+          if (!String(step.uses ?? "").startsWith("dtolnay/rust-toolchain@")) continue;
+          checked += 1;
+          const components = String(step.with?.components ?? "").split(/[,\s]+/u).filter(Boolean);
+          for (const component of required) {
+            expect(components, `${name} ${id} (${step.name ?? "dtolnay/rust-toolchain"})`).toContain(component);
+          }
+        }
+      }
+    }
+    expect(checked).toBeGreaterThan(0);
   });
 });
 

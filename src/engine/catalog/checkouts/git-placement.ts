@@ -798,6 +798,22 @@ function configFactsAt(path: string): ConfigFacts | undefined {
 }
 
 /**
+ * Whether `commonDir`'s Git `config` marks the repository as bare (`core.bare` true), read from the cached
+ * {@link configFactsAt} facts with no Git process. Last `core.bare` entry wins, matching Git.
+ */
+export function isBareCommonDirectory(commonDir: string): boolean {
+  const facts = configFactsAt(join(commonDir, "config"));
+  if (facts === undefined) return false;
+  let bare = false;
+  for (const line of facts.signature.split("\n")) {
+    if (!line.startsWith("core.bare=")) continue;
+    const value = line.slice("core.bare=".length).toLowerCase();
+    bare = value === "true" || value === "yes" || value === "on" || /^-?[1-9]\d*$/u.test(value);
+  }
+  return bare;
+}
+
+/**
  * The config Git reads to place a checkout: the common folder's `config`, and with `extensions.worktreeConfig` set
  * there (by `git sparse-checkout`, say) the Git folder's own `config.worktree` too, whose `core.bare` and
  * `core.worktree` Git takes over the common ones. Git reads no included file to place a checkout. Undefined when one

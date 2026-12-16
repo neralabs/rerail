@@ -3,6 +3,7 @@
   "id": "rerail",
   "name": "Rerail",
   "category": "repository",
+  "languages": ["typescript", "python", "javascript", "php", "blade", "rust", "sql", "vue", "rr", "json", "java", "csharp", "html", "css", "markdown", "kotlin", "swift", "scala", "go", "c", "cpp"],
   "covers": "Rules for authoring and migrating .rerail rules (including 0.2.x to 0.3.0) and for the Rerail repository, native engine, and UKL kernels.",
   "reason": "holds .rerail rule files or Rerail rule packs",
   "match": {
@@ -30,6 +31,7 @@
       ],
       "title": "Run programs in conformance through its runner, and keep authoring code out of it",
       "group": "Layering",
+      "tags": ["architecture", "testing"],
       "dimensions": {
         "risk": "maintainability",
         "layer": "tests",
@@ -51,6 +53,7 @@
       "document": "rules/rerail-conformance-pinned-data.rerail",
       "title": "Read only pinned data in conformance, with no network calls or downloads",
       "group": "Layering",
+      "tags": ["testing", "http"],
       "dimensions": {
         "risk": "test-quality",
         "layer": "tests",
@@ -72,6 +75,7 @@
       "document": "rules/rerail-host-sdk-imports.rerail",
       "title": "Import a coding agent's SDK only in src/hosts",
       "group": "Layering",
+      "tags": ["architecture", "imports"],
       "dimensions": {
         "risk": "maintainability",
         "layer": "code",
@@ -96,6 +100,7 @@
       ],
       "title": "Branch on a language or family only in an Engine Adapter",
       "group": "Layering",
+      "tags": ["architecture"],
       "dimensions": {
         "risk": "maintainability",
         "layer": "code",
@@ -117,6 +122,7 @@
       "document": "rules/rerail-command-sigil.rerail",
       "title": "Take the command sigil from the adapter capabilities",
       "group": "Ownership",
+      "tags": ["architecture"],
       "dimensions": {
         "risk": "maintainability",
         "layer": "code",
@@ -138,6 +144,7 @@
       "document": "rules/rerail-fixed-value-lists.rerail",
       "title": "Take fixed value lists from their constants",
       "group": "Ownership",
+      "tags": ["architecture"],
       "dimensions": {
         "risk": "maintainability",
         "layer": "code",
@@ -159,6 +166,7 @@
       "document": "rules/rerail-git-no-lazy-fetch.rerail",
       "title": "Start Git only through the engine's Git module, with lazy fetch off",
       "group": "Ownership",
+      "tags": ["processes"],
       "dimensions": {
         "risk": "availability",
         "layer": "code",
@@ -180,6 +188,7 @@
       "document": "rules/rerail-home-file-names.rerail",
       "title": "Build lists of the Rerail home's files from their writers' constants",
       "group": "Ownership",
+      "tags": ["filesystem", "architecture"],
       "dimensions": {
         "risk": "maintainability",
         "layer": "code",
@@ -201,6 +210,7 @@
       "document": "rules/rerail-home-file-paths.rerail",
       "title": "Take the Rerail home's install paths from the updater",
       "group": "Ownership",
+      "tags": ["filesystem", "architecture"],
       "dimensions": {
         "risk": "maintainability",
         "layer": "code",
@@ -222,6 +232,7 @@
       "document": "rules/rerail-no-code-execution.rerail",
       "title": "Read pack matches and repository config as data, and install packs without scripts",
       "group": "Ownership",
+      "tags": ["injection", "dependencies"],
       "dimensions": {
         "risk": "security",
         "layer": "code",
@@ -246,6 +257,7 @@
       ],
       "title": "Classify failures by code, never by their message text",
       "group": "Ownership",
+      "tags": ["error-handling", "strings"],
       "dimensions": {
         "risk": "correctness",
         "layer": "code",
@@ -267,6 +279,7 @@
       "document": "rules/rerail-pack-package-names.rerail",
       "title": "Build pack npm names with the catalog's naming helpers",
       "group": "Ownership",
+      "tags": ["dependencies", "strings"],
       "dimensions": {
         "risk": "maintainability",
         "layer": "code",
@@ -288,6 +301,7 @@
       "document": "rules/rerail-session-paths.rerail",
       "title": "Resolve a session's storage root and model path with the session-paths helpers",
       "group": "Ownership",
+      "tags": ["filesystem", "architecture"],
       "dimensions": {
         "risk": "maintainability",
         "layer": "code",
@@ -309,6 +323,7 @@
       "document": "rules/rerail-start-state.rerail",
       "title": "Turn a checkout's status into a start state only in the repository start module",
       "group": "Ownership",
+      "tags": ["architecture"],
       "dimensions": {
         "risk": "maintainability",
         "layer": "code",
@@ -330,6 +345,7 @@
       "document": "rules/rerail-table-probes-in-storage.rerail",
       "title": "Keep table and column probes of Rerail's database in storage",
       "group": "Ownership",
+      "tags": ["database-queries", "architecture"],
       "dimensions": {
         "risk": "maintainability",
         "layer": "data-access",
@@ -351,6 +367,7 @@
       "document": "rules/rerail-walk-limits.rerail",
       "title": "Take repository walk folders and limits from the enforcer",
       "group": "Ownership",
+      "tags": ["filesystem", "architecture"],
       "dimensions": {
         "risk": "availability",
         "layer": "code",
@@ -372,6 +389,7 @@
       "document": "rules/rerail-fixtures-root.rerail",
       "title": "Reach the fixtures directory from Rust through fixtures_dir!() and oracle!()",
       "group": "Repository layout",
+      "tags": ["filesystem", "testing"],
       "dimensions": {
         "risk": "maintainability",
         "layer": "tests",
@@ -398,6 +416,7 @@
       ],
       "title": "Keep generators of committed files in scripts/generate",
       "group": "Repository layout",
+      "tags": ["filesystem", "architecture"],
       "dimensions": {
         "risk": "maintainability",
         "layer": "config",
@@ -419,6 +438,7 @@
       "document": "rules/rerail-pack-rule-test-placement.rerail",
       "title": "Keep tests of single pack rules in the pack-rules test folder",
       "group": "Repository layout",
+      "tags": ["testing", "architecture"],
       "dimensions": {
         "risk": "maintainability",
         "layer": "tests",
@@ -440,6 +460,7 @@
       "document": "rules/rerail-rule-documents-in-packs.rerail",
       "title": "Add rule documents only inside a pack",
       "group": "Repository layout",
+      "tags": ["filesystem", "architecture"],
       "dimensions": {
         "risk": "maintainability",
         "layer": "config",
@@ -461,6 +482,7 @@
       "document": "rules/rerail-pack-data-helper-copies.rerail",
       "title": "Import the shared pack-data helpers in upstream generators",
       "group": "Release and pack data",
+      "tags": ["imports", "architecture"],
       "dimensions": {
         "risk": "maintainability",
         "layer": "config",
@@ -482,6 +504,7 @@
       "document": "rules/rerail-pack-data-runtime-names.rerail",
       "title": "Take pack-data runtime names from gates.yaml",
       "group": "Release and pack data",
+      "tags": ["dependencies", "architecture"],
       "dimensions": {
         "risk": "maintainability",
         "layer": "config",
@@ -503,6 +526,7 @@
       "document": "rules/rerail-pack-data-through-publish.rerail",
       "title": "Publish pack data through the publish workflow",
       "group": "Release and pack data",
+      "tags": ["architecture"],
       "dimensions": {
         "risk": "security",
         "layer": "config",
@@ -525,6 +549,7 @@
       ],
       "title": "Write licence and provenance records only through their shared writers",
       "group": "Release and pack data",
+      "tags": ["architecture", "filesystem"],
       "dimensions": {
         "risk": "maintainability",
         "layer": "config",
@@ -546,6 +571,7 @@
       "document": "rules/rerail-workflow-script-facts.rerail",
       "title": "Take workflow entry paths, shipped paths and tool-pack lists from their owners",
       "group": "Release and pack data",
+      "tags": ["architecture"],
       "dimensions": {
         "risk": "maintainability",
         "layer": "config",
@@ -567,6 +593,7 @@
       "document": "rules/rerail-workflow-shared-conditions.rerail",
       "title": "Decide a workflow's release pull request skip once",
       "group": "Release and pack data",
+      "tags": ["architecture"],
       "dimensions": {
         "risk": "correctness",
         "layer": "config",
@@ -588,6 +615,7 @@
       "document": "rules/rerail-ui-api-precedence.rerail",
       "title": "Show the API's setting deciders instead of ranking them in the dashboard",
       "group": "Dashboard",
+      "tags": ["architecture"],
       "dimensions": {
         "risk": "correctness",
         "layer": "ui",
@@ -613,6 +641,7 @@
       ],
       "title": "Take dashboard colours from Nera's design tokens",
       "group": "Dashboard",
+      "tags": ["architecture"],
       "dimensions": {
         "risk": "maintainability",
         "layer": "ui",
@@ -634,6 +663,7 @@
       "document": "rules/rerail-ui-pure-modules.rerail",
       "title": "Keep the dashboard's pure modules free of network, storage and DOM work",
       "group": "Dashboard",
+      "tags": ["architecture", "side-effects"],
       "dimensions": {
         "risk": "maintainability",
         "layer": "ui",
@@ -655,6 +685,7 @@
       "document": "rules/rerail-grammar-node-kinds.rerail",
       "title": "Name grammar node kinds on the family's adapter, not in shared engine code",
       "group": "Native engine",
+      "tags": ["architecture"],
       "dimensions": {
         "risk": "maintainability",
         "layer": "code",
@@ -679,6 +710,7 @@
       ],
       "title": "Take language facts from the language registry",
       "group": "Native engine",
+      "tags": ["architecture"],
       "dimensions": {
         "risk": "maintainability",
         "layer": "code",
@@ -700,6 +732,7 @@
       "document": "rules/rerail-origin-ranges.rerail",
       "title": "Map byte ranges across documents only through Origin",
       "group": "Native engine",
+      "tags": ["architecture"],
       "dimensions": {
         "risk": "correctness",
         "layer": "code",
@@ -721,6 +754,7 @@
       "document": "rules/rerail-store-reads-in-documents.rerail",
       "title": "Read stored source and tape only through workspace/documents.rs",
       "group": "Native engine",
+      "tags": ["architecture", "filesystem"],
       "dimensions": {
         "risk": "maintainability",
         "layer": "code",
@@ -742,6 +776,7 @@
       "document": "rules/rerail-walk-limits-native.rerail",
       "title": "Pass Rust repository walks the host's folders and limits",
       "group": "Native engine",
+      "tags": ["filesystem", "architecture"],
       "dimensions": {
         "risk": "availability",
         "layer": "code",
@@ -763,6 +798,7 @@
       "document": "rules/rerail-no-address-as-integer.rerail",
       "title": "Never turn a pointer or a device address into an integer, nor make a type Pod unchecked",
       "group": "Native engine",
+      "tags": ["types", "numbers"],
       "dimensions": {
         "risk": "correctness",
         "layer": "code",
@@ -784,6 +820,7 @@
       "document": "rules/rerail-no-address-in-kernels.rerail",
       "title": "Keep pointers out of the records kernels read from memory, and never cast between pointers and integers",
       "group": "Native engine",
+      "tags": ["types", "numbers"],
       "dimensions": {
         "risk": "correctness",
         "layer": "code",
@@ -805,6 +842,7 @@
       "document": "rules/rr-removed-guest-relations.rerail",
       "title": "Replace removed 0.2.x guest relations and `.guests` directives for 0.3.0",
       "group": "Rule authoring",
+      "tags": ["deprecation", "compatibility"],
       "dimensions": {
         "risk": "correctness",
         "layer": "code",
@@ -826,6 +864,7 @@
       "document": "rules/rr-legacy-place-relations.rerail",
       "title": "Replace removed line relations and untyped place reads for 0.3.0",
       "group": "Rule authoring",
+      "tags": ["deprecation", "compatibility"],
       "dimensions": {
         "risk": "correctness",
         "layer": "code",
@@ -847,6 +886,7 @@
       "document": "rules/rr-legacy-column-types.rerail",
       "title": "Use typed place (`place`/`node`/`line`/`token`/`match`) and `doc` columns for 0.3.0",
       "group": "Rule authoring",
+      "tags": ["deprecation", "types"],
       "dimensions": {
         "risk": "correctness",
         "layer": "code",
@@ -868,6 +908,7 @@
       "document": "rules/rr-cross-part-reads-a-base-relation.rerail",
       "title": "Do not read base relations directly in cross-file rules",
       "group": "Rule authoring",
+      "tags": ["architecture"],
       "dimensions": {
         "risk": "correctness",
         "layer": "code",
@@ -889,6 +930,7 @@
       "document": "rules/rr-document-columns.rerail",
       "title": "Declare cross-file placement and `doc` columns explicitly",
       "group": "Rule authoring",
+      "tags": ["architecture", "types"],
       "dimensions": {
         "risk": "correctness",
         "layer": "code",
@@ -910,6 +952,7 @@
       "document": "rules/rr-input-outside-repository.rerail",
       "title": "Keep `.input` file paths inside the repository",
       "group": "Rule authoring",
+      "tags": ["filesystem"],
       "dimensions": {
         "risk": "security",
         "layer": "code",
@@ -931,6 +974,7 @@
       "document": "rules/rr-join-by-part-of-a-name.rerail",
       "title": "Key a relation by its prefix instead of scanning it inside a recursion",
       "group": "Rule authoring",
+      "tags": ["strings", "idioms"],
       "dimensions": {
         "risk": "performance",
         "layer": "code",
@@ -952,6 +996,7 @@
       "document": "rules/rr-no-node-crosses-files.rerail",
       "title": "Keep nodes, lines, matches, and tokens out of cross-file relations",
       "group": "Rule authoring",
+      "tags": ["architecture", "types"],
       "dimensions": {
         "risk": "correctness",
         "layer": "code",
@@ -973,6 +1018,7 @@
       "document": "rules/rr-node-span-columns.rerail",
       "title": "Do not mix nodes with lines, tokens, end points, or matches in one column",
       "group": "Rule authoring",
+      "tags": ["types"],
       "dimensions": {
         "risk": "correctness",
         "layer": "code",
@@ -994,6 +1040,7 @@
       "document": "rules/rr-recursion-carries-a-column.rerail",
       "title": "Carry the mapped value in a recursion instead of re-walking per key",
       "group": "Rule authoring",
+      "tags": ["control-flow", "idioms"],
       "dimensions": {
         "risk": "performance",
         "layer": "code",
@@ -1015,6 +1062,7 @@
       "document": "rules/rr-strlen-of-a-text.rerail",
       "title": "Use `@text_len(n)` instead of interning `text(n, t)` only for `strlen(t)`",
       "group": "Rule authoring",
+      "tags": ["strings", "idioms"],
       "dimensions": {
         "risk": "performance",
         "layer": "code",
@@ -1036,6 +1084,7 @@
       "document": "rules/rr-substr-sql-numbering.rerail",
       "title": "Use 0-based start and three arguments in `@substr`",
       "group": "Rule authoring",
+      "tags": ["strings"],
       "dimensions": {
         "risk": "correctness",
         "layer": "code",
@@ -1057,6 +1106,7 @@
       "document": "rules/rr-walk-costs.rerail",
       "title": "Annotate wide tree walks with `.shape` so the planner starts from the narrow side",
       "group": "Rule authoring",
+      "tags": ["control-flow", "idioms"],
       "dimensions": {
         "risk": "performance",
         "layer": "code",
@@ -1078,6 +1128,7 @@
       "document": "rules/rr-whole-file-regex.rerail",
       "title": "Avoid interning a file's root text or running capturing regexes over the whole file",
       "group": "Rule authoring",
+      "tags": ["strings"],
       "dimensions": {
         "risk": "performance",
         "layer": "code",
@@ -1099,6 +1150,7 @@
       "document": "rules/engine-device-addresses.rerail",
       "title": "Store block references instead of raw device addresses in device-read records",
       "group": "Native engine",
+      "tags": ["architecture", "types"],
       "dimensions": {
         "risk": "correctness",
         "layer": "code",
@@ -1120,6 +1172,7 @@
       "document": "rules/engine-block-copies-kept.rerail",
       "title": "Read block data where it lies instead of copying rows into host collections",
       "group": "Native engine",
+      "tags": ["architecture", "collections"],
       "dimensions": {
         "risk": "performance",
         "layer": "code",
@@ -1141,6 +1194,7 @@
       "document": "rules/engine-block-layout-fields.rerail",
       "title": "Give `Pod` block layouts fixed-width fields with no pointers or `usize`/`isize`",
       "group": "Native engine",
+      "tags": ["types"],
       "dimensions": {
         "risk": "data-safety",
         "layer": "code",
@@ -1162,6 +1216,7 @@
       "document": "rules/engine-host-computes-over-blocks.rerail",
       "title": "Compute over relation rows and traces in runner-placed operations, not host loops",
       "group": "Native engine",
+      "tags": ["architecture"],
       "dimensions": {
         "risk": "performance",
         "layer": "code",
@@ -1183,6 +1238,7 @@
       "document": "rules/engine-host-hashes.rerail",
       "title": "Hash blobs in a runner-placed operation rather than on the host",
       "group": "Native engine",
+      "tags": ["architecture"],
       "dimensions": {
         "risk": "performance",
         "layer": "code",
@@ -1204,6 +1260,7 @@
       "document": "rules/engine-host-never-sorts.rerail",
       "title": "Leave sorting to the Datalog program instead of sorting on the host",
       "group": "Native engine",
+      "tags": ["architecture", "collections"],
       "dimensions": {
         "risk": "performance",
         "layer": "code",
@@ -1225,6 +1282,7 @@
       "document": "rules/engine-no-128bit-clif-vectors.rerail",
       "title": "Parameterize Cranelift JIT vector width instead of hardcoding 128-bit types",
       "group": "Native engine",
+      "tags": ["compatibility"],
       "dimensions": {
         "risk": "performance",
         "layer": "code",
@@ -1246,6 +1304,7 @@
       "document": "rules/engine-no-128bit-simd-lanes.rerail",
       "title": "Use wide generic SIMD shapes instead of hardcoded 128-bit lanes",
       "group": "Native engine",
+      "tags": ["compatibility"],
       "dimensions": {
         "risk": "performance",
         "layer": "code",
@@ -1267,6 +1326,7 @@
       "document": "rules/engine-no-device-readback.rerail",
       "title": "Keep device-written blocks in device memory without host readback",
       "group": "Native engine",
+      "tags": ["architecture"],
       "dimensions": {
         "risk": "performance",
         "layer": "code",
@@ -1288,6 +1348,7 @@
       "document": "rules/engine-no-git-processes.rerail",
       "title": "Read Git repositories through `gix` instead of spawning `git` processes",
       "group": "Native engine",
+      "tags": ["processes", "dependencies"],
       "dimensions": {
         "risk": "availability",
         "layer": "code",
@@ -1309,6 +1370,7 @@
       "document": "rules/engine-no-global-state.rerail",
       "title": "Keep `delta_*` free of mutable global or thread-local state",
       "group": "Native engine",
+      "tags": ["mutability", "concurrency"],
       "dimensions": {
         "risk": "correctness",
         "layer": "code",
@@ -1330,6 +1392,7 @@
       "document": "rules/engine-no-language-labels.rerail",
       "title": "Keep language labels out of generic `blocks` and `delta_*` engine layers",
       "group": "Native engine",
+      "tags": ["architecture"],
       "dimensions": {
         "risk": "maintainability",
         "layer": "code",
@@ -1351,6 +1414,7 @@
       "document": "rules/engine-no-machine-paths.rerail",
       "title": "Keep local user and home paths out of engine Rust source",
       "group": "Native engine",
+      "tags": ["filesystem"],
       "dimensions": {
         "risk": "security",
         "layer": "code",
@@ -1372,6 +1436,7 @@
       "document": "rules/engine-no-opt-out-marks.rerail",
       "title": "Do not write comment marks that excuse code from engine rules",
       "group": "Native engine",
+      "tags": ["suppressions"],
       "dimensions": {
         "risk": "maintainability",
         "layer": "code",
@@ -1393,6 +1458,7 @@
       "document": "rules/engine-no-raw-neon-or-arch-simd.rerail",
       "title": "Use generic SIMD crates instead of raw NEON or arch-specific intrinsics",
       "group": "Native engine",
+      "tags": ["compatibility", "dependencies"],
       "dimensions": {
         "risk": "maintainability",
         "layer": "code",
@@ -1414,6 +1480,7 @@
       "document": "rules/engine-no-zeroing-on-hand-out.rerail",
       "title": "Do not zero memory on allocation or hand-out in block allocators",
       "group": "Native engine",
+      "tags": ["resource-management"],
       "dimensions": {
         "risk": "performance",
         "layer": "code",
@@ -1435,6 +1502,7 @@
       "document": "rules/ukl-join-one-candidate-walk.rerail",
       "title": "Keep each UKL join candidate walk to one body and one call site",
       "group": "GPU kernels",
+      "tags": ["control-flow"],
       "dimensions": {
         "risk": "performance",
         "layer": "code",
@@ -1456,6 +1524,7 @@
       "document": "rules/ukl-sweep-one-walk.rerail",
       "title": "Reach `run_task` from a single loop in the UKL label sweep build",
       "group": "GPU kernels",
+      "tags": ["control-flow"],
       "dimensions": {
         "risk": "performance",
         "layer": "code",
@@ -1477,6 +1546,7 @@
       "document": "rules/rr-loop-invariant-in-recursion.rerail",
       "title": "Precompute loop-invariant tree walks and filters outside recursive rules",
       "group": "Rule authoring",
+      "tags": ["control-flow", "idioms"],
       "dimensions": {
         "risk": "performance",
         "layer": "code",
@@ -1498,6 +1568,7 @@
       "document": "rules/rr-nearest-in-field.rerail",
       "title": "Combine nearest() with field() or child() and within() into nearest_in_field() or four-argument nearest()",
       "group": "Rule authoring",
+      "tags": ["idioms"],
       "dimensions": {
         "risk": "performance",
         "layer": "code",
@@ -1519,6 +1590,7 @@
       "document": "rules/rr-unscoped-ast-helper.rerail",
       "title": "Scope broad AST text helpers to caller demand and bind the target of nearest()",
       "group": "Rule authoring",
+      "tags": ["scope"],
       "dimensions": {
         "risk": "performance",
         "layer": "code",
@@ -1540,6 +1612,7 @@
       "document": "rules/rr-no-inline-projection.rerail",
       "title": "Mark shared projection helpers no_inline and avoid wide wildcard probes or repeated doc-path joins",
       "group": "Rule authoring",
+      "tags": ["idioms"],
       "dimensions": {
         "risk": "performance",
         "layer": "code",
@@ -1561,6 +1634,7 @@
       "document": "rules/rr-quadratic-self-join.rerail",
       "title": "Replace quadratic self-joins for argmin, universal negation, duplicates, and gaps with aggregates or lattices",
       "group": "Rule authoring",
+      "tags": ["collections", "idioms"],
       "dimensions": {
         "risk": "performance",
         "layer": "code",
@@ -1582,6 +1656,7 @@
       "document": "rules/rr-dynamic-regex.rerail",
       "title": "Avoid building regex patterns dynamically from runtime variables with cat() or @concat()",
       "group": "Rule authoring",
+      "tags": ["strings"],
       "dimensions": {
         "risk": "performance",
         "layer": "code",
@@ -1603,6 +1678,7 @@
       "document": "rules/rr-kind-disjunction-explosion.rerail",
       "title": "Replace multi-branch kind() disjunctions with a constant fact table",
       "group": "Rule authoring",
+      "tags": ["idioms"],
       "dimensions": {
         "risk": "performance",
         "layer": "code",
@@ -1624,6 +1700,7 @@
       "document": "rules/rr-stage-and-cross-hygiene.rerail",
       "title": "Keep staged and cross-file boundaries clean without redundant staging, dual reads, unused doc columns, or wide tagged unions",
       "group": "Rule authoring",
+      "tags": ["architecture", "dead-code"],
       "dimensions": {
         "risk": "performance",
         "layer": "code",
@@ -1645,6 +1722,7 @@
       "document": "rules/rr-value-type-by-text.rerail",
       "title": "Use value_type_of() or static_value_type_of() instead of value_type() keyed by value text",
       "group": "Rule authoring",
+      "tags": ["types"],
       "dimensions": {
         "risk": "correctness",
         "layer": "code",
@@ -1666,6 +1744,7 @@
       "document": "rules/rr-violation-template-and-guest-place.rerail",
       "title": "Check violation message placeholders against declared columns and avoid reporting guest parsed() nodes directly",
       "group": "Rule authoring",
+      "tags": ["strings", "validation"],
       "dimensions": {
         "risk": "correctness",
         "layer": "code",
@@ -1687,6 +1766,7 @@
       "document": "rules/rr-aggregate-pitfalls.rerail",
       "title": "Avoid min/max aggregates over symbol columns and avoid assigning two aggregates to one variable",
       "group": "Rule authoring",
+      "tags": ["comparisons", "types"],
       "dimensions": {
         "risk": "correctness",
         "layer": "code",
@@ -1708,6 +1788,7 @@
       "document": "rules/rr-engine-version.rerail",
       "title": "Declare the target Rerail engine version with .engine and update pre-0.3.0 headers",
       "group": "Rule authoring",
+      "tags": ["compatibility"],
       "dimensions": {
         "risk": "maintainability",
         "layer": "code",
@@ -1729,6 +1810,7 @@
       "document": "rules/rerail-test-deterministic-waits.rerail",
       "title": "Use fake timers or explicit events instead of fixed sleeps or real-tick polling in unit tests",
       "group": "Testing",
+      "tags": ["testing", "async"],
       "dimensions": {
         "risk": "test-quality",
         "layer": "tests",
@@ -1750,6 +1832,7 @@
       "document": "rules/rerail-test-no-wall-clock-ratio.rerail",
       "title": "Assert deterministic work counts instead of wall-clock durations or timing ratios in tests",
       "group": "Testing",
+      "tags": ["testing"],
       "dimensions": {
         "risk": "test-quality",
         "layer": "tests",
@@ -1771,6 +1854,7 @@
       "document": "rules/rerail-test-use-stub-user-home.rerail",
       "title": "Use stubUserHome instead of stubbing HOME or USERPROFILE directly in tests",
       "group": "Testing",
+      "tags": ["testing", "filesystem"],
       "dimensions": {
         "risk": "test-quality",
         "layer": "tests",
@@ -1795,6 +1879,7 @@
       ],
       "title": "Implement deferred work instead of leaving TODO, FIXME, XXX or to-do comments",
       "group": "Code hygiene",
+      "tags": ["documentation"],
       "dimensions": {
         "risk": "maintainability",
         "layer": "code",
