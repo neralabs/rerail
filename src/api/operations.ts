@@ -3,7 +3,8 @@ import { dirname, isAbsolute } from "node:path";
 import { createInsertSchema, createSelectSchema } from "drizzle-zod";
 import { eq } from "drizzle-orm";
 import { z } from "zod";
-import { SECRET_FILE_FINDING_MESSAGE, withheldViolation, type CodeRuleViolation, type CodeRuleViolationFix, type CodeRuleSourceSpan } from "../engine/code-rule/code-rule.js";
+import { buildSteer, SECRET_FILE_FINDING_MESSAGE, withheldViolation, type CodeRuleViolation, type CodeRuleViolationFix, type CodeRuleSourceSpan } from "../engine/code-rule/code-rule.js";
+import { steerShell } from "../engine/code-rule/rerail-steer.js";
 import { AUDIT_ATTRIBUTIONS, AUDIT_BLIND_REASONS, AUDIT_FAILURE_CODES, AUDIT_MODES, AUDIT_ORIGINS, AUDIT_SCOPES, AUDIT_STATUSES, LOG_REASONS, type AuditFailure } from "../engine/audit/audit.js";
 import type { AuditQuery, RepositoryAuditEntryQuery, RepositoryAuditQuery, ViolationFinding, ViolationHistoryEntry, ViolationHistoryQuery } from "../engine/audit/audit-store.js";
 import { checkoutRealpath, physicalPath, withinCheckout } from "../engine/catalog/checkout-control.js";
@@ -80,12 +81,15 @@ const codeRuleViolationSchema: z.ZodType<CodeRuleViolation> = z.object({
   fix: codeRuleViolationFixSchema.optional(),
 }).strict();
 
-/** A boundary for paths under `root` when it is an absolute folder whose real path lies inside `checkout`; else none. */
-function boundaryInside(checkout: string, root: string): CheckoutPathBoundary | undefined {
+/**
+ * A boundary for paths under `root` when it is an absolute folder whose real path lies inside `checkout` (anywhere,
+ * with no `checkout`); else none.
+ */
+function boundaryInside(checkout: string | undefined, root: string): CheckoutPathBoundary | undefined {
   if (!isAbsolute(root)) return undefined;
   try {
     const real = checkoutRealpath(root);
-    return within(checkout, real) === undefined ? undefined : checkoutPathBoundary(real);
+    return checkout !== undefined && within(checkout, real) === undefined ? undefined : checkoutPathBoundary(real);
   } catch {
     // The folder is gone since its audit ran.
     return undefined;
@@ -97,10 +101,11 @@ function boundaryInside(checkout: string, root: string): CheckoutPathBoundary | 
  * from `root`, the folder its audit ran in. The runtime keeps the path relative to that folder and its steer judged it
  * there, so from a session in `web`, `conf/config.py` with `web/conf` a link to `../.aws` is one. A folder outside
  * `checkout` (a worktree beside it, one a link leads out to, one gone or not recorded) is not read: its findings are
- * judged by name. One judge serves one answer: it reads each folder's real path once and resolves at most
- * CHECKOUT_PATH_RESOLUTIONS distinct paths across all its folders, past which it judges by name.
+ * judged by name. With no `checkout` (a person's read), the folder is read wherever it is. One judge serves one answer:
+ * it reads each folder's real path once and resolves at most CHECKOUT_PATH_RESOLUTIONS distinct paths across all its
+ * folders, past which it judges by name.
  */
-function recordedPathJudge(checkout: string): (root: string | undefined, path: string) => boolean {
+function recordedPathJudge(checkout: string | undefined): (root: string | undefined, path: string) => boolean {
   const boundaries = new Map<string, CheckoutPathBoundary | undefined>();
   const resolved = new Set<string>();
   const boundaryOf = (root: string | undefined): CheckoutPathBoundary | undefined => {
@@ -592,20 +597,44 @@ function steersOf(findings: readonly ViolationFinding[], ruleId: string, steers:
   }));
 }
 
+/**
+ * Whether a violation's path is secret-like in the steer `violations_list` shows of it, given the folder its audit
+ * ran in: for a person, as the agent's steer judged it there, by the path's name or where it leads
+ * (`checkoutPathBoundary`); for a coding agent, as its own view of the violation is judged ({@link agentPathJudge}).
+ * Make one judge per answer.
+ */
+function steerPathJudge(caller: ApiCaller): (root: string | undefined, path: string) => boolean {
+  return caller.kind === "person" ? recordedPathJudge(undefined) : agentPathJudge(caller);
+}
+
+/**
+ * The steer the coding agent reads for `violation` alone, as an edit's check sends it (`buildSteer`), withholding a
+ * file `sensitive` judges secret-like, in the shell of `host`, its session's coding agent, on this computer. A
+ * violation seen on Log only is rendered as Steer would send it: Log only tells the agent nothing.
+ */
+function steerOf(violation: CodeRuleViolation, host: string | null, sensitive: (path: string) => boolean): string {
+  const agent = RERAIL_HOSTS.find(known => known === host);
+  const steered = violation.mode === "log" ? { ...violation, mode: "steer" as const } : violation;
+  return buildSteer([steered], { kind: "edit" }, () => undefined, sensitive, steerShell(agent)).content;
+}
+
 /** A `violations_list` record of one violation (`ViolationHistoryEntry`), with what its steers and claimants say. */
 function violationRecord(context: {
   view: ReturnType<typeof violationView>;
+  steerSensitive: ReturnType<typeof steerPathJudge>;
   roots: ReadonlyMap<string, string>;
   steers: ReturnType<typeof steerMarks>;
   claimantsOf: (auditId: string) => Array<AgentRef & { host: string | null }>;
   elsewhere: (auditId: string) => number;
 }) {
   return ({ violation: found, sessionId, auditId, at, host, logged, findings, attribution, logReason }: ViolationHistoryEntry) => {
-    const { id, ruleId, clauseId, code, mode, message, path, span, fix } = context.view(found, context.roots.get(auditId));
+    const root = context.roots.get(auditId);
+    const viewed = context.view(found, root);
+    const { id, ruleId, clauseId, code, mode, message, path, span, fix } = viewed;
     const steers = steersOf(findings, ruleId, context.steers);
     return {
-      id, ruleId, clauseId, code, mode, message, path: path ?? null, span: span ?? null, fix: fix ?? null, sessionId, auditId,
-      checkout: context.roots.get(auditId) ?? null, at, firstAt: findings[0]?.at ?? at, findings: findings.length, host, logged,
+      id, ruleId, clauseId, code, mode, message, steer: steerOf(viewed, host, file => context.steerSensitive(root, file)), path: path ?? null, span: span ?? null, fix: fix ?? null, sessionId, auditId,
+      checkout: root ?? null, at, firstAt: findings[0]?.at ?? at, findings: findings.length, host, logged,
       delivered: steers.some(steer => steer.delivered), declinedReasons: steers.flatMap(steer => steer.declinedReasons), steers,
       attribution, logReason, claimants: context.claimantsOf(auditId), claimantsElsewhere: context.elsewhere(auditId),
     };
@@ -619,6 +648,7 @@ const violationRecordSchema = z.object({
   code: z.string(),
   mode: z.enum(RULE_MODES),
   message: z.string(),
+  steer: z.string().describe("What the coding agent is told of this violation, built by the code that builds the steers it reads: an edit's steer of this violation alone (\"Rerail found 1 problem in your last edit:\", the violation's line, any suggested fix, then what the agent may do), its command written for `host`'s shell on this computer. A steer the agent got may name other violations of the same edit too. In a file that holds secrets by its name, or by where it leads from the checkout its audit checked, the message, fix and line are withheld, as the agent's steer withholds them. A violation seen on Log only was not sent to the agent: this is what Steer would have sent. Since 0.3.2."),
   path: z.string().nullable(),
   span: codeRuleSourceSpanSchema.nullable(),
   fix: codeRuleViolationFixSchema.nullable(),
@@ -1009,6 +1039,7 @@ export const operations: readonly Operation[] = [
       const sessionIds = sessionId !== undefined && !inScope(sessionId) ? [] : steeredSessions(findings, claimants, sessionId);
       const record = violationRecord({
         view: violationView(caller),
+        steerSensitive: steerPathJudge(caller),
         roots: stores.audits.workspaceRoots(shown),
         steers: steerMarks(stores, sessionIds),
         claimantsOf: auditId => (claimants.get(auditId) ?? []).map(claimant => ({ ...claimant, host: hostOf(claimant.sessionId) })),

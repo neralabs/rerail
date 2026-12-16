@@ -109,6 +109,7 @@ describe("rule settings: suppressions and config", () => {
       source: [
         '.policy "mine-no-print" revision 1', '.description "Use logging, not print."', ".language python", ".mode steer",
         '.scope include "**/*.py"', '.violation P(at: node) code "P1" "no print"', 'P(c) :- kind(c, "call"), field(c, "function", f), text(f, "print").', "",
+        ".test print_is_caught", '    .fixture "app.py" `print(1)`', '    .expect P1 at "app.py":1', '    .expect no P1 at "app.py":2', ".end", "",
       ].join("\n"),
       files: {},
     });
@@ -116,7 +117,18 @@ describe("rule settings: suppressions and config", () => {
     storeLibraryRule(stores.database(), typescriptPack, { kind: "rerail", rule: read.rule });
 
     const listed = await (await app.request("/api/library-rules")).json() as { rules: unknown[] };
-    expect(listed.rules).toEqual([expect.objectContaining({ kind: "rerail", rule: expect.objectContaining({ id: "mine-no-print", description: "Use logging, not print.", codes: ["P1"] }) })]);
+    expect(listed.rules).toEqual([expect.objectContaining({ kind: "rerail", rule: expect.objectContaining({
+      id: "mine-no-print", description: "Use logging, not print.", codes: ["P1"],
+      // What its page shows before it has a violation: the message its violations carry, and what its tests catch.
+      messages: [{ violation: "P", code: "P1", template: "no print" }],
+      tests: [{
+        name: "print_is_caught", language: "python", exactly: false, fixtures: [{ path: "app.py", text: "print(1)\n" }], calls: [],
+        expects: [
+          { negated: false, code: "P1", path: "app.py", line: 1, column: null },
+          { negated: true, code: "P1", path: "app.py", line: 2, column: null },
+        ],
+      }],
+    }) })]);
     expect(await setting({ mode: "block" }, { kind: "rule", id: "mine-no-print" })).toMatchObject({
       status: 400,
       body: { message: "block mode is not supported yet for a rule written in .rerail (mine-no-print); use steer" },

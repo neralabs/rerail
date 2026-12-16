@@ -707,6 +707,11 @@ describe("MCP callers and the agent guard", () => {
     expect(await findingViews(auditIds, from(join(parent, "web")))).toEqual([agent, agent, agent]);
     const person = { "conf/config.py": "whole", ".aws/config.py": "whole", "docs/app.py": "whole", "web/src/app.py": "whole" };
     expect(await findingViews(auditIds, undefined)).toEqual([person, person, person]);
+    // The steer a person reads of each is the one the agent got, which withheld a file a link leads into `.aws` too.
+    const api = createRerailApi(stores, operations, { version: "0.0.0-test" });
+    const { violations } = await (await api.request("/api/violations?since=0")).json() as { violations: Array<{ path: string; steer: string }> };
+    const withheldInSteer = Object.fromEntries(violations.map(({ path, steer }) => [path, !steer.includes("hunter2")]));
+    expect(withheldInSteer).toEqual({ "conf/config.py": true, ".aws/config.py": true, "docs/app.py": false, "web/src/app.py": false });
   });
 
   // The runtime keeps a finding's path relative to the folder its session ran in, and its steer judged it there: from a

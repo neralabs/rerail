@@ -4661,6 +4661,10 @@ fn a_test_that_cannot_run_is_refused_with_its_line() {
         (".test t uses absent\n.end\n", "t.rerail:3: no fixture set named absent"),
         (".test t\n    .fixture \"a.py\" ```\n        x\n        ```\n    .fixture \"a.py\" ```\n        y\n        ```\n.end\n", "t.rerail:3: two fixtures at \"a.py\""),
         (".test t\n    .expect r(\"a\"\n.end\n", "t.rerail:4: `.expect"),
+        // A fixture read from a file beside the rule is read when the test runs, and named by its own line.
+        (".test t\n    .fixture \"a.py\" from \"missing.py\"\n.end\n", "t.rerail:4: missing.py: "),
+        // So is one of a fixture set, though no test uses it, and before a later test's error.
+        (".fixtures unused\n    .fixture \"a.py\" from \"missing.py\"\n.end\n.test t uses absent\n.end\n", "t.rerail:4: missing.py: "),
     ] {
         let got = run_tests_of("rr-refused", &format!("{head}{test}"));
         let error = match &got[0].1 { Err(e) => e.clone(), Ok(f) => format!("ran: {f:?}") };

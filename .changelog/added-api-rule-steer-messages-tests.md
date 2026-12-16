@@ -1,0 +1,1 @@
+The API gives each violation in `violations_list` the steer your coding agent reads for it (`steer`), and a `.rerail` rule its message templates (`messages`) and its tests, with what each catches and lets pass (`tests`).

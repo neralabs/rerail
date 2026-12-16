@@ -45,14 +45,30 @@ export interface RerailCalls {
   readonly inputs: readonly string[] | null;
 }
 
-/** One `.violation` of a `.rerail` rule: its name, the linters' comments that silence it, and the fixes it offers. */
+/**
+ * One `.violation` of a `.rerail` rule: its name, the code its findings carry, its message template, the linters'
+ * comments that silence it, and the fixes it offers.
+ */
 export interface RerailViolation {
   readonly name: string;
+  /** The code its findings carry (`code "B101"`, else its name); null from an engine build before 0.3.2. */
+  readonly code: string | null;
+  /**
+   * Its message template as the file writes it, each placeholder `{column}` (or `{column.line}`, …) where a finding
+   * puts in its value; null for a violation with none (`.on … report`) or an engine build that does not say.
+   */
+  readonly message: string | null;
   /** Each `suppress TOOL "rule", …` line: the tool (`eslint`, `ruff`, `nosec`, …) and its rule names. */
   readonly suppress: readonly { readonly tool: string; readonly rules: readonly string[] }[];
   /** The fix relations its `fix` lines name, in order. */
   readonly fixes: readonly string[];
 }
+
+/**
+ * One `.test` of a `.rerail` rule, as the engine reads it (`RrTestCase`), with the language of the rule's file it is
+ * in: each file is tested apart, so a test's name is its file's alone.
+ */
+export type RerailTestCase = NonNullable<RerailDescription["cases"]>[number] & { readonly language: string | null };
 
 /** What a `.rerail` rule states one of its options takes (`option_takes(name, pattern, what)`, core.rerail). */
 export interface RerailOptionTakes {
@@ -126,6 +142,8 @@ export interface RerailRule extends RerailRuleDocument {
   readonly optionTakes: readonly RerailOptionTakes[];
   /** Its documents' `.violation`s and those of the files they include. */
   readonly violations: readonly RerailViolation[];
+  /** Its documents' `.test` blocks, in order: what it catches and lets pass, as its tests show. */
+  readonly tests: readonly RerailTestCase[];
   /** Its other documents, as `pack.json` lists them (`parts`): each its own language, all run as this rule. */
   readonly parts: readonly RerailRuleDocument[];
 }
@@ -234,7 +252,10 @@ export function rerailRuleOf(documents: readonly [ReadRerailDocument, ...ReadRer
     runSettings: first.described.runSettings,
     // A library its documents include states its facts in each of them: each statement once.
     optionTakes: [...new Map(all.flatMap(described => described.optionTakes).map(takes => [JSON.stringify(takes), takes])).values()],
-    violations: all.flatMap(described => described.violations),
+    violations: all.flatMap(described => described.violations.map(({ name, code, message, suppress, fixes }) => ({
+      name, code: code ?? null, message: message ?? null, suppress, fixes,
+    }))),
+    tests: all.flatMap(described => (described.cases ?? []).map(test => ({ ...test, language: described.language }))),
     parts: parts.map(documentOf),
   };
 }

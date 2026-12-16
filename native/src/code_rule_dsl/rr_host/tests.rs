@@ -82,9 +82,12 @@ fn describe_reads_what_a_rule_states_and_names_why_a_file_is_refused() {
     assert_eq!(row["ok"], true, "{row:#}");
     assert_eq!([&row["id"], &row["revision"], &row["description"], &row["mode"], &row["language"]], [&json!("rr-host-shout"), &json!(2), &json!("Calls of shout()."), &json!("log"), &json!("python")]);
     assert_eq!(row["tags"], json!(["logging", "error-handling", "http"]), "every .tags line's words, in order");
-    assert_eq!([&row["engine"], &row["engineWarning"]], [&json!("0.3.0"), &Value::Null], "the .engine header reads beside .tags");
+    // 0.3.0 is older than every engine since 0.3.1 (each release sets the current one), so it reads with its warning.
+    assert_eq!(row["engine"], json!("0.3.0"), "the .engine header reads beside .tags");
+    let warning = row["engineWarning"].as_str().unwrap_or_default();
+    assert!(warning.starts_with(".engine \"0.3.0\" was written for an older Rerail engine"), "{warning:?}");
     assert_eq!(row["scope"], json!({"include": ["**/*.py"], "exclude": ["vendor/**"], "text": [], "toolCalls": false, "calls": null}));
-    let violations = json!([{"name": "Shout", "suppress": [{"tool": "ruff", "rules": ["T201"]}], "fixes": []}]);
+    let violations = json!([{"name": "Shout", "code": "Shout", "message": "shout() is called here", "suppress": [{"tool": "ruff", "rules": ["T201"]}], "fixes": []}]);
     assert_eq!([&row["codes"], &row["tests"], &row["violations"], &row["options"]], [&json!(["Shout"]), &json!(1), &violations, &json!([])]);
     let files: Vec<&str> = row["files"].as_array().unwrap().iter().map(|file| file["path"].as_str().unwrap()).collect();
     assert!(files[0].ends_with("shout.rerail") && files.iter().any(|file| file.ends_with("lib/calls.rerail")), "{files:?}");
@@ -175,6 +178,60 @@ fn a_description_is_kept_while_the_files_it_read_hold() {
     assert_eq!(describe::kept(&shout), None, "the file edited: another key");
     assert_eq!(describe::describe(std::slice::from_ref(&shout))[0]["description"], json!("Each call of shout()."));
     let _ = std::fs::remove_dir_all(&root);
+}
+
+/// What a rule's page shows of it before it has a violation: each `.violation`'s code and message template as the file
+/// writes it (after an edit of its words alone too, which the program's key does not hold), and its tests, each fixture
+/// with its text where the file writes it and none where a file beside the rule holds it, which a published pack leaves
+/// out and the describe never reads.
+#[test]
+fn describe_gives_each_violations_template_and_the_tests_as_written() {
+    let rule = ".policy \"rr-host-examples\" revision 1
+.language python
+.mode steer
+.scope include \"**/*.py\"
+
+#include \"lib/calls.rerail\"
+
+.violation Shout(at: node, name: symbol) code \"S1\" \"Don't call {name}() here; {{quiet}} it.\"
+Shout(c, \"shout\") :- shout_call(c).
+.decl strict(on: symbol)
+strict(\"yes\").
+
+.test caught exactly
+    .fixture \"app/a.py\" ```
+        x = 1
+        shout(x)
+        ```
+    .expect S1 at \"app/a.py\":2
+.end
+
+.test outside
+    .fixture \"app/b.py\" from \"upstream/b.py\"
+    .expect no _ at \"app/b.py\"
+    .expect count S1 = 0
+    .expect strict(\"yes\")
+.end
+";
+    let root = folder("rr-host-examples", &[("lib/calls.rerail", CALLS), ("examples.rerail", rule)]);
+    let path = root.join("examples.rerail");
+    let first = describe::describe(std::slice::from_ref(&path));
+    std::fs::write(&path, rule.replace("Don't call {name}() here", "Never call {name}() here")).unwrap();
+    let edited = describe::describe(std::slice::from_ref(&path));
+    let _ = std::fs::remove_dir_all(&root);
+    let row = &first[0];
+    assert_eq!(row["ok"], true, "{row:#}");
+    assert_eq!(row["violations"], json!([{"name": "Shout", "code": "S1", "message": "Don't call {name}() here; {{quiet}} it.", "suppress": [], "fixes": []}]));
+    assert_eq!(edited[0]["violations"][0]["message"], "Never call {name}() here; {{quiet}} it.", "{:#}", edited[0]);
+    assert_eq!(
+        row["cases"],
+        json!([
+            {"name": "caught", "exactly": true, "fixtures": [{"path": "app/a.py", "text": "x = 1\nshout(x)\n"}], "calls": [],
+             "expects": [{"negated": false, "code": "S1", "path": "app/a.py", "line": 2, "column": null}]},
+            {"name": "outside", "exactly": false, "fixtures": [{"path": "app/b.py", "text": null}], "calls": [],
+             "expects": [{"negated": true, "code": null, "path": "app/b.py", "line": null, "column": null}]},
+        ])
+    );
 }
 
 /// Decision 0724 §6: the images a describe keeps (its files' graphs, their modules, their descriptions) join one run's
@@ -814,7 +871,7 @@ fn a_policy_runs_with_its_own_options_and_its_findings_carry_their_fixes() {
     assert_eq!(finding(&loud, "rr-host-quieten")["fix"]["text"], "quiet_SHOUT((1), loud=False)", "{loud:#}");
     // The other policy, run beside it with no values of its own, offers no fix and finds as it did.
     assert_eq!(finding(&loud, "rr-host-shout")["fix"], Value::Null);
-    let fixes = json!([{"name": "Shout", "suppress": [], "fixes": ["never", "quiet"]}]);
+    let fixes = json!([{"name": "Shout", "code": "Shout", "message": "{name}() is called here", "suppress": [], "fixes": ["never", "quiet"]}]);
     assert_eq!([&describe[0]["violations"], &describe[0]["options"]], [&fixes, &json!(["loud"])]);
 }
 

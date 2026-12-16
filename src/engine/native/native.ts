@@ -428,11 +428,15 @@ export type RrDescription =
       codes: string[];
       /** How many `.test` blocks it holds. */
       tests: number;
+      /** Its `.test` blocks as they are written (`RrTestCase`); none when they do not read. Omitted by older engine builds. */
+      cases?: RrTestCase[] | undefined;
       /**
-       * Each `.violation`, in the order the file and its includes state them: its name, its `suppress` lines (the
+       * Each `.violation`, in the order its `violation` rules come: its name, the code its findings carry (a rule
+       * whose code is a column does not describe), its message template as written (null for none), its `suppress` lines (the
        * linter's comments that silence it: the tool and its rule names) and the fix relations its `fix` lines offer.
+       * `code` and `message` are omitted by older engine builds.
        */
-      violations: { name: string; suppress: { tool: string; rules: string[] }[]; fixes: string[] }[];
+      violations: { name: string; code?: string | undefined; message?: string | null | undefined; suppress: { tool: string; rules: string[] }[]; fixes: string[] }[];
       /** The options it takes: the names its rules read `option` and `option_item` by, sorted. Nothing declares them. */
       options: string[];
       /** Of `options`, those it reads by `option_item` alone: it reads their value only as a list's items, so a value that is no list reaches it as nothing. */
@@ -450,6 +454,21 @@ export type RrDescription =
       files: { path: string; sha256: string }[];
     }
   | { path: string; ok: false; error: string };
+
+/**
+ * One `.test` of a `.rerail` file as the engine reads it, its fixture sets merged in: its name, whether it lists every
+ * finding its run has (`exactly`), its fixture files (`text` null for one read from a file beside the rule, which a
+ * published pack leaves out), the tool calls its run is given, and its finding expectations (`.expect [no] CODE [at
+ * "path"[:line[:column]]]`; `code` null for `_`, and what is left out matches any). Row and count expectations are
+ * left out.
+ */
+export interface RrTestCase {
+  name: string;
+  exactly: boolean;
+  fixtures: { path: string; text: string | null }[];
+  calls: { tool: string; input: Record<string, unknown> }[];
+  expects: { negated: boolean; code: string | null; path: string | null; line: number | null; column: number | null }[];
+}
 
 /** A coding agent's tool call as a `.rerail` run is given it: its id, the tool's name and its arguments. */
 export interface RrToolCall {

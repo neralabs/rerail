@@ -154,6 +154,42 @@ const rerailDocumentBodyShape = {
 };
 const rerailDocumentBodySchema = z.object(rerailDocumentBodyShape).strict();
 
+/** One `.violation`'s message template, as `rerailRuleBodySchema.messages` lists it. */
+const rerailMessageSchema = z.object({
+  violation: z.string().describe("The .violation's name."),
+  code: z.string().describe("The code its violations carry, one of codes."),
+  template: z.string().describe("The message as the rule file writes it: each {placeholder} is a value Rerail puts in from the violation (a name, a line, a capture), and {{ or }} is a brace of the text."),
+}).strict();
+
+/** One `.test` of a `.rerail` rule, as `rerailRuleBodySchema.tests` lists it. */
+const rerailTestSchema = z.object({
+  name: z.string().describe("The test's name, one of its file's alone: the rule's file and each of its parts is tested apart."),
+  language: z.string().nullable().describe("The language of the rule's file the test is in: the rule's language, or one of its parts'."),
+  exactly: z.boolean().describe("The test lists every violation its run has: a fixture, or a line, its expects name no violation at passes."),
+  fixtures: z.array(z.object({
+    path: z.string().describe("The file's path in the test's checkout."),
+    text: z.string().nullable().describe("The file's text, whose lines the expects' lines count; null for a file the rule reads from beside it (.fixture … from), which a published rule pack leaves out."),
+  }).strict()),
+  calls: z.array(z.object({ tool: z.string(), input: z.record(z.string(), z.unknown()) }).strict())
+    .describe("The coding agent's tool calls a conversation rule's test gives its run, in order; a violation at one is at no path."),
+  expects: z.array(z.object({
+    negated: z.boolean().describe("true: the run has no such violation (it lets it pass); false: it has one (it catches it)."),
+    code: z.string().nullable().describe("The violation's code; null for any code."),
+    path: z.string().nullable().describe("The fixture it is in; null for any."),
+    line: z.number().int().nullable().describe("Its line (from 1) in that fixture's text; null for any."),
+    column: z.number().int().nullable().describe("Its column (from 1); null for any."),
+  }).strict()).describe("What the test expects of the run's violations. Expects about a relation's rows, which test the rule's own logic, are left out."),
+}).strict();
+
+/** Each `.violation` of `rule` with a message template, once by name, in order. */
+function rerailMessages(rule: RerailRule): z.infer<typeof rerailMessageSchema>[] {
+  const messages = new Map<string, z.infer<typeof rerailMessageSchema>>();
+  for (const { name, code, message } of rule.violations) {
+    if (message !== null && code !== null && !messages.has(name)) messages.set(name, { violation: name, code, template: message });
+  }
+  return [...messages.values()];
+}
+
 /** A rule written in `.rerail`, as the API returns it: what the engine reads from its files, and their text. */
 export const rerailRuleBodySchema = z.object({
   id: z.string(),
@@ -163,6 +199,10 @@ export const rerailRuleBodySchema = z.object({
   tags: z.array(z.enum(RULE_TAGS)).describe("The topics a person looks for the rule by, from Rerail's fixed list, as its .tags lines give them; empty when it gives none."),
   ...rerailDocumentBodyShape,
   codes: z.array(z.string()).describe("The violation codes the rule reports."),
+  messages: z.array(rerailMessageSchema)
+    .describe("Each .violation of the rule that has a message template, once, in the order the engine lists them: what the coding agent is told of a violation of it, before Rerail puts in the values. Absent from a Rerail before 0.3.2."),
+  tests: z.array(rerailTestSchema)
+    .describe("The rule's .test blocks, in order: what it catches (an .expect of a code) and lets pass (an .expect no, or a fixture an exactly test expects nothing in), as its tests show: the rule's file's, then each part's. Empty for a rule with none; absent from a Rerail before 0.3.2."),
   options: z.array(z.string()).describe("The options the rule reads, by name: a setting's config gives a pack rule's values."),
   parts: z.array(rerailDocumentBodySchema).describe("The rule's other .rerail files, each in a language of its own: one rule."),
 }).strict().describe("A rule written in .rerail: a rule pack's, one created by you (rerail rules add <file>.rerail), or one in a checkout's .rerail/rules.");
@@ -174,8 +214,11 @@ function rerailDocumentBody({ language, scope, source }: RerailRuleDocument): z.
 
 /** `rule` as the API returns it: everything but where its files and their includes are on this computer. */
 export function rerailRuleBody(rule: RerailRule): z.infer<typeof rerailRuleBodySchema> {
-  const { id, revision, mode, description, tags, codes, options, parts } = rule;
-  return { id, revision, mode, description, tags: tags.filter(isRuleTag), ...rerailDocumentBody(rule), codes: [...codes], options: [...options], parts: parts.map(rerailDocumentBody) };
+  const { id, revision, mode, description, tags, codes, options, parts, tests } = rule;
+  return {
+    id, revision, mode, description, tags: tags.filter(isRuleTag), ...rerailDocumentBody(rule), codes: [...codes],
+    messages: rerailMessages(rule), tests: [...tests], options: [...options], parts: parts.map(rerailDocumentBody),
+  };
 }
 
 /**
