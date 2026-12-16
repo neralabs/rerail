@@ -104,6 +104,13 @@ export interface TreeCore {
   readonly satisfied: boolean;
 }
 
+/** A path to stamp, or a folder whose first or last rule changes which packs the configuration lists. */
+interface ReferencedRules {
+  readonly rulesIn: string;
+  readonly present: boolean;
+}
+type ConfigurationInput = string | ReferencedRules;
+
 export interface TreeConfiguration {
   /** The manifest's valid `core`; undefined without a manifest, or when its `core` cannot be read. */
   readonly core: TreeCore | undefined;
@@ -115,11 +122,10 @@ export interface TreeConfiguration {
    */
   readonly problem?: ConfigurationProblem & { readonly kind: "manifest" | "packs" };
   /**
-   * The paths, relative to the top level, of what a folder's configuration was read from or looked for (each referenced
-   * folder, its `.rerail`, its `.rerail/rerail.json` and its `.rerail/rules`): a session reads the configuration again
-   * when one of them changes, as it does for the top level's two files.
+   * Each referenced folder, its `.rerail`, the configuration file and whether its rules folder held a rule.
+   * A session reads the configuration again when one changes, as it does for the top level's two files.
    */
-  readonly watched: readonly string[];
+  readonly watched: readonly ConfigurationInput[];
 }
 
 /** The entry for `file` (`.rerail/<name>`) in the tree `at` names; undefined when `.rerail` is no folder there or has no such entry. */
@@ -222,6 +228,20 @@ function holdsOwnRules(root: string, at: RulesRefTree | undefined, folder: strin
   }
 }
 
+/**
+ * The watch reports an edit inside `rules` on its listing, not on the directory entry in `.rerail`. Keep the answer
+ * the configuration used and check the listing on reuse, even when the folder had no rules to stamp as a pack.
+ */
+export function referencedRulesStamp(root: string, input: ReferencedRules, recheck: boolean): string {
+  try {
+    const present = recheck ? holdsOwnRules(root, undefined, input.rulesIn) : input.present;
+    return present ? "rules" : "empty";
+  } catch {
+    // Let the configuration reader report the error rather than reuse the last answer.
+    return "unreadable";
+  }
+}
+
 /** Git's mode of a symbolic link. */
 const SYMLINK_MODE = 0o120000;
 
@@ -258,7 +278,7 @@ interface ReferencedConfigurations {
   /** The packs that are a folder's own `.rerail/rules/`, which no entry lists. */
   readonly own: Set<DeclaredPack>;
   readonly files: string[];
-  readonly watched: string[];
+  readonly watched: ConfigurationInput[];
   readonly problem?: ConfigurationProblem;
 }
 
@@ -315,6 +335,7 @@ function referencedConfigurations(root: string, at: RulesRefTree | undefined, co
     let ownRules: boolean;
     try {
       ownRules = holdsOwnRules(root, at, folder);
+      found.watched.push({ rulesIn: folder, present: ownRules });
     } catch (error) {
       return stop({ file, message: `${named(`${folder}/.rerail/rules`)} cannot be read: ${messageOf(error)}` });
     }

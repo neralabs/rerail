@@ -17,7 +17,7 @@ import { checkoutRecords } from "../checkouts/checkout-removal.js";
 import type { RuleCatalog, SkippedRulePack } from "../repository-model.js";
 import { activeCoreVersion } from "../rule-catalog.js";
 import { REPOSITORY_MANIFEST_FILE, repositoryManifestStamp } from "../repository-rules/repository-manifest.js";
-import { identifiedFromFiles, labelOf, packConflicts, topLevelRuleIds, treeConfiguration, type DeclaredPacks, type IdentifiedPack, type TreeConfiguration } from "../repository-rules/tree-configuration.js";
+import { identifiedFromFiles, labelOf, packConflicts, referencedRulesStamp, topLevelRuleIds, treeConfiguration, type DeclaredPacks, type IdentifiedPack, type TreeConfiguration } from "../repository-rules/tree-configuration.js";
 import { entryBudget, listRulesFolderThrough, TooManyRuleEntriesError } from "../rule-documents.js";
 import { compareRulePacks, type RulePack } from "../rule-packs.js";
 import { describeKept } from "../rerail-rules/created-rerail-rule.js";
@@ -261,9 +261,11 @@ export function listedPackCatalog(installed: RuleCatalog, checkoutRoot: string, 
   const cached = checkoutCatalogs.get(checkoutRoot);
   // An edit to either file, or to a folder's own file it references, is seen at the next read: the configuration is
   // read again whenever a stamp changes.
-  const watchedStampOf = (configuration: TreeConfiguration): string => configuration.watched.map(path => pathStamp(join(checkoutRoot, ...path.split("/")))).join("\n");
+  const watchedStampOf = (configuration: TreeConfiguration, recheck = false): string => configuration.watched.map(input =>
+    typeof input === "string" ? pathStamp(join(checkoutRoot, ...input.split("/"))) : referencedRulesStamp(checkoutRoot, input, recheck),
+  ).join("\n");
   const filesUnchanged = cached !== undefined && cached.fileStamp === fileStampNow && cached.manifestStamp === manifestStamp && cached.coreVersion === cacheCore
-    && cached.watchedStamp === watchedStampOf(cached.configuration);
+    && cached.watchedStamp === watchedStampOf(cached.configuration, true);
   const configuration = filesUnchanged ? cached.configuration : treeConfiguration(checkoutRoot, undefined, cacheCore === "" ? coreVersion : cacheCore);
   const watchedStamp = filesUnchanged ? cached.watchedStamp : watchedStampOf(configuration);
   const keep = { installed, fileStamp: fileStampNow, coreVersion: cacheCore, manifestStamp, configuration, watchedStamp };
