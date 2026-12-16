@@ -325,12 +325,22 @@ describe("check-owned-builtins", () => {
     expect(rules(problems)).toEqual(["src/engine/storage/rerail-home.ts:2:home-logs", "src/hosts/a.ts:1:home-logs", "src/hosts/a.ts:2:home-logs"]);
   });
 
+  it("refuses a home log even when the local has a session reader's name", () => {
+    const problems = ownedBuiltinProblems([{ path: "src/hosts/a.ts", text: [
+      'const directory = home;',
+      'join(directory, "events.jsonl");',
+      'join(ledger.directory, "watermarks.jsonl");',
+      'join(renamed, SESSION_LEDGER.file);',
+    ].join("\n") }]);
+    expect(rules(problems)).toEqual(["src/hosts/a.ts:2:home-logs", "src/hosts/a.ts:3:home-logs"]);
+  });
+
   // Before the stores were listed, the session wrote its watermarks with openLedgerFile and each host's hooks wrote
   // the files beside their held steers with writeLedgerFile, each raw: a writer of each folder of a session's records,
   // planted again, however it reaches the two. A write through replaceFile or node:fs is not one the row sees.
   it("flags a call of writeLedgerFile or openLedgerFile outside session-records.ts, however it reaches the two", () => {
     const problems = ownedBuiltinProblems([
-      { path: "src/runtime/a.ts", text: 'import * as ledger from "../engine/storage/ledger-paths.js";\nconst file = join(sessionDirectory(root, id), "watermarks.jsonl");\nawait ledger.openLedgerFile(file, O_APPEND);\n' },
+      { path: "src/runtime/a.ts", text: 'import * as ledger from "../engine/storage/ledger-paths.js";\nconst file = join(sessionDirectory(root, id), WATERMARKS.file);\nawait ledger.openLedgerFile(file, O_APPEND);\n' },
       { path: "src/hosts/codex/b.ts", text: 'import { writeLedgerFile } from "../../engine/storage/ledger-paths.js";\nawait writeLedgerFile(`${pendingPath(root, "codex", id)}.notes`, folder, text);\n' },
       { path: "src/hosts/cursor/c.ts", text: 'const { writeLedgerFile: write } = await import("../../engine/storage/ledger-paths.js");\nawait write(path, folder, text);\n' },
       { path: "src/harness/d.ts", text: 'export { openLedgerFile } from "../engine/storage/ledger-paths.js";\n' },

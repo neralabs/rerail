@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { type FileHandle, mkdtemp, open } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -156,6 +156,12 @@ describe("rerail scrub", () => {
       { ...first, reason: `read ${marker} failed` }, { ...last, reason: marker, agent: `agent ${marker}` },
     ]);
     expect(output).toHaveBeenCalledWith("Scrubbed 4 lines in the hook failure log.\n");
+
+    const cut = `{"reason":"${key}`;
+    writeFileSync(path, cut);
+    expect(await runScrubCommand([], () => "usage")).toBe(0);
+    expect(readFileSync(path, "utf8")).toBe(cut);
+    expect(output).toHaveBeenCalledWith(`Unfinished last line in ${path} may still hold a secret.\n`);
   });
 
   // The daemon holds the database open across a scrub, so no closing connection checkpoints for it.
@@ -1056,6 +1062,25 @@ describe("rerail scrub alongside running sessions", () => {
     }
   });
 
+  it.each(["claude-code-pending - Copy", "claude-code-pending copy", "claude-code-pending (copy)", "archive-pending"])(
+    "scrubs held files in a copied folder named %s", async name => {
+      const { sessions, token, live, printed } = await scrubFixture();
+      try {
+        const folder = join(sessions, name);
+        mkdirSync(folder);
+        const file = join(folder, `${sessionDigest}.json`);
+        const text = JSON.stringify([steerWithIds(token, "AKIA" + "Z3MPLE7Q2XK4RT6W")]);
+        writeFileSync(file, text);
+
+        expect(await runScrubCommand([], () => "usage"), printed()).toBe(0);
+        expect(readFileSync(file, "utf8")).toBe(redacted(text, token));
+        expect(printed()).toContain("and 1 held steer file across");
+      } finally {
+        live.$client.close();
+      }
+    },
+  );
+
   it("scrubs held steers under the lock their hook takes, keeping a steer a hook holds meanwhile", async () => {
     const { sessions, token, live } = await scrubFixture();
     try {
@@ -1235,6 +1260,31 @@ describe("rerail scrub under a key the record's writer does not use", () => {
       }
       expect(readFileSync(lock, "utf8")).toBe(`${token}\n`);
       expect(printed()).toContain("Scrubbed 6 lines in 6 session ledgers ");
+    } finally {
+      live.$client.close();
+    }
+  });
+
+  it("scrubs the last entry of a copied ledger beside a held file even without a final newline", async () => {
+    const { sessions, token, live, printed } = await scrubFixture();
+    try {
+      const folder = join(sessions, "saved-locks");
+      mkdirSync(folder);
+      const id = "AKIA" + "Z3MPLE7Q2XK4RT6W";
+      const lines = sampleLine("first") + JSON.stringify({ type: "event", eventId: id, note: token });
+      const steer = JSON.stringify([steerWithIds(token, id)]);
+      const calls = JSON.stringify([id, { note: token }]);
+      writeFileSync(join(folder, "events.jsonl"), lines);
+      writeFileSync(join(folder, "backup"), steer);
+      writeFileSync(join(folder, `${sessionDigest}.patches`), calls);
+      writeFileSync(join(folder, "entry"), JSON.stringify({ type: "event", eventId: id, note: "password=k7Qm2xVp9Lw4" }));
+
+      expect(await runScrubCommand([], () => "usage"), printed()).toBe(0);
+      expect(readFileSync(join(folder, "events.jsonl"), "utf8")).toBe(redacted(lines, token).padEnd(lines.length));
+      expect(readFileSync(join(folder, "backup"), "utf8")).toBe(redacted(steer, token));
+      expect(readFileSync(join(folder, `${sessionDigest}.patches`), "utf8")).toBe(redacted(calls, token));
+      expect(readFileSync(join(folder, "entry"), "utf8")).toBe(JSON.stringify({ type: "event", eventId: id, note: "password=[redacted:password]" }));
+      expect(printed()).toContain("Scrubbed 2 lines in 2 session ledgers and 2 held steer files across");
     } finally {
       live.$client.close();
     }
@@ -1737,6 +1787,23 @@ describe("rerail scrub over a held-steers file that is no list", () => {
       expect(await runScrubCommand([], () => "usage")).toBe(0);
       for (const [file, text] of after) expect(readFileSync(file, "utf8"), file).toBe(text);
       expect(printed()).toMatch(/\b0 held steer files\b/u);
+    } finally {
+      live.$client.close();
+    }
+  });
+
+  it.runIf(process.platform === "linux" || process.platform === "win32")("scrubs a temporary file older than the process now holding its pid", async () => {
+    const { sessions, token, live, printed } = await scrubFixture();
+    try {
+      mkdirSync(join(sessions, "claude-code-pending"));
+      const file = `${heldFile(sessions, "s1")}.${process.pid}.${randomUUID()}.tmp`;
+      const text = JSON.stringify([{ sessionId: "s1", content: token }]);
+      writeFileSync(file, text);
+      utimesSync(file, 1, 1);
+
+      expect(await runScrubCommand([], () => "usage"), printed()).toBe(0);
+      expect(readFileSync(file, "utf8")).toBe(redacted(text, token));
+      expect(printed()).not.toContain("run rerail scrub again");
     } finally {
       live.$client.close();
     }

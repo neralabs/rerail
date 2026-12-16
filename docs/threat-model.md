@@ -951,8 +951,8 @@ Rule matching and steers use the original text in memory. It redacts:
   again, so deleted history cannot be read back from the file.
 - **History stored by older versions.** `rerail scrub` redacts those writes in the database, its pre-update copy, every
   recorded checkout's ledgers and held steers, `daemon.log`, `hook-failures.jsonl` and `hook-failures.jsonl.1`.
-  It checks every regular file in each session and held-steer folder, including copies under other names.
-  An unfinished ledger line or a rejected database row can still hold secrets. Scrub names the file or row and
+  It checks regular files even in renamed folders, skipping links and hook locks.
+  An unfinished ledger or hook log line or a rejected row can still hold secrets. Scrub names the file or row and
   continues while the transaction remains open. It removes the rule child folders a stopped process left and
   rewrites the database file. If this account cannot list a folder, scrub names it and checks the original paths
   it can work out from the database. Other sessions or copies in that folder can keep their secrets. Daemon

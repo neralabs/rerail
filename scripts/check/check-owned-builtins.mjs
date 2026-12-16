@@ -534,9 +534,7 @@ class FileTexts {
 /** The ledger and watermark belong to a session directory, never the home itself. */
 function sessionLogName(node) {
   if (node.text !== "events.jsonl" && node.text !== "watermarks.jsonl") return false;
-  if (node.getSourceFile().fileName === RECORDS_OWNER) return true;
-  const call = node.parent;
-  return ts.isCallExpression(call) && /^(?:sessionDirectory\(|defaultStorageRoot\(|ledger\.directory$|directory$)/u.test(call.arguments[0]?.getText());
+  return node.getSourceFile().fileName === RECORDS_OWNER;
 }
 
 /** Only a log's `files` array is read by scrub, not other constants in the module. */

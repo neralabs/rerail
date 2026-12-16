@@ -166,9 +166,9 @@ Hashes, UUIDs, lockfile integrity strings and code are kept, except as an `Autho
 unknown formats can still be stored. `rerail scrub` covers the database, its pre-update copy, recorded checkouts'
 ledgers and held steers, `daemon.log`, `hook-failures.jsonl` and its previous part `.1`, and the rule child folders
 in `~/.rerail/rr/` a stopped process left.
-Scrub lists each session and held-steer folder so it can check copies under any name. If it cannot list a folder,
-it names the folder and checks the paths it knows from the database. Copies can remain there. Scrub also names
-any ledger whose unfinished last line may still hold a secret.
+Scrub checks each file even if you copied or renamed its folder. If it cannot list a folder, it names the folder
+and checks the paths it knows from the database. Copies can remain there. Scrub also names any ledger or hook
+failure log whose unfinished last line may still hold a secret.
 
 </details>
 

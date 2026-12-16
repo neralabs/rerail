@@ -53,6 +53,7 @@ import {
 } from "../runtime/daemon-control.js";
 import { workspaceStartState } from "../runtime/repository-start.js";
 import { defaultStorageRoot } from "../runtime/session-paths.js";
+import { SESSION_LEDGER } from "../runtime/session-records.js";
 import { sayLeftOut, SqliteSessionReader, type SessionGaps } from "../runtime/session-store.js";
 import { storedItems, type StoredListLog } from "../engine/storage/stored-list.js";
 import { seenCodingAgents } from "../setup/coding-agents.js";
@@ -513,7 +514,7 @@ function readTimeline(database: RerailDatabase, sessionId: string, stderr: Store
 function readSteers(roots: readonly string[], sessionId: string): { steers: SupportBundleSteer[]; total: number; found: boolean } {
   const directory = createHash("sha256").update(sessionId).digest("hex");
   for (const root of roots) {
-    const steers = ledgerSteers(join(defaultStorageRoot(root), directory, "events.jsonl"));
+    const steers = ledgerSteers(join(defaultStorageRoot(root), directory, SESSION_LEDGER.file));
     if (steers !== undefined) return { steers: steers.slice(-MAX_STEERS), total: steers.length, found: true };
   }
   return { steers: [], total: 0, found: false };

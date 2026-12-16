@@ -1,3 +1,4 @@
+import { constants as bufferLimits } from "node:buffer";
 import { constants, type Dirent, existsSync, lstatSync, writeFileSync } from "node:fs";
 import { type FileHandle, opendir } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join } from "node:path";
@@ -6,7 +7,7 @@ import { serialize } from "node:v8";
 import { parseArguments } from "../daemon/daemon.js";
 import { storedFailures, storedViolations } from "../engine/audit/audit-store.js";
 import { sidecarWriter } from "../engine/file-replace.js";
-import { processState } from "../engine/process-liveness.js";
+import { processStartedAtThroughEngine, processState, START_CLOCK_SLACK_MS } from "../engine/process-liveness.js";
 import { scrubSecrets, scrubValue } from "../engine/secret-scrub.js";
 import { eventCopy, payloadText, V8_ONLY_PAYLOAD } from "../engine/storage/event-payload.js";
 import { openNoFollow } from "../engine/no-follow.js";
@@ -22,7 +23,8 @@ import { tableColumns } from "../engine/storage/table-probe.js";
 import { type HookHost, withPendingFileLock } from "../harness/hook-adapter.js";
 import { preUpdateSnapshotPath } from "./project-cli.js";
 import {
-  heldCopyStore, openRecordLines, type LineStore, type RecordFolder, type RecordStore, scrubbedRecordLine, SESSION_RECORD_STORES, type WholeStore, writeRecord,
+  heldCopyStore, isRecordLine, openRecordLines, type LineStore, type RecordFolder, type RecordStore, scrubbedRecordLine,
+  SESSION_RECORD_STORES, type WholeStore, writeRecord,
 } from "../runtime/session-records.js";
 import { defaultStorageRoot, sessionDirectory } from "../runtime/session-paths.js";
 
@@ -566,9 +568,9 @@ export async function rewriteAppendedFile(
 }
 
 /** The file opened to rewrite it; undefined when it is not there. */
-async function openForRewrite(openFile: (flags: number) => Promise<FileHandle>): Promise<FileHandle | undefined> {
+async function openForRewrite(openFile: (flags: number) => Promise<FileHandle>, flags = constants.O_RDWR): Promise<FileHandle | undefined> {
   try {
-    return await openFile(constants.O_RDWR);
+    return await openFile(flags);
   } catch (error) {
     if (error instanceof Error && "code" in error && error.code === "ENOENT") return undefined;
     throw error;
@@ -639,12 +641,16 @@ async function readRewritePass({ handle, rewriteLine }: RewriteTarget): Promise<
 async function writeInPlace(handle: FileHandle, { lines, lastChanged, end }: RewritePass): Promise<boolean> {
   const size = rewrittenSize(lines);
   if (size > end) return false;
+  await writeAt(handle, paddedLines(lines, lastChanged, end - size), 0);
+  return true;
+}
+
+function paddedLines(lines: readonly Buffer[], lastChanged: number, spaces: number): Buffer {
   const padded = lastChanged === -1 ? lines.length - 1 : lastChanged;
   const newline = Buffer.from("\n");
-  await writeAt(handle, Buffer.concat(lines.flatMap((line, index) => (
-    index === padded ? [line, Buffer.from(`${" ".repeat(end - size)}\n`)] : [line, newline]
-  ))), 0);
-  return true;
+  return Buffer.concat(lines.flatMap((line, index) => (
+    index === padded ? [line, Buffer.from(`${" ".repeat(spaces)}\n`)] : [line, newline]
+  )));
 }
 
 const rewrittenSize = (lines: readonly Buffer[]): number => lines.reduce((total, line) => total + line.length + 1, 0);
@@ -696,10 +702,15 @@ function writtenFromValue(stored: string, completeLine = false, form?: (value: u
   return value !== read.value || hidesMember(text, read.value) ? JSON.stringify(value) : undefined;
 }
 
-/** One line of a file of `store` as it is now written (`scrubbedRecordLine`, `writtenFromValue`); undefined when it stays. */
-function recordLine(store: LineStore | undefined, path: string, report: SessionFilesReport): RewriteLine {
+/** A copy can mix event and watermark lines. Only an original has a known store. */
+function recordLine(store?: LineStore): RewriteLine {
+  return (line, complete) => scrubbedRecordLine(store, line) ?? writtenFromValue(line, complete);
+}
+
+/** A cut JSON line may contain a secret even when it is too early to rewrite the line. */
+function withTailWarning(path: string, report: SessionFilesReport, rewrite: RewriteLine): RewriteLine {
   return (line, complete) => {
-    const written = scrubbedRecordLine(store, line) ?? writtenFromValue(line, complete);
+    const written = rewrite(line, complete);
     if (!complete && (written !== undefined || logLine(line) !== undefined)) {
       report.warnings.add(`Unfinished last line in ${path} may still hold a secret.`);
     }
@@ -716,32 +727,35 @@ function logLine(line: string): string | undefined {
 /** The stores of `SESSION_RECORD_STORES` whose files lie in `folder`. */
 const storesIn = (folder: RecordFolder): readonly RecordStore[] => SESSION_RECORD_STORES.filter(store => store.folder === folder);
 
-/** Only an original has a reliable store name. Read copies in the form their contents identify. */
-async function scrubListedFile(folder: "session" | "held", path: string, report: SessionFilesReport): Promise<void> {
-  const name = basename(path);
-  const file = folder === "session" ? name : /^[0-9a-f]{64}(\..+)$/iu.exec(name)?.[1];
-  const store = storesIn(folder).find(candidate => candidate.file === file);
-  // A background marker is empty. A record copied onto its name can still hold text.
-  if (store !== undefined && store.kind !== "fixed") return await scrubRecordFile(store, path, report);
-  if (folder === "session") await scrubLines(undefined, path, report);
-  else await scrubWhole(undefined, path, report);
+/** Only a path a writer opens can receive appends or need a hook lock. A copy can have the original's basename. */
+function originalStore(folder: string, name: string): RecordStore | undefined {
+  if (/^[0-9a-f]{64}$/iu.test(folder)) return storesIn("session").find(store => store.file === name);
+  if (!PENDING_HOSTS.some(host => folder === `${host}-pending`)) return undefined;
+  const suffix = /^[0-9a-f]{64}(\..+)$/iu.exec(name)?.[1];
+  return storesIn("held").find(store => store.file === suffix);
 }
 
-/**
- * Scrubs the files hooks keep between hooks (`<sessions>/<host>-pending/`): each file of a store `SESSION_RECORD_STORES`
- * names there, held steers and the files beside them, in its store's form (`scrubRecordFile`). A folder or file that is
- * a link is skipped, never followed. In a held-steer folder this account may not list, those of the sessions the
- * database records, the folder named in `report` as unlisted ({@link listedOrRecorded}).
- */
-async function scrubHeldFiles(sessions: string, sessionIds: readonly string[], report: SessionFilesReport): Promise<void> {
-  for (const host of PENDING_HOSTS) {
-    const folder = join(sessions, `${host}-pending`);
-    if (!realDirectory(folder)) continue;
-    const digests = sessionIds.map(id => basename(sessionDirectory(sessions, id)));
-    const recorded = () => digests.flatMap(digest => storesIn("held").map(store => join(folder, `${digest}${store.file}`))).filter(path => realFile(path));
-    const paths = await listedOrRecorded(folder, entry => entry.isFile(), recorded, "held steer file", report);
-    for (const path of paths) await scrubListedFile("held", path, report);
+async function scrubListedFile(path: string, report: SessionFilesReport): Promise<void> {
+  const folder = basename(dirname(path));
+  const name = basename(path);
+  if (/^[0-9a-f]{64}\.lock$/iu.test(name) && PENDING_HOSTS.some(host => folder === `${host}-locks`)) return;
+  const store = originalStore(folder, name);
+  // A background marker is empty. A record copied onto its name can still hold text.
+  if (store !== undefined && store.kind !== "fixed") return await scrubRecordFile(store, path, report);
+  await scrubWhole(undefined, path, report);
+}
+
+/** Only a refused listing needs the paths the database can reconstruct. */
+async function recordFiles(folder: string, sessionIds: readonly string[], report: SessionFilesReport): Promise<string[]> {
+  if (PENDING_HOSTS.some(host => basename(folder) === `${host}-pending`)) {
+    const recorded = () => sessionIds.flatMap(id => {
+      const digest = basename(sessionDirectory(dirname(folder), id));
+      return storesIn("held").map(store => join(folder, `${digest}${store.file}`));
+    }).filter(realFile);
+    return await listedOrRecorded(folder, entry => entry.isFile(), recorded, "held steer file", report);
   }
+  const recorded = () => storesIn("session").map(store => join(folder, store.file)).filter(realFile);
+  return await listedOrRecorded(folder, entry => entry.isFile(), recorded, "session file", report);
 }
 
 /**
@@ -761,12 +775,12 @@ async function scrubRecordFile(store: RecordStore, path: string, report: Session
  */
 async function scrubWhole(store: WholeStore | undefined, path: string, report: SessionFilesReport): Promise<void> {
   try {
-    const writer = sidecarWriter(basename(path));
-    if (writer !== undefined && processState(writer) !== "gone") {
+    if (possiblyWriting(path)) {
       report.skipped.push(`${path} (a hook may still be writing it)`);
       return;
     }
     const outcome = await underHookLock(store, path, () => rewriteWhole(store, path));
+    if (Buffer.isBuffer(outcome)) return countLines(report, await rewriteLineCopy(path, outcome));
     if (outcome === "scrubbed") report.pendingFiles += 1;
     if (outcome === "no JSON") report.damaged.push(path);
   } catch (error) {
@@ -774,22 +788,50 @@ async function scrubWhole(store: WholeStore | undefined, path: string, report: S
   }
 }
 
-/**
- * Writes the file of `store` at `path` again in the store's form (`writeRecord`) where that changes it, or where its
- * text holds a member its value lacks (`writtenFromValue`): whether it did, or that its text is no JSON.
- */
-async function rewriteWhole(original: WholeStore | undefined, path: string): Promise<"scrubbed" | "kept" | "no JSON"> {
-  const text = await readLedgerFile(path, dirname(path));
-  if (text === undefined) return "kept";
-  // An empty copy can be a background marker. A live JSON store never writes an empty file.
-  if (original === undefined && text === "") return "kept";
-  const read = jsonValue(text);
-  if (read === undefined) return "no JSON";
-  const store = original ?? heldCopyStore(read.value, basename(dirname(path)));
-  if (!needsRewrite(store, text, read.value)) return "kept";
-  await writeRecord(store, path, read.value);
+/** A process that started after the last write cannot be the writer, even if it has the same pid. */
+function possiblyWriting(path: string): boolean {
+  const writer = sidecarWriter(basename(path));
+  if (writer === undefined || processState(writer) === "gone") return false;
+  const started = processStartedAtThroughEngine(writer);
+  return started === undefined || started <= lstatSync(path).mtimeMs + START_CLOCK_SLACK_MS;
+}
+
+/** Rewrite a held record in its store's form. Return copied ledger bytes for a line at a time instead. */
+async function rewriteWhole(original: WholeStore | undefined, path: string): Promise<"scrubbed" | "kept" | "no JSON" | Buffer> {
+  const source = original === undefined ? await readCopy(path) : await readLedgerFile(path, dirname(path));
+  if (source === undefined) return "kept";
+  const record = wholeRecord(source);
+  if (Buffer.isBuffer(record)) return record;
+  if (record === undefined) return "no JSON";
+  const store = original ?? heldCopyStore(record.value, path);
+  if (!needsRewrite(store, record.text, record.value)) return "kept";
+  await writeRecord(store, path, record.value);
   return "scrubbed";
 }
+
+/** Keep copies as bytes: a ledger can outgrow a string. Empty copies include background markers. */
+async function readCopy(path: string): Promise<Buffer | undefined> {
+  const handle = await openForRewrite(flags => openRecordLines(undefined, path, flags), constants.O_RDONLY);
+  if (handle === undefined) return undefined;
+  try {
+    const bytes = await readWhole(handle);
+    return bytes.length === 0 ? undefined : bytes;
+  } finally {
+    await handle.close();
+  }
+}
+
+/** Return a copied ledger's bytes for line processing. An original held file must be one JSON value. */
+function wholeRecord(source: string | Buffer): { text: string; value: unknown } | Buffer | undefined {
+  if (source.length > bufferLimits.MAX_STRING_LENGTH && Buffer.isBuffer(source)) return source;
+  const text = source.toString();
+  const read = jsonValue(text);
+  if (Buffer.isBuffer(source) && isLineCopy(text, read)) return source;
+  return read && { text, value: read.value };
+}
+
+const isLineCopy = (text: string, read: { value: unknown } | undefined): boolean =>
+  read === undefined ? text.includes("\n") : isRecordLine(read.value);
 
 const needsRewrite = (store: WholeStore, text: string, value: unknown): boolean =>
   store.form(value) !== value || hidesMember(text, value);
@@ -852,7 +894,10 @@ interface RecordedSessions {
 /** The session folders in `sessions`, a checkout's records folder, as {@link listedOrRecorded} finds them. */
 async function sessionFolders(sessions: string, sessionIds: readonly string[], report: SessionFilesReport): Promise<string[]> {
   const recorded = () => sessionIds.map(id => sessionDirectory(sessions, id)).filter(folder => realDirectory(folder));
-  return await listedOrRecorded(sessions, entry => entry.isDirectory() && !/-(?:pending|locks)$/u.test(entry.name), recorded, "session folder", report);
+  const folders = await listedOrRecorded(sessions, entry => entry.isDirectory(), recorded, "session folder", report);
+  // Even if listing the root failed, a hook's own folder can still be reached directly.
+  const pending = PENDING_HOSTS.map(host => join(sessions, `${host}-pending`)).filter(realDirectory);
+  return [...new Set([...folders, ...pending])];
 }
 
 /**
@@ -876,18 +921,12 @@ async function scrubSessionFiles(recorded: RecordedSessions): Promise<SessionFil
   return report;
 }
 
-/**
- * Scrubs one checkout's session records folder, `sessions`: each file of each store `SESSION_RECORD_STORES` names, in
- * the folder itself, in each session's folder (`sessionFolders`) and in each held-steers folder (`scrubHeldFiles`).
- */
+/** Copies of several stores can share a folder. Check each regular file, never a link. */
 async function scrubCheckout(sessions: string, sessionIds: readonly string[], report: SessionFilesReport): Promise<void> {
   for (const store of storesIn("records")) await scrubRecordFile(store, join(sessions, store.file), report);
   for (const folder of await sessionFolders(sessions, sessionIds, report)) {
-    const recorded = () => storesIn("session").map(store => join(folder, store.file)).filter(realFile);
-    const paths = await listedOrRecorded(folder, entry => entry.isFile(), recorded, "session file", report);
-    for (const path of paths) await scrubListedFile("session", path, report);
+    for (const path of await recordFiles(folder, sessionIds, report)) await scrubListedFile(path, report);
   }
-  await scrubHeldFiles(sessions, sessionIds, report);
 }
 
 /** `<checkout>/.rerail/sessions` when the checkout path is absolute and it, `.rerail` and `sessions` are each a real folder. */
@@ -901,23 +940,42 @@ function recordsFolder(checkout: string): string | undefined {
  * Scrubs one file a store appends to a line at a time in place (`rewriteAppendedFile`), counting it in `report` among the
  * session ledgers, or naming it there as left.
  */
-async function scrubLines(store: LineStore | undefined, path: string, report: SessionFilesReport): Promise<void> {
+async function scrubLines(store: LineStore, path: string, report: SessionFilesReport): Promise<void> {
   try {
-    const lines = await rewriteAppendedFile(flags => openRecordLines(store, path, flags), recordLine(store, path, report));
+    const lines = await rewriteAppendedFile(flags => openRecordLines(store, path, flags), withTailWarning(path, report, recordLine(store)));
     if (lines === undefined) report.skipped.push(`${path} (a session kept writing to it)`);
-    else if (lines > 0) {
-      report.lines += lines;
-      report.files += 1;
-    }
+    else countLines(report, lines);
   } catch (error) {
     report.skipped.push(`${path} (${message(error)})`);
+  }
+}
+
+function countLines(report: SessionFilesReport, lines: number): void {
+  if (lines === 0) return;
+  report.lines += lines;
+  report.files += 1;
+}
+
+/** A session never appends to a copy. Supply a missing newline only to the reader, not the file. */
+async function rewriteLineCopy(path: string, bytes: Buffer): Promise<number> {
+  const terminated = bytes.at(-1) === 0x0a;
+  const input = terminated ? bytes : Buffer.concat([bytes, Buffer.from("\n")]);
+  const { lines, changed, lastChanged } = rewrittenLines(input, input.length, recordLine());
+  if (changed === 0) return 0;
+  const output = paddedLines(lines, lastChanged, Math.max(0, input.length - rewrittenSize(lines)));
+  const handle = await openRecordLines(undefined, path, constants.O_WRONLY);
+  try {
+    await writeAt(handle, terminated ? output : output.subarray(0, -1), 0);
+    return changed;
+  } finally {
+    await handle.close();
   }
 }
 
 /** Scrub a log in place, never through a link. A missing part has no lines to scrub. */
 async function scrubLog(path: string, report: SessionFilesReport, rewrite: RewriteLine): Promise<number> {
   try {
-    const lines = await rewriteAppendedFile(flags => openNoFollow(path, flags), rewrite);
+    const lines = await rewriteAppendedFile(flags => openNoFollow(path, flags), rewrite === logLine ? rewrite : withTailWarning(path, report, rewrite));
     if (lines !== undefined) return lines;
     report.skipped.push(`${path} (Rerail kept writing to it)`);
   } catch (error) {
