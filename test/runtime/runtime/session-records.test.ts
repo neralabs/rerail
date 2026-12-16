@@ -1,5 +1,113 @@
-import { describe, expect, expectTypeOf, it } from "vitest";
+import { appendFileSync, truncateSync } from "node:fs";
+import { mkdtemp, readFile, realpath, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, expectTypeOf, it, onTestFinished, vi } from "vitest";
+import { readSessionLedger } from "../../../src/runtime/runtime.js";
 import * as records from "../../../src/runtime/session-records.js";
+import { refuseFileOperation, watchFileCalls, watchPublication } from "../../support/platform/durable-writes.js";
+import { removeFolder } from "../../support/platform/remove-folder.js";
+
+vi.mock("node:fs/promises", async original => {
+  const { observingPromises } = await import("../../support/platform/durable-writes.js");
+  const fs = observingPromises(await original<typeof import("node:fs/promises")>());
+  return { ...fs, default: fs };
+});
+
+async function scratch(): Promise<string> {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "rerail-record-")));
+  onTestFinished(() => removeFolder(root));
+  return root;
+}
+
+const event = (eventId: string) => ({ type: "event", eventId });
+const full = Object.assign(new Error("disk full"), { code: "ENOSPC" });
+
+async function ledger(ending = "\n") {
+  const root = await scratch();
+  const path = join(root, records.SESSION_LEDGER.file);
+  const first = JSON.stringify(event("A")) + ending;
+  await writeFile(path, first);
+  const read = () => readSessionLedger(path, { sampleText: false });
+  const { appendState } = await read();
+  const append = (id: string) => records.appendRecordLine(records.SESSION_LEDGER, path, event(id), appendState);
+  // Cut the real write before the caller learns it failed, whichever write method the file uses.
+  function cutNextWrite(bytes: number): void {
+    if (bytes === 0) {
+      refuseFileOperation(root, "write", full);
+      return;
+    }
+    let cut = false;
+    watchFileCalls(root, call => {
+      if (cut || call.kind !== "write" || call.path !== path) return;
+      cut = true;
+      return () => {
+        truncateSync(path, Buffer.byteLength(first) + bytes);
+        throw full;
+      };
+    });
+  }
+  return { path, append, read, cutNextWrite };
+}
+
+it.each([
+  { ending: "\n", prior: "ending in a newline" },
+  { ending: "", prior: "missing its newline" },
+])("keeps a whole entry $prior and the next entry after a partial write", async ({ ending }) => {
+  const { append, read, cutNextWrite } = await ledger(ending);
+  cutNextWrite(6);
+  await expect(append("B")).rejects.toBe(full);
+  await append("C");
+  expect(await read()).toMatchObject({ entries: [event("A"), event("C")], lines: 2 });
+});
+
+it("starts a fresh line after a cut scrub reserve in a live ledger", async () => {
+  const { path, append, read } = await ledger();
+  appendFileSync(path, '{"rerail-scrub-reserve":"  ');
+  await append("C");
+  expect((await read()).entries).toEqual([event("A"), event("C")]);
+});
+
+it.each([
+  { ending: "\n", bytes: 0, written: "nothing" },
+  { ending: "", bytes: 1, written: "only the missing newline" },
+])("keeps a longer scrub rewrite after an append wrote $written", async ({ ending, bytes }) => {
+  const { path, append, read, cutNextWrite } = await ledger(ending);
+  cutNextWrite(bytes);
+  await expect(append("B")).rejects.toBe(full);
+  // The old end now falls inside the rewritten JSON, not just in the padding after it.
+  const rewritten = { ...event("A"), note: "[redacted]" };
+  await writeFile(path, `${JSON.stringify(rewritten)}        \n`);
+  await append("C");
+  expect((await read()).entries).toEqual([event("A"), event("C")]);
+});
+
+it.each([
+  { store: records.HELD_STEERS, value: [{ sessionId: "s1", requested: "steer", ruleIds: ["logger"], mechanism: "additionalContext", content: "Use the logger." }] },
+  { store: records.CODEX_PATCH_CALLS, value: ["call"] },
+  { store: records.CURSOR_TOOL_CALLS, value: [{ key: "k", toolUseId: "id" }] },
+  { store: records.CURSOR_CLOUD_START, value: { sent: true } },
+  { store: records.CURSOR_TRANSCRIPT_MARK, value: { path: "log", offset: 1, latestAssistantText: "ok", nativeTextMode: false } },
+])("syncs the new $store.noun before replacing the old one", async ({ store, value }) => {
+  const root = await scratch();
+  const path = join(root, `session${store.file}`);
+  await writeFile(path, "[]");
+  const crash = watchPublication(root, path);
+  await records.writeRecord(store, path, value);
+  expect(crash.publication()?.old?.toString()).toBe("[]");
+  expect(crash.publication()?.recovered?.toString()).toBe(JSON.stringify(value));
+  expect(crash.barriers()).toBe(1);
+});
+
+it.each([records.RECORDS_GITIGNORE, records.CLAUDE_BACKGROUND_MARK])("publishes the $noun and syncs only the file with contents", async store => {
+  const root = await scratch();
+  const path = join(root, store.file);
+  const crash = watchPublication(root, path);
+  await records.writeFixedRecord(store, path);
+  expect(await readFile(path, "utf8")).toBe(store.text);
+  if (store === records.RECORDS_GITIGNORE) expect(crash.publication()?.recovered?.toString()).toBe(store.text);
+  expect(crash.barriers()).toBe(store === records.CLAUDE_BACKGROUND_MARK ? 0 : 1);
+});
 
 /** Checked by tsc, not run by Vitest. A copy of a listed store cannot stand in for the store itself. */
 function checkStoreTypes(path: string): void {

@@ -6,6 +6,7 @@ import { LOCKS_DIR } from "../../native/file-lock.js";
 import { loadNativeBinding, type NativeExclusiveFileLock } from "../../native/native.js";
 import { PACKAGE_ROOT } from "../../package-root.js";
 import { scrubValue, scrubValueBut } from "../../secret-scrub.js";
+import { linePrefix } from "../file-lines.js";
 import { defaultRerailHome, HOME_LOGS } from "../rerail-home.js";
 import { makeRerailHome } from "../private-files.js";
 import { UNTAKEN_EVENTS_DIR, untakenWaiting, type UntakenPass } from "./untaken-events.js";
@@ -140,7 +141,13 @@ function appendLine(lineAt: (at: number) => HookFailure | LateCheck, { home = de
     // time the new part starts, so it counts in that part.
     const at = now ?? Date.now() + (room.moved ? PART_START_PAST_CLOCK_MS : 0);
     const line = `${JSON.stringify(hookFailureForDisk(lineAt(at)))}\n`;
-    appendFileSync(path, room.moved ? `${JSON.stringify({ startedAt: at } satisfies PartStart)}\n${line}` : line, { mode: 0o600 });
+    const part = room.moved ? `${JSON.stringify({ startedAt: at } satisfies PartStart)}\n${line}` : line;
+    const descriptor = openSync(path, "a+", 0o600);
+    try {
+      appendFileSync(descriptor, linePrefix(descriptor, fstatSync(descriptor).size) + part);
+    } finally {
+      closeSync(descriptor);
+    }
   } catch {
     // Nowhere left to say it.
   }

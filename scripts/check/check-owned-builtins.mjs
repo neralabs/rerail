@@ -23,10 +23,9 @@
 //                   files LEFT_OUT names. A writer that opens its own new file and hands it to them puts it in place
 //                   unsynced, as session records were: writeLedgerFile kept its own copy of replaceFile's write, and
 //                   the copy missed the sync replaceFile gained. Each helper of the owner that puts a file in place
-//                   syncs it first, except for the separate session-record writer.
+//                   syncs it first, except for an empty session marker.
 //   unsynced-replace  Only file-replace.ts and ledger-paths.ts may load the private async writer. One exports the
-//                   replacement that always syncs; the other takes the unsynced entry for session records a hook
-//                   rewrites while its coding agent waits.
+//                   replacement that always syncs; the other skips the sync only when there are no bytes to lose.
 //   checkout-paths  realpath and realpathSync of node:fs, in the modules that key records by a checkout path or look
 //                   a caller's folder up in its checkout (KEYED). On Windows the JS realpath keeps the caller's
 //                   spelling (`c:\work\app`, VS Code's, or 8.3 short names, `C:\Users\RUNNER~1`) while Git prints

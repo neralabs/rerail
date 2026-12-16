@@ -1,0 +1,1 @@
+An interrupted write, including one by `rerail scrub`, no longer hides the next ledger entry, watermark snapshot or hook failure. Rerail also waits for the disk before replacing held steers and other session records with contents, so a crash is less likely to leave a file empty or cut short.

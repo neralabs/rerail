@@ -6,9 +6,9 @@ import type { AdapterDelivery, CallEffect, ConflictNotice, SteerRule } from "../
 import { VIOLATION_IDENTITY } from "../engine/audit/audit-store.js";
 import { ledgerPreimage, type Preimage } from "../engine/code-rule/code-rule-bridge.js";
 import type { SteerRuleSource } from "../engine/code-rule/steer-origin.js";
-import { replaceFile } from "../engine/file-replace.js";
 import type { ContentItem, ContentMetadata, ContentRef, Watermark, WatermarkAssignment } from "../engine/native/semantic-types.js";
 import { scrubValue, scrubValueBut } from "../engine/secret-scrub.js";
+import { linePrefix } from "../engine/storage/file-lines.js";
 import { makeLedgerFolder, openLedgerFile, writeLedgerFile } from "../engine/storage/ledger-paths.js";
 import type { OwedEntry, OwedFinding, OwedSteer } from "./owed-ledger.js";
 import type { LedgerEntry } from "./runtime.js";
@@ -51,7 +51,6 @@ export interface LineStore extends StoreFile {
 export interface WholeStore extends StoreFile {
   readonly kind: "whole";
   readonly form: DiskForm;
-  readonly syncBeforeRename?: true;
 }
 
 /**
@@ -384,7 +383,6 @@ export const CURSOR_TOOL_CALLS: WholeStore = listed({
 export const CURSOR_TRANSCRIPT_MARK: WholeStore = listed({
   kind: "whole", folder: "held", file: ".json.transcript", noun: "Cursor transcript mark",
   form: (mark: unknown) => keptForDisk(mark, TRANSCRIPT_MARK_KEPT),
-  syncBeforeRename: true,
 });
 /** That a Claude Code session started a command in the background: the file's being there is the record. */
 export const CLAUDE_BACKGROUND_MARK: FixedStore = listed({
@@ -436,14 +434,25 @@ export async function appendRecordLine(store: LineStore, path: string, value: un
   assertListed(store);
   await makeLedgerFolder(dirname(path));
   if (state.truncateTo !== null) await truncateLedgerFile(path, state.truncateTo);
-  const handle = await openLedgerFile(path, constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT);
+  state.truncateTo = null;
+  const handle = await openLedgerFile(path, constants.O_RDWR | constants.O_APPEND | constants.O_CREAT);
   try {
-    await handle.appendFile(`${state.prefix}${JSON.stringify(store.form(value))}\n`, "utf8");
+    const text = JSON.stringify(store.form(value));
+    const { size } = await handle.stat();
+    // A live scrub can leave a cut reserve after the session read the file.
+    state.prefix = linePrefix(handle.fd, size);
+    try {
+      await handle.appendFile(`${state.prefix}${text}\n`, "utf8");
+    } catch (error) {
+      // Scrub can grow a file ending in a newline. Never save a cut there, even if only the prefix landed.
+      const { size: end } = await handle.stat();
+      if (end > size && linePrefix(handle.fd, end)) state.truncateTo = size;
+      throw error;
+    }
+    state.prefix = "";
   } finally {
     await handle.close();
   }
-  state.prefix = "";
-  state.truncateTo = null;
 }
 
 /** Cuts the session record file at `path` to its first `bytes` bytes, through a descriptor that follows no symlink. */
@@ -456,17 +465,10 @@ async function truncateLedgerFile(path: string, bytes: number): Promise<void> {
   }
 }
 
-/** Replaces the file at `path` with the store's disk form, syncing first if the store requires it. */
+/** Replaces the file at `path` with the store's disk form, synced before the rename. */
 export async function writeRecord(store: WholeStore, path: string, value: unknown): Promise<void> {
   assertListed(store);
-  const text = JSON.stringify(store.form(value));
-  const directory = dirname(path);
-  if (store.syncBeforeRename) {
-    await makeLedgerFolder(directory);
-    await replaceFile(path, text, { mode: 0o600 });
-  } else {
-    await writeLedgerFile(path, directory, text);
-  }
+  await writeLedgerFile(path, dirname(path), JSON.stringify(store.form(value)));
 }
 
 /** Writes the file of `store` at `path` whole with the store's own text (`writeLedgerFile`). */
