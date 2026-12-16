@@ -108,10 +108,12 @@ function observed<Args extends unknown[], Result>(path: string, call: (...args: 
 
 /** SQLite reads pages as it steps a statement, including on the iterator's next call. Modes like raw() return this same statement. */
 function watchStatement(path: string, statement: Database.Statement): void {
-  statement.run = observed(path, statement.run);
-  statement.get = observed(path, statement.get);
-  statement.all = observed(path, statement.all);
-  statement.iterate = observed(path, statement.iterate, rows => {
+  // Look up each method at execution time so a SQL counter sees statements prepared before counting began.
+  const methods: Database.Statement = Object.getPrototypeOf(statement);
+  statement.run = observed(path, (...args: unknown[]) => methods.run.apply(statement, args));
+  statement.get = observed(path, (...args: unknown[]) => methods.get.apply(statement, args));
+  statement.all = observed(path, (...args: unknown[]) => methods.all.apply(statement, args));
+  statement.iterate = observed(path, (...args: unknown[]) => methods.iterate.apply(statement, args), rows => {
     rows.next = observed(path, rows.next);
   });
 }
