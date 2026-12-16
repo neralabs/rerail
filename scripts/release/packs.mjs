@@ -9,7 +9,7 @@ import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFi
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
-import { compareVersions, NEXT_TAG, parseExpectation, publishRefusal, raiseNext } from "./dist-tags.mjs";
+import { CANARY_TAG, compareVersions, isCanaryBuildVersion, NEXT_TAG, parseExpectation, publishRefusal, raiseNext } from "./dist-tags.mjs";
 import { changeType, changeTypeRefusal, releaseNoteEntry } from "./release-notes.mjs";
 
 export const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -20,6 +20,11 @@ export const REGISTRY = "https://registry.npmjs.org";
  * and `rerail packs add` fetch on the default update channel (promotePacks; docs/release.md, "Promoting").
  */
 export const PUBLISH_TAG = NEXT_TAG;
+/**
+ * The channels a pack is published under: `next` by a release (release-packs.yml), `canary` by a build of `main`
+ * (release-canary.yml), which takes only a `<version>-canary.<N>` version. Neither ever moves `latest`.
+ */
+export const PACK_CHANNELS = [PUBLISH_TAG, CANARY_TAG];
 
 /** The git tag that marks `name`'s `version` as released. */
 export const releaseTag = (name, version) => `${name}@${version}`;
@@ -46,8 +51,12 @@ export function assertCommitOnGitHub(sha) {
   }
 }
 
-/** Whether npm publish's output says the registry already has this version. */
-export const alreadyOnRegistry = (output) => /cannot publish over the previously published versions?|EPUBLISHCONFLICT/iu.test(output);
+/**
+ * Whether npm publish's output says the registry already has this version: published, or staged by an earlier
+ * publish while npm still validates it (E409 "Cannot publish over previously staged version"), which a re-run while
+ * the version is not served yet meets.
+ */
+export const alreadyOnRegistry = (output) => /cannot publish over (the )?previously (published|staged) versions?|EPUBLISHCONFLICT/iu.test(output);
 
 /**
  * Tags each `{ name, version }` of a packs-pack.ts manifest `<name>@<version>` with `steps.tag(tag)`, before anything
@@ -70,34 +79,48 @@ export function tagPacks(manifest, tags, steps) {
 }
 
 /**
- * Publishes each `{ name, version, file }` of a packs-pack.ts manifest, tagged already (tagPacks), waiting on nothing
- * npm does after a publish, so any failed run can be run again: a version the registry already has is not published
- * again, only taken through the steps after the publish. Each is published under `next` (PUBLISH_TAG) and nothing else
- * moves: `latest` waits for the promotion, so a pack put back and held there stays held. A version publishRefusal (in
- * dist-tags.mjs) refuses is `superseded` and left unpublished, and the rest go on: one older than `latest`, which
- * `next` must not trail, or older than `next`, which an old run run again after a newer version shipped would move
- * back. `steps` does the I/O: `publish(file, distTag)` returns `{ ok, output }`, and `readDistTags(name)` resolves to
- * the pack's dist-tags (`{}` when it has none). Returns `{ released, superseded }`: each `{ name, version, distTag }`
- * this run released, and each `{ name, version, why }` it left unpublished.
+ * Publishes each `{ name, version, file }` of a packs-pack.ts manifest, waiting on nothing npm does after a publish, so
+ * any failed run can be run again: a version the registry already has is not published again, only taken through the
+ * steps after the publish. Each is published under `channel` and nothing else moves. Under `next` (PUBLISH_TAG, a
+ * release, tagged already by tagPacks), `latest` waits for the promotion, so a pack put back and held there stays held.
+ * Under `canary` (a build of `main`, release-canary.yml), only a `<version>-canary.<N>` version is published, so a
+ * canary run never puts a release's version on npm. A version publishRefusal (in dist-tags.mjs) refuses is
+ * `superseded` and left unpublished, and the rest go on: one older than `latest`, which no channel may trail, older
+ * than `next` under `next`, or older than `canary` under `canary`, which an old run run again after a newer version
+ * shipped would move back. A publish npm fails is `failed`, and the rest go on too, so what did publish is still named
+ * in `released`, read back and proved, and a run of the job again publishes only what failed. `steps` does the I/O:
+ * `publish(file, distTag)` returns `{ ok, output }`, and `readDistTags(name)` resolves to the pack's dist-tags (`{}`
+ * when it has none). Returns `{ released, superseded, failed }`: each `{ name, version, distTag }` this run released,
+ * each `{ name, version, why }` it left unpublished, and each `{ name, version }` npm failed to publish. Throws on a
+ * channel that is not one of PACK_CHANNELS.
  */
-export async function releasePacks(manifest, steps) {
+export async function releasePacks(manifest, steps, channel = PUBLISH_TAG) {
+  if (!PACK_CHANNELS.includes(channel)) throw new Error(`packs are published under ${PACK_CHANNELS.join(" or ")}, not ${channel}`);
   const released = [];
   const superseded = [];
+  const failed = [];
   for (const { name, version, file } of manifest) {
     const spec = releaseTag(name, version);
-    const why = publishRefusal(version, PUBLISH_TAG, await steps.readDistTags(name));
+    const why =
+      channel === CANARY_TAG && !isCanaryBuildVersion(version)
+        ? `${version} is not a ${CANARY_TAG} build's version (<version>-${CANARY_TAG}.<N>), so it is never published under ${CANARY_TAG}`
+        : publishRefusal(version, channel, await steps.readDistTags(name));
     if (why !== null) {
       steps.log(`${spec} is not published: ${why}`);
       superseded.push({ name, version, why });
       continue;
     }
-    const published = steps.publish(file, PUBLISH_TAG);
-    if (!published.ok && !alreadyOnRegistry(published.output)) throw new Error(`npm publish ${spec} failed`);
+    const published = steps.publish(file, channel);
+    if (!published.ok && !alreadyOnRegistry(published.output)) {
+      steps.log(`npm publish ${spec} failed`);
+      failed.push({ name, version });
+      continue;
+    }
     if (!published.ok) steps.log(`${spec} is already on the registry; not published again`);
-    steps.log(`released ${spec} under ${PUBLISH_TAG}`);
-    released.push({ name, version, distTag: PUBLISH_TAG });
+    steps.log(`released ${spec} under ${channel}`);
+    released.push({ name, version, distTag: channel });
   }
-  return { released, superseded };
+  return { released, superseded, failed };
 }
 
 /**
@@ -238,12 +261,37 @@ export function manifestChanged(before, after) {
 }
 
 /**
- * Each pack a pull request changes what it publishes of, with no changeset of that pull request naming it. A pack
- * publishes its `package.json` and what its `files` list (a file, or everything under a directory); its expected findings,
- * candidates and `CHANGELOG.md` are not published, and changing them needs no changeset. `changed` lists the pull
- * request's changed paths (old and new paths of a rename both), `changesets` the changesets it adds or edits, and
- * `packs` each pack's `{ id, name, files, private }`. A private pack (judged on its package.json after the change) is
- * never published and needs no changeset.
+ * The paths of `changed` (a diff's, under `packs/`) that change what a release ships: each but a pack's package.json
+ * whose only change is publishConfig (manifestChanged). `before(path)` and `after(path)` give the file's text on each
+ * side of the diff, undefined where it is absent; a package.json deleted with its pack stays a change.
+ */
+export function releasableChanges(changed, before, after) {
+  return changed.filter((path) => {
+    if (!/^packs\/[^/]+\/package\.json$/u.test(path)) return true;
+    const is = after(path);
+    return is === undefined || manifestChanged(before(path), is);
+  });
+}
+
+/**
+ * The paths of `changed` (releasableChanges's) that pack `{ id, files }` publishes, relative to its folder: its
+ * `package.json` and what its `files` list (a file, or everything under a directory). Its expected findings, candidates
+ * and `CHANGELOG.md` are not published.
+ */
+export function publishedChanges(changed, { id, files }) {
+  const prefix = `packs/${id}/`;
+  return changed
+    .filter((path) => path.startsWith(prefix))
+    .map((path) => path.slice(prefix.length))
+    .filter((path) => path === "package.json" || files.some((entry) => path === entry || path.startsWith(`${entry}/`)));
+}
+
+/**
+ * Each pack a pull request changes what it publishes of (publishedChanges), with no changeset of that pull request
+ * naming it; changing what a pack does not publish needs no changeset. `changed` lists the pull request's changed paths
+ * (old and new paths of a rename both, releasableChanges's), `changesets` the changesets it adds or edits, and `packs`
+ * each pack's `{ id, name, files, private }`. A private pack (judged on its package.json after the change) is never
+ * published and needs no changeset.
  */
 export function missingChangesets(changed, changesets, packs) {
   const named = new Set(changesets.flatMap(({ text }) => changesetEntries(text).map((entry) => entry.name)));
@@ -251,10 +299,7 @@ export function missingChangesets(changed, changesets, packs) {
   for (const { id, name, files, private: isPrivate } of packs) {
     if (isPrivate === true) continue;
     const prefix = `packs/${id}/`;
-    const published = changed
-      .filter((path) => path.startsWith(prefix))
-      .map((path) => path.slice(prefix.length))
-      .filter((path) => path === "package.json" || files.some((entry) => path === entry || path.startsWith(`${entry}/`)));
+    const published = publishedChanges(changed, { id, files });
     if (published.length === 0 || named.has(name)) continue;
     const shown = published.slice(0, 3).map((path) => `${prefix}${path}`).join(", ");
     failures.push(`${name}: ${shown}${published.length > 3 ? ` and ${published.length - 3} more` : ""} changed, and no changeset names it`);

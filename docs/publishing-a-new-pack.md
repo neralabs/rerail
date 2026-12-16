@@ -172,6 +172,17 @@ In the npmjs.com web UI, open `https://www.npmjs.com/package/@neralabs/rerail-pa
 | Environment name | `release` |
 | Allowed operations | **npm publish** and **npm dist-tag** |
 
+Add a second entry, for the pack's `canary` builds from `main`
+([release.md](release.md#automatic-canary-builds)):
+
+| Field | Value |
+|---|---|
+| Organization or user | `neralabs` |
+| Repository | `rerail` |
+| Workflow filename | `release-canary.yml` |
+| Environment name | `release-canary` |
+| Allowed operations | **npm publish** only (do **not** grant **npm dist-tag**) |
+
 Save. Under **Publishing access**, choose **Require two-factor authentication and disallow tokens**, then **Update
 Package Settings**. Each save asks for 2FA.
 
@@ -189,9 +200,10 @@ done
 <details>
 <summary>What to expect, and why not the CLI</summary>
 
-Each entry must show `type: github`, `file: release-packs.yml`, `repository: neralabs/rerail`, `environment: release`
-and `permissions: publish, stage publish, manageDistTags`, as Django's does; only its `id` differs. No npm
-command reads the Publishing access setting, so check that on the web page.
+Each pack must show two entries, as Django's does; only each entry's `id` differs: `type: github`,
+`file: release-packs.yml`, `repository: neralabs/rerail`, `environment: release` and
+`permissions: publish, stage publish, manageDistTags`; and `file: release-canary.yml`, `environment: release-canary`
+with publish permissions alone. No npm command reads the Publishing access setting, so check that on the web page.
 
 Use the web UI, not `npm trust github` (npm 12): the CLI can't grant the dist-tag permission, and the workflow's
 promote job needs it.
