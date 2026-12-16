@@ -1033,7 +1033,14 @@ describe("rerail scrub alongside running sessions", () => {
       const text = JSON.stringify([steer]);
       const files = new Map(["", " (copy)", " - Copy"].map(suffix => [join(folder, `${digest}${suffix}.json`), text]));
       files.set(join(folder, randomUUID()), text);
+      files.set(join(folder, "copy.json.background"), text);
+      writeFileSync(join(folder, "empty marker"), "");
       files.set(join(folder, `${digest}.json - Copy.calls`), JSON.stringify([{ key: digest, toolUseId: id, note: token }]));
+      files.set(join(folder, `mark-${randomUUID()}`), JSON.stringify({ path: id, offset: 0, latestAssistantText: id, nativeTextMode: false, note: token }));
+      files.set(join(folder, `start-${randomUUID()}`), JSON.stringify({ owedNote: token }));
+      const patches = join(sessions, "codex-pending");
+      mkdirSync(patches);
+      files.set(join(patches, randomUUID()), JSON.stringify([id, { note: token }]));
       for (const [file, value] of files) writeFileSync(file, value);
 
       for (const changed of [files.size, 0]) {
@@ -1742,14 +1749,17 @@ describe("rerail scrub over a held-steers file that is no list", () => {
       mkdirSync(join(sessions, "claude-code-pending"), { recursive: true });
       const file = heldFile(sessions, "s1");
       const text = `[{"sessionId":"s1","content":"key ${token}"`;
+      const writing = `${file}.${process.pid}.${randomUUID()}.tmp`;
       writeFileSync(file, text);
+      writeFileSync(writing, text);
 
       expect(await runScrubCommand([], () => "usage")).toBe(1);
 
       expect(readFileSync(file, "utf8")).toBe(text);
-      expect(printed()).toMatch(/\b0 held steer files\b/u);
-      const warning = printed().split("\n").find(line => line.startsWith(`Left ${file} `));
-      expect(warning).toBe(`Left ${file}: it is not JSON. Delete it to remove what it holds.`);
+      expect(readFileSync(writing, "utf8")).toBe(text);
+      expect(printed()).toContain("and 0 held steer files across");
+      expect(printed()).toContain(`Left ${file}: it is not JSON. Delete it to remove what it holds.\n`);
+      expect(printed()).toContain(`Left ${writing} (a hook may still be writing it); run rerail scrub again.\n`);
       expect(printed()).not.toContain(token.slice(4));
     } finally {
       live.$client.close();
