@@ -84,7 +84,8 @@ without `CONCURRENTLY` is the same hazard in a Prisma `migration.sql`, an Alembi
   `postgres-migrations`, `alembic`, `celery`, `fastapi`, `pydantic`, `pytest` and `sqlalchemy` packs, and the Python
   pack's own practice and security rules. The React pack's practice rules do not give them yet. A port
   may give them too; its upstream's own categories (Clippy's groups, Ruff's prefixes, ESLint's rule types) are too
-  coarse or disagree on what they sort by, so ports are tagged by hand when they are.
+  coarse or disagree on what they sort by, so ports are tagged by hand when they are. The ports in the `javascript`,
+  `typescript` and `node` packs give them.
 
 ## Side packs
 
@@ -103,7 +104,7 @@ What building it takes:
   start. `repository_rules_get` names the side pack as what decided a field.
 - Set-up offers side packs after the stack packs it matched, with the rules each would turn on in this repository.
 - Enough tagged rules for each side pack to be worth adding. Today: Data safety has 5 Django rules, 2 Celery and 1
-  each from FastAPI, Pydantic, SQLAlchemy and Prisma; Security 3 Django (all DRF), 2 Python, 2 `rerail` and 1 each
+  each from FastAPI, Pydantic, SQLAlchemy and Prisma; Security 3 Django (all DRF), 2 Python, 2 `rerail`, 4 JavaScript (ESLint) and 1 each
   from Celery, FastAPI, Pydantic and Prisma; Zero-downtime Postgres 4 Postgres migrations, 3 Alembic and 1 Django.
 
 ## Tags
