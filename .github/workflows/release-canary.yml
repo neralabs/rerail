@@ -20,17 +20,9 @@ name: Release canary
 # runs `npm dist-tag`, never touches `next` or `latest`, and never creates a git tag or GitHub Release; staging on
 # `next` and stable promotions to `latest` stay behind release.yml and the protected `release` environment.
 #
-# Rule packs: the same run publishes a `canary` build of each published pack whose published files changed since its
-# newest published version and that a pending changeset bumps, at `<next pack version>-canary.<github.run_number>`
-# (scripts/release/candidates/canary-packs.mjs), whether or not core publishes. A merge that raises the core floor a
-# pack must target changes that pack's package.json, so it is planned too. The packs are packed without the publish
-# gate (`packs-pack.ts --no-gate`: CI ran the pack validation on the pull request), with a core range npm reads as
-# admitting the core they ship beside (this run's, else the newest of npm's `canary`, `next` and `latest`; `--core`),
-# each loaded with that core before any pack is published, published under `canary` by packs-publish.mjs in the
-# `release-canary` environment after core, and proved by a scan with that core and the packs installed from npm in one
-# install. release-packs.yml still publishes every release under `next`; nothing here tags a pack, writes its GitHub
-# Release or promotes it. A repository's .rerail/packs.json names one exact version, so a moved `canary` changes
-# nothing for it, and a pack a repository keeps by `path` is published by nothing.
+# Rule packs: the jobs from `pack-plan` on publish a `canary` build of each changed rule pack beside core's, as
+# docs/release.md ("Automatic canary builds", Rule packs) describes. They never hold core's back: a pack job that fails
+# fails the run in its own job, and core's canary still publishes and notifies downstream.
 
 on:
   push:
@@ -56,10 +48,6 @@ jobs:
       publish: ${{ steps.plan.outputs.publish }}
       version: ${{ steps.plan.outputs.version }}
       reason: ${{ steps.plan.outputs.reason }}
-      packs: ${{ steps.packs.outputs.packs }}
-      stamps: ${{ steps.packs.outputs.stamps }}
-      core: ${{ steps.packs.outputs.core }}
-      refused-packs: ${{ steps.packs.outputs.refused }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -75,7 +63,7 @@ jobs:
         with:
           node-version: "24"
 
-      # canary-build.mjs uses semver via core.mjs, and canary-packs.mjs changesets; no install script runs.
+      # canary-build.mjs uses semver via core.mjs; no install script runs.
       - name: Install the release scripts' dependencies
         run: npm ci --ignore-scripts
 
@@ -97,15 +85,43 @@ jobs:
             --after "$AFTER" \
             --run-number "$RUN_NUMBER"
 
-      # Beside core's plan, whatever it decided: a merge that changes only packs publishes their canary builds alone.
+  # Plans the pack canary builds beside core's plan, whatever it decided: a merge that changes only packs publishes
+  # their canary builds alone. A job of its own, so an npm, git or changesets error here fails only the pack path, never
+  # core's canary.
+  pack-plan:
+    name: Plan pack canaries
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      packs: ${{ steps.packs.outputs.packs }}
+      stamps: ${{ steps.packs.outputs.stamps }}
+      core: ${{ steps.packs.outputs.core }}
+      refused: ${{ steps.packs.outputs.refused }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Node.js v24
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+
+      # canary-packs.mjs uses changesets and semver; no install script runs.
+      - name: Install the release scripts' dependencies
+        run: npm ci --ignore-scripts
+
       - id: packs
         name: Decide which packs to publish to canary
         env:
           EVENT: ${{ github.event_name }}
           AFTER: ${{ github.sha }}
           RUN_NUMBER: ${{ github.run_number }}
-          CORE_PUBLISH: ${{ steps.plan.outputs.publish }}
-          CORE_VERSION: ${{ steps.plan.outputs.version }}
+          CORE_PUBLISH: ${{ needs.plan.outputs.publish }}
+          CORE_VERSION: ${{ needs.plan.outputs.version }}
         run: |
           set -euo pipefail
           core=""
@@ -264,14 +280,14 @@ jobs:
   # packed and published.
   refused-packs:
     name: Refused pack canaries
-    needs: plan
-    if: needs.plan.outputs.refused-packs != ''
+    needs: pack-plan
+    if: needs.pack-plan.outputs.refused != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - name: Fail naming each refused pack
         env:
-          REFUSED: ${{ needs.plan.outputs.refused-packs }}
+          REFUSED: ${{ needs.pack-plan.outputs.refused }}
         run: |
           echo "::error::Not published under canary, refused by the plan: ${REFUSED}"
           exit 1
@@ -283,8 +299,8 @@ jobs:
   # before any core runs, as release-packs.yml's pack job does, for the jobs that read the tarballs back.
   pack-canaries:
     name: Pack the pack canaries
-    needs: plan
-    if: needs.plan.outputs.packs != ''
+    needs: pack-plan
+    if: needs.pack-plan.outputs.packs != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -302,10 +318,10 @@ jobs:
 
       - name: Pack each planned pack at its canary version
         env:
-          PACKS: ${{ needs.plan.outputs.packs }}
-          STAMPS: ${{ needs.plan.outputs.stamps }}
+          PACKS: ${{ needs.pack-plan.outputs.packs }}
+          STAMPS: ${{ needs.pack-plan.outputs.stamps }}
           COMMIT: ${{ github.sha }}
-          CORE: ${{ needs.plan.outputs.core }}
+          CORE: ${{ needs.pack-plan.outputs.core }}
         run: |
           set -euo pipefail
           read -ra packs <<< "$PACKS"
@@ -340,7 +356,7 @@ jobs:
   # token and no secret, after the pack job recorded the tarballs' digests, which it and the publish job check first.
   pack-cores:
     name: Load each pack canary with the core it ships beside
-    needs: [plan, publish, pack-canaries]
+    needs: [plan, publish, pack-plan, pack-canaries]
     if: >-
       ${{
         !cancelled() &&
@@ -378,7 +394,7 @@ jobs:
 
       - name: Load each pack with the core it ships beside
         env:
-          CORE: ${{ needs.plan.outputs.core }}
+          CORE: ${{ needs.pack-plan.outputs.core }}
           RERAIL_RELEASE_CORES: ${{ runner.temp }}/release-cores
         run: node scripts/release/candidates/canary-packs.mjs check "$RUNNER_TEMP/rule-packs" --core "$CORE"
 
@@ -436,12 +452,9 @@ jobs:
           RELEASE_CHANNEL: canary
         run: node scripts/release/packs-publish.mjs "$RUNNER_TEMP/rule-packs"
 
-  # Reads the `canary` dist-tag of every package the run published back from npm: core, its 6 engine packages and 11
-  # GPU kernels packages when core published, and each pack canary build.
   dist-tags:
     name: Published dist-tags
-    needs: [plan, publish, pack-publish]
-    if: ${{ !cancelled() && (needs.publish.result == 'success' || needs.pack-publish.outputs.released != '') }}
+    needs: [plan, publish]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -456,23 +469,42 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
-      - name: Check the dist-tag of core, each engine package, each GPU kernels package, and each pack
+      - name: Check the dist-tag of core, each engine package, and each GPU kernels package
         env:
-          CORE_PUBLISHED: ${{ needs.publish.result }}
           VERSION: ${{ needs.plan.outputs.version }}
           KERNELS: ${{ needs.publish.outputs.kernels }}
-          PACKS: ${{ needs.pack-publish.outputs.released }}
         run: |
           set -euo pipefail
-          released="$PACKS"
-          if [ "$CORE_PUBLISHED" = success ]; then
-            test -n "$KERNELS" || { echo "::error::No GPU kernels packages were reported by publish" >&2; exit 1; }
-            engines="$(node scripts/release/engine/release.mjs specs "$VERSION" canary)"
-            released="@neralabs/rerail@${VERSION}:canary ${engines} ${KERNELS} ${released}"
-          fi
-          RELEASED="$released" node scripts/release/dist-tags-check.mjs
+          test -n "$KERNELS" || { echo "::error::No GPU kernels packages were reported by publish" >&2; exit 1; }
+          engines="$(node scripts/release/engine/release.mjs specs "$VERSION" canary)"
+          RELEASED="@neralabs/rerail@${VERSION}:canary ${engines} ${KERNELS}" node scripts/release/dist-tags-check.mjs
 
-  # Proves the run's pack canary builds work with the core canary build they ship beside: installs that core and the
+  # Reads the `canary` dist-tag of each pack canary build the run published back from npm, those a failed publish
+  # job published before it failed included. Apart from core's, so a pack's never withholds core's notice.
+  pack-dist-tags:
+    name: Published pack dist-tags
+    needs: pack-publish
+    if: ${{ !cancelled() && needs.pack-publish.outputs.released != '' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Set up Node.js v24
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Check the dist-tag of each pack
+        env:
+          RELEASED: ${{ needs.pack-publish.outputs.released }}
+        run: node scripts/release/dist-tags-check.mjs
+
+  # Proves the run's pack canary builds work with the core they ship beside: installs that core and the
   # packs from npm in a throwaway folder, trying again every 30 s while npm does not serve them, for up to
   # NPM_SERVE_WAIT_MS in dist-tags.mjs (20 minutes, so the job has 10 more), and scans a repository whose
   # .rerail/packs.json lists one pack at its exact canary version, holding the example one of its rules catches
@@ -482,8 +514,8 @@ jobs:
   # core in npm's reading) fails the job at once, without waiting for npm. It holds no token but a read-only one.
   prove:
     name: Scan with the core and a pack canary
-    needs: [plan, pack-publish, dist-tags]
-    if: ${{ !cancelled() && needs.dist-tags.result == 'success' && needs.pack-publish.outputs.released != '' }}
+    needs: [pack-plan, pack-publish, pack-dist-tags]
+    if: ${{ !cancelled() && needs.pack-dist-tags.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -502,7 +534,7 @@ jobs:
 
       - name: Install the core and the pack canaries from npm
         env:
-          CORE: ${{ needs.plan.outputs.core }}
+          CORE: ${{ needs.pack-plan.outputs.core }}
           RELEASED: ${{ needs.pack-publish.outputs.released }}
         run: |
           set -euo pipefail
@@ -535,16 +567,12 @@ jobs:
           RELEASED: ${{ needs.pack-publish.outputs.released }}
         run: node scripts/release/candidates/canary-proof.mjs --prefix "$RUNNER_TEMP/canary-pair" --released "$RELEASED"
 
-  # Optionally notifies downstream consumers immediately once a canary publish is verified on npm.
+  # Optionally notifies downstream consumers immediately once a canary publish is verified on npm: core's, whatever the
+  # packs did, else the pack canaries' once their proof passed, naming the core they ship beside.
   notify-downstream:
     name: Notify downstream consumers
-    needs: [plan, publish, dist-tags, prove]
-    if: >-
-      ${{
-        !cancelled() &&
-        needs.dist-tags.result == 'success' &&
-        (needs.plan.outputs.packs == '' || needs.prove.result == 'success')
-      }}
+    needs: [plan, pack-plan, dist-tags, prove]
+    if: ${{ !cancelled() && (needs.dist-tags.result == 'success' || needs.prove.result == 'success') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     environment: release-canary
@@ -586,5 +614,5 @@ jobs:
           GH_TOKEN: ${{ steps.dispatch-token.outputs.token }}
           GITHUB_REPOSITORY_OWNER: ${{ github.repository_owner }}
           CANARY_DISPATCH_TARGETS: ${{ vars.CANARY_DISPATCH_TARGETS }}
-          VERSION: ${{ needs.plan.outputs.core }}
+          VERSION: ${{ needs.dist-tags.result == 'success' && needs.plan.outputs.version || needs.pack-plan.outputs.core }}
         run: node scripts/release/candidates/canary-dispatch.mjs dispatch

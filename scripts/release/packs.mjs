@@ -87,15 +87,18 @@ export function tagPacks(manifest, tags, steps) {
  * canary run never puts a release's version on npm. A version publishRefusal (in dist-tags.mjs) refuses is
  * `superseded` and left unpublished, and the rest go on: one older than `latest`, which no channel may trail, older
  * than `next` under `next`, or older than `canary` under `canary`, which an old run run again after a newer version
- * shipped would move back. `steps` does the I/O: `publish(file, distTag)` returns `{ ok, output }`, and
- * `readDistTags(name)` resolves to the pack's dist-tags (`{}` when it has none). Returns `{ released, superseded }`:
- * each `{ name, version, distTag }` this run released, and each `{ name, version, why }` it left unpublished. Throws on
- * a channel that is not one of PACK_CHANNELS.
+ * shipped would move back. A publish npm fails is `failed`, and the rest go on too, so what did publish is still named
+ * in `released`, read back and proved, and a run of the job again publishes only what failed. `steps` does the I/O:
+ * `publish(file, distTag)` returns `{ ok, output }`, and `readDistTags(name)` resolves to the pack's dist-tags (`{}`
+ * when it has none). Returns `{ released, superseded, failed }`: each `{ name, version, distTag }` this run released,
+ * each `{ name, version, why }` it left unpublished, and each `{ name, version }` npm failed to publish. Throws on a
+ * channel that is not one of PACK_CHANNELS.
  */
 export async function releasePacks(manifest, steps, channel = PUBLISH_TAG) {
   if (!PACK_CHANNELS.includes(channel)) throw new Error(`packs are published under ${PACK_CHANNELS.join(" or ")}, not ${channel}`);
   const released = [];
   const superseded = [];
+  const failed = [];
   for (const { name, version, file } of manifest) {
     const spec = releaseTag(name, version);
     const why =
@@ -108,12 +111,16 @@ export async function releasePacks(manifest, steps, channel = PUBLISH_TAG) {
       continue;
     }
     const published = steps.publish(file, channel);
-    if (!published.ok && !alreadyOnRegistry(published.output)) throw new Error(`npm publish ${spec} failed`);
+    if (!published.ok && !alreadyOnRegistry(published.output)) {
+      steps.log(`npm publish ${spec} failed`);
+      failed.push({ name, version });
+      continue;
+    }
     if (!published.ok) steps.log(`${spec} is already on the registry; not published again`);
     steps.log(`released ${spec} under ${channel}`);
     released.push({ name, version, distTag: channel });
   }
-  return { released, superseded };
+  return { released, superseded, failed };
 }
 
 /**

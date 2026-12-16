@@ -6,8 +6,9 @@
 // nothing npm does after a publish: the workflow's dist-tag check reads the result back. Any failed run can be
 // run again, with the same tarballs or fresh ones: a version already on the registry is not published again
 // (releasePacks in packs.mjs). A version older than its pack's `latest`, or than the channel's own tag (an old run run
-// again after a newer version shipped), is not published, since the channel would trail `latest` or move back; the
-// others go on, and the run fails naming it.
+// again after a newer version shipped), is not published, since the channel would trail `latest` or move back; nor is
+// one whose publish npm fails. Either way the others go on, `released` names what did publish, and the run fails naming
+// each one left out.
 //
 // In the release workflow npm authenticates through trusted publishing (`npm dist-tag` over it needs npm 11.21.0 or
 // newer) and publishes with `--provenance` (failing when npm cannot attach an attestation). By hand (a pack's first
@@ -41,7 +42,7 @@ const out = resolve(directory);
 const manifest = JSON.parse(readFileSync(join(out, "manifest.json"), "utf8"));
 const channel = process.env.RELEASE_CHANNEL || PUBLISH_TAG;
 
-const { released, superseded } = await releasePacks(
+const { released, superseded, failed } = await releasePacks(
   manifest,
   {
     publish: (file, distTag) => publish(join(out, file), distTag),
@@ -56,4 +57,7 @@ if (process.env.GITHUB_OUTPUT !== undefined) {
 for (const { name, version, why } of superseded) {
   console.log(`::error title=Superseded::${releaseTag(name, version)} was not published: ${why}.`);
 }
-if (superseded.length > 0) process.exitCode = 1;
+for (const { name, version } of failed) {
+  console.log(`::error title=Publish failed::npm publish ${releaseTag(name, version)} failed; run this job again to publish it (what did publish is named in released).`);
+}
+if (superseded.length > 0 || failed.length > 0) process.exitCode = 1;

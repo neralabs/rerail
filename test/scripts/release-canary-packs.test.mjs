@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { canaryVersion } from "../../scripts/release/candidates/canary-build.mjs";
-import { main, planCanaryPack } from "../../scripts/release/candidates/canary-packs.mjs";
+import { main, planCanaryPack, readNextVersions } from "../../scripts/release/candidates/canary-packs.mjs";
 import { proofExample, proofFailures } from "../../scripts/release/candidates/canary-proof.mjs";
 import { CANARY_TAG, compareVersions, isCanaryBuildVersion, NPM_SERVE_WAIT_MS, publishRefusal } from "../../scripts/release/dist-tags.mjs";
 import { removeFolderSync } from "../support/platform/remove-folder.ts";
@@ -184,6 +184,28 @@ describe("canary-packs.mjs plan", () => {
     const { outputs, printed } = await plan(repo.root, { core: "", distTags: { "@neralabs/rerail": {} } });
     expect(outputs).toMatchObject({ packs: "", core: "" });
     expect(printed).toContain("npm has no @neralabs/rerail for them to ship beside");
+  });
+});
+
+describe("readNextVersions", () => {
+  // The real `changeset status`, its --output an absolute path in a scratch folder outside the repository.
+  it("reads the version changesets give each pack a pending changeset bumps, and none for the rest", () => {
+    const root = mkdtempSync(join(scratch, "changesets-"));
+    const write = (path, text) => {
+      mkdirSync(join(root, path, ".."), { recursive: true });
+      writeFileSync(join(root, path), text);
+    };
+    // As the repository: npm workspaces, which changesets finds by the lockfile beside them.
+    write("package.json", `${JSON.stringify({ name: "root", private: true, workspaces: ["packs/*"] })}\n`);
+    write("package-lock.json", `${JSON.stringify({ lockfileVersion: 3 })}\n`);
+    for (const id of ["a", "b"]) write(`packs/${id}/package.json`, `${JSON.stringify({ name: name(id), version: "0.3.1" })}\n`);
+    write(".changeset/config.json", `${JSON.stringify({ changelog: false, commit: false, access: "public", baseBranch: "main" })}\n`);
+    write(".changeset/a-changed.md", `---\n"${name("a")}": patch\n---\n\nA changed.\n`);
+    const git = (...args) => execFileSync("git", ["-c", "user.name=rerail", "-c", "user.email=rerail@localhost", "-c", "commit.gpgsign=false", ...args], { cwd: root, stdio: "ignore" });
+    git("init", "--quiet", "--initial-branch=main");
+    git("add", "-A");
+    git("commit", "--quiet", "-m", "pending changeset");
+    expect(readNextVersions(root)).toEqual(new Map([[name("a"), "0.3.2"]]));
   });
 });
 

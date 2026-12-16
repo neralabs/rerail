@@ -22,6 +22,12 @@ import { parseExpectation } from "../dist-tags.mjs";
 import { scanFailure } from "./next-loads.mjs";
 
 /**
+ * Core's npm package name, as the repository's package.json gives it: CORE_NAME in ../core.mjs needs semver, and the
+ * proof job installs no node_modules.
+ */
+const CORE_NAME = JSON.parse(readFileSync(new URL("../../../package.json", import.meta.url), "utf8")).name;
+
+/**
  * The rule of a pack's pack.json (parsed) whose example a proof scan writes: the first that starts on (`on` is not
  * false) with a `caught` example at a `path` that needs no other file (`with`), as `{ rule, path, text }`; undefined when
  * the pack has none.
@@ -97,7 +103,7 @@ function main(argv) {
     return { name, version, example: proofExample(installed(name, "pack.json")) };
   });
   const chosen = candidates.find(({ example }) => example !== undefined) ?? candidates[0];
-  const core = installed("@neralabs/rerail", "package.json").version;
+  const core = installed(CORE_NAME, "package.json").version;
   const { name, version, example } = chosen;
   if (example === undefined) console.log(`::warning::No pack this run published has a rule that starts on with an example it catches, so the scan proves only that core ${core} runs ${name}@${version}, not a finding`);
   const repository = proofRepository(name, version, example === undefined ? [] : [{ path: example.path, text: example.text }]);

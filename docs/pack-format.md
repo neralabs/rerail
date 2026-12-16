@@ -1212,15 +1212,9 @@ The scripts are in `scripts/release/`. To check a pack's tarball locally:
 ### Canary builds
 
 Between releases, a merge to `main` that changes what a published pack publishes, and whose changeset is still
-pending, also publishes the pack under `canary`, as `<next pack version>-canary.<N>`, `<N>` being the run number of
-core's own `canary` build ([release.md](release.md#automatic-canary-builds)). Its core range starts from the one on
-`main`, `>=X.Y.Z-0`, which Rerail reads with prereleases included, so it admits core's `canary` build. The pack ships
-beside that build, or, on a run that publishes none, beside the newest core npm has on `canary`, `next` or `latest`.
-npm reads the range without prereleases of a later release, so where that core is a prerelease of a later release the
-canary build's range is `>=X.Y.Z-0 || >=<core's release>-0`: one `npm install` of the pack and that core then works,
-and Rerail still refuses any core older than `X.Y.Z`. That core loads the pack before it is published, and a scan with
-the two installed together proves it once it is. A merge that raises the core floor a pack must target changes that
-pack's `package.json` (check 5), so it publishes that pack's canary build too.
+pending, also publishes the pack under `canary`, as `<next pack version>-canary.<N>`, `<N>` being the
+`release-canary.yml` run number. Which packs, their core range, and the checks before and after the publish:
+[release.md](release.md#automatic-canary-builds), **Rule packs**.
 
 - `canary` never moves `latest` or `next`, and a canary build gets no tag, GitHub Release or promotion: the next
   release of the pack is still the Release pull request's.

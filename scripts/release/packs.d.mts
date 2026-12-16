@@ -36,7 +36,11 @@ export function releasePacks(
     log(line: string): void;
   },
   channel?: string,
-): Promise<{ released: { name: string; version: string; distTag: string }[]; superseded: { name: string; version: string; why: string }[] }>;
+): Promise<{
+  released: { name: string; version: string; distTag: string }[];
+  superseded: { name: string; version: string; why: string }[];
+  failed: { name: string; version: string }[];
+}>;
 export function onRegistry(version: string, distTags: Record<string, string> | null, versions: readonly string[] | null): boolean | null;
 export function planPacks(
   packs: readonly ReleasePack[],

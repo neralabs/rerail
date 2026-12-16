@@ -780,10 +780,13 @@ describe("releasePacks", () => {
     expect(released.map(({ name }) => name)).toEqual(["@neralabs/rerail-pack-a", "@neralabs/rerail-pack-b"]);
   });
 
-  it("stops at any other publish failure", async () => {
-    const { calls, steps } = recording({ "a-0.2.0.tgz": { ok: false, output: "npm error code ENEEDAUTH" } });
-    await expect(releasePacks([entry("a", "0.2.0"), entry("b", "0.2.0")], steps)).rejects.toThrow("npm publish @neralabs/rerail-pack-a@0.2.0 failed");
-    expect(calls).toEqual(["publish a-0.2.0.tgz next"]);
+  // What published before or after a failure is still named, so the run reads it back and proves it.
+  it("names any other publish failure as failed and goes on, still naming what did publish", async () => {
+    const { calls, steps } = recording({ "b-0.2.0.tgz": { ok: false, output: "npm error code ENEEDAUTH" } });
+    const { released, failed } = await releasePacks([entry("a", "0.2.0"), entry("b", "0.2.0"), entry("c", "0.2.0")], steps);
+    expect(calls).toEqual(["publish a-0.2.0.tgz next", "publish b-0.2.0.tgz next", "publish c-0.2.0.tgz next"]);
+    expect(released.map(({ name }) => name)).toEqual(["@neralabs/rerail-pack-a", "@neralabs/rerail-pack-c"]);
+    expect(failed).toEqual([{ name: "@neralabs/rerail-pack-b", version: "0.2.0" }]);
   });
 
   describe("under canary", () => {
