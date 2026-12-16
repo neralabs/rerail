@@ -82,7 +82,10 @@ fn describe_reads_what_a_rule_states_and_names_why_a_file_is_refused() {
     assert_eq!(row["ok"], true, "{row:#}");
     assert_eq!([&row["id"], &row["revision"], &row["description"], &row["mode"], &row["language"]], [&json!("rr-host-shout"), &json!(2), &json!("Calls of shout()."), &json!("log"), &json!("python")]);
     assert_eq!(row["tags"], json!(["logging", "error-handling", "http"]), "every .tags line's words, in order");
-    assert_eq!([&row["engine"], &row["engineWarning"]], [&json!("0.3.0"), &Value::Null], "the .engine header reads beside .tags");
+    // 0.3.0 is older than every engine since 0.3.1 (each release sets the current one), so it reads with its warning.
+    assert_eq!(row["engine"], json!("0.3.0"), "the .engine header reads beside .tags");
+    let warning = row["engineWarning"].as_str().unwrap_or_default();
+    assert!(warning.starts_with(".engine \"0.3.0\" was written for an older Rerail engine"), "{warning:?}");
     assert_eq!(row["scope"], json!({"include": ["**/*.py"], "exclude": ["vendor/**"], "text": [], "toolCalls": false, "calls": null}));
     let violations = json!([{"name": "Shout", "code": "Shout", "message": "shout() is called here", "suppress": [{"tool": "ruff", "rules": ["T201"]}], "fixes": []}]);
     assert_eq!([&row["codes"], &row["tests"], &row["violations"], &row["options"]], [&json!(["Shout"]), &json!(1), &violations, &json!([])]);
