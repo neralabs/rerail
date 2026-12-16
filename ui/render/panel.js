@@ -8,7 +8,7 @@
  */
 import { h, setAttr, setText, setContent, icon } from "../dom.js";
 import { checkoutOf, fmt, whenLabel, clock, violationOwner } from "../format.js";
-import { isLog, IN_REPO, ON_COMPUTER, packOriginName, UNKNOWN_PACK_ORIGIN, conditionText, messageText } from "../derive.js";
+import { isLog, IN_REPO, ON_COMPUTER, packOriginName, UNKNOWN_PACK_ORIGIN, isBudgetStopped, conditionText, messageText } from "../derive.js";
 import { data, ui, rangeLabel, fires, allFires, isMeasured, ruleFindings, ruleFindingsTotal, titleOf, packOfRule, attachedPackOf, packDefinitionPending, packsAnswer, dimensionsOf, repoName, isCustomRule, isRepoRule, editIsCopy } from "../state.js";
 import { renderPackPanel } from "./pack-panel.js";
 import { editRows, editRowsKey } from "./rule-changes.js";
@@ -102,7 +102,7 @@ function renderAsk(stored) {
   const prompt = askPrompt(askRule(stored), ui.askIntent);
   if (p.askText.value !== prompt) p.askText.value = prompt;
   setText(p.askWhere, ui.askIntent === "fix"
-    ? `Paste the prompt into a coding agent session in ${repoLabel()}. It fixes the rule’s options; the rule runs again once they apply.`
+    ? `Paste the prompt into a coding agent session in ${repoLabel()}. ${isBudgetStopped(stored) ? "Once the rule is changed, Rerail runs it again by itself." : "It fixes the rule’s options; the rule runs again once they apply."}`
     : `Pick what to change, then paste the prompt into a coding agent session in ${repoLabel()}.`);
   // A fix changes the rule's options, not its text: no "edited copy" line under its prompt.
   setText(p.askWhy, ui.askIntent === "fix" ? "" : askWhyText(stored));

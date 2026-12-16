@@ -9,6 +9,7 @@ import { fmt } from "../format.js";
 import { isBudgetStopped, notRunningReason } from "../derive.js";
 import { titleOf } from "../state.js";
 import { STATE_NAME, stateOf } from "./enforcement.js";
+import { budgetBanner } from "./budget-stop.js";
 
 /** Rerail's own reason, folded. */
 const details = text => h("details.said", null, h("summary", null, "Details"), h("p", null, text));
@@ -27,11 +28,7 @@ export function notRunningBanner(stored) {
     h("p", null, `Once they’re fixed, it’s back to ${back}. Nothing is sent to your coding agent until then.`),
     details(said),
     h("p.acts", null, h("button.btn.sm", { "data-act": "askfix" }, "Fix with coding agent"))));
-  if (isBudgetStopped(stored)) return h("div.welcome.warn.nrbanner", { role: "status" }, icon("steered", 22), h("div", null,
-    h("b", null, "Turned off by Rerail: over budget."),
-    h("p", null, "Nothing is sent to your coding agent until it runs again."),
-    details(said),
-    h("p.acts", null, h("button.btn.sm.solid", { "data-act": "tryagain", "data-i": stored.rule.id }, "Try again"))));
+  if (isBudgetStopped(stored)) return budgetBanner(stored);
   if (code === "language-not-supported") return plain("Not running yet: Rerail can’t read this rule’s language.",
     `It’s back to ${back} by itself once a Rerail update can. Nothing to do.`, said);
   if (code === "being-read") return plain("Starting: Rerail is still reading this rule’s file.", `It’s back to ${back} in a moment. Nothing to do.`, null);

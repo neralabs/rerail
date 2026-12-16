@@ -10,6 +10,7 @@
  */
 import { h, icon, setAttr } from "../dom.js";
 import { isBudgetStopped, isLog, isRunning, notRunningReason, ruleMode } from "../derive.js";
+import { budgetCause } from "./budget-stop.js";
 
 /** Where a table's tag is changed, in its hover. */
 export const MODE_CHANGE_HINT = "Open the rule to change it.";
@@ -29,7 +30,7 @@ const withStop = text => (/[.!?]$/u.test(text) ? text : `${text}.`);
 /** The chip of a rule switched on that runs nowhere, by cause. Only options that don't apply are the person's to fix: red. */
 function notRunningOf(stored, reason) {
   if (stored.configError) return { kind: "stopped", glyph: null, label: "Not running", tip: `Not running. ${withStop(reason)} Open the rule to fix it.` };
-  if (isBudgetStopped(stored)) return { kind: "stopped", glyph: null, label: "Turned off by Rerail", tip: reason };
+  if (isBudgetStopped(stored)) return { kind: "stopped", glyph: null, label: "Turned off by Rerail", tip: `${budgetCause(stored)} Open the rule to try again or turn it off.` };
   const code = stored.inactive?.code;
   const label = code === "language-not-supported" ? "Not supported yet" : code === "being-read" ? "Starting"
     : code === "reads-left-out-token" ? "Needs pack update" : code === "experimental-off" ? "Internal testing" : "Not running";
@@ -89,7 +90,7 @@ export function heldSwitch(sw, stored, title) {
   setAttr(sw, "aria-disabled", held ? "true" : null);
   if (!held) return;
   setAttr(sw, "title", isBudgetStopped(stored)
-    ? `Turned off by Rerail. ${notRunningReason(stored)} Open the rule for what to do.`
+    ? `Turned off by Rerail. ${budgetCause(stored)} Open the rule to try again or turn it off.`
     : stored.configError
       ? `Off until its options are fixed. Open the rule to fix them; it then runs as ${setModeName(stored)} again.`
       : `Off until Rerail can run it. It turns back on by itself, as ${setModeName(stored)}.`);
@@ -99,7 +100,7 @@ export function heldSwitch(sw, stored, title) {
 /** A click on a held switch: what to say instead of turning it. Null for any other rule. */
 export function heldToggle(stored, title) {
   if (!isHeld(stored)) return null;
-  if (isBudgetStopped(stored)) return `Rerail turned ${title} off. Open it for what to do.`;
+  if (isBudgetStopped(stored)) return `Rerail turned ${title} off: ${budgetCause(stored).toLowerCase().replace(/\.$/u, "")}. Open it to try again or turn it off.`;
   return stored.configError
     ? `${title} can’t run until its options are fixed. Open it to fix them.`
     : `${title} turns back on by itself, as ${setModeName(stored)}, once Rerail can run it.`;

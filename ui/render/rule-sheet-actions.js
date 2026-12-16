@@ -4,7 +4,8 @@
  * and the two-step Delete. At most one of the three boxes is open; opening one closes the others.
  */
 import { data, ui, panelRuleId, titleOf } from "../state.js";
-import { modeLabel, notRunningReason, scopeText } from "../derive.js";
+import { isBudgetStopped, modeLabel, notRunningReason, scopeText } from "../derive.js";
+import { batchOf, tooSlow } from "./budget-stop.js";
 import { copyText, invalidate, renderNow } from "../shell.js";
 import { removeRule } from "../rule-remove.js";
 import { cleanLocalRule, migrateRule } from "./rule-migrate.js";
@@ -24,7 +25,10 @@ export function syncSheetState(id) {
 }
 
 /** What the prompts say about rule `stored`. */
-export const askRule = stored => ({ id: stored.rule.id, title: titleOf(stored), scope: scopeText(stored), mode: modeLabel(stored), reason: notRunningReason(stored) });
+export const askRule = stored => ({
+  id: stored.rule.id, title: titleOf(stored), scope: scopeText(stored), mode: modeLabel(stored), reason: notRunningReason(stored),
+  budget: isBudgetStopped(stored) ? { others: batchOf(stored).length - 1, slow: tooSlow(stored) } : null,
+});
 
 const openRuleStored = () => {
   const id = panelRuleId();

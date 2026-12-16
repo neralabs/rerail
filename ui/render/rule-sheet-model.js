@@ -13,12 +13,17 @@ export const ASK_OPEN = { check: true, scope: true, delivery: true };
 const withStop = text => (/[.!?]$/u.test(text) ? text : `${text}.`);
 
 /**
- * The prompt for chip `intent` about rule `rule` (`{ id, title, scope, mode, reason }`, `mode` as the sheet labels it,
- * `reason` why it isn't running or null). Every prompt names the rule by id, so the coding agent's Rerail skill acts on
- * the right one. "fix" is the not-running banner's Fix with coding agent, which has no chip.
+ * The prompt for chip `intent` about rule `rule` (`{ id, title, scope, mode, reason, budget }`, `mode` as the sheet
+ * labels it, `reason` why it isn't running or null, `budget` how many others Rerail turned off with it and whether it
+ * was too slow, or null). Every prompt names the rule by id, so the coding agent's Rerail skill acts on the right one.
+ * "fix" is the not-running banner's Fix with coding agent, which has no chip.
  */
 export function askPrompt(rule, intent) {
   const ref = `the rule "${rule.id}" (${rule.title})`;
+  if (intent === "fix" && rule.budget) {
+    const { others, slow } = rule.budget;
+    return `Using Rerail, help me with ${ref}. Rerail turned it off${others > 0 ? `, with ${others} ${others === 1 ? "other" : "others"} checked with it,` : ""} because a check ${slow ? "took too long" : "used too much memory"} on this repo. Explain in two sentences what happened, then help me stop it happening again: narrow the rules to fewer folders, or raise the limit. Rerail says: ${withStop(rule.reason)} Show me any change before saving.`;
+  }
   if (intent === "fix") return `Using Rerail, fix ${ref} so it runs again. ${rule.reason === null ? "" : `${withStop(rule.reason)} `}Show me the change before saving.`;
   if (intent === "check") return `Using Rerail, update ${ref}. Show me the change before saving. I want it to look for: `;
   if (intent === "scope") return `Using Rerail, update ${ref}. Currently it applies to: ${withStop(rule.scope)} Show me the change before saving. I want it to apply to: `;

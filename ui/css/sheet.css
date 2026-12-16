@@ -180,3 +180,10 @@ button.t:hover{text-decoration:underline;text-underline-offset:3px}
 .hood .ln .c,.hood .ln code.c{color:var(--muted-foreground)}
 .hood .ln .d{color:var(--brand-foreground)}
 .hood .ln .s{color:var(--steer-fg)}
+
+/* The budget-stop banner (a proposal): Try again and Fix with coding agent, then a fold with what helps choose. */
+.welcome.nrbanner.budget p.acts{column-gap:14px;row-gap:6px}
+.welcome.nrbanner details.more{margin:12px 0 2px}
+.welcome.nrbanner details.more[open] summary{margin-bottom:6px}
+.welcome.nrbanner details.more p{font-family:inherit;font-size:12.5px;margin:4px 0 0}
+.welcome.nrbanner details.more p + p{margin-top:6px}

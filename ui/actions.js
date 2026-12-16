@@ -14,6 +14,8 @@ import { parseRoute } from "./routes.js";
 import { closePanel, copyText, go, invalidate, openPack, openRule, showRepository, toast, writes } from "./shell.js";
 import { restoreRule } from "./rule-remove.js";
 import { heldToggle } from "./render/enforcement.js";
+import { batchOf } from "./render/budget-stop.js";
+import { isBudgetStopped } from "./derive.js";
 
 function toggleRule(id) {
   const stored = data.rules.get(id);
@@ -43,21 +45,33 @@ function removedMessage(id) {
 export const keepPack = (id, keep) => writes.keepPack(id, keep, keptMessage(id, keep), `Couldn’t turn ${packName(id)} ${keep ? "on" : "off"}`);
 
 /**
- * Runs again rule `id`, or every rule of the repository, that Rerail turned off because a run of it passed its budget:
- * at its next check.
+ * Runs again the rules Rerail turned off with rule `id` because a run of them passed its budget (its batch,
+ * `budget-stop.js`), at their next check: one request for every stopped rule of the repository when the batch is all
+ * of them, else one per rule.
  */
 async function tryAgain(id) {
-  const stored = id === undefined ? undefined : data.rules.get(id);
-  const key = data.repository?.repositoryKey;
-  if ((id !== undefined && !stored) || key === undefined) return;
-  const what = stored === undefined ? "These rules" : titleOf(stored);
+  const stored = data.rules.get(id), key = data.repository?.repositoryKey;
+  if (!stored || key === undefined) return;
+  const batch = batchOf(stored), n = batch.length;
+  const all = rulesArray().filter(r => r.enabled && isBudgetStopped(r)).length === n;
+  const what = n > 1 ? `${n} rules` : titleOf(stored);
   try {
-    await send("POST", "/api/repository/rules/try-again", { repository: key, ...(id === undefined ? {} : { ruleId: id }) });
-    toast(`${what} ${stored === undefined ? "run" : "runs"} again at the next check.`);
+    if (all) await send("POST", "/api/repository/rules/try-again", { repository: key });
+    else await Promise.all(batch.map(r => send("POST", "/api/repository/rules/try-again", { repository: key, ruleId: r.rule.id })));
+    toast(`${what} ${n > 1 ? "run" : "runs"} again at the next check.`);
   } catch (error) {
-    toast(failed(`Couldn’t run ${stored === undefined ? "these rules" : what} again`, error));
+    toast(failed(`Couldn’t run ${n > 1 ? "them" : what} again`, error));
   }
   await refreshNow();
+}
+
+/** Turn off every rule of rule `id`'s batch: the banner goes, and they stay off until turned on. */
+function turnBatchOff(id) {
+  const stored = data.rules.get(id);
+  if (!stored) return;
+  const batch = batchOf(stored), n = batch.length;
+  return writes.setEnabled(batch.map(r => r.rule.id), false, n > 1 ? `Turned ${n} rules off. Turn them on again from their rows.` : `${titleOf(stored)} is off.`,
+    `Couldn’t turn ${n > 1 ? "them" : titleOf(stored)} off`);
 }
 
 /** Start or stop every checkout of a repository (people only; it clears each checkout's own value). */
@@ -82,8 +96,11 @@ export const commonActions = {
   viewpack: id => openPack(id),
   close: () => closePanel(),
   toggle: id => toggleRule(id),
-  tryagain: id => tryAgain(id),
-  tryagainall: () => tryAgain(undefined),
+  // The budget-stop banner's: Try again, Fix with coding agent from Overview (the rule's page, with its fix prompt
+  // open), and Turn all off.
+  budgetrun: id => tryAgain(id),
+  budgetfix: id => { openRule(id); ui.askOpen = true; ui.askIntent = "fix"; invalidate(); },
+  budgetoff: id => turnBatchOff(id),
   // During the review of a repository not set up yet, Add and Remove are the review's switch.
   addpack: id => (reviewing() ? keepPack(id, true) : writes.addPacks([id], `${packName(id)} added. ${addedRulesText(packById(id))}`, `Couldn’t add ${packName(id)}`)),
   removepack: id => {

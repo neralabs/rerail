@@ -153,27 +153,46 @@ describe("a .rerail rule Rerail turned off for its budget, in the dashboard", ()
     setScope({ repository: "repo-1", checkout: "/work/app" });
   }
 
-  it("heads its panel as turned off, with the reason and Try again for that rule, when another rule of the same stop was shown before", () => {
+  it("heads its panel as turned off, naming the others of its batch by pack, with Try again, Fix with coding agent and a fold", () => {
     const root = installDom();
     twoStopped();
     ui.panel = { kind: "rule", id: "complexity-cyclomatic-typescript" };
     renderPanel(root);
-    expect(root.textContent).toContain("Turned off by Rerail: over budget.");
-    expect(root.textContent).toContain(REASON);
-    expect(root.findButtons("tryagain").map(button => button.getAttribute("data-i"))).toEqual(["complexity-cyclomatic-typescript"]);
-    // The same reason, another rule: its own Try again.
-    ui.panel = { kind: "rule", id: "complexity-cyclomatic-javascript" };
+    expect(root.textContent).toContain("Turned off: too slow for this repo");
+    expect(root.textContent).toContain("Rerail stopped this rule and 1 other in complexity after a check ran past its 10-minute limit. Nothing is sent to your coding agent until they run again.");
+    expect(root.findButtons().filter(b => ["budgetrun", "askfix"].includes(b.getAttribute("data-act") ?? "")).map(b => [b.getAttribute("data-act"), b.textContent]))
+      .toEqual([["budgetrun", "Try again"], ["askfix", "Fix with coding agent"]]);
+    expect(root.textContent).toContain("Try again runs all 2 at the next check, with the same 10-minute limit, and they may be turned off again.");
+    expect(root.findAll(node => node.getAttribute("data-act") === "budgetoff").map(node => node.textContent)).toEqual(["Turn all 2 off"]);
+    // The control is held at Off.
+    expect(root.findButtons("setenf").filter(b => b.getAttribute("aria-pressed") === "true").map(b => b.getAttribute("data-i"))).toEqual(["off"]);
+    // Its fix prompt names the batch and asks the coding agent to explain, then stop it happening again.
+    ui.askOpen = true;
+    ui.askIntent = "fix";
     renderPanel(root);
-    expect(root.findButtons("tryagain").map(button => button.getAttribute("data-i"))).toEqual(["complexity-cyclomatic-javascript"]);
+    const prompt = root.findAll(node => node.getAttribute("id") === "askText")[0]!.value;
+    expect(prompt).toContain(`Using Rerail, help me with the rule "complexity-cyclomatic-typescript" (Cyclomatic complexity (TypeScript)). Rerail turned it off, with 1 other checked with it, because a check took too long on this repo.`);
+    expect(prompt).toContain(`Rerail says: ${REASON} Show me any change before saving.`);
+    expect(root.textContent).toContain("Once the rule is changed, Rerail runs it again by itself.");
+    ui.askOpen = false;
   });
 
-  it("opens the Overview with a banner naming each rule turned off, each opening its panel, and Try again for all", () => {
+  it("opens the Overview with one banner per batch, naming its packs, not its rules", () => {
     const root = installDom();
     twoStopped();
     renderBudgetStops(root);
-    expect(root.textContent).toContain("Rerail turned 2 rules off in every checkout of this repo: a run of them passed their budget.");
-    expect(root.findButtons("detail").map(button => button.getAttribute("data-i"))).toEqual(["complexity-cyclomatic-typescript", "complexity-cyclomatic-javascript"]);
-    expect(root.findButtons("tryagainall").map(button => button.textContent)).toEqual(["Try them all again"]);
+    expect(root.textContent).toContain("2 rules turned off: too slow for this repo");
+    expect(root.textContent).toContain("Rerail stopped them in complexity after a check ran past its 10-minute limit.");
+    expect(root.findAll(node => node.getAttribute("data-act") === "viewpack").map(node => node.getAttribute("data-i"))).toEqual(["complexity"]);
+    expect(root.findButtons("budgetrun")).toHaveLength(1);
+    expect(root.findButtons("budgetfix")).toHaveLength(1);
+    // A second batch, stopped at another time: its own banner.
+    data.rules.set("complexity-cognitive-python", { ...stoppedRule("complexity-cognitive-python", "Cognitive complexity (Python)"),
+      inactive: { code: "budget-stop", reason: REASON.replace("600000 ms", "300000 ms"), since: Date.UTC(2026, 11, 12, 9), checkouts: ["/work/app"] } });
+    renderBudgetStops(root);
+    expect(root.findButtons("budgetrun")).toHaveLength(2);
+    expect(root.textContent).toContain("1 rule turned off: too slow for this repo");
+    expect(root.textContent).toContain("past its 5-minute limit");
   });
 
   it("tags its row's Enforcement column Turned off by Rerail, with the reason on hover, and holds its switch off", () => {
@@ -184,11 +203,12 @@ describe("a .rerail rule Rerail turned off for its budget, in the dashboard", ()
     // is the reason.
     const tagged = root.findAll(node => node.tag === "span" && node.textContent === "Turned off by Rerail");
     expect(tagged).toHaveLength(2);
-    expect(tagged.map(node => node.getAttribute("title"))).toEqual([REASON, REASON]);
+    const tip = "Too slow for this repo. Open the rule to try again or turn it off.";
+    expect(tagged.map(node => node.getAttribute("title"))).toEqual([tip, tip]);
     // Its switch reads off and can't be turned until it runs again.
     const switches = root.findAll(node => node.getAttribute("data-act") === "toggle");
     expect(switches.map(node => [node.getAttribute("aria-checked"), node.getAttribute("aria-disabled")])).toEqual([["false", "true"], ["false", "true"]]);
     expect(enforcementOf(data.rules.get("complexity-cyclomatic-typescript") as Parameters<typeof enforcementOf>[0]))
-      .toMatchObject({ label: "Turned off by Rerail", tip: REASON });
+      .toMatchObject({ kind: "stopped", label: "Turned off by Rerail", tip });
   });
 });
