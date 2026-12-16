@@ -1,1 +1,0 @@
-Every rule in Rerail's packs now carries tags from a fixed list of topics, such as `error-handling`, `logging` and `secrets`, and the dashboard's search and Tag filter find rules by them, named in words ("Error handling"). Your own rules can carry them too, in a `.tags` line; Rerail refuses a tag outside the list.
