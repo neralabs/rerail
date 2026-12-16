@@ -34,14 +34,15 @@ export async function runCursorHook(
   const waiting = withDaemonDeadline(options);
   const workspace = cursorWorkspace(input);
   const startsSession = input.hook_event_name === "sessionStart";
-  if (!await hookRerailStarted("cursor", workspace, options.databasePath)) {
-    const note = startsSession ? offHereNote("cursor", workspace, options.databasePath) : undefined;
-    return note === undefined ? {} : cursorOffHereLine(note);
-  }
-  const cloud = isCursorCloud(options.databasePath);
-  return await runHostHook("cursor", workspace, cursorSession(input).sessionId, startsSession, { ...waiting, waitsForDaemon: cloud }, (runtime, storageRoot, lock) =>
-    handleCursorEvent(input, runtime, storageRoot, lock, cloud), String(input.hook_event_name))
-    .catch((error: unknown) => answerAutostartOff(error, startsSession, cursorRelayedLine));
+  return await hookRerailStarted("cursor", workspace, options.databasePath).then(async started => {
+    if (!started) {
+      const note = startsSession ? offHereNote("cursor", workspace, options.databasePath) : undefined;
+      return note === undefined ? {} : cursorOffHereLine(note);
+    }
+    const cloud = isCursorCloud(options.databasePath);
+    return await runHostHook("cursor", workspace, cursorSession(input).sessionId, startsSession, { ...waiting, waitsForDaemon: cloud }, (runtime, storageRoot, lock) =>
+      handleCursorEvent(input, runtime, storageRoot, lock, cloud), String(input.hook_event_name));
+  }).catch((error: unknown) => answerAutostartOff(error, startsSession, cursorRelayedLine));
 }
 
 // `serveHook` answers `{}` and exits 0 whatever fails, as Rerail does where it is not started, so Cursor carries on: a

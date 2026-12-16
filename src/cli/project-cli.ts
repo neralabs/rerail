@@ -1,7 +1,7 @@
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync } from "node:fs";
 import { placeFileSync, replaceFileSync } from "../engine/file-replace.js";
 import { dirname, join, resolve } from "node:path";
-import Database from "better-sqlite3";
+import { openObservedSqlite } from "../engine/storage/database-damage.js";
 import { loadRuleCatalog } from "../engine/catalog/rule-catalog.js";
 import { BLOCK_STEERS_NOTE } from "../engine/catalog/rule-mode.js";
 import type { UpdateResult } from "../setup/updater.js";
@@ -39,7 +39,7 @@ function stageSnapshot(databasePath: string): string | undefined {
     rmSync(staging, { force: true });
     // VACUUM INTO fills an empty file, keeping the mode it was created with.
     closeSync(openSync(staging, "wx", 0o600));
-    const source = new Database(databasePath, { readonly: true, fileMustExist: true });
+    const source = openObservedSqlite(databasePath, { readonly: true, fileMustExist: true });
     try {
       source.pragma("busy_timeout = 5000");
       source.prepare("VACUUM INTO ?").run(staging);

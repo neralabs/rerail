@@ -40,7 +40,7 @@ import {
 } from "../engine/native/rerail-build.js";
 import { PACKAGE_ROOT } from "../engine/package-root.js";
 import { sensitiveByName } from "../engine/path-boundary.js";
-import { defaultRerailDatabasePath, openRerailDatabase, type RerailDatabase } from "../engine/storage/database.js";
+import { defaultRerailDatabasePath, openRerailDatabase, upgradeNoticeLines, type RerailDatabase } from "../engine/storage/database.js";
 import { defaultRerailHome } from "../engine/storage/rerail-home.js";
 import { events, policySessionOwners, sessions } from "../engine/storage/schema.js";
 import {
@@ -895,6 +895,7 @@ function readDatabaseSections(context: DatabaseReadContext, repository: SupportB
 
 function readOpenDatabase(database: RerailDatabase, context: DatabaseReadContext, repository: SupportBundle["repository"]): DatabaseSections {
   const { attempt, knownValues } = context;
+  for (const line of attempt("database upgrade", () => upgradeNoticeLines(database), [])) context.problems.push(line);
   const repositories = attempt("repositories", () => listRepositories(database, context.stderr), []);
   knownValues.push(...repositories.flatMap(repositoryLiterals));
   knownValues.push(...attempt("session owners", () => database.select({ token: policySessionOwners.token }).from(policySessionOwners).all(), [])

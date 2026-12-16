@@ -62,18 +62,19 @@ export async function runClaudeHook(input: HookInput, options: HookOptions = {})
   const workspace = claudeWorkspace(input.cwd);
   const event = requiredText(input, "hook_event_name");
   const startsSession = event === "SessionStart";
-  if (!await hookRerailStarted("claude-code", workspace, options.databasePath)) {
-    const note = startsSession && NEW_CONVERSATION_SOURCES.has(optionalText(input, "source"))
-      ? offHereNote("claude-code", workspace, options.databasePath)
-      : undefined;
-    return note === undefined ? {} : { systemMessage: note };
-  }
-  const handed = { left: false };
   const handsOver = event === "SessionEnd" && options.embedder === undefined;
-  const output = await runHostHook("claude-code", workspace, requiredText(input, "session_id"), startsSession, waiting, (runtime, storageRoot) =>
-    handleClaudeEvent(input, handsOver ? handingOver(runtime, handed) : runtime, storageRoot), event)
-    .catch((error: unknown) => answerAutostartOff(error, startsSession, line => ({ systemMessage: line })));
-  return handed.left ? endsOnceWritten(output) : output;
+  return await hookRerailStarted("claude-code", workspace, options.databasePath).then(async started => {
+    if (!started) {
+      const note = startsSession && NEW_CONVERSATION_SOURCES.has(optionalText(input, "source"))
+        ? offHereNote("claude-code", workspace, options.databasePath)
+        : undefined;
+      return note === undefined ? {} : { systemMessage: note };
+    }
+    const handed = { left: false };
+    const output = await runHostHook("claude-code", workspace, requiredText(input, "session_id"), startsSession, waiting, (runtime, storageRoot) =>
+      handleClaudeEvent(input, handsOver ? handingOver(runtime, handed) : runtime, storageRoot), event);
+    return handed.left ? endsOnceWritten(output) : output;
+  }).catch((error: unknown) => answerAutostartOff(error, startsSession, line => ({ systemMessage: line })));
 }
 
 await serveHookEntry(import.meta.url, runClaudeHook);

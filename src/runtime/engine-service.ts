@@ -25,6 +25,7 @@ import {
   type SteerReceipt,
 } from "./event-protocol.js";
 import { defaultRerailDatabasePath, failWhileWriteLocked, openRerailDatabase, type RerailDatabase } from "../engine/storage/database.js";
+import { databaseDamageObserved } from "../engine/storage/database-damage.js";
 import { isBusy } from "../engine/storage/sqlite-wal.js";
 import { waitForWriteLock } from "../engine/storage/write-lock-wait.js";
 import { openRecordWriter, type RecordWriter } from "../engine/storage/record-writes.js";
@@ -67,6 +68,8 @@ export interface EngineService {
    * sent later.
    */
   readonly untaken: UntakenEventTaker;
+  /** Whether a reader of this database has reported SQLite damage. */
+  databaseDamageObserved(): boolean;
   /** How many runtimes are open: one per checkout some live session uses, and those kept for their checkout's next session. */
   openRuntimes(): number;
   /**
@@ -1583,6 +1586,7 @@ export async function startEngineService(options: EngineServiceOptions): Promise
       return (await routeEngineEvent({ event, configuration }, options, routing)).deliveries;
     },
     untaken,
+    databaseDamageObserved: () => databaseDamageObserved(databasePath),
     openRuntimes: () => routing.runtimes.size,
     closeUnusedRuntimes: () => routing.kept.closeAll(),
     closeIdleSessions: sweepIdleSessions,
