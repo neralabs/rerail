@@ -608,13 +608,14 @@ jobs:
   # Reads back what the publish job released, with no npm login, so it also proves each pack public: each pack's
   # dist-tags in the run summary, failing if one cannot be read anonymously, if one's `next` is not the version just
   # published, or if its `next` is older than its `latest`. It gates nothing: the tags and
-  # Releases are made already.
+  # Releases are made already. It reads back what a publish job that failed part way did publish too, as
+  # request-promotion starts its promotion (docs/release.md, "A pack publish that fails part way").
   dist-tags:
     name: Published dist-tags
     needs: publish
-    if: needs.publish.outputs.released != ''
+    if: ${{ !cancelled() && needs.publish.outputs.released != '' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 30
     steps:
       - name: Set up Node.js v24
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -750,7 +751,7 @@ jobs:
         (needs.journeys.result == 'success' || needs.promote-plan.outputs.journeys == 'false')
       }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 40
     environment: release
     outputs:
       promoted: ${{ steps.promote.outputs.promoted }}

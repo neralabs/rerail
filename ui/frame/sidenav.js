@@ -1,6 +1,6 @@
 /**
  * The sidebar (`#sidenav`): Overview and Search rules; under Custom, Custom rules once the repository has a rule that
- * comes from no pack, the repo's custom packs (folders of rules its `.rerail/packs.json` lists; named by folder, and
+ * comes from no pack, the repo's custom packs (folders of rules its `.rerail` configuration lists; named by folder, and
  * more than five fold into one line with their count) and Create a rule; under Rule packs, one item per language the
  * repository has rules for, with how many of the rules for it are on, the open language's packs set in under it
  * (`menuGroups` in models/rule-search.js), any pack for no language under its kind, and Add rule packs;
@@ -98,7 +98,7 @@ function customPackItems(packs, draw) {
   if (custom.length <= CUSTOM_PACKS_FOLD_OVER) return custom.map(draw);
   const n = customPacksCount(custom);
   const fold = h("details.sn-fold", null,
-    h("summary", { title: "Folders of rules kept in the repo, which .rerail/packs.json lists" },
+    h("summary", { title: "Folders of rules kept in the repo, which its .rerail configuration lists" },
       h("span.t", null, `Custom packs (${fmt(custom.length)})`), h("span.n", { title: n.long, "aria-label": n.long }, n.short)), ...custom.map(draw));
   fold.open = foldOpen ?? custom.some(i => i.current);
   // A click on the line is the person's choice; the fold opening by itself is not.

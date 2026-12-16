@@ -114,10 +114,10 @@ jobs:
     # `reviewer_ref` is where the called workflow loads the reviewer's own code from, so it is the same commit:
     # Dependabot moves `uses:` alone, and `npm run check:pins` fails until `npm run deps:sync` brings `reviewer_ref`
     # along (scripts/deps/sync-pins.mjs).
-    uses: neralabs/reviewer/.github/workflows/review.yml@f307df49fff98b16f739f7172bbe2263fd10e089 # v0.2.1
+    uses: neralabs/reviewer/.github/workflows/review.yml@82cc0a6b81c7093a6bb0a0dc7efe93827332b390 # v0.3.1
     with:
       app_client_id: ${{ vars.REVIEWER_APP_CLIENT_ID }}
-      reviewer_ref: f307df49fff98b16f739f7172bbe2263fd10e089
+      reviewer_ref: 82cc0a6b81c7093a6bb0a0dc7efe93827332b390
       allow_approve: true
       handle: "@neralabs-reviewer"
       bot_login: neralabs-reviewer[bot]
