@@ -208,6 +208,34 @@ describe("a JavaScript or TypeScript file's module system", () => {
     await enforcer.settleGeneratedEdits();
   }
 
+  it("steers a repackaged source when the rules change during the manifest edit", async () => {
+    const sources = { "package.json": '{ "type": "module" }\n', "a.js": "module.exports = require('x');\n" };
+    const root = await repository(false, sources);
+    let rule: CodeRule = { ...CODE_RULE, mode: "log" };
+    const { edit, enforcer, steers, reportedSince, auditCount, close } = await enforcerFor(root, () => rule, sources);
+    const apply = vi.spyOn(loadNativeBinding().CodeRuleDslWorkspace.prototype, "tryApply");
+    try {
+      expect(await edit()).toEqual({});
+      const before = auditCount();
+      // Removing the module declaration makes a.js CommonJS. Only a.js needs to go through tryApply.
+      await unlink(join(root, "package.json"));
+      apply.mockImplementationOnce(() => {
+        rule = { ...CODE_RULE, revision: 2 };
+        enforcer.refreshCodeRules();
+        return null;
+      });
+      await enforcer.auditGeneratedEdits("package-facts", {
+        revision: 2, checkpoints: ["edit"], edits: [{ path: "package.json", language: "json", deleted: true }],
+      });
+      await enforcer.settle();
+      expect(steers).toMatchObject([{ revision: 2, scope: expect.arrayContaining(["a.js"]) }]);
+      expect(reportedSince(before)).toEqual({ "a.js REQUIRE": 1 });
+    } finally {
+      apply.mockRestore();
+      await close();
+    }
+  });
+
   it("stops retrying an edit after its second deadline and records why", async () => {
     const sources = { "a.js": "const a = 1;\n" };
     const { enforcer, audits, close } = await enforcerFor(await repository(false, sources), CODE_RULE, sources);
