@@ -46,8 +46,12 @@ export function assertCommitOnGitHub(sha) {
   }
 }
 
-/** Whether npm publish's output says the registry already has this version. */
-export const alreadyOnRegistry = (output) => /cannot publish over the previously published versions?|EPUBLISHCONFLICT/iu.test(output);
+/**
+ * Whether npm publish's output says the registry already has this version: published, or staged by an earlier
+ * publish while npm still validates it (E409 "Cannot publish over previously staged version"), which a re-run while
+ * the version is not served yet meets.
+ */
+export const alreadyOnRegistry = (output) => /cannot publish over (the )?previously (published|staged) versions?|EPUBLISHCONFLICT/iu.test(output);
 
 /**
  * Tags each `{ name, version }` of a packs-pack.ts manifest `<name>@<version>` with `steps.tag(tag)`, before anything
