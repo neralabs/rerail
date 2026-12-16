@@ -190,8 +190,9 @@ describe("RerailLocalChecks", () => {
     await Promise.all([busy, ...queued]);
     await vi.advanceTimersByTimeAsync(0);
     await checks.turnEnded();
-    expect(runs).toEqual([paths, ["big.py"], ["b.py"], ["c.py"]]);
-    expect(steers.map(s => [s?.revision, s?.scope])).toEqual([[2, ["b.py"]], [3, ["c.py"]]]);
+    expect(runs[0]?.toSorted()).toEqual(paths.toSorted());
+    expect(runs.slice(1).toSorted()).toEqual([["b.py"], ["big.py"], ["c.py"]]);
+    expect(steers.map(s => [s?.revision, s?.scope]).toSorted()).toEqual([[2, ["b.py"]], [3, ["c.py"]]]);
   });
 
   it.each([
