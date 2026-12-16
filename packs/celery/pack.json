@@ -3,6 +3,7 @@
   "id": "celery",
   "name": "Celery",
   "category": "framework",
+  "languages": ["python"],
   "covers": "Rerail's own Celery rules, from the Celery docs and maintainers' review advice, for idempotent, serializable tasks dispatched after commit.",
   "reason": "matches Celery",
   "match": {
@@ -23,6 +24,7 @@
       "document": "rules/celery-practice-dispatch-before-commit.rerail",
       "title": "Celery practice: a task sent between a SQLAlchemy write and its commit",
       "group": "Celery",
+      "tags": ["transactions", "concurrency"],
       "dimensions": {
         "risk": "data-safety",
         "layer": "jobs",
@@ -46,6 +48,7 @@
       "document": "rules/celery-practice-pickle-serializer.rerail",
       "title": "Celery practice: Celery set to send or accept pickle messages",
       "group": "Celery",
+      "tags": ["serialization"],
       "dimensions": {
         "risk": "security",
         "layer": "config",
@@ -69,6 +72,7 @@
       "document": "rules/celery-practice-countdown-past-visibility-timeout.rerail",
       "title": "Celery practice: a task delayed past the broker's redelivery limit",
       "group": "Celery",
+      "tags": ["async"],
       "dimensions": {
         "risk": "data-safety",
         "layer": "jobs",
@@ -92,6 +96,7 @@
       "document": "rules/celery-practice-result-get-in-task.rerail",
       "title": "Celery practice: a task waits on another task's result",
       "group": "Celery",
+      "tags": ["async", "concurrency"],
       "dimensions": {
         "risk": "availability",
         "layer": "jobs",
@@ -115,6 +120,7 @@
       "document": "rules/celery-practice-task-arg-not-serializable.rerail",
       "title": "Celery practice: a SQLAlchemy model or session, a set, a file, a lambda or a function passed as a Celery task argument",
       "group": "Celery",
+      "tags": ["serialization"],
       "dimensions": {
         "risk": "correctness",
         "layer": "jobs",
@@ -138,6 +144,7 @@
       "document": "rules/celery-practice-unknown-task-name.rerail",
       "title": "Celery practice: task named by a string that no task of the run registers",
       "group": "Celery",
+      "tags": ["naming"],
       "dimensions": {
         "risk": "correctness",
         "layer": "jobs",

@@ -16,11 +16,19 @@ export const isRerailPack = pack => pack.publisher === "rerail" && pack.installe
 /** Whether a pack is the checkout's own rules (`.rerail/rules`): never installed or added, it runs in that worktree alone. */
 export const isWorktreePack = pack => pack.publisher === "worktree";
 /**
+ * Whether a pack is a custom pack: a folder of rules kept in the repo, which the repo's `.rerail/packs.json` lists by
+ * `path`. The daemon marks such a pack with that path (`repositoryPath`), whatever its publisher: a listed folder with
+ * its own pack.json keeps that file's. People get it with the repo, so it is not added or removed from the dashboard,
+ * and the menu lists it with Custom rules.
+ */
+export const isCustomPack = pack => pack?.repositoryPath !== undefined;
+export const CUSTOM_PACK = "Custom pack";
+/**
  * The list of the rules that come from no installed pack: the checkout's own (`.rerail/rules`) and the ones kept on
  * this computer (the library). It is named for what it holds, never for who wrote a rule: Rerail cannot know that.
  */
 export const CUSTOM_RULES = "Custom rules";
-/** The two places a custom rule lives, as its row, its details and the Filter say them. */
+/** The two places a custom rule lives, as its details say them. Search rules' Source filter says In the repo for every custom rule and custom pack. */
 export const IN_REPO = "In the repo";
 export const ON_COMPUTER = "On this computer";
 /**
@@ -120,6 +128,11 @@ export const RISK_LABELS = [
 const RISK_LABEL = Object.fromEntries(RISK_LABELS);
 export const riskLabel = risk => RISK_LABEL[risk] ?? risk;
 
+/** The tags whose name is not their id written as words (`RULE_TAGS` in src/engine/catalog/rule-schema.ts). */
+const TAG_LABEL = { http: "HTTP", datetime: "Dates and times" };
+/** A rule's tag as the dashboard names it: its id as words, capitalised (`error-handling` is "Error handling"). */
+export const tagLabel = tag => TAG_LABEL[tag] ?? `${tag.charAt(0).toUpperCase()}${tag.slice(1).replaceAll("-", " ")}`;
+
 /**
  * Whether the rule runs: switched on, its options apply to its document, and Rerail runs that document. A rule whose
  * stored options no longer apply (`configError`), or that Rerail keeps but never evaluates (`inactive`: a language not
@@ -170,7 +183,7 @@ export function rulePrefix(id) {
 export const ruleMode = stored => stored.rule.mode;
 
 /** A mode as the dashboard names it. Block steers until blocking ships, so it says so wherever a rule is on it. */
-export const MODE_LABEL = { log: "Log only", steer: "Steer", block: "Block (steers for now)" };
+export const MODE_LABEL = { log: "Log", steer: "Steer", block: "Block (steers for now)" };
 export const modeLabel = stored => MODE_LABEL[ruleMode(stored)] ?? ruleMode(stored);
 export const isLog = stored => ruleMode(stored) === "log";
 /**
@@ -284,6 +297,8 @@ function storedRule(entry) {
     enabled: entry.on,
     origin: entry.source.kind === "library_rule" ? "user" : "pack",
     source: entry.source,
+    // The languages whose files the rule reads, as the daemon works them out (`languagesOf` in models/rule-search.js).
+    languages: entry.languages,
     folders: [entry.folder],
     folderStates: [folderState(entry)],
     mixed: false,
@@ -328,7 +343,7 @@ export const violationsOf = a => a.violations ?? a.distinctViolations ?? 0;
 
 /**
  * A rule's violations in a range (one `rules_activity` entry), each in exactly one outcome: Declined (any steer of it
- * the agent declined with `rerail feedback`), else Log only (every check recorded it on Log, so the agent was never
+ * the agent declined with `rerail feedback`), else Log (every check recorded it on Log, so the agent was never
  * told), else Steered (a steer of it reached the agent), else Not sent (on Steer, and no steer of it reached the agent).
  * Unattributed violations are in none of them. History by rule's chips and Overview's Steers tile read it. An answer
  * without the declined counts reads none declined; one without `deliveredViolations` reads none not sent.
@@ -345,7 +360,7 @@ export function violationOutcomes(a) {
 }
 
 /**
- * Of a rule's delivered violations (`deliveredViolations`: a steer reached the agent, so none is Log only), those
+ * Of a rule's delivered violations (`deliveredViolations`: a steer reached the agent, so none is on Log), those
  * not declined: the daemon counts the declined ones among them (`declinedDeliveredViolations`), since a declined
  * violation is not always a delivered one. Undefined without the delivered count.
  */

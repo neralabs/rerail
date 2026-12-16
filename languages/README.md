@@ -12,7 +12,9 @@ One `rerail.language/v1` file per language: `<id>.json`. Each file holds:
 
 This directory is the single source of truth for both sides:
 - `native/build.rs` validates it and generates the engine's language tables.
-- `npm run generate:languages` writes the host's module, `src/engine/code-rule/code-rule-language-registry.generated.ts`.
+- `npm run generate:languages` writes the host's module, `src/engine/code-rule/code-rule-language-registry.generated.ts`,
+  and the dashboard's, `ui/models/languages.generated.js` (each language's name, suffixes and the languages its rules
+  run on; the names are the generator's `LANGUAGE_NAMES`, since these files are part of the engine's identity).
 
 A `planned` language is accepted in rules but reported `language-not-supported`, and no file is routed to it.
 

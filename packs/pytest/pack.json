@@ -3,6 +3,7 @@
   "id": "pytest",
   "name": "Pytest",
   "category": "framework",
+  "languages": ["python"],
   "covers": "Rerail's own pytest rules, from the pytest docs and maintainers' review advice, for mocks that check what they claim.",
   "reason": "matches Pytest",
   "match": {
@@ -29,6 +30,7 @@
       "document": "rules/pytest-practice-patch-misses-from-import.rerail",
       "title": "Pytest practice: a mock patch on the defining module of a name its callers imported with from-import",
       "group": "Pytest practice",
+      "tags": ["testing", "imports"],
       "dimensions": {
         "risk": "test-quality",
         "layer": "tests",
@@ -81,6 +83,7 @@
       "document": "rules/pytest-practice-patch-decorator-order.rerail",
       "title": "Pytest practice: stacked @patch mock parameters named in decorator order, so each holds the other's mock",
       "group": "Pytest practice",
+      "tags": ["testing"],
       "dimensions": {
         "risk": "test-quality",
         "layer": "tests",

@@ -54,7 +54,7 @@ Rules are checked on your machine, by Rerail's engine running locally. It makes 
 3. **Match.** Every rule that applies to the file runs over it. Compiled rules stay in memory between edits.
 4. **Keep the agent's lines.** By default, only findings on lines the edit added or changed are kept. Code that
    broke a rule before the agent touched it is not reported.
-5. **Steer or log.** A rule on Steer sends its findings to the agent. A rule on Log only records them, for the
+5. **Steer or log.** A rule on Steer sends its findings to the agent. A rule on Log records them, for the
    dashboard.
 
 </details>
