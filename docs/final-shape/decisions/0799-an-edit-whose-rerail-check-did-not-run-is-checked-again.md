@@ -42,12 +42,15 @@ With eight agent sessions editing at once on an 8-core machine, seeded findings 
    evaluation waits for the next event or turn end. A retry inside the evaluator's loop would keep a persistent
    failure running without a break. The retry starts a new audit and reads the source's current package facts.
    When rules change during evaluation, the replacement workspace replays applied edits but publishes no findings
-   for them. Put the current edit back in the queue so the new rules check and report it. A newer write takes its place.
+   for them. Put the current edit back in the queue so the new rules check and report it. Keep the package facts
+   of the last edit check across replay. Otherwise replay can hide a change to `package.json` before the new rules
+   report the findings in the affected sources. A newer write takes the edit's place.
 2. **Charge a check only for its own budget.** A `.rerail` run stopped at its time or memory limit ends `completed`
    with a `budget-exceeded` gap for each rule. If a worker checked several requests together, that result cannot
    say which request used up the budget. Run each request alone, even if it has to queue again. A check stopped
    alone gets no retry. A wait uses no execution budget. A native timeout closes the workspace. Give the edit one
-   retry in a fresh workspace at the next event. A second timeout leaves the failed audit and its reason in place.
+   retry in a fresh workspace at the next event. After a shared timeout, retry each edit alone in queue order so
+   later checks can read the earlier edits. A second timeout ends only that edit and leaves its reason in the audit.
    Other errors do not spend that retry.
 3. **A finding steers once, at its own revision.** A steered file's base stays owed until the runtime queues its steer,
    and the file's next write takes it back when the runtime says that lane's steer was dropped before it reached the
@@ -97,7 +100,7 @@ and none at eight).
 - `rr-local-pool.test.ts`, `rr-budgets.test.ts`, `rr-checkout-runs.test.ts`: waiting checks of one checkout and rule
   set run together, each told its own findings; checks asked during the warm-up run on its worker; surplus workers
   close after an idle minute; the worker count; a turn's end does not wait for a queued file-local check; each read
-  of the rules asks every lane to check what waits for it, after the warm-up asked for its worker; a change no session
+  of the rules asks every lane to check what waits for it; a change no session
   made whose resident run failed twice is checked again at the turn's end.
 - `rerail-expired-local-check.test.ts`: through the code-rule enforcer and the checkout's runs, an edit whose
   file-local check outwaited the busy worker steers its finding with no other write of the file.
@@ -105,7 +108,7 @@ and none at eight).
   dropped; a discarded native steer's base reported again. A second writer replaces the finding on line 1 with
   one on line 2. Only line 2 steers at the new revision.
 - `code-rule-enforcer-mechanical.test.ts`, `ecma/source-type.test.ts`: only the replacement rule steers a current
-  edit. A timeout followed by a package change gives the same findings as a fresh audit. A second timeout ends
-  the check with its reason.
+  edit, including a source whose package changed. A timeout followed by a package change gives the same findings
+  as a fresh audit. A second timeout ends the check with its reason, not the other checks in the batch.
 - `integration/rerail-pack-rules.test.ts`: a session and a run killed past their deadline are their rules' coverage
   gaps, unchanged.
