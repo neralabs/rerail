@@ -2,25 +2,25 @@ import { constants, type Dirent, existsSync, lstatSync, writeFileSync } from "no
 import { type FileHandle, opendir } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { deserialize, serialize } from "node:v8";
+import { serialize } from "node:v8";
 import { parseArguments } from "../daemon/daemon.js";
 import { storedFailures, storedViolations } from "../engine/audit/audit-store.js";
 import { scrubSecrets, scrubValue } from "../engine/secret-scrub.js";
-import { stableJsonText } from "../engine/stable-json.js";
+import { eventCopy, payloadText, V8_ONLY_PAYLOAD } from "../engine/storage/event-payload.js";
 import { openNoFollow } from "../engine/no-follow.js";
 import {
   eraseFreedPages, openRerailDatabase, openSqliteDatabase, RERAIL_DATABASE_FILE, type RerailDatabase,
 } from "../engine/storage/database.js";
+import { hookFailureForDisk } from "../engine/storage/hook-records/hook-failures.js";
 import { readLedgerFile } from "../engine/storage/ledger-paths.js";
-import { defaultRerailHome } from "../engine/storage/rerail-home.js";
+import { defaultRerailHome, HOME_LOGS } from "../engine/storage/rerail-home.js";
 import { type LeftoverChildFolders, removeLeftoverChildFolders } from "../engine/rr/rr-child-process.js";
 import { storedList } from "../engine/storage/stored-list.js";
 import { tableColumns } from "../engine/storage/table-probe.js";
 import { type HookHost, withPendingFileLock } from "../harness/hook-adapter.js";
 import { preUpdateSnapshotPath } from "./project-cli.js";
-import { DAEMON_LOG_FILE } from "../runtime/daemon-control.js";
 import {
-  openRecordLines, type LineStore, type RecordFolder, type RecordStore, scrubbedRecordLine, SESSION_RECORD_STORES, type WholeStore, writeRecord,
+  openRecordLines, type LineStore, type RecordFolder, type RecordStore, scrubbedRecordLine, SESSION_RECORD_STORES, sessionRecordFiles, type WholeStore, writeRecord,
 } from "../runtime/session-records.js";
 import { defaultStorageRoot, sessionDirectory } from "../runtime/session-paths.js";
 
@@ -39,7 +39,9 @@ export const SCRUB_HINT_FILE = "scrub-hint.json";
 
 /** What `rerail scrub` rewrote in one database: rows changed, of those it read. */
 interface DatabaseReport {
+  failedRows: string[];
   events: { scrubbed: number; read: number };
+  unreadableCopies: number;
   audits: { scrubbed: number; read: number };
   auditPages: { scrubbed: number; read: number };
   /** Each audit or result page whose stored findings list does not read (`UnreadList`), with the list and why. */
@@ -72,12 +74,6 @@ function message(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-/** A stored payload text that is no JSON, scrubbed as text; undefined when that changes nothing. */
-function scrubbedText(json: string): { json: string; v8: null } | undefined {
-  const text = scrubSecrets(json);
-  return text === json ? undefined : { json: text, v8: null };
-}
-
 /** The JSON value `json` holds, or undefined when it is no JSON. */
 function jsonValue(json: string): { value: unknown } | undefined {
   try {
@@ -87,9 +83,23 @@ function jsonValue(json: string): { value: unknown } | undefined {
   }
 }
 
-/** A stored event payload's text, as `persistEvent` writes `payload`. */
-function payloadText(payload: unknown): string {
-  return stableJsonText(payload) ?? JSON.stringify({ encoding: "node:v8" });
+interface PayloadUpdate {
+  json: string;
+  v8: Buffer | null;
+  unreadableCopy?: true;
+}
+
+/** Replace an unreadable copy even when the text is clean. The placeholder holds no payload to recover. */
+function scrubbedText(json: string, v8: Buffer | null): PayloadUpdate | undefined {
+  if (v8 !== null) {
+    const read = jsonValue(json);
+    if (read === undefined) return { json: scrubSecrets(json), v8: null, unreadableCopy: true };
+    const value = scrubValue(read.value);
+    const text = payloadText(value);
+    return { json: text, v8: text === V8_ONLY_PAYLOAD ? null : serialize(value), unreadableCopy: true };
+  }
+  const text = scrubSecrets(json);
+  return text === json ? undefined : { json: text, v8: null };
 }
 
 /** The members of every object in `value`, at any depth: as many as a JSON text that reads as `value` holds. */
@@ -147,14 +157,12 @@ function payloadTextHoldsMore(json: string, v8: Buffer | null, stored: { value: 
 }
 
 /**
- * A stored event payload as `persistEvent` would now write it; undefined when it holds no secret. A text with no
- * `node:v8` copy that is no JSON (a damaged file or a hand edit) is scrubbed as text, so a secret in it goes as one in
- * any other row does, and the rows after it are still read. A text holding what its value lacks
- * (`payloadTextHoldsMore`) is written again from the value, the `node:v8` copy where there is one.
+ * Prefer a readable `node:v8` copy. Rewrite text holding what its value lacks (`payloadTextHoldsMore`), and
+ * fall back to the stored text if the copy does not read. Return undefined when neither form needs a rewrite.
  */
-function scrubbedPayload(json: string, v8: Buffer | null): { json: string; v8: Buffer | null } | undefined {
-  const stored = v8 === null ? jsonValue(json) : { value: deserialize(v8) as unknown };
-  if (stored === undefined) return scrubbedText(json);
+function scrubbedPayload(json: string, v8: Buffer | null): PayloadUpdate | undefined {
+  const stored = v8 === null ? jsonValue(json) : eventCopy(v8);
+  if (stored === undefined) return scrubbedText(json, v8);
   const payload = stored.value;
   const scrubbed = scrubValue(payload);
   if (scrubbed !== payload) return { json: payloadText(scrubbed), v8: v8 === null ? null : serialize(scrubbed) };
@@ -266,18 +274,20 @@ function unreadAudit(row: FindingsRow, { list, why, left }: ScrubbedFindings["un
   };
 }
 
+type DatabaseScrub = { client: RerailDatabase["$client"]; failedRows: string[] };
+type RewriteRow<Row> = (row: Row, write: (...values: unknown[]) => void) => void;
+
 /**
  * Rewrites one table's rows in batches by `key`, ascending from `start` (its nulls select from the first row), each
- * batch in its own immediate transaction. `rewrite` gives a row's new values, or undefined to leave it. A file without
- * the table or one of its `columns` (`[table, ...columns]`), as an older build's copy may be, is left as it is.
+ * batch in its own immediate transaction. `rewrite` calls `write` before counting a repair, or skips it to leave the
+ * row. Older copies without the table or one of its `columns` (`[table, ...columns]`) are left as they are.
  */
 function rewriteRows<Row extends Record<string, unknown>>(
-  database: RerailDatabase,
+  { client, failedRows }: DatabaseScrub,
   query: { columns: readonly [string, ...string[]]; select: string; update: string; start: readonly null[] },
   key: (row: Row) => unknown[],
-  rewrite: (row: Row) => unknown[] | undefined,
+  rewrite: RewriteRow<Row>,
 ): { scrubbed: number; read: number } {
-  const client = database.$client;
   const [table, ...columns] = query.columns;
   const present = new Set(tableColumns(client, table));
   if (!columns.every(column => present.has(column))) return { scrubbed: 0, read: 0 };
@@ -290,11 +300,17 @@ function rewriteRows<Row extends Record<string, unknown>>(
     const rows = next.all(...after, BATCH_ROWS) as Row[];
     if (rows.length === 0) break;
     client.transaction(() => {
-      for (const row of rows) {
-        const values = rewrite(row);
-        if (values === undefined) continue;
-        write.run(...values, ...key(row));
-        scrubbed += 1;
+      for (const [index, row] of rows.entries()) {
+        try {
+          rewrite(row, (...values) => {
+            write.run(...values, ...key(row));
+            scrubbed += 1;
+          });
+        } catch (error) {
+          // SQLite can roll back the whole transaction. Otherwise only this row failed. Its key or error may hold secrets.
+          if (!client.inTransaction) throw error;
+          failedRows.push(`${table} row ${read + index + 1}`);
+        }
       }
     }).immediate();
     read += rows.length;
@@ -309,16 +325,16 @@ function rewriteRows<Row extends Record<string, unknown>>(
  * text, as `scrubWorkLinks` reads a URL, so a value a damaged file or a hand edit left as a BLOB is scrubbed as its text
  * and never reaches the scrubber as bytes.
  */
-function scrubTextColumn(database: RerailDatabase, [table, key, column]: readonly [string, string, string]): number {
-  return rewriteRows<{ id: string; text: string }>(database, {
+function scrubTextColumn(run: DatabaseScrub, [table, key, column]: readonly [string, string, string]): number {
+  return rewriteRows<{ id: string; text: string }>(run, {
     columns: [table, key, column],
     select: `SELECT ${key} AS id, CAST(${column} AS TEXT) AS text FROM ${table} `
       + `WHERE ${column} IS NOT NULL AND ${key} > coalesce(?, '') ORDER BY ${key} LIMIT ?`,
     update: `UPDATE ${table} SET ${column} = ? WHERE ${key} = ?`,
     start: [null],
-  }, row => [row.id], row => {
+  }, row => [row.id], (row, write) => {
     const text = scrubSecrets(row.text);
-    return text === row.text ? undefined : [text];
+    if (text !== row.text) write(text);
   }).scrubbed;
 }
 
@@ -335,23 +351,27 @@ function scrubTextColumn(database: RerailDatabase, [table, key, column]: readonl
  */
 function scrubDatabase(database: RerailDatabase): DatabaseReport {
   type EventRow = { sequence: number; payloadJson: string; payloadV8: Buffer | null };
-  const events = rewriteRows<EventRow>(database, {
+  const run: DatabaseScrub = { client: database.$client, failedRows: [] };
+  let unreadableCopies = 0;
+  const events = rewriteRows<EventRow>(run, {
     columns: ["events", "sequence", "payload_json", "payload_v8"],
     select: "SELECT sequence, CAST(payload_json AS TEXT) AS payloadJson, CAST(payload_v8 AS BLOB) AS payloadV8 FROM events "
       + "WHERE sequence > coalesce(?, -1) ORDER BY sequence LIMIT ?",
     update: "UPDATE events SET payload_json = ?, payload_v8 = ? WHERE sequence = ?",
     start: [null],
-  }, row => [row.sequence], row => {
+  }, row => [row.sequence], (row, write) => {
     const payload = scrubbedPayload(row.payloadJson, row.payloadV8);
-    return payload === undefined ? undefined : [payload.json, payload.v8];
+    if (payload === undefined) return;
+    write(payload.json, payload.v8);
+    if (payload.unreadableCopy) unreadableCopies += 1;
   });
-  const { audits, auditPages, unreadAudits } = scrubAudits(database);
+  const { audits, auditPages, unreadAudits } = scrubAudits(run);
   let errors = 0;
   for (const [table, key] of [["repository_audits", "workspace_root"], ["audit_requests", "id"]] as const) {
-    errors += scrubTextColumn(database, [table, key, "error"]);
+    errors += scrubTextColumn(run, [table, key, "error"]);
   }
-  const workLinks = scrubWorkLinks(database);
-  const feedbackNotes = scrubTextColumn(database, ["steer_feedback", "id", "reason"]);
+  const workLinks = scrubWorkLinks(run);
+  const feedbackNotes = scrubTextColumn(run, ["steer_feedback", "id", "reason"]);
   let eraseFailure: string | undefined;
   let erased = false;
   try {
@@ -360,7 +380,7 @@ function scrubDatabase(database: RerailDatabase): DatabaseReport {
     eraseFailure = message(error);
   }
   return {
-    events, audits, auditPages, unreadAudits, errors, workLinks, feedbackNotes, erased,
+    failedRows: run.failedRows, events, unreadableCopies, audits, auditPages, unreadAudits, errors, workLinks, feedbackNotes, erased,
     ...(eraseFailure === undefined ? {} : { eraseFailure }),
   };
 }
@@ -370,16 +390,16 @@ function scrubDatabase(database: RerailDatabase): DatabaseReport {
  * text, so one a damaged file or a hand edit left as a BLOB is scrubbed as its text and never reaches the scrubber as
  * bytes.
  */
-function scrubWorkLinks(database: RerailDatabase): number {
-  return rewriteRows<{ linkId: number; url: string }>(database, {
+function scrubWorkLinks(run: DatabaseScrub): number {
+  return rewriteRows<{ linkId: number; url: string }>(run, {
     columns: ["work_links", "link_id", "url"],
     select: "SELECT link_id AS linkId, CAST(url AS TEXT) AS url FROM work_links "
       + "WHERE url IS NOT NULL AND link_id > coalesce(?, -1) ORDER BY link_id LIMIT ?",
     update: "UPDATE work_links SET url = ? WHERE link_id = ?",
     start: [null],
-  }, row => [row.linkId], row => {
+  }, row => [row.linkId], (row, write) => {
     const url = scrubSecrets(row.url);
-    return url === row.url ? undefined : [url];
+    if (url !== row.url) write(url);
   }).scrubbed;
 }
 
@@ -399,19 +419,19 @@ type FindingsRow = AuditRow | PageRow;
  * applied to these writes: on a row whose text is no JSON they fail whatever is written, and the scrubber writes only
  * arrays it serialized or a text that does not read with its secrets replaced.
  */
-function scrubAudits(database: RerailDatabase): Pick<DatabaseReport, "audits" | "auditPages" | "unreadAudits"> {
+function scrubAudits(run: DatabaseScrub): Pick<DatabaseReport, "audits" | "auditPages" | "unreadAudits"> {
   const unreadAudits: UnreadAudit[] = [];
-  const findings = (row: FindingsRow): unknown[] | undefined => {
+  const findings: RewriteRow<FindingsRow> = (row, write) => {
     const scrubbed = scrubbedFindings(row);
-    unreadAudits.push(...scrubbed.unread.map(unread => unreadAudit(row, unread)));
     const changed = scrubbed.violations !== row.violations || scrubbed.failures !== row.failures;
-    return changed ? [scrubbed.violations, scrubbed.failures] : undefined;
+    if (changed) write(scrubbed.violations, scrubbed.failures);
+    unreadAudits.push(...scrubbed.unread.map(unread => unreadAudit(row, unread)));
   };
-  database.$client.pragma("ignore_check_constraints = ON");
+  run.client.pragma("ignore_check_constraints = ON");
   try {
-    return { ...rewriteFindings(database, findings), unreadAudits };
+    return { ...rewriteFindings(run, findings), unreadAudits };
   } finally {
-    database.$client.pragma("ignore_check_constraints = OFF");
+    run.client.pragma("ignore_check_constraints = OFF");
   }
 }
 
@@ -422,17 +442,17 @@ function scrubAudits(database: RerailDatabase): Pick<DatabaseReport, "audits" | 
  * back as text would set off the history trigger, whose `json_each` fails on a list that is no JSON.
  */
 function rewriteFindings(
-  database: RerailDatabase,
-  findings: (row: FindingsRow) => unknown[] | undefined,
+  run: DatabaseScrub,
+  findings: RewriteRow<FindingsRow>,
 ): Pick<DatabaseReport, "audits" | "auditPages"> {
-  const audits = rewriteRows<AuditRow>(database, {
+  const audits = rewriteRows<AuditRow>(run, {
     columns: ["audits", "audit_id", "violations_json", "failures_json"],
     select: "SELECT audit_id AS auditId, violations_json AS violations, CAST(failures_json AS TEXT) AS failures FROM audits "
       + "WHERE audit_id > coalesce(?, '') ORDER BY audit_id LIMIT ?",
     update: "UPDATE audits SET violations_json = ?, failures_json = ? WHERE audit_id = ?",
     start: [null],
   }, row => [row.auditId], findings);
-  const auditPages = rewriteRows<PageRow>(database, {
+  const auditPages = rewriteRows<PageRow>(run, {
     columns: ["audit_result_pages", "audit_id", "page_index", "violations_json", "failures_json"],
     select: "SELECT audit_id AS auditId, page_index AS pageIndex, CAST(violations_json AS TEXT) AS violations, CAST(failures_json AS TEXT) AS failures "
       + "FROM audit_result_pages WHERE (audit_id, page_index) > (coalesce(?, ''), coalesce(?, -1)) ORDER BY audit_id, page_index LIMIT ?",
@@ -501,6 +521,9 @@ function outsideReserveForm(rewritten: string | undefined): string | undefined {
   return rewritten !== undefined && isReserveLine(rewritten) ? `{ ${rewritten.slice(1)}` : rewritten;
 }
 
+/** A final fragment can still be part of a write. Only a newline makes it a complete line. */
+type RewriteLine = (line: string, complete: boolean) => string | undefined;
+
 /**
  * Rewrites the complete lines of a file other processes append to through `rewriteLine` (the new line, or undefined
  * to keep it), and never loses or overwrites a line they append meanwhile. Every process that writes the files
@@ -518,7 +541,7 @@ function outsideReserveForm(rewritten: string | undefined): string | undefined {
  */
 export async function rewriteAppendedFile(
   openFile: (flags: number) => Promise<FileHandle>,
-  rewriteLine: (line: string) => string | undefined,
+  rewriteLine: RewriteLine,
 ): Promise<number | undefined> {
   const handle = await openForRewrite(openFile);
   if (handle === undefined) return 0;
@@ -556,7 +579,7 @@ interface Appending {
 interface RewriteTarget {
   readonly handle: FileHandle;
   readonly openFile: (flags: number) => Promise<FileHandle>;
-  readonly rewriteLine: (line: string) => string | undefined;
+  readonly rewriteLine: RewriteLine;
   readonly stats: Awaited<ReturnType<FileHandle["stat"]>>;
   readonly appending: Appending;
 }
@@ -575,7 +598,7 @@ interface RewritePass {
   readonly reserves: number;
 }
 
-function rewrittenLines(bytes: Buffer, end: number, rewriteLine: (line: string) => string | undefined): Pick<RewritePass, "lines" | "changed" | "lastChanged" | "reserves"> {
+function rewrittenLines(bytes: Buffer, end: number, rewriteLine: RewriteLine): Pick<RewritePass, "lines" | "changed" | "lastChanged" | "reserves"> {
   // Lines as bytes: one kept is written back exactly as it was, even where it is not valid UTF-8.
   const lines: Buffer[] = [];
   let changed = 0;
@@ -590,7 +613,7 @@ function rewrittenLines(bytes: Buffer, end: number, rewriteLine: (line: string) 
       reserves += 1;
       continue;
     }
-    const rewritten = outsideReserveForm(rewriteLine(text));
+    const rewritten = outsideReserveForm(rewriteLine(text, true));
     if (rewritten !== undefined) {
       changed += 1;
       lastChanged = lines.length;
@@ -604,7 +627,7 @@ async function readRewritePass({ handle, rewriteLine }: RewriteTarget): Promise<
   const bytes = await readWhole(handle);
   const end = bytes.lastIndexOf(0x0a) + 1;
   const tail = bytes.subarray(end).toString("utf8");
-  const midLine = tail !== "" && rewriteLine(tail) !== undefined;
+  const midLine = tail !== "" && rewriteLine(tail, false) !== undefined;
   return { end, tail, midLine, ...rewrittenLines(bytes, end, rewriteLine) };
 }
 
@@ -658,18 +681,20 @@ const settledCount = ({ midLine }: RewritePass, count: number): number | undefin
 /**
  * A stored JSON text that holds a member its value lacks (`hidesMember`), as its store writes that value: a ledger line
  * or a held-steer file whose value the walk leaves as it is, with a member under the first of two equal names, which
- * `JSON.parse` drops for the last. Undefined for any other text, and for one that is no JSON. The spaces an in-place
- * rewrite pads a line with (`writeInPlace`) are no part of it.
+ * `JSON.parse` drops for the last. Scrub invalid JSON as text only on a complete line: the writer may still be
+ * appending the rest. Ignore the spaces an in-place rewrite pads a line with (`writeInPlace`) when parsing.
  */
-function writtenFromValue(stored: string): string | undefined {
+function writtenFromValue(stored: string, completeLine = false, form?: (value: unknown) => unknown): string | undefined {
   const text = stored.trimEnd();
   const read = jsonValue(text);
-  return read !== undefined && hidesMember(text, read.value) ? JSON.stringify(read.value) : undefined;
+  if (read === undefined) return completeLine ? logLine(stored) : undefined;
+  const value = form === undefined ? read.value : form(read.value);
+  return value !== read.value || hidesMember(text, read.value) ? JSON.stringify(value) : undefined;
 }
 
 /** One line of a file of `store` as it is now written (`scrubbedRecordLine`, `writtenFromValue`); undefined when it stays. */
-function recordLine(store: LineStore): (line: string) => string | undefined {
-  return line => (line === "" ? undefined : scrubbedRecordLine(store, line) ?? writtenFromValue(line));
+function recordLine(store: LineStore): RewriteLine {
+  return (line, complete) => (line === "" ? undefined : scrubbedRecordLine(store, line) ?? writtenFromValue(line, complete));
 }
 
 /** One `daemon.log` line as the daemon now writes it (`scrubWrites`); undefined when it stays. */
@@ -749,8 +774,10 @@ async function rewriteWhole(store: WholeStore, path: string): Promise<"scrubbed"
  */
 async function underHookLock<T>(store: WholeStore, path: string, work: () => Promise<T>): Promise<T> {
   if (store.folder !== "held") return await work();
-  const name = basename(path);
-  return await withPendingFileLock(join(dirname(path), `${name.slice(0, name.length - store.file.length)}.json`), work);
+  const digest = basename(path, store.file).toLowerCase();
+  // A copy shares the suffix, but no hook writes a file without a session digest.
+  if (!/^[0-9a-f]{64}$/.test(digest)) return await work();
+  return await withPendingFileLock(join(dirname(path), `${digest}.json`), work);
 }
 
 /** A real file at `path`, never a link to one. */
@@ -830,7 +857,9 @@ async function scrubSessionFiles(recorded: RecordedSessions): Promise<SessionFil
 async function scrubCheckout(sessions: string, sessionIds: readonly string[], report: SessionFilesReport): Promise<void> {
   for (const store of storesIn("records")) await scrubRecordFile(store, join(sessions, store.file), report);
   for (const folder of await sessionFolders(sessions, sessionIds, report)) {
-    for (const store of storesIn("session")) await scrubRecordFile(store, join(folder, store.file), report);
+    for (const store of storesIn("session")) {
+      for (const file of sessionRecordFiles(store)) await scrubRecordFile(store, join(folder, file), report);
+    }
   }
   await scrubHeldFiles(sessions, sessionIds, report);
 }
@@ -859,17 +888,30 @@ async function scrubLines(store: LineStore, path: string, report: SessionFilesRe
   }
 }
 
-/** Scrubs `daemon.log` in the Rerail home in place (`rewriteAppendedFile`), never through a link. */
-async function scrubDaemonLog(home: string, report: SessionFilesReport): Promise<number> {
-  const path = join(home, DAEMON_LOG_FILE);
+/** Scrub a log in place, never through a link. A missing part has no lines to scrub. */
+async function scrubLog(path: string, report: SessionFilesReport, rewrite: RewriteLine): Promise<number> {
   try {
-    const lines = await rewriteAppendedFile(flags => openNoFollow(path, flags), logLine);
+    const lines = await rewriteAppendedFile(flags => openNoFollow(path, flags), rewrite);
     if (lines !== undefined) return lines;
     report.skipped.push(`${path} (Rerail kept writing to it)`);
   } catch (error) {
     report.skipped.push(`${path} (${message(error)})`);
   }
   return 0;
+}
+
+/** Read every part named by the writers, even when one part could not be opened. */
+async function scrubHomeLogs(home: string, report: SessionFilesReport): Promise<number> {
+  const failureLine: RewriteLine = (line, complete) => writtenFromValue(line, complete, hookFailureForDisk);
+  let daemonLines = 0;
+  for (const log of Object.values(HOME_LOGS)) {
+    const rewrite = log.format === "hook" ? failureLine : logLine;
+    let lines = 0;
+    for (const file of log.files) lines += await scrubLog(join(home, file), report, rewrite);
+    if (log === HOME_LOGS.daemon) daemonLines = lines;
+    else if (lines > 0) process.stdout.write(`Scrubbed ${plural(lines, "line")} in ${log.name}.\n`);
+  }
+  return daemonLines;
 }
 
 /** Marks the post-update hint shown; a hint file already there is kept. */
@@ -943,6 +985,10 @@ function printDatabaseReport(path: string, report: DatabaseReport): boolean {
     + `${plural(report.errors, "error message")}, ${plural(report.workLinks, "work-link URL")}, `
     + `${plural(report.feedbackNotes, "feedback note")}.\n`,
   );
+  if (report.unreadableCopies > 0) {
+    process.stdout.write(`Removed unreadable binary copies from ${plural(report.unreadableCopies, "event")} in ${path}.\n`);
+  }
+  printFailedRows(path, report.failedRows);
   const scrubbedAll = printUnreadAudits(path, report.unreadAudits);
   if (report.eraseFailure !== undefined) {
     process.stdout.write(
@@ -956,7 +1002,13 @@ function printDatabaseReport(path: string, report: DatabaseReport): boolean {
     process.stdout.write(`Another Rerail process was reading ${path}, so the replaced text may remain in ${path}-wal until it stops; run rerail scrub again then.\n`);
     return false;
   }
-  return scrubbedAll;
+  return scrubbedAll && report.failedRows.length === 0;
+}
+
+function printFailedRows(path: string, rows: readonly string[]): void {
+  if (rows.length === 0) return;
+  process.stdout.write(`Could not scrub ${plural(rows.length, "row")} in ${path}. ${rows.length === 1 ? "It" : "They"} may still hold secrets.\n`);
+  process.stdout.write(`In read order: ${rows.join(", ")}.\n`);
 }
 
 /** Scrubs the database at `path` as `scrubDatabase` does, then prints the report; false when something is left. */
@@ -1001,7 +1053,7 @@ function scrubRecordingDatabase(path: string): { complete: boolean; recorded: Re
  * `rerail scrub`: redacts secrets from what earlier builds stored, with the scrubber writes now use (`secret-scrub`):
  * the Rerail database's events and audit text (then rewritten so the old text is gone from its bytes and WAL), the
  * copy `rerail update` keeps of it for a rollback, the session ledgers and held steers of every checkout it records,
- * and `daemon.log`; and it removes the `.rerail` children's folders a stopped Rerail process left in the home
+ * and the daemon and hook failure logs. It removes the `.rerail` children's folders a stopped Rerail process left in the home
  * (`removeLeftoverChildFolders`), copies of source text and findings no rewrite could redact. A running daemon and
  * running sessions carry on: no line a session or the daemon appends to a
  * ledger or `daemon.log` while it runs is lost or written over (`rewriteAppendedFile`), and a hook never loses a steer
@@ -1021,7 +1073,7 @@ export async function runScrubCommand(args: readonly string[], usage: () => stri
   const copy = preUpdateSnapshotPath(path);
   if (existsSync(copy)) complete = scrubDatabaseFile(copy, () => openSqliteDatabase(copy)) && complete;
   const files = await scrubSessionFiles(scrubbed.recorded);
-  const daemonLogLines = await scrubDaemonLog(home, files);
+  const daemonLogLines = await scrubHomeLogs(home, files);
   const childFolders = removeLeftoverChildFolders(home);
   return reportScrub(files, daemonLogLines, childFolders, complete);
 }

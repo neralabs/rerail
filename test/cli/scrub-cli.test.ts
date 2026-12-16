@@ -8,7 +8,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { deserialize, serialize } from "node:v8";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { rewriteAppendedFile, runScrubCommand, scrubHintOnce } from "../../src/cli/scrub-cli.js";
-import { openRerailDatabase, recordCheckout, RR_CHILDREN_FOLDER, stableJsonText, TEMP_CHILD_FOLDER_PREFIX } from "../../src/engine/index.js";
+import { HOOK_FAILURES_FILE, openRerailDatabase, readHookFailures, recordCheckout, RR_CHILDREN_FOLDER, stableJsonText, TEMP_CHILD_FOLDER_PREFIX } from "../../src/engine/index.js";
 import { withPendingFileLock } from "../../src/harness/index.js";
 import { backupPrivilegeSwitch } from "../support/platform/backup-privileges.js";
 import { NO_POSIX_MODES, POSIX_MODES } from "../support/platform/file-mode.js";
@@ -138,6 +138,27 @@ function databaseBytes(path: string): string {
 }
 
 describe("rerail scrub", () => {
+  it("scrubs both parts of the hook failure log and keeps the failures readable", async () => {
+    const home = await temporaryRoot();
+    vi.stubEnv("RERAIL_HOME", home);
+    const output = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+    const path = join(home, HOOK_FAILURES_FILE);
+    const key = "AKIA" + "Z3MPLE7Q2XK4RT6W";
+    const marker = "[redacted:aws-access-key:2e9119]";
+    const first = { at: 1, host: "codex", event: "SessionStart", session: "s1", rerail: "0.2.4", agent: null };
+    const last = { ...first, at: 2, event: "Stop" };
+    writeFileSync(`${path}.1`, `${JSON.stringify({ ...first, reason: `read ${key} failed` })}\n`);
+    writeFileSync(path, `{"startedAt":2,"detail":"${key}"}\ncut ${key}\n${JSON.stringify({ ...last, reason: key, agent: `agent ${key}` })}\n`);
+
+    expect(await runScrubCommand([], () => "usage")).toBe(0);
+    for (const file of [path, `${path}.1`]) expect(readFileSync(file, "utf8")).not.toContain(key);
+    expect(readFileSync(path, "utf8")).toContain(`{"startedAt":2,"detail":"${marker}"}\ncut ${marker}\n`);
+    expect(readHookFailures(home, 0).failures).toEqual([
+      { ...first, reason: `read ${marker} failed` }, { ...last, reason: marker, agent: `agent ${marker}` },
+    ]);
+    expect(output).toHaveBeenCalledWith("Scrubbed 4 lines in the hook failure log.\n");
+  });
+
   // The daemon holds the database open across a scrub, so no closing connection checkpoints for it.
   it("redacts secrets earlier builds stored in the database, the session ledgers and daemon.log, and a second run changes nothing", async () => {
     const root = await temporaryRoot();
@@ -482,6 +503,65 @@ function damageAudits(
 }
 
 describe("rerail scrub alongside running sessions", () => {
+  it("scrubs past unreadable event copies, rebuilding only those with a JSON payload", async () => {
+    const { home, checkout, token, live, printed } = await scrubFixture();
+    try {
+      const path = join(home, "rerail.sqlite");
+      const payload = { text: `use ${token}` };
+      const copy = serialize(payload);
+      const damaged = Buffer.from(copy);
+      damaged[0] = 0x00;
+      live.$client.prepare("UPDATE events SET payload_v8 = ? WHERE event_id = 'e1'").run(copy);
+      const event = live.$client.prepare("INSERT INTO events (session_id, event_id, kind, observed_at, payload_json, payload_v8) VALUES ('s1', ?, 'user-prompt', 1, ?, ?)");
+      event.run("middle", JSON.stringify(payload), damaged);
+      event.run("after", JSON.stringify(payload), copy);
+      event.run("clean", "false", copy.subarray(0, 3));
+      event.run("placeholder", '{"encoding":"node:v8"}', damaged);
+      event.run("plain", `use ${token}`, damaged);
+      live.$client.prepare(
+        "INSERT INTO audits (audit_id, session_id, workspace_root, scope, mode, revision, rule_provenance_json, paths_json, started_at, finished_at, status, violations_json, failures_json) "
+          + "VALUES ('a1', 's1', ?, 'repository', 'log', 1, '[]', '[]', 1, 2, 'completed', '[]', ?)",
+      ).run(checkout, JSON.stringify([{ message: `read ${token} failed` }]));
+
+      expect(await runScrubCommand([], () => "usage"), printed()).toBe(0);
+      expect(databaseBytes(path)).not.toContain(token);
+      const rows = live.$client.prepare<[], { json: string; v8: Buffer | null }>("SELECT payload_json AS json, payload_v8 AS v8 FROM events ORDER BY sequence").all();
+      const clean = { text: redacted(payload.text, token) };
+      const pair = [JSON.stringify(clean), clean];
+      expect(rows.map(row => row.v8 === null ? [row.json] : [row.json, deserialize(row.v8)]))
+        .toEqual([pair, pair, pair, ["false", false], ['{"encoding":"node:v8"}'], [clean.text]]);
+      expect(printed()).toContain(`Removed unreadable binary copies from 4 events in ${path}.\n`);
+
+      const first = printed();
+      expect(await runScrubCommand([], () => "usage")).toBe(0);
+      expect(printed().slice(first.length)).toContain("0 of 6 events, 0 of 1 audit,");
+      expect(printed().slice(first.length)).not.toContain("Removed unreadable binary copies");
+    } finally {
+      live.$client.close();
+    }
+  });
+
+  it("reports a row SQLite refuses to rewrite and scrubs both neighbours and later tables", async () => {
+    const { home, token, live, printed, checkout } = await scrubFixture();
+    try {
+      const client = live.$client;
+      const text = JSON.stringify({ text: `use ${token}` });
+      client.prepare("INSERT INTO events (session_id, event_id, kind, observed_at, payload_json, payload_v8) VALUES ('s1', 'bad', 'user-prompt', 2, ?, X'00'), ('s1', 'next', 'user-prompt', 3, ?, NULL)")
+        .run(text, text);
+      client.exec("CREATE TRIGGER refuse BEFORE UPDATE ON events WHEN OLD.event_id = 'bad' BEGIN SELECT RAISE(ABORT, 'cannot write'); END");
+      damageAudits(live, checkout, token, {});
+
+      expect(await runScrubCommand([], () => "usage")).toBe(1);
+      const clean = redacted(text, token);
+      expect(client.prepare("SELECT payload_json FROM events ORDER BY sequence").pluck().all()).toEqual([clean, text, clean]);
+      expect(printed()).toContain("2 of 3 events, 4 of 4 audits,");
+      expect(printed()).toContain(`Could not scrub 1 row in ${join(home, "rerail.sqlite")}. It may still hold secrets.\nIn read order: events row 2.\n`);
+      expect(printed()).not.toContain("Removed unreadable binary copies");
+    } finally {
+      live.$client.close();
+    }
+  });
+
   it("scrubs a stored event whose text is no JSON as text, and the events after it", async () => {
     const { token, live } = await scrubFixture();
     try {
@@ -939,6 +1019,28 @@ describe("rerail scrub alongside running sessions", () => {
     }
   });
 
+  it("scrubs held steers and their copies without asking for a retry", async () => {
+    const { sessions, token, live, printed } = await scrubFixture();
+    try {
+      const folder = join(sessions, "claude-code-pending");
+      mkdirSync(folder);
+      const steer = steerWithIds(token, "1");
+      const digest = createHash("sha256").update(steer.sessionId).digest("hex");
+      const files = ["", " (copy)", " - Copy"].map(suffix => join(folder, `${digest}${suffix}.json`));
+      const text = JSON.stringify([steer]);
+      for (const file of files) writeFileSync(file, text);
+
+      for (const changed of [3, 0]) {
+        expect(await runScrubCommand([], () => "usage"), printed()).toBe(0);
+        expect(printed()).toContain(`and ${changed} held steer files across`);
+        for (const file of files) expect(readFileSync(file, "utf8"), file).toBe(redacted(text, token));
+      }
+      expect(printed()).not.toContain(`Left ${folder}`);
+    } finally {
+      live.$client.close();
+    }
+  });
+
   it("scrubs held steers under the lock their hook takes, keeping a steer a hook holds meanwhile", async () => {
     const { sessions, token, live } = await scrubFixture();
     try {
@@ -1091,6 +1193,41 @@ describe("rerail scrub under a key the record's writer does not use", () => {
       expect(printed()).not.toContain(`In ${path}, `);
       expect(await runScrubCommand([], () => "usage")).toBe(0);
       expect(printed()).toContain(", 0 of 4 audits,");
+    } finally {
+      live.$client.close();
+    }
+  });
+
+  it("scrubs file-manager copies of the ledger and watermarks, not unrelated files", async () => {
+    const { ledger, token, live, printed } = await scrubFixture();
+    try {
+      const files = ["events (copy)", "events - Copy", "watermarks (copy)", "watermarks - Copy", "notes (copy)"]
+        .map(name => join(ledger, "..", `${name}.jsonl`));
+      const line = JSON.stringify({ [added]: `key ${token}` });
+      for (const file of files) writeFileSync(file, `${line}\n`);
+
+      expect(await runScrubCommand([], () => "usage"), printed()).toBe(0);
+      const clean = `${redacted(line, token).padEnd(line.length)}\n`;
+      expect(files.map(file => readFileSync(file, "utf8"))).toEqual([clean, clean, clean, clean, `${line}\n`]);
+      expect(printed()).toContain("Scrubbed 4 lines in 4 session ledgers ");
+    } finally {
+      live.$client.close();
+    }
+  });
+
+  it("scrubs a joined ledger line as text but leaves the same unfinished entry at the end", async () => {
+    const { ledger, token, live, printed } = await scrubFixture();
+    try {
+      const cut = `{"type":"sample","item":{"text":"use ${token}`;
+      const joined = cut + sampleLine("next").trimEnd();
+      const before = sampleLine("before");
+      const after = sampleLine("after");
+      writeFileSync(ledger, `${before}${joined}\n${after}${cut}`);
+
+      expect(await runScrubCommand([], () => "usage"), printed()).toBe(0);
+      expect(readFileSync(ledger, "utf8")).toBe(`${before}${redacted(joined, token).padEnd(joined.length)}\n${after}${cut}`);
+      expect(printed()).toContain("Scrubbed 1 line in 1 session ledger ");
+      expect(printed()).not.toContain(`Left ${ledger}`);
     } finally {
       live.$client.close();
     }

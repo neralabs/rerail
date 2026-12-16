@@ -55,6 +55,8 @@
 //                   scrub, which kept its own list of files, never read them. In session-records.ts itself, each
 //                   store made through `listed()`, which every writer takes, must be named in SESSION_RECORD_STORES,
 //                   the list the scrub reads (`unlistedStoreProblems`).
+//   home-logs       Literal .log and .jsonl filenames apart from the session stores belong in HOME_LOGS. A filename
+//                   beside the list, even in the owner, gives a writer a log that `rerail scrub` never reads.
 //
 // One walk of each file finds every way to reach a name: an `import` (named, default or namespace), `import x =
 // require(...)`, the module's name as an argument of any call (`require`, `import()`, a `createRequire` result,
@@ -530,14 +532,31 @@ class FileTexts {
   }
 }
 
+/** The ledger and watermark belong to a session directory, never the home itself. */
+function sessionLogName(node) {
+  if (node.text !== "events.jsonl" && node.text !== "watermarks.jsonl") return false;
+  if (node.getSourceFile().fileName === RECORDS_OWNER) return true;
+  const call = node.parent;
+  return ts.isCallExpression(call) && /^(?:sessionDirectory\(|defaultStorageRoot\(|ledger\.directory$|directory$)/u.test(call.arguments[0]?.getText());
+}
+
+/** Only a log's `files` array is read by scrub, not other constants in the module. */
+function listedHomeLog(node) {
+  if (node.getSourceFile().fileName !== "src/engine/storage/rerail-home.ts") return false;
+  const files = node.parent.parent;
+  if (!ts.isArrayLiteralExpression(node.parent) || !ts.isPropertyAssignment(files) || files.name.getText() !== "files") return false;
+  return ts.findAncestor(files, ts.isVariableDeclaration)?.name.getText() === "HOME_LOGS";
+}
+
 /** The checks {@link Walk#check} runs at a node of each kind, by method name, in this order. */
 const CHECKS = new Map([
   [ts.SyntaxKind.ImportDeclaration, ["checkBindings", "checkLoad"]],
   [ts.SyntaxKind.ImportEqualsDeclaration, ["checkBindings", "checkLoad"]],
   [ts.SyntaxKind.VariableDeclaration, ["checkBindings"]],
   [ts.SyntaxKind.ExportDeclaration, ["checkLoad"]],
-  [ts.SyntaxKind.StringLiteral, ["checkLoadingArgument"]],
-  [ts.SyntaxKind.NoSubstitutionTemplateLiteral, ["checkLoadingArgument"]],
+  [ts.SyntaxKind.StringLiteral, ["checkLoadingArgument", "checkHomeLog"]],
+  [ts.SyntaxKind.NoSubstitutionTemplateLiteral, ["checkLoadingArgument", "checkHomeLog"]],
+  [ts.SyntaxKind.TemplateTail, ["checkHomeLog"]],
   [ts.SyntaxKind.PropertyAccessExpression, ["checkMember"]],
   [ts.SyntaxKind.ElementAccessExpression, ["checkMember"]],
   [ts.SyntaxKind.ExportSpecifier, ["checkLocalExport"]],
@@ -705,6 +724,14 @@ class Walk {
   checkLoadingArgument(node) {
     if (!this.namesModule(node) || !isArgument(node)) return;
     this.reportLoad(ts.findAncestor(node, ts.isStatement) ?? node, this.watched(node.text));
+  }
+
+  /** Check filenames, not prose that mentions a log. Session files have their own registry. */
+  checkHomeLog(node) {
+    // The cooked text of a raw regex template drops the backslash before a literal dot.
+    if (!/^[\w. /-]*\.(?:log|jsonl)(?:\.\d+)?$/u.test(node.rawText ?? node.text)) return;
+    if (sessionLogName(node) || listedHomeLog(node)) return;
+    this.report(node, { id: "home-logs", message: "names a log outside HOME_LOGS in src/engine/storage/rerail-home.ts; use that list so rerail scrub reads the log" });
   }
 
   /** A member read of an owned name: `fs.rename`, `fs["rename"]`, `fs.promises.rename`. */

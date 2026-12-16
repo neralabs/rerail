@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { readdirSync, readFileSync, rmSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import { deserialize, serialize } from "node:v8";
+import { serialize } from "node:v8";
 import { and, asc, count, desc, eq, gt, gte, inArray, isNull, lt, ne, or, sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 import type { AdapterSession, AgentRef, RerailHost } from "../engine/adapter-contract.js";
@@ -26,6 +26,7 @@ import { scrubSecrets } from "../engine/secret-scrub.js";
 import type { DroppedEvents, LostEvent, LostEvents } from "./session-state.js";
 import { eventNumbersBehindRemotes, keepEventNumbersPastRemotes } from "./remote-cursors.js";
 import { SteerReceiptSchema, type SteerReceipt } from "./event-protocol.js";
+import { eventCopy, payloadText } from "../engine/storage/event-payload.js";
 import { conflictFooter, type ConflictFooter } from "./merge-assist/notes.js";
 import { mergeAssistExperimentEnabled } from "../engine/experimental-features.js";
 import { physicalPath, withinCheckout } from "../engine/catalog/checkout-control.js";
@@ -855,8 +856,9 @@ function sessionCheckout(database: RerailDatabase, sessionId: string): string | 
 }
 
 
+/** Return undefined if the stored binary copy no longer decodes. */
 export function decodeEventPayload(payload: Uint8Array): unknown {
-  return deserialize(payload);
+  return eventCopy(payload)?.value;
 }
 
 const runtimeDatabases = new Map<string, { database: RerailDatabase; users: number }>();
@@ -1257,7 +1259,7 @@ function eventRow(event: SessionEvent, happenedAt?: number): EventRow {
     eventId: event.eventId ?? randomUUID(),
     kind: event.kind,
     observedAt: event.observedAt ?? happenedAt ?? Date.now(),
-    payloadJson: stableJsonText(event.payload) ?? JSON.stringify({ encoding: "node:v8" }),
+    payloadJson: payloadText(event.payload),
     payloadV8: serialize(event.payload),
   };
 }
