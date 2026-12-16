@@ -48,6 +48,7 @@ export function packedPackRefusals(
   folder: string,
   context: { commit: string; coreVersion: string; published?: readonly string[]; tagCommitOf?: (version: string) => string | undefined },
 ): string[];
+export function packedCoreRefusals(folder: string, coreVersion: string): string[];
 export function raisedCoreRange(floor: string): string;
 // The installer plugins' pins of core's version, for the release journeys (journeys/agent/skills.journey.ts).
 export const PLUGIN_PINS: string[];

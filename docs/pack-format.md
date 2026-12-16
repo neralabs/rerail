@@ -1209,6 +1209,22 @@ summaries.
 The scripts are in `scripts/release/`. To check a pack's tarball locally:
 `node --import tsx scripts/release/packs-pack.ts --out /tmp/rule-packs <id>`.
 
+### Canary builds
+
+Between releases, a merge to `main` that changes what a published pack publishes, and whose changeset is still
+pending, also publishes the pack under `canary`, as `<next pack version>-canary.<N>`, `<N>` being the run number of
+core's own `canary` build ([release.md](release.md#automatic-canary-builds)). Its core range is the one on `main`,
+`>=X.Y.Z-0`, which Rerail reads with prereleases included, so it admits core's `canary` build, which loads it before
+it is published and with which a scan proves it once it is. A merge that raises the core floor a pack must target
+changes that pack's `package.json` (check 5), so it publishes that pack's canary build too.
+
+- `canary` never moves `latest` or `next`, and a canary build gets no tag, GitHub Release or promotion: the next
+  release of the pack is still the Release pull request's.
+- A repository's `.rerail/packs.json` names one exact version of each pack, so nothing changes for a repository until
+  someone writes a canary version there.
+- A pack a repository keeps by `path` is published by nothing, here or by a release: a change to the rule language that
+  breaks it needs it migrated by hand.
+
 ### Publishing a new pack
 
 A pack's first version is published by hand; the workflow publishes later ones. Steps:

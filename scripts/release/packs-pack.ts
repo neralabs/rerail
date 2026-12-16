@@ -10,11 +10,19 @@
 // 5 GiB of memory. In the tests, check 4 scores a pack's fixtures one job at a time, under one test's 600 s limit:
 // Python's took most of it, and on a slower runner all of it (core 0.2.5's release).
 //
-//   node --import tsx scripts/release/packs-pack.ts --out <dir> (<id>… | --all)
+// A `canary` build of a pack (release-canary.yml; docs/release.md, "Automatic canary builds") is packed without the
+// gate (`--no-gate`): the pull request that changed the pack ran the pack validation in CI, and the canary run loads
+// each tarball with the canary core it ships beside, then scans with one installed from npm. `--version <id>=<version>`
+// packs a pack at that version and `--git-head <sha>` records the commit in its package.json (`gitHead`, which the next
+// run diffs from): both are written into the pack's package.json only while `npm pack` runs, and the file is put back
+// as it was, so the checkout stays clean. The tarball check runs either way.
+//
+//   node --import tsx scripts/release/packs-pack.ts --out <dir> [--no-gate] [--version <id>=<version>]… [--git-head <sha>] (<id>… | --all)
 import { spawnSync, execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { parseArgs } from "node:util";
 import { z } from "zod";
 import { evaluateShard, WorkerPool } from "../../conformance/languages/shards.js";
 import { PACK_CHECKS, packedFileFailures, scorePortFixtures } from "../../conformance/pack-validation.js";
@@ -87,10 +95,31 @@ async function gate(ids: string[]): Promise<string[]> {
   }
 }
 
+/** What a pack's package.json is given while it is packed: its version, and the commit it is packed from. */
+interface Stamp {
+  version?: string | undefined;
+  gitHead?: string | undefined;
+}
+
+/** `npm pack` of the pack in `directory`, its package.json stamped with `stamp` meanwhile and then put back as it was. */
+function npmPack(directory: string, out: string, { version, gitHead }: Stamp): string {
+  const run = (): string => execFileSync("npm", ["pack", "--json", "--ignore-scripts", "--pack-destination", out], { cwd: directory, encoding: "utf8" });
+  if (version === undefined && gitHead === undefined) return run();
+  const path = join(directory, "package.json");
+  const original = readFileSync(path, "utf8");
+  const stamped = { ...z.looseObject({}).parse(JSON.parse(original)), ...(version === undefined ? {} : { version }), ...(gitHead === undefined ? {} : { gitHead }) };
+  writeFileSync(path, `${JSON.stringify(stamped, null, 2)}\n`);
+  try {
+    return run();
+  } finally {
+    writeFileSync(path, original);
+  }
+}
+
 /** Packs `id` into `out`, checking what the tarball holds. */
-function pack(id: string, out: string): { id: string; name: string; version: string; file: string } {
+function pack(id: string, out: string, stamp: Stamp): { id: string; name: string; version: string; file: string } {
   const directory = join(PACKS, id);
-  const [packed] = packedSchema.parse(JSON.parse(execFileSync("npm", ["pack", "--json", "--ignore-scripts", "--pack-destination", out], { cwd: directory, encoding: "utf8" })));
+  const [packed] = packedSchema.parse(JSON.parse(npmPack(directory, out, stamp)));
   const entries = execFileSync("tar", ["-tzf", join(out, packed.filename)], { encoding: "utf8" })
     .split("\n")
     .filter(entry => entry !== "" && !entry.endsWith("/"))
@@ -102,15 +131,44 @@ function pack(id: string, out: string): { id: string; name: string; version: str
   return { id, name: packed.name, version: packed.version, file: packed.filename };
 }
 
-const args = process.argv.slice(2);
-const outAt = args.indexOf("--out");
-const outArgument = outAt === -1 ? undefined : args[outAt + 1];
-if (outArgument === undefined) fail(["usage: packs-pack.ts --out <dir> (<id>… | --all)"]);
-const out = resolve(outArgument);
-const ids = packIds(args.filter((_, index) => index !== outAt && index !== outAt + 1));
+const USAGE = "usage: packs-pack.ts --out <dir> [--no-gate] [--version <id>=<version>]… [--git-head <sha>] (<id>… | --all)";
+/** The command line, read; a malformed one fails with the usage. */
+function commandLine() {
+  try {
+    return parseArgs({
+      allowPositionals: true,
+      options: {
+        out: { type: "string" },
+        all: { type: "boolean" },
+        "no-gate": { type: "boolean" },
+        version: { type: "string", multiple: true },
+        "git-head": { type: "string" },
+      },
+    });
+  } catch (error) {
+    return fail([error instanceof Error ? error.message : String(error), USAGE]);
+  }
+}
+const { values, positionals } = commandLine();
+if (values.out === undefined) fail([USAGE]);
+const out = resolve(values.out);
+const ids = packIds(values.all === true ? ["--all", ...positionals] : positionals);
 if (ids.length === 0) fail(["no packs named"]);
+const gitHead = values["git-head"];
+if (gitHead !== undefined && !/^[0-9a-f]{40}$/u.test(gitHead)) fail([`--git-head must be a 40-character commit sha, not ${gitHead}`]);
+const versions = new Map<string, string>();
+for (const stamp of values.version ?? []) {
+  const [id = "", version = ""] = stamp.split("=");
+  if (!ids.includes(id)) fail([`--version ${stamp}: ${id} is not a pack this run packs`]);
+  if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/u.test(version)) fail([`--version ${stamp}: ${version} is not a semver version`]);
+  versions.set(id, version);
+}
 
-const failures = await gate(ids);
-if (failures.length > 0) fail(failures);
+if (values["no-gate"] === true) {
+  console.log(`packing ${ids.join(", ")} without the pack validation (--no-gate)`);
+} else {
+  const failures = await gate(ids);
+  if (failures.length > 0) fail(failures);
+}
 mkdirSync(out, { recursive: true });
-writeFileSync(join(out, "manifest.json"), `${JSON.stringify(ids.map(id => pack(id, out)), null, 2)}\n`);
+writeFileSync(join(out, "manifest.json"), `${JSON.stringify(ids.map(id => pack(id, out, { version: versions.get(id), gitHead })), null, 2)}\n`);

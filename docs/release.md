@@ -530,7 +530,8 @@ that version to npmjs on the channel it names, after a reviewer approves.
 ### Automatic canary builds
 
 `.github/workflows/release-canary.yml` publishes a `canary` build automatically on every push to `main` that changes
-what core ships (`coreChanges` in `scripts/release/core-paths.mjs`). Channels progress `canary` → `next` → `latest`:
+what core ships (`coreChanges` in `scripts/release/core-paths.mjs`), and one of each rule pack whose published files
+changed ([below](#automatic-canary-builds), **Rule packs**). Channels progress `canary` → `next` → `latest`:
 `canary` carries per-merge builds from `main`, leaving `next` dedicated to curated `vX.Y.Z` release candidates waiting
 on release journeys and human approval to promote to `latest`.
 
@@ -562,6 +563,47 @@ on release journeys and human approval to promote to `latest`.
   `npm dist-tag`, never touches `next` or `latest`, and never creates a git tag or GitHub Release. Staging on `next`
   and promoting a plain version to `latest` stay behind the Release pull request, `release.yml`, and the protected
   `release` environment approval.
+- **Rule packs.** The same run publishes a `canary` build of each published pack whose published files (its
+  `package.json` and what `files` lists, as the [changeset check](pack-format.md#versioning-and-release) reads them)
+  changed since its newest published version: the commit its `canary` build was packed from (`gitHead`) when that
+  is an ancestor at the pack's current version, else its release tag `@neralabs/rerail-pack-<id>@<version>`, so a
+  failed run is picked up by the next. It plans packs whether or not core publishes, so a merge that changes only packs
+  publishes their builds alone (`scripts/release/candidates/canary-packs.mjs`).
+  - **Version.** `<next pack version>-canary.<github.run_number>`, `<next pack version>` being what the pending
+    changesets give the pack (`changeset status`), and `<N>` core's of the same run. A pack no pending changeset bumps
+    gets none: that is the Release pull request's merge, which `release-packs.yml` publishes under `next`. Each pack's
+    range is `>=X.Y.Z-0`, and Rerail reads a range with prereleases included, so it admits every later core `canary`
+    build. npm reads it without them past `X.Y.Z`: one `npm install` of a pack and a later canary core refuses the
+    pair, so install them apart, as `rerail` fetches a pack.
+  - **Core floor.** A merge that raises the core floor a pack must target changes that pack's `package.json`: the pack
+    validation's check 5 (`conformance/pack-validation.ts`) fails a pack whose core range admits a core older than
+    what its rules need, once core is at that release. So that pack's published files changed, and it is planned as
+    any changed pack is.
+  - **Left out.** A pack never published (its first publish is by hand, and gives it the trusted publisher, as for a
+    release) is named in a notice. `workflow_dispatch` skips the diff, as it does for core. A version
+    `publishRefusal` refuses under `canary` fails the run in its own job, naming the pack, while the others publish.
+  - **Checks.** The packs are packed without the publish gate (`packs-pack.ts --no-gate`, which keeps the tarball
+    check; CI ran the pack validation on the pull request), at their canary version and with this commit as `gitHead`,
+    stamped into `package.json` only while `npm pack` runs. Each tarball is then loaded by the core `canary` build it
+    ships beside (`packedCoreRefusals` in `scripts/release/core.mjs`): this run's, once its publish has passed, else
+    the one npm's `canary` names. A pack that core refuses fails the run before any pack is published.
+  - **Publish.** `packs-publish.mjs` with `RELEASE_CHANNEL=canary` publishes each under `canary` with provenance, in
+    the `release-canary` environment, after core's publish when the run has one. It never tags a pack, writes its
+    GitHub Release or promotes it, and refuses any version but `<version>-canary.<N>` (`releasePacks` in
+    `scripts/release/packs.mjs`). `dist-tags` reads every package the run published back, packs included.
+  - **Proof.** A job then installs that core and the run's pack builds from npm in a throwaway folder (waiting for npm
+    to serve them) and runs `rerail scan` on a small repository whose `.rerail/packs.json` lists one of them at its
+    exact canary version, holding the example its first rule that starts on catches
+    (`scripts/release/candidates/canary-proof.mjs`). It fails unless the scan fetched that pack at that version from
+    npm and reported that rule's finding; a run whose packs have no such example proves only that the pack ran, with
+    a warning. `notify-downstream` waits for it when the run published packs.
+  - **What a repository sees.** A repository's `.rerail/packs.json` names one exact version of each pack, so a moved
+    `canary` tag changes nothing for it until someone writes a canary version there. A pack a repository keeps by
+    `path` is published by nothing: a breaking change to the rule language needs it migrated by hand.
+  - **One-time setup.** Each published pack needs a second trusted publisher, beside its `release-packs.yml` one:
+    `release-canary.yml`, environment `release-canary`, **npm publish** only
+    ([runbook](publishing-a-new-pack.md#5-set-up-the-trusted-publisher)). Until it has one, its canary publish fails
+    with an authentication error.
 - **Downstream notifications.** After `dist-tags` verifies the published packages, the `notify-downstream` job (in
   the `release-canary` environment) dispatches each workflow `vars.CANARY_DISPATCH_TARGETS` lists, with the canary's
   version as its `rerail_version` input. It replaces `CANARY_DISPATCH_REPO` and `CANARY_DISPATCH_WORKFLOWS`, which are

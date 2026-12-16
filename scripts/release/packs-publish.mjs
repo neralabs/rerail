@@ -1,11 +1,13 @@
 #!/usr/bin/env node
-// Publishes the tarballs packs-pack.ts wrote to <dir>, tagged already by packs-tag.mjs, each public and under `next`,
-// where it waits for a person to promote it to `latest` (packs-promote.mjs; docs/release.md, "Promoting"). It waits on
-// nothing npm does after a publish: the release workflow's dist-tag check reads the result back. Any failed run can be
+// Publishes the tarballs packs-pack.ts wrote to <dir>, each public and under the channel RELEASE_CHANNEL names: `next`
+// when unset, as a pack release does (release-packs.yml), each version tagged already by packs-tag.mjs, where it waits
+// for a person to promote it to `latest` (packs-promote.mjs; docs/release.md, "Promoting"); or `canary`, as
+// release-canary.yml publishes a build of `main` (`<version>-canary.<N>`, untagged, never promoted). It waits on
+// nothing npm does after a publish: the workflow's dist-tag check reads the result back. Any failed run can be
 // run again, with the same tarballs or fresh ones: a version already on the registry is not published again
-// (releasePacks in packs.mjs). A version older than its pack's `latest` or `next` (an old run run again after a newer
-// version shipped) is not published, since `next` would trail `latest` or move back; the others go on, and the run
-// fails naming it.
+// (releasePacks in packs.mjs). A version older than its pack's `latest`, or than the channel's own tag (an old run run
+// again after a newer version shipped), is not published, since the channel would trail `latest` or move back; the
+// others go on, and the run fails naming it.
 //
 // In the release workflow npm authenticates through trusted publishing (`npm dist-tag` over it needs npm 11.21.0 or
 // newer) and publishes with `--provenance` (failing when npm cannot attach an attestation). By hand (a pack's first
@@ -13,12 +15,12 @@
 // `<name>@<version>:<dist-tag>` it released, space-separated, for dist-tags-check.mjs) to $GITHUB_OUTPUT when it is
 // set.
 //
-//   node scripts/release/packs-publish.mjs <dir>
+//   [RELEASE_CHANNEL=next|canary] node scripts/release/packs-publish.mjs <dir>
 import { spawnSync } from "node:child_process";
 import { appendFileSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { readDistTagsOrNone } from "./dist-tags.mjs";
-import { REGISTRY, releasePacks, releaseTag } from "./packs.mjs";
+import { PUBLISH_TAG, REGISTRY, releasePacks, releaseTag } from "./packs.mjs";
 
 /**
  * Runs npm publish for one tarball; whether it succeeded, and its error output. stdin and stdout stay the terminal:
@@ -37,12 +39,17 @@ const [directory] = process.argv.slice(2);
 if (directory === undefined) throw new Error("usage: packs-publish.mjs <dir written by packs-pack.ts>");
 const out = resolve(directory);
 const manifest = JSON.parse(readFileSync(join(out, "manifest.json"), "utf8"));
+const channel = process.env.RELEASE_CHANNEL || PUBLISH_TAG;
 
-const { released, superseded } = await releasePacks(manifest, {
-  publish: (file, distTag) => publish(join(out, file), distTag),
-  readDistTags: readDistTagsOrNone,
-  log: (line) => console.log(line),
-});
+const { released, superseded } = await releasePacks(
+  manifest,
+  {
+    publish: (file, distTag) => publish(join(out, file), distTag),
+    readDistTags: readDistTagsOrNone,
+    log: (line) => console.log(line),
+  },
+  channel,
+);
 if (process.env.GITHUB_OUTPUT !== undefined) {
   appendFileSync(process.env.GITHUB_OUTPUT, `released=${released.map(({ name, version, distTag }) => `${name}@${version}:${distTag}`).join(" ")}\n`);
 }

@@ -9,8 +9,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, it } from "vitest";
 import semver from "semver";
-import { canaryBuildVersion, isCanaryBuildVersion, main, planCanaryBuild, resolveCanaryDiffBase } from "../../scripts/release/candidates/canary-build.mjs";
-import { CANARY_TAG, publishRefusal } from "../../scripts/release/dist-tags.mjs";
+import { canaryBuildVersion, main, planCanaryBuild, resolveCanaryDiffBase } from "../../scripts/release/candidates/canary-build.mjs";
+import { CANARY_TAG, isCanaryBuildVersion, publishRefusal } from "../../scripts/release/dist-tags.mjs";
 import { removeFolderSync } from "../support/platform/remove-folder.ts";
 
 const scratch = mkdtempSync(join(tmpdir(), "release-canary-"));
