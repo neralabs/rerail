@@ -78,10 +78,11 @@ impl<'v> NodeColumns<'v> {
                     let rel = v.rel_name(a.rel());
                     if let Some(cols) = self.columns.get(rel) {
                         for (i, t) in a.args().enumerate() {
-                            if let TermRef::Var(s) = t && cols.get(i).copied().unwrap_or(false) {
-                                if let Some(slot) = slots.get_mut(s.index()) {
-                                    *slot = true;
-                                }
+                            if let TermRef::Var(s) = t
+                                && cols.get(i).copied().unwrap_or(false)
+                                && let Some(slot) = slots.get_mut(s.index())
+                            {
+                                *slot = true;
                             }
                         }
                     }
@@ -94,8 +95,10 @@ impl<'v> NodeColumns<'v> {
                     if let Some(slot) = slots.get_mut(node.index()) { *slot = true; }
                     let m = v.text(matcher);
                     for (name, s) in captures {
-                        if !regex_group_only(m, v.text(name)) {
-                            if let Some(slot) = slots.get_mut(s.index()) { *slot = true; }
+                        if !regex_group_only(m, v.text(name))
+                            && let Some(slot) = slots.get_mut(s.index())
+                        {
+                            *slot = true;
                         }
                     }
                 }

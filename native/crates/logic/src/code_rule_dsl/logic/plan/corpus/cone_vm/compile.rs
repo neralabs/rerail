@@ -361,11 +361,10 @@ fn strip_doc_guards<'v>(
                 && a.neg()
                 && a.args().count() == 1
                 && a.args().next().and_then(|t| t.var()) == Some(g)
+                && neg_idx.is_none()
             {
-                if neg_idx.is_none() {
-                    neg_idx = Some((j, v.rel_name(a.rel())));
-                    continue;
-                }
+                neg_idx = Some((j, v.rel_name(a.rel())));
+                continue;
             }
             let mut vs = FxHashSet::default();
             match lit {
@@ -475,11 +474,6 @@ fn match_node_span_cmp_rule<'v>(
         return None;
     }
     // `da` and `db` must either be identical (same-doc join) or unused distinct variables.
-    if let (Some(x), Some(y)) = (da, db) {
-        if x != y && (x == va || x == vb || y == va || y == vb) {
-            return None;
-        }
-    }
     if da.is_some_and(|x| x == va || x == vb) || db.is_some_and(|x| x == va || x == vb) {
         return None;
     }
@@ -2655,20 +2649,19 @@ pub fn compile_cone(v: &Version, strata: &Strata, disc: &DiscoveredCone) -> Resu
                 && aargs[0].var() == Some(hn)
                 && aargs[1].var() == Some(hs)
                 && let Some(&ag) = rel_id_of.get(aname).and_then(|id| virtual_rels.node_span_cmp.get(id))
+                && (scope_not_rel.is_none() || ag.scope_not_rel.is_none() || scope_not_rel == ag.scope_not_rel)
             {
-                if scope_not_rel.is_none() || ag.scope_not_rel.is_none() || scope_not_rel == ag.scope_not_rel {
-                    virtual_rels.node_span_cmp.insert(
-                        rid,
-                        NodeSpanCmpSpec {
-                            max_doc_lt: max_doc_lt.min(ag.max_doc_lt),
-                            require_host: require_host || ag.require_host,
-                            scope_not_rel: scope_not_rel.or(ag.scope_not_rel),
-                            ..ag
-                        },
-                    );
-                    vs_changed = true;
-                    continue;
-                }
+                virtual_rels.node_span_cmp.insert(
+                    rid,
+                    NodeSpanCmpSpec {
+                        max_doc_lt: max_doc_lt.min(ag.max_doc_lt),
+                        require_host: require_host || ag.require_host,
+                        scope_not_rel: scope_not_rel.or(ag.scope_not_rel),
+                        ..ag
+                    },
+                );
+                vs_changed = true;
+                continue;
             }
             if forbidden_node_start.contains(&rid) {
                 continue;
