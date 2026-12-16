@@ -623,6 +623,11 @@ declare module "*/ui/render/rule-sheet-actions.js" {
   export const ruleSheetActions: Record<string, (id?: string, button?: unknown) => unknown>;
 }
 
+declare module "*/ui/render/rule-control.js" {
+  /** Show tab "one" (Overview) or "how" (How it works) of a rule's sheet at the next render. */
+  export function showTab(tab: "one" | "how"): void;
+}
+
 declare module "*/ui/views/merge.js" {
   interface Patched { hidden: boolean; textContent: string; getAttribute(name: string): string | null; hasAttribute(name: string): boolean; setAttribute(name: string, value: string): void; removeAttribute(name: string): void }
   export function patchProblem(form: { querySelector(selector: string): Patched | null }, fields: { problem: string | null; field: "command" | "timeout" | null }): void;
@@ -711,9 +716,10 @@ declare module "*/ui/render/rule-changes.js" {
 }
 
 declare module "*/ui/render/enforcement.js" {
-  type Stored = { rule: { mode: string }; enabled?: boolean; configError?: string | null; inactive?: { reason: string } | null };
+  type Stored = { rule: { mode: string }; enabled?: boolean; configError?: string | null; inactive?: { code?: string; reason: string } | null };
   export const MODE_CHANGE_HINT: string;
-  export const MODE_CHOICES: Array<[mode: "steer" | "log", label: string]>;
-  export function enforcementOf(stored: Stored): { kind: "log" | "steer" | "none"; glyph: string | null; label: string; tip: string };
+  export const STATE_NAME: Record<"off" | "log" | "steer", string>;
+  export function stateOf(stored: Stored): "off" | "log" | "steer";
+  export function enforcementOf(stored: Stored): { kind: "log" | "steer" | "none" | "stopped"; glyph: string | null; label: string; tip: string };
   export function modeEnforcementOf(stored: Stored): { kind: "log" | "steer"; glyph: string; label: string; tip: string };
 }

@@ -7,6 +7,7 @@ import {
 } from "../../ui/render/rule-sheet-model.js";
 import { renderPanel } from "../../ui/render/panel.js";
 import { sheetState } from "../../ui/render/rule-sheet-actions.js";
+import { showTab } from "../../ui/render/rule-control.js";
 import { data, setScope, ui } from "../../ui/state.js";
 import { createSuggestions, render as renderCreate } from "../../ui/views/create.js";
 import { render as renderPack } from "../../ui/views/pack.js";
@@ -349,6 +350,7 @@ describe("rule sheet rendering", () => {
     sheetState.movingId = null;
     sheetState.cleaningId = null;
     sheetState.cleanWait = null;
+    showTab("one");
   });
 
   it("says only the selected rule is off when another rule is on", () => {
@@ -364,9 +366,74 @@ describe("rule sheet rendering", () => {
 
     renderPanel(root);
 
-    const body = root.firstChild?.children.find(node => node.className === "pbody");
-    const note = body?.children.find(node => node.className === "pstats-none" && !node.hidden);
-    expect(note?.textContent).toBe("This rule is off. It sees and steers nothing.");
+    // The sentence under Off | Log only | Steer says it, with Off pressed; the counts add no second line.
+    expect(root.textContent).toContain("Rerail doesn’t check this rule, so nothing is sent to your coding agent.");
+    expect(root.findButtons("setenf").filter(b => b.getAttribute("aria-pressed") === "true").map(b => b.getAttribute("data-i"))).toEqual(["off"]);
+    expect(root.textContent).not.toContain("It sees and steers nothing.");
+  });
+
+  it("heads the sheet with the rule's tag, Off | Log only | Steer pressed as it is set, and what that means", () => {
+    const root = installDom();
+    data.rules = new Map([
+      ["local:steer", ruleEntry("local:steer")],
+      ["local:log", ruleEntry("local:log", { rule: { ...ruleEntry("local:log").rule as object, mode: "log" } })],
+    ]);
+    const pressed = () => root.findButtons("setenf").filter(b => b.getAttribute("aria-pressed") === "true").map(b => b.getAttribute("data-i"));
+    const tag = () => root.findAll(node => node.className.startsWith("enfchip"))[0]?.textContent;
+
+    ui.panel = { kind: "rule", id: "local:steer" };
+    renderPanel(root);
+    expect(root.findButtons("setenf").map(b => b.textContent)).toEqual(["Off", "Log only", "Steer"]);
+    expect(pressed()).toEqual(["steer"]);
+    expect(tag()).toBe("Steer");
+    expect(root.textContent).toContain("Rerail tells your coding agent when this rule is broken, from its next edit.");
+    expect(root.textContent).toContain("What your coding agent is told");
+    // The steer as the agent reads it: Rerail's lines around the rule's message and id.
+    expect(root.textContent).toContain("Rerail found 1 problem in your last edit:");
+    expect(root.textContent).toContain("Use api client. [local:steer]");
+    // No switch in the sheet: the control replaces it.
+    expect(root.findAll(node => node.getAttribute("role") === "switch")).toHaveLength(0);
+
+    ui.panel = { kind: "rule", id: "local:log" };
+    renderPanel(root);
+    expect(pressed()).toEqual(["log"]);
+    expect(tag()).toBe("Log only");
+    expect(root.textContent).toContain("Rerail sees its violations for you to review. Nothing is sent to your coding agent.");
+    expect(root.textContent).toContain("What your coding agent would be told");
+  });
+
+  it("holds a rule whose options don't apply at Off, says why in words with Rerail's reason under Details, and offers the fix", () => {
+    const root = installDom();
+    data.rules = new Map([["local:broken", ruleEntry("local:broken", { configError: "config.max: must be a whole number" })]]);
+    ui.panel = { kind: "rule", id: "local:broken" };
+    renderPanel(root);
+
+    const buttons = root.findButtons("setenf");
+    expect(buttons.filter(b => b.getAttribute("aria-pressed") === "true").map(b => b.getAttribute("data-i"))).toEqual(["off"]);
+    expect(buttons.every(b => b.getAttribute("aria-disabled") === "true")).toBe(true);
+    expect(root.textContent).toContain("This rule isn’t running: its options don’t apply.");
+    expect(root.textContent).toContain("Once they’re fixed, it’s back to Steer. Nothing is sent to your coding agent until then.");
+    expect(root.textContent).toContain("config.max: must be a whole number");
+    expect(root.findButtons("askfix").map(b => b.textContent)).toEqual(["Fix with coding agent"]);
+    expect(askPrompt({ ...RULE, reason: "Its options don't apply: config.max: must be a whole number" }, "fix"))
+      .toBe(`Using Rerail, fix the rule "${RULE.id}" (${RULE.title}) so it runs again. Its options don't apply: config.max: must be a whole number. Show me the change before saving.`);
+  });
+
+  it("shows on How it works how Rerail checks the rule, where it applies, and its file", () => {
+    const root = installDom();
+    data.rules = new Map([["local:scoped", ruleEntry("local:scoped", {
+      rule: { ...ruleEntry("local:scoped").rule as object, scope: { include: ["src/**/*.ts"], exclude: ["src/**/*.test.ts"] } },
+    })]]);
+    ui.panel = { kind: "rule", id: "local:scoped" };
+    showTab("how");
+    renderPanel(root);
+    expect(root.textContent).toContain("Rerail runs this rule on each file your coding agent edits, as it edits it.");
+    expect(root.textContent).toContain("TypeScript files in src, except tests.");
+    expect(root.textContent).toContain("The rule, as JSON");
+    expect(root.textContent).toContain(".rerail/rules/local:scoped.json".split("/").pop()!);
+    expect(root.findButtons("rulecopy").map(b => b.textContent)).toEqual(["Copy"]);
+    // Overview's parts are on the other tab.
+    expect(root.textContent).not.toContain("What your coding agent is told");
   });
 
   it("renders Move to repo when scoped to a checkout with target checkout and branch, and explains why edited copies, turned-off rules, or repo-only scope cannot move", () => {
@@ -382,6 +449,8 @@ describe("rule sheet rendering", () => {
 
     setScope({ repository: "repo-1", checkout: "/work/storefront" });
     ui.panel = { kind: "rule", id: "local:movable" };
+    // Source, with its actions, is on How it works.
+    showTab("how");
     renderPanel(root);
     const moveButtons = root.findButtons("movetorepo");
     expect(moveButtons).toHaveLength(1);
@@ -434,6 +503,7 @@ describe("rule sheet rendering", () => {
     ]);
 
     ui.panel = { kind: "rule", id: "local:with-fallback" };
+    showTab("how");
     renderPanel(root);
     expect(root.findButtons("movetorepo")).toHaveLength(0);
     expect(root.findButtons("cleanlocal").map(b => b.textContent)).toEqual(["Remove local copy"]);

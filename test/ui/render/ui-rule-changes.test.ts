@@ -53,11 +53,11 @@ describe("the rules created by you that changed since the notice was last dismis
 describe("how the changed rules are set", () => {
   it("is one clause when they are all set alike", () => {
     expect(setToText([rule("a"), rule("b")])).toBe("set to Steer");
-    expect(setToText([rule("a", { mode: "log" })])).toBe("set to Log");
+    expect(setToText([rule("a", { mode: "log" })])).toBe("set to Log only");
   });
 
   it("counts each setting when they differ, a rule switched off included", () => {
-    expect(setToText([rule("a"), rule("b"), rule("c", { mode: "log" })])).toBe("2 set to Steer, 1 set to Log");
+    expect(setToText([rule("a"), rule("b"), rule("c", { mode: "log" })])).toBe("2 set to Steer, 1 set to Log only");
     expect(setToText([rule("a"), rule("b", { enabled: false })])).toBe("1 set to Steer, 1 off");
   });
 });
@@ -94,9 +94,9 @@ describe("an edited copy", () => {
     const now = rule("no-debugger-copy", { copiedFromRuleId: "no-debugger" });
     now.rule.clauses = [{ id: "main", violation: { message: "Remove this debugger statement." } }];
     Object.assign(now.rule, { scope: { include: ["**/*.ts"], exclude: ["scripts/**"] } });
-    expect(changedParts(was, now)).toEqual(["What the agent sees", "Where it applies"]);
+    expect(changedParts(was, now)).toEqual(["What your coding agent is told", "Where it applies"]);
     expect(changedParts(was, { ...was })).toEqual([]);
-    expect(changedParts(was, rule("no-debugger-copy", { mode: "log" }))).toContain("On a violation");
+    expect(changedParts(was, rule("no-debugger-copy", { mode: "log" }))).toContain("Enforcement");
   });
 
   it("reads which rule it was edited from off the rules answer", () => {

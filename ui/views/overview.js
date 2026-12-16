@@ -15,7 +15,7 @@ import { rangeControl, syncRange } from "../render/range.js";
 import { loggedTip } from "../render/rules.js";
 import { rowLabels } from "../render/search-rows.js";
 import { dismissRuleChanges, ruleChangesKey, ruleChangesNotice } from "../render/rule-changes.js";
-import { enforcementTag, ruleTableHead, updateEnforcementTag } from "../render/enforcement.js";
+import { enforcementTag, heldSwitch, ruleTableHead, updateEnforcementTag } from "../render/enforcement.js";
 import { bannerFor, firstOpenState, liveState, overviewBody, removedRuleTally, removedRulesNote, rulesOnSource, steerTally, topRules, welcomeButton, welcomeSources } from "../first-open.js";
 
 export const needs = ["rules", "packs", "activity", "recentSessions"];
@@ -104,7 +104,7 @@ function welcomeBanner(repo) {
   const welcome = welcomeOf(), n = welcome.packs.length, customN = welcome.customPacks.length;
   const packs = `${n === 0 ? "" : `${fmt(n)} ${plural(n, "rule pack")}, `}${customN === 0 ? "" : `${fmt(customN)} custom ${plural(customN, "pack")}, `}`;
   return h("div.welcome", { role: "status" }, icon("wave", 22), h("div", null,
-    h("b", null, `Hi! Rerail is on in ${repo}: ${packs}${fmt(steer)} ${plural(steer, "rule")} steering${log ? `, ${fmt(log)} on Log` : ""}.`),
+    h("b", null, `Hi! Rerail is on in ${repo}: ${packs}${fmt(steer)} ${plural(steer, "rule")} steering${log ? `, ${fmt(log)} on Log only` : ""}.`),
     welcomeBody(welcome)),
   h("button.x", { "data-act": "dismisswelcome", "aria-label": "Dismiss" }, "✕"));
 }
@@ -294,7 +294,7 @@ function updateRuleRow(row, item) {
   const title = row.querySelector("button.t");
   setText(title, item.title);
   setAttr(title, "title", last);
-  setClass(row, "off", !isRunning(item.stored));
+  setClass(row, "off", !item.stored.enabled);
   setText(row.querySelector(".count b"), fmt(item.fires));
   const tip = loggedTip(item.stored, item.fires);
   setAttr(row.querySelector(".count"), "title", last === null ? tip : `${tip}\n${last}`);
@@ -303,6 +303,7 @@ function updateRuleRow(row, item) {
   const sw = row.querySelector(".sw");
   setAttr(sw, "aria-checked", String(item.stored.enabled));
   setAttr(sw, "aria-label", `Toggle ${item.title}`);
+  heldSwitch(sw, item.stored, item.title);
 }
 
 /* ---------- Recent sessions ---------- */

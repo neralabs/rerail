@@ -117,7 +117,7 @@ export const sourceName = source => (source === "rerail" ? "By Rerail" : source 
 const riskOf = stored => dimensionsOf(stored)?.risk;
 /** A rule's state as the State filter names it: steer, log or off (not running). */
 export const stateOf = stored => (!isRunning(stored) ? "off" : isLog(stored) ? "log" : "steer");
-export const STATE_LABELS = [["steer", "Steer"], ["log", "Log"], ["off", "Off"]];
+export const STATE_LABELS = [["steer", "Steer"], ["log", "Log only"], ["off", "Off"]];
 
 /* ---------- the filters ---------- */
 

@@ -176,15 +176,18 @@ describe("a .rerail rule Rerail turned off for its budget, in the dashboard", ()
     expect(root.findButtons("tryagainall").map(button => button.textContent)).toEqual(["Try them all again"]);
   });
 
-  it("badges its row in the rules list, and its Enforcement column, Turned off by Rerail, with the reason on hover", () => {
+  it("tags its row's Enforcement column Turned off by Rerail, with the reason on hover, and holds its switch off", () => {
     const root = installDom();
     twoStopped();
     renderRuleTable(root, [...data.rules.values()]);
-    // Each row's badge by its title, and its Enforcement tag (the column of every rule table: Overview, a pack's page,
-    // Custom rules), whose hover is the reason too.
+    // Each row's Enforcement tag (the column of every rule table: Overview, a pack's page, Custom rules), whose hover
+    // is the reason.
     const tagged = root.findAll(node => node.tag === "span" && node.textContent === "Turned off by Rerail");
-    expect(tagged).toHaveLength(4);
-    expect(tagged.map(node => node.getAttribute("title"))).toEqual([REASON, REASON, REASON, REASON]);
+    expect(tagged).toHaveLength(2);
+    expect(tagged.map(node => node.getAttribute("title"))).toEqual([REASON, REASON]);
+    // Its switch reads off and can't be turned until it runs again.
+    const switches = root.findAll(node => node.getAttribute("data-act") === "toggle");
+    expect(switches.map(node => [node.getAttribute("aria-checked"), node.getAttribute("aria-disabled")])).toEqual([["false", "true"], ["false", "true"]]);
     expect(enforcementOf(data.rules.get("complexity-cyclomatic-typescript") as Parameters<typeof enforcementOf>[0]))
       .toMatchObject({ label: "Turned off by Rerail", tip: REASON });
   });

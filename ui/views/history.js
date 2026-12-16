@@ -166,7 +166,7 @@ function createViolation(item) {
 
 /** A violation's outcome badge: its text, and what it means on hover. */
 const ROW_OUTCOME = {
-  logged: ["Log", "Seen on Log, so the coding agent wasn't told."],
+  logged: ["Log only", "Seen on Log only, so the coding agent wasn't told."],
   steered: ["Steered", "Seen and sent to the coding agent."],
   unsent: ["Not sent", "Seen on Steer, but no steer of it reached a coding agent: Rerail dropped it (a newer edit of its file, or the session ended) or has yet to send it, or the repository's own check saw it, with no session and no agent to tell."],
   declined: ["Declined", "Sent to the coding agent, which didn’t follow it and recorded why with rerail feedback."],
@@ -284,7 +284,7 @@ function renderSummary(line, id) {
   const part = (n, text, cls = "span") => (n > 0 ? h(cls, null, `${fmt(n)} ${text}`) : null);
   setContent(line.firstChild, JSON.stringify([counts, label, sessions]), () => [
     h("span", null, h("b", null, fmt(counts.all)), ` ${plural(counts.all, "violation")} ${label}`),
-    part(counts.logged, "on Log"), part(counts.steered, "steered"), part(counts.unsent ?? 0, "not sent"),
+    part(counts.logged, "on Log only"), part(counts.steered, "steered"), part(counts.unsent ?? 0, "not sent"),
     part(counts.declined, "declined", "span.dc"),
     part(sessions, plural(sessions, "session")),
   ]);
@@ -357,9 +357,9 @@ const EMPTY_TEXT = {
  * its empty list says (title, then why).
  */
 const OUTCOME_TEXT = {
-  logged: [n => `${plural(n, "violation")} on Log`, label => [`No violations on Log ${label}.`, `Rerail saw no violation on Log ${label}.`]],
+  logged: [n => `${plural(n, "violation")} on Log only`, label => [`No violations on Log only ${label}.`, `Rerail saw no violation on Log only ${label}.`]],
   steered: [n => `steered ${plural(n, "violation")}`, label => [`Nothing steered ${label}.`,
-    `Every violation ${label} was on Log, Not sent, or Declined.`]],
+    `Every violation ${label} was on Log only, Not sent, or Declined.`]],
   declined: [n => `declined ${plural(n, "violation")}`, label => [`Nothing declined ${label}.`,
     `The coding agent recorded no declined steer with rerail feedback ${label}. It can decline one without recording why.`]],
 };

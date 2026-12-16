@@ -53,10 +53,12 @@ export function packSwitch(rules) {
   return { on, total, state: total > 0 && on === total ? "true" : on > 0 ? "mixed" : "false" };
 }
 
-/** The counts line under a pack's name, for example "6 steer · 15 log". */
+/** The counts line under a pack's name, for example "6 steer · 15 log only · 1 not running". */
 export function enforcementCounts(rules) {
-  const running = rules.filter(isRunning), log = running.filter(isLog).length, steer = running.length - log, off = rules.length - running.length;
-  return [[steer, "steer"], [log, "log"], [off, "off"]].filter(([n]) => n > 0).map(([n, word]) => `${n.toLocaleString("en-US")} ${word}`).join(" · ");
+  // A rule switched on that runs nowhere is "not running", not "off".
+  const running = rules.filter(isRunning), log = running.filter(isLog).length, steer = running.length - log;
+  const off = rules.filter(r => !r.enabled).length, held = rules.length - running.length - off;
+  return [[steer, "steer"], [log, "log only"], [held, "not running"], [off, "off"]].filter(([n]) => n > 0).map(([n, word]) => `${n.toLocaleString("en-US")} ${word}`).join(" · ");
 }
 
 /** What a click on the whole-pack switch sets: off or mixed turns the rest on; on turns them all off. */

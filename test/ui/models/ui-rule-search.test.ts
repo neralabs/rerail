@@ -169,7 +169,7 @@ describe("the filters", () => {
       ["Custom", [["custom", "Custom rules", 2], ["api-rerail", "api/.rerail", 1]]],
     ]);
     // A filter's own ticks do not narrow its choices.
-    expect(offered.state).toEqual([["", [["steer", "Steer", 5], ["log", "Log", 1], ["off", "Off", 1]]]]);
+    expect(offered.state).toEqual([["", [["steer", "Steer", 5], ["log", "Log only", 1], ["off", "Off", 1]]]]);
     expect(offered.source).toEqual([["", [["rerail", "By Rerail", 1], ["by:@acme", "By @acme", 1], ["repo", "In the repo", 3]]]]);
     expect(offered.tag).toEqual([["", [["Database", "Database", 0]]]]);
   });

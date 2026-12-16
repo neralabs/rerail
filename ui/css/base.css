@@ -14,7 +14,7 @@
  * darker than every link and label; dark: --foreground, since dark's --sidebar-primary is the bright brand.
  * --canvas: the page background, a radial anchored in the bottom-right corner: --accent mixed into --background
  * (45% at the corner, 26% at 45%, background at 100%); dark mixes --brand. A radial, so page height never changes it.
- * --sheet-inset: the layer between page and card (the sheet's "On a violation" box, stat cells, the expanded Edit
+ * --sheet-inset: the layer between page and card (the sheet's stat cells, the expanded Edit
  * boxes, the session's resume box); Nera goes page then card with nothing between. --panel-box: prompt and command
  * boxes; --nested: a tool call's opened payload.
  * --log-* / --steer-* / --block-bg: the outcomes on steps Nera already has. Log is quiet (muted); Steer is
@@ -305,6 +305,8 @@ body[data-panel="open"] .panel{display:flex}
 /* The whole-pack switch while some of its rules are on: the knob halfway, on a pale brand track. */
 .sw[aria-checked="mixed"]{background:var(--brand-subtle);border-color:var(--brand)}
 .sw[aria-checked="mixed"]::after{transform:translateX(7px);background:var(--brand)}
+/* A rule switched on that runs nowhere: its switch reads off, greyed, and says why instead of turning. */
+.sw[aria-disabled="true"]{opacity:.45;cursor:not-allowed}
 .badge{display:inline-flex;align-items:center;gap:4px;padding:1px 7px;border-radius:var(--radius-md);font-size:11px;font-weight:500;background:var(--subtle);color:var(--muted-foreground);white-space:nowrap}
 /* A rule pack's logo: the sidebar, the catalog and the sheet. */
 .picon{flex:none;width:36px;height:36px;border-radius:50%;background:var(--picon-bg);color:var(--brand-foreground);display:grid;place-items:center}
@@ -400,8 +402,11 @@ section.group{margin-bottom:24px}
  * faded with the row when the rule is off. */
 .enftag{display:inline-flex;align-items:center;gap:5px;padding:2px 8px;border-radius:var(--radius-md);font-size:12px;font-weight:500;white-space:nowrap;justify-self:start;cursor:default}
 .enftag.steer{background:var(--steer-bg);color:var(--steer-fg)}
-.enftag.log{background:var(--log-bg);color:var(--log-fg)}
+/* Log only a lighter fill than Steer, so Steer, the one that reaches the coding agent, stands out in a column. */
+.enftag.log{background:color-mix(in srgb, var(--log-bg) 60%, transparent);color:var(--log-fg)}
 .enftag.none{background:var(--subtle);color:var(--muted-foreground)}
+/* Switched on but not running until the person fixes it or acts: red, apart from Steer's amber (which would read as steering). */
+.enftag.stopped{background:var(--danger-subtle);color:var(--danger-foreground)}
 .row.off .enftag{opacity:.5}
 .count{font-size:13px;color:var(--muted-foreground);white-space:nowrap;text-align:right}
 .count b{color:var(--foreground);font-weight:600;font-size:14px}

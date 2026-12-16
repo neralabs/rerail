@@ -12,7 +12,10 @@ const UNADDED_PACK_RULE = "ruff-async100-cancel-scope-no-checkpoint";
 
 const sheet = (page: Page) => page.locator("#panel");
 const ruleRow = (page: Page, id: string) => page.locator(`#content [data-act="detail"][data-i="${id}"]`);
-const sheetSwitch = (page: Page) => sheet(page).locator('[role="switch"]');
+/** The sheet's Off | Log only | Steer control, by choice, and the enforcement tag under the title. */
+const choice = (page: Page, value: string) => sheet(page).locator(`.enfctl [data-act="setenf"][data-i="${value}"]`);
+const sheetTag = (page: Page) => sheet(page).locator(".enfchip .enftag");
+const tab = (page: Page, value: string) => sheet(page).locator(`.ptabs [data-act="settab"][data-i="${value}"]`);
 
 test("a rule opens from Overview without moving the top bar's status", async ({ page, rerail }) => {
   await page.goto(await rerail.dashboard("mature"));
@@ -45,9 +48,10 @@ test("a rule opens from its pack's page, and a pack rule has no Delete", async (
   await expect(sheet(page)).toContainText(PACK_RULE);
   await expect(sheet(page).locator('[data-act="delask"]')).toHaveCount(0);
   await expect(sheet(page).locator(".pfoot")).toBeHidden();
-  const note = sheet(page).locator(".sees .note2");
-  await expect(note).toBeVisible();
-  await expect(note).toContainText("Not sent while this rule is on Log.");
+  // On Log only, the sentence under the control says nothing is sent, and the steer shows as it would be, dimmed.
+  await expect(choice(page, "log")).toHaveAttribute("aria-pressed", "true");
+  await expect(sheet(page).locator(".enfsay")).toHaveText("Rerail sees its violations for you to review. Nothing is sent to your coding agent.");
+  await expect(sheet(page).locator(".told h3")).toHaveText("What your coding agent would be told");
 });
 
 test("recent violations show where and when, and open their session", async ({ page, rerail }) => {
@@ -66,56 +70,57 @@ test("recent violations show where and when, and open their session", async ({ p
   await expect(page).toHaveURL(/#sessions/);
 });
 
-test("the switch in the sheet saves the rule's on, across a reload", async ({ page, rerail }) => {
+test("Off in the sheet saves the rule's on, across a reload", async ({ page, rerail }) => {
   const id = "typescript-eslint-no-empty-object-type";
   await page.goto(await rerail.dashboard("mature", { hash: `rule/${id}` }));
-  const toggle = sheetSwitch(page);
-  await expect(toggle).toHaveAttribute("aria-checked", /true|false/);
-  const was = await toggle.getAttribute("aria-checked");
-  const flipped = was === "true" ? "false" : "true";
+  await expect(sheetTag(page)).toBeVisible();
+  const was = await sheet(page).locator(".enfctl").getAttribute("data-state");
+  expect(["steer", "log", "off"]).toContain(was);
+  const to = was === "off" ? "steer" : "off";
 
-  await toggle.click();
-  await expect(toggle).toHaveAttribute("aria-checked", flipped);
+  await choice(page, to).click();
+  await expect(choice(page, to)).toHaveAttribute("aria-pressed", "true");
   await expect(page.locator("#toast")).toBeVisible();
   await page.reload();
-  await expect(sheetSwitch(page)).toHaveAttribute("aria-checked", flipped);
+  await expect(choice(page, to)).toHaveAttribute("aria-pressed", "true");
 
   // Put it back: the scenario is shared with the worker's later tests.
-  await sheetSwitch(page).click();
-  await expect(sheetSwitch(page)).toHaveAttribute("aria-checked", was ?? "true");
+  await choice(page, was!).click();
+  await expect(choice(page, was!)).toHaveAttribute("aria-pressed", "true");
 });
 
-test("the sheet's Steer · Log choice saves the rule's mode across a reload; Block, still experimental, shows as Steer", async ({ page, rerail }) => {
-  const tag = sheet(page).locator(".enf .enftag");
-  const choice = (mode: string) => sheet(page).locator(`.enf [data-act="setmode"][data-i="${mode}"]`);
+test("the sheet's Off | Log only | Steer saves the rule's mode across a reload; Block, still experimental, shows as Steer", async ({ page, rerail }) => {
   await page.goto(await rerail.dashboard("mature", { hash: `rule/${STEER_LIBRARY_RULE}` }));
-  await expect(tag).toHaveText("Steer");
-  await expect(choice("steer")).toHaveAttribute("aria-pressed", "true");
+  await expect(sheetTag(page)).toHaveText("Steer");
+  await expect(choice(page, "steer")).toHaveAttribute("aria-pressed", "true");
 
-  await choice("log").click();
-  await expect(tag).toHaveText("Log");
-  await expect(page.locator("#toast")).toHaveText("Changed from Steer to Log");
+  await choice(page, "log").click();
+  await expect(sheetTag(page)).toHaveText("Log only");
+  await expect(page.locator("#toast")).toHaveText("Changed from Steer to Log only");
   await page.reload();
-  await expect(tag).toHaveText("Log");
-  await expect(choice("log")).toHaveAttribute("aria-pressed", "true");
+  await expect(sheetTag(page)).toHaveText("Log only");
+  await expect(choice(page, "log")).toHaveAttribute("aria-pressed", "true");
 
   // Put it back, once saved: the scenario is shared with the worker's later tests.
-  await choice("steer").click();
-  await expect(tag).toHaveText("Steer");
-  await expect(page.locator("#toast")).toHaveText("Changed from Log to Steer");
+  await choice(page, "steer").click();
+  await expect(sheetTag(page)).toHaveText("Steer");
+  await expect(page.locator("#toast")).toHaveText("Changed from Log only to Steer");
 
   // A Block rule shows Steer pressed, and pressing it keeps Block.
   await page.goto(await rerail.dashboard("mature", { hash: `rule/${BLOCK_LIBRARY_RULE}` }));
-  await expect(tag).toHaveText("Steer");
-  await expect(tag).toHaveAttribute("title", /^Set to Block, which steers for now\.$/u);
-  await expect(choice("steer")).toHaveAttribute("aria-pressed", "true");
-  await choice("steer").click();
+  await expect(sheetTag(page)).toHaveText("Steer");
+  await expect(sheetTag(page)).toHaveAttribute("title", /^Set to Block, which steers for now\.$/u);
+  await expect(choice(page, "steer")).toHaveAttribute("aria-pressed", "true");
+  await choice(page, "steer").click();
   await page.reload();
-  await expect(tag).toHaveAttribute("title", /^Set to Block, which steers for now\.$/u);
+  await expect(sheetTag(page)).toHaveAttribute("title", /^Set to Block, which steers for now\.$/u);
 });
 
 test("Source shows when a rule created by you was added, with the year", async ({ page, rerail }) => {
   await page.goto(await rerail.dashboard("mature", { hash: `rule/${BLOCK_LIBRARY_RULE}` }));
+  // Source is on How it works.
+  await tab(page, "how").click();
+  await expect(sheet(page).locator("dl.kv")).toBeVisible();
   // Added 30 days before the seed clock (Oct 22, 2026).
   await expect(sheet(page).locator("dl.kv")).toContainText("Sep 22, 2026");
   // A rule kept on this computer says where it lives, not who made it.
@@ -123,15 +128,14 @@ test("Source shows when a rule created by you was added, with the year", async (
   await expect(sheet(page).locator("dl.kv")).toContainText("On this computer");
 });
 
-test("Edit with coding agent and the agent-sees Edit hand off prompts, one box at a time", async ({ page, rerail }) => {
+test("Edit with coding agent and the Edit on what the coding agent is told hand off prompts, one box at a time", async ({ page, rerail }) => {
   const url = await rerail.dashboard("mature", { hash: `rule/${STEER_LIBRARY_RULE}` });
   await page.context().grantPermissions(["clipboard-read", "clipboard-write"], { origin: new URL(url).origin });
   await page.goto(url);
   const askBox = sheet(page).locator(".sask");
   const draft = page.locator("#agentDraft");
-  const said = sheet(page).locator(".sees .said2");
+  const said = sheet(page).locator(".told .sc-msg");
   await expect(said).not.toBeEmpty();
-  const message = await said.innerText();
 
   // The prompt box: each chip gives its own prompt, naming the rule.
   await sheet(page).locator('[data-act="asktoggle"]').first().click();
@@ -153,10 +157,11 @@ test("Edit with coding agent and the agent-sees Edit hand off prompts, one box a
   expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(await page.locator("#askText").inputValue());
   await expect(askCopy).toHaveText("Copy");
 
-  // Edit on What the agent sees closes the prompt box, and opens a draft of the current text.
+  // Edit on What your coding agent is told closes the prompt box, and opens a draft of the current text.
   await sheet(page).locator('[data-act="promptedit"]').click();
   await expect(askBox).toBeHidden();
-  await expect(draft).toHaveValue(message);
+  const message = await draft.inputValue();
+  expect(message).not.toBe("");
   await draft.fill("Call the API through the generated client in src/api.");
   const promptCopy = sheet(page).locator('[data-act="promptcopy"]');
   await promptCopy.click();
@@ -172,7 +177,7 @@ test("Edit with coding agent and the agent-sees Edit hand off prompts, one box a
 
   // The page wrote nothing: the agent still sees the rule's text after a reload.
   await page.reload();
-  await expect(sheet(page).locator(".sees .said2")).toHaveText(message);
+  await expect(said).toContainText(message);
 });
 
 test("a rule created by you is deleted from the repository after a confirm, and Undo adds it back", async ({ page, rerail }) => {

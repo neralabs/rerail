@@ -171,7 +171,13 @@ export function settingWrites({ toast, invalidate, owner }) {
     return save(puts, rows, r => { r.enabled = enabled; }, labelOf(rows.length), failed);
   }
 
-  return { setEnabled, setMode, setPackEnabled, setCustomEnabled };
+  /** Turn rules on or off in one mode with one write and one toast: the sheet's Off → Log only or Steer. */
+  function setEnforcement(ids, enabled, mode, label, failed) {
+    const rules = storedRules(ids);
+    return save(writesOf(ruleTargets(rules), { on: enabled, mode }), rules, r => { r.enabled = enabled; r.rule = { ...r.rule, mode }; }, label, failed, onePackOf(rules));
+  }
+
+  return { setEnabled, setMode, setPackEnabled, setCustomEnabled, setEnforcement };
 }
 
 /** Rules all present through one pack are a change to that pack's rules: that pack, else undefined. */

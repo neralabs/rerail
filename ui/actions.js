@@ -13,10 +13,14 @@ import { addedRulesText } from "./pack-model.js";
 import { parseRoute } from "./routes.js";
 import { closePanel, copyText, go, invalidate, openPack, openRule, showRepository, toast, writes } from "./shell.js";
 import { restoreRule } from "./rule-remove.js";
+import { heldToggle } from "./render/enforcement.js";
 
 function toggleRule(id) {
   const stored = data.rules.get(id);
   if (!stored) return;
+  // A rule switched on that runs nowhere is held at off: its switch says why instead of turning.
+  const held = heldToggle(stored, titleOf(stored));
+  if (held !== null) { toast(held); return; }
   const enabled = !stored.enabled, title = titleOf(stored), state = enabled ? "on" : "off";
   writes.setEnabled([id], enabled, enabled ? `${title} is on from the coding agent’s next turn.` : `${title} is off.`,
     `Couldn’t turn ${title} ${state}`);

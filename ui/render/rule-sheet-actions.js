@@ -1,29 +1,15 @@
 /**
- * The rule sheet's own state and clicks: the Steer · Log choice, the "Edit with coding agent" box, the "What the
- * agent sees" hand-off and the two-step Delete. At most one of the three boxes is open; opening one closes the others.
+ * The rule sheet's own state and clicks: Off | Log only | Steer and the tabs (`rule-control.js`), the "Edit with
+ * coding agent" box (and its fix prompt, from the not-running banner), the "What your coding agent is told" hand-off
+ * and the two-step Delete. At most one of the three boxes is open; opening one closes the others.
  */
 import { data, ui, panelRuleId, titleOf } from "../state.js";
-import { modeLabel, scopeText } from "../derive.js";
-import { copyText, invalidate, renderNow, writes } from "../shell.js";
+import { modeLabel, notRunningReason, scopeText } from "../derive.js";
+import { copyText, invalidate, renderNow } from "../shell.js";
 import { removeRule } from "../rule-remove.js";
 import { cleanLocalRule, migrateRule } from "./rule-migrate.js";
-import { askPrompt, agentSeesPrompt, modeFailedText, modeSetText } from "./rule-sheet-model.js";
-import { MODE_CHOICES, shownMode } from "./enforcement.js";
-
-/** A mode's name in its toasts, as on its chip. */
-const modeName = mode => MODE_CHOICES.find(([value]) => value === mode)?.[1];
-
-/**
- * Set the open rule's mode, at every folder it is added at. Choosing the chip already pressed changes nothing: a rule
- * set to Block shows Steer pressed (`shownMode`), so its Steer keeps Block, which could not be written back while
- * Block is experimental.
- */
-function setMode(mode) {
-  const stored = openRuleStored();
-  const to = modeName(mode);
-  if (!stored || to === undefined || shownMode(stored) === mode) return;
-  return writes.setMode([stored.rule.id], mode, modeSetText(modeName(shownMode(stored)), to), (error, saved) => modeFailedText(to, error, saved));
-}
+import { askPrompt, agentSeesPrompt } from "./rule-sheet-model.js";
+import { controlActions } from "./rule-control.js";
 
 /** The sheet's open boxes and in-flight migration actions, for rule `ruleId`; a different rule starts closed (`syncSheetState`). */
 export const sheetState = { ruleId: null, agentEdit: false, delConfirm: false, movingId: null, cleaningId: null, cleanWait: null };
@@ -38,7 +24,7 @@ export function syncSheetState(id) {
 }
 
 /** What the prompts say about rule `stored`. */
-export const askRule = stored => ({ id: stored.rule.id, title: titleOf(stored), scope: scopeText(stored), mode: modeLabel(stored) });
+export const askRule = stored => ({ id: stored.rule.id, title: titleOf(stored), scope: scopeText(stored), mode: modeLabel(stored), reason: notRunningReason(stored) });
 
 const openRuleStored = () => {
   const id = panelRuleId();
@@ -48,7 +34,9 @@ const openRuleStored = () => {
 const scrollSheetTo = selector => document.querySelector(`#panel ${selector}`)?.scrollIntoView({ block: "nearest" });
 
 export const ruleSheetActions = {
-  setmode: mode => setMode(mode),
+  ...controlActions,
+  // The not-running banner's "Fix with coding agent": the Edit with coding agent box, with the fix prompt.
+  askfix: () => { ui.askOpen = true; ui.askIntent = "fix"; sheetState.agentEdit = false; sheetState.delConfirm = false; renderNow(); scrollSheetTo(".sask"); },
   asktoggle: () => {
     ui.askOpen = !ui.askOpen;
     if (ui.askOpen) { sheetState.agentEdit = false; sheetState.delConfirm = false; }
