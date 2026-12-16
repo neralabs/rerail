@@ -1694,4 +1694,3 @@ function answered(response: ServerResponse, body: string): AnswerFate {
   // A write the closed connection refused leaves its error on the connection in this turn, and no finish follows.
   return { refused: gone || connection.errored !== null, heard };
 }
-
