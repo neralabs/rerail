@@ -72,7 +72,7 @@ import { assertContentStoreOwner, ownedContentStorePath } from "../native/main-i
 import { physicalPath, withinCheckout } from "../catalog/checkout-control.js";
 import { SOURCE_LANGUAGES, SOURCE_NAMES, sourceLanguageOfPath, UNLISTED_TEXT_LANGUAGE } from "./code-rule-languages.js";
 import { binaryPrefix } from "./binary-prefix.js";
-import { withinEngineDeadline } from "../native/engine-call-deadline.js";
+import { EngineCallTimeout, withinEngineDeadline } from "../native/engine-call-deadline.js";
 import { IGNORED_DIRECTORIES } from "./ignored-directories.js";
 import { SENSITIVE_FILE_NAMES, SENSITIVE_FOLDER_NAMES, sensitiveByName } from "../path-boundary.js";
 
@@ -225,6 +225,8 @@ type StoredEdit = {
   language: CodeRuleSourceLanguage;
   bytes: number;
   references: number;
+  /** All native edit calls have the same deadline. A new write gets its own attempt and retry. */
+  timedOut?: boolean;
   revision: number;
   scope: AuditScope;
   mode: AuditMode;
@@ -1551,7 +1553,7 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
   /**
    * Gives up on `workspace`, whose engine call ran past its deadline (`withinEngineDeadline`): closed, so the call holds
    * the engine's CPU slot no more and every other workspace's checks go on. The session's checks go on in a new
-   * workspace of the same rules. Replay restores applied edits only. The next event retries the unfinished edit.
+   * workspace of the same rules. Replay restores applied edits only. The first timeout leaves one retry for the next event.
    */
   #giveUpOn(workspace: NativeCodeRuleDslWorkspace): void {
     workspace.close();
@@ -1722,7 +1724,9 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
    */
   async #failEdit(path: string, stored: StoredEdit, error: unknown): Promise<void> {
     this.#leaveUnfinished(stored);
-    this.#deferEdit(path, stored);
+    const timedOut = error instanceof EngineCallTimeout;
+    if (!timedOut || !stored.timedOut) this.#deferEdit(path, stored);
+    if (timedOut) stored.timedOut = true;
     await this.#recordPendingEvaluationError(path, stored, error);
   }
 
