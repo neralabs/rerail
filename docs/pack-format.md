@@ -382,7 +382,7 @@ translations:check`), shipped by no pack and loaded by no catalog. A candidate i
   through a variable is one the rule's own facts give it (`limit_rule("max", 3).` beside a library's
   `limit_rule(o, d), option(o, v)`); a rule that reads a name no fact gives takes any name from a setting. The engine
   refuses a rule that carries the converter's `.options {…}` declaration. A setting's
-  `config`, a pack's `config` in `.rerail/packs.json` and a port's options in the repository's linter config give them
+  `config`, a pack's `config` in `.rerail/rerail.json` (or `.rerail/packs.json`) and a port's options in the repository's linter config give them
   values, and the run hands the rule its values as those facts: a boolean is `"true"` or `"false"`, a number is written
   as in JSON, and null is `"null"`. A name the rule does not read is refused, as an option a JSON rule does not declare
   is. A value is text, a number, true, false or null, or a list of them; the rule states no type, so it decides what a

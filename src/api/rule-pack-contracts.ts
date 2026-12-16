@@ -26,7 +26,7 @@ export const rulePackSchema = z.object({
   installedFrom: z.enum(["folder", "tarball"]).optional()
     .describe("Set when the pack was installed from a folder or a tarball on this computer (rerail packs add <folder>), not from the npm registry: its package.json names it, and no one published it."),
   repositoryPath: z.string().optional()
-    .describe("Set for a pack the repository keeps and lists in its .rerail/packs.json (a custom pack), with a checkout: the path the file's entry gives, relative to the repository's root (api/.rerail), whether the folder has its own pack.json or not. Absent for every other pack, a published pack the file lists by id included."),
+    .describe("Set for a pack the repository keeps and lists in its .rerail configuration, .rerail/rerail.json or .rerail/packs.json (a custom pack), with a checkout: the path the file's entry gives, relative to the repository's root (api/.rerail), whether the folder has its own pack.json or not. Absent for every other pack, a published pack the file lists by id included."),
   category: z.enum(RULE_PACK_CATEGORIES),
   languages: packLanguagesSchema,
   covers: z.string(),
