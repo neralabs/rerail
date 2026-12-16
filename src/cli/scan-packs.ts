@@ -15,6 +15,9 @@ import {
   isFolderAt,
   isRegularMode,
   labelOf,
+  PackConflictError,
+  packConflicts,
+  topLevelRuleIds,
   type DeclaredPacks,
   type RulesRefTree,
 } from "../engine/catalog/repository-rules/tree-configuration.js";
@@ -44,6 +47,11 @@ export interface ScanPack {
    * repository, at `path`. `home`: installed in the Rerail home, from its configuration or `--pack`.
    */
   readonly from: "npm" | "repository" | "home";
+  /**
+   * For `npm` and `repository`: the configuration file that lists it, relative to the top level, so a pack two files
+   * list (Decision 0800 §9) is told apart.
+   */
+  readonly file?: string;
   readonly path?: string;
   /** The folders the repository's file gives it; absent when it judges the whole repository. */
   readonly folders?: readonly string[];
@@ -138,8 +146,8 @@ async function installPublished(published: readonly PublishedPack[], scratch: st
   return new Map(published.map(pack => [pack, join(modules, ...pack.packageName.split("/"))]));
 }
 
-/** The pack of `catalog` a declared pack loaded as; undefined when it did not load. */
-function loadedPack(catalog: RuleCatalog, entry: DeclaredPackDirectory): ScanPack | undefined {
+/** The pack of `catalog` a declared pack loaded as, listed in the file `file`; undefined when it did not load. */
+function loadedPack(catalog: RuleCatalog, entry: DeclaredPackDirectory, file: string): ScanPack | undefined {
   const { pack, checkoutPath } = entry;
   const found = [...catalog.packs.values()].find(candidate => pack.kind === "published"
     ? candidate.packageName === pack.packageName && candidate.localSource === undefined
@@ -149,7 +157,7 @@ function loadedPack(catalog: RuleCatalog, entry: DeclaredPackDirectory): ScanPac
     id: found.id,
     packageName: found.packageName,
     version: found.version,
-    ...(pack.kind === "published" ? { from: "npm" as const } : { from: "repository" as const, path: pack.path }),
+    ...(pack.kind === "published" ? { from: "npm" as const, file } : { from: "repository" as const, file, path: pack.path }),
     ...(pack.folders === undefined ? {} : { folders: pack.folders }),
     ...(pack.config === undefined ? {} : { config: pack.config }),
   };
@@ -210,7 +218,7 @@ function loadedDeclaredPacks(catalog: RuleCatalog, directories: readonly Declare
   };
   const loaded: Array<{ pack: DeclaredPack; loaded: ScanPack }> = [];
   for (const entry of directories) {
-    const found = loadedPack(catalog, entry);
+    const found = loadedPack(catalog, entry, declared.fileOf.get(entry.pack) ?? declared.file);
     const left = leftOut(catalog, entry);
     if (found === undefined) fail(entry.pack, left[0] ?? "it did not load");
     else if (left.length > 0) fail(entry.pack, left.join("; "));
@@ -225,13 +233,16 @@ function loadedDeclaredPacks(catalog: RuleCatalog, directories: readonly Declare
  * The catalog of the packs `declared` lists, for a scan of the checkout at `root`: its repository packs read from the
  * working tree, or from `declared.at`; its published packs installed under `scratch`. Every listed pack must
  * load, at the version listed: one that does not fails the scan, naming it and why. So does a `config` its rules do
- * not declare or allow (`declaredPackRuleConfigs`).
+ * not declare or allow (`declaredPackRuleConfigs`), and a pack that cannot run beside what the top level holds
+ * (`packConflicts`, against the top level's `.rerail/rules/` in the same tree): a `PackConflictError`.
  */
 export async function declaredScanPacks(
   root: string, declared: DeclaredPacks, scratch: string, storeOf: (home: string) => PackStore = npmPackStore,
 ): Promise<DeclaredScanPacks> {
   checkDeclaredFolders(root, declared);
   const directories = await declaredPackDirectories(root, declared, scratch, storeOf);
+  const conflicts = packConflicts(declared, directories, declared.fileOf.size === 0 ? new Map() : topLevelRuleIds(root, declared.at));
+  if (conflicts.length > 0) throw new PackConflictError(conflicts.map(conflict => conflict.problem));
   const catalog = declaredPackCatalog(directories, pack => labelOf(declared, pack), { coreVersion: activeCoreVersion(), compile: true });
   const loaded = loadedDeclaredPacks(catalog, directories, declared);
   // A pack two files list runs once, at each one's folders, with the one `config` they agree on (`treeConfiguration`).

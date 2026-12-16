@@ -11,6 +11,7 @@ import { loadNativeBinding, type NativeGitRevisionSource } from "../../native/na
 import { activeCoreVersion } from "../rule-catalog.js";
 import {
   checkPackFolders,
+  declaredPackIdentity,
   declaredPackLabel,
   MAX_PACKS_FILE_BYTES,
   PACKS_FILE,
@@ -19,9 +20,11 @@ import {
   readPacksFile,
   repositoryPackDirectory,
   type DeclaredPack,
+  type DeclaredPackDirectory,
 } from "../packs-file/packs-file.js";
-import { readRuleFileText } from "../rule-documents.js";
-import { stableJsonText } from "../../stable-json.js";
+import { entryBudget, listRulesFolder, readRuleFileText, TooManyRuleEntriesError } from "../rule-documents.js";
+import { compareDeterministicStrings, stableJsonText } from "../../stable-json.js";
+import { MAX_RULE_DOCUMENT_BYTES, ruleFilesIn, ruleIdOfText, WORKTREE_RULES_FOLDER, worktreeRulesDirectory } from "../worktree-pack.js";
 import {
   checkReferencedConfigurationText,
   checkRepositoryManifest,
@@ -164,6 +167,19 @@ type ReferencedRead =
   | { readonly status: "link" }
   | { readonly status: "refused"; readonly reason: string };
 
+/**
+ * How many configuration files one tree's configuration is read from, the top level's among them. At a ref, trees that
+ * reuse one subtree under many names would otherwise make the walk through `configs` grow exponentially from a few
+ * kilobytes of objects.
+ */
+export const MAX_CONFIGURATION_FILES = 256;
+
+/** Whether `name`, in a folder of rules, is a rule document: what a folder's own `.rerail/rules/` is read for. */
+const isRuleDocumentName = (name: string | null | undefined): boolean => typeof name === "string" && (name.endsWith(".json") || name.endsWith(".rerail"));
+
+/** The message of `error`, whatever was thrown. */
+const messageOf = (error: unknown): string => error instanceof Error ? error.message : String(error);
+
 /** `<folder>/.rerail/rerail.json` in the working tree at `root`, every part of its path reached through no symbolic link. */
 function referencedInWorkingTree(root: string, folder: string, label: string): ReferencedRead {
   let at = root;
@@ -177,16 +193,44 @@ function referencedInWorkingTree(root: string, folder: string, label: string): R
   const path = join(at, "rerail.json");
   const file = lstatSync(path, { throwIfNoEntry: false });
   if (file === undefined) return { status: "absent", packsFile: lstatSync(join(at, "packs.json"), { throwIfNoEntry: false }) !== undefined };
+  if (file.isSymbolicLink()) return { status: "link" };
   if (!file.isFile()) return { status: "refused", reason: `${label} is not a regular file` };
   if (file.size > MAX_REPOSITORY_MANIFEST_BYTES) return { status: "refused", reason: `${label} is larger than ${REPOSITORY_MANIFEST_SIZE_LABEL}` };
   return { status: "ok", text: readRuleFileText(path, MAX_REPOSITORY_MANIFEST_BYTES) };
 }
 
-/** `<folder>/.rerail/rerail.json` in the tree `at` names; a symbolic link on the way is no folder there. */
+/**
+ * Whether `<folder>/.rerail/rules` holds a rule document (`.json`, `.rerail`) in the working tree at `root`, or in the
+ * tree `at` names: only then does the folder have rules of its own to run. The folder and its `.rerail` were reached
+ * through no symbolic link; a link at `rules` is no folder either. A folder of more entries than a read lists counts as
+ * holding rules, so loading it says why it is refused.
+ */
+function holdsOwnRules(root: string, at: RulesRefTree | undefined, folder: string): boolean {
+  const rules = `${folder}/.rerail/rules`;
+  if (at !== undefined) return isFolderAt(at.source, rules) && (at.source.readDirectory(rules) ?? []).some(entry => isRuleDocumentName(entry.name));
+  const directory = join(root, ...rules.split("/"));
+  if (lstatSync(directory, { throwIfNoEntry: false })?.isDirectory() !== true) return false;
+  try {
+    return (listRulesFolder(directory, entryBudget()) ?? []).some(entry => isRuleDocumentName(entry.name));
+  } catch (error) {
+    if (error instanceof TooManyRuleEntriesError) return true;
+    throw error;
+  }
+}
+
+/** Git's mode of a symbolic link. */
+const SYMLINK_MODE = 0o120000;
+
+/**
+ * `<folder>/.rerail/rerail.json` in the tree `at` names; a symbolic link on the way, or at the file, is one, as in a
+ * working tree (`referencedInWorkingTree`).
+ */
 function referencedAtCommit(at: RulesRefTree, folder: string, label: string): ReferencedRead {
+  if (at.source.pathStatus(`${folder}/.rerail/`).status === "symlink") return { status: "link" };
   const file = `${folder}/${REPOSITORY_MANIFEST_FILE}`;
   const entry = entryAt(at, file);
   if (entry === undefined) return { status: "absent", packsFile: entryAt(at, `${folder}/${PACKS_FILE}`) !== undefined };
+  if (entry.mode === SYMLINK_MODE) return { status: "link" };
   if (!isRegularMode(entry.mode)) return { status: "refused", reason: `${label} is not a regular file` };
   const read = at.source.readSourceChecked(file, MAX_REPOSITORY_MANIFEST_BYTES);
   if (read.status === "too-large") return { status: "refused", reason: `${label} is larger than ${REPOSITORY_MANIFEST_SIZE_LABEL}` };
@@ -203,49 +247,112 @@ function underFolder(pack: DeclaredPack, folder: string): DeclaredPack {
 /** How messages tell a pack apart from the others: its package, or its folder. */
 const packKey = (pack: DeclaredPack): string => pack.kind === "published" ? pack.packageName : `path:${pack.path}`;
 
+/** What the folders a configuration references give, and the problem that stopped the read, naming its file. */
+interface ReferencedConfigurations {
+  readonly packs: DeclaredPack[];
+  readonly fileOf: Map<DeclaredPack, string>;
+  /** The packs that are a folder's own `.rerail/rules/`, which no entry lists. */
+  readonly own: Set<DeclaredPack>;
+  readonly files: string[];
+  readonly watched: string[];
+  readonly problem?: ConfigurationProblem;
+}
+
 /**
  * The folders `configs` names, each with its own `.rerail/rerail.json` (Decision 0800 §9), read under the file `from`
  * (relative to the top level), with the folders each of those references in turn: their packs as the top level sees
- * them (`underFolder`), each folder's own `.rerail/rules/` as a pack judging that folder, and the files read. Every
- * path a folder's file names stays inside its folder. Returns the problem that stops the read, naming its file.
+ * them (`underFolder`), each folder's own `.rerail/rules/`, when it holds a rule document, as a pack judging that
+ * folder, and the files read. Every path a folder's file names stays inside its folder. At most
+ * {@link MAX_CONFIGURATION_FILES} files are read, the top level's among them. Returns the problem that stops the read,
+ * naming its file; a file the system refuses to read is one too.
  */
-function referencedConfigurations(
-  root: string, at: RulesRefTree | undefined, configs: readonly string[], from: string,
-): { packs: DeclaredPack[]; fileOf: Map<DeclaredPack, string>; files: string[]; watched: string[]; problem?: ConfigurationProblem } {
+function referencedConfigurations(root: string, at: RulesRefTree | undefined, configs: readonly string[], from: string): ReferencedConfigurations {
   const named = (file: string): string => at === undefined ? file : `${at.ref}:${file}`;
-  const packs: DeclaredPack[] = [];
-  const fileOf = new Map<DeclaredPack, string>();
-  const files: string[] = [];
-  const watched: string[] = [];
+  const found: Omit<ReferencedConfigurations, "problem"> = { packs: [], fileOf: new Map(), own: new Set(), files: [], watched: [] };
+  const stop = (problem: ConfigurationProblem): ReferencedConfigurations => ({ ...found, problem });
   const queue = configs.map(folder => ({ folder, from }));
+  // The top level's file is one of the files read.
+  let reads = 1;
   for (let next = queue.shift(); next !== undefined; next = queue.shift()) {
     const { folder } = next;
     const file = `${folder}/${REPOSITORY_MANIFEST_FILE}`;
     const listing = `${named(next.from)} lists ${folder} in configs`;
-    watched.push(folder, `${folder}/.rerail`, file, `${folder}/.rerail/rules`);
-    const read = at === undefined ? referencedInWorkingTree(root, folder, named(file)) : referencedAtCommit(at, folder, named(file));
-    if (read.status === "link") return { packs, fileOf, files, watched, problem: { file: next.from, message: `${listing}, whose path goes through a symbolic link` } };
+    if (reads === MAX_CONFIGURATION_FILES) {
+      return stop({ file: next.from, message: `${listing}, past the ${MAX_CONFIGURATION_FILES} configuration files Rerail reads for one repository, the top level's among them` });
+    }
+    reads += 1;
+    found.watched.push(folder, `${folder}/.rerail`, file, `${folder}/.rerail/rules`);
+    let read: ReferencedRead;
+    try {
+      read = at === undefined ? referencedInWorkingTree(root, folder, named(file)) : referencedAtCommit(at, folder, named(file));
+    } catch (error) {
+      return stop({ file, message: `${named(file)} cannot be read: ${messageOf(error)}` });
+    }
+    if (read.status === "link") return stop({ file: next.from, message: `${listing}, whose path goes through a symbolic link` });
     if (read.status === "absent") {
       const instead = read.packsFile ? `, only a .rerail/packs.json, which is read at the top level alone: a folder's configuration is its ${REPOSITORY_MANIFEST_FILE}` : "";
-      return { packs, fileOf, files, watched, problem: { file: next.from, message: `${listing}, which holds no ${file}${instead}` } };
+      return stop({ file: next.from, message: `${listing}, which holds no ${file}${instead}` });
     }
-    if (read.status === "refused") return { packs, fileOf, files, watched, problem: { file, message: read.reason } };
+    if (read.status === "refused") return stop({ file, message: read.reason });
     const parsed = checkReferencedConfigurationText(read.text, named(file));
-    if (!parsed.ok) return { packs, fileOf, files, watched, problem: { file, message: parsed.reason } };
-    files.push(file);
-    const own = parsed.configuration.packs.map(pack => underFolder(pack, folder));
-    // The folder and its `.rerail` were reached through no symbolic link; a link at `rules` is no folder either.
-    const rules = `${folder}/.rerail/rules`;
-    const hasRules = at === undefined ? lstatSync(join(root, ...rules.split("/")), { throwIfNoEntry: false })?.isDirectory() === true : isFolderAt(at.source, rules);
+    if (!parsed.ok) return stop({ file, message: parsed.reason });
+    found.files.push(file);
+    const listed = parsed.configuration.packs.map(pack => underFolder(pack, folder));
+    let ownRules: boolean;
+    try {
+      ownRules = holdsOwnRules(root, at, folder);
+    } catch (error) {
+      return stop({ file, message: `${named(`${folder}/.rerail/rules`)} cannot be read: ${messageOf(error)}` });
+    }
+    for (const pack of listed) {
+      found.packs.push(pack);
+      found.fileOf.set(pack, file);
+    }
     // The folder's own rules, read as a folder of rules its file lists, judging that folder alone.
-    if (hasRules) own.push({ kind: "repository", path: `${folder}/.rerail`, folders: [folder] });
-    for (const pack of own) {
-      packs.push(pack);
-      fileOf.set(pack, file);
+    if (ownRules) {
+      const own: DeclaredPack = { kind: "repository", path: `${folder}/.rerail`, folders: [folder] };
+      found.packs.push(own);
+      found.fileOf.set(own, file);
+      found.own.add(own);
     }
     queue.push(...parsed.configuration.configs.map(inside => ({ folder: `${folder}/${inside}`, from: file })));
   }
-  return { packs, fileOf, files, watched };
+  return found;
+}
+
+/** The folders a pack is attached at, in one order, so two entries that judge the same folders compare equal. */
+const attachedFolders = (pack: DeclaredPack): string => [...pack.folders ?? [""]].sort(compareDeterministicStrings).join("\0");
+
+/**
+ * `packs` with each folder's own rules (`own`) that an entry also lists as a `path` pack left out, as that entry's: the
+ * documented `{ "path": "web/.rerail", "folders": ["web"] }` and `configs: ["web"]` are one pack. An entry that judges
+ * other folders than the folder's own rules do cannot be the same pack, and is refused naming both.
+ */
+function withOwnRulesListed(
+  packs: readonly DeclaredPack[], referenced: ReferencedConfigurations, rootFile: string, named: (file: string) => string,
+): { packs: DeclaredPack[]; problem?: ConfigurationProblem } {
+  const kept: DeclaredPack[] = [];
+  for (const pack of packs) {
+    const entry = referenced.own.has(pack) && pack.kind === "repository"
+      ? packs.find(other => other !== pack && other.kind === "repository" && other.path === pack.path)
+      : undefined;
+    if (entry === undefined) {
+      kept.push(pack);
+      continue;
+    }
+    if (attachedFolders(entry) === attachedFolders(pack)) continue;
+    const entryFile = referenced.fileOf.get(entry) ?? rootFile;
+    const folder = pack.folders![0]!;
+    const judging = entry.folders === undefined ? "the whole repository" : entry.folders.join(", ");
+    return {
+      packs: kept,
+      problem: {
+        file: entryFile,
+        message: `${named(entryFile)} lists ${declaredPackLabel(pack)} as a pack judging ${judging}, and it is ${folder}'s own rules, which ${named(referenced.fileOf.get(pack)!)} runs judging ${folder} alone: give the entry "folders": ["${folder}"], or remove it`,
+      },
+    };
+  }
+  return { packs: kept };
 }
 
 /**
@@ -304,7 +411,7 @@ export function treeConfiguration(root: string, at?: RulesRefTree, coreVersion?:
       packs = at === undefined ? readPacksFile(root) : packsFileAtCommit(at);
     } catch (error) {
       // Any failure to read the file, the file system's too, leaves its packs out, with why.
-      return { core, packs: undefined, problem: { kind: "packs", file: PACKS_FILE, message: error instanceof Error ? error.message : String(error) }, watched: [] };
+      return { core, packs: undefined, problem: { kind: "packs", file: PACKS_FILE, message: messageOf(error) }, watched: [] };
     }
     if (packs !== undefined) file = PACKS_FILE;
   }
@@ -313,10 +420,105 @@ export function treeConfiguration(root: string, at?: RulesRefTree, coreVersion?:
   const configs = manifest.manifest?.configs ?? [];
   if (configs.length === 0) return { core, packs: packs === undefined ? undefined : { packs, file, label, fileOf: new Map(), files: [file], ...ref }, watched: [] };
   const referenced = referencedConfigurations(root, at, configs, REPOSITORY_MANIFEST_FILE);
-  const problem = referenced.problem ?? listedTwice([...packs ?? [], ...referenced.packs], referenced.fileOf, file, name => at === undefined ? name : `${at.ref}:${name}`);
+  const named = (name: string): string => at === undefined ? name : `${at.ref}:${name}`;
+  const merged = referenced.problem === undefined ? withOwnRulesListed([...packs ?? [], ...referenced.packs], referenced, file, named) : undefined;
+  const problem = referenced.problem ?? merged!.problem ?? listedTwice(merged!.packs, referenced.fileOf, file, named);
   if (problem !== undefined) return { core, packs: undefined, problem: { kind: "packs", ...problem }, watched: referenced.watched };
   const files = [...new Set([file, REPOSITORY_MANIFEST_FILE, ...referenced.files])];
-  return { core, packs: { packs: [...packs ?? [], ...referenced.packs], file, label, fileOf: referenced.fileOf, files, ...ref }, watched: referenced.watched };
+  return { core, packs: { packs: merged!.packs, file, label, fileOf: referenced.fileOf, files, ...ref }, watched: referenced.watched };
+}
+
+/**
+ * The id each rule document directly in the top level's `.rerail/rules/` names (`ruleIdOfText`), with the file that
+ * names it first, relative to the top level: in the working tree at `root`, or in the tree `at` names. A file that
+ * cannot be read or parsed names none: loading it says why. A symbolic link is never followed.
+ */
+export function topLevelRuleIds(root: string, at?: RulesRefTree): ReadonlyMap<string, string> {
+  const ids = new Map<string, string>();
+  const add = (name: string, text: () => string | undefined): void => {
+    let id: string | null | undefined;
+    try {
+      const read = text();
+      id = read === undefined ? undefined : ruleIdOfText(name, read);
+    } catch {
+      return;
+    }
+    if (typeof id === "string" && !ids.has(id)) ids.set(id, `${WORKTREE_RULES_FOLDER}/${name}`);
+  };
+  if (at !== undefined) {
+    if (!isFolderAt(at.source, WORKTREE_RULES_FOLDER)) return ids;
+    const entries = (at.source.readDirectory(WORKTREE_RULES_FOLDER) ?? []).flatMap(entry => isRuleDocumentName(entry.name) && isRegularMode(entry.mode) ? [entry.name!] : []);
+    for (const name of entries.sort(compareDeterministicStrings)) {
+      add(name, () => {
+        const read = at.source.readSourceChecked(`${WORKTREE_RULES_FOLDER}/${name}`, MAX_RULE_DOCUMENT_BYTES);
+        return read.status === "ok" ? read.bytes.toString("utf8") : undefined;
+      });
+    }
+    return ids;
+  }
+  if (lstatSync(join(root, ".rerail"), { throwIfNoEntry: false })?.isDirectory() !== true) return ids;
+  for (const file of ruleFilesIn(worktreeRulesDirectory(root)) ?? []) {
+    if (file.regular) add(file.name, () => readRuleFileText(file.path));
+  }
+  return ids;
+}
+
+/** A declared pack that cannot run beside the others, and why, naming the file that lists it. */
+export interface PackConflict {
+  readonly pack: DeclaredPack;
+  readonly problem: ConfigurationProblem;
+}
+
+/** The packs a scan cannot run beside the top level's (`packConflicts`); its message is theirs, one after another. */
+export class PackConflictError extends PacksFileError {
+  constructor(readonly problems: readonly ConfigurationProblem[]) {
+    super(problems.map(problem => problem.message).join(". "));
+  }
+}
+
+/**
+ * The declared packs in `entries` that cannot run beside what the top level already holds (Decision 0800 §9), each
+ * with why, read from their files before any loads (`declaredPackIdentity`). The top level wins:
+ * - two packs of different entries with one id (`a/b/.rerail` and `a-b/.rerail` are both `a-b-rerail`) cannot both
+ *   run: the later is refused, naming both;
+ * - a pack a referenced folder's file brings in, with a rule whose id the top level's `.rerail/rules/` (`topRules`,
+ *   `topLevelRuleIds`), a pack the top level's file lists, or a pack an earlier-referenced file brings in already
+ *   holds, is refused naming its file, the rule and what holds it: one rule id is one rule across the top level and
+ *   every folder it references, so a folder cannot turn off a rule of the top level's by reusing its id.
+ * A pack two files list (one version, one `config`, `treeConfiguration`) is one pack, and is not refused against
+ * itself. Packs the top level alone lists keep their order of loading, as before.
+ */
+export function packConflicts(declared: DeclaredPacks, entries: readonly DeclaredPackDirectory[], topRules: ReadonlyMap<string, string>): PackConflict[] {
+  const named = (file: string): string => declared.at === undefined ? file : `${declared.at.ref}:${file}`;
+  const fileOf = (pack: DeclaredPack): string => declared.fileOf.get(pack) ?? declared.file;
+  const listing = (pack: DeclaredPack): string => `${declaredPackLabel(pack)} (listed in ${named(fileOf(pack))})`;
+  const references = declared.fileOf.size > 0;
+  const packHolder = new Map<string, DeclaredPack>();
+  const ruleHolder = new Map<string, { readonly key?: string; readonly holder: string }>(
+    [...topRules].map(([id, file]) => [id, { holder: `the top level's ${named(file)}` }] as const),
+  );
+  const conflicts: PackConflict[] = [];
+  for (const entry of entries) {
+    const { pack } = entry;
+    const file = fileOf(pack);
+    const identity = declaredPackIdentity(entry, references);
+    const holder = identity.id === undefined ? undefined : packHolder.get(identity.id);
+    if (holder !== undefined && packKey(holder) !== packKey(pack)) {
+      conflicts.push({ pack, problem: { file, message: `${named(file)} lists ${declaredPackLabel(pack)}, whose pack id ${identity.id} is also the id of ${listing(holder)}: two packs cannot have one id, so rename one of them` } });
+      continue;
+    }
+    if (identity.id !== undefined && holder === undefined) packHolder.set(identity.id, pack);
+    const taken = declared.fileOf.has(pack)
+      ? identity.ruleIds.find(id => ruleHolder.has(id) && ruleHolder.get(id)!.key !== packKey(pack))
+      : undefined;
+    if (taken !== undefined) {
+      const message = `${named(file)} brings in the rule ${taken} (in ${declaredPackLabel(pack)}), which ${ruleHolder.get(taken)!.holder} already holds: a rule id names one rule across the top level and every folder it references, so rename one of them`;
+      conflicts.push({ pack, problem: { file, message } });
+      continue;
+    }
+    for (const id of identity.ruleIds) if (!ruleHolder.has(id)) ruleHolder.set(id, { key: packKey(pack), holder: listing(pack) });
+  }
+  return conflicts;
 }
 
 /**

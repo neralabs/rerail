@@ -24,6 +24,7 @@ import {
 } from "../../engine/catalog/repository-rules/repository-manifest.js";
 import {
   declaredFolderProblems,
+  PackConflictError,
   resolveRulesRef,
   treeConfiguration,
   type ConfigurationProblem,
@@ -125,8 +126,9 @@ function leftOutSince(root: string, before: RuleCatalog, catalog: RuleCatalog): 
 
 /**
  * The rule files in the tree: the rules of the `path` packs `declared` lists, read and checked as a scan reads them
- * (`declaredScanPacks`, with no published pack, so nothing is installed: a pack that does not load, or a `config` its
- * rules refuse, is a problem), then `.rerail/rules/`, as a scan reads it from the working tree (`worktreeScanCatalog`)
+ * (`declaredScanPacks`, with no published pack, so nothing is installed: a pack that does not load, a `config` its
+ * rules refuse, or a pack that cannot run beside what the top level holds is a problem, each conflict one), then
+ * `.rerail/rules/`, as a scan reads it from the working tree (`worktreeScanCatalog`)
  * or from the ref (`rulesAtRef`). Each file that does not parse, compile or fit its `.engine` is a problem naming it.
  */
 async function checkRuleFiles(
@@ -144,8 +146,12 @@ async function checkRuleFiles(
       installed = read.catalog;
       files += read.packs.reduce((sum, pack) => sum + (read.catalog.packs.get(pack.id)?.rules.length ?? 0), 0);
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      problems.push({ file: fileNamedBy(message, declared), message });
+      if (error instanceof PackConflictError) {
+        problems.push(...error.problems);
+      } else {
+        const message = error instanceof Error ? error.message : String(error);
+        problems.push({ file: fileNamedBy(message, declared), message });
+      }
     } finally {
       rmSync(scratch, { recursive: true, force: true });
     }

@@ -314,9 +314,9 @@ A detached HEAD has a null ref and no `refHex`.
   "paths": null | ["src/a.ts"],          // the files scanned, when not the whole checkout
   "rulesSource": { "kind": "home" } | { "kind": "worktree" } | { "kind": "ref", "ref": "origin/main", "commit": "<sha>" } | { "kind": "rr" } | null,
   "packs": [                             // the rule packs it ran, besides the tree's own rules
-    { "id": "complexity", "packageName": "@neralabs/rerail-pack-complexity", "version": "0.1.9", "from": "npm", "config": { "ceiling": 10 } },
-    { "id": "typescript", "packageName": "@neralabs/rerail-pack-typescript", "version": "0.1.8", "from": "npm", "folders": ["web"] },
-    { "id": "acme", "packageName": "@acme/rerail-pack-acme", "version": "1.0.0", "from": "repository", "path": "packs/acme" }
+    { "id": "complexity", "packageName": "@neralabs/rerail-pack-complexity", "version": "0.1.9", "from": "npm", "file": ".rerail/rerail.json", "config": { "ceiling": 10 } },
+    { "id": "typescript", "packageName": "@neralabs/rerail-pack-typescript", "version": "0.1.8", "from": "npm", "file": "web/.rerail/rerail.json", "folders": ["web"] },
+    { "id": "acme", "packageName": "@acme/rerail-pack-acme", "version": "1.0.0", "from": "repository", "file": ".rerail/rerail.json", "path": "packs/acme" }
   ],
   "status": "completed" | "failed",
   "rules": [
@@ -341,8 +341,10 @@ A detached HEAD has a null ref and no `refHex`.
 - **`payloadHash`**: digest of the exact rule text that produced the finding.
 - **`fingerprint`**: stable across scans, so you can tell new findings from existing ones.
 - **`packs`**: `npm` and `repository` for packs the repository lists, `home` for the home's installed packs that
-  ran (its configuration, or `--pack`, which replaces the file's packs); `folders` when the file keeps a pack to some
-  folders, and `config` when it sets the pack's options. Each rule's `source.packId` names its pack.
+  ran (its configuration, or `--pack`, which replaces the file's packs); `file`, for `npm` and `repository`, the
+  configuration file that lists the pack, relative to the top level (a pack two files list is reported once for each);
+  `folders` when the file keeps a pack to some folders, and `config` when it sets the pack's options. Each rule's
+  `source.packId` names its pack.
 - **`failures`**: execution failures and coverage gaps, as an audit records them ([reference](reference.md#scan-and-settings-controls)).
   The scan adds its own: `rule-left-out` for a rule file at `--rules-ref` that does not load, and
   `checkout-not-audited` for each checkout it meant to audit, when it had files to scan and no audit ran.

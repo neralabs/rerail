@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -59,11 +59,15 @@ function write(root: string, files: Record<string, string>): void {
   }
 }
 
-/** A Git repository holding `files`, committed. */
-function repository(files: Record<string, string>): string {
+/** A Git repository holding `files` and the symbolic links `links` (path → target), committed. */
+function repository(files: Record<string, string>, links: Record<string, string> = {}): string {
   const root = folder("rerail-config-repo-");
   git(root, "init", "--quiet", "--initial-branch=main");
   write(root, { "a.py": "a = 1\n", ...files });
+  for (const [path, target] of Object.entries(links)) {
+    mkdirSync(join(root, path, ".."), { recursive: true });
+    symlinkSync(target, join(root, path));
+  }
   git(root, "add", "-A");
   git(root, "commit", "--quiet", "-m", "seed");
   return root;
@@ -310,6 +314,68 @@ describe("rerail config check", () => {
         },
         problem: { file: WEB, message: expect.stringContaining("set different config for @neralabs/rerail-pack-complexity") },
       },
+      {
+        // The top level wins: a folder cannot turn a rule of the top level's off by reusing its id.
+        name: "a folder's rule that reuses the id of a rule of the top level's",
+        files: monorepo({ packs: [] }, {
+          ".rerail/rules/no-secrets.json": needle("no-secrets", "SECRET"),
+          "web/.rerail/rules/x.json": needle("no-secrets", "MATCHESNOTHING"),
+        }),
+        problem: { file: WEB, message: expect.stringMatching(/^web\/\.rerail\/rerail\.json brings in the rule no-secrets \(in web\/\.rerail\), which the top level's \.rerail\/rules\/no-secrets\.json already holds: /u) },
+      },
+      {
+        name: "two referenced folders whose rules share an id",
+        files: {
+          ".rerail/rerail.json": manifest({ core: ">=0.3.1-0", configs: ["web", "api"] }),
+          [WEB]: manifest({ packs: [] }),
+          "web/.rerail/rules/shared.json": needle("shared", "WEB"),
+          "api/.rerail/rerail.json": manifest({ packs: [] }),
+          "api/.rerail/rules/shared.json": needle("shared", "API"),
+        },
+        problem: {
+          file: "api/.rerail/rerail.json",
+          message: expect.stringMatching(/^api\/\.rerail\/rerail\.json brings in the rule shared \(in api\/\.rerail\), which web\/\.rerail \(listed in web\/\.rerail\/rerail\.json\) already holds: /u),
+        },
+      },
+      {
+        name: "two folder packs whose paths give one pack id",
+        files: {
+          ".rerail/rerail.json": manifest({ core: ">=0.3.1-0", packs: [{ path: "a/b/.rerail" }, { path: "a-b/.rerail" }] }),
+          "a/b/.rerail/rules/one.json": needle("one", "ONE"),
+          "a-b/.rerail/rules/two.json": needle("two", "TWO"),
+        },
+        problem: {
+          file: ".rerail/rerail.json",
+          message: expect.stringMatching(/^\.rerail\/rerail\.json lists a-b\/\.rerail, whose pack id a-b-rerail is also the id of a\/b\/\.rerail \(listed in \.rerail\/rerail\.json\): /u),
+        },
+      },
+      {
+        name: "an entry for a folder's own rules that judges other folders than they do",
+        files: {
+          ".rerail/rerail.json": manifest({ core: ">=0.3.1-0", packs: [{ path: "web/.rerail" }], configs: ["web"] }),
+          [WEB]: manifest({ packs: [] }),
+          "web/.rerail/rules/web-rule.json": needle("web-rule", "WEB"),
+        },
+        problem: {
+          file: ".rerail/rerail.json",
+          message: expect.stringMatching(/^\.rerail\/rerail\.json lists web\/\.rerail as a pack judging the whole repository, and it is web's own rules, which web\/\.rerail\/rerail\.json runs judging web alone: /u),
+        },
+      },
+      {
+        name: "a reference with a control character",
+        files: { ".rerail/rerail.json": manifest({ core: ">=0.3.1-0", configs: ["a\u0000b"] }) },
+        problem: { file: ".rerail/rerail.json", message: '.rerail/rerail.json configs[0] "a\\u0000b" has a control character' },
+      },
+      {
+        name: "a referenced file's path with a control character",
+        files: monorepo({ packs: [{ path: "a\u0000b" }] }),
+        problem: { file: WEB, message: expect.stringContaining('web/.rerail/rerail.json packs[0].path "a\\u0000b" has a control character') },
+      },
+      {
+        name: "a referenced file over 16 KiB",
+        files: { ...monorepo({ packs: [] }), [WEB]: `${manifest({ packs: [] })}${" ".repeat(16 * 1024)}` },
+        problem: { file: WEB, message: "web/.rerail/rerail.json is larger than 16 KiB" },
+      },
     ])("is not valid for $name, naming the file, from the working tree and from --rules-ref", async ({ files, problem }) => {
       runningRerail();
       const root = repository(files);
@@ -318,6 +384,106 @@ describe("rerail config check", () => {
         // At a ref the same problem names its file after `HEAD:`.
         expect({ status, problems: document.problems }).toEqual({ status: 1, problems: [ref.length === 0 ? problem : { file: problem.file, message: expect.stringContaining(`HEAD:${problem.file}`) }] });
       }
+    });
+
+    it("names the folder's file when a folder's rule reuses a rule id of the top level's, in its words", async () => {
+      runningRerail();
+      const root = repository(monorepo({ packs: [] }, {
+        ".rerail/rules/no-secrets.json": needle("no-secrets", "SECRET"),
+        "web/.rerail/rules/x.json": needle("no-secrets", "MATCHESNOTHING"),
+      }));
+      expect(await config(root, "check")).toEqual({
+        status: 1,
+        out: "web/.rerail/rerail.json brings in the rule no-secrets (in web/.rerail), which the top level's .rerail/rules/no-secrets.json already holds: a rule id names one rule across the top level and every folder it references, so rename one of them\n",
+      });
+    });
+
+    it.skipIf(process.platform === "win32").each([
+      { name: "the folder's .rerail", links: { "web/.rerail": "shared" }, files: { "web/shared/rerail.json": manifest({ packs: [] }) } },
+      { name: "the folder's file", links: { [WEB]: "../shared.json" }, files: { "web/shared.json": manifest({ packs: [] }) } },
+    ])("is not valid for a symbolic link at $name, from the working tree and from --rules-ref", async ({ links, files }) => {
+      runningRerail();
+      const root = repository({ ".rerail/rerail.json": manifest({ core: ">=0.3.1-0", configs: ["web"] }), ...files }, links);
+      for (const ref of ["", "HEAD"]) {
+        const { status, document } = await checkJson(root, ...ref === "" ? [] : ["--rules-ref", ref]);
+        const named = ref === "" ? "" : `${ref}:`;
+        expect({ status, problems: document.problems }).toEqual({
+          status: 1,
+          problems: [{ file: ".rerail/rerail.json", message: `${named}.rerail/rerail.json lists web in configs, whose path goes through a symbolic link` }],
+        });
+      }
+    });
+
+    it.skipIf(process.platform === "win32" || process.getuid?.() === 0)("is not valid for a referenced file it may not read, and says why instead of failing", async () => {
+      runningRerail();
+      const root = repository(monorepo({ packs: [] }));
+      chmodSync(join(root, WEB), 0o000);
+      try {
+        const { status, document } = await checkJson(root);
+        expect({ status, problems: document.problems }).toEqual({
+          status: 1,
+          problems: [{ file: WEB, message: expect.stringMatching(/^web\/\.rerail\/rerail\.json cannot be read: .*EACCES/u) }],
+        });
+      } finally {
+        chmodSync(join(root, WEB), 0o644);
+      }
+    });
+
+    it.each([
+      {
+        name: "a folder whose .rerail/rules holds no rule document",
+        files: monorepo({ packs: [] }, { "web/.rerail/rules/.gitkeep": "" }),
+        list: [],
+      },
+      {
+        name: "the entry for a folder's own rules that judges that folder, as configs runs them",
+        files: {
+          ".rerail/rerail.json": manifest({ core: ">=0.3.1-0", packs: [{ path: "web/.rerail", folders: ["web"] }], configs: ["web"] }),
+          [WEB]: manifest({ packs: [] }),
+          "web/.rerail/rules/web-rule.json": needle("web-rule", "WEB"),
+        },
+        list: [{ from: "repository", path: "web/.rerail", folders: ["web"], file: ".rerail/rerail.json" }],
+      },
+      {
+        name: "packs in .rerail/packs.json and configs in .rerail/rerail.json",
+        files: {
+          ".rerail/rerail.json": manifest({ core: ">=0.3.1-0", configs: ["web"] }),
+          ".rerail/packs.json": packsFile([{ id: "complexity", version: "0.1.9" }]),
+          [WEB]: manifest({ packs: [] }),
+          "web/.rerail/rules/web-rule.json": needle("web-rule", "WEB"),
+        },
+        list: [
+          { from: "npm", id: "complexity", packageName: "@neralabs/rerail-pack-complexity", version: "0.1.9", file: ".rerail/packs.json" },
+          { from: "repository", path: "web/.rerail", folders: ["web"], file: WEB },
+        ],
+      },
+    ])("is valid for $name, from the working tree and from --rules-ref", async ({ files, list }) => {
+      runningRerail();
+      const root = repository(files);
+      for (const ref of [[], ["--rules-ref", "HEAD"]]) {
+        const { status, document } = await checkJson(root, ...ref);
+        expect({ status, list: document.packs?.list, problems: document.problems }).toEqual({ status: 0, list, problems: [] });
+      }
+    });
+
+    it("stops reading past 256 configuration files at a ref whose trees reuse one subtree under many names", async () => {
+      runningRerail();
+      const root = repository({});
+      const run = (args: string[], input: string): string => execFileSync("git", args, { cwd: root, input, encoding: "utf8" }).trim();
+      const rerailFolder = (value: unknown): string => run(["mktree"], `100644 blob ${run(["hash-object", "-w", "--stdin"], manifest(value))}\trerail.json\n`);
+      // Each level's folder references `a` and `b`, which are both the level below: nine levels are 1,023 files to read
+      // from a few dozen objects.
+      let level = run(["mktree"], `040000 tree ${rerailFolder({ packs: [] })}\t.rerail\n`);
+      for (let depth = 0; depth < 8; depth += 1) {
+        level = run(["mktree"], [`040000 tree ${rerailFolder({ packs: [], configs: ["a", "b"] })}\t.rerail`, `040000 tree ${level}\ta`, `040000 tree ${level}\tb`, ""].join("\n"));
+      }
+      const top = run(["mktree"], [`040000 tree ${rerailFolder({ core: ">=0.3.1-0", configs: ["a", "b"] })}\t.rerail`, `040000 tree ${level}\ta`, `040000 tree ${level}\tb`, ""].join("\n"));
+      const commit = run(["-c", "user.email=test@example.com", "-c", "user.name=Test", "commit-tree", top, "-m", "doubling"], "");
+      const { status, document } = await checkJson(root, "--rules-ref", commit);
+      expect({ status, problems: document.problems }).toEqual({
+        status: 1,
+        problems: [{ file: expect.stringMatching(/\.rerail\/rerail\.json$/u), message: expect.stringContaining("past the 256 configuration files Rerail reads for one repository, the top level's among them") }],
+      });
     });
   });
 

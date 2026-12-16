@@ -140,12 +140,25 @@ In a monorepo whose folders have their own owners, each folder's owners can choo
 - **A folder's file** has `packs` and may have `configs` of its own, each inside its own folder. It has no `core`: one
   Rerail runs the whole tree, at the top level's range, and a `core` there is refused. Every path in it is relative to
   its folder and stays inside it. Its packs judge its folder (at their `folders` inside it, or the whole folder), and
-  its own `.rerail/rules/` run as that folder's rules, judging only that folder.
+  its own `.rerail/rules/` run as that folder's rules, judging only that folder, when it holds a rule document
+  (`.json` or `.rerail`). The top level's file may also list them, as `{ "path": "web/.rerail", "folders": ["web"] }`:
+  that is the same pack, run once; an entry for them that judges other folders is refused, naming both files.
 - **One version of a pack, and one set of options.** A pack listed by more than one file must be at the same version,
   with the same `config`, in each; otherwise the configuration is refused, naming both files. Each listing attaches the
   pack at its own folders.
+- **The top level wins.** A rule id names one rule across the top level and every folder it references. A pack a
+  folder's file brings in, its own rules among them, with a rule whose id the top level's `.rerail/rules/`, a pack the
+  top level's file lists, or an earlier-referenced folder already has, is refused, naming the folder's file and the
+  rule: a scan fails, `rerail config check` reports it, and a session leaves that folder's pack out, says why, and runs
+  the top level's rule. Two packs with one id (`a/b/.rerail` and `a-b/.rerail` are both `a-b-rerail`) are refused too.
+- **At most 256 configuration files**, the top level's among them, are read for one tree; a reference past them is a
+  problem. A reference, `path` or `folders` entry with a control character is refused, and a file Rerail may not read
+  is a problem naming it.
+- `.rerail/packs.json` at the top level works with `configs`: while the manifest has no `packs` key, the top level's
+  packs come from `.rerail/packs.json`, and the folders the manifest references are read as well.
 - Every message names the file it is about, so a problem in `web/.rerail/rerail.json` is reported against that file.
-  `rerail config check --json` names each pack's file and lists every configuration file it read.
+  `rerail config check --json` names each pack's file and lists every configuration file it read, and a scan's report
+  names the file that lists each pack.
 
 ## `rerail scan` reads it
 
@@ -272,11 +285,12 @@ database nor the daemon, so it runs on a fresh checkout before Rerail is set up.
 scan or a session, since only npm can give them.
 
 `--json` prints one `rerail.config/1` document: `valid`, `ref`, `core` (`range`, `running`, `satisfied`; `null`
-without a manifest), `packs` (`file` and `list`, each entry with the fields a scan report's `packs` has; `null` when
-the tree lists none), `rules` (`{ "checked": true, "files": <count> }`, or `{ "checked": false }` under `--no-rules`
-or when the two files are not valid) and `problems` (each `{ "file", "message" }`). A `core` the running Rerail is
-outside is reported with `satisfied: false`, so a tool that installs Rerail can read the range it needs. A tool
-outside Rerail calls this command rather than parsing either file.
+without a manifest), `packs` (`file`, the top level's file that lists packs; `files`, every configuration file read,
+the top level's first and each referenced folder's after it; and `list`, each entry with the fields a scan report's
+`packs` has and the `file` that lists it; `null` when the tree lists none), `rules` (`{ "checked": true, "files":
+<count> }`, or `{ "checked": false }` under `--no-rules` or when the two files are not valid) and `problems` (each
+`{ "file", "message" }`). A `core` the running Rerail is outside is reported with `satisfied: false`, so a tool that
+installs Rerail can read the range it needs. A tool outside Rerail calls this command rather than parsing either file.
 
 `rerail config migrate` moves the entries of `.rerail/packs.json`, as written and in order, into `packs` of
 `.rerail/rerail.json`, and removes `.rerail/packs.json`. Without a manifest it writes one with `"core": ">=0.3.1-0"`;

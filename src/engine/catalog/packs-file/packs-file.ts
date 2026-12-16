@@ -14,7 +14,7 @@ import { z } from "zod";
 import { parseJsonWithoutDuplicateKeys } from "../../json-duplicate-keys.js";
 import type { RuleCatalog, RuleConfig } from "../repository-model.js";
 import { readRuleCatalog } from "../rule-catalog.js";
-import { folderPackCatalog, WORKTREE_PACK_ID, type FolderPackIdentity } from "../worktree-pack.js";
+import { folderPackCatalog, ruleFilesIn, ruleIdOfText, WORKTREE_PACK_ID, type FolderPackIdentity } from "../worktree-pack.js";
 import { packIdOfPackage, rulePackPackageOf, unreadablePackEntry, type RulePackLocalSource } from "../rule-packs.js";
 import { entryBudget, listRulesFolder, readRuleFileText, TooManyRuleEntriesError, unreadableEntryAt, type UnreadableEntry } from "../rule-documents.js";
 
@@ -99,6 +99,8 @@ const packsFileSchema = z.object({
 /** Why `path` is not a repository-relative folder inside the repository, or undefined when it is one. */
 export function pathProblem(path: string): string | undefined {
   if (path === "") return "is empty";
+  // A control character (NUL among them) names no folder a person writes, and NUL is no file name the system takes.
+  if (/\p{Cc}/u.test(path)) return "has a control character";
   if (path.includes("\\")) return "uses \\; separate folders with /";
   if (path.startsWith("/") || /^[A-Za-z]:/u.test(path)) return "is absolute; give it relative to the repository's root";
   if (path.split("/").some(segment => segment === "" || segment === "." || segment === "..")) return "must name a folder inside the repository, without empty, . or .. parts";
@@ -330,6 +332,57 @@ export interface DeclaredPackDirectory {
 
 /** The publisher of a folder of rules a repository lists as a pack: no npm package can have it (`rulePackPublisher`). */
 export const FOLDER_PACK_PUBLISHER = "folder";
+
+/** The fields of a `pack.json` that say what it brings in; the rest is the loader's to check. */
+const packJsonIdentitySchema = z.object({
+  id: z.string().optional(),
+  rules: z.array(z.object({ id: z.string() }).loose()).optional(),
+}).loose();
+
+/** The id a declared pack will load as, and the ids of the rules it brings in, as its files say before it loads. */
+export interface DeclaredPackIdentity {
+  /** Undefined when its `pack.json` does not name one; loading the pack then says why. */
+  readonly id: string | undefined;
+  readonly ruleIds: readonly string[];
+}
+
+/**
+ * What the declared pack in `entry` brings in, read from its files without loading it: a published pack's id and its
+ * `pack.json`'s rules; a repository pack's `pack.json`, or, for a folder of rules, `folderPackId(path)` and the id each
+ * rule document names (`ruleIdOfText`). A file that cannot be read or parsed gives nothing: loading the pack says why.
+ * Without `readRules`, a folder of rules' documents are not read, and its `ruleIds` are empty.
+ */
+export function declaredPackIdentity(entry: DeclaredPackDirectory, readRules = true): DeclaredPackIdentity {
+  const { pack, directory } = entry;
+  const layout = pack.kind === "repository" ? repositoryPackLayout(directory) : { kind: "pack" as const };
+  if (pack.kind === "repository" && layout.kind === "rules") {
+    const id = folderPackId(pack.path);
+    if (!readRules) return { id, ruleIds: [] };
+    const files = (ruleFilesIn(layout.rules) ?? []).filter(file => file.regular && (layout.rules !== directory || !FOLDER_FILES_NOT_RULES.includes(file.name)));
+    const ruleIds = files.flatMap(file => {
+      try {
+        const id = ruleIdOfText(file.name, readRuleFileText(file.path));
+        return typeof id === "string" ? [id] : [];
+      } catch {
+        return [];
+      }
+    });
+    return { id, ruleIds };
+  }
+  let text: string;
+  try {
+    text = readRuleFileText(join(directory, "pack.json"));
+  } catch {
+    return { id: pack.kind === "published" ? pack.id : undefined, ruleIds: [] };
+  }
+  let parsed: z.infer<typeof packJsonIdentitySchema> = {};
+  try {
+    parsed = packJsonIdentitySchema.safeParse(JSON.parse(text)).data ?? {};
+  } catch {
+    // Not JSON: loading the pack says so.
+  }
+  return { id: pack.kind === "published" ? pack.id : parsed.id, ruleIds: (parsed.rules ?? []).map(rule => rule.id) };
+}
 
 /**
  * What a listed folder of rules can hold beside its rule documents, never read as rules: Rerail's and npm's files, and

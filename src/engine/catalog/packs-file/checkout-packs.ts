@@ -15,11 +15,11 @@ import { join } from "node:path";
 import type { RuleCatalog, SkippedRulePack } from "../repository-model.js";
 import { activeCoreVersion } from "../rule-catalog.js";
 import { REPOSITORY_MANIFEST_FILE, repositoryManifestStamp } from "../repository-rules/repository-manifest.js";
-import { labelOf, treeConfiguration, type TreeConfiguration } from "../repository-rules/tree-configuration.js";
+import { labelOf, packConflicts, topLevelRuleIds, treeConfiguration, type TreeConfiguration } from "../repository-rules/tree-configuration.js";
 import { entryBudget, listRulesFolder, TooManyRuleEntriesError } from "../rule-documents.js";
 import { compareRulePacks, type RulePack } from "../rule-packs.js";
 import { describeKept } from "../rerail-rules/created-rerail-rule.js";
-import { fileStamp, folderStamps, MAX_CACHED_CATALOGS, worktreeRuleCatalog, type RuleFile } from "../worktree-pack.js";
+import { fileStamp, folderStamps, MAX_CACHED_CATALOGS, worktreeRuleCatalog, worktreeRulesDirectory, type RuleFile } from "../worktree-pack.js";
 import {
   declaredPackCatalog,
   packAttachmentFolders,
@@ -71,6 +71,19 @@ function packFolderStamp(directory: string): string {
   return names.flatMap(name => name === "rules" || name === "lib"
     ? [`${name}\0${pathStamp(join(directory, name))}`, ...folderStamps(join(directory, name), "", budget).map(entry => `${name}/${entry}`)]
     : [`${name}\0${pathStamp(join(directory, name))}`]).join("\n");
+}
+
+/**
+ * The stamp of the checkout's own `.rerail/rules/`, which a referenced folder's packs are checked against
+ * (`packConflicts`); one stamp, whatever is in it, for a folder past the entries a read lists.
+ */
+function ownRulesStamp(checkoutRoot: string): string {
+  try {
+    return folderStamps(worktreeRulesDirectory(checkoutRoot)).join("\n");
+  } catch (error) {
+    if (error instanceof TooManyRuleEntriesError) return "\0too many entries";
+    throw error;
+  }
 }
 
 /**
@@ -175,8 +188,10 @@ function remember(checkoutRoot: string, entry: CachedCheckoutCatalog): RuleCatal
  * `installed` plus the packs the checkout at `checkoutRoot` keeps in the repository and lists in its configuration
  * (`treeConfiguration`): what its sessions run, beside its own rules (`worktreeRuleCatalog`). A manifest that is
  * refused leaves every listed pack out, with why (0797 §2's gate). A pack list that cannot be read, a listed folder
- * that is not one, or a pack that fails a check is in `skipped`, with why, and the others load. The same object is
- * returned until `installed`, either file or a listed pack's files change.
+ * that is not one, a pack that fails a check, or one that cannot run beside what the top level holds (`packConflicts`:
+ * the checkout's own rules keep a rule id a referenced folder's pack also has) is in `skipped`, with why, and the
+ * others load. The same object is returned until `installed`, either file, a listed pack's files or, with referenced
+ * folders, the checkout's own rules change.
  */
 export function listedPackCatalog(installed: RuleCatalog, checkoutRoot: string, coreVersion?: string): RuleCatalog {
   const fileStampNow = pathStamp(join(checkoutRoot, PACKS_FILE));
@@ -208,9 +223,18 @@ export function listedPackCatalog(installed: RuleCatalog, checkoutRoot: string, 
   const declaredPacks = configuration.packs;
   const label = (pack: DeclaredPack): string => declaredPacks === undefined ? PACKS_FILE : labelOf(declaredPacks, pack);
   const stamped = stampedFolders(listed, skipped, label);
-  const stamp = [fileStampNow, cacheCore, manifestStamp, watchedStamp, ...stamped.map(({ directory, stamp: folder }) => `${directory}\0${folder}`)].join("\n");
+  const references = declaredPacks !== undefined && declaredPacks.fileOf.size > 0;
+  const ownStamp = references ? ownRulesStamp(checkoutRoot) : "";
+  const stamp = [fileStampNow, cacheCore, manifestStamp, watchedStamp, ownStamp, ...stamped.map(({ directory, stamp: folder }) => `${directory}\0${folder}`)].join("\n");
   if (cached !== undefined && cached.installed === installed && cached.stamp === stamp) return remember(checkoutRoot, cached);
-  const directories: DeclaredPackDirectory[] = stamped.map(({ pack, directory }) => ({ pack, directory, checkoutPath: directory }));
+  const candidates: DeclaredPackDirectory[] = stamped.map(({ pack, directory }) => ({ pack, directory, checkoutPath: directory }));
+  // The top level wins: a pack that cannot run beside its rules or its packs is left out, and they run.
+  const conflicts = declaredPacks === undefined ? [] : packConflicts(declaredPacks, candidates, references ? topLevelRuleIds(checkoutRoot) : new Map());
+  const directories = candidates.filter(entry => {
+    const conflict = conflicts.find(found => found.pack === entry.pack);
+    if (conflict !== undefined) skipped.push({ path: entry.directory, packageName: null, version: null, reason: conflict.problem.message });
+    return conflict === undefined;
+  });
   const declared = directories.length === 0
     ? undefined
     : declaredPackCatalog(directories, label, { coreVersion: coreVersion ?? (cacheCore !== "" ? cacheCore : activeCoreVersion()), compile: true });

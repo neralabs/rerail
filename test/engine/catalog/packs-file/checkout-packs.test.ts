@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -182,6 +182,79 @@ describe("the packs a checkout's .rerail/packs.json keeps in the repository, in 
     writeFileSync(join(root, "design", ".rerail", "rerail.json"), JSON.stringify({ packs: [{ path: "lib", folders: ["lib"] }] }));
     const edited = listedPackCatalog(installed, root, READS_MANIFEST_PACKS);
     expect(edited.packs.get("design-lib")).toMatchObject({ checkoutFolders: ["design/lib"], reason: "listed in design/.rerail/rerail.json", listedPath: "design/lib" });
+  });
+
+  /** A checkout whose top level references `web`, whose own file lists no pack; `web/.rerail/rules` holds `rules`. */
+  function referencing(rules: Record<string, string>): string {
+    const root = folder();
+    execFileSync("git", ["init", "--quiet"], { cwd: root });
+    mkdirSync(join(root, ".rerail"));
+    writeFileSync(join(root, ".rerail", "rerail.json"), JSON.stringify({ core: ">=0.3.1-0", configs: ["web"] }));
+    mkdirSync(join(root, "web", ".rerail", "rules"), { recursive: true });
+    writeFileSync(join(root, "web", ".rerail", "rerail.json"), JSON.stringify({ packs: [] }));
+    writeRules(join(root, "web", ".rerail", "rules"), rules);
+    return root;
+  }
+
+  it("keeps the top level's rule and leaves out a folder's rules that reuse its id, naming the folder's file, until the top level's is gone", () => {
+    const root = referencing({ "no-secrets": "MATCHESNOTHING", "web-rule": "WEB" });
+    writeRules(join(root, ".rerail", "rules"), { "no-secrets": "SECRET" });
+    const installed = loadRuleCatalog();
+    const catalog = sessionRuleCatalog(installed, root, [], READS_MANIFEST_PACKS);
+    expect(catalog.packOf.get("no-secrets")).toBe("worktree");
+    expect(catalog.packs.has("web-rerail")).toBe(false);
+    expect(catalog.skipped).toContainEqual({
+      path: join(root, "web", ".rerail"), packageName: null, version: null,
+      reason: expect.stringMatching(/^web\/\.rerail\/rerail\.json brings in the rule no-secrets \(in web\/\.rerail\), which the top level's \.rerail\/rules\/no-secrets\.json already holds: /u),
+    });
+    rmSync(join(root, ".rerail", "rules", "no-secrets.json"));
+    expect(listedPackCatalog(installed, root, READS_MANIFEST_PACKS).packOf.get("no-secrets")).toBe("web-rerail");
+  });
+
+  it("sees a referenced file added and one removed at the next read", () => {
+    const root = referencing({ "web-rule": "WEB" });
+    rmSync(join(root, "web", ".rerail", "rerail.json"));
+    const installed = loadRuleCatalog();
+    const missing = ".rerail/rerail.json lists web in configs, which holds no web/.rerail/rerail.json";
+    expect(listedPackCatalog(installed, root, READS_MANIFEST_PACKS).skipped.map(entry => entry.reason)).toContain(missing);
+    writeFileSync(join(root, "web", ".rerail", "rerail.json"), JSON.stringify({ packs: [] }));
+    expect(listedPackCatalog(installed, root, READS_MANIFEST_PACKS).packs.has("web-rerail")).toBe(true);
+    rmSync(join(root, "web", ".rerail", "rerail.json"));
+    const removed = listedPackCatalog(installed, root, READS_MANIFEST_PACKS);
+    expect(removed.packs.has("web-rerail")).toBe(false);
+    expect(removed.skipped.map(entry => entry.reason)).toContain(missing);
+  });
+
+  it("runs no own rules for a referenced folder whose .rerail/rules holds no rule document, and leaves nothing out", () => {
+    const root = referencing({});
+    writeFileSync(join(root, "web", ".rerail", "rules", "README.md"), "");
+    const installed = loadRuleCatalog();
+    const catalog = listedPackCatalog(installed, root, READS_MANIFEST_PACKS);
+    expect(catalog.packs.has("web-rerail")).toBe(false);
+    expect(catalog.skipped.slice(installed.skipped.length)).toEqual([]);
+  });
+
+  it.each([
+    {
+      name: "a reference with a NUL in it",
+      edit: (root: string) => writeFileSync(join(root, ".rerail", "rerail.json"), JSON.stringify({ core: ">=0.3.1-0", configs: ["a\u0000b"] })),
+      reason: '.rerail/rerail.json configs[0] "a\\u0000b" has a control character',
+    },
+    ...process.platform === "win32" || process.getuid?.() === 0 ? [] : [{
+      name: "a referenced file it may not read",
+      edit: (root: string) => chmodSync(join(root, "web", ".rerail", "rerail.json"), 0o000),
+      reason: expect.stringMatching(/^web\/\.rerail\/rerail\.json cannot be read: .*EACCES/u),
+    }],
+  ])("leaves the packs out with why, and does not throw, for $name", ({ edit, reason }) => {
+    const root = referencing({ "web-rule": "WEB" });
+    edit(root);
+    try {
+      const catalog = listedPackCatalog(loadRuleCatalog(), root, READS_MANIFEST_PACKS);
+      expect(catalog.packs.has("web-rerail")).toBe(false);
+      expect(catalog.skipped.map(entry => entry.reason)).toContainEqual(reason);
+    } finally {
+      chmodSync(join(root, "web", ".rerail", "rerail.json"), 0o644);
+    }
   });
 
   it("leaves every pack out of a checkout whose manifest and .rerail/packs.json both list packs, naming both files", () => {
