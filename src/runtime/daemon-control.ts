@@ -341,19 +341,18 @@ function notSentReason({ socketPath, home, machine }: NamedPipe, unnamed: Exclud
   return `the engine pipe ${socketPath} could not be shown to be this Rerail home's daemon: ${UNNAMED_HOLDER[unnamed]}, and ${unproved}, ${NOTHING_SENT}`;
 }
 
-/** How a Rerail process sends one request to the daemon: `fetch`'s shape, over the transport the daemon serves. */
+/** Send one request over the daemon's transport and return only the response fields its clients use. */
 export type DaemonFetch = (endpoint: URL, init: RequestInit) => Promise<DaemonResponse>;
 
 /** Where a Rerail process sends requests to a daemon, the headers that admit them, and the transport that reaches it. */
 export interface DaemonEndpoint {
   url: URL;
   headers: Record<string, string>;
-  fetch: (endpoint: URL, init: RequestInit) => Promise<Response>;
+  fetch: DaemonFetch;
 }
 
 export function daemonEndpoint(state: Pick<DaemonState, "url" | "accessToken" | "tlsFingerprint256">, path = "/"): DaemonEndpoint {
-  // The MCP bridge types its transport as fetch, but reads only DaemonResponse fields.
-  return { url: new URL(path, state.url), headers: daemonAccessHeaders(state), fetch: daemonFetch(state) as DaemonEndpoint["fetch"] };
+  return { url: new URL(path, state.url), headers: daemonAccessHeaders(state), fetch: daemonFetch(state) };
 }
 
 const nodeHttps = lazyBuiltin(() => process.getBuiltinModule("node:https"));
