@@ -871,6 +871,9 @@ export const mergeAssistState = sqliteTable("merge_assist_state", {
 export const upgradeNotices = sqliteTable("upgrade_notices", {
   id: integer("id").primaryKey(),
   message: text("message").notNull(),
+  // A reset removes only the notices for rows it deletes, even for audits a later step moved to another owner.
+  requestId: text("request_id").references(() => auditRequests.id, { onDelete: "cascade" }),
+  auditId: text("audit_id").references(() => audits.auditId, { onDelete: "cascade" }),
 });
 
 /** The `migrations.ts` steps a file has run, by id. */

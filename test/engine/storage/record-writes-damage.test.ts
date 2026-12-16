@@ -1,6 +1,5 @@
-import Database from "better-sqlite3";
 import { afterEach, expect, it, vi } from "vitest";
-import { defaultRerailDatabasePath } from "../../../src/engine/index.js";
+import { defaultRerailDatabasePath, openRerailDatabase } from "../../../src/engine/index.js";
 import { flushRecordWrites, openRecordWriter } from "../../../src/engine/storage/record-writes.js";
 import { putBackDamagedTable } from "../../support/engine/damaged-page.js";
 import { temporaryDirectories } from "../../support/hook-events.js";
@@ -13,7 +12,7 @@ it("reports damage from a record write after its caller returned", async () => {
   const root = await directory({ started: false });
   const daemon = await startNativeTestDaemon(root);
   const databasePath = defaultRerailDatabasePath();
-  const holder = new Database(databasePath);
+  const holder = openRerailDatabase(databasePath).$client;
   const writer = openRecordWriter(databasePath);
   const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
   try {

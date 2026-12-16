@@ -1050,13 +1050,16 @@ another program, such as `rerail scrub`, held the file.
 
 ### `SQLite reported damage in …`
 
-When SQLite reports damage during a hook event, a delayed write or a check for new scan settings, `rerail status`
-names the daemon's database and exits 5 even if the latest hook recorded in another checkout. A session that could
-not start because of the damage gives recovery steps. Sessions that cannot read new settings keep their last settings
-and retry on the next check. The daemon logs the damage once per file in `daemon.log` and keeps taking events whose
-reads still work. It does not repair the file or recover lost events. When
-`rerail status` cannot read this checkout's state for the same reason, it says `Rerail in <checkout>: unknown`, names
-the file and goes on to the daemon's lines.
+When SQLite reports a damaged page, `rerail status` names the file. It exits 5 even if another checkout still records
+events, or 3 or 4 if the daemon is absent or not answering. If the checkout's state cannot be read, it says
+`Rerail in <checkout>: unknown`. A Claude Code, Codex or Cursor hook that cannot start a session because of the
+damage gives recovery steps. When `rerail session` cannot get its summary, it reports the damage rather than
+saying the daemon is stopped. OMP and Pi can also encounter the damage when starting or recording a session.
+
+The daemon logs the damage once per file and keeps taking events whose reads work. Sessions that cannot read new
+settings keep their last settings and retry on the next check. Rerail does not repair the file or recover lost events.
+It saves the file's identity beside it in `rerail.sqlite.damage-reported` when the directory allows it, so a daemon restart
+does not clear the warning. Replacing the file clears it. Restoring over the same file can leave the warning in place.
 
 Pause coding agents so their hooks do not restart the daemon, then run `rerail daemon stop`. Keep the named database and
 any accompanying `-wal` and `-shm` files together. Work on a copy if you try to recover history, or restore a known-good

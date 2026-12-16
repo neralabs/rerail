@@ -489,11 +489,11 @@ export function upgradeNoticeLines(database: RerailDatabase): string[] {
 function runSteps(database: RerailDatabase, path: string, migrations: readonly Migration[], version: number): string[] {
   const upgrading = version === 0 ? undefined : shapeChange(database, version, migrations);
   const ended = upgrading === undefined ? () => undefined : announceUpgrade(path, upgrading);
-  const said: string[] = [];
+  const said: (typeof schema.upgradeNotices.$inferInsert)[] = [];
   try {
-    const floor = migrate(database, { fresh: version === 0, floor: version, say: line => said.push(line) }, RERAIL_SCHEMA_STATEMENTS, migrations);
+    const floor = migrate(database, { fresh: version === 0, floor: version, say: (message, source) => said.push({ message, ...source }) }, RERAIL_SCHEMA_STATEMENTS, migrations);
     // The DDL has created the table. Keep each omission in the same commit as the step that will not run again.
-    for (const message of said) database.insert(schema.upgradeNotices).values({ message }).run();
+    for (const notice of said) database.insert(schema.upgradeNotices).values(notice).run();
     if (floor !== version) database.run(sql.raw(`PRAGMA user_version = ${floor}`));
     database.run(sql.raw("COMMIT"));
   } catch (error) {
@@ -503,7 +503,7 @@ function runSteps(database: RerailDatabase, path: string, migrations: readonly M
   } finally {
     ended();
   }
-  return said;
+  return said.map(notice => notice.message);
 }
 
 /**

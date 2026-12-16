@@ -845,7 +845,8 @@ leaves the row out of what it derives. The process that ran the step names the r
 also saves the notice in the database. Even if a hook ran it first, `rerail status` shows the notice and the support
 bundle includes it under `problems`, scrubbed. A notice records what the upgrade skipped, not whether the row still
 needs repair. The audits such a scan request names stay in its session's history even once the row is mended, since
-each step runs once.
+each step runs once. `rerail reset` removes the notices for the requests and audits it deletes. Notices for another
+repository stay with its history.
 
 Storing each new audit's rule provenance once sets no floor, so coding agents on different Rerail versions keep
 sharing the file. An older Rerail reads an empty rule provenance for each audit a newer one wrote or moved, in its

@@ -170,13 +170,18 @@ export function autostartTurnedOff(error: unknown): boolean {
 
 export type SessionStartFailure = "autostart-off" | typeof DATABASE_CORRUPT;
 
+/** The daemon sends its refusal over the socket. A local checkout read throws the original SQLite error. */
+function sessionStartDamage(error: unknown): string | undefined {
+  return error instanceof Error && eventErrorCode(error) === DATABASE_CORRUPT ? error.message : databaseFailure(error);
+}
+
 /**
  * Show recovery advice at session start for disabled autostart or a refusal due to database damage. Cursor also
  * needs the reason: a daemon that encountered damage can still check other events. Later hooks still throw.
  */
 export function answerAutostartOff<Output>(error: unknown, startsSession: boolean, answer: (line: string, reason: SessionStartFailure) => Output): Output {
   if (!startsSession) throw error;
-  const damage = error instanceof Error && eventErrorCode(error) === DATABASE_CORRUPT ? error.message : databaseFailure(error);
+  const damage = sessionStartDamage(error);
   if (damage !== undefined) return answer(`${damage}. ${DATABASE_RECOVERY_ADVICE}`, DATABASE_CORRUPT);
   const line = error instanceof DaemonUnreachableError ? autostartOffLine(error.cause) : undefined;
   if (line === undefined) throw error;
