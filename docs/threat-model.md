@@ -1327,7 +1327,7 @@ request's code holds a secret: the Rerail check (below) hands the app key only t
 - **The Rerail check holds no key where it reads the pull request.** `reviewer-check.yml` runs on
   `pull_request_target` for every pull request, a fork's included, so the rules and the pass rule come from the base
   branch, and it hands the called workflow the app key without a same-repository gate. Its safety rests on the called
-  workflow, read at `check.yml@f307df49` (Reviewer v0.2.1): the `scan` job checks the pull request out as data with
+  workflow, read at `check.yml@82cc0a6b` (Reviewer v0.3.1): the `scan` job checks the pull request out as data with
   `contents: read`, no app key and no Actions cache, after it has uploaded the reviewer's own source. That job
   installs the core and the packs at `next` from npm, and reads which versions `next` names from the reviewer's own
   folder, so a `.npmrc` in the pull request can't change them. The `check` job, with no `GITHUB_TOKEN` scopes, is the
