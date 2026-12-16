@@ -20,7 +20,7 @@ import { unchangedRules } from "./rr-rule-files.js";
 import { insideAny, takes } from "./rr-rule-scope.js";
 import { rrRunOptions, rrRunPolicies } from "./rr-runner.js";
 import { leftRun } from "./rr-run-slots.js";
-import { rrRunFailures, type RrStopped, rrStoppedFailures, rrViolations } from "./rr-violations.js";
+import { rrRunFailures, rrStoppedFailures, rrViolations } from "./rr-violations.js";
 
 /** What the session's checks of one checkout give its file-local `.rerail` checks. */
 export interface RerailLocalChecksHost {
@@ -76,6 +76,8 @@ export class RerailLocalChecks {
   readonly #deferred = new Map<string, Gathered>();
   /** Checks we can still cancel, including retries waiting for a free worker. */
   readonly #open = new Set<LocalCheck>();
+  /** The same edits keep their own turn even if the queue wait expires or the rules change. */
+  readonly #alone = new WeakSet<Gathered>();
   /** How long the last completed check's run took here; fallback when `quickWithin` is called without specific edits. */
   #lastWallMs = Infinity;
   #closed = false;
@@ -178,6 +180,7 @@ export class RerailLocalChecks {
       policies: rrRunPolicies(check.rules),
       options: rrRunOptions(check.rules),
       inputFiles: written.map(file => file.edit.path),
+      alone: written.some(file => this.#alone.has(file)),
       signal: check.controller.signal,
     }, () => this.#queuedEdit(check));
     if (outcome.status !== "waited") await this.#settle(check, outcome);
@@ -275,11 +278,15 @@ export class RerailLocalChecks {
     this.#unrun(check, current, outcome);
   }
 
-  /** A check that gave no findings records why; one that waited or failed is checked again, a budget kill is final. */
-  #unrun(check: LocalCheck, current: readonly Gathered[], outcome: Exclude<RrStopped, { status: "unrun" }>): void {
+  /** Only a check killed alone has used its own budget. A killed batch owes each check a separate run. */
+  #unrun(check: LocalCheck, current: readonly Gathered[], outcome: Exclude<RrLocalOutcome, { status: "left" | "completed" }>): void {
     const { owner } = check;
     this.#finish(check, this.#owed[owner].unrun(current, [...check.changed, ...rrStoppedFailures(outcome, check.rules)]));
-    if (outcome.status !== "killed") this.#owed[owner].missed(current, outcome.status, files => this.#runWritten(files, owner));
+    if (outcome.status === "killed") {
+      if (!outcome.batched) return;
+      for (const file of current) this.#alone.add(file);
+    }
+    this.#owed[owner].missed(current, outcome.status === "killed" ? "split" : outcome.status, files => this.#runWritten(files, owner));
   }
 
   #forget(owner: AuditOwner, files: readonly Gathered[]): void {

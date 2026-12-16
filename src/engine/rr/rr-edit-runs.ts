@@ -240,11 +240,11 @@ export class OwedEdits {
 
   /** A fresh worker can recover a failed check. If it fails too, wait for turn end rather than starting
    * workers in a loop. A queue wait consumed no worker. Neither retry extends the first attempt's promise.
-   * A budget kill never comes here: the same run at the same budget ends the same way (decisions 0781, 0796). */
-  missed(files: readonly Gathered[], reason: "waited" | "failed", run: Retry): void {
+   * A split checks one part of a killed batch alone, never the same run at the same budget. */
+  missed(files: readonly Gathered[], reason: "waited" | "failed" | "split", run: Retry): void {
     const ready: Gathered[] = [];
     for (const file of this.current(files)) {
-      if ((reason !== "waited" && this.#recovering.has(file)) || !asWritten(this.#root, file)) {
+      if ((reason === "failed" && this.#recovering.has(file)) || !asWritten(this.#root, file)) {
         this.#pending.set(file.edit.path, { ...this.#pending.get(file.edit.path), file, run, rulesRead: undefined });
       } else {
         this.#recovering.add(file);

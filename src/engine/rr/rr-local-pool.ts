@@ -23,10 +23,12 @@ export interface RrLocalRequest {
   readonly options: Readonly<Record<string, Readonly<Record<string, unknown>>>>;
   readonly inputFiles: readonly string[];
   readonly signal?: AbortSignal | undefined;
+  /** A shared run hit its budget. Give this check the full budget to itself. */
+  readonly alone?: boolean;
 }
 
 /** How a file-local check ended in the pool: the runner's outcome, `left` if aborted, or `waited` past its wait. */
-export type RrLocalOutcome = RrRunOutcome | LeftRunEnd | RrWaited;
+export type RrLocalOutcome = (RrRunOutcome & { readonly batched?: true }) | LeftRunEnd | RrWaited;
 
 /** Starts a 1-thread resident worker for file-local checks. */
 const startLocalWorker: StartResidentSession = reported => new RrSession(localWorkerBudgets(), reported);
@@ -111,7 +113,8 @@ const SURPLUS_IDLE_MS = 60_000;
 const BATCH_MOST = 16;
 
 /** A batched run's outcome as one of its checks sees it: the findings in that check's files, paths compared with `/`. */
-function ownFindings(outcome: RrLocalOutcome, inputFiles: readonly string[]): RrLocalOutcome {
+function ownFindings(outcome: RrLocalOutcome, inputFiles: readonly string[], checks: number): RrLocalOutcome {
+  if (outcome.status === "killed" && checks > 1) return { ...outcome, batched: true };
   if (outcome.status !== "completed") return outcome;
   const own = new Set(inputFiles.map(forwardSlashes));
   return { ...outcome, files: inputFiles.length, findings: outcome.findings.filter(finding => own.has(forwardSlashes(finding.path))) };
@@ -464,14 +467,15 @@ export class RrLocalPool {
     }
     const { root, policies, options } = next.request;
     const ran = this.#execute(turn, { root, policies, options, inputFiles: [...new Set(batch.flatMap(entry => entry.request.inputFiles))] }, next.policyKey);
-    for (const entry of batch) entry.resolve(ran.then(outcome => ownFindings(outcome, entry.request.inputFiles)));
+    for (const entry of batch) entry.resolve(ran.then(outcome => ownFindings(outcome, entry.request.inputFiles, batch.length)));
     return true;
   }
 
   /** Takes `next` and, behind it, the queued checks of the same checkout and rule set that keep no expired turn. */
   #takeBatch(next: QueuedLocal): QueuedLocal[] {
-    const batch = this.#queue.filter(entry => entry === next || (entry.retry === undefined && entry.request.root === next.request.root
-      && entry.policyKey === next.policyKey && entry.request.signal?.aborted !== true)).slice(0, BATCH_MOST);
+    const batch = next.request.alone ? [next] : this.#queue.filter(entry => entry === next || (!entry.request.alone
+      && entry.retry === undefined && entry.request.root === next.request.root && entry.policyKey === next.policyKey
+      && entry.request.signal?.aborted !== true)).slice(0, BATCH_MOST);
     for (const entry of batch) {
       this.#queue.splice(this.#queue.indexOf(entry), 1);
       entry.cleanup();
