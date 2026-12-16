@@ -1058,8 +1058,10 @@ saying the daemon is stopped. OMP and Pi can also encounter the damage when star
 
 The daemon logs the damage once per file and keeps taking events whose reads work. Sessions that cannot read new
 settings keep their last settings and retry on the next check. Rerail does not repair the file or recover lost events.
-It saves the file's identity beside it in `rerail.sqlite.damage-reported` when the directory allows it, so a daemon restart
-does not clear the warning. Replacing the file clears it. Restoring over the same file can leave the warning in place.
+When the directory allows it, Rerail saves the file's identity beside it in `rerail.sqlite.damage-reported`.
+A replacement file does not inherit the warning. If you repair or restore the same file, start the daemon again.
+At startup the daemon runs SQLite's `PRAGMA quick_check` on the reported file. It clears the warning only if SQLite
+returns `ok`. If the check finds damage or cannot finish, the warning stays.
 
 Pause coding agents so their hooks do not restart the daemon, then run `rerail daemon stop`. Keep the named database and
 any accompanying `-wal` and `-shm` files together. Work on a copy if you try to recover history, or restore a known-good

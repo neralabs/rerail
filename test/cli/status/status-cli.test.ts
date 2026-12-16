@@ -40,7 +40,7 @@ function status(cwd: string, env: NodeJS.ProcessEnv): SpawnSyncReturns<string> {
   });
 }
 
-const RECOVERY = "Pause coding agents, then run rerail daemon stop. Before trying recovery, keep the original database and any -wal and -shm files together. Work on a copy or restore a known-good backup.";
+const RECOVERY = "Pause coding agents, then run rerail daemon stop. Before trying recovery, keep the original database and any -wal and -shm files together. Work on a copy or restore a known-good backup. Restart the daemon to clear the warning if SQLite's quick check passes.";
 
 describe("rerail status", () => {
   const home = mkdtempSync(join(tmpdir(), "rerail-status-home-"));

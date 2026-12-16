@@ -1,8 +1,8 @@
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, statSync } from "node:fs";
 import Database from "better-sqlite3";
 import { replaceFileSync } from "../file-replace.js";
 
-export const DATABASE_RECOVERY_ADVICE = "Pause coding agents, then run rerail daemon stop. Before trying recovery, keep the original database and any -wal and -shm files together. Work on a copy or restore a known-good backup.";
+export const DATABASE_RECOVERY_ADVICE = "Pause coding agents, then run rerail daemon stop. Before trying recovery, keep the original database and any -wal and -shm files together. Work on a copy or restore a known-good backup. Restart the daemon to clear the warning if SQLite's quick check passes.";
 
 /** The original error passes through unchanged, including on the native HTTP routes. */
 const files = new WeakMap<Error, string>();
@@ -42,6 +42,19 @@ export function databaseDamageObserved(path: string): boolean {
   if (!logged.has(path) && !existsSync(record)) return false;
   const id = fileId(path);
   return id !== undefined && (logged.get(path) === id || recorded(record, id));
+}
+
+/** An in-place restore keeps the file's identity. Only scan a reported file, once at daemon startup. */
+export function recheckReportedDamage(client: Database.Database): void {
+  const path = client.name;
+  if (!databaseDamageObserved(path)) return;
+  try {
+    if (client.pragma("quick_check", { simple: true }) !== "ok") return;
+    rmSync(`${path}.damage-reported`, { force: true });
+    logged.delete(path);
+  } catch {
+    // Keep the warning if SQLite cannot finish the check or the directory refuses the removal.
+  }
 }
 
 function recorded(record: string, id: string): boolean {

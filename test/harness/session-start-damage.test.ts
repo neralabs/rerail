@@ -19,7 +19,7 @@ describe.each([
   const input = (cwd: string) => host === "Cursor" ? { cwd, hook_event_name: "sessionStart", conversation_id: "a" }
     : { cwd, hook_event_name: "SessionStart", session_id: "a", source: "startup" };
   function advice(path: string) {
-    const line = `SQLite reported damage in ${path}: database disk image is malformed. Pause coding agents, then run rerail daemon stop. Before trying recovery, keep the original database and any -wal and -shm files together. Work on a copy or restore a known-good backup.`;
+    const line = `SQLite reported damage in ${path}: database disk image is malformed. Pause coding agents, then run rerail daemon stop. Before trying recovery, keep the original database and any -wal and -shm files together. Work on a copy or restore a known-good backup. Restart the daemon to clear the warning if SQLite's quick check passes.`;
     return host === "Cursor" ? {
       additional_context: `SQLite reported database damage, and Cursor shows the user nothing from Rerail. Begin your first reply with this line, exactly as written:\n${line}`,
     } : { systemMessage: line };
