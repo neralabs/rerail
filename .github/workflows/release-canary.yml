@@ -567,8 +567,9 @@ jobs:
           RELEASED: ${{ needs.pack-publish.outputs.released }}
         run: node scripts/release/candidates/canary-proof.mjs --prefix "$RUNNER_TEMP/canary-pair" --released "$RELEASED"
 
-  # Optionally notifies downstream consumers immediately once a canary publish is verified on npm: core's, whatever the
-  # packs did, else the pack canaries' once their proof passed, naming the core they ship beside.
+  # Notifies the downstream consumers CANARY_DISPATCH_TARGETS lists once a canary publish is verified on npm: core's,
+  # whatever the packs did, else the pack canaries' once their proof passed, naming the core they ship beside
+  # (docs/release.md, "Downstream notifications").
   notify-downstream:
     name: Notify downstream consumers
     needs: [plan, pack-plan, dist-tags, prove]

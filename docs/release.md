@@ -533,8 +533,8 @@ that version to npmjs on the channel it names, after a reviewer approves.
 (`release-packs.yml`) and under `canary` (`release-canary.yml`; `releasePacks` in `scripts/release/packs.mjs`). When
 npm fails one pack's publish, or `publishRefusal` refuses its version, the job names it and goes on with the others,
 then fails, so the run ends red. Its `released` output names only the packs that did publish, and what comes after acts
-on those alone: the read-back of their dist-tags, and their promotion request (`next`) or their proof and downstream
-notice (`canary`). No dist-tag of a pack that did not publish moves.
+on those alone: the read-back of their dist-tags, and their promotion request (`next`) or their proof and
+[downstream notice](#downstream-notifications) (`canary`). No dist-tag of a pack that did not publish moves.
 
 - **Under `next`**, each version is tagged and has its GitHub pre-release before the publish
   ([pack-format.md](pack-format.md#versioning-and-release)), and those stand for a pack that did not publish: a version
@@ -629,7 +629,7 @@ on release journeys and human approval to promote to `latest`.
     the pack ran, with a warning.
   - **Apart from core's.** The packs are planned in a job of their own (`pack-plan`), and their dist-tags read back
     apart from core's, so a pack job that fails, planning included, fails the run in that job and never holds back
-    core's canary or its downstream notice.
+    core's canary or its [downstream notice](#downstream-notifications).
   - **What a repository sees.** A repository's `.rerail/packs.json` names one exact version of each pack, so a moved
     `canary` tag changes nothing for it until someone writes a canary version there. A pack a repository keeps by
     `path` is published by nothing: a breaking change to the rule language needs it migrated by hand.
@@ -637,26 +637,29 @@ on release journeys and human approval to promote to `latest`.
     `release-canary.yml`, environment `release-canary`, **npm publish** only
     ([runbook](publishing-a-new-pack.md#5-set-up-the-trusted-publisher)). Until it has one, its canary publish fails
     with an authentication error.
-- **Downstream notifications.** Once a run's canary publish is verified, the `notify-downstream` job (in the
-  `release-canary` environment) dispatches each workflow `vars.CANARY_DISPATCH_TARGETS` lists, once per run, with a
-  core version as its `rerail_version` input. It replaces `CANARY_DISPATCH_REPO` and `CANARY_DISPATCH_WORKFLOWS`, which
-  are no longer read.
-  - **When, and which version:** when core published and its `dist-tags` passed, core's canary version, whatever the
-    packs did (the job waits for the packs' jobs to end, not to pass); when only packs published, once their proof
-    passed, the core they ship beside (the `pack-plan` job's `core`). A run that published nothing, or only packs whose
-    proof failed, notifies nobody.
-  - **Format:** `<repo>/<workflow file>` entries, separated by commas or newlines
-    (`consumer-a/deploy.yml,consumer-b/update.yml`). A repeated entry is dispatched once. Rerail sets no limit on the
-    number of entries, each one dispatch; GitHub scopes an App token to at most 500 repositories.
-  - **Allowed targets:** `<repo>` is a repository under this repository's owner. The workflow file ends in `.yml` or
-    `.yaml` and runs on `workflow_dispatch` with a `rerail_version` input; each is dispatched on `main`. The release
-    GitHub App (`RELEASE_APP_CLIENT_ID`, `RELEASE_APP_PRIVATE_KEY`) must be installed on each listed repository with
-    `Actions: write`; the job's token is scoped to the listed repositories and that one permission.
-  - **A bad entry** (no `/`, a path, another extension, `..`) fails the job before anything is dispatched, naming the
-    entry. A dispatch GitHub refuses (missing workflow, no input, no access) fails the job after every other target was
-    tried, naming each failed target.
-  - **No entries** (unset or empty) is valid: nothing is dispatched, the job stays green, and it warns in its log and
-    step summary that `CANARY_DISPATCH_TARGETS` lists none.
+
+#### Downstream notifications
+
+Once a run's canary publish is verified, the `notify-downstream` job of `release-canary.yml` (in the `release-canary`
+environment) dispatches each workflow `vars.CANARY_DISPATCH_TARGETS` lists, once per run, with a core version as its
+`rerail_version` input. It replaces `CANARY_DISPATCH_REPO` and `CANARY_DISPATCH_WORKFLOWS`, which are no longer read.
+
+- **When, and which version:** when core published and its `dist-tags` passed, core's canary version, whatever the
+  packs did (the job waits for the packs' jobs to end, not to pass); when only packs published, once their proof
+  passed, the core they ship beside (the `pack-plan` job's `core`). A run that published nothing, or only packs whose
+  proof failed, notifies nobody.
+- **Format:** `<repo>/<workflow file>` entries, separated by commas or newlines
+  (`consumer-a/deploy.yml,consumer-b/update.yml`). A repeated entry is dispatched once. Rerail sets no limit on the
+  number of entries, each one dispatch; GitHub scopes an App token to at most 500 repositories.
+- **Allowed targets:** `<repo>` is a repository under this repository's owner. The workflow file ends in `.yml` or
+  `.yaml` and runs on `workflow_dispatch` with a `rerail_version` input; each is dispatched on `main`. The release
+  GitHub App (`RELEASE_APP_CLIENT_ID`, `RELEASE_APP_PRIVATE_KEY`) must be installed on each listed repository with
+  `Actions: write`; the job's token is scoped to the listed repositories and that one permission.
+- **A bad entry** (no `/`, a path, another extension, `..`) fails the job before anything is dispatched, naming the
+  entry. A dispatch GitHub refuses (missing workflow, no input, no access) fails the job after every other target was
+  tried, naming each failed target.
+- **No entries** (unset or empty) is valid: nothing is dispatched, the job stays green, and it warns in its log and
+  step summary that `CANARY_DISPATCH_TARGETS` lists none.
 
 ### Manual runs and put-back
 
