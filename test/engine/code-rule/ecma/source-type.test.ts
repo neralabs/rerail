@@ -209,26 +209,30 @@ describe("a JavaScript or TypeScript file's module system", () => {
   const MODULE = { "lib/s.cjs REQUIRE": 1 };
 
   it("steers a repackaged source when the rules change during the manifest edit", async () => {
-    const sources = { "package.json": '{ "type": "module" }\n', "a.js": "module.exports = require('x');\n" };
+    const sources = {
+      "package.json": '{ "type": "commonjs" }\n', "lib/package.json": '{ "type": "module" }\n',
+      "lib/a.js": "module.exports = require('x');\n",
+    };
     const root = await repository(false, sources);
     let rule: CodeRule = { ...CODE_RULE, mode: "log" };
-    const { edit, enforcer, steers, audits, close } = await enforcerFor(root, () => rule, sources);
+    const { edit, snapshot, enforcer, steers, audits, close } = await enforcerFor(root, () => rule, sources);
     const apply = vi.spyOn(loadNativeBinding().CodeRuleDslWorkspace.prototype, "tryApply");
     try {
       expect(await edit()).toEqual({});
-      // Removing the module declaration makes a.js CommonJS. Only a.js needs to go through tryApply.
-      await unlink(join(root, "package.json"));
+      // The source now inherits CommonJS from the parent package. Only a.js goes through tryApply.
+      await unlink(join(root, "lib/package.json"));
+      expect(await snapshot()).toEqual({ "lib/a.js REQUIRE": 1 });
       apply.mockImplementationOnce(() => {
         rule = { ...CODE_RULE, revision: 2 };
         enforcer.refreshCodeRules();
         return null;
       });
       await enforcer.auditGeneratedEdits("package-facts", {
-        revision: 2, checkpoints: ["edit"], edits: [{ path: "package.json", language: "json", deleted: true }],
+        revision: 2, checkpoints: ["edit"], edits: [{ path: "lib/package.json", language: "json", deleted: true }],
       });
       await enforcer.settle();
-      expect(steers).toMatchObject([{ revision: 2, scope: expect.arrayContaining(["a.js"]) }]);
-      expect([...audits.values()].at(-1)?.result?.violations).toMatchObject([{ path: "a.js", code: "REQUIRE" }]);
+      expect(steers).toMatchObject([{ revision: 2, scope: expect.arrayContaining(["lib/a.js"]) }]);
+      expect([...audits.values()].at(-1)?.result?.violations).toMatchObject([{ path: "lib/a.js", code: "REQUIRE" }]);
     } finally {
       apply.mockRestore();
       await close();
