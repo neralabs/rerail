@@ -3866,7 +3866,7 @@ export class CodeRuleBridge {
    */
   async checkpoint(
     checkpoint: Extract<CodeRuleCheckpoint, "turn" | "final">,
-    options?: { readonly waitMs?: number | undefined; readonly signal?: AbortSignal | undefined; readonly preferNoticed?: boolean | undefined },
+    options?: { readonly waitMs?: number | undefined; readonly signal?: AbortSignal | undefined },
   ): Promise<CodeRuleResponse> {
     const discovery = this.#requireDiscovery();
     const at = await this.#toolCallClock();
@@ -4137,11 +4137,10 @@ export class CodeRuleBridge {
     discovery: SourceDiscovery,
     checkpoint: DiscoveryCheckpoint,
     boundary: Exclude<DiscoveryPendingBoundary, "close">,
-    options?: { readonly waitMs?: number | undefined; readonly signal?: AbortSignal | undefined; readonly preferNoticed?: boolean | undefined },
+    options?: { readonly waitMs?: number | undefined; readonly signal?: AbortSignal | undefined },
   ): Promise<{ readonly walked: boolean; readonly walks: Promise<unknown> }> {
-    const preferNoticed = options?.preferNoticed === true;
     const asked = (reader: SourceDiscovery): Promise<void> =>
-      this.#requestDiscovery(reader, checkpoint, !preferNoticed && checkpoint !== "edit" && !this.#wholeReadSince(reader));
+      this.#requestDiscovery(reader, checkpoint, checkpoint !== "edit" && !this.#wholeReadSince(reader));
     const walks = Promise.all([discovery, ...this.#otherReaders(discovery)].map(asked));
     const waitMs = options?.waitMs;
     const signal = options?.signal;

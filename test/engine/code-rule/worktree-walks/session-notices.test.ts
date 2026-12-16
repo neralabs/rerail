@@ -776,29 +776,4 @@ describe("a shell command's result reads the session folder by its change notice
     expect(watch.folders.has(root)).toBe(false);
     expect(watch.asked.get(root)).toBe(asked);
   });
-
-  it("reads only noticed paths on a turn checkpoint with preferNoticed, catches a second writer outside hooks, and still falls back on lost notices", async () => {
-    const root = await workspace();
-    const watch = platformWatch();
-    const { bridge, audits } = await opened(root, watch);
-
-    // Finish a tool call in the turn so `#wholeReadSince` is false (as in every real turn).
-    await command(bridge, "shell-1", async () => undefined);
-    listed.folders.length = 0;
-
-    // Second writer outside any tool hook edits a watched file.
-    await writeFile(join(root, "src", "pkg_1", "m.py"), "eval(second_writer)\n");
-    await bridge.checkpoint("turn", { preferNoticed: true });
-    expect(listed.folders).toEqual([]);
-    expect(checked(audits)).toEqual([["src/pkg_1/m.py"]]);
-
-    // When the watch loses notices, preferNoticed automatically falls back to a whole walk.
-    await command(bridge, "shell-2", async () => undefined);
-    listed.folders.length = 0;
-    await watch.unnoticed(root, () => writeFile(join(root, "src", "pkg_2", "m.py"), "eval(after_loss)\n"));
-    watch.lose(root);
-    await bridge.checkpoint("turn", { preferNoticed: true });
-    expect(listed.folders.length).toBeGreaterThan(0);
-    expect(checked(audits)).toEqual([["src/pkg_1/m.py"], ["src/pkg_2/m.py"]]);
-  });
 });
