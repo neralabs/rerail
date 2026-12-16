@@ -265,28 +265,26 @@ jobs:
       contents: read
     steps:
       - name: Checkout repository
-        if: vars.CANARY_DISPATCH_TARGETS != ''
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
           persist-credentials: false
 
       - name: Set up Node.js v24
-        if: vars.CANARY_DISPATCH_TARGETS != ''
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
 
+      # With no target it warns, in the log and the step summary, that nothing is notified; the job stays green.
       - id: parse
         name: Parse downstream dispatch targets
-        if: vars.CANARY_DISPATCH_TARGETS != ''
         env:
           CANARY_DISPATCH_TARGETS: ${{ vars.CANARY_DISPATCH_TARGETS }}
         run: node scripts/release/candidates/canary-dispatch.mjs parse
 
       - id: dispatch-token
         name: Mint downscoped dispatch token
-        if: vars.CANARY_DISPATCH_TARGETS != '' && steps.parse.outputs.count != '0'
+        if: steps.parse.outputs.count != '0'
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
@@ -296,7 +294,7 @@ jobs:
           permission-actions: write
 
       - name: Dispatch downstream consumer workflows
-        if: vars.CANARY_DISPATCH_TARGETS != '' && steps.parse.outputs.count != '0'
+        if: steps.parse.outputs.count != '0'
         env:
           GH_TOKEN: ${{ steps.dispatch-token.outputs.token }}
           GITHUB_REPOSITORY_OWNER: ${{ github.repository_owner }}

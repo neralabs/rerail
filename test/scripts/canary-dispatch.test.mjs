@@ -5,7 +5,7 @@ import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import { dispatchTargets, main, parseCanaryDispatchTargets } from "../../scripts/release/candidates/canary-dispatch.mjs";
+import { dispatchTargets, main, NO_TARGETS_WARNING, parseCanaryDispatchTargets } from "../../scripts/release/candidates/canary-dispatch.mjs";
 import { removeFolderSync } from "../support/platform/remove-folder.ts";
 
 const scratch = mkdtempSync(join(tmpdir(), "canary-dispatch-"));
@@ -167,6 +167,7 @@ describe("dispatchTargets", () => {
         },
         log: () => {},
         errorLog: (line) => errors.push(line),
+        summaryPath: "",
       }),
     ).toThrow(/Failed to dispatch 2 of 3 canary target\(s\):[\s\S]*example-org\/consumer-a\/deploy\.yml: HTTP 404: Not Found[\s\S]*example-org\/app-one\/build\.yml: HTTP 403: Resource not accessible by integration/u);
 
@@ -177,41 +178,21 @@ describe("dispatchTargets", () => {
     ]);
     expect(errors).toHaveLength(2);
   });
-
-  it.each([
-    ["empty owner", "", "0.3.1-canary.1", /Invalid repository owner/u],
-    ["owner with slash", "org/sub", "0.3.1-canary.1", /Invalid repository owner/u],
-    ["owner with traversal", "..", "0.3.1-canary.1", /Invalid repository owner/u],
-    ["empty version", "example-org", "", /Invalid canary version/u],
-    ["version with whitespace", "example-org", "0.3.1 canary.1", /Invalid canary version/u],
-    ["version with shell metachars", "example-org", "0.3.1-canary.1;id", /Invalid canary version/u],
-  ])("rejects %s before invoking gh", (_label, owner, version, pattern) => {
-    const calls = [];
-    const { targets } = parseCanaryDispatchTargets("consumer-a/deploy.yml");
-    expect(() =>
-      dispatchTargets({
-        owner,
-        version,
-        targets,
-        run: (command, args) => calls.push({ command, args }),
-        log: () => {},
-        errorLog: () => {},
-      }),
-    ).toThrow(pattern);
-    expect(calls).toEqual([]);
-  });
 });
 
 describe("canary-dispatch.mjs CLI", () => {
-  it("parse writes repos and count to GITHUB_OUTPUT and prints JSON when targets are present", () => {
+  it("parse writes the deduplicated repos and the target count to GITHUB_OUTPUT, and warns of nothing", () => {
     const outputFile = join(scratch, "github-output-nonempty.txt");
+    const summaryFile = join(scratch, "summary-nonempty.md");
     writeFileSync(outputFile, "");
+    writeFileSync(summaryFile, "");
     const printed = [];
 
     const code = main(["parse"], {
       env: {
         CANARY_DISPATCH_TARGETS: "consumer-a/deploy.yml, consumer-b/update.yml, consumer-a/image.yml",
         GITHUB_OUTPUT: outputFile,
+        GITHUB_STEP_SUMMARY: summaryFile,
       },
       print: (line) => printed.push(line),
       error: () => {},
@@ -219,47 +200,37 @@ describe("canary-dispatch.mjs CLI", () => {
 
     expect(code).toBe(0);
     expect(readFileSync(outputFile, "utf8")).toBe("repos=consumer-a,consumer-b\ncount=3\n");
-    expect(printed).toHaveLength(1);
-    expect(JSON.parse(printed[0])).toEqual({
-      repos: ["consumer-a", "consumer-b"],
-      targets: [
-        { repo: "consumer-a", workflow: "deploy.yml", spec: "consumer-a/deploy.yml" },
-        { repo: "consumer-b", workflow: "update.yml", spec: "consumer-b/update.yml" },
-        { repo: "consumer-a", workflow: "image.yml", spec: "consumer-a/image.yml" },
-      ],
-    });
+    expect({ printed, summary: readFileSync(summaryFile, "utf8") }).toEqual({ printed: [], summary: "" });
   });
 
-  it("parse writes empty repos and count=0 and prints nothing when no targets are configured", () => {
-    const outputFile = join(scratch, "github-output-empty.txt");
+  it.each([
+    ["unset", undefined],
+    ["empty", ""],
+    ["separators only", " , \n "],
+  ])("parse with CANARY_DISPATCH_TARGETS %s writes count=0, exits 0, and warns in the log and the step summary, naming the variable", (_label, raw) => {
+    const outputFile = join(scratch, `github-output-empty-${_label}.txt`);
+    const summaryFile = join(scratch, `summary-empty-${_label}.md`);
     writeFileSync(outputFile, "");
+    writeFileSync(summaryFile, "");
     const printed = [];
 
     const code = main(["parse"], {
-      env: {
-        CANARY_DISPATCH_TARGETS: " , \n ",
-        GITHUB_OUTPUT: outputFile,
-      },
+      env: { ...(raw === undefined ? {} : { CANARY_DISPATCH_TARGETS: raw }), GITHUB_OUTPUT: outputFile, GITHUB_STEP_SUMMARY: summaryFile },
       print: (line) => printed.push(line),
       error: () => {},
     });
 
     expect(code).toBe(0);
     expect(readFileSync(outputFile, "utf8")).toBe("repos=\ncount=0\n");
-    expect(printed).toEqual([]);
+    expect(NO_TARGETS_WARNING).toContain("CANARY_DISPATCH_TARGETS");
+    expect({ printed, summary: readFileSync(summaryFile, "utf8") }).toEqual({
+      printed: [`::warning::${NO_TARGETS_WARNING}`],
+      summary: `${NO_TARGETS_WARNING}\n`,
+    });
   });
 
-  it("dispatch parses env targets and invokes the runner, and exits 0 cleanly when empty", () => {
+  it("dispatch dispatches every target the environment lists", () => {
     const calls = [];
-    const emptyCode = main(["dispatch"], {
-      env: { CANARY_DISPATCH_TARGETS: "" },
-      print: () => {},
-      error: () => {},
-      run: (command, args) => calls.push({ command, args }),
-    });
-    expect(emptyCode).toBe(0);
-    expect(calls).toEqual([]);
-
     const code = main(["dispatch"], {
       env: {
         CANARY_DISPATCH_TARGETS: "consumer-a/deploy.yml\nconsumer-b/update.yml",

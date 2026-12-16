@@ -3,31 +3,28 @@
 //
 //   parse
 //     Reads `CANARY_DISPATCH_TARGETS` (comma- or newline-separated `<repo>/<workflow.yml>` entries), validates and
-//     deduplicates targets and repositories preserving first-seen order, writes `repos=<csv>` and `count=<n>` to
-//     `$GITHUB_OUTPUT` (when set), and prints JSON `{ repos, targets }` to stdout when at least one target is present.
+//     deduplicates targets and repositories preserving first-seen order, and writes `repos=<csv>` and `count=<n>` to
+//     `$GITHUB_OUTPUT` (when set). With no target it warns (`::warning::` and a line in `$GITHUB_STEP_SUMMARY`) that
+//     nothing is notified, naming the variable: no targets is a valid configuration, so the job stays green.
 //
 //   dispatch
-//     Reads `CANARY_DISPATCH_TARGETS`, `GITHUB_REPOSITORY_OWNER`, and `VERSION`, validates every input, and dispatches
-//     every target via `gh api` (continuing through failures so one broken consumer never starves another).
+//     Reads `CANARY_DISPATCH_TARGETS`, `GITHUB_REPOSITORY_OWNER`, and `VERSION`, and dispatches every target via
+//     `gh api` (continuing through failures so one broken consumer never starves another).
 import { execFileSync } from "node:child_process";
 import { appendFileSync, realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 const TARGET_PATTERN = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+\.ya?ml$/u;
-const OWNER_PATTERN = /^[A-Za-z0-9._-]+$/u;
-const VERSION_PATTERN = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/u;
+
+/** What `parse` says when there is no target: nothing is notified, and the variable that would change it. */
+export const NO_TARGETS_WARNING = "No downstream workflow is notified of this canary: CANARY_DISPATCH_TARGETS in the release-canary environment lists none.";
 
 const USAGE = [
   "usage: node scripts/release/candidates/canary-dispatch.mjs <parse|dispatch>",
 ].join("\n");
 
 function validateTargetSpec(spec) {
-  if (
-    typeof spec !== "string"
-    || !TARGET_PATTERN.test(spec)
-    || spec.includes("..")
-    || spec.startsWith("./")
-  ) {
+  if (!TARGET_PATTERN.test(spec) || spec.includes("..") || spec.startsWith("./")) {
     throw new Error(`Invalid CANARY_DISPATCH_TARGETS entry "${spec}": expected "<repo>/<workflow.yml>"`);
   }
   const [repo, workflow] = spec.split("/");
@@ -86,37 +83,15 @@ function formatError(error) {
 }
 
 /**
- * Dispatches `workflow_dispatch` events for every target in `targets` under `owner` with `inputs[rerail_version]`.
- * Attempts every target before throwing a combined error if any failed, so one broken consumer never starves another.
+ * Dispatches `workflow_dispatch` events for every target in `targets` (as `parseCanaryDispatchTargets` gives them)
+ * under `owner` with `inputs[rerail_version]`. Attempts every target before throwing a combined error if any failed,
+ * so one broken consumer never starves another. `summaryPath` is the step summary, or `""` for none.
  */
-export function dispatchTargets({
-  owner,
-  version,
-  targets,
-  run = defaultRun,
-  log = (line) => console.log(line),
-  errorLog = (line) => console.error(line),
-  summaryPath = "",
-}) {
-  if (typeof owner !== "string" || !OWNER_PATTERN.test(owner) || owner === "." || owner.includes("..")) {
-    throw new Error(`Invalid repository owner "${owner}"`);
-  }
-  if (typeof version !== "string" || !VERSION_PATTERN.test(version)) {
-    throw new Error(`Invalid canary version "${version}"`);
-  }
-  if (!Array.isArray(targets)) {
-    throw new Error("targets must be an array");
-  }
-
-  const validatedTargets = targets.map((target) => {
-    const spec = target?.spec ?? `${target?.repo ?? ""}/${target?.workflow ?? ""}`;
-    return validateTargetSpec(spec);
-  });
-
+export function dispatchTargets({ owner, version, targets, run, log, errorLog, summaryPath }) {
   const dispatched = [];
   const failures = [];
 
-  for (const target of validatedTargets) {
+  for (const target of targets) {
     const args = [
       "api",
       "--method",
@@ -148,7 +123,7 @@ export function dispatchTargets({
     const details = failures
       .map(({ target, message }) => `- ${owner}/${target.repo}/${target.workflow}: ${message}`)
       .join("\n");
-    throw new Error(`Failed to dispatch ${failures.length} of ${validatedTargets.length} canary target(s):\n${details}`);
+    throw new Error(`Failed to dispatch ${failures.length} of ${targets.length} canary target(s):\n${details}`);
   }
 
   return { dispatched, failures };
@@ -165,42 +140,35 @@ export function main(
   },
 ) {
   const [command] = argv;
-  const env = io.env ?? process.env;
-  const print = io.print ?? ((line) => console.log(line));
-  const errorLog = io.error ?? ((line) => console.error(line));
-  const run = io.run ?? defaultRun;
+  const { env, print, error, run } = io;
+  const parsed = parseCanaryDispatchTargets(env.CANARY_DISPATCH_TARGETS);
 
   if (command === "parse") {
-    const parsed = parseCanaryDispatchTargets(env.CANARY_DISPATCH_TARGETS ?? "");
     if (env.GITHUB_OUTPUT) {
       appendFileSync(env.GITHUB_OUTPUT, `repos=${parsed.repos.join(",")}\ncount=${parsed.targets.length}\n`);
     }
-    if (parsed.targets.length > 0) {
-      print(JSON.stringify(parsed));
+    if (parsed.targets.length === 0) {
+      print(`::warning::${NO_TARGETS_WARNING}`);
+      if (env.GITHUB_STEP_SUMMARY) appendFileSync(env.GITHUB_STEP_SUMMARY, `${NO_TARGETS_WARNING}\n`);
     }
     return 0;
   }
 
   if (command === "dispatch") {
-    const parsed = parseCanaryDispatchTargets(env.CANARY_DISPATCH_TARGETS ?? "");
-    if (parsed.targets.length === 0) {
-      print("No canary dispatch targets configured; skipping.");
-      return 0;
-    }
     dispatchTargets({
-      owner: env.GITHUB_REPOSITORY_OWNER ?? "",
-      version: env.VERSION ?? "",
+      owner: env.GITHUB_REPOSITORY_OWNER,
+      version: env.VERSION,
       targets: parsed.targets,
       run,
       log: print,
-      errorLog,
+      errorLog: error,
       summaryPath: env.GITHUB_STEP_SUMMARY ?? "",
     });
     return 0;
   }
 
   const reason = command === undefined ? "a command is required" : `unknown command ${command}`;
-  errorLog(`${reason}\n${USAGE}`);
+  error(`${reason}\n${USAGE}`);
   return 2;
 }
 

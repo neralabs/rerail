@@ -562,13 +562,22 @@ on release journeys and human approval to promote to `latest`.
   `npm dist-tag`, never touches `next` or `latest`, and never creates a git tag or GitHub Release. Staging on `next`
   and promoting a plain version to `latest` stay behind the Release pull request, `release.yml`, and the protected
   `release` environment approval.
-- **Downstream notifications.** After `dist-tags` verifies the published packages, the optional `notify-downstream` job
-  (in the `release-canary` environment) reads `vars.CANARY_DISPATCH_TARGETS`, a comma- or newline-separated list of
-  `<repo>/<workflow.yml>` entries (for example, `consumer-a/deploy.yml,consumer-b/update.yml`). It validates and
-  deduplicates the targets with `scripts/release/candidates/canary-dispatch.mjs`, derives `repositories:` automatically as the
-  deduplicated repository list, mints a downscoped `permission-actions: write` GitHub App token from
-  `RELEASE_APP_CLIENT_ID` and `RELEASE_APP_PRIVATE_KEY`, and dispatches each listed workflow with `rerail_version`. The
-  GitHub App must be installed on each listed repository with `Actions: write`.
+- **Downstream notifications.** After `dist-tags` verifies the published packages, the `notify-downstream` job (in
+  the `release-canary` environment) dispatches each workflow `vars.CANARY_DISPATCH_TARGETS` lists, with the canary's
+  version as its `rerail_version` input. It replaces `CANARY_DISPATCH_REPO` and `CANARY_DISPATCH_WORKFLOWS`, which are
+  no longer read.
+  - **Format:** `<repo>/<workflow file>` entries, separated by commas or newlines
+    (`consumer-a/deploy.yml,consumer-b/update.yml`). A repeated entry is dispatched once. Rerail sets no limit on the
+    number of entries, each one dispatch; GitHub scopes an App token to at most 500 repositories.
+  - **Allowed targets:** `<repo>` is a repository under this repository's owner. The workflow file ends in `.yml` or
+    `.yaml` and runs on `workflow_dispatch` with a `rerail_version` input; each is dispatched on `main`. The release
+    GitHub App (`RELEASE_APP_CLIENT_ID`, `RELEASE_APP_PRIVATE_KEY`) must be installed on each listed repository with
+    `Actions: write`; the job's token is scoped to the listed repositories and that one permission.
+  - **A bad entry** (no `/`, a path, another extension, `..`) fails the job before anything is dispatched, naming the
+    entry. A dispatch GitHub refuses (missing workflow, no input, no access) fails the job after every other target was
+    tried, naming each failed target.
+  - **No entries** (unset or empty) is valid: nothing is dispatched, the job stays green, and it warns in its log and
+    step summary that `CANARY_DISPATCH_TARGETS` lists none.
 
 ### Manual runs and put-back
 

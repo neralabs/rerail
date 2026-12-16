@@ -747,7 +747,7 @@ describe("release-canary.yml", () => {
     expect(check.run).toContain('RELEASED="@neralabs/rerail@${VERSION}:canary ${engines} ${KERNELS}" node scripts/release/dist-tags-check.mjs');
   });
 
-  it("notifies downstream consumers after dist-tags using CANARY_DISPATCH_TARGETS, derived repo list, and a downscoped actions:write app token", () => {
+  it("notifies downstream consumers after dist-tags using CANARY_DISPATCH_TARGETS, derived repo list, and a downscoped actions:write app token, and parses (and so warns of no targets) on every publish", () => {
     const notify = jobs["notify-downstream"];
     expect(notify.needs).toEqual(["plan", "publish", "dist-tags"]);
     expect(notify.if).toBe("needs.plan.outputs.publish == 'true'");
@@ -756,16 +756,16 @@ describe("release-canary.yml", () => {
 
     const checkoutStep = notify.steps.find((step) => String(step.uses ?? "").startsWith("actions/checkout@"));
     expect(checkoutStep.uses).toMatch(/^actions\/checkout@[0-9a-f]{40}$/u);
-    expect(checkoutStep.if).toBe("vars.CANARY_DISPATCH_TARGETS != ''");
+    expect(checkoutStep.if).toBeUndefined();
     expect(checkoutStep.with).toEqual({ "fetch-depth": 1, "persist-credentials": false });
 
     const nodeStep = notify.steps.find((step) => String(step.uses ?? "").startsWith("actions/setup-node@"));
     expect(nodeStep.uses).toMatch(/^actions\/setup-node@[0-9a-f]{40}$/u);
-    expect(nodeStep.if).toBe("vars.CANARY_DISPATCH_TARGETS != ''");
+    expect(nodeStep.if).toBeUndefined();
     expect(nodeStep.with).toEqual({ "node-version": "24" });
 
     const parseStep = notify.steps.find((step) => step.id === "parse");
-    expect(parseStep.if).toBe("vars.CANARY_DISPATCH_TARGETS != ''");
+    expect(parseStep.if).toBeUndefined();
     expect(parseStep.env).toEqual({
       CANARY_DISPATCH_TARGETS: "${{ vars.CANARY_DISPATCH_TARGETS }}",
     });
@@ -773,7 +773,7 @@ describe("release-canary.yml", () => {
 
     const tokenStep = notify.steps.find((step) => step.id === "dispatch-token");
     expect(tokenStep.uses).toMatch(/^actions\/create-github-app-token@[0-9a-f]{40}$/u);
-    expect(tokenStep.if).toBe("vars.CANARY_DISPATCH_TARGETS != '' && steps.parse.outputs.count != '0'");
+    expect(tokenStep.if).toBe("steps.parse.outputs.count != '0'");
     expect(tokenStep.with).toEqual({
       "client-id": "${{ vars.RELEASE_APP_CLIENT_ID }}",
       "private-key": "${{ secrets.RELEASE_APP_PRIVATE_KEY }}",
@@ -785,7 +785,7 @@ describe("release-canary.yml", () => {
     expect(permissionKeys).toEqual(["permission-actions"]);
 
     const dispatchStep = notify.steps.find((step) => String(step.run ?? "").includes("canary-dispatch.mjs dispatch"));
-    expect(dispatchStep.if).toBe("vars.CANARY_DISPATCH_TARGETS != '' && steps.parse.outputs.count != '0'");
+    expect(dispatchStep.if).toBe("steps.parse.outputs.count != '0'");
     expect(dispatchStep.env).toEqual({
       GH_TOKEN: "${{ steps.dispatch-token.outputs.token }}",
       GITHUB_REPOSITORY_OWNER: "${{ github.repository_owner }}",
