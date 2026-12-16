@@ -7,6 +7,7 @@ import type { TreeNotice, TreeWatch } from "../../../../src/engine/code-rule/tre
 import { unchangedRules } from "../../../../src/engine/rr/rr-rule-files.js";
 import { ruleFileSha256 } from "../../../../src/engine/rr/rr-rule-reads.js";
 import { StampTreeWatch } from "../../code-rule/worktree-walks/support/stamp-tree-watch.js";
+import { linkFolder } from "../../../support/platform/links.js";
 import { removeFolderSync } from "../../../support/platform/remove-folder.js";
 
 const roots: string[] = [];
@@ -94,6 +95,36 @@ describe("the rule file reads every catalog's freshness check takes", () => {
     expect(second.seen).not.toBe(first.seen);
     writeFileSync(file, "two");
     expect(second.readText(file)).toBe("two");
+  });
+
+  it.each(["throws", "gives no digest"])("retries a read that %s without a change notice", failure => {
+    const { file } = rulesFolder();
+    const reads = new WatchedRuleFiles(new ToldWatch());
+    const first = reads.check();
+    if (failure === "throws") {
+      expect(() => first.derived("sha256", file, () => { throw new Error("EMFILE"); })).toThrow("EMFILE");
+    } else {
+      expect(first.derived("sha256", file, () => undefined)).toBeUndefined();
+    }
+    const next = reads.check();
+    expect(next.derived("sha256", file, ruleFileSha256)).toBe("7692c3ad3540bb803c020b3aee66cd8887123234ea0c6e7143c0add73ff431ed");
+    expect(next.seen).not.toBe(first.seen);
+  });
+
+  it("sees a linked pack when its missing target returns outside the link's folder", () => {
+    const { root, rules } = rulesFolder();
+    const target = join(root, "pack");
+    const link = join(rules, "linked");
+    linkFolder(target, link);
+    const reads = new WatchedRuleFiles(new StampTreeWatch());
+    const first = reads.check();
+    const manifest = join(link, "pack.json");
+    expect(() => first.stat(manifest)).toThrow(/ENOENT/u);
+    mkdirSync(target);
+    writeFileSync(join(target, "pack.json"), "{}");
+    const next = reads.check();
+    expect(next.stat(manifest).size).toBe(2);
+    expect(next.seen).not.toBe(first.seen);
   });
 
   it("reads through a link again when the link is pointed elsewhere, which only the link's folder reports", () => {
