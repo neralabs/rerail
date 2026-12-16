@@ -325,6 +325,16 @@ describe("check-owned-builtins", () => {
     expect(rules(problems)).toEqual(["src/engine/storage/rerail-home.ts:2:home-logs", "src/hosts/a.ts:1:home-logs", "src/hosts/a.ts:2:home-logs"]);
   });
 
+  it("refuses a home log even when the local has a session reader's name", () => {
+    const problems = ownedBuiltinProblems([{ path: "src/hosts/a.ts", text: [
+      'const directory = home;',
+      'join(directory, "events.jsonl");',
+      'join(ledger.directory, "watermarks.jsonl");',
+      'join(renamed, SESSION_LEDGER.file);',
+    ].join("\n") }]);
+    expect(rules(problems)).toEqual(["src/hosts/a.ts:2:home-logs", "src/hosts/a.ts:3:home-logs"]);
+  });
+
   // Before the stores were listed, the session wrote its watermarks with openLedgerFile and each host's hooks wrote
   // the files beside their held steers with writeLedgerFile, each raw: a writer of each folder of a session's records,
   // planted again, however it reaches the two. A write through replaceFile or node:fs is not one the row sees.
