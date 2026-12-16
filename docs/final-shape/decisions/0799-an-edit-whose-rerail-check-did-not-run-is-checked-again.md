@@ -39,19 +39,24 @@ With eight agent sessions editing at once on an 8-core machine, seeded findings 
    at their newest revision and still holding the edit's text. A file-local edit keeps its place in the queue past its
    deadline: its audit ends then, its caller goes on, and its check is rebuilt with the rules of its turn; a newer
    write of the same files takes its place. Native edit checks have their own `OwedEdits` record. A failed native
-   evaluation, including a call whose deadline closed the workspace, waits for the next event or turn end. Retrying
-   in the evaluator's own loop would keep a persistent failure running without a break. The retry starts a new
-   audit and reads the source's current package facts. Replaying previously applied edits alone would miss it.
-2. **A budget kill is final in every lane**, as 0781 §5 and 0796 say: the check or run killed at its deadline or memory
-   ends `completed` with each rule's `budget-exceeded` gap and is not run again. A wait ends the same way and is
-   retried; a failure that is no gap ends `failed` and is retried.
+   evaluation waits for the next event or turn end. A retry inside the evaluator's loop would keep a persistent
+   failure running without a break. The retry starts a new audit and reads the source's current package facts.
+   When rules change during evaluation, the replacement workspace replays applied edits but publishes no findings
+   for them. Put the current edit back in the queue so the new rules check and report it. A newer write takes its place.
+2. **Charge a check only for its own budget.** A `.rerail` run stopped at its time or memory limit ends `completed`
+   with a `budget-exceeded` gap for each rule. If a worker checked several requests together, that result cannot
+   say which request used up the budget. Run each request alone, even if it has to queue again. A check stopped
+   alone gets no retry. A wait uses no execution budget. A native timeout closes the workspace. Give the edit one
+   retry in a fresh workspace at the next event. A second timeout leaves the failed audit and its reason in place.
+   Other errors do not spend that retry.
 3. **A finding steers once, at its own revision.** A steered file's base stays owed until the runtime queues its steer,
    and the file's next write takes it back when the runtime says that lane's steer was dropped before it reached the
    agent (`wasUndelivered`, per lane: `rr-local`, `rr-checkout`, `native`). Where no write of the session's dropped it
    (another writer's change took the file to a newer revision), the next event, which reads the checkout's rules, or the
    turn's end checks the file again from that base at the file's revision now (`sourceRevision`), so its lines steer
-   without a write that may never come. A file that no longer holds the session's text waits for it or for the
-   session's next write, since an edit's lines are measured in the text it wrote. A multi-file steer one of whose files a
+   without a write that may never come. Native `touched-files` checks read the file on disk, not the session's
+   old text at the new revision. In `ai-output`, a file that no longer holds the session's text waits for it or for
+   the session's next write, since the session did not generate the other writer's lines. A multi-file steer one of whose files a
    newer write revised keeps the other files' findings. The file-local checks and the runs after edits send one steer
    per revision, so a newer write of one file never marks another file's older findings stale.
 4. **The pool scales with the cores** (`localWorkerCount`, `RrLocalPool`): up to one worker per core, at most 8,
@@ -63,7 +68,7 @@ With eight agent sessions editing at once on an 8-core machine, seeded findings 
 5. **A turn's end waits only for a file-local check a worker took at once.** A check queued behind busy workers steers
    at the agent's next event after it ends rather than holding the end of the turn: a change to when Rerail steers.
 
-Rejected: running a killed check or run again at the same budget (0781 rejected the longer deadline for the same
+Rejected: repeating an individual `.rerail` check at the same budget (0781 rejected the longer deadline for the same
 reason: a run after edits reads the checkout cold and holds the pool's one turn for its 5 minutes); retrying a failure
 on a timer with a count of tries (the turn end is the fact that a retry can wait for); one owner object per checkout
 session across lanes with timed backoff, which ended waits and kills `failed`, against 0781 §5; half the cores as
@@ -73,7 +78,8 @@ and none at eight).
 ## Checked
 
 - `rr-local-checks.test.ts`: an edit that outwaited the worker is checked at its place in the queue and steers before
-  later work, its first audit a completed gap; a failed worker is checked again, a killed one is not; a worker start
+  later work, its first audit a completed gap; after a shared run hits its limit, each check runs alone and only the
+  one that exceeds the limit alone stops. A failed worker gets another attempt; a worker start
   failure at the retry waits for the turn end; the newest write takes an expired edit's place; only current, as-written
   files run; a dropped steer's line is reported at the next write, and, where another writer's change dropped it, at
   the next event or the turn's end with no write, once; an edit one of whose two rules changed before its
@@ -96,6 +102,10 @@ and none at eight).
 - `rerail-expired-local-check.test.ts`: through the code-rule enforcer and the checkout's runs, an edit whose
   file-local check outwaited the busy worker steers its finding with no other write of the file.
 - `finding-delivery.test.ts`, `ai-output-redelivery.test.ts`: drops kept per lane; a multi-file steer trimmed, not
-  dropped; a discarded native steer's base reported again.
+  dropped; a discarded native steer's base reported again. A second writer replaces the finding on line 1 with
+  one on line 2. Only line 2 steers at the new revision.
+- `code-rule-enforcer-mechanical.test.ts`, `ecma/source-type.test.ts`: only the replacement rule steers a current
+  edit. A timeout followed by a package change gives the same findings as a fresh audit. A second timeout ends
+  the check with its reason.
 - `integration/rerail-pack-rules.test.ts`: a session and a run killed past their deadline are their rules' coverage
   gaps, unchanged.

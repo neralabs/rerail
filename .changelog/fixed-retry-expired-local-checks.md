@@ -1,1 +1,1 @@
-Rerail retries failed or missed native and `.rerail` edit checks without another write, checks edited rules once it reads them again and resends dropped findings. File-local checks use one worker per core (at most 8), and a turn's end waits for no queued check.
+Rerail retries missed edit checks without another write, checks files separately after a batch hits its limit and refreshes dropped warnings. Native checks follow rule changes and retry a timeout once. Up to eight file-local workers run, one per core, and turn end skips the wait for queued checks.
