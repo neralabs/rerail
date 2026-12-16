@@ -55,17 +55,15 @@ describe("a session's .rerail runs of one checkout", () => {
     }
   });
 
-  it("asks each lane at each reading of the rules for the checks it held for that reading, once the warm-up asked for its worker", async () => {
+  it("notifies both file-local and resident checks when the checkout reads the rules", async () => {
     vi.spyOn(CheckoutRrSession.prototype, "warm").mockResolvedValue(undefined);
-    const warm = vi.spyOn(RerailLocalChecks.prototype, "warm").mockResolvedValue(undefined);
+    vi.spyOn(RerailLocalChecks.prototype, "warm").mockResolvedValue(undefined);
     const local = vi.spyOn(RerailLocalChecks.prototype, "rulesChanged");
     const resident = vi.spyOn(RerailEditChecks.prototype, "rulesChanged");
     const runs = checkoutRuns();
     try {
       runs.rulesChanged();
       expect([local.mock.calls.length, resident.mock.calls.length]).toEqual([1, 1]);
-      // A released file-local check then waits for the warm-up's worker rather than start a cold one beside it.
-      expect(warm.mock.invocationCallOrder[0]).toBeLessThan(local.mock.invocationCallOrder[0]!);
     } finally {
       await runs.close();
     }

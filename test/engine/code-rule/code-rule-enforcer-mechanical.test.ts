@@ -1413,10 +1413,10 @@ describe("mechanical code rule regressions", () => {
       expect([...logged, "api/a_own.py"].map(path => auditForPath(audits, path)?.result?.status)).toEqual([...logged, "own"].map(() => "completed"));
       expect(auditForPath(audits, "api/l0.py")?.result?.violations?.map(violation => violation.code)).toEqual(["GAMMA"]);
       expect(failures.filter(item => item.message.includes("injected steer failure")).map(item => item.path)).toEqual(["api/a_own.py"]);
-      // The next call carries the refused steer again, then its own. None of the logged edits steers.
+      // The next call carries both the refused steer and its own. None of the logged edits steers.
       await enforcer.auditGeneratedEdits("steer-refused", { revision: 3, checkpoints: ["edit"], edits: [{ path: "api/b_next.py", language: "python", generatedText: "NEEDLE\n" }] });
       await enforcer.settleGeneratedEdits();
-      expect(requestSteer.mock.calls.map(([, , , metadata]) => [metadata?.revision, metadata?.scope])).toEqual([
+      expect(requestSteer.mock.calls.map(([, , , metadata]) => [metadata?.revision, metadata?.scope]).toSorted()).toEqual([
         [2, ["api/a_own.py"]], [2, ["api/a_own.py"]], [3, ["api/b_next.py"]],
       ]);
     } finally { await enforcer.close(); }

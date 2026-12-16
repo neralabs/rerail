@@ -947,9 +947,10 @@ one and each worktree) share.
   again without another write of the file: a file-local check keeps its place in the queue, and an attempt that fails
   again waits for the agent's next turn end. If a file-local batch hits its time or memory limit, Rerail runs each
   check separately. A `.rerail` check that hits its limit alone stops there.
-  A native edit check that throws runs again at the next event or turn end. After two 60 s deadlines for the same
-  edit, Rerail records the failure and stops retrying. If new rules replace those checking an edit, Rerail checks
-  the latest edit under the new rules. If another writer's change drops a queued warning, `touched-files` checks
+  A native edit check that throws runs again at the next event or turn end. If a batch reaches its 60 s deadline,
+  Rerail retries each edit separately. A second timeout stops only the edit that timed out alone. If rules change
+  during a check, the new rules check the latest edit, including sources whose package facts the edit changed.
+  If another writer's change drops a queued warning, `touched-files` checks
   the current file on disk. In `ai-output`, Rerail waits for the agent's text or its next write.
   If a `.rerail` rule file changed since Rerail read it, the check waits for the next reading. It then runs the
   current rules. A rule edited by hand under `created-rules/` may still need a daemon restart. The check reports

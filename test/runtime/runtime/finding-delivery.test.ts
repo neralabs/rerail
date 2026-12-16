@@ -302,7 +302,7 @@ describe("exact finding delivery in RerailRuntime", () => {
     }
   });
 
-  it("isolates dropped steer state per check lane so a drop in one lane does not cause another delivered lane to duplicate-steer", async () => {
+  it("reports a dropped checkout steer but not the file-local steer already delivered for the same revision", async () => {
     const { root, runtime, session, delivery } = await openDeliverySession(undefined, { "a.py": "assert x\n" });
     try {
       const vLocal = violation("a.py", 0, "assert x");
@@ -331,11 +331,11 @@ describe("exact finding delivery in RerailRuntime", () => {
       });
       expect(atCall.map(d => d.content).join("\n")).toContain("a.py");
 
-      // Lane rr-edit-checks finishes slower at rev 0, then PostToolUse advances a.py to rev 1 and drops rr-edit-checks' steer.
+      // Lane rr-checkout finishes slower at rev 0, then PostToolUse advances a.py to rev 1 and drops rr-checkout' steer.
       expect(await delivery.requestSteer(session.sessionId, "steer", renderSteer([vCross]), {
         revision: 0,
         scope: ["a.py"],
-        lane: "rr-edit-checks",
+        lane: "rr-checkout",
         ruleIds: [vCross.ruleId],
         rules: [{ id: vCross.ruleId, state: "steered" }],
         background: true,
@@ -352,8 +352,7 @@ describe("exact finding delivery in RerailRuntime", () => {
         output: { filePath: join(root, "a.py") },
       });
 
-      // Only rr-edit-checks saw its rev 0 steer dropped; rr-local delivered rev 0 and must not re-steer it.
-      expect(delivery.wasUndelivered?.(session.sessionId, "a.py", 0, "rr-edit-checks")).toBe(true);
+      expect(delivery.wasUndelivered?.(session.sessionId, "a.py", 0, "rr-checkout")).toBe(true);
       expect(delivery.wasUndelivered?.(session.sessionId, "a.py", 0, "rr-local")).toBe(false);
     } finally {
       await runtime.dispose();
