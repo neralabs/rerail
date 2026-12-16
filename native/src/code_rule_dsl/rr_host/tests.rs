@@ -820,6 +820,47 @@ fn a_policy_runs_with_its_own_options_and_its_findings_carry_their_fixes() {
     assert_eq!([&describe[0]["violations"], &describe[0]["options"]], [&fixes, &json!(["loud"])]);
 }
 
+/// Each `any` type, with a fix only under an option, as typescript-eslint's `no-explicit-any` offers it: the fix rule
+/// tests the option and a per-file relation of the rule's own beside it, and the library makes a cross-file part.
+const UNSET_OPTION_FIX: &str = ".policy \"rr-host-unset-option-fix\" revision 1
+.language typescript
+.mode log
+.scope include \"**/*.ts\"
+
+#include \"tsx/names.rerail\"
+
+.violation Any(at: node) \"any is used here\"
+    fix safe unknown \"Use unknown\"
+Any(a) :- kind(a, \"predefined_type\"), text(a, \"any\").
+.decl keyof_any(a: node)
+keyof_any(a) :- child(k, a, _), kind(k, \"index_type_query\").
+unknown(a) :- option(\"fixToUnknown\", \"true\"), !keyof_any(a) => replace(a, `unknown`).
+";
+
+/// A fix whose rule tests an option the run does not set offers nothing, and the policy runs: its edit's relation is
+/// empty, made by no rule, not the run's relation of no document in the cross-file part, which held the finding's node
+/// (decision 0677) and failed the policy. Given the option, the fix is offered.
+#[test]
+fn a_fix_under_an_option_the_run_does_not_set_offers_nothing_and_the_policy_runs() {
+    let text = "let x: any = 1;\n";
+    let root = folder("rr-host-unset-option-fix", &[("a.ts", text)]);
+    let rules = folder("rr-host-unset-option-fix-rules", &[("any.rerail", UNSET_OPTION_FIX)]);
+    let policies = [rules.join("any.rerail")];
+    let unset = run_with(&root, &policies, json!({}));
+    let mut values = serde_json::Map::new();
+    values.insert(policies[0].display().to_string(), json!({"fixToUnknown": true}));
+    let set = run_with(&root, &policies, Value::Object(values));
+    let _ = (std::fs::remove_dir_all(&root), std::fs::remove_dir_all(&rules));
+    let fixes = |result: &Value| -> Vec<Value> {
+        assert_eq!(result["failures"], json!([]), "{result:#}");
+        result["findings"].as_array().unwrap().iter().map(|finding| finding["fix"].clone()).collect()
+    };
+    assert_eq!(fixes(&unset), [Value::Null]);
+    let fixed = fixes(&set);
+    assert_eq!(fixed.len(), 1, "{set:#}");
+    assert_eq!(applied(text, &fixed[0]), "let x: unknown = 1;\n");
+}
+
 /// Calls of shout() with three fixes, the first two not offered: two rules whose edits overlap (the call, and its
 /// function inside it), and a deletion of the call beside an insertion after its function, inside the call. The third
 /// is two rules, which rename the function and empty the arguments together.
