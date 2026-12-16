@@ -113,7 +113,7 @@ describe("RerailLocalChecks", () => {
   });
 
   // The warm-up holds the only worker. Each file has the same finding of each rule run on its first line.
-  function busyChecks(ids = ["no-assert"]) {
+  function busyChecks(ids = ["no-assert"], overBudget?: string) {
     vi.useFakeTimers();
     const root = tempDir("rr-local-wait-");
     const rules = ids.map(id => makeRule(root, id, ["**/*.py"], "python"));
@@ -124,6 +124,7 @@ describe("RerailLocalChecks", () => {
       async run(_root, run) {
         if (run.inputFiles?.length) runs.push(run.inputFiles);
         await held.promise;
+        if (overBudget !== undefined && run.inputFiles?.includes(overBudget)) return killed;
         const ran = rules.filter(rule => run.policies.includes(rule.documents[0]!.path));
         const findings = (run.inputFiles ?? []).flatMap(path => ran.map(({ id }) => ({
           policy: id, clause: "Assert", code: "assert", message: "avoid assert", path, line: 1,
@@ -182,15 +183,14 @@ describe("RerailLocalChecks", () => {
   const killed = { status: "killed", reason: "deadline", wallMs: 1_000, peakRssBytes: 1, budgets: { deadlineMs: 1_000, threads: 1, memoryBytes: 1024, store: false } } as const;
 
   it("runs each check alone after a batch hits its budget and stops only the check that hits it alone", async () => {
-    const { checks, edit, busy, release, worker, steers } = busyChecks();
-    const run = vi.spyOn(worker, "run").mockResolvedValueOnce(killed).mockResolvedValueOnce(killed);
+    const { checks, edit, busy, release, runs, steers } = busyChecks(undefined, "big.py");
     const paths = ["big.py", "b.py", "c.py"];
     const queued = paths.map((path, i) => checks.check([edit(path)], i + 1, "ai-output", "steer"));
     release();
     await Promise.all([busy, ...queued]);
     await vi.advanceTimersByTimeAsync(0);
     await checks.turnEnded();
-    expect(run.mock.calls.map(([, request]) => request.inputFiles)).toEqual([paths, ["big.py"], ["b.py"], ["c.py"]]);
+    expect(runs).toEqual([paths, ["big.py"], ["b.py"], ["c.py"]]);
     expect(steers.map(s => [s?.revision, s?.scope])).toEqual([[2, ["b.py"]], [3, ["c.py"]]]);
   });
 
