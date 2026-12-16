@@ -1273,13 +1273,18 @@ describe("rerail scrub under a key the record's writer does not use", () => {
       const id = "AKIA" + "Z3MPLE7Q2XK4RT6W";
       const lines = sampleLine("first") + JSON.stringify({ type: "event", eventId: id, note: token });
       const steer = JSON.stringify([steerWithIds(token, id)]);
+      const calls = JSON.stringify([id, { note: token }]);
       writeFileSync(join(folder, "events.jsonl"), lines);
       writeFileSync(join(folder, "backup"), steer);
+      writeFileSync(join(folder, `${sessionDigest}.patches`), calls);
+      writeFileSync(join(folder, "entry"), JSON.stringify({ type: "event", eventId: id, note: "password=k7Qm2xVp9Lw4" }));
 
       expect(await runScrubCommand([], () => "usage"), printed()).toBe(0);
       expect(readFileSync(join(folder, "events.jsonl"), "utf8")).toBe(redacted(lines, token).padEnd(lines.length));
       expect(readFileSync(join(folder, "backup"), "utf8")).toBe(redacted(steer, token));
-      expect(printed()).toContain("Scrubbed 1 line in 1 session ledger and 1 held steer file across");
+      expect(readFileSync(join(folder, `${sessionDigest}.patches`), "utf8")).toBe(redacted(calls, token));
+      expect(readFileSync(join(folder, "entry"), "utf8")).toBe(JSON.stringify({ type: "event", eventId: id, note: "password=[redacted:password]" }));
+      expect(printed()).toContain("Scrubbed 2 lines in 2 session ledgers and 2 held steer files across");
     } finally {
       live.$client.close();
     }
