@@ -1240,6 +1240,19 @@ describe("Claude Code status-line ownership", () => {
     await expect(lstat(rootPath)).rejects.toMatchObject({ code: "ENOENT" });
   });
 
+  it.skipIf(WINDOWS)("installs the local status line in the workspace when no Git program is found", async () => {
+    const { options, cwdPath, rootPath, sharedPath } = await worktreeFixture();
+    const shared = { type: "command", command: "printf shared" };
+    await seed(sharedPath, { statusLine: shared });
+    const engine = await vi.importActual<typeof import("../../src/engine/git.js")>("../../src/engine/git.js");
+    vi.spyOn(engine, "runGit").mockImplementation(() => {
+      throw new engine.GitUnavailableError(["/usr/bin/git"]);
+    });
+    await registerHarnesses(options);
+    expect(readClaudeStatusCommand(options.home, cwdPath, options.workspaceDir)).toEqual(shared);
+    await expect(lstat(rootPath)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
   it.skipIf(WINDOWS).each(["alone", "alongside other settings", "after the shared command goes"])("moves a generated local status line to the main checkout %s", async kind => {
     const { options, cwdPath, rootPath, sharedPath } = await worktreeFixture();
     const shared = { type: "command", command: "printf shared", padding: 2 };
