@@ -557,6 +557,7 @@ describe("worktree rules precedence over library_rules", () => {
       packageName: null,
       publisher: WORKTREE_PUBLISHER,
       category: "repository",
+      languages: [],
       covers: "The rules in this repository's .rerail/rules.",
       reason: "has rules in .rerail/rules",
       match: { any: [{ files: [".rerail/rules/*.json"], label: ".rerail/rules" }] },

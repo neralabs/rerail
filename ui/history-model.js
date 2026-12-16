@@ -1,5 +1,5 @@
 /**
- * History by rule: which rules it lists (under its All · Log only · Steered · Declined chips), which one it shows, and what it says
+ * History by rule: which rules it lists (under its All · Log · Steered · Declined chips), which one it shows, and what it says
  * when there is nothing to list. `poll.js` reads `historyRuleId` to fetch that rule's violations in range.
  */
 import { data, ui, sinceFor, titleOf, attachedPackOf, packDefinitionPending, packOfRule, packsAnswer } from "./state.js";
@@ -7,12 +7,12 @@ import { fmt } from "./format.js";
 import { CUSTOM_RULES, isFromPack, packOriginName, UNKNOWN_PACK_ORIGIN, violationOutcomes, violationsOf } from "./derive.js";
 
 /**
- * History by rule's chips: the `ui.histOutcome` value and its label. The hash keeps `?outcome=logged` for Log only.
+ * History by rule's chips: the `ui.histOutcome` value and its label. The hash keeps `?outcome=logged` for Log.
  */
-export const OUTCOME_CHIPS = [["all", "All"], ["logged", "Log only"], ["steered", "Steered"], ["declined", "Declined"]];
+export const OUTCOME_CHIPS = [["all", "All"], ["logged", "Log"], ["steered", "Steered"], ["declined", "Declined"]];
 
 /**
- * Rule `id`'s violations in the range by outcome (`violationOutcomes`; "logged" is Log only). Zeros for a
+ * Rule `id`'s violations in the range by outcome (`violationOutcomes`; "logged" is Log). Zeros for a
  * rule the range has no activity for, or one not measured.
  * @returns {{ all: number, logged: number, steered: number, unsent: number, declined: number }}
  */
@@ -106,7 +106,7 @@ function sessionsSinceInstall() {
  * - `nothingInRange`: violations exist, none in the range, whether or not any rule is on now;
  * - `noRules`: no rule is on, so there can be no violations;
  * - `noSessions`: rules are on, but no coding agent session ran yet;
- * - `noViolations` (`sessions`: the sessions started): sessions ran and no rule ever found one.
+ * - `noViolations` (`sessions`: the sessions started): sessions ran and Rerail never saw one.
  */
 export function historyEmpty(ranked = rankedRules("all")) {
   if (ranked.length > 0) return null;
@@ -141,5 +141,5 @@ export function steerSummary(steers) {
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
-/** "found 3 times" for a violation more than one check found, else empty: a check again adds no violation (decision 0793). */
-export const foundLabel = findings => ((findings ?? 1) > 1 ? `found ${fmt(findings)} times` : "");
+/** "seen 3 times" for a violation more than one check saw, else empty: a check again adds no violation (decision 0793). */
+export const foundLabel = findings => ((findings ?? 1) > 1 ? `seen ${fmt(findings)} times` : "");

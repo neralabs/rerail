@@ -80,7 +80,7 @@ test.describe("History by rule over a mature repository", () => {
     // The open session's agent declined its typescript-eslint-no-non-null-assertion steer.
     await page.goto(await rerail.dashboard("mature", { hash: "history" }));
     const chips = content(page).locator(".hchips .chip");
-    await expect(chips).toHaveText(["All", "Log only", "Steered", "Declined"]);
+    await expect(chips).toHaveText(["All", "Log", "Steered", "Declined"]);
     const rule = ruleRows(page).and(page.locator('[data-i="typescript-eslint-no-non-null-assertion"]'));
     await expect(rule.locator(".m .dc")).toHaveText("1 declined");
 
@@ -115,12 +115,12 @@ test.describe("History by rule over a mature repository", () => {
     await expect(declined).toHaveCount(1);
     await expect(content(page).locator('.hist .ev[data-outcome="steered"] .hoc').first()).toHaveText("Steered");
 
-    // The same rule also has five Log only violations in the 30-day range.
+    // The same rule also has five violations on Log in the 30-day range.
     await rangeButton(page, 30).click();
-    await chips.filter({ hasText: "Log only" }).click();
+    await chips.filter({ hasText: "Log" }).click();
     await rule.click();
     await expect(summary).toBeVisible();
-    await expect(summary).toContainText(/\b5 Log only violations\b/u, { useInnerText: true });
+    await expect(summary).toContainText(/\b5 violations on Log\b/u, { useInnerText: true });
     await expect(summary).toContainText(/\blast 30 days\b/iu, { useInnerText: true });
   });
 
@@ -146,10 +146,10 @@ test.describe("History by rule over a mature repository", () => {
     await expect(page).toHaveURL(/#history\?rule=eslint-eqeqeq$/);
   });
 
-  test("a Log only violation has the same hover tip in History by rule and by session", async ({ page, rerail }) => {
+  test("a violation on Log has the same hover tip in History by rule and by session", async ({ page, rerail }) => {
     await page.goto(await rerail.dashboard("mature", { hash: "history?outcome=logged&rule=eslint-no-console" }));
     const row = violationRows(page).first();
-    const tip = "Found on Log only, so the coding agent wasn't told.";
+    const tip = "Seen on Log, so the coding agent wasn't told.";
     await expect.soft(row.locator(".hoc")).toHaveAttribute("title", tip);
     const open = row.locator(".open");
     const sessionId = await open.getAttribute("data-i");

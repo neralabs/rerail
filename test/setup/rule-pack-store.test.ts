@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import semver from "semver";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { loadRuleCatalog } from "../../src/engine/index.js";
+import { loadRuleCatalog, RERAIL_PACK_CORE_FLOOR } from "../../src/engine/index.js";
 import { CommandTimeoutError, KILL_GRACE_MS, type NpmRunner, type Progress } from "../../src/runtime/index.js";
 import {
   addPackSpecs,
@@ -343,8 +343,10 @@ function copiesStore(home: string, ranges: Record<string, string>): PackStore & 
   };
 }
 
-/** The core range Rerail's own packs declare: it fits this core, whatever its version. */
-const FITS = ">=0.1.0-0";
+/** The core range Rerail's own packs declare from 0.3.0 on: this core loads them. */
+const FITS = `>=${RERAIL_PACK_CORE_FLOOR}-0`;
+/** A core range Rerail's own packs declared before 0.3.0: it fits the pre-0.3.0 cores the registry checks below name. */
+const FITS_BEFORE_0_3 = ">=0.1.0-0";
 const VALID = fixturesPath("packs", "valid");
 
 describe("installPackVersions", { timeout: COMPILING_TIMEOUT_MS }, () => {
@@ -682,6 +684,9 @@ describe("packsLeftOutByCore", () => {
 
   it("names an installed 0.2.x .rerail pack left out when core moves to 0.3.0", async () => {
     const home = temporaryHome();
+    // Installed while 0.2.4 was the active core, which loads it.
+    mkdirSync(join(home, "current"), { recursive: true });
+    writeFileSync(join(home, "current", "package.json"), JSON.stringify({ name: "@neralabs/rerail", version: "0.2.4" }));
     await installPackVersions([typescriptAt("0.2.1")], copiesStore(home, { "0.2.1": ">=0.2.3-0" }));
 
     expect(packsLeftOutByCore(home, "0.3.0", "0.2.4")).toEqual([
@@ -751,10 +756,10 @@ describe("newerPackVersions", () => {
     installBare(home, "@neralabs/rerail-pack-python", "0.1.6");
     installBare(home, "@acme/rerail-pack-sql", "1.0.0");
     const { npm, calls } = registryNpm({
-      "@neralabs/rerail-pack-typescript": { tags: { latest: "0.1.6" }, versions: { "0.1.5": FITS, "0.1.6": ">=0.1.0-0 <0.2.0" } },
+      "@neralabs/rerail-pack-typescript": { tags: { latest: "0.1.6" }, versions: { "0.1.5": FITS_BEFORE_0_3, "0.1.6": ">=0.1.0-0 <0.2.0" } },
       // No peer dependencies: it fits any core.
       "@acme/rerail-pack-sql": { tags: { latest: "1.1.0" }, versions: { "1.0.0": null, "1.1.0": null } },
-      "@neralabs/rerail-pack-python": { tags: { latest: "0.1.6" }, versions: { "0.1.6": FITS } },
+      "@neralabs/rerail-pack-python": { tags: { latest: "0.1.6" }, versions: { "0.1.6": FITS_BEFORE_0_3 } },
     });
 
     await expect(newerPackVersions(home, "latest", "0.1.5", npm)).resolves.toEqual({
@@ -788,10 +793,10 @@ describe("newerPackVersions", () => {
     const { npm, calls } = registryNpm({
       "@neralabs/rerail-pack-typescript": {
         tags: { latest: "0.1.9" },
-        versions: { "0.1.5": FITS, "0.1.6": FITS, "0.1.7": FITS, "0.1.8": ">=0.3.0-0", "0.1.9": ">=0.3.0-0" },
+        versions: { "0.1.5": FITS_BEFORE_0_3, "0.1.6": FITS_BEFORE_0_3, "0.1.7": FITS_BEFORE_0_3, "0.1.8": ">=0.3.0-0", "0.1.9": ">=0.3.0-0" },
       },
       // Every newer version is for a later core: nothing to move to.
-      "@neralabs/rerail-pack-python": { tags: { latest: "0.2.0" }, versions: { "0.1.6": FITS, "0.2.0": ">=0.3.0-0" } },
+      "@neralabs/rerail-pack-python": { tags: { latest: "0.2.0" }, versions: { "0.1.6": FITS_BEFORE_0_3, "0.2.0": ">=0.3.0-0" } },
     });
 
     await expect(newerPackVersions(home, "latest", "0.2.1", npm)).resolves.toEqual({
@@ -849,9 +854,9 @@ describe("newerPackVersions", () => {
     const { npm, calls } = registryNpm({
       "@neralabs/rerail-pack-typescript": { tags: { latest: "0.1.6", next: "0.1.7-next.1" }, versions: { "0.1.6": null, "0.1.7-next.1": null } },
       // Only a prerelease and the version past latest are newer.
-      "@neralabs/rerail-pack-python": { tags: { latest: "0.1.6", next: "0.1.7" }, versions: { "0.1.6": FITS, "0.1.6-next.0": FITS, "0.1.7": FITS } },
-      "@neralabs/rerail-pack-go": { tags: { beta: "0.2.0" }, versions: { "0.1.0": FITS, "0.2.0": FITS } },
-      "@neralabs/rerail-pack-php": { tags: { latest: "0.1.1" }, versions: { "0.1.0": FITS, "0.1.1-next.0": FITS, "0.1.1": ">=0.3.0-0" } },
+      "@neralabs/rerail-pack-python": { tags: { latest: "0.1.6", next: "0.1.7" }, versions: { "0.1.6": FITS_BEFORE_0_3, "0.1.6-next.0": FITS_BEFORE_0_3, "0.1.7": FITS_BEFORE_0_3 } },
+      "@neralabs/rerail-pack-go": { tags: { beta: "0.2.0" }, versions: { "0.1.0": FITS_BEFORE_0_3, "0.2.0": FITS_BEFORE_0_3 } },
+      "@neralabs/rerail-pack-php": { tags: { latest: "0.1.1" }, versions: { "0.1.0": FITS_BEFORE_0_3, "0.1.1-next.0": FITS_BEFORE_0_3, "0.1.1": ">=0.3.0-0" } },
     });
 
     await expect(newerPackVersions(home, "latest", "0.1.5", npm)).resolves.toEqual({ updates: [], problems: [] });
@@ -864,7 +869,7 @@ describe("newerPackVersions", () => {
     const home = temporaryHome();
     installBare(home, "@neralabs/rerail-pack-java", "0.1.0-next.1");
     const { npm, calls } = registryNpm({
-      "@neralabs/rerail-pack-java": { tags: { next: "0.1.0-next.3" }, versions: { "0.1.0-next.1": FITS, "0.1.0-next.2": FITS, "0.1.0-next.3": ">=0.3.0-0" } },
+      "@neralabs/rerail-pack-java": { tags: { next: "0.1.0-next.3" }, versions: { "0.1.0-next.1": FITS_BEFORE_0_3, "0.1.0-next.2": FITS_BEFORE_0_3, "0.1.0-next.3": ">=0.3.0-0" } },
     });
 
     await expect(newerPackVersions(home, "latest", "0.1.5", npm)).resolves.toEqual({

@@ -91,6 +91,7 @@ export function testBundle(
     packageName: null,
     publisher: "rerail",
     category: "language",
+    languages: ["typescript"],
     covers: "TypeScript",
     reason: "TypeScript files",
     match: { any: [{ files: ["**/*.ts"], label: "TypeScript" }] },

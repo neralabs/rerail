@@ -1,0 +1,1 @@
+The dashboard's rule lists filter by risk and by state with several ticks at once, in place of the single Filter. One line says what is applied and how many rules it shows. A language's pack page counts the rules for its language that live in other packs.

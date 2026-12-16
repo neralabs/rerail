@@ -3,6 +3,7 @@
   "id": "django",
   "name": "Django",
   "category": "framework",
+  "languages": ["python"],
   "covers": "Rerail's own Django and Django REST framework rules, from the Django and DRF docs and maintainers' review advice, for safe and efficient models, querysets, transactions, views, settings, serializers, permissions and pagination.",
   "reason": "matches Django",
   "match": {
@@ -30,6 +31,7 @@
       "document": "rules/django-practice-exists-for-existence.rerail",
       "title": "Django practice: an inline queryset counted, loaded or truth-tested only to learn whether it has rows",
       "group": "Django practice",
+      "tags": ["database-queries", "idioms"],
       "dimensions": {
         "risk": "performance",
         "layer": "data-access",
@@ -52,6 +54,7 @@
       "document": "rules/django-practice-count-not-len.rerail",
       "title": "Django practice: `len()` of an inline queryset whose rows are thrown away",
       "group": "Django practice",
+      "tags": ["database-queries", "idioms"],
       "dimensions": {
         "risk": "performance",
         "layer": "data-access",
@@ -74,6 +77,7 @@
       "document": "rules/django-practice-fk-id-not-relation.rerail",
       "title": "Django practice: `<obj>.<fk>.id` or `.pk` where the row already holds `<fk>_id`",
       "group": "Django practice",
+      "tags": ["database-queries"],
       "dimensions": {
         "risk": "performance",
         "layer": "data-access",
@@ -96,6 +100,7 @@
       "document": "rules/django-practice-select-related-in-loop.rerail",
       "title": "Django practice: a loop over an inline queryset that reads a relation of every row",
       "group": "Django practice",
+      "tags": ["database-queries"],
       "dimensions": {
         "risk": "performance",
         "layer": "data-access",
@@ -119,6 +124,7 @@
       "document": "rules/django-practice-bulk-not-loop.rerail",
       "title": "Django practice: one create, save or get query per loop iteration",
       "group": "Django practice",
+      "tags": ["database-queries"],
       "dimensions": {
         "risk": "performance",
         "layer": "data-access",
@@ -142,6 +148,7 @@
       "document": "rules/django-practice-atomic-around-caught-db-error.rerail",
       "title": "Django practice: a database error caught inside atomic, around queries with no savepoint of their own",
       "group": "Django practice",
+      "tags": ["transactions", "error-handling"],
       "dimensions": {
         "risk": "data-safety",
         "layer": "data-access",
@@ -164,6 +171,7 @@
       "document": "rules/django-practice-select-for-update-outside-atomic.rerail",
       "title": "Django practice: a `select_for_update()` in a function that a caller chain or a framework runs with no transaction open",
       "group": "Django practice",
+      "tags": ["transactions", "database-queries"],
       "dimensions": {
         "risk": "data-safety",
         "layer": "data-access",
@@ -187,6 +195,7 @@
       "document": "rules/django-practice-dispatch-in-atomic-request.rerail",
       "title": "Django practice: a task enqueued or a mail sent from a view, or code it calls, while ATOMIC_REQUESTS wraps the request in a transaction",
       "group": "Django practice",
+      "tags": ["transactions", "side-effects"],
       "dimensions": {
         "risk": "data-safety",
         "layer": "jobs",
@@ -210,6 +219,7 @@
       "document": "rules/django-practice-task-arg-model-instance.rerail",
       "title": "Django practice: a model instance passed as an argument to a Celery task",
       "group": "Django practice",
+      "tags": ["serialization"],
       "dimensions": {
         "risk": "correctness",
         "layer": "jobs",
@@ -232,6 +242,7 @@
       "document": "rules/django-practice-default-called-once.rerail",
       "title": "Django practice: a model field default that calls uuid4, random, now and the like once, at import",
       "group": "Django practice",
+      "tags": ["mutability"],
       "dimensions": {
         "risk": "correctness",
         "layer": "data-access",
@@ -254,6 +265,7 @@
       "document": "rules/django-practice-model-init-override.rerail",
       "title": "Django practice: a model `__init__` that reads a field or changes the calling signature",
       "group": "Django practice",
+      "tags": ["architecture"],
       "dimensions": {
         "risk": "correctness",
         "layer": "data-access",
@@ -276,6 +288,7 @@
       "document": "rules/django-practice-save-ignores-update-fields.rerail",
       "title": "Django practice: a model `save()` that sets a field and forwards `**kwargs` without handling `update_fields`",
       "group": "Django practice",
+      "tags": ["database-queries"],
       "dimensions": {
         "risk": "data-safety",
         "layer": "data-access",
@@ -298,6 +311,7 @@
       "document": "rules/django-practice-lazy-translation-at-import.rerail",
       "title": "Django practice: non-lazy `gettext` called when the module is imported",
       "group": "Django practice",
+      "tags": ["strings"],
       "dimensions": {
         "risk": "correctness",
         "layer": "code",
@@ -320,6 +334,7 @@
       "document": "rules/django-practice-clean-field-returns-value.rerail",
       "title": "Django practice: a form `clean_<field>()` that can end without returning the cleaned value",
       "group": "Django practice",
+      "tags": ["validation", "control-flow"],
       "dimensions": {
         "risk": "correctness",
         "layer": "server",
@@ -342,6 +357,7 @@
       "document": "rules/django-practice-modelform-clean-calls-super.rerail",
       "title": "Django practice: a `clean()` override on a ModelForm or model formset that never calls the parent's `clean()`",
       "group": "Django practice",
+      "tags": ["validation"],
       "dimensions": {
         "risk": "correctness",
         "layer": "server",
@@ -364,6 +380,7 @@
       "document": "rules/django-practice-function-decorator-on-method.rerail",
       "title": "Django practice: a view decorator put on a method without `method_decorator`",
       "group": "Django practice",
+      "tags": ["idioms"],
       "dimensions": {
         "risk": "correctness",
         "layer": "server",
@@ -386,6 +403,7 @@
       "document": "rules/django-practice-middleware-ignores-streaming.rerail",
       "title": "Django practice: middleware reading `response.content` without handling streaming responses",
       "group": "Django practice",
+      "tags": ["http"],
       "dimensions": {
         "risk": "availability",
         "layer": "server",
@@ -408,6 +426,7 @@
       "document": "rules/django-practice-settings-runtime-assignment.rerail",
       "title": "Django practice: a runtime write to `django.conf.settings`",
       "group": "Django practice",
+      "tags": ["mutability"],
       "dimensions": {
         "risk": "maintainability",
         "layer": "config",
@@ -430,6 +449,7 @@
       "document": "rules/django-practice-settings-module-import.rerail",
       "title": "Django practice: an import of the project's settings module instead of `django.conf.settings`",
       "group": "Django practice",
+      "tags": ["imports"],
       "dimensions": {
         "risk": "maintainability",
         "layer": "config",
@@ -464,6 +484,7 @@
       "document": "rules/django-practice-sync-orm-reached-from-async.rerail",
       "title": "Django practice: a blocking ORM query in an `async def`, written there or reached through the sync functions it calls",
       "group": "Django practice",
+      "tags": ["async", "database-queries"],
       "dimensions": {
         "risk": "availability",
         "layer": "server",
@@ -487,6 +508,7 @@
       "document": "rules/django-practice-bulk-ignore-conflicts-used.rerail",
       "title": "Django practice: objects from bulk_create(ignore_conflicts=True) used as the inserted rows",
       "group": "Django practice",
+      "tags": ["database-queries"],
       "dimensions": {
         "risk": "data-safety",
         "layer": "data-access",
@@ -510,6 +532,7 @@
       "document": "rules/django-practice-runpython-live-model.rerail",
       "title": "Django practice: RunPython code that reaches live model classes through a helper in another module",
       "group": "Django practice",
+      "tags": ["database-queries", "imports"],
       "dimensions": {
         "risk": "availability",
         "layer": "migrations",
@@ -569,6 +592,7 @@
       "document": "rules/drf-practice-object-permission-skipped.rerail",
       "title": "DRF practice: a handler that reads or changes its row itself, skipping the view's object permission",
       "group": "Django REST framework",
+      "tags": ["authorization"],
       "dimensions": {
         "risk": "security",
         "layer": "server",
@@ -613,6 +637,7 @@
       "document": "rules/drf-practice-view-without-permission.rerail",
       "title": "DRF practice: a view that sets no permission classes in a project whose default permission is AllowAny",
       "group": "Django REST framework",
+      "tags": ["authorization"],
       "dimensions": {
         "risk": "security",
         "layer": "server",
@@ -665,6 +690,7 @@
       "document": "rules/drf-practice-declared-field-meta-ignored.rerail",
       "title": "DRF practice: read_only_fields or extra_kwargs naming a declared serializer field",
       "group": "Django REST framework",
+      "tags": ["serialization", "dead-code"],
       "dimensions": {
         "risk": "security",
         "layer": "server",
@@ -689,6 +715,7 @@
       "document": "rules/drf-practice-validate-returns-value.rerail",
       "title": "DRF practice: serializer validate_<field>() or validate() that can end without returning",
       "group": "Django REST framework",
+      "tags": ["validation", "control-flow"],
       "dimensions": {
         "risk": "correctness",
         "layer": "server",
@@ -713,6 +740,7 @@
       "document": "rules/drf-practice-page-size-uncapped.rerail",
       "title": "DRF practice: pagination that lets the client choose the page size with no upper bound",
       "group": "Django REST framework",
+      "tags": ["http", "validation"],
       "dimensions": {
         "risk": "availability",
         "layer": "server",
@@ -765,6 +793,7 @@
       "document": "rules/drf-practice-related-field-not-prefetched.rerail",
       "title": "DRF practice: a list view's serializer reads a relation its queryset does not load",
       "group": "Django REST framework",
+      "tags": ["database-queries"],
       "dimensions": {
         "risk": "performance",
         "layer": "data-access",

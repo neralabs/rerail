@@ -8,6 +8,7 @@ import { renderPackPanel } from "../../../ui/render/pack-panel.js";
 import { renderPanel } from "../../../ui/render/panel.js";
 import { sheetState } from "../../../ui/render/rule-sheet-actions.js";
 import { renderSidenav } from "../../../ui/frame/sidenav.js";
+import { clearCriteria, languagesOf } from "../../../ui/models/rule-search.js";
 import { installDom, StubDomNode } from "../support/dom-stub.js";
 
 const tsPack = {
@@ -17,6 +18,7 @@ const tsPack = {
   covers: "TypeScript rules.",
   publisher: "rerail",
   version: "0.2.2",
+  languages: ["typescript"],
   rules: [
     { id: "ts:no-any", title: "No any", group: "Types", mode: "steer", on: true },
     { id: "ts:opt-in", title: "Opt-in rule", group: "Types", mode: "log", on: false },
@@ -29,6 +31,7 @@ const worktreePack = {
   category: "repository",
   covers: "Checkout rules.",
   publisher: "worktree",
+  languages: [],
   rules: [{ id: "repo:checkout-one", title: "Checkout rule", group: "Other", mode: "steer", on: true }],
 };
 
@@ -55,7 +58,45 @@ function storedRule(id: string, sourceKind: "library_rule" | "pack", sourceId: s
     hasLocalFallback: false,
     configError: null,
     inactive: null,
+    languages: ["typescript"],
   };
+}
+
+const freshPack = {
+  id: "fresh-pack",
+  name: "Fresh pack",
+  category: "framework",
+  covers: "A pack added while the page is open.",
+  publisher: "rerail",
+  version: "0.1.0",
+  rules: [{ id: "fresh:rule", title: "Fresh rule", group: "Other", mode: "steer", on: true }],
+};
+
+/** A TypeScript rule of the pack `packId`, which the language pages list. */
+function typescriptRule(id: string, packId: string) {
+  const stored = storedRule(id, "pack", packId);
+  return { ...stored, rule: { ...stored.rule, language: "typescript" } };
+}
+
+/**
+ * The repository after Fresh pack was added while a page is open: its rule is in, but the packs read that has its
+ * definition is still in flight.
+ */
+function pendingFreshPack() {
+  setScope({ repository: "repo-1", checkout: "/work/repo" });
+  data.repository = { setUp: true, repositoryKey: "repo-1", name: "storefront", state: "started" };
+  data.packs = [tsPack];
+  data.attachedPacks = new Map([["typescript", [""]], ["fresh-pack", [""]]]);
+  data.rules = new Map([
+    ["ts:no-any", typescriptRule("ts:no-any", "typescript")],
+    ["fresh:rule", typescriptRule("fresh:rule", "fresh-pack")],
+  ]);
+  data.rulesAnswered = true;
+  data.packsAnswered = true;
+  data.packsPending = true;
+  data.loaded = true;
+  ui.language = languagesOf(data.rules.get("ts:no-any")!)[0]!;
+  expect(packDefinitionPending(data.rules.get("fresh:rule")!)).toBe(true);
 }
 
 afterEach(() => {
@@ -79,11 +120,12 @@ afterEach(() => {
   data.missing = false;
   ui.view = "overview";
   ui.pack = null;
+  ui.language = null;
   ui.catView = "cards";
   ui.panel = null;
   ui.askOpen = false;
   ui.askIntent = "ask";
-  ui.filter = "all";
+  clearCriteria();
   ui.query = "";
   sheetState.ruleId = null;
   sheetState.agentEdit = false;
@@ -347,6 +389,48 @@ describe("pending /api/repository/rules and /api/rule-packs replies (#1526)", ()
     ui.pack = "fresh-pack";
     renderPackPage(pageRoot);
     expect(pageRoot.textContent).toContain("Loading…");
+  });
+
+  it("keeps Search rules and a language's page on Loading… while a newly attached pack's definition is pending", () => {
+    const pageRoot = installDom();
+    pendingFreshPack();
+
+    for (const view of ["search", "language"] as const) {
+      ui.view = view;
+      renderPackPage(pageRoot);
+      expect(pageRoot.textContent).toContain("Loading…");
+    }
+
+    // Once /api/rule-packs answers with the new pack, both pages list its rule under it.
+    data.packs = [tsPack, freshPack];
+    data.packsPending = false;
+    for (const view of ["search", "language"] as const) {
+      ui.view = view;
+      renderPackPage(pageRoot);
+      expect(pageRoot.textContent).not.toContain("Loading…");
+      expect(pageRoot.textContent).toContain("Fresh pack");
+    }
+  });
+
+  it("leaves a rule whose pack definition is pending out of a language pack's other places, rather than counting it as Custom rules", () => {
+    const pageRoot = installDom();
+    pendingFreshPack();
+    ui.view = "pack";
+    ui.pack = "typescript";
+    ui.query = "Title";
+
+    renderPackPage(pageRoot);
+    expect(pageRoot.textContent).not.toContain("Loading…");
+    expect(pageRoot.textContent).not.toContain("Custom rules");
+    expect(pageRoot.textContent).not.toContain("more rule affects");
+
+    // Once /api/rule-packs answers, the rule is counted under its own pack.
+    data.packs = [tsPack, freshPack];
+    data.packsPending = false;
+    renderPackPage(pageRoot);
+    expect(pageRoot.textContent).toContain("1 more rule affects");
+    expect(pageRoot.textContent).toContain("in another pack");
+    expect(pageRoot.textContent).not.toContain("Custom rules");
   });
 
   it("tracks rulesAnswered, packsAnswered, packsPending, and missingPacks across initial and subsequent polls and resets on changeScope", async () => {

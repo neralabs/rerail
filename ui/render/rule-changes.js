@@ -101,12 +101,12 @@ export const changeCounts = ({ added, edited }) => [added.length && `${fmt(added
 /** "2 set to Steer", or nothing for none. */
 const counted = (n, what) => (n === 0 ? [] : [`${fmt(n)} ${what}`]);
 
-/** How the changed rules are set, in a clause: "set to Steer", "set to Log only", or the counts of each. */
+/** How the changed rules are set, in a clause: "set to Steer", "set to Log", or the counts of each. */
 export function setToText(rules) {
   const on = rules.filter(stored => stored.enabled), log = on.filter(isLog).length, steer = on.length - log;
   if (steer === rules.length) return "set to Steer";
-  if (log === rules.length) return "set to Log only";
-  return [...counted(steer, "set to Steer"), ...counted(log, "set to Log only"), ...counted(rules.length - on.length, "off")].join(", ");
+  if (log === rules.length) return "set to Log";
+  return [...counted(steer, "set to Steer"), ...counted(log, "set to Log"), ...counted(rules.length - on.length, "off")].join(", ");
 }
 
 /** The originals that an edited copy turned off, of the edited rules. */
