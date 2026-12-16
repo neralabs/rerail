@@ -5,8 +5,8 @@ import { renameWithRetrySync } from "../../file-replace.js";
 import { LOCKS_DIR } from "../../native/file-lock.js";
 import { loadNativeBinding, type NativeExclusiveFileLock } from "../../native/native.js";
 import { PACKAGE_ROOT } from "../../package-root.js";
-import { scrubValue } from "../../secret-scrub.js";
-import { defaultRerailHome } from "../rerail-home.js";
+import { scrubValue, scrubValueBut } from "../../secret-scrub.js";
+import { defaultRerailHome, HOME_LOGS } from "../rerail-home.js";
 import { makeRerailHome } from "../private-files.js";
 import { UNTAKEN_EVENTS_DIR, untakenWaiting, type UntakenPass } from "./untaken-events.js";
 
@@ -14,7 +14,7 @@ import { UNTAKEN_EVENTS_DIR, untakenWaiting, type UntakenPass } from "./untaken-
  * In the Rerail home: one JSON line per hook event Rerail could not record, so `rerail status` can say that hooks run
  * but nothing is recorded, and why. A hook's own stderr reaches no one: coding agents keep it out of the session.
  */
-export const HOOK_FAILURES_FILE = "hook-failures.jsonl";
+export const HOOK_FAILURES_FILE = HOME_LOGS.hookFailures.files[0];
 
 /** Past this size the file is moved to `<name>.1`, replacing the one before; a failing hook writes on every event. */
 const MAX_FAILURE_BYTES = 256 * 1024;
@@ -26,10 +26,7 @@ const MAX_FAILURE_BYTES = 256 * 1024;
 const CAP_FAILURE_BYTES = 4 * MAX_FAILURE_BYTES;
 
 /** Where the full log moves, replacing the one before: the older part of the log. */
-const MOVED_ASIDE_FILE = `${HOOK_FAILURES_FILE}.1`;
-
-/** Scrub the live log first so a rotation between opens cannot hide the old live file. */
-export const HOOK_FAILURE_LOGS = [HOOK_FAILURES_FILE, MOVED_ASIDE_FILE] as const;
+const MOVED_ASIDE_FILE = HOME_LOGS.hookFailures.files[1];
 
 /** In the Rerail home's `locks/`: the OS lock a hook holds while it moves the full log aside. */
 const MOVE_LOCK_FILE = "hook-failures.lock";
@@ -121,12 +118,15 @@ export function recordLateCheck(pass: UntakenPass, context: HookFailureContext =
   appendLine(at => ({ at, lateChecked: pass }) satisfies LateCheck, context);
 }
 
-/** Redact the error and the agent's self-description, not the fields that identify the event or session. */
+/** Keep what identifies the event and session. New fields, like the message and agent, need redaction by default. */
+const FAILURE_KEPT = new Set<keyof HookFailure>(["at", "host", "event", "session", "rerail"]);
+
+function isLogRecord(line: unknown): line is Readonly<Record<string, unknown>> {
+  return typeof line === "object" && line !== null && !Array.isArray(line);
+}
+
 export function hookFailureForDisk(line: unknown): unknown {
-  if (typeof line !== "object" || line === null || !("reason" in line)) return line;
-  const fields = { reason: line.reason, agent: "agent" in line ? line.agent : undefined };
-  const stored = scrubValue(fields);
-  return stored === fields ? line : { ...line, ...stored };
+  return isLogRecord(line) ? scrubValueBut(line, FAILURE_KEPT) : scrubValue(line);
 }
 
 /** Appends the line `lineAt` makes for its time, moving the full log aside first, within the log's bounds. Never throws. */

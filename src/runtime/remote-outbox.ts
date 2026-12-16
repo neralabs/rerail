@@ -35,6 +35,7 @@ import {
   excludedAt, machineId, machineLabel, readRemoteConfig, readRemoteToken, remoteStateKey, type RemoteEntry, type RepositoryExclusion,
 } from "./remote-config.js";
 import { POSTED_EVENTS_STREAM } from "./remote-cursors.js";
+import { V8_ONLY_PAYLOAD } from "../engine/storage/event-payload.js";
 
 export const SINK_PROTOCOL = 1;
 /** C1: one batch is at most 5 MB uncompressed. */
@@ -46,8 +47,6 @@ export const MAX_BACKOFF_MS = 5 * 60_000;
 const LOCK_TTL_MS = 2 * 60_000;
 /** Records one sync may skip because the remote refused each alone (400/413) before it backs off instead. */
 const MAX_SKIPPED_RECORDS_PER_SYNC = 3;
-/** `events.payload_json` of a payload only `node:v8` could store: it has no JSON form to send. */
-const V8_ONLY_PAYLOAD = JSON.stringify({ encoding: "node:v8" });
 
 type Json = Record<string, unknown>;
 

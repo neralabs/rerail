@@ -555,7 +555,7 @@ describe("rerail scrub alongside running sessions", () => {
       const clean = redacted(text, token);
       expect(client.prepare("SELECT payload_json FROM events ORDER BY sequence").pluck().all()).toEqual([clean, text, clean]);
       expect(printed()).toContain("2 of 3 events, 4 of 4 audits,");
-      expect(printed()).toContain(`Could not scrub 1 row in ${join(home, "rerail.sqlite")}. It may still hold secrets.\n`);
+      expect(printed()).toContain(`Could not scrub 1 row in ${join(home, "rerail.sqlite")}. It may still hold secrets.\nIn read order: events row 2.\n`);
       expect(printed()).not.toContain("Removed unreadable binary copies");
     } finally {
       live.$client.close();

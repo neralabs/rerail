@@ -1,6 +1,6 @@
 import { constants } from "node:fs";
 import { type FileHandle } from "node:fs/promises";
-import { dirname } from "node:path";
+import { basename, dirname, parse } from "node:path";
 import { z } from "zod/v4";
 import type { AdapterDelivery, CallEffect, ConflictNotice, SteerRule } from "../engine/adapter-contract.js";
 import { VIOLATION_IDENTITY } from "../engine/audit/audit-store.js";
@@ -475,12 +475,19 @@ export async function writeFixedRecord(store: FixedStore, path: string): Promise
   await writeLedgerFile(path, dirname(path), store.text, store.mode);
 }
 
+/** The session file and its file-manager copies. Scrub can open these even where it cannot list the folder. */
+export function sessionRecordFiles(store: RecordStore): readonly string[] {
+  if (store.kind !== "lines") return [store.file];
+  const { name, ext } = parse(store.file);
+  return [store.file, `${name} (copy)${ext}`, `${name} - Copy${ext}`];
+}
+
 /**
  * Opens the file of `store` at `path` with `flags` (`openLedgerFile`), for `rerail scrub`, which rewrites each of its
  * lines in place in the store's form (`scrubbedRecordLine`).
  */
 export async function openRecordLines(store: LineStore, path: string, flags: number): Promise<FileHandle> {
-  if (!path.endsWith(store.file)) throw new Error(`${path} is no ${store.noun}`);
+  if (!sessionRecordFiles(store).includes(basename(path))) throw new Error(`${path} is no ${store.noun}`);
   return await openLedgerFile(path, flags);
 }
 

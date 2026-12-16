@@ -908,8 +908,8 @@ history. Secrets in unknown formats can still be stored, and nothing is encrypte
 **Redaction before disk** (`src/engine/secret-scrub.ts`). The scrubber covers these disk writes: stored events (prompts,
 replies, tool inputs and outputs, errors), ledger entries except the text of a conversation rule added to the session,
 the session's watermarks, held steers (`<host>-pending/*.json`) and the files hooks keep beside them, stored findings
-and audit errors, work-link URLs, the reasons `rerail feedback` keeps, hook failure reasons and agent strings in
-`hook-failures.jsonl`, and Rerail's `daemon.log` lines. Each file of a
+and audit errors, work-link URLs, the reasons `rerail feedback` keeps, all hook failure fields except the event,
+host, session, version and time in `hook-failures.jsonl`, and Rerail's `daemon.log` lines. Each file of a
 session's records is written through its store in `src/runtime/session-records.ts`, which `rerail scrub` reads too.
 Rule matching and steers use the original text in memory. It redacts:
 
@@ -951,6 +951,8 @@ Rule matching and steers use the original text in memory. It redacts:
   again, so deleted history cannot be read back from the file.
 - **History stored by older versions.** `rerail scrub` redacts those writes in the database, its pre-update copy, every
   recorded checkout's ledgers and held steers, `daemon.log`, `hook-failures.jsonl` and `hook-failures.jsonl.1`.
+  It also checks ledger and watermark copies named with ` (copy)` or ` - Copy` before `.jsonl`. A row it cannot
+  rewrite may still hold secrets. Scrub reports it and continues while the transaction remains open.
   It removes the rule child folders a stopped process left and rewrites the database file. In a records folder or
   held-steer folder this account may not list (one another account shares), it scrubs those of the sessions the
   database records and names the folder in its summary; what a session it does not record left there stays. Daemon

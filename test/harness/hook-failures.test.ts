@@ -329,7 +329,7 @@ describe("the hook failure log", () => {
   const MOVED_PAST = 256 * 1024;
   const CAP = 1024 * 1024;
   const slack = (processes: number): number => processes * 2 * 1024;
-  const sizeOfLog = (rerailHome: string, name = HOOK_FAILURES_FILE): number => statSync(join(rerailHome, name)).size;
+  const sizeOfLog = (rerailHome: string, name: string = HOOK_FAILURES_FILE): number => statSync(join(rerailHome, name)).size;
 
   it("keeps both parts of the log within their size when the engine does not load and hooks move it unlocked", async () => {
     const processes = 8;
