@@ -29,9 +29,6 @@ struct Request {
     /// Root-relative paths: the run reads these files alone (`run_policies`' `inputFiles`).
     #[serde(default)]
     input_files: Option<Vec<String>>,
-    /// Root-relative paths changed since the session's previous run on `root`.
-    #[serde(default)]
-    changed_files: Option<Vec<String>>,
     /// The tool calls the run is given (`[{"id", "tool", "input"}]`, the `toolCalls` setting: `corpus::added`).
     #[serde(default)]
     tool_calls: Option<Value>,
@@ -63,15 +60,11 @@ pub fn run_kept(request: &str) -> Result<String, String> {
     let request = read(request)?;
     let secret = request.secret_names.as_ref().map(SecretNamePatterns::compiled).transpose().map_err(|e| e.reason)?;
     let at = secret.as_ref().map(|names| names.at(&request.root));
-    let (paths, _corpus): (Vec<String>, Option<crate::code_rule_dsl::logic::plan::corpus::session::CorpusScope>) = match &request.input_files {
-        Some(files) => {
-            crate::code_rule_dsl::logic::plan::corpus::session::evict_corpus_digests(&request.root, files);
-            (files.iter().filter(|path| at.as_ref().is_none_or(|at| !at.withholds(path))).cloned().collect(), None)
-        }
+    let paths: Vec<String> = match &request.input_files {
+        Some(files) => files.iter().filter(|path| at.as_ref().is_none_or(|at| !at.withholds(path))).cloned().collect(),
         None => {
-            let (listed, scope) = crate::code_rule_dsl::logic::plan::corpus::session::enter_corpus(&request.root, request.changed_files.as_deref()).map_err(|e| e.to_string())?;
-            let paths = listed.by_label.values().flatten().chain(&listed.text).filter(|path| at.as_ref().is_none_or(|at| !at.withholds(path))).cloned().collect();
-            (paths, scope)
+            let listed = crate::code_rule_dsl::logic::plan::corpus::corpus_files(&request.root).map_err(|e| e.to_string())?;
+            listed.by_label.values().flatten().chain(&listed.text).filter(|path| at.as_ref().is_none_or(|at| !at.withholds(path))).cloned().collect()
         }
     };
     let ran = ran(&request)?;

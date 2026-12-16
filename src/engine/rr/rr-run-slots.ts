@@ -174,32 +174,24 @@ interface Queued {
 export class RrRunSlots {
   readonly memory: PoolMemory;
   readonly #run: (run: RrRun) => Promise<RrRunOutcome>;
-  readonly #maxConcurrent: number;
   readonly #queue: Queued[] = [];
-  /** How many turns are running now. */
-  #active = 0;
+  /** Whether a turn goes on. */
+  #busy = false;
 
-  constructor(run: (run: RrRun) => Promise<RrRunOutcome> = runRerailPolicies, memory: PoolMemory = new PoolMemory(), maxConcurrent = 1) {
+  constructor(run: (run: RrRun) => Promise<RrRunOutcome> = runRerailPolicies, memory: PoolMemory = new PoolMemory()) {
     this.#run = run;
     this.memory = memory;
-    this.#maxConcurrent = Math.max(1, Math.floor(maxConcurrent));
-  }
-
-  /** How many turns this pool runs at once. */
-  get maxConcurrent(): number {
-    return this.#maxConcurrent;
   }
 
   /** How many turns go on or wait: none, and a turn asked for now starts at once. */
   get pending(): number {
-    return this.#queue.length + this.#active;
+    return this.#queue.length + (this.#busy ? 1 : 0);
   }
 
-  /** How many turns a turn of `priority` asked for now would start after: blocking active turns and those waiting before it. */
+  /** How many turns a turn of `priority` asked for now would start after: the one going on, and those waiting before it. */
   ahead(priority: TurnPriority): number {
     const before = priority === "check" ? this.#queue.filter(queued => queued.priority === "check").length : this.#queue.length;
-    const busyBlocking = Math.max(0, this.#active - (this.#maxConcurrent - 1));
-    return before + busyBlocking;
+    return before + (this.#busy ? 1 : 0);
   }
 
   /**
@@ -237,9 +229,9 @@ export class RrRunSlots {
       priority,
       begin: () => {
         leave(undefined);
-        this.#active += 1;
+        this.#busy = true;
         void Promise.resolve().then(job).finally(() => {
-          this.#active -= 1;
+          this.#busy = false;
           this.#next();
         }).then(resolve, reject);
       },
@@ -254,14 +246,13 @@ export class RrRunSlots {
     return promise;
   }
 
-  /** Begins waiting turns while capacity remains: the first check waiting, else the first turn waiting. */
+  /** Begins the next turn where none goes on: the first check waiting, else the first turn waiting. */
   #next(): void {
-    while (this.#active < this.#maxConcurrent && this.#queue.length > 0) {
-      const check = this.#queue.find(queued => queued.priority === "check");
-      const queued = check ?? this.#queue[0]!;
-      this.memory.sweep();
-      queued.begin();
-    }
+    if (this.#busy || this.#queue.length === 0) return;
+    const check = this.#queue.find(queued => queued.priority === "check");
+    const queued = check ?? this.#queue[0]!;
+    this.memory.sweep();
+    queued.begin();
   }
 
   /** `turn`'s run, its turn come, its child counted in the pool's memory: none when it was aborted meanwhile or has nothing left to run. */

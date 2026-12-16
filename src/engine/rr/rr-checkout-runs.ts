@@ -174,8 +174,6 @@ export class CheckoutRerailRuns {
     }
 
     const crossTaken = edits.filter(edit => this.#edits.takes(edit.path));
-    const nonCrossPaths = edits.filter(edit => !this.#edits.takes(edit.path)).map(edit => edit.path);
-    if (nonCrossPaths.length > 0) this.#session.noteChanged(nonCrossPaths);
     if (crossTaken.length > 0) {
       if (!this.#session.takesChecks) {
         if (owner === "session") this.#edits.gather(crossTaken, revision, scope, mode);

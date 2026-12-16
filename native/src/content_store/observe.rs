@@ -867,11 +867,6 @@ impl Observer {
         self.open += 1;
     }
 
-    /// Drops cached Git worktree snapshots so the next full listing reads fresh disk and ignore state.
-    pub fn reset_git(&mut self) {
-        self.git.clear();
-    }
-
     /// Watches `roots` for this run (decision 0105): asks the journal what changed under each since the run that
     /// last watched it, and forgets the answers kept under what it names. The rest are trusted with no `stat` until
     /// the run ends. A root the journal cannot speak for is checked by `stat`, and its unchecked answers forgotten
