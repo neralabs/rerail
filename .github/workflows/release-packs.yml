@@ -614,7 +614,7 @@ jobs:
     needs: publish
     if: needs.publish.outputs.released != ''
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 30 # the check waits up to 20 minutes for npm to show the tags (DIST_TAG_WAIT_MS)
     steps:
       - name: Set up Node.js v24
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -750,7 +750,7 @@ jobs:
         (needs.journeys.result == 'success' || needs.promote-plan.outputs.journeys == 'false')
       }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 40 # its dist-tag check waits up to 20 minutes for npm to show the tags (DIST_TAG_WAIT_MS)
     environment: release
     outputs:
       promoted: ${{ steps.promote.outputs.promoted }}

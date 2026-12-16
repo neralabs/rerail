@@ -145,8 +145,17 @@ export const parseDistTagList = (output) =>
   Object.fromEntries(output.split("\n").map((line) => /^(\S+): (\S+)$/u.exec(line.trim())).filter((match) => match !== null).map((match) => [match[1], match[2]]));
 
 /**
+ * How long a release run waits for npm to show the dist-tag it just published under, and how often it reads again
+ * (dist-tags-check.mjs). npm has shown a tag as late as 9 minutes after `npm publish` returned (canary run 2,
+ * 2026-12-16: core and two of the eleven kernels packages). A job that runs the check allows for the whole wait.
+ */
+export const DIST_TAG_WAIT_MS = 20 * 60_000;
+export const DIST_TAG_PAUSE_MS = 15_000;
+
+/**
  * Each name's dist-tags, read in parallel; null for one npm could not give, with why on stderr. `fresh` reads them
- * with `npm dist-tag ls`, which sees a publish straight away, where `npm view` can lag it by minutes.
+ * with `npm dist-tag ls`, which asks the registry for the tags themselves, where `npm view` reads a document that can
+ * lag by minutes. A tag just published can still take minutes to show there (`DIST_TAG_WAIT_MS`).
  */
 export async function readDistTags(names, { fresh = false } = {}) {
   const read = async (name) => {

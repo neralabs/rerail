@@ -10,6 +10,7 @@ import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { RECORDING_WORKFLOWS } from "../../scripts/release/candidates/journeys-record.mjs";
 import { TRACK_JOB } from "../../scripts/release/candidates/nightly-issue.mjs";
+import { DIST_TAG_WAIT_MS } from "../../scripts/release/dist-tags.mjs";
 
 const WORKFLOWS = join(dirname(fileURLToPath(import.meta.url)), "..", "..", ".github", "workflows");
 const workflow = (name) => parse(readFileSync(join(WORKFLOWS, name), "utf8"));
@@ -952,5 +953,18 @@ describe("release-prep.yml", () => {
 
   it("puts only a run whose job runs in the shared group, so a run that does nothing never takes the one pending place from a real run or a dispatch", () => {
     expect(prep.concurrency.group).toBe(`\${{ (${caller.if}) && 'release-prep' || format('release-prep-noop-{0}', github.run_id) }}`);
+  });
+});
+
+describe("the dist-tag check's wait", () => {
+  it("fits in every job that runs the check, so a slow npm ends as the check's own failure and table, never as a cancelled job", () => {
+    const checking = readdirSync(WORKFLOWS).filter((name) => name.endsWith(".yml")).flatMap((name) =>
+      Object.entries(workflow(name).jobs ?? {})
+        .filter(([, job]) => runs(job.steps ?? [], "dist-tags-check.mjs") !== -1)
+        .map(([id, job]) => ({ at: `${name} ${id}`, minutes: job["timeout-minutes"] })));
+    // The canary's check is the one whose failure skips the downstream notification.
+    expect(checking.map(({ at }) => at)).toContain("release-canary.yml dist-tags");
+    // Ten minutes beside the wait: the job's set-up, and for a promotion, moving the tags first.
+    for (const { at, minutes } of checking) expect(minutes, at).toBeGreaterThanOrEqual(DIST_TAG_WAIT_MS / 60_000 + 10);
   });
 });
