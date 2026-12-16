@@ -1,15 +1,6 @@
 #!/usr/bin/env node
-// Git's reading of a checkout's `.git` file and of a Git folder's `commondir` lives in one module of src/:
-// src/engine/git-guard/git-folder.ts, which reads both as Git does (`read_gitfile_gently`, `get_common_dir_noenv`): the
-// `gitdir:` line with its line ends taken off, the path joined to the folder the file sits in as text and resolved by
-// the system, so on Linux and macOS a link is followed before the `..` after it. Each module that read either file
-// itself kept its own copy of those rules, and the copies parted from Git: one cleaned `link/..` as text, one trimmed
-// spaces Git keeps, so a lookup named another folder than `git rev-parse --git-common-dir`.
-//
-// The check finds every string, template or regular expression in src/ that names a `commondir` file or a `gitdir:`
-// line outside the owner and the files LEFT_OUT names, each with its reason; comments are free. A file left out for an
-// experiment is read again once EXPERIMENTAL_FEATURES no longer lists that experiment, as when it leaves internal
-// testing.
+// Keep Git's folder rules together. Resolving `link/..` as text can name a different folder, and testing
+// a .git link's kind without following it misses both the folder it names and the files Git writes there.
 //
 //   node scripts/check/check-git-folder-rules.mjs   (npm run check:git-folder-rules; part of npm run check)
 import { dirname, resolve } from "node:path";
@@ -17,73 +8,79 @@ import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { codeFiles, eachNode, lineOf, parseSource } from "./source-files.mjs";
 
-/** The module that holds Git's reading of a `.git` file and a `commondir`. */
 export const OWNER = "src/engine/git-guard/git-folder.ts";
 
-/** The module whose EXPERIMENTAL_FEATURES lists every experiment by the suffix of its switch (docs/internal-testing.md). */
-export const EXPERIMENTS = "src/engine/experimental-features.ts";
-
-/**
- * Experiments that still read one of them themselves, by file in src/ and switch suffix in EXPERIMENTAL_FEATURES.
- */
-export const LEFT_OUT = {
-  "src/engine/merge-assist/branch-git.ts": {
-    reason: "Merge Assist's branch view, an experiment a regular install does not run (docs/internal-testing.md)",
-    experiment: "MERGE_ASSIST",
-  },
+// Every dashboard stream reads Merge Assist's branch stamp, even with the experiment off. Only the historical
+// backfill keeps its entry test: changing it would give existing checkout rows a different meaning.
+const LEFT_OUT = {
+  path: "src/engine/storage/migrations.ts",
+  statement: 'gitIsFile = lstatSync(join(row.checkout_path, ".git")).isFile()',
 };
 
-/** The names of the experiments EXPERIMENTAL_FEATURES lists in {@link EXPERIMENTS} among `files`. */
-function experimentsIn(files) {
-  const file = files.find(({ path }) => path === EXPERIMENTS);
-  const listed = [];
-  if (file !== undefined) eachNode(parseSource(file.path, file.text), node => listed.push(...featureNames(node)));
-  return new Set(listed);
-}
-
-/** The property names of `node`'s object when it declares EXPERIMENTAL_FEATURES; none for any other node. */
-function featureNames(node) {
-  if (!ts.isVariableDeclaration(node) || !ts.isIdentifier(node.name) || node.name.text !== "EXPERIMENTAL_FEATURES") return [];
-  const features = withoutTypes(node.initializer);
-  return features !== undefined && ts.isObjectLiteralExpression(features) ? features.properties.map(feature => feature.name?.getText()) : [];
-}
-
-/** `expression` without the `as` and `satisfies` around it. */
-function withoutTypes(expression) {
-  return expression !== undefined && (ts.isAsExpression(expression) || ts.isSatisfiesExpression(expression))
-    ? withoutTypes(expression.expression)
-    : expression;
-}
-
-/** A literal's text that names a `commondir` file, alone or as a path's last name, or holds a `gitdir:` line. */
 const NAMES_GIT_FILE = /(?:^|[\\/])commondir$|gitdir:/u;
+const DOT_GIT = /(?:^|[\\/])\.git$/u;
+const MESSAGE = `reads Git's folder rules itself: use checkoutGitFolder or checkoutGitFolders from ${OWNER}`;
 
-const MESSAGE = `reads a .git file's gitdir: line or a commondir itself: take gitfileLine, gitfileNames, commondirAt,`
-  + ` commondirNames and namedPath from ${OWNER}, which read them as Git does`;
-
-/** The text of `node` when it is a string, a part of a template or a regular expression; undefined for any other node. */
+/** Strings, templates and regular expressions, never comments. */
 function literalText(node) {
   if (ts.isStringLiteralLike(node) || ts.isRegularExpressionLiteral(node)) return node.text;
   return ts.isTemplateHead(node) || ts.isTemplateMiddle(node) || ts.isTemplateTail(node) ? node.text : undefined;
 }
 
-/** Whether {@link LEFT_OUT} names the file at `path` for one of the experiments still `listed`. */
-function leftOut(path, listed) {
-  return Object.hasOwn(LEFT_OUT, path) && listed.has(LEFT_OUT[path].experiment);
+/** Follow a local name to its initializer in this block or an enclosing one. */
+function initializer(name) {
+  for (let scope = name.parent; scope; scope = scope.parent) {
+    if (!ts.isBlock(scope) && !ts.isSourceFile(scope)) continue;
+    for (const statement of scope.statements.filter(ts.isVariableStatement)) {
+      const found = statement.declarationList.declarations.find(item => item.name.text === name.text);
+      if (found) return found.initializer;
+    }
+  }
+  return undefined;
 }
 
-/**
- * Each literal that names one of Git's files, as `{ path, line, message }`, in the files of src/ among `files` but the
- * owner and those left out ({@link leftOut}).
- */
+/** Both the path and the stat may have names. Stop at a repeated node even for a circular initializer. */
+function valueOf(expression) {
+  const seen = new Set();
+  let node = ts.skipOuterExpressions(expression);
+  while (!seen.has(node)) {
+    seen.add(node);
+    if (ts.isAwaitExpression(node)) node = ts.skipOuterExpressions(node.expression);
+    else if (ts.isIdentifier(node)) node = ts.skipOuterExpressions(initializer(node) ?? node);
+    else break;
+  }
+  return node;
+}
+
+const called = call => (call.expression.name ?? call.expression).text;
+
+function dotGit(expression) {
+  if (!expression) return false;
+  const path = valueOf(expression);
+  if (ts.isTemplateExpression(path)) return DOT_GIT.test(path.templateSpans.at(-1).literal.text);
+  const last = ts.isCallExpression(path) && ["join", "resolve"].includes(called(path)) ? path.arguments.at(-1) : path;
+  return last !== undefined && DOT_GIT.test(literalText(valueOf(last)));
+}
+
+/** lstat for existence alone makes no claim about the kind of the target. */
+function unfollowedKind(node) {
+  if (!ts.isCallExpression(node) || !ts.isPropertyAccessExpression(node.expression)) return false;
+  if (!["isFile", "isDirectory"].includes(called(node))) return false;
+  const read = valueOf(node.expression.expression);
+  if (!ts.isCallExpression(read) || !["lstat", "lstatSync"].includes(called(read))) return false;
+  return dotGit(read.arguments[0]);
+}
+
+/** Report copies of the parser or decisions about a .git entry made from the link itself. */
 export function gitFolderRuleProblems(files) {
   const problems = [];
-  const listed = experimentsIn(files);
-  const checked = path => path.startsWith("src/") && path !== OWNER && !leftOut(path, listed);
-  for (const { path, text } of files.filter(file => checked(file.path))) {
+  for (const { path, text } of files) {
+    if (!path.startsWith("src/") || path === OWNER) continue;
     const source = parseSource(path, text);
     eachNode(source, node => {
-      if (NAMES_GIT_FILE.test(literalText(node) ?? "")) problems.push({ path, line: lineOf(source, node), message: MESSAGE });
+      if (!NAMES_GIT_FILE.test(literalText(node) ?? "") && !unfollowedKind(node)) return;
+      if (path === LEFT_OUT.path && node.parent.getText(source) === LEFT_OUT.statement) return;
+      problems.push({ path, line: lineOf(source, node), message: MESSAGE });
     });
   }
   return problems;
@@ -94,7 +91,7 @@ if (process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(
   const problems = gitFolderRuleProblems(files);
   for (const { path, line, message } of problems) console.error(`${path}:${line}: ${message}`);
   console.log(problems.length === 0
-    ? `check-git-folder-rules: ${files.length} files read .git files and commondir only through ${OWNER}`
+    ? `check-git-folder-rules: ${files.length} files checked for Git folder rules outside ${OWNER}`
     : `check-git-folder-rules: ${problems.length} problem(s)`);
   process.exit(problems.length === 0 ? 0 : 1);
 }

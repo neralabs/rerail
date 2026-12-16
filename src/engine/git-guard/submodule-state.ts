@@ -21,7 +21,7 @@ import { open } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { lastValue, type ListedEntry } from "./filter-drivers.js";
 import {
-  gitfileLine, type GitReads, type HeldRepository, listedKind, namedPath, repositoryCommon, runSync, type SyncGitReads,
+  gitfileRepository, type GitReads, type HeldRepository, listedKind, repositoryCommon, runSync, type SyncGitReads,
 } from "./git-folder.js";
 
 /** How a diff treats a submodule's worktree: Git's `--ignore-submodules` values. */
@@ -256,16 +256,6 @@ function physicalPath(path: string): string | undefined {
   } catch {
     return undefined;
   }
-}
-
-/**
- * The folder a Git file names with `named` from the folder `base`, as Git finds it: {@link namedPath}, resolved by the
- * system ({@link physicalPath}, Git's `strbuf_realpath`), so on Linux and macOS each `..` goes up from where the links
- * before it lead; Windows folds each `..` into the path's text before it opens it, as it does for Git. Undefined when
- * that path cannot be read.
- */
-function namedFolder(base: string, named: string): string | undefined {
-  return physicalPath(namedPath(base, named));
 }
 
 /**
@@ -862,7 +852,7 @@ function linkOf(path: string): string | undefined {
 }
 
 /**
- * The Git folder the `.git` file of `size` bytes by its stat in `folder` names from there ({@link namedFolder});
+ * The Git folder the `.git` file of `size` bytes by its stat in `folder` names from there ({@link gitfileRepository});
  * undefined when it is none by the read ({@link gitfileText}), and how it failed for one Git cannot read as a `.git`
  * file (too large, no `gitdir:` or no path), or that names a folder that holds no repository, with Git's message
  * (`read_gitfile_error_die`), for the last the message of Git before 2.56: it names the file `<path>/.git`, `path` the
@@ -872,11 +862,9 @@ function namedGitFolder(folder: string, path: string, size: number): string | Gi
   const dotGit = `${path}/.git`;
   const text = gitfileText(join(folder, ".git"), size, dotGit);
   if (typeof text !== "string") return text;
-  const line = gitfileLine(text);
-  if ("failure" in line) return fatal(`${line.failure}: ${dotGit}`);
-  const { named } = line;
-  const gitFolder = namedFolder(folder, named);
-  return gitFolder !== undefined && holdsRepository(gitFolder) ? gitFolder : notARepository(namedPath(path, named));
+  const found = runSync(gitfileRepository(folder, text, path), GUARD_READS);
+  if ("failure" in found) return fatal(`${found.failure}: ${dotGit}`);
+  return "gitFolder" in found ? found.gitFolder : notARepository(found.refused);
 }
 
 function statOf(path: string): Stats | undefined {

@@ -24,7 +24,7 @@ import {
 } from "node:fs";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { isRepositoryVariable } from "../../git.js";
-import { commondirAt, commondirNames, gitfileNames, namedPath } from "../../git-guard/git-folder.js";
+import { commonForPlacement, gitFolderForPlacement } from "../../git-guard/git-folder.js";
 import { pathsOwnedByCurrentUser } from "../../native/native.js";
 import { checkoutRealpath, realpathNamesInTurn, storedForm, storedPath } from "../checkout-control.js";
 
@@ -208,25 +208,10 @@ interface FoundGitFolder extends NamedGitFolder {
 function gitFolderOf(folder: string, entry: BigIntStats): NamedGitFolder | undefined {
   const at = join(folder, ".git");
   if (entry.isDirectory()) return { gitFolder: at, stamp: `d:${entry.ino}`, file: false };
-  const named = gitFileNames(at, entry);
-  const gitFolder = named === undefined ? undefined : gitFolderReached(folder, named.written);
-  return named === undefined || gitFolder === undefined ? undefined : { gitFolder, stamp: `f:${named.text}`, file: true };
-}
-
-/** The `.git` file `entry` at `at`, read as Git reads it: its text, and the path it names its Git folder by, as written. */
-function gitFileNames(at: string, entry: BigIntStats): { readonly text: string; readonly written: string } | undefined {
   const read = entry.isFile() ? fileText(at) : undefined;
-  const written = gitdirIn(read);
-  return written === undefined || !isText(read) ? undefined : { text: read.text, written };
-}
-
-/**
- * The path a `.git` file's text `read` names its Git folder by, as written ({@link gitfileNames}); undefined where it
- * names none Git reads, or one {@link readPath} leaves to Git.
- */
-function gitdirIn(read: FileText | "none" | undefined): string | undefined {
-  const named = isText(read) ? gitfileNames(read.text) : undefined;
-  return named === undefined ? undefined : readPath(named);
+  if (!isText(read)) return undefined;
+  const gitFolder = gitFolderReached(folder, read);
+  return gitFolder === undefined ? undefined : { gitFolder, stamp: `f:${read.text}`, file: true };
 }
 
 /**
@@ -250,32 +235,16 @@ interface CommonFolder {
 
 /**
  * The common Git folder `gitFolder`'s `commondir` names (undefined `linked` without one), as Git resolves it
- * ({@link commonFolderOf}); undefined when it cannot be read or resolved.
+ * ({@link commonForPlacement}); undefined when it cannot be read or resolved.
  */
 function commonOf(gitFolder: string): CommonFolder | undefined {
-  const read = fileText(commondirAt(gitFolder));
+  const { read, linked, stamp } = commonForPlacement(gitFolder, PLACEMENT);
   if (read === "none") return { linked: undefined, stamp: "-" };
-  const named = isText(read) ? readPath(commondirNames(read.text)) : undefined;
-  const linked = named === undefined ? undefined : commonFolderOf(gitFolder, named);
-  return named === undefined || linked === undefined ? undefined : { linked, stamp: named };
+  return stamp === undefined || linked === undefined ? undefined : { linked, stamp };
 }
 
-/**
- * The folder a `commondir` holding `named` leads to from the Git folder `gitFolder`, as Git resolves it
- * (`get_common_dir_noenv` takes the real path of the two joined, {@link namedPath}). Git on Linux and macOS resolves
- * the names in turn, each link before the `..` after it, so the joined text is never cleaned first: `x/link/../y` leaves
- * the folder the link reaches, where cleaning the text would cancel `link` and `..`. Undefined when that real path
- * cannot be read, where Git finds no `objects` or stops. Git for Windows opens the joined path, and Windows takes a `..`
- * off the path as written before it follows a link.
- */
-function commonFolderOf(gitFolder: string, named: string): string | undefined {
-  if (process.platform === "win32") return resolve(gitFolder, named);
-  try {
-    return realpathNamesInTurn(namedPath(gitFolder, named));
-  } catch {
-    return undefined;
-  }
-}
+/** Keep the catalog's bounded reads and spelling checks. Git places the paths they decline. */
+const PLACEMENT = { fileText, accepts: (path: string) => readPath(path) !== undefined, writtenForm, real: storedRealOf };
 
 /**
  * What Git reads to place `folder`, when it holds a `.git` folder or file whose Git folder is there; undefined when it
@@ -307,8 +276,7 @@ export function worktreeGitFolderGone(folder: string): boolean {
   if (environmentMovesLookup()) return false;
   const at = join(folder, ".git");
   const entry = look(at);
-  const written = isEntry(entry) ? gitFileNames(at, entry)?.written : undefined;
-  const reached = written === undefined ? undefined : gitFolderReached(folder, written);
+  const reached = isEntry(entry) && entry.isFile() ? gitFolderOf(folder, entry)?.gitFolder : undefined;
   return reached !== undefined && basename(dirname(reached)) === "worktrees" && look(reached) === "none";
 }
 
@@ -321,11 +289,8 @@ export function worktreeGitFolderGone(folder: string): boolean {
  * ({@link gitFolderOf}) and the gone check ({@link worktreeGitFolderGone}) take it. Undefined for any other spelling,
  * and where that real path cannot be read: the folder is then left to Git.
  */
-export function gitFolderReached(folder: string, written: string): string | undefined {
-  const form = writtenForm(written);
-  if (form === "absolute") return resolve(written);
-  const real = form === "relative" ? storedRealOf(folder) : undefined;
-  return real === undefined ? undefined : resolve(real, written);
+export function gitFolderReached(folder: string, written: string | FileText): string | undefined {
+  return gitFolderForPlacement(folder, written, PLACEMENT) ?? undefined;
 }
 
 /** `path`'s real path through every link, each name spelled as stored; undefined when it cannot be read. */
@@ -683,9 +648,9 @@ function gitFolderBehind(realFolder: string, dotGit: string): Behind | undefined
  */
 function namedBehind(realFolder: string, dotGit: string, facts: string, resolved: Looked): Behind | undefined {
   const read = isEntry(resolved) && resolved.isFile() ? fileText(dotGit) : undefined;
-  const named = gitdirIn(read);
-  if (named !== undefined && writtenForm(named) === undefined) return undefined;
-  return { facts: `${facts}\n${textFact(read)}`, gitFolder: named === undefined ? undefined : realOf(resolve(realFolder, named)) };
+  const reached = isText(read) ? gitFolderForPlacement(realFolder, read, { ...PLACEMENT, real: () => realFolder }) : null;
+  if (reached === undefined) return undefined;
+  return { facts: `${facts}\n${textFact(read)}`, gitFolder: reached === null ? undefined : realOf(reached) };
 }
 
 /**
@@ -695,8 +660,9 @@ function namedBehind(realFolder: string, dotGit: string, facts: string, resolved
  */
 function gitFolderRaw(gitFolder: string | undefined): string {
   if (gitFolder === undefined) return "-";
-  const commondir = fileText(commondirAt(gitFolder));
-  return [gitFolder, described(look(gitFolder)), headRaw(join(gitFolder, "HEAD")), textFact(commondir), configRaw(join(gitFolder, "config.worktree")), commonRaw(gitFolder, commondir)].join("\n");
+  const { read, stamp, linked } = commonForPlacement(gitFolder, PLACEMENT);
+  const common = commonRaw(stamp === undefined ? gitFolder : linked);
+  return [gitFolder, described(look(gitFolder)), headRaw(join(gitFolder, "HEAD")), textFact(read), configRaw(join(gitFolder, "config.worktree")), common].join("\n");
 }
 
 /**
@@ -722,9 +688,7 @@ function headRaw(head: string): string {
  * The common Git folder `commondir` names (else the Git folder): its real path, identity, `objects`, `refs` and the
  * lines of `config` that place a checkout ({@link configRaw}).
  */
-function commonRaw(gitFolder: string, commondir: FileText | "none" | undefined): string {
-  const named = isText(commondir) ? readPath(commondirNames(commondir.text)) : undefined;
-  const linked = named === undefined ? gitFolder : commonFolderOf(gitFolder, named);
+function commonRaw(linked: string | undefined): string {
   const common = linked === undefined ? undefined : realOf(linked);
   if (common === undefined) return "?";
   const reached = `objects:${reachable(join(common, "objects"))} refs:${reachable(join(common, "refs"))}`;

@@ -21,12 +21,12 @@
  * and any change to the checkout's folder, its `.git` entry or its Git folder asks Git again.
  */
 import { constants } from "node:fs";
-import { type FileHandle, lstat, open, realpath, stat } from "node:fs/promises";
+import { type FileHandle, lstat, open, stat } from "node:fs/promises";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileStamp } from "./file-stamp.js";
 import { gitHead, gitHome, type GitReadOptions, type GitResult, runGitAsync } from "./git.js";
 import { openNoFollow } from "./no-follow.js";
-import { commondirAt, commondirNames, gitfileNames, namedPath } from "./git-guard/git-folder.js";
+import { checkoutLayout } from "./git-guard/git-folder.js";
 
 /** Where a checkout's Git files are, as its `.git` entry and its Git folder's `commondir` name them. */
 export interface Layout {
@@ -143,40 +143,12 @@ async function folderAt(path: string): Promise<string | undefined> {
   }
 }
 
-/** The checkout's Git folders by its `.git` entry: the folder itself, or the one a `gitdir:` file names. */
+/** Keep the bounded, no-follow reads here. Git answers where they cannot describe the layout. */
 async function layoutOf(cwd: string): Promise<Layout | undefined> {
-  const dotGit = join(cwd, ".git");
-  const text = await fileText(dotGit);
-  const gitDir = text === "absent" ? await folderAt(dotGit) : await namedGitDir(cwd, text);
-  if (gitDir === undefined) return undefined;
-  const commonDir = await commonDirOf(gitDir);
-  return commonDir === undefined ? undefined : { gitDir, commonDir };
-}
-
-/** The Git folder a `.git` file's `gitdir:` line names, from the checkout's folder that holds the file (`asGitResolves`). */
-async function namedGitDir(cwd: string, text: string | undefined): Promise<string | undefined> {
-  const named = gitfileNames(text);
-  return named === undefined ? undefined : await asGitResolves(cwd, named);
-}
-
-/** The common folder `gitDir`'s `commondir` names from it (`asGitResolves`), `gitDir` itself without one. */
-async function commonDirOf(gitDir: string): Promise<string | undefined> {
-  const common = await fileText(commondirAt(gitDir));
-  if (common === "absent") return gitDir;
-  const named = common === undefined ? "" : commondirNames(common);
-  return named === "" ? undefined : await asGitResolves(gitDir, named);
-}
-
-/**
- * The folder a `gitdir:` line or a `commondir` names from `base`, as Git finds it. On Linux and macOS Git takes the real
- * path of the joined text ({@link namedPath}), so a link in it is followed before the `..` after it, where `resolve`
- * cancels `link/..` as text and names another folder. Git for Windows opens the joined path, which Windows cleans as
- * text, and prints it as the checkout spells it, which {@link sameLayout} compares. Undefined, so Git answers, where
- * the system cannot resolve it.
- */
-async function asGitResolves(base: string, named: string): Promise<string | undefined> {
-  if (process.platform === "win32") return resolve(base, named);
-  return await realpath(namedPath(base, named)).catch(() => undefined);
+  return await checkoutLayout(cwd, async path => {
+    const text = await fileText(path);
+    return text === "absent" ? null : text;
+  });
 }
 
 /** The branch `HEAD` names (`refs/heads/...`), the commit it holds detached, or undefined where only Git can say. */

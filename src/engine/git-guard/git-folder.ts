@@ -17,7 +17,7 @@
  */
 import type { Dirent } from "node:fs";
 import { access, constants, lstat, open, readFile, readlink, realpath, stat } from "node:fs/promises";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 
 /** What is at a path, links followed: "absent" where nothing is; undefined where it cannot be read. */
 export type EntryKind = "folder" | "file" | "other" | "absent" | undefined;
@@ -72,41 +72,115 @@ async function runAsync<T>(steps: GitSteps<T>, reads: AsyncGitReads = DAEMON_REA
 const GIT_ABSOLUTE = process.platform === "win32" ? /^(?:[\\/]|[A-Za-z]:)/u : /^\//u;
 
 /** The path a Git file's `named` names from the folder `base`, as Git joins it: `base/named` as text, or `named` when absolute. */
-export function namedPath(base: string, named: string): string {
+function namedPath(base: string, named: string): string {
   return GIT_ABSOLUTE.test(named) ? named : `${base}/${named}`;
 }
 
 /** The line ends Git takes off the end of a `.git` file's or a `commondir`'s text. */
 const LINE_ENDS = /[\r\n]+$/u;
+const commonName = (text: string): string => text.replace(LINE_ENDS, "");
 const GITFILE_START = "gitdir: ";
 
 /** How Git refuses a `.git` file's text, in its own words (`read_gitfile_error_die`). */
-export type GitfileFailure = "invalid gitfile format" | "no path in gitfile";
+type GitfileFailure = "invalid gitfile format" | "no path in gitfile";
 
 /**
  * The path a `.git` file's text names (`read_gitfile_gently`): after `gitdir: `, its line ends taken off; or how Git
  * refuses it: with no `gitdir: ` first, or no path after it.
  */
-export function gitfileLine(text: string): { readonly named: string } | { readonly failure: GitfileFailure } {
+function gitfileLine(text: string): { readonly named: string } | { readonly failure: GitfileFailure } {
   if (!text.startsWith(GITFILE_START)) return { failure: "invalid gitfile format" };
   const named = text.slice(GITFILE_START.length).replace(LINE_ENDS, "");
   return named === "" ? { failure: "no path in gitfile" } : { named };
 }
 
 /** The path a `.git` file's text names ({@link gitfileLine}); none where Git refuses it, or where it could not be read. */
-export function gitfileNames(text: string | null | undefined): string | undefined {
+function gitfileNames(text: string | null | undefined): string | undefined {
   const line = typeof text === "string" ? gitfileLine(text) : undefined;
   return line !== undefined && "named" in line ? line.named : undefined;
 }
 
 /** The file of the Git folder `gitFolder` that names its common Git folder, when it is a linked worktree's. */
-export function commondirAt(gitFolder: string): string {
+function commondirAt(gitFolder: string): string {
   return join(gitFolder, "commondir");
 }
 
-/** The path a `commondir`'s text names (`get_common_dir_noenv`): the text with its line ends taken off. */
-export function commondirNames(text: string): string {
-  return text.replace(LINE_ENDS, "");
+/** A submodule's repository, or Git's diagnostic with the path relative to the enclosing checkout. */
+export function* gitfileRepository(folder: string, text: string, path: string): GitSteps<
+  { readonly gitFolder: string } | { readonly failure: GitfileFailure } | { readonly refused: string }, RepositoryRead
+> {
+  const line = gitfileLine(text);
+  if ("failure" in line) return line;
+  const gitFolder = yield* ask("real", namedPath(folder, line.named));
+  if (gitFolder !== undefined && (yield* repositoryCommon(gitFolder)) !== undefined) return { gitFolder };
+  return { refused: namedPath(path, line.named) };
+}
+
+/** The HEAD reader and catalog compare Git's spelling on Windows. Elsewhere Git takes the real path. */
+function folderSpelling<T>(base: string, named: string, real: (path: string) => T): string | T {
+  return process.platform === "win32" ? resolve(base, named) : real(namedPath(base, named));
+}
+
+/** The checkout's folders before validation. The HEAD reader supplies its own bounded, no-follow file reads. */
+export async function checkoutLayout(folder: string, read: AsyncGitReads["text"]): Promise<
+  { readonly gitDir: string; readonly commonDir: string } | undefined
+> {
+  const entry = join(folder, ".git");
+  const text = await read(entry);
+  const gitDir = text === null ? await directoryAt(entry) : await folderFromFile(folder, text);
+  if (gitDir === undefined) return undefined;
+  const commonDir = await layoutCommon(gitDir, await read(commondirAt(gitDir)));
+  return commonDir === undefined ? undefined : { gitDir, commonDir };
+}
+
+async function layoutCommon(gitDir: string, text: GitReads["text"]): Promise<string | undefined> {
+  if (text === null) return gitDir;
+  const named = text === undefined ? undefined : commonName(text);
+  return named ? await folderSpelling(gitDir, named, DAEMON_READS.real) : undefined;
+}
+
+async function directoryAt(path: string): Promise<string | undefined> {
+  return await kindAt(path) === "folder" ? path : undefined;
+}
+
+async function folderFromFile(folder: string, text: string | undefined): Promise<string | undefined> {
+  const named = gitfileNames(text);
+  return named === undefined ? undefined : await folderSpelling(folder, named, DAEMON_READS.real);
+}
+
+type PlacementFile = { readonly text: string };
+interface PlacementReads {
+  readonly fileText: (path: string) => PlacementFile | "none" | undefined;
+  readonly accepts: (path: string) => boolean;
+  readonly writtenForm: (path: string) => "absolute" | "relative" | undefined;
+  readonly real: SyncGitReads["real"];
+}
+
+/**
+ * Resolve a `.git` file or a known spelling only in the two forms Git writes. Neither has `..` after a name.
+ * A relative name starts at the checkout's real location. The target need not exist: the catalog checks for pruning.
+ * Null means no name, undefined a spelling or location to leave to Git.
+ */
+export function gitFolderForPlacement(folder: string, file: PlacementFile | string, reads: PlacementReads): string | null | undefined {
+  const named = typeof file === "string" ? file : gitfileNames(file.text);
+  if (named === undefined || !reads.accepts(named)) return null;
+  return placeWrittenFolder(folder, named, reads);
+}
+
+function placeWrittenFolder(folder: string, named: string, reads: PlacementReads): string | undefined {
+  const form = reads.writtenForm(named);
+  if (form === "absolute") return resolve(named);
+  const real = form === "relative" ? reads.real(folder) : undefined;
+  return real === undefined ? undefined : resolve(real, named);
+}
+
+/** Resolve the common folder and keep the same read for the catalog's stamp and raw placement facts. */
+export function commonForPlacement(gitFolder: string, reads: PlacementReads) {
+  const read = reads.fileText(commondirAt(gitFolder));
+  const named = typeof read === "object" ? commonName(read.text) : undefined;
+  const stamp = named !== undefined && reads.accepts(named) ? named : undefined;
+  const linked = stamp === undefined ? undefined : folderSpelling(gitFolder, stamp, reads.real);
+  return { read, linked, stamp };
 }
 
 /** Whether Git takes a `HEAD` read as `head` (`validate_headref`): a link into `refs/`, `ref: refs/…`, or an object id first. */
@@ -137,7 +211,7 @@ export function* repositoryCommon(gitFolder: string): GitSteps<HeldRepository | 
  */
 function* commonNamed(gitFolder: string, named: GitReads["text"]): GitSteps<HeldRepository | undefined, RepositoryRead> {
   if (named === undefined) return undefined;
-  const common = named === null ? gitFolder : yield* ask("real", namedPath(gitFolder, commondirNames(named)));
+  const common = named === null ? gitFolder : yield* ask("real", namedPath(gitFolder, commonName(named)));
   return common !== undefined && (yield* holdsObjects(common)) ? { common, linked: named !== null } : undefined;
 }
 
@@ -147,11 +221,11 @@ function* holdsObjects(common: string): GitSteps<boolean, RepositoryRead> {
 }
 
 /**
- * What the `.git` of a checkout gives: its common Git folder by its real path, and whether it is a linked worktree's;
+ * A checkout's own Git folder, its common Git folder by its real path, and whether it is a linked worktree's;
  * "absent" where there is no `.git`; "gone" where a `.git` file names a folder that is not there, as after
  * `git worktree prune`; "unknown" for any other `.git` Git takes for no repository, or that cannot be read.
  */
-export type CheckoutGit = HeldRepository | "absent" | "gone" | "unknown";
+export type CheckoutGit = (HeldRepository & { readonly own: string }) | "absent" | "gone" | "unknown";
 
 /** The Git folder a checkout's `.git` names, or what {@link CheckoutGit} says of a `.git` that names none. */
 type NamedGitFolder = { readonly gitFolder: string } | Exclude<CheckoutGit, HeldRepository>;
@@ -201,7 +275,7 @@ function* linkedCommon(folder: string, known?: EntryKind): GitSteps<string | und
 function* checkoutCommon(gitFolder: string): GitSteps<CheckoutGit> {
   const held = yield* repositoryCommon(gitFolder);
   const common = held === undefined ? undefined : yield* ask("real", held.common);
-  return held === undefined || common === undefined ? "unknown" : { common, linked: held.linked };
+  return held === undefined || common === undefined ? "unknown" : { own: gitFolder, common, linked: held.linked };
 }
 
 /** The kind given by a listing or a stat. A link in a listing needs a stat, since Git follows it. */
