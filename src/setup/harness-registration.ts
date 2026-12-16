@@ -33,7 +33,7 @@ import { stableJsonText } from "../engine/stable-json.js";
 import { ENTRY_POINTS, RERAIL_PACKAGE_NAME } from "../engine/package-root.js";
 import { CURRENT_LINK, DAEMON_ACCESS_TOKEN_FILE, defaultRerailHome, STATUS_LINES_FOLDER, VERSIONS_DIR } from "../engine/storage/rerail-home.js";
 import { mainContentStoreDirectory } from "../engine/native/rerail-build.js";
-import { runGit } from "../engine/git.js";
+import { GitUnavailableError, runGit, type GitResult } from "../engine/git.js";
 import { locateAnswer } from "../engine/catalog/checkouts/git-locate.js";
 import { spawn } from "../engine/child-process.js";
 import { replaceFile } from "../engine/file-replace.js";
@@ -1519,11 +1519,23 @@ async function mainCheckoutRoot(directory: string): Promise<string | undefined> 
   return first?.startsWith("worktree ") ? realpath(first.slice("worktree ".length)).catch(() => undefined) : undefined;
 }
 
-/** Only Git's own refusal lets setup choose the workspace instead of the main checkout. */
+/** Only Git's own refusal, or no Git program to ask, lets setup choose the workspace instead of the main checkout. */
 function checkoutOutput(directory: string, args: readonly string[]): string | undefined {
-  const answer = locateAnswer(directory, runGit(directory, args));
+  const result = installedGitResult(directory, args);
+  if (result === undefined) return undefined;
+  const answer = locateAnswer(directory, result);
   if (answer.kind === "no-answer") throw new Error(`git ${args.join(" ")}: ${answer.error.ending}`, { cause: answer.error });
   return answer.kind === "placed" ? answer.printed : undefined;
+}
+
+/** Git's result for `args`; undefined when no Git program is installed where Rerail looks, so none can name a checkout. */
+function installedGitResult(directory: string, args: readonly string[]): GitResult | undefined {
+  try {
+    return runGit(directory, args);
+  } catch (error) {
+    if (error instanceof GitUnavailableError) return undefined;
+    throw error;
+  }
 }
 
 /** Whether each of `paths` that exists belongs to `uid`, and so does what it links to. */
