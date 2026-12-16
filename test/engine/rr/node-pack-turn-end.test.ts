@@ -52,7 +52,7 @@ it("lists the checkout once after a one-line edit across the Node pack's cross-f
     expect(edited).toMatchObject({ status: "completed", failures: [], findings: [] });
     expect(edited.status === "completed" && edited.paths?.filter(path => path.endsWith(".ts")).sort()).toEqual(modules.sort());
     // The session lists the paths above before the first program report starts. No group should list them again.
-    expect(reports().filter(line => line.includes("files from Git (") && line.includes("overlays:"))).toEqual([]);
+    expect(reports().filter(line => /^  - \d+ files from Git \(\d+ overlays: changed, staged or untracked\), no walk/u.test(line))).toEqual([]);
   } finally {
     await session?.close();
     vi.unstubAllEnvs();

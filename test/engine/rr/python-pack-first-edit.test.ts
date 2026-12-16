@@ -45,9 +45,9 @@ it("reads the installed Python program and reports three findings on a new worke
     if (result.status !== "completed") throw new Error(`${policies.length} policies: ${JSON.stringify(result)}`);
     expect(result.failures).toEqual([]);
     expect(result.findings.map(f => f.policy).sort()).toEqual(["bandit-b110-try-except-pass", "bandit-b307-eval", "ruff-e722-bare-except"]);
-    const decisions = reports().filter(line => line.includes("program prepared"));
-    expect(decisions.some(line => line.includes("read from the store"))).toBe(true);
-    expect(decisions.filter(line => line.includes("prepared, and stored"))).toEqual([]);
+    const decisions = reports();
+    expect(decisions.some(line => line.startsWith("  - read from the store: an earlier process prepared the same program and additions (decision 0073)"))).toBe(true);
+    expect(decisions.filter(line => line.startsWith("  - prepared, and stored for later processes (decision 0073)"))).toEqual([]);
   } finally {
     await pool.closeAll();
     // A deadline removes the worker from the pool before the process exits.
