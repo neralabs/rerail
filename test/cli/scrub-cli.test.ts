@@ -1056,6 +1056,25 @@ describe("rerail scrub alongside running sessions", () => {
     }
   });
 
+  it.each(["claude-code-pending - Copy", "claude-code-pending copy", "claude-code-pending (copy)", "archive-pending"])(
+    "scrubs held files in a copied folder named %s", async name => {
+      const { sessions, token, live, printed } = await scrubFixture();
+      try {
+        const folder = join(sessions, name);
+        mkdirSync(folder);
+        const file = join(folder, `${sessionDigest}.json`);
+        const text = JSON.stringify([steerWithIds(token, "AKIA" + "Z3MPLE7Q2XK4RT6W")]);
+        writeFileSync(file, text);
+
+        expect(await runScrubCommand([], () => "usage"), printed()).toBe(0);
+        expect(readFileSync(file, "utf8")).toBe(redacted(text, token));
+        expect(printed()).toContain("and 1 held steer file across");
+      } finally {
+        live.$client.close();
+      }
+    },
+  );
+
   it("scrubs held steers under the lock their hook takes, keeping a steer a hook holds meanwhile", async () => {
     const { sessions, token, live } = await scrubFixture();
     try {
