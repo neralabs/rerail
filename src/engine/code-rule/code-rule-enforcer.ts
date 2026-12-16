@@ -1,5 +1,6 @@
 import type { DirectoryAnalysisRegistration } from "../native/analysis-scope.js";
-import { type Dirent, type Stats } from "node:fs";
+import { constants, type Dirent, type Stats } from "node:fs";
+import { openNoFollow } from "../no-follow.js";
 import { lstat, mkdtemp, opendir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, posix, relative, resolve, sep } from "node:path";
@@ -1963,10 +1964,63 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
     if (mode !== "steer" || this.#steerDelivery.sourceRevision === undefined) return;
     const file = this.#owed.note({ edit, base, revision, scope, mode });
     this.#owed.sent([file], new Set([path]), async ([dropped]) => {
-      // The applied edit already owns the stored text. A dropped steer asks for one more check of it.
+      if (scope === "touched-files") {
+        this.#trackAudit(this.#retryCurrentFile(dropped!, stored), true);
+        return;
+      }
+      // Only the session's own text can establish which lines it generated.
       stored.references++;
       this.#retryEdit(dropped!, stored);
     });
+  }
+
+  /** Another writer advanced the revision without sending this evaluator an edit. Keep the applied copy intact
+   * until the new one is checked. #retryEdit discards the read if a newer edit arrived in the meantime. */
+  async #retryCurrentFile(file: Gathered, previous: StoredEdit): Promise<void> {
+    const { path, language } = file.edit;
+    const { revision, scope, mode, attributed } = previous;
+    const edit = await this.#currentEdit(path, language);
+    if (this.#closing || this.#versions.get(path) !== revision) return;
+    try {
+      this.#retryEdit(file, await this.#store(edit, revision, scope, mode, attributed));
+    } catch (error) {
+      this.#recordImmediate(scope, mode, file.revision, [path], [failure("spool", "adapter-error", errorMessage(error), path, "persistence")], attributed);
+    }
+  }
+
+  async #currentEdit(path: string, language: CodeRuleSourceLanguage): Promise<CodeRuleEdit> {
+    try {
+      const generatedText = await this.#currentText(path);
+      return { path, language, generatedText };
+    } catch (error) {
+      if (error instanceof Error && "code" in error && error.code === "ENOENT") return { path, language, deleted: true };
+      return { path, language, readError: errorMessage(error) };
+    }
+  }
+
+  async #stillNamed(path: string, opened: { dev: bigint; ino: bigint }): Promise<boolean> {
+    const real = await realpath(resolve(this.#workspaceRoot, path));
+    if (real !== resolve(physicalPath(this.#workspaceRoot), path)) return false;
+    const named = await lstat(real, { bigint: true });
+    return named.dev === opened.dev && named.ino === opened.ino;
+  }
+
+  /** Read only the regular file still named by this path in its checkout. */
+  async #currentText(path: string): Promise<string> {
+    if (!this.#ownsEdit(path)) throw new Error("Source no longer belongs to this checkout");
+    const absolute = resolve(this.#workspaceRoot, path);
+    const handle = await openNoFollow(absolute, constants.O_RDONLY | constants.O_NONBLOCK);
+    try {
+      const info = await handle.stat({ bigint: true });
+      if (!info.isFile()) throw new Error("Source is not a regular file");
+      if (info.size > MAX_SOURCE_BYTES) throw new Error("Source exceeds the per-file byte budget");
+      if (!(await this.#stillNamed(path, info))) throw new Error("Source changed location before it could be checked");
+      const bytes = await handle.readFile();
+      if (bytes.includes(0)) throw new Error(BINARY_SOURCE_MESSAGE);
+      return bytes.toString("utf8");
+    } finally {
+      await handle.close();
+    }
   }
 
   #readyViolationsAt(revision: number): Map<string, CodeRuleViolation[]> {
