@@ -120,19 +120,20 @@ export const markedChanges = () => (data.loaded ? changesOf(markedUpdates()) : [
 
 export const steering = rules => rules.filter(stored => isRunning(stored) && !isLog(stored));
 export const logging = rules => rules.filter(stored => isRunning(stored) && isLog(stored));
-/** The rules on Log that their pack starts on Steer: the ones a person, or the answer at the update, set to Log. */
+/** The rules on Log that their pack starts on Steer: the ones a person, or the answer at the update, set to Log only. */
 export const setToLog = rules => logging(rules).filter(stored => packRuleOf(stored.rule.id)?.rule.mode === "steer");
 /** Whether a rule is still on or off, and on Steer or Log, as its pack starts it. */
 export function asPackSets(stored) {
   const rule = packRuleOf(stored.rule.id)?.rule;
   return rule !== undefined && stored.enabled === rule.on && (!rule.on || isLog(stored) === (rule.mode === "log"));
 }
-/** How `rules` are set now, as the pieces of a list: `[14, "steer"]`, `[4, "log"]`, `[1, "is off"]`. */
+/** How `rules` are set now, as the pieces of a list: `[14, "steer"]`, `[4, "log only"]`, `[1, "is off"]`. The
+ * notices call the mode "Log only", so a person reads that the coding agent is not told. */
 export function modesOf(rules) {
   const steer = steering(rules).length, log = logging(rules).length, off = rules.length - steer - log;
   return [
     steer > 0 ? [steer, plural(steer, "steers", "steer")] : null,
-    log > 0 ? [log, plural(log, "logs", "log")] : null,
+    log > 0 ? [log, `${plural(log, "logs", "log")} only`] : null,
     off > 0 ? [off, `${plural(off, "is", "are")} off`] : null,
   ].filter(Boolean);
 }
@@ -179,7 +180,7 @@ export function countsOf(fresh, changed, wrap = (kind, words) => words) {
     const logged = chosen.reduce((sum, stored) => sum + allFires(stored.rule.id), 0);
     const who = chosen.length === F ? plural(F, "It is", "They are") : `${fmt(chosen.length)} ${plural(chosen.length, "is", "are")}`;
     const others = modesOf(fresh.filter(stored => !chosen.includes(stored))), rest = F - chosen.length;
-    out.push("Rerail added ", newRules, `. ${who} set to Log, as chosen at the update, and logged ${fmt(logged)} ${plural(logged, "violation")} since.`);
+    out.push("Rerail added ", newRules, `. ${who} set to Log only, as chosen at the update, and logged ${fmt(logged)} ${plural(logged, "violation")} since.`);
     if (others.length > 0) out.push(` ${andList(others.map(([n, does]) => `${fmt(n)} ${does}`))}, as ${plural(rest, "its", "their")} pack sets ${plural(rest, "it", "them")}.`);
     if (C > 0) out.push(" ", ...updated);
     return out;

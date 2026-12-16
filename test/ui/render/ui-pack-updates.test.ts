@@ -105,7 +105,7 @@ describe("Overview's notice of what the updates changed", () => {
   it("says what Rerail updated, counts the rules, and links each pack and the release notes", () => {
     const notice = packUpdateNotice();
     expect(text(notice)).toContain("Rerail updated to 0.3.7 on Dec 3, and updated 2 rule packs: Python and Django.");
-    expect(text(notice)).toContain("3 new rules: 2 steer and 1 logs. 1 rule that was on was updated. 2 rules that were on were removed.");
+    expect(text(notice)).toContain("3 new rules: 2 steer and 1 logs only. 1 rule that was on was updated. 2 rules that were on were removed.");
     expect(text(notice)).toContain("Rerail retired the Django REST framework pack. Its 1 rule is in Django now, with its settings and history.");
     expect(text(notice)).toContain("New rules start as their pack sets them. See the new and updated rules in Python and Django.");
     expect(links(notice, "pushowpack")).toEqual([["Python", "python"], ["Django", "django"]]);
@@ -147,7 +147,7 @@ describe("a pack's notice", () => {
   it("names the pack and its version, and has one link that ticks New and Updated", () => {
     const note = packUpdateNote(python());
     expect(text(note)).toContain("Rerail updated the Python pack to 0.4.0 on Dec 3.");
-    expect(text(note)).toContain("2 new rules: 1 steers and 1 logs. 1 rule that was on was updated. 2 rules that were on were removed.");
+    expect(text(note)).toContain("2 new rules: 1 steers and 1 logs only. 1 rule that was on was updated. 2 rules that were on were removed.");
     expect(links(note, "pushowpack")).toEqual([["Show the new and updated rules", "python|new,updated"]]);
   });
 
@@ -217,15 +217,15 @@ describe("the new rules, set together", () => {
     expect(barOf(parent)).toBeUndefined();
   });
 
-  it("says how the new rules that show are set, and sets the steering ones to Log", () => {
+  it("says how the new rules that show are set, and sets the steering ones to Log only", () => {
     const { parent, el } = table();
     tick("update:new", true);
     bulkBar(el as unknown as HTMLElement, all().filter(r => r.source.id === "python"), python());
     const bar = barOf(parent)!;
-    expect(bar.textContent).toContain("2 new rules: 1 steers and 1 logs.");
-    expect(bar.findButtons().map(b => b.textContent)).toEqual(["Set the 1 to Log", "Turn all 2 off"]);
+    expect(bar.textContent).toContain("2 new rules: 1 steers and 1 logs only.");
+    expect(bar.findButtons().map(b => b.textContent)).toEqual(["Set the 1 to Log only", "Turn all 2 off"]);
     packUpdateActions.putolog();
-    expect(setMode).toHaveBeenCalledWith(["py:new-a"], "log", "Changed 1 new rule from Steer to Log", "Couldn’t set the new rules to Log");
+    expect(setMode).toHaveBeenCalledWith(["py:new-a"], "log", "Changed 1 new rule from Steer to Log", "Couldn’t set the new rules to Log only");
     packUpdateActions.puoff();
     expect(setEnabled).toHaveBeenCalledWith(["py:new-a", "py:new-b"], false, "2 new rules are off.", "Couldn’t turn the new rules off");
   });

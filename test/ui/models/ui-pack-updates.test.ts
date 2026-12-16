@@ -204,11 +204,11 @@ describe("what a notice says", () => {
 
   it("says how the new rules are set now, and counts the updated rules that were on", () => {
     const python = changes("python");
-    expect(said(countsOf(python.fresh, python.changed))).toBe("3 new rules: 1 steers, 1 logs and 1 is off. 1 rule that was on was updated.");
+    expect(said(countsOf(python.fresh, python.changed))).toBe("3 new rules: 1 steers, 1 logs only and 1 is off. 1 rule that was on was updated.");
     expect(said(countsOf(python.fresh.slice(0, 1), python.changed))).toBe("1 new rule steers and 1 rule that was on was updated.");
     expect(said(countsOf(python.fresh.slice(0, 1), []))).toBe("1 new rule steers.");
     expect(said(countsOf([], python.changed))).toBe("1 rule that was on was updated.");
-    expect(modesOf(python.fresh)).toEqual([[1, "steers"], [1, "logs"], [1, "is off"]]);
+    expect(modesOf(python.fresh)).toEqual([[1, "steers"], [1, "logs only"], [1, "is off"]]);
   });
 
   it("turns a count into its link when asked", () => {
@@ -218,7 +218,7 @@ describe("what a notice says", () => {
     expect(kinds).toEqual(["new: 3 new rules", "updated: 1 rule that was on"]);
   });
 
-  it("says first when the new rules were set to Log at the update, with what they logged since", () => {
+  it("says first when the new rules were set to Log only at the update, with what they logged since", () => {
     data.packUpdates = toPackUpdates([december({ newRulesSetToLog: true })]);
     // The answer set the rule its pack starts on Steer to Log.
     stored("py:new-steer").rule.mode = "log";
@@ -226,7 +226,7 @@ describe("what a notice says", () => {
     const python = changes("python");
     expect(ids(answeredLog(python.fresh))).toEqual(["py:new-steer"]);
     expect(said(countsOf(python.fresh, python.changed))).toBe(
-      "Rerail added 3 new rules. 1 is set to Log, as chosen at the update, and logged 9 violations since. 1 logs and 1 is off, as their pack sets them. 1 rule that was on was updated.");
+      "Rerail added 3 new rules. 1 is set to Log only, as chosen at the update, and logged 9 violations since. 1 logs only and 1 is off, as their pack sets them. 1 rule that was on was updated.");
   });
 
   it("knows a rule still set as its pack starts it", () => {

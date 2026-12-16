@@ -8,7 +8,7 @@
  * - A pack's page: the same for that pack, with one link that ticks New and Updated in the Update filter
  *   (`packUpdateNote`); a language's page gets one notice for its packs, not one per pack. Each has its own ✕.
  * - A rule's row: "New" or "Updated", first on the line under its name (`rowMark`).
- * - While the new rules are listed: how they are set, and a quiet way to set them to Log, back to Steer, or turn them
+ * - While the new rules are listed: how they are set, and a quiet way to set them to Log only, back to Steer, or turn them
  *   off (`bulkBar`). It is not on the notice, so the pack's own settings stay the easy path.
  * - A rule's details: when it arrived or was updated with an update, and what the update changed (`updateRows`).
  * - Settings, About Rerail: the last update's record, which stays after the notices are closed and names the rules the
@@ -213,7 +213,7 @@ let bar = null;
 let counted = new Set();
 /**
  * Over the rule table `table`, while the Update filter lists the new rules: how they are set, and a quiet way to set
- * the steering ones to Log, set the ones a person moved to Log back to Steer, or turn them all off. It counts the
+ * the steering ones to Log only, set the ones a person moved to Log only back to Steer, or turn them all off. It counts the
  * rows that show (`shown`), so with a word in the search box it counts, and sets, only the rules that match.
  */
 export function bulkBar(table, shown, pack) {
@@ -227,11 +227,11 @@ export function bulkBar(table, shown, pack) {
   const steer = steering(rules), log = logging(rules), back = setToLog(rules), running = rules.filter(isRunning), modes = modesOf(rules);
   const the = n => (rules.length === 1 ? "it" : `the ${fmt(n)}`);
   setContent(bar, JSON.stringify([pack?.id, rules.length, steer.length, log.length, back.length, running.length]), () => h("div.newbarrow", null,
-    // "12 new rules: 9 steer and 3 log."; when they all do the same, "1 new rule steers."
+    // "12 new rules: 9 steer and 3 log only."; when they all do the same, "1 new rule steers."
     h("span", null, modes.length === 1 ? `${fmt(rules.length)} new ${plural(rules.length, "rule")} ${modes[0][1]}.`
       : `${fmt(rules.length)} new ${plural(rules.length, "rule")}: ${andList(modes.map(([n, does]) => `${fmt(n)} ${does}`))}.`),
     h("span.grow"),
-    steer.length > 0 ? h("button.btn.sm.ghost.link", { "data-act": "putolog" }, `Set ${the(steer.length)} to Log`) : null,
+    steer.length > 0 ? h("button.btn.sm.ghost.link", { "data-act": "putolog" }, `Set ${the(steer.length)} to Log only`) : null,
     // Back to Steer only for the rules their pack starts on Steer; a rule its pack starts on Log stays.
     steer.length === 0 && back.length > 0 ? h("button.btn.sm.ghost.link", { "data-act": "putosteer" }, `Set ${back.length === log.length ? the(back.length) : `${fmt(back.length)} back`} to Steer`) : null,
     running.length > 0 ? h("button.btn.sm.ghost.link", { "data-act": "puoff" }, rules.length === 1 ? "Turn it off" : running.length === rules.length ? `Turn all ${fmt(rules.length)} off` : `Turn the ${fmt(running.length)} off`) : null));
@@ -247,7 +247,8 @@ function showIn(id, values, view = "pack") {
 }
 /** "python|new,updated" → the place and its ticks; "python|" is the place with every rule. */
 const placeAndTicks = target => { const [id, values = ""] = target.split("|"); return [id, values === "" ? [] : values.split(",")]; };
-/* The toasts are the dashboard's own wording for a mode change ("Changed from Steer to Log"), with how many rules. */
+/* The toasts are the dashboard's own wording for a mode change ("Changed from Steer to Log"), with how many rules:
+   the dashboard's toasts and its switch say "Log" where these notices say "Log only". */
 const modeToast = (n, from, to) => `Changed ${fmt(n)} new ${plural(n, "rule")} from ${from} to ${to}`;
 
 let recordOpen = false;
@@ -268,7 +269,7 @@ export const packUpdateActions = {
   purecordopen: () => { recordOpen = true; go(parseRoute(RECORD)); },
   // A removed rule's violations: History on that rule, since install, so the list holds every violation the link counted.
   puhistory: id => { ui.range = ALL_TIME; go(parseRoute(`history?rule=${encodeURIComponent(id)}`)); },
-  putolog: () => { const ids = steering(countedRules()).map(s => s.rule.id); writes.setMode(ids, "log", modeToast(ids.length, "Steer", "Log"), "Couldn’t set the new rules to Log"); },
+  putolog: () => { const ids = steering(countedRules()).map(s => s.rule.id); writes.setMode(ids, "log", modeToast(ids.length, "Steer", "Log"), "Couldn’t set the new rules to Log only"); },
   putosteer: () => { const ids = setToLog(countedRules()).map(s => s.rule.id); writes.setMode(ids, "steer", modeToast(ids.length, "Log", "Steer"), "Couldn’t set the new rules to Steer"); },
   puoff: () => { const ids = countedRules().filter(isRunning).map(s => s.rule.id); writes.setEnabled(ids, false, `${fmt(ids.length)} new ${plural(ids.length, "rule is", "rules are")} off.`, "Couldn’t turn the new rules off"); },
 };

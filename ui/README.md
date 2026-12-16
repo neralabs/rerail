@@ -43,7 +43,7 @@ code, and after a daemon restart the challenge this browser's key signs.
   repository's context (`GET /api/repository`), newest first. A daemon that sends no record shows none of it. Overview
   has one notice; a pack's page and a language's page have their own, with one link that ticks New and Updated in the
   rule list's Update filter (`models/rule-search.js`); a row reads "New" or "Updated"; while the filter lists the new
-  rules, a line over the table sets them to Log, back to Steer, or off together; a rule's Source says when it arrived
+  rules, a line over the table sets them to Log only, back to Steer, or off together; a rule's Source says when it arrived
   or was updated with an update and what the update changed; Settings' About Rerail keeps the last update's record,
   with the rules it removed; History names a removed rule and says the update removed it. The notices, the labels and
   the filter's ticks last 30 days from each update; the record and a rule's details stay. Closing a notice is kept per
