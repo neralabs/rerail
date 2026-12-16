@@ -1,1 +1,0 @@
-Uninstalling Rerail removes the GPU kernels set-up installed in the Rerail home. Before, keeping your data said the Rerail home also held files that were not Rerail's, and removing everything left the kernels and the Rerail home behind.
