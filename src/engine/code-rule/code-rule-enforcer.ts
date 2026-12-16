@@ -1924,6 +1924,7 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
     if (this.#isSuperseded(path, stored)) {
       if (stored.scope === "ai-output") this.#unreported.set(path, { base, published: false });
       unreported();
+      this.#checkUnderReplacement(path, stored);
       return;
     }
     this.#recordPublished(path, stored, edit, own, base);
@@ -1952,6 +1953,15 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
 
   #isSuperseded(path: string, stored: StoredEdit): boolean {
     return this.#versions.get(path) !== stored.revision || this.#replacement !== undefined;
+  }
+
+  /** A newer write checks itself. A rules change only replays the text, without publishing findings.
+   * Leave the current edit in the pump, which installs the replacement before taking the next check. */
+  #checkUnderReplacement(path: string, stored: StoredEdit): void {
+    if (this.#closing || this.#versions.get(path) !== stored.revision) return;
+    stored.references++;
+    stored.auditId = undefined;
+    this.#pending.set(path, stored);
   }
 
   #recordPublished(path: string, stored: StoredEdit, edit: CodeRuleEdit, own: readonly CodeRuleViolation[], base: ReportBase): void {
