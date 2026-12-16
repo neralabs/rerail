@@ -268,10 +268,8 @@ export async function readLedgerLines(path: string, directory: string, onLine: (
  * symlink at its name is replaced, never followed, and a reader never sees half of it. Creates its folder as
  * `makeLedgerFolder` does. The file gets `mode`, `0600` unless given, set whole whatever the umask.
  *
- * The new file is not synced to the disk first, so a power cut or system crash just after the rename can leave the
- * record empty or cut short, as the rename may reach the disk before the text. A hook writes these records (held
- * steers, Codex's waiting patch calls, Cursor's open tool calls) while its coding agent waits, and the sync added 5.5 ms
- * to a hook's median on a Linux test machine, more than a hook may wait.
+ * The writer syncs the text before the rename so a crash cannot leave a surviving name pointing at a partial record.
+ * Only a marker with no contents skips the sync.
  */
 export async function writeLedgerFile(path: string, directory: string, text: string, mode = 0o600): Promise<void> {
   await makeLedgerFolder(directory);

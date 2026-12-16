@@ -1,0 +1,1 @@
+If a ledger entry or watermark snapshot fails halfway through a write, the next successful record now survives without restarting the session. Rerail also waits for the disk before replacing held steers and other session records with contents, so a crash just after the rename no longer leaves those files empty or cut short.

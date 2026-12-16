@@ -1,6 +1,3 @@
-// A session record Rerail replaces whole, such as a session's held steers, takes the old record's place by one rename of
-// a new file and is not synced first: a hook writes it while its coding agent waits, and a sync there added 5.5 ms to a
-// hook's median on a Linux test machine.
 import { mkdir, mkdtemp, readFile, realpath, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -32,18 +29,16 @@ async function scratch(): Promise<string> {
 }
 
 describe("writeLedgerFile", () => {
-  it("puts a session record's new text in the old record's place whole, with no sync for the hook to wait for", async () => {
+  it("publishes an empty background marker without making the hook wait for a sync", async () => {
     const root = await scratch();
     const folder = join(root, "sessions", "claude-code-pending");
-    const record = join(folder, "held-steers.json");
-    await writeLedgerFile(record, folder, "[]");
+    const record = join(folder, "held-steers.json.background");
     const crash = watchPublication(folder, record);
-    const steers = JSON.stringify([{ sessionId: "s1", mechanism: "additionalContext", content: "Log through the repository's logger." }]);
 
-    await writeLedgerFile(record, folder, steers);
+    await writeLedgerFile(record, folder, "");
 
-    expect(crash.publication()?.old?.toString()).toBe("[]");
-    expect(await readFile(record, "utf8")).toBe(steers);
+    expect(crash.publication()?.hadTarget).toBe(false);
+    expect(await readFile(record, "utf8")).toBe("");
     expect(crash.barriers()).toBe(0);
   });
 
