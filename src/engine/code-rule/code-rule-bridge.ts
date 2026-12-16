@@ -48,11 +48,11 @@ import { sourceLanguageOfPath, UNLISTED_TEXT_LANGUAGE } from "./code-rule-langua
 import { IGNORED_DIRECTORIES } from "./ignored-directories.js";
 import { binaryPrefix } from "./binary-prefix.js";
 import { sensitiveByName } from "../path-boundary.js";
-import { pathMissing as vanished, withinCheckout } from "../catalog/checkout-control.js";
-import { onCheckoutRemoval, releaseCheckouts } from "../catalog/checkouts/checkout-removal.js";
 import { containsSecret, scrubSecrets } from "../secret-scrub.js";
 import { IgnoreRuleFiles, type IgnoreRulesChange, shownIgnoreFile } from "./ignore-rule-files.js";
 import type { TreeWatch } from "./tree-watch.js";
+import { pathMissing as vanished, withinCheckout } from "../catalog/checkout-control.js";
+import { onCheckoutRemoval, releaseCheckouts } from "../catalog/checkouts/checkout-removal.js";
 import { leftOutOn, type LinkedFiles, type NoticedRead, SessionNotices, type SessionReads, type WorktreeRead } from "./worktree-notices.js";
 import { WorktreeLooks } from "./worktree-look.js";
 import { type ObservedFiles, shareObservation } from "./attribution/observation-strings.js";
