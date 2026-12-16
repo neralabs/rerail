@@ -18,6 +18,13 @@ export const NEXT_TAG = "next";
 export const CANARY_TAG = "canary";
 
 /**
+ * How long a release step waits for npm to show a version just published before it fails: npm can take many minutes
+ * to serve a version it accepted, or to move its dist-tag. Every read-back and wait for a publish uses it, and each job
+ * running one has this much and more (test/scripts/release-workflows.test.mjs).
+ */
+export const NPM_SERVE_WAIT_MS = 20 * 60_000;
+
+/**
  * Whether `version` is a `canary` build's version, `<X.Y.Z>-canary.<N>` with `N` a positive integer
  * (canaryBuildVersion in candidates/canary-build.mjs), core's or a pack's.
  */

@@ -10,6 +10,7 @@ import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { RECORDING_WORKFLOWS } from "../../scripts/release/candidates/journeys-record.mjs";
 import { TRACK_JOB } from "../../scripts/release/candidates/nightly-issue.mjs";
+import { NPM_SERVE_WAIT_MS } from "../../scripts/release/dist-tags.mjs";
 
 const WORKFLOWS = join(dirname(fileURLToPath(import.meta.url)), "..", "..", ".github", "workflows");
 const workflow = (name) => parse(readFileSync(join(WORKFLOWS, name), "utf8"));
@@ -830,7 +831,12 @@ describe("release-canary.yml", () => {
       expect(install.run).toContain('npm install --prefix "$RUNNER_TEMP/canary-pair" --no-audit --no-fund --no-package-lock "@neralabs/rerail@${CORE}" "${packs[@]}"');
       expect(install.run).not.toMatch(/--force|--legacy-peer-deps/u);
       expect(install.run).toMatch(/grep -q ERESOLVE "\$errors"; then[\s\S]*?exit 1/u);
-      expect(install.run).toMatch(/for attempt in 1 2 3 4 5 6 7 8 9 10; do[\s\S]*sleep 30/u);
+      expect(install.run).toContain('import { NPM_SERVE_WAIT_MS } from "./scripts/release/dist-tags.mjs"');
+      expect(install.run).toMatch(/deadline=\$\(\(SECONDS \+ wait_seconds\)\)[\s\S]*if \[ \$\(\(SECONDS \+ 30\)\) -gt "\$deadline" \]; then[\s\S]*?exit 1[\s\S]*sleep 30/u);
+      // The wait is read from the checkout, so it comes first.
+      const checkout = prove.steps.findIndex((step) => String(step.uses ?? "").startsWith("actions/checkout@"));
+      expect(checkout).toBeGreaterThan(-1);
+      expect(runs(prove.steps, "npm install --prefix")).toBeGreaterThan(checkout);
       expect(install.env.CORE).toBe("${{ needs.plan.outputs.core }}");
       expect(runs(prove.steps, "canary-proof.mjs")).toBeGreaterThan(runs(prove.steps, "npm install --prefix"));
       const notify = jobs["notify-downstream"];
@@ -892,6 +898,19 @@ describe("release-canary.yml", () => {
 
     const text = readFileSync(join(WORKFLOWS, "release-canary.yml"), "utf8");
     expect(text).not.toMatch(/CANARY_DISPATCH_REPO|CANARY_DISPATCH_WORKFLOWS/u);
+  });
+
+  // A job that waits for npm to serve a version this run or an earlier one just published waits as long as the release's
+  // read-backs (NPM_SERVE_WAIT_MS); one that ends first fails with nothing said.
+  it("gives every job that waits for npm to serve a pack canary or its core that wait and 10 minutes more", () => {
+    const waiting = [];
+    for (const [id, job] of Object.entries(jobs)) {
+      const steps = job.steps ?? [];
+      if (runs(steps, "canary-packs.mjs check") === -1 && runs(steps, "NPM_SERVE_WAIT_MS") === -1) continue;
+      waiting.push(id);
+      expect(job["timeout-minutes"], id).toBeGreaterThanOrEqual(NPM_SERVE_WAIT_MS / 60_000 + 10);
+    }
+    expect(waiting).toEqual(["pack-cores", "prove"]);
   });
 
   it("dispatches the core canary build the run published or its packs ship beside, which a run publishing only packs names too", () => {

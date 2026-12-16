@@ -335,8 +335,9 @@ jobs:
 
   # Loads each packed pack with the core canary build it ships beside (packedCoreRefusals in core.mjs): this run's,
   # once core's publish has passed, else the one npm's `canary` names. A pack that core refuses fails the run before any
-  # pack is published. That core is installed from npm, once npm serves it, and run here, in a job with a read-only
-  # token and no secret, after the pack job recorded the tarballs' digests, which it and the publish job check first.
+  # pack is published. That core is installed from npm once npm serves it (read every 30 s for up to NPM_SERVE_WAIT_MS
+  # in dist-tags.mjs, 20 minutes, so the job has 10 more), and run here, in a job with a read-only token and no secret,
+  # after the pack job recorded the tarballs' digests, which it and the publish job check first.
   pack-cores:
     name: Load each pack canary with the canary core
     needs: [plan, publish, pack-canaries]
@@ -347,7 +348,7 @@ jobs:
         (needs.plan.outputs.publish != 'true' || needs.publish.result == 'success')
       }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30
     permissions:
       contents: read
     steps:
@@ -472,8 +473,9 @@ jobs:
           RELEASED="$released" node scripts/release/dist-tags-check.mjs
 
   # Proves the run's pack canary builds work with the core canary build they ship beside: installs that core and the
-  # packs from npm in a throwaway folder, waiting for npm to serve them as next-loads.yml does, and scans a repository
-  # whose .rerail/packs.json lists one pack at its exact canary version, holding the example one of its rules catches
+  # packs from npm in a throwaway folder, trying again every 30 s while npm does not serve them, for up to
+  # NPM_SERVE_WAIT_MS in dist-tags.mjs (20 minutes, so the job has 10 more), and scans a repository whose
+  # .rerail/packs.json lists one pack at its exact canary version, holding the example one of its rules catches
   # (canary-proof.mjs). It fails unless the scan fetched that pack at that version and reported the finding. Install
   # scripts stay on: core's postinstall places its native engine. Core and the packs go in one `npm install`, as a
   # project that depends on both installs them: npm refusing the pair (ERESOLVE, a pack's core range not admitting that
@@ -483,7 +485,7 @@ jobs:
     needs: [plan, pack-publish, dist-tags]
     if: ${{ !cancelled() && needs.dist-tags.result == 'success' && needs.pack-publish.outputs.released != '' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 30
     permissions:
       contents: read
     steps:
@@ -507,7 +509,9 @@ jobs:
           packs=()
           for entry in $RELEASED; do packs+=("${entry%:*}"); done
           errors="$RUNNER_TEMP/npm-install.err"
-          for attempt in 1 2 3 4 5 6 7 8 9 10; do
+          wait_seconds="$(node --input-type=module -e 'import { NPM_SERVE_WAIT_MS } from "./scripts/release/dist-tags.mjs"; console.log(NPM_SERVE_WAIT_MS / 1000);')"
+          deadline=$((SECONDS + wait_seconds))
+          for ((attempt = 1; ; attempt++)); do
             if npm install --prefix "$RUNNER_TEMP/canary-pair" --no-audit --no-fund --no-package-lock "@neralabs/rerail@${CORE}" "${packs[@]}" 2> "$errors"; then
               cat "$errors" >&2
               break
@@ -517,7 +521,11 @@ jobs:
               echo "::error title=Canary pair::npm refuses to install core ${CORE} beside ${packs[*]} in one project (ERESOLVE)" >&2
               exit 1
             fi
-            if [ "$attempt" = 10 ]; then exit 1; fi
+            if [ $((SECONDS + 30)) -gt "$deadline" ]; then
+              echo "::error title=Canary pair::npm does not install core ${CORE} and ${packs[*]} after $((wait_seconds / 60)) minutes" >&2
+              exit 1
+            fi
+            echo "attempt ${attempt}: npm does not install them yet; trying again in 30s"
             sleep 30
           done
           "$RUNNER_TEMP/canary-pair/node_modules/.bin/rerail" --version

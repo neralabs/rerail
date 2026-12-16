@@ -590,18 +590,20 @@ on release journeys and human approval to promote to `latest`.
     check; CI ran the pack validation on the pull request), at their canary version and with this commit as `gitHead`,
     stamped into `package.json` only while `npm pack` runs. Each tarball is then loaded by the core `canary` build it
     ships beside (`packedCoreRefusals` in `scripts/release/core.mjs`): this run's, once its publish has passed, else
-    the one npm's `canary` names. A pack that core refuses fails the run before any pack is published.
+    the one npm's `canary` names, installed once npm serves it (read every 30 seconds for up to 20 minutes,
+    `NPM_SERVE_WAIT_MS` in `scripts/release/dist-tags.mjs`, as the other read-backs wait). A pack that core refuses
+    fails the run before any pack is published.
   - **Publish.** `packs-publish.mjs` with `RELEASE_CHANNEL=canary` publishes each under `canary` with provenance, in
     the `release-canary` environment, after core's publish when the run has one. It never tags a pack, writes its
     GitHub Release or promotes it, and refuses any version but `<version>-canary.<N>` (`releasePacks` in
     `scripts/release/packs.mjs`). `dist-tags` reads every package the run published back, packs included.
   - **Proof.** A job then installs that core and the run's pack builds from npm in one `npm install` in a throwaway
-    folder, as a project depending on both would (waiting for npm to serve them; npm refusing the pair, ERESOLVE,
-    fails it at once), and runs `rerail scan` on a small repository whose `.rerail/packs.json` lists one of them at its
-    exact canary version, holding the example its first rule that starts on catches
-    (`scripts/release/candidates/canary-proof.mjs`). It fails unless the scan fetched that pack at that version from
-    npm and reported that rule's finding; a run whose packs have no such example proves only that the pack ran, with
-    a warning. `notify-downstream` waits for it when the run published packs.
+    folder, as a project depending on both would (trying again every 30 seconds for up to 20 minutes while npm does
+    not serve them; npm refusing the pair, ERESOLVE, fails it at once), and runs `rerail scan` on a small repository
+    whose `.rerail/packs.json` lists one of them at its exact canary version, holding the example its first rule that
+    starts on catches (`scripts/release/candidates/canary-proof.mjs`). It fails unless the scan fetched that pack at
+    that version from npm and reported that rule's finding; a run whose packs have no such example proves only that
+    the pack ran, with a warning. `notify-downstream` waits for it when the run published packs.
   - **What a repository sees.** A repository's `.rerail/packs.json` names one exact version of each pack, so a moved
     `canary` tag changes nothing for it until someone writes a canary version there. A pack a repository keeps by
     `path` is published by nothing: a breaking change to the rule language needs it migrated by hand.

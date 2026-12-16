@@ -10,7 +10,7 @@ import { afterAll, describe, expect, it } from "vitest";
 import { canaryVersion } from "../../scripts/release/candidates/canary-build.mjs";
 import { main, planCanaryPack } from "../../scripts/release/candidates/canary-packs.mjs";
 import { proofExample, proofFailures } from "../../scripts/release/candidates/canary-proof.mjs";
-import { CANARY_TAG, compareVersions, isCanaryBuildVersion, publishRefusal } from "../../scripts/release/dist-tags.mjs";
+import { CANARY_TAG, compareVersions, isCanaryBuildVersion, NPM_SERVE_WAIT_MS, publishRefusal } from "../../scripts/release/dist-tags.mjs";
 import { removeFolderSync } from "../support/platform/remove-folder.ts";
 
 const scratch = mkdtempSync(join(tmpdir(), "release-canary-packs-"));
@@ -173,28 +173,48 @@ describe("canary-packs.mjs plan", () => {
 });
 
 describe("canary-packs.mjs check", () => {
-  it("waits for npm to serve the canary core, then fails naming each pack that core refuses", async () => {
-    let served = false;
+  /** Runs `check` with npm serving the core from `servedAt` ms on (never when undefined), on a clock that only pauses move. */
+  const check = (servedAt) => {
+    let clock = 0;
     const printed = [];
     const naps = [];
     const checked = [];
-    const code = await main(["check", scratch, "--core", "0.3.1-canary.7"], {
+    const run = main(["check", scratch, "--core", "0.3.1-canary.7"], {
       print: (line) => printed.push(line),
-      readPublishedManifest: async () => (served ? {} : null),
+      readPublishedManifest: async () => (servedAt !== undefined && clock >= servedAt ? {} : null),
       sleep: async (ms) => {
         naps.push(ms);
-        served = true;
+        clock += ms;
       },
+      now: () => clock,
       packedCoreRefusals: (folder, core) => {
-        checked.push(served);
+        checked.push(clock);
         return [`${name("a")}@0.1.1-canary.7: core ${core} refuses r1 (${folder})`];
       },
     });
+    return { run, printed, naps, checked };
+  };
+
+  it("waits for npm to serve the canary core, then fails naming each pack that core refuses", async () => {
+    const { run, printed, naps, checked } = check(30_000);
+    expect(await run).toBe(1);
     expect(naps).toEqual([30_000]);
-    expect(checked).toEqual([true]);
+    expect(checked).toEqual([30_000]);
     expect(printed[0]).toMatch(/^attempt 1: npm does not serve @neralabs\/rerail@0\.3\.1-canary\.7, /u);
-    expect(code).toBe(1);
     expect(printed.at(-1)).toBe(`::error::${name("a")}@0.1.1-canary.7: core 0.3.1-canary.7 refuses r1 (${scratch})`);
+  });
+
+  it("reads every 30 s for as long as the release's read-backs wait, and gives up only after that", async () => {
+    // Served at the last reading within the wait: the check goes on.
+    const late = check(NPM_SERVE_WAIT_MS);
+    expect(await late.run).toBe(1);
+    expect(late.checked).toEqual([NPM_SERVE_WAIT_MS]);
+    // Never served: no core is loaded, and the run fails after the whole wait.
+    const never = check(undefined);
+    await expect(never.run).rejects.toThrow(`npm does not serve @neralabs/rerail@0.3.1-canary.7`);
+    expect(never.naps.every((ms) => ms === 30_000)).toBe(true);
+    expect(never.naps.reduce((sum, ms) => sum + ms, 0)).toBe(NPM_SERVE_WAIT_MS);
+    expect(never.checked).toEqual([]);
   });
 });
 

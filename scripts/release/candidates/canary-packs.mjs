@@ -26,8 +26,9 @@
 //     and a line per pack to $GITHUB_STEP_SUMMARY.
 //   check <folder> --core <version>
 //     Loads each pack tarball in <folder> (packs-pack.ts's, with its manifest.json) with core <version> as it is
-//     installed from npm (packedCoreRefusals in ../core.mjs), once npm serves that core, and fails naming each pack it
-//     refuses. Installs and runs that core: run it in a job holding no write token.
+//     installed from npm (packedCoreRefusals in ../core.mjs), once npm serves that core (read every 30 s for up to
+//     NPM_SERVE_WAIT_MS, as the release's read-backs wait), and fails naming each pack it refuses. Installs and runs
+//     that core: run it in a job holding no write token.
 import { execFileSync } from "node:child_process";
 import { appendFileSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -36,15 +37,14 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { CORE_NAME, coreInstallSpecs, packedCoreRefusals } from "../core.mjs";
-import { CANARY_TAG, publishRefusal, readDistTagsOrNone, readPublishedManifestOrNone } from "../dist-tags.mjs";
+import { CANARY_TAG, NPM_SERVE_WAIT_MS, publishRefusal, readDistTagsOrNone, readPublishedManifestOrNone } from "../dist-tags.mjs";
 import { publishedChanges, publishedPacks, releasableChanges, releaseTag } from "../packs.mjs";
 import { canaryVersion, gitShow, resolveCanaryDiffBase } from "./canary-build.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 const POSITIVE_INT = /^[1-9]\d*$/u;
 
-/** How long a check waits for npm to serve a core published minutes ago: as next-loads.yml's install, 10 tries 30 s apart. */
-const SERVE_ATTEMPTS = 10;
+/** How often a check reads npm again while it does not serve a core published minutes ago, for up to NPM_SERVE_WAIT_MS. */
 const SERVE_PAUSE_MS = 30_000;
 
 /**
@@ -205,14 +205,18 @@ async function planCommand(argv, io) {
   return 0;
 }
 
-/** Waits until npm serves every package of `specs` (`<name>@<version>`, flags left out), as next-loads.yml's install does. */
+/**
+ * Waits until npm serves every package of `specs` (`<name>@<version>`, flags left out), reading every SERVE_PAUSE_MS
+ * until NPM_SERVE_WAIT_MS has passed, however long each reading takes (`io.now()`, the time in ms).
+ */
 async function waitUntilServed(specs, io) {
   const packages = specs.filter((spec) => !spec.startsWith("-")).map((spec) => ({ name: spec.slice(0, spec.lastIndexOf("@")), version: spec.slice(spec.lastIndexOf("@") + 1) }));
+  const deadline = io.now() + NPM_SERVE_WAIT_MS;
   for (let attempt = 1; ; attempt += 1) {
     const missing = [];
     for (const { name, version } of packages) if ((await io.readPublishedManifest(name, version)) === null) missing.push(releaseTag(name, version));
     if (missing.length === 0) return;
-    if (attempt === SERVE_ATTEMPTS) throw new Error(`npm does not serve ${missing.join(", ")}`);
+    if (io.now() + SERVE_PAUSE_MS > deadline) throw new Error(`npm does not serve ${missing.join(", ")} after ${NPM_SERVE_WAIT_MS / 60_000} minutes`);
     io.print(`attempt ${attempt}: npm does not serve ${missing.join(", ")} yet; reading again in ${SERVE_PAUSE_MS / 1000}s`);
     await io.sleep(SERVE_PAUSE_MS);
   }
@@ -229,7 +233,10 @@ async function checkCommand(argv, io) {
 
 const COMMANDS = { plan: planCommand, check: checkCommand };
 
-/** Runs one command; `io` carries the repository root, environment, printer, npm readers and changesets' reading. Returns the exit code. */
+/**
+ * Runs one command; `io` carries the repository root, environment, printer, npm readers, changesets' reading, the
+ * pause and the clock. Returns the exit code.
+ */
 export async function main(
   argv,
   io = {
@@ -241,6 +248,7 @@ export async function main(
     readNextVersions,
     packedCoreRefusals,
     sleep,
+    now: Date.now,
   },
 ) {
   const [command, ...rest] = argv;
