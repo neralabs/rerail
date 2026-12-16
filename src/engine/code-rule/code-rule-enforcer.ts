@@ -218,6 +218,10 @@ type WorkspaceFile = { language: CodeRuleSourceLanguage; path: string; source: s
  * has the next request that does not defer answer for this one's paths too (`#applyRequest`).
  */
 type ApplyRequest = { files: WorkspaceFile[]; removed: string[]; deferGlobal?: boolean; quiet?: boolean; carryReplaced?: boolean };
+type EditEnd =
+  | { kind: "checked" | "overtaken"; status: "completed" | "failed"; violations: CodeRuleViolation[]; failures: AuditFailure[] }
+  | { kind: "error" | "timeout" | "unreadable"; problem: AuditFailure }
+  | { kind: "superseded" | "interrupted" };
 type StoredEdit = {
   edit?: CodeRuleEdit;
   spool?: string;
@@ -762,11 +766,8 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
   #busy = false;
   /** The edit being checked, while one is. */
   #checking: StoredEdit | undefined;
-  /**
-   * The edits a check of several (`#checkTogether`) has yet to finish, by path: their revisions are not published before
-   * them. Each leaves as it ends, checked or failed; what fails them all fails those still here.
-   */
-  #unfinished: [string, StoredEdit][] = [];
+  /** Only #finishEdit removes an attempt. A revision cannot publish while any of its edits still owes a result. */
+  readonly #unfinished = new Map<StoredEdit, string>();
   /** Told as the pump ends a check, or ends: what a wait for the edits that may steer wakes on (`settleGeneratedEdits`). */
   readonly #checkEnds = new Set<() => void>();
   #closing = false;
@@ -1180,14 +1181,13 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
     this.#schedule();
   }
 
-  /** The edit of `path` still queued, superseded by a tie's change: its lines, never reported, wait for the next edit. */
+  /** A tie or a newer edit takes the path. Remove the queued attempt before awaiting its preimage. */
   async #supersedePending(path: string): Promise<void> {
     const previous = this.#pending.get(path);
-    if (previous === undefined) return;
-    // Out of the queue before any await, as `#queueGeneratedEdit` takes a superseded edit out.
+    if (previous === undefined || this.#closing) return;
     this.#pending.delete(path);
     previous.auditId ??= this.#startAudit(previous.scope, previous.mode, previous.revision, [path], null, undefined, undefined, previous.attributed);
-    this.#finishAudit(previous.auditId, "superseded", [], []);
+    this.#finishEdit(path, previous, { kind: "superseded" });
     try {
       if (previous.scope === "ai-output")
         this.#unreported.set(path, { base: this.#reportBase(path, await this.#preimageOf(previous)), published: false });
@@ -1300,29 +1300,11 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
       } finally {
         this.#storing.delete(storing);
       }
+      if (this.#pending.has(edit.path)) await this.#supersedePending(edit.path);
       if (this.#closing) {
         this.#startAudit(scope, mode, revision, [edit.path], null, undefined, undefined, attributed);
         this.#release(stored);
         return;
-      }
-      const previous = this.#pending.get(edit.path);
-      if (previous !== undefined) {
-        // Out of the queue before any await, so the pump never evaluates an edit whose audit ends here.
-        this.#pending.delete(edit.path);
-        previous.auditId ??= this.#startAudit(previous.scope, previous.mode, previous.revision, [edit.path], null, undefined, undefined, previous.attributed);
-        this.#finishAudit(previous.auditId, "superseded", [], []);
-        try {
-          // Its lines were never reported: the edit that supersedes it reports them with its own.
-          if (previous.scope === "ai-output")
-            this.#unreported.set(edit.path, { base: this.#reportBase(edit.path, await this.#preimageOf(previous)), published: false });
-        } finally {
-          this.#release(previous);
-        }
-        if (this.#closing) {
-          this.#startAudit(scope, mode, revision, [edit.path], null, undefined, undefined, attributed);
-          this.#release(stored);
-          return;
-        }
       }
       this.#pending.set(edit.path, stored);
     } catch (error) {
@@ -1399,8 +1381,11 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
 
   /** Edits cancelled before evaluation keep their work, without claiming a compiled-rule revision. */
   #keepPendingAudits(): void {
-    for (const [path, stored] of this.#pending)
+    for (const [path, stored] of this.#pending) {
       stored.auditId ??= this.#startAudit(stored.scope, stored.mode, stored.revision, [path], null, undefined, undefined, stored.attributed);
+      this.#finishEdit(path, stored, { kind: "interrupted" });
+    }
+    for (const [stored, path] of this.#unfinished) this.#finishEdit(path, stored, { kind: "interrupted" });
   }
 
   /** Ends the session's running audits, or only this evaluator's where the session's are not its to end. */
@@ -1619,9 +1604,9 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
    * ends as superseded, and begins again as `#take` reaches its edit, so each records the rules that check it.
    */
   #beginPassedOverAgain(): void {
-    for (const stored of this.#pending.values()) {
+    for (const [path, stored] of this.#pending) {
       if (stored.auditId === undefined) continue;
-      this.#finishAudit(stored.auditId, "superseded", [], []);
+      this.#finishEdit(path, stored, { kind: "superseded" });
       stored.auditId = undefined;
     }
   }
@@ -1634,13 +1619,8 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
         const problem = failure("worker", "adapter-error", errorMessage(error), undefined, "evaluate");
         this.#readFailures.set("worker", problem);
         for (const [path, stored] of this.#pending) {
-          this.#finishAudit(
-            this.#ensureStoredAudit(stored, path, (this.#replacement ?? this.#workspace)?.provenance ?? []),
-            "failed",
-            [],
-            [problem],
-          );
-          this.#deferEdit(path, stored);
+          this.#ensureStoredAudit(stored, path, (this.#replacement ?? this.#workspace)?.provenance ?? []);
+          this.#finishEdit(path, stored, { kind: "error", problem });
           this.#release(stored);
         }
         this.#pending.clear();
@@ -1660,8 +1640,7 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
       await this.#applyAdoptions();
       const taken = this.#take();
       if (taken.length === 0) return;
-      if (taken.length === 1) await this.#check(...taken[0]!);
-      else await this.#checkTogether(taken);
+      await this.#check(taken);
     }
   }
 
@@ -1678,14 +1657,17 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
     const provenance = this.#workspace?.provenance ?? [];
     for (const [path, stored] of [...ahead, entry]) this.#ensureStoredAudit(stored, path, provenance);
     const taken = this.#takenWith(entry, ahead);
-    for (const [path] of taken) this.#pending.delete(path);
+    for (const [path, stored] of taken) {
+      this.#pending.delete(path);
+      this.#unfinished.set(stored, path);
+    }
     return taken;
   }
 
   /**
    * What of `entry` and the `log` edits `ahead` of it is checked next. Where no rule of the lane reads other files,
    * `entry` alone, before them: its findings do not depend on theirs. Where one does (`crossFile`), all of them in one
-   * apply (`#checkTogether`): `entry` is checked with their texts held, as in the order they came, and waits for
+   * apply (`#check`): `entry` is checked with their texts held, as in the order they came, and waits for
    * one apply, not one per edit. A shared deadline cannot say which file held up the call. Retry alone in queue
    * order so each successful log edit still supplies its text to the steering check.
    */
@@ -1695,40 +1677,47 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
     return batch.some(([, stored]) => stored.timedOut) ? [batch[0]!] : batch;
   }
 
-  /**
-   * Checks `taken`, an edit that may steer and the `log` edits queued ahead of it, in one apply. What throws for
-   * one edit (its text's load, reading or publishing its findings) fails that edit alone (`#failEdit`), as `#check`
-   * fails its one edit, and the others go on; what throws for all (their apply, a workspace gone) fails each edit not
-   * finished yet.
-   */
-  async #checkTogether(taken: readonly [string, StoredEdit][]): Promise<void> {
+  /** A return without a result is a failed attempt, never permission to release the last copy of an edit. */
+  async #check(taken: readonly [string, StoredEdit][]): Promise<void> {
     this.#busy = true;
     this.#checking = taken.at(-1)![1];
-    this.#unfinished = [...taken];
     try {
-      await this.#evaluateTogether(taken);
+      if (taken.length === 1) await this.#evaluatePendingEdit(...taken[0]!);
+      else await this.#evaluateTogether(taken);
     } catch (error) {
-      for (const [path, stored] of [...this.#unfinished]) await this.#failEdit(path, stored, error);
+      // Publication can throw after the audit ends. A batch handles that per edit in #finishTogether.
+      if (taken.length === 1) await this.#failEdit(...taken[0]!, error);
+      else await this.#failUnfinished(error);
     } finally {
+      if (this.#unfinished.size > 0) await this.#failUnfinished(new Error("Native edit check ended without a result"));
       this.#busy = false;
       this.#checking = undefined;
-      this.#unfinished = [];
       for (const [, stored] of taken) this.#release(stored);
       this.#endCheck();
     }
   }
 
-  /**
-   * An edit whose check threw: out of the unfinished first, so the publish after its record sends the revisions the
-   * edits finished before it made ready, then failed as `#recordPendingEvaluationError` fails it. A finding it recorded
-   * before the throw stands (an audit keeps its first result).
-   */
-  async #failEdit(path: string, stored: StoredEdit, error: unknown): Promise<void> {
-    this.#leaveUnfinished(stored);
-    const timedOut = error instanceof EngineCallTimeout;
-    if (!timedOut || !stored.timedOut) this.#deferEdit(path, stored);
-    if (timedOut) stored.timedOut = true;
-    await this.#recordPendingEvaluationError(path, stored, error);
+  async #failUnfinished(error: unknown): Promise<void> {
+    for (const [stored, path] of this.#unfinished) await this.#failEdit(path, stored, error);
+  }
+
+  /** Ending an attempt records why it ended and who, if anyone, must check the edit next. */
+  #finishEdit(path: string, stored: StoredEdit, end: EditEnd): void {
+    if ("status" in end) {
+      this.#finishAudit(stored.auditId, end.status, end.violations, end.failures);
+      if (end.kind === "overtaken") this.#checkUnderReplacement(path, stored);
+    } else if ("problem" in end) {
+      this.#finishAudit(stored.auditId, "failed", [], [end.problem]);
+      if (end.kind !== "unreadable") this.#retryFailure(path, stored, end.kind);
+    } else {
+      this.#finishAudit(stored.auditId, end.kind, [], []);
+    }
+    this.#unfinished.delete(stored);
+  }
+
+  #retryFailure(path: string, stored: StoredEdit, reason: "timeout" | "error"): void {
+    if (reason !== "timeout" || !stored.timedOut) this.#deferEdit(path, stored);
+    if (reason === "timeout") stored.timedOut = true;
   }
 
   /** Keep the stored text, including a spool that failed to load, until a retry takes it or a newer write replaces it. */
@@ -1771,10 +1760,6 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
     this.#schedule();
   }
 
-  #leaveUnfinished(stored: StoredEdit): void {
-    this.#unfinished = this.#unfinished.filter(([, other]) => other !== stored);
-  }
-
   /**
    * Checks `taken` in one apply of all their texts, then reads each edit's findings from its evaluation: the last
    * edit's first, the one that may steer, whose result's wait then ends (`#endCheck`); then the others in the order
@@ -1810,7 +1795,6 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
    * published. A throw while it does fails it alone (`#failEdit`).
    */
   async #finishTogether([path, stored, edit]: [string, StoredEdit, CodeRuleEdit], applied: AppliedTogether): Promise<void> {
-    this.#leaveUnfinished(stored);
     const repackaged = applied.repackaged.get(path) ?? [];
     try {
       await this.#finishPendingEvaluation(path, stored, edit, applied.evaluation, repackaged, () => applied.unreported(repackaged));
@@ -1849,25 +1833,9 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
   #readable(path: string, stored: StoredEdit, edit: CodeRuleEdit): boolean {
     const readFailure = this.#readFailureForEdit(path, edit);
     if (readFailure === undefined) return true;
-    this.#leaveUnfinished(stored);
     this.#readFailures.set(path, readFailure);
-    this.#finishAudit(stored.auditId, "failed", [], [readFailure]);
+    this.#finishEdit(path, stored, { kind: "unreadable", problem: readFailure });
     return false;
-  }
-
-  async #check(path: string, stored: StoredEdit): Promise<void> {
-    this.#busy = true;
-    this.#checking = stored;
-    try {
-      await this.#evaluatePendingEdit(path, stored);
-    } catch (error) {
-      await this.#failEdit(path, stored, error);
-    } finally {
-      this.#busy = false;
-      this.#checking = undefined;
-      this.#release(stored);
-      this.#endCheck();
-    }
   }
 
   async #evaluatePendingEdit(path: string, stored: StoredEdit): Promise<void> {
@@ -1876,13 +1844,7 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
     stored.auditId ??= this.#startAudit(stored.scope, stored.mode, stored.revision, [path], prepared, undefined, undefined, stored.attributed);
     const edit = await this.#load(stored);
     if (this.#closing) return;
-    const readFailure = this.#readFailureForEdit(path, edit);
-    if (readFailure !== undefined) {
-      this.#readFailures.set(path, readFailure);
-      this.#finishAudit(stored.auditId, "failed", [], [readFailure]);
-      await this.#publishReady();
-      return;
-    }
+    if (!this.#readable(path, stored, edit)) return this.#publishReady();
     if (prepared === undefined) throw new Error("Policy workspace could not be initialized");
     this.#readFailures.delete(path);
     this.#readFailures.delete("worker");
@@ -1925,11 +1887,11 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
     const reported = this.#reportedAgain(stored, repackaged, result);
     const base = stored.scope === "ai-output" ? this.#reportBase(path, edit) : edit;
     const own = editViolations(stored.scope, edit, result.violations, base);
-    this.#finishAudit(stored.auditId, result.status === "completed" ? "completed" : "failed", [...own, ...[...reported.values()].flat()], failures);
-    if (this.#isSuperseded(path, stored)) {
+    const kind = this.#isSuperseded(path, stored) ? "overtaken" : "checked";
+    this.#finishEdit(path, stored, { kind, status: result.status, violations: [...own, ...[...reported.values()].flat()], failures });
+    if (kind === "overtaken") {
       if (stored.scope === "ai-output") this.#unreported.set(path, { base, published: false });
       unreported();
-      this.#checkUnderReplacement(path, stored);
       return;
     }
     this.#recordPublished(path, stored, edit, own, base);
@@ -2096,18 +2058,22 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
       await this.#publish(revision, group.sources, group.violations, group.mode, { kind: "resteer" }, true);
   }
 
-  async #recordPendingEvaluationError(path: string, stored: StoredEdit, error: unknown): Promise<void> {
+  async #failEdit(path: string, stored: StoredEdit, error: unknown): Promise<void> {
     if (this.#closing) return;
     const problem = failure("worker", "adapter-error", errorMessage(error), path, "evaluate");
-    // Recorded before the publish, which waits for the runtime and may throw, so neither holds this audit open.
     this.#readFailures.set(path, problem);
-    this.#finishAudit(stored.auditId, "failed", [], [problem]);
+    this.#finishEdit(path, stored, { kind: error instanceof EngineCallTimeout ? "timeout" : "error", problem });
+    await this.#publishAfterFailure(path);
+  }
+
+  /** A later delivery failure belongs to the unsent files, not the edit whose failure released them. */
+  async #publishAfterFailure(path: string): Promise<void> {
     try {
       await this.#publishReady();
-    } catch (publishError) {
-      // Recorded as `#check` records a publish that throws after a check or a read failure, so the evaluator goes on to
-      // the next queued edit. The publish it makes again sends the revisions the throw left untried and those ready since.
-      await this.#recordPendingEvaluationError(path, stored, publishError);
+    } catch (error) {
+      if (this.#closing) return;
+      this.#readFailures.set(path, failure("worker", "adapter-error", errorMessage(error), path, "evaluate"));
+      await this.#publishAfterFailure(path);
     }
   }
   /**
@@ -2914,7 +2880,7 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
   }
   /**
    * Publishes the findings of each revision none of whose edits is still queued or unfinished in a check of several
-   * (`#checkTogether`), as soon as the last of them is recorded: an edit of another call or a walk still queued holds
+   * (`#check`), as soon as the last of them is recorded: an edit of another call or a walk still queued holds
    * back none of them, so a recorded finding rides the session's next boundary. A tool call's edits go out together,
    * except one still being stored (`#store` spools it to disk) when the evaluator ends the others: its findings follow
    * in a steer of their own.
@@ -2956,7 +2922,7 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
    */
   #takeReady(): [number, Map<string, CodeRuleViolation[]>][] {
     const queued = this.#pending.revisions();
-    for (const [, stored] of this.#unfinished) queued.add(stored.revision);
+    for (const stored of this.#unfinished.keys()) queued.add(stored.revision);
     const ready = [...this.#readyViolations].filter(([revision]) => !queued.has(revision));
     for (const [revision] of ready) this.#readyViolations.delete(revision);
     return ready;
