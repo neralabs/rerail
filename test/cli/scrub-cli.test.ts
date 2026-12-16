@@ -145,13 +145,12 @@ describe("rerail scrub", () => {
     const path = join(home, HOOK_FAILURES_FILE);
     const key = "AKIA" + "Z3MPLE7Q2XK4RT6W";
     const marker = "[redacted:aws-access-key:2e9119]";
-    const first = { at: 1, host: "codex", event: "SessionStart", session: "s1", rerail: "0.2.4", agent: null };
+    const first = { at: 1, host: "codex", event: "SessionStart", session: key, rerail: "0.2.4", agent: null };
     const last = { ...first, at: 2, event: "Stop" };
     writeFileSync(`${path}.1`, `${JSON.stringify({ ...first, reason: `read ${key} failed` })}\n`);
     writeFileSync(path, `{"startedAt":2,"detail":"${key}"}\ncut ${key}\n${JSON.stringify({ ...last, reason: key, agent: `agent ${key}` })}\n`);
 
     expect(await runScrubCommand([], () => "usage")).toBe(0);
-    for (const file of [path, `${path}.1`]) expect(readFileSync(file, "utf8")).not.toContain(key);
     expect(readFileSync(path, "utf8")).toContain(`{"startedAt":2,"detail":"${marker}"}\ncut ${marker}\n`);
     expect(readHookFailures(home, 0).failures).toEqual([
       { ...first, reason: `read ${marker} failed` }, { ...last, reason: marker, agent: `agent ${marker}` },
@@ -906,14 +905,18 @@ describe("rerail scrub alongside running sessions", () => {
     try {
       writeFileSync(ledger, sampleLine(`GITHUB_TOKEN=${token}`));
       // As a records folder another account shares is to this one: it may pass through and make a folder, not list.
+      const folder = join(ledger, "..");
       chmodSync(sessions, 0o311);
-      expect(() => readdirSync(sessions)).toThrow(/EACCES/u);
       try {
+        chmodSync(folder, 0o311);
+        expect(() => readdirSync(sessions)).toThrow(/EACCES/u);
         expect(await runScrubCommand([], () => "usage")).toBe(0);
       } finally {
         chmodSync(sessions, 0o700);
+        chmodSync(folder, 0o700);
       }
       expect(readFileSync(ledger, "utf8")).not.toContain(token);
+      expect(printed()).toContain(`Could not list ${folder} (EACCES): scrubbed the 1 session file the database records there; unlisted copies are left.\n`);
       expect(printed()).toContain(
         `Could not list ${sessions} (EACCES): scrubbed the 1 session folder the database records there; a session it does not record is left.\n`,
       );
@@ -1022,18 +1025,30 @@ describe("rerail scrub alongside running sessions", () => {
   it("scrubs held steers and their copies without asking for a retry", async () => {
     const { sessions, token, live, printed } = await scrubFixture();
     try {
-      const folder = join(sessions, "claude-code-pending");
+      const folder = join(sessions, "cursor-pending");
       mkdirSync(folder);
-      const steer = steerWithIds(token, "1");
+      const id = "AKIA" + "Z3MPLE7Q2XK4RT6W";
+      const steer = steerWithIds(token, id);
       const digest = createHash("sha256").update(steer.sessionId).digest("hex");
-      const files = ["", " (copy)", " - Copy"].map(suffix => join(folder, `${digest}${suffix}.json`));
       const text = JSON.stringify([steer]);
-      for (const file of files) writeFileSync(file, text);
+      const files = new Map(["", " (copy)", " - Copy"].map(suffix => [join(folder, `${digest}${suffix}.json`), text]));
+      files.set(join(folder, randomUUID()), text);
+      files.set(join(folder, `${digest}.json.background`), text);
+      files.set(join(folder, "loose text"), JSON.stringify([token]));
+      writeFileSync(join(folder, "empty marker"), "");
+      files.set(join(folder, `${digest}.json - Copy.calls`), JSON.stringify([{ key: digest, toolUseId: id, note: token }]));
+      files.set(join(folder, `mark-${randomUUID()}`), JSON.stringify({ path: id, offset: 0, latestAssistantText: id, nativeTextMode: false, note: token }));
+      files.set(join(folder, `start-${randomUUID()}`), JSON.stringify({ owedNote: token }));
+      const patches = join(sessions, "codex-pending");
+      mkdirSync(patches);
+      files.set(join(patches, randomUUID()), JSON.stringify([id, { note: token }]));
+      files.set(join(patches, "steers"), JSON.stringify([steer, token]));
+      for (const [file, value] of files) writeFileSync(file, value);
 
-      for (const changed of [3, 0]) {
+      for (const changed of [files.size, 0]) {
         expect(await runScrubCommand([], () => "usage"), printed()).toBe(0);
         expect(printed()).toContain(`and ${changed} held steer files across`);
-        for (const file of files) expect(readFileSync(file, "utf8"), file).toBe(redacted(text, token));
+        for (const [file, value] of files) expect(readFileSync(file, "utf8"), file).toBe(redacted(value, token));
       }
       expect(printed()).not.toContain(`Left ${folder}`);
     } finally {
@@ -1198,18 +1213,28 @@ describe("rerail scrub under a key the record's writer does not use", () => {
     }
   });
 
-  it("scrubs file-manager copies of the ledger and watermarks, not unrelated files", async () => {
-    const { ledger, token, live, printed } = await scrubFixture();
+  it("scrubs file-manager copies of the ledger and watermarks, not hook locks", async () => {
+    const { sessions, ledger, token, live, printed } = await scrubFixture();
     try {
-      const files = ["events (copy)", "events - Copy", "watermarks (copy)", "watermarks - Copy", "notes (copy)"]
-        .map(name => join(ledger, "..", `${name}.jsonl`));
-      const line = JSON.stringify({ [added]: `key ${token}` });
-      for (const file of files) writeFileSync(file, `${line}\n`);
+      const locks = join(sessions, "cursor-locks");
+      mkdirSync(locks);
+      const lock = join(locks, `${sessionDigest}.lock`);
+      writeFileSync(lock, `${token}\n`);
+      const id = "AKIA" + "Z3MPLE7Q2XK4RT6W";
+      const event = { type: "event", eventId: id, [added]: `key ${token}` };
+      const marks = { revision: 1, assignments: [{ id, [added]: `key ${token}` }] };
+      const copies = new Map([
+        ...["events (copy).jsonl", "events copy.jsonl", "events - Copy (2).jsonl", randomUUID()].map(name => [name, JSON.stringify(event)] as const),
+        ...["watermarks - Copy.jsonl", `backup-${randomUUID()}`].map(name => [name, JSON.stringify(marks)] as const),
+      ]);
+      for (const [name, line] of copies) writeFileSync(join(ledger, "..", name), `${line}\n`);
 
       expect(await runScrubCommand([], () => "usage"), printed()).toBe(0);
-      const clean = `${redacted(line, token).padEnd(line.length)}\n`;
-      expect(files.map(file => readFileSync(file, "utf8"))).toEqual([clean, clean, clean, clean, `${line}\n`]);
-      expect(printed()).toContain("Scrubbed 4 lines in 4 session ledgers ");
+      for (const [name, line] of copies) {
+        expect(readFileSync(join(ledger, "..", name), "utf8"), name).toBe(`${redacted(line, token).padEnd(line.length)}\n`);
+      }
+      expect(readFileSync(lock, "utf8")).toBe(`${token}\n`);
+      expect(printed()).toContain("Scrubbed 6 lines in 6 session ledgers ");
     } finally {
       live.$client.close();
     }
@@ -1227,7 +1252,7 @@ describe("rerail scrub under a key the record's writer does not use", () => {
       expect(await runScrubCommand([], () => "usage"), printed()).toBe(0);
       expect(readFileSync(ledger, "utf8")).toBe(`${before}${redacted(joined, token).padEnd(joined.length)}\n${after}${cut}`);
       expect(printed()).toContain("Scrubbed 1 line in 1 session ledger ");
-      expect(printed()).not.toContain(`Left ${ledger}`);
+      expect(printed()).toContain(`Unfinished last line in ${ledger} may still hold a secret.\n`);
     } finally {
       live.$client.close();
     }
@@ -1729,11 +1754,17 @@ describe("rerail scrub over a held-steers file that is no list", () => {
       writeFileSync(file, text);
 
       expect(await runScrubCommand([], () => "usage")).toBe(1);
-
       expect(readFileSync(file, "utf8")).toBe(text);
-      expect(printed()).toMatch(/\b0 held steer files\b/u);
-      const warning = printed().split("\n").find(line => line.startsWith(`Left ${file} `));
-      expect(warning).toMatch(/delete it to remove what it holds/u);
+      expect(printed()).toContain("and 0 held steer files across");
+      expect(printed()).toContain(`Left ${file}: it is not JSON. Delete it to remove what it holds.\n`);
+
+      // The same bytes in a hook's temporary replacement call for a retry, not deletion.
+      const writing = `${file}.${process.pid}.${randomUUID()}.tmp`;
+      writeFileSync(file, "[]");
+      writeFileSync(writing, text);
+      expect(await runScrubCommand([], () => "usage")).toBe(1);
+      expect(readFileSync(writing, "utf8")).toBe(text);
+      expect(printed()).toContain(`Left ${writing} (a hook may still be writing it); run rerail scrub again.\n`);
       expect(printed()).not.toContain(token.slice(4));
     } finally {
       live.$client.close();

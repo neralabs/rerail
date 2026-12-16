@@ -1,6 +1,7 @@
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { serialize } from "node:v8";
 import Database from "better-sqlite3";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { decodeEventPayload, SqliteSessionReader, SqliteSessionStore } from "../../../src/runtime/session-store.js";
@@ -84,8 +85,9 @@ function namingLines(logged: string, sessionId: string, eventId: string): string
   return logged.split("\n").filter(line => line.includes(sessionId) && line.includes(eventId));
 }
 
-it("returns undefined for an unreadable binary payload", () => {
-  expect(decodeEventPayload(Uint8Array.of(0))).toBeUndefined();
+it("distinguishes an unreadable binary payload from a stored undefined", () => {
+  expect(() => decodeEventPayload(Uint8Array.of(0))).toThrow();
+  expect(decodeEventPayload(serialize(undefined))).toBeUndefined();
 });
 
 describe("a session event whose stored text does not read", () => {

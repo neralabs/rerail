@@ -951,14 +951,15 @@ Rule matching and steers use the original text in memory. It redacts:
   again, so deleted history cannot be read back from the file.
 - **History stored by older versions.** `rerail scrub` redacts those writes in the database, its pre-update copy, every
   recorded checkout's ledgers and held steers, `daemon.log`, `hook-failures.jsonl` and `hook-failures.jsonl.1`.
-  It also checks ledger and watermark copies named with ` (copy)` or ` - Copy` before `.jsonl`. A row it cannot
-  rewrite may still hold secrets. Scrub reports it and continues while the transaction remains open.
-  It removes the rule child folders a stopped process left and rewrites the database file. In a records folder or
-  held-steer folder this account may not list (one another account shares), it scrubs those of the sessions the
-  database records and names the folder in its summary; what a session it does not record left there stays. Daemon
+  It checks every regular file in each session and held-steer folder, including copies under other names.
+  An unfinished ledger line or a rejected database row can still hold secrets. Scrub names the file or row and
+  continues while the transaction remains open. It removes the rule child folders a stopped process left and
+  rewrites the database file. If this account cannot list a folder, scrub names it and checks the original paths
+  it can work out from the database. Other sessions or copies in that folder can keep their secrets. Daemon
   and sessions keep running: scrub rewrites ledgers and logs in place, never through a symlink, without losing
-  concurrent appends. It locks live held-steer files but not copies with names no hook uses. A failing step (`VACUUM` included) is reported, the
-  rest still run, and the command exits 1.
+  concurrent appends. Scrub locks live held-steer files but not copies. It names replacements still in progress
+  and damaged held files it cannot read as JSON. It reports a failed step (including `VACUUM`), runs the rest
+  and exits 1.
   `rerail update` suggests it once.
 - **Removing everything.** `rerail install --remove --delete-data` deletes the databases, every `~/.rerail-clean-*`
   backup, the content cache and every recorded checkout's `.rerail/sessions`, rather than keeping them, then
