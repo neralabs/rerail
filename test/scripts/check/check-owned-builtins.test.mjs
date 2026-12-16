@@ -4,7 +4,7 @@ import { existsSync } from "node:fs";
 import { join, posix } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { LEFT_OUT, ownedBuiltinProblems, RULES } from "../../../scripts/check/check-owned-builtins.mjs";
+import { LEFT_OUT, ownedBuiltinProblems, READ_ONLY_FOR_A_BUILD, RULES } from "../../../scripts/check/check-owned-builtins.mjs";
 import { printedPlaces, runCheck } from "../support/run-check.mjs";
 
 const rules = (problems) => problems.map(({ path, line, rule }) => `${path}:${line}:${rule}`);
@@ -55,6 +55,7 @@ const FORMS = {
 /** A file each named rule covers, the owner aside. */
 const COVERED = {
   "file-replace": "src/a.ts", "file-link": "src/a.ts", "file-place": "src/a.ts", "checkout-paths": "src/engine/catalog/a.ts", "no-follow": "src/a.ts",
+  "rule-file-stamps": "src/engine/catalog/worktree-pack.ts",
 };
 
 /** A repository whose src/ loads node:child_process only in its owner, and whose test/ loads it too. */
@@ -187,6 +188,26 @@ describe("check-owned-builtins", () => {
       const neighbour = "src/runtime/remote-outbox.ts";
       expect(rules(ownedBuiltinProblems([{ path: neighbour, text: exceptedUse(id, neighbour) }]))).toEqual([`${neighbour}:1:${id}`]);
     }
+  });
+
+  it("covers rule-file-stamps in each module of the catalog's code a kept catalog's builder reaches by a value import, but those read only for a build", () => {
+    const stamps = 'import { lstatSync } from "node:fs";\nexport const at = path => lstatSync(path);\n';
+    const problems = ownedBuiltinProblems([
+      { path: "src/engine/catalog/packs-file/checkout-packs.ts", text: 'import { a } from "./packs-file.js";\nimport { b } from "../rule-packs.js";\nimport type { C } from "../c.js";\nimport { d } from "../../git.js";\n' },
+      { path: "src/engine/catalog/packs-file/packs-file.ts", text: stamps },
+      { path: "src/engine/catalog/rule-packs.ts", text: stamps },
+      { path: "src/engine/catalog/c.ts", text: stamps },
+      { path: "src/engine/git.ts", text: stamps },
+      { path: "src/engine/catalog/worktree-pack.ts", text: 'import { ruleKindOf } from "./rule-store.js";\n' },
+      { path: "src/engine/catalog/rule-store.ts", text: 'import { readStoredCodeRule } from "./rule-quarantine.js";\n' },
+      { path: "src/engine/catalog/rule-quarantine.ts", text: stamps },
+    ]);
+    expect(rules(problems)).toEqual([
+      "src/engine/catalog/packs-file/packs-file.ts:1:rule-file-stamps",
+      "src/engine/catalog/rule-quarantine.ts:1:rule-file-stamps",
+    ]);
+    const root = fileURLToPath(new URL("../../../", import.meta.url));
+    for (const [path, reason] of Object.entries(READ_ONLY_FOR_A_BUILD)) expect([existsSync(join(root, path)), reason !== ""], path).toEqual([true, true]);
   });
 
   it("covers every module of the API, where a caller's folder is resolved and looked for in its checkout", () => {
