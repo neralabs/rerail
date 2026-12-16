@@ -105,7 +105,7 @@ export function rebuildRefusal(version, published) {
 
 /**
  * How often the read-back asks the registry for a version it does not serve yet, and how long it waits between: up to
- * 20 minutes. npm took more than 5 minutes to serve an engine package of 0.2.3, 0.2.4, 0.2.7 and 0.3.0.
+ * 20 minutes, since npm can take many minutes to serve a version it accepted.
  */
 const READ_BACK_ATTEMPTS = 80;
 const READ_BACK_PAUSE_MS = 15_000;
