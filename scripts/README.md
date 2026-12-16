@@ -16,7 +16,10 @@ Repository scripts, grouped by what they are for. Their tests live in `test/scri
   in `src/engine/storage/ledger-paths.ts`), and its own `renameWithRetry` outside the files the check's `LEFT_OUT`
   table names; in the modules that key records by a checkout path, realpath through
   `src/engine/catalog/checkout-control.ts`, which spells a Windows path as Git does; and `O_NOFOLLOW` through
-  `src/engine/no-follow.ts`, which refuses a symlink on Windows too), the folder removal check
+  `src/engine/no-follow.ts`, which refuses a symlink on Windows too), the Git folder check
+  (`check-git-folder-rules.mjs`: readers in `src/` take `gitdir:` and `commondir` through
+  `src/engine/git-guard/git-folder.ts`. Only the historical checkout backfill tests the kind of a `.git` entry
+  without following a link), the folder removal check
   (`check-folder-removal.mjs`: tests remove the folders they make only through `test/support/platform/remove-folder.ts`,
   which names a process the test left running in one and waits out any other holder on Windows; it and the owned
   built-ins check read files through `source-files.mjs`, which parses them and lists the files Git would commit), the internal

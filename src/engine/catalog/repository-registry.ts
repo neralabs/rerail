@@ -34,6 +34,7 @@ import {
   type RepositoryIdentityLocation,
 } from "./repository-identity.js";
 import { filePlacementInputs, fileText, placementInputs } from "./checkouts/git-placement.js";
+import { checkoutGitFolders } from "../git-guard/git-folder.js";
 import { foldersBelowTop, noneBecameRepository, type FolderBelowTop } from "./checkouts/folders-below-top.js";
 import { configFilesText, includesAnother, remoteConfigFiles } from "./checkouts/kept-remote.js";
 import { checkouts, mergeAssistState, repositories, ruleSettings } from "../storage/schema.js";
@@ -1789,51 +1790,19 @@ interface Pass {
 
 /**
  * What the `.git` entry at the top of `checkoutPath`, a recorded checkout of clone `cloneId`, makes it, read as Git
- * reads it: a checkout of its clone while the entry names a Git folder that is there; no checkout's top level once the
- * entry, or the Git folder it names, is gone, as after `git worktree prune`; unknown where the entry can't be read,
- * since Git can't read it either. A folder there without its entry decides as the nearest folder above a gone one does
+ * reads it ({@link checkoutGitFolders}): a checkout of its clone while the entry names a Git folder that holds a
+ * repository; no checkout's top level once the entry, or the Git folder it names, is gone, as after `git worktree
+ * prune`; unknown where the entry can't be read or names no repository, since Git can't read it either. A folder there without its entry decides as the nearest folder above a gone one does
  * ({@link holdsRemovedFolders}): a drive mounted at a copy of the clone's own folder leaves that folder empty once it
  * is unplugged, and the copy may come back.
  */
 async function gitEntry(checkoutPath: string, cloneId: string, pass: Pass): Promise<OnDisk> {
-  const named = await namedGitFolder(checkoutPath);
-  if (named === "missing") return (await holdsRemovedFolders(checkoutPath, cloneId, pass)) ? "unlisted" : "unknown";
-  return named === "unknown" ? "unknown" : await gitFolderClone(named.gitFolder);
-}
-
-/**
- * The Git folder the `.git` entry at the top of `folder` names, read as Git reads it: `missing` where `folder` has no
- * entry, `unknown` where it can't be read.
- */
-async function namedGitFolder(folder: string): Promise<{ readonly gitFolder: string } | "missing" | "unknown"> {
-  const entry = join(folder, ".git");
-  try {
-    // A `.git` file holds `gitdir: <path>`, relative to the checkout or absolute; Git refuses any other.
-    const named = (await stat(entry)).isDirectory() ? entry : /^gitdir: (.+)/u.exec(await readFile(entry, "utf8"))?.[1]?.trim();
-    return named === undefined ? "unknown" : { gitFolder: resolve(folder, named) };
-  } catch (error) {
-    return missing(error) ? "missing" : "unknown";
-  }
-}
-
-/**
- * The clone of a Git folder a `.git` entry names, by its common Git folder: the one a linked worktree's names in
- * `commondir`, else the folder itself (a clone's own, a submodule's, a `--separate-git-dir` clone's), whose
- * `git worktree list` names the Git folder and not the checkout. `unlisted` once the folder is gone.
- */
-async function gitFolderClone(gitFolder: string): Promise<OnDisk> {
-  try {
-    if (!(await stat(gitFolder)).isDirectory()) return "unknown";
-  } catch (error) {
-    return missing(error) ? "unlisted" : "unknown";
-  }
-  let commonDirectory = gitFolder;
-  try {
-    commonDirectory = resolve(gitFolder, (await readFile(join(gitFolder, "commondir"), "utf8")).trim());
-  } catch (error) {
-    if (!missing(error)) return "unknown";
-  }
-  return { commonDirectory: await storedPathOrAsGiven(commonDirectory) };
+  const found = await checkoutGitFolders(checkoutPath);
+  if (found === "absent") return (await holdsRemovedFolders(checkoutPath, cloneId, pass)) ? "unlisted" : "unknown";
+  if (found === "gone") return "unlisted";
+  // By its common Git folder: the one a linked worktree's names in `commondir`, else the Git folder itself (a clone's
+  // own, a submodule's, a `--separate-git-dir` clone's), whose `git worktree list` names the Git folder.
+  return found === "unknown" ? "unknown" : { commonDirectory: await storedPathOrAsGiven(found.common) };
 }
 
 /**
@@ -2035,10 +2004,9 @@ async function insideCheckout(folder: string, cloneId: string, pass: Pass): Prom
 
 /** Whether `folder` is a checkout of clone `cloneId`: its `.git` entry leads to a common Git folder holding that id. */
 async function checkoutOfClone(folder: string, cloneId: string): Promise<boolean> {
-  const named = await namedGitFolder(folder);
-  const clone = typeof named === "object" ? await gitFolderClone(named.gitFolder) : undefined;
-  if (typeof clone !== "object") return false;
-  const id = await readFile(join(clone.commonDirectory, GIT_IDENTITY_FILE), "utf8").catch(() => undefined);
+  const found = await checkoutGitFolders(folder);
+  if (typeof found !== "object") return false;
+  const id = await readFile(join(found.common, GIT_IDENTITY_FILE), "utf8").catch(() => undefined);
   return id?.trim() === cloneId;
 }
 
