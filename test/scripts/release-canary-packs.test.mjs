@@ -160,15 +160,30 @@ describe("canary-packs.mjs plan", () => {
     expect(printed).toContain(`::error title=Refused::${name("a")}@0.1.1-canary.7`);
   });
 
-  it("ships the packs beside npm's canary core when the run publishes none, and plans none when core has no canary", async () => {
+  it.each([
+    ["the run's own core, when it publishes one", "0.3.2-canary.7", { latest: "0.2.7", next: "0.3.1", canary: "0.3.1-canary.2" }, "0.3.2-canary.7"],
+    ["npm's newest: next, a release published since its canary", "", { latest: "0.2.7", next: "0.3.1", canary: "0.3.1-canary.2" }, "0.3.1"],
+    ["npm's newest: canary, newer than next", "", { latest: "0.2.7", next: "0.3.0", canary: "0.3.1-canary.2" }, "0.3.1-canary.2"],
+    ["npm's newest with no next: canary", "", { latest: "0.2.7", canary: "0.3.1-canary.2" }, "0.3.1-canary.2"],
+    ["npm's newest with no next: latest, newer than canary", "", { latest: "0.3.1", canary: "0.3.1-canary.2" }, "0.3.1"],
+    ["npm's only one: latest", "", { latest: "0.2.7" }, "0.2.7"],
+  ])("ships the packs beside %s", async (_, runCore, coreTags, shipped) => {
     const repo = checkout();
     repo.write("packs/a/rules/x.json", '{ "changed": true }\n');
     repo.commit("merge");
-    const core = { "@neralabs/rerail": { latest: "0.2.7", canary: "0.3.1-canary.2" } };
-    expect((await plan(repo.root, { core: "", distTags: core })).outputs).toMatchObject({ packs: "a", core: "0.3.1-canary.2" });
+    const distTags = { "@neralabs/rerail": coreTags };
+    expect((await plan(repo.root, { core: runCore, distTags })).outputs).toMatchObject({ packs: "a", core: shipped });
     // With no pack planned either, the core stays named, for the downstream notification.
-    expect((await plan(repo.root, { core: "", distTags: core, next: {} })).outputs).toMatchObject({ packs: "", core: "0.3.1-canary.2" });
-    expect((await plan(repo.root, { core: "", distTags: { "@neralabs/rerail": { latest: "0.2.7" } } })).outputs).toMatchObject({ packs: "", core: "" });
+    expect((await plan(repo.root, { core: runCore, distTags, next: {} })).outputs).toMatchObject({ packs: "", core: shipped });
+  });
+
+  it("plans no pack when npm has no core for it to ship beside", async () => {
+    const repo = checkout();
+    repo.write("packs/a/rules/x.json", '{ "changed": true }\n');
+    repo.commit("merge");
+    const { outputs, printed } = await plan(repo.root, { core: "", distTags: { "@neralabs/rerail": {} } });
+    expect(outputs).toMatchObject({ packs: "", core: "" });
+    expect(printed).toContain("npm has no @neralabs/rerail for them to ship beside");
   });
 });
 

@@ -788,7 +788,7 @@ describe("release-canary.yml", () => {
       }
     });
 
-    it("loads each pack with the canary core it ships beside, after core's publish, in a job with no write token, before any pack is published", () => {
+    it("loads each pack with the core it ships beside, after core's publish, in a job with no write token, before any pack is published", () => {
       const cores = jobs["pack-cores"];
       expect(cores.needs).toEqual(["plan", "publish", "pack-canaries"]);
       expect(cores.if).toContain("(needs.plan.outputs.publish != 'true' || needs.publish.result == 'success')");
@@ -919,7 +919,7 @@ describe("release-canary.yml", () => {
     // canary-dispatch.mjs sends $VERSION as each workflow's rerail_version input.
     const dispatchStep = notify.steps.find((step) => String(step.run ?? "").includes("canary-dispatch.mjs dispatch"));
     expect(dispatchStep.env.VERSION).toBe("${{ needs.plan.outputs.core }}");
-    // The plan's core is this run's core when core publishes, else npm's canary (canary-packs.mjs plan).
+    // The plan's core is this run's core when core publishes, else the newest core npm has (shippedCore in canary-packs.mjs).
     const packsStep = jobs.plan.steps.find((step) => step.id === "packs");
     expect(packsStep.run).toMatch(/if \[ "\$CORE_PUBLISH" = true \]; then core="\$CORE_VERSION"; fi[\s\S]*--core "\$core"/u);
   });

@@ -17,9 +17,10 @@
 //       - npm has its planned version already (a re-run).
 //     `workflow_dispatch` skips the diff, as core's plan does. A version publishRefusal refuses under `canary` (older
 //     than the pack's `latest` or `canary`) is refused, and the other packs go on. `--core` is the version of the core
-//     `canary` build the run publishes; without it the packs ship beside the one npm's `canary` names. A merge that
-//     raises the core floor a pack must target changes that pack's package.json (the pack validation's check 5 fails
-//     it otherwise), so it is planned as any changed pack is.
+//     `canary` build the run publishes; without it the packs ship beside the newest core npm has on `canary`, `next`
+//     or `latest` (shippedCore), so a release published since the last core `canary` build is not passed over. A
+//     merge that raises the core floor a pack must target changes that pack's package.json (the pack validation's
+//     check 5 fails it otherwise), so it is planned as any changed pack is.
 //     Writes `packs` (the ids, space-separated), `stamps` (`<id>=<version>` each, for packs-pack.ts's --version),
 //     `core` (the core they ship beside, for packs-pack.ts's --core; written with no pack planned too, as the core
 //     canary build the run's downstream notification names) and `refused` (`<name>@<version>` each) to $GITHUB_OUTPUT,
@@ -37,7 +38,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { CORE_NAME, coreInstallSpecs, packedCoreRefusals } from "../core.mjs";
-import { CANARY_TAG, NPM_SERVE_WAIT_MS, publishRefusal, readDistTagsOrNone, readPublishedManifestOrNone } from "../dist-tags.mjs";
+import { CANARY_TAG, compareVersions, NEXT_TAG, NPM_SERVE_WAIT_MS, publishRefusal, readDistTagsOrNone, readPublishedManifestOrNone } from "../dist-tags.mjs";
 import { publishedChanges, publishedPacks, releasableChanges, releaseTag } from "../packs.mjs";
 import { canaryVersion, gitShow, resolveCanaryDiffBase } from "./canary-build.mjs";
 
@@ -63,6 +64,16 @@ export function planCanaryPack({ name, distTags, next, changed = null, alreadyPu
   if (refusal !== null) return { kind: "refused", version, reason: refusal };
   if (alreadyPublished) return { kind: "skip", version, reason: `${releaseTag(name, version)} is already published on npm` };
   return { kind: "publish", version, reason: `publishing ${releaseTag(name, version)} to ${CANARY_TAG}` };
+}
+
+/**
+ * The core a run that publishes none ships its pack `canary` builds beside, given core's npm dist-tags: the highest by
+ * SemVer precedence of its `canary`, `next` and `latest`, so a release published after the newest core `canary` build
+ * is not passed over for it; undefined when it has none of them.
+ */
+export function shippedCore(distTags) {
+  const versions = [distTags[CANARY_TAG], distTags[NEXT_TAG], distTags.latest].filter((version) => version !== undefined);
+  return versions.reduce((newest, version) => (newest === undefined || compareVersions(version, newest) > 0 ? version : newest), undefined);
 }
 
 /** Each of `packs` (planCanaryPack's) planned, grouped by kind: `{ publish, first, skip, refused }`, each `{ id, name, version?, reason }`. */
@@ -170,10 +181,10 @@ async function planCommand(argv, io) {
   const context = { event: values.event, runNumber: values["run-number"] };
   const after = values.after || "HEAD";
 
-  const core = values.core || (await io.readDistTags(CORE_NAME))[CANARY_TAG];
+  const core = values.core || shippedCore(await io.readDistTags(CORE_NAME));
   if (core === undefined) {
     writePlan(io.env, { publish: [], first: [], skip: [], refused: [] }, "");
-    io.print(`Skipping pack ${CANARY_TAG} builds: ${CORE_NAME} has no ${CANARY_TAG} build for them to ship beside`);
+    io.print(`Skipping pack ${CANARY_TAG} builds: npm has no ${CORE_NAME} for them to ship beside`);
     return 0;
   }
 

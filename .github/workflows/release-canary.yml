@@ -25,12 +25,12 @@ name: Release canary
 # (scripts/release/candidates/canary-packs.mjs), whether or not core publishes. A merge that raises the core floor a
 # pack must target changes that pack's package.json, so it is planned too. The packs are packed without the publish
 # gate (`packs-pack.ts --no-gate`: CI ran the pack validation on the pull request), with a core range npm reads as
-# admitting the core `canary` build they ship beside (this run's, else npm's `canary`; `--core`), each loaded with that
-# core before any pack is published, published under `canary` by packs-publish.mjs in the `release-canary` environment
-# after core, and proved by a scan with that core and the packs installed from npm in one install. release-packs.yml
-# still publishes every release under `next`; nothing here tags a pack, writes its GitHub Release or promotes it. A
-# repository's .rerail/packs.json names one exact version, so a moved `canary` changes nothing for it, and a pack a
-# repository keeps by `path` is published by nothing.
+# admitting the core they ship beside (this run's, else the newest of npm's `canary`, `next` and `latest`; `--core`),
+# each loaded with that core before any pack is published, published under `canary` by packs-publish.mjs in the
+# `release-canary` environment after core, and proved by a scan with that core and the packs installed from npm in one
+# install. release-packs.yml still publishes every release under `next`; nothing here tags a pack, writes its GitHub
+# Release or promotes it. A repository's .rerail/packs.json names one exact version, so a moved `canary` changes
+# nothing for it, and a pack a repository keeps by `path` is published by nothing.
 
 on:
   push:
@@ -333,13 +333,13 @@ jobs:
           if-no-files-found: error
           overwrite: true
 
-  # Loads each packed pack with the core canary build it ships beside (packedCoreRefusals in core.mjs): this run's,
-  # once core's publish has passed, else the one npm's `canary` names. A pack that core refuses fails the run before any
-  # pack is published. That core is installed from npm once npm serves it (read every 30 s for up to NPM_SERVE_WAIT_MS
-  # in dist-tags.mjs, 20 minutes, so the job has 10 more), and run here, in a job with a read-only token and no secret,
-  # after the pack job recorded the tarballs' digests, which it and the publish job check first.
+  # Loads each packed pack with the core it ships beside (packedCoreRefusals in core.mjs): this run's, once core's
+  # publish has passed, else the newest of npm's `canary`, `next` and `latest`. A pack that core refuses fails the run
+  # before any pack is published. That core is installed from npm once npm serves it (read every 30 s for up to
+  # NPM_SERVE_WAIT_MS in dist-tags.mjs, 20 minutes, so the job has 10 more), and run here, in a job with a read-only
+  # token and no secret, after the pack job recorded the tarballs' digests, which it and the publish job check first.
   pack-cores:
-    name: Load each pack canary with the canary core
+    name: Load each pack canary with the core it ships beside
     needs: [plan, publish, pack-canaries]
     if: >-
       ${{
@@ -376,7 +376,7 @@ jobs:
             console.log("The tarballs are the ones the pack job packed.");
           ' "$RUNNER_TEMP/rule-packs"
 
-      - name: Load each pack with the canary core
+      - name: Load each pack with the core it ships beside
         env:
           CORE: ${{ needs.plan.outputs.core }}
           RERAIL_RELEASE_CORES: ${{ runner.temp }}/release-cores
@@ -481,7 +481,7 @@ jobs:
   # project that depends on both installs them: npm refusing the pair (ERESOLVE, a pack's core range not admitting that
   # core in npm's reading) fails the job at once, without waiting for npm. It holds no token but a read-only one.
   prove:
-    name: Scan with the canary core and a pack canary
+    name: Scan with the core and a pack canary
     needs: [plan, pack-publish, dist-tags]
     if: ${{ !cancelled() && needs.dist-tags.result == 'success' && needs.pack-publish.outputs.released != '' }}
     runs-on: ubuntu-24.04
@@ -500,7 +500,7 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
-      - name: Install the canary core and the pack canaries from npm
+      - name: Install the core and the pack canaries from npm
         env:
           CORE: ${{ needs.plan.outputs.core }}
           RELEASED: ${{ needs.pack-publish.outputs.released }}

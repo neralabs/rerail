@@ -575,7 +575,7 @@ on release journeys and human approval to promote to `latest`.
   - **Core range.** Each pack's range on `main` is `>=X.Y.Z-0`. Rerail reads a range with prereleases included, so it
     admits every later core `canary` build; npm reads it without prereleases of a later release, so one `npm install`
     of the pack and such a core would fail (ERESOLVE). A pack's canary build therefore ships with
-    `>=X.Y.Z-0 || >=<core's release>-0`, the core being the `canary` build it ships beside (`packs-pack.ts --core`,
+    `>=X.Y.Z-0 || >=<core's release>-0`, the core being the one it ships beside (**Checks**, `packs-pack.ts --core`,
     `canaryCoreRange` in `scripts/release/core.mjs`): npm admits that core too, and Rerail still refuses any core older
     than `X.Y.Z`. A range npm already admits the core under is left as it is, and so is one even Rerail refuses it
     under, which the load below then reports.
@@ -588,9 +588,11 @@ on release journeys and human approval to promote to `latest`.
     `publishRefusal` refuses under `canary` fails the run in its own job, naming the pack, while the others publish.
   - **Checks.** The packs are packed without the publish gate (`packs-pack.ts --no-gate`, which keeps the tarball
     check; CI ran the pack validation on the pull request), at their canary version and with this commit as `gitHead`,
-    stamped into `package.json` only while `npm pack` runs. Each tarball is then loaded by the core `canary` build it
-    ships beside (`packedCoreRefusals` in `scripts/release/core.mjs`): this run's, once its publish has passed, else
-    the one npm's `canary` names, installed once npm serves it (read every 30 seconds for up to 20 minutes,
+    stamped into `package.json` only while `npm pack` runs. Each tarball is then loaded by the core it ships beside
+    (`packedCoreRefusals` in `scripts/release/core.mjs`): this run's `canary` build, once its publish has passed, else
+    the newest of npm's `canary`, `next` and `latest` (`shippedCore` in
+    `scripts/release/candidates/canary-packs.mjs`), so a release published since the last core `canary` build is not
+    passed over. That core is installed once npm serves it (read every 30 seconds for up to 20 minutes,
     `NPM_SERVE_WAIT_MS` in `scripts/release/dist-tags.mjs`, as the other read-backs wait). A pack that core refuses
     fails the run before any pack is published.
   - **Publish.** `packs-publish.mjs` with `RELEASE_CHANNEL=canary` publishes each under `canary` with provenance, in

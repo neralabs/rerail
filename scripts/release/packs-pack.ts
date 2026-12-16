@@ -12,9 +12,9 @@
 //
 // A `canary` build of a pack (release-canary.yml; docs/release.md, "Automatic canary builds") is packed without the
 // gate (`--no-gate`): the pull request that changed the pack ran the pack validation in CI, and the canary run loads
-// each tarball with the canary core it ships beside, then scans with one installed from npm. `--version <id>=<version>`
+// each tarball with the core it ships beside, then scans with one installed from npm. `--version <id>=<version>`
 // packs a pack at that version and `--git-head <sha>` records the commit in its package.json (`gitHead`, which the next
-// run diffs from). `--core <version>` names the core `canary` build the packs ship beside: where npm's reading of a
+// run diffs from). `--core <version>` names the core the packs' `canary` builds ship beside: where npm's reading of a
 // pack's core range refuses that core and Rerail's admits it, the range gains `|| >=<core's X.Y.Z>-0`
 // (canaryCoreRange in core.mjs), so one `npm install` of the two works. All of these are written into the pack's
 // package.json only while `npm pack` runs, and the file is put back as it was, so the checkout stays clean. The
