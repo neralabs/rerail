@@ -12,7 +12,7 @@ use std::cmp::Ordering;
 use std::fmt;
 
 /// The `.rerail` engine version implemented by this build.
-pub const CURRENT: &str = "0.3.0";
+pub const CURRENT: &str = "0.3.1";
 
 /// A parsed SemVer 2.0 version (`MAJOR.MINOR.PATCH[-PRERELEASE]`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -267,11 +267,11 @@ mod tests {
     fn summarize_picks_highest_across_includes() {
         let settings = vec![
             ("engine".to_owned(), "\"0.2.4\"".to_owned()),
-            ("engine".to_owned(), "\"0.3.0\"".to_owned()),
+            ("engine".to_owned(), format!("\"{CURRENT}\"")),
         ];
         assert_eq!(
             summarize_settings(&settings).unwrap(),
-            (Some("0.3.0".to_owned()), None)
+            (Some(CURRENT.to_owned()), None)
         );
     }
 }

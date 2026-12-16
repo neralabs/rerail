@@ -53,11 +53,11 @@ describe("the rules created by you that changed since the notice was last dismis
 describe("how the changed rules are set", () => {
   it("is one clause when they are all set alike", () => {
     expect(setToText([rule("a"), rule("b")])).toBe("set to Steer");
-    expect(setToText([rule("a", { mode: "log" })])).toBe("set to Log only");
+    expect(setToText([rule("a", { mode: "log" })])).toBe("set to Log");
   });
 
   it("counts each setting when they differ, a rule switched off included", () => {
-    expect(setToText([rule("a"), rule("b"), rule("c", { mode: "log" })])).toBe("2 set to Steer, 1 set to Log only");
+    expect(setToText([rule("a"), rule("b"), rule("c", { mode: "log" })])).toBe("2 set to Steer, 1 set to Log");
     expect(setToText([rule("a"), rule("b", { enabled: false })])).toBe("1 set to Steer, 1 off");
   });
 });
@@ -103,7 +103,7 @@ describe("an edited copy", () => {
     // Two entries of `GET /api/repository/rules`, as the daemon sends them: an edited copy names its original, any other rule null.
     const entry = (id: string, copiedFromRuleId: string | null) => ({
       kind: "code", rule: { id, mode: "steer", clauses: [] }, folder: "", on: true, mode: "steer",
-      source: { kind: "library_rule", id, packId: null }, onSource: { by: "rule-default" }, modeSource: { by: "rule-default" },
+      source: { kind: "library_rule", id, packId: null }, languages: [], onSource: { by: "rule-default" }, modeSource: { by: "rule-default" },
       suppressions: "honour", suppressionsSource: { by: "rule-default" }, config: null, configSource: {}, configError: null,
       revision: 2, payloadHash: "sha256:0", addedAt: 1, updatedAt: 1, copiedFromRuleId,
     });

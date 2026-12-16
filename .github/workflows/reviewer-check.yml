@@ -41,10 +41,10 @@ jobs:
     # Dependabot moves `uses:` alone, and `npm run check:pins` fails until `npm run deps:sync` brings `reviewer_ref`
     # along (scripts/deps/sync-pins.mjs). check.yml at this commit was read for the threat model (T13): the app key
     # reaches only its `check` job, which reads no pull request code, and its jobs ask for `contents: read` at most.
-    uses: neralabs/reviewer/.github/workflows/check.yml@f307df49fff98b16f739f7172bbe2263fd10e089 # v0.2.1
+    uses: neralabs/reviewer/.github/workflows/check.yml@82cc0a6b81c7093a6bb0a0dc7efe93827332b390 # v0.3.1
     with:
       app_client_id: ${{ vars.REVIEWER_APP_CLIENT_ID }}
-      reviewer_ref: f307df49fff98b16f739f7172bbe2263fd10e089
+      reviewer_ref: 82cc0a6b81c7093a6bb0a0dc7efe93827332b390
       modules: rerail
       rerail_package: "@neralabs/rerail@next"
       rerail_pack_tag: next

@@ -28,12 +28,12 @@ export function askPrompt(rule, intent) {
 export const agentSeesPrompt = (id, text) =>
   `Using Rerail, update the rule "${id}": change the message the coding agent sees on a violation to: ${text.trim()}`;
 
-/** Why a rule's message on Log only goes nowhere: under the message, and under its draft. */
-export const LOG_NOTE = "Not sent while this rule is on Log only.";
+/** Why a rule's message on Log goes nowhere: under the message, and under its draft. */
+export const LOG_NOTE = "Not sent while this rule is on Log.";
 
 const COPY_NOTE = "Added to Custom rules as your edited copy. This one turns off.";
 
-/** What saving a new message does: an edit that is a copy (`copy`, a pack's rule) says so, and on Log only nothing reaches the agent.
+/** What saving a new message does: an edit that is a copy (`copy`, a pack's rule) says so, and on Log nothing reaches the agent.
  * Empty while `copy` is `null` (pack definition pending), so the editor stays available without guessing whether saving makes a copy. */
 export const agentSeesHint = ({ copy, log }) => (copy === null ? "" : [
   ...(copy ? [COPY_NOTE] : []),
@@ -213,11 +213,11 @@ export function splitPath(path) {
   return i === -1 ? { file: path, dir: "" } : { file: path.slice(i + 1), dir: path.slice(0, i) };
 }
 
-/** The toast once a rule's mode changed from `from` to `to` (Steer or Log only): one line, without the rule's title. */
+/** The toast once a rule's mode changed from `from` to `to` (Steer or Log): one line, without the rule's title. */
 export const modeSetText = (from, to) => `Changed from ${from} to ${to}`;
 
 /**
- * The toast when a change to mode `to` (its name, Steer or Log only) did not save, given the `error` that stopped it and how many
+ * The toast when a change to mode `to` (its name, Steer or Log) did not save, given the `error` that stopped it and how many
  * of its writes (one per folder the rule is added at) `saved` before it: one line, in plain words rather than the
  * request and its answer. Each begins "Couldn’t", so the toast stays until dismissed.
  */

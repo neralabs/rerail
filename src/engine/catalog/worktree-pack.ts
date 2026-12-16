@@ -31,7 +31,7 @@ import {
   TooManyRuleEntriesError,
   type EntryBudget,
 } from "./rule-documents.js";
-import { compareRulePacks, type LoadedRulePack, type RulePack, type RulePackLocalSource, type RulePackRule } from "./rule-packs.js";
+import { compareRulePacks, documentTags, withTags, type LoadedRulePack, type RulePack, type RulePackLocalSource, type RulePackRule } from "./rule-packs.js";
 import { createdRerailRuleOf, describeKept, policyIdOf } from "./rerail-rules/created-rerail-rule.js";
 import { RERAIL_DOCUMENT_EXTENSION, type RerailDescriber } from "./rerail-rules/rerail-rule.js";
 import { ruleKindOf, type RuleDocument } from "./rule-store.js";
@@ -226,7 +226,7 @@ function packRuleOf(document: RuleDocument, group: string): RulePackRule {
   const described = document.kind === "conversation" ? undefined : document.rule.description?.trim();
   const titled = document.kind === "rerail" ? undefined : document.rule.title?.trim();
   const title = titled || described || document.rule.id;
-  return { id: document.rule.id, kind: ruleKindOf(document), title, group, mode: document.rule.mode, on: true };
+  return { id: document.rule.id, kind: ruleKindOf(document), title, group, mode: document.rule.mode, on: true, ...withTags(documentTags(document)) };
 }
 
 /** Whether `file` is written in `.rerail`. */
@@ -402,7 +402,7 @@ function readDocuments(
 
 /**
  * What a folder of rule documents is called as a pack, and where it came from: the checkout's own rules
- * (`WORKTREE_IDENTITY`), or a folder `.rerail/packs.json` lists that has no `pack.json` (`packs-file.ts`).
+ * (`WORKTREE_IDENTITY`), or a folder the `.rerail` configuration lists that has no `pack.json` (`packs-file.ts`).
  */
 export interface FolderPackIdentity {
   readonly id: string;
@@ -481,6 +481,8 @@ function readFolderPack(
     publisher: identity.publisher,
     ...(identity.localSource === undefined ? {} : { localSource: identity.localSource }),
     category: "repository",
+    // A folder of rules has no pack.json to say: the dashboard reads its rules' languages.
+    languages: [],
     covers: identity.covers,
     reason: identity.reason,
     match: { any: [{ files: [`${identity.folder}/*.json`, `${identity.folder}/*${RERAIL_DOCUMENT_EXTENSION}`], label: identity.folder }] },
@@ -873,6 +875,8 @@ export function worktreeScanCatalog(installed: RuleCatalog, root: string, fromRe
       packageName: null,
       publisher: WORKTREE_IDENTITY.publisher,
       category: "repository",
+      // As a folder of rules: no pack.json says, so the dashboard reads its rules' languages.
+      languages: [],
       covers: WORKTREE_IDENTITY.covers,
       reason: WORKTREE_IDENTITY.reason,
       match: { any: [{ files: [`${WORKTREE_IDENTITY.folder}/*.json`, `${WORKTREE_IDENTITY.folder}/*${RERAIL_DOCUMENT_EXTENSION}`], label: WORKTREE_IDENTITY.folder }] },

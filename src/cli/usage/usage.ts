@@ -42,6 +42,8 @@ export function usage(): string {
     "  rerail packs update",
     "  rerail packs recommend [--repo <dir>]",
     "  rerail packs calibrate [--repo <dir>] [--dry-run] [--json]",
+    "  rerail config check [--json] [--rules-ref <ref>] [--no-rules]",
+    "  rerail config migrate",
     "  rerail rules export [--output <rules.json>]",
     "  rerail rules import <rules.json> [--replace]",
     "  rerail rules show <rule id> [--repo <dir>]",

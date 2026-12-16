@@ -6,7 +6,7 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { KERNELS_PACKAGES_FILE, kernelsPackageJson, packKernelsPackages, publishKernelsPackages, readKernelsManifest } from "../../scripts/release/kernels/packages.mjs";
+import { KERNELS_PACKAGES_FILE, kernelsPackageJson, kernelsSpecs, packKernelsPackages, publishKernelsPackages, readKernelsManifest } from "../../scripts/release/kernels/packages.mjs";
 import { removeFolderSync } from "../support/platform/remove-folder.ts";
 
 const folders = [];
@@ -76,6 +76,26 @@ describe("readKernelsManifest", () => {
     expect(readKernelsManifest(folder)).toBeNull();
     writeFileSync(join(folder, KERNELS_PACKAGES_FILE), JSON.stringify({ version: "1.2.0", packages: [{ name: METAL.name, version: "1.2.0", file: "metal.tgz" }] }));
     expect(() => readKernelsManifest(folder)).toThrow("has no metal.tgz, which it lists for @neralabs/rerail-kernels-metal");
+  });
+});
+
+describe("kernelsSpecs", () => {
+  it("formats manifest entries with an optional dist-tag for dist-tags-check.mjs", () => {
+    const manifest = {
+      version: "0.3.1-canary.42",
+      packages: [
+        { name: METAL.name, version: "0.3.1-canary.42", file: "metal.tgz" },
+        { name: "@neralabs/rerail-kernels-amd-cdna-linux", version: "0.3.1-canary.42", file: "cdna.tgz" },
+      ],
+    };
+    expect(kernelsSpecs(manifest)).toEqual([
+      "@neralabs/rerail-kernels-metal@0.3.1-canary.42",
+      "@neralabs/rerail-kernels-amd-cdna-linux@0.3.1-canary.42",
+    ]);
+    expect(kernelsSpecs(manifest, "canary")).toEqual([
+      "@neralabs/rerail-kernels-metal@0.3.1-canary.42:canary",
+      "@neralabs/rerail-kernels-amd-cdna-linux@0.3.1-canary.42:canary",
+    ]);
   });
 });
 

@@ -15,6 +15,7 @@
 //
 //   node scripts/release/kernels/packages.mjs pack --from <folder of shipped packages> --out <folder>
 //   RELEASE_VERSION=<version> RELEASE_CHANNEL=<dist-tag> node scripts/release/kernels/packages.mjs publish <folder>
+//   node scripts/release/kernels/packages.mjs specs <folder> [<dist-tag>]
 import { execFileSync, spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -122,6 +123,14 @@ export function readKernelsManifest(folder) {
 }
 
 /**
+ * The GPU kernels packages in `manifest`, as the dist-tag check names a package: `<name>@<version>`, or
+ * `<name>@<version>:<dist-tag>` with `distTag`.
+ */
+export function kernelsSpecs(manifest, distTag) {
+  return manifest.packages.map(({ name, version }) => `${name}@${version}${distTag === undefined ? "" : `:${distTag}`}`);
+}
+
+/**
  * Publishes the kernels packages `manifest` lists under `distTag`. Every name is asked first: trusted publishing can
  * only be configured for a package that exists, so a name never published stops the run before anything is published
  * (docs/publishing-the-engine-packages.md). A version npm already has (this job run again) is left as it is.
@@ -186,7 +195,7 @@ async function publishFolder(directory) {
   console.log(`npm has the ${manifest.packages.length} GPU kernels packages of ${version}: core can be published.`);
 }
 
-const USAGE = "usage: kernels/packages.mjs pack --from <folder> --out <folder> | publish <folder>";
+const USAGE = "usage: kernels/packages.mjs pack --from <folder> --out <folder> | publish <folder> | specs <folder> [<dist-tag>]";
 
 /** Whether Node was started on this file (engine/release.mjs's `startedOnThisFile`). */
 function startedOnThisFile() {
@@ -208,6 +217,11 @@ if (startedOnThisFile()) {
       for (const { name, file } of manifest.packages) console.log(`${name}: ${file}`);
     } else if (mode === "publish" && rest[0] !== undefined) {
       await publishFolder(rest[0]);
+    } else if (mode === "specs" && rest[0] !== undefined) {
+      const folder = resolve(rest[0]);
+      const manifest = readKernelsManifest(folder);
+      if (manifest === null) throw new Error(`${folder} has no ${KERNELS_PACKAGES_FILE}: the package job packs the kernels packages`);
+      console.log(kernelsSpecs(manifest, rest[1]).join(" "));
     } else {
       process.stderr.write(`${USAGE}\n`);
       process.exit(2);

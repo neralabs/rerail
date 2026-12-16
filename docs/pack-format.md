@@ -97,8 +97,10 @@ packs/<id>/
 - **`peerDependencies`**: the core range. A pack has no `dependencies`. A pack that ships a rule in a language core first
   reads in a later release (`LANGUAGE_SINCE` in `scripts/release/core.mjs`), whose ast rule uses a key core first
   reads in a later release (`RULE_KEY_SINCE` there), that ships a rule written in `.rerail` (`RERAIL_DOCUMENTS_SINCE`:
-  0.2.1), or that gives a rule `dimensions` (`DIMENSIONS_SINCE`: 0.2.2), leaves older cores out from that release on,
-  as for `heldOff` below: they refuse the document, or `pack.json` for `dimensions`, and would drop the whole pack.
+  0.2.1), that gives a rule `dimensions` (`DIMENSIONS_SINCE`: 0.2.2), or that names a `pack.json` field core first
+  reads in a later release (`PACK_FIELD_SINCE`: the pack's `languages` and a rule's `tags`, 0.3.1), leaves older cores
+  out from that release on, as for `heldOff` below: they refuse the document, or `pack.json` for a field, and would
+  drop the whole pack.
   Once core is at that release the pack validation fails a range that admits them, and the Release pull
   request raises the range of each such pack it releases ([release](release.md#release-pull-request)). The Release pull
   request also has each released core from 0.1.5 load the pack, so a rule an older core refuses for any other reason
@@ -171,6 +173,8 @@ packs/<id>/
 - **`name`**: the title on the dashboard, in set-up and in a steer's note.
 - **`covers`**: the dashboard's one-sentence line under the pack's name.
 - **`category`**: `language`, `framework` or `repository`.
+- **`languages`** (optional): the languages the pack is for, by their ids in the
+  [language registry](../languages/README.md), the one it is filed under first.
 - **`match`** (required): `{ "any": [signal, …] }`, what set-up recommends the pack for. A signal is file globs or
   package dependencies.
 - **`reason`**: the pack's own summary.
@@ -178,7 +182,7 @@ packs/<id>/
   comments.
 - **`rules`**: the pack's rules. Each entry has an `id` ([Rule ids](#rule-ids)), a `document` (required,
   `rules/<id>.json` or `rules/<id>.rerail`), a `title` and `group`, and optional `parts` (a `.rerail` rule's other
-  documents), `mode`, `on`, `heldOff`, `examples` and `dimensions`.
+  documents), `mode`, `on`, `heldOff`, `examples`, `dimensions` and `tags`.
 
 <details>
 <summary>Field details</summary>
@@ -194,6 +198,15 @@ packs/<id>/
   test checks that every pinned version (`upstream/<tool>/gates.yaml`) appears.
 - **`category`** drives the kind chips of the dashboard's rule pack catalog, which lists languages, then frameworks,
   then repository packs.
+- **`languages`** is what the dashboard's Add rule packs files the pack under: the first, as the dashboard shows it
+  (TypeScript under JavaScript and TypeScript), or More for a pack of three or more languages as the dashboard shows
+  them. Each id appears once, and none is a guest language read only inside another's files (`regex`,
+  `python-format`): name the language it is read in. A framework pack names its language's ids: a React pack is `["javascript", "typescript"]`, and Blade's
+  is `["php", "blade"]`, filed under PHP; its own page is still Blade's, the language a language pack is named for. A pack that states them must name every language whose files one of its
+  rules reads, as the engine works that out from the rule's scope and `.language` (check 1). A pack without the field (one from before it, or a folder of rules) is filed by the languages its rules read, which `GET /api/rule-packs` gives in its place. Every pack Rerail
+  publishes states it. Cores before 0.3.1 refuse the field, so once core is at 0.3.1 the pack validation fails a pack
+  using it whose core range admits an older core, and the Release pull request raises the range of each such pack it
+  releases to `>=0.3.1-0`.
 - **`match` signals:**
   - `{ "files", "exclude"?, "label" }`: repository-relative globs. `**` crosses folders, `*` and `?` stay within one,
     `{a,b}` gives alternatives.
@@ -237,6 +250,11 @@ packs/<id>/
     rules by risk, and the rule packs API returns them. Rerail's own rules give it; a port may. Cores before 0.2.2
     refuse the field, so once core is at 0.2.2 the pack validation fails a pack using it whose core range admits an
     older core, and the Release pull request raises the range of each such pack it releases to `>=0.2.2-0`.
+  - `tags` is a list of topics a person looks for the rule by, from Rerail's fixed list
+    ([rule dimensions](rule-dimensions.md#tags), which lists them), each once: `["error-handling", "logging"]`.
+    The dashboard searches and filters rules by them across packs, and the rule packs API returns them. A rule's
+    document may give its own instead (`.tags` in `.rerail`, `tags` in JSON), which `pack.json`'s replace. Cores before
+    0.3.1 refuse the field, as for `languages`.
 
 **Conversation rules.** A pack may also ship a conversation rule: the rule object of
 [rule-schema.ts](../src/engine/catalog/rule-schema.ts) (`id`, `mode`, `match`, `sample`, `action`, optional `repeat`)
@@ -297,8 +315,8 @@ includes, and takes from it what it says: its revision, optional `.engine "<semv
 `.mode`, `.language`, `.scope`, the violation codes it reports, the options its rules read and each violation's
 `suppress` and `fix` lines. A `.rerail` file whose `.engine` version is newer than the running engine is refused; one
 written for an older engine warns without blocking. `pack.json`
-restates none of it; `title`, `group`, `mode`, `on`, `heldOff`, `examples` and `dimensions` are given there as for
-every rule. A rule that reads files is a code rule; one that reads the coding agent's tool calls (`.scope
+restates none of it; `title`, `group`, `mode`, `on`, `heldOff`, `examples`, `dimensions` and `tags` are given there as
+for every rule. A rule that reads files is a code rule; one that reads the coding agent's tool calls (`.scope
 tool_calls`) is a conversation rule (below).
 
 Every pack Rerail ships writes its rules in `.rerail`
@@ -364,7 +382,7 @@ translations:check`), shipped by no pack and loaded by no catalog. A candidate i
   through a variable is one the rule's own facts give it (`limit_rule("max", 3).` beside a library's
   `limit_rule(o, d), option(o, v)`); a rule that reads a name no fact gives takes any name from a setting. The engine
   refuses a rule that carries the converter's `.options {…}` declaration. A setting's
-  `config`, a pack's `config` in `.rerail/packs.json` and a port's options in the repository's linter config give them
+  `config`, a pack's `config` in `.rerail/rerail.json` (or `.rerail/packs.json`) and a port's options in the repository's linter config give them
   values, and the run hands the rule its values as those facts: a boolean is `"true"` or `"false"`, a number is written
   as in JSON, and null is `"null"`. A name the rule does not read is refused, as an option a JSON rule does not declare
   is. A value is text, a number, true, false or null, or a list of them; the rule states no type, so it decides what a
@@ -771,7 +789,7 @@ To see every false positive and false negative of one ported rule:
 
 | # | Check | Fails when |
 |---|---|---|
-| 1 | Rules | A rule document or candidate is unlisted, missing, misnamed or doesn't compile (a conversation rule: doesn't parse, or has a pattern the engine refuses; a `.rerail` rule: the engine refuses it or one of its parts, a part carries another id, revision or mode, or it does what a pack's `.rerail` rule cannot do yet); an id breaks the [id rule](#packjson) |
+| 1 | Rules | A rule document or candidate is unlisted, missing, misnamed or doesn't compile (a conversation rule: doesn't parse, or has a pattern the engine refuses; a `.rerail` rule: the engine refuses it or one of its parts, a part carries another id, revision or mode, or it does what a pack's `.rerail` rule cannot do yet); an id breaks the [id rule](#packjson); a rule reads a language's files that the pack's stated `languages` leave out |
 | 2 | Proof | A rule has neither `examples` nor a port entry in `conformance.json`; an id in `own` isn't a rule `pack.json` ships, or its document sets `violation.suppress`; a `.rerail` rule names a linter's comments without a port entry, or another tool's than its port's, or ports no tool and a document of it has no `.test` block |
 | 3 | Examples | An example isn't caught, or doesn't pass, as it says (a conversation rule: doesn't fire, or fires; a `.rerail` tool-call rule: gives no finding at its command, or one); a `.rerail` rule's `.test` block fails |
 | 4 | Ports | A shipped port disagrees with its expected findings outside `divergences.json`; suppression data is missing or stale |
@@ -925,7 +943,8 @@ conformance check (`npm run test:conformance`), not here.
    - `files` publishes `pack.json`, `rules`, `LICENSE` and, when present, `licenses`. No entry may cover
      `conformance.json`, `divergences.json`, `upstream` or `candidates`.
    - Once core is at the release that first reads what the pack ships (`heldOff`, a language added since 0.1.0, a rule
-     written in `.rerail`, `dimensions`, the core `rerail.core` states), the core range leaves every older core out.
+     written in `.rerail`, `dimensions`, `languages` or `tags`, the core `rerail.core` states), the core range leaves
+     every older core out.
    - `rerail`, where present, is `{ "core": "<major>.<minor>.<patch>" }`; `rerail.core`, where the pack's `.rerail` rules
      offer fixes, name linters' comments, read tool calls or have `parts`, is 0.2.3 (`RERAIL_RULE_FEATURES_SINCE`) or
      later.
@@ -1112,9 +1131,10 @@ Set-up and `rerail packs add <id>` fetch under the update channel: `latest` by d
 is promoted (step 3), and `next` for whoever follows `next`, who gets it straight away. A publish moves no other
 dist-tag, so a pack held at an older `latest` (step 3) stays held.
 
-Packs publish one by one, and a failed publish leaves its tags and Releases standing. A version is released once it is
-tagged and on npm: every run's plan reads npm for each tagged version and publishes again one npm doesn't have, with a
-warning naming it. So re-running the run (all jobs or only the failed ones) or the next push to `main` finishes it,
+Packs publish one by one, and a failed publish leaves its tags and Releases standing, while the others still publish
+([release.md](release.md#a-pack-publish-that-fails-part-way)). A version is released once it is tagged and on npm:
+every run's plan reads npm for each tagged version and publishes again one npm doesn't have, with a warning naming
+it. So re-running the run (all jobs or only the failed ones) or the next push to `main` finishes it,
 with no time limit, and a run whose plan can't read npm fails rather than call the version released. One the registry
 already has counts as published. Never re-run the **Collect the pack tarballs** job alone: it would record the digests
 of the validate jobs' artifacts as an earlier attempt's jobs left them, and a released core could have replaced those.
@@ -1189,6 +1209,20 @@ summaries.
 
 The scripts are in `scripts/release/`. To check a pack's tarball locally:
 `node --import tsx scripts/release/packs-pack.ts --out /tmp/rule-packs <id>`.
+
+### Canary builds
+
+Between releases, a merge to `main` that changes what a published pack publishes, and whose changeset is still
+pending, also publishes the pack under `canary`, as `<next pack version>-canary.<N>`, `<N>` being the
+`release-canary.yml` run number. Which packs, their core range, and the checks before and after the publish:
+[release.md](release.md#automatic-canary-builds), **Rule packs**.
+
+- `canary` never moves `latest` or `next`, and a canary build gets no tag, GitHub Release or promotion: the next
+  release of the pack is still the Release pull request's.
+- A repository's `.rerail/packs.json` names one exact version of each pack, so nothing changes for a repository until
+  someone writes a canary version there.
+- A pack a repository keeps by `path` is published by nothing, here or by a release: a change to the rule language that
+  breaks it needs it migrated by hand.
 
 ### Publishing a new pack
 

@@ -12,9 +12,10 @@ import { fileURLToPath } from "node:url";
 import semver from "semver";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { changesPackage, coreChanges, lockChangesCore, matrixChanges, publishRetryRefusal, retrySummary, shipsWithCore } from "../../scripts/release/core-paths.mjs";
-import { admitsRefusingCore, CHANGE_TYPES, changelogEntries, changelogEntryFileRefusal, changelogEntryType, changelogEntryTypeRefusal, changelogLead, changelogLeadRefusal, changelogSection, coreBeforeFloor, coreFloor, coreTagRefusal, DIMENSIONS_SINCE, firstChangelogSection, handWrittenChangelogEntries, HELD_OFF_SINCE, heldOffRules, isOpenRange, LANGUAGE_SINCE, newChangelogEntries, nextCoreVersion, NO_CHANGELOG_ENTRIES, PLUGIN_PINS, raisedCoreRange, readChangelogEntries, releaseChangelog, RERAIL_DOCUMENTS_SINCE, rerailRules, RULE_KEY_SINCE, RUST_ENGINE_VERSION_FILE, setLockVersion, setPackageVersion, setPluginVersion, setRustEngineVersion, shippedLanguages, shippedRuleKeys, statedCore, unreleasedChangelogEntries } from "../../scripts/release/core.mjs";
+import { admitsRefusingCore, canaryCoreRange, CHANGE_TYPES, changelogEntries, changelogEntryFileRefusal, changelogEntryType, changelogEntryTypeRefusal, changelogLead, changelogLeadRefusal, changelogSection, coreBeforeFloor, coreFloor, coreTagRefusal, DIMENSIONS_SINCE, firstChangelogSection, handWrittenChangelogEntries, HELD_OFF_SINCE, heldOffRules, isOpenRange, LANGUAGE_SINCE, newChangelogEntries, nextCoreVersion, NO_CHANGELOG_ENTRIES, PACK_FIELD_SINCE, packFieldsUsed, PLUGIN_PINS, raisedCoreRange, readChangelogEntries, releaseChangelog, RERAIL_DOCUMENTS_SINCE, rerailRules, RULE_KEY_SINCE, RUST_ENGINE_VERSION_FILE, setLockVersion, setPackageVersion, setPluginVersion, setRustEngineVersion, shippedLanguages, shippedRuleKeys, statedCore, unreleasedChangelogEntries } from "../../scripts/release/core.mjs";
 import { RELEASE_NOTE_WORDS, releaseNoteRefusal } from "../../scripts/release/release-notes.mjs";
-import { compareVersions, distTagReport, nextTrails, parseDistTagList, parseExpectation, publishRefusal, raiseNext, readDistTagsOrNone, releaseChannel } from "../../scripts/release/dist-tags.mjs";
+import { CANARY_TAG, compareVersions, distTagReport, nextTrails, parseDistTagList, parseExpectation, publishRefusal, raiseNext, readDistTagsOrNone, releaseChannel } from "../../scripts/release/dist-tags.mjs";
+import { admitsPreBreakingCore, isOlderThanCoreRange, satisfiesCoreRange } from "../../src/engine/index.ts";
 import { linkFolder } from "../support/platform/links.ts";
 import { removeFolderSync } from "../support/platform/remove-folder.ts";
 
@@ -66,10 +67,11 @@ describe("publishRetryRefusal", () => {
     expect(publishRetryRefusal({ ...retry, version: "0.2.0-next.1", packageVersion: "0.2.0-next.1" })).toBeNull();
   });
 
-  it("refuses another branch, a malformed version and a version main has moved past", () => {
+  it("refuses another branch, a malformed or canary version, and a version main has moved past", () => {
     expect(publishRetryRefusal({ ...retry, ref: "refs/heads/fix" })).toBe("a retry runs from main, not refs/heads/fix");
     expect(publishRetryRefusal({ ...retry, version: "v0.1.2" })).toBe("v0.1.2 is not X.Y.Z, X.Y.Z-beta.N or X.Y.Z-next.N");
     expect(publishRetryRefusal({ ...retry, version: "0.1.2-rc.1" })).toBe("0.1.2-rc.1 is not X.Y.Z, X.Y.Z-beta.N or X.Y.Z-next.N");
+    expect(publishRetryRefusal({ ...retry, version: "0.2.0-canary.1", packageVersion: "0.2.0-canary.1" })).toBe("0.2.0-canary.1 is not X.Y.Z, X.Y.Z-beta.N or X.Y.Z-next.N");
     expect(publishRetryRefusal({ ...retry, packageVersion: "0.1.3" })).toBe("main's package.json says 0.1.3, so 0.1.2 can't be retried from it");
   });
 
@@ -497,6 +499,10 @@ describe("distTagReport", () => {
     expect(preview.failures).toEqual(["@neralabs/rerail: next is 0.0.9-next.1, older than latest 0.1.0; a next preview must not be older than latest"]);
     const beta = distTagReport([parseExpectation("@neralabs/rerail@0.2.0-beta.1:beta")], () => ({ latest: "0.1.0", next: "0.1.0-next.4", beta: "0.2.0-beta.1" }));
     expect(beta.failures).toEqual([]);
+    const canary = distTagReport([parseExpectation("@neralabs/rerail@0.2.0-canary.1:canary")], () => ({ latest: "0.1.0", next: "0.1.0-next.4", canary: "0.2.0-canary.1" }));
+    expect(canary.failures).toEqual([]);
+    const canaryMismatch = distTagReport([parseExpectation("@neralabs/rerail@0.2.0-canary.2:canary")], () => ({ latest: "0.1.0", canary: "0.2.0-canary.1" }));
+    expect(canaryMismatch.failures).toEqual(["@neralabs/rerail: canary is 0.2.0-canary.1, not the 0.2.0-canary.2 just published"]);
   });
 
   it("reads npm dist-tag ls output", () => {
@@ -548,11 +554,20 @@ describe("publishRefusal", () => {
   it("refuses a version older than latest, which its channel must not trail", () => {
     expect(publishRefusal("0.1.0-next.5", "next", { latest: "0.1.0" })).toBe("0.1.0-next.5 is older than latest 0.1.0: a release on next must not trail latest");
     expect(publishRefusal("0.0.9-beta.1", "beta", { latest: "0.1.0" })).toBe("0.0.9-beta.1 is older than latest 0.1.0: a release on beta must not trail latest");
+    expect(publishRefusal("0.1.0-canary.5", CANARY_TAG, { latest: "0.1.0" })).toBe("0.1.0-canary.5 is older than latest 0.1.0: a release on canary must not trail latest");
   });
 
   it("refuses a version older than next on next, which would move next back, as a re-run of an older release would", () => {
     expect(publishRefusal("0.2.0", "next", { latest: "0.1.9", next: "0.2.1" })).toBe("0.2.0 is older than next 0.2.1: publishing it under next would move next back");
     expect(publishRefusal("0.2.0", "next", { latest: "0.1.9", next: "0.3.0-next.1" })).toMatch(/older than next 0\.3\.0-next\.1/u);
+  });
+
+  it("refuses a version older than canary on canary, while staying independent of next", () => {
+    expect(publishRefusal("0.2.0-canary.4", CANARY_TAG, { latest: "0.1.9", canary: "0.2.0-canary.5" }))
+      .toBe("0.2.0-canary.4 is older than canary 0.2.0-canary.5: publishing it under canary would move canary back");
+    expect(publishRefusal("0.2.0-canary.5", CANARY_TAG, { latest: "0.1.9", next: "0.3.0", canary: "0.2.0-canary.4" })).toBeNull();
+    expect(publishRefusal("0.2.0-canary.5", CANARY_TAG, { latest: "0.1.9", canary: "0.2.0-canary.5" })).toBeNull();
+    expect(publishRefusal("0.2.0-canary.1", CANARY_TAG, { latest: "0.1.9" })).toBeNull();
   });
 
   it("allows a newer version, the same version again, a beta whatever next holds, and a package with no dist-tags", () => {
@@ -623,40 +638,48 @@ describe("coreFloor", () => {
   const stored = RULE_KEY_SINCE.get("stored");
 
   it("is undefined for a pack every core loads", () => {
-    expect(coreFloor([], ["python", "typescript", "vue"], [], [], [])).toBeUndefined();
-    expect(coreFloor([], [], [], [], [])).toBeUndefined();
+    expect(coreFloor([], ["python", "typescript", "vue"], [], [], [], [])).toBeUndefined();
+    expect(coreFloor([], [], [], [], [], [])).toBeUndefined();
   });
 
   it("is the release that first reads heldOff for a pack holding a rule off", () => {
-    expect(coreFloor(["ruff-b009-get-attr-with-constant"], ["python"], [], [], [])).toBe(HELD_OFF_SINCE);
+    expect(coreFloor(["ruff-b009-get-attr-with-constant"], ["python"], [], [], [], [])).toBe(HELD_OFF_SINCE);
   });
 
   it("is the release that first reads the language for a pack with a rule in one added since", () => {
-    expect(coreFloor([], ["python", "java"], [], [], [])).toBe(java);
+    expect(coreFloor([], ["python", "java"], [], [], [], [])).toBe(java);
   });
 
   it("is the release that first reads the key for a pack whose ast rule uses one added since", () => {
-    expect(coreFloor([], ["python"], ["stored"], [], [])).toBe(stored);
+    expect(coreFloor([], ["python"], ["stored"], [], [], [])).toBe(stored);
   });
 
   it("is the newest of them for a pack with several", () => {
-    expect(coreFloor(["held"], ["java"], [], [], [])).toBe([HELD_OFF_SINCE, java].sort(semver.compare).at(-1));
-    expect(coreFloor(["held"], ["java"], ["stored"], [], [])).toBe([HELD_OFF_SINCE, java, stored].sort(semver.compare).at(-1));
+    expect(coreFloor(["held"], ["java"], [], [], [], [])).toBe([HELD_OFF_SINCE, java].sort(semver.compare).at(-1));
+    expect(coreFloor(["held"], ["java"], ["stored"], [], [], [])).toBe([HELD_OFF_SINCE, java, stored].sort(semver.compare).at(-1));
   });
 
   it("is 0.2.1, the release that first reads a rule written in .rerail, for a pack that ships one", () => {
-    expect(coreFloor([], ["python"], [], ["django-practice-count-not-len"], [])).toBe("0.2.1");
-    expect(coreFloor([], ["python"], [], [], [])).toBeUndefined();
+    expect(coreFloor([], ["python"], [], ["django-practice-count-not-len"], [], [])).toBe("0.2.1");
+    expect(coreFloor([], ["python"], [], [], [], [])).toBeUndefined();
   });
 
   it("is the release that first reads dimensions for a pack giving a rule them, and newer than .rerail's", () => {
-    expect(coreFloor([], ["python"], [], [], ["django-practice-enqueue-on-commit"])).toBe(DIMENSIONS_SINCE);
-    expect(coreFloor([], ["python"], [], ["django-practice-enqueue-on-commit"], ["django-practice-enqueue-on-commit"])).toBe(DIMENSIONS_SINCE);
+    expect(coreFloor([], ["python"], [], [], ["django-practice-enqueue-on-commit"], [])).toBe(DIMENSIONS_SINCE);
+    expect(coreFloor([], ["python"], [], ["django-practice-enqueue-on-commit"], ["django-practice-enqueue-on-commit"], [])).toBe(DIMENSIONS_SINCE);
+  });
+
+  it("is the release that first reads a pack's languages or a rule's tags for a pack.json naming one", () => {
+    expect(packFieldsUsed({ languages: ["python"], rules: [{ id: "a" }] })).toEqual(["languages"]);
+    expect(packFieldsUsed({ rules: [{ id: "a" }, { id: "b", tags: ["logging"] }] })).toEqual(["tags"]);
+    expect(packFieldsUsed({ rules: [{ id: "a", dimensions: {} }] })).toEqual([]);
+    expect(coreFloor([], ["python"], [], ["django-practice-count-not-len"], ["django-practice-count-not-len"], ["languages"])).toBe(PACK_FIELD_SINCE.get("languages"));
+    expect(semver.gt(PACK_FIELD_SINCE.get("tags"), DIMENSIONS_SINCE)).toBe(true);
   });
 
   it("is the core a pack's package.json states its .rerail rules need, where that is the newest", () => {
-    expect(coreFloor([], ["typescript"], [], ["eslint-curly"], [], "0.2.3")).toBe("0.2.3");
-    expect(coreFloor(["held"], ["java"], [], [], [], "0.1.0")).toBe([HELD_OFF_SINCE, java].sort(semver.compare).at(-1));
+    expect(coreFloor([], ["typescript"], [], ["eslint-curly"], [], [], [], "0.2.3")).toBe("0.2.3");
+    expect(coreFloor(["held"], ["java"], [], [], [], [], [], "0.1.0")).toBe([HELD_OFF_SINCE, java].sort(semver.compare).at(-1));
   });
 });
 
@@ -712,6 +735,44 @@ describe("isOpenRange", () => {
     [">0.1.0", false],
   ])("%s: %s", (range, open) => {
     expect(isOpenRange(range)).toBe(open);
+  });
+});
+
+describe("canaryCoreRange", () => {
+  // npm reads a range without prereleases past a comparator's own release; Rerail reads it with them (satisfiesCoreRange).
+  const npmAdmits = (core, range) => semver.satisfies(core, range);
+
+  it.each([
+    ["a canary core on a later release than the floor: its release is added", ">=0.3.0-0", "0.3.1-canary.2", ">=0.3.0-0 || >=0.3.1-0"],
+    ["one on a later major", ">=0.3.0-0", "1.0.0-canary.4", ">=0.3.0-0 || >=1.0.0-0"],
+    ["a canary core on the floor's own release, which npm admits: left", ">=0.3.1-0", "0.3.1-canary.2", ">=0.3.1-0"],
+    ["a plain core, which npm admits: left", ">=0.3.0-0", "0.3.1", ">=0.3.0-0"],
+    ["a core Rerail refuses too: left, for the canary run's check to report", ">=0.4.0-0", "0.3.1-canary.2", ">=0.4.0-0"],
+    ["a canary core before a plain floor, which Rerail refuses too: left", ">=0.3.1", "0.3.1-canary.2", ">=0.3.1"],
+  ])("%s", (_, range, core, stamped) => {
+    expect(canaryCoreRange(range, core)).toBe(stamped);
+    // npm admits the core under the range shipped exactly when Rerail admits it under the pack's own.
+    expect(npmAdmits(core, stamped)).toBe(satisfiesCoreRange(core, range));
+  });
+
+  it("leaves Rerail's reading of the range as it was: no core below the pack's floor is admitted, and every check reads it alike", () => {
+    const range = ">=0.3.0-0";
+    const stamped = canaryCoreRange(range, "0.3.1-canary.2");
+    for (const core of ["0.2.9", "0.2.99-canary.9", "0.3.0-0", "0.3.0", "0.3.1-canary.0", "0.3.1-canary.2", "0.3.1", "1.0.0-canary.1"]) {
+      expect(satisfiesCoreRange(core, stamped), core).toBe(satisfiesCoreRange(core, range));
+      expect(isOlderThanCoreRange(core, stamped), core).toBe(isOlderThanCoreRange(core, range));
+    }
+    expect(satisfiesCoreRange("0.2.9", stamped)).toBe(false);
+    expect(satisfiesCoreRange("0.2.99-canary.9", stamped)).toBe(false);
+    expect(admitsPreBreakingCore(stamped)).toBe(admitsPreBreakingCore(range));
+    // Check 5 of the pack validation, at and past each floor it knows.
+    for (const floor of ["0.2.5", "0.3.0", "0.3.1"]) {
+      for (const core of ["0.3.0", "0.3.1-canary.2", "0.3.1"]) expect(admitsRefusingCore(stamped, floor, core), `${floor} ${core}`).toBe(admitsRefusingCore(range, floor, core));
+    }
+  });
+
+  it("refuses to widen a range with an upper bound, which the added alternative would lift", () => {
+    expect(() => canaryCoreRange(">=0.3.0-0 <0.4.0-0", "0.3.1-canary.2")).toThrow("is not one open lower bound");
   });
 });
 

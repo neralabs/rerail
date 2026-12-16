@@ -241,7 +241,7 @@ It must be named `rerail-pack-<id>` or `@<scope>/rerail-pack-<id>` (`<id>` from 
 
 A repository can carry its own rules in `.rerail/rules/` at its top level, with no pack, install or attachment. New rules from `/rerail-create` go here; run `rerail rules move` to move existing rules kept on this computer into `.rerail/rules/`.
 
-Each `.json` rule document or `.rerail` rule directly in that folder is one rule. Rerail reads each checkout's folder as pack `worktree`: a file in a clone's own checkout (not a linked worktree) runs in every checkout of the repository on this computer, committed or not; a file in a linked worktree runs in that worktree alone until it reaches a main checkout; and once committed, a file runs in every checkout of the branch on any computer. Only the top level's `.rerail/rules/` is read this way: a `.rerail` further down, such as `web/.rerail`, runs only when the top level's `.rerail/packs.json` lists it, as a pack named for its path ([rule packs declared in the repository](repository-packs.md#the-file)). Each rule runs as it is set. A `.rerail` rule is read by the engine as a pack's is, in one short-lived process when a file in the folder or a file a rule includes changes, and is left out, with why, where the engine refuses it or it does what a pack's `.rerail` rule cannot do yet ([pack format](pack-format.md#rules-written-in-rerail)).
+Each `.json` rule document or `.rerail` rule directly in that folder is one rule. Rerail reads each checkout's folder as pack `worktree`: a file in a clone's own checkout (not a linked worktree) runs in every checkout of the repository on this computer, committed or not; a file in a linked worktree runs in that worktree alone until it reaches a main checkout; and once committed, a file runs in every checkout of the branch on any computer. Only the top level's `.rerail/rules/` is read this way: a `.rerail` further down, such as `web/.rerail`, runs only when the top level's `.rerail/rerail.json` (or `.rerail/packs.json`) lists it, as a pack named for its path ([rule packs declared in the repository](repository-packs.md#the-file)). Each rule runs as it is set. A `.rerail` rule is read by the engine as a pack's is, in one short-lived process when a file in the folder or a file a rule includes changes, and is left out, with why, where the engine refuses it or it does what a pack's `.rerail` rule cannot do yet ([pack format](pack-format.md#rules-written-in-rerail)).
 
 <details>
 <summary>What it reads, settings, edits and file checks</summary>
@@ -268,7 +268,7 @@ A rule document is a `rerail.policy/v1` code rule or a conversation rule; no `pa
   - `rerail packs list`, in the checkout: its rules and left-out files, plus a `Not running:` line while Rerail is off there or the repository is not set up.
   - `rerail rules test <file>`: validates the file and runs the repository pass with no cases.
   - `GET /api/rule-packs?checkout=<path>` (`rule_packs_list`; MCP calls use the calling agent's checkout): the pack with publisher `worktree`, left-out files in `skipped`. `GET /api/repository/rules` for the checkout lists its rules as the pack's.
-  - Dashboard, scoped to the checkout: in **Custom rules**, beside the rules on this computer, which carry the On this computer tag. Never among packs to add, with no Remove pack. Overview names each left-out file with why. In a multi-checkout repository, rows show whether a rule came from the main checkout (`From main`) or this checkout (`This checkout`), and switches write this checkout's settings, not the repository's. The repository menu in the top bar opens each repository's checkouts (main checkouts and worktrees, with their branch and the rules only they hold); picking one scopes the dashboard (rules, settings, violations, sessions and rule activity) to it.
+  - Dashboard, scoped to the checkout: in **Custom rules**, beside the rules on this computer. Never among packs to add, with no Remove pack. Overview names each left-out file with why. In a multi-checkout repository, rows show whether a rule came from the main checkout (`From main`) or this checkout (`This checkout`), and switches write this checkout's settings, not the repository's. The repository menu in the top bar opens each repository's checkouts (main checkouts and worktrees, with their branch and the rules only they hold); picking one scopes the dashboard (rules, settings, violations, sessions and rule activity) to it.
   - Steer note: `From this repository's own rules.`
 - **Trust.** The folder comes from the working tree, so whatever a branch commits there runs in every started checkout of that branch and reaches the coding agent, and whatever a main checkout holds, committed or not, runs in every checkout of the repository on this computer. Rerail has not reviewed it, and an edit applies at once; code review of the branch is the check on what it says ([threat model, T3](threat-model.md#t3-prompt-injection-through-steer-text)). To keep a rule out of the repository's history while you try it, exclude the folder from Git (`.git/info/exclude`): in a main checkout it still runs in the repository's other checkouts here; in a linked worktree it stays there.
 
@@ -278,7 +278,7 @@ A rule document is a `rerail.policy/v1` code rule or a conversation rule; no `pa
 <summary>Upgrades and version compatibility</summary>
 
 - **`rerail update` touches no repository files.** Updating Rerail never edits `.rerail/rules/`, `.rerail/packs.json`, or `.rerail/rerail.json` in any checkout or worktree. Existing rules keep running, and recorded copies in `checkout_rule_files` are recompiled with the active engine on load and never deleted on a version change.
-- **Repository version manifest (`.rerail/rerail.json`).** A repository may declare the semver range of Rerail core versions its `.rerail/` configuration needs in an optional top-level `.rerail/rerail.json` beside `.rerail/packs.json` (`{ "core": ">=0.4.0" }`; [Repository rules and format upgrades](how-setup-works.md#repository-rules-and-format-upgrades)).
+- **Repository version manifest (`.rerail/rerail.json`).** A repository may declare the semver range of Rerail core versions its `.rerail/` configuration needs in an optional top-level `.rerail/rerail.json` (`{ "core": ">=0.4.0" }`), which from 0.3.2 may also list the packs it runs ([below](#packs-a-repository-lists)); [Repository rules and format upgrades](how-setup-works.md#repository-rules-and-format-upgrades)).
 - **Downgrades and older Rerails.** Adding `checkout_rule_files` and `checkout_manifests` leaves the database schema floor (`PRAGMA user_version`) unchanged, so an older Rerail can still open the database safely. If a checkout or recorded row holds a rule document written for a newer Rerail without a manifest gate, an older Rerail skips that rule under its main checkout's path while the remaining rules keep running and the recorded row stays intact.
 - **Future format changes (`rerail rules migrate`, planned).** Breaking rule-format changes are planned to ship with a dual-read release and an explicit per-repository `rerail rules migrate` committed through Git, updating `.rerail/rules/` and raising `.rerail/rerail.json`'s `"core"` minimum together ([Repository rules and format upgrades](how-setup-works.md#repository-rules-and-format-upgrades)).
 
@@ -286,11 +286,13 @@ A rule document is a `rerail.policy/v1` code rule or a conversation rule; no `pa
 
 ## Packs a repository lists
 
-A repository can list the packs it runs in `.rerail/packs.json`, by
+A repository can list the packs it runs in `.rerail/rerail.json` (or the earlier `.rerail/packs.json`), by
 published pack and exact version or by a folder in the repository, each for the whole repository or only the
 `folders` it names, so every machine scanning a commit runs the same rules. The headless `rerail scan` reads it
 ([headless scan](headless-scan.md#packs-the-repository-lists)); sessions run the folders of rules it lists, and set-up
-offers it ([design](repository-packs.md)).
+offers it ([design](repository-packs.md)). `rerail config check` says whether the configuration is valid without a
+scan, and `rerail config migrate` moves a `.rerail/packs.json` into `.rerail/rerail.json`
+([checking the configuration](repository-packs.md#checking-the-configuration)).
 
 ## Where a pack's rules live
 

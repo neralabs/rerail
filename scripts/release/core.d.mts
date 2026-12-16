@@ -1,4 +1,5 @@
-// Types of core.mjs's core-range exports, for conformance/pack-validation.ts.
+// Types of core.mjs's core-range exports, for conformance/pack-validation.ts and scripts/release/packs-pack.ts.
+export const CORE_NAME: "@neralabs/rerail";
 export const HELD_OFF_SINCE: string;
 export const LANGUAGE_SINCE: ReadonlyMap<string, string>;
 export const RULE_KEY_SINCE: ReadonlyMap<string, string>;
@@ -11,7 +12,11 @@ export function shippedLanguages(directory: string): string[];
 export function shippedRuleKeys(directory: string): string[];
 export const DIMENSIONS_SINCE: string;
 export function dimensionedRules(packJson: unknown): string[];
-export function coreFloor(heldOff: readonly string[], languages: readonly string[], ruleKeys: readonly string[], rerail: readonly string[], dimensioned: readonly string[], stated?: string): string | undefined;
+export const PACK_FIELD_SINCE: ReadonlyMap<string, string>;
+export function packFieldsUsed(packJson: unknown): string[];
+export const TAG_SINCE: ReadonlyMap<string, string>;
+export function shippedTags(directory: string, since?: ReadonlyMap<string, string>): string[];
+export function coreFloor(heldOff: readonly string[], languages: readonly string[], ruleKeys: readonly string[], rerail: readonly string[], dimensioned: readonly string[], fields: readonly string[], tags?: readonly string[], stated?: string): string | undefined;
 export function admitsRefusingCore(range: string, floor: string | undefined, coreVersion: string): boolean;
 export function coreBeforeFloor(coreVersion: string, floor: string | undefined): boolean;
 export function isOpenRange(range: string): boolean;
@@ -44,7 +49,11 @@ export function packedPackRefusals(
   folder: string,
   context: { commit: string; coreVersion: string; published?: readonly string[]; tagCommitOf?: (version: string) => string | undefined },
 ): string[];
+export function packedCoreRefusals(folder: string, coreVersion: string): string[];
 export function raisedCoreRange(floor: string): string;
+export function canaryCoreRange(range: string, core: string): string;
 // The installer plugins' pins of core's version, for the release journeys (journeys/agent/skills.journey.ts).
 export const PLUGIN_PINS: string[];
 export function setPluginVersion(text: string, version: string): string;
+// The Rust file whose `CURRENT` is the engine's `.rerail` version (decision 0798), for the `.engine` tests.
+export const RUST_ENGINE_VERSION_FILE: string;

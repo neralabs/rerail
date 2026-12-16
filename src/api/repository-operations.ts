@@ -61,6 +61,7 @@ import { blockModeEnabled, conversationRulesEnabled, experimentOffMessage, perso
 import { cachedRecommendRulePacks, recentScan, rulePacksThatFit } from "../engine/catalog/rule-packs.js";
 import { sessionRuleCatalog } from "../engine/catalog/packs-file/checkout-packs.js";
 import { cachedIsDirectory, checkoutRecordedRules, checkoutsOnDisk, recordCheckoutRules, recordedRepositoryRules, recordedRuleFiles, teamRuleIdConflict } from "../engine/catalog/repository-rules/recorded-rules.js";
+import { ruleLanguages } from "../engine/rr/rr-rule-scope.js";
 import {
   checkoutBranchName,
   cleanMigratedLibraryRules,
@@ -236,7 +237,7 @@ function guardAgentRepository(stores: RerailApiStores, caller: ApiCaller, target
 }
 
 /**
- * The catalog an operation reads. On `checkout`: the installed packs, the packs its `.rerail/packs.json` keeps in the
+ * The catalog an operation reads. On `checkout`: the installed packs, the packs its `.rerail` configuration keeps in the
  * repository and its own rules, with those its repository's main checkouts hold (`sessionRuleCatalog`). On the
  * repository `repositoryKey` alone: the installed packs and the rules its main checkouts hold, as pack `worktree`
  * (`recordedRuleCatalog`). Either records what the main checkouts hold first, so the dashboard's repository view shows a
@@ -592,6 +593,7 @@ function effectiveRuleRecord(
     ...(hasLocalFallback ? { hasLocalFallback: true } : {}),
     ...(ruleOrigin === undefined ? {} : { ruleOrigin }),
     source: { ...rule.source },
+    languages: [...ruleLanguages(rule.document)],
     folder: rule.attachmentFolder,
     on: rule.on,
     mode: rule.mode,
@@ -1221,11 +1223,12 @@ export const repositoryOperations: readonly Operation[] = [
       return {
         ...head,
         readAt: published.readAt,
-        packs: published.packs.map(({ pack, packageName, version, ruleCount }) => {
+        packs: published.packs.map(({ pack, packageName, version, ruleCount, risks }) => {
           const fit = fits.get(pack.id);
           const installed = loaded.get(pack.id);
           return {
-            id: pack.id, name: pack.name, category: pack.category, covers: pack.covers, publisher: pack.publisher, packageName, version, ruleCount,
+            id: pack.id, name: pack.name, category: pack.category, languages: [...pack.languages], covers: pack.covers, publisher: pack.publisher,
+            packageName, version, ruleCount, risks: { ...risks },
             installedVersion: installed?.packageName === packageName ? installed.version : null,
             ...(fit === undefined ? {} : { reason: fit.reason, folder: fit.folder }),
           };
