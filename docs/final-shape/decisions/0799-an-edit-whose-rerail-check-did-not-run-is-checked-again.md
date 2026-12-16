@@ -68,8 +68,8 @@ With eight agent sessions editing at once on an 8-core machine, seeded findings 
    run, each told only the findings in its own files. While a rule set's first worker compiles its programs (the
    warm-up), one checkout's checks wait for that worker rather than start workers that compile them again; another
    checkout's checks start their own.
-5. **A turn's end waits only for a file-local check a worker took at once.** A check queued behind busy workers steers
-   at the agent's next event after it ends rather than holding the end of the turn: a change to when Rerail steers.
+5. **A queued check can still steer at turn end.** A busy pool lets the tool result go ahead. The turn's end still
+   waits for the session's checks that can steer, within the shared 15 s budget (0774).
 
 Rejected: repeating an individual `.rerail` check at the same budget (0781 rejected the longer deadline for the same
 reason: a run after edits reads the checkout cold and holds the pool's one turn for its 5 minutes); retrying a failure
@@ -99,9 +99,8 @@ and none at eight).
   the write or while the run waited for its turn, starts no run, and every rule runs at the catalog's next reading.
 - `rr-local-pool.test.ts`, `rr-budgets.test.ts`, `rr-checkout-runs.test.ts`: waiting checks of one checkout and rule
   set run together, each told its own findings; checks asked during the warm-up run on its worker; surplus workers
-  close after an idle minute; the worker count; a turn's end does not wait for a queued file-local check; each read
-  of the rules asks every lane to check what waits for it; a change no session
-  made whose resident run failed twice is checked again at the turn's end.
+  close after an idle minute; the worker count; each read of the rules asks every lane to check what waits for it;
+  a change no session made whose resident run failed twice is checked again at the turn's end.
 - `rerail-expired-local-check.test.ts`: through the code-rule enforcer and the checkout's runs, an edit whose
   file-local check outwaited the busy worker steers its finding with no other write of the file.
 - `finding-delivery.test.ts`, `ai-output-redelivery.test.ts`: drops kept per lane; a multi-file steer trimmed, not

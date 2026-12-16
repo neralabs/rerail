@@ -169,13 +169,10 @@ export class CheckoutRerailRuns {
     const localTaken = edits.filter(edit => this.#local.takes(edit.path));
     if (localTaken.length > 0) {
       // Read before `check` starts, which takes a worker synchronously when one is free.
-      const free = this.#localPool.hasCapacity;
-      const waitLocal = waitMs !== undefined && free && this.#local.quickWithin(waitMs, localTaken);
+      const waitLocal = waitMs !== undefined && this.#localPool.hasCapacity && this.#local.quickWithin(waitMs, localTaken);
       const localCheck = this.#local.check(localTaken, revision, scope, mode, owner);
       if (waitLocal) waited.push(localCheck);
-      // A turn's end waits only for a check that started at once: one queued behind busy workers steers at the next
-      // event after it ends rather than holding the end of the turn.
-      else this.#leaveUnwaited(localCheck, owner === "session" && mode !== "log", free);
+      else this.#leaveUnwaited(localCheck, owner === "session" && mode !== "log");
     }
 
     const crossTaken = edits.filter(edit => this.#edits.takes(edit.path));
@@ -197,15 +194,12 @@ export class CheckoutRerailRuns {
     return Promise.all(waited).then(() => undefined);
   }
 
-  /**
-   * `check`, which no boundary waits for, left to end; one a turn's end waits for (`settled`) is kept until it does,
-   * unless no worker took it at once (`started` false): it steers at the next event after it ends.
-   */
-  #leaveUnwaited(check: Promise<void>, settled: boolean, started = true): void {
+  /** `check`, which no boundary waits for, left to end; one a turn's end waits for (`settled`) is kept until it does. */
+  #leaveUnwaited(check: Promise<void>, settled: boolean): void {
     const ended = check.catch((error: unknown) => {
       process.stderr.write(`rerail: a .rerail check failed: ${error instanceof Error ? error.message : String(error)}\n`);
     });
-    if (!settled || !started) return;
+    if (!settled) return;
     this.#unwaited.add(ended);
     void ended.then(() => this.#unwaited.delete(ended));
   }

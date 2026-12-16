@@ -954,8 +954,9 @@ one and each worktree) share.
   the current file on disk. In `ai-output`, Rerail waits for the agent's text or its next write.
   If a `.rerail` rule file changed since Rerail read it, the check waits for the next reading. It then runs the
   current rules. A rule edited by hand under `created-rules/` may still need a daemon restart. The check reports
-  lines written since the oldest unreported edit, once the file on disk holds them. Ending the turn does not wait
-  for a queued file-local check. The children's memory together is bounded (`RERAIL_RR_MEMORY_MB`, half the
+  lines written since the oldest unreported edit, once the file on disk holds them. At turn end, the wait for checks
+  that can steer includes the session's queued file-local checks.
+  The children's memory together is bounded (`RERAIL_RR_MEMORY_MB`, half the
   machine's by default, which also bounds each child on its own; past it, the session no check used for longest and
   none is using or waiting for now is ended, and one a check waits for only once every other is). Each child's engine
   has `RERAIL_RR_THREADS` threads, half the cores by default. `RERAIL_RR_QUIET_MS` replaces the 10-second quiet period.

@@ -240,35 +240,6 @@ describe("a session's .rerail runs of one checkout", () => {
     }
   });
 
-  it.each([
-    { free: true, holds: true },
-    { free: false, holds: false },
-  ])("holds the turn's end for an unwaited file-local check only when a worker took it at once ($free)", async ({ free, holds }) => {
-    const localRule: RerailRuleEntry = {
-      id: "local-py", fileLocal: true, files: [], config: null, placement: [{ folder: "", mode: "steer" }],
-      documents: [{ path: "/rules/local-py.rerail", scope: { include: ["**/*.py"], exclude: [], text: [] }, language: "python" }],
-      provenance: { ruleId: "local-py", revision: 1, payloadHash: "h", source: { kind: "pack", id: "sample", packId: "sample" }, repositoryKey: "repo", checkoutPath: "/rr-checkout-runs", placement: [] },
-    };
-    const check = Promise.withResolvers<void>();
-    vi.spyOn(RerailLocalChecks.prototype, "check").mockReturnValue(check.promise);
-    vi.spyOn(RerailLocalChecks.prototype, "quickWithin").mockReturnValue(false);
-    vi.spyOn(RrLocalPool.prototype, "hasCapacity", "get").mockReturnValue(free);
-    const runs = checkoutRuns([localRule], new RrLocalPool());
-    try {
-      expect(runs.gather([{ path: "a.py", language: "python", generatedText: "assert x\n" }], 1, "ai-output", "steer", "session")).toBeUndefined();
-      let ended = false;
-      const settling = runs.settleUnwaited().then(() => {
-        ended = true;
-      });
-      await new Promise(resolve => setImmediate(resolve));
-      expect(ended).toBe(!holds);
-      check.resolve();
-      await settling;
-    } finally {
-      await runs.close();
-    }
-  });
-
   it("warms and measures the file-local lane at open (bounded by 5 s when the local pool has capacity) so the first edit is waited for when quick", async () => {
     vi.useFakeTimers();
     const localRule: RerailRuleEntry = {
