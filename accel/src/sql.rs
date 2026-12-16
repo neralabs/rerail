@@ -49,8 +49,27 @@ mod tests {
     struct State {
         active: AtomicUsize,
         peak: AtomicUsize,
-        entered: AtomicUsize,
+        entered: parking_lot::Mutex<usize>,
+        overlap: parking_lot::Condvar,
     }
+
+    impl State {
+        fn meet_second_query(&self) -> Result<(), String> {
+            let mut entered = self.entered.lock();
+            *entered += 1;
+            // Only the first query waits. Bound that wait so a serial executor fails instead of hanging.
+            if *entered == 1 {
+                let bound = std::time::Duration::from_secs(3);
+                if self.overlap.wait_for(&mut entered, bound).timed_out() {
+                    return Err("no second SQL query joined the first".into());
+                }
+            } else if *entered == 2 {
+                self.overlap.notify_one();
+            }
+            Ok(())
+        }
+    }
+
     struct Query {
         id: usize,
         state: Arc<State>,
@@ -81,20 +100,21 @@ mod tests {
             );
             let active = self.state.active.fetch_add(1, Ordering::SeqCst) + 1;
             self.state.peak.fetch_max(active, Ordering::SeqCst);
-            let order = self.state.entered.fetch_add(1, Ordering::SeqCst);
-            if !self.dual && order < 2 && crate::exec::threads() > 1 {
-                let start = std::time::Instant::now();
-                while self.state.peak.load(Ordering::SeqCst) < 2 && start.elapsed().as_secs() < 3 {
-                    std::thread::yield_now();
-                }
-            }
+            let overlap = if !self.dual && crate::exec::threads() > 1 {
+                self.state.meet_second_query()
+            } else {
+                Ok(())
+            };
             self.state.active.fetch_sub(1, Ordering::SeqCst);
+            overlap?;
             Ok(Arc::new((self.id, lane)))
         }
     }
 
     #[test]
     fn sql_only_programs_run_concurrently_and_use_the_shared_scoreboard() {
+        // Other tests may occupy every worker on the default machine.
+        let _own = rerail_context::within(rerail_context::Shared::new());
         let executor = Executor::with(vec![Arc::new(CpuBackend::default()), Arc::new(SqlBackend)]);
         let state = Arc::new(State::default());
         let batch = Batch(
