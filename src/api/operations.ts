@@ -648,7 +648,7 @@ const violationRecordSchema = z.object({
   code: z.string(),
   mode: z.enum(RULE_MODES),
   message: z.string(),
-  steer: z.string().describe("What the coding agent is told of this violation, built by the code that builds the steers it reads: an edit's steer of this violation alone (\"Rerail found 1 problem in your last edit:\", the violation's line, any suggested fix, then what the agent may do), its command written for `host`'s shell on this computer. A steer the agent got may name other violations of the same edit too. In a file that holds secrets by its name, or by where it leads from the checkout its audit checked, the message, fix and line are withheld, as the agent's steer withholds them. A violation seen on Log only was not sent to the agent: this is what Steer would have sent. Since 0.3.1."),
+  steer: z.string().describe("What the coding agent is told of this violation, built by the code that builds the steers it reads: an edit's steer of this violation alone (\"Rerail found 1 problem in your last edit:\", the violation's line, any suggested fix, then what the agent may do), its command written for `host`'s shell on this computer. A steer the agent got may name other violations of the same edit too. In a file that holds secrets by its name, or by where it leads from the checkout its audit checked, the message, fix and line are withheld, as the agent's steer withholds them. A violation seen on Log only was not sent to the agent: this is what Steer would have sent. Since 0.3.2."),
   path: z.string().nullable(),
   span: codeRuleSourceSpanSchema.nullable(),
   fix: codeRuleViolationFixSchema.nullable(),

@@ -51,7 +51,7 @@ export interface RerailCalls {
  */
 export interface RerailViolation {
   readonly name: string;
-  /** The code its findings carry (`code "B101"`, else its name); null from an engine build before 0.3.1. */
+  /** The code its findings carry (`code "B101"`, else its name); null from an engine build before 0.3.2. */
   readonly code: string | null;
   /**
    * Its message template as the file writes it, each placeholder `{column}` (or `{column.line}`, …) where a finding

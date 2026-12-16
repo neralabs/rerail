@@ -145,7 +145,7 @@ jobs:
     needs: [plan, package, shrinkwrap]
     if: needs.plan.outputs.publish == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 60
     environment: release-canary
     permissions:
       contents: read
@@ -230,7 +230,7 @@ jobs:
     name: Published dist-tags
     needs: [plan, publish]
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 30
     steps:
       - name: Set up Node.js v24
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0

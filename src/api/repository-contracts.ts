@@ -200,9 +200,9 @@ export const rerailRuleBodySchema = z.object({
   ...rerailDocumentBodyShape,
   codes: z.array(z.string()).describe("The violation codes the rule reports."),
   messages: z.array(rerailMessageSchema)
-    .describe("Each .violation of the rule that has a message template, once, in the order the engine lists them: what the coding agent is told of a violation of it, before Rerail puts in the values. Absent from a Rerail before 0.3.1."),
+    .describe("Each .violation of the rule that has a message template, once, in the order the engine lists them: what the coding agent is told of a violation of it, before Rerail puts in the values. Absent from a Rerail before 0.3.2."),
   tests: z.array(rerailTestSchema)
-    .describe("The rule's .test blocks, in order: what it catches (an .expect of a code) and lets pass (an .expect no, or a fixture an exactly test expects nothing in), as its tests show: the rule's file's, then each part's. Empty for a rule with none; absent from a Rerail before 0.3.1."),
+    .describe("The rule's .test blocks, in order: what it catches (an .expect of a code) and lets pass (an .expect no, or a fixture an exactly test expects nothing in), as its tests show: the rule's file's, then each part's. Empty for a rule with none; absent from a Rerail before 0.3.2."),
   options: z.array(z.string()).describe("The options the rule reads, by name: a setting's config gives a pack rule's values."),
   parts: z.array(rerailDocumentBodySchema).describe("The rule's other .rerail files, each in a language of its own: one rule."),
 }).strict().describe("A rule written in .rerail: a rule pack's, one created by you (rerail rules add <file>.rerail), or one in a checkout's .rerail/rules.");
