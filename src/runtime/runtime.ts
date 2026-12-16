@@ -37,7 +37,7 @@ import { RepositoryWorktreeWalks } from "../engine/code-rule/worktree-walks.js";
 import { GitIgnoreMatchers } from "../engine/native/git-ignore-matchers.js";
 import {
   buildSteer, type AuditorCloseOptions, type CodeRuleAuditor, type AuditSettings, type CodeRuleViolation, type RuleSteerDelivery,
-  type RepositoryAuditHooks, type SteerMetadata, type SteerSourceOf,
+  type GeneratedEditFindings, type RepositoryAuditHooks, type SteerMetadata, type SteerSourceOf,
 } from "../engine/code-rule/code-rule.js";
 import type { AuditSettings as CheckoutAuditSettings } from "../engine/audit/audit-control-schema.js";
 import { conversationRulesEnabled, firstRepositoryAuditEnabled, missedSteerDigestEnabled, requireExperiment, steerStrategiesEnabled } from "../engine/experimental-features.js";
@@ -1666,6 +1666,21 @@ function survivingFindings(state: RuntimeSessionState, pending: PendingSteer): N
   return violations.length === 0 ? undefined : { scope, violations, sourceOf: pending.generatedEdit.sourceOf };
 }
 
+/** Keep the first occurrence of each finding and the first source for each rule, in arrival order. */
+function distinctDigestFindings(findings: readonly MissedFinding[]): GeneratedEditFindings {
+  const seen = new Set<string>();
+  const violations: CodeRuleViolation[] = [];
+  const sources = new Map<string, SteerSourceOf>();
+  for (const { violation, sourceOf } of findings) {
+    const key = JSON.stringify([violation.ruleId, violation.message, violation.path, violation.span?.startLine, violation.span?.startColumn]);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    violations.push(violation);
+    if (!sources.has(violation.ruleId)) sources.set(violation.ruleId, sourceOf);
+  }
+  return { violations, sourceOf: ruleId => sources.get(ruleId)?.(ruleId) };
+}
+
 /** A steer's lane and generated-edit findings, kept on its pending steer. */
 function steerTags(metadata: Pick<SteerMetadata, "lane" | "generatedEdit"> | undefined): Pick<PendingSteer, "lane" | "generatedEdit"> {
   return {
@@ -2745,39 +2760,31 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
     }
   }
 
-  /**
-   * One steer listing, per rule, every finding held since the session's last yield that no later edit made stale,
-   * each once, in the order they arrived; recorded like any steer. Undefined when there is none.
-   */
-  /** The held findings no newer revision overtook; each overtaken one is recorded as dropped. */
-  #currentFindings(state: RuntimeSessionState): MissedFinding[] {
-    return state.missedFindings.filter(finding => {
+  /** Take the held findings no newer revision overtook and record each overtaken one as dropped. */
+  #takeCurrentFindings(state: RuntimeSessionState): MissedFinding[] {
+    // An evaluator still opening may yet fail, and what it observed with it.
+    if (!state.codeRuleReady || this.#stopped()) return [];
+    const findings = state.missedFindings.filter(finding => {
       if (this.#isCurrentSteer(state, finding)) return true;
       this.#recordUndelivered(state, finding);
       return false;
     });
+    state.missedFindings = [];
+    return findings;
   }
 
+  /**
+   * One steer listing, per rule, every finding held since the session's last yield that no later edit made stale,
+   * each once, in the order they arrived; recorded like any steer. Undefined when there is none.
+   */
   async #takeMissedDigest(state: RuntimeSessionState): Promise<AdapterDelivery | undefined> {
-    // An evaluator still opening may yet fail, and what it observed with it.
-    if (!state.codeRuleReady || this.#stopped()) return undefined;
-    const findings = this.#currentFindings(state);
-    state.missedFindings = [];
-    const seen = new Set<string>();
-    const violations: CodeRuleViolation[] = [];
-    const sources = new Map<string, SteerSourceOf>();
-    for (const { violation, sourceOf } of findings) {
-      const key = JSON.stringify([violation.ruleId, violation.message, violation.path, violation.span?.startLine, violation.span?.startColumn]);
-      if (seen.has(key)) continue;
-      seen.add(key);
-      violations.push(violation);
-      if (!sources.has(violation.ruleId)) sources.set(violation.ruleId, sourceOf);
-    }
-    if (violations.length === 0) return undefined;
+    const findings = this.#takeCurrentFindings(state);
+    if (findings.length === 0) return undefined;
+    const { violations, sourceOf } = distinctDigestFindings(findings);
     // Its lead says the findings belong to steps the agent has already moved past. Their paths are the session
     // folder's, so a file there that links to a secret is judged as one.
     const sensitive = checkoutPathBoundary(state.checkout.cwd).sensitive;
-    const steer = buildSteer(violations, { kind: "late" }, ruleId => sources.get(ruleId)?.(ruleId), sensitive, steerShell(state.descriptor.host));
+    const steer = buildSteer(violations, { kind: "late" }, sourceOf, sensitive, steerShell(state.descriptor.host));
     const digest: AdapterDelivery = {
       sessionId: state.descriptor.sessionId,
       requested: "steer",
