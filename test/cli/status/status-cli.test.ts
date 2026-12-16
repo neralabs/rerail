@@ -295,6 +295,33 @@ describe("rerail status", () => {
     }
   });
 
+  it("status clears a damage report at daemon start after an in-place restore", async () => {
+    const own = realpathSync(mkdtempSync(join(tmpdir(), "rerail-restore-")));
+    users.push(own);
+    const path = join(own, RERAIL_DATABASE_FILE);
+    setUpTestRepository(folder, {}, path);
+    const backup = readFileSync(path);
+    damageTable(path, "events");
+    const db = openRerailDatabase(path, { readonly: true });
+    try {
+      expect(() => db.$client.prepare("SELECT * FROM events").all()).toThrow("database disk image is malformed");
+    } finally {
+      db.$client.close();
+    }
+    expect((await commandHere(own)).lines.join("\n")).toContain(`SQLite reported damage in ${path}`);
+    writeFileSync(path, backup);
+    vi.stubEnv("RERAIL_HOME", own);
+    try {
+      await startNativeTestDaemon(folder);
+      const { code, lines } = await commandHere(own);
+      expect(code).toBe(0);
+      expect(lines.join("\n")).not.toContain("SQLite reported damage");
+    } finally {
+      await closeNativeTestDaemons();
+      vi.unstubAllEnvs();
+    }
+  });
+
   async function commandHere(own: string, args = ["status"]) {
     vi.stubEnv("RERAIL_HOME", own);
     stubUserHome(own);
