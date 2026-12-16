@@ -52,3 +52,5 @@ export function raisedCoreRange(floor: string): string;
 // The installer plugins' pins of core's version, for the release journeys (journeys/agent/skills.journey.ts).
 export const PLUGIN_PINS: string[];
 export function setPluginVersion(text: string, version: string): string;
+// The Rust file whose `CURRENT` is the engine's `.rerail` version (decision 0798), for the `.engine` tests.
+export const RUST_ENGINE_VERSION_FILE: string;

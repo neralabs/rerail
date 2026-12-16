@@ -89,4 +89,5 @@ Internal designs for contributors.
   holds it
 - [blade-parser.md](blade-parser.md): the Blade parser, a Rust port of Forte, what is ported and how it is checked
 - [repository-packs.md](repository-packs.md): the rule packs a repository enables, declared in its
-  `.rerail/packs.json`, so every machine runs the same rules for the same commit (a design)
+  `.rerail/rerail.json` (or the earlier `.rerail/packs.json`), so every machine runs the same rules for the same commit,
+  and `rerail config check` and `rerail config migrate`

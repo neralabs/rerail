@@ -145,7 +145,7 @@ jobs:
     needs: [plan, package, shrinkwrap]
     if: needs.plan.outputs.publish == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 60
     environment: release-canary
     permissions:
       contents: read
@@ -230,7 +230,7 @@ jobs:
     name: Published dist-tags
     needs: [plan, publish]
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 30
     steps:
       - name: Set up Node.js v24
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -264,34 +264,40 @@ jobs:
     permissions:
       contents: read
     steps:
-      - id: app-token
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Set up Node.js v24
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+
+      # With no target it warns, in the log and the step summary, that nothing is notified; the job stays green.
+      - id: parse
+        name: Parse downstream dispatch targets
+        env:
+          CANARY_DISPATCH_TARGETS: ${{ vars.CANARY_DISPATCH_TARGETS }}
+        run: node scripts/release/candidates/canary-dispatch.mjs parse
+
+      - id: dispatch-token
         name: Mint downscoped dispatch token
-        if: vars.CANARY_DISPATCH_REPO != '' && vars.CANARY_DISPATCH_WORKFLOWS != ''
+        if: steps.parse.outputs.count != '0'
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
           private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
           owner: ${{ github.repository_owner }}
-          repositories: ${{ vars.CANARY_DISPATCH_REPO }}
+          repositories: ${{ steps.parse.outputs.repos }}
           permission-actions: write
 
       - name: Dispatch downstream consumer workflows
-        if: vars.CANARY_DISPATCH_REPO != '' && vars.CANARY_DISPATCH_WORKFLOWS != ''
+        if: steps.parse.outputs.count != '0'
         env:
-          GH_TOKEN: ${{ steps.app-token.outputs.token }}
-          OWNER: ${{ github.repository_owner }}
-          REPO: ${{ vars.CANARY_DISPATCH_REPO }}
-          WORKFLOWS: ${{ vars.CANARY_DISPATCH_WORKFLOWS }}
+          GH_TOKEN: ${{ steps.dispatch-token.outputs.token }}
+          GITHUB_REPOSITORY_OWNER: ${{ github.repository_owner }}
+          CANARY_DISPATCH_TARGETS: ${{ vars.CANARY_DISPATCH_TARGETS }}
           VERSION: ${{ needs.plan.outputs.version }}
-        run: |
-          set -euo pipefail
-          IFS=',' read -r -a workflows <<< "$WORKFLOWS"
-          for raw in "${workflows[@]}"; do
-            wf="${raw#"${raw%%[![:space:]]*}"}"
-            wf="${wf%"${wf##*[![:space:]]}"}"
-            [ -n "$wf" ] || continue
-            gh api -X POST "repos/$OWNER/$REPO/actions/workflows/$wf/dispatches" \
-              -f ref=main \
-              -f "inputs[rerail_version]=$VERSION"
-            echo "Dispatched \`$OWNER/$REPO/$wf\` for \`$VERSION\`." >> "$GITHUB_STEP_SUMMARY"
-          done
+        run: node scripts/release/candidates/canary-dispatch.mjs dispatch

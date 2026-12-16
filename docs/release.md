@@ -62,7 +62,7 @@ rule pack bumps ([docs/pack-format.md](pack-format.md#release)).
   `scripts/release/core.mjs`), so any rule it refuses counts, a rule written in `.rerail` that reads a library relation
   it lacks included. So does what `core.mjs` maps to the release that first reads it, all that counts for the cores
   before 0.1.5: a rule held off, a rule in a language or with an ast rule key added since, a rule written in `.rerail`
-  and a rule's `dimensions`. The range leaves out every core before the newer of the two. The description lists each
+  and a rule's `dimensions`, a pack's `languages` and a rule's `tags` (`PACK_FIELD_SINCE`, `TAG_SINCE`). The range leaves out every core before the newer of the two. The description lists each
   raised range, and the run log names what each core refuses. The release run checks the packed pack again
   ([pack-format.md](pack-format.md#release), step 2), since it can pack a later commit.
 - **Merge:** tags the merge commit `v<version>`, which starts `release.yml`. Core and the packs publish to `next`.
@@ -123,9 +123,11 @@ and the commit subject. Reviewer runs the model under its tool guard and owns th
   `core-changelog-check.mjs` for `CHANGELOG.md`.
 - **Entries by release tag.** A pull request that a release's tag has already shipped, a release candidate's above
   `latest` included, has its notes in that release's section as that release settled them. Release prep never adds an
-  entry for it to the new release's section, even when no release has one: a fix that shipped in the same release as
-  the change that brought its bug has none on purpose, since no release had the bug. The full pass checks that every
+  entry for it to the new release's section, even when no release has one: a fix for a bug the stable release did not
+  have has none on purpose, whichever release candidate or preview brought the bug. The full pass checks that every
   pull request in no release yet has an entry; `commits.md`, in the run's context, names the first release of each.
+  Only a plain `v<version>` tag is a release here. A `beta` or `next` preview tagged by hand has no section, and
+  neither does a `canary` build, which has no tag, so what only a preview has is in no release yet.
 - **Checks cut short.** When a run leaves a merged pull request not fully checked (its agent ran out of turns, or a
   check is missing), it still pushes and keeps its edits, but the status comment keeps the commit the last run
   checked through. The next run checks those pull requests again, less any that a stable release promoted since has
@@ -495,9 +497,12 @@ that version to npmjs on the channel it names, after a reviewer approves.
 | `v0.2.0` | `next`, then `latest` (stable) once [promoted](#promoting) |
 | `v0.2.0-beta.1` | `beta` |
 | `v0.2.0-next.1` | `next` |
+| None: each push to `main` that changes what core ships publishes `0.2.1-canary.<N>` | `canary` ([Automatic canary builds](#automatic-canary-builds)) |
 
-- `beta` and `next` are opt-in, each time: `rerail update --channel <tag>`. A bare `rerail update` installs from
-  `latest`, and moves a computer on `beta` or `next` back to `latest` once `latest` has its version or a newer one.
+- Only `latest` is the stable release. A plain version on `next` is a release candidate until it is promoted, and
+  release notes are written for someone upgrading from `latest` ([Release notes](#release-notes)).
+- `canary`, `beta` and `next` are opt-in, each time: `rerail update --channel <tag>`. A bare `rerail update` installs
+  from `latest`, and moves a computer on another channel back to `latest` once `latest` has its version or a newer one.
 - The Release pull request makes only plain versions. For a `beta` or `next` preview, set the version and push the tag
   by hand. A release is refused while `next` holds a newer preview, since publishing it would move `next` back. To
   release anyway, end the preview first: `npm dist-tag add @neralabs/rerail@<latest version> next`, then re-run the
@@ -507,9 +512,10 @@ that version to npmjs on the channel it names, after a reviewer approves.
 <summary>Publishing rules and checks</summary>
 
 - Publishing uses npm trusted publishing from the protected `release` environment. The channel is the npm dist-tag.
-- Other prerelease suffixes are rejected. The run refuses a version older than core's `latest`, or one on `next` older
-  than `next`, before building and again before publishing, so a re-run of an older release never moves a channel
-  back (`releaseChannel` and `publishRefusal` in `scripts/release/dist-tags.mjs`).
+- A tag with another prerelease suffix, `-canary` included, is rejected: a canary build has no tag. The run refuses a
+  version older than core's `latest`, or one on `next` older than `next`, before building and again before
+  publishing, so a re-run of an older release never moves a channel back (`releaseChannel` and `publishRefusal` in
+  `scripts/release/dist-tags.mjs`).
 - `next` never trails `latest`: a promotion or put-back raises `next` to the version (`scripts/release/raise-next.mjs`)
   unless `next` holds a newer one. Whoever follows `next` gets every release first. A publish moves only its own
   channel.
@@ -556,10 +562,22 @@ on release journeys and human approval to promote to `latest`.
   `npm dist-tag`, never touches `next` or `latest`, and never creates a git tag or GitHub Release. Staging on `next`
   and promoting a plain version to `latest` stay behind the Release pull request, `release.yml`, and the protected
   `release` environment approval.
-- **Downstream notifications.** After `dist-tags` verifies the published packages, the optional `notify-downstream` job
-  (in the `release-canary` environment) dispatches each comma-separated workflow in `vars.CANARY_DISPATCH_WORKFLOWS` on
-  `vars.CANARY_DISPATCH_REPO` with `rerail_version`, minting a downscoped `permission-actions: write` GitHub App token
-  from `RELEASE_APP_CLIENT_ID` and `RELEASE_APP_PRIVATE_KEY` when both variables are set.
+- **Downstream notifications.** After `dist-tags` verifies the published packages, the `notify-downstream` job (in
+  the `release-canary` environment) dispatches each workflow `vars.CANARY_DISPATCH_TARGETS` lists, with the canary's
+  version as its `rerail_version` input. It replaces `CANARY_DISPATCH_REPO` and `CANARY_DISPATCH_WORKFLOWS`, which are
+  no longer read.
+  - **Format:** `<repo>/<workflow file>` entries, separated by commas or newlines
+    (`consumer-a/deploy.yml,consumer-b/update.yml`). A repeated entry is dispatched once. Rerail sets no limit on the
+    number of entries, each one dispatch; GitHub scopes an App token to at most 500 repositories.
+  - **Allowed targets:** `<repo>` is a repository under this repository's owner. The workflow file ends in `.yml` or
+    `.yaml` and runs on `workflow_dispatch` with a `rerail_version` input; each is dispatched on `main`. The release
+    GitHub App (`RELEASE_APP_CLIENT_ID`, `RELEASE_APP_PRIVATE_KEY`) must be installed on each listed repository with
+    `Actions: write`; the job's token is scoped to the listed repositories and that one permission.
+  - **A bad entry** (no `/`, a path, another extension, `..`) fails the job before anything is dispatched, naming the
+    entry. A dispatch GitHub refuses (missing workflow, no input, no access) fails the job after every other target was
+    tried, naming each failed target.
+  - **No entries** (unset or empty) is valid: nothing is dispatched, the job stays green, and it warns in its log and
+    step summary that `CANARY_DISPATCH_TARGETS` lists none.
 
 ### Manual runs and put-back
 
@@ -663,6 +681,8 @@ Release notes pitch the release to people who opt into each update; the GitHub R
 - **Entries.** Each pull request changing what core ships adds one file in `.changelog/`, its name opening with its
   change type (`added-`, `changed-`, `deprecated-`, `removed-`, `fixed-`, `security-`;
   [.changelog/README.md](../.changelog/README.md)): one or two plain sentences for the upgrader, at most 60 words.
+  The upgrader comes from the stable release, npm's `latest`, not a release candidate or preview above it, so a fix
+  for a bug that release did not have takes no entry.
 - **Lead.** A paragraph at the top of the release's section: what the release gives and why to take it. Release prep
   writes it on the Release pull request when there is none ([Release pull request](#release-pull-request)), checks it
   on every run that calls the model, and changes it only when an upgrader from the stable release needs to know

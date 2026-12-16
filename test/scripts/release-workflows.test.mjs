@@ -146,11 +146,16 @@ describe("release.yml", () => {
     expect(publish.needs).toContain("shrinkwrap");
   });
 
-  it("reads back the dist-tag of core and of each engine package published with it", () => {
+  it("reads back the dist-tag of core and of each engine and GPU kernels package published with it", () => {
+    const { publish } = jobs;
+    expect(publish.outputs.kernels).toBe("${{ steps.kernels-specs.outputs.specs }}");
+    const specs = publish.steps.find((step) => step.id === "kernels-specs");
+    expect(specs.run).toContain('node scripts/release/kernels/packages.mjs specs release "$RELEASE_CHANNEL"');
+    expect(specs.env).toEqual({ RELEASE_CHANNEL: "${{ needs.metadata.outputs.channel }}" });
     const check = jobs["dist-tags"].steps[runs(jobs["dist-tags"].steps, "dist-tags-check.mjs")];
     expect(check.run).toContain('node scripts/release/engine/release.mjs specs "$VERSION" "$CHANNEL"');
-    expect(check.run).toContain('RELEASED="@neralabs/rerail@${VERSION}:${CHANNEL} ${engines}" node scripts/release/dist-tags-check.mjs');
-    expect(check.env).toEqual({ VERSION: "${{ needs.metadata.outputs.version }}", CHANNEL: "${{ needs.metadata.outputs.channel }}" });
+    expect(check.run).toContain('RELEASED="@neralabs/rerail@${VERSION}:${CHANNEL} ${engines} ${KERNELS}" node scripts/release/dist-tags-check.mjs');
+    expect(check.env).toEqual({ VERSION: "${{ needs.metadata.outputs.version }}", CHANNEL: "${{ needs.metadata.outputs.channel }}", KERNELS: "${{ needs.publish.outputs.kernels }}" });
   });
 
   it("moves latest for core and then each engine package of the version, raises next for all of them and reads all of them back", () => {
@@ -742,41 +747,59 @@ describe("release-canary.yml", () => {
     expect(check.run).toContain('RELEASED="@neralabs/rerail@${VERSION}:canary ${engines} ${KERNELS}" node scripts/release/dist-tags-check.mjs');
   });
 
-  it("notifies downstream consumers after dist-tags using a downscoped actions:write app token and env-only inputs", () => {
+  it("notifies downstream consumers after dist-tags using CANARY_DISPATCH_TARGETS, derived repo list, and a downscoped actions:write app token, and parses (and so warns of no targets) on every publish", () => {
     const notify = jobs["notify-downstream"];
     expect(notify.needs).toEqual(["plan", "publish", "dist-tags"]);
     expect(notify.if).toBe("needs.plan.outputs.publish == 'true'");
     expect(notify.environment).toBe("release-canary");
     expect(notify.permissions).toEqual({ contents: "read" });
 
-    const tokenStep = notify.steps.find((step) => step.id === "app-token");
+    const checkoutStep = notify.steps.find((step) => String(step.uses ?? "").startsWith("actions/checkout@"));
+    expect(checkoutStep.uses).toMatch(/^actions\/checkout@[0-9a-f]{40}$/u);
+    expect(checkoutStep.if).toBeUndefined();
+    expect(checkoutStep.with).toEqual({ "fetch-depth": 1, "persist-credentials": false });
+
+    const nodeStep = notify.steps.find((step) => String(step.uses ?? "").startsWith("actions/setup-node@"));
+    expect(nodeStep.uses).toMatch(/^actions\/setup-node@[0-9a-f]{40}$/u);
+    expect(nodeStep.if).toBeUndefined();
+    expect(nodeStep.with).toEqual({ "node-version": "24" });
+
+    const parseStep = notify.steps.find((step) => step.id === "parse");
+    expect(parseStep.if).toBeUndefined();
+    expect(parseStep.env).toEqual({
+      CANARY_DISPATCH_TARGETS: "${{ vars.CANARY_DISPATCH_TARGETS }}",
+    });
+    expect(parseStep.run).toBe("node scripts/release/candidates/canary-dispatch.mjs parse");
+
+    const tokenStep = notify.steps.find((step) => step.id === "dispatch-token");
     expect(tokenStep.uses).toMatch(/^actions\/create-github-app-token@[0-9a-f]{40}$/u);
-    expect(tokenStep.if).toBe("vars.CANARY_DISPATCH_REPO != '' && vars.CANARY_DISPATCH_WORKFLOWS != ''");
+    expect(tokenStep.if).toBe("steps.parse.outputs.count != '0'");
     expect(tokenStep.with).toEqual({
       "client-id": "${{ vars.RELEASE_APP_CLIENT_ID }}",
       "private-key": "${{ secrets.RELEASE_APP_PRIVATE_KEY }}",
       owner: "${{ github.repository_owner }}",
-      repositories: "${{ vars.CANARY_DISPATCH_REPO }}",
+      repositories: "${{ steps.parse.outputs.repos }}",
       "permission-actions": "write",
     });
     const permissionKeys = Object.keys(tokenStep.with).filter((key) => key.startsWith("permission-"));
     expect(permissionKeys).toEqual(["permission-actions"]);
 
-    const dispatchStep = notify.steps.find((step) => String(step.run ?? "").includes("gh api -X POST"));
-    expect(dispatchStep.if).toBe("vars.CANARY_DISPATCH_REPO != '' && vars.CANARY_DISPATCH_WORKFLOWS != ''");
+    const dispatchStep = notify.steps.find((step) => String(step.run ?? "").includes("canary-dispatch.mjs dispatch"));
+    expect(dispatchStep.if).toBe("steps.parse.outputs.count != '0'");
     expect(dispatchStep.env).toEqual({
-      GH_TOKEN: "${{ steps.app-token.outputs.token }}",
-      OWNER: "${{ github.repository_owner }}",
-      REPO: "${{ vars.CANARY_DISPATCH_REPO }}",
-      WORKFLOWS: "${{ vars.CANARY_DISPATCH_WORKFLOWS }}",
+      GH_TOKEN: "${{ steps.dispatch-token.outputs.token }}",
+      GITHUB_REPOSITORY_OWNER: "${{ github.repository_owner }}",
+      CANARY_DISPATCH_TARGETS: "${{ vars.CANARY_DISPATCH_TARGETS }}",
       VERSION: "${{ needs.plan.outputs.version }}",
     });
-    expect(dispatchStep.run).toContain('repos/$OWNER/$REPO/actions/workflows/$wf/dispatches');
-    expect(dispatchStep.run).toContain('inputs[rerail_version]=$VERSION');
+    expect(dispatchStep.run).toBe("node scripts/release/candidates/canary-dispatch.mjs dispatch");
 
     for (const step of notify.steps) {
       if (step.run !== undefined) expect(String(step.run), step.name ?? step.id).not.toContain("${{");
     }
+
+    const text = readFileSync(join(WORKFLOWS, "release-canary.yml"), "utf8");
+    expect(text).not.toMatch(/CANARY_DISPATCH_REPO|CANARY_DISPATCH_WORKFLOWS/u);
   });
 });
 
@@ -795,6 +818,20 @@ describe("every release workflow", () => {
     const scripts = ["scripts/host/azure/guest.sh", "scripts/host/azure/guest.ps1", "scripts/host/azure/matrix.mjs", "scripts/host/windows-host.ps1", "scripts/host/windows-install-smoke.ps1"];
     const workflows = ["package.yml", "release.yml", "release-canary.yml", "env-matrix.yml", "release-pr.yml"].map((name) => `.github/workflows/${name}`);
     for (const path of [...workflows, ...scripts]) expect(readFileSync(join(root, path), "utf8").includes("@neralabs/rerail-engine-"), path).toBe(false);
+  });
+
+  // dist-tags-check.mjs reads again for up to 20 minutes while npm does not show a publish yet; a job that ends first
+  // fails with no summary.
+  it("gives every job that reads dist-tags back more time than dist-tags-check.mjs waits", () => {
+    const checking = [];
+    for (const name of ["release.yml", "release-canary.yml", "release-packs.yml"]) {
+      for (const [id, job] of Object.entries(workflow(name).jobs)) {
+        if (runs(job.steps ?? [], "dist-tags-check.mjs") === -1) continue;
+        checking.push(`${name} ${id}`);
+        expect(job["timeout-minutes"], `${name} ${id}`).toBeGreaterThanOrEqual(25);
+      }
+    }
+    expect(checking).toEqual(["release.yml dist-tags", "release.yml promote", "release-canary.yml dist-tags", "release-packs.yml dist-tags", "release-packs.yml promote"]);
   });
 
   it("reads only the outputs of the jobs each job needs, which are all GitHub gives it", () => {

@@ -25,6 +25,15 @@ whose entry says otherwise or starts with a `- ` of its own, while any entry her
 entry into `CHANGELOG.md`'s first section, `## Unreleased` or the last release's
 (`scripts/release/core-changelog-check.mjs`).
 
+The person upgrading comes from the stable release: the version npm's `latest` points to
+(`npm view @neralabs/rerail dist-tags.latest`), whose tag `v<version>` is the code to compare with. No other version is
+stable: not a release candidate on `next`, though it has a plain tag and a section in `CHANGELOG.md`, and not a `beta`,
+`next` or `canary` preview ([tags and channels](../docs/release.md#tags-and-channels)). Every "no longer", "now" or
+"instead" in an entry compares with the stable release's code, not with `main` before the change. A fix for something
+the stable release did not have, such as a bug a release candidate or preview brought, takes no entry. When an entry
+here describes the broken behaviour, correct that file instead. On the Release pull request, release prep corrects a
+release candidate's section.
+
 The **Release** pull request (`scripts/release/release-version.mjs`) writes the release's section of `CHANGELOG.md`:
 the lead paragraph written under `## Unreleased`, then every entry here under a `### <type>` heading, in the order of
 the table and leaving out types with no entry. Within a type entries go in file-name order, so entries named for the
