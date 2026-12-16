@@ -1,0 +1,1 @@
+Rules Rerail turns off because a check of them took too long or used too much memory get one banner per batch, on Overview and on their pages, naming their rule packs, with Try again, Fix with coding agent, and a way to turn them all off.
