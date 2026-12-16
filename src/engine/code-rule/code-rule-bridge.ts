@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import { type BigIntStats, constants, type Dirent, existsSync } from "node:fs";
+import { type BigIntStats, constants, type Dirent, statSync } from "node:fs";
 import { access, type FileHandle, lstat, mkdtemp, open, opendir, readFile, realpath, stat, unlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -48,6 +48,8 @@ import { sourceLanguageOfPath, UNLISTED_TEXT_LANGUAGE } from "./code-rule-langua
 import { IGNORED_DIRECTORIES } from "./ignored-directories.js";
 import { binaryPrefix } from "./binary-prefix.js";
 import { sensitiveByName } from "../path-boundary.js";
+import { pathMissing as vanished, withinCheckout } from "../catalog/checkout-control.js";
+import { onCheckoutRemoval, releaseCheckouts } from "../catalog/checkouts/checkout-removal.js";
 import { containsSecret, scrubSecrets } from "../secret-scrub.js";
 import { IgnoreRuleFiles, type IgnoreRulesChange, shownIgnoreFile } from "./ignore-rule-files.js";
 import type { TreeWatch } from "./tree-watch.js";
@@ -100,6 +102,8 @@ const OBSERVATION_CONCURRENCY = 16;
  */
 const LISTINGS_AGAIN_AT_ONCE = 4;
 const LISTING_AGAIN_WAIT_MS = 1_000;
+/** All return probes share this wait. A share that never answers must not stop the repository's walk. */
+export const RETURN_WAIT_MS = 1_000;
 
 /**
  * A source as a tool call found it: its text, why it could not be read, or neither when it did not exist. A file named
@@ -826,6 +830,8 @@ interface WorktreeDiscovery {
   readonly taking: Set<string>;
   /** Subtrees the last walk could not read: what it first finds there is a baseline too. */
   baselineRoots: Set<string>;
+  /** A stalled filesystem call keeps its slot, not the walk. No walk starts a second one for the same folder. */
+  readonly probing: Set<string>;
   /** The session's watch of the shared walk, from its first request on. */
   watch: WorktreeWatch | undefined;
   /** What the last walk could not check, reported at each boundary as the session walk's `gaps` are. */
@@ -854,6 +860,7 @@ function worktreeDiscovery(): WorktreeDiscovery {
   return {
     roots: new Set(), fresh: new Set(), taking: new Set(), baselineRoots: new Set(), watch: undefined, gaps: [], unread: new Map(),
     walkedFrom: undefined,
+    probing: new Set(),
     listed: new Map(),
     unchecked: new Map(),
   };
@@ -1199,6 +1206,8 @@ interface SourceDiscovery {
    * read goes through `git` (`unmergedNow`).
    */
   readonly readUnmerged: ReturnType<typeof gitUnmergedReader>;
+  /** Stops listening for checkout removals once the last member leaves this reader. */
+  readonly stopFollowingRemovals: () => void;
   /**
    * When the tool calls of the sessions reading the folder ran, each call named by its session's prefix
    * (`CodeRuleBridge.#callKey`): a shell command still running as a walk reads may be part way through a write.
@@ -1808,15 +1817,15 @@ function untoldGaps(boundary: DiscoveryGap["boundary"]): DiscoveryGap {
 function hasErrorCode(error: unknown, code: string): boolean {
   return error instanceof Error && "code" in error && error.code === code;
 }
-/**
- * A path removed while the walk examined it: ENOENT from its lstat, opendir, open or read, ENOTDIR from those where a
- * folder on its path, or the folder itself, was replaced by a file. The owner lookups the walk asks (`physicalPath`)
- * answer for a path gone as they resolve it, whatever code its real path failed with, so any other failure of theirs,
- * such as EBADF from a path still there, is the walk's to record.
- */
-function vanished(error: unknown): boolean {
-  return hasErrorCode(error, "ENOENT") || hasErrorCode(error, "ENOTDIR");
+/** One lookup at walk admission. A refusal to look at the folder does not prove it is gone. */
+function worktreeFolder(checkout: string): "present" | "gone" | "unavailable" {
+  try {
+    return statSync(checkout).isDirectory() ? "present" : "gone";
+  } catch (error) {
+    return vanished(error) ? "gone" : "unavailable";
+  }
 }
+
 /**
  * A path a folder's listing named that was gone when the walk examined it: nothing is left there to check, so it is no
  * gap, as a read finds a file gone (`#failedSourceRead`). It may have moved where the walk did not look, so the walk gave
@@ -2547,6 +2556,8 @@ export class CodeRuleBridge {
   #claims: RepositoryClaims | (() => RepositoryClaims) | undefined;
   /** The checkouts the session works in (`checkouts`): its calls register them, and its walk of other checkouts reads them. */
   readonly #checkouts: SessionCheckouts;
+  // checkout removal: #forgetPrunedReturns keeps a temporary absence distinct from Git pruning.
+  readonly #releasedCheckouts = new Map<string, symbol>();
   /** Places a folder a call reaches outside the session's checkouts before its checkout is looked up (`placeReached`). */
   readonly #placeReached: ((folder: string) => Promise<unknown>) | undefined;
   /** The agents programs declared wrote a file (`declaredWriters`): by absolute path and stamp. */
@@ -2590,8 +2601,10 @@ export class CodeRuleBridge {
    * text the session's new evaluator never saw: the first walk compares each with what was observed of it then, though
    * that walk is a baseline, and a change another writer makes to one is recorded as it was before the suspension, until
    * the source's text is next kept or dropped. Their text, where it is unchanged, is kept too (`#restoreHeldTexts`).
+   * Also holds the names an auditor without `forgetCheckout` still holds after the bridge releases a checkout.
    */
-  readonly #resumedHeld = new Set<string>();
+  // checkout removal: #clearHeldNames drops relative source names when the evaluator lets go.
+  readonly #heldNames = new Set<string>();
   /** Where the first `openWorkspace` goes on from, for a session its runtime suspended; taken once. */
   #resume: SessionWalkResume | undefined;
   /** The calls the session's ledger held open as it opened, which the first `openWorkspace` claims (`#claimHeldCalls`). */
@@ -2909,7 +2922,7 @@ export class CodeRuleBridge {
    * says the session's walks stood, with what it observed of the sources it held before a suspension.
    */
   #newReading(root: string, from: Pick<SessionWalkResume, "since" | "gitSeen"> & { readonly commonGit: string | undefined }): SourceDiscovery {
-    return {
+    const discovery: SourceDiscovery = {
       startedAt: from.since, walkedFrom: from.since, root, commonGit: from.commonGit, cancelled: false, idle: undefined, baselineComplete: false, requested: undefined,
       wholeAsked: false, wholePreparing: false, observed: this.#resumedObservations(root, from.commonGit), view: this.#detached.view,
       versions: new Map(), rewinding: new Map(), baselineRoots: new Set(), withdrawn: new Set(), worktrees: worktreeDiscovery(), gaps: [], unread: new Map(), reported: new Map(), pendingReported: false,
@@ -2923,7 +2936,15 @@ export class CodeRuleBridge {
       commandDuringPass: false,
       quiet: new Map(),
       passes: 0,
+      stopFollowingRemovals: onCheckoutRemoval((removed, reason) => {
+        const reading = this.#readingOf(discovery);
+        if (reading === undefined) return;
+        reading.#releaseRemovedWorktrees(discovery, removed);
+        // A walk may have unregistered the checkout already, or this pruning pass just did.
+        if (reason === "pruned") reading.#forgetPrunedReturns(discovery, removed);
+      }),
     };
+    return discovery;
   }
 
   /** Share the saved strings when the reader joins, after any peer that opened during the evaluator's wait. */
@@ -2960,6 +2981,7 @@ export class CodeRuleBridge {
       return Promise.resolve();
     }
     discovery.cancelled = true;
+    discovery.stopFollowingRemovals();
     discovery.notices.close();
     const unwatched = discovery.worktrees.watch?.close();
     return (async () => {
@@ -2972,16 +2994,19 @@ export class CodeRuleBridge {
 
   /** Forgets what the session itself held: its calls' captures, its texts, and the agents its audits spoke for. */
   #forgetSession(): void {
+    void this.#ignoreRules.then(files => files?.close());
+    this.#ignoreRules = Promise.resolve(undefined);
     this.#pending.clear();
     this.#rewindable.clear();
     this.#commands.clear();
     this.#appliedStashes.length = 0;
     this.#agentsOfPath.clear();
     this.#adopted.clear();
+    this.#releasedCheckouts.clear();
     this.#background.clear();
     this.#detached = { observed: new Map(), view: new WorktreeView() };
     this.#texts.clear();
-    this.#resumedHeld.clear();
+    this.#heldNames.clear();
     this.#textBytes = 0;
     this.#firstSightBytes = 0;
   }
@@ -3054,10 +3079,10 @@ export class CodeRuleBridge {
     }
   }
 
-  /** Counts each source of `held` as the evaluator's, observed as it was last (`#resumedHeld`). */
+  /** Counts each source of `held` as the evaluator's, observed as it was last (`#heldNames`). */
   #holdResumed(held: SessionWalkResume["held"]): void {
     for (const [path, observed] of held) {
-      this.#resumedHeld.add(path);
+      this.#heldNames.add(path);
       if (observed !== undefined) this.#observed.set(path, observed);
     }
   }
@@ -3100,13 +3125,13 @@ export class CodeRuleBridge {
   }
 
   /**
-   * Keeps `text` as the session's own text of `path`. The path stays among `#resumedHeld`, so the first walk compares the
+   * Keeps `text` as the session's own text of `path`. The path stays among `#heldNames`, so the first walk compares the
    * source with what was observed of it before the suspension, though that walk is a baseline.
    */
   #keepHeldText(path: string, text: string | undefined): void {
     if (text === undefined) return;
     this.#rememberText(path, text, "edit");
-    this.#resumedHeld.add(path);
+    this.#heldNames.add(path);
   }
 
   /**
@@ -3132,7 +3157,7 @@ export class CodeRuleBridge {
 
   /** The sources whose text the evaluator holds as the session's (`#heldByEvaluator`). */
   #heldPaths(): string[] {
-    return [...this.#resumedHeld, ...[...this.#texts].filter(([, entry]) => HELD_BY_EVALUATOR[entry.origin]).map(([path]) => path)];
+    return [...this.#heldNames, ...[...this.#texts].filter(([, entry]) => HELD_BY_EVALUATOR[entry.origin]).map(([path]) => path)];
   }
 
   /**
@@ -3149,7 +3174,7 @@ export class CodeRuleBridge {
   /** Whether the evaluator holds `path`'s text as the session's: one it audited, or one it held before a suspension. */
   #heldByEvaluator(path: string): boolean {
     const held = this.#texts.get(path);
-    return (held !== undefined && HELD_BY_EVALUATOR[held.origin]) || this.#resumedHeld.has(path);
+    return (held !== undefined && HELD_BY_EVALUATOR[held.origin]) || this.#heldNames.has(path);
   }
 
   /**
@@ -3925,7 +3950,13 @@ export class CodeRuleBridge {
   }
 
   refreshCodeRules(): void {
-    this.#auditor.refreshCodeRules?.();
+    this.#auditor.refreshCodeRules?.(this.#registeredCheckouts(this.#reader?.members));
+  }
+
+  /** A shared walk asks one session's auditor about the checkouts of every session reading the folder. */
+  #registeredCheckouts(members: readonly CodeRuleBridge[] = [this]): ReadonlySet<string> {
+    if (members.length === 1) return members[0]!.#checkouts.registered();
+    return new Set(members.flatMap(member => [...member.#checkouts.registered()]));
   }
 
   updateSettings(settings: Required<AuditSettings>): void {
@@ -4349,24 +4380,14 @@ export class CodeRuleBridge {
 
   /**
    * The other checkouts the sessions reading the folder work in as they are now (`checkouts`), each relative to the
-   * folder in `WorktreeDiscovery.roots`: each registered one but the checkout the folder is in (a checkout around that
-   * one, such as the main checkout around a worktree kept inside it, is another), and but one another session's reader
-   * reads (`CheckoutReaders.reads`), while its top folder stands and it may run rules (`workingCheckout`). One first seen
-   * now is a baseline but for what changed since the session opened, which Git's verdicts judge. One gone took its files
-   * with it, and none of them is an edit.
+   * folder in `WorktreeDiscovery.roots`. A reached checkout whose folder is gone is released, even if another reader
+   * owns its walk. Of the remaining checkouts, this walk reads those that may run rules and have no reader of their
+   * own. One first seen now is a baseline but for what changed since the session opened, which Git's verdicts judge.
+   * One gone took its files with it, and none of them is an edit.
    */
   #syncWorktrees(discovery: SourceDiscovery): readonly string[] {
-    const { root } = discovery;
-    const registered = new Set((this.#readers.at(root)?.members ?? [this]).flatMap(member => [...member.#checkouts.registered()]));
-    // Asked only once some checkout is registered: a walk of a session that works nowhere else asks nothing.
-    let own: { readonly root: string | undefined } | undefined;
-    const worktrees: string[] = [];
-    for (const checkout of registered) {
-      own ??= { root: this.#owningCheckout(root, "") };
-      if (checkout === root || checkout === own.root || this.#readers.reads(checkout) || !existsSync(checkout)) continue;
-      if (this.#auditor.workingCheckout?.(sessionPath(root, join(checkout, CALL_FOLDER_PROBE))) === checkout) worktrees.push(checkout);
-    }
-    const current = new Set(worktrees.map(worktree => sessionPath(root, worktree)));
+    const worktrees = this.#worktreesForWalk(discovery);
+    const current = new Set(worktrees.map(worktree => sessionPath(discovery.root, worktree)));
     const { roots, fresh, listed } = discovery.worktrees;
     for (const worktree of current) {
       if (roots.has(worktree)) continue;
@@ -4377,6 +4398,162 @@ export class CodeRuleBridge {
     if (removed.size > 0) this.#forgetWorktrees(discovery, removed);
     discovery.worktrees.roots = current;
     return worktrees;
+  }
+
+  #worktreeCandidates(discovery: SourceDiscovery): string[] {
+    const { root } = discovery;
+    const registered = this.#registeredCheckouts(this.#membersOf(discovery));
+    if (registered.size === 0) return [];
+    const own = this.#owningCheckout(root, "");
+    return [...registered].filter(checkout => checkout !== root && checkout !== own);
+  }
+
+  #readsReachedCheckout(root: string, checkout: string): boolean {
+    if (this.#readers.reads(checkout)) return false;
+    return this.#auditor.workingCheckout?.(sessionPath(root, join(checkout, CALL_FOLDER_PROBE))) === checkout;
+  }
+
+  #worktreesForWalk(discovery: SourceDiscovery): string[] {
+    const { root } = discovery;
+    const worktrees: string[] = [];
+    const gone = new Set<string>();
+    for (const checkout of this.#worktreeCandidates(discovery)) {
+      const state = worktreeFolder(checkout);
+      if (state === "gone") gone.add(checkout);
+      if (state === "present" && this.#readsReachedCheckout(root, checkout)) worktrees.push(checkout);
+    }
+    if (gone.size > 0) releaseCheckouts(gone, "missing");
+    return worktrees;
+  }
+
+  #releasedForWalk(discovery: SourceDiscovery): Map<string, Array<readonly [CodeRuleBridge, symbol]>> {
+    const released = new Map<string, Array<readonly [CodeRuleBridge, symbol]>>();
+    for (const member of this.#membersOf(discovery)) {
+      if (member.#releasedCheckouts.size === 0) continue;
+      const registered = member.#checkouts.registered();
+      for (const [checkout, release] of member.#releasedCheckouts) {
+        // A call may already have reached the returned checkout.
+        if (registered.has(checkout)) member.#releasedCheckouts.delete(checkout);
+        else appendToGroup(released, checkout, [member, release]);
+      }
+    }
+    return released;
+  }
+
+  /** Check only the released paths. A late answer can neither register a checkout nor start another probe. */
+  async #restoreCheckouts(discovery: SourceDiscovery): Promise<void> {
+    const released = this.#releasedForWalk(discovery);
+    const candidates = released.entries();
+    const { probing } = discovery.worktrees;
+    let ended = false;
+    const done = (): boolean => ended || this.#abandoned(discovery);
+    const probe = async (): Promise<void> => {
+      for (const [checkout, holders] of candidates) {
+        if (done()) return;
+        if (probing.has(checkout)) continue;
+        probing.add(checkout);
+        try {
+          if (await this.#placeReturned(checkout, done) && !done()) this.#restoreCheckout(discovery, checkout, holders);
+        } finally {
+          probing.delete(checkout);
+        }
+      }
+    };
+    const length = Math.min(released.size, OBSERVATION_CONCURRENCY - probing.size);
+    const probes = Promise.all(Array.from({ length }, probe)).catch(error => {
+      if (!done()) discovery.worktrees.gaps = [{ reason: errorMessage(error) }];
+    });
+    await settledOrAfter(probes, RETURN_WAIT_MS);
+    ended = true;
+  }
+
+  async #placeReturned(checkout: string, done: () => boolean): Promise<boolean> {
+    try {
+      if (!(await stat(checkout)).isDirectory() || done()) return false;
+      await this.#placeReached?.(checkout);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  #restoreCheckout(discovery: SourceDiscovery, checkout: string, released: ReadonlyArray<readonly [CodeRuleBridge, symbol]>): void {
+    const probe = sessionPath(discovery.root, join(checkout, CALL_FOLDER_PROBE));
+    this.#auditor.refreshOwners?.([probe]);
+    if (this.#auditor.workingCheckout?.(probe) !== checkout) return;
+    for (const [member, release] of released) member.#registerReturned(checkout, release);
+  }
+
+  #registerReturned(checkout: string, release: symbol): void {
+    if (this.#closing !== undefined || this.#releasedCheckouts.get(checkout) !== release) return;
+    this.#checkouts.register(checkout);
+    this.#releasedCheckouts.delete(checkout);
+  }
+
+  #forgetPrunedReturns(discovery: SourceDiscovery, removed: (path: string) => boolean): void {
+    for (const member of this.#membersOf(discovery)) {
+      const released = member.#releasedCheckouts;
+      for (const root of released.keys()) if (removed(root)) released.delete(root);
+    }
+  }
+
+  /** Git can prune between walks. Invalidate the listing now so an outstanding walk cannot hand back old files. */
+  #releaseRemovedWorktrees(discovery: SourceDiscovery, removed: (path: string) => boolean): void {
+    const registered = this.#registeredCheckouts(this.#membersOf(discovery));
+    const gone = new Set([...registered].filter(root => removed(root) && !withinCheckout(root, discovery.root)));
+    if (gone.size === 0) return;
+    const contains = (path: string): boolean => removed(resolve(discovery.root, path));
+    const walked = new Set([...discovery.worktrees.roots].filter(contains));
+    if (walked.size > 0) {
+      this.#forgetWorktrees(discovery, walked);
+      discovery.worktrees.roots = new Set([...discovery.worktrees.roots].filter(path => !walked.has(path)));
+    }
+    this.#forgetReached(discovery, gone, contains);
+  }
+
+  #forgetReached(discovery: SourceDiscovery, gone: ReadonlySet<string>, contains: (path: string) => boolean): void {
+    for (const member of this.#membersOf(discovery)) member.#releaseCheckouts(gone, contains);
+    for (const paths of [discovery.observed, discovery.versions, discovery.heads, discovery.unmerged]) {
+      for (const path of paths.keys()) if (contains(path)) paths.delete(path);
+    }
+    discovery.passedCheckouts = new Set([...discovery.passedCheckouts].filter(path => !contains(path)));
+    this.#readers.forgetHanded(contains);
+    discovery.readUnmerged.forget(gone);
+    discovery.worktrees.watch?.forgetIndexes(gone);
+  }
+
+  #releaseCheckouts(gone: ReadonlySet<string>, contains: (path: string) => boolean): void {
+    this.#releaseRegistrations(gone);
+    for (const paths of [this.#agentsOfPath, this.#adopted]) {
+      for (const path of paths.keys()) if (contains(path)) paths.delete(path);
+    }
+    this.#forgetRemovedTexts(contains);
+  }
+
+  #releaseRegistrations(gone: ReadonlySet<string>): void {
+    const registered = this.#checkouts.registered();
+    for (const checkout of gone) {
+      if (this.#checkouts.unregister !== undefined && registered.has(checkout)) {
+        this.#releasedCheckouts.set(checkout, Symbol());
+        this.#checkouts.unregister(checkout);
+      }
+      this.#ownAuditor.forgetCheckout?.(checkout);
+    }
+  }
+
+  #clearHeldNames(contains: (path: string) => boolean): void {
+    for (const path of this.#heldNames) if (contains(path)) this.#heldNames.delete(path);
+  }
+
+  #forgetRemovedTexts(contains: (path: string) => boolean): void {
+    // An auditor without checkout release still holds the file. Keep its name, not its text, for a replacement log.
+    const forgets = this.#ownAuditor.forgetCheckout !== undefined;
+    if (forgets) this.#clearHeldNames(contains);
+    for (const [path, entry] of this.#texts) {
+      if (!contains(path)) continue;
+      if (!forgets && HELD_BY_EVALUATOR[entry.origin]) this.#heldNames.add(path);
+      this.#dropText(path, entry);
+    }
   }
 
   /**
@@ -4416,6 +4593,10 @@ export class CodeRuleBridge {
     // Through the session reading the folder as each walk begins: the one that made the watch may have left.
     return this.#sharedWorktreeWalks().watch({
       clock: filesystemClock,
+      prepare: () => {
+        const reading = this.#readingOf(discovery);
+        return reading === undefined ? undefined : reading.#prepareWorktreeWalk(discovery);
+      },
       start: () => {
         const reading = this.#readingOf(discovery);
         return reading === undefined ? undefined : reading.#startWorktreeWalk(discovery);
@@ -4444,6 +4625,11 @@ export class CodeRuleBridge {
     if (typeof this.#claims === "function") this.#claims = this.#claims();
     this.#claims ??= new RepositoryClaims();
     return this.#claims;
+  }
+
+  #prepareWorktreeWalk(discovery: SourceDiscovery): Promise<void> | undefined {
+    if (this.#abandoned(discovery) || !this.#membersOf(discovery).some(member => member.#releasedCheckouts.size > 0)) return undefined;
+    return this.#restoreCheckouts(discovery);
   }
 
   /**
@@ -5968,12 +6154,12 @@ export class CodeRuleBridge {
   }
 
   /**
-   * The walk is a baseline, but for a source the evaluator held before a suspension (`#resumedHeld`), or it first sees
+   * The walk is a baseline, but for a source the evaluator held before a suspension (`#heldNames`), or it first sees
    * `path` under a subtree a walk could not read or in a worktree whose first walk is still to finish.
    */
   #baselinePath(discovery: SourceDiscovery, path: string, before: ObservedSource | undefined, baseline: boolean): boolean {
     // A source held before a suspension is compared with what was last observed of it, as a walk of the open session would.
-    if (baseline) return !this.#resumedHeld.has(path);
+    if (baseline) return !this.#heldNames.has(path);
     return before === undefined
       && [discovery.baselineRoots, discovery.worktrees.baselineRoots, discovery.worktrees.fresh].some(roots => underBaselineRoot(roots, path));
   }
@@ -6468,7 +6654,7 @@ export class CodeRuleBridge {
   }
 
   #forgetText(path: string): void {
-    this.#resumedHeld.delete(path);
+    this.#heldNames.delete(path);
     const entry = this.#texts.get(path);
     if (entry !== undefined) this.#dropText(path, entry);
   }

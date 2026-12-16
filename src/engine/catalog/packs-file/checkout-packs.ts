@@ -10,6 +10,7 @@
  */
 import { createHash } from "node:crypto";
 import { join } from "node:path";
+import { checkoutRecords } from "../checkouts/checkout-removal.js";
 import type { RuleCatalog, SkippedRulePack } from "../repository-model.js";
 import { activeCoreVersion } from "../rule-catalog.js";
 import { checkRepositoryManifest, repositoryManifestStamp } from "../repository-rules/repository-manifest.js";
@@ -40,6 +41,7 @@ interface CachedCheckoutCatalog {
 }
 
 const checkoutCatalogs = new Map<string, CachedCheckoutCatalog>();
+checkoutRecords(checkoutCatalogs);
 
 /**
  * What a session catalog is built from: the installed catalog, the recorded rules' stamp, the core version asked for,
@@ -54,6 +56,7 @@ interface SessionInputs {
 
 /** Each checkout's session catalog as last built (`sessionRuleCatalog`), with what it was built from. */
 const sessionCatalogs = new Map<string, SessionInputs & { readonly catalog: RuleCatalog }>();
+checkoutRecords(sessionCatalogs);
 
 /** `path`'s stamp, or `-` when nothing is there. A symbolic link is stamped, never followed. Read through `reads`. */
 function pathStamp(path: string, reads: RuleFileReads = ruleFileReads()): string {

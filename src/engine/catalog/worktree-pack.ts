@@ -10,6 +10,7 @@ import type { Dirent, Stats } from "node:fs";
 import { lstat, opendir } from "node:fs/promises";
 import { join } from "node:path";
 import { ZodError } from "zod";
+import { checkoutRecords } from "./checkouts/checkout-removal.js";
 import { CodeRuleCompileError, EngineUnavailableError, storableCodeRule } from "../code-rule/code-rule-compile.js";
 import { compareDeterministicStrings, stableJsonText } from "../stable-json.js";
 import type { RrDescription } from "../rr/rr-runner.js";
@@ -642,6 +643,7 @@ const worktreeCatalogs = new Map<string, {
   readonly catalog: RuleCatalog;
   readonly snapshot: CheckoutRuleSnapshot;
 }>();
+checkoutRecords(worktreeCatalogs, key => key.split("\0", 1)[0]!);
 
 /** Origin of every `worktree`-pack rule in a catalog built by {@link worktreeRuleCatalog} or {@link recordedRuleCatalog}. */
 const catalogRuleOrigins = new WeakMap<RuleCatalog, ReadonlyMap<string, WorktreeRuleOrigin>>();
@@ -669,10 +671,19 @@ function directoryExists(directory: string): boolean {
   }
 }
 
+function recordedCatalogKey(checkoutRoot: string): string {
+  return `${checkoutRoot}\0recorded`;
+}
+
+/** Which views of this checkout's rules the cache holds, without reading or refreshing either one. */
+export function heldWorktreeCatalogs(checkoutRoot: string): { own: boolean; recorded: boolean } {
+  return { own: worktreeCatalogs.has(checkoutRoot), recorded: worktreeCatalogs.has(recordedCatalogKey(checkoutRoot)) };
+}
+
 /** Drops cached worktree catalog entries for `checkoutRoot` (e.g. when a removed worktree is pruned). */
 export function forgetCheckoutCatalog(checkoutRoot: string): void {
   worktreeCatalogs.delete(checkoutRoot);
-  worktreeCatalogs.delete(`${checkoutRoot}\0recorded`);
+  worktreeCatalogs.delete(recordedCatalogKey(checkoutRoot));
 }
 
 /** Number of checkout entries currently held in `worktreeCatalogs` (exposed for cache-bound testing). */
