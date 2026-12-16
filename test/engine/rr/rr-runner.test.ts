@@ -196,7 +196,9 @@ describe("describeRerailPolicies", () => {
   });
 });
 
-describe("runRerailPolicies", () => {
+// Each run starts a node child that loads the engine: 1–3 s on a CI runner, twice that under load, and the store test
+// runs two of them one after the other, so the default 5 s ends a test whose runs are on their way to completing.
+describe("runRerailPolicies", { timeout: 60_000 }, () => {
   it("gives each finding the byte, line and column span of its node, multi-byte text and multi-line nodes included", async () => {
     const { root, rule } = checkout({ "app/text.py": MULTI_BYTE, "app/call.py": MULTI_LINE });
     const outcome = await runRerailPolicies({ root, policies: [rule] });
