@@ -445,8 +445,14 @@ fn small_job() -> usize {
     cap_bytes() / 64
 }
 
+enum Message {
+    Wave(Wave),
+    /// Wakes a writer parked in `recv()` after this arena acquired `<db>-atoms.lock` so it begins polling `-atoms.want`.
+    CheckLease,
+}
+
 struct Lane {
-    tx: mpsc::Sender<Wave>,
+    tx: Arc<mpsc::Sender<Message>>,
     thread: std::thread::JoinHandle<()>,
 }
 
@@ -499,7 +505,7 @@ impl Writer {
         let wave = Wave { jobs, alone: false, run, finished };
         match lane.as_mut() {
             Some(lane) => {
-                if let Err(mpsc::SendError(wave)) = lane.tx.send(wave) {
+                if let Err(mpsc::SendError(Message::Wave(wave))) = lane.tx.send(Message::Wave(wave)) {
                     self.failed(wave);
                 }
             }
@@ -583,7 +589,7 @@ impl Writer {
     fn send(&self, lane: &mut Option<Lane>, wave: Wave) {
         match lane.as_mut() {
             Some(lane) => {
-                if let Err(mpsc::SendError(wave)) = lane.tx.send(wave) {
+                if let Err(mpsc::SendError(Message::Wave(wave))) = lane.tx.send(Message::Wave(wave)) {
                     self.failed(wave);
                 }
             }
@@ -909,7 +915,7 @@ impl ContentStore {
             (_, Run::InWave) => unreachable!("a job joining a wave is queued above"),
         };
         for wave in wave {
-            if let Err(mpsc::SendError(wave)) = lane.tx.send(wave) {
+            if let Err(mpsc::SendError(Message::Wave(wave))) = lane.tx.send(Message::Wave(wave)) {
                 // The writer is gone (it panicked): written here, in order, as the writer would have.
                 let _scope = super::hazards::warm_scope();
                 for (mut job, bytes, keys, _, _) in wave.jobs {
@@ -923,6 +929,14 @@ impl ContentStore {
         true
     }
 
+    /// Starts this store's write-back thread if it has a writer and is not running yet (used when pending atoms
+    /// take `<db>-atoms.lock` before any wave is queued, so `-atoms.want` is polled while the lock is held).
+    pub(super) fn ensure_writer_started(&self) {
+        if let Some(w) = self.writer().filter(|_| !cfg!(target_family = "wasm")) {
+            self.started(w);
+        }
+    }
+
     /// `w`'s lane, started where it is not: the lane's lock taken only the first time.
     fn started(&self, w: &Arc<Writer>) {
         if !w.started.load(std::sync::atomic::Ordering::Acquire) {
@@ -932,7 +946,10 @@ impl ContentStore {
     }
 
     fn start_writer(&self, w: &Arc<Writer>) -> Lane {
-        let (tx, rx) = mpsc::channel::<Wave>();
+        let (tx, rx) = mpsc::channel::<Message>();
+        let tx = Arc::new(tx);
+        let weak_tx = Arc::downgrade(&tx);
+        self.atoms.set_lease_waker(move || weak_tx.upgrade().is_some_and(|tx| tx.send(Message::CheckLease).is_ok()));
         let w = Arc::clone(w);
         let store = self.sibling();
         // The WAL is checkpointed beside the writer, not in its commits: SQLite's automatic checkpoint copies the
@@ -989,9 +1006,10 @@ impl ContentStore {
                 loop {
                     let wave = if store.atoms.has_lease() {
                         match rx.recv_timeout(super::atoms::WANT_CHECK) {
-                            Ok(wave) => wave,
+                            Ok(Message::Wave(wave)) => wave,
+                            Ok(Message::CheckLease) => continue,
                             Err(mpsc::RecvTimeoutError::Timeout) => {
-                                if store.atoms.has_lease() && store.atoms.due_now() {
+                                if store.atoms.has_lease() && !store.atoms.yield_if_wanted() && store.atoms.due_now() {
                                     let _scope = super::hazards::warm_scope();
                                     let _ = store.flush_atoms();
                                 }
@@ -1001,7 +1019,8 @@ impl ContentStore {
                         }
                     } else {
                         match rx.recv() {
-                            Ok(wave) => wave,
+                            Ok(Message::Wave(wave)) => wave,
+                            Ok(Message::CheckLease) => continue,
                             Err(_) => break,
                         }
                     };
@@ -1110,6 +1129,14 @@ impl ContentStore {
                     drop(kept);
                     w.shared.changed.notify_all();
                 }
+                // The queue is closed (the last handle's drop): flush any pending atoms left behind (for example,
+                // interned after the last handle's check or after a non-blocking flush hit SQLITE_BUSY) so the
+                // arena (which DatabaseSymbols may keep alive) never pins `<db>-atoms.lock` with no writer running.
+                if store.atoms.flush_wanted() {
+                    let _scope = super::hazards::warm_scope();
+                    let _ = super::atoms::mapped(|| store.immediate_transaction(|t| store.atoms.begin_write(t)));
+                }
+                store.atoms.yield_if_wanted();
                 // The queue is closed (the last handle's drop): the checkpointer ends with the writer.
                 drop(std::mem::replace(&mut told, mpsc::channel().0));
                 if let Some(c) = checkpoints.take() {

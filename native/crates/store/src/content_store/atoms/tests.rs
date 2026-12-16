@@ -944,3 +944,178 @@ fn forking_releases_the_atoms_lease() {
     assert!(lock_is_free(&path2), "-atoms.lock must be free for other processes");
     atoms2.run_over();
 }
+
+/// Two shared objects of one process (decision 0442: e.g. `default_shared()` and a `CodeRuleDslWorkspace`'s own
+/// `Shared`) each have their own `Atoms` arena and writer over `<db>-atoms.lock`. A second object waiting on
+/// `-atoms.want` must receive the lease promptly across all three holder states:
+/// 1. `intern_atoms` took the lease with `< DUE_ATOMS` pending before any wave started the writer.
+/// 2. The writer parked in `recv()` while unleased, then `ready_for_run()` took the lease with `pending == 0`.
+/// 3. The writer parked in `recv()` while unleased, then `Atoms::intern_all` took the lease directly (as `setfix` does).
+#[test]
+fn a_second_shared_object_takes_the_atoms_lease_promptly() {
+    use rerail_prof::code_rule_dsl::logic::profile::{Shared, shared_here, within};
+    let path = path("two-shared-handoff");
+    let machine = std::sync::Arc::clone(shared_here().machine());
+    let shared_a = Shared::on(&machine);
+    let shared_b = Shared::on(&machine);
+    let store_a = {
+        let _a = within(std::sync::Arc::clone(&shared_a));
+        ContentStore::open(&path).unwrap()
+    };
+    let store_b = {
+        let _b = within(std::sync::Arc::clone(&shared_b));
+        ContentStore::open(&path).unwrap()
+    };
+    assert!(!std::sync::Arc::ptr_eq(&store_a.atoms, &store_b.atoms), "distinct Shared objects hold distinct Arenas");
+
+    // Case 1: unstarted writer holding pending atoms below DUE_ATOMS.
+    {
+        let _a = within(std::sync::Arc::clone(&shared_a));
+        assert_eq!(store_a.intern_atoms(&["from-a-1"]).unwrap(), [1]);
+        assert!(store_a.atoms.leased_now());
+    }
+    let started = std::time::Instant::now();
+    {
+        let _b = within(std::sync::Arc::clone(&shared_b));
+        assert_eq!(store_b.intern_atoms(&["from-b-1"]).unwrap(), [2]);
+        store_b.flush_atoms().unwrap();
+    }
+    assert!(started.elapsed() < std::time::Duration::from_secs(10), "case 1 stalled {:?}", started.elapsed());
+    assert!(!store_a.atoms.leased_now(), "holder A yielded the lease");
+
+    // Case 2: writer already started and parked in `recv()` while unleased, then `ready_for_run()` takes lease with pending == 0.
+    let run_a = {
+        let _a = within(std::sync::Arc::clone(&shared_a));
+        assert!(!store_a.atoms.leased_now());
+        let (complete, guard) = store_a.atoms_handle().enter_run().unwrap();
+        assert!(complete);
+        assert!(store_a.atoms.leased_now());
+        assert!(!store_a.atoms.pending());
+        guard
+    };
+    let started = std::time::Instant::now();
+    let run_b = {
+        let _b = within(std::sync::Arc::clone(&shared_b));
+        let (complete, guard) = store_b.atoms_handle().enter_run().unwrap();
+        assert!(complete);
+        guard
+    };
+    assert!(started.elapsed() < std::time::Duration::from_secs(10), "case 2 stalled {:?}", started.elapsed());
+    assert!(!store_a.atoms.leased_now(), "holder A yielded its zero-pending run lease");
+    drop(run_b);
+    drop(run_a);
+
+    // Case 3: writer parked in `recv()` while unleased, then direct `Atoms::intern_all` takes lease with pending > 0.
+    {
+        let _a = within(std::sync::Arc::clone(&shared_a));
+        assert!(!store_a.atoms.leased_now());
+        assert_eq!(store_a.atoms_handle().intern_all(&["direct-from-a"]).unwrap(), [3]);
+        assert!(store_a.atoms.leased_now());
+    }
+    let started = std::time::Instant::now();
+    {
+        let _b = within(std::sync::Arc::clone(&shared_b));
+        assert_eq!(store_b.intern_atoms(&["from-b-2"]).unwrap(), [4]);
+        store_b.flush_atoms().unwrap();
+    }
+    assert!(started.elapsed() < std::time::Duration::from_secs(10), "case 3 stalled {:?}", started.elapsed());
+    drop(store_b);
+    drop(store_a);
+    assert_eq!(stored(&path), ["", "from-a-1", "from-b-1", "direct-from-a", "from-b-2"]);
+}
+
+/// `put_prefilters_bulk` and `put_search_indexes_bulk` must intern new atoms before taking SQLite's write lock
+/// (`BEGIN IMMEDIATE`), otherwise a second shared object/process holding `<db>-atoms.lock` with pending atoms cannot
+/// flush into SQLite (`flush_atoms`) and both deadlock for `LEASE_WAIT` (60 s).
+#[test]
+fn prefilter_and_search_index_writes_do_not_deadlock_against_atoms_lease() {
+    use rerail_prof::code_rule_dsl::logic::profile::{Shared, shared_here, within};
+    let path = path("no-abba-deadlock");
+    let machine = std::sync::Arc::clone(shared_here().machine());
+    let shared_a = Shared::on(&machine);
+    let shared_b = Shared::on(&machine);
+    let store_a = {
+        let _a = within(std::sync::Arc::clone(&shared_a));
+        ContentStore::open(&path).unwrap()
+    };
+    let store_b = {
+        let _b = within(std::sync::Arc::clone(&shared_b));
+        ContentStore::open(&path).unwrap()
+    };
+
+    // Holder A holds `<db>-atoms.lock` with pending atoms; holder B publishes a prefilter with a brand-new term.
+    {
+        let _a = within(std::sync::Arc::clone(&shared_a));
+        assert_eq!(store_a.intern_atoms(&["held-by-a-1"]).unwrap(), [1]);
+    }
+    let started = std::time::Instant::now();
+    {
+        let _b = within(std::sync::Arc::clone(&shared_b));
+        let mut postings = std::collections::BTreeMap::new();
+        postings.insert((1u32, "prefilter-term-b".to_owned()), vec![0u32]);
+        let set = crate::content_store::prefilter::TapePrefilter {
+            tape_id: TapeId(1),
+            lang: 1,
+            nodes: 1,
+            kinds: vec![(1, 1, 0, Vec::new())],
+            postings,
+            cover: std::collections::BTreeMap::new(),
+            missing: std::collections::BTreeMap::new(),
+            residue: std::collections::BTreeMap::new(),
+        };
+        store_b.put_prefilters_bulk(&[set]).unwrap();
+    }
+    assert!(started.elapsed() < std::time::Duration::from_secs(10), "put_prefilters_bulk stalled {:?}", started.elapsed());
+
+    // Holder A takes the lease again with pending atoms; holder B publishes a search index with a brand-new token.
+    {
+        let _a = within(std::sync::Arc::clone(&shared_a));
+        store_a.intern_atoms(&["held-by-a-2"]).unwrap();
+    }
+    let started = std::time::Instant::now();
+    {
+        let _b = within(std::sync::Arc::clone(&shared_b));
+        store_b
+            .put_search_indexes_bulk(&[TapeSearchIndex {
+                tape_id: TapeId(1),
+                index_version: 1,
+                node_count: 1,
+                has_errors: false,
+                kind_tokens: "k9001".to_owned(),
+            }])
+            .unwrap();
+    }
+    assert!(started.elapsed() < std::time::Duration::from_secs(10), "put_search_indexes_bulk stalled {:?}", started.elapsed());
+    drop(store_b);
+    drop(store_a);
+    let all = stored(&path);
+    assert!(all.iter().any(|s| s == "held-by-a-1"), "{all:?}");
+    assert!(all.iter().any(|s| s == "prefilter-term-b"), "{all:?}");
+    assert!(all.iter().any(|s| s == "held-by-a-2"), "{all:?}");
+    assert!(all.iter().any(|s| s == "k9001"), "{all:?}");
+}
+
+/// `Atoms::enter_run` pairs `ready_for_run()` with a `Drop` guard so an early error return never leaks `runs`
+/// or leaves `<db>-atoms.lock` pinned.
+#[test]
+fn enter_run_releases_the_atoms_lease_when_dropped_early() {
+    let path = path("enter-run-guard");
+    let store = ContentStore::open(&path).unwrap();
+    let atoms = store.atoms_handle();
+    let result: Result<(), &'static str> = (|| {
+        let (complete, _guard) = atoms.enter_run().unwrap();
+        assert!(complete);
+        assert!(atoms.leased_now());
+        Err("simulated early failure")
+    })();
+    assert!(result.is_err());
+    assert!(!atoms.leased_now(), "dropping RunLease must release the lease when pending == 0");
+    let lock = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(super::super::atoms::suffixed(&path, "-atoms.lock"))
+        .unwrap();
+    assert!(lock.try_lock().is_ok(), "-atoms.lock must be free after RunLease drops");
+}

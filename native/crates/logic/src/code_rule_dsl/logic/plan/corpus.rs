@@ -4529,9 +4529,9 @@ fn run_observed_within(
     // before the run's first engine run (the constants below), so no engine run's end flushes the symbols it made: the
     // store's writer writes them behind the run. Taken after, a phase that ran past `DUE_AFTER` (a loaded machine) had
     // the constants' run write its symbols ahead of the waves, which the strict mode refuses.
-    let complete = {
+    let (complete, atoms_run) = {
         let _s = crate::code_rule_dsl::logic::profile::span(|| "the atoms' lease (decision 0104)".into());
-        store.atoms_handle().ready_for_run().map_err(|e| Error::Plan(e.to_string()))?
+        store.atoms_handle().enter_run().map_err(|e| Error::Plan(e.to_string()))?
     };
     let mapped = { let _s = crate::code_rule_dsl::logic::profile::span(|| "the atoms, forked for the run".into()); store.atoms_handle().forked() };
     crate::code_rule_dsl::logic::profile::decision("atoms before the first wave (decision 0104)", || match (complete, mapped) {
@@ -13324,7 +13324,7 @@ fn run_observed_within(
             }
         }
     }
-    store.atoms_handle().run_over();
+    drop(atoms_run);
     crate::code_rule_dsl::logic::profile::decision("chunks", || format!("{chunks} chunks of about {chunk_nodes} nodes; the next chunk is parsed and batched on a worker while this one runs"));
     process_phases.push(("finalize", process_cpu() - process_last));
     crate::code_rule_dsl::logic::profile::decision("run process CPU by phase", || {
