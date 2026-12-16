@@ -1113,3 +1113,54 @@ tagged(@cat("t", s)) :- def(s, _).
         assert!(edited.len() == 1 && edited_text.contains("omega") && !edited_text.contains("alpha"), "the edited phase program's rows: {edited:?}");
         assert_eq!(fresh, edited, "a run of no session reads the same");
     }
+
+    /// A later stage's constant (`constants::fold`) that reads an earlier phase's handed-down export recomputes when
+    /// those handed-down facts change: phase `p0` lists the root directory for `pyproject.toml` and exports `manifest`,
+    /// and the reader folds `pinned` from `p0__manifest` and `file_line`. Without `handed_down_digest` in
+    /// `constants::key`, an initially empty `pinned` frame (which never consulted `pyproject.toml` or root's listing)
+    /// was reused after `pyproject.toml` appeared.
+    #[test]
+    fn a_staged_constant_recomputes_when_handed_down_facts_change() {
+        let dir = crate::code_rule_dsl::fixtures::temp().with_extension("staged-constants-handed-down");
+        let _ = std::fs::remove_dir_all(&dir);
+        let (src, phases) = (dir.join("src"), dir.join("phases"));
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::create_dir_all(&phases).unwrap();
+        std::fs::write(src.join("a.py"), "x = 1\n").unwrap();
+        std::fs::write(
+            phases.join("p0.rerail"),
+            r#"#include "core.rerail"
+.phase p0
+.export manifest
+.decl manifest(dir: symbol, path: symbol) cross_file
+manifest("", "pyproject.toml") :- dir_entry(".", "pyproject.toml", 0).
+"#,
+        )
+        .unwrap();
+        let program = r#"#include "core.rerail"
+.decl p0__manifest(dir: symbol, path: symbol) cross_file
+.decl pinned(dir: symbol) cross_file staged
+pinned(d) :- p0__manifest(d, p), file_line(p, _, l), contains("pydantic>=2", l).
+.decl file_seen(d: doc, path: symbol)
+file_seen(d, p) :- doc(d, p, _).
+.decl out_hit(path: symbol) cross_file
+out_hit(p) :- file_seen(_, p), pinned("").
+.output out_hit
+"#;
+        let text = crate::code_rule_dsl::logic::rr::print_version(&crate::code_rule_dsl::logic::rr::parse_version(program).unwrap()).unwrap();
+        let out = dir.join("out");
+        crate::code_rule_dsl::logic::plan::corpus::TEST_TAPE_CACHE.with(|p| *p.borrow_mut() = Some(dir.join("store.sqlite")));
+        let options = serde_json::json!({ "phase_dir": phases.to_string_lossy(), "reuse": true });
+        let run = || {
+            crate::code_rule_dsl::logic::plan::corpus::run_with_options(&[&text], &src, None, &out, "program", Binding::Cpu, 1 << 18, &Default::default(), &options).unwrap();
+            crate::code_rule_dsl::logic::plan::output::shown(&out, "out_hit").unwrap()
+        };
+        let session = crate::code_rule_dsl::logic::plan::corpus::session::start(&dir.join("session")).unwrap();
+        let before = run();
+        assert!(before.is_empty(), "without pyproject.toml, pinned should be empty: {before:?}");
+        std::fs::write(src.join("pyproject.toml"), "dependencies = [\"pydantic>=2.0\"]\n").unwrap();
+        let after = run();
+        drop(session);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(after, [["a.py"]], "after pyproject.toml appears, staged constant must recompute");
+    }

@@ -484,9 +484,9 @@ fn derive(
 fn key(programs: &[&str], added: &super::added::Added, root: &Path, options: &serde_json::Value, wanted: &BTreeSet<String>) -> String {
     use sha2::{Digest, Sha256};
     let mut h = Sha256::new();
-    // v5: the rows the run adds (its settings, decision 0249) are keyed as rows, the texts as the files'; the record
-    // names its run's plans (decision 0252).
-    h.update(b"rerail.constants/v5\0");
+    // v6: includes handed-down facts and engine switches (like `reuse::key`), so a later stage's constants that read
+    // an earlier stage's exports recompute when those handed-down facts change.
+    h.update(b"rerail.constants/v6\0");
     for p in programs {
         h.update(p.as_bytes());
         h.update([0]);
@@ -510,7 +510,14 @@ fn key(programs: &[&str], added: &super::added::Added, root: &Path, options: &se
     } else {
         h.update(crate::git_workspace::snapshot::canonicalize(root).unwrap_or_else(|_| root.to_path_buf()).to_string_lossy().as_bytes());
     }
+    h.update([0]);
+    if let Some(d) = super::phases::handed_down_digest() {
+        h.update(d);
+    }
+    h.update([0]);
     h.update(crate::code_rule_dsl::build_ids::engine().as_bytes());
+    h.update([0]);
+    h.update(super::reuse::switches());
     rerail_prof::code_rule_dsl::prof::lower_hex(&h.finalize()[..])
 }
 

@@ -5,7 +5,9 @@
  * Rule packs page does (docs/rule-packs.md, "Using it like the study"). Either way the pack's rules must then be listed.
  */
 import { realpathSync } from "node:fs";
+import { gt, lt, lte, prerelease, satisfies } from "semver";
 import { expect, vi } from "vitest";
+import { admitsPreBreakingCore, atOrPastBreakingCore, RERAIL_PACK_CORE_FLOOR } from "../../src/engine/index.js";
 import { candidateCoreVersion, FIRST_CORE_ATTACHING_ON_ADD, predatesRelease } from "./candidate-features.js";
 import { daemonClient } from "./daemon-client.js";
 import type { Sandbox } from "./sandbox.js";
@@ -55,4 +57,34 @@ export async function addPack(sandbox: Sandbox, options: { args: string[]; packI
   await daemonClient(sandbox).put("/api/repository/attachments", { repository: options.repositoryKey, checkout: realpathSync(sandbox.repo), add: [{ sourceKind: "pack", sourceId: options.packId }] });
   await listed(sandbox, options.repositoryKey, options.packId, `${options.packId} was attached, but none of its rules is in /api/repository/rules after ${seconds} s`);
   return added.stdout;
+}
+
+/**
+ * The newest stable release among `versions` older than `version` whose peer range on core accepts `core` and is not
+ * rejected by `RERAIL_PACK_CORE_FLOOR` (pre-0.3.0 packs are intentionally refused on 0.3.0+ cores).
+ */
+export async function compatibleEarlierRelease(
+  versions: readonly string[],
+  version: string,
+  core: string,
+  peerRangeOf: (release: string) => Promise<string | undefined>,
+): Promise<string | undefined> {
+  const earlier = versions.filter((each) => prerelease(each) === null && lt(each, version)).sort((a, b) => (gt(a, b) ? -1 : 1));
+  const breakingCore = atOrPastBreakingCore(core);
+  for (const each of earlier) {
+    const range = (await peerRangeOf(each)) ?? "*";
+    if (!satisfies(core, range, { includePrerelease: true })) continue;
+    if (breakingCore && admitsPreBreakingCore(range)) continue;
+    return each;
+  }
+  return undefined;
+}
+
+/**
+ * Whether no published pack in `packs` can yet have an earlier release compatible with `core`: `core` is at or past
+ * `RERAIL_PACK_CORE_FLOOR` (0.3.0) and every pack in `packs` is still at or below that breaking floor.
+ */
+export function awaitingPostBreakingPackRelease(core: string, packs: Record<string, string>): boolean {
+  const versions = Object.values(packs);
+  return atOrPastBreakingCore(core) && versions.length > 0 && versions.every((version) => lte(version, RERAIL_PACK_CORE_FLOOR));
 }

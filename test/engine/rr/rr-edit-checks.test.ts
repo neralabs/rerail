@@ -423,6 +423,25 @@ describe("a session's edits checked by its .rerail rules in the checkout's sessi
     expect(fake.handedOver).toEqual([]);
   });
 
+  it("does not let a repository-owner check supersede an in-flight session check or clear its preimage", async () => {
+    const assert = rule("assert");
+    const fake = checks([assert]);
+    await warmed(fake);
+    onDisk("a.py", "assert x\n");
+    const sessionCheck = fake.check(1, written("a.py", "assert x\n", ""));
+    await vi.waitFor(() => expect(fake.runs).toHaveLength(2));
+    // An overlapping external/repository check for the same path arrives before the session check settles.
+    const repoCheck = fake.edits.check([written("a.py", "assert x\n", "assert x\n")], 2, "ai-output", "log", "repository");
+    fake.runs[1]!(completed([finding("assert", "a.py", 0, 0, 8)]));
+    await sessionCheck;
+    await vi.waitFor(() => expect(fake.runs).toHaveLength(3));
+    fake.runs[2]!(completed([finding("assert", "a.py", 0, 0, 8)]));
+    await repoCheck;
+    expect(fake.finished[0]).toMatchObject({ status: "completed" });
+    expect(fake.finished[0]!.violations?.map(violation => violation.path)).toEqual(["a.py"]);
+    expect(fake.steers).toHaveLength(1);
+  });
+
   it("reports nothing once the session's checks end", async () => {
     const assert = rule("assert");
     const fake = checks([assert]);

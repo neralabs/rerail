@@ -348,6 +348,41 @@ export function shellCallsOf(calls: readonly TranscriptCall[]): ShellCall[] {
   return calls.flatMap((call) => (call.name === "Bash" && typeof call.input.command === "string" ? [{ command: call.input.command, output: call.output ?? "", failed: call.failed, answered: call.output !== undefined }] : []));
 }
 
+/** Strips Claude Code's `Read` tool line-number prefixes (`   12→` or `   12\t`) from each line. */
+function stripReadLineNumbers(text: string): string {
+  return text.split("\n").map((line) => line.replace(/^\s*\d+(?:→|\t)/u, "")).join("\n");
+}
+
+/**
+ * Every shell command output seen in `calls`: each `Bash` tool result, plus any output a `Read` or `TaskOutput` call
+ * retrieved for a `Bash` command that Claude Code moved to the background after its timeout.
+ */
+export function shellOutputsOf(calls: readonly TranscriptCall[]): string[] {
+  const outputs: string[] = [];
+  const backgroundFiles = new Set<string>();
+  const backgroundTasks = new Set<string>();
+  for (const call of calls) {
+    const output = call.output ?? "";
+    if (call.name === "Bash" && typeof call.input.command === "string") {
+      outputs.push(output);
+      const file = /Output is being written to:\s*(\S+)/u.exec(output)?.[1];
+      if (file !== undefined) backgroundFiles.add(file);
+      const taskId = /moved to the background \(ID:\s*([^)]+)\)/u.exec(output)?.[1];
+      if (taskId !== undefined) backgroundTasks.add(taskId.trim());
+    } else if (call.name === "Read" && typeof call.input.file_path === "string" && backgroundFiles.has(call.input.file_path)) {
+      outputs.push(stripReadLineNumbers(output));
+    } else if (call.name === "TaskOutput" && typeof call.input.task_id === "string" && backgroundTasks.has(call.input.task_id)) {
+      outputs.push(output);
+    }
+  }
+  return outputs;
+}
+
+/** Every shell command output seen in the transcript at `transcriptPath`, including backgrounded Bash output read via `Read` or `TaskOutput`. */
+export function shellOutputs(transcriptPath: string): string[] {
+  return shellOutputsOf(readTranscriptCalls(transcriptPath));
+}
+
 /** The words of a shell command line: a quoted run is one word, without its quotes. */
 function shellWords(command: string): string[] {
   return [...command.matchAll(/'([^']*)'|"([^"]*)"|(\S+)/gu)].map((match) => match[1] ?? match[2] ?? match[3] ?? "");

@@ -25,14 +25,14 @@ import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { expect as expectPage, type Page } from "@playwright/test";
-import { gt, lt, prerelease, satisfies } from "semver";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { RERAIL_PACK_CORE_FLOOR } from "../../src/engine/index.js";
 import { APPROVAL_GUARD_SKIP_REASON, assertNothingAsksForApproval, candidatePredatesApprovalRemoval, skippedPart } from "../support/approvals.js";
 import { auditSettled } from "../support/audit.js";
 import { CORE_PACKAGE, type CandidateSet } from "../support/candidate-set.js";
 import { daemonClient } from "../support/daemon-client.js";
 import { openDashboard } from "../support/dashboard.js";
-import { addPack } from "../support/pack-add.js";
+import { addPack, awaitingPostBreakingPackRelease, compatibleEarlierRelease } from "../support/pack-add.js";
 import { setUpRerail } from "../support/install.js";
 import { sandboxReview } from "../review/sandbox-review.js";
 import { journeyCandidate } from "../support/run-config.js";
@@ -62,28 +62,26 @@ async function npmField<T>(spec: string, field: string): Promise<T | undefined> 
 }
 
 /**
- * The newest release of `npmName` older than `version` whose peer range on core takes `core`, or undefined when there is
- * none. A prerelease is never an earlier release: it is no state a user is upgrading from.
+ * The newest release of `npmName` older than `version` whose peer range on core takes `core` (excluding pre-0.3.0 packs
+ * rejected on 0.3.0+ cores), or undefined when there is none. A prerelease is never an earlier release: it is no state
+ * a user is upgrading from.
  */
 async function earlierRelease(npmName: string, version: string, core: string): Promise<string | undefined> {
   const published = await npmField<string | string[]>(npmName, "versions");
-  const earlier = [published ?? []].flat().filter((each) => prerelease(each) === null && lt(each, version)).sort((a, b) => (gt(a, b) ? -1 : 1));
-  for (const each of earlier) {
-    const range = (await npmField<string>(`${npmName}@${each}`, `peerDependencies.${CORE_PACKAGE}`)) ?? "*";
-    if (satisfies(core, range, { includePrerelease: true })) return each;
-  }
-  return undefined;
+  return compatibleEarlierRelease([published ?? []].flat(), version, core, (each) => npmField<string>(`${npmName}@${each}`, `peerDependencies.${CORE_PACKAGE}`));
 }
 
 /**
  * The pack this run upgrades: the first of the candidate set's packs, in npm name order, with an earlier release the
  * candidate's core takes. Picking by order keeps the choice the same from run to run while the set does not change.
+ * Returns undefined only during the post-breaking-floor window when every pack is still at `RERAIL_PACK_CORE_FLOOR`.
  */
-async function pickPack(candidate: CandidateSet): Promise<{ id: string; npmName: string; earlier: string; latest: string }> {
+async function pickPack(candidate: CandidateSet): Promise<{ id: string; npmName: string; earlier: string; latest: string } | undefined> {
   for (const [npmName, latest] of Object.entries(candidate.packs).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
     const earlier = await earlierRelease(npmName, latest, candidate.core);
     if (earlier !== undefined) return { id: npmName.slice(PACK_PREFIX.length), npmName, earlier, latest };
   }
+  if (awaitingPostBreakingPackRelease(candidate.core, candidate.packs)) return undefined;
   throw new Error(`no pack of the candidate set has an earlier release that core ${candidate.core} takes, so there is no pack to upgrade: ${Object.entries(candidate.packs).map(([name, version]) => `${name}@${version}`).join(", ")}`);
 }
 
@@ -171,6 +169,7 @@ describe("packs: a published pack updated and removed, and a pack made in the re
   let failed = false;
   let predates = false;
   let pack = { id: "", npmName: "", earlier: "", latest: "" };
+  let skipUpgradeReason: string | undefined;
 
   const installed = (): Sandbox => {
     if (sandbox === undefined) throw new Error("the sandbox was not set up");
@@ -187,8 +186,14 @@ describe("packs: a published pack updated and removed, and a pack made in the re
     failed = true;
     const candidate = await journeyCandidate();
     core = candidate.core;
-    pack = await pickPack(candidate);
-    console.warn(`pack upgrade: ${pack.npmName} from ${pack.earlier} to ${pack.latest}`);
+    const picked = await pickPack(candidate);
+    if (picked === undefined) {
+      skipUpgradeReason = `no published pack has an earlier release compatible with ${RERAIL_PACK_CORE_FLOOR}+ core ${candidate.core} yet`;
+      console.warn(`pack upgrade skipped: ${skipUpgradeReason}`);
+    } else {
+      pack = picked;
+      console.warn(`pack upgrade: ${pack.npmName} from ${pack.earlier} to ${pack.latest}`);
+    }
     sandbox = await createSandbox({ name: "packs", repo: "empty" });
     sandbox.registry.setLatest({ [CORE_PACKAGE]: candidate.core, ...candidate.packs });
     await setUpRerail(sandbox, { version: candidate.core, agents: ["claude-code"] });
@@ -268,7 +273,8 @@ describe("packs: a published pack updated and removed, and a pack made in the re
   }
 
   describe("1. a published pack", () => {
-    it("is added at the earlier version, with its rules in the repository", async () => {
+    it("is added at the earlier version, with its rules in the repository", async (context) => {
+      if (skipUpgradeReason !== undefined) context.skip(skipUpgradeReason);
       // No page is asked here: a page with no pack draws what a page that has not read yet draws.
       await expectPackAt(null);
       // Only `packs add` is timed: the wait for its rules to be listed after it is the journey's check.
@@ -277,13 +283,15 @@ describe("packs: a published pack updated and removed, and a pack made in the re
       await expectFreshPageShowsAdded(pack.earlier, "added-page");
     }, STEP_TIMEOUT_MS);
 
-    it("is updated to the candidate's version, keeping its rules in the repository", async () => {
+    it("is updated to the candidate's version, keeping its rules in the repository", async (context) => {
+      if (skipUpgradeReason !== undefined) context.skip(skipUpgradeReason);
       await review.step("update", async (step) => step.text(await step.typed(() => packs("update"))));
       await expectPackAt(pack.latest);
       await expectFreshPageShowsAdded(pack.latest, "updated-page");
     }, STEP_TIMEOUT_MS);
 
-    it("is removed, and its rules leave the repository", async () => {
+    it("is removed, and its rules leave the repository", async (context) => {
+      if (skipUpgradeReason !== undefined) context.skip(skipUpgradeReason);
       // The page is opened before the removal and seen to draw the pack added, so the empty state it then reaches can only
       // come from a later read of the daemon's: the page's first draw, before any data, is the same empty state.
       const dashboard = await openPacksPage();
