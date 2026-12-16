@@ -2685,6 +2685,9 @@ pub fn compile_cone(v: &Version, strata: &Strata, disc: &DiscoveredCone) -> Resu
     while prune_changed {
         prune_changed = false;
         for &r in &disc.relations {
+            if virtual_rels.contains(rel_id_of[v.rel_name(r)]) {
+                continue;
+            }
             for rule in rules_by_head.get(&r).into_iter().flatten() {
                 let body_lits: Vec<Lit<'_>> = rule.body().map(|l| l.view()).collect();
                 for (li, lv) in body_lits.iter().enumerate() {
@@ -6446,6 +6449,9 @@ mod tests {
 .decl hook_before(x: node, n: node)
 hook_before(x, n) :- node(d, x, _, _, e), node(d, n, _, s, _), e <= s.
 
+.decl hook_before_alias(x: node, n: node)
+hook_before_alias(x, n) :- hook_before(x, n).
+
 .decl is_or_in(c: node, e: node)
 is_or_in(c, c) :- kind(c, _).
 is_or_in(c, e) :- within(c, e).
@@ -6454,7 +6460,7 @@ is_or_in(c, e) :- within(c, e).
 call_pair(a, b) :- kind(a, "return_statement"), kind(b, "call_expression"), within(b, a).
 
 .decl pair_hit(a: node, b: node)
-pair_hit(a, b) :- call_pair(a, b), hook_before(a, b), !hook_before(b, a).
+pair_hit(a, b) :- call_pair(a, b), hook_before_alias(a, b), !hook_before(b, a).
 
 .decl ref_hit(a: node, b: node)
 ref_hit(a, b) :- call_pair(a, c), is_or_in(c, b), kind(b, "call_expression").
@@ -6478,6 +6484,25 @@ same_scope(a, b) :- rr_m_up_test(a, s), escope_node(s), rr_m_up_test(b, s).
         assert!(
             !all_cone_rels.contains("same_scope"),
             "unbounded climb self-join same_scope must be rejected from cone_vm: {all_cone_rels:?}"
+        );
+        // Neither `hook_before` nor its transitive alias `hook_before_alias` may get a materialized stratum.
+        let materialized_rels: FxHashSet<String> = compiled
+            .iter()
+            .flat_map(|(_, c)| {
+                c.strata.iter().flat_map(|sp| match sp {
+                    StratumPlan::NonRecursive { rules, .. } => {
+                        rules.iter().map(|r| c.rels[r.head_rel].name.clone()).collect::<Vec<_>>()
+                    }
+                    StratumPlan::Recursive { heads, .. } => {
+                        heads.iter().map(|&rid| c.rels[rid].name.clone()).collect()
+                    }
+                    StratumPlan::KeyedWalk(kw) => vec![c.rels[kw.walk_rel].name.clone()],
+                })
+            })
+            .collect();
+        assert!(
+            !materialized_rels.contains("hook_before") && !materialized_rels.contains("hook_before_alias"),
+            "both hook_before and its alias must stay virtualized: materialized={materialized_rels:?}"
         );
 
         let all_ops: Vec<&Op> = compiled

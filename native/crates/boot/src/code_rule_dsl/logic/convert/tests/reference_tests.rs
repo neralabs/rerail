@@ -880,7 +880,8 @@ fn cone_vm_virtual_span_cmp_is_or_within_scope_and_keyed_walk_match_rules() {
     std::fs::create_dir_all(src.join("out_scope")).unwrap();
     // Adjacent tokens (`g` immediately followed by `(1)`) guarantee `end(a) == start(b)` boundary rows for `e <= s`,
     // nested calls/identifiers exercise `is_or_in(c, c)` and `is_or_in(c, anc)`, and sequential calls exercise both
-    // `hook_before` / `!hook_before` and the recursive keyed-walk shapes.
+    // `hook_before` / `!hook_before` and the recursive shapes that must bail out of keyed walk when referencing
+    // virtual step/guard relations.
     std::fs::write(
         src.join("in_scope/a.rs"),
         "fn f() {\n    let a = g(1);\n    let b = h(a);\n    let c = k(b);\n    let _ = c;\n}\n",
@@ -908,10 +909,10 @@ fn cone_vm_virtual_span_cmp_is_or_within_scope_and_keyed_walk_match_rules() {
 .input node, doc, kind, within, line, col, docof
 
 .decl hook_before(x: node, n: node)
-hook_before(x, n) :- node(d, x, _, _, e), node(d, n, _, s, _), e <= s, !rr_scope_not(d).
+hook_before(x, n) :- node(d, x, _, _, e), node(d, n, _, s, _), e <= s, sd = @doc(x), !rr_scope_not(sd).
 
 .decl node_end_pos(n: node, e: number)
-node_end_pos(n, e) :- node(d, n, _, _, e), !rr_scope_not(d).
+node_end_pos(n, e) :- node(_, n, _, _, e), sd = @doc(n), !rr_scope_not(sd).
 
 .decl is_or_in(c: node, e: node)
 is_or_in(c, c) :- kind(c, _), d = @doc(c), !rr_scope_not(d).
@@ -986,6 +987,79 @@ dummy_hit(n) :- call_node(n).
             })
             .collect()
     };
+
+    // Verify that `hook_before`, `node_end_pos`, and `is_or_in` are actually virtualized into VM ops for this program
+    // and that `reach_step` / `reach_guard` bail out of keyed walk to `StratumPlan::Recursive`.
+    {
+        use crate::code_rule_dsl::logic::plan::corpus::cone_vm::{
+            compile::{compile_cone, discover_per_file_cones},
+            ir::{Op, StratumPlan},
+        };
+        use crate::code_rule_dsl::logic::program_image::{About, analyses};
+        let v = crate::code_rule_dsl::logic::rr::parse_version(program).expect("parse parity program");
+        let about = About::of(&v);
+        let strata = analyses::strata(&v, &about).expect("strata");
+        let cones = discover_per_file_cones(&v, &about, &strata, &BTreeSet::new());
+        assert!(!cones.is_empty(), "expected cone_vm to discover a per-file cone");
+        let mut materialized: BTreeSet<String> = BTreeSet::new();
+        let mut recursive_rels: BTreeSet<String> = BTreeSet::new();
+        let mut has_pos_span_cmp = false;
+        let mut has_neg_span_cmp = false;
+        let mut has_node_end = false;
+        let mut has_is_or_within = false;
+        for c in &cones {
+            let compiled = compile_cone(&v, &strata, c).expect("compile cone");
+            for sp in &compiled.strata {
+                let mut inspect_ops = |ops: &[Op]| {
+                    for op in ops {
+                        match op {
+                            Op::NodeSpanCmp { neg: false, a_end: true, b_end: false, .. } => has_pos_span_cmp = true,
+                            Op::NodeSpanCmp { neg: true, a_end: true, b_end: false, .. } => has_neg_span_cmp = true,
+                            Op::NodeStart { is_end: true, .. } | Op::ScanNodeStart { is_end: true, .. } => {
+                                has_node_end = true;
+                            }
+                            Op::CheckIsOrWithin { .. }
+                            | Op::IsOrWithinAncestors { .. }
+                            | Op::IsOrWithinDescendants { .. } => has_is_or_within = true,
+                            _ => {}
+                        }
+                    }
+                };
+                match sp {
+                    StratumPlan::NonRecursive { rules, .. } => {
+                        for r in rules {
+                            materialized.insert(compiled.rels[r.head_rel].name.clone());
+                            inspect_ops(&r.ops);
+                        }
+                    }
+                    StratumPlan::Recursive { heads, seed_rules, rec_rules } => {
+                        for &rid in heads {
+                            let name = compiled.rels[rid].name.clone();
+                            materialized.insert(name.clone());
+                            recursive_rels.insert(name);
+                        }
+                        for r in seed_rules.iter().chain(rec_rules.iter()) {
+                            inspect_ops(&r.ops);
+                        }
+                    }
+                    StratumPlan::KeyedWalk(kw) => {
+                        materialized.insert(compiled.rels[kw.walk_rel].name.clone());
+                    }
+                }
+            }
+        }
+        for vrel in ["hook_before", "node_end_pos", "is_or_in"] {
+            assert!(!materialized.contains(vrel), "{vrel} must be virtualized, not materialized: {materialized:?}");
+        }
+        assert!(has_pos_span_cmp, "expected positive Op::NodeSpanCmp");
+        assert!(has_neg_span_cmp, "expected negated Op::NodeSpanCmp");
+        assert!(has_node_end, "expected Op::NodeStart/ScanNodeStart with is_end=true");
+        assert!(has_is_or_within, "expected virtualized IsOrWithin op");
+        assert!(
+            recursive_rels.contains("reach_step") && recursive_rels.contains("reach_guard"),
+            "reach_step and reach_guard must bail out of keyed walk into Recursive: {recursive_rels:?}"
+        );
+    }
 
     let runs = || crate::code_rule_dsl::logic::plan::corpus::cone_vm::exec::CONE_VM_RUNS.load(std::sync::atomic::Ordering::Relaxed);
     let before = runs();
