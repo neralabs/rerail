@@ -1693,11 +1693,13 @@ impl Atoms {
             if took_lease {
                 self.notify_lease_acquired();
             }
-        } else if self.runs.fetch_add(1, Ordering::AcqRel) == 0 && !self.leased.load(Ordering::Acquire) && !rerail_store_base::content_store::hazards::inside_waves() {
-            if let Err(error) = self.sync_lease_free() {
-                let _ = self.runs.try_update(Ordering::AcqRel, Ordering::Acquire, |n| n.checked_sub(1));
-                return Err(error);
-            }
+        } else if self.runs.fetch_add(1, Ordering::AcqRel) == 0
+            && !self.leased.load(Ordering::Acquire)
+            && !rerail_store_base::content_store::hazards::inside_waves()
+            && let Err(error) = self.sync_lease_free()
+        {
+            let _ = self.runs.try_update(Ordering::AcqRel, Ordering::Acquire, |n| n.checked_sub(1));
+            return Err(error);
         }
         // Inside another run's waves (decision 0160's trial) nothing is read: what is mapped stays as it was.
         if lease_free() && rerail_store_base::content_store::hazards::inside_waves() {
