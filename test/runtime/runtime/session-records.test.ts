@@ -62,8 +62,9 @@ it("keeps a longer scrub rewrite after an append wrote nothing", async () => {
   const { root, path, append, read } = await ledger();
   refuseFileOperation(root, "write", full);
   await expect(append("B")).rejects.toBe(full);
-  const longer = `${JSON.stringify(event("A"))}        \n`;
-  await writeFile(path, longer);
+  // The old end now falls inside the rewritten JSON, not just in the padding after it.
+  const rewritten = { ...event("A"), note: "[redacted]" };
+  await writeFile(path, `${JSON.stringify(rewritten)}        \n`);
   await append("C");
   expect((await read()).entries).toEqual([event("A"), event("C")]);
 });
