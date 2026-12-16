@@ -348,8 +348,8 @@ takes the folder as last read and lists nothing. One that joins back from a susp
 the text the change the reader handed meanwhile left (`#replayHanded`): as its agents' own where their claim decided
 that change, else as another writer's, with no audit. Passes run through the first session still open
 (`#readingOf`), so one leaving hands the reading on. Asks that arrive while a pass runs are the next pass's, together;
-a turn or final boundary asks a whole read only where no whole read began after that session's last call ended
-(`#wholeReadSince`), so boundaries that come together read once. A boundary also asks for a pass of each other checkout
+a turn or final boundary asks for a new whole read unless one is planned and has not begun scanning (`wholePreparing`).
+Boundaries that arrive while it prepares share that read. A boundary also asks for a pass of each other checkout
 the session works in that another session's reader reads. The checkouts no session starts in are read by the shared
 walk of the other worktrees (`WorktreeWalks`), once for each reader watching them, and never one a reader reads. No walk
 reads Rerail's own state (the session records' folder, the database and its journal files: the runtime's

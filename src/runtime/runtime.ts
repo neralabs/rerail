@@ -3269,6 +3269,7 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
       eventTime: () => opened.observedAt,
       ...walkResumeOption(suspension),
       heldCalls: heldCallsOf(opened.restoredCalls),
+      sessionWatch: () => this.#worktreeWalks.sessionWatch(),
       // Every checkout of a clone has its clone id; a checkout the catalog does not know walks on its own. The walk is
       // looked up at the session's first walk, as one dropped when its last session left is no longer the repository's.
       worktreeWalks: () => this.#worktreeWalks.of(this.#catalogs.checkout(checkout.root)?.cloneId ?? checkout.root),

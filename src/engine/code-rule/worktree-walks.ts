@@ -1157,6 +1157,11 @@ export class RepositoryWorktreeWalks {
     this.#releaseRuleFiles = keepRuleFileReads === true && this.#treeWatch !== undefined ? watchRuleFiles(this.#treeWatch.user()) : undefined;
   }
 
+  /** A session folder's watch shares the engine watch without looking up a repository walk. */
+  sessionWatch(): TreeWatch | undefined {
+    return this.#treeWatch?.user();
+  }
+
   /** The walk of the repository `repository` names, the same for every checkout of it (its clone id). */
   of(repository: string): WorktreeWalks {
     const known = this.#walks.get(repository);
@@ -1164,8 +1169,7 @@ export class RepositoryWorktreeWalks {
     const walks: WorktreeWalks = new WorktreeWalks({
       ...this.#options,
       notices: new WorktreeNotices({ treeWatch: this.#treeWatch?.user() }),
-      // A session folder's watch is one more user of the engine watch the walks share (`SessionNotices`).
-      sessionWatch: () => this.#treeWatch?.user(),
+      sessionWatch: () => this.sessionWatch(),
       // A session handed this walk before it was dropped brings it back while no other took its place.
       onWatching: watching => {
         if (!watching && this.#walks.get(repository) === walks) this.#walks.delete(repository);
