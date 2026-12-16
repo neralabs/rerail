@@ -1,5 +1,13 @@
 import { readSync } from "node:fs";
 
+/** The separator an append needs if another writer left the last line without its newline. */
+export function linePrefix(descriptor: number, size: number): "" | "\n" {
+  if (size === 0) return "";
+  const last = Buffer.alloc(1);
+  readSync(descriptor, last, 0, 1, size - 1);
+  return last[0] === 0x0a ? "" : "\n";
+}
+
 /** How many bytes each read of a file takes; a line longer than this spans reads. */
 const LINE_READ_BYTES = 1024 * 1024;
 

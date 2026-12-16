@@ -8,6 +8,7 @@ import { ledgerPreimage, type Preimage } from "../engine/code-rule/code-rule-bri
 import type { SteerRuleSource } from "../engine/code-rule/steer-origin.js";
 import type { ContentItem, ContentMetadata, ContentRef, Watermark, WatermarkAssignment } from "../engine/native/semantic-types.js";
 import { scrubValue, scrubValueBut } from "../engine/secret-scrub.js";
+import { linePrefix } from "../engine/storage/file-lines.js";
 import { makeLedgerFolder, openLedgerFile, writeLedgerFile } from "../engine/storage/ledger-paths.js";
 import type { OwedEntry, OwedFinding, OwedSteer } from "./owed-ledger.js";
 import type { LedgerEntry } from "./runtime.js";
@@ -433,22 +434,25 @@ export async function appendRecordLine(store: LineStore, path: string, value: un
   assertListed(store);
   await makeLedgerFolder(dirname(path));
   if (state.truncateTo !== null) await truncateLedgerFile(path, state.truncateTo);
-  const handle = await openLedgerFile(path, constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT);
+  state.truncateTo = null;
+  const handle = await openLedgerFile(path, constants.O_RDWR | constants.O_APPEND | constants.O_CREAT);
   try {
-    const line = `${state.prefix}${JSON.stringify(store.form(value))}\n`;
+    const text = JSON.stringify(store.form(value));
     const { size } = await handle.stat();
+    // A live scrub can leave a cut reserve after the session read the file.
+    state.prefix = linePrefix(handle.fd, size);
     try {
-      await handle.appendFile(line, "utf8");
+      await handle.appendFile(`${state.prefix}${text}\n`, "utf8");
     } catch (error) {
-      // The write may have left part of the line. The next append still needs the same prefix.
-      state.truncateTo = size;
+      // Scrub can grow a file ending in a newline. Never save a cut there, even if only the prefix landed.
+      const { size: end } = await handle.stat();
+      if (end > size && linePrefix(handle.fd, end)) state.truncateTo = size;
       throw error;
     }
+    state.prefix = "";
   } finally {
     await handle.close();
   }
-  state.prefix = "";
-  state.truncateTo = null;
 }
 
 /** Cuts the session record file at `path` to its first `bytes` bytes, through a descriptor that follows no symlink. */
