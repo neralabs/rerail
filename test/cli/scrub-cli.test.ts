@@ -1033,7 +1033,8 @@ describe("rerail scrub alongside running sessions", () => {
       const text = JSON.stringify([steer]);
       const files = new Map(["", " (copy)", " - Copy"].map(suffix => [join(folder, `${digest}${suffix}.json`), text]));
       files.set(join(folder, randomUUID()), text);
-      files.set(join(folder, "copy.json.background"), text);
+      files.set(join(folder, `${digest}.json.background`), text);
+      files.set(join(folder, "loose text"), JSON.stringify([token]));
       writeFileSync(join(folder, "empty marker"), "");
       files.set(join(folder, `${digest}.json - Copy.calls`), JSON.stringify([{ key: digest, toolUseId: id, note: token }]));
       files.set(join(folder, `mark-${randomUUID()}`), JSON.stringify({ path: id, offset: 0, latestAssistantText: id, nativeTextMode: false, note: token }));
@@ -1041,6 +1042,7 @@ describe("rerail scrub alongside running sessions", () => {
       const patches = join(sessions, "codex-pending");
       mkdirSync(patches);
       files.set(join(patches, randomUUID()), JSON.stringify([id, { note: token }]));
+      files.set(join(patches, "steers"), JSON.stringify([steer, token]));
       for (const [file, value] of files) writeFileSync(file, value);
 
       for (const changed of [files.size, 0]) {

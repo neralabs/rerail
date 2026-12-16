@@ -1,6 +1,6 @@
 import { constants } from "node:fs";
 import { type FileHandle } from "node:fs/promises";
-import { basename, dirname, parse } from "node:path";
+import { dirname } from "node:path";
 import { z } from "zod/v4";
 import type { AdapterDelivery, CallEffect, ConflictNotice, SteerRule } from "../engine/adapter-contract.js";
 import { VIOLATION_IDENTITY } from "../engine/audit/audit-store.js";
@@ -475,19 +475,23 @@ export async function writeFixedRecord(store: FixedStore, path: string): Promise
   await writeLedgerFile(path, dirname(path), store.text, store.mode);
 }
 
-/** The session file and its file-manager copies. Scrub can open these even where it cannot list the folder. */
-export function sessionRecordFiles(store: RecordStore): readonly string[] {
-  if (store.kind !== "lines") return [store.file];
-  const { name, ext } = parse(store.file);
-  return [store.file, `${name} (copy)${ext}`, `${name} - Copy${ext}`];
+/** A copy has no reliable suffix. Pick the writer's form from the fields its reader keeps. */
+export function heldCopyStore(value: unknown, folder: string): WholeStore {
+  if (!Array.isArray(value)) return heldObjectStore(value);
+  if (value.some(item => isRecord(item) && "sessionId" in item)) return HELD_STEERS;
+  if (value.some(item => isRecord(item) && "toolUseId" in item)) return CURSOR_TOOL_CALLS;
+  // Only Codex holds a list of string ids. Elsewhere a stray string is text to scrub.
+  if (folder === "codex-pending" && value.some(item => typeof item === "string")) return CODEX_PATCH_CALLS;
+  return HELD_STEERS;
 }
 
-/**
- * Opens the file of `store` at `path` with `flags` (`openLedgerFile`), for `rerail scrub`, which rewrites each of its
- * lines in place in the store's form (`scrubbedRecordLine`).
- */
-export async function openRecordLines(store: LineStore, path: string, flags: number): Promise<FileHandle> {
-  if (!sessionRecordFiles(store).includes(basename(path))) throw new Error(`${path} is no ${store.noun}`);
+function heldObjectStore(value: unknown): WholeStore {
+  return isRecord(value) && "path" in value && "latestAssistantText" in value ? CURSOR_TRANSCRIPT_MARK : CURSOR_CLOUD_START;
+}
+
+/** Scrub opens listed files without following links. A renamed copy has no store name to check. */
+export async function openRecordLines(store: LineStore | undefined, path: string, flags: number): Promise<FileHandle> {
+  if (store !== undefined) assertListed(store);
   return await openLedgerFile(path, flags);
 }
 
@@ -496,13 +500,15 @@ export async function openRecordLines(store: LineStore, path: string, flags: num
  * this build does not know, or one a damaged byte or a hand edit renamed or added, is scrubbed as any other is.
  * Undefined when the value stays as it is, or the line is no JSON.
  */
-export function scrubbedRecordLine(store: LineStore, line: string): string | undefined {
+export function scrubbedRecordLine(store: LineStore | undefined, line: string): string | undefined {
   let value: unknown;
   try {
     value = JSON.parse(line);
   } catch {
     return undefined;
   }
-  const stored = store.form(value);
+  // A watermark revision has assignments, while a ledger entry has a type. Trust the store for originals.
+  const source = store ?? (isRecord(value) && Array.isArray(value.assignments) ? WATERMARKS : SESSION_LEDGER);
+  const stored = source.form(value);
   return stored === value ? undefined : JSON.stringify(stored);
 }
