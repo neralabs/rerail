@@ -1,9 +1,10 @@
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { once } from "node:events";
 import { closeSync, openSync } from "node:fs";
-import { request, type RequestOptions } from "node:http";
+import type { RequestOptions } from "node:http";
 import { connect, type Socket } from "node:net";
 import { setTimeout as sleep } from "node:timers/promises";
+import { nodeHttp } from "./http.js";
 import { isNamedPipe, pipeNameOf } from "./engine-pipe.js";
 
 /**
@@ -161,7 +162,7 @@ async function askForProof(route: RequestOptions, accessToken: string, challenge
   const expected = engineProof(accessToken, challenge);
   const { promise, resolve } = Promise.withResolvers<EngineProofAnswer>();
   let answered = false;
-  const outgoing = request({
+  const outgoing = nodeHttp().request({
     ...route,
     method: "POST",
     path: ENGINE_PROOF_PATH,

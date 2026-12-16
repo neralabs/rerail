@@ -2,12 +2,12 @@ import type { SpawnOptions } from "node:child_process";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { closeSync, existsSync, openSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync, writeSync } from "node:fs";
 import { mkdir, open, readFile, realpath, rm, stat } from "node:fs/promises";
-import { Agent as HttpsAgent, request as httpsRequest, type RequestOptions as HttpsRequestOptions } from "node:https";
+import type { Agent as HttpsAgent, RequestOptions as HttpsRequestOptions } from "node:https";
 import { connect } from "node:net";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
-import { Readable, type Duplex } from "node:stream";
-import { connect as tlsConnect, type ConnectionOptions } from "node:tls";
+import type { Duplex } from "node:stream";
+import type { ConnectionOptions } from "node:tls";
 import { setTimeout as sleep } from "node:timers/promises";
 import semver from "semver";
 import { spawn, spawnShown } from "../engine/child-process.js";
@@ -28,6 +28,7 @@ import { withHomeLock } from "../engine/native/file-lock.js";
 import { ENTRY_POINTS, PACKAGE_ROOT } from "../engine/package-root.js";
 import { ensureSqlite, type SqliteRepairResult } from "./sqlite-repair.js";
 import { BUSY_DAEMON_WAIT_MS, HOOK_DAEMON_WAIT_MS, PROBE_TIMEOUT_MS, START_TIMEOUT_MS } from "./daemon/daemon-waits.js";
+import { lazyBuiltin, requestDaemon, type DaemonResponse } from "./daemon/http.js";
 import { engineCapabilityProof, type EngineProofAnswer, type EngineProofOptions } from "./daemon/engine-proof.js";
 import { hasUntakenEvents, untakenFor } from "../engine/storage/hook-records/untaken-events.js";
 import { schemaUpgradeUnderway, type SchemaUpgrade } from "../engine/storage/schema-upgrade.js";
@@ -344,108 +345,65 @@ function notSentReason({ socketPath, home, machine }: NamedPipe, unnamed: Exclud
 }
 
 /** How a Rerail process sends one request to the daemon: `fetch`'s shape, over the transport the daemon serves. */
-export type DaemonFetch = (endpoint: URL, init: RequestInit) => Promise<Response>;
+export type DaemonFetch = (endpoint: URL, init: RequestInit) => Promise<DaemonResponse>;
 
 /** Where a Rerail process sends requests to a daemon, the headers that admit them, and the transport that reaches it. */
 export interface DaemonEndpoint {
   url: URL;
   headers: Record<string, string>;
-  fetch: DaemonFetch;
+  fetch: (endpoint: URL, init: RequestInit) => Promise<Response>;
 }
 
 export function daemonEndpoint(state: Pick<DaemonState, "url" | "accessToken" | "tlsFingerprint256">, path = "/"): DaemonEndpoint {
-  return { url: new URL(path, state.url), headers: daemonAccessHeaders(state), fetch: daemonFetch(state) };
+  // The MCP bridge types its transport as fetch, but reads only DaemonResponse fields.
+  return { url: new URL(path, state.url), headers: daemonAccessHeaders(state), fetch: daemonFetch(state) as DaemonEndpoint["fetch"] };
 }
+
+const nodeHttps = lazyBuiltin(() => process.getBuiltinModule("node:https"));
+const nodeTls = lazyBuiltin(() => process.getBuiltinModule("node:tls"));
 
 /**
  * An https agent that hands the request a TLS connection only once the daemon has presented the certificate whose
  * fingerprint is pinned: the CA chain and the name are not checked (a self-signed certificate for `0.0.0.0` is the
  * usual case), the exact certificate is. Nothing, the capability included, is written before the check passes.
  */
-class PinnedDaemonAgent extends HttpsAgent {
-  readonly #fingerprint256: string;
-
-  constructor(fingerprint256: string) {
-    super({ keepAlive: false });
-    this.#fingerprint256 = fingerprint256;
+function pinnedDaemonAgent(fingerprint256: string): HttpsAgent {
+  const { Agent } = nodeHttps();
+  const { connect: tlsConnect } = nodeTls();
+  class PinnedDaemonAgent extends Agent {
+    override createConnection(options: HttpsRequestOptions, callback?: (error: Error | null, stream: Duplex) => void): undefined {
+      const socket = tlsConnect({ ...options, rejectUnauthorized: false } as ConnectionOptions);
+      const fail = (error: Error): void => {
+        socket.destroy();
+        callback?.(error, socket);
+      };
+      socket.once("error", fail);
+      socket.once("secureConnect", () => {
+        socket.off("error", fail);
+        const presented = socket.getPeerCertificate().fingerprint256;
+        if (presented !== fingerprint256) {
+          fail(new Error(`Rerail daemon presented TLS certificate ${presented}, not the ${fingerprint256} daemon.json pins; nothing was sent`));
+          return;
+        }
+        callback?.(null, socket);
+      });
+      return undefined;
+    }
   }
-
-  override createConnection(options: HttpsRequestOptions, callback?: (error: Error | null, stream: Duplex) => void): undefined {
-    const socket = tlsConnect({ ...options, rejectUnauthorized: false } as ConnectionOptions);
-    const fail = (error: Error): void => {
-      socket.destroy();
-      callback?.(error, socket);
-    };
-    socket.once("error", fail);
-    socket.once("secureConnect", () => {
-      socket.off("error", fail);
-      const presented = socket.getPeerCertificate().fingerprint256;
-      if (presented !== this.#fingerprint256) {
-        fail(new Error(`Rerail daemon presented TLS certificate ${presented}, not the ${this.#fingerprint256} daemon.json pins; nothing was sent`));
-        return;
-      }
-      callback?.(null, socket);
-    });
-    return undefined;
-  }
+  return new PinnedDaemonAgent({ keepAlive: false });
 }
 
-/** Statuses whose response has no body, which `Response` refuses one for. */
-const NULL_BODY_STATUSES: ReadonlySet<number> = new Set([101, 103, 204, 205, 304]);
-
-function requestBody(body: RequestInit["body"]): string | Uint8Array | undefined {
-  if (body === undefined || body === null || typeof body === "string" || body instanceof Uint8Array) return body ?? undefined;
-  throw new TypeError("A request to an https Rerail daemon carries a string or bytes body");
-}
-
-/** A Node response's headers as `fetch` gives them: each value of a header that repeats appended in turn. */
-function fetchHeaders(incoming: Readonly<Record<string, string | string[] | undefined>>): Headers {
-  const headers = new Headers();
-  for (const [name, value] of Object.entries(incoming)) {
-    for (const item of [value ?? []].flat()) headers.append(name, item);
-  }
-  return headers;
-}
-
-/** `fetch` over `agent`, for the request shapes Rerail's own clients send. Redirects are never followed. */
-function pinnedFetch(agent: PinnedDaemonAgent): DaemonFetch {
-  return async (endpoint, init) => {
-    const method = (init.method ?? "GET").toUpperCase();
-    const body = requestBody(init.body);
-    const { promise, resolve: answer, reject } = Promise.withResolvers<Response>();
-    const request = httpsRequest(endpoint, {
-      method,
-      headers: Object.fromEntries(new Headers(init.headers)),
-      agent,
-      ...(init.signal === undefined || init.signal === null ? {} : { signal: init.signal }),
-    }, (response) => {
-      const status = response.statusCode ?? 502;
-      const empty = method === "HEAD" || NULL_BODY_STATUSES.has(status);
-      if (empty) response.resume();
-      answer(new Response(empty ? null : Readable.toWeb(response) as unknown as ReadableStream, {
-        status, statusText: response.statusMessage ?? "", headers: fetchHeaders(response.headers),
-      }));
-    });
-    request.once("error", reject);
-    request.end(body);
-    return await promise;
-  };
-}
-
-/**
- * How a Rerail process reaches the daemon `state` records: plain `fetch` for an `http:` daemon; for an `https:` one, a
- * client that pins the certificate fingerprint the daemon recorded. An `https:` state without a fingerprint is refused
- * rather than trusted.
- */
-export function daemonFetch(state: Pick<DaemonState, "url" | "tlsFingerprint256">): DaemonFetch {
-  if (new URL(state.url).protocol !== "https:") return fetch;
+/** Use Node's HTTP client for a local daemon. An HTTPS daemon must present the certificate in its state. */
+export function daemonFetch(state: Pick<DaemonState, "url" | "tlsFingerprint256">, request: DaemonFetch = requestDaemon): DaemonFetch {
+  if (new URL(state.url).protocol !== "https:") return request;
   const fingerprint = state.tlsFingerprint256;
   if (fingerprint === undefined) {
     return async () => {
       throw new Error("daemon.json names an https Rerail daemon without the certificate fingerprint to pin");
     };
   }
-  return pinnedFetch(new PinnedDaemonAgent(fingerprint));
+  let agent: HttpsAgent | undefined;
+  return (url, init) => requestDaemon(url, init, nodeHttps().request, agent ??= pinnedDaemonAgent(fingerprint));
 }
 
 /** `url` on the origin a browser on this machine reaches: an unspecified bind address (`0.0.0.0`, `::`) is loopback. */
@@ -799,7 +757,7 @@ export async function probeDaemon(
 }
 
 /** What a daemon's answer on `/healthz` makes of it ({@link probeDaemon}); a body that cannot be read throws. */
-async function probeAnswer(response: Response): Promise<DaemonProbe> {
+async function probeAnswer(response: DaemonResponse): Promise<DaemonProbe> {
   if (response.status === 401) return { status: "refused" };
   if (!response.ok) return { status: "unreachable" };
   const body = await response.json() as DaemonHealth;

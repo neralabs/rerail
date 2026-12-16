@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import { lstat, mkdir, unlink } from "node:fs/promises";
-import { Server, type IncomingMessage, type ServerResponse } from "node:http";
+import type { IncomingMessage, Server, ServerResponse } from "node:http";
 import { connect, type Socket } from "node:net";
 import { dirname, resolve as resolvePath } from "node:path";
 import { setFlagsFromString } from "node:v8";
@@ -35,6 +35,7 @@ import { isBusy } from "../engine/storage/sqlite-wal.js";
 import { waitForWriteLock } from "../engine/storage/write-lock-wait.js";
 import { openRecordWriter, type RecordWriter } from "../engine/storage/record-writes.js";
 import { DAEMON_ACCESS_HEADER, sameSecret } from "./daemon-control.js";
+import { nodeHttp } from "./daemon/http.js";
 import { ENGINE_CHALLENGE_HEADER, ENGINE_PROOF_PATH, engineHoldsCapability, engineProof, isEngineChallenge } from "./daemon/engine-proof.js";
 import { isNamedPipe } from "./daemon/engine-pipe.js";
 import { KeptRuntimes } from "./memory/kept-runtimes.js";
@@ -1150,6 +1151,8 @@ export function trackConnections(server: Server): ReadonlyMap<Socket, Connection
   return connections;
 }
 
+type TrackedEngineServer = Server & { readonly states: ReadonlyMap<Socket, ConnectionState> };
+
 /**
  * The engine's HTTP server, with each open connection's `ConnectionState` (`trackConnections`). Its close ends the
  * connections idle between requests as Node's does, but leaves one that has sent nothing yet to the close's looks
@@ -1158,14 +1161,18 @@ export function trackConnections(server: Server): ReadonlyMap<Socket, Connection
  * While one is open, the close ends as idle each connection whose last request had all arrived and been answered and
  * that has sent nothing since.
  */
-class EngineServer extends Server {
-  readonly states = trackConnections(this);
+function createEngineServer(listener: (incoming: IncomingMessage, response: ServerResponse) => void): TrackedEngineServer {
+  const { Server: HttpServer } = nodeHttp();
+  class EngineServer extends HttpServer {
+    readonly states = trackConnections(this);
 
-  override closeIdleConnections(): void {
-    const silent = [...this.states].some(([socket, state]) => state === undefined && socket.bytesRead === 0);
-    if (!silent) return super.closeIdleConnections();
-    for (const [socket, state] of this.states) if (typeof state === "number" && socket.bytesRead === state) socket.destroy();
+    override closeIdleConnections(): void {
+      const silent = [...this.states].some(([socket, state]) => state === undefined && socket.bytesRead === 0);
+      if (!silent) return super.closeIdleConnections();
+      for (const [socket, state] of this.states) if (typeof state === "number" && socket.bytesRead === state) socket.destroy();
+    }
   }
+  return new EngineServer(listener);
 }
 
 function listen(server: Server, socketPath: string): Promise<void> {
@@ -1546,7 +1553,7 @@ export async function startEngineService(options: EngineServiceOptions): Promise
     recordReceipt: (receipt, configuration) => recordHandedReceipt(routing, options, receipt, configuration),
     timeHookEvent: options.timingLog === undefined ? undefined : timeHookEvent(options.timingLog),
   };
-  const server = new EngineServer((incoming, response) => void answerEngineRequest(incoming, response, answers, options.accessToken));
+  const server = createEngineServer((incoming, response) => void answerEngineRequest(incoming, response, answers, options.accessToken));
   let socketPath = options.socketPath;
   const connections = server.states;
   const engineService: EngineService = {
