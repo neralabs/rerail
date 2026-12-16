@@ -2525,8 +2525,6 @@ export class CodeRuleBridge {
   readonly #onRevision: ((sessionId: string, revision: number, paths: readonly string[]) => void) | undefined;
   readonly #observations: SourceObservationCache | undefined;
   readonly #pending = new Map<string, PendingEdit>();
-  /** Background turn-end walk left running by a budgeted `checkpoint("turn")`, cleared once drained. */
-  #pendingTurnWalk: Promise<void> | undefined;
   /** Finished edits kept rewindable by their tool call, from `finish` until `release`. */
   readonly #rewindable = new Map<string, RewindableEdit>();
   /** Command tool calls whose results must reconcile shell writes. */
@@ -3882,24 +3880,13 @@ export class CodeRuleBridge {
       void this.#queue.then(() => this.#auditor.turnEnded?.());
     } else {
       // Keep the ordered post-walk steps attached to the background walk so deferred checks still run once it drains.
-      const deferred = walks
+      void walks
         .then(() => this.#noteIgnoreRules([]), () => undefined)
         .then(() => this.#queue)
-        .then(() => {
-          this.#auditor.turnEnded?.();
-        }, () => undefined);
-      this.#pendingTurnWalk = deferred;
-      void deferred.finally(() => {
-        if (this.#pendingTurnWalk === deferred) this.#pendingTurnWalk = undefined;
-      });
+        .then(() => this.#auditor.turnEnded?.(), () => undefined);
     }
     this.#assertDiscovery(discovery);
     return this.#discoveryResponse(discovery, checkpoint);
-  }
-
-  /** The background turn-end walk left running by an earlier budgeted `checkpoint("turn")`, if still in flight. */
-  pendingTurnWalk(): Promise<void> | undefined {
-    return this.#pendingTurnWalk;
   }
 
   /**

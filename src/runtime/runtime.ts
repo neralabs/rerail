@@ -1061,8 +1061,6 @@ interface RuntimeSessionState {
   /** Set while `repositoryAudit` runs: the idle close lets it finish (`#owesScan`). */
   repositoryAuditRunning?: true;
   pendingCodeRuleCalls: PendingCodeRuleCall[];
-  /** Set when a hook Stop returned with a deferred turn-end walk or steering check so the session's next event drains it. */
-  deferredTurnEnd?: boolean;
   /**
    * The tool calls of the session's current turn still waiting for their result, which may come long after the call
    * (a permission prompt, a long command). The turn's end settles them all: a call the user refused gets no result.
@@ -2173,7 +2171,6 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
       await withRuleFilesRead(() => bridge?.refreshCodeRules());
       if (event.kind === "user-prompt" && bridge !== undefined) await settledWithin(bridge.settleRulesWarming(), RULES_CHANGED_WAIT_MS);
     });
-    await this.#settleDeferredTurnEnd(state, bridge, event, signal);
     await this.#noteTurnWindow(state, event);
     await this.#ingestEventWork(state, bridge, event, yields, signal, since, waits, stopBudget);
   }
@@ -2260,30 +2257,7 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
       if (yields) await this.#settleWhileAnswerWaited(state, bridge, signal, stopBudget);
       else await this.#awaitEditChecks(state, bridge, NATIVE_EDIT_CHECK_MS);
       this.#reportSlowTurnEndWait(sessionId, "generated-edit audits", settleStartedAt);
-      state.deferredTurnEnd = stopBudget !== undefined
-        && (!stopBudget.deliverable || stopBudget.signal.aborted || bridge?.pendingTurnWalk() !== undefined);
     });
-  }
-
-  /**
-   * Drains a deferred turn-end walk and its steering edit checks on the session's next prompt or tool call before
-   * opening the next turn window or collecting deliveries, so findings from a budgeted Stop arrive no later than the
-   * session's next event. Resolves immediately when the background work already finished between turns.
-   */
-  async #settleDeferredTurnEnd(
-    state: RuntimeSessionState,
-    bridge: CodeRuleBridge | undefined,
-    event: Exclude<AdapterEvent, { kind: "session-start" }>,
-    signal: AbortSignal | undefined,
-  ): Promise<void> {
-    if (!state.deferredTurnEnd || bridge === undefined) return;
-    if (event.kind !== "user-prompt" && event.kind !== "call") return;
-    state.deferredTurnEnd = false;
-    const drain = (async () => {
-      await bridge.pendingTurnWalk();
-      await bridge.settleGeneratedEdits("steering");
-    })();
-    await settledBeforeSignals(settledWithin(drain, editCheckWaitMs(state.descriptor.host)), signal, undefined);
   }
 
   /**
