@@ -1131,9 +1131,10 @@ Set-up and `rerail packs add <id>` fetch under the update channel: `latest` by d
 is promoted (step 3), and `next` for whoever follows `next`, who gets it straight away. A publish moves no other
 dist-tag, so a pack held at an older `latest` (step 3) stays held.
 
-Packs publish one by one, and a failed publish leaves its tags and Releases standing. A version is released once it is
-tagged and on npm: every run's plan reads npm for each tagged version and publishes again one npm doesn't have, with a
-warning naming it. So re-running the run (all jobs or only the failed ones) or the next push to `main` finishes it,
+Packs publish one by one, and a failed publish leaves its tags and Releases standing, while the others still publish
+([release.md](release.md#a-pack-publish-that-fails-part-way)). A version is released once it is tagged and on npm:
+every run's plan reads npm for each tagged version and publishes again one npm doesn't have, with a warning naming
+it. So re-running the run (all jobs or only the failed ones) or the next push to `main` finishes it,
 with no time limit, and a run whose plan can't read npm fails rather than call the version released. One the registry
 already has counts as published. Never re-run the **Collect the pack tarballs** job alone: it would record the digests
 of the validate jobs' artifacts as an earlier attempt's jobs left them, and a released core could have replaced those.

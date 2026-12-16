@@ -387,6 +387,19 @@ describe("release-packs.yml", () => {
     expect(publish.needs).toContain("cores");
   });
 
+  // packs-publish.mjs goes on past a pack whose publish fails and names in `released` only what did publish, then fails:
+  // what acts after it acts on those alone, even though the publish job failed.
+  it("reads back and requests the promotion of exactly the packs a publish job published, though it failed part way", () => {
+    const after = Object.entries(jobs).filter(([, job]) => [job.needs ?? []].flat().includes("publish"));
+    expect(after.map(([id]) => id)).toEqual(["dist-tags", "first-publish", "request-promotion"]);
+    for (const id of ["dist-tags", "request-promotion"]) {
+      expect(jobs[id].if, id).toMatch(/^\$\{\{ !cancelled\(\) && .*needs\.publish\.outputs\.released != '' \}\}$/u);
+      expect(JSON.stringify(jobs[id].steps), id).toContain("${{ needs.publish.outputs.released }}");
+    }
+    // first-publish reads only the plan, and moves nothing.
+    expect(JSON.stringify(jobs["first-publish"])).not.toContain("needs.publish.outputs");
+  });
+
   it("starts, after a release run's publish, a promotion of exactly what it published", () => {
     const request = jobs["request-promotion"];
     expect(request.needs).toBe("publish");

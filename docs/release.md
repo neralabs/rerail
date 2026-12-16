@@ -527,6 +527,24 @@ that version to npmjs on the channel it names, after a reviewer approves.
 
 </details>
 
+### A pack publish that fails part way
+
+`scripts/release/packs-publish.mjs` publishes a run's rule packs one by one, the same way under `next`
+(`release-packs.yml`) and under `canary` (`release-canary.yml`; `releasePacks` in `scripts/release/packs.mjs`). When
+npm fails one pack's publish, or `publishRefusal` refuses its version, the job names it and goes on with the others,
+then fails, so the run ends red. Its `released` output names only the packs that did publish, and what comes after acts
+on those alone: the read-back of their dist-tags, and their promotion request (`next`) or their proof and downstream
+notice (`canary`). No dist-tag of a pack that did not publish moves.
+
+- **Under `next`**, each version is tagged and has its GitHub pre-release before the publish
+  ([pack-format.md](pack-format.md#versioning-and-release)), and those stand for a pack that did not publish: a version
+  is released only once it is tagged and on npm. Re-running the run's failed jobs publishes only the packs npm lacks
+  (npm refusing a version it has counts as published), and so does the next push to `main`, whose plan publishes each
+  tagged version npm lacks.
+- **Under `canary`**, nothing is tagged. Re-running the failed jobs publishes only what npm lacks; the next push plans
+  again a pack whose `canary` build did not publish, since its published files changed since its `canary`'s
+  `gitHead`.
+
 ### Automatic canary builds
 
 `.github/workflows/release-canary.yml` publishes a `canary` build automatically on every push to `main` that changes
@@ -599,8 +617,9 @@ on release journeys and human approval to promote to `latest`.
   - **Publish.** `packs-publish.mjs` with `RELEASE_CHANNEL=canary` publishes each under `canary` with provenance, in
     the `release-canary` environment, after core's publish when the run has one. It never tags a pack, writes its
     GitHub Release or promotes it, and refuses any version but `<version>-canary.<N>` (`releasePacks` in
-    `scripts/release/packs.mjs`). A pack whose publish npm fails is named and the others go on, so `pack-dist-tags`
-    reads back, and the proof below proves, every pack that did publish; a run of the job again publishes the rest.
+    `scripts/release/packs.mjs`). A pack whose publish fails is named and the others go on, so `pack-dist-tags` reads
+    back, and the proof below proves, every pack that did publish
+    ([A pack publish that fails part way](#a-pack-publish-that-fails-part-way)).
   - **Proof.** A job then installs that core and the run's pack builds from npm in one `npm install` in a throwaway
     folder, as a project depending on both would (trying again every 30 seconds for up to 20 minutes while npm does
     not serve them; npm refusing the pair, ERESOLVE, fails it at once), and runs `rerail scan` on a small repository
