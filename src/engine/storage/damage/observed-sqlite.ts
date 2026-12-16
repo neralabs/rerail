@@ -17,12 +17,15 @@ function observed<Args extends unknown[], Result>(path: string, call: (...args: 
 
 /** SQLite reads pages as it steps a statement, including on the iterator's next call. Modes like raw() return this same statement. */
 function watchStatement(path: string, statement: Database.Statement): void {
-  // Look up each method at execution time so a SQL counter sees statements prepared before counting began.
+  // Keep methods installed by prepare. Only inherited methods follow later changes to the prototype.
   const methods: Database.Statement = Object.getPrototypeOf(statement);
-  statement.run = observed(path, (...args: unknown[]) => methods.run.apply(statement, args));
-  statement.get = observed(path, (...args: unknown[]) => methods.get.apply(statement, args));
-  statement.all = observed(path, (...args: unknown[]) => methods.all.apply(statement, args));
-  statement.iterate = observed(path, (...args: unknown[]) => methods.iterate.apply(statement, args), rows => {
+  function method<K extends "run" | "get" | "all" | "iterate">(name: K, inherited: Database.Statement[K]): Database.Statement[K] {
+    return Object.hasOwn(statement, name) ? statement[name] : inherited;
+  }
+  statement.run = observed(path, method("run", (...args) => methods.run.apply(statement, args)));
+  statement.get = observed(path, method("get", (...args) => methods.get.apply(statement, args)));
+  statement.all = observed(path, method("all", (...args) => methods.all.apply(statement, args)));
+  statement.iterate = observed(path, method("iterate", (...args) => methods.iterate.apply(statement, args)), rows => {
     rows.next = observed(path, rows.next);
   });
 }
