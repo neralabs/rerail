@@ -485,7 +485,9 @@ fn atom_of(v: i64) -> Option<crate::content_store::atoms::Sym> {
 /// A database's shared symbols: its interner, behind the lock that `sym_atom`, `sym_cat` and `cat_symbols`
 /// write under, with its atom arena beside the lock. The arena is the interner's own and never changes, so a
 /// loader's cursor (`Interner::for_loading`, at every component's open) reads it without the lock: it waited there
-/// behind the SQL functions' writes, 2,004 of 2,204 samples parked (Q203 item 3, ab71).
+/// behind the SQL functions' writes, 2,004 of 2,204 samples parked (Q203 item 3, ab71). The lock is never held where
+/// the thread may wait for other work (a parallel loop's join, a device's wave): a thread waiting there takes other jobs
+/// that read the symbols, and they queue behind any writer, which waits for the hold (`output_rows_parts`).
 pub struct Symbols { atoms: Arc<crate::content_store::atoms::Atoms>, cursor: RwLock<Interner> }
 
 impl Symbols {
@@ -5763,7 +5765,9 @@ fn run_one(conn: impl Scoped, name: &str, max_waves: u32) -> Result<String> {
             Body::Join(j) => (plan, &**j, comp.probes[*pi].head),
             Body::Sql(_) | Body::Unplanned => unreachable!("a device plan is a join's"),
         }).collect();
-        let submitted = { let syms = symbols.read().unwrap(); let s = comp.store.read().unwrap(); dev.submit(&rules, &s, &syms) };
+        // The run's own cursor, as `run_joins` and `resume` take: no hold of the shared symbols across the device's
+        // encoding, which a writer of them (`sym_atom`) and every reader queued behind it would wait on.
+        let submitted = { let s = comp.store.read().unwrap(); dev.submit(&rules, &s, &cursor) };
         if let Ok(Some(t)) = submitted {
             comp.device_wait = Some(t);
             let per: Vec<String> = per.iter().map(|(t, n, c)| format!("{:.1}:{n}:{:.3}", t * 1e3, c * 1e3)).collect();
@@ -9156,9 +9160,13 @@ pub fn output_rows(conn: &Connection, table: &str, how: &[Shown]) -> Result<Opti
 /// Decodes a held native relation directly into flat `(vals, texts, count)` parts suitable for `output::Rows::of_parts`,
 /// avoiding intermediate `Vec<Vec<rusqlite::types::Value>>`, per-cell `String` clones, and per-row `Vec<Cell>` allocations.
 /// Deduplicates symbols and packed paths per relation via integer hash maps so `syms.with_name` runs once per unique atom.
+/// The texts are read through a cursor of its own over the symbols' arena (`Interner::for_loading`), never under their
+/// lock: the planner decodes its outputs in parallel, and a read of the lock held across that loop deadlocked a scan
+/// (its thread waited at the loop's join for a piece another worker had taken; that worker, waiting at a join of its own,
+/// took a stratum's job, which queued behind a writer of the symbols, `sym_atom`, and the writer waited for the read).
 pub fn output_rows_parts(
     rel: &InRel,
-    syms: &Interner,
+    symbols: &Symbols,
     table: &str,
     how: &[Shown],
     col_types: &[u8],
@@ -9167,6 +9175,7 @@ pub fn output_rows_parts(
     decode_int: &(impl Fn(usize, i64) -> Option<String> + Sync),
 ) -> Result<(rerail_blocks::vector::Vector<i64>, Vec<String>, usize)> {
     use foldhash::HashMapExt;
+    let syms = Interner::for_loading(symbols);
     let width = col_types.len();
     if width == 0 {
         let count = (0..rel.len()).filter(|&id| !is_dead(&rel.dead, id as u32)).count();

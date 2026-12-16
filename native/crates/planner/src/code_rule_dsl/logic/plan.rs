@@ -12017,8 +12017,8 @@ fn decoded_outputs_within(
         outputs.insert(name, std::sync::Arc::new(rows));
     }
     if !native_specs.is_empty() {
-        let syms_lock = super::native::component::symbols(db)?;
-        let syms = syms_lock.read().unwrap();
+        // Read without the symbols' lock (`output_rows_parts`): this thread waits at the loop's join below.
+        let syms = super::native::component::symbols(db)?;
         let kinds = lowered.map(|l| l.dialect.kinds());
         let of_tag = |tag: i64| u8::try_from(tag).ok().and_then(crate::code_rule_dsl::language::from_tape_tag).map(|d| d.kinds());
         let decode_spec = |spec: NativeOutSpec| -> Result<(String, std::sync::Arc<output::Rows>, Vector<usize>)> {
@@ -12062,6 +12062,45 @@ fn decoded_outputs_within(
         }
     }
     Ok((outputs, all_nodes))
+}
+
+/// The native outputs are decoded in parallel with no hold of the connection's symbols (`output_rows_parts`). A read
+/// of them held across that loop deadlocked a whole-checkout scan: the decoding thread waited at the loop's join for a
+/// piece another worker had taken; that worker, waiting at a join of its own, took a stratum's job (`run_one`) that
+/// read the symbols, queued behind a writer of them (`sym_atom`), and the writer waited for the decoder's read. Here
+/// the writer holds them for the whole decode: one that waits for them never returns.
+#[cfg(test)]
+mod decode_tests {
+    use super::*;
+
+    #[test]
+    fn native_outputs_are_decoded_while_the_symbols_are_written() {
+        let path = crate::code_rule_dsl::fixtures::temp();
+        drop(crate::content_store::ContentStore::open(&path).unwrap());
+        let db = Connection::open(&path).unwrap();
+        // Two outputs of 4,096 rows together: decoded by the parallel loop.
+        let n = 2048usize;
+        for rel in ["a", "b"] {
+            let flat: Vector<i64> = (0..2 * n as i64).collect();
+            let rows = crate::code_rule_dsl::facts::rows::Rows::frozen(2, flat, n);
+            crate::code_rule_dsl::logic::native::component::hold_as(&db, rel, crate::code_rule_dsl::logic::native::component::InRel::held(rows, n, vec![b'i'; 2], Vector::new()));
+        }
+        let shared = crate::code_rule_dsl::logic::native::component::symbols(&db).unwrap();
+        let writing = shared.write().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let decoder = std::thread::spawn(move || {
+            let native: BTreeSet<String> = ["a", "b"].map(String::from).into();
+            let types = |_: &str| Some(vec!["number".to_owned(), "number".to_owned()]);
+            let got = decoded_outputs(&["a", "b"], &|_| false, &types, &db, None, "", true, &BTreeSet::new(), &native);
+            tx.send(got.map(|(outputs, _)| outputs.into_iter().map(|(name, rows)| (name, rows.len(), rows.row(n - 1).to_vec())).collect::<Vec<_>>())).unwrap();
+        });
+        let got = rx.recv_timeout(std::time::Duration::from_secs(60));
+        drop(writing);
+        decoder.join().unwrap();
+        let got = got.expect("the outputs decoded while a writer held the symbols").unwrap();
+        let last = vec![2 * n as i64 - 2, 2 * n as i64 - 1];
+        assert_eq!(got, vec![("a".to_owned(), n, last.clone()), ("b".to_owned(), n, last)]);
+    }
 }
 
 // cratify: `tests` is rerail-engine's (it mounts it)
