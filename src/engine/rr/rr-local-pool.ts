@@ -111,7 +111,7 @@ export class RrLocalPool {
   /** Last warm wall time (ms) measured per policy set, shared across all sessions and checkouts in this pool. */
   readonly #measured = new Map<string, number>();
   /** Checkouts share a warm-up by policy set, but only its starting checkout may run the second pass. */
-  readonly #warming = new Map<string, { root: string; promise: Promise<void> }>();
+  readonly #warming = new Map<string, { root: string; promise: Promise<void>; opening: LocalWorker | undefined }>();
   #holders = 0;
 
   constructor(
@@ -184,7 +184,7 @@ export class RrLocalPool {
    * if this policy set is already measured, joins an in-flight warm-up for the same set, and never queues behind
    * busy workers (so warm-ups never contend with live edit checks or flip `hasCapacity` false).
    */
-  warm(request: Omit<RrLocalRequest, "inputFiles" | "signal">): Promise<void> {
+  warm(request: Omit<RrLocalRequest, "inputFiles" | "signal"> & { readonly prepared?: boolean }): Promise<void> {
     if (request.policies.length === 0) return Promise.resolve();
     const policyKey = policySetKey(request.policies, request.options);
     if (this.#measured.has(policyKey)) return Promise.resolve();
@@ -192,6 +192,7 @@ export class RrLocalPool {
     if (existing !== undefined) return existing.promise;
     const first = this.#warmWorker(policyKey);
     if (first === undefined) return Promise.resolve();
+    const opening = request.prepared && first.lastPolicies === "" ? first : undefined;
     const warmRequest: RrLocalRequest = { ...request, inputFiles: [] };
     // A close can remove this entry and a new checkout can start warming the same policies before a pass ends.
     const current = (): boolean => this.#warming.get(policyKey)?.promise === promise;
@@ -206,7 +207,7 @@ export class RrLocalPool {
     })().finally(() => {
       if (current()) this.#warming.delete(policyKey);
     });
-    this.#warming.set(policyKey, { root: request.root, promise });
+    this.#warming.set(policyKey, { root: request.root, promise, opening });
     return promise;
   }
 
@@ -236,7 +237,7 @@ export class RrLocalPool {
   run(request: RrLocalRequest): Promise<RrLocalOutcome> {
     if (request.signal?.aborted === true) return Promise.resolve(LEFT_RUN);
     const policyKey = policySetKey(request.policies, request.options);
-    const acquired = this.#acquireWorker(policyKey);
+    const acquired = this.#forEdit(request, policyKey);
     if ("failed" in acquired) return Promise.resolve({ status: "failed", message: acquired.failed });
     if (acquired.worker !== undefined) return this.#execute(acquired.worker, request, policyKey);
 
@@ -274,6 +275,17 @@ export class RrLocalPool {
     timer.unref();
     this.#queue.push(entry);
     return promise;
+  }
+
+  /** Use the first edit to measure the opening worker instead of loading a second copy of the same program. */
+  #forEdit(request: RrLocalRequest, policyKey: string): { worker: LocalWorker | undefined } | { failed: string } {
+    const pending = this.#warming.get(policyKey);
+    if (pending?.opening?.busy && pending.root === request.root && this.#queue.length === 0) {
+      // The empty run drains this queue before the measurement pass. Later edits can still start in parallel.
+      this.#warming.delete(policyKey);
+      return { worker: undefined };
+    }
+    return this.#acquireWorker(policyKey);
   }
 
   /** Returns an idle worker (preferring one warm for `policyKey`), spawns one if under limit, or reports a start error when no busy worker exists. */

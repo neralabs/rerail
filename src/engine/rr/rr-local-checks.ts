@@ -155,8 +155,8 @@ export class RerailLocalChecks {
   }
 
   async #warmPack(program: ReturnType<typeof localProgram>): Promise<void> {
-    await prepareLocalProgram(defaultRerailHome(), program);
-    if (!this.#closed) await this.#host.pool.warm({ root: this.#host.workspaceRoot, ...program });
+    const prepared = await prepareLocalProgram(defaultRerailHome(), program);
+    if (!this.#closed) await this.#host.pool.warm({ root: this.#host.workspaceRoot, ...program, prepared });
   }
 
   /** Ends all open local checks immediately as `interrupted` while the audit store is still open. */

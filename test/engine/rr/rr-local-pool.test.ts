@@ -194,6 +194,27 @@ describe("RrLocalPool", () => {
     }
   });
 
+  it("hands the first matching edit to the worker opening the prepared program instead of opening it twice", async () => {
+    const opened = Promise.withResolvers<RrRunOutcome>();
+    const workers: FakeWorker[] = [];
+    const pool = new RrLocalPool(() => {
+      const worker = makeWorker(() => opened.promise);
+      workers.push(worker);
+      return worker.session;
+    }, new PoolMemory(), () => 2);
+    const request = { root: "/repo", policies: ["/a.rerail"], options: {} };
+    const warming = pool.warm({ ...request, prepared: true });
+    const edit = pool.run({ ...request, inputFiles: ["a.py"] });
+    try {
+      opened.resolve(OK);
+      await warming;
+      expect(await edit).toEqual(OK);
+      expect(workers.map(worker => worker.calls.map(call => call.inputFiles))).toEqual([[[], ["a.py"]]]);
+    } finally {
+      await pool.closeAll();
+    }
+  });
+
   it("stops warming a closed checkout while the other holder finishes warming", async () => {
     const first = Promise.withResolvers<RrRunOutcome>();
     const roots: string[] = [];

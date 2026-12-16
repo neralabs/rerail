@@ -63,15 +63,17 @@ async function build(home: string, key: string, program: LocalProgram): Promise<
 }
 
 /** One preparer per home, never a queue behind another install or session. A miss leaves normal checking intact. */
-export async function prepareLocalProgram(home: string, program: LocalProgram): Promise<void> {
-  if (program.policies.length < LARGE_GROUP) return;
+export async function prepareLocalProgram(home: string, program: LocalProgram): Promise<boolean> {
+  if (program.policies.length < LARGE_GROUP) return false;
   const key = programKey(program);
-  if (key === undefined) return;
+  if (key === undefined) return false;
   try {
     await withHomeLock(home, { name: "rr-programs", busy: () => new Error("Another pack is being prepared") },
       () => build(home, key, program));
+    return hasImage(home, key);
   } catch {
     // A read-only home, a full disk or a concurrent preparation cannot invalidate a checked installation.
+    return false;
   }
 }
 
