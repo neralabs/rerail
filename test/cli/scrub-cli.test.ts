@@ -148,15 +148,15 @@ describe("rerail scrub", () => {
     const first = { at: 1, host: "codex", event: "SessionStart", session: "s1", rerail: "0.2.4", agent: null };
     const last = { ...first, at: 2, event: "Stop" };
     writeFileSync(`${path}.1`, `${JSON.stringify({ ...first, reason: `read ${key} failed` })}\n`);
-    writeFileSync(path, `{"startedAt":2}\ncut ${key}\n${JSON.stringify({ ...last, reason: key, agent: `agent ${key}` })}\n`);
+    writeFileSync(path, `{"startedAt":2,"detail":"${key}"}\ncut ${key}\n${JSON.stringify({ ...last, reason: key, agent: `agent ${key}` })}\n`);
 
     expect(await runScrubCommand([], () => "usage")).toBe(0);
     for (const file of [path, `${path}.1`]) expect(readFileSync(file, "utf8")).not.toContain(key);
-    expect(readFileSync(path, "utf8")).toContain(`{"startedAt":2}\ncut ${marker}\n`);
+    expect(readFileSync(path, "utf8")).toContain(`{"startedAt":2,"detail":"${marker}"}\ncut ${marker}\n`);
     expect(readHookFailures(home, 0).failures).toEqual([
       { ...first, reason: `read ${marker} failed` }, { ...last, reason: marker, agent: `agent ${marker}` },
     ]);
-    expect(output).toHaveBeenCalledWith("Scrubbed 3 lines in the hook failure log.\n");
+    expect(output).toHaveBeenCalledWith("Scrubbed 4 lines in the hook failure log.\n");
   });
 
   // The daemon holds the database open across a scrub, so no closing connection checkpoints for it.
@@ -536,6 +536,27 @@ describe("rerail scrub alongside running sessions", () => {
       expect(await runScrubCommand([], () => "usage")).toBe(0);
       expect(printed().slice(first.length)).toContain("0 of 6 events, 0 of 1 audit,");
       expect(printed().slice(first.length)).not.toContain("Removed unreadable binary copies");
+    } finally {
+      live.$client.close();
+    }
+  });
+
+  it("reports a row SQLite refuses to rewrite and scrubs both neighbours and later tables", async () => {
+    const { home, token, live, printed, checkout } = await scrubFixture();
+    try {
+      const client = live.$client;
+      const text = JSON.stringify({ text: `use ${token}` });
+      client.prepare("INSERT INTO events (session_id, event_id, kind, observed_at, payload_json, payload_v8) VALUES ('s1', 'bad', 'user-prompt', 2, ?, X'00'), ('s1', 'next', 'user-prompt', 3, ?, NULL)")
+        .run(text, text);
+      client.exec("CREATE TRIGGER refuse BEFORE UPDATE ON events WHEN OLD.event_id = 'bad' BEGIN SELECT RAISE(ABORT, 'cannot write'); END");
+      damageAudits(live, checkout, token, {});
+
+      expect(await runScrubCommand([], () => "usage")).toBe(1);
+      const clean = redacted(text, token);
+      expect(client.prepare("SELECT payload_json FROM events ORDER BY sequence").pluck().all()).toEqual([clean, text, clean]);
+      expect(printed()).toContain("2 of 3 events, 4 of 4 audits,");
+      expect(printed()).toContain(`Could not scrub 1 row in ${join(home, "rerail.sqlite")}. It may still hold secrets.\n`);
+      expect(printed()).not.toContain("Removed unreadable binary copies");
     } finally {
       live.$client.close();
     }
@@ -1172,6 +1193,23 @@ describe("rerail scrub under a key the record's writer does not use", () => {
       expect(printed()).not.toContain(`In ${path}, `);
       expect(await runScrubCommand([], () => "usage")).toBe(0);
       expect(printed()).toContain(", 0 of 4 audits,");
+    } finally {
+      live.$client.close();
+    }
+  });
+
+  it("scrubs file-manager copies of the ledger and watermarks, not unrelated files", async () => {
+    const { ledger, token, live, printed } = await scrubFixture();
+    try {
+      const files = ["events (copy)", "events - Copy", "watermarks (copy)", "watermarks - Copy", "notes (copy)"]
+        .map(name => join(ledger, "..", `${name}.jsonl`));
+      const line = JSON.stringify({ [added]: `key ${token}` });
+      for (const file of files) writeFileSync(file, `${line}\n`);
+
+      expect(await runScrubCommand([], () => "usage"), printed()).toBe(0);
+      const clean = `${redacted(line, token).padEnd(line.length)}\n`;
+      expect(files.map(file => readFileSync(file, "utf8"))).toEqual([clean, clean, clean, clean, `${line}\n`]);
+      expect(printed()).toContain("Scrubbed 4 lines in 4 session ledgers ");
     } finally {
       live.$client.close();
     }

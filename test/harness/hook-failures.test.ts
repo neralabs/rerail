@@ -125,14 +125,17 @@ describe("what rerail status says of hook failures", () => {
 });
 
 describe("the hook failure log", () => {
-  it("redacts a new hook failure's reason and agent before writing it", async () => {
+  it("redacts a new hook failure's reason, agent and added fields before writing it", async () => {
     const dir = await home();
     const key = "AKIA" + "Z3MPLE7Q2XK4RT6W";
     const marker = "[redacted:aws-access-key:2e9119]";
-    const event = { host: "claude-code", event: "Stop", session: "s1" };
-    recordHookFailure({ ...event, reason: `read ${key} failed` }, { home: dir, now: 42, env: { AI_AGENT: `agent ${key}` } });
+    const event = { host: "claude-code", event: "Stop", session: key };
+    const failure = { ...event, reason: `read ${key} failed`, detail: { note: key } };
+    recordHookFailure(failure, { home: dir, now: 42, env: { AI_AGENT: `agent ${key}` } });
 
-    expect(readFileSync(join(dir, HOOK_FAILURES_FILE), "utf8")).not.toContain(key);
+    expect(JSON.parse(readFileSync(join(dir, HOOK_FAILURES_FILE), "utf8"))).toEqual({
+      ...event, at: 42, reason: `read ${marker} failed`, detail: { note: marker }, agent: `agent ${marker}`, rerail: expect.any(String),
+    });
     expect(readHookFailures(dir, 0).failures).toEqual([
       { ...event, at: 42, reason: `read ${marker} failed`, agent: `agent ${marker}`, rerail: expect.any(String) },
     ]);

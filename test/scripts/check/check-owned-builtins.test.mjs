@@ -317,6 +317,14 @@ describe("check-owned-builtins", () => {
     ])).toEqual([]);
   });
 
+  it("refuses an unlisted home log beside the list or in another writer", () => {
+    const problems = ownedBuiltinProblems([
+      { path: "src/engine/storage/rerail-home.ts", text: 'const HOME_LOGS = { daemon: ["daemon.log"] };\nconst extra = "extra.log";' },
+      { path: "src/hosts/a.ts", text: 'appendFileSync(join(home, "notes.jsonl"), line);' },
+    ]);
+    expect(rules(problems)).toEqual(["src/engine/storage/rerail-home.ts:2:home-logs", "src/hosts/a.ts:1:home-logs"]);
+  });
+
   // Before the stores were listed, the session wrote its watermarks with openLedgerFile and each host's hooks wrote
   // the files beside their held steers with writeLedgerFile, each raw: a writer of each folder of a session's records,
   // planted again, however it reaches the two. A write through replaceFile or node:fs is not one the row sees.
