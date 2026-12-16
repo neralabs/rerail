@@ -133,7 +133,7 @@ rule, test it, read it back, and add it only after the person says yes. Never ch
 If reproducing it shows the rule is right and Rerail is not, this is an engine bug: a case marked `not checked` by
 `rerail rules test`, or code the [rule language](../rerail-create/references/code-rules.md) says should match and does not. Tell
 the person, and go to [Report](#report). `valid: null` from `rerail rules test --json` is not that: the rule was not
-checked at all, and `error` says why (the engine is unavailable, or a feature is experimental and off). An engine that
+checked at all, and `error` or `inactive` says why (the engine is unavailable, a feature is experimental and off, or the compiler does not support a language or feature the rule uses yet). An engine that
 stays unavailable is an engine bug. A rule refused for a construct 0.3.0 removed is the rule's to fix:
 [Rules written before 0.3.0](../rerail-create/references/code-rules.md#rules-written-before-030) says how.
 

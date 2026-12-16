@@ -167,6 +167,15 @@ Read [references/suggesting-rules.md](references/suggesting-rules.md) first, and
      words as its `title`.
    - Set its mode (`.mode`). Use `steer` when you are sure of the rule. Use `log` when the repo pass or the meaning leaves
      doubt. Never use `block`.
+   - Give it the tags that fit, one to three, from Rerail's fixed list only: `accessibility`, `architecture`, `async`,
+     `authentication`, `authorization`, `caching`, `collections`, `comparisons`, `compatibility`, `complexity`,
+     `component-state`, `concurrency`, `control-flow`, `cryptography`, `database-queries`, `datetime`, `dead-code`,
+     `debug-code`, `dependencies`, `deprecation`, `documentation`, `encapsulation`, `error-handling`, `filesystem`,
+     `formatting`, `http`, `idioms`, `imports`, `injection`, `logging`, `mutability`, `naming`, `null-handling`,
+     `numbers`, `processes`, `rendering`, `resource-management`, `scope`, `secrets`, `serialization`, `side-effects`,
+     `strings`, `suppressions`, `templates`, `testing`, `transactions`, `types`, `validation`.
+     Write them as `.tags "logging", "error-handling"` (a JSON rule: `"tags": [...]`). `rerail rules test` refuses any
+     other word, and Rerail leaves out a rule in `.rerail/rules/` that names one; where none fits, give none.
    - **For a convention being adopted,** set it to Log, and say why in one line above the card: set to Steer over the
      existing code, it tells an agent that changes a line holding the old form to rewrite it, which can turn a small
      edit into a migration, and Log shows where it would fire before anyone is told. Where new code goes in folders of
@@ -206,7 +215,8 @@ Read [references/suggesting-rules.md](references/suggesting-rules.md) first, and
      again before the card. `repository.notNarrowed`, when there, means the count may not be what the rule would catch:
      say so on the card.
    - **`valid: null`** (with `ok: false`): the draft was not checked, so it is neither invalid nor passing. `error` says
-     why: the engine is unavailable, or a feature the draft needs is experimental and off. Do not change the draft for
+     why: the engine is unavailable, a feature the draft needs is experimental and off, or the compiler stops at a language
+     or feature it does not support yet (`inactive` then gives the code and reason, and `error` is absent). Do not change the draft for
      it, and never set an experimental variable yourself. Tell the person the reason in one line; a draft that was never
      checked does not reach the card. An engine that stays unavailable is for `/rerail-bug-report`.
    - An `error` that names a relation, a column type or a directive 0.3.0 removed: change it as
@@ -242,6 +252,7 @@ Read [references/suggesting-rules.md](references/suggesting-rules.md) first, and
    Here is the rule as I understand it.
 
      Listed as        <the description, as the dashboard will list it>
+     Tags             <its tags, comma-separated, or None>
      What it checks   <in plain words>
      Where it runs    When I edit a file under <folder> | When I run <command> | When you or I say <…>
      Where it lives   In the repo, in .rerail/rules/<file name>
@@ -257,7 +268,8 @@ Read [references/suggesting-rules.md](references/suggesting-rules.md) first, and
    ```
 
    - **Rows.** Listed as is the rule's `.description` word for word (a JSON rule's `title`), so the person sees the name
-     they will find in the dashboard.
+     they will find in the dashboard. Tags are the ones you gave it; when the person asks to change them under Change
+     something, offer the whole list above and take only words from it.
      Where it lives is always `In the repo, in .rerail/rules/<file name>`, named for what it checks: new rules go in the
      repo's `.rerail/rules/` folder, and the dashboard lists them in Custom rules. Where it runs names the
      excludes that matter: "When I edit a file under src/ (not src/scripts/ or tests)", "When I edit any .py file (not

@@ -49,7 +49,7 @@ test.describe("A violation two sessions share", () => {
     const shared = content(page).locator(".hist .ev").filter({ hasText: sharedPath });
     await expect(shared).toHaveCount(1);
     await expect(shared).toHaveAttribute("data-outcome", "declined");
-    await expect(shared.locator(".hfound")).toHaveText("found 2 times");
+    await expect(shared.locator(".hfound")).toHaveText("seen 2 times");
     await expect(shared.locator(".hsteers .k")).toHaveText("Steered 2× · declined 1×");
     await expect(shared.locator(".hsteers li .hoc")).toHaveText(["Declined", "Steered"]);
     // The row is filed under today, its newest finding's day: the steer of the day before says its day.
@@ -60,7 +60,7 @@ test.describe("A violation two sessions share", () => {
     await expect(shared.locator(".hsaid")).toBeHidden();
   });
 
-  test("the session its steer never reached reads Not sent and Rerail found, with Shared by and a shared count", async ({ page, rerail }) => {
+  test("the session its steer never reached reads Not sent and Rerail saw, with Shared by and a shared count", async ({ page, rerail }) => {
     const { manifest } = await rerail.scenario("shared-violation");
     const older = manifest.sessionIds[0]!;
     const url = new URL(await rerail.dashboard("shared-violation", { hash: "sessions" }));
@@ -71,7 +71,7 @@ test.describe("A violation two sessions share", () => {
     const card = content(page).locator(".corr").filter({ hasText: sharedPath });
     await expect(card.locator(".badge.outcome")).toHaveText("Not sent");
     await expect(card.locator(".badge.shared")).toBeVisible();
-    await expect(card.locator("dt.nera")).toHaveText("Rerail found");
+    await expect(card.locator("dt.nera")).toHaveText("Rerail saw");
     await expect(card.locator("dd.shared .open")).toHaveCount(2);
 
     // Its own violation was steered: its card says what Rerail told the agent.

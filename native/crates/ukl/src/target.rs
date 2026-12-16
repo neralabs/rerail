@@ -31,18 +31,93 @@ pub const METAL: &[(&str, u32, &[&str])] = &[("apple7", 310, &[]), ("apple7-g13"
 /// no other tier runs it as a lower tier's.
 pub const METAL_APART: &[&str] = &["apple7-g13"];
 
-/// The targets a release ships (decision 0645 §3): Metal's tiers; CUDA's SASS from the V100 (sm_70) on, and PTX for
-/// GPUs newer than the table (`compute_<N>`, which the driver compiles); AMD's exact targets, RDNA2 to RDNA4 and the
-/// CDNA parts. Not AMD's generic targets: the HIP SDK's hiprtc (7.2, Windows) has no device library for them
-/// ("cannot find ROCm device library for gfx10-3-generic"). A generic one shipped would still be taken
-/// (`Target::runs`).
-pub const SHIPPED: &[&str] = &[
-    "apple7", "apple7-g13", "apple10", //
-    "sm_70", "sm_75", "sm_80", "sm_86", "sm_89", "sm_90", "sm_100", "sm_120", "sm_121", "compute_70", "compute_80", //
-    "gfx1030", "gfx1031", "gfx1032", "gfx1033", "gfx1034", "gfx1035", "gfx1036", //
-    "gfx1100", "gfx1101", "gfx1102", "gfx1103", "gfx1150", "gfx1151", "gfx1200", "gfx1201", //
-    "gfx90a", "gfx942", "gfx950",
+/// A kernels package (decision 0651): an npm package of the kernels compiled ahead of time for one generation of GPUs
+/// (`targets`) on one system, so a machine installs only the one its GPU needs (`package_for`). It holds
+/// `gpu/<target>/` for each of its targets (`rerail-engine kernels ship --package`).
+#[derive(Debug, PartialEq, Eq)]
+pub struct Package {
+    /// The npm package's name.
+    pub name: &'static str,
+    /// The system it is for, as npm's `os` field names it (Node's `process.platform`): CUDA's and AMD's text differs
+    /// on Windows, whose `long` is 32 bits.
+    pub os: &'static str,
+    /// The processors it is for, as npm's `cpu` field names them (Node's `process.arch`): Linux on arm64 and on x64
+    /// share their text.
+    pub cpu: &'static [&'static str],
+    /// Its targets.
+    pub targets: &'static [&'static str],
+}
+
+/// The kernels packages (decision 0651 §2), and so the targets a release ships (decision 0645 §3, `shipped`): Metal's
+/// tiers; CUDA's SASS from the V100 (sm_70) on, and PTX for GPUs newer than the table (`compute_<N>`, which the driver
+/// compiles); AMD's exact targets, RDNA2 to RDNA4 and the CDNA parts. Not AMD's generic targets: the HIP SDK's hiprtc
+/// (7.2, Windows) has no device library for them ("cannot find ROCm device library for gfx10-3-generic"). A generic
+/// one shipped would still be taken (`Target::runs`).
+///
+/// The data-centre and DGX parts (sm_90, sm_100, sm_121, CDNA) run Linux alone. Nothing ships AMD's kernels for
+/// Windows: the HIP SDK has no GitHub runner image (decision 0651 §7), so a Windows AMD GPU compiles them where it runs.
+pub const PACKAGES: &[Package] = &[
+    Package { name: "@neralabs/rerail-kernels-metal", os: "darwin", cpu: &["arm64"], targets: &["apple7", "apple7-g13", "apple10"] },
+    Package { name: "@neralabs/rerail-kernels-cuda-sm7-linux", os: "linux", cpu: &["x64", "arm64"], targets: &["sm_70", "sm_75", "compute_70"] },
+    Package { name: "@neralabs/rerail-kernels-cuda-sm8-linux", os: "linux", cpu: &["x64", "arm64"], targets: &["sm_80", "sm_86", "sm_89", "compute_80"] },
+    Package { name: "@neralabs/rerail-kernels-cuda-sm9-12-linux", os: "linux", cpu: &["x64", "arm64"], targets: &["sm_90", "sm_100", "sm_120", "sm_121"] },
+    Package { name: "@neralabs/rerail-kernels-cuda-sm7-windows", os: "win32", cpu: &["x64"], targets: &["sm_70", "sm_75", "compute_70"] },
+    Package { name: "@neralabs/rerail-kernels-cuda-sm8-windows", os: "win32", cpu: &["x64"], targets: &["sm_80", "sm_86", "sm_89", "compute_80"] },
+    Package { name: "@neralabs/rerail-kernels-cuda-sm12-windows", os: "win32", cpu: &["x64"], targets: &["sm_120"] },
+    Package {
+        name: "@neralabs/rerail-kernels-amd-rdna2-linux",
+        os: "linux",
+        cpu: &["x64"],
+        targets: &["gfx1030", "gfx1031", "gfx1032", "gfx1033", "gfx1034", "gfx1035", "gfx1036"],
+    },
+    Package {
+        name: "@neralabs/rerail-kernels-amd-rdna3-linux",
+        os: "linux",
+        cpu: &["x64"],
+        targets: &["gfx1100", "gfx1101", "gfx1102", "gfx1103", "gfx1150", "gfx1151"],
+    },
+    Package { name: "@neralabs/rerail-kernels-amd-rdna4-linux", os: "linux", cpu: &["x64"], targets: &["gfx1200", "gfx1201"] },
+    Package { name: "@neralabs/rerail-kernels-amd-cdna-linux", os: "linux", cpu: &["x64"], targets: &["gfx90a", "gfx942", "gfx950"] },
 ];
+
+/// The targets a release ships: every target of a package (`PACKAGES`), each once, in the table's order.
+pub fn shipped() -> Vec<&'static str> {
+    let mut v: Vec<&'static str> = Vec::new();
+    for t in PACKAGES.iter().flat_map(|p| p.targets) {
+        if !v.contains(t) {
+            v.push(t);
+        }
+    }
+    v
+}
+
+/// The package named `name`.
+pub fn package_named(name: &str) -> Option<&'static Package> {
+    PACKAGES.iter().find(|p| p.name == name)
+}
+
+/// The kernels package a device of `target` needs on the system `os` and `cpu` (npm's names, `Package`): of that
+/// system's packages, the first that holds any target the device runs, in `Target::runs`'s order (decision 0651 §2).
+/// None for a local target (OpenCL, the CPU) and where no package holds its code.
+pub fn package_for(target: &Target, os: &str, cpu: &str) -> Option<&'static Package> {
+    let mine: Vec<&Package> = PACKAGES.iter().filter(|p| p.os == os && p.cpu.contains(&cpu)).collect();
+    target.runs().iter().find_map(|n| mine.iter().find(|p| p.targets.contains(&n.as_str())).copied())
+}
+
+/// This system as npm's `os` and `cpu` fields name it (Node's `process.platform` and `process.arch`).
+pub fn npm_system() -> (&'static str, &'static str) {
+    let os = match std::env::consts::OS {
+        "macos" => "darwin",
+        "windows" => "win32",
+        other => other,
+    };
+    let cpu = match std::env::consts::ARCH {
+        "aarch64" => "arm64",
+        "x86_64" => "x64",
+        other => other,
+    };
+    (os, cpu)
+}
 
 /// AMD's generic targets (LLVM's `gfx*-generic`) and the exact targets each one's code runs on.
 pub const AMD_GENERIC: &[(&str, &[&str])] = &[
@@ -127,7 +202,7 @@ impl Target {
 
     /// The shippable targets whose compiled code a device of this target runs, best first: itself; Metal's lower
     /// tiers (`apple7` under `apple10`); CUDA's SASS of the same major architecture and a lower minor one, then PTX of
-    /// any architecture up to it (`SHIPPED`'s, highest first); an AMD target's generic family (`AMD_GENERIC`).
+    /// any architecture up to it (`shipped`'s, highest first); an AMD target's generic family (`AMD_GENERIC`).
     ///
     /// A kernel compiled for another target is taken only where its text is this target's text (the shipped key
     /// holds the text): no feature this target's text takes is lost.
@@ -142,7 +217,7 @@ impl Target {
             }
             Backend::Cuda { sm } if self.name.starts_with("sm_") => {
                 let shipped = |prefix: &str| -> Vec<u32> {
-                    let mut a: Vec<u32> = SHIPPED.iter().filter_map(|n| n.strip_prefix(prefix)?.parse().ok()).collect();
+                    let mut a: Vec<u32> = shipped().iter().filter_map(|n| n.strip_prefix(prefix)?.parse().ok()).collect();
                     a.sort_unstable_by(|x, y| y.cmp(x));
                     a
                 };

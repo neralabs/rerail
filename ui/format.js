@@ -116,10 +116,10 @@ function listed(names) {
 }
 
 /**
- * What a session's shared count is (`sharedViolations`): violations found in a change another session's edits were in too,
+ * What a session's shared count is (`sharedViolations`): violations seen in a change another session's edits were in too,
  * which count in each such session, so sessions' counts can add up to more than the repository's.
  */
-export const SHARED_COUNT_TITLE = "Found in a change that another session’s edits were in too: they count in that session as well, and once in the repository’s totals.";
+export const SHARED_COUNT_TITLE = "Seen in a change that another session’s edits were in too: they count in that session as well, and once in the repository’s totals.";
 
 /** Why an unattributed violation was told to no one: no coding agent's edit explains its change. */
 export const UNATTRIBUTED_TITLE = "No coding agent’s edit explains this change (a person, a script or git may have made it), so no agent was told. It is counted apart from the rule’s figures.";
@@ -138,7 +138,7 @@ export function violationOwner(x) {
     return { session: null, label: "Shared", title: sharedTitle(x), claimants: (x.claimants ?? []).map(claimantOwner) };
   }
   return x.sessionId === null
-    ? { session: null, label: "No session", title: "Found in another worktree; no session made this change", claimants: [] }
+    ? { session: null, label: "No session", title: "Seen in another worktree; no session made this change", claimants: [] }
     : { session: x.sessionId, label: shortSessionId(x.sessionId, x.host), title: "Open this session", claimants: [] };
 }
 

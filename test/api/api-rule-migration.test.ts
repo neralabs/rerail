@@ -96,6 +96,16 @@ describe("migrating and cleaning library rules through the API", () => {
     return (await rulesResponse()).rules;
   }
 
+  it("lists a rule written in .rerail in the checkout with the tags its .tags lines give and the languages it reads", { timeout: 120_000 }, async () => {
+    mkdirSync(join(checkout, ".rerail", "rules"), { recursive: true });
+    writeFileSync(join(checkout, ".rerail", "rules", "no-print.rerail"), [
+      '.policy "no-print" revision 1', '.description "Use logging, not print."', '.tags "logging", "error-handling"', ".language python", ".mode steer",
+      '.scope include "**/*.py"', '.violation P(at: node) code "P1" "no print"', 'P(c) :- kind(c, "call"), field(c, "function", f), text(f, "print").', "",
+    ].join("\n"));
+    const listed = (await rulesForCheckout()).find(entry => entry.rule.id === "no-print") as unknown as { rule: { tags: string[] }; languages: string[] } | undefined;
+    expect(listed).toMatchObject({ rule: { tags: ["logging", "error-handling"] }, languages: ["python"] });
+  });
+
   it("refuses creating a brand-new non-pack rule via PUT /api/library-rules/:id with 409 new-rules-in-repo", async () => {
     const freshId = "local:brand-new-rule";
     const freshRule = { ...MOCK_CODE_RULES[0]!, id: freshId, title: "Brand new custom rule", mode: "steer" as const };
@@ -149,6 +159,28 @@ describe("migrating and cleaning library rules through the API", () => {
       expect(unattachedClash.status).toBe(409);
       expect(await unattachedClash.json()).toMatchObject({ error: "team-rule-id-taken" });
       expect(getLibraryRule(stores.database(), teamId)).toBeUndefined();
+
+      // An unattached upsert naming a repository skips resolveTarget (no 404/403) and runs the targetless conflict scan.
+      const unattachedNamedClash = await app.request(`/api/library-rules/${encodeURIComponent(teamId)}`, {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ kind: "code", rule: teamRule, repository: "remote:example.com/nonexistent/repo" }),
+      });
+      expect(unattachedNamedClash.status).toBe(409);
+      expect(await unattachedNamedClash.json()).toMatchObject({ error: "team-rule-id-taken" });
+
+      const unattachedNamedOkId = "local:unattached-named-repo-rule";
+      const unattachedNamedOk = await app.request(`/api/library-rules/${encodeURIComponent(unattachedNamedOkId)}`, {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          kind: "code",
+          rule: { ...MOCK_CODE_RULES[0]!, id: unattachedNamedOkId, title: "Unattached personal rule", mode: "steer" as const },
+          repository: "remote:example.com/nonexistent/repo",
+        }),
+      });
+      expect(unattachedNamedOk.status).toBe(200);
+      expect(getLibraryRule(stores.database(), unattachedNamedOkId)).toBeDefined();
     } finally {
       if (previous === undefined) delete process.env.RERAIL_EXPERIMENTAL_PERSONAL_RULES;
       else process.env.RERAIL_EXPERIMENTAL_PERSONAL_RULES = previous;

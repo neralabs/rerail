@@ -3,6 +3,7 @@
   "id": "next",
   "name": "Next.js",
   "category": "framework",
+  "languages": ["javascript", "typescript"],
   "covers": "Linter-equivalent to @next/eslint-plugin-next 16.3.8, for pages, images, fonts and scripts. Also Rerail's own App Router checks for redirect() and notFound() swallowed by a catch, and revalidatePath targets the app does not have.",
   "reason": "matches Next.js",
   "match": {
@@ -23,6 +24,7 @@
       "document": "rules/next-no-img-element.rerail",
       "title": "No img element",
       "group": "Next.js",
+      "tags": ["rendering", "templates"],
       "mode": "log",
       "examples": {
         "caught": {
@@ -40,6 +42,7 @@
       "document": "rules/next-no-head-element.rerail",
       "title": "No head element",
       "group": "Next.js",
+      "tags": ["templates"],
       "mode": "log"
     },
     {
@@ -47,6 +50,7 @@
       "document": "rules/next-no-sync-scripts.rerail",
       "title": "No sync scripts",
       "group": "Next.js",
+      "tags": ["rendering"],
       "mode": "log",
       "examples": {
         "caught": {
@@ -64,6 +68,7 @@
       "document": "rules/next-no-css-tags.rerail",
       "title": "No css tags",
       "group": "Next.js",
+      "tags": ["imports"],
       "mode": "log"
     },
     {
@@ -71,6 +76,7 @@
       "document": "rules/next-google-font-display.rerail",
       "title": "Google font display",
       "group": "Next.js",
+      "tags": ["rendering"],
       "mode": "log"
     },
     {
@@ -78,6 +84,7 @@
       "document": "rules/next-google-font-preconnect.rerail",
       "title": "Google font preconnect",
       "group": "Next.js",
+      "tags": ["rendering"],
       "mode": "log"
     },
     {
@@ -85,6 +92,7 @@
       "document": "rules/next-next-script-for-ga.rerail",
       "title": "Next script for ga",
       "group": "Next.js",
+      "tags": ["templates"],
       "mode": "log"
     },
     {
@@ -92,6 +100,7 @@
       "document": "rules/next-no-unwanted-polyfillio.rerail",
       "title": "No unwanted polyfillio",
       "group": "Next.js",
+      "tags": ["dependencies"],
       "mode": "log"
     },
     {
@@ -99,6 +108,7 @@
       "document": "rules/next-no-assign-module-variable.rerail",
       "title": "No assign module variable",
       "group": "Next.js",
+      "tags": ["scope", "naming"],
       "examples": {
         "caught": {
           "path": "pages/index.tsx",
@@ -114,19 +124,22 @@
       "id": "next-no-document-import-in-page",
       "document": "rules/next-no-document-import-in-page.rerail",
       "title": "No document import in page",
-      "group": "Next.js"
+      "group": "Next.js",
+      "tags": ["imports"]
     },
     {
       "id": "next-no-head-import-in-document",
       "document": "rules/next-no-head-import-in-document.rerail",
       "title": "No head import in document",
-      "group": "Next.js"
+      "group": "Next.js",
+      "tags": ["imports"]
     },
     {
       "id": "next-no-styled-jsx-in-document",
       "document": "rules/next-no-styled-jsx-in-document.rerail",
       "title": "No styled jsx in document",
       "group": "Next.js",
+      "tags": ["templates"],
       "mode": "log",
       "examples": {
         "caught": {
@@ -144,6 +157,7 @@
       "document": "rules/next-no-title-in-document-head.rerail",
       "title": "No title in document head",
       "group": "Next.js",
+      "tags": ["templates"],
       "mode": "log",
       "examples": {
         "caught": {
@@ -161,6 +175,7 @@
       "document": "rules/next-no-script-component-in-head.rerail",
       "title": "No script component in head",
       "group": "Next.js",
+      "tags": ["templates"],
       "examples": {
         "caught": {
           "path": "pages/index.tsx",
@@ -176,13 +191,15 @@
       "id": "next-inline-script-id",
       "document": "rules/next-inline-script-id.rerail",
       "title": "Inline script id",
-      "group": "Next.js"
+      "group": "Next.js",
+      "tags": ["templates"]
     },
     {
       "id": "next-no-async-client-component",
       "document": "rules/next-no-async-client-component.rerail",
       "title": "No async client component",
       "group": "Next.js",
+      "tags": ["async"],
       "mode": "log"
     },
     {
@@ -190,19 +207,22 @@
       "document": "rules/next-no-before-interactive-script-outside-document.rerail",
       "title": "No before interactive script outside document",
       "group": "Next.js",
+      "tags": ["templates"],
       "mode": "log"
     },
     {
       "id": "next-no-duplicate-head",
       "document": "rules/next-no-duplicate-head.rerail",
       "title": "No duplicate head",
-      "group": "Next.js"
+      "group": "Next.js",
+      "tags": ["templates"]
     },
     {
       "id": "next-no-typos",
       "document": "rules/next-no-typos.rerail",
       "title": "No typos",
       "group": "Next.js",
+      "tags": ["naming"],
       "mode": "log"
     },
     {
@@ -210,6 +230,7 @@
       "document": "rules/next-no-page-custom-font.rerail",
       "title": "No page custom font",
       "group": "Next.js",
+      "tags": ["templates"],
       "mode": "log"
     },
     {
@@ -217,6 +238,7 @@
       "document": "rules/next-no-location-assign-relative-destination.rerail",
       "title": "No location assign relative destination",
       "group": "Next.js",
+      "tags": ["idioms"],
       "mode": "log"
     },
     {
@@ -224,6 +246,7 @@
       "document": "rules/next-practice-redirect-in-try.rerail",
       "title": "Next.js practice: Call redirect() and notFound() outside a try whose catch swallows errors, or rethrow them with unstable_rethrow",
       "group": "Next.js practice",
+      "tags": ["error-handling", "control-flow"],
       "on": true,
       "dimensions": { "risk": "correctness", "layer": "server", "severity": "high" },
       "examples": {
@@ -254,6 +277,7 @@
       "document": "rules/next-practice-revalidate-unknown-target.rerail",
       "title": "Next.js practice: revalidatePath names a route the app has",
       "group": "Next.js practice",
+      "tags": ["caching"],
       "on": true,
       "dimensions": { "risk": "correctness", "layer": "server", "severity": "medium" },
       "examples": {

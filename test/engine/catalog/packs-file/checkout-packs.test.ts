@@ -2,9 +2,10 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+vi.mock("../../../../src/engine/catalog/rule-catalog.js", { spy: true });
 import { listedPackCatalog, sessionRuleCatalog } from "../../../../src/engine/catalog/packs-file/checkout-packs.js";
-import { loadRuleCatalog } from "../../../../src/engine/catalog/rule-catalog.js";
+import { activeCoreVersion, loadRuleCatalog } from "../../../../src/engine/catalog/rule-catalog.js";
 import { loadCheckoutRuleSet } from "../../../../src/engine/catalog/rule-configuration.js";
 import { CheckoutCatalogs } from "../../../../src/engine/code-rule/code-rule-dsl-catalog.js";
 import { removeFolderSync } from "../../../support/platform/remove-folder.js";
@@ -115,5 +116,69 @@ describe("the packs a checkout's .rerail/packs.json keeps in the repository, in 
     } finally {
       catalogs.close();
     }
+  });
+
+  it("skips both .rerail/rules and .rerail/packs.json repository packs with a single skipped entry when .rerail/rerail.json excludes the running Rerail", () => {
+    const root = checkout();
+    writeRules(join(root, ".rerail", "rules"), { "own-rule": "OWN" });
+    const manifestPath = join(root, ".rerail", "rerail.json");
+    writeFileSync(manifestPath, JSON.stringify({ core: ">=99.0.0" }));
+    const installed = loadRuleCatalog();
+
+    const gated = sessionRuleCatalog(installed, root, [], "0.2.7");
+    expect(gated.packs.has("design-rerail")).toBe(false);
+    expect(gated.packs.has("worktree")).toBe(false);
+    expect(gated.skipped.slice(installed.skipped.length)).toEqual([
+      {
+        path: manifestPath,
+        packageName: null,
+        version: null,
+        reason: "This repository needs Rerail >=99.0.0 (you have 0.2.7). Run rerail update.",
+      },
+    ]);
+
+    // Lowering the floor to a satisfied range reloads both .rerail/packs.json repository packs and .rerail/rules.
+    writeFileSync(manifestPath, JSON.stringify({ core: ">=0.1.0" }));
+    const loaded = sessionRuleCatalog(installed, root, [], "0.2.7");
+    expect(loaded.packs.has("design-rerail")).toBe(true);
+    expect(loaded.packs.has("worktree")).toBe(true);
+    expect(loaded.skipped.slice(installed.skipped.length)).toEqual([]);
+  });
+
+  it("skips activeCoreVersion() on cache hits when no .rerail/rerail.json exists, and re-checks when a manifest appears or changes", () => {
+    const installed = loadRuleCatalog();
+    const publishedOnly = folder();
+    execFileSync("git", ["init", "--quiet"], { cwd: publishedOnly });
+    writePacksFile(publishedOnly, [{ id: "typescript", version: "0.2.0" }]);
+    vi.mocked(activeCoreVersion).mockClear();
+    expect(listedPackCatalog(installed, publishedOnly)).toBe(installed);
+    expect(vi.mocked(activeCoreVersion)).not.toHaveBeenCalled();
+
+    const root = checkout();
+    const first = listedPackCatalog(installed, root);
+    expect(first.packs.has("design-rerail")).toBe(true);
+
+    // Repeated calls without .rerail/rerail.json hit the cache without reading activeCoreVersion().
+    vi.mocked(activeCoreVersion).mockClear();
+    expect(listedPackCatalog(installed, root)).toBe(first);
+    expect(listedPackCatalog(installed, root)).toBe(first);
+    expect(vi.mocked(activeCoreVersion)).not.toHaveBeenCalled();
+
+    // Adding an unsatisfied manifest invalidates the cache, resolves activeCoreVersion(), and gates the checkout.
+    const manifestPath = join(root, ".rerail", "rerail.json");
+    writeFileSync(manifestPath, JSON.stringify({ core: ">=99.0.0" }));
+    const gated = listedPackCatalog(installed, root);
+    expect(vi.mocked(activeCoreVersion)).toHaveBeenCalled();
+    expect(gated.packs.has("design-rerail")).toBe(false);
+    expect(gated.skipped.slice(installed.skipped.length)).toEqual([
+      expect.objectContaining({ path: manifestPath }),
+    ]);
+    expect(listedPackCatalog(installed, root)).toBe(gated);
+
+    // Updating the manifest to a satisfied range re-checks and reloads the repository pack.
+    writeFileSync(manifestPath, JSON.stringify({ core: ">=0.1.0" }));
+    const restored = listedPackCatalog(installed, root);
+    expect(restored.packs.has("design-rerail")).toBe(true);
+    expect(restored.skipped.slice(installed.skipped.length)).toEqual([]);
   });
 });

@@ -41,17 +41,19 @@ left, and for a stale edit file you did not settle, item `stale <n>: not reached
 
 1. **`true-for-upgrader`.** Every claim holds for someone upgrading from `stable` to the code at `watermark`. Check
    the work tree, and the stable tree for what the entry says used to happen. A later PR that changed the
-   same code may have made it false.
+   same code may have made it false. Every comparison the entry makes, whatever its type ("no longer", "now",
+   "instead", "faster"), is with `v<stable>`: read that behaviour in the stable tree and cite its file and line in
+   `evidence`. A PR's own before and after, and the lines its diff removes, show `main` when it merged, not
+   `v<stable>`. With no such line, cut the comparison and keep what the upgrader gets, or report `needs-you`.
 2. **`shipped-before`.** For a fix: find the commit that brought the bug: Grep `context/diffs/` for the lines the fix
-   changed or removed, as added lines (`^\+` and their text). When a commit since stable added them, `commits.md` names
-   the first release that has it: "In no release yet" means no release had the bug, so remove the bullet; a release
-   candidate above `stable` means keep it, unless that is also the first release that has the fix: then both shipped
-   together, no release had the bug, and the bullet goes. When none did, look for them in the stable tree: there, `stable` had the bug.
-   For a change or removal: did the old behaviour ship in `v<stable>` or a release candidate above it? If none did, the
-   entry describes a change nobody saw: remove it or fold it into the entry that brought the feature. Never remove an
-   entry, or say no release had it, because a name (a helper, a flag) is absent from the stable tree: that needs the
-   stable tree's code for the behaviour, read, showing it already behaved as the entry says. When unsure, `needs-you`,
-   never a removal.
+   changed or removed, as added lines (`^\+` and their text). When a commit since stable added them, `stable` never
+   had the bug, so remove the bullet, whatever release `commits.md` names for that commit: a release candidate above
+   `stable` is on `next`, and is not stable. When an entry since stable describes the broken behaviour, correct that
+   entry. When none did, look for them in the stable tree: there, `stable` had the bug.
+   For a change or removal: did the old behaviour ship in `v<stable>`? If not, the entry describes a change no stable
+   user saw: remove it or fold it into the entry that brought the feature. Never remove an entry, or say no release had
+   it, because a name (a helper, a flag) is absent from the stable tree: that needs the stable tree's code for the
+   behaviour, read, showing it already behaved as the entry says. When unsure, `needs-you`, never a removal.
 3. **`type`.** It sits under the `### <Type>` heading that matters most to the person upgrading (Added, Changed,
    Deprecated, Removed, Fixed, Security). A wrong type moves the bullet under the right heading of the same section,
    adding the heading in that order when the section has none, and removing a heading left empty.

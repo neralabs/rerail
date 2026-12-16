@@ -12,6 +12,7 @@ import semver from "semver";
 import type { RrDescription } from "../../rr/rr-runner.js";
 import { describeRuleFiles } from "../../rr/rr-rule-reads.js";
 import type { RuleMode } from "../rule-mode.js";
+import { ruleTagsRefusal } from "../rule-schema.js";
 
 /** The extension of a rule document written in `.rerail`. */
 export const RERAIL_DOCUMENT_EXTENSION = ".rerail";
@@ -99,6 +100,8 @@ export interface RerailRule extends RerailRuleDocument {
   /** The mode its documents' `.mode` names; an effective rule carries the mode its settings give it instead. */
   readonly mode: RuleMode;
   readonly description: string | null;
+  /** The tags its documents' `.tags` lines give it, each once, in the order they state them (`RULE_TAGS`). */
+  readonly tags: readonly string[];
   /** Whether it reads the coding agent's tool calls (`.scope tool_calls`): a conversation rule, run at each call. */
   readonly toolCalls: boolean;
   /** The calls a finding of it can be at (`RerailCalls`): any of its documents'. Open for a rule that reads files, which is given no call. */
@@ -156,7 +159,7 @@ export const describeRerailRules: RerailDescriber = paths => (paths.length === 0
  */
 export function unsupportedRerailRule(described: RerailDescription, entryMode: RuleMode | undefined): string | undefined {
   if (described.mode === "block" || entryMode === "block") return "block mode is not supported yet for a .rerail rule; use steer or log";
-  return undefined;
+  return ruleTagsRefusal(described.tags ?? []);
 }
 
 /**
@@ -221,6 +224,7 @@ export function rerailRuleOf(documents: readonly [ReadRerailDocument, ...ReadRer
     revision: first.described.revision,
     mode: first.described.mode,
     description: first.described.description,
+    tags: [...new Set(all.flatMap(described => described.tags ?? []))],
     toolCalls: first.described.scope.toolCalls,
     calls: rerailCallsOf(all),
     codes: [...new Set(all.flatMap(described => described.codes))].sort(),

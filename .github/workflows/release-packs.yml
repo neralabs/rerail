@@ -253,6 +253,7 @@ jobs:
         uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
           toolchain: ${{ steps.rust-toolchain.outputs.channel }}
+          components: rustfmt, clippy
 
       - if: steps.engine.outputs.hit != 'true'
         uses: ./.github/actions/cargo-target
@@ -613,7 +614,7 @@ jobs:
     needs: publish
     if: needs.publish.outputs.released != ''
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 30
     steps:
       - name: Set up Node.js v24
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -749,7 +750,7 @@ jobs:
         (needs.journeys.result == 'success' || needs.promote-plan.outputs.journeys == 'false')
       }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 40
     environment: release
     outputs:
       promoted: ${{ steps.promote.outputs.promoted }}

@@ -2,6 +2,7 @@ import { createRequire } from "node:module";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { PACKAGE_ROOT, RERAIL_PACKAGE_NAME } from "../package-root.js";
+import { installedKernelsDirectories } from "./gpu-kernels.js";
 import type { MatchOperator, SampleBoundary, SampleSource } from "../catalog/rule-schema.js";
 import type { EngineGitExit, EngineGitRun, EngineStartedGit } from "../git-start.js";
 import type { CodeRuleSourceSpan } from "../code-rule/code-rule.js";
@@ -403,6 +404,8 @@ export type RrDescription =
       id: string;
       revision: number;
       description: string | null;
+      /** The words of its `.tags` lines, in order; omitted by engine builds before tags. Core checks them (`RULE_TAGS`). */
+      tags?: string[];
       mode: "block" | "steer" | "log";
       language: string | null;
       /** Optional `.engine "<semver>"` header declared by the rule or its includes (highest version), or null when omitted. */
@@ -796,6 +799,16 @@ export interface NativeBinding {
    * engine built before the engine packages lacks it, and finds the package above its own file.
    */
   setPackageRoot?: (root: string) => void;
+  /**
+   * Names the directories of the GPU kernels shipped apart from the engine (decision 0651): the kernels package set-up
+   * installed in the Rerail home. An engine built before the kernels packages lacks it.
+   */
+  setShippedKernels?: (dirs: string[]) => void;
+  /**
+   * The GPU kernels package this machine's GPU needs (decision 0651), or null without a GPU of a shipped target. It
+   * opens the device. An engine built before the kernels packages lacks it.
+   */
+  kernelsPackage?: () => string | null;
 }
 
 const require = createRequire(import.meta.url);
@@ -1127,6 +1140,10 @@ function requireEngine(addonPath: string): NativeBinding {
     // In an engine package of its own the engine cannot always find Rerail's package from its own file: npm can put
     // the two side by side, and a package manager that keeps a store links the engine package in from there.
     binding.setPackageRoot?.(PACKAGE_ROOT);
+    // The GPU kernels package set-up installed for this machine's GPU (decision 0651): the engine looks for kernels
+    // beside its own file, which an engine package's install leaves without any. Named here, not in the environment,
+    // as a worker thread's environment never reaches the engine.
+    binding.setShippedKernels?.(installedKernelsDirectories());
     packageRootNamed = true;
   }
   return binding;

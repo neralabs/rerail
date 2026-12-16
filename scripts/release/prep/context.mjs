@@ -48,8 +48,8 @@ export function shippingLines(commits) {
  * unreleased-prs.md's lines: shipping-prs.md's (shippingLines) for the commits in no core release yet (`tag` "", as
  * commitList takes it), the pull requests whose entries belong in the release being prepared. One a release's tag has
  * already shipped, a release candidate's above the stable release included, has its notes in that release's section as
- * that release settled them: a fix that went out in the same release as the change that brought its bug, say, has no
- * entry at all, since no release had the bug.
+ * that release settled them: a fix for a bug the stable release did not have, say, has no entry at all, whichever
+ * release candidate brought the bug.
  */
 export const unreleasedLines = (commits) => shippingLines(commits.filter(({ tag }) => tag === ""));
 

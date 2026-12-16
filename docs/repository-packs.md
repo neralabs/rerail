@@ -48,6 +48,8 @@ the packs.
   refused. So is a pack with a pipe or device among those files, a file over 1 MiB, or more than 5,000 files and
   folders in its folder of rules; each file is read without blocking and without following a link, and why the pack
   is refused names the file without quoting it.
+  The dashboard calls a folder without `pack.json` a custom pack and lists it under Custom, beside Custom rules,
+  with no Remove pack, since this file lists it.
 - **`folders`** (optional, on either kind): the folders the pack judges, each relative to the repository's root, as
   set-up's folder attachments are (the TypeScript pack on `web` only). Each follows the rules of `path`: inside the
   repository, no `..`, no absolute path, no symbolic link on the way, and a folder of the scanned tree. Left out, the
@@ -64,6 +66,10 @@ the packs.
 `.rerail/packs.json`. A `.rerail` further down the tree is read only when that file lists it as a `path`, and then only
 as a pack: its own `packs.json`, if it has one, is never read. A folder of rules the file lists judges the whole
 repository unless its entry gives `folders`, as any pack does (`{ "path": "web/.rerail", "folders": ["web"] }`).
+
+**The rule packs API marks them.** With a checkout, `GET /api/rule-packs` gives each pack this file lists by `path` a
+`repositoryPath`, the entry's `path`, whether its folder holds `pack.json` or not; the dashboard lists those as the
+repository's own. A published pack the file lists by `id` has none: it is installed on this computer as any other.
 
 The file is refused, with the reason, when it is a symbolic link, not a regular file or larger than 1 MiB, is not
 JSON, has a key it does not define, names a pack twice, gives a published pack no exact version, lists a folder that
