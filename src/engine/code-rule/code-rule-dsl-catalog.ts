@@ -832,7 +832,7 @@ export class CheckoutCatalogs {
   /**
    * `options.ruleCatalog` fixes the installed packs; without it each read follows them (`loadRuleCatalog`). Either way a
    * checkout's own rules are added to its catalog, and, unless `options.listedPacks` is false, the packs its
-   * `.rerail/packs.json` keeps in the repository (`sessionRuleCatalog`): a scan chooses its packs itself.
+   * `.rerail` configuration keeps in the repository (`sessionRuleCatalog`): a scan chooses its packs itself.
    */
   constructor(databasePath: string = defaultRerailDatabasePath(), options: {
     database?: RerailDatabase;

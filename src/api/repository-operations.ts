@@ -237,7 +237,7 @@ function guardAgentRepository(stores: RerailApiStores, caller: ApiCaller, target
 }
 
 /**
- * The catalog an operation reads. On `checkout`: the installed packs, the packs its `.rerail/packs.json` keeps in the
+ * The catalog an operation reads. On `checkout`: the installed packs, the packs its `.rerail` configuration keeps in the
  * repository and its own rules, with those its repository's main checkouts hold (`sessionRuleCatalog`). On the
  * repository `repositoryKey` alone: the installed packs and the rules its main checkouts hold, as pack `worktree`
  * (`recordedRuleCatalog`). Either records what the main checkouts hold first, so the dashboard's repository view shows a

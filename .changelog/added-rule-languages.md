@@ -1,1 +1,0 @@
-The dashboard's language pages and filters take the languages a rule reads from Rerail, which works them out the way it routes files: a rule over `**/*.blade.php` reads Blade, not PHP. `GET /api/repository/rules` returns them for each rule (`languages`), as ids in the language registry.
