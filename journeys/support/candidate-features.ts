@@ -113,6 +113,18 @@ export const FIRST_CORE_TOASTING_A_MODE_CHANGE_IN_ONE_LINE = "0.2.6";
 export const FIRST_CORE_CALLING_THE_MODE_LOG_ONLY = "0.3.0";
 
 /**
+ * The first core release whose dashboard calls the mode Log everywhere, in its Steer · Log choice and its toast
+ * "Changed from Steer to Log" (PR #1435, first tagged in v0.3.1). `FIRST_CORE_CALLING_THE_MODE_LOG_ONLY_AGAIN` ends it.
+ */
+export const FIRST_CORE_CALLING_THE_MODE_LOG = "0.3.1";
+
+/**
+ * The first core release whose dashboard calls the mode Log only again everywhere, as before
+ * `FIRST_CORE_CALLING_THE_MODE_LOG` (PR #1693, after v0.3.1; not yet tagged).
+ */
+export const FIRST_CORE_CALLING_THE_MODE_LOG_ONLY_AGAIN = "0.3.2";
+
+/**
  * The first core release whose `rerail packs add` adds the pack to the repository of the checkout it runs in. From it,
  * `rerail packs recommend` says which suggested packs are added here and ends with the command for the others, or
  * with none; an older one always ends `Install them with: rerail packs add …` (PR #1198, 959ae92e57, first tagged in

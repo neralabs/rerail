@@ -37,7 +37,7 @@ import { expect as expectPage, type Page } from "@playwright/test";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { APPROVAL_GUARD_SKIP_REASON, assertNothingAsksForApproval, candidatePredatesApprovalRemoval, skippedPart } from "../support/approvals.js";
 import { auditSettled, type RecordedFinding } from "../support/audit.js";
-import { FIRST_CORE_ADDING_RERAIL_RULES, FIRST_CORE_CALLING_THE_MODE_LOG_ONLY, FIRST_CORE_LISTING_RERAIL_RULES_WHEN_ADDED, FIRST_CORE_READING_RERAIL_FILES_IN_A_CHILD_PROCESS, FIRST_CORE_SETTING_A_RULE_MODE_IN_THE_DASHBOARD, FIRST_CORE_TOASTING_A_MODE_CHANGE_IN_ONE_LINE, predatesRelease } from "../support/candidate-features.js";
+import { FIRST_CORE_ADDING_RERAIL_RULES, FIRST_CORE_CALLING_THE_MODE_LOG, FIRST_CORE_CALLING_THE_MODE_LOG_ONLY, FIRST_CORE_CALLING_THE_MODE_LOG_ONLY_AGAIN, FIRST_CORE_LISTING_RERAIL_RULES_WHEN_ADDED, FIRST_CORE_READING_RERAIL_FILES_IN_A_CHILD_PROCESS, FIRST_CORE_SETTING_A_RULE_MODE_IN_THE_DASHBOARD, FIRST_CORE_TOASTING_A_MODE_CHANGE_IN_ONE_LINE, predatesRelease } from "../support/candidate-features.js";
 import { CORE_PACKAGE } from "../support/candidate-set.js";
 import { addCreatedRule, breakingFile, keepsNewRulesInTheRepository, type CreatedRule } from "../support/created-rule.js";
 import { daemonClient } from "../support/daemon-client.js";
@@ -424,9 +424,9 @@ describe("making rules your own", () => {
       try {
         const { page } = dashboard;
         await review.step("log-only", async (step) => {
-          await step.click(() => chooseMode(page, "Log only", modeToast(core, "Log")));
+          await step.click(() => chooseMode(page, logChoice(core), modeToast(core, "Log")));
           await step.screenshot(page, [
-            { locator: page.locator("#panel .modechoice"), label: "Log only, chosen" },
+            { locator: page.locator("#panel .modechoice"), label: `${logChoice(core)}, chosen` },
             { locator: page.locator("#toast"), label: "What the dashboard says it did" },
           ]);
         });
@@ -555,11 +555,17 @@ function modeToast(core: string, to: "Steer" | "Log"): RegExp {
   return to === "Steer" ? new RegExp(`Changed from ${log} to Steer`, "u") : new RegExp(`Changed from Steer to ${log}(?! only)`, "u");
 }
 
+/** Whether `core` is a release whose dashboard calls the mode Log everywhere (0.3.1 only). */
+const callsTheModeLog = (core: string): boolean => !predatesRelease(core, FIRST_CORE_CALLING_THE_MODE_LOG) && predatesRelease(core, FIRST_CORE_CALLING_THE_MODE_LOG_ONLY_AGAIN);
+
 /** The name `core`'s dashboard gives the Log mode in its toast. */
-const toastedLogName = (core: string): "Log" | "Log only" => (predatesRelease(core, FIRST_CORE_CALLING_THE_MODE_LOG_ONLY) ? "Log" : "Log only");
+const toastedLogName = (core: string): "Log" | "Log only" => (predatesRelease(core, FIRST_CORE_CALLING_THE_MODE_LOG_ONLY) || callsTheModeLog(core) ? "Log" : "Log only");
+
+/** The label of the Log mode in `core`'s Steer · Log only choice. */
+const logChoice = (core: string): "Log" | "Log only" => (callsTheModeLog(core) ? "Log" : "Log only");
 
 /** Presses the sheet's `label` mode choice and waits for the dashboard's write to be answered, the choice to read pressed and the toast. */
-async function chooseMode(page: Page, label: "Steer" | "Log only", toast: RegExp): Promise<void> {
+async function chooseMode(page: Page, label: "Steer" | "Log" | "Log only", toast: RegExp): Promise<void> {
   const choice = page.locator("#panel .modechoice").getByRole("button", { name: label, exact: true });
   const saved = page.waitForResponse((response) => response.url().includes("/api/repository/settings") && response.request().method() === "PUT");
   await choice.click();
