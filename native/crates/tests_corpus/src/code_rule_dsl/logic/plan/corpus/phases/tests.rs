@@ -1208,6 +1208,7 @@ hit(p, v) :- file_seen(_, p), cfg_flag(v), p0__other(_).
         let out = dir.join("out");
         crate::code_rule_dsl::logic::plan::corpus::TEST_TAPE_CACHE.with(|p| *p.borrow_mut() = Some(dir.join("store.sqlite")));
         let options = serde_json::json!({ "phase_dir": phases.to_string_lossy(), "reuse": true });
+        let _no_ahead = profile::bind(profile::Switches(std::sync::Arc::new(vec![("RERAIL_PREPARE_AHEAD".to_owned(), "off".to_owned())])));
         let run = || -> (Vec<Vec<String>>, Vec<String>) {
             let _scope = crate::code_rule_dsl::logic::run::scope(crate::code_rule_dsl::logic::native::width::Settings::from_env);
             profile::set(true);
@@ -1224,12 +1225,12 @@ hit(p, v) :- file_seen(_, p), cfg_flag(v), p0__other(_).
         let session = crate::code_rule_dsl::logic::plan::corpus::session::start(&dir.join("session")).unwrap();
         let (first_rows, first_decisions) = run();
         assert!(first_rows.is_empty(), "without other.txt, p1__hit is empty: {first_rows:?}");
-        assert!(first_decisions.iter().any(|d| d.contains("derived first")), "cold run derives cfg_flag: {first_decisions:?}");
+        assert!(!first_decisions.is_empty() && first_decisions.iter().all(|d| d.contains("derived first")), "cold run derives cfg_flag: {first_decisions:?}");
         // Unrelated handed-down relation p0__other changes: p1 re-runs, but cfg_flag does not read p0__other so its frame is reused.
         std::fs::write(src.join("other.txt"), "changed\n").unwrap();
         let (second_rows, second_decisions) = run();
         assert_eq!(second_rows, [["a.py", "ok"]], "after other.txt appears, p1 re-runs and emits hit");
-        assert!(second_decisions.iter().any(|d| d.contains("kept from an earlier run")), "cfg_flag keeps its frame when unrelated p0__other changes: {second_decisions:?}");
+        assert!(!second_decisions.is_empty() && second_decisions.iter().all(|d| d.contains("kept from an earlier run")), "cfg_flag keeps its frame when unrelated p0__other changes: {second_decisions:?}");
         // Flipping a non-measurement switch changes `reuse::switches()` in `constants::key`, forcing recomputation.
         let (third_rows, third_decisions) = {
             let _switched = crate::code_rule_dsl::logic::plan::corpus::switches::set(&[("RERAIL_AST_PARTS", "off")]);
@@ -1238,5 +1239,5 @@ hit(p, v) :- file_seen(_, p), cfg_flag(v), p0__other(_).
         drop(session);
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(third_rows, [["a.py", "ok"]]);
-        assert!(third_decisions.iter().any(|d| d.contains("derived first")), "a switch flip invalidates cfg_flag's constants frame: {third_decisions:?}");
+        assert!(!third_decisions.is_empty() && third_decisions.iter().all(|d| d.contains("derived first")), "a switch flip invalidates cfg_flag's constants frame: {third_decisions:?}");
     }

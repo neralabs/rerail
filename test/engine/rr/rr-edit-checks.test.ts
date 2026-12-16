@@ -474,6 +474,29 @@ describe("a session's edits checked by its .rerail rules in the checkout's sessi
     }
   });
 
+  it("drops a session preimage on a changed repository edit even when a later session edit supersedes the first", async () => {
+    const assert = rule("assert");
+    const fake = checks([assert], "ai-output");
+    await warmed(fake);
+    onDisk("a.py", "assert s1\n");
+    const first = fake.check(1, written("a.py", "assert s1\n", ""));
+    await vi.waitFor(() => expect(fake.runs).toHaveLength(2));
+    // External write modifies a.py while S1 is still running; its check audits the external state and drops S1's base.
+    onDisk("a.py", "assert s1\nassert ext\n");
+    const repo = fake.edits.check([written("a.py", "assert s1\nassert ext\n", "assert s1\n")], 2, "ai-output", "log", "repository");
+    // S3 arrives before S1 settles, superseding S1; S3 starts from its own preimage so neither external nor pre-external lines are attributed to S3.
+    onDisk("a.py", "assert s1\nassert ext\ny = 2\n");
+    const third = fake.check(3, written("a.py", "assert s1\nassert ext\ny = 2\n", "assert s1\nassert ext\n"));
+    fake.runs[1]!(completed([finding("assert", "a.py", 0, 0, 9)]));
+    await first;
+    await vi.waitFor(() => expect(fake.runs).toHaveLength(3));
+    fake.runs[2]!(completed([finding("assert", "a.py", 0, 0, 9), finding("assert", "a.py", 1, 10, 20)]));
+    await Promise.all([repo, third]);
+    expect(fake.finished[0]).toMatchObject({ status: "superseded", violations: [] });
+    expect(fake.finished[2]).toMatchObject({ status: "completed", violations: [] });
+    expect(fake.steers).toEqual([]);
+  });
+
   it("reports nothing once the session's checks end", async () => {
     const assert = rule("assert");
     const fake = checks([assert]);

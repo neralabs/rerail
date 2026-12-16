@@ -151,8 +151,10 @@ export class RerailEditChecks {
 
   /**
    * `edit` as a check's file: session edits keep their oldest unreported preimage; repository edits never supersede a
-   * session check, and drop any waiting session preimage only when the external edit actually changed the file so
-   * external lines are not later attributed to the session.
+   * session check, and drop any kept session preimage when the external edit changed or deleted the file. Dropping the
+   * preimage prevents external lines from later being attributed to the session, at the trade-off that a subsequent
+   * session edit after a waited or superseded check does not carry forward unreported lines from before the external
+   * write (the repository check audits the external state).
    */
   #gathered(edit: CodeRuleEdit, revision: number, scope: AuditScope, mode: AuditMode, owner: AuditOwner): Gathered {
     if (owner !== "session") {
@@ -211,7 +213,8 @@ export class RerailEditChecks {
    * passed its deadline or memory cap, or a run of them did before, here or as the first over another checkout of the
    * repository) or its turn did not come within its wait, each rule is a coverage gap and the check completes: its
    * files go to no run after edits, which would read the whole checkout cold too, and a file whose wait passed keeps
-   * its oldest unreported edit, so the next check of it reports its lines. Else the session was lost or let go: its
+   * its oldest unreported edit, so the next check of it reports its lines unless a repository edit changes the file
+   * first (`#gathered`). Else the session was lost or let go: its
    * files still current go to the runs after edits, and the check fails, saying why its rules did not run.
    */
   #unchecked(check: Check, current: readonly Gathered[], outcome: RrStopped): void {
