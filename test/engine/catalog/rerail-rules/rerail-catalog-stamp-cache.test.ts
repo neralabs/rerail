@@ -107,10 +107,10 @@ describe("loadRuleCatalog and activeCoreVersion stamp cache", { timeout: CHILD_T
 
   it("skips per-.rerail statSync calls on warm hits for registry-installed packs while reloading on pack updates", () => {
     const home = tempDir("rerail-registry-home-");
-    const packCopy = join(tempDir("rerail-registry-pack-"), "rr-sample");
-    cpSync(SAMPLE, packCopy, { recursive: true });
-    // Install with a registry version spec (not file:<folder>), matching npm registry installs.
-    const installed = installPackDirectory(packCopy, "rr-sample", home, "0.1.0");
+    // npm unpacks registry releases into real directories. The test installer links even a versioned pack.
+    const installed = installPackDirectory(SAMPLE, "rr-sample", home, "0.1.0");
+    removeFolderSync(installed);
+    cpSync(SAMPLE, installed, { recursive: true });
 
     const first = loadRuleCatalog(home);
     expect(first.packs.has("rr-sample")).toBe(true);

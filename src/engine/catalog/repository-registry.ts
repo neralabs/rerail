@@ -39,8 +39,7 @@ import { configFilesText, includesAnother, remoteConfigFiles } from "./checkouts
 import { checkouts, mergeAssistState, repositories, ruleSettings } from "../storage/schema.js";
 import { nameOnce, storedArray, storedItems, type StoredListLog } from "../storage/stored-list.js";
 import { openRecordWriter, type RecordWriter } from "../storage/record-writes.js";
-import { notifyCheckoutForgotten } from "./checkouts/checkout-catalog-eviction.js";
-import { clearRecordedMemo } from "./repository-rules/recorded-rules.js";
+import { clearRecordedMemo, notifyCheckoutForgotten } from "./checkouts/checkout-catalog-eviction.js";
 
 type Reader = Pick<RerailDatabase, "select">;
 type Writer = Pick<RerailDatabase, "select" | "insert" | "update" | "delete">;

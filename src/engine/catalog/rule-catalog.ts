@@ -52,13 +52,27 @@ export function installedPacksPrefix(home: string = defaultRerailHome()): string
  * package is there at a time.
  */
 export function packDirectoriesOnDisk(home: string = defaultRerailHome()): string[] {
+  return installedPackages(home).directories;
+}
+
+/** A pack recorded at a version can still be a link or junction. Keep that fact from the directory read. */
+function installedPackages(home: string) {
   const modules = join(installedPacksPrefix(home), "node_modules");
-  if (!existsSync(modules)) return [];
-  const names = readdirSync(modules, { withFileTypes: true }).flatMap(entry => {
-    if (!entry.name.startsWith("@")) return [entry.name];
-    return entry.isDirectory() ? readdirSync(join(modules, entry.name)).map(name => `${entry.name}/${name}`) : [];
+  const linked = new Set<string>();
+  if (!existsSync(modules)) return { directories: [], linked };
+  const packages = readdirSync(modules, { withFileTypes: true }).flatMap(entry => {
+    if (!entry.name.startsWith("@")) return [{ name: entry.name, linked: entry.isSymbolicLink() }];
+    if (!entry.isDirectory()) return [];
+    return readdirSync(join(modules, entry.name), { withFileTypes: true }).map(child => ({
+      name: `${entry.name}/${child.name}`, linked: child.isSymbolicLink(),
+    }));
   });
-  return names.filter(name => RULE_PACK_PACKAGE_NAME.test(name)).sort(compareDeterministicStrings).map(name => join(modules, name));
+  const directories = packages.filter(pack => RULE_PACK_PACKAGE_NAME.test(pack.name))
+    .sort((a, b) => compareDeterministicStrings(a.name, b.name)).map(pack => {
+      if (pack.linked) linked.add(pack.name);
+      return join(modules, pack.name);
+    });
+  return { directories, linked };
 }
 
 /** The packs folder's own `package.json`, which npm writes as it installs: the list of what the person installed. */
@@ -608,28 +622,26 @@ function rerailFilesAsRead(catalog: RuleCatalog): boolean {
  * the bytes the engine read. A file edited between the engine's read and the stamp would otherwise pin the older
  * reading under the newer stamp; then `undefined` is kept, and the next load reads the packs again.
  */
-function readRerailFileStamps(catalog: RuleCatalog): readonly RerailFileStamp[] | undefined {
-  const seen = new Set<string>();
-  const entries: RerailFileStamp[] = [];
+function readRerailFileStamps(catalog: RuleCatalog, linked: ReadonlySet<string>): readonly RerailFileStamp[] | undefined {
+  const editable = new Set([...catalog.packs.values()]
+    .filter(pack => pack.localSource?.kind === "folder" || linked.has(pack.packageName ?? ""))
+    .map(pack => pack.id));
+  const paths = new Set<string>();
   for (const [ruleId, document] of catalog.documents) {
-    if (document.kind !== "rerail") continue;
-    const packId = catalog.packOf.get(ruleId);
-    const pack = packId === undefined ? undefined : catalog.packs.get(packId);
-    // Packs linked from a local folder may be edited in place; registry packs change through npm updates
-    // (`installedStamp`), and `unchangedRules` still checks every active `.rerail` file at check time.
-    if (pack?.localSource?.kind !== "folder") continue;
-    for (const file of rerailRuleFiles(document.rule)) {
-      if (seen.has(file.path)) continue;
-      seen.add(file.path);
-      try {
-        const info = statSync(file.path);
-        entries.push({ path: file.path, mtimeMs: info.mtimeMs, size: info.size, missing: false });
-      } catch {
-        entries.push({ path: file.path, mtimeMs: -1, size: -1, missing: true });
-      }
-    }
+    if (document.kind !== "rerail" || !editable.has(catalog.packOf.get(ruleId) ?? "")) continue;
+    for (const file of rerailRuleFiles(document.rule)) paths.add(file.path);
   }
+  const entries = [...paths].map(rerailFileStamp);
   return rerailFilesAsRead(catalog) ? entries : undefined;
+}
+
+function rerailFileStamp(path: string): RerailFileStamp {
+  try {
+    const { mtimeMs, size } = statSync(path);
+    return { path, mtimeMs, size, missing: false };
+  } catch {
+    return { path, mtimeMs: -1, size: -1, missing: true };
+  }
 }
 
 /** Whether every `.rerail` file kept in `entries` still has the same modification time, size, and presence on disk. */
@@ -664,9 +676,9 @@ let installed: {
  * (`packCompileChecks`), so only a pack it has not seen under this engine is compiled.
  */
 export function loadRuleCatalog(home: string = defaultRerailHome()): RuleCatalog {
-  const onDisk = packDirectoriesOnDisk(home);
+  const { directories: onDisk, linked } = installedPackages(home);
   const coreVersion = activeCoreVersion(home);
-  const stamp = installedStamp(home, onDisk, coreVersion);
+  const stamp = [installedStamp(home, onDisk, coreVersion), ...linked].join("\0");
   const readings = ruleFilesGeneration();
   // A reading the daemon took off its thread landed since (`ruleFilesGeneration`): a rule left out as being read loads
   // now, and every catalog built on this one is read again with it.
@@ -678,7 +690,7 @@ export function loadRuleCatalog(home: string = defaultRerailHome()): RuleCatalog
     compileChecks.save();
     installed = {
       stamp,
-      rerailFiles: readRerailFileStamps(catalog),
+      rerailFiles: readRerailFileStamps(catalog, linked),
       readings,
       catalog: { ...catalog, skipped: [...catalog.skipped, ...unrecordedPacks(home)] },
     };

@@ -29,6 +29,7 @@ import { isBusy } from "../../storage/sqlite-wal.js";
 import { checkoutManifests, checkoutRuleFiles, checkouts } from "../../storage/schema.js";
 import { compareDeterministicStrings, stableJsonText } from "../../stable-json.js";
 import type { CheckoutContext, RepositoryKey, RuleCatalog } from "../repository-model.js";
+import { onClearRecordedMemo } from "../checkouts/checkout-catalog-eviction.js";
 import { activeCoreVersion } from "../rule-catalog.js";
 import {
   checkRepositoryManifest,
@@ -86,6 +87,7 @@ type LastRecordedEntry =
     };
 
 const lastRecorded = new Map<string, LastRecordedEntry>();
+onClearRecordedMemo(clearRecordedMemo);
 
 /** Clears the in-process recording memo for `databasePath` (all checkouts when `checkoutPath` is omitted). */
 export function clearRecordedMemo(databasePath: string, checkoutPath?: string): void {

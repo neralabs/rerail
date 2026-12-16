@@ -5,9 +5,10 @@ import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import type { SpawnOptions } from "node:child_process";
 import * as esbuild from "esbuild";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   DAEMON_STATE_FILE,
   sessionLaunchEnvironment,
@@ -19,6 +20,8 @@ import { openRerailDatabase, recordCheckout } from "../../../src/engine/index.js
 import { setRepositoryStarted } from "../../../src/runtime/repository-start.js";
 import { fakeMachine } from "../../support/platform/daemon-machine.js";
 import { removeFolder } from "../../support/platform/remove-folder.js";
+
+vi.mock("node:timers/promises", { spy: true });
 
 const REPO_ROOT = resolve(import.meta.dirname, "../../..");
 
@@ -98,13 +101,12 @@ describe("cold-start daemon launch latency", () => {
     expect(disabledEnv.NODE_COMPILE_CACHE).toBeUndefined();
   });
 
-  it("detects a newly started daemon without waiting a full 100 ms poll interval", async () => {
+  it("polls twice at short intervals when the daemon records its start and then answers", async () => {
     const accessToken = "cold-start-token";
-    const daemonPid = process.pid;
-    const { server, port, url } = await startHealthServer(daemonPid, accessToken);
-    const stateFile = join(home, DAEMON_STATE_FILE);
+    const pid = process.pid;
+    const { server, port, url } = await startHealthServer(pid, accessToken);
     const state: DaemonState = {
-      pid: daemonPid,
+      pid,
       host: "127.0.0.1",
       port,
       url,
@@ -116,92 +118,32 @@ describe("cold-start daemon launch latency", () => {
       packageRoot: "/nowhere/rerail",
       accessToken,
     };
-
+    const poll = vi.mocked(sleep);
     try {
-      let holdLock = false;
-      const spawn = (): StartedChild => {
-        const child = Object.assign(new EventEmitter(), { pid: daemonPid, unref() {} });
-        setTimeout(() => {
-          holdLock = true;
-          void mkdir(join(home, "locks"), { recursive: true })
-            .then(() => writeFile(join(home, "locks", "daemon.json"), JSON.stringify({ pid: daemonPid, starting: true, logOffset: 0 })));
-        }, 8);
-        setTimeout(() => {
-          void writeFile(stateFile, JSON.stringify(state));
-        }, 24);
-        return child;
-      };
+      let held = false;
       const machine = fakeMachine("linux", {
         env: { PATH: process.env.PATH, RERAIL_HOME: home },
-        kill: (pid, signal) => process.kill(pid, signal),
-        homeDaemonLockHeld: () => holdLock,
-        spawn,
+        kill: (target, signal) => process.kill(target, signal),
+        homeDaemonLockHeld: () => held,
+        spawn: () => {
+          // First the launcher sees the starting record. Only the next poll can reach the server.
+          poll.mockClear().mockImplementationOnce(async () => {
+            await mkdir(join(home, "locks"), { recursive: true });
+            await writeFile(join(home, "locks", "daemon.json"), JSON.stringify({ pid, starting: true, logOffset: 0 }));
+            held = true;
+          }).mockImplementationOnce(() => writeFile(join(home, DAEMON_STATE_FILE), JSON.stringify(state)));
+          return Object.assign(new EventEmitter(), { pid, unref() {} });
+        },
       });
       const ensureSqlite = async (prefix: string) => ({ prefix, rebuilt: false });
-
-      const t0 = performance.now();
-      const started = await startDaemon({ home, packageRoot: "/nowhere/rerail", ensureSqlite }, { dev: true, cwd: root }, machine);
-      const elapsed = performance.now() - t0;
-
+      const started = await startDaemon({ home, packageRoot: state.packageRoot, ensureSqlite }, { dev: true, cwd: root }, machine);
       expect(started.started).toBe(true);
-      expect(started.daemon.state.pid).toBe(daemonPid);
-      // On main, readyDaemon sleeps a flat 100 ms (>= 100 ms even when the daemon answers at 24 ms).
-      expect(elapsed).toBeLessThan(80);
+      expect(started.daemon.state.pid).toBe(pid);
+      expect(poll).toHaveBeenCalledTimes(2);
+      // Neither the initial launch nor the wait for an answer should use the steady 100 ms interval.
+      for (const [delay] of poll.mock.calls) expect(delay).toBeLessThan(100);
     } finally {
-      await closeServer(server);
-    }
-  });
-
-  it("polls answeredOrExited promptly after a launched daemon transitions through coming-up", async () => {
-    const accessToken = "cold-start-token-2";
-    const daemonPid = process.pid;
-    const { server, port, url } = await startHealthServer(daemonPid, accessToken);
-    const stateFile = join(home, DAEMON_STATE_FILE);
-    const state: DaemonState = {
-      pid: daemonPid,
-      host: "127.0.0.1",
-      port,
-      url,
-      version: "0.2.0-test",
-      databasePath: join(home, "rerail.sqlite"),
-      kernelSocketPath: join(home, "engine.sock"),
-      ui: "dev",
-      startedAt: Date.now(),
-      packageRoot: "/nowhere/rerail",
-      accessToken,
-    };
-
-    try {
-      let holdLock = false;
-      const spawn = (): StartedChild => {
-        const child = Object.assign(new EventEmitter(), { pid: daemonPid, unref() {} });
-        setTimeout(() => {
-          holdLock = true;
-          void mkdir(join(home, "locks"), { recursive: true })
-            .then(() => writeFile(join(home, "locks", "daemon.json"), JSON.stringify({ pid: daemonPid, starting: true, logOffset: 0 })));
-        }, 5);
-        // State file arrives just after 105 ms: main's answeredOrExited sleeps a second full 100 ms (>= 200 ms).
-        setTimeout(() => {
-          void writeFile(stateFile, JSON.stringify(state));
-        }, 115);
-        return child;
-      };
-      const machine = fakeMachine("linux", {
-        env: { PATH: process.env.PATH, RERAIL_HOME: home },
-        kill: (pid, signal) => process.kill(pid, signal),
-        homeDaemonLockHeld: () => holdLock,
-        spawn,
-      });
-      const ensureSqlite = async (prefix: string) => ({ prefix, rebuilt: false });
-
-      const t0 = performance.now();
-      const started = await startDaemon({ home, packageRoot: "/nowhere/rerail", ensureSqlite }, { dev: true, cwd: root }, machine);
-      const elapsed = performance.now() - t0;
-
-      expect(started.started).toBe(true);
-      expect(started.daemon.state.pid).toBe(daemonPid);
-      expect(elapsed).toBeLessThan(165);
-    } finally {
+      poll.mockRestore();
       await closeServer(server);
     }
   });

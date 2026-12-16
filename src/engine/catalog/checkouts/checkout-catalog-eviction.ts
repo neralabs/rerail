@@ -13,3 +13,16 @@ export function onForgetCheckoutCatalog(listener: (checkoutRoot: string) => void
 export function notifyCheckoutForgotten(checkoutRoot: string): void {
   for (const listener of listeners) listener(checkoutRoot);
 }
+
+type RecordingInvalidation = (databasePath: string, checkoutPath?: string) => void;
+const recordingListeners: RecordingInvalidation[] = [];
+
+/** Only a process that has read recorded rules can have a memo to clear. */
+export function onClearRecordedMemo(listener: RecordingInvalidation): void {
+  recordingListeners.push(listener);
+}
+
+/** A repository merge invalidates the whole database. A checkout change invalidates just that checkout. */
+export function clearRecordedMemo(databasePath: string, checkoutPath?: string): void {
+  for (const listener of recordingListeners) listener(databasePath, checkoutPath);
+}

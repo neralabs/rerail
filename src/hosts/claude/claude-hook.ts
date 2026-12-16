@@ -1,8 +1,5 @@
-import { realpathSync } from "node:fs";
 import * as nodeModule from "node:module";
-import { resolve } from "node:path";
-import { fileURLToPath } from "node:url";
-import type { HookInput, HookOutput, HookStreams } from "../../harness/hook-adapter.js";
+import { serveHookEntry, type HookInput, type HookOutput } from "../../harness/hook-adapter.js";
 import type { HookOptions } from "../../harness/hook-host.js";
 import type * as ClaudeHookRunner from "./claude-hook-runner.js";
 import type * as ClaudeWarmHook from "./claude-warm-hook.js";
@@ -57,25 +54,6 @@ export async function runClaudeHook(input: HookInput, options: HookOptions = {})
   return await (await loadClaudeHookRunner()).runClaudeHook(input, options);
 }
 
-export async function serveHook(
-  run: (input: HookInput) => Promise<HookOutput>,
-  streams?: HookStreams,
-  nodeVersion?: string,
-): Promise<HookOutput> {
-  return await (await loadClaudeHookRunner()).serveHook(run, streams, nodeVersion);
-}
+export { serveHook } from "../../harness/hook-adapter.js";
 
-function launchedDirectly(moduleUrl: string): boolean {
-  const launchedPath = process.argv[1];
-  if (launchedPath === undefined) return false;
-  try {
-    return realpathSync(fileURLToPath(moduleUrl)) === realpathSync(resolve(launchedPath));
-  } catch {
-    return false;
-  }
-}
-
-if (launchedDirectly(import.meta.url)) {
-  const { serveWarmClaudeHookEntry } = await loadClaudeWarmHook();
-  await serveWarmClaudeHookEntry(import.meta.url, loadClaudeHookRunner);
-}
+await serveHookEntry(import.meta.url, runClaudeHook);

@@ -2,7 +2,6 @@ import { lstatSync } from "node:fs";
 import { join } from "node:path";
 import { hookText, type AdapterDelivery, type EventAnswerFacts } from "../../engine/adapter-contract.js";
 import { steers } from "../../engine/catalog/rule-mode.js";
-import { REQUIRED_NODE_MAJOR } from "../../engine/package-root.js";
 import {
   sessionFoldersExist,
   verifyWarmDaemonForHook,
@@ -126,67 +125,4 @@ export async function tryWarmClaudeHook(
     daemon: check.daemon,
     configuration,
   };
-}
-
-export interface WarmContinuationRunner {
-  serveWarmContinuation(
-    entryUrl: string,
-    rawStdin: string,
-    parsedInput: Record<string, unknown> | undefined,
-    warm: WarmClaudeHookResult | undefined,
-  ): Promise<void>;
-}
-
-/**
- * Direct-launch entry for `claude-hook.js`: reads stdin once and runs the ~35 KB warm POSIX path without loading
- * `claude-hook-runner.js` or `claude-hook-adapter.js`. Falls back to `loadRunner()` for cold starts, SessionStart,
- * SessionEnd, Windows, HTTPS, steers, pending files, or older Node versions.
- */
-export async function serveWarmClaudeHookEntry(
-  entryUrl: string,
-  loadRunner: () => Promise<WarmContinuationRunner>,
-): Promise<void> {
-  const chunks: Buffer[] = [];
-  for await (const chunk of process.stdin) chunks.push(Buffer.from(chunk));
-  const raw = Buffer.concat(chunks).toString("utf8");
-  if (Number.parseInt(process.versions.node, 10) < REQUIRED_NODE_MAJOR) {
-    await (await loadRunner()).serveWarmContinuation(entryUrl, raw, undefined, undefined);
-    return;
-  }
-  let input: Record<string, unknown>;
-  try {
-    const parsed = JSON.parse(raw) as unknown;
-    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
-      throw new Error("Hook stdin must be a JSON object");
-    }
-    input = parsed as Record<string, unknown>;
-  } catch (error) {
-    process.stderr.write(`rerail hook: ${error instanceof Error ? error.message : String(error)}\n`);
-    await writeStdout("{}\n");
-    return;
-  }
-  let warm: WarmClaudeHookResult;
-  try {
-    warm = await tryWarmClaudeHook(input);
-  } catch (error) {
-    process.stderr.write(`rerail hook: ${error instanceof Error ? error.message : String(error)}\n`);
-    await writeStdout("{}\n");
-    return;
-  }
-  if (warm.status === "handled") {
-    await writeStdout(`${JSON.stringify(warm.output)}\n`);
-    return;
-  }
-  await (await loadRunner()).serveWarmContinuation(entryUrl, raw, input, warm);
-}
-
-async function writeStdout(text: string): Promise<void> {
-  await new Promise<void>((resolveWrite, rejectWrite) => {
-    const onError = (error: Error): void => rejectWrite(error);
-    process.stdout.once("error", onError);
-    process.stdout.write(text, () => {
-      process.stdout.removeListener("error", onError);
-      resolveWrite();
-    });
-  });
 }

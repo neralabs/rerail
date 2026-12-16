@@ -1,3 +1,4 @@
+import { once } from "node:events";
 import { existsSync, readFileSync } from "node:fs";
 import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
@@ -8,6 +9,7 @@ import { build } from "esbuild";
 import { afterEach, describe, expect, it } from "vitest";
 import { PACKAGE_ROOT, RERAIL_DATABASE_FILE } from "../../../src/engine/index.js";
 import { DAEMON_STATE_FILE } from "../../../src/runtime/daemon-control.js";
+import { testEngineEndpoint } from "../../support/platform/engine-endpoint.js";
 import { removeFolder } from "../../support/platform/remove-folder.js";
 
 const servers: Server[] = [];
@@ -68,7 +70,7 @@ describe("warm hook fast path and lazy session crypto", () => {
     expect(source).not.toMatch(/withBackgroundKnown\([^,\n]+,\s*backgroundPath\(/u);
   });
 
-  it("handles warm POSIX hooks directly, stops before /healthz on stopped checkouts, and falls back on every safety boundary", async () => {
+  it("posts warm POSIX events only for a running checkout and hands steers to routing", async () => {
     const modPath = "../../../src/hosts/claude/claude-warm-hook.js";
     const mod = await import(modPath) as {
       tryWarmClaudeHook: (
@@ -117,10 +119,10 @@ describe("warm hook fast path and lazy session crypto", () => {
       res.end();
     });
     servers.push(httpSrv);
-    await new Promise<void>(r => httpSrv.listen(0, "127.0.0.1", r));
+    await once(httpSrv.listen(0, "127.0.0.1"), "listening");
     const port = (httpSrv.address() as AddressInfo).port;
 
-    const socketPath = join(work, "engine.sock");
+    const socketPath = testEngineEndpoint(work);
     const engineSrv = createServer((req, res) => {
       const chunks: Buffer[] = [];
       req.on("data", (c: Buffer) => chunks.push(c));
@@ -136,7 +138,7 @@ describe("warm hook fast path and lazy session crypto", () => {
       });
     });
     servers.push(engineSrv);
-    await new Promise<void>(r => engineSrv.listen(socketPath, r));
+    await once(engineSrv.listen(socketPath), "listening");
 
     const writeState = async (overrides: Record<string, unknown> = {}) => {
       await writeFile(join(home, DAEMON_STATE_FILE), JSON.stringify({
