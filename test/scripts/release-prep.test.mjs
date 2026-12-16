@@ -17,7 +17,7 @@ import { addsRepeatedHeading, applyEdits, deriveEdits, knownEdit, publishedEdits
 import { behindShown, droppedPublishedNotes, entriesChecked, entriesLine, recordedWatermark, runResult, statusText } from "../../scripts/release/prep/state.mjs";
 import { editablePath, readTaskFile, releasePrepTask } from "../../scripts/release/prep/task-file.mjs";
 import { SHIPPED_FROM_NOT_SHIPPED } from "../../scripts/release/core-paths.mjs";
-import { dispatchAsks, entriesBehind, linkOnTheWay, localOrigin, localSince, npmViewResult, planRun, previousOnStable, previousRefusals, previousRun, releasePull, runFolders, runStart, taskPlan } from "../../scripts/release/prep/plan.mjs";
+import { dispatchAsks, entriesBehind, firstReleaseTag, linkOnTheWay, localOrigin, localSince, npmViewResult, planRun, previousOnStable, previousRefusals, previousRun, releasePull, runFolders, runStart, taskPlan } from "../../scripts/release/prep/plan.mjs";
 import { prsComplete } from "../../scripts/release/prep/export.mjs";
 import { removeFolderSync } from "../support/platform/remove-folder.ts";
 import { guardRefusal } from "../../scripts/release/prep/guard.mjs";
@@ -568,6 +568,23 @@ describe("runStart", () => {
     expect(start(null, null)).toEqual({ previous: null, status: null, fresh: false });
     expect(start(comment(1180), 1180, { status: "other" })).toEqual({ previous: null, status: null, fresh: false });
     for (const [body, bodyPull] of [[comment(1180), 1180], [comment(1099), 1099]]) expect(start(body, bodyPull, { full: true })).toEqual({ previous: null, status: null, fresh: false });
+  });
+});
+
+describe("firstReleaseTag", () => {
+  it("is the oldest plain release among the tags that have a commit", () => {
+    expect(firstReleaseTag(["v0.2.7", "v0.3.0"])).toBe("v0.2.7");
+  });
+
+  it("skips beta and next previews, which have no section in CHANGELOG.md, so a commit only a preview has is in no release yet", () => {
+    expect(firstReleaseTag(["v0.3.0-beta.1", "v0.3.0-beta.2", "v0.3.0"])).toBe("v0.3.0");
+    expect(firstReleaseTag(["v0.1.0-next.4", "v0.1.0"])).toBe("v0.1.0");
+    expect(firstReleaseTag(["v0.3.0-beta.1", "v0.3.0-beta.2"])).toBe("");
+  });
+
+  it("is empty when no tag has the commit", () => {
+    expect(firstReleaseTag([""])).toBe("");
+    expect(firstReleaseTag([])).toBe("");
   });
 });
 

@@ -51,12 +51,12 @@ const problems = (...entries: LanguageEntry[]) => languageRegistryProblems(entri
 const issues = (entry: unknown) => languageEntrySchema.safeParse(entry).error?.issues.map(issue => `${issue.path.join("/")}: ${issue.message}`) ?? [];
 
 describe("the language registry", () => {
-  it("gives the dashboard every language but a guest one, named, with its suffixes and the languages its rules run on", () => {
+  it("gives the dashboard every language but a guest one, named, with the languages its rules run on", () => {
     const languages = dashboardLanguages(readLanguageRegistry());
     const ids = languages.map(language => language.id);
     expect(ids).not.toContain("python-format");
     expect(ids).not.toContain("eslint-directive");
-    expect(languages.find(language => language.id === "typescript")).toEqual({ id: "typescript", name: "TypeScript", suffixes: [".ts", ".mts", ".cts", ".tsx"], runsOn: ["typescript", "javascript"] });
+    expect(languages.find(language => language.id === "typescript")).toEqual({ id: "typescript", name: "TypeScript", runsOn: ["typescript", "javascript"] });
     expect(languages.find(language => language.id === "csharp")?.name).toBe("C#");
     const unnamed = readLanguageRegistry().map(entry => (entry.id === "go" ? { ...entry, id: "golang" } : entry));
     expect(() => dashboardLanguages(unnamed)).toThrow(/golang\.json: no name in LANGUAGE_NAMES[\s\S]*names go, which the dashboard does not list/u);

@@ -293,6 +293,8 @@ pub fn compile_document(document: &Value, capabilities: &Capabilities) -> Result
             "mode",
             "title",
             "description",
+            // For people, like the title: core checks them against its list (`RULE_TAGS`), and no match reads them.
+            "tags",
             "scope",
             "clauses",
         ],
