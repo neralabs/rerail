@@ -72,7 +72,7 @@ import {
   type CommandOpening,
   type RunningDaemon,
 } from "../runtime/daemon-control.js";
-import { databaseDamageLine, databaseDamageObserved, DATABASE_RECOVERY_ADVICE, sqliteCorruption } from "../engine/storage/database-damage.js";
+import { databaseDamageLine, databaseDamageObserved, DATABASE_RECOVERY_ADVICE, sqliteCorruption } from "../engine/storage/damage/database-damage.js";
 import { deviceSecretStore } from "../activation/device-keystore.js";
 import { runRerailMcpBridge } from "../api/mcp-bridge.js";
 import { runResetCommand, runRulesCommand, updateWithSnapshot } from "./project-cli.js";

@@ -35,7 +35,7 @@ import {
   excludedAt, machineId, machineLabel, readRemoteConfig, readRemoteToken, remoteStateKey, type RemoteEntry, type RepositoryExclusion,
 } from "./remote-config.js";
 import { POSTED_EVENTS_STREAM } from "./remote-cursors.js";
-import { V8_ONLY_PAYLOAD } from "../engine/storage/event-payload.js";
+import { V8_ONLY_PAYLOAD } from "../engine/storage/damage/event-payload.js";
 
 export const SINK_PROTOCOL = 1;
 /** C1: one batch is at most 5 MB uncompressed. */

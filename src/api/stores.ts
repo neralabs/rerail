@@ -3,7 +3,7 @@ import { join } from "node:path";
 import type { z } from "zod";
 import { installedPacksPrefix, loadRuleCatalog } from "../engine/catalog/rule-catalog.js";
 import { databaseInstalledAt, openRerailDatabase, openSqliteDatabase, type RerailDatabase } from "../engine/storage/database.js";
-import { recheckReportedDamage } from "../engine/storage/database-damage.js";
+import { recheckReportedDamage } from "../engine/storage/damage/database-damage.js";
 import { syncHistoryLog } from "../engine/storage/log-sync.js";
 import { onRecordsWritten, openRecordWriter, type RecordWrite, type RecordWriter } from "../engine/storage/record-writes.js";
 import { SqliteAuditReader } from "../engine/audit/audit-store.js";

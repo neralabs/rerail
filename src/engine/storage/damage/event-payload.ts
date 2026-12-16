@@ -1,5 +1,5 @@
 import { deserialize } from "node:v8";
-import { stableJsonText } from "../stable-json.js";
+import { stableJsonText } from "../../stable-json.js";
 
 /** What goes in `events.payload_json` when only the binary copy can hold the payload. */
 export const V8_ONLY_PAYLOAD = JSON.stringify({ encoding: "node:v8" });

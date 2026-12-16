@@ -7,7 +7,7 @@
  */
 import { existsSync } from "node:fs";
 import type Database from "better-sqlite3";
-import { openObservedSqlite } from "../engine/storage/database-damage.js";
+import { openObservedSqlite } from "../engine/storage/damage/observed-sqlite.js";
 import { syncHistoryLog } from "../engine/storage/log-sync.js";
 
 /**

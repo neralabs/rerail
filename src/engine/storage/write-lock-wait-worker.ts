@@ -8,7 +8,7 @@
  */
 import { type FSWatcher, watch } from "node:fs";
 import type Database from "better-sqlite3";
-import { openObservedSqlite } from "./database-damage.js";
+import { openObservedSqlite } from "./damage/observed-sqlite.js";
 import { parentPort, workerData } from "node:worker_threads";
 import { isBusy } from "./sqlite-wal.js";
 import {

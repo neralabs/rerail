@@ -1,7 +1,7 @@
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync } from "node:fs";
 import { placeFileSync, replaceFileSync } from "../engine/file-replace.js";
 import { dirname, join, resolve } from "node:path";
-import { openObservedSqlite } from "../engine/storage/database-damage.js";
+import { openObservedSqlite } from "../engine/storage/damage/observed-sqlite.js";
 import { loadRuleCatalog } from "../engine/catalog/rule-catalog.js";
 import { BLOCK_STEERS_NOTE } from "../engine/catalog/rule-mode.js";
 import type { UpdateResult } from "../setup/updater.js";

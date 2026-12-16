@@ -9,7 +9,7 @@ import { storedFailures, storedViolations } from "../engine/audit/audit-store.js
 import { sidecarWriter } from "../engine/file-replace.js";
 import { processStartedAtThroughEngine, processState, START_CLOCK_SLACK_MS } from "../engine/process-liveness.js";
 import { scrubSecrets, scrubValue } from "../engine/secret-scrub.js";
-import { eventCopy, payloadText, V8_ONLY_PAYLOAD } from "../engine/storage/event-payload.js";
+import { eventCopy, payloadText, V8_ONLY_PAYLOAD } from "../engine/storage/damage/event-payload.js";
 import { openNoFollow } from "../engine/no-follow.js";
 import {
   eraseFreedPages, openRerailDatabase, openSqliteDatabase, RERAIL_DATABASE_FILE, type RerailDatabase,

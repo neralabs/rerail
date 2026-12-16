@@ -1,6 +1,6 @@
 import { rerailCommandList } from "./rerail-commands.js";
 import type { CommandSigil } from "../engine/adapter-contract.js";
-import { databaseDamageLine, DATABASE_RECOVERY_ADVICE } from "../engine/storage/database-damage.js";
+import { databaseDamageLine, DATABASE_RECOVERY_ADVICE } from "../engine/storage/damage/database-damage.js";
 import type { SessionPresentation, SummaryState } from "../presentation/session-presentation.js";
 
 export interface RerailSummaryInput {

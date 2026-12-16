@@ -3,7 +3,7 @@ import {
   RERAIL_HOSTS, STEER_STRATEGIES, type AdapterDelivery, type AdapterEvent, type CallEffect, type SessionNoteRules,
 } from "../engine/adapter-contract.js";
 import type { ReportedPreimage } from "../engine/code-rule/tool-result/reported-preimage.js";
-import { databaseFailure } from "../engine/storage/database-damage.js";
+import { databaseFailure } from "../engine/storage/damage/database-damage.js";
 import { RULE_MODES } from "../engine/catalog/rule-mode.js";
 
 export const RERAIL_EVENT_PROTOCOL_PREFACE = "RERAIL-EVENTS/1";

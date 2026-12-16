@@ -25,7 +25,7 @@ import {
   type SteerReceipt,
 } from "./event-protocol.js";
 import { defaultRerailDatabasePath, failWhileWriteLocked, openRerailDatabase, type RerailDatabase } from "../engine/storage/database.js";
-import { databaseDamageObserved } from "../engine/storage/database-damage.js";
+import { databaseDamageObserved } from "../engine/storage/damage/database-damage.js";
 import { isBusy } from "../engine/storage/sqlite-wal.js";
 import { waitForWriteLock } from "../engine/storage/write-lock-wait.js";
 import { openRecordWriter, type RecordWriter } from "../engine/storage/record-writes.js";
