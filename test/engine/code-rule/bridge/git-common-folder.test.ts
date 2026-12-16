@@ -15,25 +15,25 @@ import { linkFolder } from "../../../support/platform/links.js";
 import { removeFolder } from "../../../support/platform/remove-folder.js";
 import { ProgramFailed, runProgram } from "../../../support/processes/run-program.js";
 
-/** Each read of a file's path made while `recording`, as the call's name and the path. */
-const reads = vi.hoisted(() => ({ recording: false, made: [] as string[] }));
+/** Paths read while `recording`, one per file system call. */
+const reads = vi.hoisted(() => ({ recording: false, made: new Array<unknown>() }));
 
 // The reads Git's folder rules make, each recorded and passed on unchanged.
 vi.mock("node:fs/promises", async importOriginal => {
   const actual = await importOriginal<typeof FileSystem>();
-  const recorded = <Args extends unknown[], Result>(name: string, read: (...args: Args) => Result) => (...args: Args): Result => {
-    if (reads.recording) reads.made.push(`${name} ${typeof args[0] === "string" ? args[0] : "?"}`);
+  const recorded = <Args extends unknown[], Result>(read: (...args: Args) => Result) => (...args: Args): Result => {
+    if (reads.recording) reads.made.push(args[0]);
     return read(...args);
   };
   return {
     ...actual,
-    access: recorded("access", actual.access),
-    lstat: recorded("lstat", actual.lstat),
-    open: recorded("open", actual.open),
-    readFile: recorded("readFile", actual.readFile),
-    readlink: recorded("readlink", actual.readlink),
-    realpath: recorded("realpath", actual.realpath),
-    stat: recorded("stat", actual.stat),
+    access: recorded(actual.access),
+    lstat: recorded(actual.lstat),
+    open: recorded(actual.open),
+    readFile: recorded(actual.readFile),
+    readlink: recorded(actual.readlink),
+    realpath: recorded(actual.realpath),
+    stat: recorded(actual.stat),
   };
 });
 
@@ -207,5 +207,5 @@ it("walks a repository nested in the checkout after one read, of its Git folder'
   const leftOut = await linkedWorktreeOf(nested, entries, async () => own).finally(() => {
     reads.recording = false;
   });
-  expect({ leftOut, reads: reads.made }).toEqual({ leftOut: false, reads: [`readFile ${join(nested, ".git", "commondir")}`] });
+  expect({ leftOut, reads: reads.made }).toEqual({ leftOut: false, reads: [join(nested, ".git", "commondir")] });
 });
