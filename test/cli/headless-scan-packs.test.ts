@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
@@ -509,5 +509,105 @@ describe("rerail scan with .rerail/rerail.json repository version manifest", () 
     // Malformed manifest fails cleanly with a validation message.
     writeFileSync(manifestPath, "{ invalid");
     await expect(scanIn(home, root)).rejects.toThrow(/^\.rerail\/rerail\.json is not valid JSON/u);
+  });
+});
+
+/** A fresh Rerail home whose active install is core `version`: what `activeCoreVersion()` answers for the scan. */
+function homeRunning(version: string): { home: string; databasePath: string } {
+  const home = freshHome();
+  mkdirSync(join(home.home, "current"), { recursive: true });
+  writeFileSync(join(home.home, "current", "package.json"), JSON.stringify({ name: "@neralabs/rerail", version }));
+  return home;
+}
+
+/** `.rerail/rerail.json` at `root` listing `packs`, in place of its `.rerail/packs.json`. */
+function writeManifestPacks(root: string, packs: unknown): void {
+  rmSync(join(root, ".rerail", "packs.json"), { force: true });
+  writeFileSync(join(root, ".rerail", "rerail.json"), JSON.stringify({ core: ">=0.3.1-0", packs }));
+}
+
+describe("rerail scan with the packs a repository lists in .rerail/rerail.json", () => {
+  it("runs and reports the manifest's packs, from the working tree and from --rules-ref", async () => {
+    const root = checkout();
+    const home = homeRunning("0.3.1");
+    const fromPacksFile = await scanIn(home, root);
+    writeManifestPacks(root, [{ id: "needles", version: "1.0.0" }, { path: "packs/own" }]);
+    const working = await scanIn(home, root);
+    expect(ruleShape(working)).toEqual(ruleShape(fromPacksFile));
+
+    git(root, "add", "-A");
+    git(root, "commit", "--quiet", "-m", "packs in the manifest");
+    writeManifestPacks(root, []);
+    const atRef = await scanIn(home, root, { rulesRef: "HEAD" });
+    expect(atRef.packs.map(pack => [pack.id, pack.from])).toEqual([["needles", "npm"], ["own", "repository"]]);
+    expect(atRef.violations.map(violation => violation.ruleId)).toEqual(["needles-alpha", "own-rule"]);
+  });
+
+  it("fails on a tree that lists packs in both files, naming both, in the working tree and at --rules-ref", async () => {
+    const root = checkout();
+    const home = homeRunning("0.3.1");
+    writeFileSync(join(root, ".rerail", "rerail.json"), JSON.stringify({ core: ">=0.3.1-0", packs: [{ path: "packs/own" }] }));
+    await expect(scanIn(home, root)).rejects.toThrow(/^\.rerail\/rerail\.json lists packs, and so does \.rerail\/packs\.json: /u);
+    git(root, "add", "-A");
+    git(root, "commit", "--quiet", "-m", "both files");
+    await expect(scanIn(home, root, { rulesRef: "HEAD" })).rejects.toThrow(/^HEAD:\.rerail\/rerail\.json lists packs, and so does HEAD:\.rerail\/packs\.json: /u);
+  });
+});
+
+describe("rerail scan with a folder's own .rerail/rerail.json, which the file above it references", () => {
+  /**
+   * A monorepo whose top level references `web`, whose file lists needles@1.0.0 and its own pack `packs/own` and
+   * references `api` in turn, which lists the pack `deep`. `web` keeps its own `.rerail/rules/` too. Every rule's code
+   * is in a file inside the folder it is for and in one outside it; `admin` holds a file no one references.
+   */
+  function monorepo(): string {
+    const root = folder("rerail-monorepo-");
+    git(root, "init", "--quiet", "--initial-branch=main");
+    mkdirSync(join(root, ".rerail"));
+    writeFileSync(join(root, ".rerail", "rerail.json"), JSON.stringify({ core: ">=0.3.1-0", configs: ["web"] }));
+    mkdirSync(join(root, "web", ".rerail", "rules"), { recursive: true });
+    writeFileSync(join(root, "web", ".rerail", "rerail.json"), JSON.stringify({ packs: [{ id: "needles", version: "1.0.0" }, { path: "packs/own" }], configs: ["api"] }));
+    writeFileSync(join(root, "web", ".rerail", "rules", "web-rule.json"), JSON.stringify(needle("web-rule", "WEBRULE")));
+    writePack(join(root, "web", "packs", "own"), "@neralabs/rerail-pack-own", "0.1.0", { "own-rule": "OWN" });
+    mkdirSync(join(root, "web", "api", ".rerail"), { recursive: true });
+    writeFileSync(join(root, "web", "api", ".rerail", "rerail.json"), JSON.stringify({ packs: [{ path: "deep" }] }));
+    writePack(join(root, "web", "api", "deep"), "@neralabs/rerail-pack-deep", "0.1.0", { "deep-rule": "DEEP" });
+    mkdirSync(join(root, "admin", ".rerail"), { recursive: true });
+    writeFileSync(join(root, "admin", ".rerail", "rerail.json"), JSON.stringify({ packs: [{ id: "needles", version: "2.0.0" }] }));
+    const text = "a = ALPHA\nb = BETA\nc = OWN\nd = DEEP\ne = WEBRULE\n";
+    for (const at of ["", "web", "web/api", "admin"]) writeFileSync(join(root, ...at.split("/").filter(Boolean), "a.py"), text);
+    git(root, "add", ".");
+    git(root, "commit", "--quiet", "-m", "seed");
+    return root;
+  }
+
+  it("runs each folder's packs and rules in that folder alone, from the working tree and from --rules-ref", async () => {
+    const root = monorepo();
+    const home = homeRunning("0.3.1");
+    const expected = [
+      ["deep-rule", "web/api/a.py"],
+      ["needles-alpha", "web/a.py"],
+      ["needles-alpha", "web/api/a.py"],
+      ["own-rule", "web/a.py"],
+      ["own-rule", "web/api/a.py"],
+      ["web-rule", "web/a.py"],
+      ["web-rule", "web/api/a.py"],
+    ];
+    for (const options of [{}, { rulesRef: "HEAD" }]) {
+      const report = await scanIn(home, root, options);
+      expect(report.violations.map(violation => [violation.ruleId, violation.path]).sort()).toEqual(expected);
+      expect(report.packs.map(pack => [pack.id, pack.from, pack.folders])).toEqual([
+        ["needles", "npm", ["web"]],
+        ["own", "repository", ["web"]],
+        ["web-rerail", "repository", ["web"]],
+        ["deep", "repository", ["web/api"]],
+      ]);
+    }
+  });
+
+  it("fails naming the folder's file, for one pack at two versions in two files", async () => {
+    const root = monorepo();
+    writeFileSync(join(root, "web", "api", ".rerail", "rerail.json"), JSON.stringify({ packs: [{ id: "needles", version: "2.0.0" }] }));
+    await expect(scanIn(homeRunning("0.3.1"), root)).rejects.toThrow(/^web\/\.rerail\/rerail\.json and web\/api\/\.rerail\/rerail\.json list @neralabs\/rerail-pack-needles at 1\.0\.0 and 2\.0\.0: /u);
   });
 });

@@ -1,9 +1,10 @@
 /**
- * The packs a checkout's `.rerail/packs.json` keeps in the repository (`path`), in the catalog its
- * sessions run (docs/repository-packs.md, "A session on a developer's machine reads it"). Each is read from the
- * checkout's working tree, as `.rerail/rules/` is, at the next event after an edit, and attached at its `folders`, or
- * the whole checkout, without an attachment row. Only the checkout's top level's file is read: a `.rerail` folder
- * further down, or a `packs.json` inside a listed folder, counts only as a folder the top level's file lists.
+ * The packs a checkout's configuration (`.rerail/rerail.json`, or the earlier `.rerail/packs.json`, read by
+ * `treeConfiguration`) keeps in the repository (`path`), in the catalog its sessions run (docs/repository-packs.md, "A
+ * session on a developer's machine reads it"). Each is read from the checkout's working tree, as `.rerail/rules/` is,
+ * at the next event after an edit to either file or to the pack, and attached at its `folders`, or the whole checkout,
+ * without an attachment row. Only the checkout's top level's files are read: a `.rerail` folder further down, or a
+ * `packs.json` inside a listed folder, counts only as a folder the top level's file lists.
  *
  * A published pack the file lists is not here: set-up installs it into the Rerail home and attaches it. A scan never
  * reads this: it reads the file from the tree its rules come from (`scan-packs.ts`), and `--pack` sets it aside.
@@ -13,7 +14,8 @@ import { lstatSync } from "node:fs";
 import { join } from "node:path";
 import type { RuleCatalog, SkippedRulePack } from "../repository-model.js";
 import { activeCoreVersion } from "../rule-catalog.js";
-import { checkRepositoryManifest, repositoryManifestStamp } from "../repository-rules/repository-manifest.js";
+import { REPOSITORY_MANIFEST_FILE, repositoryManifestStamp } from "../repository-rules/repository-manifest.js";
+import { labelOf, treeConfiguration, type TreeConfiguration } from "../repository-rules/tree-configuration.js";
 import { entryBudget, listRulesFolder, TooManyRuleEntriesError } from "../rule-documents.js";
 import { compareRulePacks, type RulePack } from "../rule-packs.js";
 import { describeKept } from "../rerail-rules/created-rerail-rule.js";
@@ -22,19 +24,24 @@ import {
   declaredPackCatalog,
   packAttachmentFolders,
   PACKS_FILE,
-  readPacksFile,
   repositoryPackDirectory,
+  type DeclaredPack,
   type DeclaredPackDirectory,
   type RepositoryPack,
 } from "./packs-file.js";
 
-/** Each checkout's catalog as last built, with the installed catalog and the stamps of the files it was read from. */
+/**
+ * Each checkout's catalog as last built, with the installed catalog, the stamps of its two configuration files and
+ * the configuration read at them, and the stamp of everything it was read from (`""` while the manifest gates it).
+ */
 interface CachedCheckoutCatalog {
   readonly installed: RuleCatalog;
   readonly fileStamp: string;
   readonly coreVersion: string;
   readonly manifestStamp: string;
-  readonly manifestOk: boolean;
+  readonly configuration: TreeConfiguration;
+  /** The stamps of what the configuration's referenced folders were read from (`watched`), in its order. */
+  readonly watchedStamp: string;
   readonly stamp: string;
   readonly catalog: RuleCatalog;
 }
@@ -66,40 +73,45 @@ function packFolderStamp(directory: string): string {
     : [`${name}\0${pathStamp(join(directory, name))}`]).join("\n");
 }
 
-/** Each of `listed` with its folder's stamp; one whose folder holds more entries than a read lists is left out into `skipped`, with why. */
+/**
+ * Each of `listed` with its folder's stamp; one whose folder holds more entries than a read lists is left out into
+ * `skipped`, with why. `labelOf` names the file that lists each.
+ */
 function stampedFolders(
   listed: ReadonlyArray<{ pack: RepositoryPack; directory: string }>,
   skipped: SkippedRulePack[],
+  labelOf: (pack: RepositoryPack) => string,
 ): Array<{ pack: RepositoryPack; directory: string; stamp: string }> {
   return listed.flatMap(entry => {
     try {
       return [{ ...entry, stamp: packFolderStamp(entry.directory) }];
     } catch (error) {
       if (!(error instanceof TooManyRuleEntriesError)) throw error;
-      skipped.push({ path: entry.directory, packageName: null, version: null, reason: `${PACKS_FILE} lists ${entry.pack.path}, which ${error.message}` });
+      skipped.push({ path: entry.directory, packageName: null, version: null, reason: `${labelOf(entry.pack)} lists ${entry.pack.path}, which ${error.message}` });
       return [];
     }
   });
 }
 
-/** The repository packs `.rerail/packs.json` at `checkoutRoot` lists, each with its folder; or why the file was not read. */
-function listedFolders(checkoutRoot: string): { listed: Array<{ pack: RepositoryPack; directory: string }>; skipped: SkippedRulePack[] } {
+/**
+ * The repository packs `configuration`, the checkout at `checkoutRoot`'s, lists, each with its folder; or why the pack
+ * list was not read. A session runs on without the packs it leaves out.
+ */
+function listedFolders(checkoutRoot: string, configuration: TreeConfiguration): { listed: Array<{ pack: RepositoryPack; directory: string }>; skipped: SkippedRulePack[] } {
   const skipped: SkippedRulePack[] = [];
   const leaveOut = (path: string, reason: string): void => {
     skipped.push({ path, packageName: null, version: null, reason });
   };
-  let declared;
-  try {
-    declared = readPacksFile(checkoutRoot) ?? [];
-  } catch (error) {
-    // Any failure to read the file, the file system's too, leaves its packs out: a session runs on without them.
-    leaveOut(join(checkoutRoot, PACKS_FILE), error instanceof Error ? error.message : String(error));
+  if (configuration.problem !== undefined) {
+    leaveOut(join(checkoutRoot, configuration.problem.file), configuration.problem.message);
     return { listed: [], skipped };
   }
-  const listed = declared.flatMap(pack => {
+  const declared = configuration.packs;
+  if (declared === undefined) return { listed: [], skipped };
+  const listed = declared.packs.flatMap(pack => {
     if (pack.kind !== "repository") return [];
     try {
-      return [{ pack, directory: repositoryPackDirectory(checkoutRoot, pack) }];
+      return [{ pack, directory: repositoryPackDirectory(checkoutRoot, pack, labelOf(declared, pack)) }];
     } catch (error) {
       leaveOut(join(checkoutRoot, ...pack.path.split("/")), error instanceof Error ? error.message : String(error));
       return [];
@@ -147,107 +159,68 @@ function withListedPacks(installed: RuleCatalog, declared: RuleCatalog, director
   };
 }
 
-/**
- * `installed` plus the packs the checkout at `checkoutRoot` keeps in the repository and lists in its
- * `.rerail/packs.json`: what its sessions run, beside
- * its own rules (`worktreeRuleCatalog`). A file that cannot be read, a listed folder that is not one, or a pack that
- * fails a check is in `skipped`, with why, and the others load. The same object is returned until `installed`, the
- * file or a listed pack's files change.
- */
-export function listedPackCatalog(installed: RuleCatalog, checkoutRoot: string, coreVersion?: string): RuleCatalog {
-  const fileStampNow = pathStamp(join(checkoutRoot, PACKS_FILE));
-  if (fileStampNow === "-") {
-    checkoutCatalogs.delete(checkoutRoot);
-    return installed;
-  }
-  const manifestStamp = repositoryManifestStamp(checkoutRoot);
-  // Avoid reading `$RERAIL_HOME/current/package.json` via `activeCoreVersion()` on cache hits when no manifest exists.
-  const cacheCore = manifestStamp === "-" ? (coreVersion ?? "") : (coreVersion ?? activeCoreVersion());
-  const cached = checkoutCatalogs.get(checkoutRoot);
-  if (
-    cached !== undefined
-    && cached.installed === installed
-    && !cached.manifestOk
-    && cached.fileStamp === fileStampNow
-    && cached.coreVersion === cacheCore
-    && cached.manifestStamp === manifestStamp
-  ) {
-    checkoutCatalogs.delete(checkoutRoot);
-    checkoutCatalogs.set(checkoutRoot, cached);
-    return cached.catalog;
-  }
-  const manifestAlreadyOk = manifestStamp === "-"
-    || (cached !== undefined && cached.manifestOk && cached.coreVersion === cacheCore && cached.manifestStamp === manifestStamp);
-  if (!manifestAlreadyOk) {
-    const manifest = checkRepositoryManifest(checkoutRoot, cacheCore);
-    if (!manifest.ok) {
-      const alreadyReported = installed.skipped.some(entry => entry.path === manifest.path && entry.reason === manifest.reason);
-      const catalog = alreadyReported
-        ? installed
-        : {
-          ...installed,
-          skipped: [
-            ...installed.skipped,
-            {
-              path: manifest.path,
-              packageName: null,
-              version: null,
-              reason: manifest.reason,
-            },
-          ],
-        };
-      checkoutCatalogs.delete(checkoutRoot);
-      checkoutCatalogs.set(checkoutRoot, {
-        installed,
-        fileStamp: fileStampNow,
-        coreVersion: cacheCore,
-        manifestStamp,
-        manifestOk: false,
-        stamp: "",
-        catalog,
-      });
-      while (checkoutCatalogs.size > MAX_CACHED_CATALOGS) {
-        const oldest = checkoutCatalogs.keys().next().value;
-        if (oldest === undefined) break;
-        checkoutCatalogs.delete(oldest);
-      }
-      return catalog;
-    }
-  }
-  const { listed, skipped } = listedFolders(checkoutRoot);
-  const stamped = stampedFolders(listed, skipped);
-  const stamp = [fileStampNow, cacheCore, manifestStamp, ...stamped.map(({ directory, stamp: folder }) => `${directory}\0${folder}`)].join("\n");
-  if (cached !== undefined && cached.installed === installed && cached.manifestOk && cached.stamp === stamp) {
-    checkoutCatalogs.delete(checkoutRoot);
-    checkoutCatalogs.set(checkoutRoot, cached);
-    return cached.catalog;
-  }
-  const directories: DeclaredPackDirectory[] = stamped.map(({ pack, directory }) => ({ pack, directory, checkoutPath: directory }));
-  const declared = directories.length === 0
-    ? undefined
-    : declaredPackCatalog(directories, { coreVersion: coreVersion ?? (cacheCore !== "" ? cacheCore : activeCoreVersion()), compile: true });
-  const merged = declared === undefined ? installed : withListedPacks(installed, declared, directories);
-  const catalog = skipped.length === 0 ? merged : { ...merged, skipped: [...merged.skipped, ...skipped] };
+/** Keeps `entry` as `checkoutRoot`'s catalog, the most recently used, within {@link MAX_CACHED_CATALOGS}; returns its catalog. */
+function remember(checkoutRoot: string, entry: CachedCheckoutCatalog): RuleCatalog {
   checkoutCatalogs.delete(checkoutRoot);
-  checkoutCatalogs.set(checkoutRoot, {
-    installed,
-    fileStamp: fileStampNow,
-    coreVersion: cacheCore,
-    manifestStamp,
-    manifestOk: true,
-    stamp,
-    catalog,
-  });
+  checkoutCatalogs.set(checkoutRoot, entry);
   while (checkoutCatalogs.size > MAX_CACHED_CATALOGS) {
     const oldest = checkoutCatalogs.keys().next().value;
     if (oldest === undefined) break;
     checkoutCatalogs.delete(oldest);
   }
-  return catalog;
+  return entry.catalog;
 }
 
 /**
- * The catalog a session in the checkout at `checkoutRoot` runs on: `installed`, the packs its `.rerail/packs.json` keeps
+ * `installed` plus the packs the checkout at `checkoutRoot` keeps in the repository and lists in its configuration
+ * (`treeConfiguration`): what its sessions run, beside its own rules (`worktreeRuleCatalog`). A manifest that is
+ * refused leaves every listed pack out, with why (0797 §2's gate). A pack list that cannot be read, a listed folder
+ * that is not one, or a pack that fails a check is in `skipped`, with why, and the others load. The same object is
+ * returned until `installed`, either file or a listed pack's files change.
+ */
+export function listedPackCatalog(installed: RuleCatalog, checkoutRoot: string, coreVersion?: string): RuleCatalog {
+  const fileStampNow = pathStamp(join(checkoutRoot, PACKS_FILE));
+  const manifestStamp = repositoryManifestStamp(checkoutRoot);
+  if (fileStampNow === "-" && manifestStamp === "-") {
+    checkoutCatalogs.delete(checkoutRoot);
+    return installed;
+  }
+  // Avoid reading `$RERAIL_HOME/current/package.json` via `activeCoreVersion()` on cache hits when no manifest exists.
+  const cacheCore = manifestStamp === "-" ? (coreVersion ?? "") : (coreVersion ?? activeCoreVersion());
+  const cached = checkoutCatalogs.get(checkoutRoot);
+  // An edit to either file, or to a folder's own file it references, is seen at the next read: the configuration is
+  // read again whenever a stamp changes.
+  const watchedStampOf = (configuration: TreeConfiguration): string => configuration.watched.map(path => pathStamp(join(checkoutRoot, ...path.split("/")))).join("\n");
+  const filesUnchanged = cached !== undefined && cached.fileStamp === fileStampNow && cached.manifestStamp === manifestStamp && cached.coreVersion === cacheCore
+    && cached.watchedStamp === watchedStampOf(cached.configuration);
+  const configuration = filesUnchanged ? cached.configuration : treeConfiguration(checkoutRoot, undefined, cacheCore === "" ? coreVersion : cacheCore);
+  const watchedStamp = filesUnchanged ? cached.watchedStamp : watchedStampOf(configuration);
+  const keep = { installed, fileStamp: fileStampNow, coreVersion: cacheCore, manifestStamp, configuration, watchedStamp };
+  if (configuration.problem?.kind === "manifest") {
+    if (filesUnchanged && cached.installed === installed) return remember(checkoutRoot, cached);
+    const path = join(checkoutRoot, REPOSITORY_MANIFEST_FILE);
+    const reason = configuration.problem.message;
+    const alreadyReported = installed.skipped.some(entry => entry.path === path && entry.reason === reason);
+    const catalog = alreadyReported ? installed : { ...installed, skipped: [...installed.skipped, { path, packageName: null, version: null, reason }] };
+    return remember(checkoutRoot, { ...keep, stamp: "", catalog });
+  }
+  const { listed, skipped } = listedFolders(checkoutRoot, configuration);
+  const declaredPacks = configuration.packs;
+  const label = (pack: DeclaredPack): string => declaredPacks === undefined ? PACKS_FILE : labelOf(declaredPacks, pack);
+  const stamped = stampedFolders(listed, skipped, label);
+  const stamp = [fileStampNow, cacheCore, manifestStamp, watchedStamp, ...stamped.map(({ directory, stamp: folder }) => `${directory}\0${folder}`)].join("\n");
+  if (cached !== undefined && cached.installed === installed && cached.stamp === stamp) return remember(checkoutRoot, cached);
+  const directories: DeclaredPackDirectory[] = stamped.map(({ pack, directory }) => ({ pack, directory, checkoutPath: directory }));
+  const declared = directories.length === 0
+    ? undefined
+    : declaredPackCatalog(directories, label, { coreVersion: coreVersion ?? (cacheCore !== "" ? cacheCore : activeCoreVersion()), compile: true });
+  const merged = declared === undefined ? installed : withListedPacks(installed, declared, directories);
+  const catalog = skipped.length === 0 ? merged : { ...merged, skipped: [...merged.skipped, ...skipped] };
+  return remember(checkoutRoot, { ...keep, stamp, catalog });
+}
+
+/**
+ * The catalog a session in the checkout at `checkoutRoot` runs on: `installed`, the packs its configuration keeps
  * in the repository (`listedPackCatalog`), and its own rules (`worktreeRuleCatalog`) with `recorded`, those its
  * repository's other checkouts hold (`recordedRuleFiles`).
  */

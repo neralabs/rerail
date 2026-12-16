@@ -1,0 +1,384 @@
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { runConfigCommand, type ConfigDocument } from "../../../src/cli/config/config-cli.js";
+import { removeFolderSync } from "../../support/platform/remove-folder.js";
+
+const roots: string[] = [];
+afterEach(() => {
+  vi.unstubAllEnvs();
+  for (const root of roots.splice(0)) removeFolderSync(root);
+});
+
+function folder(prefix: string): string {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), prefix)));
+  roots.push(root);
+  return root;
+}
+
+function git(cwd: string, ...args: string[]): string {
+  return execFileSync("git", ["-c", "user.email=test@example.com", "-c", "user.name=Test", ...args], { cwd, encoding: "utf8" }).trim();
+}
+
+/** The Rerail the command runs as: a home whose active install is core 0.3.1, the first that reads packs in the manifest. */
+function runningRerail(): string {
+  const home = folder("rerail-config-home-");
+  mkdirSync(join(home, "current"));
+  writeFileSync(join(home, "current", "package.json"), JSON.stringify({ name: "@neralabs/rerail", version: "0.3.1" }));
+  vi.stubEnv("RERAIL_HOME", home);
+  return home;
+}
+
+/** A rule that flags `code` in Python files. */
+const needle = (id: string, code: string): string => JSON.stringify({
+  format: "rerail.policy/v1", id, revision: 1, mode: "steer", description: `Keep ${code} out of Python files.`,
+  scope: { include: ["**/*.py"], exclude: [] },
+  clauses: [{ id: "needle", violation: { code, anchor: "witness.span", message: `No ${code}` }, forbid: { regex: { pattern: code, source: "file.content" } } }],
+});
+
+/** A `.rerail` rule written for `engine`. */
+const rerailRule = (id: string, engine = "0.3.0"): string => [
+  `.policy "${id}" revision 1`,
+  `.engine "${engine}"`,
+  `.description "No ternaries."`,
+  ".language typescript",
+  ".mode steer",
+  `.scope include "**/*"`,
+  `.violation no_ternary(at: node) code "no-ternary" "Ternary operator used."`,
+  `no_ternary(t) :- kind(t, "ternary_expression").`,
+  "",
+].join("\n");
+
+/** Writes `files` (path → text) under `root`. */
+function write(root: string, files: Record<string, string>): void {
+  for (const [path, text] of Object.entries(files)) {
+    mkdirSync(join(root, path, ".."), { recursive: true });
+    writeFileSync(join(root, path), text);
+  }
+}
+
+/** A Git repository holding `files`, committed. */
+function repository(files: Record<string, string>): string {
+  const root = folder("rerail-config-repo-");
+  git(root, "init", "--quiet", "--initial-branch=main");
+  write(root, { "a.py": "a = 1\n", ...files });
+  git(root, "add", "-A");
+  git(root, "commit", "--quiet", "-m", "seed");
+  return root;
+}
+
+const manifest = (value: unknown): string => JSON.stringify(value);
+const packsFile = (packs: unknown): string => JSON.stringify({ schema: "rerail.packs/1", packs });
+
+/** Runs `rerail config <args>` in `root`; what it printed, and its exit code. */
+async function config(root: string, ...args: string[]): Promise<{ status: number; out: string }> {
+  const out: string[] = [];
+  const status = await runConfigCommand(args, () => "usage", { cwd: root, out: { write: text => out.push(text) } });
+  return { status, out: out.join("") };
+}
+
+async function checkJson(root: string, ...args: string[]): Promise<{ status: number; document: ConfigDocument }> {
+  const { status, out } = await config(root, "check", "--json", ...args);
+  return { status, document: JSON.parse(out) as ConfigDocument };
+}
+
+/** The record's example pack list: a published pack with options, and a folder of rules kept in the repository. */
+const PACKS = [{ id: "complexity", version: "0.1.9", config: { ceiling: 50 } }, { path: "packs/own" }];
+const OWN_PACK = { "packs/own/own-rule.json": needle("own-rule", "OWN") };
+
+describe("rerail config check", () => {
+  it.each([
+    {
+      name: "packs in .rerail/rerail.json",
+      files: { ".rerail/rerail.json": manifest({ core: ">=0.3.1-0", packs: PACKS }), ...OWN_PACK },
+      core: { range: ">=0.3.1-0", running: "0.3.1", satisfied: true },
+      file: ".rerail/rerail.json",
+    },
+    {
+      name: "packs in .rerail/packs.json alone",
+      files: { ".rerail/packs.json": packsFile(PACKS), ...OWN_PACK },
+      core: null,
+      file: ".rerail/packs.json",
+    },
+  ])("is valid for $name, as rerail.config/1 says, from the working tree and from --rules-ref", async ({ files, core, file }) => {
+    const home = runningRerail();
+    const root = repository({ ...files, ".rerail/rules/mine.json": needle("mine", "MINE") });
+    const expected: ConfigDocument = {
+      schema: "rerail.config/1",
+      valid: true,
+      ref: null,
+      core,
+      packs: {
+        file,
+        files: [file],
+        list: [
+          { from: "npm", id: "complexity", packageName: "@neralabs/rerail-pack-complexity", version: "0.1.9", config: { ceiling: 50 }, file },
+          { from: "repository", path: "packs/own", file },
+        ],
+      },
+      rules: { checked: true, files: 2 },
+      problems: [],
+    };
+    expect(await checkJson(root)).toEqual({ status: 0, document: expected });
+    expect(await checkJson(root, "--rules-ref", "HEAD")).toEqual({ status: 0, document: { ...expected, ref: "HEAD" } });
+    expect(await config(root, "check")).toEqual({ status: 0, out: `This repository's Rerail configuration is valid: ${file} lists 2 packs, and its 2 rule files load.\n` });
+    // Nothing was installed, and no database or daemon file was made: the home holds only what the test put there.
+    expect(readdirSync(home)).toEqual(["current"]);
+  });
+
+  it("is valid for a tree with no configuration, which declares no packs", async () => {
+    runningRerail();
+    const { status, document } = await checkJson(repository({}));
+    expect(status).toBe(0);
+    expect(document).toMatchObject({ valid: true, core: null, packs: null, rules: { checked: true, files: 0 }, problems: [] });
+  });
+
+  it("reports a core the running Rerail is outside, with the range it needs, and reads no rule", async () => {
+    runningRerail();
+    const root = repository({ ".rerail/rerail.json": manifest({ core: ">=9.0.0", packs: [] }) });
+    expect(await checkJson(root)).toEqual({
+      status: 1,
+      document: {
+        schema: "rerail.config/1",
+        valid: false,
+        ref: null,
+        core: { range: ">=9.0.0", running: "0.3.1", satisfied: false },
+        packs: null,
+        rules: { checked: false },
+        problems: [{ file: ".rerail/rerail.json", message: "This repository needs Rerail >=9.0.0 (you have 0.3.1). Run rerail update." }],
+      },
+    });
+    expect(await config(root, "check")).toEqual({ status: 1, out: ".rerail/rerail.json: This repository needs Rerail >=9.0.0 (you have 0.3.1). Run rerail update.\n" });
+  });
+
+  it.each([
+    {
+      name: "both files listing packs",
+      files: { ".rerail/rerail.json": manifest({ core: ">=0.3.1-0", packs: [] }), ".rerail/packs.json": packsFile([]) },
+      problem: { file: ".rerail/packs.json", message: expect.stringMatching(/^\.rerail\/rerail\.json lists packs, and so does \.rerail\/packs\.json: /u) },
+    },
+    {
+      name: "a manifest with packs whose core admits 0.3.0",
+      files: { ".rerail/rerail.json": manifest({ core: ">=0.3.0", packs: [] }) },
+      problem: { file: ".rerail/rerail.json", message: expect.stringContaining('Write "core": ">=0.3.1-0".') },
+    },
+    {
+      name: "a listed folder not in the tree",
+      files: { ".rerail/rerail.json": manifest({ core: ">=0.3.1-0", packs: [{ id: "complexity", version: "0.1.9", folders: ["web"] }] }) },
+      problem: { file: ".rerail/rerail.json", message: ".rerail/rerail.json lists the folder web for @neralabs/rerail-pack-complexity@0.1.9, which is not in the repository" },
+    },
+    {
+      name: "a .rerail/packs.json that does not parse",
+      files: { ".rerail/packs.json": "{" },
+      problem: { file: ".rerail/packs.json", message: expect.stringMatching(/^\.rerail\/packs\.json is not valid JSON/u) },
+    },
+  ])("is not valid for $name, naming the file, and loads no rule then", async ({ files, problem }) => {
+    runningRerail();
+    const { status, document } = await checkJson(repository(files));
+    expect(status).toBe(1);
+    expect(document).toMatchObject({ valid: false, rules: { checked: false }, problems: [problem] });
+  });
+
+  // Each case loads its rules with the engine five times (working tree and ref, with and without --no-rules): a cold
+  // engine compiles the first `.rerail` file of a run in seconds on a loaded machine.
+  describe("the rule files in the repository", { timeout: 60_000 }, () => {
+    const listed = { ".rerail/rerail.json": manifest({ core: ">=0.3.1-0", packs: [{ path: "packs/own" }] }), ...OWN_PACK };
+    it.each([
+      { name: "a .rerail file with a syntax error", files: { ".rerail/rules/broken.rerail": ".policy \"broken\" revision 1\n.engine \"0.3.0\"\nno_ternary(t) :- (\n" }, file: ".rerail/rules/broken.rerail" },
+      { name: "a JSON rule document that does not parse", files: { ".rerail/rules/broken.json": "{" }, file: ".rerail/rules/broken.json" },
+      { name: "a JSON rule document that is not a rule", files: { ".rerail/rules/broken.json": JSON.stringify({ format: "rerail.policy/v1", id: "broken" }) }, file: ".rerail/rules/broken.json" },
+      { name: "a .rerail file written for a later engine", files: { ".rerail/rules/later.rerail": rerailRule("later", "99.0.0") }, file: ".rerail/rules/later.rerail" },
+      { name: "a broken file in a path pack", files: { "packs/own/broken.json": "{" }, file: ".rerail/rerail.json", names: "broken.json" },
+    ])("is not valid for $name, naming the file, from the working tree and from --rules-ref; --no-rules skips it", async ({ files, file, names }) => {
+      runningRerail();
+      const root = repository({ ...listed, ".rerail/rules/mine.rerail": rerailRule("mine"), ...files });
+      for (const ref of [[], ["--rules-ref", "HEAD"]]) {
+        const { status, document } = await checkJson(root, ...ref);
+        expect(status, JSON.stringify(document)).toBe(1);
+        expect(document.rules.checked).toBe(true);
+        expect(document.problems).toEqual([{ file, message: expect.stringContaining(names ?? "") }]);
+        expect(await checkJson(root, ...ref, "--no-rules")).toMatchObject({ status: 0, document: { valid: true, rules: { checked: false }, problems: [] } });
+      }
+      const human = await config(root, "check");
+      expect(human.status).toBe(1);
+      expect(human.out).toContain(names ?? file);
+    });
+
+    it("is not valid for a path pack's config its rules do not declare, as a scan refuses it", async () => {
+      runningRerail();
+      const root = repository({ ".rerail/rerail.json": manifest({ core: ">=0.3.1-0", packs: [{ path: "packs/own", config: { ceiling: 3 } }] }), ...OWN_PACK });
+      const { status, document } = await checkJson(root);
+      expect(status).toBe(1);
+      expect(document.problems).toEqual([{ file: ".rerail/rerail.json", message: expect.stringContaining("sets config.ceiling for packs/own, which no rule of that pack declares") }]);
+    });
+
+    it("counts a valid .rerail rule among the files that load", async () => {
+      runningRerail();
+      const { status, document } = await checkJson(repository({ ".rerail/rules/mine.rerail": rerailRule("mine") }));
+      expect({ status, rules: document.rules, problems: document.problems }).toEqual({ status: 0, rules: { checked: true, files: 1 }, problems: [] });
+    });
+  });
+
+  describe("a folder's own configuration, which the file above it references", { timeout: 60_000 }, () => {
+    const WEB = "web/.rerail/rerail.json";
+    const API = "web/api/.rerail/rerail.json";
+    const monorepo = (web: unknown, more: Record<string, string> = {}): Record<string, string> => ({
+      ".rerail/rerail.json": manifest({ core: ">=0.3.1-0", configs: ["web"] }),
+      [WEB]: manifest(web),
+      ...more,
+    });
+
+    it("reads the referenced files, two levels down, naming each pack's file, from the working tree and from --rules-ref", async () => {
+      runningRerail();
+      const root = repository(monorepo(
+        { packs: [{ id: "complexity", version: "0.1.9" }, { path: "packs/own", folders: ["src"] }], configs: ["api"] },
+        {
+          "web/src/a.py": "a = 1\n",
+          "web/packs/own/own-rule.json": needle("own-rule", "OWN"),
+          "web/.rerail/rules/web-rule.json": needle("web-rule", "WEB"),
+          [API]: manifest({ packs: [{ id: "complexity", version: "0.1.9" }] }),
+          // No file references this one, so it is not read: its text would be refused.
+          "admin/.rerail/rerail.json": "{",
+        },
+      ));
+      for (const ref of [[], ["--rules-ref", "HEAD"]]) {
+        const { status, document } = await checkJson(root, ...ref);
+        expect({ status, packs: document.packs, rules: document.rules, problems: document.problems }).toEqual({
+          status: 0,
+          packs: {
+            file: ".rerail/rerail.json",
+            files: [".rerail/rerail.json", WEB, API],
+            list: [
+              { from: "npm", id: "complexity", packageName: "@neralabs/rerail-pack-complexity", version: "0.1.9", folders: ["web"], file: WEB },
+              { from: "repository", path: "web/packs/own", folders: ["web/src"], file: WEB },
+              { from: "repository", path: "web/.rerail", folders: ["web"], file: WEB },
+              { from: "npm", id: "complexity", packageName: "@neralabs/rerail-pack-complexity", version: "0.1.9", folders: ["web/api"], file: API },
+            ],
+          },
+          rules: { checked: true, files: 2 },
+          problems: [],
+        });
+      }
+    });
+
+    it.each([
+      {
+        name: "a referenced folder without the file",
+        files: { ".rerail/rerail.json": manifest({ core: ">=0.3.1-0", configs: ["web"] }), "web/a.py": "" },
+        problem: { file: ".rerail/rerail.json", message: ".rerail/rerail.json lists web in configs, which holds no web/.rerail/rerail.json" },
+      },
+      {
+        name: "a referenced folder holding a .rerail/packs.json instead",
+        files: { ".rerail/rerail.json": manifest({ core: ">=0.3.1-0", configs: ["web"] }), "web/.rerail/packs.json": packsFile([]) },
+        problem: { file: ".rerail/rerail.json", message: expect.stringContaining("which holds no web/.rerail/rerail.json, only a .rerail/packs.json") },
+      },
+      {
+        name: "a referenced file with a core",
+        files: monorepo({ core: ">=0.3.1-0", packs: [] }),
+        problem: { file: WEB, message: expect.stringMatching(/^web\/\.rerail\/rerail\.json has a core, /u) },
+      },
+      {
+        name: "a path that leaves its folder",
+        files: monorepo({ packs: [{ path: "../packs/own" }] }),
+        problem: { file: WEB, message: expect.stringMatching(/^web\/\.rerail\/rerail\.json packs\[0\]\.path "\.\.\/packs\/own" must name a folder inside/u) },
+      },
+      {
+        name: "folders that leave their folder",
+        files: monorepo({ packs: [{ id: "complexity", version: "0.1.9", folders: ["../admin"] }] }),
+        problem: { file: WEB, message: expect.stringMatching(/^web\/\.rerail\/rerail\.json packs\[0\]\.folders\[0\] "\.\.\/admin" must name a folder inside/u) },
+      },
+      {
+        name: "a reference that leaves its folder",
+        files: monorepo({ packs: [], configs: ["../admin"] }),
+        problem: { file: WEB, message: expect.stringMatching(/^web\/\.rerail\/rerail\.json configs\[0\] "\.\.\/admin" must name a folder inside/u) },
+      },
+      {
+        name: "one pack at two versions in two files",
+        files: {
+          ".rerail/rerail.json": manifest({ core: ">=0.3.1-0", packs: [{ id: "complexity", version: "0.1.9" }], configs: ["web"] }),
+          [WEB]: manifest({ packs: [{ id: "complexity", version: "0.1.8" }] }),
+        },
+        problem: { file: WEB, message: expect.stringMatching(/^\.rerail\/rerail\.json and web\/\.rerail\/rerail\.json list @neralabs\/rerail-pack-complexity at 0\.1\.9 and 0\.1\.8: /u) },
+      },
+      {
+        name: "one pack with two configs in two files",
+        files: {
+          ".rerail/rerail.json": manifest({ core: ">=0.3.1-0", packs: [{ id: "complexity", version: "0.1.9", config: { ceiling: 50 } }], configs: ["web"] }),
+          [WEB]: manifest({ packs: [{ id: "complexity", version: "0.1.9", config: { ceiling: 10 } }] }),
+        },
+        problem: { file: WEB, message: expect.stringContaining("set different config for @neralabs/rerail-pack-complexity") },
+      },
+    ])("is not valid for $name, naming the file, from the working tree and from --rules-ref", async ({ files, problem }) => {
+      runningRerail();
+      const root = repository(files);
+      for (const ref of [[], ["--rules-ref", "HEAD"]]) {
+        const { status, document } = await checkJson(root, ...ref);
+        // At a ref the same problem names its file after `HEAD:`.
+        expect({ status, problems: document.problems }).toEqual({ status: 1, problems: [ref.length === 0 ? problem : { file: problem.file, message: expect.stringContaining(`HEAD:${problem.file}`) }] });
+      }
+    });
+  });
+
+  it("refuses an option it does not know, as the CLI's other commands do", async () => {
+    runningRerail();
+    await expect(config(repository({}), "check", "--fix")).rejects.toThrow(/^Unknown config check option: --fix/u);
+  });
+});
+
+describe("rerail config migrate", () => {
+  const ENTRIES = [{ path: "packs/own", folders: ["packs"] }, { id: "complexity", version: "0.1.9", config: { ceiling: 50 } }];
+
+  it.each([
+    { name: "without a manifest, writing core >=0.3.1-0", files: {}, core: ">=0.3.1-0" },
+    { name: "keeping a manifest's core that admits no release before 0.3.1", files: { ".rerail/rerail.json": manifest({ core: ">=0.3.1" }) }, core: ">=0.3.1" },
+  ])("moves the entries as written and in order $name, and removes .rerail/packs.json", async ({ files, core }) => {
+    runningRerail();
+    const root = repository({ ".rerail/packs.json": packsFile(ENTRIES), ...OWN_PACK, ...files });
+    const { status, out } = await config(root, "migrate");
+    expect(status).toBe(0);
+    expect(out.indexOf("A Rerail release before 0.3.0 reads neither")).toBe(0);
+    expect(out).toContain("Moved 2 packs from .rerail/packs.json into .rerail/rerail.json and removed .rerail/packs.json.");
+    expect(readFileSync(join(root, ".rerail", "rerail.json"), "utf8")).toBe(`${JSON.stringify({ core, packs: ENTRIES }, null, 2)}\n`);
+    expect(existsSync(join(root, ".rerail", "packs.json"))).toBe(false);
+    expect(await checkJson(root)).toMatchObject({ status: 0, document: { valid: true, packs: { file: ".rerail/rerail.json" } } });
+  });
+
+  it.each([
+    {
+      name: "a core it would have to rewrite",
+      files: { ".rerail/packs.json": packsFile(ENTRIES), ".rerail/rerail.json": manifest({ core: ">=0.3.0" }), ...OWN_PACK },
+      says: 'Write "core": ">=0.3.1-0" in .rerail/rerail.json, then run rerail config migrate again.',
+    },
+    {
+      name: "a result that is not valid",
+      files: { ".rerail/packs.json": packsFile([{ path: "packs/gone" }]) },
+      says: ".rerail/rerail.json lists packs/gone, which is not in the repository",
+    },
+    {
+      name: "a configuration that is not valid now",
+      files: { ".rerail/packs.json": packsFile([]), ".rerail/rerail.json": manifest({ core: ">=0.3.1-0", packs: [] }) },
+      says: ".rerail/rerail.json lists packs, and so does .rerail/packs.json",
+    },
+  ])("writes nothing for $name, and says why", async ({ files, says }) => {
+    runningRerail();
+    const root = repository(files);
+    const { status, out } = await config(root, "migrate");
+    expect(status).toBe(1);
+    expect(out).toMatch(/^Nothing was moved: /u);
+    expect(out).toContain(says);
+    expect(out).not.toContain("A Rerail release before 0.3.0");
+    expect(git(root, "status", "--porcelain")).toBe("");
+  });
+
+  it.each([
+    { name: "no .rerail/packs.json", files: {}, says: "There is nothing to move: this repository has no .rerail/packs.json.\n" },
+    { name: "packs already in .rerail/rerail.json", files: { ".rerail/rerail.json": manifest({ core: ">=0.3.1-0", packs: [] }) }, says: "There is nothing to move: .rerail/rerail.json already lists this repository's packs.\n" },
+  ])("says there is nothing to move with $name", async ({ files, says }) => {
+    runningRerail();
+    const root = repository(files);
+    expect(await config(root, "migrate")).toEqual({ status: 0, out: says });
+    expect(git(root, "status", "--porcelain")).toBe("");
+  });
+});

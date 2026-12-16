@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -37,6 +37,15 @@ function writeRules(directory: string, rules: Record<string, string>): void {
 function writePacksFile(root: string, packs: unknown): void {
   mkdirSync(join(root, ".rerail"), { recursive: true });
   writeFileSync(join(root, ".rerail", "packs.json"), JSON.stringify({ schema: "rerail.packs/1", packs }));
+}
+
+/** The running Rerail in the tests of packs `.rerail/rerail.json` lists: the first release that reads them there. */
+const READS_MANIFEST_PACKS = "0.3.1";
+
+/** `.rerail/rerail.json` at `root` listing `packs`, in place of its `.rerail/packs.json`. */
+function writeManifestPacks(root: string, packs: unknown): void {
+  rmSync(join(root, ".rerail", "packs.json"), { force: true });
+  writeFileSync(join(root, ".rerail", "rerail.json"), JSON.stringify({ core: ">=0.3.1-0", packs }));
 }
 
 /**
@@ -143,6 +152,47 @@ describe("the packs a checkout's .rerail/packs.json keeps in the repository, in 
     expect(loaded.packs.has("design-rerail")).toBe(true);
     expect(loaded.packs.has("worktree")).toBe(true);
     expect(loaded.skipped.slice(installed.skipped.length)).toEqual([]);
+  });
+
+  it("runs the packs .rerail/rerail.json lists, naming that file, and sees an edit to them at the next read", () => {
+    const root = checkout();
+    writeManifestPacks(root, [{ path: "design/.rerail", folders: ["design"] }]);
+    const installed = loadRuleCatalog();
+    const first = sessionRuleCatalog(installed, root, [], READS_MANIFEST_PACKS);
+    expect(first.packs.get("design-rerail")).toMatchObject({ checkoutFolders: ["design"], reason: "listed in .rerail/rerail.json", listedPath: "design/.rerail" });
+    writeManifestPacks(root, []);
+    expect(listedPackCatalog(installed, root, READS_MANIFEST_PACKS).packs.has("design-rerail")).toBe(false);
+    writeManifestPacks(root, [{ path: "design/.rerail" }, { path: "gone" }]);
+    const edited = listedPackCatalog(installed, root, READS_MANIFEST_PACKS);
+    expect(edited.packs.get("design-rerail")?.checkoutFolders).toEqual([""]);
+    expect(edited.skipped.map(entry => entry.reason)).toContain(".rerail/rerail.json lists gone, which is not in the repository");
+  });
+
+  it("runs a referenced folder's own rules and packs in that folder, and sees an edit to its file at the next read", () => {
+    const root = checkout();
+    rmSync(join(root, ".rerail", "packs.json"));
+    writeFileSync(join(root, ".rerail", "rerail.json"), JSON.stringify({ core: ">=0.3.1-0", configs: ["design"] }));
+    writeFileSync(join(root, "design", ".rerail", "rerail.json"), JSON.stringify({ packs: [] }));
+    writeRules(join(root, "design", "lib"), { "lib-rule": "LIB" });
+    const installed = loadRuleCatalog();
+    const first = listedPackCatalog(installed, root, READS_MANIFEST_PACKS);
+    expect(first.packs.get("design-rerail")).toMatchObject({ checkoutFolders: ["design"], reason: "listed in design/.rerail/rerail.json", listedPath: "design/.rerail" });
+    expect(first.packs.has("design-lib")).toBe(false);
+    expect(listedPackCatalog(installed, root, READS_MANIFEST_PACKS)).toBe(first);
+    writeFileSync(join(root, "design", ".rerail", "rerail.json"), JSON.stringify({ packs: [{ path: "lib", folders: ["lib"] }] }));
+    const edited = listedPackCatalog(installed, root, READS_MANIFEST_PACKS);
+    expect(edited.packs.get("design-lib")).toMatchObject({ checkoutFolders: ["design/lib"], reason: "listed in design/.rerail/rerail.json", listedPath: "design/lib" });
+  });
+
+  it("leaves every pack out of a checkout whose manifest and .rerail/packs.json both list packs, naming both files", () => {
+    const root = checkout();
+    writeFileSync(join(root, ".rerail", "rerail.json"), JSON.stringify({ core: ">=0.3.1-0", packs: [{ path: "design/.rerail" }] }));
+    const catalog = listedPackCatalog(loadRuleCatalog(), root, READS_MANIFEST_PACKS);
+    expect(catalog.packs.has("design-rerail")).toBe(false);
+    expect(catalog.skipped.at(-1)).toMatchObject({
+      path: join(root, ".rerail", "packs.json"),
+      reason: expect.stringMatching(/^\.rerail\/rerail\.json lists packs, and so does \.rerail\/packs\.json: /u),
+    });
   });
 
   it("skips activeCoreVersion() on cache hits when no .rerail/rerail.json exists, and re-checks when a manifest appears or changes", () => {
