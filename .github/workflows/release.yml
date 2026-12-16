@@ -13,8 +13,8 @@ name: Release
 # set npm then holds. The tag must equal package.json's version, and the version must not be older than core's
 # `latest`. Merging the Release pull request makes the tag: release-pr.yml tags the version it set
 # (docs/distribution-model.md, "Release channels"). After publishing, the dist-tags job lists the dist-tags of core,
-# the engine packages and the GPU kernels packages in the run summary and fails if a package's dist-tag for the channel is not the version just
-# published, or, for a `next` release, its `next` is older than its `latest`.
+# the engine packages and the GPU kernels packages in the run summary and fails if a package's dist-tag for the
+# channel is not the version just published, or, for a `next` release, its `next` is older than its `latest`.
 #
 # `workflow_dispatch` with no inputs builds and uploads the tarballs as a run artifact without publishing, so a build
 # can be installed and checked by hand. With `latest`, for a put-back or a promotion whose approval GitHub failed after
