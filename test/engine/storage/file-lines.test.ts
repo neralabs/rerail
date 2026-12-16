@@ -28,7 +28,7 @@ const BYTES = Buffer.concat([
 function wholeSplit(bytes: Buffer): { lines: string[]; last: LastLine } {
   const lines = bytes.toString("utf8").split("\n");
   const text = lines.pop()!;
-  return { lines, last: { text, start: bytes.lastIndexOf(0x0a) + 1 } };
+  return { lines, last: { text, start: bytes.lastIndexOf(0x0a) + 1, end: bytes.length } };
 }
 
 async function fileOf(bytes: Buffer): Promise<string> {
@@ -83,9 +83,9 @@ describe("a file read a line at a time", () => {
   });
 
   it("gives an empty file no line and an empty last line at its start, and a file a newline ends an empty last line at its end", async () => {
-    expect(await readAsync(await fileOf(Buffer.alloc(0)), 4)).toEqual({ lines: [], last: { text: "", start: 0 } });
+    expect(await readAsync(await fileOf(Buffer.alloc(0)), 4)).toEqual({ lines: [], last: { text: "", start: 0, end: 0 } });
     const whole = Buffer.from('{"a":1}\n{"b":2}\n');
-    expect(await readAsync(await fileOf(whole), 3)).toEqual({ lines: ['{"a":1}', '{"b":2}'], last: { text: "", start: whole.length } });
+    expect(await readAsync(await fileOf(whole), 3)).toEqual({ lines: ['{"a":1}', '{"b":2}'], last: { text: "", start: whole.length, end: whole.length } });
   });
 
   it("hands a line on once the read that holds its newline returns, before the next read, a line over many reads included", async () => {
@@ -96,7 +96,7 @@ describe("a file read a line at a time", () => {
     // "one\n" ends in the second read (bytes 3 to 5); the line of ten x's, from byte 4, ends in the fifth (12 to 14).
     expect(readsAtLine).toEqual([2, 5]);
     expect(reads).toEqual([0, 3, 6, 9, 12, 15, 18, 19]);
-    expect(last).toEqual({ text: "last", start: 15 });
+    expect(last).toEqual({ text: "last", start: 15, end: 19 });
   });
 
   it("ends the read with the error its line handler throws, reading no further", async () => {

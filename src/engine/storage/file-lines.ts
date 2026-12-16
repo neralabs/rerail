@@ -17,6 +17,8 @@ export interface LastLine {
   readonly text: string;
   /** Where it starts in the file, in bytes: the length of the file less the last line's. */
   readonly start: number;
+  /** The end in bytes, before UTF-8 decoding can replace a cut character. */
+  readonly end: number;
 }
 
 /**
@@ -54,7 +56,7 @@ export class LineSplitter {
 
   /** The last line, once every byte of the file was pushed. */
   end(): LastLine {
-    return { text: Buffer.concat(this.#held).toString("utf8"), start: this.#lineStart };
+    return { text: Buffer.concat(this.#held).toString("utf8"), start: this.#lineStart, end: this.#read };
   }
 }
 

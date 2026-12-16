@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { describe, expect, expectTypeOf, it, onTestFinished, vi } from "vitest";
 import { readSessionLedger } from "../../../src/runtime/runtime.js";
 import * as records from "../../../src/runtime/session-records.js";
-import { refuseFileOperation, watchFileCalls, watchPublication } from "../../support/platform/durable-writes.js";
+import { watchFileCalls, watchPublication } from "../../support/platform/durable-writes.js";
 import { removeFolder } from "../../support/platform/remove-folder.js";
 
 vi.mock("node:fs/promises", async original => {
@@ -31,18 +31,15 @@ async function ledger(ending = "\n") {
   const read = () => readSessionLedger(path, { sampleText: false });
   const { appendState } = await read();
   const append = (id: string) => records.appendRecordLine(records.SESSION_LEDGER, path, event(id), appendState);
-  // Cut the real write before the caller learns it failed, whichever write method the file uses.
-  function cutNextWrite(bytes: number): void {
-    if (bytes === 0) {
-      refuseFileOperation(root, "write", full);
-      return;
-    }
+  // Cut the real file relative to its old end before the caller learns of the failure. A negative offset models
+  // another writer shortening the file in that interval.
+  function cutNextWrite(offset: number): void {
     let cut = false;
     watchFileCalls(root, call => {
       if (cut || call.kind !== "write" || call.path !== path) return;
       cut = true;
       return () => {
-        truncateSync(path, Buffer.byteLength(first) + bytes);
+        truncateSync(path, Buffer.byteLength(first) + offset);
         throw full;
       };
     });
@@ -68,16 +65,19 @@ it("starts a fresh line after a cut scrub reserve in a live ledger", async () =>
   expect((await read()).entries).toEqual([event("A"), event("C")]);
 });
 
+// Scrub can move the first entry past the old end, keeping the fragment its reserve joined.
+const longer = `${JSON.stringify({ ...event("A"), note: "[redacted]" })}        \n`;
 it.each([
-  { ending: "\n", bytes: 0, written: "nothing" },
-  { ending: "", bytes: 1, written: "only the missing newline" },
-])("keeps a longer scrub rewrite after an append wrote $written", async ({ ending, bytes }) => {
+  { change: "a file that shrank before the error", ending: "\n", offset: -1, replacement: undefined },
+  { change: "a rewrite after only the newline landed", ending: "", offset: 1, replacement: ` ${JSON.stringify(event("A"))}` },
+  { change: "a longer scrub rewrite after a partial write", ending: "\n", offset: 6, replacement: `${longer}{"type{"rerail-scrub-reserve":"  "}\n` },
+  { change: "a complete line of the same size", ending: "\n", offset: 6, replacement: `      ${JSON.stringify(event("A"))}\n` },
+  { change: "a shorter replacement without padding it", ending: "\n", offset: 6, replacement: JSON.stringify(event("A")) },
+])("keeps $change", async ({ ending, offset, replacement }) => {
   const { path, append, read, cutNextWrite } = await ledger(ending);
-  cutNextWrite(bytes);
+  cutNextWrite(offset);
   await expect(append("B")).rejects.toBe(full);
-  // The old end now falls inside the rewritten JSON, not just in the padding after it.
-  const rewritten = { ...event("A"), note: "[redacted]" };
-  await writeFile(path, `${JSON.stringify(rewritten)}        \n`);
+  if (replacement !== undefined) await writeFile(path, replacement);
   await append("C");
   expect((await read()).entries).toEqual([event("A"), event("C")]);
 });
@@ -95,7 +95,7 @@ it.each([
   const crash = watchPublication(root, path);
   await records.writeRecord(store, path, value);
   expect(crash.publication()?.old?.toString()).toBe("[]");
-  expect(crash.publication()?.recovered?.toString()).toBe(JSON.stringify(value));
+  expect(crash.publication()?.recovered).toEqual(await readFile(path));
   expect(crash.barriers()).toBe(1);
 });
 
@@ -116,7 +116,7 @@ function checkStoreTypes(path: string): void {
   // @ts-expect-error: a spread lacks the store's mark.
   void records.writeRecord({ ...records.HELD_STEERS, file: ".made" }, path, {});
   // @ts-expect-error: a spread lacks the store's mark.
-  void records.appendRecordLine({ ...records.SESSION_LEDGER, file: "made.jsonl" }, path, {}, { prefix: "", truncateTo: null });
+  void records.appendRecordLine({ ...records.SESSION_LEDGER, file: "made.jsonl" }, path, {}, { cut: null });
   // @ts-expect-error: a spread lacks the store's mark.
   void records.writeFixedRecord({ ...records.RECORDS_GITIGNORE, file: ".made" }, path);
   expectTypeOf(records.HELD_STEERS.form("input")).toBeUnknown();
