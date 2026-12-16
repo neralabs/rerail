@@ -1751,16 +1751,19 @@ describe("rerail scrub over a held-steers file that is no list", () => {
       mkdirSync(join(sessions, "claude-code-pending"), { recursive: true });
       const file = heldFile(sessions, "s1");
       const text = `[{"sessionId":"s1","content":"key ${token}"`;
-      const writing = `${file}.${process.pid}.${randomUUID()}.tmp`;
       writeFileSync(file, text);
-      writeFileSync(writing, text);
 
       expect(await runScrubCommand([], () => "usage")).toBe(1);
-
       expect(readFileSync(file, "utf8")).toBe(text);
-      expect(readFileSync(writing, "utf8")).toBe(text);
       expect(printed()).toContain("and 0 held steer files across");
       expect(printed()).toContain(`Left ${file}: it is not JSON. Delete it to remove what it holds.\n`);
+
+      // The same bytes in a hook's temporary replacement call for a retry, not deletion.
+      const writing = `${file}.${process.pid}.${randomUUID()}.tmp`;
+      writeFileSync(file, "[]");
+      writeFileSync(writing, text);
+      expect(await runScrubCommand([], () => "usage")).toBe(1);
+      expect(readFileSync(writing, "utf8")).toBe(text);
       expect(printed()).toContain(`Left ${writing} (a hook may still be writing it); run rerail scrub again.\n`);
       expect(printed()).not.toContain(token.slice(4));
     } finally {
