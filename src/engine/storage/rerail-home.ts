@@ -8,6 +8,11 @@ export function defaultRerailHome(environment: NodeJS.ProcessEnv = process.env):
 
 /** The one Rerail database: rules and every repository's history, in the Rerail home. */
 export const RERAIL_DATABASE_FILE = "rerail.sqlite";
+
+/** `$RERAIL_HOME/rerail.sqlite`, with the Rerail home defaulting to `~/.rerail`. */
+export function defaultRerailDatabasePath(environment: NodeJS.ProcessEnv = process.env): string {
+  return join(defaultRerailHome(environment), RERAIL_DATABASE_FILE);
+}
 /** Beside the database: the files of each rule created by you written in `.rerail`, one folder per content. */
 export const CREATED_RULES_FOLDER = "created-rules";
 /** Writers take their filenames here. Scrub reads every part, live first so a rotation cannot hide the old live file. */
