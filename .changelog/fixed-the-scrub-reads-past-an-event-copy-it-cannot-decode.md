@@ -1,0 +1,1 @@
+`rerail scrub` now redacts complete damaged ledger lines, copies of held steers and old hook failure messages, and Rerail redacts new messages on write. Scrub reports unreadable binary event copies and continues, rebuilding them from cleaned JSON when possible, but removing the only copy loses that payload.

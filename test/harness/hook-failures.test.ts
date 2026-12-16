@@ -125,6 +125,19 @@ describe("what rerail status says of hook failures", () => {
 });
 
 describe("the hook failure log", () => {
+  it("redacts a new hook failure's reason and agent before writing it", async () => {
+    const dir = await home();
+    const key = "AKIA" + "Z3MPLE7Q2XK4RT6W";
+    const marker = "[redacted:aws-access-key:2e9119]";
+    const event = { host: "claude-code", event: "Stop", session: "s1" };
+    recordHookFailure({ ...event, reason: `read ${key} failed` }, { home: dir, now: 42, env: { AI_AGENT: `agent ${key}` } });
+
+    expect(readFileSync(join(dir, HOOK_FAILURES_FILE), "utf8")).not.toContain(key);
+    expect(readHookFailures(dir, 0).failures).toEqual([
+      { ...event, at: 42, reason: `read ${marker} failed`, agent: `agent ${marker}`, rerail: expect.any(String) },
+    ]);
+  });
+
   it("keeps each failure with the agent's own name and version, and reads back only those since the given time", async () => {
     const rerailHome = await home();
     recordHookFailure({ host: "claude-code", event: "Stop", reason: "old" }, { home: rerailHome, now: 1_000, env: {} });

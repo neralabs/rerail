@@ -5,6 +5,7 @@ import { renameWithRetrySync } from "../../file-replace.js";
 import { LOCKS_DIR } from "../../native/file-lock.js";
 import { loadNativeBinding, type NativeExclusiveFileLock } from "../../native/native.js";
 import { PACKAGE_ROOT } from "../../package-root.js";
+import { scrubValue } from "../../secret-scrub.js";
 import { defaultRerailHome } from "../rerail-home.js";
 import { makeRerailHome } from "../private-files.js";
 import { UNTAKEN_EVENTS_DIR, untakenWaiting, type UntakenPass } from "./untaken-events.js";
@@ -26,6 +27,9 @@ const CAP_FAILURE_BYTES = 4 * MAX_FAILURE_BYTES;
 
 /** Where the full log moves, replacing the one before: the older part of the log. */
 const MOVED_ASIDE_FILE = `${HOOK_FAILURES_FILE}.1`;
+
+/** Scrub the live log first so a rotation between opens cannot hide the old live file. */
+export const HOOK_FAILURE_LOGS = [HOOK_FAILURES_FILE, MOVED_ASIDE_FILE] as const;
 
 /** In the Rerail home's `locks/`: the OS lock a hook holds while it moves the full log aside. */
 const MOVE_LOCK_FILE = "hook-failures.lock";
@@ -117,6 +121,14 @@ export function recordLateCheck(pass: UntakenPass, context: HookFailureContext =
   appendLine(at => ({ at, lateChecked: pass }) satisfies LateCheck, context);
 }
 
+/** Redact the error and the agent's self-description, not the fields that identify the event or session. */
+export function hookFailureForDisk(line: unknown): unknown {
+  if (typeof line !== "object" || line === null || !("reason" in line)) return line;
+  const fields = { reason: line.reason, agent: "agent" in line ? line.agent : undefined };
+  const stored = scrubValue(fields);
+  return stored === fields ? line : { ...line, ...stored };
+}
+
 /** Appends the line `lineAt` makes for its time, moving the full log aside first, within the log's bounds. Never throws. */
 function appendLine(lineAt: (at: number) => HookFailure | LateCheck, { home = defaultRerailHome(), now }: HookFailureContext): void {
   try {
@@ -127,7 +139,7 @@ function appendLine(lineAt: (at: number) => HookFailure | LateCheck, { home = de
     // Read after the move, past it by a clock step when this hook moved the log: the hook's own failure carries the
     // time the new part starts, so it counts in that part.
     const at = now ?? Date.now() + (room.moved ? PART_START_PAST_CLOCK_MS : 0);
-    const line = `${JSON.stringify(lineAt(at))}\n`;
+    const line = `${JSON.stringify(hookFailureForDisk(lineAt(at)))}\n`;
     appendFileSync(path, room.moved ? `${JSON.stringify({ startedAt: at } satisfies PartStart)}\n${line}` : line, { mode: 0o600 });
   } catch {
     // Nowhere left to say it.
