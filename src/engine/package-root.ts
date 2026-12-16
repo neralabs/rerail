@@ -29,7 +29,11 @@ export const ENTRY_POINTS = {
   index: "dist/index.js",
   cli: "dist/cli/cli.js",
   daemon: "dist/cli/daemon-entry.js",
+  ruleProvenanceMoveWorker: "dist/engine/storage/rule-provenance-move-worker.js",
+  publishedPacksWorker: "dist/setup/published-packs-worker.js",
   eventStream: "dist/harness/event-stream.js",
+  hookEmbedded: "dist/harness/hook-embedded.js",
+  hookFallback: "dist/harness/hook-fallback.js",
   hookLauncher: "dist/harness/hook-launcher.js",
   repositoryStart: "dist/runtime/repository-start.js",
   /** OMP's session-start note's check under Node (`src/harness/off-here.ts`), loaded at run time as `repositoryStart` is. */
@@ -38,6 +42,9 @@ export const ENTRY_POINTS = {
   /** The uninstall's child process that reads a process's start through the engine (`src/engine/process-reader.ts`). */
   processReader: "dist/engine/process-reader.js",
   claudeHook: "dist/hosts/claude/claude-hook.js",
+  claudeWarmHook: "dist/hosts/claude/claude-warm-hook.js",
+  claudeHookRunner: "dist/hosts/claude/claude-hook-runner.js",
+  claudeHookAdapter: "dist/hosts/claude/claude-hook-adapter.js",
   claudeStatus: "dist/hosts/claude/claude-status.js",
   /** Not started: the shell Claude Code runs the status command in reads it (`. <file>`). */
   claudeStatusShell: "dist/hosts/claude/claude-status.sh",

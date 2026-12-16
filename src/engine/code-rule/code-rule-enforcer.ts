@@ -1053,10 +1053,9 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
       throw new Error("Executable policy enforcer cannot be reopened");
     this.#sessionId = sessionId;
     this.#reportQuarantined();
-    // The checkout's `.rerail` session makes its first run of the rules now, beside the storage attach, which it does
-    // not read: the rules open once both have ended, the run after a few seconds at most and only while the pool can
-    // start it at once, going on in the background (decisions 0727, 0792).
-    const rerailOpened = this.#rerailRuns()?.open();
+    // Start the checkout's `.rerail` warmup in the background beside storage attach without blocking
+    // workspace open on cold warmup, so the session's first edit is not held behind it.
+    const rerailOpened = this.#rerailRuns()?.open(0);
     // Its failure, if any, is this open's, thrown below once the storage attach has ended, as before it.
     void rerailOpened?.catch(() => undefined);
     let prepared: PreparedWorkspace | undefined;

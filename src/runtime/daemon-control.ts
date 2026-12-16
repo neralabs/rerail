@@ -1,19 +1,17 @@
 import type { SpawnOptions } from "node:child_process";
-import { createHash, timingSafeEqual } from "node:crypto";
 import { closeSync, existsSync, openSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync, writeSync } from "node:fs";
 import { mkdir, open, readFile, realpath, rm, stat } from "node:fs/promises";
-import { Agent as HttpsAgent, request as httpsRequest, type RequestOptions as HttpsRequestOptions } from "node:https";
-import { connect } from "node:net";
-import { homedir } from "node:os";
+import type { IncomingMessage, RequestOptions as HttpRequestOptions } from "node:http";
+import type { Agent as HttpsAgent, RequestOptions as HttpsRequestOptions } from "node:https";
+import { createRequire } from "node:module";
+import { homedir, tmpdir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
-import { Readable, type Duplex } from "node:stream";
-import { connect as tlsConnect, type ConnectionOptions } from "node:tls";
+import type { Duplex } from "node:stream";
+import type { ConnectionOptions } from "node:tls";
 import { setTimeout as sleep } from "node:timers/promises";
-import semver from "semver";
 import { spawn, spawnShown } from "../engine/child-process.js";
 import { replaceFile } from "../engine/file-replace.js";
-import { programOnPath, windowsSystemProgram } from "../engine/system-programs.js";
-import { trustedPathEntries, trustedProgramOnPath } from "../engine/git.js";
+import { programOnPath, trustedPathEntries, trustedProgramOnPath, windowsSystemProgram } from "../engine/system-programs.js";
 import { loadNativeBinding } from "../engine/native/native.js";
 import {
   forgetHomeDaemonHolder,
@@ -161,9 +159,16 @@ export function daemonAccessHeaders(state: Pick<DaemonState, "accessToken">): Re
   return state.accessToken === undefined ? {} : { [DAEMON_ACCESS_HEADER]: state.accessToken };
 }
 
+const cryptoRequire = createRequire(import.meta.url);
+let cryptoModule: typeof import("node:crypto") | undefined;
+function nodeCrypto(): typeof import("node:crypto") {
+  return (cryptoModule ??= cryptoRequire("node:crypto") as typeof import("node:crypto"));
+}
+
 /** Whether `presented` is `token`, in time independent of where they differ. */
 export function sameSecret(presented: string | undefined, token: string): boolean {
   if (presented === undefined) return false;
+  const { createHash, timingSafeEqual } = nodeCrypto();
   const digest = (text: string) => createHash("sha256").update(text).digest();
   return timingSafeEqual(digest(presented), digest(token));
 }
@@ -357,74 +362,339 @@ export function daemonEndpoint(state: Pick<DaemonState, "url" | "accessToken" | 
   return { url: new URL(path, state.url), headers: daemonAccessHeaders(state), fetch: daemonFetch(state) };
 }
 
+const require = createRequire(import.meta.url);
+/** Captured before tests may stub `globalThis.fetch`; reading the binding does not load `undici`. */
+const NATIVE_FETCH = globalThis.fetch;
+
+let httpModule: typeof import("node:http") | undefined;
+let httpsModule: typeof import("node:https") | undefined;
+let tlsModule: typeof import("node:tls") | undefined;
+
+function nodeHttp(): typeof import("node:http") {
+  return (httpModule ??= require("node:http") as typeof import("node:http"));
+}
+
+function nodeHttps(): typeof import("node:https") {
+  return (httpsModule ??= require("node:https") as typeof import("node:https"));
+}
+
+function nodeTls(): typeof import("node:tls") {
+  return (tlsModule ??= require("node:tls") as typeof import("node:tls"));
+}
+
 /**
  * An https agent that hands the request a TLS connection only once the daemon has presented the certificate whose
  * fingerprint is pinned: the CA chain and the name are not checked (a self-signed certificate for `0.0.0.0` is the
  * usual case), the exact certificate is. Nothing, the capability included, is written before the check passes.
  */
-class PinnedDaemonAgent extends HttpsAgent {
-  readonly #fingerprint256: string;
-
-  constructor(fingerprint256: string) {
-    super({ keepAlive: false });
-    this.#fingerprint256 = fingerprint256;
+function pinnedDaemonAgent(fingerprint256: string): HttpsAgent {
+  const { Agent } = nodeHttps();
+  const { connect: tlsConnect } = nodeTls();
+  class PinnedDaemonAgent extends Agent {
+    override createConnection(options: HttpsRequestOptions, callback?: (error: Error | null, stream: Duplex) => void): undefined {
+      const socket = tlsConnect({ ...options, rejectUnauthorized: false } as ConnectionOptions);
+      const fail = (error: Error): void => {
+        socket.destroy();
+        callback?.(error, socket);
+      };
+      socket.once("error", fail);
+      socket.once("secureConnect", () => {
+        socket.off("error", fail);
+        const presented = socket.getPeerCertificate().fingerprint256;
+        if (presented !== fingerprint256) {
+          fail(new Error(`Rerail daemon presented TLS certificate ${presented}, not the ${fingerprint256} daemon.json pins; nothing was sent`));
+          return;
+        }
+        callback?.(null, socket);
+      });
+      return undefined;
+    }
   }
-
-  override createConnection(options: HttpsRequestOptions, callback?: (error: Error | null, stream: Duplex) => void): undefined {
-    const socket = tlsConnect({ ...options, rejectUnauthorized: false } as ConnectionOptions);
-    const fail = (error: Error): void => {
-      socket.destroy();
-      callback?.(error, socket);
-    };
-    socket.once("error", fail);
-    socket.once("secureConnect", () => {
-      socket.off("error", fail);
-      const presented = socket.getPeerCertificate().fingerprint256;
-      if (presented !== this.#fingerprint256) {
-        fail(new Error(`Rerail daemon presented TLS certificate ${presented}, not the ${this.#fingerprint256} daemon.json pins; nothing was sent`));
-        return;
-      }
-      callback?.(null, socket);
-    });
-    return undefined;
-  }
+  return new PinnedDaemonAgent({ keepAlive: false });
 }
 
-/** Statuses whose response has no body, which `Response` refuses one for. */
+/** Statuses whose response has no body. */
 const NULL_BODY_STATUSES: ReadonlySet<number> = new Set([101, 103, 204, 205, 304]);
+/** Statuses that represent an HTTP redirect under Fetch rules. */
+const REDIRECT_STATUSES: ReadonlySet<number> = new Set([301, 302, 303, 307, 308]);
 
 function requestBody(body: RequestInit["body"]): string | Uint8Array | undefined {
   if (body === undefined || body === null || typeof body === "string" || body instanceof Uint8Array) return body ?? undefined;
-  throw new TypeError("A request to an https Rerail daemon carries a string or bytes body");
+  if (body instanceof ArrayBuffer) return new Uint8Array(body);
+  if (ArrayBuffer.isView(body)) return new Uint8Array(body.buffer, body.byteOffset, body.byteLength);
+  throw new TypeError("A request to a Rerail daemon carries a string or bytes body");
 }
 
-/** A Node response's headers as `fetch` gives them: each value of a header that repeats appended in turn. */
-function fetchHeaders(incoming: Readonly<Record<string, string | string[] | undefined>>): Headers {
-  const headers = new Headers();
-  for (const [name, value] of Object.entries(incoming)) {
-    for (const item of [value ?? []].flat()) headers.append(name, item);
+/** Copies `RequestInit.headers` into a plain object without instantiating `Headers` (which loads `undici`). */
+function requestHeaders(headers: RequestInit["headers"]): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (headers === undefined) return out;
+  const append = (name: string, value: string): void => {
+    const key = name.toLowerCase();
+    out[key] = out[key] === undefined ? value : `${out[key]}, ${value}`;
+  };
+  if (Array.isArray(headers)) {
+    for (const [name, value] of headers) append(name, value);
+    return out;
   }
-  return headers;
+  if (typeof (headers as { forEach?: unknown }).forEach === "function") {
+    (headers as Headers).forEach((value, name) => append(name, value));
+    return out;
+  }
+  for (const [name, value] of Object.entries(headers as Record<string, string>)) append(name, value);
+  return out;
 }
 
-/** `fetch` over `agent`, for the request shapes Rerail's own clients send. Redirects are never followed. */
-function pinnedFetch(agent: PinnedDaemonAgent): DaemonFetch {
+/** Lightweight case-insensitive headers view over Node's `IncomingMessage.headers`, avoiding `undici`'s `Headers`. */
+class DaemonResponseHeaders {
+  readonly #map = new Map<string, string[]>();
+
+  constructor(incoming: Readonly<Record<string, string | string[] | undefined>>) {
+    for (const [name, value] of Object.entries(incoming)) {
+      if (value === undefined) continue;
+      const key = name.toLowerCase();
+      const items = Array.isArray(value) ? [...value] : [value];
+      const existing = this.#map.get(key);
+      if (existing === undefined) this.#map.set(key, items);
+      else existing.push(...items);
+    }
+  }
+
+  append(name: string, value: string): void {
+    const key = name.toLowerCase();
+    const existing = this.#map.get(key);
+    if (existing === undefined) this.#map.set(key, [value]);
+    else existing.push(value);
+  }
+
+  delete(name: string): void {
+    this.#map.delete(name.toLowerCase());
+  }
+
+  get(name: string): string | null {
+    const values = this.#map.get(name.toLowerCase());
+    return values === undefined ? null : values.join(", ");
+  }
+
+  getSetCookie(): string[] {
+    return [...(this.#map.get("set-cookie") ?? [])];
+  }
+
+  has(name: string): boolean {
+    return this.#map.has(name.toLowerCase());
+  }
+
+  set(name: string, value: string): void {
+    this.#map.set(name.toLowerCase(), [value]);
+  }
+
+  *entries(): IterableIterator<[string, string]> {
+    for (const [key, values] of this.#map) yield [key, values.join(", ")];
+  }
+
+  *keys(): IterableIterator<string> {
+    yield* this.#map.keys();
+  }
+
+  *values(): IterableIterator<string> {
+    for (const values of this.#map.values()) yield values.join(", ");
+  }
+
+  [Symbol.iterator](): IterableIterator<[string, string]> {
+    return this.entries();
+  }
+
+  forEach(callback: (value: string, key: string, parent: DaemonResponseHeaders) => void, thisArg?: unknown): void {
+    for (const [key, value] of this.entries()) callback.call(thisArg, value, key, this);
+  }
+}
+
+interface ChunkWaiter {
+  resolve: (result: { done: true; value: undefined } | { done: false; value: Uint8Array }) => void;
+  reject: (reason: unknown) => void;
+}
+
+/**
+ * Lightweight readable body adapter over `IncomingMessage` implementing `getReader()` and `cancel()`, avoiding
+ * `Readable.toWeb` and `undici`'s `Response` on the warm hook hot path.
+ */
+function incomingBody(response: IncomingMessage, signal: AbortSignal | null | undefined) {
+  const chunks: Uint8Array[] = [];
+  const waiters: ChunkWaiter[] = [];
+  let ended = false;
+  let cancelled = false;
+  let hasError = false;
+  let failure: unknown;
+  let locked = false;
+
+  const finish = (): void => {
+    ended = true;
+    while (waiters.length > 0) waiters.shift()!.resolve({ done: true, value: undefined });
+  };
+
+  const fail = (error: unknown): void => {
+    if (ended || hasError) return;
+    hasError = true;
+    failure = error;
+    while (waiters.length > 0) waiters.shift()!.reject(error);
+  };
+
+  const onAbort = (): void => {
+    const reason: unknown = signal?.reason ?? new Error("The operation was aborted.");
+    fail(reason);
+    response.destroy(reason instanceof Error ? reason : new Error(String(reason)));
+  };
+
+  const cleanupSignal = (): void => {
+    signal?.removeEventListener("abort", onAbort);
+  };
+
+  if (signal !== undefined && signal !== null) {
+    if (signal.aborted) onAbort();
+    else signal.addEventListener("abort", onAbort, { once: true });
+  }
+
+  response.on("data", (chunk: Buffer) => {
+    if (cancelled || ended || hasError) return;
+    if (waiters.length > 0) waiters.shift()!.resolve({ done: false, value: chunk });
+    else chunks.push(chunk);
+  });
+  response.once("end", () => {
+    cleanupSignal();
+    finish();
+  });
+  response.once("error", (error: Error) => {
+    cleanupSignal();
+    if (!cancelled) fail(error);
+  });
+  response.once("close", () => {
+    cleanupSignal();
+    if (cancelled) finish();
+    else if (!ended && !hasError) fail(new Error("Daemon response closed before completion"));
+  });
+
+  const cancel = async (): Promise<void> => {
+    cancelled = true;
+    chunks.length = 0;
+    cleanupSignal();
+    finish();
+    response.destroy();
+  };
+
+  const getReader = () => {
+    if (locked) throw new TypeError("Daemon response body stream is locked");
+    locked = true;
+    return {
+      read(): Promise<{ done: true; value: undefined } | { done: false; value: Uint8Array }> {
+        if (chunks.length > 0) return Promise.resolve({ done: false, value: chunks.shift()! });
+        if (hasError) return Promise.reject(failure);
+        if (ended) return Promise.resolve({ done: true, value: undefined });
+        return new Promise((resolve, reject) => waiters.push({ resolve, reject }));
+      },
+      cancel,
+      releaseLock(): void {
+        locked = false;
+      },
+    };
+  };
+
+  return {
+    get locked(): boolean {
+      return locked;
+    },
+    getReader,
+    cancel,
+  };
+}
+
+function daemonResponse(
+  endpoint: URL,
+  method: string,
+  response: IncomingMessage,
+  signal: AbortSignal | null | undefined,
+): Response {
+  const status = response.statusCode ?? 502;
+  const statusText = response.statusMessage ?? "";
+  const headers = new DaemonResponseHeaders(response.headers);
+  const empty = method === "HEAD" || NULL_BODY_STATUSES.has(status);
+  if (empty) response.resume();
+  const body = empty ? null : incomingBody(response, signal);
+  let bodyUsed = false;
+
+  const readAll = async (): Promise<Buffer> => {
+    bodyUsed = true;
+    if (body === null) return Buffer.alloc(0);
+    const reader = body.getReader();
+    const parts: Uint8Array[] = [];
+    try {
+      for (;;) {
+        const next = await reader.read();
+        if (next.done) break;
+        parts.push(next.value);
+      }
+    } finally {
+      reader.releaseLock();
+    }
+    return Buffer.concat(parts);
+  };
+
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    statusText,
+    url: endpoint.href,
+    redirected: false,
+    type: "basic",
+    headers,
+    body,
+    get bodyUsed(): boolean {
+      return bodyUsed || (body !== null && body.locked);
+    },
+    async bytes(): Promise<Uint8Array> {
+      const data = await readAll();
+      return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+    },
+    async arrayBuffer(): Promise<ArrayBuffer> {
+      const data = await readAll();
+      return Uint8Array.from(data).buffer;
+    },
+    async text(): Promise<string> {
+      return (await readAll()).toString("utf8");
+    },
+    async json(): Promise<unknown> {
+      return JSON.parse((await readAll()).toString("utf8")) as unknown;
+    },
+  } as unknown as Response;
+}
+
+/** Sends one daemon request over `node:http` or `node:https` without loading `undici`. Redirects are never followed. */
+function nodeRequestFetch(
+  send: (endpoint: URL, options: HttpRequestOptions, onResponse: (response: IncomingMessage) => void) => ReturnType<typeof import("node:http").request>,
+  agent: HttpsAgent | false,
+): DaemonFetch {
   return async (endpoint, init) => {
+    const signal = init.signal;
+    if (signal?.aborted) throw signal.reason ?? new Error("The operation was aborted.");
     const method = (init.method ?? "GET").toUpperCase();
     const body = requestBody(init.body);
+    const headers = requestHeaders(init.headers);
+    if (body !== undefined && headers["content-length"] === undefined) {
+      headers["content-length"] = String(typeof body === "string" ? Buffer.byteLength(body) : body.byteLength);
+    }
     const { promise, resolve: answer, reject } = Promise.withResolvers<Response>();
-    const request = httpsRequest(endpoint, {
+    const request = send(endpoint, {
       method,
-      headers: Object.fromEntries(new Headers(init.headers)),
+      headers,
       agent,
-      ...(init.signal === undefined || init.signal === null ? {} : { signal: init.signal }),
+      ...(signal === undefined || signal === null ? {} : { signal }),
     }, (response) => {
       const status = response.statusCode ?? 502;
-      const empty = method === "HEAD" || NULL_BODY_STATUSES.has(status);
-      if (empty) response.resume();
-      answer(new Response(empty ? null : Readable.toWeb(response) as unknown as ReadableStream, {
-        status, statusText: response.statusMessage ?? "", headers: fetchHeaders(response.headers),
-      }));
+      if (init.redirect === "error" && REDIRECT_STATUSES.has(status)) {
+        response.resume();
+        reject(new TypeError(`Unexpected redirect (${status}) from Rerail daemon`));
+        return;
+      }
+      answer(daemonResponse(endpoint, method, response, signal));
     });
     request.once("error", reject);
     request.end(body);
@@ -432,20 +702,28 @@ function pinnedFetch(agent: PinnedDaemonAgent): DaemonFetch {
   };
 }
 
+/** Reaches an `http:` daemon over `node:http`, delegating to `globalThis.fetch` only when tests have stubbed it. */
+const httpDaemonFetch: DaemonFetch = async (endpoint, init) => {
+  if (globalThis.fetch !== NATIVE_FETCH) return await globalThis.fetch(endpoint, init);
+  return await nodeRequestFetch((url, options, onResponse) => nodeHttp().request(url, options, onResponse), false)(endpoint, init);
+};
+
 /**
- * How a Rerail process reaches the daemon `state` records: plain `fetch` for an `http:` daemon; for an `https:` one, a
- * client that pins the certificate fingerprint the daemon recorded. An `https:` state without a fingerprint is refused
- * rather than trusted.
+ * How a Rerail process reaches the daemon `state` records: `node:http` for an `http:` daemon (so warm hooks avoid
+ * loading `undici`, while still honoring a stubbed `globalThis.fetch` in tests); for an `https:` one, a client that
+ * pins the certificate fingerprint the daemon recorded. An `https:` state without a fingerprint is refused rather than
+ * trusted.
  */
 export function daemonFetch(state: Pick<DaemonState, "url" | "tlsFingerprint256">): DaemonFetch {
-  if (new URL(state.url).protocol !== "https:") return fetch;
+  if (new URL(state.url).protocol !== "https:") return globalThis.fetch !== NATIVE_FETCH ? globalThis.fetch : httpDaemonFetch;
   const fingerprint = state.tlsFingerprint256;
   if (fingerprint === undefined) {
     return async () => {
       throw new Error("daemon.json names an https Rerail daemon without the certificate fingerprint to pin");
     };
   }
-  return pinnedFetch(new PinnedDaemonAgent(fingerprint));
+  const agent = pinnedDaemonAgent(fingerprint);
+  return nodeRequestFetch((url, options, onResponse) => nodeHttps().request(url, options, onResponse), agent);
 }
 
 /** `url` on the origin a browser on this machine reaches: an unspecified bind address (`0.0.0.0`, `::`) is loopback. */
@@ -590,6 +868,30 @@ const AUTOSTART_CLAIM_RENEW_MS = 1_000;
 const STOP_TIMEOUT_MS = 10_000;
 const KILL_TIMEOUT_MS = 5_000;
 const POLL_INTERVAL_MS = 100;
+
+/**
+ * Adaptive polling step for daemon startup waits: 10 ms over the first 300 ms while a healthy daemon boots,
+ * ramping up to {@link POLL_INTERVAL_MS} for slow starts so the hook observes readiness without waiting a full tick.
+ */
+function startPollDelay(attempt: number): number {
+  if (attempt < 30) return 10;
+  if (attempt < 46) return 25;
+  if (attempt < 52) return 50;
+  return POLL_INTERVAL_MS;
+}
+
+/** Whether `env` holds a non-empty variable named `name` (case-insensitive on Windows). */
+function hasEnvValue(env: NodeJS.ProcessEnv, name: string, platform: NodeJS.Platform): boolean {
+  if (platform !== "win32") return (env[name] ?? "") !== "";
+  const upper = name.toUpperCase();
+  return Object.entries(env).some(([key, value]) => key.toUpperCase() === upper && (value ?? "") !== "");
+}
+
+/** Enables Node's compile cache for launched daemons unless already configured or explicitly disabled. */
+function withDaemonCompileCache(env: NodeJS.ProcessEnv, platform: NodeJS.Platform): NodeJS.ProcessEnv {
+  if (hasEnvValue(env, "NODE_COMPILE_CACHE", platform) || hasEnvValue(env, "NODE_DISABLE_COMPILE_CACHE", platform)) return env;
+  return { ...env, NODE_COMPILE_CACHE: join(tmpdir(), "node-compile-cache") };
+}
 const MAX_MACOS_UNIX_SOCKET_PATH_BYTES = 103;
 
 export interface RunningDaemon {
@@ -1085,12 +1387,20 @@ function noProofVerdict(state: DaemonState, signalable: boolean): ProofVerdict {
   return signalable && predatesProof(state.version) ? PROOF_VERDICT["no-proof"] : "gone";
 }
 
-/** The first release whose engine gives the proof. */
-const PROOF_RELEASE = "0.1.5";
+/** SemVer 2.0.0 with optional `v` prefix, matching `semver.valid` without pulling the `semver` package into hooks. */
+const SEMVER = /^\s*v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?\s*$/u;
 
-/** Whether `version`, as a state records it, is of a release before the engine's proof; one that does not parse is not. */
-function predatesProof(version: string): boolean {
-  return semver.valid(version) !== null && semver.lt(version, PROOF_RELEASE);
+/** Whether `version`, as a state records it, is of a release before 0.1.5 (the engine's proof); invalid strings return false. */
+export function predatesProof(version: string): boolean {
+  const match = SEMVER.exec(version);
+  if (match === null) return false;
+  const major = Number(match[1]);
+  const minor = Number(match[2]);
+  const patch = Number(match[3]);
+  if (major !== 0) return false;
+  if (minor !== 1) return minor < 1;
+  if (patch !== 5) return patch < 5;
+  return match[4] !== undefined;
 }
 
 /**
@@ -1352,7 +1662,7 @@ async function readTail(path: string, offset: number): Promise<string> {
 export interface DaemonControl {
   home: string;
   packageRoot: string;
-  /** Repairs the SQLite binding below `packageRoot` before a daemon is spawned; tests substitute it. */
+  /** Checks and repairs the SQLite binding below `packageRoot` after an early daemon exit; tests substitute it. */
   ensureSqlite?: (packageRoot: string) => Promise<SqliteRepairResult>;
   /**
    * Told the pid of a daemon still in its start that another process launched, each time the start begins to wait for
@@ -1361,18 +1671,15 @@ export interface DaemonControl {
   onWaiting?: (pid: number) => void;
 }
 
-/**
- * The daemon opens SQLite as soon as it starts; a binding built for another Node ABI (a Node upgrade behind a
- * stable Homebrew symlink is the usual cause) kills it before it can answer. Repairing here, in the launcher,
- * puts the rebuild and any unrepairable failure in front of whoever ran `rerail daemon start` rather than in the log.
- */
-async function repairSqlite(control: DaemonControl, machine: DaemonMachine): Promise<void> {
-  const repair = control.ensureSqlite ?? (async (packageRoot: string) => await ensureSqlite(packageRoot, {
+/** Checks whether a failed start needs a SQLite rebuild and reports the repair to the caller. */
+async function repairSqlite(control: DaemonControl, machine: DaemonMachine): Promise<boolean> {
+  const repair = control.ensureSqlite ?? ((packageRoot: string) => ensureSqlite(packageRoot, {
     executable: machine.nodeExecutable(),
     log: line => process.stderr.write(`${line}\n`),
   }));
   const result = await repair(control.packageRoot);
   if (result.rebuilt) process.stderr.write(`Rebuilt better-sqlite3 in ${result.prefix}\n`);
+  return result.rebuilt;
 }
 
 /** Runs `start` under the start lock in `home`. */
@@ -1438,11 +1745,12 @@ async function lookupHomeDaemon(
   holderWaits: (home: string, machine: DaemonMachine) => boolean = homeDaemonRuns,
 ): Promise<DaemonLookup> {
   const deadline = Date.now() + START_TIMEOUT_MS;
+  let attempt = 0;
   for (;;) {
     const lookup = await lookupDaemon(home, machine, PROBE_TIMEOUT_MS, readLimitMs);
     if (lookup.status !== "absent" || !holderWaits(home, machine)) return lookup;
     if (Date.now() >= deadline) throw new Error(unrecorded(home, machine.platform));
-    await sleep(POLL_INTERVAL_MS);
+    await sleep(startPollDelay(attempt++));
   }
 }
 
@@ -1575,12 +1883,13 @@ async function answeredLaunch(launched: LaunchedDaemon, records: LaunchRecords, 
  */
 async function answeredOrExited(control: DaemonControl, coming: ComingUp, machine: DaemonMachine): Promise<RunningDaemon | string> {
   if (!coming.launched) control.onWaiting?.(coming.pid);
+  let attempt = 0;
   while (Date.now() < coming.deadline) {
     const exit = coming.daemon.exitReason();
     if (exit !== undefined) return exit;
     const daemon = await answeringDaemon(coming.records.stateFile, coming.daemon.pid, machine.platform);
     if (daemon !== undefined) return daemon;
-    await sleep(POLL_INTERVAL_MS);
+    await sleep(startPollDelay(attempt++));
   }
   throw await unansweredLaunch(coming.daemon, coming.records, machine);
 }
@@ -1951,9 +2260,15 @@ async function recordedDaemonMayRun(state: DaemonState, machine: DaemonMachine):
  * when it connects or fails for any other reason (a full queue answers EAGAIN). A connect to a Unix socket ends at once,
  * so this waits for nothing.
  */
+const netRequire = createRequire(import.meta.url);
+let netModule: typeof import("node:net") | undefined;
+function nodeNet(): typeof import("node:net") {
+  return (netModule ??= netRequire("node:net") as typeof import("node:net"));
+}
+
 async function engineSocketListens(socketPath: string): Promise<boolean> {
   const probed = Promise.withResolvers<boolean>();
-  const probe = connect(socketPath);
+  const probe = nodeNet().connect(socketPath);
   probe.once("connect", () => {
     probe.destroy();
     probed.resolve(true);
@@ -2102,7 +2417,6 @@ function launchDaemonProcess(control: DaemonControl, launch: Omit<DetachedLaunch
 }
 
 async function spawnDaemon(control: DaemonControl, options: DaemonLaunchOptions, machine: DaemonMachine): Promise<StartDaemonResult | ComingUp> {
-  await repairSqlite(control, machine);
   await mkdir(control.home, { recursive: true, mode: 0o700 });
   // A Rerail home an earlier release made outside the profile folder kept its parent's ACL on Windows, which there lets
   // every local user read the capability and the database; a launch, rare beside hooks, gives it an owner-only one.
@@ -2110,12 +2424,21 @@ async function spawnDaemon(control: DaemonControl, options: DaemonLaunchOptions,
   const stateFile = join(control.home, DAEMON_STATE_FILE);
   const logFile = join(control.home, DAEMON_LOG_FILE);
   const env = await daemonEnvironment(control.home, options.env ?? machine.env, machine.platform);
-  // The log is appended to across runs; a failure shows only what this launch wrote.
-  const logOffset = await stat(logFile).then(info => info.size, () => 0);
   const args = daemonArguments(control, options, stateFile);
-  const launched = launchDaemonProcess(control, { args, env, logFile }, machine);
-  const ready = await readyDaemon(launched, { home: control.home, stateFile, logFile, logOffset }, machine);
-  return "status" in ready ? ready : { started: true, daemon: ready };
+  const launch = async (): Promise<StartDaemonResult | ComingUp> => {
+    // A failed launch shows only its own output, including on a retry.
+    const logOffset = await stat(logFile).then(info => info.size, () => 0);
+    const launched = launchDaemonProcess(control, { args, env, logFile }, machine);
+    const ready = await readyDaemon(launched, { home: control.home, stateFile, logFile, logOffset }, machine);
+    return "status" in ready ? ready : { started: true, daemon: ready };
+  };
+  try {
+    return await launch();
+  } catch (error) {
+    // The daemon loads SQLite before it records that it is starting. Only a confirmed exit can reach repair.
+    if (!(error instanceof DaemonExitedBeforeReady) || !await repairSqlite(control, machine)) throw error;
+    return await launch();
+  }
 }
 
 /** In the Rerail home: the `PATH` the person's own last start of the daemon ran with ({@link recordPersonPath}). */
@@ -2155,7 +2478,7 @@ function personStarts(env: NodeJS.ProcessEnv): boolean {
  * `GIT_CONFIG_*` or `GIT_EXEC_PATH` is that session's alone.
  */
 async function daemonEnvironment(home: string, env: NodeJS.ProcessEnv, platform: NodeJS.Platform): Promise<NodeJS.ProcessEnv> {
-  const launched = { ...env, RERAIL_HOME: home };
+  const launched = withDaemonCompileCache({ ...env, RERAIL_HOME: home }, platform);
   if (personStarts(env)) return launched;
   const own = Object.fromEntries(Object.entries(launched).filter(([name]) => !sessionGitVariable(name)));
   const recorded = await recordedPersonPath(home);
@@ -2228,20 +2551,23 @@ interface LaunchRecords {
  */
 async function readyDaemon(launched: LaunchedDaemon, records: LaunchRecords, machine: DaemonMachine): Promise<RunningDaemon | ComingUp> {
   const deadline = Date.now() + START_TIMEOUT_MS;
+  let attempt = 0;
   while (Date.now() < deadline) {
     const daemon = await answeredLaunch(launched, records, machine.platform);
     if (daemon !== undefined) return daemon;
     const { pid } = launched;
     if (pid !== undefined && daemonComingUp(records.home, machine)?.pid === pid) return { status: "coming-up", pid, daemon: launched, launched: true, records, deadline };
-    await sleep(POLL_INTERVAL_MS);
+    await sleep(startPollDelay(attempt++));
   }
   throw await unansweredLaunch(launched, records, machine);
 }
 
+class DaemonExitedBeforeReady extends Error {}
+
 /** A launch that exited (`exit` says how) before it answered, with what it wrote to the log from `logOffset` on. */
-async function exitedLaunch(exit: string, { logFile, logOffset }: LaunchRecords): Promise<Error> {
+async function exitedLaunch(exit: string, { logFile, logOffset }: LaunchRecords): Promise<DaemonExitedBeforeReady> {
   const output = await tailFile(logFile, logOffset, 20);
-  return new Error(`Rerail daemon ${exit} before it was ready${output === "" ? "." : `:\n${output}`}`);
+  return new DaemonExitedBeforeReady(`Rerail daemon ${exit} before it was ready${output === "" ? "." : `:\n${output}`}`);
 }
 
 /**

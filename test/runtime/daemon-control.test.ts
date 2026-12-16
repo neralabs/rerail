@@ -144,6 +144,7 @@ describe("Rerail daemon control", () => {
    * which a Windows lookup refuses, and no engine pipe. The Windows rules have their own tests below.
    */
   const posix = fakeMachine("linux", { kill: (pid, signal) => process.kill(pid, signal) });
+  const earlyExit = fakeMachine("win32", { spawnDetached: () => ({ pid: DEAD_PID, exitCode: () => 1 }) });
 
   beforeEach(async () => {
     home = await mkdtemp(join(tmpdir(), "rerail-home-"));
@@ -792,34 +793,35 @@ describe("Rerail daemon control", () => {
     expect(lockChecks).toBe(1);
     const launching = new Error("the start went on to launch a daemon");
     const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
-    await expect(startDaemon({ home, packageRoot, ensureSqlite: async () => { throw launching; } }, { dev: true, port: 0 }, machine))
+    await expect(startDaemon({ home, packageRoot }, { dev: true, port: 0 }, { ...machine, spawn: () => { throw launching; } }))
       .rejects.toBe(launching);
     expect(lockChecks).toBe(2);
   }, 40_000);
 
-  it("repairs the SQLite binding before spawning, and surfaces an unrepairable binding instead of a daemon crash", async () => {
-    const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
-    const repaired: string[] = [];
-    const running = await startDaemon(
-      { home, packageRoot, ensureSqlite: async root => { repaired.push(root); return { prefix: root, rebuilt: false }; } },
-      { dev: true, port: 0 },
-    );
-    try {
-      expect(repaired).toEqual([packageRoot]);
-      expect(running.started).toBe(true);
-      // The daemon it launched holds none of the start's handles, the lock among them.
-      expect(await withStartLock(home, async () => "the start lock is free")).toBe("the start lock is free");
-    } finally {
-      await stopDaemon(home);
-    }
+  it("does not check SQLite before launching or after a failed spawn", async () => {
+    const failure = new Error("the daemon did not spawn");
+    const ensureSqlite = vi.fn(async (root: string) => ({ prefix: root, rebuilt: false }));
+    const machine = { ...posix, spawn: () => { throw failure; } };
+    await expect(startDaemon({ home, packageRoot: PACKAGE_ROOT, ensureSqlite }, { dev: true, port: 0 }, machine)).rejects.toBe(failure);
+    expect(ensureSqlite).not.toHaveBeenCalled();
+  });
 
-    const failure = new Error("better-sqlite3 in /nowhere cannot load under Node 25.2.1 (ABI 141) and npm rebuild did not fix it.");
-    await expect(startDaemon(
-      { home, packageRoot, ensureSqlite: async () => { throw failure; } },
-      { dev: true, port: 0 },
-    )).rejects.toBe(failure);
-    expect(existsSync(join(home, DAEMON_STATE_FILE))).toBe(false);
-    expect(await withStartLock(home, async () => "the start lock is free")).toBe("the start lock is free");
+  it.each([false, true])("after an early exit retries only after a SQLite rebuild (%s)", async rebuilt => {
+    const log = join(home, DAEMON_LOG_FILE);
+    await writeFile(log, "earlier launch\n");
+    let launches = 0;
+    const machine = fakeMachine("win32", { spawnDetached: () => {
+      launches += 1;
+      appendFileSync(log, `launch ${launches}\n`);
+      return { pid: DEAD_PID, exitCode: () => 1 };
+    } });
+    const checkedAfter: number[] = [];
+    const ensureSqlite = async (root: string) => { checkedAfter.push(launches); return { prefix: root, rebuilt }; };
+    const last = rebuilt ? 2 : 1;
+    const start = startDaemon({ home, packageRoot: PACKAGE_ROOT, ensureSqlite }, { dev: true, port: 0 }, machine);
+    await expect(start).rejects.toHaveProperty("message", `Rerail daemon exited with code 1 before it was ready:\nlaunch ${last}`);
+    expect(checkedAfter).toEqual([1]);
+    expect(launches).toBe(last);
   });
 
   it("ends the autostart claim when its start ends, whether it fails or leaves a daemon answering", async () => {
@@ -829,7 +831,7 @@ describe("Rerail daemon control", () => {
     // The claim names its launcher, here this process, which runs the start.
     await writeFile(claim, String(process.pid));
     const failure = new Error("better-sqlite3 cannot load");
-    await expect(startDaemon({ ...control, ensureSqlite: async () => { throw failure; } }, { dev: true, port: 0 })).rejects.toBe(failure);
+    await expect(startDaemon({ ...control, ensureSqlite: async () => { throw failure; } }, { dev: true, port: 0 }, earlyExit)).rejects.toBe(failure);
     // The launch is over and no daemon came up: the next process to find it down launches again at once.
     expect(existsSync(claim)).toBe(false);
     try {
@@ -855,11 +857,11 @@ describe("Rerail daemon control", () => {
     await writeFile(claim, launcher);
     // A start that waits out the start lock the launcher holds for its whole start, and gives up.
     await withStartLock(home, async () => {
-      await expect(startDaemon(failing, { dev: true, port: 0 })).rejects.toThrow(/Another Rerail start/u);
+      await expect(startDaemon(failing, { dev: true, port: 0 }, earlyExit)).rejects.toThrow(/Another Rerail start/u);
     });
     expect(await readFile(claim, "utf8")).toBe(launcher);
     // A `rerail daemon start` someone runs, which gets the start lock before the launcher does.
-    await expect(startDaemon(failing, { dev: true, port: 0 })).rejects.toBe(failure);
+    await expect(startDaemon(failing, { dev: true, port: 0 }, earlyExit)).rejects.toBe(failure);
     expect(await readFile(claim, "utf8")).toBe(launcher);
   }, 40_000);
 

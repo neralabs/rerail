@@ -1,9 +1,15 @@
-import { randomUUID } from "node:crypto";
 import { open, rm } from "node:fs/promises";
+import { createRequire } from "node:module";
 import { renameWithRetry, type RenameOptions } from "../file-replace.js";
 
+const replaceCryptoRequire = createRequire(import.meta.url);
+let replaceCryptoModule: typeof import("node:crypto") | undefined;
+function replaceCrypto(): typeof import("node:crypto") {
+  return (replaceCryptoModule ??= replaceCryptoRequire("node:crypto") as typeof import("node:crypto"));
+}
+
 /** A new name beside `path`. Uninstall recognizes it as a write that may have been cut short. */
-export const sidecarOf = (path: string): string => `${path}.${process.pid}.${randomUUID()}.tmp`;
+export const sidecarOf = (path: string): string => `${path}.${process.pid}.${replaceCrypto().randomUUID()}.tmp`;
 
 export interface ReplaceFileOptions extends RenameOptions {
   /** The exact permission bits, independent of the umask. Windows keeps only the read-only bit. */

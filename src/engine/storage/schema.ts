@@ -18,7 +18,7 @@ import {
   type AuditRuleProvenance,
   type LogReason,
 } from "../audit/audit.js";
-import { CODE_RULE_FORMAT, type CodeRuleClause, type CodeRuleScope } from "../code-rule/code-rule-schema.js";
+import type { CodeRuleClause, CodeRuleScope } from "../code-rule/code-rule-schema.js";
 import {
   RULE_SETTING_ORIGINS,
   RULE_SETTING_OWNER_KINDS,
@@ -27,7 +27,7 @@ import {
   RULE_SUPPRESSIONS,
   type RuleConfig,
 } from "../catalog/repository-model.js";
-import { RULE_MODES } from "../catalog/rule-mode.js";
+import { CODE_RULE_FORMAT, RULE_MODES } from "../catalog/rule-mode.js";
 import type { ConversationRule } from "../catalog/rule-schema.js";
 import type { RuleDocument, StoredLibraryDocument } from "../catalog/rule-store.js";
 import type { RecordedRuleDocument } from "../catalog/repository-rules/recorded-rules.js";

@@ -1,7 +1,7 @@
 import type { RerailHost } from "../engine/adapter-contract.js";
 import { isHomeFolder } from "../engine/catalog/checkout-control.js";
 import { repositoryIdentityLocation } from "../engine/catalog/repository-identity.js";
-import { workspaceNeverStarted } from "../runtime/repository-start.js";
+import { workspaceNeverStarted } from "../runtime/daemon/start-state.js";
 import { offHereLine } from "./off-here-line.js";
 
 /**

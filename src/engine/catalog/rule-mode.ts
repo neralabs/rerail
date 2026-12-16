@@ -7,6 +7,9 @@
 export const RULE_MODES = ["log", "steer", "block"] as const;
 export type RuleMode = (typeof RULE_MODES)[number];
 
+/** Format tag for executable code-rule documents stored in the database and rule packs. */
+export const CODE_RULE_FORMAT = "rerail.policy/v1" as const;
+
 /** Whether a rule in this mode sends guidance to the agent. */
 export function steers(mode: RuleMode): boolean {
   return mode !== "log";

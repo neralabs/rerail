@@ -11,9 +11,15 @@
  * sets a records folder's ACL, or one of a folder in it, runs with `/l`: where another account has put a junction or a
  * symbolic link in place of that folder, it reads or changes that link's own ACL, never the one of what it points to.
  */
-import { randomUUID } from "node:crypto";
 import { readFile, rm } from "node:fs/promises";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
+
+const aclCryptoRequire = createRequire(import.meta.url);
+let aclCryptoModule: typeof import("node:crypto") | undefined;
+function aclCrypto(): typeof import("node:crypto") {
+  return (aclCryptoModule ??= aclCryptoRequire("node:crypto") as typeof import("node:crypto"));
+}
 import { join, win32 } from "node:path";
 import { execFileSync } from "../child-process.js";
 import { execFileInThread } from "../git-starter/exec-in-thread.js";
@@ -256,7 +262,7 @@ async function icaclsPassingOn(args: readonly string[]): Promise<void> {
  * every account by SID or short name, which the lines `icacls <path>` prints name in the system's language.
  */
 async function savedSddl(path: string): Promise<string> {
-  const saved = join(tmpdir(), `rerail-acl-${process.pid}-${randomUUID()}.txt`);
+  const saved = join(tmpdir(), `rerail-acl-${process.pid}-${aclCrypto().randomUUID()}.txt`);
   try {
     await icacls([path, "/save", saved, "/l", "/q"]);
     const lines = (await readFile(saved)).toString("utf16le").split(/\r?\n/u);
