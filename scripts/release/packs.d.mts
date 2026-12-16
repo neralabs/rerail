@@ -14,6 +14,7 @@ export const ROOT: string;
 export const PACKS: string;
 export const REGISTRY: string;
 export const PUBLISH_TAG: string;
+export const PACK_CHANNELS: string[];
 export function releaseTag(name: string, version: string): string;
 export function releaseTags(): string[];
 export function createReleaseTag(tag: string, sha: string): string;
@@ -34,7 +35,12 @@ export function releasePacks(
     readDistTags(name: string): Promise<Record<string, string>>;
     log(line: string): void;
   },
-): Promise<{ released: { name: string; version: string; distTag: string }[]; superseded: { name: string; version: string; why: string }[] }>;
+  channel?: string,
+): Promise<{
+  released: { name: string; version: string; distTag: string }[];
+  superseded: { name: string; version: string; why: string }[];
+  failed: { name: string; version: string }[];
+}>;
 export function onRegistry(version: string, distTags: Record<string, string> | null, versions: readonly string[] | null): boolean | null;
 export function planPacks(
   packs: readonly ReleasePack[],

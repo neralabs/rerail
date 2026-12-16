@@ -5,15 +5,16 @@
  * home's configuration it opens that database as the daemon would, which applies this version's schema to it.)
  *
  * Which rules run:
- * - When the scan's tree declares its packs (`.rerail/packs.json`, in the working tree or at `--rules-ref`) and no
+ * - When the scan's tree declares its packs (`.rerail/rerail.json` or `.rerail/packs.json`, `treeConfiguration`, in
+ *   the working tree or at `--rules-ref`) and no
  *   `--pack` is given, exactly those packs, fetched or read for this scan (`scan-packs.ts`), with the option values
  *   the file sets for their rules, and the tree's own rules, on a throwaway database: the Rerail home's attachments,
  *   settings and installed packs are not used, so every machine runs the same rules for the same commit.
  * - Otherwise the Rerail home's configuration for the checkout, when Rerail is started and set up in it there (packs
  *   attached, settings), the tree declares no packs, and neither `--pack` nor `--rules-ref` is given.
  * - Otherwise a throwaway database: the checkout's own `.rerail/rules/`, plus each `--pack` installed in the Rerail
- *   home. `--pack` replaces the packs `.rerail/packs.json` declares, which is then not
- *   read: a scan of experimental packs. With `--rules-ref <ref>` the rules come from `.rerail/rules/` at that Git ref
+ *   home. `--pack` replaces the packs the tree declares, which are then not
+ *   used: a scan of experimental packs. With `--rules-ref <ref>` the rules come from `.rerail/rules/` at that Git ref
  *   instead of the working tree, which the change under review cannot edit.
  * Either way every rule runs in Log, whatever it is set to, and every finding is reported as logged: the scan triggered
  * the check, not a coding agent's tool call, so nothing it finds is a steer.
@@ -57,7 +58,10 @@ import { libraryRules, repositories } from "../engine/storage/schema.js";
 import { tableColumns } from "../engine/storage/table-probe.js";
 import { setRepositoryStarted, stateOf } from "../runtime/repository-start.js";
 import type { PackStore } from "../setup/rule-pack-store.js";
-import { checkScanRepositoryManifest, declaredPacksOf, declaredScanPacks, type DeclaredPacks, type DeclaredScanPacks, type RulesRefTree, type ScanPack, type ScanPackAttachment } from "./scan-packs.js";
+import { declaredScanPacks, type DeclaredScanPacks, type ScanPack, type ScanPackAttachment } from "./scan-packs.js";
+import { resolveRulesRef, treeConfiguration, type DeclaredPacks, type RulesRefTree } from "../engine/catalog/repository-rules/tree-configuration.js";
+import { RepositoryManifestError } from "../engine/catalog/repository-rules/repository-manifest.js";
+import { PacksFileError } from "../engine/catalog/packs-file/packs-file.js";
 
 export const SCAN_SCHEMA = "rerail.scan/1";
 
@@ -140,7 +144,7 @@ export interface ScanReport {
   skippedPathDetails?: { path: string; reason: GitPathSkipReason; mode?: number }[];
   /** Null when the scan had something to scan and ran no audit, so no configuration's rules ran: `failures` says why. */
   rulesSource: { kind: "home" } | { kind: "worktree" } | RefRuleSource | { kind: "rr" } | null;
-  /** The rule packs the scan ran, besides the tree's own rules: what `.rerail/packs.json` lists, else the home's (its configuration or `--pack`). */
+  /** The rule packs the scan ran, besides the tree's own rules: what the tree's `.rerail` configuration lists, else the home's (its configuration or `--pack`). */
   packs: ScanPack[];
   status: "completed" | "failed";
   rules: ScanRule[];
@@ -200,7 +204,7 @@ export interface HeadlessScanOptions {
    * so a remote that receives the scan gets them from here.
    */
   ruleDocuments?: Map<string, RuleDocument>;
-  /** Installs the published packs `.rerail/packs.json` lists into a scan's own home; npm (`npmPackStore`) by default. */
+  /** Installs the published packs the tree's `.rerail` configuration lists into a scan's own home; npm (`npmPackStore`) by default. */
   packStore?: (home: string) => PackStore;
 }
 
@@ -265,7 +269,7 @@ async function diffPaths(root: string, against: string): Promise<{ paths: string
 }
 
 /** A rule read from `--rules-ref`, and what loading the ref's rules left out (each with why), as a session would. */
-interface RefRules {
+export interface RefRules {
   readonly provenance: RefRuleSource;
   readonly documents: RuleDocument[];
   readonly skipped: ScanFailure[];
@@ -281,25 +285,10 @@ export function staysInRulesFolder(name: string): boolean {
 }
 
 /**
- * The commit `ref` (`--rules-ref`) names in `root`, and its tree as the scan reads it: resolved once, before anything
- * is read at it, and read through by the declared packs and the ref's policies alike. Throws, with Git's reason, when
- * `ref` names nothing, or names a tree and not a commit.
+ * Load the ref's policies through the same catalog rules used for a checkout. `rerail config check` loads a ref's
+ * rules through this too (`config-cli.ts`), so the check and a scan cannot disagree about them.
  */
-function resolveRulesRef(root: string, ref: string, invocation: string): RulesRefTree {
-  let source: NativeGitRevisionSource;
-  try {
-    source = new (loadNativeBinding().GitRevisionSource)(root, ref, "rules-ref", invocation);
-  } catch (error) {
-    const detail = error instanceof Error ? error.message : String(error);
-    throw new Error(`Cannot resolve --rules-ref ${ref} in ${root}. ${detail}`, { cause: error });
-  }
-  const commit = source.commit;
-  if (!commit) throw new Error(`--rules-ref ${ref} resolved to tree ${source.tree}. This option requires a commit.`);
-  return { ref, commit, source };
-}
-
-/** Load the ref's policies through the same catalog rules used for a checkout. */
-function rulesAtRef(root: string, { ref, commit, source }: RulesRefTree, loadedRr: NativeLoadedRrPolicies, installed: RuleCatalog): RefRules {
+export function rulesAtRef(root: string, { ref, commit, source }: RulesRefTree, loadedRr: NativeLoadedRrPolicies, installed: RuleCatalog): RefRules {
   const provenance: RefRuleSource = { kind: "ref", ref, commit };
   const failures: ScanFailure[] = [];
   const unreadable = (path: string, error: unknown, pathIdentity = textPath(path)) => {
@@ -667,7 +656,7 @@ async function runScanAudits(
     progress(auditId, result) { audits[Number(auditId)]!.result = { status: "interrupted", ...result }; },
     interrupt() {},
   };
-  // The scan's packs are its own (`scan-packs.ts`, `--pack`): the working tree's packs.json never adds to them.
+  // The scan's packs are its own (`scan-packs.ts`, `--pack`): the packs the working tree declares never add to them.
   const catalogs = new CheckoutCatalogs(databasePath, { checkoutRules, database, listedPacks: false });
   const owners = new CheckoutOwners(catalogs.database);
   const start = startingCheckout(owners, root).checkoutRoot;
@@ -1170,13 +1159,20 @@ export async function runHeadlessScan(options: HeadlessScanOptions): Promise<Sca
   const directory = options.revision === undefined;
   const scanId = randomUUID();
   const { root, requested } = scanRoot(options);
-  // The ref is resolved once, before anything is read at it.
+  // The ref is resolved once, before anything is read at it, and read through by the declared packs and the ref's
+  // policies alike.
   const refTree = options.rulesRef === undefined ? undefined : resolveRulesRef(root, options.rulesRef, resolve(options.repo));
   let declared: DeclaredPacks | undefined;
   try {
-    if (!options.rr?.length) checkScanRepositoryManifest(root, refTree);
-    // `--pack` replaces the declared packs: the file is not read, and the scan runs the home's installed version of each.
-    declared = options.rr?.length || options.packs.length > 0 ? undefined : await declaredPacksOf(root, refTree);
+    if (!options.rr?.length) {
+      const configuration = treeConfiguration(root, refTree);
+      if (configuration.problem?.kind === "manifest") throw new RepositoryManifestError(configuration.problem.message);
+      // `--pack` replaces the declared packs: they are not used, and the scan runs the home's installed version of each.
+      if (options.packs.length === 0) {
+        if (configuration.problem !== undefined) throw new PacksFileError(configuration.problem.message);
+        declared = configuration.packs;
+      }
+    }
   } catch (error) {
     refTree?.source.close?.();
     throw error;
