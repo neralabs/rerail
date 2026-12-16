@@ -50,8 +50,6 @@ async function fixture({ deliverBackground, host = "claude-code", prepare, audit
   if (startGate === true) startTestRepository(root, databasePath);
   let steerDelivery: RuleSteerDelivery | undefined;
   const opened = Promise.withResolvers<void>();
-  let turnEnds = 0;
-  const turnEndWaiters: Array<{ count: number; resolve: () => void }> = [];
   const runtime = new RerailRuntime({
     storageRoot: join(root, "sessions"), databasePath, workspaceRoot: root,
     embedder: testEmbedder, startGate: startGate === true,
@@ -65,12 +63,6 @@ async function fixture({ deliverBackground, host = "claude-code", prepare, audit
         acceptsPath: path => languageFor(path) !== undefined,
         auditGeneratedEdits: auditGeneratedEdits?.(options.steerDelivery)
           ?? (async (_sessionId, batch) => ({ revision: batch.revision, disposition: "continue", violations: [], failures: [] })),
-        turnEnded: () => {
-          turnEnds += 1;
-          for (let i = turnEndWaiters.length - 1; i >= 0; i -= 1) {
-            if (turnEnds >= turnEndWaiters[i]!.count) turnEndWaiters.splice(i, 1)[0]!.resolve();
-          }
-        },
         close: async () => undefined,
       };
     },
@@ -85,12 +77,6 @@ async function fixture({ deliverBackground, host = "claude-code", prepare, audit
   return {
     runtime, steerDelivery: steerDelivery, session, root, databasePath,
     poll: () => runtime.ingest({ kind: "user-prompt", eventId: `poll-${++event}`, sessionId: session.sessionId, text: "continue" }),
-    turnEnded: (count: number) => {
-      if (turnEnds >= count) return Promise.resolve();
-      const waiter = Promise.withResolvers<void>();
-      turnEndWaiters.push({ count, resolve: waiter.resolve });
-      return waiter.promise;
-    },
     close: () => runtime.dispose(),
   };
 }
@@ -1922,7 +1908,6 @@ describe("source-scoped steers", () => {
       // The evaluator opens behind the session start, and its baseline walk behind that: a turn checkpoint waits for
       // both, so the walk has read route.py before the shell rewrites it.
       expect(await test.runtime.ingest({ kind: "turn-end", eventId: "baseline", sessionId, text: "" })).toEqual([]);
-      await test.turnEnded(1);
       // The agent rewrites the file from a shell, not an edit tool, so no preimage is captured.
       await test.runtime.ingest({
         kind: "call", eventId: "shell-write", sessionId, toolCallId: "shell-1", toolName: "shell",
@@ -2001,7 +1986,6 @@ describe("source-scoped steers", () => {
       try {
         const codex = codexHooks(test.runtime, test.root);
         expect(await test.runtime.ingest({ kind: "turn-end", eventId: "baseline", sessionId: test.session.sessionId, text: "" })).toEqual([]);
-        await test.turnEnded(1);
         await codex.prompt();
         await codex.patchCall();
         await writeFile(join(test.root, "route.py"), "cursor.execute('SELECT 1')\n");
@@ -2016,7 +2000,6 @@ describe("source-scoped steers", () => {
         // so the change is no agent's: audited once in Log as unattributed, and steering no one.
         await writeFile(join(test.root, "other.py"), "NEEDLE = 1\n");
         expect(await codex.stop()).toEqual([]);
-        await test.turnEnded(2);
         expect(batches.slice(1)).toEqual([expect.objectContaining({
           mode: "log", attributed: { attribution: "unattributed", logReason: "unattributed" },
           edits: [expect.objectContaining({ path: "other.py", generatedText: "NEEDLE = 1\n" })],
@@ -2031,24 +2014,20 @@ describe("source-scoped steers", () => {
       try {
         const codex = codexHooks(first.runtime, root);
         expect(await first.runtime.ingest({ kind: "turn-end", eventId: "baseline", sessionId: first.session.sessionId, text: "" })).toEqual([]);
-        await first.turnEnded(1);
         await codex.prompt();
         await codex.patchCall();
         await writeFile(join(root, "route.py"), "cursor.execute('SELECT 1')\n");
         await codex.patchResult();
         await codex.stop();
-        await first.turnEnded(2);
       } finally { await first.close(); }
       const second = await fixture({ host: "codex", root, startEventId: "start-after-restart", auditGeneratedEdits: steeringAuditor(batches) });
       try {
         const sessionId = second.session.sessionId;
         expect(await second.runtime.ingest({ kind: "turn-end", eventId: "baseline-after-restart", sessionId, text: "" })).toEqual([]);
-        await second.turnEnded(1);
         batches.length = 0;
         await second.runtime.ingest({ kind: "user-prompt", eventId: "prompt-after-restart", sessionId, text: "go on" });
         await writeFile(join(root, "other.py"), "NEEDLE = 1\n");
         expect(await second.runtime.ingest({ kind: "turn-end", eventId: "turn-after-restart", sessionId, text: "done" })).toEqual([]);
-        await second.turnEnded(2);
         expect(batches).toEqual([expect.objectContaining({ mode: "log", attributed: { attribution: "unattributed", logReason: "unattributed" } })]);
       } finally { await second.close(); }
     });
@@ -2070,18 +2049,15 @@ describe("source-scoped steers", () => {
     try {
       const sessionId = test.session.sessionId;
       expect(await test.runtime.ingest({ kind: "turn-end", eventId: "baseline", sessionId, text: "" })).toEqual([]);
-      await test.turnEnded(1);
       await test.runtime.ingest({ kind: "user-prompt", eventId: "prompt", sessionId, text: "use a cursor" });
       // `apply_patch` in a Codex before 0.124 fires no hook, so no call opens around the write.
       await writeFile(join(test.root, "route.py"), "cursor.execute('SELECT 1')\n");
       const turnEnd = await test.runtime.ingest({ kind: "turn-end", eventId: "turn", sessionId, text: "done" });
-      expect(turnEnd).toEqual([]);
-      await test.turnEnded(2);
-      // Steered at the session's next event, not recorded in Log as another writer's change.
+      // Steered, not recorded in Log as another writer's change.
       expect(batches.map(batch => [batch.mode, batch.edits.map(edit => [edit.path, edit.generatedText])])).toEqual([
         [undefined, [["route.py", "cursor.execute('SELECT 1')\n"]]],
       ]);
-      expect(await test.poll()).toEqual([expect.objectContaining({ content: "CURSOR_EXECUTE revision 1" })]);
+      expect(turnEnd).toEqual([expect.objectContaining({ content: "CURSOR_EXECUTE revision 1" })]);
     } finally { await test.close(); }
   });
 
@@ -2098,7 +2074,6 @@ describe("source-scoped steers", () => {
     try {
       const sessionId = test.session.sessionId;
       expect(await test.runtime.ingest({ kind: "turn-end", eventId: "baseline", sessionId, text: "" })).toEqual([]);
-      await test.turnEnded(1);
       // No user-prompt: the daemon that saw it is gone. The turn's next shell command reaches this one.
       const command = { sessionId, toolCallId: "shell-1", toolName: "exec_command" };
       await test.runtime.ingest({
@@ -2108,7 +2083,6 @@ describe("source-scoped steers", () => {
       // `apply_patch` after the command, which a Codex before 0.124 shows no hook of.
       await writeFile(join(test.root, "route.py"), "cursor.execute('SELECT 1')\n");
       await test.runtime.ingest({ kind: "turn-end", eventId: "turn", sessionId, text: "done" });
-      await test.turnEnded(2);
       expect(batches.map(batch => [batch.mode, batch.edits.map(edit => [edit.path, edit.generatedText])])).toEqual([
         [undefined, [["route.py", "cursor.execute('SELECT 1')\n"]]],
       ]);

@@ -156,14 +156,14 @@ describe("a Claude Code stop whose hook gave up", () => {
   });
 });
 
-describe("a cursor stop whose hook gave up", () => {
+describe.each(["codex", "cursor"] as const)("a %s stop whose hook gave up", (host) => {
   it("answers at once and hands the steers its checks find to the session's next event, once", async () => {
-    const held = await heldStopSession(undefined, "cursor");
+    const held = await heldStopSession(undefined, host);
     const { giveUp, answered } = held.stop();
     await held.settling;
     giveUp();
     await nextCheckPhase();
-    // Deliverable hook stops wait within their budget for the turn's checks, and stop waiting once the hook gives up.
+    // Every coding agent whose stop is a hook waits there for all of the turn's checks, so each meets the same wait.
     expect(answered.answer).toEqual([]);
     held.release();
     await held.steered;

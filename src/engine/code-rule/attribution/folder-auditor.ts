@@ -69,7 +69,6 @@ export function folderAuditor(auditor: CodeRuleAuditor, paths: FolderPaths): Cod
     ...optional("ignoreRuleRoots", () => auditor.ignoreRuleRoots!()),
     ...optional("adoptEdits", async (sessionId, batch) => await auditor.adoptEdits!(sessionId, { ...batch, edits: edits(batch.edits) })),
     ...optional("settleGeneratedEdits", async only => await auditor.settleGeneratedEdits!(only)),
-    ...optional("settleUnwaitedChecks", async budgetMs => await auditor.settleUnwaitedChecks!(budgetMs)),
     ...optional("steeringWaitsForLog", () => auditor.steeringWaitsForLog!()),
     ...optional("turnEnded", () => auditor.turnEnded!()),
     ...optional("audit", async (sessionId, input) => await auditor.audit!(sessionId, input.paths === undefined ? input : { ...input, paths: input.paths.map(toSession) })),

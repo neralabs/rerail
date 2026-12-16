@@ -70,14 +70,6 @@ function editQueue(root: string): RrRunQueue {
  */
 const OPEN_WAIT_MS = 5_000;
 
-/** Matches `QUICK_MARGIN_MS` in `rr-checkout-session.ts` and `rr-local-checks.ts`, which is for new checks, not checks already running. */
-const UNWAITED_MARGIN_MS = 150;
-
-interface UnwaitedLocalCheck {
-  readonly done: Promise<void>;
-  readonly edits: readonly CodeRuleEdit[] | undefined;
-}
-
 export class CheckoutRerailRuns {
   readonly #host: CheckoutRerailHost;
   readonly #session: CheckoutRrSession;
@@ -90,10 +82,8 @@ export class CheckoutRerailRuns {
   #warmed: string | undefined;
   /** The run of the rules their last change started, until a boundary takes it to wait for (`takeRulesWarming`). */
   #rulesWarming: Promise<void> | undefined;
-  /** File-local checks of this session's edits that may steer and that no boundary waited for, until each ends. */
-  readonly #unwaitedLocal = new Set<UnwaitedLocalCheck>();
-  /** Cross-file checks of this session's edits that may steer and that no boundary waited for, until each ends. */
-  readonly #unwaitedCross = new Set<Promise<void>>();
+  /** The checks of this session's edits that may steer and that no boundary waited for, until each ends. */
+  readonly #unwaited = new Set<Promise<void>>();
   /** The budget stops this session's agent was told of (`#tellBudgetStop`), each by its rules and since when. */
   readonly #toldStops = new Set<string>();
 
@@ -185,7 +175,7 @@ export class CheckoutRerailRuns {
       if (waitLocal) waited.push(localCheck);
       // A turn's end waits only for a check that started at once: one queued behind busy workers steers at the next
       // event after it ends rather than holding the end of the turn.
-      else this.#leaveUnwaitedLocal(localCheck, localTaken, owner === "session" && mode !== "log", free);
+      else this.#leaveUnwaited(localCheck, owner === "session" && mode !== "log", free);
     }
 
     const crossTaken = edits.filter(edit => this.#edits.takes(edit.path));
@@ -198,7 +188,7 @@ export class CheckoutRerailRuns {
         const checked = this.#checks.check(crossTaken, revision, scope, mode, owner);
         const crossCheck = owner === "session" ? checked.then(() => this.#tellBudgetStop()) : checked;
         if (waitCross) waited.push(crossCheck);
-        else this.#leaveUnwaitedCross(crossCheck, settled);
+        else this.#leaveUnwaited(crossCheck, settled);
       }
     }
 
@@ -207,56 +197,25 @@ export class CheckoutRerailRuns {
     return Promise.all(waited).then(() => undefined);
   }
 
-  /** `check`, which no boundary waited for, wrapped so rejections are logged rather than unhandled. */
-  #catchUnwaited(check: Promise<void>): Promise<void> {
-    return check.catch((error: unknown) => {
+  /**
+   * `check`, which no boundary waits for, left to end; one a turn's end waits for (`settled`) is kept until it does,
+   * unless no worker took it at once (`started` false): it steers at the next event after it ends.
+   */
+  #leaveUnwaited(check: Promise<void>, settled: boolean, started = true): void {
+    const ended = check.catch((error: unknown) => {
       process.stderr.write(`rerail: a .rerail check failed: ${error instanceof Error ? error.message : String(error)}\n`);
     });
-  }
-
-  /**
-   * A file-local `check` no boundary waits for, left to end; one a turn's end waits for (`settled`) is kept, with its
-   * edits for `settleUnwaited`'s estimate, until it does, unless no worker took it at once (`started` false): it steers
-   * at the next event after it ends.
-   */
-  #leaveUnwaitedLocal(check: Promise<void>, edits: readonly CodeRuleEdit[] | undefined, settled: boolean, started = true): void {
-    const done = this.#catchUnwaited(check);
     if (!settled || !started) return;
-    const entry: UnwaitedLocalCheck = { done, edits };
-    this.#unwaitedLocal.add(entry);
-    void done.then(() => this.#unwaitedLocal.delete(entry));
-  }
-
-  #leaveUnwaitedCross(check: Promise<void>, settled: boolean): void {
-    const done = this.#catchUnwaited(check);
-    if (!settled) return;
-    this.#unwaitedCross.add(done);
-    void done.then(() => this.#unwaitedCross.delete(done));
+    this.#unwaited.add(ended);
+    void ended.then(() => this.#unwaited.delete(ended));
   }
 
   /**
    * Settles once the checks of this session's edits that may steer and that no boundary waited for, going on now, have
-   * ended (never fails). When `budgetMs` is given, waits only for lanes whose measured run fits within that budget;
-   * slower or cold checks keep running in the background and steer at the session's next event.
+   * ended (never fails): a turn's end waits for them within its budget, so their steers ride its answer.
    */
-  async settleUnwaited(budgetMs?: number): Promise<void> {
-    if (budgetMs === undefined) {
-      await Promise.all([
-        ...[...this.#unwaitedLocal].map(entry => entry.done),
-        ...this.#unwaitedCross,
-      ]);
-      return;
-    }
-    if (budgetMs <= 0) return;
-    const waited: Promise<void>[] = [];
-    const laneBudget = budgetMs + UNWAITED_MARGIN_MS;
-    for (const entry of this.#unwaitedLocal) {
-      if (this.#local.quickWithin(laneBudget, entry.edits)) waited.push(entry.done);
-    }
-    if (this.#unwaitedCross.size > 0 && this.#session.quickWithin(laneBudget)) {
-      waited.push(...this.#unwaitedCross);
-    }
-    if (waited.length > 0) await Promise.all(waited);
+  async settleUnwaited(): Promise<void> {
+    await Promise.all(this.#unwaited);
   }
 
   /**
@@ -312,7 +271,7 @@ export class CheckoutRerailRuns {
     this.#checks.turnEnded();
     this.#edits.turnEnded();
     const retried = this.#local.turnEnded();
-    if (retried !== undefined) this.#leaveUnwaitedLocal(retried, undefined, true);
+    if (retried !== undefined) this.#leaveUnwaited(retried, true);
   }
 
   /**

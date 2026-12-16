@@ -1006,8 +1006,8 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
    * Settles once the `.rerail` checks of this session's edits that may steer and that no boundary waited for have
    * ended (`CheckoutRerailRuns.settleUnwaited`); never fails.
    */
-  async settleUnwaitedChecks(budgetMs?: number): Promise<void> {
-    await this.#rerail?.settleUnwaited(budgetMs);
+  async settleUnwaitedChecks(): Promise<void> {
+    await this.#rerail?.settleUnwaited();
   }
 
   /**
