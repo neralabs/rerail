@@ -771,7 +771,6 @@ fn freed_blocks_are_given_back() {
 /// A run bound to the CPU leases no device memory (`all`'s CPU run held 190 MB of the Metal pool).
 #[test]
 fn a_cpu_run_leases_no_device_memory() {
-    let _own = crate::code_rule_dsl::logic::profile::within(crate::code_rule_dsl::logic::run::Shared::new());
     let (_c, _) = case();
     #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     {

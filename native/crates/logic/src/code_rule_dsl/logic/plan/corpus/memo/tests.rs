@@ -36,8 +36,6 @@
     #[test]
     fn a_queued_entry_is_read_from_the_segment_the_run_wrote() {
         use super::super::super::lower::Domain;
-        // Read the written row before this run's waves, even while another run is in its waves.
-        let _stage = crate::code_rule_dsl::logic::profile::run_begins();
         let dir = tempfile::tempdir().unwrap();
         let store = ContentStore::open(&dir.path().join("store.sqlite")).unwrap();
         let domains: BTreeMap<String, Vec<Domain>> = [("r".to_owned(), vec![Domain::Int, Domain::Int])].into();

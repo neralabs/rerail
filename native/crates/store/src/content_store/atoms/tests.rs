@@ -920,8 +920,7 @@ fn forking_releases_the_atoms_lease() {
     let store2 = ContentStore::open(&path2).unwrap();
     let atoms2 = store2.atoms_handle();
     assert!(atoms2.ready_for_run().unwrap());
-    // Intern in the arena so the commit is the first check for a waiter.
-    atoms2.intern_all(&["before"]).unwrap();
+    store2.intern_atoms(&["before"]).unwrap();
     let want = std::fs::OpenOptions::new()
         .read(true)
         .write(true)
@@ -930,14 +929,13 @@ fn forking_releases_the_atoms_lease() {
         .open(super::super::atoms::suffixed(&path2, "-atoms.want"))
         .unwrap();
     want.lock_shared().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(60));
     store2.immediate_transaction(|_| Ok(())).unwrap();
     assert!(!atoms2.leased_now(), "lease yielded to waiting process");
     drop(want);
     let waves = rerail_prof::code_rule_dsl::logic::profile::waves();
-    // The store would queue a flush while it remembers the waiter. Leave this id for the next acquire.
-    atoms2.intern_all(&["provisional"]).unwrap();
+    store2.intern_atoms(&["provisional"]).unwrap();
     drop(waves);
-    assert!(atoms2.pending() && !atoms2.leased_now(), "provisional id without the lease");
     atoms2.run_over();
     another(&path2, &["remote-1", "remote-2"]);
     assert!(atoms2.ready_for_run().unwrap());

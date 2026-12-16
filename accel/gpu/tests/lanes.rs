@@ -354,17 +354,19 @@ fn launches_planned_on_a_lane_behind_its_plan_are_claimed_by_the_others() {
     eprintln!("{}", ex.score());
 }
 
-/// A device that runs the reference and records the order of submissions and reads.
-#[derive(Default)]
+/// A "device" that runs the reference: at once, or begun and finished after `delay` (`start`), logging when each
+/// submission began and ended.
 struct Fake {
-    log: std::sync::Mutex<Vec<&'static str>>,
+    delay: std::time::Duration,
+    log: Arc<std::sync::Mutex<Vec<(&'static str, std::time::Instant)>>>,
 }
 
-struct FakePending<'a>(Vec<rerail_accel::kernel::Output>, &'a Fake);
+struct FakePending(Vec<rerail_accel::kernel::Output>, std::time::Duration, Arc<std::sync::Mutex<Vec<(&'static str, std::time::Instant)>>>);
 
-impl rerail_accel::exec::Pending for FakePending<'_> {
+impl rerail_accel::exec::Pending for FakePending {
     fn finish(self: Box<Self>) -> Result<Vec<rerail_accel::kernel::Output>, String> {
-        self.1.log.lock().unwrap().push("end");
+        std::thread::sleep(self.1);
+        self.2.lock().unwrap().push(("end", std::time::Instant::now()));
         Ok(self.0)
     }
 }
@@ -380,8 +382,8 @@ impl rerail_accel::exec::Backend for Fake {
         Ok(ks.iter().map(|k| cpu::run(k)).collect())
     }
     fn start<'a>(&'a self, ks: &[&Kernel]) -> Result<Box<dyn rerail_accel::exec::Pending + 'a>, String> {
-        self.log.lock().unwrap().push("start");
-        Ok(Box::new(FakePending(self.submit(ks)?, self)))
+        self.log.lock().unwrap().push(("start", std::time::Instant::now()));
+        Ok(Box::new(FakePending(self.submit(ks)?, self.delay, Arc::clone(&self.log))))
     }
 }
 
@@ -396,7 +398,8 @@ fn probe(rng: &mut Rng, n: usize) -> Kernel {
 #[test]
 fn a_device_with_nothing_planned_takes_the_cores_late_launches() {
     use rerail_accel::exec::CpuBackend;
-    let mut ex = Executor::with(vec![Arc::new(CpuBackend::default()), Arc::new(Fake::default())]);
+    let log = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut ex = Executor::with(vec![Arc::new(CpuBackend::default()), Arc::new(Fake { delay: std::time::Duration::ZERO, log })]);
     // The device fast, but dear in host CPU, so the plan puts every launch on the cores.
     ex.prices.set(rerail_accel::kernel::Form::Probe, Lane::Gpu, Some(1e-9));
     ex.prices.latency = [0.0; Lane::COUNT];
@@ -429,20 +432,19 @@ fn a_device_with_nothing_planned_takes_the_cores_late_launches() {
 #[test]
 fn a_device_begins_its_next_submission_before_it_reads_the_last() {
     use rerail_accel::exec::CpuBackend;
-    let device = Arc::new(Fake::default());
-    let ex = Executor::with(vec![Arc::new(CpuBackend::default()), device.clone()]);
+    let log = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let ex = Executor::with(vec![Arc::new(CpuBackend::default()), Arc::new(Fake { delay: std::time::Duration::from_millis(100), log: Arc::clone(&log) })]);
     let mut rng = Rng(0xd2);
     let (a, b) = (probe(&mut rng, 100), probe(&mut rng, 120));
     let want = [cpu::run(&a), cpu::run(&b)];
-    // Hold the first start until both batches are queued. With an empty queue the worker may read at once.
-    let gate = device.log.lock().unwrap();
     let ra = ex.begin(Batch(vec![Launch::on(a, Lane::Gpu)])).unwrap();
     let rb = ex.begin(Batch(vec![Launch::on(b, Lane::Gpu)])).unwrap();
-    drop(gate);
     let (da, _) = ra.wait().unwrap();
     let (db, _) = rb.wait().unwrap();
     assert_eq!((&da[0].out, &db[0].out), (&want[0], &want[1]));
-    assert_eq!(*device.log.lock().unwrap(), ["start", "start", "end", "end"], "the second began while the first was in flight");
+    let log = log.lock().unwrap();
+    let kinds: Vec<&str> = log.iter().map(|e| e.0).collect();
+    assert_eq!(kinds, ["start", "start", "end", "end"], "the second began while the first was in flight");
 }
 
 /// A "device" whose submissions run to their end as they begin (a program that commits and waits for its own
