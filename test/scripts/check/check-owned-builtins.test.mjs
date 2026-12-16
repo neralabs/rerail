@@ -340,7 +340,7 @@ describe("check-owned-builtins", () => {
   // planted again, however it reaches the two. A write through replaceFile or node:fs is not one the row sees.
   it("flags a call of writeLedgerFile or openLedgerFile outside session-records.ts, however it reaches the two", () => {
     const problems = ownedBuiltinProblems([
-      { path: "src/runtime/a.ts", text: 'import * as ledger from "../engine/storage/ledger-paths.js";\nconst file = join(sessionDirectory(root, id), "watermarks.jsonl");\nawait ledger.openLedgerFile(file, O_APPEND);\n' },
+      { path: "src/runtime/a.ts", text: 'import * as ledger from "../engine/storage/ledger-paths.js";\nconst file = join(sessionDirectory(root, id), WATERMARKS.file);\nawait ledger.openLedgerFile(file, O_APPEND);\n' },
       { path: "src/hosts/codex/b.ts", text: 'import { writeLedgerFile } from "../../engine/storage/ledger-paths.js";\nawait writeLedgerFile(`${pendingPath(root, "codex", id)}.notes`, folder, text);\n' },
       { path: "src/hosts/cursor/c.ts", text: 'const { writeLedgerFile: write } = await import("../../engine/storage/ledger-paths.js");\nawait write(path, folder, text);\n' },
       { path: "src/harness/d.ts", text: 'export { openLedgerFile } from "../engine/storage/ledger-paths.js";\n' },

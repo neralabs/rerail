@@ -1,6 +1,6 @@
 import { constants } from "node:fs";
 import { type FileHandle } from "node:fs/promises";
-import { dirname } from "node:path";
+import { basename, dirname } from "node:path";
 import { z } from "zod/v4";
 import type { AdapterDelivery, CallEffect, ConflictNotice, SteerRule } from "../engine/adapter-contract.js";
 import { VIOLATION_IDENTITY } from "../engine/audit/audit-store.js";
@@ -475,15 +475,22 @@ export async function writeFixedRecord(store: FixedStore, path: string): Promise
   await writeLedgerFile(path, dirname(path), store.text, store.mode);
 }
 
+/** A single ledger entry or watermark can be a complete copy even without a final newline. */
+export function isRecordLine(value: unknown): boolean {
+  return isRecord(value) && (typeof value.type === "string" || Array.isArray(value.assignments));
+}
+
 /** A copy has no reliable suffix. Pick the writer's form from the fields its reader keeps. */
-export function heldCopyStore(value: unknown, folder: string): WholeStore {
+export function heldCopyStore(value: unknown, path: string): WholeStore {
   if (!Array.isArray(value)) return heldObjectStore(value);
   if (value.some(item => isRecord(item) && "sessionId" in item)) return HELD_STEERS;
   if (value.some(item => isRecord(item) && "toolUseId" in item)) return CURSOR_TOOL_CALLS;
-  // Only Codex holds a list of string ids. Elsewhere a stray string is text to scrub.
-  if (folder === "codex-pending" && value.some(item => typeof item === "string")) return CODEX_PATCH_CALLS;
+  // A copied patch list can keep its filename or sit beside the Codex original. Elsewhere a stray string is text.
+  if (patchListPath(path) && value.some(item => typeof item === "string")) return CODEX_PATCH_CALLS;
   return HELD_STEERS;
 }
+
+const patchListPath = (path: string): boolean => basename(dirname(path)) === "codex-pending" || /^[0-9a-f]{64}\.patches$/iu.test(basename(path));
 
 function heldObjectStore(value: unknown): WholeStore {
   return isRecord(value) && "path" in value && "latestAssistantText" in value ? CURSOR_TRANSCRIPT_MARK : CURSOR_CLOUD_START;
