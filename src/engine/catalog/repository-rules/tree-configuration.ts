@@ -21,6 +21,7 @@ import {
   repositoryPackDirectory,
   type DeclaredPack,
   type DeclaredPackDirectory,
+  type DeclaredPackIdentity,
 } from "../packs-file/packs-file.js";
 import { entryBudget, listRulesFolder, readRuleFileText, TooManyRuleEntriesError } from "../rule-documents.js";
 import { compareDeterministicStrings, stableJsonText } from "../../stable-json.js";
@@ -263,20 +264,30 @@ interface ReferencedConfigurations {
  * (relative to the top level), with the folders each of those references in turn: their packs as the top level sees
  * them (`underFolder`), each folder's own `.rerail/rules/`, when it holds a rule document, as a pack judging that
  * folder, and the files read. Every path a folder's file names stays inside its folder. At most
- * {@link MAX_CONFIGURATION_FILES} files are read, the top level's among them. Returns the problem that stops the read,
- * naming its file; a file the system refuses to read is one too.
+ * {@link MAX_CONFIGURATION_FILES} files are read, the top level's among them. A folder is referenced once: one reached
+ * again (`configs: ["web", "web/api"]` above a `web` that lists `api`) is a problem naming both files, as a folder
+ * listed as a pack twice is, since its packs and its own rules would otherwise be listed twice. Returns
+ * the problem that stops the read, naming its file; a file the system refuses to read is one too.
  */
 function referencedConfigurations(root: string, at: RulesRefTree | undefined, configs: readonly string[], from: string): ReferencedConfigurations {
   const named = (file: string): string => at === undefined ? file : `${at.ref}:${file}`;
   const found: Omit<ReferencedConfigurations, "problem"> = { packs: [], fileOf: new Map(), own: new Set(), files: [], watched: [] };
   const stop = (problem: ConfigurationProblem): ReferencedConfigurations => ({ ...found, problem });
   const queue = configs.map(folder => ({ folder, from }));
+  // Each folder referenced, with the file that referenced it first.
+  const referencedBy = new Map<string, string>();
   // The top level's file is one of the files read.
   let reads = 1;
   for (let next = queue.shift(); next !== undefined; next = queue.shift()) {
     const { folder } = next;
     const file = `${folder}/${REPOSITORY_MANIFEST_FILE}`;
     const listing = `${named(next.from)} lists ${folder} in configs`;
+    const earlier = referencedBy.get(folder);
+    if (earlier !== undefined) {
+      // One file never lists a folder twice (`configFolders`), so the two references are in two files.
+      return stop({ file: next.from, message: `${listing}, and so does ${named(earlier)}: a folder's configuration is referenced from one place, so remove one of the references` });
+    }
+    referencedBy.set(folder, next.from);
     if (reads === MAX_CONFIGURATION_FILES) {
       return stop({ file: next.from, message: `${listing}, past the ${MAX_CONFIGURATION_FILES} configuration files Rerail reads for one repository, the top level's among them` });
     }
@@ -333,8 +344,9 @@ function withOwnRulesListed(
 ): { packs: DeclaredPack[]; problem?: ConfigurationProblem } {
   const kept: DeclaredPack[] = [];
   for (const pack of packs) {
+    // Another folder's own rules are never the entry: each folder is read once, so its own rules are one pack.
     const entry = referenced.own.has(pack) && pack.kind === "repository"
-      ? packs.find(other => other !== pack && other.kind === "repository" && other.path === pack.path)
+      ? packs.find(other => other !== pack && !referenced.own.has(other) && other.kind === "repository" && other.path === pack.path)
       : undefined;
     if (entry === undefined) {
       kept.push(pack);
@@ -476,9 +488,22 @@ export class PackConflictError extends PacksFileError {
   }
 }
 
+/** A declared pack, with the pack id and rule ids it brings in. */
+export interface IdentifiedPack {
+  readonly pack: DeclaredPack;
+  readonly identity: DeclaredPackIdentity;
+}
+
+/** Each of `directories`, the packs `declared` lists, identified from its files before it loads (`declaredPackIdentity`). */
+export function identifiedFromFiles(declared: DeclaredPacks, directories: readonly DeclaredPackDirectory[]): IdentifiedPack[] {
+  const references = declared.fileOf.size > 0;
+  return directories.map(entry => ({ pack: entry.pack, identity: declaredPackIdentity(entry, references) }));
+}
+
 /**
- * The declared packs in `entries` that cannot run beside what the top level already holds (Decision 0800 §9), each
- * with why, read from their files before any loads (`declaredPackIdentity`). The top level wins:
+ * The declared packs in `entries`, in the order `declared` lists them, that cannot run beside what the top level
+ * already holds (Decision 0800 §9), each with why. A scan identifies each from its files (`identifiedFromFiles`); a
+ * session identifies a published pack by the one installed. The top level wins:
  * - two packs of different entries with one id (`a/b/.rerail` and `a-b/.rerail` are both `a-b-rerail`) cannot both
  *   run: the later is refused, naming both;
  * - a pack a referenced folder's file brings in, with a rule whose id the top level's `.rerail/rules/` (`topRules`,
@@ -488,20 +513,17 @@ export class PackConflictError extends PacksFileError {
  * A pack two files list (one version, one `config`, `treeConfiguration`) is one pack, and is not refused against
  * itself. Packs the top level alone lists keep their order of loading, as before.
  */
-export function packConflicts(declared: DeclaredPacks, entries: readonly DeclaredPackDirectory[], topRules: ReadonlyMap<string, string>): PackConflict[] {
+export function packConflicts(declared: DeclaredPacks, entries: readonly IdentifiedPack[], topRules: ReadonlyMap<string, string>): PackConflict[] {
   const named = (file: string): string => declared.at === undefined ? file : `${declared.at.ref}:${file}`;
   const fileOf = (pack: DeclaredPack): string => declared.fileOf.get(pack) ?? declared.file;
   const listing = (pack: DeclaredPack): string => `${declaredPackLabel(pack)} (listed in ${named(fileOf(pack))})`;
-  const references = declared.fileOf.size > 0;
   const packHolder = new Map<string, DeclaredPack>();
   const ruleHolder = new Map<string, { readonly key?: string; readonly holder: string }>(
     [...topRules].map(([id, file]) => [id, { holder: `the top level's ${named(file)}` }] as const),
   );
   const conflicts: PackConflict[] = [];
-  for (const entry of entries) {
-    const { pack } = entry;
+  for (const { pack, identity } of entries) {
     const file = fileOf(pack);
-    const identity = declaredPackIdentity(entry, references);
     const holder = identity.id === undefined ? undefined : packHolder.get(identity.id);
     if (holder !== undefined && packKey(holder) !== packKey(pack)) {
       conflicts.push({ pack, problem: { file, message: `${named(file)} lists ${declaredPackLabel(pack)}, whose pack id ${identity.id} is also the id of ${listing(holder)}: two packs cannot have one id, so rename one of them` } });

@@ -8,6 +8,7 @@ import { listedPackCatalog, sessionRuleCatalog } from "../../../../src/engine/ca
 import { activeCoreVersion, loadRuleCatalog } from "../../../../src/engine/catalog/rule-catalog.js";
 import { loadCheckoutRuleSet } from "../../../../src/engine/catalog/rule-configuration.js";
 import { CheckoutCatalogs } from "../../../../src/engine/code-rule/code-rule-dsl-catalog.js";
+import { installPackDirectory } from "../../../support/installed-packs.js";
 import { removeFolderSync } from "../../../support/platform/remove-folder.js";
 import { setUpTestRepository } from "../../../support/repository-rules.js";
 
@@ -209,6 +210,53 @@ describe("the packs a checkout's .rerail/packs.json keeps in the repository, in 
     });
     rmSync(join(root, ".rerail", "rules", "no-secrets.json"));
     expect(listedPackCatalog(installed, root, READS_MANIFEST_PACKS).packOf.get("no-secrets")).toBe("web-rerail");
+  });
+
+  it("reports a folder two files reference, naming both, and runs none of its rules twice", () => {
+    const root = referencing({ "web-rule": "WEB" });
+    writeFileSync(join(root, ".rerail", "rerail.json"), JSON.stringify({ core: ">=0.3.2-0", configs: ["web", "web/api"] }));
+    writeFileSync(join(root, "web", ".rerail", "rerail.json"), JSON.stringify({ packs: [], configs: ["api"] }));
+    mkdirSync(join(root, "web", "api", ".rerail"), { recursive: true });
+    writeFileSync(join(root, "web", "api", ".rerail", "rerail.json"), JSON.stringify({ packs: [] }));
+    writeRules(join(root, "web", "api", ".rerail", "rules"), { "api-rule": "API" });
+    const installed = loadRuleCatalog();
+    const catalog = listedPackCatalog(installed, root, READS_MANIFEST_PACKS);
+    expect([...catalog.packs.keys()].filter(id => id.startsWith("web-"))).toEqual([]);
+    expect(catalog.skipped.slice(installed.skipped.length)).toEqual([{
+      path: join(root, "web", ".rerail", "rerail.json"), packageName: null, version: null,
+      reason: "web/.rerail/rerail.json lists web/api in configs, and so does .rerail/rerail.json: a folder's configuration is referenced from one place, so remove one of the references",
+    }]);
+  });
+
+  it("takes a published pack a referenced folder lists out of the catalog when the top level's rules hold one of its rule ids, and runs the top level's", () => {
+    const home = folder();
+    const pack = join(folder(), "needles");
+    writeRules(join(pack, "rules"), { "no-secrets": "MATCHESNOTHING", "needles-alpha": "ALPHA" });
+    writeFileSync(join(pack, "package.json"), JSON.stringify({ name: "@neralabs/rerail-pack-needles", version: "1.0.0", files: ["pack.json", "rules"], peerDependencies: { "@neralabs/rerail": ">=0.1.0-0" } }));
+    writeFileSync(join(pack, "pack.json"), JSON.stringify({
+      format: "rerail.rule-pack/v1", id: "needles", name: "Needles", category: "language", covers: "Test needles.", reason: "matches Python",
+      match: { any: [{ files: ["**/*.py"], label: "*.py files" }] },
+      rules: ["no-secrets", "needles-alpha"].map(id => ({ id, document: `rules/${id}.json`, title: id, group: "needles" })),
+    }));
+    installPackDirectory(pack, "@neralabs/rerail-pack-needles", home, "1.0.0");
+    const installed = loadRuleCatalog(home);
+    expect(installed.packOf.get("no-secrets")).toBe("needles");
+
+    const root = referencing({});
+    writeFileSync(join(root, "web", ".rerail", "rerail.json"), JSON.stringify({ packs: [{ id: "needles", version: "1.0.0" }] }));
+    writeRules(join(root, ".rerail", "rules"), { "no-secrets": "SECRET" });
+    const catalog = sessionRuleCatalog(installed, root, [], READS_MANIFEST_PACKS);
+    expect({ secrets: catalog.packOf.get("no-secrets"), alpha: catalog.documents.has("needles-alpha"), needles: catalog.packs.has("needles") })
+      .toEqual({ secrets: "worktree", alpha: false, needles: false });
+    expect(catalog.skipped).toContainEqual({
+      path: join(root, "web", ".rerail", "rerail.json"), packageName: "@neralabs/rerail-pack-needles", version: "1.0.0",
+      reason: expect.stringMatching(/^web\/\.rerail\/rerail\.json brings in the rule no-secrets \(in @neralabs\/rerail-pack-needles@1\.0\.0\), which the top level's \.rerail\/rules\/no-secrets\.json already holds: /u),
+    });
+    // Listed at the top level, the pack is the top level's own: it runs.
+    writeFileSync(join(root, ".rerail", "rerail.json"), JSON.stringify({ core: ">=0.3.2-0", packs: [{ id: "needles", version: "1.0.0" }], configs: ["web"] }));
+    writeFileSync(join(root, "web", ".rerail", "rerail.json"), JSON.stringify({ packs: [] }));
+    rmSync(join(root, ".rerail", "rules", "no-secrets.json"));
+    expect(listedPackCatalog(installed, root, READS_MANIFEST_PACKS).packOf.get("no-secrets")).toBe("needles");
   });
 
   it("sees a referenced file added and one removed at the next read", () => {

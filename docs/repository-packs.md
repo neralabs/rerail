@@ -136,8 +136,9 @@ In a monorepo whose folders have their own owners, each folder's owners can choo
 
 - **`configs`** lists folders, each inside the folder of the file that lists it, under the rules a `path` follows. Each
   must hold a `.rerail/rerail.json`; one that does not, or holds a `.rerail/packs.json` instead, is a problem naming
-  both files. A file without a reference in the file above is not read, so adding one changes nothing until the owners
-  above list the folder.
+  both files. A folder is referenced from one place: one that two files reference (`web` and `web/api` at the top
+  level, and `api` in `web`'s file) is a problem naming both. A file without a reference in the file above is not read,
+  so adding one changes nothing until the owners above list the folder.
 - **A folder's file** has `packs` and may have `configs` of its own, each inside its own folder. It has no `core`: one
   Rerail runs the whole tree, at the top level's range, and a `core` there is refused. Every path in it is relative to
   its folder and stays inside it. Its packs judge its folder (at their `folders` inside it, or the whole folder), and
@@ -150,8 +151,8 @@ In a monorepo whose folders have their own owners, each folder's owners can choo
 - **The top level wins.** A rule id names one rule across the top level and every folder it references. A pack a
   folder's file brings in, its own rules among them, with a rule whose id the top level's `.rerail/rules/`, a pack the
   top level's file lists, or an earlier-referenced folder already has, is refused, naming the folder's file and the
-  rule: a scan fails, `rerail config check` reports it, and a session leaves that folder's pack out, says why, and runs
-  the top level's rule. Two packs with one id (`a/b/.rerail` and `a-b/.rerail` are both `a-b-rerail`) are refused too.
+  rule: a scan fails, `rerail config check` reports it, and a session leaves that folder's pack out (a published one
+  leaves the checkout's catalog), says why, and runs the top level's rule. Two packs with one id (`a/b/.rerail` and `a-b/.rerail` are both `a-b-rerail`) are refused too.
 - **At most 256 configuration files**, the top level's among them, are read for one tree; a reference past them is a
   problem. A reference, `path` or `folders` entry with a control character is refused, and a file Rerail may not read
   is a problem naming it.
@@ -291,12 +292,16 @@ the top level's first and each referenced folder's after it; and `list`, each en
 `packs` has and the `file` that lists it; `null` when the tree lists none), `rules` (`{ "checked": true, "files":
 <count> }`, or `{ "checked": false }` under `--no-rules` or when the two files are not valid) and `problems` (each
 `{ "file", "message" }`). A `core` the running Rerail is outside is reported with `satisfied: false`, so a tool that
-installs Rerail can read the range it needs. A tool outside Rerail calls this command rather than parsing either file.
+installs Rerail can read the range it needs. A `--rules-ref` that names no commit in the clone (unknown, or not
+fetched in a shallow clone) prints a document with `valid: false`, nothing read, and one problem whose `file` is empty
+and whose message names the ref, and exits 1. A tool outside Rerail calls this command rather than parsing either file.
 
 `rerail config migrate` moves the entries of `.rerail/packs.json`, as written and in order, into `packs` of
 `.rerail/rerail.json`, and removes `.rerail/packs.json`. Without a manifest it writes one with `"core": ">=0.3.2-0"`;
 a `core` that already admits no release before 0.3.2 is kept, and any other stops the command, naming the `core` to
-write. It writes nothing unless the result is valid and fits in 16 KiB, and says when there is nothing to move.
+write. It writes nothing unless the result is valid as `rerail config check --no-rules` judges it (it loads no rule
+file) and fits in 16 KiB, and says when there is nothing to move. If `.rerail/packs.json` cannot be removed once
+`.rerail/rerail.json` is written, it says so and to remove the file by hand, and exits 1.
 `rerail update` never runs it: a person runs it in one checkout and commits the change through review.
 
 A Rerail release before 0.3.0 reads neither `.rerail/rerail.json` nor its packs: it scans a migrated repository with

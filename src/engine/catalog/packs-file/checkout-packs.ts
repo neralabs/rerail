@@ -6,8 +6,10 @@
  * without an attachment row. Only the checkout's top level's files are read: a `.rerail` folder further down, or a
  * `packs.json` inside a listed folder, counts only as a folder the top level's file lists.
  *
- * A published pack the file lists is not here: set-up installs it into the Rerail home and attaches it. A scan never
- * reads this: it reads the file from the tree its rules come from (`scan-packs.ts`), and `--pack` sets it aside.
+ * A published pack the file lists is not added here: set-up installs it into the Rerail home and attaches it. One a
+ * referenced folder lists that cannot run beside what the top level holds is taken out of the checkout's catalog, as a
+ * scan refuses it. A scan never reads this: it reads the file from the tree its rules come from (`scan-packs.ts`), and
+ * `--pack` sets it aside.
  */
 import { createHash } from "node:crypto";
 import { lstatSync } from "node:fs";
@@ -15,7 +17,7 @@ import { join } from "node:path";
 import type { RuleCatalog, SkippedRulePack } from "../repository-model.js";
 import { activeCoreVersion } from "../rule-catalog.js";
 import { REPOSITORY_MANIFEST_FILE, repositoryManifestStamp } from "../repository-rules/repository-manifest.js";
-import { labelOf, packConflicts, topLevelRuleIds, treeConfiguration, type TreeConfiguration } from "../repository-rules/tree-configuration.js";
+import { identifiedFromFiles, labelOf, packConflicts, topLevelRuleIds, treeConfiguration, type DeclaredPacks, type IdentifiedPack, type TreeConfiguration } from "../repository-rules/tree-configuration.js";
 import { entryBudget, listRulesFolder, TooManyRuleEntriesError } from "../rule-documents.js";
 import { compareRulePacks, type RulePack } from "../rule-packs.js";
 import { describeKept } from "../rerail-rules/created-rerail-rule.js";
@@ -27,6 +29,7 @@ import {
   repositoryPackDirectory,
   type DeclaredPack,
   type DeclaredPackDirectory,
+  type PublishedPack,
   type RepositoryPack,
 } from "./packs-file.js";
 
@@ -172,6 +175,40 @@ function withListedPacks(installed: RuleCatalog, declared: RuleCatalog, director
   };
 }
 
+/** The pack of `installed` that is the published pack `pack`, installed from npm; undefined when it is not installed. */
+function installedPublished(installed: RuleCatalog, pack: PublishedPack): RulePack | undefined {
+  return [...installed.packs.values()].find(candidate => candidate.packageName === pack.packageName && candidate.localSource === undefined);
+}
+
+/**
+ * The packs `declared` lists, in its order, each with the pack id and rule ids it brings in: a repository pack of
+ * `directories` from its files, as a scan identifies it (`identifiedFromFiles`); a published pack as `installed` holds
+ * it, since set-up installs it into the Rerail home. One not installed brings in nothing here.
+ */
+function sessionIdentified(declared: DeclaredPacks, directories: readonly DeclaredPackDirectory[], installed: RuleCatalog): IdentifiedPack[] {
+  const fromFiles = new Map(identifiedFromFiles(declared, directories).map(entry => [entry.pack, entry] as const));
+  return declared.packs.flatMap(pack => {
+    if (pack.kind === "repository") return fromFiles.has(pack) ? [fromFiles.get(pack)!] : [];
+    const found = installedPublished(installed, pack);
+    return found === undefined ? [] : [{ pack, identity: { id: found.id, ruleIds: found.rules.map(rule => rule.id) } }];
+  });
+}
+
+/** `catalog` without the packs `ids` names, and their rules. */
+function withoutPacks(catalog: RuleCatalog, ids: ReadonlySet<string>): RuleCatalog {
+  if (ids.size === 0) return catalog;
+  const keptRule = (ruleId: string): boolean => !ids.has(catalog.packOf.get(ruleId) ?? "");
+  return {
+    ...catalog,
+    documents: new Map([...catalog.documents].filter(([ruleId]) => keptRule(ruleId))),
+    packs: new Map([...catalog.packs].filter(([id]) => !ids.has(id))),
+    packOf: new Map([...catalog.packOf].filter(([, packId]) => !ids.has(packId))),
+    sources: new Map([...catalog.sources].filter(([ruleId]) => keptRule(ruleId))),
+    notRun: new Map([...catalog.notRun].filter(([ruleId]) => keptRule(ruleId))),
+    digest: `sha256:${createHash("sha256").update(`${catalog.digest}\0without\0${[...ids].sort().join("\0")}`).digest("hex")}`,
+  };
+}
+
 /** Keeps `entry` as `checkoutRoot`'s catalog, the most recently used, within {@link MAX_CACHED_CATALOGS}; returns its catalog. */
 function remember(checkoutRoot: string, entry: CachedCheckoutCatalog): RuleCatalog {
   checkoutCatalogs.delete(checkoutRoot);
@@ -189,9 +226,9 @@ function remember(checkoutRoot: string, entry: CachedCheckoutCatalog): RuleCatal
  * (`treeConfiguration`): what its sessions run, beside its own rules (`worktreeRuleCatalog`). A manifest that is
  * refused leaves every listed pack out, with why (0797 §2's gate). A pack list that cannot be read, a listed folder
  * that is not one, a pack that fails a check, or one that cannot run beside what the top level holds (`packConflicts`:
- * the checkout's own rules keep a rule id a referenced folder's pack also has) is in `skipped`, with why, and the
- * others load. The same object is returned until `installed`, either file, a listed pack's files or, with referenced
- * folders, the checkout's own rules change.
+ * the checkout's own rules keep a rule id a referenced folder's pack also has; a published pack, installed in the
+ * Rerail home, then leaves this catalog) is in `skipped`, with why, and the others load. The same object is returned
+ * until `installed`, either file, a listed pack's files or, with referenced folders, the checkout's own rules change.
  */
 export function listedPackCatalog(installed: RuleCatalog, checkoutRoot: string, coreVersion?: string): RuleCatalog {
   const fileStampNow = pathStamp(join(checkoutRoot, PACKS_FILE));
@@ -228,17 +265,29 @@ export function listedPackCatalog(installed: RuleCatalog, checkoutRoot: string, 
   const stamp = [fileStampNow, cacheCore, manifestStamp, watchedStamp, ownStamp, ...stamped.map(({ directory, stamp: folder }) => `${directory}\0${folder}`)].join("\n");
   if (cached !== undefined && cached.installed === installed && cached.stamp === stamp) return remember(checkoutRoot, cached);
   const candidates: DeclaredPackDirectory[] = stamped.map(({ pack, directory }) => ({ pack, directory, checkoutPath: directory }));
-  // The top level wins: a pack that cannot run beside its rules or its packs is left out, and they run.
-  const conflicts = declaredPacks === undefined ? [] : packConflicts(declaredPacks, candidates, references ? topLevelRuleIds(checkoutRoot) : new Map());
+  // The top level wins, as in a scan: a pack that cannot run beside its rules or its packs is left out, and they run.
+  // A published pack a referenced folder lists is the one installed in the Rerail home, so that one leaves this
+  // checkout's catalog.
+  const conflicts = declaredPacks === undefined
+    ? []
+    : packConflicts(declaredPacks, sessionIdentified(declaredPacks, candidates, installed), references ? topLevelRuleIds(checkoutRoot) : new Map());
+  const refusedPublished = new Set<string>();
+  for (const { pack, problem } of conflicts) {
+    if (pack.kind !== "published") continue;
+    const found = installedPublished(installed, pack)!;
+    refusedPublished.add(found.id);
+    skipped.push({ path: join(checkoutRoot, ...problem.file.split("/")), packageName: found.packageName, version: found.version, reason: problem.message });
+  }
   const directories = candidates.filter(entry => {
     const conflict = conflicts.find(found => found.pack === entry.pack);
     if (conflict !== undefined) skipped.push({ path: entry.directory, packageName: null, version: null, reason: conflict.problem.message });
     return conflict === undefined;
   });
+  const runnable = withoutPacks(installed, refusedPublished);
   const declared = directories.length === 0
     ? undefined
     : declaredPackCatalog(directories, label, { coreVersion: coreVersion ?? (cacheCore !== "" ? cacheCore : activeCoreVersion()), compile: true });
-  const merged = declared === undefined ? installed : withListedPacks(installed, declared, directories);
+  const merged = declared === undefined ? runnable : withListedPacks(runnable, declared, directories);
   const catalog = skipped.length === 0 ? merged : { ...merged, skipped: [...merged.skipped, ...skipped] };
   return remember(checkoutRoot, { ...keep, stamp, catalog });
 }

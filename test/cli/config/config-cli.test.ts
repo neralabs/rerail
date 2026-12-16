@@ -1,14 +1,17 @@
 import { execFileSync } from "node:child_process";
+import * as fs from "node:fs";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+vi.mock("node:fs", { spy: true });
 import { runConfigCommand, type ConfigDocument } from "../../../src/cli/config/config-cli.js";
 import { removeFolderSync } from "../../support/platform/remove-folder.js";
 
 const roots: string[] = [];
 afterEach(() => {
   vi.unstubAllEnvs();
+  vi.mocked(fs.rmSync).mockRestore();
   for (const root of roots.splice(0)) removeFolderSync(root);
 });
 
@@ -362,6 +365,19 @@ describe("rerail config check", () => {
         },
       },
       {
+        name: "a folder two files reference",
+        files: {
+          ".rerail/rerail.json": manifest({ core: ">=0.3.2-0", configs: ["web", "web/api"] }),
+          [WEB]: manifest({ packs: [], configs: ["api"] }),
+          [API]: manifest({ packs: [] }),
+          "web/api/.rerail/rules/api-rule.json": needle("api-rule", "API"),
+        },
+        problem: {
+          file: WEB,
+          message: "web/.rerail/rerail.json lists web/api in configs, and so does .rerail/rerail.json: a folder's configuration is referenced from one place, so remove one of the references",
+        },
+      },
+      {
         name: "a reference with a control character",
         files: { ".rerail/rerail.json": manifest({ core: ">=0.3.2-0", configs: ["a\u0000b"] }) },
         problem: { file: ".rerail/rerail.json", message: '.rerail/rerail.json configs[0] "a\\u0000b" has a control character' },
@@ -487,6 +503,21 @@ describe("rerail config check", () => {
     });
   });
 
+  it("answers a --rules-ref that names no commit with a document that is not valid and names the ref, or a line without --json", async () => {
+    runningRerail();
+    const root = repository({ ".rerail/rerail.json": manifest({ core: ">=0.3.2-0", packs: [] }) });
+    const { status, document } = await checkJson(root, "--rules-ref", "no-such-ref");
+    expect({ status, document }).toEqual({
+      status: 1,
+      document: {
+        schema: "rerail.config/1", valid: false, ref: "no-such-ref", core: null, packs: null, rules: { checked: false },
+        problems: [{ file: "", message: expect.stringMatching(/^Cannot resolve --rules-ref no-such-ref in /u) }],
+      },
+    });
+    const { status: plainStatus, out } = await config(root, "check", "--rules-ref", "no-such-ref");
+    expect({ status: plainStatus, out }).toEqual({ status: 1, out: expect.stringMatching(/^Cannot resolve --rules-ref no-such-ref in .*\n$/su) });
+  });
+
   it("refuses an option it does not know, as the CLI's other commands do", async () => {
     runningRerail();
     await expect(config(repository({}), "check", "--fix")).rejects.toThrow(/^Unknown config check option: --fix/u);
@@ -509,6 +540,21 @@ describe("rerail config migrate", () => {
     expect(readFileSync(join(root, ".rerail", "rerail.json"), "utf8")).toBe(`${JSON.stringify({ core, packs: ENTRIES }, null, 2)}\n`);
     expect(existsSync(join(root, ".rerail", "packs.json"))).toBe(false);
     expect(await checkJson(root)).toMatchObject({ status: 0, document: { valid: true, packs: { file: ".rerail/rerail.json" } } });
+  });
+
+  it("says to remove .rerail/packs.json by hand when it cannot be removed after .rerail/rerail.json is written", async () => {
+    runningRerail();
+    const root = repository({ ".rerail/packs.json": packsFile(ENTRIES), ...OWN_PACK });
+    const real = (await vi.importActual<typeof fs>("node:fs")).rmSync;
+    vi.mocked(fs.rmSync).mockImplementation((path, options) => {
+      if (String(path).endsWith("packs.json")) throw Object.assign(new Error("EACCES: permission denied, unlink"), { code: "EACCES" });
+      return real(path, options);
+    });
+    const { status, out } = await config(root, "migrate");
+    expect(status).toBe(1);
+    expect(out).toContain("Wrote .rerail/rerail.json; remove .rerail/packs.json by hand: it could not be removed (EACCES: permission denied, unlink), and a repository that lists its packs in both files is refused.\n");
+    expect(JSON.parse(readFileSync(join(root, ".rerail", "rerail.json"), "utf8"))).toEqual({ core: ">=0.3.2-0", packs: ENTRIES });
+    expect(existsSync(join(root, ".rerail", "packs.json"))).toBe(true);
   });
 
   it.each([

@@ -15,6 +15,7 @@ import {
   isFolderAt,
   isRegularMode,
   labelOf,
+  identifiedFromFiles,
   PackConflictError,
   packConflicts,
   topLevelRuleIds,
@@ -241,7 +242,7 @@ export async function declaredScanPacks(
 ): Promise<DeclaredScanPacks> {
   checkDeclaredFolders(root, declared);
   const directories = await declaredPackDirectories(root, declared, scratch, storeOf);
-  const conflicts = packConflicts(declared, directories, declared.fileOf.size === 0 ? new Map() : topLevelRuleIds(root, declared.at));
+  const conflicts = packConflicts(declared, identifiedFromFiles(declared, directories), declared.fileOf.size === 0 ? new Map() : topLevelRuleIds(root, declared.at));
   if (conflicts.length > 0) throw new PackConflictError(conflicts.map(conflict => conflict.problem));
   const catalog = declaredPackCatalog(directories, pack => labelOf(declared, pack), { coreVersion: activeCoreVersion(), compile: true });
   const loaded = loadedDeclaredPacks(catalog, directories, declared);

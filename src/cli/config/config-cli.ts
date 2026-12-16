@@ -211,6 +211,26 @@ export async function checkConfiguration(root: string, at: RulesRefTree | undefi
   };
 }
 
+/**
+ * `rerail config check`'s document for the working tree at `root`, or for `--rules-ref` `ref`. A ref that names no
+ * commit here (unknown, or missing from a shallow clone) leaves nothing to read: the document is not valid, with one
+ * problem, whose `file` is empty, naming the ref and Git's reason.
+ */
+async function checkedDocument(root: string, ref: string | undefined, cwd: string, rules: boolean): Promise<ConfigDocument> {
+  let at: RulesRefTree | undefined;
+  try {
+    at = ref === undefined ? undefined : resolveRulesRef(root, ref, cwd);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    return { schema: CONFIG_SCHEMA, valid: false, ref: ref ?? null, core: null, packs: null, rules: { checked: false }, problems: [{ file: "", message }] };
+  }
+  try {
+    return await checkConfiguration(root, at, activeCoreVersion(), rules);
+  } finally {
+    at?.source.close?.();
+  }
+}
+
 /** The top level of the checkout `cwd` is in; `cwd` itself outside Git. */
 function topLevel(cwd: string): string {
   const top = runGit(cwd, ["rev-parse", "--show-toplevel"]);
@@ -228,13 +248,7 @@ async function runCheck(args: readonly string[], usage: () => string, place: Con
   const { flags, options } = parseArguments(args, { flags: ["--json", "--no-rules"], options: ["--rules-ref"] }, argument => `Unknown config check option: ${argument}\n\n${usage()}`);
   const root = topLevel(place.cwd);
   const ref = options.get("--rules-ref");
-  const at = ref === undefined ? undefined : resolveRulesRef(root, ref, place.cwd);
-  let document: ConfigDocument;
-  try {
-    document = await checkConfiguration(root, at, activeCoreVersion(), !flags.has("--no-rules"));
-  } finally {
-    at?.source.close?.();
-  }
+  const document = await checkedDocument(root, ref, place.cwd, !flags.has("--no-rules"));
   if (flags.has("--json")) {
     place.out.write(`${JSON.stringify(document, null, 2)}\n`);
   } else if (document.valid) {
@@ -258,7 +272,9 @@ function say(out: ConfigPlace["out"], lines: readonly string[]): void {
  * `rerail config migrate`: moves the entries of `.rerail/packs.json`, as written and in order, into `packs` of
  * `.rerail/rerail.json`, and removes `.rerail/packs.json`. Keeps a `core` that already excludes every release before
  * {@link REPOSITORY_MANIFEST_PACKS_FLOOR} and writes `>=0.3.2-0` without one; stops, naming the `core` to write, rather
- * than rewrite another. Writes nothing unless the result is valid as `rerail config check` reads it and fits in 16 KiB.
+ * than rewrite another. Writes nothing unless the result is valid as `rerail config check --no-rules` reads it (the
+ * files and the folders they name; it loads no rule file) and fits in 16 KiB. When `.rerail/packs.json` cannot be
+ * removed after the manifest was written, says to remove it by hand, and exits 1.
  */
 function runMigrate(args: readonly string[], usage: () => string, place: ConfigPlace): number {
   parseArguments(args, { flags: [], options: [] }, argument => `Unknown config migrate option: ${argument}\n\n${usage()}`);
@@ -306,7 +322,15 @@ function runMigrate(args: readonly string[], usage: () => string, place: ConfigP
   }
   say(place.out, MIGRATE_LIMIT.split("\n"));
   replaceFileSync(path, text, { mode: 0o644 });
-  rmSync(join(root, PACKS_FILE));
+  try {
+    rmSync(join(root, PACKS_FILE));
+  } catch (error) {
+    // The manifest now lists the packs, so a tree that still holds the earlier file lists them twice and is refused.
+    say(place.out, [
+      `Wrote ${REPOSITORY_MANIFEST_FILE}; remove ${PACKS_FILE} by hand: it could not be removed (${error instanceof Error ? error.message : String(error)}), and a repository that lists its packs in both files is refused.`,
+    ]);
+    return 1;
+  }
   say(place.out, [`Moved ${packCount(entries.length)} from ${PACKS_FILE} into ${REPOSITORY_MANIFEST_FILE} and removed ${PACKS_FILE}. Commit both changes.`]);
   return 0;
 }
