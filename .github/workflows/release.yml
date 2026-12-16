@@ -271,10 +271,10 @@ jobs:
     needs: [metadata, package, shrinkwrap, windows-install, unix-install]
     if: (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && inputs.publish != '' && github.ref == 'refs/heads/main')
     runs-on: ubuntu-24.04
-    # Seven uploads, six of them 35 to 42 MB, each with its provenance attestation, then up to 5 minutes of reading the
+    # Seven uploads, six of them 35 to 42 MB, each with its provenance attestation, then up to 20 minutes of reading the
     # engine packages back while the registry does not serve them yet; then eleven GPU kernels packages of 2 to 50 MB.
     # Waiting for the approval is not counted.
-    timeout-minutes: 45
+    timeout-minutes: 60
     environment: release
     permissions:
       contents: read
@@ -353,7 +353,7 @@ jobs:
     name: Published dist-tags
     needs: [metadata, publish]
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 30
     steps:
       - name: Set up Node.js v24
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -425,7 +425,7 @@ jobs:
         )
       }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 40
     environment: release
     permissions:
       contents: read

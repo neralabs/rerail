@@ -2,15 +2,16 @@
 // After a release run publishes or promotes, lists each package's npm dist-tags in the run summary and fails unless
 // the dist-tag it was released under (`latest` unless named) points at the version, and, for a release under `latest`
 // or `next`, its `next` is set and not older than its `latest` (distTagReport in dist-tags.mjs). It reads them with
-// `npm dist-tag ls`, which sees a publish straight away; a package not there yet is still read again, for up to about
-// two minutes, before the check fails.
+// `npm dist-tag ls`. That usually sees a publish straight away, but core's `next` has stayed on the previous version
+// for more than two minutes after its publish in most releases (0.2.2 to 0.3.0), so a package not there yet is read
+// again, for up to 20 minutes, before the check fails.
 //
 //   node scripts/release/dist-tags-check.mjs <name>@<version>[:<dist-tag>] ...   (or $RELEASED, the same, space-separated)
 import { appendFileSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
 import { distTagReport, parseExpectation, readDistTags } from "./dist-tags.mjs";
 
-const ATTEMPTS = 8;
+const ATTEMPTS = 80;
 const PAUSE_MS = 15_000;
 
 const args = process.argv.slice(2);

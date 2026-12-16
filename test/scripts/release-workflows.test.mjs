@@ -147,6 +147,8 @@ describe("release.yml", () => {
   });
 
   it("reads back the dist-tag of core and of each engine package published with it", () => {
+    // dist-tags-check.mjs reads again for up to 20 minutes while npm does not show the publish yet.
+    expect(jobs["dist-tags"]["timeout-minutes"]).toBeGreaterThanOrEqual(25);
     const check = jobs["dist-tags"].steps[runs(jobs["dist-tags"].steps, "dist-tags-check.mjs")];
     expect(check.run).toContain('node scripts/release/engine/release.mjs specs "$VERSION" "$CHANNEL"');
     expect(check.run).toContain('RELEASED="@neralabs/rerail@${VERSION}:${CHANNEL} ${engines}" node scripts/release/dist-tags-check.mjs');
@@ -733,6 +735,7 @@ describe("release-canary.yml", () => {
     const specsStep = publish.steps.find((step) => step.id === "kernels-specs");
     expect(specsStep.run).toContain("node scripts/release/kernels/packages.mjs specs release canary");
     expect(distTags.needs).toEqual(["plan", "publish"]);
+    expect(distTags["timeout-minutes"]).toBeGreaterThanOrEqual(25);
     const check = distTags.steps[runs(distTags.steps, "dist-tags-check.mjs")];
     expect(check.env).toEqual({
       VERSION: "${{ needs.plan.outputs.version }}",

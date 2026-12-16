@@ -103,8 +103,11 @@ export function rebuildRefusal(version, published) {
   return `npm already has ${published.join(", ")} at ${version}, and a retry builds the engines again, to other bytes than those: re-run the failed publish job of the run that published them, which still holds their tarballs, or release the next version, through the Release pull request`;
 }
 
-/** How often the read-back asks the registry for a version it does not serve yet, and how long it waits between. */
-const READ_BACK_ATTEMPTS = 20;
+/**
+ * How often the read-back asks the registry for a version it does not serve yet, and how long it waits between: up to
+ * 20 minutes. npm took more than 5 minutes to serve an engine package of 0.2.3, 0.2.4, 0.2.7 and 0.3.0.
+ */
+const READ_BACK_ATTEMPTS = 80;
 const READ_BACK_PAUSE_MS = 15_000;
 
 /** A manifest entry as npm names a version: `<name>@<version>`. */
