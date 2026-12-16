@@ -806,3 +806,21 @@ function unpackedRefusals(directory, { id, name, version }, context) {
 
 /** The core range that leaves out every core older than `floor`: what the Release pull request writes. */
 export const raisedCoreRange = (floor) => `>=${floor}-0`;
+
+/**
+ * The core range a pack `canary` build ships with beside core `canary` build `core` (packs-pack.ts --core), given its
+ * own `range`. Rerail reads a range with prereleases included, npm without them past the comparator's own release, so
+ * `>=0.3.0-0` admits `0.3.1-canary.2` in Rerail and refuses it in npm, which then refuses to install the two in one
+ * project. Where Rerail admits `core` and npm does not, the range gains `|| >=<core's release>-0`, which admits that
+ * core in npm's reading too and no core older than `range`'s floor in Rerail's: npm and Rerail read a prerelease of
+ * the floor's own release alike, so the two differ only for a core on a later release, which the added bound starts
+ * at. Otherwise it is left as it is: npm admits `core` already, or Rerail refuses it, which the canary run's check
+ * (packedCoreRefusals) then reports. Throws for a range other than one open lower bound (isOpenRange), whose upper
+ * bound the added alternative would lift.
+ */
+export function canaryCoreRange(range, core) {
+  if (semver.satisfies(core, range) || !semver.satisfies(core, range, { includePrerelease: true })) return range;
+  if (!isOpenRange(range)) throw new Error(`core range ${range} is not one open lower bound, so it can't be widened to admit core ${core} in npm's reading`);
+  const { major, minor, patch } = semver.parse(core);
+  return `${range} || >=${major}.${minor}.${patch}-0`;
+}

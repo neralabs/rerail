@@ -21,8 +21,9 @@
 //     raises the core floor a pack must target changes that pack's package.json (the pack validation's check 5 fails
 //     it otherwise), so it is planned as any changed pack is.
 //     Writes `packs` (the ids, space-separated), `stamps` (`<id>=<version>` each, for packs-pack.ts's --version),
-//     `core` (the core they ship beside) and `refused` (`<name>@<version>` each) to $GITHUB_OUTPUT, and a line per
-//     pack to $GITHUB_STEP_SUMMARY.
+//     `core` (the core they ship beside, for packs-pack.ts's --core; written with no pack planned too, as the core
+//     canary build the run's downstream notification names) and `refused` (`<name>@<version>` each) to $GITHUB_OUTPUT,
+//     and a line per pack to $GITHUB_STEP_SUMMARY.
 //   check <folder> --core <version>
 //     Loads each pack tarball in <folder> (packs-pack.ts's, with its manifest.json) with core <version> as it is
 //     installed from npm (packedCoreRefusals in ../core.mjs), once npm serves that core, and fails naming each pack it
@@ -146,7 +147,7 @@ function writePlan(env, plan, core) {
     const lines = [
       `packs=${plan.publish.map(({ id }) => id).join(" ")}`,
       `stamps=${plan.publish.map(({ id, version }) => `${id}=${version}`).join(" ")}`,
-      `core=${plan.publish.length > 0 ? core : ""}`,
+      `core=${core}`,
       `refused=${plan.refused.map(({ name, version }) => releaseTag(name, version)).join(" ")}`,
     ];
     appendFileSync(env.GITHUB_OUTPUT, `${lines.join("\n")}\n`);

@@ -773,12 +773,12 @@ describe("release-canary.yml", () => {
       expect(jobs["refused-packs"].steps.at(-1).run).toContain("exit 1");
     });
 
-    it("packs without the gate at the planned versions and this commit, leaving the checkout clean, and pins the tarballs to every job that reads them", () => {
+    it("packs without the gate at the planned versions and this commit, beside the core they ship with, leaving the checkout clean, and pins the tarballs to every job that reads them", () => {
       const steps = jobs["pack-canaries"].steps;
       const packStep = steps[runs(steps, "packs-pack.ts")];
-      expect(packStep.run).toContain('packs-pack.ts --out "$RUNNER_TEMP/rule-packs" --no-gate --git-head "$COMMIT" "${stamps[@]}" "${packs[@]}"');
+      expect(packStep.run).toContain('packs-pack.ts --out "$RUNNER_TEMP/rule-packs" --no-gate --git-head "$COMMIT" --core "$CORE" "${stamps[@]}" "${packs[@]}"');
       expect(packStep.run).toContain("git diff --exit-code -- packs/");
-      expect(packStep.env).toEqual({ PACKS: "${{ needs.plan.outputs.packs }}", STAMPS: "${{ needs.plan.outputs.stamps }}", COMMIT: "${{ github.sha }}" });
+      expect(packStep.env).toEqual({ PACKS: "${{ needs.plan.outputs.packs }}", STAMPS: "${{ needs.plan.outputs.stamps }}", COMMIT: "${{ github.sha }}", CORE: "${{ needs.plan.outputs.core }}" });
       expect(jobs["pack-canaries"].permissions).toEqual({ contents: "read" });
       for (const job of ["pack-cores", "pack-publish"]) {
         const check = jobs[job].steps[runs(jobs[job].steps, "checkDigests(")];
@@ -825,9 +825,11 @@ describe("release-canary.yml", () => {
       expect(prove.if).toContain("needs.dist-tags.result == 'success'");
       expect(prove.permissions).toEqual({ contents: "read" });
       const install = prove.steps[runs(prove.steps, "npm install --prefix")];
-      // Core and the packs in folders of their own: npm refuses a canary core beside a pack whose range is >=X.Y.Z-0.
-      expect(install.run).toContain('npm install --prefix "$RUNNER_TEMP/canary-pair" --no-audit --no-fund --no-package-lock "@neralabs/rerail@${CORE}"');
-      expect(install.run).toContain('npm install --prefix "$RUNNER_TEMP/canary-pair/packs" --no-audit --no-fund --no-package-lock "${packs[@]}"');
+      // Core and the packs in one install, as a project depending on both has them, failing at once when npm refuses the pair.
+      expect(install.run.match(/npm install/gu)).toHaveLength(1);
+      expect(install.run).toContain('npm install --prefix "$RUNNER_TEMP/canary-pair" --no-audit --no-fund --no-package-lock "@neralabs/rerail@${CORE}" "${packs[@]}"');
+      expect(install.run).not.toMatch(/--force|--legacy-peer-deps/u);
+      expect(install.run).toMatch(/grep -q ERESOLVE "\$errors"; then[\s\S]*?exit 1/u);
       expect(install.run).toMatch(/for attempt in 1 2 3 4 5 6 7 8 9 10; do[\s\S]*sleep 30/u);
       expect(install.env.CORE).toBe("${{ needs.plan.outputs.core }}");
       expect(runs(prove.steps, "canary-proof.mjs")).toBeGreaterThan(runs(prove.steps, "npm install --prefix"));
@@ -880,7 +882,7 @@ describe("release-canary.yml", () => {
       GH_TOKEN: "${{ steps.dispatch-token.outputs.token }}",
       GITHUB_REPOSITORY_OWNER: "${{ github.repository_owner }}",
       CANARY_DISPATCH_TARGETS: "${{ vars.CANARY_DISPATCH_TARGETS }}",
-      VERSION: "${{ needs.plan.outputs.version }}",
+      VERSION: "${{ needs.plan.outputs.core }}",
     });
     expect(dispatchStep.run).toBe("node scripts/release/candidates/canary-dispatch.mjs dispatch");
 
@@ -890,6 +892,17 @@ describe("release-canary.yml", () => {
 
     const text = readFileSync(join(WORKFLOWS, "release-canary.yml"), "utf8");
     expect(text).not.toMatch(/CANARY_DISPATCH_REPO|CANARY_DISPATCH_WORKFLOWS/u);
+  });
+
+  it("dispatches the core canary build the run published or its packs ship beside, which a run publishing only packs names too", () => {
+    const notify = jobs["notify-downstream"];
+    expect(notify.needs).toContain("plan");
+    // canary-dispatch.mjs sends $VERSION as each workflow's rerail_version input.
+    const dispatchStep = notify.steps.find((step) => String(step.run ?? "").includes("canary-dispatch.mjs dispatch"));
+    expect(dispatchStep.env.VERSION).toBe("${{ needs.plan.outputs.core }}");
+    // The plan's core is this run's core when core publishes, else npm's canary (canary-packs.mjs plan).
+    const packsStep = jobs.plan.steps.find((step) => step.id === "packs");
+    expect(packsStep.run).toMatch(/if \[ "\$CORE_PUBLISH" = true \]; then core="\$CORE_VERSION"; fi[\s\S]*--core "\$core"/u);
   });
 });
 

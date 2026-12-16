@@ -1,4 +1,5 @@
-// Types of core.mjs's core-range exports, for conformance/pack-validation.ts.
+// Types of core.mjs's core-range exports, for conformance/pack-validation.ts and scripts/release/packs-pack.ts.
+export const CORE_NAME: "@neralabs/rerail";
 export const HELD_OFF_SINCE: string;
 export const LANGUAGE_SINCE: ReadonlyMap<string, string>;
 export const RULE_KEY_SINCE: ReadonlyMap<string, string>;
@@ -50,6 +51,7 @@ export function packedPackRefusals(
 ): string[];
 export function packedCoreRefusals(folder: string, coreVersion: string): string[];
 export function raisedCoreRange(floor: string): string;
+export function canaryCoreRange(range: string, core: string): string;
 // The installer plugins' pins of core's version, for the release journeys (journeys/agent/skills.journey.ts).
 export const PLUGIN_PINS: string[];
 export function setPluginVersion(text: string, version: string): string;

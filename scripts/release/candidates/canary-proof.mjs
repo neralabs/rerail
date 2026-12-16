@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Proves that a run's pack `canary` builds work with the core `canary` build they ship beside (release-canary.yml;
-// docs/release.md, "Automatic canary builds"): with that core installed from npm into <prefix> and the packs into
-// <prefix>/packs (the workflow installs them, waiting for npm to serve them), it scans a small repository whose
+// docs/release.md, "Automatic canary builds"): with that core and the packs installed from npm into <prefix> in one
+// `npm install` (the workflow installs them, waiting for npm to serve them), it scans a small repository whose
 // .rerail/packs.json lists one of the packs at its exact `canary` version, holding the example one of its rules
 // catches, with the `rerail` installed there, which fetches the pack from npm itself. It fails unless the scan fetched
 // that pack at that version from npm and reported that rule's finding.
@@ -90,15 +90,14 @@ function main(argv) {
   const prefix = resolve(values.prefix);
   const released = values.released.split(/\s+/u).filter((entry) => entry !== "").map(parseExpectation);
   if (released.length === 0) throw new Error("no pack canary build to prove");
-  const installed = (folder, name, file) => JSON.parse(readFileSync(join(folder, "node_modules", name, file), "utf8"));
-  const packs = join(prefix, "packs");
+  const installed = (name, file) => JSON.parse(readFileSync(join(prefix, "node_modules", name, file), "utf8"));
   const candidates = released.map(({ name, version }) => {
-    const installedVersion = installed(packs, name, "package.json").version;
-    if (installedVersion !== version) throw new Error(`${packs} holds ${name}@${installedVersion}, not the ${version} this run published`);
-    return { name, version, example: proofExample(installed(packs, name, "pack.json")) };
+    const installedVersion = installed(name, "package.json").version;
+    if (installedVersion !== version) throw new Error(`${prefix} holds ${name}@${installedVersion}, not the ${version} this run published`);
+    return { name, version, example: proofExample(installed(name, "pack.json")) };
   });
   const chosen = candidates.find(({ example }) => example !== undefined) ?? candidates[0];
-  const core = installed(prefix, "@neralabs/rerail", "package.json").version;
+  const core = installed("@neralabs/rerail", "package.json").version;
   const { name, version, example } = chosen;
   if (example === undefined) console.log(`::warning::No pack this run published has a rule that starts on with an example it catches, so the scan proves only that core ${core} runs ${name}@${version}, not a finding`);
   const repository = proofRepository(name, version, example === undefined ? [] : [{ path: example.path, text: example.text }]);

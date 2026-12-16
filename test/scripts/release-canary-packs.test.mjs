@@ -114,7 +114,8 @@ describe("canary-packs.mjs plan", () => {
     expect(code).toBe(0);
     expect(outputs.packs).toBe(planned);
     expect(outputs.stamps).toBe(planned.split(" ").filter(Boolean).map((id) => `${id}=0.1.1-canary.7`).join(" "));
-    expect(outputs.core).toBe(planned === "" ? "" : "0.3.1-canary.7");
+    // Named with no pack planned too: the downstream notification of a run publishing core alone reads it.
+    expect(outputs.core).toBe("0.3.1-canary.7");
   });
 
   it("diffs from the commit the pack's canary was packed from, so a merge whose run failed is picked up by the next run", async () => {
@@ -165,6 +166,8 @@ describe("canary-packs.mjs plan", () => {
     repo.commit("merge");
     const core = { "@neralabs/rerail": { latest: "0.2.7", canary: "0.3.1-canary.2" } };
     expect((await plan(repo.root, { core: "", distTags: core })).outputs).toMatchObject({ packs: "a", core: "0.3.1-canary.2" });
+    // With no pack planned either, the core stays named, for the downstream notification.
+    expect((await plan(repo.root, { core: "", distTags: core, next: {} })).outputs).toMatchObject({ packs: "", core: "0.3.1-canary.2" });
     expect((await plan(repo.root, { core: "", distTags: { "@neralabs/rerail": { latest: "0.2.7" } } })).outputs).toMatchObject({ packs: "", core: "" });
   });
 });

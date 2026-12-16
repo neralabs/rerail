@@ -571,10 +571,14 @@ on release journeys and human approval to promote to `latest`.
   publishes their builds alone (`scripts/release/candidates/canary-packs.mjs`).
   - **Version.** `<next pack version>-canary.<github.run_number>`, `<next pack version>` being what the pending
     changesets give the pack (`changeset status`), and `<N>` core's of the same run. A pack no pending changeset bumps
-    gets none: that is the Release pull request's merge, which `release-packs.yml` publishes under `next`. Each pack's
-    range is `>=X.Y.Z-0`, and Rerail reads a range with prereleases included, so it admits every later core `canary`
-    build. npm reads it without them past `X.Y.Z`: one `npm install` of a pack and a later canary core refuses the
-    pair, so install them apart, as `rerail` fetches a pack.
+    gets none: that is the Release pull request's merge, which `release-packs.yml` publishes under `next`.
+  - **Core range.** Each pack's range on `main` is `>=X.Y.Z-0`. Rerail reads a range with prereleases included, so it
+    admits every later core `canary` build; npm reads it without prereleases of a later release, so one `npm install`
+    of the pack and such a core would fail (ERESOLVE). A pack's canary build therefore ships with
+    `>=X.Y.Z-0 || >=<core's release>-0`, the core being the `canary` build it ships beside (`packs-pack.ts --core`,
+    `canaryCoreRange` in `scripts/release/core.mjs`): npm admits that core too, and Rerail still refuses any core older
+    than `X.Y.Z`. A range npm already admits the core under is left as it is, and so is one even Rerail refuses it
+    under, which the load below then reports.
   - **Core floor.** A merge that raises the core floor a pack must target changes that pack's `package.json`: the pack
     validation's check 5 (`conformance/pack-validation.ts`) fails a pack whose core range admits a core older than
     what its rules need, once core is at that release. So that pack's published files changed, and it is planned as
@@ -591,8 +595,9 @@ on release journeys and human approval to promote to `latest`.
     the `release-canary` environment, after core's publish when the run has one. It never tags a pack, writes its
     GitHub Release or promotes it, and refuses any version but `<version>-canary.<N>` (`releasePacks` in
     `scripts/release/packs.mjs`). `dist-tags` reads every package the run published back, packs included.
-  - **Proof.** A job then installs that core and the run's pack builds from npm in a throwaway folder (waiting for npm
-    to serve them) and runs `rerail scan` on a small repository whose `.rerail/packs.json` lists one of them at its
+  - **Proof.** A job then installs that core and the run's pack builds from npm in one `npm install` in a throwaway
+    folder, as a project depending on both would (waiting for npm to serve them; npm refusing the pair, ERESOLVE,
+    fails it at once), and runs `rerail scan` on a small repository whose `.rerail/packs.json` lists one of them at its
     exact canary version, holding the example its first rule that starts on catches
     (`scripts/release/candidates/canary-proof.mjs`). It fails unless the scan fetched that pack at that version from
     npm and reported that rule's finding; a run whose packs have no such example proves only that the pack ran, with
