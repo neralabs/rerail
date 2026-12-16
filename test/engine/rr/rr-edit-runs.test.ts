@@ -9,7 +9,7 @@ import { rulePackFileSchema } from "../../../src/engine/catalog/rule-packs.js";
 import type { CodeRuleEdit, RuleSteerDelivery, SteerMetadata } from "../../../src/engine/code-rule/code-rule.js";
 import type { RerailRuleEntry, RerailRunDocument } from "../../../src/engine/code-rule/code-rule-dsl-catalog.js";
 import { RrAuditRun } from "../../../src/engine/rr/rr-audit-run.js";
-import { RerailEditRuns } from "../../../src/engine/rr/rr-edit-runs.js";
+import { OwedEdits, RerailEditRuns } from "../../../src/engine/rr/rr-edit-runs.js";
 import { RrRunQueue } from "../../../src/engine/rr/rr-run-queue.js";
 import { RrRunSlots } from "../../../src/engine/rr/rr-run-slots.js";
 import type { RrBudgets, RrFinding, RrRun, RrRunOutcome } from "../../../src/engine/rr/rr-runner.js";
@@ -78,7 +78,7 @@ function session(rules: RerailRuleEntry[], scope: AuditScope = "touched-files", 
     interrupt: () => undefined,
   };
   // The catalog's reading of the rules: a new one each time it reads a changed rule.
-  const catalog = { version: "catalog" };
+  const catalog = { version: "catalog", read: () => rules, nested: (): string[] => [] };
   const steers: { content: string; metadata: SteerMetadata | undefined }[] = [];
   // The runtime's answers: a steer it discards as it arrives, and the files whose queued steer it dropped since.
   const runtime = { discard: false, drops: droppedSteers() };
@@ -88,17 +88,18 @@ function session(rules: RerailRuleEntry[], scope: AuditScope = "touched-files", 
       return runtime.discard ? "discarded" : "queued";
     },
     wasUndelivered: runtime.drops.wasUndelivered,
+    sourceRevision: runtime.drops.sourceRevision,
   };
   const slots = new RrRunSlots(runner);
   const queue = new RrRunQueue(at, { deadlineMs: 30_000, quietMs: 1 }, slots);
   const edits = new RerailEditRuns({
     sessionId: "session",
     workspaceRoot: at,
-    rules: () => rules,
+    rules: () => catalog.read(),
     catalogRevision: () => catalog.version,
     audits,
     steerTarget: { sessionId: "session", delivery, workspaceRoot: at, presentPath: path => path, steerShell: undefined },
-    nestedCheckouts: () => [],
+    nestedCheckouts: () => catalog.nested(),
     queue,
   });
   const write = (revision: number, ...written: CodeRuleEdit[]) => edits.gather(written, revision, scope, "steer");
@@ -520,6 +521,102 @@ describe("a session's .rerail runs when the session or its rules change", () => 
     runs[0]!.end(completed([finding("rr-sample-assert", "a.py", 0, 0, 5)]));
     await vi.waitFor(() => expect(finished).toHaveLength(1));
     expect(finished[0]).toMatchObject({ status: "completed", violations: [{ path: "a.py" }] });
+  });
+
+  it("recovers a discarded steer without another write in a run after edits", async () => {
+    vi.useFakeTimers();
+    const { runs, steers, edits, write, runtime } = session([rule("rr-sample-assert", [{ folder: "", mode: "steer" }])]);
+    try {
+      runtime.discard = true;
+      onDisk("a.py", "assert a\n");
+      write(1, written("a.py", "assert a\n", ""));
+      await vi.advanceTimersByTimeAsync(1);
+      const found = completed([finding("rr-sample-assert", "a.py", 0, 0, 8)]);
+      runs[0]!.end(found);
+      await vi.advanceTimersByTimeAsync(0);
+      runtime.drops.drop(steers[0]!.metadata, 2);
+      runtime.discard = false;
+      edits.turnEnded();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(runs).toHaveLength(2);
+      runs[1]!.end(found);
+      await vi.advanceTimersByTimeAsync(0);
+      edits.turnEnded();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(steers.map(s => s.metadata?.revision)).toEqual([1, 2]);
+      expect(runs).toHaveLength(2);
+    } finally {
+      edits.close();
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(["read", "nested"] as const)("retries a queued check when the %s lookup throws", async lookup => {
+    vi.useFakeTimers();
+    const { runs, finished, edits, write, catalog } = session([rule("rr-sample-assert", [{ folder: "", mode: "steer" }])]);
+    try {
+      write(1, written("a.py"));
+      vi.spyOn(catalog, lookup).mockImplementationOnce(() => { throw new Error("lookup failed"); });
+      await vi.advanceTimersByTimeAsync(1);
+      if (lookup === "nested") runs[0]!.end(completed([]));
+      await vi.advanceTimersByTimeAsync(1);
+      expect(finished).toMatchObject([{ status: "failed", failures: [{ code: "adapter-error" }] }]);
+      runs.at(-1)!.end(completed([finding("rr-sample-assert", "a.py", 0, 0, 5)]));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(finished[1]).toMatchObject({ status: "completed", violations: [{ path: "a.py" }] });
+    } finally {
+      edits.close();
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps a rejected retry for the next turn, without another write", async () => {
+    const owed = new OwedEdits(root);
+    const edit = written("a.py");
+    onDisk(edit.path, edit.generatedText!);
+    const file = owed.note({ edit, base: edit, revision: 1, scope: "touched-files", mode: "steer" });
+    const checked: string[] = [];
+    const retry = vi.fn(async () => { checked.push(edit.path); }).mockRejectedValueOnce(new Error("cannot start"));
+    await owed.missed([file], "failed", retry);
+    expect(checked).toEqual([]);
+    await owed.turnEnded();
+    await owed.turnEnded();
+    expect(checked).toEqual(["a.py"]);
+  });
+
+  it("retries an unexpected leftRun when the session is still open and the flight was not requeued", async () => {
+    const assert = rule("rr-sample-assert", [{ folder: "", mode: "steer" }]);
+    const { runs, finished, steers, write } = session([assert], "touched-files");
+    onDisk("a.py", "assert x\n");
+    write(1, written("a.py", "assert x\n", ""));
+    await vi.waitFor(() => expect(runs).toHaveLength(1));
+    runs[0]!.end({ status: "killed", reason: "aborted", wallMs: 1, peakRssBytes: 1, budgets: BUDGETS });
+    await new Promise(resolve => setImmediate(resolve));
+    await vi.waitFor(() => expect(runs).toHaveLength(2));
+    expect(finished[0]).toMatchObject({ status: "interrupted" });
+    runs[1]!.end(completed([finding("rr-sample-assert", "a.py", 0, 0, 8)]));
+    await vi.waitFor(() => expect(steers).toHaveLength(1));
+    expect(finished[1]).toMatchObject({ status: "completed", violations: [{ path: "a.py" }] });
+  });
+
+  it("never lets an unsettled check attempt exit silently without recording failure and scheduling retry", async () => {
+    const owed = new OwedEdits(root);
+    onDisk("unsettled.py", "assert x\n");
+    const file = owed.note({ edit: written("unsettled.py", "assert x\n", ""), base: written("unsettled.py", "assert x\n", ""), revision: 1, scope: "touched-files", mode: "steer" });
+    const finishedAudits: AuditResult[] = [];
+    const retried: string[][] = [];
+    await owed.runAttempt(
+      [file],
+      {
+        finish: result => void finishedAudits.push(result),
+        retry: async files => { retried.push(files.map(f => f.edit.path)); },
+      },
+      async () => {
+        // Simulates a future code path returning early without calling any settlement method.
+      },
+    );
+    expect(finishedAudits).toMatchObject([{ status: "failed", failures: [{ code: "adapter-error" }] }]);
+    expect(retried).toEqual([["unsettled.py"]]);
   });
 });
 

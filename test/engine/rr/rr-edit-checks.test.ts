@@ -106,7 +106,7 @@ function checks(rules: RerailRuleEntry[], scope: AuditScope = "touched-files", a
     interrupt: () => undefined,
   };
   // The catalog's reading of the rules: a new one each time it reads a changed rule.
-  const catalog = { version: "catalog" };
+  const catalog = { version: "catalog", read: () => rules };
   const steers: { content: string; metadata: SteerMetadata | undefined }[] = [];
   // The steers the runtime dropped before they reached the agent, as the runtime answers the session's record.
   const drops = droppedSteers();
@@ -115,13 +115,14 @@ function checks(rules: RerailRuleEntry[], scope: AuditScope = "touched-files", a
       steers.push({ content, metadata });
     },
     wasUndelivered: drops.wasUndelivered,
+    sourceRevision: drops.sourceRevision,
   };
   const handedOver: Gathered[] = [];
   const steerTarget = { sessionId: "session", delivery, workspaceRoot: at, presentPath: (path: string) => path, steerShell: undefined };
   const edits = new RerailEditChecks({
     sessionId: "session",
     workspaceRoot: at,
-    rules: () => rules,
+    rules: () => catalog.read(),
     catalogRevision: () => catalog.version,
     audits,
     steerTarget,
@@ -134,7 +135,7 @@ function checks(rules: RerailRuleEntry[], scope: AuditScope = "touched-files", a
   const lose = (why: string | undefined) => {
     lost = why;
   };
-  return { runs, children, started, finished, steers, handedOver, edits, check, lose, drops, catalog };
+  return { runs, children, started, finished, steers, handedOver, edits, check, lose, drops, catalog, delivery };
 }
 
 /**
@@ -542,5 +543,72 @@ describe("a session's edits checked by its .rerail rules in the checkout's sessi
     }]);
     expect(fake.handedOver).toEqual([]);
     expect(fake.steers).toEqual([]);
+  });
+
+  it("recovers a discarded steer without another write in the resident session", async () => {
+    const fake = checks([rule("rr-sample-assert")]);
+    vi.spyOn(fake.delivery, "requestSteer").mockImplementationOnce(async (_s, _d, _text, meta) => {
+      fake.drops.drop(meta, 2);
+      return "discarded";
+    });
+    try {
+      await warmed(fake);
+      onDisk("a.py", "assert a\n");
+      const found = completed([finding("rr-sample-assert", "a.py", 0, 0, 8)]);
+      const checking = fake.check(1, written("a.py", "assert a\n", ""));
+      await vi.waitFor(() => expect(fake.runs).toHaveLength(2));
+      fake.runs[1]!(found);
+      await checking;
+      fake.edits.rulesChanged();
+      await vi.waitFor(() => expect(fake.runs).toHaveLength(3));
+      fake.runs[2]!(found);
+      await vi.waitFor(() => expect(fake.steers.map(s => s.metadata)).toMatchObject([{ revision: 2, scope: ["a.py"] }]));
+    } finally { fake.edits.close(); }
+  });
+
+  it("ends cleanly without a bogus failed audit or stuck hold when all cross-file rules are turned off", async () => {
+    const rules: RerailRuleEntry[] = [rule("rr-sample-assert", [{ folder: "", mode: null }])];
+    const fake = checks(rules, "ai-output");
+    try {
+      onDisk("a.py", "assert a\n");
+      await fake.edits.check([written("a.py", "assert a\n", "")], 1, "ai-output", "steer");
+      expect(fake.finished).toEqual([]);
+      expect(fake.runs).toEqual([]);
+      // Turning rules back on and appending clean line 2 must not report line 1 or rerun the earlier edit.
+      rules[0] = rule("rr-sample-assert", [{ folder: "", mode: "steer" }]);
+      fake.catalog.version = "v2";
+      fake.edits.rulesChanged();
+      expect(fake.runs).toEqual([]);
+      onDisk("a.py", "assert a\ny = 1\n");
+      const checking = fake.edits.check([written("a.py", "assert a\ny = 1\n", "assert a\n")], 2, "ai-output", "steer");
+      await vi.waitFor(() => expect(fake.runs).toHaveLength(1));
+      fake.runs[0]!(completed([finding("rr-sample-assert", "a.py", 0, 0, 8)]));
+      await checking;
+      expect(fake.finished).toMatchObject([{ status: "completed", violations: [] }]);
+    } finally {
+      fake.edits.close();
+    }
+  });
+
+  it.each(["session.check rejects", "rule lookup throws"])("records failure and retries when %s unexpectedly", async cause => {
+    const assert = rule("rr-sample-assert");
+    const fake = checks([assert], "touched-files");
+    const error = new Error("check unavailable");
+    const spy = cause === "session.check rejects"
+      ? vi.spyOn(CheckoutRrSession.prototype, "check").mockRejectedValueOnce(error)
+      : vi.spyOn(fake.catalog, "read").mockImplementationOnce(() => { throw error; });
+    try {
+      onDisk("a.py", "assert a\n");
+      const checking = fake.check(1, written("a.py", "assert a\n", ""));
+      expect(await checking.catch((error: unknown) => error)).toBeUndefined();
+      await vi.waitFor(() => expect(fake.runs).toHaveLength(1));
+      expect(fake.finished[0]).toMatchObject({ status: "failed", failures: [{ code: "adapter-error", message: "The .rerail check failed unexpectedly: check unavailable" }] });
+      fake.runs[0]!(completed([finding("rr-sample-assert", "a.py", 0, 0, 8)]));
+      await vi.waitFor(() => expect(fake.steers).toHaveLength(1));
+      expect(fake.finished[1]).toMatchObject({ status: "completed", violations: [{ path: "a.py" }] });
+    } finally {
+      spy.mockRestore();
+      fake.edits.close();
+    }
   });
 });

@@ -73,26 +73,37 @@ export function steerDropped(target: SteerTarget, path: string, revision: number
   return Math.max(revision, target.delivery.sourceRevision?.(target.sessionId, presented) ?? revision);
 }
 
+/** One outcome per path. A discarded steer has a newer revision to check; a failed send does not. */
+type Delivery = "queued" | "discarded" | "failed";
+export type SteerDeliveryReport = ReadonlyMap<string, Delivery>;
+
 /**
  * Steers `violations` of the steering `files` as one steer per revision, oldest first, so a file is never tagged with
- * another file's newer revision; resolves the files whose steer the runtime queued. A steer that fails is logged.
+ * another file's newer revision; reports which files were queued, discarded by a newer revision, or failed to send.
  */
 export async function steerByRevision(
   target: SteerTarget, files: readonly { edit: { path: string }; revision: number }[], violations: readonly CodeRuleViolation[],
   request: Pick<SteerRequest, "sourceOf" | "lane">,
-): Promise<Set<string>> {
-  const queued = new Set<string>();
-  for (const [revision, group] of [...Map.groupBy(files, file => file.revision)].sort(([a], [b]) => a - b)) {
+): Promise<SteerDeliveryReport> {
+  const report = new Map<string, Delivery>();
+  const groups = Map.groupBy(files, file => file.revision);
+  for (const [revision, group] of [...groups].sort(([a], [b]) => a - b)) {
     const paths = new Set(group.map(file => file.edit.path));
     const own = violations.filter(violation => violation.path !== undefined && paths.has(violation.path));
-    const sent = await deliverSteer(target, { ...request, revision, sourceScope: [...paths], violations: own, trigger: { kind: "edit" }, generatedEdit: true })
-      .catch((error: unknown) => {
-        process.stderr.write(`rerail: a .rerail steer was not delivered: ${error instanceof Error ? error.message : String(error)}\n`);
-        return "failed" as const;
-      });
-    if (sent === "queued") for (const path of paths) queued.add(path);
+    const sent = await deliverEditSteer(target, { ...request, revision, sourceScope: [...paths], violations: own });
+    if (sent !== "none") for (const path of paths) report.set(path, sent);
   }
-  return queued;
+  return report;
+}
+
+/** A failed delivery leaves the edit owed even though its audit has already ended. */
+export async function deliverEditSteer(target: SteerTarget, request: Omit<SteerRequest, "trigger" | "generatedEdit">): Promise<Delivery | "none"> {
+  try {
+    return await deliverSteer(target, { ...request, trigger: { kind: "edit" }, generatedEdit: true });
+  } catch (error) {
+    process.stderr.write(`rerail: a .rerail steer was not delivered: ${error instanceof Error ? error.message : String(error)}\n`);
+    return "failed";
+  }
 }
 
 /** Sends `request`'s steering findings to the session as one background steer; returns whether it queued, was discarded, or had no steering findings. */

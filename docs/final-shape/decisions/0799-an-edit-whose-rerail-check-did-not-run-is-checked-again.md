@@ -2,7 +2,7 @@
 
 Status: built. Revises 0781 §2 (a check whose turn did not come is checked again rather than left to the file's next
 write) and 0795 §3 (the file-local pool's size, and checks waiting for it run together). Keeps 0781 §5 and 0796 §1–2: a
-run past its budget is final, and a wait or a kill is a coverage gap. Builds on 0729 (a check is waited for within the
+warm check past its own budget is final, and a wait or a kill is a coverage gap. Builds on 0729 (a check is waited for within the
 boundary's wait).
 
 ## Intro
@@ -36,19 +36,23 @@ With eight agent sessions editing at once on an 8-core machine, seeded findings 
    runs the others, as before, rather than wait for good; with none unchanged it waits for the next version, so no
    event records it failed again. A change no session made whose resident run failed is checked again in the resident
    session, as any failure is; a session's goes to the runs after edits, as before. Each retry runs only files still
-   at their newest revision and still holding the edit's text. A file-local edit keeps its place in the queue past its
+   at their newest revision, with the line checks below. A file-local edit keeps its place in the queue past its
    deadline: its audit ends then, its caller goes on, and its check is rebuilt with the rules of its turn; a newer
    write of the same files takes its place. Native edit checks have their own `OwedEdits` record. A failed native
    evaluation waits for the next event or turn end. A retry inside the evaluator's loop would keep a persistent
    failure running without a break. The retry starts a new audit and reads the source's current package facts.
    When rules change during evaluation, the replacement workspace replays applied edits but publishes no findings
-   for them. Put the current edit back in the queue so the new rules check and report it. Keep the package facts
-   of the last edit check across replay. Otherwise replay can hide a change to `package.json` before the new rules
-   report the findings in the affected sources. A newer write takes the edit's place.
+   for them. Put the current edit back in the queue so the new rules check and report it. Each workspace records
+   the package facts it received, including on replay. Separately keep the sources whose facts changed during
+   replay or whose manifest edit never reported. The next manifest edit checks them even if it agrees with replay.
+   A newer write takes the edit's place. `OwedAttempt` guards rule selection and the result of each `.rerail` check.
+   An unexpected exit records a failure and retries the current files. A rejected retry waits for turn end.
 2. **Charge a check only for its own budget.** A `.rerail` run stopped at its time or memory limit ends `completed`
    with a `budget-exceeded` gap for each rule. If a worker checked several requests together, that result cannot
    say which request used up the budget. Run each request alone, even if it has to queue again. A check stopped
-   alone gets no retry. A wait uses no execution budget. A native timeout closes the workspace. Give the edit one
+   alone gets no retry on a warm worker. Compiling the Python rules alone can take longer than the warm 60 s
+   deadline. Allow 180 s on the first run of a policy set and one separate retry if that run hits its limit.
+   At most three workers compile at once. A wait uses no execution budget. A native timeout closes the workspace. Give the edit one
    retry in a fresh workspace at the next event. After a shared timeout, retry each edit alone in queue order so
    later checks can read the earlier edits. A second timeout ends only that edit and leaves its reason in the audit.
    Other errors do not spend that retry.
@@ -58,10 +62,11 @@ With eight agent sessions editing at once on an 8-core machine, seeded findings 
    (another writer's change took the file to a newer revision), the next event, which reads the checkout's rules, or the
    turn's end checks the file again from that base at the file's revision now (`sourceRevision`), so its lines steer
    without a write that may never come. Native `touched-files` checks read the file on disk, not the session's
-   old text at the new revision. In `ai-output`, a file that no longer holds the session's text waits for it or for
-   the session's next write, since the session did not generate the other writer's lines. A multi-file steer one of whose files a
-   newer write revised keeps the other files' findings. The file-local checks and the runs after edits send one steer
-   per revision, so a newer write of one file never marks another file's older findings stale.
+   old text at the new revision. In `ai-output`, file-local retries match the session's surviving lines against
+   the disk text and leave the other writer's lines out. Other checks wait for the session's text or its next write.
+   A multi-file steer keeps the unaffected files' findings. Send each file's own findings at its revision, even
+   after a retry. A steer discarded on arrival keeps its base just like a queued steer dropped later. A delivery
+   error leaves the file pending until turn end.
 4. **The pool scales with the cores** (`localWorkerCount`, `RrLocalPool`): up to one worker per core, at most 8,
    started as checks ask; workers past two close once 60 s pass with no check ending, since a worker's cold start
    compiles the pack's programs again. Checks of one checkout and rule set waiting for a worker run together in one
@@ -71,7 +76,7 @@ With eight agent sessions editing at once on an 8-core machine, seeded findings 
 5. **A queued check can still steer at turn end.** A busy pool lets the tool result go ahead. The turn's end still
    waits for the session's checks that can steer, within the shared 15 s budget (0774).
 
-Rejected: repeating an individual `.rerail` check at the same budget (0781 rejected the longer deadline for the same
+Rejected: repeating a warm `.rerail` check at the same budget (0781 rejected the longer deadline for the same
 reason: a run after edits reads the checkout cold and holds the pool's one turn for its 5 minutes); retrying a failure
 on a timer with a count of tries (the turn end is the fact that a retry can wait for); one owner object per checkout
 session across lanes with timed backoff, which ended waits and kills `failed`, against 0781 §5; half the cores as
@@ -83,8 +88,8 @@ and none at eight).
 - `rr-local-checks.test.ts`: an edit that outwaited the worker is checked at its place in the queue and steers before
   later work, its first audit a completed gap; after a shared run hits its limit, each check runs alone and only the
   one that exceeds the limit alone stops. A failed worker gets another attempt; a worker start
-  failure at the retry waits for the turn end; the newest write takes an expired edit's place; only current, as-written
-  files run; a dropped steer's line is reported at the next write, and, where another writer's change dropped it, at
+  failure at the retry waits for the turn end; the newest write takes an expired edit's place; a second writer's
+  lines stay out of the retry. A dropped steer's line returns at the next write or, if another writer dropped it, at
   the next event or the turn's end with no write, once; an edit one of whose two rules changed before its
   check runs no rule, then both at the catalog's next reading, whether it reads the rule again or finds it changed
   back, and the other alone where that reading left it changed; an edit whose only rule a reading left changed waits

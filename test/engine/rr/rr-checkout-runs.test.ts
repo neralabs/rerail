@@ -2,7 +2,8 @@ import { mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { AuditRecorder } from "../../../src/engine/audit/audit.js";
+import type { AuditRecorder, AuditResult } from "../../../src/engine/audit/audit.js";
+import { ruleFileSha256 } from "../../../src/engine/rr/rr-rule-reads.js";
 import type { RuleSteerDelivery } from "../../../src/engine/code-rule/code-rule.js";
 import type { CodeRuleDslCatalog, RerailRuleEntry } from "../../../src/engine/code-rule/code-rule-dsl-catalog.js";
 import { CheckoutRerailRuns } from "../../../src/engine/rr/rr-checkout-runs.js";
@@ -25,10 +26,10 @@ afterEach(async () => {
 
 /** A session's `.rerail` runs of a checkout whose catalog's version stays `v1`, its edits waited for 1 s. */
 function checkoutRuns(
-  rerailRules: readonly RerailRuleEntry[] = [], localPool?: RrLocalPool, root = "/rr-checkout-runs", notes: string[] = [],
+  rerailRules: readonly RerailRuleEntry[] = [], localPool?: RrLocalPool, root = "/rr-checkout-runs", notes: string[] = [], results: AuditResult[] = [],
 ): CheckoutRerailRuns {
   const catalog = { status: { version: "v1" }, snapshot: () => ({ rerailRules }) } as unknown as CodeRuleDslCatalog;
-  const audits: AuditRecorder = { start: () => "audit", finish: () => undefined, progress: () => undefined, interrupt: () => undefined };
+  const audits: AuditRecorder = { start: () => "audit", finish: (_id, result) => void results.push(result), progress: () => undefined, interrupt: () => undefined };
   const delivery: RuleSteerDelivery = { requestSteer: async () => undefined, requestNote: (_sessionId, content) => void notes.push(content) };
   return new CheckoutRerailRuns({
     sessionId: "session", workspaceRoot: root, catalog, audits, nestedCheckouts: () => [], editCheckWaitMs: 1_000,
@@ -55,18 +56,37 @@ describe("a session's .rerail runs of one checkout", () => {
     }
   });
 
-  it("notifies both file-local and resident checks when the checkout reads the rules", async () => {
+  it.each([true, false])("checks a waiting edit when the catalog reads the changed rule again (fileLocal: %s)", async fileLocal => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "rr-checkout-rule-")));
+    tempDirs.push(root);
+    const path = join(root, "check.rerail");
+    const readRule = (): RerailRuleEntry => ({
+      id: "check", fileLocal, files: [{ path, sha256: ruleFileSha256(path)! }], config: null, placement: [{ folder: "", mode: "steer" }],
+      documents: [{ path, scope: { include: ["**/*.ts"], exclude: [], text: [] }, language: "typescript" }],
+      provenance: { ruleId: "check", revision: 1, payloadHash: "h", source: { kind: "pack", id: "sample", packId: "sample" }, repositoryKey: "repo", checkoutPath: root, placement: [] },
+    });
+    writeFileSync(join(root, "a.ts"), "x\n");
+    writeFileSync(path, "first");
+    const rules = [readRule()];
+    const results: AuditResult[] = [];
+    const pool = new RrLocalPool();
+    const outcome = { status: "completed" as const, findings: [], failures: [], files: 1, wallMs: 1, peakRssBytes: 1 };
+    vi.spyOn(pool, "warm").mockResolvedValue(undefined);
+    vi.spyOn(pool, "run").mockResolvedValue(outcome);
     vi.spyOn(CheckoutRrSession.prototype, "warm").mockResolvedValue(undefined);
-    vi.spyOn(RerailLocalChecks.prototype, "warm").mockResolvedValue(undefined);
-    const local = vi.spyOn(RerailLocalChecks.prototype, "rulesChanged");
-    const resident = vi.spyOn(RerailEditChecks.prototype, "rulesChanged");
-    const runs = checkoutRuns();
+    vi.spyOn(CheckoutRrSession.prototype, "takesChecks", "get").mockReturnValue(true);
+    vi.spyOn(CheckoutRrSession.prototype, "check").mockResolvedValue({ outcome, before: undefined });
+    const runs = checkoutRuns(rules, pool, root, [], results);
     try {
+      writeFileSync(path, "second");
+      // Repository edits cannot fall back to a queued session run. Each checker must release its own edit.
+      await runs.gather([{ path: "a.ts", language: "typescript", generatedText: "x\n" }], 1, "repository", "log", "repository");
+      expect(results).toMatchObject([{ status: "failed", failures: [{ ruleId: "check", code: "adapter-error" }] }]);
+      rules[0] = readRule();
       runs.rulesChanged();
-      expect([local.mock.calls.length, resident.mock.calls.length]).toEqual([1, 1]);
-    } finally {
-      await runs.close();
-    }
+      await new Promise(resolve => setImmediate(resolve));
+      expect(results.map(result => result.status)).toEqual(["failed", "completed"]);
+    } finally { await runs.close(); }
   });
 
   it("checks a change no session made again at the turn's end in the checkout's session, after its run there failed twice", async () => {
@@ -207,7 +227,7 @@ describe("a session's .rerail runs of one checkout", () => {
     };
 
     const localChecked = vi.spyOn(RerailLocalChecks.prototype, "check").mockResolvedValue(undefined);
-    const localQuick = vi.spyOn(RerailLocalChecks.prototype, "quickWithin").mockReturnValue(true);
+    vi.spyOn(RerailLocalChecks.prototype, "quickWithin").mockReturnValue(true);
     const crossChecked = vi.spyOn(RerailEditChecks.prototype, "check").mockResolvedValue(undefined);
     const warm = vi.spyOn(CheckoutRrSession.prototype, "warm").mockResolvedValue(undefined);
     vi.spyOn(CheckoutRrSession.prototype, "quickWithin").mockReturnValue(false);
@@ -228,11 +248,17 @@ describe("a session's .rerail runs of one checkout", () => {
       await waited;
       expect(localChecked).toHaveBeenCalledTimes(1);
       expect(crossChecked).toHaveBeenCalledTimes(1);
-      // A file-local check not known to end within the hook's wait goes on unwaited; the turn's end waits for it.
-      localQuick.mockReturnValue(false);
+      // A busy pool lets the tool result through. The turn's end still waits for the queued steer.
+      vi.spyOn(pool, "hasCapacity", "get").mockReturnValue(false);
+      const queued = Promise.withResolvers<void>();
+      localChecked.mockReturnValueOnce(queued.promise);
       expect(runs.gather([edit], 2, "touched-files", "steer", "session")).toBeUndefined();
-      expect(localChecked).toHaveBeenCalledTimes(2);
-      await runs.settleUnwaited();
+      let ended = false;
+      const settling = runs.settleUnwaited().then(() => { ended = true; });
+      await new Promise(resolve => setImmediate(resolve));
+      expect(ended).toBe(false);
+      queued.resolve();
+      await settling;
     } finally {
       release();
       await holding;

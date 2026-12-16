@@ -25,9 +25,9 @@ import { type AuditFailure, type AuditMode, type AuditOwner, type AuditRecorder,
 import type { CodeRuleEdit, CodeRuleViolation } from "../code-rule/code-rule.js";
 import type { RerailRuleEntry } from "../code-rule/code-rule-dsl-catalog.js";
 import { editViolations } from "../code-rule/edit-findings/generated-lines.js";
-import { deliverSteer, steerSourceOf, type SteerTarget } from "../code-rule/edit-findings/steer-publication.js";
+import { deliverEditSteer, steerByRevision, steerSourceOf, type SteerTarget } from "../code-rule/edit-findings/steer-publication.js";
 import type { CheckoutRrSession, RrSessionCheck, RrSessionFindings } from "./rr-checkout-session.js";
-import { asWritten, CHECKOUT_LANE, OwedEdits, reportScope, steeringFiles, type Gathered } from "./rr-edit-runs.js";
+import { asWritten, CHECKOUT_LANE, type OwedAttempt, OwedEdits, reportScope, steeringFiles, type Gathered } from "./rr-edit-runs.js";
 import { ruleSetFingerprints } from "./rr-over-budget.js";
 import { rrRunOptions, rrRunPolicies } from "./rr-runner.js";
 import { unchangedRules } from "./rr-rule-files.js";
@@ -132,22 +132,30 @@ export class RerailEditChecks {
   }
 
   async #runWritten(written: readonly Gathered[], owner: AuditOwner): Promise<void> {
-    const check = this.#begin(written, owner);
-    if (this.#owed[owner].holds(check)) return this.#awaitRules(check);
-    const ran = await this.#host.session.check({ policies: rrRunPolicies(check.rules), options: rrRunOptions(check.rules), fingerprints: ruleSetFingerprints(check.rules) });
-    await this.#settle(check, ran);
-  }
-
-  /** `check` waits for the catalog's next reading of its rules (`OwedEdits.holds`): no rule ran, and its files run then. */
-  #awaitRules(check: Check): void {
-    this.#finish(check, { status: "failed", violations: [], failures: [...check.changed] });
-    this.#owed[check.owner].awaitRules(check.files, this.#host.catalogRevision(), files => this.#runWritten(files, check.owner));
+    if (this.#closed) return;
+    const owed = this.#owed[owner];
+    let check: Check | undefined;
+    await owed.runAttempt(written, {
+      owner,
+      finish: result => this.#finish(check ?? this.#begin(written, owner, []), result),
+      retry: files => this.#runWritten(files, owner),
+    }, async attempt => {
+      const active = this.#host.rules().filter(isOn);
+      if (active.length === 0) return attempt.disabled();
+      check = this.#begin(written, owner, active);
+      if (owed.holds(check)) {
+        attempt.awaitRules(this.#host.catalogRevision(), { status: "failed", violations: [], failures: [...check.changed] });
+        return;
+      }
+      const ran = await this.#host.session.check({ policies: rrRunPolicies(check.rules), options: rrRunOptions(check.rules), fingerprints: ruleSetFingerprints(check.rules) });
+      await this.#settle(check, attempt, ran);
+    });
   }
 
   /** The files of `edits` the session could not read, each recorded as a failure to read it, none run. */
   #recordUnread(edits: readonly CodeRuleEdit[], at: Pick<Gathered, "revision" | "scope" | "mode">, owner: AuditOwner): void {
     if (edits.length === 0) return;
-    const check = this.#begin(edits.map(edit => ({ edit, base: edit, ...at })), owner);
+    const check = this.#begin(edits.map(edit => ({ edit, base: edit, ...at })), owner, this.#host.rules().filter(isOn));
     const failures = edits.map(edit => ({ clauseId: "source", code: "source-incomplete" as const, message: edit.readError!, path: edit.path, stage: "read" as const }));
     this.#finish(check, { status: "failed", violations: [], failures });
   }
@@ -181,8 +189,8 @@ export class RerailEditChecks {
   }
 
   /** The check of `files`, its audit started: every active rule, less those whose files changed since the catalog read them. */
-  #begin(files: readonly Gathered[], owner: AuditOwner): Check {
-    const { rules, failures } = unchangedRules(this.#host.rules().filter(isOn));
+  #begin(files: readonly Gathered[], owner: AuditOwner, active: readonly RerailRuleEntry[]): Check {
+    const { rules, failures } = unchangedRules(active);
     const check = { files, owner, rules, changed: failures, auditId: this.#startAudit(files, owner, rules) };
     this.#open.add(check);
     return check;
@@ -192,61 +200,45 @@ export class RerailEditChecks {
    * Records how `check`'s run ended and steers its findings. A file a newer check has taken reports there; one that
    * changed on disk while the run read it goes to the runs after edits.
    */
-  async #settle(check: Check, ran: RrSessionCheck): Promise<void> {
-    if (this.#closed) return;
-    const current = this.#owed[check.owner].current(check.files);
-    if (ran.outcome.status !== "completed")
-      return checkoutRemoved(this.#host.workspaceRoot) ? this.#removed(check, current) : this.#unchecked(check, current, ran.outcome);
+  async #settle(check: Check, attempt: OwedAttempt, ran: RrSessionCheck): Promise<void> {
+    if (this.#closed) {
+      attempt.terminal({ status: "interrupted" });
+      return;
+    }
+    const current = attempt.current();
+    if (ran.outcome.status !== "completed") {
+      this.#unchecked(check, attempt, ran.outcome);
+      return;
+    }
     const reported = current.filter(file => asWritten(this.#host.workspaceRoot, file));
     this.#handOver(current.filter(file => !reported.includes(file)), check.owner);
     const found = rrViolations(ran.outcome.findings, check.rules, path => !insideAny(this.#host.nestedCheckouts(), path));
-    const own = reported.flatMap(file => editViolations(reportScope(file), file.edit, found, file.base));
-    this.#forgetUnsteered(check, reported, own);
-    const violations = [...own, ...this.#causedElsewhere(check, found, ran.before)];
+    const own = reported.flatMap(file => editViolations(reportScope(file), file.edit, found, file.base, file.diskText));
+    const steeringOwn = check.owner === "session" ? steeringFiles(reported, own) : [];
+    const elsewhere = this.#causedElsewhere(check, found, ran.before);
+    const violations = [...own, ...elsewhere];
     const failures = [...check.changed, ...rrRunFailures(ran.outcome.failures, check.rules)];
     const status = current.length === 0 ? "superseded" : failures.length > 0 ? "failed" : "completed";
-    this.#finish(check, { status, violations, failures });
-    await this.#steer(check, reported, violations);
-  }
-
-  /** Forgets the bases of `reported` that steer none of `own`; a steering file's base waits until its steer is queued. */
-  #forgetUnsteered(check: Check, reported: readonly Gathered[], own: readonly CodeRuleViolation[]): void {
-    const steering = check.owner === "session" ? steeringFiles(reported, own) : [];
-    this.#owed[check.owner].forget(reported.filter(file => !steering.includes(file)));
+    attempt.complete(
+      { status, violations, failures },
+      { forget: reported.filter(file => !steeringOwn.includes(file)) },
+    );
+    await this.#steer(check, reported, own, elsewhere);
   }
 
   /** A missed turn can use the resident session again. A repository budget stop forbids even a cold fallback. */
-  #unchecked(check: Check, current: readonly Gathered[], outcome: RrStopped): void {
+  #unchecked(check: Check, attempt: OwedAttempt, outcome: RrStopped): void {
+    if (checkoutRemoved(this.#host.workspaceRoot)) return attempt.terminal(removedCheckoutResult(this.#host.workspaceRoot), true);
     const failures = [...check.changed, ...rrStoppedFailures(outcome, check.rules)];
     if (outcome.status === "waited") {
-      const { owner } = check;
-      this.#finish(check, this.#owed[owner].unrun(current, failures));
-      this.#owed[owner].missed(current, outcome.status, files => this.#runWritten(files, owner));
+      attempt.unrun(failures, "waited");
     } else if (stoppedForBudget(outcome)) {
-      this.#owed[check.owner].forget(current);
-      this.#finish(check, this.#owed[check.owner].unrun(current, failures));
+      attempt.unrun(failures, "stop", true);
     } else {
-      this.#finish(check, { status: outcome.status === "killed" ? "interrupted" : "failed", violations: [], failures });
-      this.#failed(check, current);
+      const result: AuditResult = { status: outcome.status === "killed" ? "interrupted" : "failed", violations: [], failures };
+      if (check.owner === "session") attempt.handOff(result, files => this.#host.fallBack(files));
+      else attempt.unrun(failures, "failed");
     }
-  }
-
-  /**
-   * `current`, whose run failed: a session's go to the runs after edits; the repository's, which no run after edits
-   * takes, are checked again in the session, as `OwedEdits.missed` retries a failure.
-   */
-  #failed(check: Check, current: readonly Gathered[]): void {
-    if (check.owner === "session") return this.#host.fallBack(current);
-    this.#owed.repository.missed(current, "failed", files => this.#runWritten(files, "repository"));
-  }
-
-  /**
-   * The check's run gave no findings, and the checkout was removed by then (a finished agent's worktree): its files
-   * go nowhere, as nothing is left there to check, and the check ends `interrupted`, saying the checkout was removed.
-   */
-  #removed(check: Check, current: readonly Gathered[]): void {
-    this.#owed[check.owner].forget(current);
-    this.#finish(check, removedCheckoutResult(this.#host.workspaceRoot));
   }
 
   /**
@@ -263,23 +255,24 @@ export class RerailEditChecks {
       ran.has(ruleId) && !own.has(path!) && before.paths.has(path!) && !known.has(id) && unwrittenSince(this.#host.workspaceRoot, path!, before.startedAt));
   }
 
-  /**
-   * The steering findings of the check, as one steer at its newest revision: those of the files whose edit steers, and
-   * those it caused elsewhere where one of its files' edits steers. A file whose edit only logs steers nothing.
-   */
-  async #steer(check: Check, files: readonly Gathered[], violations: readonly CodeRuleViolation[]): Promise<void> {
+  /** Send each revision's findings separately. A finding caused elsewhere speaks for the whole check. */
+  async #steer(check: Check, files: readonly Gathered[], own: readonly CodeRuleViolation[], elsewhere: readonly CodeRuleViolation[]): Promise<void> {
     const steering = files.filter(file => file.mode === "steer");
+    if (check.owner !== "session" || steering.length === 0) return;
     const logged = new Set(files.filter(file => file.mode !== "steer").map(file => file.edit.path));
-    const steered = violations.filter(violation => !logged.has(violation.path!));
-    if (check.owner !== "session" || steering.length === 0 || steered.length === 0) return;
-    const sourceOf = steerSourceOf(check.rules.map(rule => rule.provenance));
+    const steered = own.filter(violation => !logged.has(violation.path!));
+    const request = { sourceOf: steerSourceOf(check.rules.map(rule => rule.provenance)), lane: CHECKOUT_LANE };
+    const retry = (ready: Gathered[]) => this.#runWritten(ready, "session");
     const revision = Math.max(...steering.map(file => file.revision));
-    const request = { revision, sourceScope: steering.map(file => file.edit.path), violations: steered, trigger: { kind: "edit" } as const, sourceOf, generatedEdit: true, lane: CHECKOUT_LANE };
-    const sent = await deliverSteer(this.#host.steerTarget, request).catch((error: unknown) => {
-      process.stderr.write(`rerail: a .rerail steer was not delivered: ${error instanceof Error ? error.message : String(error)}\n`);
-      return "failed" as const;
-    });
-    if (sent === "queued") this.#owed.session.sent(steering, new Set(steering.map(file => file.edit.path)), files => this.#runWritten(files, "session"));
+    const sourceScope = steering.map(file => file.edit.path);
+    if (steering.every(file => file.revision === revision)) {
+      const sent = await deliverEditSteer(this.#host.steerTarget, { ...request, revision, sourceScope, violations: [...steered, ...elsewhere] });
+      if (sent !== "none") this.#owed.session.sent(steering, new Map(sourceScope.map(path => [path, sent])), retry);
+      return;
+    }
+    const ownFiles = steeringFiles(steering, steered);
+    this.#owed.session.sent(ownFiles, await steerByRevision(this.#host.steerTarget, ownFiles, steered, request), retry);
+    if (elsewhere.length > 0) await deliverEditSteer(this.#host.steerTarget, { ...request, revision, sourceScope, violations: elsewhere });
   }
 
   /** The audit of a check, started as it is asked for: whose change it is, the rules its run carries and its files. */

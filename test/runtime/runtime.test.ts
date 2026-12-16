@@ -1043,7 +1043,7 @@ describe("Rerail tool results waiting for their edit's check", () => {
   // A call whose result never came is checked at the stop. That check outlasts the stop and ends while the next edit's
   // result waits for its own check: the result answers with both steers, and only its own edit's keeps the edit's lead.
   it("leads late an earlier edit's steer that ends while a later edit's result waits, and keeps that result's own steer", async () => {
-    const { runtime, root, session, check, settles, turnEnd } = await hookSession();
+    const { runtime, root, session, check, settles, turnEnd, secondSettle } = await hookSession();
     const write = (id: string, file: string) => {
       const input = { file_path: join(root, file), content: BAD };
       return { eventId: `call-${id}`, sessionId: session.sessionId, toolCallId: id, toolName: "Write", input, effect: effectOf("Write", input) };
@@ -1057,7 +1057,8 @@ describe("Rerail tool results waiting for their edit's check", () => {
       await vi.advanceTimersByTimeAsync(15_000);
       expect(await ending).toEqual([]);
 
-      await runtime.ingest({ kind: "call", ...write("t2", "b.ts") });
+      const call = runtime.ingest({ kind: "call", ...write("t2", "b.ts") });
+      expect(await Promise.race([call.then(() => "call answered"), secondSettle.promise.then(() => "waited again")])).toBe("call answered");
       await writeFile(join(root, "b.ts"), BAD);
       const answering = runtime.ingest({ kind: "result", eventId: "result-t2", sessionId: session.sessionId, toolCallId: "t2", toolName: "Write", output: "ok" });
       await vi.waitFor(() => expect(settles).toContain("steering"), { timeout: 10_000 });

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ResidentRrSession } from "../../../src/engine/rr/rr-checkout-session.js";
-import { RrLocalPool } from "../../../src/engine/rr/rr-local-pool.js";
+import { RrLocalPool, type RrLocalOutcome, type RrLocalRequest } from "../../../src/engine/rr/rr-local-pool.js";
 import type { RrRunOutcome } from "../../../src/engine/rr/rr-runner.js";
 import { PoolMemory, RrRunSlots } from "../../../src/engine/rr/rr-run-slots.js";
 
@@ -328,6 +328,208 @@ describe("RrLocalPool", () => {
       expect(pool.workerCount).toBe(3);
       await vi.advanceTimersByTimeAsync(1);
       expect([pool.workerCount, workers.filter(worker => worker.closed).length]).toEqual([2, 1]);
+    } finally {
+      await pool.closeAll();
+      vi.useRealTimers();
+    }
+  });
+
+  it("gives a worker's cold compile the cold deadline and subsequent warm checks the warm deadline", async () => {
+    const deadlines: number[] = [];
+    const pool = new RrLocalPool(
+      () => ({
+        lost: undefined,
+        forget: () => undefined,
+        close: async () => undefined,
+        async run(_root, _run, deadlineMs) {
+          deadlines.push(deadlineMs);
+          return OK;
+        },
+      }),
+      new PoolMemory(),
+      () => 1,
+      () => 60_000,
+      () => 180_000,
+    );
+    try {
+      await pool.run({ root: "/repo", policies: ["/a.rerail"], options: {}, inputFiles: ["a.py"] });
+      await pool.run({ root: "/repo", policies: ["/a.rerail"], options: {}, inputFiles: ["b.py"] });
+      // A different policy set is cold again on this worker.
+      await pool.run({ root: "/repo", policies: ["/b.rerail"], options: {}, inputFiles: ["c.ts"] });
+      expect(deadlines).toEqual([180_000, 60_000, 180_000]);
+    } finally {
+      await pool.closeAll();
+    }
+  });
+
+  it("caps concurrent cold compiles to three workers so bursts do not thrash every core at once", async () => {
+    const held = Promise.withResolvers<RrRunOutcome>();
+    const workers: FakeWorker[] = [];
+    const pool = new RrLocalPool(
+      () => {
+        const worker = makeWorker(async () => await held.promise);
+        workers.push(worker);
+        return worker.session;
+      },
+      new PoolMemory(),
+      () => 8,
+      () => 60_000,
+    );
+    try {
+      const checks = Array.from({ length: 6 }, (_, i) =>
+        pool.run({ root: `/repo-${i}`, policies: ["/a.rerail"], options: {}, inputFiles: [`f${i}.py`] }),
+      );
+      expect(pool.workerCount).toBe(3);
+      expect(pool.queued).toBe(3);
+      held.resolve(OK);
+      // Draining resolves all remaining queued checks cleanly.
+      const settled = await Promise.all(checks);
+      expect(settled.every(outcome => outcome.status === "completed")).toBe(true);
+    } finally {
+      await pool.closeAll();
+    }
+  });
+
+  it("marks a deadline kill during cold compile as cold and leaves a warm kill unmarked", async () => {
+    const killedOutcome: RrRunOutcome = {
+      status: "killed",
+      reason: "deadline",
+      wallMs: 60_000,
+      peakRssBytes: 1024,
+      budgets: { deadlineMs: 60_000, threads: 1, memoryBytes: 1024 ** 3, store: false },
+    };
+    let call = 0;
+    const pool = new RrLocalPool(
+      () => makeWorker(async () => {
+        call += 1;
+        // Worker 1 dies on its first (cold) run; worker 2 finishes cold compile, then dies on its second (warm) run.
+        if (call === 1) return killedOutcome;
+        if (call === 2) return OK;
+        return killedOutcome;
+      }).session,
+      new PoolMemory(),
+      () => 1,
+      () => 60_000,
+    );
+    try {
+      const coldKill = await pool.run({ root: "/repo", policies: ["/a.rerail"], options: {}, inputFiles: ["a.py"] });
+      expect(coldKill).toMatchObject({ status: "killed", cold: true });
+      const warmed = await pool.run({ root: "/repo", policies: ["/a.rerail"], options: {}, inputFiles: ["b.py"] });
+      expect(warmed.status).toBe("completed");
+      const warmKill = await pool.run({ root: "/repo", policies: ["/a.rerail"], options: {}, inputFiles: ["c.py"] });
+      expect(warmKill.status).toBe("killed");
+      expect("cold" in warmKill ? warmKill.cold : undefined).toBeUndefined();
+    } finally {
+      await pool.closeAll();
+    }
+  });
+
+  it("reuses three warm workers for a slow-to-compile policy set without spawning a fourth cold worker, while another policy set still starts", async () => {
+    const slowCold: RrRunOutcome = { status: "completed", files: 1, wallMs: 65_000, peakRssBytes: 1024, findings: [], failures: [] };
+    const gates: PromiseWithResolvers<RrRunOutcome>[] = [];
+    const pool = new RrLocalPool(
+      () => makeWorker(async () => {
+        const gate = Promise.withResolvers<RrRunOutcome>();
+        gates.push(gate);
+        return await gate.promise;
+      }).session,
+      new PoolMemory(),
+      () => 8,
+      () => 60_000,
+    );
+    try {
+      // Three initial slow-compiling Python workers start, two more Python checks and one TypeScript check queue behind them.
+      const firstWave = Array.from({ length: 5 }, (_, i) =>
+        pool.run({ root: `/py-${i}`, policies: ["/py.rerail"], options: {}, inputFiles: [`f${i}.py`] }),
+      );
+      const queuedTs = pool.run({ root: "/ts-queued", policies: ["/ts.rerail"], options: {}, inputFiles: ["q.ts"] });
+      expect(pool.workerCount).toBe(3);
+      expect(pool.queued).toBe(3);
+      // Worker 1 finishes its 65 s cold compile; it takes py-3, py-4 stays capped behind the three Python workers,
+      // and drain scans past py-4 to start queuedTs on a fourth worker.
+      gates[0]!.resolve(slowCold);
+      await firstWave[0];
+      expect(pool.workerCount).toBe(4);
+      expect(pool.queued).toBe(1);
+      // Even after workers 2 and 3 finish compiling and all three are busy with warm checks, a 4th Python check waits rather than spawning cold.
+      gates[1]!.resolve(slowCold);
+      gates[2]!.resolve(slowCold);
+      await Promise.all([firstWave[1], firstWave[2]]);
+      const warmChecks = Array.from({ length: 3 }, (_, i) =>
+        pool.run({ root: `/py-warm-${i}`, policies: ["/py.rerail"], options: {}, inputFiles: [`w${i}.py`] }),
+      );
+      expect(pool.workerCount).toBe(4);
+      expect(pool.queued).toBe(2);
+      while (gates.length > 0) {
+        const next = gates.shift()!;
+        next.resolve(OK);
+        await Promise.resolve();
+        await Promise.resolve();
+      }
+      const all = await Promise.all([...firstWave, queuedTs, ...warmChecks]);
+      expect(all.every(o => o.status === "completed")).toBe(true);
+    } finally {
+      await pool.closeAll();
+    }
+  });
+
+  it("batches expired retries of the same checkout and policy set into one worker run while keeping alone checks solo", async () => {
+    vi.useFakeTimers();
+    const hold = Promise.withResolvers<RrRunOutcome>();
+    const runs: (readonly string[])[] = [];
+    const pool = new RrLocalPool(
+      () => makeWorker(async (_root, _policies, inputFiles) => {
+        runs.push(inputFiles ?? []);
+        if (runs.length === 1) return await hold.promise;
+        return {
+          ...OK,
+          files: inputFiles?.length ?? 0,
+          findings: (inputFiles ?? []).map(path => ({
+            policy: "p", clause: "c", code: "p", message: "m", path, line: 1, tag: null, parameters: {}, span: null, fix: null,
+          })),
+        };
+      }).session,
+      new PoolMemory(),
+      () => 1,
+      () => 1_000,
+    );
+    const owner = {};
+    const retries: Promise<RrLocalOutcome>[] = [];
+    const queueWithRetry = (file: string, alone = false): Promise<RrLocalOutcome> => {
+      const request: RrLocalRequest = { root: "/repo", policies: ["/p.rerail"], options: {}, inputFiles: [file], ...(alone ? { alone: true } : {}) };
+      return pool.run(request, () => ({
+        owner,
+        expired: () => ({
+          run: () => { retries.push(pool.run(request)); },
+          leave: () => undefined,
+        }),
+      }));
+    };
+    try {
+      const busy = pool.run({ root: "/other", policies: ["/p.rerail"], options: {}, inputFiles: ["busy.py"] });
+      const e1 = queueWithRetry("a.py");
+      const e2 = queueWithRetry("b.py");
+      const e3 = queueWithRetry("c.py");
+      const laterOther = pool.run({ root: "/other-2", policies: ["/p.rerail"], options: {}, inputFiles: ["later.py"] }, () => ({
+        owner: {},
+        expired: () => ({
+          run: () => { retries.push(pool.run({ root: "/other-2", policies: ["/p.rerail"], options: {}, inputFiles: ["later.py"] })); },
+          leave: () => undefined,
+        }),
+      }));
+      const solo = queueWithRetry("solo.py", true);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect((await Promise.all([e1, e2, e3, laterOther, solo])).every(o => o.status === "waited")).toBe(true);
+      // A fresh non-expired check for the same checkout joins the expired batch too.
+      const fresh = queueWithRetry("d.py");
+      hold.resolve(OK);
+      await busy;
+      await vi.advanceTimersByTimeAsync(0);
+      const settled = await Promise.all([...retries, fresh]);
+      expect(settled.every(o => o.status === "completed")).toBe(true);
+      // Run 1 is busy.py; run 2 batches expired a.py, b.py, c.py plus non-expired d.py together ahead of later.py; run 3 runs later.py; run 4 runs solo.py alone in its own turn.
+      expect(runs).toEqual([["busy.py"], ["a.py", "b.py", "c.py", "d.py"], ["later.py"], ["solo.py"]]);
+      expect(settled.map(o => o.status === "completed" ? o.findings.map(f => f.path) : [])).toEqual([["a.py"], ["b.py"], ["c.py"], ["later.py"], ["solo.py"], ["d.py"]]);
     } finally {
       await pool.closeAll();
       vi.useRealTimers();

@@ -938,7 +938,7 @@ one and each worktree) share.
   session past its deadline or its memory is stopped and lost. A scan's run takes the runner's default deadline, since
   no agent waits for it.
   `RERAIL_RR_DEADLINE_MS` replaces all of them. The daemon's `.rerail` children share half the machine: every run
-  over a checkout, every session's check and its first run take turns in one queue, one child computing at a time. Rules whose findings depend only on the edited file are the exception: they are checked on that file alone, in single-thread workers of their own outside this queue (one per core, at most 8, started as checks ask for them, those past two closed after a minute with no check; `RERAIL_RR_LOCAL_WORKERS` replaces the most). Checks of one checkout and rule set that wait for a worker run together in one run, each reporting its own files' findings; a checkout's checks asked while the first worker for its rules still compiles them wait for that worker rather than start another. They wait for no whole-checkout run and no other checkout's check, and a cross-file pack that passes its budget does not stop them.
+  over a checkout, every session's check and its first run take turns in one queue, one child computing at a time. Rules whose findings depend only on the edited file are the exception: they are checked on that file alone, in single-thread workers of their own outside this queue (one per core, at most 8, started as checks ask for them, those past two closed after a minute with no check; `RERAIL_RR_LOCAL_WORKERS` replaces the most). Checks of one checkout and rule set that wait for a worker run together in one run, each reporting its own files' findings; a checkout's checks asked while the first worker for its rules still compiles them wait for that worker rather than start another. They can wait for other file-local checks but not for a whole-checkout run. A cross-file pack that passes its budget does not stop them.
   A session's check after a completed run of its rules goes before every run that reads a checkout cold (a first run,
   a run over the whole checkout after edits, a scan's run), so a ready checkout's check waits only for the turn going
   on. No run waits in the queue longer than its own deadline: one whose turn has not come by then starts no process
@@ -946,12 +946,15 @@ one and each worktree) share.
   ends within its wait and its deadline. An edit check that missed its turn, or whose worker or run failed, is checked
   again without another write of the file: a file-local check keeps its place in the queue, and an attempt that fails
   again waits for the agent's next turn end. If a file-local batch hits its time or memory limit, Rerail runs each
-  check separately. A `.rerail` check that hits its limit alone stops there.
+  check separately. File-local workers have 180 seconds for the first run of a rule set, including compilation,
+  and 60 seconds for later runs. At most three compile at once. A first run that hits its limit gets one separate
+  retry. A check that hits its limit alone on a warm worker or on that retry stops there.
   A native edit check that throws runs again at the next event or turn end. If a batch reaches its 60 s deadline,
   Rerail retries each edit separately. A second timeout stops only the edit that timed out alone. If rules change
   during a check, the new rules check the latest edit, including sources whose package facts the edit changed.
-  If another writer's change drops a queued warning, `touched-files` checks
-  the current file on disk. In `ai-output`, Rerail waits for the agent's text or its next write.
+  If another writer's change makes a warning stale before or after it enters the queue, `touched-files` checks
+  the current file on disk. In `ai-output`, file-local retries report only the agent's lines that survive on disk.
+  Other checks wait for the agent's text or its next write.
   If a `.rerail` rule file changed since Rerail read it, the check waits for the next reading. It then runs the
   current rules. A rule edited by hand under `created-rules/` may still need a daemon restart. The check reports
   lines written since the oldest unreported edit, once the file on disk holds them. At turn end, the wait for checks

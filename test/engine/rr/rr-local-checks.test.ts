@@ -140,14 +140,14 @@ describe("RerailLocalChecks", () => {
     const steers: (SteerMetadata | undefined)[] = [];
     const drops = droppedSteers();
     // The catalog's reading of the rules: a new one each time it reads a changed rule.
-    const catalog = { version: "v1" };
+    const catalog = { version: "v1", read: () => rules };
     const delivery: RuleSteerDelivery = {
       requestSteer: async (_s, _d, _text, meta) => { steers.push(meta); },
       wasUndelivered: drops.wasUndelivered,
       sourceRevision: drops.sourceRevision,
     };
     const checks = new RerailLocalChecks({
-      sessionId: "s", workspaceRoot: root, rules: () => rules, catalogRevision: () => catalog.version, pool, nestedCheckouts: () => [],
+      sessionId: "s", workspaceRoot: root, rules: () => catalog.read(), catalogRevision: () => catalog.version, pool, nestedCheckouts: () => [],
       audits: { start: () => "audit", finish: (_id, result) => { results.push(result); }, progress: () => undefined, interrupt: () => undefined },
       steerTarget: { sessionId: "s", delivery, workspaceRoot: root, presentPath: path => path, steerShell: undefined },
     });
@@ -161,7 +161,7 @@ describe("RerailLocalChecks", () => {
       held.resolve();
       await pool.closeAll();
     });
-    return { checks, edit, busy: checks.warm(), release: held.resolve, failWarm: held.reject, results, steers, runs, pool, start, worker, drops, rules, catalog };
+    return { checks, edit, busy: checks.warm(), release: held.resolve, failWarm: held.reject, results, steers, runs, pool, start, worker, drops, rules, catalog, delivery };
   }
 
   it("steers an edit that outwaited the worker, before later work and without another write to that file", async () => {
@@ -574,5 +574,116 @@ describe("RerailLocalChecks", () => {
     await retried;
     expect(ran).toHaveLength(3);
     expect(steers).toHaveLength(2);
+  });
+
+  it("recovers a discarded steer without another write when another writer moves the revision", async () => {
+    const { checks, edit, busy, release, delivery, drops, steers } = busyChecks();
+    release();
+    await busy;
+    vi.spyOn(delivery, "requestSteer").mockImplementationOnce(async (_s, _d, _text, meta) => {
+      drops.drop(meta, 2);
+      return "discarded";
+    });
+    await checks.check([edit("a.py")], 1, "ai-output", "steer");
+    checks.rulesChanged();
+    await vi.advanceTimersByTimeAsync(0);
+    await checks.turnEnded();
+    expect(steers).toMatchObject([{ revision: 2, scope: ["a.py"], generatedEdit: { violations: [{ path: "a.py", code: "assert" }] } }]);
+  });
+
+  it("retries a steer whose delivery threw at turn end", async () => {
+    const { checks, edit, busy, release, delivery, steers } = busyChecks();
+    release();
+    await busy;
+    vi.spyOn(delivery, "requestSteer").mockRejectedValueOnce(new Error("delivery failed"));
+    await checks.check([edit("a.py")], 1, "ai-output", "steer");
+    expect(steers).toEqual([]);
+    await checks.turnEnded();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(steers).toMatchObject([{ revision: 1, scope: ["a.py"] }]);
+  });
+
+  it("retries a local check when the rule lookup throws", async () => {
+    const { checks, edit, busy, release, catalog, results, steers } = busyChecks();
+    release();
+    await busy;
+    vi.spyOn(catalog, "read").mockImplementationOnce(() => { throw new Error("rule lookup failed"); });
+    const checking = checks.check([edit("a.py")], 1, "ai-output", "steer");
+    expect(await checking.catch((error: unknown) => error)).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(results).toMatchObject([{ status: "failed", failures: [{ code: "adapter-error" }] }, { status: "completed" }]);
+    expect(steers).toMatchObject([{ revision: 1, scope: ["a.py"] }]);
+  });
+
+  it("retries an unexpected left outcome and records a failed retry until turn end", async () => {
+    const { checks, edit, busy, release, pool, results, steers } = busyChecks();
+    release();
+    await busy;
+    vi.spyOn(pool, "run").mockResolvedValueOnce({ status: "left" }).mockRejectedValueOnce(new Error("pool rejected the check"));
+    await checks.check([edit("a.py")], 1, "ai-output", "steer");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(results).toMatchObject([
+      { status: "interrupted" },
+      { status: "failed", failures: [{ code: "adapter-error", message: "The .rerail check failed unexpectedly: pool rejected the check" }] },
+    ]);
+    await checks.turnEnded();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(steers).toMatchObject([{ revision: 1, scope: ["a.py"] }]);
+  });
+
+  it("forgets the lines written while all the matching rules were off", async () => {
+    const { rules, checks, edit, busy, release, results } = busyChecks();
+    release();
+    await busy;
+    const saved = rules.pop()!;
+    await checks.check([edit("a.py")], 1, "ai-output", "steer");
+    rules.push(saved);
+    await checks.check([edit("a.py", "assert x\n", "assert x\ny = 1\n")], 2, "ai-output", "steer");
+    expect(results).toMatchObject([{ status: "completed", violations: [] }]);
+  });
+
+  it("retries a check killed during cold compile and steers it", async () => {
+    const { pool, checks, edit, busy, release, results, steers } = busyChecks();
+    release();
+    await busy;
+    vi.spyOn(pool, "run").mockResolvedValueOnce({ ...killed, cold: true });
+    await checks.check([edit("a.py")], 1, "ai-output", "steer");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(results).toMatchObject([{ status: "completed", failures: [{ code: "budget-exceeded" }] }, { status: "completed" }]);
+    expect(steers).toMatchObject([{ revision: 1, scope: ["a.py"] }]);
+  });
+
+  it.each(["queue expiry", "turn end"])("checks surviving session lines at %s without blaming the other writer", async boundary => {
+    const { worker, checks, edit, busy, release, results, steers } = busyChecks();
+    const written = edit("a.py", "x = 1\n", "x = 1\nassert session\n");
+    const disk = "assert other\nx = 1\nassert session\nassert extra\n";
+    const finding = (message: string, line: number) => {
+      const startByte = disk.indexOf(message);
+      return {
+        policy: "no-assert", clause: "Assert", code: "assert", message, path: "a.py", line: line + 1,
+        span: { startByte, endByte: startByte + message.length, startLine: line, startColumn: 0, endLine: line, endColumn: message.length },
+        tag: null, parameters: {}, fix: null,
+      };
+    };
+    if (boundary === "turn end") {
+      release();
+      await busy;
+      edit("a.py", "", disk);
+    }
+    const first = checks.check([written], 1, "ai-output", "steer");
+    if (boundary === "queue expiry") await vi.advanceTimersByTimeAsync(1_000);
+    await first;
+    vi.spyOn(worker, "run").mockResolvedValueOnce({
+      status: "completed", files: 1, wallMs: 5, peakRssBytes: 1024, failures: [],
+      findings: [finding("assert other", 0), finding("assert session", 2), finding("assert extra", 3)],
+    });
+    if (boundary === "queue expiry") {
+      edit("a.py", "", disk);
+      release();
+      await busy;
+    } else await checks.turnEnded();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(results.at(-1)?.violations?.map(v => v.message)).toEqual(["assert session"]);
+    expect(steers).toMatchObject([{ generatedEdit: { violations: [{ message: "assert session" }] } }]);
   });
 });

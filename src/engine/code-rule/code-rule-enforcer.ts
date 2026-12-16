@@ -88,8 +88,6 @@ const AUDIT_MAX_DURATION_MS = 5 * 60_000;
 /** The most source files the repository walk reads. */
 export const AUDIT_MAX_FILES = 100_000;
 const AUDIT_MAX_FAILURES = 20;
-/** The recorded `package` facts of a source a superseded evaluation repackaged: never equal to any facts' JSON, so the source is resent. */
-const UNREPORTED_FACTS = "\0unreported";
 /** The most source bytes the repository walk reads in total. */
 export const AUDIT_MAX_SOURCE_BYTES = 512 * 1024 * 1024;
 /**
@@ -298,10 +296,10 @@ type RecheckContext = { packages: ReadonlyMap<string, string>; cache: SourceFact
 type AppliedTogether = {
   evaluation: Evaluation;
   repackaged: ReadonlyMap<string, CodeRuleEdit[]>;
-  /** Marks `sources` as sent with facts no later edit matches, as `#apply`'s `unreported` does for a superseded edit. */
-  unreported: (sources: readonly CodeRuleEdit[]) => void;
 };
 type PreparedWorkspace = {
+  /** Package facts sent to this workspace, including during replay. */
+  packages: Map<string, string>;
   workspace: NativeCodeRuleDslWorkspace;
   version: string;
   provenance: readonly AuditRuleProvenance[];
@@ -723,8 +721,6 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
   readonly #versions = new Map<string, number>();
   readonly #workspaceRevisions = new Map<NativeCodeRuleDslWorkspace, number>();
   readonly #workspaceEvaluations = new Map<NativeCodeRuleDslWorkspace, Evaluation>();
-  /** Package facts at the last edit check, by source. Quiet replay rebuilds the workspace but reports no findings. */
-  readonly #checkedPackages = new Map<string, string>();
   readonly #workspaceStorage = new Map<NativeCodeRuleDslWorkspace, Promise<boolean>>();
   readonly #pending = new PendingEdits();
   /** Native attempts waiting for another event, outside the pump that drains `#pending`. */
@@ -758,6 +754,12 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
    * `undelivered`). The source's next edit reports what it generated since then (`#reportBase`).
    */
   readonly #unreported = new Map<string, { base: ReportBase; published: boolean; revision?: number; after?: ReportBase }>();
+  /**
+   * Applied sources whose repackaged findings were left unpublished (by a superseded manifest edit or a tie's
+   * adoption): carried across workspace replacements so replaying them with the new facts on disk never hides them
+   * from the replacement check.
+   */
+  readonly #unreportedRepackaged = new Set<string>();
   #spoolDirectory: string | undefined;
   #spoolSequence = 0;
   readonly #spoolRemovals = new Set<Promise<void>>();
@@ -1231,8 +1233,8 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
         if (prepared === undefined || this.#closing) continue;
         const edit = await this.#load(stored);
         if (this.#closing) continue;
-        const { unreported } = await this.#apply(prepared.workspace, edit);
-        unreported();
+        const { repackaged } = await this.#apply(prepared, edit);
+        this.#markRepackaged(repackaged);
         this.#replaceAppliedEdit(path, stored, edit);
       } catch (error) {
         // The workspace keeps its older text of the file until the session's next edit of it: nothing is audited here.
@@ -1427,7 +1429,7 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
     this.#workspaceRevisions.clear();
     this.#workspaceStorage.clear();
     this.#workspaceEvaluations.clear();
-    this.#checkedPackages.clear();
+    this.#unreportedRepackaged.clear();
     this.#ownedAudits?.close();
   }
 
@@ -1523,7 +1525,7 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
     this.#workspaceRevisions.set(workspace, 0);
     this.#workspaceEvaluations.set(workspace, emptyEvaluation());
     const crossFile = snapshot.codeRules.some(rule => rule.crossFile);
-    return { workspace, version: snapshot.version, provenance: snapshot.provenance, codeRules: snapshot.codeRules, storage, crossFile };
+    return { workspace, packages: new Map(), version: snapshot.version, provenance: snapshot.provenance, codeRules: snapshot.codeRules, storage, crossFile };
   }
 
   #disposeWorkspace(workspace: NativeCodeRuleDslWorkspace): void {
@@ -1585,14 +1587,20 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
     // One facts cache for the pass: each package's graph is walked on disk once, not once per applied source.
     const facts = sourceFactsCache();
     for (const stored of this.#applied.values())
-      await this.#apply(replacement.workspace, await this.#load(stored), facts);
+      await this.#apply(replacement, await this.#load(stored), facts);
     return await this.#applyRequest(replacement.workspace, { files: [], removed: [] });
   }
 
   /** Makes `replacement`, given every applied edit and evaluated as `result`, the workspace that checks edits. */
   #install(replacement: PreparedWorkspace, result: Evaluation): void {
     this.#replacement = undefined;
-    if (this.#workspace !== undefined) this.#disposeWorkspace(this.#workspace.workspace);
+    if (this.#workspace !== undefined) {
+      // A quiet replay can read a manifest change that no hook reported. Only an installed replay counts.
+      for (const [path, facts] of replacement.packages) {
+        if (this.#workspace.packages.get(path) !== facts) this.#unreportedRepackaged.add(path);
+      }
+      this.#disposeWorkspace(this.#workspace.workspace);
+    }
     this.#workspace = replacement;
     this.#beginPassedOverAgain();
     this.#readFailures.delete("catalog");
@@ -1773,14 +1781,14 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
     // None could be read: what their reads made ready is published as the edit that may steer ends, as `#check` does.
     if (loaded.length === 0) return await this.#publishFor(...taken.at(-1)!);
     if (prepared === undefined) throw new Error("Policy workspace could not be initialized");
-    await this.#finishAllTogether(prepared.workspace, loaded);
+    await this.#finishAllTogether(prepared, loaded);
   }
 
   /** Applies `loaded` in one apply, then reads each edit's findings: the last, the one that may steer, first. */
-  async #finishAllTogether(workspace: NativeCodeRuleDslWorkspace, loaded: readonly [string, StoredEdit, CodeRuleEdit][]): Promise<void> {
+  async #finishAllTogether(prepared: PreparedWorkspace, loaded: readonly [string, StoredEdit, CodeRuleEdit][]): Promise<void> {
     for (const [path] of loaded) this.#readFailures.delete(path);
     this.#readFailures.delete("worker");
-    const applied = await this.#applyTogether(workspace, loaded.map(([, , edit]) => edit));
+    const applied = await this.#applyTogether(prepared, loaded.map(([, , edit]) => edit));
     for (const [path, stored, edit] of loaded) this.#replaceAppliedEdit(path, stored, edit);
     const [steering, ...others] = [loaded.at(-1)!, ...loaded.slice(0, -1)];
     await this.#finishTogether(steering!, applied);
@@ -1797,7 +1805,7 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
   async #finishTogether([path, stored, edit]: [string, StoredEdit, CodeRuleEdit], applied: AppliedTogether): Promise<void> {
     const repackaged = applied.repackaged.get(path) ?? [];
     try {
-      await this.#finishPendingEvaluation(path, stored, edit, applied.evaluation, repackaged, () => applied.unreported(repackaged));
+      await this.#finishPendingEvaluation(path, stored, edit, applied.evaluation, repackaged);
     } catch (error) {
       await this.#failEdit(path, stored, error);
     }
@@ -1848,9 +1856,9 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
     if (prepared === undefined) throw new Error("Policy workspace could not be initialized");
     this.#readFailures.delete(path);
     this.#readFailures.delete("worker");
-    const { evaluation, repackaged, unreported } = await this.#apply(prepared.workspace, edit);
+    const { evaluation, repackaged } = await this.#apply(prepared, edit);
     this.#replaceAppliedEdit(path, stored, edit);
-    await this.#finishPendingEvaluation(path, stored, edit, evaluation, repackaged, unreported);
+    await this.#finishPendingEvaluation(path, stored, edit, evaluation, repackaged);
   }
 
   #readFailureForEdit(path: string, edit: CodeRuleEdit): AuditFailure | undefined {
@@ -1863,11 +1871,17 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
   #replaceAppliedEdit(path: string, stored: StoredEdit, edit: CodeRuleEdit): void {
     const previous = this.#applied.get(path);
     if (previous !== undefined) this.#release(previous);
-    if (edit.deleted) this.#applied.delete(path);
-    else {
+    if (edit.deleted) {
+      this.#applied.delete(path);
+      this.#unreportedRepackaged.delete(path);
+    } else {
       stored.references += 1;
       this.#applied.set(path, stored);
     }
+  }
+
+  #markRepackaged(sources: readonly CodeRuleEdit[]): void {
+    for (const source of sources) this.#unreportedRepackaged.add(source.path);
   }
 
   /**
@@ -1881,7 +1895,6 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
     edit: CodeRuleEdit,
     result: Evaluation,
     repackaged: readonly CodeRuleEdit[],
-    unreported: () => void,
   ): Promise<void> {
     const failures = result.failures.map((item) => ({ ...item, stage: "evaluate" as const }));
     const reported = this.#reportedAgain(stored, repackaged, result);
@@ -1891,9 +1904,11 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
     this.#finishEdit(path, stored, { kind, status: result.status, violations: [...own, ...[...reported.values()].flat()], failures });
     if (kind === "overtaken") {
       if (stored.scope === "ai-output") this.#unreported.set(path, { base, published: false });
-      unreported();
+      this.#markRepackaged(repackaged);
       return;
     }
+    this.#unreportedRepackaged.delete(path);
+    for (const source of repackaged) this.#unreportedRepackaged.delete(source.path);
     this.#recordPublished(path, stored, edit, own, base);
     this.#evaluation = result;
     this.#storeReadyViolations(path, stored, edit, own, reported);
@@ -1940,7 +1955,7 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
     if (scope === "ai-output") this.#unreported.set(path, { base, published: true, revision });
     if (mode !== "steer" || this.#steerDelivery.sourceRevision === undefined) return;
     const file = this.#owed.note({ edit, base, revision, scope, mode });
-    this.#owed.sent([file], new Set([path]), async ([dropped]) => {
+    this.#owed.sent([file], new Map([[path, "queued"]]), async ([dropped]) => {
       if (scope === "touched-files") {
         this.#trackAudit(this.#retryCurrentFile(dropped!, stored), true);
         return;
@@ -2640,11 +2655,10 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
    * evaluation waits for the pass's end.
    */
   async #apply(
-    workspace: NativeCodeRuleDslWorkspace,
+    { workspace, packages }: PreparedWorkspace,
     edit: CodeRuleEdit,
     pass?: SourceFactsCache,
-  ): Promise<{ evaluation: Evaluation; repackaged: CodeRuleEdit[]; unreported: () => void }> {
-    const packages = this.#checkedPackages;
+  ): Promise<{ evaluation: Evaluation; repackaged: CodeRuleEdit[] }> {
     const serverGraph = workspace.readsServerGraph();
     const cache = pass ?? sourceFactsCache();
     const overlay = pass === undefined ? overlayOf(edit) : undefined;
@@ -2663,23 +2677,16 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
       : await this.#repackagedSources(edit, directory, { packages, cache, serverGraph, overlay });
     const files = [...own, ...rechecked];
     const evaluation = await this.#sendFiles(workspace, edit, files, pass);
-    if (pass === undefined) {
-      recordSentPackages(packages, edit, files);
-      workspace.evictInactive();
-    }
-    // A superseded evaluation's repackaged sources: no facts match the mark, so the next edit reaching them resends them.
-    const unreported = () => {
-      for (const { path } of repackaged) if (packages.has(path)) packages.set(path, UNREPORTED_FACTS);
-    };
-    return { evaluation, repackaged, unreported };
+    recordSentPackages(packages, edit, files);
+    if (pass === undefined) workspace.evictInactive();
+    return { evaluation, repackaged };
   }
 
   /**
    * One apply (`#applyRequest`) of what `#apply` sends for each of `edits`: each text with its facts, the deletions
    * removed, and the applied sources an edit gives other facts (`#recheckedFolder`), each once, none of `edits` again.
    */
-  async #applyTogether(workspace: NativeCodeRuleDslWorkspace, edits: readonly CodeRuleEdit[]): Promise<AppliedTogether> {
-    const packages = this.#checkedPackages;
+  async #applyTogether({ workspace, packages }: PreparedWorkspace, edits: readonly CodeRuleEdit[]): Promise<AppliedTogether> {
     const context = { packages, cache: sourceFactsCache(), serverGraph: workspace.readsServerGraph(), sent: new Set(edits.map(edit => edit.path)) };
     const files: WorkspaceFile[] = [];
     const repackaged = new Map<string, CodeRuleEdit[]>();
@@ -2693,10 +2700,7 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
     for (const edit of edits) recordSentPackages(packages, edit, []);
     for (const file of files) recordSentPackages(packages, { path: file.path, language: file.language }, [file]);
     workspace.evictInactive();
-    const unreported = (sources: readonly CodeRuleEdit[]) => {
-      for (const { path } of sources) if (packages.has(path)) packages.set(path, UNREPORTED_FACTS);
-    };
-    return { evaluation, repackaged, unreported };
+    return { evaluation, repackaged };
   }
 
   /**
@@ -2744,7 +2748,11 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
     return path !== edit.path && !this.#pending.has(path) && (directory === "" || path.startsWith(`${directory}/`));
   }
 
-  /** Each applied source under `directory` whose facts changed: `files` to send again, and `repackaged`, the applied edits they came from. */
+  #alreadyReported(path: string, facts: string, sent: string): boolean {
+    return !this.#unreportedRepackaged.has(path) && facts === sent;
+  }
+
+  /** Resend a source whose package changed or whose last change never reached an audit. */
   async #repackagedSources(edit: CodeRuleEdit, directory: string, { packages, cache, serverGraph, overlay }: {
     packages: ReadonlyMap<string, string>; cache: SourceFactsCache; serverGraph: boolean; overlay: SourceOverlay | undefined;
   }): Promise<{ files: WorkspaceFile[]; repackaged: CodeRuleEdit[] }> {
@@ -2754,7 +2762,7 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
       const stored = this.#applied.get(path);
       if (stored === undefined || !this.#mayRecheck(path, edit, directory)) continue;
       const facts = await sourceFileFacts(this.#workspaceRoot, path, stored.language, cache, serverGraph, overlay);
-      if (JSON.stringify(facts.package ?? null) === sent) continue;
+      if (this.#alreadyReported(path, JSON.stringify(facts.package ?? null), sent)) continue;
       const applied = await this.#load(stored);
       if (applied.generatedText === undefined) continue;
       files.push({ path, language: applied.language, source: applied.generatedText, ...facts });

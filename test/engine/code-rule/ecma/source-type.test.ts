@@ -233,10 +233,46 @@ describe("a JavaScript or TypeScript file's module system", () => {
       await enforcer.settle();
       expect(steers).toMatchObject([{ revision: 2, scope: expect.arrayContaining(["lib/a.js"]) }]);
       expect([...audits.values()].at(-1)?.result?.violations).toMatchObject([{ path: "lib/a.js", code: "REQUIRE" }]);
+      // A later rules change must not bring back an obligation the replacement already reported.
+      rule = { ...CODE_RULE, revision: 3 };
+      enforcer.refreshCodeRules();
+      await enforcer.settle();
+      await enforcer.auditGeneratedEdits("package-facts", {
+        revision: 3, checkpoints: ["edit"], edits: [{ path: "lib/package.json", language: "json", deleted: true }],
+      });
+      await enforcer.settle();
+      expect([...audits.values()].at(-1)?.result?.violations).toEqual([]);
     } finally {
       apply.mockRestore();
       await close();
     }
+  });
+
+  it.each(["reverses", "confirms"])("matches a fresh audit when a manifest edit %s a change read during replay", async action => {
+    const manifest = '{ "type": "commonjs" }\n';
+    const module = '{ "type": "module" }\n';
+    const reverses = action === "reverses";
+    const sources = { "package.json": reverses ? manifest : module, "a.js": "module.exports = require('x');\n" };
+    const root = await repository(false, sources);
+    let rule: CodeRule = { ...CODE_RULE, mode: "log" };
+    const { edit, enforcer, audits, close } = await enforcerFor(root, () => rule, sources);
+    try {
+      expect(await edit()).toEqual(reverses ? { "a.js REQUIRE": 1 } : {});
+      // Another writer changes the module system without a hook. Only the new workspace reads it.
+      await writeFile(join(root, "package.json"), reverses ? module : manifest);
+      rule = { ...CODE_RULE, revision: 2 };
+      enforcer.refreshCodeRules();
+      // Refresh prepares the replacement. A separate edit runs the replay before the manifest changes again.
+      await writeFile(join(root, "b.js"), "1;\n");
+      await edit([{ path: "b.js", language: "javascript", generatedText: "1;\n" }]);
+      await writeFile(join(root, "package.json"), manifest);
+      await edit([{ path: "package.json", language: "json", generatedText: manifest }]);
+      const incremental = [...audits.values()].at(-1)?.result;
+      const [full] = await enforcer.audit("package-facts", { scope: "repository", mode: "log" });
+      const result = audits.get(full!)?.result;
+      expect(result?.violations).toMatchObject([{ path: "a.js", code: "REQUIRE" }]);
+      expect(incremental?.violations).toEqual(result?.violations);
+    } finally { await close(); }
   });
 
   it("stops retrying an edit after its second deadline and records why", async () => {
@@ -556,6 +592,9 @@ describe("a package.json edit alone", () => {
       enforcer.turnEnded();
       await enforcer.settle();
       expect(steers).toMatchObject([{ revision: 2, scope: ["own.js"] }]);
+      expect([...audits.values()].filter(a => a.paths.includes("own.js")).at(-1)?.result).toMatchObject({
+        status: "completed", violations: [{ path: "own.js", code: "PROGRAM" }],
+      });
       expect([...audits.values()].filter(a => a.paths.includes("slow.js")).map(a => a.result?.status)).toEqual(["failed", "failed"]);
     } finally { await close(); }
   });
