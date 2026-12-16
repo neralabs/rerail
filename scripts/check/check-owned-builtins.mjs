@@ -3,7 +3,7 @@
 //
 // Rerail fixes several classes of Windows defect by sending every use of a built-in through one module. Each row of
 // RULES names that module (the owner), the built-in modules, the names in them only the owner may reach (or none, when
-// no use is safe) or, for a row with `options`, the options only the owner may call them with, the files the rule
+// no use is safe) or, for a row with `calls`, the calls only the owner may make, the files the rule
 // covers, and the reason:
 //
 //   child-process   node:child_process, anywhere in src/. On Windows Node starts a child with a visible window unless
@@ -137,8 +137,8 @@ const outside = id => path => inSrc(path) && !Object.hasOwn(LEFT_OUT[id], path);
 
 /**
  * One owned built-in: `names` are dotted paths inside each of `modules` (`constants.O_NOFOLLOW`); without them every
- * value use of the module is the owner's. With `options`, reaching the names is free and only a call with one of those
- * options in its second argument is the owner's. `covers` picks the files the rule reads, the owner aside.
+ * value use of the module is the owner's. With `calls`, reaching the names is free and only a call the predicate
+ * accepts is the owner's. `covers` picks the files the rule reads, the owner aside.
  */
 export const RULES = [
   {
@@ -201,7 +201,7 @@ export const RULES = [
     owner: "src/engine/file-replace.ts",
     modules: FS,
     names: ["rm"],
-    options: ["maxRetries"],
+    calls: call => optionsSet(call.arguments[1], ["maxRetries"]),
     covers: inSrc,
     message: "gives rm maxRetries, which rm repeats at every level of the folder, so a file Windows holds a folder down stalls the removal for minutes; use removeWithRetry from src/engine/file-replace.ts, which counts its own tries",
   },
@@ -336,16 +336,16 @@ function importBindings(node) {
 const elementKey = element => nameText(element.propertyName ?? element.name);
 
 /** Whether an object literal's property may set one of `names`: a spread, a key the check cannot read, or one of them. */
-function propertySets(property, names) {
+function propertySets(property, names, accepts) {
   if (ts.isSpreadAssignment(property)) return true;
   const key = nameText(property.name);
-  return key === undefined || names.includes(key);
+  return key === undefined || (names.includes(key) && accepts(property));
 }
 
-/** Whether a call's options argument may set one of `names`: options that are no object literal may hold any. */
-function optionsSet(options, names) {
+/** Unreadable options may set any name. A rule can allow a known value such as `recursive: false`. */
+export function optionsSet(options, names, accepts = () => true) {
   if (options === undefined) return false;
-  return !ts.isObjectLiteralExpression(options) || options.properties.some(property => propertySets(property, names));
+  return !ts.isObjectLiteralExpression(options) || options.properties.some(property => propertySets(property, names, accepts));
 }
 
 /** The paths an `export ... from` clause hands on: the module itself for `*` and `* as m`, else each value name. */
@@ -545,16 +545,16 @@ const CHECKS = new Map([
   [ts.SyntaxKind.ExportSpecifier, ["checkLocalExport"]],
   [ts.SyntaxKind.ExportAssignment, ["checkExportAssignment"]],
   [ts.SyntaxKind.VariableStatement, ["checkExportedVariables"]],
-  [ts.SyntaxKind.CallExpression, ["checkProgram", "checkOptions", "checkDecode"]],
+  [ts.SyntaxKind.CallExpression, ["checkProgram", "checkCall", "checkDecode"]],
 ]);
 
 /** A file's walk: what each local name reaches inside a watched module, and every finding. */
 class Walk {
   constructor(source, rules) {
     this.source = source;
-    /** The rules on reaching a module or a name; {@link optionRules} are on the options a call of a name passes. */
-    this.rules = rules.filter(rule => rule.options === undefined && rule.decodes === undefined);
-    this.optionRules = rules.filter(rule => rule.options !== undefined);
+    /** Rules on reaching a name or module, and rules that apply only when a name is called. */
+    this.rules = rules.filter(rule => rule.calls === undefined && rule.decodes === undefined);
+    this.callRules = rules.filter(rule => rule.calls !== undefined);
     /** The rules on decoding a file's text ({@link FileTexts}). */
     this.decodeRules = rules.filter(rule => rule.decodes === true);
     this.texts = new FileTexts(this, this.decodeRules);
@@ -733,12 +733,12 @@ class Walk {
     }
   }
 
-  /** A call of a name a rule with `options` owns, passing one of them: `rm(path, { maxRetries: 10 })`. */
-  checkOptions(call) {
+  /** A call the owner alone may make, such as `rm(path, { maxRetries: 10 })`. */
+  checkCall(call) {
     const reach = this.resolve(call.expression);
     if (reach === undefined) return;
-    for (const rule of this.optionRules) {
-      if (reaches(rule, reach) && optionsSet(call.arguments[1], rule.options)) this.report(call, rule);
+    for (const rule of this.callRules) {
+      if (reaches(rule, reach) && rule.calls(call)) this.report(call, rule);
     }
   }
 
