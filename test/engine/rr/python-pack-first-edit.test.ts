@@ -31,7 +31,11 @@ it("reads the installed Python program and reports three findings on a new worke
   const pool = new RrLocalPool(reported => session = new RrSession(localWorkerBudgets(), reported));
   try {
     vi.stubEnv("RERAIL_HOME", home);
+    // Installing a pack must not spend a file check's deadline. Restore the normal limit for the edit.
+    const deadline = process.env.RERAIL_RR_DEADLINE_MS;
+    vi.stubEnv("RERAIL_RR_DEADLINE_MS", "1");
     const added = await addPackSpecs([repositoryPath("packs", "python")], linkingPackStore(home, {}));
+    vi.stubEnv("RERAIL_RR_DEADLINE_MS", deadline);
     expect(added).not.toHaveProperty("problem");
     const root = join(home, "checkout");
     const path = "app/bad.py";

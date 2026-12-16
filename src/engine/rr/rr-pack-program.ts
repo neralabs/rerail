@@ -8,7 +8,7 @@ import type { RerailRuleEntry } from "../code-rule/code-rule-dsl-catalog.js";
 import { CODE_RULE_DIALECTS, codeRuleLanguageDialects, isCodeRuleAstLanguage } from "../code-rule/code-rule-languages.js";
 import { withHomeLock } from "../native/file-lock.js";
 import { compareDeterministicStrings } from "../stable-json.js";
-import { localWorkerBudgets } from "./rr-budgets.js";
+import { describeBudgets, localWorkerBudgets, type RrBudgets } from "./rr-budgets.js";
 import { runChild } from "./rr-child-process.js";
 import { hasImage, publishImage } from "./rr-program-image.js";
 import { unchangedRules } from "./rr-rule-files.js";
@@ -51,11 +51,12 @@ export function defaultGroup<T extends LocalRule>(rules: readonly T[]): readonly
 }
 
 /** Recheck the inputs after the child exits. A pack update may have run while the program was being built. */
-async function build(home: string, key: string, program: LocalProgram): Promise<void> {
+async function build(home: string, key: string, program: LocalProgram, budgets: () => RrBudgets): Promise<void> {
   if (hasImage(home, key)) return;
   const policies = [...program.policies];
+  // The preparer writes only its private image, even when checkout runs keep their store.
   await runChild(out => ({ kind: "prepare", policies, options: program.options, out }),
-    { cwd: home, budgets: localWorkerBudgets() }, async (directory, outcome) => {
+    { cwd: home, budgets: { ...budgets(), store: false } }, async (directory, outcome) => {
       if (outcome.status !== "completed" || outcome.value !== true) return;
       if (unchangedRules([{ id: key, files: program.files! }]).failures.length !== 0) return;
       await publishImage(home, key, join(directory, "image"));
@@ -63,13 +64,13 @@ async function build(home: string, key: string, program: LocalProgram): Promise<
 }
 
 /** One preparer per home, never a queue behind another install or session. A miss leaves normal checking intact. */
-export async function prepareLocalProgram(home: string, program: LocalProgram): Promise<boolean> {
+export async function prepareLocalProgram(home: string, program: LocalProgram, budgets: () => RrBudgets = localWorkerBudgets): Promise<boolean> {
   if (program.policies.length < LARGE_GROUP) return false;
   const key = programKey(program);
   if (key === undefined) return false;
   try {
     await withHomeLock(home, { name: "rr-programs", busy: () => new Error("Another pack is being prepared") },
-      () => build(home, key, program));
+      () => build(home, key, program, budgets));
     return hasImage(home, key);
   } catch {
     // A read-only home, a full disk or a concurrent preparation cannot invalidate a checked installation.
@@ -92,6 +93,7 @@ export async function prepareInstalledPacks(home: string, catalog: RuleCatalog, 
     if (!pack || pack.rules.length < LARGE_GROUP) continue;
     const ids = pack.rules.filter(rule => rule.on && !catalog.notRun.has(rule.id)).map(rule => rule.id);
     const rules = ids.sort(compareDeterministicStrings).flatMap(rule => installedRule(catalog, rule));
-    await prepareLocalProgram(home, localProgram(defaultGroup(rules)));
+    // At install, read the whole pack on the pack reader's budget. Session warm-up stays on one thread.
+    await prepareLocalProgram(home, localProgram(defaultGroup(rules)), describeBudgets);
   }
 }
