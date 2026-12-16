@@ -99,8 +99,10 @@ const packsFileSchema = z.object({
 /** Why `path` is not a repository-relative folder inside the repository, or undefined when it is one. */
 export function pathProblem(path: string): string | undefined {
   if (path === "") return "is empty";
-  // A control character (NUL among them) names no folder a person writes, and NUL is no file name the system takes.
-  if (/\p{Cc}/u.test(path)) return "has a control character";
+  // A control character (C0, DEL or C1; NUL among them) names no folder a person writes, and NUL is no file name the
+  // system takes. An explicit range, not a Unicode property escape: this reaches the hook bundles, which an older Node
+  // must parse.
+  if (/[\x00-\x1f\x7f-\x9f]/u.test(path)) return "has a control character";
   if (path.includes("\\")) return "uses \\; separate folders with /";
   if (path.startsWith("/") || /^[A-Za-z]:/u.test(path)) return "is absolute; give it relative to the repository's root";
   if (path.split("/").some(segment => segment === "" || segment === "." || segment === "..")) return "must name a folder inside the repository, without empty, . or .. parts";
