@@ -8,7 +8,7 @@ import { isRerailStarted } from "../runtime/repository-start.js";
 import { RerailRuntime } from "../runtime/runtime.js";
 import { engineLink, engineRequestBody, type EngineLink, type EngineRuntimeConfiguration } from "../runtime/engine-service.js";
 import { DATABASE_CORRUPT, eventErrorCode, RERAIL_EVENT_MAX_FRAME_BYTES } from "../runtime/event-protocol.js";
-import { DATABASE_RECOVERY_ADVICE } from "../runtime/daemon/database-damage.js";
+import { databaseFailure, DATABASE_RECOVERY_ADVICE } from "../engine/storage/database-damage.js";
 import { leaveUntaken, UntakenFolderFullError } from "../engine/storage/hook-records/untaken-events.js";
 import { scrubValue } from "../engine/secret-scrub.js";
 import { WITHHELD_OUTPUT, type Withheld } from "../engine/transcript-boundary.js";
@@ -176,9 +176,8 @@ export type SessionStartFailure = "autostart-off" | typeof DATABASE_CORRUPT;
  */
 export function answerAutostartOff<Output>(error: unknown, startsSession: boolean, answer: (line: string, reason: SessionStartFailure) => Output): Output {
   if (!startsSession) throw error;
-  if (error instanceof Error && eventErrorCode(error) === DATABASE_CORRUPT) {
-    return answer(`${error.message}. ${DATABASE_RECOVERY_ADVICE}`, DATABASE_CORRUPT);
-  }
+  const damage = error instanceof Error && eventErrorCode(error) === DATABASE_CORRUPT ? error.message : databaseFailure(error);
+  if (damage !== undefined) return answer(`${damage}. ${DATABASE_RECOVERY_ADVICE}`, DATABASE_CORRUPT);
   const line = error instanceof DaemonUnreachableError ? autostartOffLine(error.cause) : undefined;
   if (line === undefined) throw error;
   return answer(line, "autostart-off");

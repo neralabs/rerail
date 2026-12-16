@@ -3,6 +3,7 @@ import {
   RERAIL_HOSTS, STEER_STRATEGIES, type AdapterDelivery, type AdapterEvent, type CallEffect, type SessionNoteRules,
 } from "../engine/adapter-contract.js";
 import type { ReportedPreimage } from "../engine/code-rule/tool-result/reported-preimage.js";
+import { databaseFailure } from "../engine/storage/database-damage.js";
 import { RULE_MODES } from "../engine/catalog/rule-mode.js";
 
 export const RERAIL_EVENT_PROTOCOL_PREFACE = "RERAIL-EVENTS/1";
@@ -183,6 +184,8 @@ export function decodeRerailEventFrame(line: string): RerailEventFrame {
 const EngineRefusalSchema = z.object({ error: z.string(), code: EventErrorCodeSchema.optional() });
 
 export function encodeEngineRefusal(error: unknown): string {
+  const damage = databaseFailure(error);
+  if (damage !== undefined) return JSON.stringify({ error: damage, code: DATABASE_CORRUPT });
   const code = eventErrorCode(error);
   return JSON.stringify({ error: error instanceof Error ? error.message : String(error), ...(code === undefined ? {} : { code }) });
 }

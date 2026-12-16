@@ -519,7 +519,7 @@ export type NativeStatus = { ok: true; kernelVersion: string } | { ok: false; er
 export interface DaemonHealth extends Pick<DaemonState, "version" | "pid" | "ui"> {
   status: "ok";
   uptimeMs: number;
-  /** Set once SQLite reports damage during an event, a settings read or a waiting record write. */
+  /** Set when a reader has seen SQLite damage in this file, even before this daemon started. */
   database: { path: string; exists: boolean; damageObserved?: boolean };
   native: NativeStatus;
   /** The bundled model against `model/manifest.json` (`engine/native/model-status.ts`). */

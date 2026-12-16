@@ -1,5 +1,6 @@
 import { accessSync, constants, existsSync, mkdirSync } from "node:fs";
 import Database from "better-sqlite3";
+import { openObservedSqlite } from "./database-damage.js";
 import { basename, dirname, join } from "node:path";
 import { sql } from "drizzle-orm";
 import { drizzle, type BetterSQLite3Database } from "drizzle-orm/better-sqlite3";
@@ -51,7 +52,7 @@ function connectSqlite(path: string, readonly: boolean): RerailDatabase {
     // The folder too: SQLite writes its journal and WAL beside the file.
     for (const target of existsSync(path) ? [path, dirname(path)] : []) accessSync(target, constants.W_OK);
   }
-  const client = new Database(path, { readonly });
+  const client = openObservedSqlite(path, { readonly });
   try {
     const database = drizzle(client, { schema });
     client.pragma(`busy_timeout = ${String(BUSY_TIMEOUT_MS)}`);
