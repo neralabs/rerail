@@ -125,6 +125,20 @@ describe("RrLocalPool", () => {
     }
   });
 
+  it("waits for a failed worker's exit at shutdown even after removing it from the pool", async () => {
+    const exit = Promise.withResolvers<void>();
+    const { session } = makeWorker(async () => ({ status: "failed", message: "boom" }));
+    const pool = new RrLocalPool(() => ({ ...session, close: () => exit.promise }), new PoolMemory());
+    await pool.run({ root: "/repo", policies: ["/a.rerail"], options: {}, inputFiles: ["a.ts"] });
+    const order: string[] = [];
+    const closed = pool.closeAll().then(() => order.push("closed"));
+    await new Promise<void>(resolve => setImmediate(resolve));
+    order.push("exit");
+    exit.resolve();
+    await closed;
+    expect(order).toEqual(["exit", "closed"]);
+  });
+
   it("retires a failed worker and starts a fresh one on the next check without locking out later checks", async () => {
     const workers: FakeWorker[] = [];
     const pool = new RrLocalPool(
