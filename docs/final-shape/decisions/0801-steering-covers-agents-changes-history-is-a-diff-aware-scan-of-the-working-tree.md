@@ -195,7 +195,32 @@ API fields) opened again on its own.
 - `ruleActivity` and the violation history reading facts directly on a database with a million findings, with and
   without each projection.
 
-## Open questions
+## Answers to the open questions
+
+A maintainer (Gabriel) answered each open question on 2026-12-17, while this record was built in PR #1744. The first
+changes what decision 0793 §4 says; only a person may edit 0793, so its text is left for a maintainer to bring in line.
+
+- **Decision 0793 §4, which findings count.** A working-tree scan's introduced findings count in a rule's and the
+  repository's figures, never in a session's: no agent made those changes. They are merged with agents' findings by
+  0793's identity, so a violation an agent was steered on and a later working-tree scan also found is one violation.
+  Findings at the merge base never count. `rerail scan` counts the same way as a working-tree scan: its introduced
+  findings count in the rule's and the repository's figures. Its report still lists every violation it found, and marks
+  which are introduced. Agents' figures are unchanged.
+- **Decision 0793 §5, "introduced on this branch".** The fingerprint and whether a finding is at the merge base are
+  stored with each finding. The dashboard does not change.
+- **The base branch.** The remote's default branch (`refs/remotes/origin/HEAD`, else the default branch of the
+  remote the current branch tracks), else a local `main`, else a local `master`, else none. A detached `HEAD` resolves
+  the same way, and its merge base is taken with `HEAD`. On the base branch itself the merge base is `HEAD`, so only
+  uncommitted work is introduced. Without Git, findings are still recorded, none is introduced, and the API says there
+  is no base.
+- **A person's edits.** "Not an agent's" is enough: a working-tree scan's findings (`state`) are attributed to no one.
+  Rerail cannot tell a person's save from an editor's or a script's without an editor integration.
+
+The maintainer put "introduced" as a violation that exists in the checkout and not on the default branch. This record
+compares with the merge base, as decided: the two differ only for a violation fixed on the base branch after the
+branch was made, which the merge base still holds.
+
+## Questions that were open
 
 - **For a maintainer, in decision 0793 §4:** 0793 counts only the regular checks in a rule's and a session's figures,
   and keeps `rerail scan` apart. A working-tree scan is neither an agent's check nor a scan someone asked for. Do its
