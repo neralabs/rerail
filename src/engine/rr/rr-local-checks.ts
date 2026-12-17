@@ -16,7 +16,7 @@ import { deliverSteer, steerSourceOf, type SteerTarget } from "../code-rule/edit
 import { asWritten, reportScope, type Gathered } from "./rr-edit-runs.js";
 import type { RrLocalOutcome, RrLocalPool } from "./rr-local-pool.js";
 import { defaultRerailHome } from "../storage/rerail-home.js";
-import { defaultGroup, localProgram, prepareLocalProgram } from "./rr-pack-program.js";
+import { localGroups, localProgram, pendingPreparation, prepareLocalProgram } from "./rr-pack-program.js";
 import { checkoutRemoved, removedCheckoutResult } from "./rr-removed-checkout.js";
 import { unchangedRules } from "./rr-rule-files.js";
 import { insideAny, takes } from "./rr-rule-scope.js";
@@ -44,7 +44,7 @@ interface LocalCheck {
   readonly files: readonly Gathered[];
   readonly owner: AuditOwner;
   readonly rules: readonly RerailRuleEntry[];
-  readonly changed: readonly AuditFailure[];
+  readonly changed: AuditFailure[];
   readonly auditId: string | undefined;
   readonly controller: AbortController;
 }
@@ -66,6 +66,26 @@ function sameLanguageGroups(matching: readonly RerailRuleEntry[], active: readon
   const languages = new Set(matching.flatMap(rule => rule.documents.map(document => document.language)));
   const matchingIds = new Set(matching.map(rule => rule.id));
   return active.every(rule => matchingIds.has(rule.id) || rule.documents.every(document => !languages.has(document.language)));
+}
+
+/** One audit and steer even when another pack fails. Attribute a stopped group only to its matching rules. */
+function combined(check: LocalCheck, groups: readonly RerailRuleEntry[][], outcomes: RrLocalOutcome[]): RrLocalOutcome {
+  if (outcomes.length === 1) return outcomes[0]!;
+  const result: Extract<RrLocalOutcome, { status: "completed" }> = {
+    status: "completed", findings: [], failures: [], files: check.files.length, wallMs: 0, peakRssBytes: 0,
+  };
+  for (const [index, outcome] of outcomes.entries()) {
+    if (leftRun(outcome)) return outcome;
+    if (outcome.status !== "completed") {
+      check.changed.push(...rrStoppedFailures(outcome, groups[index]!.filter(rule => check.rules.includes(rule))));
+      continue;
+    }
+    result.findings.push(...outcome.findings);
+    result.failures.push(...outcome.failures);
+    result.wallMs += outcome.wallMs;
+    result.peakRssBytes += outcome.peakRssBytes;
+  }
+  return result;
 }
 
 export class RerailLocalChecks {
@@ -145,17 +165,12 @@ export class RerailLocalChecks {
   warm(): Promise<void> {
     if (this.#closed || checkoutRemoved(this.#host.workspaceRoot)) return Promise.resolve();
     const { rules } = unchangedRules(this.#host.rules().filter(isOn));
-    if (rules.length === 0) return Promise.resolve();
-    const group = defaultGroup(rules);
-    const program = localProgram(group);
-    if (group.every(rule => rule.provenance.source.kind === "pack")) {
-      return this.#warmPack(program);
-    }
-    return this.#host.pool.warm({ root: this.#host.workspaceRoot, ...program });
+    return Promise.all(localGroups(rules).map(group => this.#warmGroup(group))).then(() => undefined);
   }
 
-  async #warmPack(program: ReturnType<typeof localProgram>): Promise<void> {
-    const prepared = await prepareLocalProgram(defaultRerailHome(), program);
+  async #warmGroup(group: readonly RerailRuleEntry[]): Promise<void> {
+    const program = localProgram(group);
+    const prepared = group.every(rule => rule.provenance.source.kind === "pack") && await prepareLocalProgram(defaultRerailHome(), program);
     if (!this.#closed) await this.#host.pool.warm({ root: this.#host.workspaceRoot, ...program, prepared });
   }
 
@@ -180,17 +195,36 @@ export class RerailLocalChecks {
       }
       return;
     }
-    const matching = this.#host.rules().filter(rule => isOn(rule) && written.some(file => takes(rule, file.edit.path)));
+    const active = this.#host.rules().filter(isOn);
+    const matching = active.filter(rule => written.some(file => takes(rule, file.edit.path)));
     if (matching.length === 0) return;
-    const check = this.#begin(written, owner, matching);
-    if (check.rules.length === 0) return this.#finish(check, { status: "failed", violations: [], failures: [...check.changed] });
+    const groups = localGroups(active, matching);
+    const builds = groups.flatMap(group => pendingPreparation(defaultRerailHome(), localProgram(group)) ?? []);
+    if (builds.length > 0) await Promise.all(builds);
+    if (this.#closed) return;
+    // Check the file digests after any wait, including policies present only to keep a batch stable.
+    const verified = unchangedRules(groups.flat());
+    const valid = new Set(verified.rules);
+    const selected = new Set(matching.map(rule => rule.id));
+    const check = this.#begin(written, owner, {
+      rules: matching.filter(rule => valid.has(rule)), failures: verified.failures.filter(failure => selected.has(failure.ruleId!)),
+    });
+    if (check.rules.length === 0) return this.#finish(check, { status: "failed", violations: [], failures: check.changed });
+    const ready = groups.map(group => group.filter(rule => valid.has(rule))).filter(group => group.some(rule => selected.has(rule.id)));
+    const outcomes = await Promise.all(ready.map(group => this.#runGroup(check, group)));
+    await this.#settle(check, combined(check, ready, outcomes));
+  }
+
+  async #runGroup(check: LocalCheck, rules: readonly RerailRuleEntry[]): Promise<RrLocalOutcome> {
     const outcome = await this.#host.pool.run({
       root: this.#host.workspaceRoot,
-      ...localProgram(check.rules),
-      inputFiles: written.map(file => file.edit.path),
+      ...localProgram(rules),
+      inputFiles: check.files.map(file => file.edit.path),
       signal: check.controller.signal,
     });
-    await this.#settle(check, outcome);
+    if (outcome.status !== "completed" || outcome.failures.length === 0) return outcome;
+    const outside = new Set(rrRunPolicies(rules.filter(rule => !check.rules.includes(rule))));
+    return { ...outcome, failures: outcome.failures.filter(failure => failure.policy === null || !outside.has(failure.policy)) };
   }
 
   #estimatedWallMs(edits?: readonly CodeRuleEdit[]): number {
@@ -198,7 +232,9 @@ export class RerailLocalChecks {
     const active = this.#host.rules().filter(isOn);
     const matching = active.filter(rule => edits.some(edit => takes(rule, edit.path)));
     if (matching.length === 0) return Infinity;
-    const exact = this.#host.pool.measuredWallMs?.(rrRunPolicies(matching), rrRunOptions(matching));
+    const groups = localGroups(active, matching);
+    if (groups.length !== 1) return Infinity;
+    const exact = this.#host.pool.measuredWallMs?.(rrRunPolicies(groups[0]!), rrRunOptions(groups[0]!));
     if (exact !== undefined) return exact;
     if (sameLanguageGroups(matching, active)) {
       const warmed = this.#host.pool.measuredWallMs?.(rrRunPolicies(active), rrRunOptions(active));
@@ -211,7 +247,7 @@ export class RerailLocalChecks {
     if (edits.length === 0) return;
     const files = edits.map(edit => ({ edit, base: edit, ...at }));
     const matching = this.#host.rules().filter(rule => isOn(rule) && files.some(file => takes(rule, file.edit.path)));
-    const check = this.#begin(files, owner, matching);
+    const check = this.#begin(files, owner, unchangedRules(matching));
     const failures = edits.map(edit => ({ clauseId: "source", code: "source-incomplete" as const, message: edit.readError!, path: edit.path, stage: "read" as const }));
     this.#finish(check, { status: "failed", violations: [], failures });
   }
@@ -228,8 +264,7 @@ export class RerailLocalChecks {
     return { edit, base, revision, scope, mode };
   }
 
-  #begin(files: readonly Gathered[], owner: AuditOwner, matching: readonly RerailRuleEntry[]): LocalCheck {
-    const { rules, failures } = unchangedRules(matching);
+  #begin(files: readonly Gathered[], owner: AuditOwner, { rules, failures }: ReturnType<typeof unchangedRules<RerailRuleEntry>>): LocalCheck {
     const check: LocalCheck = {
       files,
       owner,

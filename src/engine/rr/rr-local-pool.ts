@@ -11,7 +11,8 @@
  */
 import { localWorkerBudgets, localWorkerCount } from "./rr-budgets.js";
 import type { ResidentRrSession, StartResidentSession } from "./rr-checkout-session.js";
-import { type LocalProgram, programKey } from "./rr-pack-program.js";
+import { defaultRerailHome } from "../storage/rerail-home.js";
+import { type LocalProgram, publishedKey } from "./rr-pack-program.js";
 import { mib, told } from "./rr-repository-session.js";
 import type { RrRunOutcome } from "./rr-runner.js";
 import { LEFT_RUN, type LeftRunEnd, type PoolMember, type PoolMemory, type PoolPressure, PROCESS_SLOTS, type RrWaited } from "./rr-run-slots.js";
@@ -39,6 +40,8 @@ class LocalWorker implements PoolMember {
   busy = false;
   /** The last policy key this worker ran, so matching checks prefer it for warm program caches. */
   lastPolicies = "";
+  /** A child opens exactly one private program store for its lifetime. */
+  storeKey: string | undefined;
 
   constructor(
     start: StartResidentSession,
@@ -69,7 +72,7 @@ class LocalWorker implements PoolMember {
 
   /** Only a worker opening its store can start from a prepared program. */
   run(request: RrLocalRequest, policyKey: string, deadlineMs: number): Promise<RrRunOutcome> {
-    const key = this.lastPolicies === "" ? programKey(request) : undefined;
+    const key = this.lastPolicies === "" ? this.storeKey : undefined;
     this.busy = true;
     this.lastPolicies = policyKey;
     this.#memory.used(this);
@@ -111,7 +114,7 @@ export class RrLocalPool {
   /** Last warm wall time (ms) measured per policy set, shared across all sessions and checkouts in this pool. */
   readonly #measured = new Map<string, number>();
   /** Checkouts share a warm-up by policy set, but only its starting checkout may run the second pass. */
-  readonly #warming = new Map<string, { root: string; promise: Promise<void>; opening: LocalWorker | undefined }>();
+  readonly #warming = new Map<string, { root: string; promise: Promise<void> }>();
   #holders = 0;
 
   constructor(
@@ -185,14 +188,14 @@ export class RrLocalPool {
    * busy workers (so warm-ups never contend with live edit checks or flip `hasCapacity` false).
    */
   warm(request: Omit<RrLocalRequest, "inputFiles" | "signal"> & { readonly prepared?: boolean }): Promise<void> {
-    if (request.policies.length === 0) return Promise.resolve();
+    // Reading the image on an empty run would make the first edit wait for an extra evaluation.
+    if (request.prepared || request.policies.length === 0) return Promise.resolve();
     const policyKey = policySetKey(request.policies, request.options);
     if (this.#measured.has(policyKey)) return Promise.resolve();
     const existing = this.#warming.get(policyKey);
     if (existing !== undefined) return existing.promise;
     const first = this.#warmWorker(policyKey);
     if (first === undefined) return Promise.resolve();
-    const opening = request.prepared && first.lastPolicies === "" ? first : undefined;
     const warmRequest: RrLocalRequest = { ...request, inputFiles: [] };
     // A close can remove this entry and a new checkout can start warming the same policies before a pass ends.
     const current = (): boolean => this.#warming.get(policyKey)?.promise === promise;
@@ -207,7 +210,7 @@ export class RrLocalPool {
     })().finally(() => {
       if (current()) this.#warming.delete(policyKey);
     });
-    this.#warming.set(policyKey, { root: request.root, promise, opening });
+    this.#warming.set(policyKey, { root: request.root, promise });
     return promise;
   }
 
@@ -277,33 +280,32 @@ export class RrLocalPool {
     return promise;
   }
 
-  /** Use the first edit to measure the opening worker instead of loading a second copy of the same program. */
   #forEdit(request: RrLocalRequest, policyKey: string): { worker: LocalWorker | undefined } | { failed: string } {
-    const pending = this.#warming.get(policyKey);
-    if (pending?.opening?.busy && pending.root === request.root && this.#queue.length === 0) {
-      // The empty run drains this queue before the measurement pass. Later edits can still start in parallel.
-      this.#warming.delete(policyKey);
-      return { worker: undefined };
-    }
-    return this.#acquireWorker(policyKey);
+    return this.#acquireWorker(policyKey, publishedKey(defaultRerailHome(), request));
   }
 
-  /** Returns an idle worker (preferring one warm for `policyKey`), spawns one if under limit, or reports a start error when no busy worker exists. */
-  #acquireWorker(policyKey: string): { worker: LocalWorker | undefined } | { failed: string } {
+  /** An idle worker can take a different image only by reopening its store in a fresh child. */
+  #acquireWorker(policyKey: string, key?: string): { worker: LocalWorker | undefined } | { failed: string } {
     this.#pruneDead();
-    const matching = this.#workers.find(worker => !worker.busy && worker.live && worker.lastPolicies === policyKey);
+    const idle = this.#workers.filter(worker => !worker.busy);
+    const matching = idle.find(worker => key === undefined ? worker.lastPolicies === policyKey : worker.storeKey === key);
     if (matching !== undefined) return { worker: matching };
-    const idle = this.#workers.find(worker => !worker.busy && worker.live);
-    if (idle !== undefined) return { worker: idle };
-    let limit: number;
+    if (idle[0] !== undefined) {
+      if (key === undefined) return { worker: idle[0] };
+      this.#removeWorker(idle[0]);
+    }
     try {
-      limit = this.#limit();
+      if (this.#workers.length >= this.#limit()) return { worker: undefined };
     } catch (error) {
       return { failed: error instanceof Error ? error.message : String(error) };
     }
-    if (this.#workers.length >= limit) return { worker: undefined };
+    return this.#spawn(key);
+  }
+
+  #spawn(key: string | undefined): { worker: LocalWorker | undefined } | { failed: string } {
     try {
       const worker = new LocalWorker(this.#start, this.#memory, () => this.#queue.length > 0, evicted => this.#removeWorker(evicted));
+      worker.storeKey = key;
       this.#workers.push(worker);
       return { worker };
     } catch (error) {
@@ -340,7 +342,7 @@ export class RrLocalPool {
   #drain(): void {
     while (this.#queue.length > 0) {
       const next = this.#queue[0]!;
-      const acquired = this.#acquireWorker(next.policyKey);
+      const acquired = this.#forEdit(next.request, next.policyKey);
       if ("failed" in acquired) {
         this.#queue.shift();
         next.cleanup();
