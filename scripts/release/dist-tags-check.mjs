@@ -8,16 +8,15 @@
 //   node scripts/release/dist-tags-check.mjs <name>@<version>[:<dist-tag>] ...   (or $RELEASED, the same, space-separated)
 import { appendFileSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
-import { distTagReport, parseExpectation, readDistTags } from "./dist-tags.mjs";
+import { distTagReport, NPM_SERVE_WAIT_MS, parseExpectation, readDistTags } from "./dist-tags.mjs";
 
-const WAIT_MS = 20 * 60_000;
 const PAUSE_MS = 15_000;
 
 const args = process.argv.slice(2);
 const expected = (args.length > 0 ? args : (process.env.RELEASED ?? "").split(/\s+/u).filter((entry) => entry !== "")).map(parseExpectation);
 if (expected.length === 0) throw new Error("no published package to check: name <name>@<version>[:<dist-tag>] or set RELEASED");
 
-const deadline = Date.now() + WAIT_MS;
+const deadline = Date.now() + NPM_SERVE_WAIT_MS;
 let report;
 for (let attempt = 1; ; attempt += 1) {
   const distTags = await readDistTags(expected.map(({ name }) => name), { fresh: true });

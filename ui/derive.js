@@ -16,7 +16,7 @@ export const isRerailPack = pack => pack.publisher === "rerail" && pack.installe
 /** Whether a pack is the checkout's own rules (`.rerail/rules`): never installed or added, it runs in that worktree alone. */
 export const isWorktreePack = pack => pack.publisher === "worktree";
 /**
- * Whether a pack is a custom pack: a folder of rules kept in the repo, which the repo's `.rerail/packs.json` lists by
+ * Whether a pack is a custom pack: a folder of rules kept in the repo, which the repo's `.rerail` configuration lists by
  * `path`. The daemon marks such a pack with that path (`repositoryPath`), whatever its publisher: a listed folder with
  * its own pack.json keeps that file's. People get it with the repo, so it is not added or removed from the dashboard,
  * and the menu lists it with Custom rules.

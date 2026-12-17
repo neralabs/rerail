@@ -12,9 +12,10 @@ import { fileURLToPath } from "node:url";
 import semver from "semver";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { changesPackage, coreChanges, lockChangesCore, matrixChanges, publishRetryRefusal, retrySummary, shipsWithCore } from "../../scripts/release/core-paths.mjs";
-import { admitsRefusingCore, CHANGE_TYPES, changelogEntries, changelogEntryFileRefusal, changelogEntryType, changelogEntryTypeRefusal, changelogLead, changelogLeadRefusal, changelogSection, coreBeforeFloor, coreFloor, coreTagRefusal, DIMENSIONS_SINCE, firstChangelogSection, handWrittenChangelogEntries, HELD_OFF_SINCE, heldOffRules, isOpenRange, LANGUAGE_SINCE, newChangelogEntries, nextCoreVersion, NO_CHANGELOG_ENTRIES, PACK_FIELD_SINCE, packFieldsUsed, PLUGIN_PINS, raisedCoreRange, readChangelogEntries, releaseChangelog, RERAIL_DOCUMENTS_SINCE, rerailRules, RULE_KEY_SINCE, RUST_ENGINE_VERSION_FILE, setLockVersion, setPackageVersion, setPluginVersion, setRustEngineVersion, shippedLanguages, shippedRuleKeys, statedCore, unreleasedChangelogEntries } from "../../scripts/release/core.mjs";
+import { admitsRefusingCore, canaryCoreRange, CHANGE_TYPES, changelogEntries, changelogEntryFileRefusal, changelogEntryType, changelogEntryTypeRefusal, changelogLead, changelogLeadRefusal, changelogSection, coreBeforeFloor, coreFloor, coreTagRefusal, DIMENSIONS_SINCE, firstChangelogSection, handWrittenChangelogEntries, HELD_OFF_SINCE, heldOffRules, isOpenRange, LANGUAGE_SINCE, newChangelogEntries, nextCoreVersion, NO_CHANGELOG_ENTRIES, PACK_FIELD_SINCE, packFieldsUsed, PLUGIN_PINS, raisedCoreRange, readChangelogEntries, releaseChangelog, RERAIL_DOCUMENTS_SINCE, rerailRules, RULE_KEY_SINCE, RUST_ENGINE_VERSION_FILE, setLockVersion, setPackageVersion, setPluginVersion, setRustEngineVersion, shippedLanguages, shippedRuleKeys, statedCore, unreleasedChangelogEntries } from "../../scripts/release/core.mjs";
 import { RELEASE_NOTE_WORDS, releaseNoteRefusal } from "../../scripts/release/release-notes.mjs";
 import { CANARY_TAG, compareVersions, distTagReport, nextTrails, parseDistTagList, parseExpectation, publishRefusal, raiseNext, readDistTagsOrNone, releaseChannel } from "../../scripts/release/dist-tags.mjs";
+import { admitsPreBreakingCore, isOlderThanCoreRange, satisfiesCoreRange } from "../../src/engine/index.ts";
 import { linkFolder } from "../support/platform/links.ts";
 import { removeFolderSync } from "../support/platform/remove-folder.ts";
 
@@ -734,6 +735,44 @@ describe("isOpenRange", () => {
     [">0.1.0", false],
   ])("%s: %s", (range, open) => {
     expect(isOpenRange(range)).toBe(open);
+  });
+});
+
+describe("canaryCoreRange", () => {
+  // npm reads a range without prereleases past a comparator's own release; Rerail reads it with them (satisfiesCoreRange).
+  const npmAdmits = (core, range) => semver.satisfies(core, range);
+
+  it.each([
+    ["a canary core on a later release than the floor: its release is added", ">=0.3.0-0", "0.3.1-canary.2", ">=0.3.0-0 || >=0.3.1-0"],
+    ["one on a later major", ">=0.3.0-0", "1.0.0-canary.4", ">=0.3.0-0 || >=1.0.0-0"],
+    ["a canary core on the floor's own release, which npm admits: left", ">=0.3.1-0", "0.3.1-canary.2", ">=0.3.1-0"],
+    ["a plain core, which npm admits: left", ">=0.3.0-0", "0.3.1", ">=0.3.0-0"],
+    ["a core Rerail refuses too: left, for the canary run's check to report", ">=0.4.0-0", "0.3.1-canary.2", ">=0.4.0-0"],
+    ["a canary core before a plain floor, which Rerail refuses too: left", ">=0.3.1", "0.3.1-canary.2", ">=0.3.1"],
+  ])("%s", (_, range, core, stamped) => {
+    expect(canaryCoreRange(range, core)).toBe(stamped);
+    // npm admits the core under the range shipped exactly when Rerail admits it under the pack's own.
+    expect(npmAdmits(core, stamped)).toBe(satisfiesCoreRange(core, range));
+  });
+
+  it("leaves Rerail's reading of the range as it was: no core below the pack's floor is admitted, and every check reads it alike", () => {
+    const range = ">=0.3.0-0";
+    const stamped = canaryCoreRange(range, "0.3.1-canary.2");
+    for (const core of ["0.2.9", "0.2.99-canary.9", "0.3.0-0", "0.3.0", "0.3.1-canary.0", "0.3.1-canary.2", "0.3.1", "1.0.0-canary.1"]) {
+      expect(satisfiesCoreRange(core, stamped), core).toBe(satisfiesCoreRange(core, range));
+      expect(isOlderThanCoreRange(core, stamped), core).toBe(isOlderThanCoreRange(core, range));
+    }
+    expect(satisfiesCoreRange("0.2.9", stamped)).toBe(false);
+    expect(satisfiesCoreRange("0.2.99-canary.9", stamped)).toBe(false);
+    expect(admitsPreBreakingCore(stamped)).toBe(admitsPreBreakingCore(range));
+    // Check 5 of the pack validation, at and past each floor it knows.
+    for (const floor of ["0.2.5", "0.3.0", "0.3.1"]) {
+      for (const core of ["0.3.0", "0.3.1-canary.2", "0.3.1"]) expect(admitsRefusingCore(stamped, floor, core), `${floor} ${core}`).toBe(admitsRefusingCore(range, floor, core));
+    }
+  });
+
+  it("refuses to widen a range with an upper bound, which the added alternative would lift", () => {
+    expect(() => canaryCoreRange(">=0.3.0-0 <0.4.0-0", "0.3.1-canary.2")).toThrow("is not one open lower bound");
   });
 });
 
