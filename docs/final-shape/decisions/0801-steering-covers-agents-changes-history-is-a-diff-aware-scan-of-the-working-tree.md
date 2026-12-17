@@ -1,7 +1,9 @@
 # 0801. Steering covers agents' changes; history is a diff-aware scan of the working tree
 
-Status: decided (2026-12-17) by a maintainer (Tim); built in PR #1744. Issue #1617; written after PR #1628's review. Items 4 and 5
-touch decision 0793, which only a person may change: each is put to a maintainer as a question, not decided here.
+Status: decided (2026-12-17) by a maintainer (Tim); built in PR #1744. Issue #1617; written after PR #1628's review. Items 3, 4 and 5
+touch decision 0793, which only a person may change: which findings count (items 3 and 5) and the fingerprint (item 4)
+were put to a maintainer, whose answers are in "Answers to the open questions"; 0793's text is left for a maintainer
+to bring in line.
 
 ## Glossary
 
@@ -47,7 +49,7 @@ issue:
 - **Counting policy is written into the stored rows.** `audit_violations`, `rule_violation_rollup` and
   `audit_rule_set_uses` are derived from each audit's `violations_json` by SQLite triggers
   (`src/engine/storage/audit-history.ts`). The triggers decide, as rows are written, what counts: scans get no rows,
-  and before #1617 the `COUNTED` filter kept unattributed findings out of the rollup. Changing what counts therefore
+  and on `main` the `COUNTED` filter keeps unattributed findings out of the rollup (PR #1628 changes that). Changing what counts therefore
   meant rewriting the triggers, a migration with a hand-written backfill, and the three hand-written readers
   (`ruleActivity` in `audit-store.ts`, `TIED` in `session-store.ts`, the violation history). Five of the 22 migration
   steps on `main` already drop and recreate these triggers.
