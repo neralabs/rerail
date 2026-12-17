@@ -7,7 +7,7 @@ export const ownRules: JourneySpec = {
   name: "Rule Creation",
   title: "Making rules your own: create a rule, turn one down, decline a steer",
   who: "A developer who wants Rerail to enforce their own conventions, and to tune what steers.",
-  goal: "Write a rule and see it steer at once; turn a rule that steers too often off or to Log; see the agent's reason kept when it declines a steer.",
+  goal: "Write a rule and see it steer at once; turn a rule that steers too often off or to Log only; see the agent's reason kept when it declines a steer.",
   mistake: "The agent writes calls the person's rules forbid.",
   steps: [
     {
@@ -122,11 +122,11 @@ export const ownRules: JourneySpec = {
     },
     {
       id: "log-only",
-      title: "Set it to Log",
+      title: "Set it to Log only",
       where: "Dashboard",
-      input: { kind: "click", text: "Chooses Log on the rule's sheet" },
-      did: "Chose Log in the rule's Steer · Log choice.",
-      expected: "Log chosen, and a note saying Rerail records the rule's violations without telling the agent.",
+      input: { kind: "click", text: "Chooses Log only on the rule's sheet" },
+      did: "Chose Log only in the rule's Steer · Log only choice.",
+      expected: "Log only chosen, and a note saying Rerail records the rule's violations without telling the agent.",
       budget: click,
     },
     {

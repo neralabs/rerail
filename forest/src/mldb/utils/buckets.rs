@@ -51,7 +51,13 @@ pub fn bucket_dist_full(result: &mut Vec<f32>, freqs: &BucketFreqs) {
     result.reserve(freqs.size().saturating_sub(1));
     // We want the split points, which are half way in between the current value and the next one.
     for w in freqs.entries.windows(2) {
-        result.push((w[0].0 + w[1].0) * 0.5);
+        let mut val = ((w[0].0 as f64 + w[1].0 as f64) * 0.5) as f32;
+        if val == w[0].0 {
+            val = w[1].0;
+        }
+        if result.last().is_none_or(|&prev| prev < val) {
+            result.push(val);
+        }
     }
 }
 
@@ -91,20 +97,27 @@ pub fn bucket_dist_reduced(result: &mut Vec<f32>, freqs: &BucketFreqs, num_bucke
         // We split if we have enough in our bucket, or if the next one would have enough by itself.
         if n >= per_bucket && num > n as f64 {
             // Extra split, since this one had enough by itself.
-            let val = ((v as f64 + e[i - 1].0 as f64) / 2.0) as f32;
-            result.push(val);
-            bucket_sizes.push(num - n as f64);
+            let mut val = ((v as f64 + e[i - 1].0 as f64) * 0.5) as f32;
+            if val == e[i - 1].0 {
+                val = v;
+            }
+            if result.last().is_none_or(|&prev| prev < val) {
+                result.push(val);
+                bucket_sizes.push(num - n as f64);
+            }
             num -= n as f64;
         }
         if i + 1 < e.len() && (num >= per_bucket as f64 || e[i + 1].1 >= per_bucket) {
-            let mut val = (v + e[i + 1].0) * 0.5f32;
+            let mut val = ((v as f64 + e[i + 1].0 as f64) * 0.5) as f32;
             // If the two values are one ulp apart, then we need to make sure that it gets rounded up otherwise we
             // will have two buckets with the same split value.
             if val == v {
                 val = e[i + 1].0;
             }
-            result.push(val);
-            bucket_sizes.push(num);
+            if result.last().is_none_or(|&prev| prev < val) {
+                result.push(val);
+                bucket_sizes.push(num);
+            }
             num = 0.0;
         }
     }

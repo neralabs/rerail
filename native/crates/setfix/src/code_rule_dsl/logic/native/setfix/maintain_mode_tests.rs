@@ -164,3 +164,18 @@ fn a_recursive_components_driver_reports_its_work_under_its_probe() {
     assert!(!driver_step_counts(&db, "mm_rp").unwrap().iter().any(|d| worked(&d.1)), "read once");
     close(&db, "mm_rp").unwrap();
 }
+
+/// `Rel::based` must keep `Origin::killed` strictly ascending even when `gone` removes rows in descending id order
+/// and a subsequent `kill_row` inserts between them.
+#[test]
+fn based_keeps_out_of_order_gone_kills_ascending() {
+    let old = Arc::new(padded(&[&[1], &[2], &[3], &[4], &[5]], b"i"));
+    let gone = rel_of(&[&[5], &[2]], b"i");
+    let mut rel = Rel::based("mm_order", b"i", &old, Some(&gone)).expect("few dead");
+    assert!(rel.kill_row(2), "killing row id 2 between ids 1 and 4");
+    let moved = InRel::moved(rel);
+    assert_eq!(
+        unpadded(live(&moved)),
+        vec![rerail_blocks::vector![1], rerail_blocks::vector![4]]
+    );
+}

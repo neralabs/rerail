@@ -616,7 +616,7 @@ that checks less (T4), with no person in the loop.
   `.rerail` rule reads one, so a rule the agent writes cannot report on what such a file holds (B2, T5).
 - **What the person sees.** `/rerail-create` adds a rule the person asks for only after they say yes to its read-back,
   and lists every rule it suggests and adds with each message the rule can steer with. The dashboard lists every rule
-  in Custom rules, and a rule's page sets it to Log or turns it off, and removes one kept on this computer; a rule
+  in Custom rules, and a rule's page sets it to Log only or turns it off, and removes one kept on this computer; a rule
   written in the repository's `.rerail/rules/` also shows in the pull request's diff. This shows a change after it is
   made; it does not prevent it.
 - **CI.** `rerail scan --rules-ref <ref>` judges a pull request with the rules at a ref the pull request does not
@@ -1331,15 +1331,15 @@ request's code holds a secret: the Rerail check (below) hands the app key only t
 - **The Rerail check holds no key where it reads the pull request.** `reviewer-check.yml` runs on
   `pull_request_target` for every pull request, a fork's included, so the rules and the pass rule come from the base
   branch, and it hands the called workflow the app key without a same-repository gate. Its safety rests on the called
-  workflow, read at `check.yml@82cc0a6b` (Reviewer v0.3.1): the `scan` job checks the pull request out as data with
-  `contents: read`, no app key and no Actions cache, after it has uploaded the reviewer's own source. That job
-  installs the core and the packs at `next` from npm, and reads which versions `next` names from the reviewer's own
-  folder, so a `.npmrc` in the pull request can't change them. The `check` job, with no `GITHUB_TOKEN` scopes, is the
-  only one that names `REVIEWER_APP_PRIVATE_KEY`. It mints a neralabs-reviewer token with `checks: write` only, runs
-  the reviewer source the scan uploaded before checkout, and posts the check from the scan's results, which it
-  validates first. No job asks for more than the caller's `contents: read`. No model runs, and nothing goes to the
-  Rerail remote. Moving the pin means reading `check.yml` again. The check is report-only: main's ruleset does not
-  require it.
+  workflow, read at `check.yml@1059fb81` (Reviewer v0.3.1 with neralabs/reviewer#31): the `scan` job checks the pull
+  request out as data with `contents: read`, no app key and no Actions cache, after it has uploaded the reviewer's own
+  source. That job installs the core the base branch's `.rerail/rerail.json` `core` range admits (a semver range only,
+  read with no symlink followed) and the packs at `next` from npm, and asks npm from the reviewer's own folder, so a
+  `.npmrc` in the pull request can't change them. The `check` job, with no `GITHUB_TOKEN` scopes, is the only one that
+  names `REVIEWER_APP_PRIVATE_KEY`. It mints a neralabs-reviewer token with `checks: write` only, runs the reviewer
+  source the scan uploaded before checkout, and posts the check from the scan's results, which it validates first. No
+  job asks for more than the caller's `contents: read`. No model runs, and nothing goes to the Rerail remote. Moving
+  the pin means reading `check.yml` again. The check is report-only: main's ruleset does not require it.
 - **No branch code beside the write token.** `dependabot-pins.yml` runs branch code in a read-only job that uploads a
   patch; a second job applies only pin-file changes, then mints the write token and pushes.
 
@@ -1349,6 +1349,12 @@ request's code holds a secret: the Rerail check (below) hands the app key only t
 <summary>What remains</summary>
 
 - `release.yml` runs on any `v*` tag; the `release` environment approval is the only gate.
+- The core that the review (`reviewer.yml`) and the Rerail check (`reviewer-check.yml`) run is the newest release npm
+  has in the `core` range of the base branch's `.rerail/rerail.json`. While that range admits the 0.3.2 canaries and
+  0.3.2 is unreleased, that is a `release-canary.yml` publish: every core-changing merge to main publishes one, through
+  an environment with no required reviewer, so it is as trusted as main itself, not as a `release` approval. The
+  scan holds no key and reads the pull request as data; what such a core gets wrong is the check's verdict and the
+  findings the review is shown. The range's upper bound keeps a new core line behind an edit to that file.
 - An approval, the bot's included, survives later pushes: main's ruleset does not dismiss stale approvals, so a
   contributor can push to a branch after it is approved and merge it unreviewed.
 - `scripts/host/host-auth.ts` (developer smoke runs) copies an access-only OAuth token (no refresh token) into a

@@ -254,11 +254,25 @@ pub enum Op {
     },
     /// `node_order(node_reg, ord_bind)` -> O(1) `(doc_key << 32) | order(node_reg)`.
     NodeOrder { node_reg: u8, ord_bind: ColBind },
-    /// Virtual inlined `start(n, s)` / `rf_start(n, s)` when `n` is bound (O(1) load `tape.start[n]`).
-    /// `max_doc_lt` (`i64::MAX` when unbounded) and `require_host` preserve `@doc(n) < C` / `!guest_of` guards!
-    NodeStart { node_reg: u8, start_bind: ColBind, max_doc_lt: i64, require_host: bool },
-    /// Virtual inlined `start(n, s)` when `n` is unbound (scans `0..tape.n`).
-    ScanNodeStart { node_bind: ColBind, start_bind: ColBind, max_doc_lt: i64, require_host: bool },
+    /// Virtual inlined `start(n, s)` / `end(n, e)` when `n` is bound (O(1) load `tape.start[n]` or `tape.stop[n]`).
+    /// `max_doc_lt`, `require_host`, and `scope_not_rel` preserve `@doc(n) < C` / `!guest_of` / `!rr_scope_not` guards!
+    NodeStart { node_reg: u8, start_bind: ColBind, is_end: bool, max_doc_lt: i64, require_host: bool, scope_not_rel: Option<usize> },
+    /// Virtual inlined `start(n, s)` / `end(n, e)` when `n` is unbound (scans `0..tape.n`).
+    ScanNodeStart { node_bind: ColBind, start_bind: ColBind, is_end: bool, max_doc_lt: i64, require_host: bool, scope_not_rel: Option<usize> },
+    /// Virtual inlined 2-node span comparison (`hook_before`, `src_before`, `rcx_before`, `bw_after`):
+    /// `R(a, b) :- node(d, a, _, s1, e1), node(d, b, _, s2, e2), cmp(v1, v2)` evaluated in O(1) without materializing
+    /// an O(N^2) triangular table per document.
+    NodeSpanCmp {
+        a_reg: u8,
+        a_end: bool,
+        op: CmpOp,
+        b_reg: u8,
+        b_end: bool,
+        neg: bool,
+        max_doc_lt: i64,
+        require_host: bool,
+        scope_not_rel: Option<usize>,
+    },
     /// `docof(node_reg, doc_bind)` -> O(1) bind/check `tape.file_key`.
     DocOfNode { doc_bind: ColBind },
     /// `!guest_of(n, _)` -> O(1) check `!tape.is_guest` (no external `guest_of` read needed!).
@@ -321,6 +335,31 @@ pub enum Op {
     WithinAncestors { node_reg: u8, anc_reg: u8 },
     /// `within(n, a)` when `a` is bound, enumerating descendants in subtree of `a`.
     WithinDescendants { anc_reg: u8, node_reg: u8 },
+    /// Virtualized reflexive-within helper (`R(c, c) :- kind(c, _); R(c, e) :- within(c, e)`) when both are bound.
+    CheckIsOrWithin {
+        node_reg: u8,
+        anc_reg: u8,
+        neg: bool,
+        max_doc_lt: i64,
+        require_host: bool,
+        scope_not_rel: Option<usize>,
+    },
+    /// Virtualized reflexive-within helper when `n` is bound, enumerating `n, par[n], ... -> root`.
+    IsOrWithinAncestors {
+        node_reg: u8,
+        anc_reg: u8,
+        max_doc_lt: i64,
+        require_host: bool,
+        scope_not_rel: Option<usize>,
+    },
+    /// Virtualized reflexive-within helper when `a` is bound, enumerating `a` and all descendants of `a`.
+    IsOrWithinDescendants {
+        anc_reg: u8,
+        node_reg: u8,
+        max_doc_lt: i64,
+        require_host: bool,
+        scope_not_rel: Option<usize>,
+    },
     /// `precedes(a, b)` when both are bound: same parent, both `counts_in_place`, `idx[a] < idx[b]`.
     CheckPrecedes { a_reg: u8, b_reg: u8, neg: bool },
     /// `split_dot(q, m, x)`: splits `q` at the last `.` (or joins `m + "." + x` when `m` & `x` are bound).
