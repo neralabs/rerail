@@ -113,7 +113,7 @@ it.each(["bad.py", "test_bad.py", "__init__.py", "bad.pyi", "reused.py", "config
       }
       await runs.open(0);
       const findings = name === "configured.py" ? [...expected, "ruff-c901-complex-structure"].sort() : expected;
-      expect(await edit(`app/${name}`, source)).toEqual(name.endsWith(".pyi") ? ["ruff-e722-bare-except"] : findings);
+      expect(await edit(`app/${name}`, source)).toEqual(name.endsWith(".pyi") ? ["ruff-e722-bare-except", "ruff-pyi010-non-empty-stub-body"] : findings);
       const decisions = reports();
       expect(decisions.filter(line => line === "  - prepared" || line.startsWith("  - prepared, and stored for later processes (decision 0073)"))).toEqual([]);
       expect(decisions.some(line => line.startsWith("  - read from the store: an earlier process prepared the same program and additions (decision 0073)"))).toBe(true);
