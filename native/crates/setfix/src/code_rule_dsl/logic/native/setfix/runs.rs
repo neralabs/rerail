@@ -3144,7 +3144,7 @@ pub mod tests {
             let node = ((i / 2000) << 32) | (rand() % 6000) as i64;
             [node, (rand() % 40) as i64, node + (rand() % 50) as i64, (rand() % 100_000) as i64]
         }).collect();
-        let cpu = || { let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 }; unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut t) }; t.tv_sec as f64 * 1e9 + t.tv_nsec as f64 };
+        let cpu = || crate::code_rule_dsl::logic::native::setfix::thread_cpu() * 1e9;
         for (name, mut ix) in [("led", Index::led(rerail_blocks::vector![0, 2, 1, 3])), ("hashed", Index::hashed(&[0, 2], [1, 3]))] {
             let t0 = cpu();
             for w in 0..waves {

@@ -148,7 +148,7 @@ mod tests {
     #[ignore]
     fn a_bitmaps_walk_against_a_lists() {
         let n = 1_100_000u32;
-        let cpu = || { let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 }; unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut t) }; t.tv_sec as f64 * 1e9 + t.tv_nsec as f64 };
+        let cpu = || crate::code_rule_dsl::logic::native::setfix::thread_cpu() * 1e9;
         for values in [40u64, 6000] {
             let mut x = 0x2545_F491_4F6C_DD1Du64;
             let vals: Vec<i64> = (0..n).map(|_| { x ^= x << 13; x ^= x >> 7; x ^= x << 17; (x % values) as i64 }).collect();

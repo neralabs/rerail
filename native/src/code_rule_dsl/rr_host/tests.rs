@@ -820,6 +820,47 @@ fn a_policy_runs_with_its_own_options_and_its_findings_carry_their_fixes() {
     assert_eq!([&describe[0]["violations"], &describe[0]["options"]], [&fixes, &json!(["loud"])]);
 }
 
+/// Each `any` type, with a fix only under an option, as typescript-eslint's `no-explicit-any` offers it: the fix rule
+/// tests the option and a per-file relation of the rule's own beside it, and the library makes a cross-file part.
+const UNSET_OPTION_FIX: &str = ".policy \"rr-host-unset-option-fix\" revision 1
+.language typescript
+.mode log
+.scope include \"**/*.ts\"
+
+#include \"tsx/names.rerail\"
+
+.violation Any(at: node) \"any is used here\"
+    fix safe unknown \"Use unknown\"
+Any(a) :- kind(a, \"predefined_type\"), text(a, \"any\").
+.decl keyof_any(a: node)
+keyof_any(a) :- child(k, a, _), kind(k, \"index_type_query\").
+unknown(a) :- option(\"fixToUnknown\", \"true\"), !keyof_any(a) => replace(a, `unknown`).
+";
+
+/// A fix whose rule tests an option the run does not set offers nothing, and the policy runs: its edit's relation is
+/// empty, made by no rule, not the run's relation of no document in the cross-file part, which held the finding's node
+/// (decision 0677) and failed the policy. Given the option, the fix is offered.
+#[test]
+fn a_fix_under_an_option_the_run_does_not_set_offers_nothing_and_the_policy_runs() {
+    let text = "let x: any = 1;\n";
+    let root = folder("rr-host-unset-option-fix", &[("a.ts", text)]);
+    let rules = folder("rr-host-unset-option-fix-rules", &[("any.rerail", UNSET_OPTION_FIX)]);
+    let policies = [rules.join("any.rerail")];
+    let unset = run_with(&root, &policies, json!({}));
+    let mut values = serde_json::Map::new();
+    values.insert(policies[0].display().to_string(), json!({"fixToUnknown": true}));
+    let set = run_with(&root, &policies, Value::Object(values));
+    let _ = (std::fs::remove_dir_all(&root), std::fs::remove_dir_all(&rules));
+    let fixes = |result: &Value| -> Vec<Value> {
+        assert_eq!(result["failures"], json!([]), "{result:#}");
+        result["findings"].as_array().unwrap().iter().map(|finding| finding["fix"].clone()).collect()
+    };
+    assert_eq!(fixes(&unset), [Value::Null]);
+    let fixed = fixes(&set);
+    assert_eq!(fixed.len(), 1, "{set:#}");
+    assert_eq!(applied(text, &fixed[0]), "let x: unknown = 1;\n");
+}
+
 /// Calls of shout() with three fixes, the first two not offered: two rules whose edits overlap (the call, and its
 /// function inside it), and a deletion of the call beside an insertion after its function, inside the call. The third
 /// is two rules, which rename the function and empty the arguments together.
@@ -1374,4 +1415,25 @@ fn run_kept_with_input_files_lists_only_non_secret_input_files_and_matches_full_
     let full_a: Vec<&Value> = full["findings"].as_array().unwrap().iter().filter(|f| f["path"] == "a.py").collect();
     let kept_a: Vec<&Value> = kept["findings"].as_array().unwrap().iter().collect();
     assert_eq!(kept_a, full_a, "{kept:#} vs {full:#}");
+}
+
+/// A run given `sourcePaths` reads only the files of the corpus's own listing under them: a file a whole run reads
+/// gives the same findings, the rest are not read, and a named file the listing leaves out (in an ignored folder,
+/// or deleted) is not read either, as `inputFiles` would read it.
+#[test]
+fn a_run_given_source_paths_reads_only_the_listed_files_under_them() {
+    let root = folder("rr-host-source-paths", &[("a.py", "shout(1)\n"), ("b.py", "shout(2)\n"), ("node_modules/c.py", "shout(3)\n")]);
+    let rules = folder("rr-host-source-paths-rules", &[("lib/calls.rerail", CALLS), ("shout.rerail", &SHOUT)]);
+    let policy = rules.join("shout.rerail");
+    let full = run_over(&root, std::slice::from_ref(&policy));
+    let out = root.with_extension("source-paths-out");
+    let _ = std::fs::remove_dir_all(&out);
+    std::fs::create_dir_all(&out).unwrap();
+    let request = json!({"root": root, "policies": [policy], "out": out, "sourcePaths": ["a.py", "node_modules/c.py", "gone.py"]});
+    let given: Value = serde_json::from_str(&run::run(&request.to_string()).unwrap()).unwrap();
+    let _ = (std::fs::remove_dir_all(&root), std::fs::remove_dir_all(&rules), std::fs::remove_dir_all(&out));
+    assert_eq!((full["files"].as_u64(), given["files"].as_u64()), (Some(2), Some(1)), "{given:#} vs {full:#}");
+    let full_a: Vec<&Value> = full["findings"].as_array().unwrap().iter().filter(|f| f["path"] == "a.py").collect();
+    assert!(!full_a.is_empty(), "{full:#}");
+    assert_eq!(given["findings"].as_array().unwrap().iter().collect::<Vec<_>>(), full_a, "{given:#} vs {full:#}");
 }
