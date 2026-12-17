@@ -10,7 +10,7 @@
  */
 import { h, setContent, icon, searchIcon } from "../dom.js";
 import { fmt, plural } from "../format.js";
-import { CUSTOM_RULES, isCustomPack, isRunning } from "../derive.js";
+import { CUSTOM_RULES, isCustomPack, isLog, isRunning } from "../derive.js";
 import { CUSTOM_PACKS_FOLD_OVER, customPackLabel, customPackTip, customPacksCount, menuCustomPacks, menuGroups, pageShown } from "../models/rule-search.js";
 import { data, ui, hasPendingPackDefinitions, ruleSections, repoName, onCustomRules } from "../state.js";
 import { packIcon } from "../render/pack-panel.js";
@@ -19,8 +19,10 @@ import { openConflictCount } from "../merge-model.js";
 /** A section's rules that run, of all of them: "24/71" in the item, "24 of 71 rules on" as its tooltip and accessible name. */
 function onCount(section) {
   const all = section.groups.flatMap(g => g.all);
-  const on = fmt(all.filter(isRunning).length), total = fmt(all.length);
-  return { short: `${on}/${total}`, long: `${on} of ${total} rules on` };
+  // "On" is Log only or Steer, and a rule that can't run reads off: its hover splits the count, then any not running.
+  const running = all.filter(isRunning), log = running.filter(isLog).length, held = all.filter(r => r.enabled).length - running.length;
+  const on = fmt(running.length), total = fmt(all.length);
+  return { short: `${on}/${total}`, long: `${on} of ${total} rules on: ${fmt(running.length - log)} steer, ${fmt(log)} log only${held ? `, ${fmt(held)} not running` : ""}` };
 }
 
 /** Where a pack sorts, as v8 ranks it: the packs set-up recommended here in their order, then the rest by name. */

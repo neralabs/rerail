@@ -566,11 +566,18 @@ declare module "*/ui/settings-model.js" {
 }
 
 declare module "*/ui/render/rule-sheet-model.js" {
-  export type AskIntent = "ask" | "check" | "scope" | "delivery";
+  /** The chips' prompts, and "fix", the not-running banner's Fix with coding agent. */
+  export type AskIntent = "ask" | "check" | "scope" | "delivery" | "fix";
   export const ASK: ReadonlyArray<[AskIntent, string]>;
   export const ASK_OPEN: Partial<Record<AskIntent, boolean>>;
-  export interface AskRule { id: string; title: string; scope: string; mode: string }
-  /** The toast once a rule's mode changed from `from` to `to` (the modes' names, Steer or Log). */
+  export interface AskRule {
+    id: string; title: string; scope: string; mode: string;
+    /** Why the rule isn't running, for the "fix" prompt; null while it runs. */
+    reason?: string | null;
+    /** For a rule Rerail turned off at its budget: how many others it turned off with it, and whether it was too slow. */
+    budget?: { others: number; slow: boolean } | null;
+  }
+  /** The toast once a rule's setting changed from `from` to `to` (Off, Log only or Steer). */
   export function modeSetText(from: string, to: string): string;
   /** The toast when a change to mode `to` did not save, given the error and how many of its writes saved before it. */
   export function modeFailedText(to: string, error: unknown, saved: number): string;
@@ -623,6 +630,11 @@ declare module "*/ui/render/rule-sheet-actions.js" {
   };
   export function syncSheetState(id: string): void;
   export const ruleSheetActions: Record<string, (id?: string, button?: unknown) => unknown>;
+}
+
+declare module "*/ui/render/rule-control.js" {
+  /** Show tab "one" (Overview) or "how" (How it works) of a rule's sheet at the next render. */
+  export function showTab(tab: "one" | "how"): void;
 }
 
 declare module "*/ui/views/merge.js" {
@@ -713,9 +725,10 @@ declare module "*/ui/render/rule-changes.js" {
 }
 
 declare module "*/ui/render/enforcement.js" {
-  type Stored = { rule: { mode: string }; enabled?: boolean; configError?: string | null; inactive?: { reason: string } | null };
+  type Stored = { rule: { mode: string }; enabled?: boolean; configError?: string | null; inactive?: { code?: string; reason: string } | null };
   export const MODE_CHANGE_HINT: string;
-  export const MODE_CHOICES: Array<[mode: "steer" | "log", label: string]>;
-  export function enforcementOf(stored: Stored): { kind: "log" | "steer" | "none"; glyph: string | null; label: string; tip: string };
+  export const STATE_NAME: Record<"off" | "log" | "steer", string>;
+  export function stateOf(stored: Stored): "off" | "log" | "steer";
+  export function enforcementOf(stored: Stored): { kind: "log" | "steer" | "none" | "stopped"; glyph: string | null; label: string; tip: string };
   export function modeEnforcementOf(stored: Stored): { kind: "log" | "steer"; glyph: string; label: string; tip: string };
 }

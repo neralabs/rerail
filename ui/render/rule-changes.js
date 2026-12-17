@@ -105,8 +105,8 @@ const counted = (n, what) => (n === 0 ? [] : [`${fmt(n)} ${what}`]);
 export function setToText(rules) {
   const on = rules.filter(stored => stored.enabled), log = on.filter(isLog).length, steer = on.length - log;
   if (steer === rules.length) return "set to Steer";
-  if (log === rules.length) return "set to Log";
-  return [...counted(steer, "set to Steer"), ...counted(log, "set to Log"), ...counted(rules.length - on.length, "off")].join(", ");
+  if (log === rules.length) return "set to Log only";
+  return [...counted(steer, "set to Steer"), ...counted(log, "set to Log only"), ...counted(rules.length - on.length, "off")].join(", ");
 }
 
 /** The originals that an edited copy turned off, of the edited rules. */
@@ -222,8 +222,8 @@ const withoutMessage = clauses => (clauses ?? []).map(c => ({ ...c, violation: {
 export function changedParts(was, now) {
   const a = was.rule, b = now.rule;
   return [
-    isLog(was) !== isLog(now) && "On a violation",
-    messageText(was) !== messageText(now) && "What the agent sees",
+    isLog(was) !== isLog(now) && "Enforcement",
+    messageText(was) !== messageText(now) && "What your coding agent is told",
     (a.description ?? "") !== (b.description ?? "") && "Description",
     json(a.scope) !== json(b.scope) && "Where it applies",
     json(withoutMessage(a.clauses)) !== json(withoutMessage(b.clauses)) && "What it checks",

@@ -7,6 +7,7 @@ import { render as renderPackPage } from "../../../ui/views/pack.js";
 import { renderPackPanel } from "../../../ui/render/pack-panel.js";
 import { renderPanel } from "../../../ui/render/panel.js";
 import { sheetState } from "../../../ui/render/rule-sheet-actions.js";
+import { showTab } from "../../../ui/render/rule-control.js";
 import { renderSidenav } from "../../../ui/frame/sidenav.js";
 import { clearCriteria, languagesOf } from "../../../ui/models/rule-search.js";
 import { installDom, StubDomNode } from "../support/dom-stub.js";
@@ -279,7 +280,11 @@ describe("pending /api/repository/rules and /api/rule-packs replies (#1526)", ()
     expect(draft).toBeDefined();
     expect(draft.value).toBe(`Fix ${ruleId}`);
     expect(panelRoot.textContent).not.toContain("Added to Custom rules as your edited copy.");
+    showTab("how");
+    renderPanel(panelRoot);
     expect(panelRoot.textContent).not.toContain("From a rule pack, added on its own");
+    showTab("one");
+    renderPanel(panelRoot);
 
     // Typing into the draft is preserved when /api/rule-packs arrives and fills in the hints.
     draft.value = "Updated draft message";
@@ -305,8 +310,12 @@ describe("pending /api/repository/rules and /api/rule-packs replies (#1526)", ()
     ui.view = "overview";
     renderPanel(panelRoot);
     expect(panelRoot.findAll(n => n.getAttribute("id") === "agentDraft")[0]!.value).toBe("Updated draft message");
-    expect(panelRoot.textContent).toContain("In the repo, in .rerail/rules");
     expect(panelRoot.textContent).toContain("Reaches open sessions once your agent saves it.");
+    // Source is on How it works.
+    showTab("how");
+    renderPanel(panelRoot);
+    expect(panelRoot.textContent).toContain("In the repo, in .rerail/rules");
+    showTab("one");
     expect(panelRoot.textContent).not.toContain("Added to Custom rules as your edited copy.");
   });
 
@@ -370,8 +379,10 @@ describe("pending /api/repository/rules and /api/rule-packs replies (#1526)", ()
     expect(historyOrigin("gone:rule")).toBe("From a rule pack");
 
     ui.panel = { kind: "rule", id: "gone:rule" };
+    showTab("how");
     renderPanel(panelRoot);
     expect(panelRoot.textContent).toContain("From a rule pack, added on its own");
+    showTab("one");
 
     // During a later refresh (packsPending = true), a pack already known missing does not blank Custom rules or its count.
     data.packsPending = true;

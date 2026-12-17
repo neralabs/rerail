@@ -30,6 +30,7 @@ import { removePackControl } from "../render/pack-panel.js";
 import { dismissPackEdits, packEditsKey, packEditsNotice } from "../render/rule-changes.js";
 import { moveAllRules } from "../render/rule-migrate.js";
 import { canMoveToRepo, checkoutTargetLabel } from "../render/rule-sheet-model.js";
+import { packFixBanner, packFixKey } from "../render/rule-not-running.js";
 
 export const needs = ["rules", "packs", "activity"];
 
@@ -195,7 +196,9 @@ export function render(root) {
   const moveKey = movable.length >= 2
     ? [movable.length, ui.scope?.checkout ?? null, data.checkoutBranch ?? null, movingAll]
     : null;
-  setContent(page.edits, JSON.stringify([packEditsKey(editsOf), moveKey]), () => [
+  const fixable = onSearch() ? [] : all;
+  setContent(page.edits, JSON.stringify([packEditsKey(editsOf), moveKey, packFixKey(fixable)]), () => [
+    packFixBanner(fixable),
     packEditsNotice(editsOf),
     moveAllBanner(movable),
   ]);

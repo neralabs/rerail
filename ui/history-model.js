@@ -9,7 +9,7 @@ import { CUSTOM_RULES, isFromPack, packOriginName, UNKNOWN_PACK_ORIGIN, violatio
 /**
  * History by rule's chips: the `ui.histOutcome` value and its label. The hash keeps `?outcome=logged` for Log.
  */
-export const OUTCOME_CHIPS = [["all", "All"], ["logged", "Log"], ["steered", "Steered"], ["declined", "Declined"]];
+export const OUTCOME_CHIPS = [["all", "All"], ["logged", "Log only"], ["steered", "Steered"], ["declined", "Declined"]];
 
 /**
  * Rule `id`'s violations in the range by outcome (`violationOutcomes`; "logged" is Log). Zeros for a

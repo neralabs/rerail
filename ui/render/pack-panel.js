@@ -7,6 +7,7 @@
  */
 import { h, setContent, icon, searchIcon } from "../dom.js";
 import { fmt, plural } from "../format.js";
+import { tagGlyph } from "./enforcement.js";
 import { categoryLabel, inPack, isRerailPack, isWorktreePack, packSuppressions, publisherLabel } from "../derive.js";
 import { data, ui, isAttached, isSetUp, keptPacks, reviewing, repoName, rulesAnswer } from "../state.js";
 import { SHEET_FILTER_AT, sheetRules, startGroups, suggestedReason } from "../pack-model.js";
@@ -123,12 +124,12 @@ const STEER = { kind: "steer", glyph: "steered", label: "Steer", tip: "Steer: Re
 const START_TAGS = {
   steer: STEER,
   block: { ...STEER, tip: "Set to Block, which steers for now." },
-  log: { kind: "log", glyph: "logged", label: "Log", tip: "Log: Rerail records its violations; your coding agent isn’t told." },
+  log: { kind: "log", glyph: "logged", label: "Log only", tip: "Log only: Rerail sees its violations; your coding agent isn’t told." },
 };
 
 function startTag(rule) {
   const tag = START_TAGS[rule.mode] ?? STEER;
-  return h(`span.enftag.${tag.kind}`, { title: tag.tip }, icon(tag.glyph, 12), tag.label);
+  return h(`span.enftag.${tag.kind}`, { title: tag.tip }, icon(tagGlyph(tag.glyph), 12), tag.label);
 }
 
 /** A rule Rerail keeps but never evaluates (`inactive`) says so, its hover why: "Turned off by Rerail" for a budget stop. */

@@ -8,6 +8,7 @@ import { ago, andList, clock, fmt, plural, shortSessionId, whenLabel, HOST_NAME,
 import { isBudgetStopped, isCustomPack, isLog, isRunning, leftOutBanner, worktreeLeftOut, CUSTOM_RULES } from "../derive.js";
 import { data, ui, ALL_TIME, activityAllOf, fires, hasPendingPackDefinitions, isSetUp, packById, rangeLabel, repoName, rulesArray, ruleSections, stateHere, titleOf } from "../state.js";
 import { availableRelease, promotedNote } from "../settings-model.js";
+import { budgetOverview } from "../render/budget-stop.js";
 import { ensureTitle } from "../poll.js";
 import { invalidate } from "../shell.js";
 import { AGENT_UPDATE_COMMAND, updateCopyButton, updateDetailsLink } from "../render/command.js";
@@ -15,7 +16,7 @@ import { rangeControl, syncRange } from "../render/range.js";
 import { loggedTip } from "../render/rules.js";
 import { rowLabels } from "../render/search-rows.js";
 import { dismissRuleChanges, ruleChangesKey, ruleChangesNotice } from "../render/rule-changes.js";
-import { enforcementTag, ruleTableHead, updateEnforcementTag } from "../render/enforcement.js";
+import { enforcementTag, heldSwitch, ruleTableHead, updateEnforcementTag } from "../render/enforcement.js";
 import { bannerFor, firstOpenState, liveState, overviewBody, removedRuleTally, removedRulesNote, rulesOnSource, steerTally, topRules, welcomeButton, welcomeSources } from "../first-open.js";
 
 export const needs = ["rules", "packs", "activity", "recentSessions"];
@@ -104,7 +105,7 @@ function welcomeBanner(repo) {
   const welcome = welcomeOf(), n = welcome.packs.length, customN = welcome.customPacks.length;
   const packs = `${n === 0 ? "" : `${fmt(n)} ${plural(n, "rule pack")}, `}${customN === 0 ? "" : `${fmt(customN)} custom ${plural(customN, "pack")}, `}`;
   return h("div.welcome", { role: "status" }, icon("wave", 22), h("div", null,
-    h("b", null, `Hi! Rerail is on in ${repo}: ${packs}${fmt(steer)} ${plural(steer, "rule")} steering${log ? `, ${fmt(log)} on Log` : ""}.`),
+    h("b", null, `Hi! Rerail is on in ${repo}: ${packs}${fmt(steer)} ${plural(steer, "rule")} steering${log ? `, ${fmt(log)} on Log only` : ""}.`),
     welcomeBody(welcome)),
   h("button.x", { "data-act": "dismisswelcome", "aria-label": "Dismiss" }, "✕"));
 }
@@ -163,36 +164,12 @@ function renderLeftOut(root) {
 }
 
 /**
- * The rules Rerail turned off because a run of them passed their budget (decision 0796), each opening its panel, which
- * says why and what to do, and Try again for all of them. Not dismissible: it goes once they run or are turned off.
+ * The rules Rerail turned off because a run of them passed their budget (decision 0796): one banner per batch
+ * (`budget-stop.js`). Not dismissible: it goes once they run or are turned off.
  */
 export function renderBudgetStops(root) {
   const stopped = rulesArray().filter(stored => stored.enabled && isBudgetStopped(stored));
-  setContent(root, JSON.stringify(stopped.map(stored => stored.rule.id)), () => (stopped.length === 0 ? null : budgetStopsBanner(stopped)));
-}
-
-/** The words of the budget-stops banner for one rule or several. */
-const STOP_WORDS = {
-  one: { them: "it", their: "its", stay: "It stays", do: "does", open: "it", again: "Try again" },
-  many: { them: "them", their: "their", stay: "They stay", do: "do", open: "one", again: "Try them all again" },
-};
-
-/** The budget-stops banner naming `stopped`, each a button that opens its panel. */
-function budgetStopsBanner(stopped) {
-  const n = stopped.length;
-  const w = n === 1 ? STOP_WORDS.one : STOP_WORDS.many;
-  return h("div.welcome.warn", { role: "status" }, icon("steered", 22), h("div", null,
-    h("b", null, `Rerail turned ${fmt(n)} ${plural(n, "rule")} off in every checkout of this repo: a run of ${w.them} passed ${w.their} budget.`),
-    h("p", null, `${w.stay} on in your settings, but ${w.do} not check any edit until you act. Open ${w.open} for why and what to do: `,
-      ...stopped.flatMap((stored, i) => [listSeparator(i, n),
-        h("button.btn.sm.ghost.link", { "data-act": "detail", "data-i": stored.rule.id }, titleOf(stored))]), "."),
-    h("p.acts", null, h("button.btn.sm.solid", { "data-act": "tryagainall" }, w.again))));
-}
-
-/** What goes before item `i` of `n` in a list read as a sentence: "a", "a and b", "a, b and c". */
-function listSeparator(i, n) {
-  if (i === 0) return "";
-  return i === n - 1 ? " and " : ", ";
+  setContent(root, JSON.stringify(stopped.map(stored => [stored.rule.id, stored.inactive.since])), () => (stopped.length === 0 ? null : budgetOverview(stopped)));
 }
 
 /**
@@ -294,7 +271,7 @@ function updateRuleRow(row, item) {
   const title = row.querySelector("button.t");
   setText(title, item.title);
   setAttr(title, "title", last);
-  setClass(row, "off", !isRunning(item.stored));
+  setClass(row, "off", !item.stored.enabled);
   setText(row.querySelector(".count b"), fmt(item.fires));
   const tip = loggedTip(item.stored, item.fires);
   setAttr(row.querySelector(".count"), "title", last === null ? tip : `${tip}\n${last}`);
@@ -303,6 +280,7 @@ function updateRuleRow(row, item) {
   const sw = row.querySelector(".sw");
   setAttr(sw, "aria-checked", String(item.stored.enabled));
   setAttr(sw, "aria-label", `Toggle ${item.title}`);
+  heldSwitch(sw, item.stored, item.title);
 }
 
 /* ---------- Recent sessions ---------- */

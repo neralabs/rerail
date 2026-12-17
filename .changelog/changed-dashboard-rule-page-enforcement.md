@@ -1,0 +1,1 @@
+A rule's page in the dashboard sets it to Off, Log only or Steer, says what that means, and shows what your coding agent is told when the rule is broken. How it works shows where the rule applies and its file. The mode is called Log only again. A rule on that can't run reads Off and says why.

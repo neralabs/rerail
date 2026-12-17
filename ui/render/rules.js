@@ -8,9 +8,9 @@
  */
 import { h, setAttr, setText, setClass, syncChildren } from "../dom.js";
 import { fmt, plural, whenLabel } from "../format.js";
-import { INTERNAL_TESTING, isBudgetStopped, isInternalTesting, isLog, isRunning, notRunningReason, violationOutcomes } from "../derive.js";
+import { INTERNAL_TESTING, isInternalTesting, isLog, violationOutcomes } from "../derive.js";
 import { isMeasured, isAudited, fires, allFires, activityOf, activityAllOf, rangeLabel, titleOf, panelRuleId, rulesArray, ui, data } from "../state.js";
-import { enforcementTag, ruleTableHead, updateEnforcementTag } from "./enforcement.js";
+import { enforcementTag, heldSwitch, ruleTableHead, updateEnforcementTag } from "./enforcement.js";
 import { editedCopiesIn } from "./rule-changes.js";
 import { extraRow, rowLabels, updateExtraRow } from "./search-rows.js";
 
@@ -25,7 +25,6 @@ function createRow(stored) {
   const count = h("span.count.num", null, h("b"));
   const sw = h("button.sw", { role: "switch", "aria-checked": "false", "data-act": "toggle", "data-i": id });
   const enforcement = enforcementTag();
-  const stopped = h("span.badge", { hidden: true }, "Not running");
   // A rule that is off while its edited copy runs in its place, from Custom rules.
   const edited = h("span.badge", { hidden: true, title: "Your edited copy of this rule runs from Custom rules. Open the rule to see it." }, "Edited");
   const internal = h("span.badge", { hidden: true, title: "Not in this release." }, INTERNAL_TESTING);
@@ -35,8 +34,8 @@ function createRow(stored) {
   const labels = h("span.rlabels", { hidden: true });
   const row = h("div.row", { "data-act": "detail", "data-i": id },
     h("div.rmain", null, h("div.rtitle", null, title), h("div.rside", null, enforcement, count, sw),
-      h("div.rmeta", null, ruleOrigin, internal, stopped, edited, labels, h("span.mono.rid", { title: id }, id), folder)));
-  row._r = { title, count, sw, enforcement, ruleOrigin, internal, stopped, edited, folder, labels };
+      h("div.rmeta", null, ruleOrigin, internal, edited, labels, h("span.mono.rid", { title: id }, id), folder)));
+  row._r = { title, count, sw, enforcement, ruleOrigin, internal, edited, folder, labels };
   return row;
 }
 
@@ -60,21 +59,11 @@ function countContent(stored) {
   return { text: "–", zero: true, tip: "Not run yet." };
 }
 
-/**
- * The "Not running" badge: a rule switched on that Rerail runs nowhere, and why in its hover; "Turned off by Rerail"
- * for one Rerail turned off because a run of it passed its budget.
- */
-function updateStopped(badge, stored) {
-  setAttr(badge, "hidden", isRunning(stored) || !stored.enabled);
-  setText(badge, isBudgetStopped(stored) ? "Turned off by Rerail" : "Not running");
-  setAttr(badge, "title", notRunningReason(stored));
-}
-
 function updateRow(row, stored) {
   if (stored.extra) { updateExtraRow(row, stored); return; }
   const id = stored.rule.id, r = row._r, title = titleOf(stored);
-  setClass(row, "off", !isRunning(stored));
-  updateStopped(r.stopped, stored);
+  // Only Off fades a row: one switched on that runs nowhere says why in its Enforcement tag.
+  setClass(row, "off", !stored.enabled);
   const scopedCheckout = ui.scope?.checkout;
   const shownRepo = data.repositories.find(repo => repo.repositoryKey === data.repository?.repositoryKey);
   const multiCheckout = shownRepo !== undefined && (shownRepo.activeCheckoutCount ?? shownRepo.checkoutCount) > 1;
@@ -105,6 +94,7 @@ function updateRow(row, stored) {
   const checkoutOnlySwitch = scopedCheckout !== undefined && stored.source?.kind === "pack" && stored.source?.packId === "worktree";
   setAttr(r.sw, "aria-label", `Turn ${title} ${stored.enabled ? "off" : "on"}${checkoutOnlySwitch ? " in this checkout" : ""}`);
   setAttr(r.sw, "title", checkoutOnlySwitch ? "Applies to this checkout only" : null);
+  heldSwitch(r.sw, stored, title);
   setAttr(r.internal, "hidden", !isInternalTesting(stored));
   // The folders the rule is added at, when it is not the whole repository.
   setText(r.folder, stored.folders.filter(f => f !== "").join(", "));
