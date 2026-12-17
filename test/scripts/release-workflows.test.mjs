@@ -284,7 +284,7 @@ describe("release.yml", () => {
     const calls = Object.entries(jobs).filter(([, job]) => job.uses === "./.github/workflows/package.yml");
     expect(calls.length).toBeGreaterThan(0);
     // Literals only, never a pull request's run: release-canary.yml's runs on main (zip digest and SHA256SUMS), and
-    // ci.yml's engines from its pushes to main, with no `ci-merged-pulls`.
+    // ci.yml's engines from its pushes to main.
     for (const [name, job] of calls) {
       expect(job.with, name).toEqual({
         "reuse-engines": true,
@@ -703,7 +703,6 @@ describe("release-canary.yml", () => {
       "reuse-engines": true,
       "trusted-workflow": ".github/workflows/release-canary.yml",
       "reuse-ci-engines": true,
-      "ci-merged-pulls": true,
     });
   });
 
@@ -1006,7 +1005,7 @@ describe("next-loads.yml", () => {
 });
 
 // release-canary.yml and release.yml take the engines ci.yml built (docs/release.md, "Automatic canary builds"): the
-// native job's engine lookup names ci.yml only when its caller asks, and only the canary reads merged pull requests'.
+// native job's engine lookup names ci.yml only when its caller asks, and reads its pushes to main alone.
 describe("ci.yml's engines", () => {
   const pkg = workflow("package.yml");
 
@@ -1021,18 +1020,15 @@ describe("ci.yml's engines", () => {
       .filter((name) => name.endsWith(".yml"))
       .flatMap((name) => Object.values(workflow(name).jobs ?? {}).filter((job) => job.uses === "./.github/workflows/package.yml").map((job) => [name, job]));
     expect(callers.length).toBeGreaterThan(1);
-    expect(pkg.on.workflow_call.inputs["ci-merged-pulls"]).toMatchObject({ type: "boolean", default: false });
-    expect(naming[0].with["ci-merged-pulls"]).toBe("${{ inputs.ci-merged-pulls }}");
+    // No pull request's run: the lookup passes trusted-artifact.mjs nothing past main and the workflow.
+    expect(Object.keys(naming[0].with).sort()).toEqual(["ci-workflow", "mode", "target", "trusted-workflow"]);
     for (const [name, job] of callers) {
       const reusing = ["release-canary.yml", "release.yml"].includes(name);
       expect(job.with?.["reuse-ci-engines"], name).toBe(reusing ? true : undefined);
-      // Only the canary reads merged pull requests' runs; a release reads main's pushes alone.
-      expect(job.with?.["ci-merged-pulls"], name).toBe(name === "release-canary.yml" ? true : undefined);
       if (reusing) expect(job.with["trusted-workflow"], name).toBe(".github/workflows/release-canary.yml");
-      // The native job reads which pull request a ci.yml run's commit belongs to; a nested job gets no more than its caller grants.
-      expect(job.permissions, name).toEqual({ contents: "read", actions: "read", "pull-requests": "read" });
+      expect(job.permissions, name).toEqual({ contents: "read", actions: "read" });
     }
-    expect(pkg.jobs.native.permissions).toEqual({ contents: "read", actions: "read", "pull-requests": "read" });
+    expect(pkg.jobs.native.permissions).toEqual({ contents: "read", actions: "read" });
   });
 });
 

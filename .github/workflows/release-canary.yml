@@ -4,8 +4,8 @@ name: Release canary
 # packages on every push to `main` that changes what core ships (scripts/release/core-paths.mjs), reusing only
 # artifacts uploaded by earlier `release-canary.yml` runs on `main` (`reuse-engines: true`,
 # `trusted-workflow: .github/workflows/release-canary.yml`) verified by artifact zip SHA-256 digest and per-file
-# `SHA256SUMS`, and the engines ci.yml built from the same engine inputs (`reuse-ci-engines`: its pushes to main, then its
-# runs of pull requests of this repository merged into main; docs/release.md, "Automatic canary builds").
+# `SHA256SUMS`, and the engines ci.yml built from the same engine inputs on a push to main (`reuse-ci-engines`;
+# docs/release.md, "Automatic canary builds").
 #
 # Each build takes `<nextCoreVersion>-canary.<N>` (scripts/release/candidates/canary-build.mjs), `<N>` counting that
 # version's builds from 1, read from what npm has: strictly monotonic under `canary`, and strictly older than
@@ -139,13 +139,11 @@ jobs:
       reuse-engines: true
       trusted-workflow: .github/workflows/release-canary.yml
       reuse-ci-engines: true
-      ci-merged-pulls: true
     # package.yml's builds read main's compile cache store, earlier release-canary.yml runs' verified artifacts, and
-    # ci.yml's engines, whose runs' pull requests they read (merged into main or not).
+    # ci.yml's engines from its pushes to main.
     permissions:
       contents: read
       actions: read
-      pull-requests: read
 
   # Checks that core's packed tarball ships the npm-shrinkwrap.json this checkout's package-lock.json gives at the
   # planned version and pins all six engine packages from the same artifact before anything is published.

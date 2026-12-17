@@ -45,11 +45,9 @@ name: Package
 #     (never `ci.yml`, `env-matrix.yml`, or any PR branch), and verifies both the GitHub artifact zip SHA-256 digest and
 #     the per-file `SHA256SUMS` manifest before using the downloaded files.
 #   - With `reuse-ci-engines` too (release-canary.yml and release.yml), `native`'s engine lookup, after that workflow's
-#     own misses, reads the engine ci.yml's build jobs built from the same engine inputs with the same command (Linux
-#     x64, Windows x64, macOS arm64, on the same runner images) on a push to main, and with `ci-merged-pulls`
-#     (release-canary.yml alone) then on a run of a pull request of this repository merged into main; never a fork's
-#     or an open pull request's, with the same digest and `SHA256SUMS` checks (.github/actions/engine-artifact
-#     `ci-workflow`, docs/release.md "Automatic canary builds").
+#     own misses, reads the engine ci.yml's build jobs built from the same engine inputs with the same command on a
+#     push to main, never a pull request's run, with the same digest and `SHA256SUMS` checks
+#     (.github/actions/engine-artifact `ci-workflow`, docs/release.md "Automatic canary builds").
 # release.yml passes `reuse-engines`, `trusted-workflow: .github/workflows/release-canary.yml` and `reuse-ci-engines`:
 # a release takes what canary runs on main and ci.yml's pushes to main built from the same inputs, verified, and runs
 # every check and smoke on it; what it uploads on a miss no later run reads (its runs are not release-canary.yml's),
@@ -69,10 +67,6 @@ on:
         default: false
       reuse-ci-engines:
         description: With reuse-engines and trusted-workflow, also take the engine ci.yml built from the same engine inputs on a push to main
-        type: boolean
-        default: false
-      ci-merged-pulls:
-        description: With reuse-ci-engines, also take one ci.yml built on a run of a pull request of this repository merged into main
         type: boolean
         default: false
       trusted-workflow:
@@ -122,12 +116,10 @@ jobs:
             target: aarch64-pc-windows-msvc
             windows_runtime_smoke: false
     runs-on: ${{ matrix.runner }}
-    # The compile cache's store and the engines built from the same inputs: main's, read from its runs' artifacts. With
-    # `reuse-ci-engines`, the pull requests a ci.yml run's commit belongs to (whether one was merged into main).
+    # The compile cache's store and the engines built from the same inputs: main's, read from its runs' artifacts.
     permissions:
       contents: read
       actions: read
-      pull-requests: read
     # A cold build (no store from main) took 37 minutes for Apple Silicon and 42 for Windows x64 after the rule engine
     # grew, and the Intel runner's was still compiling at 44: 45 cut the last two off. Keep this and release-cache.yml's
     # the same.
@@ -157,7 +149,6 @@ jobs:
           mode: find
           trusted-workflow: ${{ inputs.trusted-workflow }}
           ci-workflow: ${{ inputs.reuse-ci-engines && '.github/workflows/ci.yml' || '' }}
-          ci-merged-pulls: ${{ inputs.ci-merged-pulls }}
 
       - id: tray
         if: inputs.reuse-engines
@@ -376,7 +367,7 @@ jobs:
         if: matrix.smoke-runner
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: rerail-native-smoke-${{ matrix.target }}
+          name: native-smoke-${{ matrix.target }}
           path: |
             native/*.node
             native/index.js
@@ -447,7 +438,7 @@ jobs:
       - name: Download the engine
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: rerail-native-smoke-x86_64-apple-darwin
+          name: native-smoke-x86_64-apple-darwin
           path: native
 
       - name: Make the tray program executable
