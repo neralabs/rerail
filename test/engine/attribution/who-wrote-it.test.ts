@@ -31,7 +31,10 @@ describe("a change made with an edit tool", () => {
     const a = await s.session("a", s.main);
     const file = join(s.main, "src", "own.py");
     expect((await a.write(file, BREAKS)).steers).toHaveLength(1);
-    expect(s.auditsOf(file)).toEqual([expect.objectContaining({ sessionId: "a", mode: "steer" })]);
+    const audits = s.auditsOf(file);
+    expect(audits).toEqual([expect.objectContaining({ sessionId: "a", mode: "steer" })]);
+    // Its claimant's evidence is the call whose result checked the write (decision 0801).
+    expect(s.evidence(audits[0]!.auditId)).toEqual([["a", "tool-call", expect.stringMatching(/^write-/u)]]);
   });
 
   after("claims")("is its session's alone, though another session's command ran as it was written (#1028)", { timeout: 60_000 }, async () => {
@@ -121,7 +124,9 @@ describe("a change made by a command", () => {
     // The other command's result comes first, and still does not take it.
     expect([...(await other.end()).steers, ...(await b.turnEnd()).steers, ...(await b.next()).steers]).toEqual([]);
     expect([...(await writer.end()).steers, ...(await a.next()).steers]).toHaveLength(1);
-    expect(s.auditsOf(file)).toEqual([expect.objectContaining({ sessionId: "a", mode: "steer" })]);
+    const audits = s.auditsOf(file);
+    expect(audits).toEqual([expect.objectContaining({ sessionId: "a", mode: "steer" })]);
+    expect(s.evidence(audits[0]!.auditId)).toEqual([["a", "command-target", expect.stringMatching(/^shell-/u)]]);
   });
 
   after("claims", "oneReader", "figures")("while two sessions' calls ran is a tie: one audit steers both, and records it", { timeout: 60_000 }, async () => {
@@ -139,6 +144,10 @@ describe("a change made by a command", () => {
     const audits = s.auditsOf(file);
     expect(audits).toEqual([expect.objectContaining({ attribution: "tie", mode: "steer" })]);
     expect(s.claimants(audits[0]!.auditId)).toEqual(["a", "b"]);
+    // Each claimant keeps what put it in the tie: its command, running in the checkout it works in (decision 0801).
+    expect(s.evidence(audits[0]!.auditId)).toEqual([
+      ["a", "in-checkout", expect.stringMatching(/^shell-/u)], ["b", "in-checkout", expect.stringMatching(/^shell-/u)],
+    ]);
   });
 
   after("claims", "oneReader", "figures")("an edit tool's call that failed names nothing: with another session's command running, it is a tie", { timeout: 60_000 }, async () => {

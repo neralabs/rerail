@@ -5187,8 +5187,8 @@ export class CodeRuleBridge {
         ? { attribution: "unattributed", logReason: "unattributed" }
         : { attribution: agents.length > 1 ? "tie" : "writer", claimants: agents };
       const [first = members[0]!, ...others] = claimants;
-      // The claimants' evidence differs call to call: the agents alone decide which audit a change joins.
-      const key = JSON.stringify(agents.map(({ sessionId, agentId }) => [sessionId, agentId]));
+      // The claimants with their evidence: an audit records one set of it, so changes claimed by other calls get their own.
+      const key = JSON.stringify(agents);
       const audits = share(first).audits;
       const audit = audits.get(key) ?? { edits: [], attributed, mode: unclaimed ? "log" : undefined, revision: undefined };
       audits.set(key, audit);
