@@ -5,6 +5,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { deserialize, serialize } from "node:v8";
 import { parseArguments } from "../daemon/daemon.js";
 import { storedFailures, storedViolations } from "../engine/audit/audit-store.js";
+import { recordFindings } from "../engine/storage/audit-history.js";
 import { scrubSecrets, scrubValue } from "../engine/secret-scrub.js";
 import { stableJsonText } from "../engine/stable-json.js";
 import { openNoFollow } from "../engine/no-follow.js";
@@ -273,7 +274,7 @@ function unreadAudit(row: FindingsRow, { list, why, left }: ScrubbedFindings["un
  */
 function rewriteRows<Row extends Record<string, unknown>>(
   database: RerailDatabase,
-  query: { columns: readonly [string, ...string[]]; select: string; update: string; start: readonly null[] },
+  query: { columns: readonly [string, ...string[]]; select: string; update: string; start: readonly null[]; rewritten?: (row: Row) => void },
   key: (row: Row) => unknown[],
   rewrite: (row: Row) => unknown[] | undefined,
 ): { scrubbed: number; read: number } {
@@ -294,6 +295,7 @@ function rewriteRows<Row extends Record<string, unknown>>(
         const values = rewrite(row);
         if (values === undefined) continue;
         write.run(...values, ...key(row));
+        query.rewritten?.(row);
         scrubbed += 1;
       }
     }).immediate();
@@ -431,6 +433,8 @@ function rewriteFindings(
       + "WHERE audit_id > coalesce(?, '') ORDER BY audit_id LIMIT ?",
     update: "UPDATE audits SET violations_json = ?, failures_json = ? WHERE audit_id = ?",
     start: [null],
+    // The audit's findings are its facts' source: they are recorded again from what it holds now (`audit-history.ts`).
+    rewritten: row => recordFindings(database, row.auditId),
   }, row => [row.auditId], findings);
   const auditPages = rewriteRows<PageRow>(database, {
     columns: ["audit_result_pages", "audit_id", "page_index", "violations_json", "failures_json"],
@@ -924,14 +928,15 @@ function keyLiteral(auditId: string | Buffer): string {
 
 /**
  * The delete, with SQLite's own shell, of the audit `auditId` from the database at `path`, and of its result pages with
- * it (they cascade only where foreign keys are on). The history's delete triggers read no findings text, so a damaged
- * one does not refuse it. The key is named as stored (`keyLiteral`). The file and the statement each stand on a line of
+ * it (they cascade only where foreign keys are on), and of its facts (`audit-history.ts`), which read no findings text,
+ * so a damaged one does not refuse it. The key is named as stored (`keyLiteral`). The file and the statement each stand on a line of
  * their own, quoted for no shell: no one quoting reads the same in a POSIX shell, PowerShell and cmd, and the statement
  * runs at `sqlite3`'s prompt.
  */
 function auditDeletion(path: string, auditId: string | Buffer): string {
   return ": to delete it, open the file on the next line with sqlite3 and run the statement on the line after it at its prompt, "
-    + `then run rerail scrub again.\n${path}\nPRAGMA foreign_keys = ON; DELETE FROM audits WHERE audit_id = ${keyLiteral(auditId)};\n`;
+    + `then run rerail scrub again.\n${path}\nPRAGMA foreign_keys = ON; DELETE FROM audit_violations WHERE audit_id = ${keyLiteral(auditId)}; `
+    + `DELETE FROM audit_rule_set_uses WHERE audit_id = ${keyLiteral(auditId)}; DELETE FROM audits WHERE audit_id = ${keyLiteral(auditId)};\n`;
 }
 
 /** Prints what `scrubDatabase` did to the file at `path`; false when some of it is left for another run. */

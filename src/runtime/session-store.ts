@@ -19,8 +19,8 @@ import { flushRecordWrites, openRecordWriter, type RecordWrite, type RecordWrite
 import { nameOnce, type StoredListLog } from "../engine/storage/stored-list.js";
 import { ruleConfigurationSignature } from "../engine/catalog/rule-configuration.js";
 import type { RuleCatalog } from "../engine/catalog/repository-model.js";
-import { auditClaimants, audits, auditViolations, checkouts, events, inRepositories, ownedByRepository, ruleViolationRollup, sessionInCheckout, sessions, sessionsMatchingScope, steerFeedback, workLinks, type WorkLinkRow } from "../engine/storage/schema.js";
-import { violationIdentity } from "../engine/storage/audit-history.js";
+import { auditClaimants, audits, auditViolations, checkouts, events, inRepositories, ownedByRepository, sessionInCheckout, sessions, sessionsMatchingScope, steerFeedback, workLinks, type WorkLinkRow } from "../engine/storage/schema.js";
+import { countsForSessions, tieFinding, violationIdentity } from "../engine/storage/audit-history.js";
 import { stableJsonText } from "../engine/stable-json.js";
 import { scrubSecrets } from "../engine/secret-scrub.js";
 import type { DroppedEvents, LostEvent, LostEvents } from "./session-state.js";
@@ -181,24 +181,18 @@ const LAST_STEER_SENT = sql`(
 
 /**
  * Every finding of a tie, as a FROM clause naming each `tied` (its `seq`, `auditId`, `ruleId`, `startedAt`, `logged`,
- * `repositoryId`, and the violation it is a finding of, `violation`: `violationIdentity`). A tie's audit belongs to no session, and each session that claimed it (`audit_claimants`) was steered for
- * it, so its violations are each such session's too, as `violations_list` lists them (`CLAIMED_TIES` pairs each with
- * its sessions). They are read through the rollup's rows of no session, which leave the unattributed out, each an
- * `audit_violations_repository_key` probe, and the few violations stored without a rule through
- * `audit_violations_rule_started`. A session's claims hold every audit of its own as well, so reading them first would
- * probe one audit for each check the session ran.
+ * `repositoryId`, and the violation it is a finding of, `violation`: `violationIdentity`). A tie's audit belongs to no
+ * session, and each session that claimed it (`audit_claimants`) was steered for it, so its violations are each such
+ * session's too, as `violations_list` lists them (`CLAIMED_TIES` pairs each with its sessions). They are read through
+ * the ties' own index (`audit_violations_ties`), which leaves the repository's other findings, its scans' and the
+ * unattributed, unread. A session's claims hold every audit of its own as well, so reading them first would probe one
+ * audit for each check the session ran.
  */
 const TIED = sql`(
   SELECT tied.rowid AS seq, tied.audit_id AS auditId, tied.rule_id AS ruleId, tied.started_at AS startedAt, tied.logged AS logged,
     tied.repository_id AS repositoryId, tied.workspace_root AS workspaceRoot, ${violationIdentity("tied")} AS violation
-  FROM ${ruleViolationRollup} shared
-  CROSS JOIN ${auditViolations} tied ON tied.repository_id = shared.repository_id AND tied.rule_id = shared.rule_id
-    AND tied.violation_key = shared.violation_key
-  WHERE shared.session_id IS NULL AND tied.session_id IS NULL AND tied.attribution IS NOT 'unattributed'
-  UNION ALL
-  SELECT tied.rowid, tied.audit_id, tied.rule_id, tied.started_at, tied.logged, tied.repository_id, tied.workspace_root, ${violationIdentity("tied")}
-  FROM ${auditViolations} tied
-  WHERE tied.rule_id IS NULL AND tied.session_id IS NULL AND tied.attribution IS NOT 'unattributed'
+  FROM ${auditViolations} tied INDEXED BY audit_violations_ties
+  WHERE ${tieFinding("tied")}
 ) tied`;
 
 /**
@@ -231,7 +225,7 @@ const counted = (violation: "steered" | "violation", scope: Scope) => (scope ===
 const sessionFindings = (session: SQL, scope: Scope, checkout?: string) => sql`(
   SELECT ${violationIdentity("own")} AS violation, own.logged AS logged, 0 AS shared
   FROM ${auditViolations} own
-  WHERE own.session_id = ${session}${checkout === undefined ? sql`` : sql` AND own.workspace_root = ${checkout}`}
+  WHERE own.session_id = ${session} AND ${countsForSessions("own")}${checkout === undefined ? sql`` : sql` AND own.workspace_root = ${checkout}`}
   UNION ALL
   SELECT tied.violation, tied.logged, EXISTS (
     SELECT 1 FROM ${auditClaimants} other WHERE other.audit_id = tied.auditId AND other.session_id <> ${session})
@@ -275,7 +269,7 @@ const DECLINED_AUDIT = sql`(
     SELECT * FROM (
       SELECT steered.audit_id AS auditId, steered.started_at AS startedAt, steered.rowid AS seq FROM ${auditViolations} steered, ${audits} audit
       WHERE steered.session_id = note.session_id AND +steered.rule_id = note.rule_id
-        AND steered.logged = 0 AND steered.started_at <= note.recorded_at
+        AND steered.logged = 0 AND steered.started_at <= note.recorded_at AND ${countsForSessions("steered")}
         AND audit.audit_id = steered.audit_id AND audit.finished_at <= coalesce(${LAST_STEER_SENT}, note.recorded_at)
       ORDER BY steered.started_at DESC, steered.rowid DESC LIMIT 1)
     UNION ALL
@@ -357,6 +351,7 @@ const deliveredAudits = (receipts: SQL | undefined, valid: SQL) => {
     SELECT steered.audit_id AS auditId, steered.rule_id AS ruleId
     FROM ${latest}
     JOIN ${auditViolations} steered ON steered.session_id = receipt.sessionId AND steered.rule_id = receipt.ruleId AND steered.logged = 0
+      AND ${countsForSessions("steered")}
     JOIN ${audits} audit ON audit.audit_id = steered.audit_id AND audit.finished_at <= receipt.lastAt
     UNION
     SELECT tied.auditId, tied.ruleId

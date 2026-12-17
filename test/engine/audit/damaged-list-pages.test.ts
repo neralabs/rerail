@@ -39,8 +39,11 @@ const violation = (id: string): CodeRuleViolation => ({
 function fourAudits(path: string): string[] {
   const store = new SqliteAuditStore(path);
   const client = new Database(path);
+  // Each audit recorded as a clock that read its start did, so the history it writes has that start too.
+  vi.useFakeTimers({ toFake: ["Date"] });
   try {
     return [1, 2, 3, 4].map(n => {
+      vi.setSystemTime(n * 1_000);
       const auditId = store.start({
         sessionId: "session-a", workspaceRoot: `/w${n}`, scope: "repository", mode: "steer", revision: 1, catalogRevision: null,
         ruleRevisions: [{ ruleId: "rule-0", revision: 1 }], paths: ["src/a.ts"],
@@ -49,12 +52,12 @@ function fourAudits(path: string): string[] {
         status: "completed", violations: [0, 1, 2].map(k => violation(`a${n}-${k}`)),
         failures: [{ clauseId: "c", code: "adapter-error", message: `failure of a${n}`, path: "src/a.ts" }],
       });
-      client.prepare("UPDATE audits SET started_at = ? WHERE audit_id = ?").run(n * 1_000, auditId);
       client.prepare(`INSERT INTO repository_audits (workspace_root, session_id, audit_id, status, started_at)
         VALUES (?, 'session-a', ?, 'completed', ?)`).run(`/w${n}`, auditId, n * 1_000);
       return auditId;
     });
   } finally {
+    vi.useRealTimers();
     client.close();
     store.close();
   }

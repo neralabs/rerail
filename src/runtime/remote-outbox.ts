@@ -876,10 +876,13 @@ function rerailVersion(): string {
   return version;
 }
 
-/** An ongoing audit's violations as its history holds them: the first copy of each, and whether it was logged. */
+/** An audit's violations as its facts hold them (`audit-history.ts`): the first copy of each, and whether it was logged. */
 const ONGOING_VIOLATION_KEYS = "SELECT ordinal, violation_key, logged FROM audit_violations WHERE audit_id = ?";
 
-/** A scan's, which its history leaves out (`audit-history.ts`), derived by the same rows the history triggers keep. */
+/**
+ * A scan's, computed by the rows the recorder writes: a scan recorded before decision 0801 has no facts, as the
+ * triggers that derived them then left scans out. A working-tree scan (`state`) is never older than its facts.
+ */
 const SCAN_VIOLATION_KEYS = `SELECT ordinal, violation_key, logged FROM (
     ${violationCopiesSql("audit", "audits audit, json_each(audit.violations_json) violation", "audit.audit_id = ?")}
   ) WHERE copy = 1`;

@@ -19,12 +19,19 @@ export type AuditScope = (typeof AUDIT_SCOPES)[number];
 export type AuditMode = (typeof AUDIT_MODES)[number];
 export type AuditStatus = (typeof AUDIT_STATUSES)[number];
 /**
- * What started an audit. `ongoing`: the session's own work, an edit or a boundary checked as it happens (in flight).
- * `scan`: someone asked for it (`rerail scan`, the first repository audit), and it finds what the checkout already
- * holds. The dashboard's violations, counts and rule activity come from ongoing audits alone (`audit-history.ts`).
+ * Where the change an audit checked came from (decision 0801). `agent`: an agent's change, attributed to its claimants.
+ * `rerail`: Rerail's rollback of one (`rewind`). `state`: no change, a working-tree scan of what the checkout holds,
+ * attributed to no one. `scan`: no change, a scan someone asked for (`rerail scan`, the first repository audit).
+ * `none`: no change and no scan, a failure of Rerail's own that checked nothing. `ongoing`: an audit recorded before
+ * Rerail kept where its change came from, an agent's or one no agent claimed (its attribution says which).
+ * Which findings count where is the history's to decide (`audit-history.ts`), from these and the findings' own facts.
  */
-export const AUDIT_ORIGINS = ["ongoing", "scan"] as const;
+export const AUDIT_ORIGINS = ["ongoing", "agent", "rerail", "state", "scan", "none"] as const;
 export type AuditOrigin = (typeof AUDIT_ORIGINS)[number];
+/** The origins of an audit of a change: an agent's, Rerail's rollback of one, or one recorded before origins were kept. */
+export const CHANGE_ORIGINS = ["ongoing", "agent", "rerail"] as const satisfies readonly AuditOrigin[];
+/** The origins of a scan of what a checkout holds, whose findings are compared with its merge base. */
+export const SCAN_ORIGINS = ["state", "scan"] as const satisfies readonly AuditOrigin[];
 /**
  * Who an ongoing audit's change is attributed to (docs/attribution-registry.md). `writer`: one agent's change, its
  * claimant. `tie`: two or more agents claimed it; the audit is owned by no session and steers each claimant.

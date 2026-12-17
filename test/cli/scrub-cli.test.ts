@@ -8,7 +8,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { deserialize, serialize } from "node:v8";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { rewriteAppendedFile, runScrubCommand, scrubHintOnce } from "../../src/cli/scrub-cli.js";
-import { openRerailDatabase, recordCheckout, RR_CHILDREN_FOLDER, stableJsonText, TEMP_CHILD_FOLDER_PREFIX } from "../../src/engine/index.js";
+import { openRerailDatabase, recordCheckout, recordFindings, RR_CHILDREN_FOLDER, stableJsonText, TEMP_CHILD_FOLDER_PREFIX } from "../../src/engine/index.js";
 import { withPendingFileLock } from "../../src/harness/index.js";
 import { backupPrivilegeSwitch } from "../support/platform/backup-privileges.js";
 import { NO_POSIX_MODES, POSIX_MODES } from "../support/platform/file-mode.js";
@@ -165,6 +165,8 @@ describe("rerail scrub", () => {
         "INSERT INTO audits (audit_id, session_id, workspace_root, scope, mode, revision, rule_provenance_json, paths_json, started_at, finished_at, status, violations_json, failures_json) "
           + "VALUES ('a1', 's1', ?, 'repository', 'log', 1, '[]', '[]', 1, 2, 'completed', ?, '[]')",
       ).run(checkout, JSON.stringify([violation]));
+      // Its facts, as the build that stored it recorded them.
+      recordFindings(live, "a1");
       live.$client.pragma("wal_checkpoint(TRUNCATE)");
       // One copy still in the WAL.
       event.run("in-wal", "user-prompt", JSON.stringify({ text: `use ${token} for the release` }), null);
@@ -595,7 +597,8 @@ describe("rerail scrub alongside running sessions", () => {
       // The delete the lines after it name, run as they read, over the schema's triggers and foreign keys: the run after it finishes.
       const { file, statement } = deletionAfter(printed(), lines[0]!);
       expect(file).toBe(path);
-      expect(statement).toBe("PRAGMA foreign_keys = ON; DELETE FROM audits WHERE audit_id = 'a2';");
+      expect(statement).toBe("PRAGMA foreign_keys = ON; DELETE FROM audit_violations WHERE audit_id = 'a2'; "
+        + "DELETE FROM audit_rule_set_uses WHERE audit_id = 'a2'; DELETE FROM audits WHERE audit_id = 'a2';");
       live.$client.exec(statement);
       expect(await runScrubCommand([], () => "usage")).toBe(0);
       expect(live.$client.prepare("SELECT audit_id FROM audits ORDER BY audit_id").pluck().all()).toEqual(["a1", "a3", "a4"]);
@@ -790,7 +793,8 @@ describe("rerail scrub alongside running sessions", () => {
 
       // The key as stored, on the statement's one line: a text literal never equals a BLOB, and a newline in one cuts the line.
       const { statement } = deletionAfter(printed(), lines[0]!);
-      expect(statement).toBe(`PRAGMA foreign_keys = ON; DELETE FROM audits WHERE audit_id = ${literal};`);
+      expect(statement).toBe(`PRAGMA foreign_keys = ON; DELETE FROM audit_violations WHERE audit_id = ${literal}; `
+        + `DELETE FROM audit_rule_set_uses WHERE audit_id = ${literal}; DELETE FROM audits WHERE audit_id = ${literal};`);
       live.$client.exec(statement);
       expect(await runScrubCommand([], () => "usage")).toBe(0);
       expect(live.$client.prepare("SELECT audit_id FROM audits ORDER BY audit_id").pluck().all()).toEqual(["a1", "a3", "a4"]);
@@ -1077,7 +1081,10 @@ describe("rerail scrub under a key the record's writer does not use", () => {
         "INSERT INTO audits (audit_id, session_id, workspace_root, scope, mode, revision, rule_provenance_json, paths_json, started_at, finished_at, status, violations_json, failures_json) "
           + "VALUES (?, 's1', ?, 'repository', 'log', 1, '[]', '[]', 1, 2, 'completed', ?, ?)",
       );
-      for (const [id, violations, failures] of lists) audit.run(id, root, JSON.stringify(violations), JSON.stringify(failures));
+      for (const [id, violations, failures] of lists) {
+        audit.run(id, root, JSON.stringify(violations), JSON.stringify(failures));
+        recordFindings(live, id);
+      }
       const history = live.$client.prepare("SELECT audit_id, violation_key FROM audit_violations ORDER BY audit_id, ordinal");
       const keysBefore = history.all();
 

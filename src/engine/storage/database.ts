@@ -4,6 +4,7 @@ import { basename, dirname } from "node:path";
 import { sql } from "drizzle-orm";
 import { drizzle, type BetterSQLite3Database } from "drizzle-orm/better-sqlite3";
 import * as schema from "./schema.js";
+import { deleteAuditFacts } from "./audit-history.js";
 import { RERAIL_BASELINE_SCHEMA_VERSION, RERAIL_MIGRATIONS, migrate, pendingMigrations, schemaVersionOf, type Migration } from "./migrations.js";
 import { RERAIL_BASELINE_SCHEMA_STATEMENTS } from "./baseline-schema.js";
 import { RERAIL_SCHEMA_STATEMENTS } from "./schema-sql.generated.js";
@@ -603,7 +604,7 @@ export function resetRepositoryHistory(path: string, repositoryId: string): Hist
 
 /**
  * Delete the execution history recorded under `repositoryIds` (one repository's key, aliases and clone ids) in ONE
- * write transaction. Events, work links, steer feedback notes, audits, audit requests, and repository audits of those
+ * write transaction. Events, work links, steer feedback notes, audits and their facts, audit requests, and repository audits of those
  * sessions go; ended sessions go with them, with Merge Assist's record of the conflict notes each was handed.
  * Still-running sessions keep their row and runtime ownership claim so live processes carry on recording. Rules, other
  * repositories' history, audit settings, and presentation preferences are untouched. The file is never unlinked or
@@ -623,7 +624,9 @@ export function resetRepositoryHistoryIn(database: RerailDatabase, repositoryIds
       }
       // A note names its repository as well as any session, so one recorded where no session was steered goes too.
       database.run(sql`DELETE FROM ${schema.steerFeedback} WHERE ${schema.steerFeedback.repositoryId} = ${repositoryId}`);
-      // So do the audits the repository owns, which name no session.
+      // So do the audits the repository owns, which name no session, and their facts.
+      const owned = sql`SELECT ${schema.audits.auditId} FROM ${schema.audits} WHERE ${schema.audits.sessionId} IS NULL AND ${schema.audits.repositoryId} = ${repositoryId}`;
+      deleteAuditFacts(database, owned);
       database.run(sql`DELETE FROM ${schema.audits} WHERE ${schema.audits.sessionId} IS NULL AND ${schema.audits.repositoryId} = ${repositoryId}`);
       const ended = schema.sessionsOfRepository(repositoryId, { ended: true });
       database.run(sql`DELETE FROM ${schema.policySessionOwners} WHERE ${schema.policySessionOwners.sessionId} IN (${ended})`);

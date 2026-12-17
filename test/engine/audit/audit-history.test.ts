@@ -11,6 +11,7 @@ import { RERAIL_BASELINE_SCHEMA_VERSION, RERAIL_MIGRATIONS, type Migration } fro
 import { RERAIL_BASELINE_SCHEMA_STATEMENTS } from "../../../src/engine/storage/baseline-schema.js";
 import { SqliteSessionReader, SqliteSessionStore } from "../../../src/runtime/index.js";
 import { removeFolder } from "../../support/platform/remove-folder.js";
+import { createFileBeforeStateBasedHistory } from "../../support/storage/schema-before-state-based-history.js";
 
 const temporaryDirectories: string[] = [];
 
@@ -81,9 +82,9 @@ function damage(client: Database.Database, { table, column, value, where }: { ta
 }
 
 /*
- * The oracle: history read straight from `audits`, the way it was before the derived tables, from ongoing audits
- * alone (a scan is not the session's history). Every answer the derived tables give must equal it, whoever wrote the
- * audits and however they changed since.
+ * The oracle: history read straight from `audits`, the way it was before the recorded facts. A change's findings are
+ * history; a scan's only where the scan's branch introduced them (`atMergeBase` false), and never a session's. Every
+ * answer the facts give must equal it, however the audits were written and changed since.
  */
 const KEY = (value: string): string => `coalesce(json_extract(${value}, '$.clauseId'), '') || char(31)
   || coalesce(json_extract(${value}, '$.path'), '') || char(31)
@@ -92,6 +93,12 @@ const KEY = (value: string): string => `coalesce(json_extract(${value}, '$.claus
 
 /** The agent was not told: the audit ran in Log mode, or the violation's rule was in Log mode. */
 const LOGGED = "(audit.mode = 'log' OR json_extract(violation.value, '$.mode') = 'log')";
+
+/** An audit of a change: an agent's, Rerail's, or one recorded before decision 0801 (`CHANGE_ORIGINS`). */
+const CHANGE = "audit.origin IN ('ongoing', 'agent', 'rerail')";
+
+/** A finding a scan's branch introduced: the merge base holds no violation of its fingerprint. */
+const INTRODUCED = "(audit.origin IN ('state', 'scan') AND json_extract(violation.value, '$.atMergeBase') = 0)";
 
 /** A repository's audits: its sessions', and its own, which name no session (`AuditOwner`). */
 const scopeSql = (repositories: readonly string[] | undefined): string => {
@@ -105,8 +112,8 @@ const scopeSql = (repositories: readonly string[] | undefined): string => {
 const sessionScopeSql = (repositories: readonly string[] | undefined, column: string): string => (repositories === undefined ? "1 = 1"
   : `${column} IN (SELECT session_id FROM sessions WHERE repository_id IN (${repositories.map(id => `'${id}'`).join(", ")}))`);
 
-/** The sessions of the oracle's rows: each own audit's, and each claimant of a tie that is a session of `repositories`. */
-const sessionsOf = (rows: readonly HistoryRow[], repositories: readonly string[] | undefined): Set<string> => new Set(rows.flatMap(row => (
+/** The sessions of the oracle's rows of changes: each own audit's, and each claimant of a tie that is a session of `repositories`. */
+const sessionsOf = (rows: readonly HistoryRow[], repositories: readonly string[] | undefined): Set<string> => new Set(rows.filter(row => row.change).flatMap(row => (
   row.sessionId !== null ? [row.sessionId]
     : row.claimedBy!.filter(id => repositories === undefined || repositories.includes(SESSIONS.find(([session]) => session === id)![1])))));
 
@@ -119,31 +126,34 @@ const sessionsOf = (rows: readonly HistoryRow[], repositories: readonly string[]
  */
 function oracleActivity(client: Database.Database, since: number, repositories?: readonly string[]): Map<string, RuleActivityTotals> {
   const rows = client.prepare(`
-    WITH in_range AS (SELECT audit_id, session_id, started_at, mode, violations_json, rule_revisions_json, attribution, workspace_root
-      FROM audits audit WHERE started_at >= ? AND origin = 'ongoing' AND ${scopeSql(repositories)}),
-    findings AS (
+    WITH in_range AS (SELECT audit_id, session_id, started_at, mode, origin, violations_json, rule_revisions_json, attribution, workspace_root
+      FROM audits audit WHERE started_at >= ? AND ${scopeSql(repositories)}),
+    copies AS (
       SELECT json_extract(violation.value, '$.ruleId') AS ruleId, audit.workspace_root || char(30) || ${KEY("violation.value")} AS place,
         audit.audit_id AS auditId, audit.session_id AS sessionId, audit.started_at AS startedAt, audit.attribution AS attribution,
-        max(${LOGGED}) AS logged
+        ${CHANGE} AS change, ${INTRODUCED} AS introduced,
+        row_number() OVER copies AS copy, max(${LOGGED}) OVER copies AS logged
       FROM in_range audit, json_each(audit.violations_json) violation
-      GROUP BY audit.audit_id, json_extract(violation.value, '$.ruleId'), ${KEY("violation.value")}),
-    counted AS (SELECT * FROM findings WHERE attribution IS NOT 'unattributed'),
-    violations AS (SELECT ruleId, count(*) AS violations, sum(logged) AS loggedViolations FROM (
-      SELECT ruleId, min(logged) AS logged FROM counted GROUP BY ruleId, place) GROUP BY ruleId),
-    reach AS (SELECT ruleId, count(DISTINCT sessionId) AS sessions, max(startedAt) AS lastSeenAt FROM (
-      SELECT ruleId, sessionId, startedAt FROM counted
+      WINDOW copies AS (PARTITION BY audit.audit_id, json_extract(violation.value, '$.ruleId'), ${KEY("violation.value")} ORDER BY violation.key
+        ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)),
+    findings AS (SELECT * FROM copies WHERE copy = 1),
+    counted AS (SELECT * FROM findings WHERE (change AND attribution IS NOT 'unattributed') OR introduced),
+    violations AS (SELECT ruleId, count(*) AS violations, sum(logged) AS loggedViolations, max(lastSeenAt) AS lastSeenAt FROM (
+      SELECT ruleId, min(logged) AS logged, max(startedAt) AS lastSeenAt FROM counted GROUP BY ruleId, place) GROUP BY ruleId),
+    reach AS (SELECT ruleId, count(DISTINCT sessionId) AS sessions FROM (
+      SELECT ruleId, sessionId FROM counted WHERE change
       UNION ALL
-      SELECT counted.ruleId, claimant.session_id, NULL FROM counted JOIN audit_claimants claimant ON claimant.audit_id = counted.auditId
-      WHERE counted.sessionId IS NULL AND ${sessionScopeSql(repositories, "claimant.session_id")}) GROUP BY ruleId),
+      SELECT counted.ruleId, claimant.session_id FROM counted JOIN audit_claimants claimant ON claimant.audit_id = counted.auditId
+      WHERE counted.change AND counted.sessionId IS NULL AND ${sessionScopeSql(repositories, "claimant.session_id")}) GROUP BY ruleId),
     unattributed AS (SELECT ruleId, count(*) AS unattributedViolations FROM (
-      SELECT ruleId, place FROM findings WHERE attribution = 'unattributed' AND ruleId IS NOT NULL
+      SELECT ruleId, place FROM findings WHERE change AND attribution = 'unattributed' AND ruleId IS NOT NULL
       EXCEPT SELECT ruleId, place FROM counted) GROUP BY ruleId),
     audited AS (
       SELECT json_extract(revision.value, '$.ruleId') AS ruleId, count(DISTINCT audit.audit_id) AS audits
-      FROM in_range audit, json_each(audit.rule_revisions_json) revision WHERE audit.attribution IS NOT 'unattributed' GROUP BY ruleId),
+      FROM in_range audit, json_each(audit.rule_revisions_json) revision WHERE ${CHANGE} AND audit.attribution IS NOT 'unattributed' GROUP BY ruleId),
     measured AS (SELECT ruleId FROM violations UNION SELECT ruleId FROM unattributed UNION SELECT ruleId FROM audited)
     SELECT measured.ruleId AS ruleId, coalesce(violations.violations, 0) AS violations,
-      coalesce(reach.sessions, 0) AS sessions, reach.lastSeenAt AS lastSeenAt,
+      coalesce(reach.sessions, 0) AS sessions, violations.lastSeenAt AS lastSeenAt,
       coalesce(audited.audits, 0) AS audits, coalesce(violations.loggedViolations, 0) AS loggedViolations,
       coalesce(unattributed.unattributedViolations, 0) AS unattributedViolations
     FROM measured LEFT JOIN violations ON violations.ruleId = measured.ruleId LEFT JOIN reach ON reach.ruleId = measured.ruleId
@@ -163,6 +173,8 @@ interface HistoryRow {
   attribution: string | null;
   /** The oracle's alone: the sessions of the audit's claimants (`audit_claimants`), the violation and the finding's place. */
   claimedBy?: string[];
+  /** The oracle's alone: whether the finding is of a change, which a session's history can hold. */
+  change?: boolean;
   violation?: string;
   ordinal?: number;
 }
@@ -170,20 +182,20 @@ interface HistoryRow {
 /** Every finding in range: one for each audit, rule and key, the first copy's, as `audit_violations` keeps them. */
 function oracleFindings(client: Database.Database, since: number, repositories?: readonly string[]): HistoryRow[] {
   return (client.prepare(`
-    SELECT payload, auditId, sessionId, at, ruleId, logged, attribution, claimedBy, violation, ordinal FROM (
-      SELECT violation.value AS payload, audit.audit_id AS auditId, audit.session_id AS sessionId, audit.started_at AS at,
+    SELECT payload, auditId, sessionId, at, ruleId, logged, attribution, claimedBy, violation, ordinal, change FROM (
+      SELECT violation.value AS payload, ${CHANGE} AS change, ${INTRODUCED} AS introduced, audit.audit_id AS auditId, audit.session_id AS sessionId, audit.started_at AS at,
         json_extract(violation.value, '$.ruleId') AS ruleId, audit.attribution AS attribution, violation.key AS ordinal,
         coalesce(json_extract(violation.value, '$.ruleId'), '') || char(30) || audit.workspace_root || char(30) || ${KEY("violation.value")} AS violation,
         (SELECT json_group_array(claimant.session_id) FROM audit_claimants claimant WHERE claimant.audit_id = audit.audit_id) AS claimedBy,
         row_number() OVER copies AS copy,
         max(${LOGGED}) OVER copies AS logged
       FROM audits audit, json_each(audit.violations_json) violation
-      WHERE audit.started_at >= ? AND audit.origin = 'ongoing' AND ${scopeSql(repositories)}
+      WHERE audit.started_at >= ? AND ${scopeSql(repositories)}
       WINDOW copies AS (PARTITION BY audit.audit_id, json_extract(violation.value, '$.ruleId'), ${KEY("violation.value")} ORDER BY violation.key
         ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)
-    ) WHERE copy = 1
-  `).all(since) as Array<Omit<HistoryRow, "logged" | "claimedBy"> & { logged: number; claimedBy: string }>)
-    .map(row => ({ ...row, logged: row.logged === 1, claimedBy: JSON.parse(row.claimedBy) as string[] }));
+    ) WHERE copy = 1 AND (change OR introduced)
+  `).all(since) as Array<Omit<HistoryRow, "logged" | "claimedBy" | "change"> & { logged: number; claimedBy: string; change: number }>)
+    .map(row => ({ ...row, logged: row.logged === 1, claimedBy: JSON.parse(row.claimedBy) as string[], change: row.change === 1 }));
 }
 
 /**
@@ -197,9 +209,9 @@ function oracleViolations(findings: readonly HistoryRow[]): HistoryRow[] {
   return [...byViolation.values()].map(group => ({ ...[...group].sort(shownFirst)[0]!, logged: group.every(finding => finding.logged) }));
 }
 
-/** The oracle's findings a session's history holds: its own audits', and those of the ties it is a claimant of. */
+/** The oracle's findings a session's history holds: its own changes', and those of the ties it is a claimant of. */
 const historyOf = (rows: readonly HistoryRow[], sessionId: string): HistoryRow[] =>
-  rows.filter(row => row.sessionId === sessionId || (row.sessionId === null && row.claimedBy!.includes(sessionId)));
+  rows.filter(row => row.change! && (row.sessionId === sessionId || (row.sessionId === null && row.claimedBy!.includes(sessionId))));
 
 /** Every page of the derived history, walked by cursor, as the oracle's rows. */
 function pagedHistory(store: SqliteAuditStore, query: Omit<ViolationHistoryQuery, "limit" | "cursor">, repositories?: readonly string[]) {
@@ -279,59 +291,96 @@ function attributionOf(next: () => number, repositoryOwned: boolean): Pick<Audit
   return { attribution: "unattributed", logReason: "unattributed" };
 }
 
+/** A scan's findings: each compared with the merge base or not, and found there or introduced. */
+const compared = (next: () => number, found: CodeRuleViolation[]): CodeRuleViolation[] => found.map(violation => {
+  const pick = next();
+  return pick < 0.2 ? violation : { ...violation, atMergeBase: pick < 0.55 };
+});
+
 /**
  * Audits written every way history gets written: this build's store (start, progress, finish, paged results,
- * interruption, a scan's cumulative progress), plain SQL the way an older Rerail sharing the file writes, and audits
- * re-dated after the fact. Some of the store's are scans (`origin`), which history leaves out, and some the repository
- * owns (`AuditOwner`), run by a session but in no session's history; none with `sessionsOnly`, for a file as a build
- * before `audits-repository-owner` left it, which could hold none. The store's carry an attribution or none
- * (`attributionOf`).
+ * interruption, a scan's cumulative progress), at starts out of order. Some are scans (`origin`): one asked for, or a
+ * working-tree scan, whose findings count only where its branch introduced them and in no session's history. Some the
+ * repository owns (`AuditOwner`), run by a session but in no session's history; none with `sessionsOnly`. A change's
+ * audit carries an attribution or none (`attributionOf`); a scan's none.
  */
-function writeHistory(path: string, client: Database.Database, seed: number, { sessionsOnly = false } = {}): void {
+function writeHistory(path: string, seed: number, { sessionsOnly = false } = {}): void {
   const next = random(seed);
   const store = new SqliteAuditStore(path);
+  vi.useFakeTimers({ toFake: ["Date"] });
   try {
     for (let index = 0; index < 60; index += 1) {
       const sessionId = SESSIONS[Math.floor(next() * SESSIONS.length)]![0];
       const way = Math.floor(next() * 5);
-      if (way === 0) {
-        client.prepare(`INSERT INTO audits (audit_id, session_id, workspace_root, scope, mode, revision, catalog_revision,
-          rule_revisions_json, rule_provenance_json, paths_json, started_at, finished_at, status, violations_json, failures_json)
-          VALUES (?, ?, '/w', 'touched-files', ?, 1, NULL, ?, '[]', '[]', ?, NULL, 'completed', ?, '[]')`)
-          .run(`older-${index}`, sessionId, auditMode(next), JSON.stringify(revisions(next)), Math.floor(next() * 10_000), JSON.stringify(violations(next)));
-        continue;
-      }
       const repository = !sessionsOnly && next() < 0.3 ? CHECKOUTS[Math.floor(next() * CHECKOUTS.length)]![0] : undefined;
+      const pick = next();
+      const origin = way === 0 ? "state" : pick < 0.2 ? "scan" : "ongoing";
+      const found = origin === "ongoing" ? violations : (from: () => number) => compared(from, violations(from));
+      vi.setSystemTime(Math.floor(next() * 10_000));
       const auditId = store.start({
         // A session's audits check its checkout or a worktree of it: the same place in each is two violations.
         sessionId, ...(repository === undefined ? { workspaceRoot: next() < 0.3 ? "/w2" : "/w" } : { owner: "repository", workspaceRoot: repository }),
-        scope: "repository", mode: auditMode(next), origin: next() < 0.2 ? "scan" : "ongoing",
+        scope: "repository", mode: auditMode(next), origin,
         revision: 1, catalogRevision: null, ruleRevisions: revisions(next), paths: [], ruleProvenance: [],
-        ...attributionOf(next, repository !== undefined),
+        ...(origin === "ongoing" ? attributionOf(next, repository !== undefined) : {}),
       });
-      if (way === 1) {
-        store.progress(auditId, { violations: violations(next) });
-        store.finish(auditId, { status: next() < 0.2 ? "interrupted" : "completed", violations: violations(next), failures: [] });
+      if (way === 0 || way === 1) {
+        store.progress(auditId, { violations: found(next) });
+        store.finish(auditId, { status: next() < 0.2 ? "interrupted" : "completed", violations: found(next), failures: [] });
       } else if (way === 2) {
-        store.appendResultPage(auditId, 0, { violations: violations(next), failures: [] });
-        store.appendResultPage(auditId, 1, { violations: violations(next), failures: [] });
+        store.appendResultPage(auditId, 0, { violations: found(next), failures: [] });
+        store.appendResultPage(auditId, 1, { violations: found(next), failures: [] });
         store.finishResultPages(auditId, "completed");
       } else if (way === 3) {
         // A scan: each progress write repeats everything so far and adds more, copies of earlier entries included.
         let soFar: CodeRuleViolation[] = [];
         for (let chunk = 0; chunk < 4; chunk += 1) {
-          soFar = [...soFar, ...violations(next)];
+          soFar = [...soFar, ...found(next)];
           store.progress(auditId, { violations: soFar });
         }
         store.finish(auditId, { status: "completed", violations: soFar, failures: [] });
       } else {
         // Left running: its progress so far is history too.
-        store.progress(auditId, { violations: violations(next) });
+        store.progress(auditId, { violations: found(next) });
       }
-      client.prepare("UPDATE audits SET started_at = ? WHERE audit_id = ?").run(Math.floor(next() * 10_000), auditId);
     }
   } finally {
+    vi.useRealTimers();
     store.close();
+  }
+}
+
+/**
+ * Audits as a build before decision 0801 wrote them, by plain SQL into the file `client` holds, whose triggers derived
+ * the history: an insert, then appends and replacements of its violations as progress and finish wrote them. Some
+ * are scans; some the repository owns, unless `sessionsOnly`; some carry an attribution (`attributionOf`).
+ */
+function writeOlderHistory(client: Database.Database, seed: number, { sessionsOnly = false } = {}): void {
+  const next = random(seed);
+  const insert = client.prepare(`INSERT INTO audits (audit_id, session_id, repository_id, recorded_by, workspace_root, scope, mode, origin,
+    revision, catalog_revision, rule_revisions_json, rule_provenance_json, paths_json, started_at, finished_at, status, violations_json,
+    failures_json, attribution, log_reason)
+    VALUES (?, ?, ?, ?, ?, 'repository', ?, ?, 1, NULL, ?, '[]', '[]', ?, NULL, 'completed', ?, '[]', ?, ?)`);
+  const claim = client.prepare("INSERT INTO audit_claimants (audit_id, session_id, agent_id) VALUES (?, ?, ?)");
+  const update = client.prepare("UPDATE audits SET violations_json = ? WHERE audit_id = ?");
+  for (let index = 0; index < 60; index += 1) {
+    const auditId = `older-${index}`;
+    const sessionId = SESSIONS[Math.floor(next() * SESSIONS.length)]![0];
+    const repository = !sessionsOnly && next() < 0.3 ? CHECKOUTS[Math.floor(next() * CHECKOUTS.length)]! : undefined;
+    const origin = next() < 0.2 ? "scan" : "ongoing";
+    const { attribution = null, claimants = [], logReason = null } = origin === "ongoing" ? attributionOf(next, repository !== undefined) : {};
+    let soFar = violations(next);
+    insert.run(auditId, repository === undefined ? sessionId : null, repository?.[1] ?? null, repository === undefined ? null : sessionId,
+      repository?.[0] ?? (next() < 0.3 ? "/w2" : "/w"), auditMode(next), origin, JSON.stringify(revisions(next)), Math.floor(next() * 10_000),
+      JSON.stringify(soFar), attribution, logReason);
+    for (const claimant of claimants) claim.run(auditId, claimant.sessionId, claimant.agentId ?? "");
+    const way = Math.floor(next() * 3);
+    if (way === 1) {
+      for (let chunk = 0; chunk < 3; chunk += 1) {
+        soFar = [...soFar, ...violations(next)];
+        update.run(JSON.stringify(soFar), auditId);
+      }
+    } else if (way === 2) update.run(JSON.stringify(violations(next)), auditId);
   }
 }
 
@@ -396,24 +445,47 @@ function openSessions(path: string): void {
   }
 }
 
-describe("derived audit history", () => {
+/** The triggers a file holds once upgraded: none derives the history (decision 0801). */
+const TRIGGERS = ["audits_rule_provenance_delete"];
+
+/**
+ * The file at `path` as a build before decision 0801 left it (`createFileBeforeStateBasedHistory`), with `SESSIONS` and
+ * `CHECKOUTS` recorded as that build recorded them, and a connection to it.
+ */
+function olderFile(path: string): Database.Database {
+  const client = createFileBeforeStateBasedHistory(path);
+  recordCheckouts(client);
+  for (const [sessionId, repository] of SESSIONS) {
+    client.prepare("INSERT INTO sessions (session_id, host, cwd, repository_id, started_at, ended_at) VALUES (?, 'codex', '/w', ?, 1, 2)").run(sessionId, repository);
+  }
+  return client;
+}
+
+/** Deletes an audit with its facts, as every writer that deletes one does (`deleteAuditFacts`). */
+function deleteAudit(client: Database.Database, auditId: string): void {
+  for (const table of ["audit_violations", "audit_rule_set_uses", "audits"]) client.prepare(`DELETE FROM ${table} WHERE audit_id = ?`).run(auditId);
+}
+
+/** The triggers `client`'s file holds, by name. */
+const triggersOf = (client: Database.Database): unknown[] => client.prepare("SELECT name FROM sqlite_master WHERE type = 'trigger' ORDER BY name").pluck().all();
+
+describe("recorded audit history", () => {
   it.each([1, 2, 3, 4, 5, 6])("answers activity and history as reading every audit would (seed %i)", async (seed) => {
     const path = await temporaryDatabase();
     const database = openRerailDatabase(path);
     try {
       openSessions(path);
-      writeHistory(path, database.$client, seed);
+      writeHistory(path, seed);
       expectMatchesOracle(path, database.$client);
-      expect(database.$client.prepare("SELECT count(*) AS n FROM audit_violations_staging").get()).toEqual({ n: 0 });
 
-      // `rerail reset` deletes one repository's audits; what was derived from them goes too.
+      // `rerail reset` deletes one repository's audits, and their facts with them.
       resetRepositoryHistory(path, REPOSITORY_A);
       expectMatchesOracle(path, database.$client);
-      for (const table of ["audit_violations", "rule_violation_rollup", "audit_rule_set_uses"]) {
+      for (const table of ["audit_violations", "audit_rule_set_uses"]) {
         expect(database.$client.prepare(`SELECT count(*) AS n FROM ${table} WHERE session_id IN ('s1', 's2')`).get(), table).toEqual({ n: 0 });
         expect(database.$client.prepare(`SELECT count(*) AS n FROM ${table} WHERE session_id IS NULL AND repository_id = ?`).get(REPOSITORY_A), table).toEqual({ n: 0 });
       }
-      // Repository B's own audits stay, with what was derived from them.
+      // Repository B's own audits stay, with their facts.
       expect((database.$client.prepare("SELECT count(*) AS n FROM audits WHERE session_id IS NULL AND repository_id = ?").get(REPOSITORY_B) as { n: number }).n).toBeGreaterThan(0);
     } finally {
       database.$client.close();
@@ -449,39 +521,42 @@ describe("derived audit history", () => {
     }
   });
 
-  it("follows an older writer that replaces an audit with INSERT OR REPLACE, renames it, then deletes it", async () => {
+  // Decision 0801: a working-tree scan records every finding as a fact; the rule's figures count those the branch
+  // introduced, merged with the changes' by decision 0793's identity, and no session's history holds any.
+  it("counts a working-tree scan's findings its branch introduced, and keeps the others as facts no figure counts", async () => {
     const path = await temporaryDatabase();
     const database = openRerailDatabase(path);
-    const client = database.$client;
+    const store = new SqliteAuditStore(path);
     try {
       openSessions(path);
-      const write = (verb: string, auditId: string, entries: CodeRuleViolation[]) => client.prepare(`${verb} INTO audits (audit_id, session_id,
-        workspace_root, scope, mode, revision, catalog_revision, rule_revisions_json, rule_provenance_json, paths_json, started_at,
-        finished_at, status, violations_json, failures_json)
-        VALUES (?, 's1', '/w', 'touched-files', 'steer', 1, NULL, '[{"ruleId":"rule-a","revision":1}]', '[]', '[]', 5000, NULL, 'completed', ?, '[]')`)
-        .run(auditId, JSON.stringify(entries));
-      const flagged = (ruleId: string) => ({ id: ruleId, ruleId, clauseId: "c", code: "X", mode: "steer", message: "m", path: "a.ts", captures: {}, variables: {} }) as CodeRuleViolation;
-      const derived = (table: string) => client.prepare(`SELECT count(*) AS n FROM ${table}`).get();
-      const rollupRules = () => client.prepare("SELECT rule_id FROM rule_violation_rollup ORDER BY rule_id").pluck().all();
+      const found = (file: string, atMergeBase?: boolean): CodeRuleViolation => ({
+        id: file, ruleId: "rule-a", clauseId: "c", code: "X", mode: "steer", message: "m", path: file, captures: {}, variables: {},
+        ...(atMergeBase === undefined ? {} : { atMergeBase }),
+      }) as CodeRuleViolation;
+      const changed = store.start({ sessionId: "s1", workspaceRoot: "/w", scope: "touched-files", mode: "steer", origin: "agent",
+        attribution: "writer", claimants: [{ sessionId: "s1" }], revision: 1, catalogRevision: null, ruleRevisions: [{ ruleId: "rule-a", revision: 1 }], paths: [] });
+      store.finish(changed, { status: "completed", violations: [found("a.ts")], failures: [] });
+      const scanned = store.start({ sessionId: "s1", workspaceRoot: "/w", scope: "repository", mode: "log", origin: "state",
+        revision: 1, catalogRevision: null, ruleRevisions: [{ ruleId: "rule-a", revision: 1 }], paths: [] });
+      store.progress(scanned, { violations: [found("a.ts", false), found("b.ts", false)] });
+      const rowids = database.$client.prepare("SELECT rowid FROM audit_violations WHERE audit_id = ? ORDER BY ordinal").pluck();
+      const held = rowids.all(scanned);
+      // The finish writes the whole list again: the rows it held already stay as they were, rowid included, which orders
+      // findings of one moment (`session-store.ts`).
+      store.finish(scanned, { status: "completed", violations: [found("a.ts", false), found("b.ts", false), found("c.ts", true), found("d.ts")], failures: [] });
+      expect(rowids.all(scanned).slice(0, 2)).toEqual(held);
 
-      write("INSERT", "a1", [flagged("rule-a")]);
-      write("INSERT OR REPLACE", "a1", []);
-      expectMatchesOracle(path, client);
-      expect([derived("audit_violations"), rollupRules()]).toEqual([{ n: 0 }, []]);
-
-      write("INSERT OR REPLACE", "a1", [flagged("rule-b")]);
-      expectMatchesOracle(path, client);
-      expect(rollupRules()).toEqual(["rule-b"]);
-
-      client.prepare("UPDATE audits SET audit_id = 'a2' WHERE audit_id = 'a1'").run();
-      expectMatchesOracle(path, client);
-      expect(client.prepare("SELECT DISTINCT audit_id FROM audit_violations UNION SELECT audit_id FROM audit_rule_set_uses").pluck().all()).toEqual(["a2"]);
-
-      client.prepare("DELETE FROM audits").run();
-      for (const table of ["audit_violations", "audit_violations_staging", "rule_violation_rollup", "audit_rule_set_uses"]) {
-        expect(derived(table), table).toEqual({ n: 0 });
-      }
+      // Every finding is a fact, with its origin and what the comparison said.
+      expect(database.$client.prepare("SELECT origin, at_merge_base, rule_revision FROM audit_violations WHERE audit_id = ? ORDER BY ordinal")
+        .raw().all(scanned)).toEqual([["state", 0, 1], ["state", 0, 1], ["state", 1, 1], ["state", null, 1]]);
+      // a.ts, the agent's and found by the scan, is one violation; b.ts the scan's alone; c.ts and d.ts count nowhere.
+      expect(store.ruleActivity(0).get("rule-a")).toMatchObject({ violations: 2, sessions: 1, audits: 1 });
+      expect(store.listViolationHistory({ since: 0 }).violations.map(entry => entry.violation.path).sort()).toEqual(["a.ts", "b.ts"]);
+      expect(store.listViolationHistory({ since: 0, sessionId: "s1" }).violations.map(entry => entry.auditId)).toEqual([changed]);
+      expect(store.sessionsWithViolations(0)).toBe(1);
+      expectMatchesOracle(path, database.$client);
     } finally {
+      store.close();
       database.$client.close();
     }
   });
@@ -621,7 +696,6 @@ describe("derived audit history", () => {
       expect(store.ruleActivity(0)).toEqual(activity);
       expect(store.ruleActivity(0, [REPOSITORY_A])).toEqual(activity);
       expect(store.ruleActivity(0, [REPOSITORY_B])).toEqual(new Map());
-      expect(database.$client.prepare("SELECT count(*) AS n FROM rule_violation_rollup WHERE session_id IS NULL").get()).toEqual({ n: 0 });
 
       // Listed, labelled, and found by their attribution; in no session's history.
       expect(store.listViolationHistory({ since: 0 }).violations.map(({ auditId, sessionId, attribution, logReason, violation }) =>
@@ -723,12 +797,8 @@ describe("derived audit history", () => {
   // the step's mark changes only the attribution, so that audit is marked too, and the file opens.
   it("marks unattributed the ongoing audits a file holds that no session owns, and repairs what was derived from them", async () => {
     const path = await temporaryDatabase();
-    const previous = openRerailDatabase(path);
-    const client = previous.$client;
-    const triggers = () => client.prepare("SELECT name, sql FROM sqlite_master WHERE type = 'trigger' ORDER BY name").all();
-    const current = triggers();
+    const client = olderFile(path);
     try {
-      openSessions(path);
       // Audits as the build before `audit-attribution` wrote them: none has an attribution.
       const write = client.prepare(`INSERT INTO audits (audit_id, session_id, repository_id, recorded_by, workspace_root, scope, mode, origin,
         revision, catalog_revision, rule_revisions_json, rule_provenance_json, paths_json, started_at, finished_at, status, violations_json, failures_json)
@@ -738,10 +808,7 @@ describe("derived audit history", () => {
       write.run("scanned", null, REPOSITORY_A, "s1", "log", "scan", 160, JSON.stringify([flagged("rule-a", "e.ts")]));
       write.run("own", "s1", null, null, "steer", "ongoing", 200, JSON.stringify([flagged("rule-a", "a.ts")]));
       damage(client, { table: "audits", column: "paths_json", value: cutShort("paths_json"), where: "audit_id = 'damaged'" });
-      // Its rollup had no latest steered sighting, and counted the repository's walked violations.
-      client.prepare("UPDATE rule_violation_rollup SET last_steered_at = NULL").run();
       client.prepare("DELETE FROM schema_migrations WHERE id = 'audit-attribution'").run();
-      expect(client.prepare("SELECT count(*) AS n FROM rule_violation_rollup WHERE session_id IS NULL").get()).toEqual({ n: 2 });
     } finally {
       client.close();
     }
@@ -762,23 +829,15 @@ describe("derived audit history", () => {
         { audit_id: "walked", attribution: "unattributed" },
       ]);
       expect(opened.prepare("SELECT audit_id FROM audit_rule_set_uses ORDER BY audit_id").pluck().all()).toEqual(["own"]);
-      // Every rollup row is what the sightings that count make it, its latest steered sighting included.
-      expect(opened.prepare(`SELECT session_id, repository_id, rule_id, violation_key, last_seen_at, last_logged_at, last_steered_at
-        FROM rule_violation_rollup ORDER BY session_id, rule_id, violation_key`).all()).toEqual(opened.prepare(`
-        SELECT session_id, repository_id, rule_id, violation_key, max(started_at) AS last_seen_at,
-          max(CASE WHEN logged = 1 THEN started_at END) AS last_logged_at, max(CASE WHEN logged = 0 THEN started_at END) AS last_steered_at
-        FROM audit_violations WHERE rule_id IS NOT NULL AND attribution IS NOT 'unattributed'
-        GROUP BY session_id, repository_id, rule_id, violation_key ORDER BY session_id, rule_id, violation_key`).all());
-      expect(opened.prepare("SELECT session_id, last_steered_at FROM rule_violation_rollup").all()).toEqual([{ session_id: "s1", last_steered_at: 200 }]);
-      // The step dropped the triggers, and the DDL created this build's again.
-      expect(opened.prepare("SELECT name, sql FROM sqlite_master WHERE type = 'trigger' ORDER BY name").all()).toEqual(current);
+      // The steps after it dropped the triggers that derived the history.
+      expect(triggersOf(opened)).toEqual(TRIGGERS);
       // The store opens a record writer of its own beside the database it is given; closing it closes both, so the
       // folder's removal finds no file held on Windows.
       const store = new SqliteAuditStore(path, database);
       try {
         // The walked a.ts is the place the session's own audit found in that checkout, so only d.ts is unattributed.
         expect(store.ruleActivity(0).get("rule-a")).toMatchObject({ violations: 1, loggedViolations: 0, audits: 1, unattributedViolations: 1 });
-        opened.prepare("DELETE FROM audits WHERE audit_id = 'damaged'").run();
+        deleteAudit(opened, "damaged");
         expectMatchesOracle(path, opened);
       } finally {
         store.close();
@@ -793,19 +852,12 @@ describe("derived audit history", () => {
   // one nested under the session's folder, which a path prefix would take for the session's own.
   it("moves to the repository, unattributed, a session's Log audits of other worktrees, so they are no Log only violations of a Steer rule", async () => {
     const path = await temporaryDatabase();
-    const previous = openRerailDatabase(path);
-    const client = previous.$client;
+    const client = olderFile(path);
     try {
-      openSessions(path);
       for (const checkout of ["/wa-sibling", "/wa/.claude/worktrees/nested"]) {
         client.prepare("INSERT INTO checkouts (checkout_path, repository_key, clone_id, created_at, last_seen_at, accepted) VALUES (?, ?, 'clone-/wa', 1, 1, 1)").run(checkout, REPOSITORY_A);
       }
-      const sessions = new SqliteSessionStore(path);
-      try {
-        sessions.openSession({ host: "claude-code", sessionId: "home", cwd: "/wa/pkg" }, 1, REPOSITORY_A);
-      } finally {
-        sessions.close();
-      }
+      client.prepare("INSERT INTO sessions (session_id, host, cwd, checkout_path, repository_id, started_at) VALUES ('home', 'claude-code', '/wa/pkg', '/wa', ?, 1)").run(REPOSITORY_A);
       // Audits as the build before `audit-attribution` wrote them: each the session's own, none with an attribution.
       const write = client.prepare(`INSERT INTO audits (audit_id, session_id, workspace_root, scope, mode, origin, revision, catalog_revision,
         rule_revisions_json, rule_provenance_json, paths_json, started_at, finished_at, status, violations_json, failures_json)
@@ -832,13 +884,9 @@ describe("derived audit history", () => {
         { audit_id: "sibling", session_id: null, repository_id: REPOSITORY_A, recorded_by: "home", attribution: "unattributed", log_reason: "unattributed" },
         { audit_id: "sibling-steer", session_id: "home", repository_id: null, recorded_by: null, attribution: null, log_reason: null },
       ]);
-      // Every rollup row is what the sightings that count make it.
-      expect(opened.prepare(`SELECT session_id, repository_id, rule_id, violation_key, last_seen_at, last_logged_at, last_steered_at
-        FROM rule_violation_rollup ORDER BY session_id, rule_id, violation_key`).all()).toEqual(opened.prepare(`
-        SELECT session_id, repository_id, rule_id, violation_key, max(started_at) AS last_seen_at,
-          max(CASE WHEN logged = 1 THEN started_at END) AS last_logged_at, max(CASE WHEN logged = 0 THEN started_at END) AS last_steered_at
-        FROM audit_violations WHERE rule_id IS NOT NULL AND attribution IS NOT 'unattributed'
-        GROUP BY session_id, repository_id, rule_id, violation_key ORDER BY session_id, rule_id, violation_key`).all());
+      // Each moved audit's findings moved with it.
+      expect(opened.prepare(`SELECT count(*) AS n FROM audit_violations JOIN audits USING (audit_id)
+        WHERE audit_violations.session_id IS NOT audits.session_id OR audit_violations.attribution IS NOT audits.attribution`).get()).toEqual({ n: 0 });
       const store = new SqliteAuditStore(path, database);
       try {
         // The session's own two: a.ts, steered and then found again by its own audit in Log mode, and e.ts steered.
@@ -873,22 +921,18 @@ describe("derived audit history", () => {
     }
   });
 
-  it("repairs the history of a file whose triggers left out the audit's mode, and replaces those triggers", async () => {
+  it("repairs the history of a file whose triggers left out the audit's mode, and drops those triggers", async () => {
     const path = await temporaryDatabase();
-    const previous = openRerailDatabase(path);
-    const client = previous.$client;
-    const triggers = () => client.prepare("SELECT name, sql FROM sqlite_master WHERE type = 'trigger' ORDER BY name").all();
-    const current = triggers();
+    const client = olderFile(path);
     try {
-      openSessions(path);
       // The file as the build before `audit-violations-logged-by-audit-mode` left it: its triggers read each
-      // violation's rule mode alone, and it has not run the step (unrecorded after the writes, whose opens would run it),
-      // nor `audit-attribution` after it, which gives the rollup its latest steered sightings.
-      for (const { name, sql } of current as Array<{ name: string; sql: string }>) {
+      // violation's rule mode alone, and it has not run the step, nor `audit-attribution` after it, which gives the
+      // rollup its latest steered sightings.
+      for (const { name, sql } of client.prepare("SELECT name, sql FROM sqlite_master WHERE type = 'trigger'").all() as Array<{ name: string; sql: string }>) {
         if (!sql.includes("NEW.mode = 'log' OR ")) continue;
         client.exec(`DROP TRIGGER \`${name}\`; ${sql.replaceAll("NEW.mode = 'log' OR ", "")}`);
       }
-      writeHistory(path, client, 7, { sessionsOnly: true });
+      writeOlderHistory(client, 7, { sessionsOnly: true });
       client.prepare("DELETE FROM schema_migrations WHERE id IN ('audit-violations-logged-by-audit-mode', 'audit-attribution')").run();
       // The older triggers derived some violations of Log-mode audits as steered: the case to repair.
       expect(client.prepare(`SELECT count(*) AS n FROM audit_violations violation JOIN audits audit USING (audit_id)
@@ -899,8 +943,8 @@ describe("derived audit history", () => {
 
     const database = openRerailDatabase(path);
     try {
-      // The step dropped the older triggers, and the DDL created this build's again.
-      expect(database.$client.prepare("SELECT name, sql FROM sqlite_master WHERE type = 'trigger' ORDER BY name").all()).toEqual(current);
+      // The steps dropped the older triggers, and created none that derives the history.
+      expect(triggersOf(database.$client)).toEqual(TRIGGERS);
       expectMatchesOracle(path, database.$client);
     } finally {
       database.$client.close();
@@ -960,23 +1004,21 @@ describe("derived audit history", () => {
     ["one scan request's audit ids are a JSON object", "json_object('id', json_extract(audit_ids_json, '$[0]'))"],
   ] as const)("marks the scans a file recorded before audits had an origin, and takes them out of its history (%s)", async (_, damaged) => {
     const path = await temporaryDatabase();
-    const previous = openRerailDatabase(path);
-    const client = previous.$client;
+    const client = olderFile(path);
     const triggers = () => client.prepare("SELECT name, sql FROM sqlite_master WHERE type = 'trigger' ORDER BY name").all();
     const current = triggers();
     let requested: string[] = [];
     let repositoryAudit = "";
     let unread: string[] = [];
     try {
-      openSessions(path);
       // The file as the build before `audits-origin` left it: its triggers derive history from every audit, and it has
-      // not run the step (unrecorded after the writes, whose opens would run it), nor `audit-attribution` after it.
+      // not run the step, nor `audit-attribution` after it.
       for (const { name, sql } of current as Array<{ name: string; sql: string }>) {
         if (!sql.includes(".origin = 'ongoing'")) continue;
         client.exec(`DROP TRIGGER \`${name}\`; ${sql.replaceAll(/ AND (NEW|OLD)\.origin = 'ongoing'/gu, "").replaceAll(/WHERE (NEW|OLD)\.origin = 'ongoing'\s+AND /gu, "WHERE ")}`);
       }
       expect(triggers()).not.toEqual(current);
-      writeHistory(path, client, 8, { sessionsOnly: true });
+      writeOlderHistory(client, 8, { sessionsOnly: true });
       client.prepare("UPDATE audits SET origin = 'ongoing'").run();
       // Scans it recorded: two by `rerail scan --session` and the first repository audit, whichever held violations; and
       // two more a second request names, whose stored audit ids a damaged write changed.
@@ -1012,30 +1054,25 @@ describe("derived audit history", () => {
       // The open names the request it left out, once: the file, the request and its session, and the column to mend.
       expect(said.map(line => [line.startsWith(`rerail: ${path}: `), line.includes(" scan request damaged of session s1: the audit_ids_json ")]))
         .toEqual(damaged === undefined ? [] : [[true, true]]);
-      // The step dropped the older triggers, and the DDL created this build's again.
-      expect(database.$client.prepare("SELECT name, sql FROM sqlite_master WHERE type = 'trigger' ORDER BY name").all()).toEqual(current);
+      // The steps dropped the older triggers, and created none that derives the history.
+      expect(triggersOf(database.$client)).toEqual(TRIGGERS);
+      // The scans' findings the older triggers derived are gone: a scan recorded before decision 0801 has none.
+      expect(database.$client.prepare("SELECT count(*) AS n FROM audit_violations JOIN audits USING (audit_id) WHERE audits.origin = 'scan'").get()).toEqual({ n: 0 });
       expectMatchesOracle(path, database.$client);
-      // Every rollup row is what the sightings left make it.
-      expect(database.$client.prepare(`SELECT session_id, rule_id, violation_key, last_seen_at, last_logged_at FROM rule_violation_rollup
-        ORDER BY session_id, rule_id, violation_key`).all()).toEqual(database.$client.prepare(`
-        SELECT session_id, rule_id, violation_key, max(started_at) AS last_seen_at, max(CASE WHEN logged = 1 THEN started_at END) AS last_logged_at
-        FROM audit_violations WHERE rule_id IS NOT NULL GROUP BY session_id, rule_id, violation_key ORDER BY session_id, rule_id, violation_key`).all());
     } finally {
       database.$client.close();
     }
   }, UPGRADE_CASE_MS);
 
   // A file from before `audit-violations-checkout` holds no checkout on its derived violations: the step copies each
-  // from its audit, so the same place in two checkouts stays two violations, and the triggers carry it from then on.
+  // from its audit, so the same place in two checkouts stays two violations, and the recorder writes it from then on.
   it("gives each violation a file already holds its audit's checkout when it is upgraded, then keeps it current", async () => {
     const path = await temporaryDatabase();
-    const previous = openRerailDatabase(path);
-    const client = previous.$client;
+    const client = olderFile(path);
     const triggers = () => client.prepare("SELECT name, sql FROM sqlite_master WHERE type = 'trigger' ORDER BY name").all();
     const current = triggers();
     try {
-      openSessions(path);
-      writeHistory(path, client, 11);
+      writeOlderHistory(client, 11);
       // The file as the build before the step left it: no checkout column, nor the index on it, and its triggers, which
       // carry no checkout and which this build's DDL would keep had the step not dropped them.
       for (const { name } of current as Array<{ name: string }>) client.exec(`DROP TRIGGER \`${name}\``);
@@ -1058,7 +1095,7 @@ describe("derived audit history", () => {
       const unlike = database.$client.prepare(`SELECT count(*) AS n FROM audit_violations JOIN audits USING (audit_id)
         WHERE audit_violations.workspace_root IS NOT audits.workspace_root`);
       expect(unlike.get()).toEqual({ n: 0 });
-      expect(database.$client.prepare("SELECT name, sql FROM sqlite_master WHERE type = 'trigger' ORDER BY name").all()).toEqual(current);
+      expect(triggersOf(database.$client)).toEqual(TRIGGERS);
       expectMatchesOracle(path, database.$client);
       const store = new SqliteAuditStore(path);
       try {
@@ -1087,7 +1124,7 @@ describe("derived audit history", () => {
     ["one audit's violations and rule revisions each end with a string", {
       violations_json: "json_insert(violations_json, '$[#]', 'no violation')", rule_revisions_json: "json_insert(rule_revisions_json, '$[#]', 'no revision')",
     }, undefined],
-  ] as const)("fills the derived history from the audits a file already holds when it is upgraded, then keeps it current (%s)", async (_, damaged, named) => {
+  ] as const)("fills the history from the audits a file already holds when it is upgraded, then records it (%s)", async (_, damaged, named) => {
     const path = await temporaryDatabase();
     let damagedAudit = "";
     let undamaged = { violations_json: "", rule_revisions_json: "" };
@@ -1147,11 +1184,11 @@ describe("derived audit history", () => {
         .toEqual(named === "rule_revisions_json" ? [] : read("SELECT json_extract(value, '$.ruleId') AS rule_id FROM json_each(?) ORDER BY 1", undamaged.rule_revisions_json));
       // The oracle reads every audit's lists whole, so the damaged audit goes first, with what was derived from it: every
       // other audit's history is what reading every audit gives.
-      if (damaged !== undefined) database.$client.prepare("DELETE FROM audits WHERE audit_id = ?").run(damagedAudit);
+      if (damaged !== undefined) deleteAudit(database.$client, damagedAudit);
       expectMatchesOracle(path, database.$client);
       // Upgraded, the file takes audits the repository owns too.
       recordCheckouts(database.$client);
-      writeHistory(path, database.$client, 4);
+      writeHistory(path, 4);
       expectMatchesOracle(path, database.$client);
     } finally {
       database.$client.close();

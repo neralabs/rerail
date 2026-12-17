@@ -873,7 +873,7 @@ describe("resetRepositoryHistory", () => {
     const reset = new Set<SQLiteTable>(schema.SESSION_HISTORY_TABLES);
     // Handled by hand: ended sessions and their runtime ownership go, running ones stay. The derived audit history
     // goes with the audits it came from, through the triggers on `audits`, and an audit's claimants cascade with it.
-    const handled = new Set<SQLiteTable>([schema.sessions, schema.policySessionOwners, ...schema.DERIVED_AUDIT_HISTORY_TABLES, schema.auditClaimants]);
+    const handled = new Set<SQLiteTable>([schema.sessions, schema.policySessionOwners, ...schema.AUDIT_FACT_TABLES, schema.auditClaimants]);
     const exported: unknown[] = Object.values(schema);
     const tables = exported.filter((value): value is SQLiteTable => is(value, SQLiteTable));
     for (const table of tables) {
