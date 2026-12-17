@@ -276,11 +276,10 @@ async function loadRules() {
         .filter(entry => unavailableLibraryIds.has(entry.ruleId) && entry.code === undefined);
     } catch {
       if (started !== generation) return false;
-      // Drop the cached rules ETag so the next poll retries `/api/library-rules` instead of letting the fallback stick.
+      // A missing library rule may be quarantined or simply deleted: until `/api/library-rules` answers, only the
+      // rules it already named quarantined stay so. Dropping the rules ETag makes the next poll ask it again.
       etags.delete("rules");
-      data.quarantinedRules = [...unavailableLibraryIds].map(ruleId => ({
-        ruleId, kind: "code", owner: "library", reason: "could not be read",
-      }));
+      data.quarantinedRules = data.quarantinedRules.filter(entry => unavailableLibraryIds.has(entry.ruleId));
     }
   }
   data.rulesAnswered = true;
