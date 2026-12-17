@@ -377,6 +377,7 @@ export class DaemonInspector {
       const completed = [];
       const active = new Map();
       const { ChildProcess } = process.getBuiltinModule("node:child_process");
+      const { basename } = process.getBuiltinModule("node:path");
       const origSpawn = ChildProcess.prototype.spawn;
       ChildProcess.prototype.spawn = function (...args) {
         const res = origSpawn.apply(this, args);
@@ -416,6 +417,7 @@ export class DaemonInspector {
                 root: msg.run.root,
                 inputFiles: Array.isArray(msg.run.inputFiles) ? [...msg.run.inputFiles] : null,
                 policyCount: Array.isArray(msg.run.policies) ? msg.run.policies.length : 0,
+                ruleIds: (msg.run.policies ?? []).map(path => basename(path, ".rerail")).sort(),
                 startedAt: Date.now(),
                 finishedAt: null,
                 ok: null,

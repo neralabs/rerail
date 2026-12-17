@@ -4,7 +4,7 @@ import { and, asc, eq, getTableName, inArray, sql } from "drizzle-orm";
 import { defaultRerailDatabasePath, openRerailDatabase, type RerailDatabase } from "../engine/storage/database.js";
 import { rerailRunsIn, type CheckoutContext, type EffectiveRule, type RepositoryKey, type RepositoryStartState, type RepositoryStatus } from "../engine/catalog/repository-model.js";
 import { idRefusedNotice, readCloneIdAt, repositoryFolderName, repositoryIdentityLocation, type RepositoryIdentityLocation } from "../engine/catalog/repository-identity.js";
-import { isHomeFolder } from "../engine/catalog/checkout-control.js";
+import { isHomeFolder, physicalPath } from "../engine/catalog/checkout-control.js";
 import {
   checkoutAcceptance,
   checkoutStatus,
@@ -12,6 +12,9 @@ import {
   createCheckoutResolver,
   lookupCheckout,
   lookupCheckoutAt,
+  locationNow,
+  placedCheckout,
+  resolverPlaced,
   nestedCheckouts,
   parentCheckouts,
   recordCheckout,
@@ -316,6 +319,27 @@ export function createWorkspaceStartProbe(databasePath: string, workspace: strin
   };
 }
 
+/** An audit or event write changes data_version but not these rows. Include parents, which can stop a checkout. */
+function startStamp(database: RerailDatabase): (key: string) => string | undefined {
+  const db = database.$client;
+  const version = db.prepare<[], string>("SELECT (SELECT * FROM pragma_data_version) || ':' || total_changes()").pluck();
+  const state = db.prepare<[string], string>(`
+    SELECT json_array(r.started, r.configured_at,
+      (SELECT json_group_array(json_array(c.rowid, c.checkout_path, c.clone_id, c.started, c.accepted, c.main))
+       FROM checkouts c WHERE c.repository_key = r.repository_key))
+    FROM repositories r WHERE r.repository_key = ?`).pluck();
+  let last: { key: string; revision: string; stamp: string } | undefined;
+  return key => {
+    if (db.inTransaction) return undefined;
+    const revision = version.get();
+    if (revision === undefined) return undefined;
+    if (last?.key === key && last.revision === revision) return last.stamp;
+    const stamp = state.get(key);
+    if (stamp !== undefined) last = { key, revision, stamp };
+    return stamp;
+  };
+}
+
 /**
  * The per-event check of a resident runtime. OMP and Pi sessions outlive a stop issued from another
  * session, the CLI or the dashboard. They check the current checkout and its settings on every event.
@@ -325,6 +349,8 @@ export class RepositoryStartWatch {
   readonly #owned: RerailDatabase | undefined;
   readonly #workspace: string;
   readonly #resolveCheckout: (workspace: string) => CheckoutContext | undefined;
+  readonly #stamp: (key: string) => string | undefined;
+  #last: { checkout: CheckoutContext; stamp: string; started: boolean } | undefined;
 
   constructor(databasePath: string, workspace: string, database?: RerailDatabase) {
     this.#workspace = workspace;
@@ -332,6 +358,14 @@ export class RepositoryStartWatch {
     if (database === undefined) this.#owned = reader;
     this.#database = reader;
     this.#resolveCheckout = createCheckoutResolver(reader);
+    this.#stamp = startStamp(reader);
+  }
+
+  /** Only an own row with the same clone still at this path can bypass a new placement lookup. */
+  #samePlace(checkout: CheckoutContext): boolean {
+    const placed = resolverPlaced(this.#resolveCheckout, this.#workspace) ?? locationNow(this.#workspace);
+    if (placed.id.kind !== "id" || placed.id.cloneId !== checkout.cloneId) return false;
+    return placed.location.git === checkout.git && physicalPath(placed.location.workspaceRoot) === checkout.checkoutPath;
   }
 
   /**
@@ -344,7 +378,16 @@ export class RepositoryStartWatch {
   }
 
   started(): boolean {
-    return checkoutStatus(this.#database, this.checkout()).started;
+    const last = this.#last;
+    if (last && this.#samePlace(last.checkout) && this.#stamp(last.checkout.repositoryKey) === last.stamp) return last.started;
+    this.#last = undefined;
+    const placed = placedCheckout(this.#resolveCheckout, this.#workspace);
+    if (!placed?.ownRow) return checkoutStatus(this.#database, placed?.checkout).started;
+    const { checkout } = placed;
+    const stamp = this.#stamp(checkout.repositoryKey);
+    const started = checkoutStatus(this.#database, checkout).started;
+    if (stamp !== undefined) this.#last = { checkout, stamp, started };
+    return started;
   }
 
   close(): void {

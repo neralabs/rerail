@@ -7,6 +7,7 @@ import type { CodeRuleEdit, RuleSteerDelivery, SteerMetadata } from "../../../sr
 import type { RerailRuleEntry } from "../../../src/engine/code-rule/code-rule-dsl-catalog.js";
 import type { ResidentRrSession } from "../../../src/engine/rr/rr-checkout-session.js";
 import { RerailLocalChecks } from "../../../src/engine/rr/rr-local-checks.js";
+import type { RrRunOutcome } from "../../../src/engine/rr/rr-runner.js";
 import { RrLocalPool, type RrLocalOutcome, type RrLocalRequest } from "../../../src/engine/rr/rr-local-pool.js";
 import { PoolMemory } from "../../../src/engine/rr/rr-run-slots.js";
 import { ruleFileSha256 } from "../../../src/engine/rr/rr-rule-reads.js";
@@ -163,6 +164,23 @@ describe("RerailLocalChecks", () => {
     });
     return { checks, edit, busy: checks.warm(), release: held.resolve, failWarm: held.reject, results, steers, runs, pool, start, worker, drops, rules, catalog, delivery };
   }
+
+  it("reports only the undelivered rule when two shards merge before the next edit", async () => {
+    const ids = Array.from({ length: 49 }, (_, i) => `rule-${String(i).padStart(2, "0")}`);
+    const { checks, edit, busy, release, delivery, steers, rules, catalog } = busyChecks(ids);
+    release();
+    await busy;
+    vi.spyOn(delivery, "requestSteer").mockRejectedValueOnce(new Error("delivery failed"));
+    await checks.check([edit("a.py")], 1, "ai-output", "steer");
+    expect(steers.flatMap(s => s?.ruleIds ?? []).sort()).toEqual(ids.slice(0, 48));
+
+    rules.splice(1, 47);
+    catalog.version = "v2";
+    checks.rulesChanged();
+    await checks.check([edit("a.py", "assert x\n", "assert x\ny = 1\n")], 2, "ai-output", "steer");
+    await checks.turnEnded();
+    expect(steers.slice(1).map(s => s?.ruleIds)).toEqual([["rule-48"]]);
+  });
 
   it("steers an edit that outwaited the worker, before later work and without another write to that file", async () => {
     const { checks, edit, busy, release, results, steers } = busyChecks();
@@ -603,13 +621,16 @@ describe("RerailLocalChecks", () => {
     expect(steers).toMatchObject([{ revision: 1, scope: ["a.py"] }]);
   });
 
-  it("retries a local check when the rule lookup throws", async () => {
+  it.each(["single", "split"])("retries a %s local check when the rule lookup throws", async kind => {
     const { checks, edit, busy, release, catalog, results, steers } = busyChecks();
     release();
     await busy;
     vi.spyOn(catalog, "read").mockImplementationOnce(() => { throw new Error("rule lookup failed"); });
-    const checking = checks.check([edit("a.py")], 1, "ai-output", "steer");
-    expect(await checking.catch((error: unknown) => error)).toBeUndefined();
+    const files = [edit("a.py")];
+    const checking = async () => kind === "split"
+      ? checks.checkSplit(files, 1, "ai-output", "steer", "session", 1_000).all
+      : checks.check(files, 1, "ai-output", "steer");
+    expect(await checking().catch((error: unknown) => error)).toBeUndefined();
     await vi.advanceTimersByTimeAsync(0);
     expect(results).toMatchObject([{ status: "failed", failures: [{ code: "adapter-error" }] }, { status: "completed" }]);
     expect(steers).toMatchObject([{ revision: 1, scope: ["a.py"] }]);
@@ -703,5 +724,340 @@ describe("RerailLocalChecks", () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(results.at(-1)?.violations?.map(v => v.message)).toEqual(["assert session"]);
     expect(steers).toMatchObject([{ generatedEdit: { violations: [{ message: "assert session" }] } }]);
+  });
+
+  it("retries a failed shard's steer without repeating its sibling's delivered warning", async () => {
+    const ids = Array.from({ length: 49 }, (_, i) => `rule-${String(i).padStart(2, "0")}`);
+    const { checks, edit, busy, release, delivery, steers } = busyChecks(ids);
+    release();
+    await busy;
+    vi.spyOn(delivery, "requestSteer").mockRejectedValueOnce(new Error("delivery failed"));
+    await checks.check([edit("a.py")], 1, "ai-output", "steer");
+    expect(steers.flatMap(s => s?.ruleIds ?? []).sort()).toEqual(ids.slice(0, 48));
+    await checks.turnEnded();
+    expect(steers.flatMap(s => s?.ruleIds ?? []).sort()).toEqual(ids);
+  });
+
+  it("keeps both shards of an expired edit in the queue and delivers each once", async () => {
+    const ids = Array.from({ length: 49 }, (_, i) => `r${i}`);
+    const { checks, edit, busy, release, results, steers, pool } = busyChecks(ids);
+    const pending = checks.check([edit("a.py")], 1, "ai-output", "steer");
+    await vi.advanceTimersByTimeAsync(1_000);
+    await pending;
+    expect([pool.queued, results.length]).toEqual([2, 1]);
+    release();
+    await busy;
+    await vi.advanceTimersByTimeAsync(0);
+    expect(steers.flatMap(s => s?.ruleIds ?? []).sort()).toEqual(ids.sort());
+  });
+
+  it("shards large packs canonically across src and tests, steers Tier 0 immediately, and splits quick vs slow waits", async () => {
+    const root = tempDir("rr-local-sharded-");
+    const ruleDir = tempDir("rr-local-sharded-rules-");
+    writeFileSync(join(root, "mod.py"), "assert x > 0\n");
+    writeFileSync(join(root, "test_mod.py"), "assert x > 0\n");
+
+    const makeShardedRule = (id: string, opts: { include?: string[]; exclude?: string[]; inc?: string } = {}): RerailRuleEntry => {
+      const policyPath = join(ruleDir, `${id}.rerail`);
+      writeFileSync(policyPath, `.policy "${id}" revision 1\n`);
+      const extraFiles: { path: string; sha256: string }[] = [];
+      if (opts.inc !== undefined) {
+        const incPath = join(ruleDir, opts.inc);
+        writeFileSync(incPath, `// ${opts.inc}\n`);
+        extraFiles.push({ path: incPath, sha256: ruleFileSha256(incPath)! });
+      }
+      return {
+        id,
+        fileLocal: true,
+        documents: [{ path: policyPath, scope: { include: opts.include ?? [], exclude: opts.exclude ?? [], text: [] }, language: "python" }],
+        files: [{ path: policyPath, sha256: ruleFileSha256(policyPath)! }, ...extraFiles],
+        config: null,
+        placement: [{ folder: "", mode: "steer" }],
+        provenance: { ruleId: id, revision: 1, payloadHash: `h:${id}`, source: { kind: "pack", id: "python", packId: "python" }, repositoryKey: "repo", checkoutPath: root, placement: [] },
+      };
+    };
+
+    const b101 = makeShardedRule("bandit-b101-assert-used", { exclude: ["test_*.py"] });
+    const rules: RerailRuleEntry[] = [
+      b101,
+      makeShardedRule("standalone-2"),
+      ...Array.from({ length: 34 }, (_, i) => makeShardedRule(`heavy-${i}`, { inc: "heavy.rerail" })),
+      makeShardedRule("stub-only", { include: ["**/*.pyi"], inc: "typing.rerail" }),
+    ];
+
+    const slowGate = Promise.withResolvers<RrRunOutcome>();
+    const calls: { policies: readonly string[]; inputFiles: readonly string[] | undefined }[] = [];
+    const pool = new RrLocalPool(
+      () => {
+        const worker: ResidentRrSession = {
+          lost: undefined,
+          async run(_root, run) {
+            calls.push({ policies: run.policies, inputFiles: run.inputFiles });
+            const isTier0 = run.policies.includes(b101.documents[0]!.path);
+            if (run.inputFiles?.length === 0) {
+              return { status: "completed", files: 0, wallMs: isTier0 ? 35 : 950, peakRssBytes: 1024, failures: [], findings: [] };
+            }
+            if (!isTier0) return await slowGate.promise;
+            return {
+              status: "completed",
+              files: 1,
+              wallMs: 35,
+              peakRssBytes: 1024,
+              failures: [],
+              findings: [{
+                policy: "bandit-b101-assert-used",
+                clause: "Assert",
+                code: "B101",
+                message: "avoid assert",
+                path: run.inputFiles![0]!,
+                line: 1,
+                tag: null,
+                parameters: {},
+                span: { startByte: 0, endByte: 12, startLine: 0, startColumn: 0, endLine: 0, endColumn: 12 },
+                fix: null,
+              }],
+            };
+          },
+          forget: () => undefined,
+          async close() { return undefined; },
+        };
+        return worker;
+      },
+      new PoolMemory(),
+      () => 4,
+      () => 5_000,
+    );
+    pool.hold();
+    try {
+      const steers: { message: string; ruleIds?: readonly string[] | undefined }[] = [];
+      const results: AuditResult[] = [];
+      const checks = new RerailLocalChecks({
+        sessionId: "s1",
+        workspaceRoot: root,
+        rules: () => rules,
+        catalogRevision: () => "v1",
+        audits: { start: () => "audit-1", finish: (_id, r) => { results.push(r); }, progress: () => undefined, interrupt: () => undefined },
+        steerTarget: {
+          sessionId: "s1",
+          delivery: { requestSteer: async (_sid, _d, content, meta) => { steers.push({ message: content, ruleIds: meta?.ruleIds }); } },
+          workspaceRoot: root,
+          presentPath: path => path,
+          steerShell: undefined,
+        },
+        nestedCheckouts: () => [],
+        pool,
+      });
+
+      await checks.warm();
+      const modEdit: CodeRuleEdit = { path: "mod.py", language: "python", generatedText: "assert x > 0\n", previousText: "" };
+      const split = checks.checkSplit([modEdit], 1, "ai-output", "steer", "session", 1_000);
+      // Quick Tier 0 shard is waited on and delivers B101 steer BEFORE the slow Tier 1 shard finishes.
+      expect(split.waited).toBeDefined();
+      await split.waited;
+      expect(steers).toHaveLength(1);
+      expect(steers[0]!.ruleIds).toContain("bandit-b101-assert-used");
+
+      // Release slow Tier 1 shard; audit completes with full results and zero dropped findings.
+      slowGate.resolve({ status: "completed", files: 1, wallMs: 950, peakRssBytes: 1024, failures: [], findings: [] });
+      await split.all;
+      expect(results).toHaveLength(1);
+      expect(results[0]!.status).toBe("completed");
+      expect(results[0]!.violations).toHaveLength(1);
+
+      // Editing test_mod.py uses the exact same canonical policy keys as mod.py, skips stub-only, and suppresses B101 finding.
+      const beforeTestCalls = calls.length;
+      const testEdit: CodeRuleEdit = { path: "test_mod.py", language: "python", generatedText: "assert x > 0\n", previousText: "" };
+      await checks.check([testEdit], 2, "ai-output", "steer", "session");
+      const testCalls = calls.slice(beforeTestCalls);
+      expect(testCalls).toHaveLength(2);
+      expect(testCalls.some(c => c.policies.some(p => p.endsWith("stub-only.rerail")))).toBe(false);
+      expect(steers).toHaveLength(1);
+    } finally {
+      await pool.release();
+    }
+  });
+
+  it("keeps slow shards out of sharded PostToolUse waits and bounds quick waits so transient spikes do not stall clean writes past interactive headroom", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const root = tempDir("rr-local-sharded-cap-");
+    const ruleDir = tempDir("rr-local-sharded-cap-rules-");
+    writeFileSync(join(root, "mod.py"), "assert x > 0\n");
+
+    const makeRule = (id: string, inc?: string): RerailRuleEntry => {
+      const policyPath = join(ruleDir, `${id}.rerail`);
+      writeFileSync(policyPath, `.policy "${id}" revision 1\n`);
+      const extraFiles: { path: string; sha256: string }[] = [];
+      if (inc !== undefined) {
+        const incPath = join(ruleDir, inc);
+        writeFileSync(incPath, `// ${inc}\n`);
+        extraFiles.push({ path: incPath, sha256: ruleFileSha256(incPath)! });
+      }
+      return {
+        id,
+        fileLocal: true,
+        documents: [{ path: policyPath, scope: { include: [], exclude: [], text: [] }, language: "python" }],
+        files: [{ path: policyPath, sha256: ruleFileSha256(policyPath)! }, ...extraFiles],
+        config: null,
+        placement: [{ folder: "", mode: "steer" }],
+        provenance: { ruleId: id, revision: 1, payloadHash: `h:${id}`, source: { kind: "pack", id: "python", packId: "python" }, repositoryKey: "repo", checkoutPath: root, placement: [] },
+      };
+    };
+
+    const fast = makeRule("fast-rule");
+    const rules: RerailRuleEntry[] = [
+      fast,
+      ...Array.from({ length: 30 }, (_, i) => makeRule(`med-${i}`, "med.rerail")),
+      ...Array.from({ length: 30 }, (_, i) => makeRule(`slow-${i}`, "slow.rerail")),
+    ];
+
+    const medGate = Promise.withResolvers<RrRunOutcome>();
+    const slowGates = [Promise.withResolvers<RrRunOutcome>(), Promise.withResolvers<RrRunOutcome>()];
+    let slowRun = 0;
+    let medRun = 0;
+    const estimate = (fast: boolean, slow: boolean) => fast ? 30 : slow ? 450 : 380;
+    const pool = new RrLocalPool(
+      () => ({
+        lost: undefined,
+        async run(_root, run) {
+          const isFast = run.policies.includes(fast.documents[0]!.path);
+          const isSlow = run.policies.some(p => p.includes("slow-0"));
+          if (run.inputFiles?.length === 0) {
+            // Fast = 30 ms (quick), Med = 380 ms (quick: 380 + 150 = 530 <= 580), Slow = 450 ms (> interactive shard cap 580 - 150 = 430, runs in background).
+            return { status: "completed", files: 0, wallMs: estimate(isFast, isSlow), peakRssBytes: 1024, failures: [], findings: [] };
+          }
+          if (isFast) return { status: "completed", files: 1, wallMs: 30, peakRssBytes: 1024, failures: [], findings: [] };
+          if (isSlow) return await slowGates[slowRun++]!.promise;
+          return medRun++ === 0
+            ? await medGate.promise
+            : { status: "completed", files: 1, wallMs: 380, peakRssBytes: 1024, failures: [], findings: [] };
+        },
+        forget: () => undefined,
+        async close() { return undefined; },
+      }),
+      new PoolMemory(),
+      () => 4,
+      () => 5_000,
+    );
+    pool.hold();
+    try {
+      const checks = new RerailLocalChecks({
+        sessionId: "s1",
+        workspaceRoot: root,
+        rules: () => rules,
+        catalogRevision: () => "v1",
+        audits: { start: () => "audit-1", finish: () => undefined, progress: () => undefined, interrupt: () => undefined },
+        steerTarget: { sessionId: "s1", delivery: { requestSteer: async () => undefined }, workspaceRoot: root, presentPath: p => p, steerShell: undefined },
+        nestedCheckouts: () => [],
+        pool,
+      });
+
+      await checks.warm();
+      const edit: CodeRuleEdit = { path: "mod.py", language: "python", generatedText: "assert x > 0\n", previousText: "" };
+      const split = checks.checkSplit([edit], 1, "ai-output", "steer", "session", 1_000);
+      expect(split.waited).toBeDefined();
+
+      // Even if a quick shard (med, 310 ms) stalls transiently, checkSplit's waited promise caps at 850 ms: the hook's
+      // 1,000 ms less the margin, so a quick shard slowed past 750 ms by load still steers in its own answer.
+      let waitedDone = false;
+      void split.waited!.then(() => { waitedDone = true; });
+      await vi.advanceTimersByTimeAsync(849);
+      expect(waitedDone).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await split.waited;
+      expect(waitedDone).toBe(true);
+
+      // Slow shard still runs to completion in background (`all`) without being cancelled.
+      medGate.resolve({ status: "completed", files: 1, wallMs: 380, peakRssBytes: 1024, failures: [], findings: [] });
+      slowGates[0]!.resolve({ status: "completed", files: 1, wallMs: 450, peakRssBytes: 1024, failures: [], findings: [] });
+      await split.all;
+
+      // Second check where fast and med finish immediately while slow (450 ms) stays held: waited must resolve
+      // immediately with zero timer ticks (proving SHARD_QUICK_ADMIT_MS kept slow out of quick).
+      const split2 = checks.checkSplit([edit], 2, "ai-output", "steer", "session", 1_000);
+      expect(split2.waited).toBeDefined();
+      let waited2Done = false;
+      void split2.waited!.then(() => { waited2Done = true; });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(waited2Done).toBe(true);
+      await split2.waited;
+      slowGates[1]!.resolve({ status: "completed", files: 1, wallMs: 450, peakRssBytes: 1024, failures: [], findings: [] });
+      await split2.all;
+    } finally {
+      vi.useRealTimers();
+      medGate.resolve({ status: "completed", files: 1, wallMs: 380, peakRssBytes: 1024, failures: [], findings: [] });
+      for (const g of slowGates) g.resolve({ status: "completed", files: 1, wallMs: 450, peakRssBytes: 1024, failures: [], findings: [] });
+      await pool.release();
+    }
+  });
+
+  it("waits for pool capacity instead of abandoning sharded warm-ups when another checkout temporarily fills the pool", async () => {
+    const root = tempDir("rr-local-warm-wait-");
+    const ruleDir = tempDir("rr-local-warm-wait-rules-");
+    const mk = (id: string, inc?: string): RerailRuleEntry => {
+      const p = join(ruleDir, `${id}.rerail`);
+      writeFileSync(p, `.policy "${id}" revision 1\n`);
+      const extra: { path: string; sha256: string }[] = [];
+      if (inc !== undefined) {
+        const ip = join(ruleDir, inc);
+        writeFileSync(ip, `// ${inc}\n`);
+        extra.push({ path: ip, sha256: ruleFileSha256(ip)! });
+      }
+      return {
+        id,
+        fileLocal: true,
+        documents: [{ path: p, scope: { include: [], exclude: [], text: [] }, language: "typescript" }],
+        files: [{ path: p, sha256: ruleFileSha256(p)! }, ...extra],
+        config: null,
+        placement: [{ folder: "", mode: "steer" }],
+        provenance: { ruleId: id, revision: 1, payloadHash: `h:${id}`, source: { kind: "pack", id: "typescript", packId: "typescript" }, repositoryKey: "repo", checkoutPath: root, placement: [] },
+      };
+    };
+    const rules = [
+      mk("ts-fast"),
+      ...Array.from({ length: 34 }, (_, i) => mk(`ts-heavy-${i}`, "lib.rerail")),
+    ];
+    const blocker = Promise.withResolvers<RrRunOutcome>();
+    const pool = new RrLocalPool(
+      () => ({
+        lost: undefined,
+        async run(_root, run) {
+          if (run.policies[0] === "/other-checkout-warm.rerail") return await blocker.promise;
+          return { status: "completed", files: 0, wallMs: 50, peakRssBytes: 1024, failures: [], findings: [] };
+        },
+        forget: () => undefined,
+        async close() { return undefined; },
+      }),
+      new PoolMemory(),
+      () => 1,
+      () => 5_000,
+    );
+    pool.hold();
+    try {
+      const checks = new RerailLocalChecks({
+        sessionId: "s1",
+        workspaceRoot: root,
+        rules: () => rules,
+        catalogRevision: () => "v1",
+        audits: { start: () => "audit", finish: () => undefined, progress: () => undefined, interrupt: () => undefined },
+        steerTarget: { sessionId: "s1", delivery: { requestSteer: async () => undefined }, workspaceRoot: root, presentPath: p => p, steerShell: undefined },
+        nestedCheckouts: () => [],
+        pool,
+      });
+
+      // Occupy the pool's sole worker so hasCapacity === false when checks.warm() begins.
+      const held = pool.run({ root: "/other", policies: ["/other-checkout-warm.rerail"], options: {}, inputFiles: ["x.py"] });
+      expect(pool.hasCapacity).toBe(false);
+      const warming = checks.warm();
+      await Promise.resolve();
+      // Release the blocking run: checks.warm() must resume and warm both shards so quickWithin becomes true.
+      blocker.resolve({ status: "completed", files: 1, wallMs: 50, peakRssBytes: 1024, failures: [], findings: [] });
+      await held;
+      await warming;
+      const edit: CodeRuleEdit = { path: "a.ts", language: "typescript", generatedText: "const x = 1;\n", previousText: "" };
+      expect(checks.quickWithin(1_000, [edit])).toBe(true);
+    } finally {
+      blocker.resolve({ status: "completed", files: 1, wallMs: 50, peakRssBytes: 1024, failures: [], findings: [] });
+      await pool.release();
+    }
   });
 });

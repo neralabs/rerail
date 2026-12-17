@@ -1,7 +1,7 @@
 # 0799. An edit whose `.rerail` check did not run is checked again without another write, each finding steers once at its own revision, and file-local workers scale with the cores
 
 Status: built. Revises 0781 §2 (a check whose turn did not come is checked again rather than left to the file's next
-write) and 0795 §3 (the file-local pool's size, and checks waiting for it run together). Keeps 0781 §5 and 0796 §1–2: a
+write) and 0795 §3 and §4 (pool size, batching, warm-up and waiting for large rule sets). Keeps 0781 §5 and 0796 §1–2: a
 warm check past its own budget is final, and a wait or a kill is a coverage gap. Builds on 0729 (a check is waited for within the
 boundary's wait).
 
@@ -75,11 +75,16 @@ With eight agent sessions editing at once on an 8-core machine, seeded findings 
    the revision that reported it. If storing its current text fails, read it again at the next event. Projecting
    a file-local retry onto newer text does not give it another cold start.
 4. **The pool scales with the cores** (`localWorkerCount`, `RrLocalPool`): up to one worker per core, at most 8,
-   started as checks ask; workers past two close once 60 s pass with no check ending, since a worker's cold start
-   compiles the pack's programs again. Checks of one checkout and rule set waiting for a worker run together in one
-   run, each told only the findings in its own files. While a rule set's first worker compiles its programs (the
-   warm-up), one checkout's checks wait for that worker rather than start workers that compile them again; another
-   checkout's checks start their own.
+   started as checks ask. Waiting checks for one checkout and rule set can run together. Each sees only its own
+   files' findings. Above 32 active file-local rules, compile stable groups by language, scope and includes.
+   Measure a group's second run on a sample file. In a pool of three or more, background and library checks
+   can use at most half the slots, rounded up. The hook can return a quick group's warning before the others
+   finish. Each group keeps its own owed edits so a completed check cannot clear a sibling's warning. When
+   groups merge, compare each rule's findings with the text that rule still owes.
+
+   Wait for the first warm-up. Later, while a group is busy, an idle worker can compile a second copy with no
+   input files. Leave the edit queued for whichever worker is ready first. Count copies still compiling toward
+   the limit of two. After a quiet minute close spare workers beyond two, preserving each group's last warm copy.
 5. **A queued check can still steer at turn end.** A busy pool lets the tool result go ahead. The turn's end still
    waits for the session's checks that can steer, within the shared 15 s budget (0774).
 

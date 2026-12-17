@@ -26,4 +26,6 @@ node benchmark/planted-breaks/run.mjs --client claude-code --sessions 8 --worktr
 node benchmark/planted-breaks/run.mjs --second-writer-only
 ```
 
+Pass `--repo DIR` to use another built checkout's CLI, daemon, packs and revision with this same simulator. Each client's JSON records its file count and the host's one-minute load average at start and end (`hostLoad1m`, zero on Windows). For each break, the report matches the file and the rule in the worker request. `workerRuleIds`, `workerFileCount` and `workerFinishedAtMs` describe that run. `ruleSetCount` counts distinct rule sets that checked the file during the audit. A missing match stays empty rather than borrowing a sibling's time.
+
 Temporary worktrees and profiles are written under `NF_SEAT_DISK` (or `os.tmpdir()`) and removed automatically when the run finishes (pass `--keep` to preserve them). Pass `--out <file.json>` to write the full per-break JSON report.

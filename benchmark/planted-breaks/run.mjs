@@ -6,7 +6,7 @@
 
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { loadavg, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -27,9 +27,9 @@ import { buildReport, formatSummaryTable } from "./report.mjs";
 import { buildSessionSpecs, ClaudeHookRunner, CodexHookRunner, measureHookFloor, Session } from "./sessions.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const REPO_ROOT = resolve(HERE, "..", "..");
 
 const DEFAULTS = {
+  repo: resolve(HERE, "..", ".."),
   client: "both",
   minutes: 20,
   sessions: 8,
@@ -60,30 +60,33 @@ const DEFAULTS = {
   keep: false,
 };
 
+function optionValue(key, arg, val) {
+  if (!(key in DEFAULTS)) throw new Error(`Unknown option: ${arg}`);
+  if (val === undefined) throw new Error(`${arg} requires a value`);
+  if (typeof DEFAULTS[key] === "string") return val;
+  const num = Number(val);
+  if (Number.isNaN(num)) throw new Error(`${arg} expects a number, got ${val}`);
+  return num;
+}
+
 function parseArgs(argv) {
   const opts = { ...DEFAULTS };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
-    if (arg === "--keep") { opts.keep = true; continue; }
-    if (arg === "--second-writer") { opts.secondWriter = true; continue; }
-    if (arg === "--second-writer-only") { opts.secondWriter = true; opts.secondWriterOnly = true; continue; }
     if (arg === "--help" || arg === "-h") {
       console.log(
-        "Usage: node benchmark/planted-breaks/run.mjs [--client both|claude-code|codex-cli] [--minutes N] [--sessions N] [--worktrees N] [--files N] [--side-worktrees N] [--other-repos N] [--nested N] [--think-ms N] [--fleet-streams N] [--fleet-think-ms N] [--violation-share F] [--drain-seconds N] [--seed-cutoff-seconds N] [--local-workers N] [--deadline-ms N] [--seed N] [--work-dir DIR] [--out FILE] [--second-writer] [--second-writer-only] [--keep]",
+        "Usage: node benchmark/planted-breaks/run.mjs [--repo DIR] [--client both|claude-code|codex-cli] [--minutes N] [--sessions N] [--worktrees N] [--files N] [--side-worktrees N] [--other-repos N] [--nested N] [--think-ms N] [--fleet-streams N] [--fleet-think-ms N] [--violation-share F] [--drain-seconds N] [--seed-cutoff-seconds N] [--local-workers N] [--deadline-ms N] [--seed N] [--work-dir DIR] [--out FILE] [--second-writer] [--second-writer-only] [--keep]",
       );
       process.exit(0);
     }
     const key = arg.replace(/^--/, "").replace(/-([a-z])/g, (_, c) => c.toUpperCase());
-    if (!(key in DEFAULTS)) throw new Error(`Unknown option: ${arg}`);
-    const val = argv[++i];
-    if (val === undefined) throw new Error(`${arg} requires a value`);
-    if (typeof DEFAULTS[key] === "string") opts[key] = val;
-    else {
-      const num = Number(val);
-      if (Number.isNaN(num)) throw new Error(`${arg} expects a number, got ${val}`);
-      opts[key] = num;
-    }
+    opts[key] = typeof DEFAULTS[key] === "boolean" ? true : optionValue(key, arg, argv[++i]);
   }
+  return runOptions(opts);
+}
+
+function runOptions(opts) {
+  if (opts.secondWriterOnly) opts.secondWriter = true;
   if (!["both", "claude-code", "codex-cli"].includes(opts.client)) {
     throw new Error(`--client must be both, claude-code, or codex-cli (got ${opts.client})`);
   }
@@ -92,6 +95,9 @@ function parseArgs(argv) {
   if (opts.seedCutoffSeconds < 0) opts.seedCutoffSeconds = opts.minutes >= 10 ? 120 : Math.min(30, Math.floor(durationS * 0.15));
   return opts;
 }
+
+const options = parseArgs(process.argv.slice(2));
+const REPO_ROOT = resolve(options.repo);
 
 function gitRevision() {
   try {
@@ -367,14 +373,19 @@ async function runSecondWriterCheck(opts) {
   }
 }
 
-async function main() {
-  const opts = parseArgs(process.argv.slice(2));
+async function measureClient(client, opts, revision) {
+  const start = loadavg()[0];
+  const report = await runClientHalf(client, opts, revision);
+  return { ...report, hostLoad1m: { start, end: loadavg()[0] }, files: opts.files };
+}
+
+async function main(opts) {
   const revision = gitRevision();
   const clients = opts.client === "both" ? ["codex-cli", "claude-code"] : [opts.client];
   const results = [];
   if (!opts.secondWriterOnly) {
     for (const client of clients) {
-      const report = await runClientHalf(client, opts, revision);
+      const report = await measureClient(client, opts, revision);
       console.log(formatSummaryTable(report));
       console.log("");
       results.push(report);
@@ -385,6 +396,10 @@ async function main() {
     secondWriter = await runSecondWriterCheck(opts);
     console.log(`Second-writer parity: ${secondWriter.equal ? "PASS" : "FAIL"} (${JSON.stringify(secondWriter)})`);
   }
+  saveResults(opts, revision, results, secondWriter);
+}
+
+function saveResults(opts, revision, results, secondWriter) {
   const output = { revision, generatedAt: new Date().toISOString(), results, ...(secondWriter ? { secondWriter } : {}) };
   if (opts.out) {
     mkdirSync(dirname(resolve(opts.out)), { recursive: true });
@@ -395,6 +410,8 @@ async function main() {
     counts: results.map(r => ({
       client: r.client,
       scale: r.scale,
+      files: r.files,
+      hostLoad1m: r.hostLoad1m,
       revision: r.revision,
       own_answer: r.counts.own_answer,
       later: r.counts.later,
@@ -407,7 +424,7 @@ async function main() {
   })}`);
 }
 
-main().catch(error => {
+main(options).catch(error => {
   console.error(error instanceof Error ? error.stack ?? error.message : String(error));
   process.exit(1);
 });

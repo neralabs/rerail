@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ResidentRrSession } from "../../../src/engine/rr/rr-checkout-session.js";
 import { RrLocalPool, type RrLocalOutcome, type RrLocalRequest } from "../../../src/engine/rr/rr-local-pool.js";
@@ -48,6 +49,22 @@ function makeWorker(onRun: (root: string, policies: readonly string[], inputFile
     },
   };
   return worker;
+}
+
+
+function shard(name: string, root = "/initial"): RrLocalRequest {
+  return { root, policies: [`/${name}.rerail`], options: {}, inputFiles: [`${name}.py`], priority: 0 };
+}
+
+function shardWorkers(limit: number, run: Parameters<typeof makeWorker>[0]) {
+  const workers: FakeWorker[] = [];
+  const pool = new RrLocalPool(() => {
+    const worker = makeWorker(run);
+    workers.push(worker);
+    return worker.session;
+  }, new PoolMemory(), () => limit, () => 5_000);
+  pool.hold();
+  return { pool, workers };
 }
 
 describe("RrLocalPool", () => {
@@ -533,6 +550,366 @@ describe("RrLocalPool", () => {
     } finally {
       await pool.closeAll();
       vi.useRealTimers();
+    }
+  });
+
+  it("remembers multiple warm policy sets per worker and spreads distinct shards across workers", async () => {
+    const workers: FakeWorker[] = [];
+    const pool = new RrLocalPool(
+      () => {
+        const worker = makeWorker(async () => OK);
+        workers.push(worker);
+        return worker.session;
+      },
+      new PoolMemory(),
+      () => 2,
+      () => 5_000,
+    );
+    pool.hold();
+    try {
+      // Shard A warms on worker 0; Shard B spawns worker 1 instead of piling onto worker 0.
+      await pool.run({ root: "/repo", policies: ["/a.rerail"], options: {}, inputFiles: ["a.py"] });
+      await pool.run({ root: "/repo", policies: ["/b.rerail"], options: {}, inputFiles: ["a.py"] });
+      expect(workers).toHaveLength(2);
+      // Shard C spills onto worker 0 (tied at 1 warm policy); later Shard A still prefers worker 0 even after C ran there.
+      await pool.run({ root: "/repo", policies: ["/c.rerail"], options: {}, inputFiles: ["a.py"] });
+      await pool.run({ root: "/repo", policies: ["/a.rerail"], options: {}, inputFiles: ["b.py"] });
+      expect(workers[0]!.calls.map(c => c.policies[0])).toEqual(["/a.rerail", "/c.rerail", "/a.rerail"]);
+      expect(workers[1]!.calls.map(c => c.policies[0])).toEqual(["/b.rerail"]);
+    } finally {
+      await pool.release();
+    }
+  });
+
+  it("does not overwrite a warm wall-time measurement with a cold compile on another worker", async () => {
+    const gates = [Promise.withResolvers<RrRunOutcome>(), Promise.withResolvers<RrRunOutcome>()];
+    let started = 0;
+    const pool = new RrLocalPool(
+      () => makeWorker(async () => {
+        const idx = started++;
+        if (idx === 0) return { ...OK, wallMs: 400 };
+        if (idx === 1) return { ...OK, wallMs: 42 };
+        return await gates[idx - 2]!.promise;
+      }).session,
+      new PoolMemory(),
+      () => 2,
+      () => 5_000,
+    );
+    pool.hold();
+    try {
+      await pool.warm({ root: "/repo", policies: ["/a.rerail"], options: {} });
+      expect(pool.measuredWallMs(["/a.rerail"], {})).toBe(42);
+      // Run two concurrent checks: worker 0 (warm) takes 38 ms, worker 1 (cold!) takes 4200 ms.
+      const p1 = pool.run({ root: "/repo", policies: ["/a.rerail"], options: {}, inputFiles: ["a.py"] });
+      const p2 = pool.run({ root: "/repo", policies: ["/a.rerail"], options: {}, inputFiles: ["b.py"] });
+      gates[0]!.resolve({ ...OK, wallMs: 38 });
+      gates[1]!.resolve({ ...OK, wallMs: 4200 });
+      await Promise.all([p1, p2]);
+      expect(pool.measuredWallMs(["/a.rerail"], {})).toBe(38);
+    } finally {
+      await pool.release();
+    }
+  });
+
+  it("dispatches higher-priority interactive checks ahead of queued background log checks", async () => {
+    const busy = Promise.withResolvers<RrRunOutcome>();
+    const order: string[] = [];
+    const pool = new RrLocalPool(
+      () => makeWorker(async (_root, _policies, inputFiles) => {
+        const file = inputFiles?.[0] ?? "";
+        order.push(file);
+        if (file === "busy.py") return await busy.promise;
+        return OK;
+      }).session,
+      new PoolMemory(),
+      () => 1,
+      () => 5_000,
+    );
+    pool.hold();
+    try {
+      const pBusy = pool.run({ root: "/repo-a", policies: ["/a.rerail"], options: {}, inputFiles: ["busy.py"], priority: 1 });
+      const pLog = pool.run({ root: "/repo-b", policies: ["/b.rerail"], options: {}, inputFiles: ["log.py"], priority: 2 });
+      const pSteer = pool.run({ root: "/repo-c", policies: ["/a.rerail"], options: {}, inputFiles: ["steer.py"], priority: 0 });
+      busy.resolve(OK);
+      await Promise.all([pBusy, pLog, pSteer]);
+      expect(order).toEqual(["busy.py", "steer.py", "log.py"]);
+    } finally {
+      await pool.release();
+    }
+  });
+
+  it("reserves one worker for priority-0 fast checks when limit >= 3 so heavy shards never head-of-line block them", async () => {
+    const heavyGates = [Promise.withResolvers<RrRunOutcome>(), Promise.withResolvers<RrRunOutcome>(), Promise.withResolvers<RrRunOutcome>()];
+    const started: string[] = [];
+    const pool = new RrLocalPool(
+      () => makeWorker(async (_root, _policies, inputFiles) => {
+        const file = inputFiles?.[0] ?? "";
+        started.push(file);
+        if (file === "fast.py") return OK;
+        const idx = Number(file.slice(5, 6));
+        return await heavyGates[idx]!.promise;
+      }).session,
+      new PoolMemory(),
+      () => 3,
+      () => 5_000,
+    );
+    pool.hold();
+    try {
+      // Three priority-1 heavy shards arrive with limit=3: only 2 start, keeping worker 3 free for priority-0 fast shards.
+      const h0 = pool.run({ root: "/r0", policies: ["/h0.rerail"], options: {}, inputFiles: ["heavy0.py"], priority: 1 });
+      const h1 = pool.run({ root: "/r1", policies: ["/h1.rerail"], options: {}, inputFiles: ["heavy1.py"], priority: 1 });
+      const h2 = pool.run({ root: "/r2", policies: ["/h2.rerail"], options: {}, inputFiles: ["heavy2.py"], priority: 1 });
+      expect(started).toEqual(["heavy0.py", "heavy1.py"]);
+      // Priority-0 fast check runs immediately on the reserved worker without waiting on heavy0/heavy1!
+      const fastOutcome = await pool.run({ root: "/r0", policies: ["/fast.rerail"], options: {}, inputFiles: ["fast.py"], priority: 0 });
+      expect(fastOutcome).toEqual(OK);
+      expect(started).toEqual(["heavy0.py", "heavy1.py", "fast.py"]);
+      for (const g of heavyGates) g.resolve(OK);
+      await Promise.all([h0, h1, h2]);
+    } finally {
+      await pool.release();
+    }
+  });
+
+  it("runs background shards on at most half of eight workers, so an edit's own check, the hooks and the daemon keep the other half", async () => {
+    const gates = Array.from({ length: 6 }, () => Promise.withResolvers<RrRunOutcome>());
+    const started: string[] = [];
+    const pool = new RrLocalPool(
+      () => makeWorker(async (_root, _policies, inputFiles) => {
+        if (!inputFiles?.length) return OK;
+        const file = inputFiles?.[0] ?? "";
+        started.push(file);
+        if (file === "fast.py") return OK;
+        return await gates[Number(file.slice(5, 6))]!.promise;
+      }).session,
+      new PoolMemory(),
+      () => 8,
+      () => 5_000,
+    );
+    pool.hold();
+    try {
+      // Compile in advance. Cold starts have their own, lower limit of three.
+      for (let i = 0; i < 6; i += 1) await pool.warm({ root: `/r${i}`, policies: [`/h${i}.rerail`], options: {} });
+      const heavy = gates.map((_, i) => pool.run({ root: `/r${i}`, policies: [`/h${i}.rerail`], options: {}, inputFiles: [`heavy${i}.py`], priority: 1 }));
+      expect(started).toEqual(["heavy0.py", "heavy1.py", "heavy2.py", "heavy3.py"]);
+      expect([pool.hasCapacityFor(1), pool.hasCapacityFor(0)]).toEqual([false, true]);
+      // The edit's own check starts at once beside them.
+      await pool.run({ root: "/r0", policies: ["/fast.rerail"], options: {}, inputFiles: ["fast.py"], priority: 0 });
+      expect(started).toHaveLength(5);
+      // A background shard that ends lets the next one start.
+      gates[0]!.resolve(OK);
+      await heavy[0];
+      expect(started.slice(5)).toEqual(["heavy4.py"]);
+      for (const gate of gates) gate.resolve(OK);
+      await Promise.all(heavy);
+    } finally {
+      await pool.release();
+    }
+  });
+
+  it("bounds single upward warm-run spikes, converges for persistently slow shards, and drops immediately on fast runs", async () => {
+    const walls = [300, 80, 2_300, 80, 560, 560, 560, 560, 560, 560];
+    let idx = 0;
+    const pool = new RrLocalPool(
+      () => makeWorker(async () => ({ ...OK, wallMs: walls[idx++] ?? 560 })).session,
+      new PoolMemory(),
+      () => 1,
+      () => 5_000,
+    );
+    pool.hold();
+    try {
+      await pool.warm({ root: "/repo", policies: ["/fast.rerail"], options: {} });
+      expect(pool.measuredWallMs(["/fast.rerail"], {})).toBe(80);
+      // One 2,300 ms first-file JIT spike must be bounded so it never evicts a fast shard (>400 ms).
+      await pool.run({ root: "/repo", policies: ["/fast.rerail"], options: {}, inputFiles: ["a.ts"] });
+      const afterSpike = pool.measuredWallMs(["/fast.rerail"], {})!;
+      expect(afterSpike).toBeLessThan(200);
+      // The very next fast 80 ms run drops measuredWallMs right back to 80 ms.
+      await pool.run({ root: "/repo", policies: ["/fast.rerail"], options: {}, inputFiles: ["b.ts"] });
+      expect(pool.measuredWallMs(["/fast.rerail"], {})).toBe(80);
+      // Six consecutive genuinely slow 560 ms runs still converge past 400 ms.
+      for (let i = 0; i < 6; i += 1) {
+        await pool.run({ root: "/repo", policies: ["/fast.rerail"], options: {}, inputFiles: [`s${i}.ts`] });
+      }
+      expect(pool.measuredWallMs(["/fast.rerail"], {})!).toBeGreaterThan(400);
+    } finally {
+      await pool.release();
+    }
+  });
+
+  it("warms sharded policies with a synthetic language probe file, measures pass 2 (not cold pass 1), forgets probe root, and removes temp dir on close", async () => {
+    const walls = [14_000, 301];
+    let idx = 0;
+    const workers: FakeWorker[] = [];
+    const pool = new RrLocalPool(
+      () => {
+        const w = makeWorker(async () => ({ ...OK, wallMs: walls[idx++] ?? 301 }));
+        workers.push(w);
+        return w.session;
+      },
+      new PoolMemory(),
+      () => 1,
+      () => 5_000,
+      undefined,
+      true,
+    );
+    pool.hold();
+    let probeRoot = "";
+    try {
+      await pool.warm({ root: "/repo", policies: ["/ts-shard.rerail"], options: {}, probeSuffix: ".ts" });
+      expect(workers).toHaveLength(1);
+      const calls = workers[0]!.calls;
+      expect(calls).toHaveLength(2);
+      probeRoot = calls[0]!.root;
+      expect(probeRoot).not.toBe("/repo");
+      expect(existsSync(probeRoot)).toBe(true);
+      expect(calls[0]!.inputFiles).toEqual(["src/probe.ts"]);
+      expect(calls[1]!.inputFiles).toEqual(["src/probe.ts"]);
+      expect(pool.measuredWallMs(["/ts-shard.rerail"], {})).toBe(301);
+      expect(workers[0]!.forgotten).toContain(probeRoot);
+    } finally {
+      await pool.release();
+    }
+    expect(existsSync(probeRoot)).toBe(false);
+  });
+
+  it("reports priority-aware capacity and wakes waitForCapacity once a tier slot frees", async () => {
+    const gates = [Promise.withResolvers<RrRunOutcome>(), Promise.withResolvers<RrRunOutcome>()];
+    let idx = 0;
+    const pool = new RrLocalPool(
+      () => makeWorker(async () => await gates[idx++]!.promise).session,
+      new PoolMemory(),
+      () => 3,
+      () => 5_000,
+    );
+    pool.hold();
+    try {
+      // With limit=3, priority 1 cap is 2 (reserving 1 worker for priority 0).
+      const r0 = pool.run({ root: "/r", policies: ["/a.rerail"], options: {}, inputFiles: ["a.py"], priority: 1 });
+      const r1 = pool.run({ root: "/r", policies: ["/b.rerail"], options: {}, inputFiles: ["b.py"], priority: 1 });
+      expect(pool.hasCapacityFor(0)).toBe(true);
+      expect(pool.hasCapacityFor(1)).toBe(false);
+      let woke = false;
+      const waiting = pool.waitForCapacity(undefined, 1).then(() => { woke = true; });
+      await Promise.resolve();
+      expect(woke).toBe(false);
+      gates[0]!.resolve(OK);
+      await r0;
+      await waiting;
+      expect(woke).toBe(true);
+      expect(pool.hasCapacityFor(1)).toBe(true);
+      gates[1]!.resolve(OK);
+      await r1;
+    } finally {
+      for (const g of gates) g.resolve(OK);
+      await pool.release();
+    }
+  });
+
+  it.each(["copy", "original"])("lets the %s finish first while one idle worker compiles a busy shard without reading the queued files", async winner => {
+    vi.useFakeTimers();
+    const busy = Promise.withResolvers<RrRunOutcome>();
+    const copy = Promise.withResolvers<RrRunOutcome>();
+    const { pool, workers } = shardWorkers(3, async (root, _, files) => {
+      if (root === "/busy") return busy.promise;
+      return files?.length === 0 ? copy.promise : OK;
+    });
+    try {
+      for (const name of ["a", "b", "c"]) await pool.run(shard(name));
+      const held = pool.run(shard("a", "/busy"));
+      const first = pool.run(shard("a", "/first"));
+      const second = pool.run(shard("a", "/second"));
+      expect(workers.map(worker => worker.calls.map(call => call.inputFiles))).toEqual([[["a.py"], ["a.py"]], [["b.py"], []], [["c.py"]]]);
+      const chosen = winner === "copy" ? 1 : 0;
+      (chosen ? copy : busy).resolve(OK);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(workers[chosen]!.calls.slice(-2).map(call => [call.root, call.inputFiles])).toEqual([["/first", ["a.py"]], ["/second", ["a.py"]]]);
+      expect(workers[2]!.calls).toHaveLength(1);
+      copy.resolve(OK);
+      busy.resolve(OK);
+      expect((await Promise.all([held, first, second])).map(run => run.status)).toEqual(["completed", "completed", "completed"]);
+    } finally {
+      busy.resolve(OK);
+      copy.resolve(OK);
+      await pool.release();
+    }
+  });
+
+  it("starts a copy for a waiting shard when another worker frees up", async () => {
+    const a = Promise.withResolvers<RrRunOutcome>();
+    const b = Promise.withResolvers<RrRunOutcome>();
+    const { pool, workers } = shardWorkers(2, async root => {
+      if (root === "/held-a") return a.promise;
+      return root === "/held-b" ? b.promise : OK;
+    });
+    try {
+      await pool.run(shard("a"));
+      await pool.run(shard("b"));
+      const heldA = pool.run(shard("a", "/held-a"));
+      const heldB = pool.run(shard("b", "/held-b"));
+      const queued = pool.run(shard("a", "/queued"));
+      expect(pool.queued).toBe(1);
+      b.resolve(OK);
+      await heldB;
+      expect(workers[1]!.calls[2]).toEqual({ root: "/queued", policies: ["/a.rerail"], inputFiles: [] });
+      expect((await queued).status).toBe("completed");
+      a.resolve(OK);
+      await heldA;
+    } finally {
+      a.resolve(OK);
+      b.resolve(OK);
+      await pool.release();
+    }
+  });
+
+  it("waits for the first warm-up without starting a second compile on an idle worker", async () => {
+    const cold = Promise.withResolvers<RrRunOutcome>();
+    const { pool, workers } = shardWorkers(2, async (_, __, files) => files?.length === 0 ? cold.promise : OK);
+    try {
+      const warming = pool.warm(shard("a"));
+      await pool.run(shard("b"));
+      const waiting = pool.run(shard("a", "/waiting"));
+      expect([pool.queued, workers[1]!.calls.length]).toEqual([1, 1]);
+      cold.resolve(OK);
+      await warming;
+      expect((await waiting).status).toBe("completed");
+      expect(workers[0]!.calls.at(-1)?.root).toBe("/waiting");
+    } finally {
+      cold.resolve(OK);
+      await pool.release();
+    }
+  });
+
+  it("keeps the last warm worker of every shard through a quiet minute and closes a spare copy", async () => {
+    vi.useFakeTimers();
+    const hold = Promise.withResolvers<RrRunOutcome>();
+    const { pool, workers } = shardWorkers(3, async root => root === "/held" ? hold.promise : OK);
+    try {
+      for (const name of ["a", "b", "c"]) await pool.run(shard(name));
+      const busy = pool.run(shard("c", "/held"));
+      await pool.run(shard("c", "/queued"));
+      hold.resolve(OK);
+      await busy;
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(workers.map(worker => worker.closed)).toEqual([false, false, true]);
+      for (const name of ["a", "b", "c"]) await pool.run(shard(name, "/next"));
+      expect(workers).toHaveLength(3);
+      expect(workers[0]!.calls.at(-1)?.policies).toEqual(["/c.rerail"]);
+    } finally {
+      hold.resolve(OK);
+      await pool.release();
+    }
+  });
+
+  it("keeps three distinct warm shards after a minute without a spare", async () => {
+    vi.useFakeTimers();
+    const { pool, workers } = shardWorkers(3, async () => OK);
+    try {
+      for (const name of ["a", "b", "c"]) await pool.run(shard(name));
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(workers.map(worker => worker.closed)).toEqual([false, false, false]);
+    } finally {
+      await pool.release();
     }
   });
 });

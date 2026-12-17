@@ -11,13 +11,14 @@
 import { type AuditFailure, type AuditMode, type AuditOwner, type AuditRecorder, type AuditResult, type AuditScope } from "../audit/audit.js";
 import type { CodeRuleEdit, CodeRuleViolation } from "../code-rule/code-rule.js";
 import type { RerailRuleEntry } from "../code-rule/code-rule-dsl-catalog.js";
-import { editViolations } from "../code-rule/edit-findings/generated-lines.js";
+import { editViolations, type ReportBase } from "../code-rule/edit-findings/generated-lines.js";
 import { steerByRevision, steerDropped, steerSourceOf, type SteerTarget } from "../code-rule/edit-findings/steer-publication.js";
 import { asWritten, type OwedAttempt, OwedEdits, reportScope, steeringFiles, type Gathered } from "./rr-edit-runs.js";
 import type { RrLocalEdit, RrLocalOutcome, RrLocalPool } from "./rr-local-pool.js";
 import { checkoutRemoved, removedCheckoutResult } from "./rr-removed-checkout.js";
 import { unchangedRules } from "./rr-rule-files.js";
-import { insideAny, takes } from "./rr-rule-scope.js";
+import { canonicalLocalShards, type LocalRuleShard, matchingShards, type MatchedLocalShard } from "./rr-local-shards.js";
+import { compileRuleTakes, insideAny, takes } from "./rr-rule-scope.js";
 import { rrRunOptions, rrRunPolicies } from "./rr-runner.js";
 import { leftRun } from "./rr-run-slots.js";
 import { rrRunFailures, rrStoppedFailures, rrViolations } from "./rr-violations.js";
@@ -43,7 +44,9 @@ interface LocalCheck {
   readonly owner: AuditOwner;
   readonly rules: readonly RerailRuleEntry[];
   readonly changed: readonly AuditFailure[];
-  auditId: string | undefined;
+  finish: ((result: AuditResult) => void) | undefined;
+  readonly program: Program;
+  readonly runRules: readonly RerailRuleEntry[];
   readonly controller: AbortController;
 }
 
@@ -69,9 +72,96 @@ function sameLanguageGroups(matching: readonly RerailRuleEntry[], active: readon
 /** The lane name the runtime keeps the file-local checks' steers' drops under. */
 const LOCAL_LANE = "rr-local";
 
+/** Each program settles its own edits. A clean sibling cannot clear a retry or a dropped steer. */
+interface Program {
+  readonly owner: AuditOwner;
+  readonly owed: OwedEdits;
+  readonly ids: ReadonlySet<string> | undefined;
+  readonly tier: 0 | 1 | undefined;
+}
+
+interface SplitLocalCheck {
+  readonly waited: Promise<void> | undefined;
+  readonly all: Promise<void>;
+}
+
+interface RuleView {
+  readonly raw: readonly RerailRuleEntry[];
+  readonly revision: string;
+  readonly active: readonly RerailRuleEntry[];
+  readonly shards: readonly LocalRuleShard[] | undefined;
+  readonly takes: (path: string) => boolean;
+}
+
+type CheckPlan = { view: RuleView; wait: boolean } | { error: unknown };
+
+interface Batch {
+  readonly finish: (result: AuditResult) => void;
+  readonly matching: readonly RerailRuleEntry[];
+  readonly canonical: readonly RerailRuleEntry[];
+}
+
+/** Estimate including queue time must fit 430 ms. Allow an admitted check a spike up to 850 ms. */
+const SHARD_QUICK_ADMIT_MS = 580;
+const SHARD_QUICK_CAP_MS = 1_000 - QUICK_MARGIN_MS;
+
+function waitWithin(work: Promise<void>[], capMs: number): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(resolve, capMs);
+    timer.unref();
+    void Promise.all(work).then(() => resolve(), reject).finally(() => clearTimeout(timer));
+  });
+}
+
+function joined(results: readonly AuditResult[]): AuditResult {
+  const statuses = new Set(results.map(result => result.status));
+  const status = statuses.has("failed") ? "failed" : statuses.has("interrupted") ? "interrupted"
+    : statuses.has("completed") ? "completed" : "superseded";
+  return { status, violations: results.flatMap(r => r.violations ?? []), failures: results.flatMap(r => r.failures ?? []) };
+}
+
+/** After a catalog change, siblings in one program can owe different lines of the same file. */
+class MergedBase implements ReportBase {
+  // Let any surviving line through the disk retry check. Reporting below uses each rule's actual preimage.
+  readonly previousText = "";
+  readonly inherited = new Map<string, ReportBase>();
+  readonly #current: ReportBase;
+
+  constructor(current: ReportBase) {
+    this.#current = current;
+  }
+
+  forRule(id: string): ReportBase {
+    return this.inherited.get(id) ?? this.#current;
+  }
+}
+
+function inherit(file: Gathered, prior: Program, base: ReportBase): Gathered {
+  if (!prior.ids) return { ...file, base };
+  const merged = file.base instanceof MergedBase ? file.base : new MergedBase(file.base);
+  for (const id of prior.ids) merged.inherited.set(id, base instanceof MergedBase ? base.forRule(id) : base);
+  return { ...file, base: merged };
+}
+
+function reportedViolations(file: Gathered, found: readonly CodeRuleViolation[]): CodeRuleViolation[] {
+  const { base, edit, diskText } = file;
+  const scope = reportScope(file);
+  if (!(base instanceof MergedBase)) return editViolations(scope, edit, found, base, diskText);
+  const groups = Map.groupBy(found.filter(v => v.path === edit.path), v => base.forRule(v.ruleId));
+  return [...groups].flatMap(([before, violations]) => editViolations(scope, edit, violations, before, diskText));
+}
+
+function priorityOf(check: LocalCheck): 0 | 1 | 2 | undefined {
+  if (check.program.tier === undefined) return undefined;
+  return check.owner === "session" && check.files.some(file => file.mode !== "log") ? check.program.tier : 2;
+}
+
 export class RerailLocalChecks {
   readonly #host: RerailLocalChecksHost;
-  readonly #owed: Record<AuditOwner, OwedEdits>;
+  readonly #programs = new Map<string, Program>();
+  readonly #previous: Record<AuditOwner, Map<string, Program[]>> = { session: new Map(), repository: new Map() };
+  readonly #closeController = new AbortController();
+  #view: RuleView | undefined;
   /** Checks we can still cancel, including retries waiting for a free worker. */
   readonly #open = new Set<LocalCheck>();
   /** How long the last completed check's run took here; fallback when `quickWithin` is called without specific edits. */
@@ -80,24 +170,55 @@ export class RerailLocalChecks {
 
   constructor(host: RerailLocalChecksHost) {
     this.#host = host;
-    const dropped = (path: string, revision: number): number | undefined => steerDropped(host.steerTarget, path, revision, LOCAL_LANE);
-    this.#owed = { session: new OwedEdits(host.workspaceRoot, dropped, true), repository: new OwedEdits(host.workspaceRoot) };
+  }
+
+  #program(owner: AuditOwner, shard?: LocalRuleShard): Program {
+    const ids = shard?.rules.map(rule => rule.id);
+    const key = JSON.stringify([owner, ids, shard?.tier]);
+    const known = this.#programs.get(key);
+    if (known !== undefined) return known;
+    const host = this.#host;
+    const dropped = (path: string, revision: number) => steerDropped(host.steerTarget, path, revision, LOCAL_LANE);
+    const owed = owner === "session" ? new OwedEdits(host.workspaceRoot, dropped, true) : new OwedEdits(host.workspaceRoot);
+    const program = { owner, owed, ids: ids && new Set(ids), tier: shard?.tier };
+    this.#programs.set(key, program);
+    return program;
+  }
+
+  #rules(): RuleView {
+    const raw = this.#host.rules();
+    const revision = this.#host.catalogRevision();
+    if (this.#view?.raw === raw && this.#view.revision === revision) return this.#view;
+    const active = raw.filter(isOn);
+    this.#view = { raw, revision, active, shards: canonicalLocalShards(active), takes: compileRuleTakes(active) };
+    return this.#view;
   }
 
   /**
    * Whether a boundary that waits `waitMs` may wait for a check of `edits` (or, when omitted, the checkout's last
-   * check): uses the pool's recorded warm time for the exact matching policy set first, falling back to the pool's
-   * warmed full file-local set only when every language present in `matching` runs the exact same rules `warm()`
-   * compiled (so mixed-scope rules of one language never block a hook while compiling a new combined program), else
-   * unknown (never quick) until a real check of that set completes.
+   * check): for sharded rule sets, true when at least one matching canonical shard fits within `waitMs`; for small
+   * unsharded sets, uses the exact matching policy set or warmed full-set measurement when same-language scopes agree.
    */
   quickWithin(waitMs: number, edits?: readonly CodeRuleEdit[]): boolean {
+    if (edits !== undefined && edits.length > 0) {
+      const { shards } = this.#rules();
+      if (shards !== undefined) {
+        const matched = matchingShards(shards, edits.map(edit => edit.path));
+        return matched.some(entry => this.#shardQuickWithin(entry.shard, waitMs));
+      }
+    }
     return this.#estimatedWallMs(edits) + QUICK_MARGIN_MS <= waitMs;
   }
 
-  /** Whether any active file-local `.rerail` rule takes `path` (relative to the checkout). */
   takes(path: string): boolean {
-    return this.#host.rules().some(rule => isOn(rule) && takes(rule, path));
+    return this.#rules().takes(path);
+  }
+
+  #shardQuickWithin(shard: LocalRuleShard, waitMs: number): boolean {
+    const wall = this.#host.pool.measuredWallMs?.(shard.policies, shard.options);
+    if (wall === undefined) return false;
+    const wait = this.#host.pool.estimatedWaitMs(shard.policies, shard.options);
+    return wait + wall + QUICK_MARGIN_MS <= Math.min(waitMs, SHARD_QUICK_ADMIT_MS);
   }
 
   /**
@@ -107,10 +228,97 @@ export class RerailLocalChecks {
    * edits never read, clear, or supersede session tracking.
    */
   async check(edits: readonly CodeRuleEdit[], revision: number, scope: AuditScope, mode: AuditMode, owner: AuditOwner = "session"): Promise<void> {
-    if (this.#closed) return;
-    this.#recordUnread(edits.filter(edit => edit.readError !== undefined), { revision, scope, mode }, owner);
-    const files = edits.filter(edit => edit.readError === undefined).map(edit => this.#gathered(edit, revision, scope, mode, owner));
-    await this.#checkDisk(files, owner);
+    await this.#schedule(edits, revision, scope, mode, owner, undefined).all;
+  }
+
+  /** The hook waits only for admitted checks. Turn end still sees all the work that can steer. */
+  checkSplit(edits: readonly CodeRuleEdit[], revision: number, scope: AuditScope, mode: AuditMode, owner: AuditOwner, waitMs: number | undefined): SplitLocalCheck {
+    if (this.#closed) return { waited: undefined, all: Promise.resolve() };
+    const plan = this.#plan(edits, waitMs);
+    if ("error" in plan || plan.view.shards) return this.#schedule(edits, revision, scope, mode, owner, waitMs, plan);
+    const all = this.check(edits, revision, scope, mode, owner);
+    return { waited: plan.wait ? all : undefined, all };
+  }
+
+  /** Admission can fail before the pool sees the edit. Let the owed attempt record and retry that failure. */
+  #plan(edits: readonly CodeRuleEdit[], waitMs: number | undefined): CheckPlan {
+    try {
+      const view = this.#rules();
+      const wait = !view.shards && waitMs !== undefined && this.#host.pool.hasCapacity && this.quickWithin(waitMs, edits);
+      return { view, wait };
+    } catch (error) {
+      return { error };
+    }
+  }
+
+  #schedule(edits: readonly CodeRuleEdit[], revision: number, scope: AuditScope, mode: AuditMode, owner: AuditOwner, waitMs: number | undefined, admission?: CheckPlan): SplitLocalCheck {
+    if (this.#closed) return { waited: undefined, all: Promise.resolve() };
+    const plan = admission ?? this.#plan(edits, waitMs);
+    this.#recordUnread(edits.filter(edit => edit.readError !== undefined), { revision, scope, mode }, owner, plan);
+    const files = edits.filter(edit => edit.readError === undefined).map(edit => ({ edit, base: edit, revision, scope, mode }));
+    if (!files.length) return { waited: undefined, all: Promise.resolve() };
+    if ("error" in plan) return this.#single(files, owner, plan);
+    const { shards } = plan.view;
+    if (shards === undefined) return this.#single(files, owner);
+    return this.#split(files, owner, matchingShards(shards, files.map(file => file.edit.path)), waitMs);
+  }
+
+  #single(files: Gathered[], owner: AuditOwner, problem?: { error: unknown }): SplitLocalCheck {
+    const program = this.#program(owner);
+    const [written] = this.#prepare(files, owner, [program]);
+    const all = written!.length ? this.#runWritten(written!, program, problem) : Promise.resolve();
+    return { waited: undefined, all };
+  }
+
+  /** On a catalog reshuffle transfer an unreported base to the new programs that inherited the rule. */
+  #move(file: Gathered, owner: AuditOwner, programs: Program[]): Gathered {
+    const previous = this.#previous[owner].get(file.edit.path) ?? [];
+    let moved = file;
+    for (const prior of previous) {
+      if (programs.includes(prior)) continue;
+      const noted = prior.owed.note(file, owner);
+      prior.owed.supersede(file.edit.path);
+      if (noted.base !== file.base) moved = inherit(moved, prior, noted.base);
+    }
+    this.#previous[owner].set(file.edit.path, programs);
+    return moved;
+  }
+
+  #prepare(files: Gathered[], owner: AuditOwner, programs: Program[]): Gathered[][] {
+    const moved = files.map(file => this.#move(file, owner, programs));
+    const onDisk = files.map(file => asWritten(this.#host.workspaceRoot, file));
+    return programs.map(program => {
+      const noted = moved.map(file => program.owed.note(file, owner));
+      const written = noted.filter((_, i) => onDisk[i]);
+      if (owner === "session") program.owed.deferUnwritten(noted.filter((_, i) => !onDisk[i]), ready => this.#runWritten(ready, program));
+      return written;
+    });
+  }
+
+  #split(files: Gathered[], owner: AuditOwner, matched: readonly MatchedLocalShard[], waitMs?: number): SplitLocalCheck {
+    const programs = matched.map(entry => this.#program(owner, entry.shard));
+    const written = this.#prepare(files, owner, programs);
+    if (!written[0]?.length || checkoutRemoved(this.#host.workspaceRoot)) return { waited: undefined, all: Promise.resolve() };
+    const finish = this.#groupAudit(written[0], owner, matched);
+    const quick: Promise<void>[] = [];
+    const runs = matched.map(({ shard, matching }, i) => {
+      const admitted = waitMs !== undefined && this.#shardQuickWithin(shard, waitMs);
+      const run = this.#runWritten(written[i]!, programs[i]!, { finish, matching, canonical: shard.rules });
+      if (admitted) quick.push(run);
+      return run;
+    });
+    const all = Promise.all(runs).then(() => undefined);
+    const waited = quick.length ? waitWithin(quick, Math.min(waitMs!, SHARD_QUICK_CAP_MS)) : undefined;
+    return { waited, all };
+  }
+
+  #groupAudit(files: Gathered[], owner: AuditOwner, matched: readonly MatchedLocalShard[]): (result: AuditResult) => void {
+    const id = this.#startAudit(files, owner, matched.flatMap(entry => entry.matching));
+    const results: AuditResult[] = [];
+    return result => {
+      results.push(result);
+      if (id !== undefined && results.length === matched.length) this.#record(() => this.#host.audits.finish(id, joined(results)));
+    };
   }
 
   /**
@@ -119,72 +327,103 @@ export class RerailLocalChecks {
    */
   turnEnded(): Promise<void> | undefined {
     if (this.#closed) return undefined;
-    const session = this.#owed.session.turnEnded();
-    void this.#owed.repository.turnEnded();
-    return session;
+    const pending: Promise<void>[] = [];
+    for (const { owner, owed } of this.#programs.values()) {
+      const started = owed.turnEnded();
+      if (owner === "session" && started) pending.push(started);
+    }
+    return pending.length ? Promise.all(pending).then(() => undefined) : undefined;
   }
 
-  /** The catalog read the rules: an edit whose check waited for that reading, as a rule of it had changed, is checked now. */
   rulesChanged(): void {
     if (this.#closed) return;
-    this.#owed.session.rulesChanged(this.#host.catalogRevision());
-    this.#owed.repository.rulesChanged(this.#host.catalogRevision());
+    this.#view = undefined;
+    for (const program of this.#programs.values()) program.owed.rulesChanged(this.#host.catalogRevision());
   }
 
-  /**
-   * Primes and measures the checkout's active file-local rule set in the shared pool (`RrLocalPool.warm`): deduplicated
-   * across sessions and checkouts, reading no files, and never queuing behind busy workers.
-   */
-  warm(): Promise<void> {
-    if (this.#closed || checkoutRemoved(this.#host.workspaceRoot)) return Promise.resolve();
-    const { rules } = unchangedRules(this.#host.rules().filter(isOn));
-    if (rules.length === 0) return Promise.resolve();
-    return this.#host.pool.warm({
-      root: this.#host.workspaceRoot,
-      policies: rrRunPolicies(rules),
-      options: rrRunOptions(rules),
-    });
+  async warm(): Promise<void> {
+    if (this.#closed || checkoutRemoved(this.#host.workspaceRoot)) return;
+    const { active, shards } = this.#rules();
+    if (shards === undefined) {
+      const { rules } = unchangedRules(active);
+      if (rules.length === 0) return;
+      await this.#host.pool.warm({ root: this.#host.workspaceRoot, policies: rrRunPolicies(rules), options: rrRunOptions(rules) });
+      return;
+    }
+    const tier0 = shards.filter(shard => shard.tier === 0);
+    const tier1 = shards.filter(shard => shard.tier > 0 && !shard.key.includes("|secondary:") && shard.rules.length > 1);
+    await this.#warmShards(tier0, 0);
+    await this.#warmShards(tier1, 1);
+  }
+
+  async #waitForRoom(priority: number): Promise<void> {
+    const { pool } = this.#host;
+    while (!this.#closed && !pool.hasCapacityFor(priority)) {
+      await pool.waitForCapacity(this.#closeController.signal, priority);
+    }
+  }
+
+  async #warmShards(shards: readonly LocalRuleShard[], priority: 0 | 1): Promise<void> {
+    const { pool, workspaceRoot } = this.#host;
+    const started: Promise<void>[] = [];
+    for (const shard of shards) {
+      if (!pool.hasCapacityFor(priority)) await this.#waitForRoom(priority);
+      if (this.#closed || checkoutRemoved(workspaceRoot)) break;
+      if (unchangedRules(shard.rules).failures.length) continue;
+      const { policies, options, probeSuffix } = shard;
+      started.push(pool.warm({ root: workspaceRoot, policies, options, probeSuffix, priority }));
+    }
+    await Promise.all(started);
   }
 
   /** Ends all open local checks immediately as `interrupted` while the audit store is still open. */
   close(): void {
     this.#closed = true;
-    this.#owed.session.close();
-    this.#owed.repository.close();
+    this.#closeController.abort();
+    for (const program of this.#programs.values()) program.owed.close();
     for (const check of [...this.#open]) {
       check.controller.abort();
       this.#finish(check, { status: "interrupted" });
     }
   }
 
-  async #runWritten(written: readonly Gathered[], owner: AuditOwner): Promise<void> {
+  async #runWritten(written: readonly Gathered[], program: Program, initial?: Batch | { error: unknown }): Promise<void> {
     if (this.#closed) return;
     let check: LocalCheck | undefined;
-    const started = () => check ??= this.#begin(written, owner, []);
-    await this.#owed[owner].runAttempt(written, {
-      owner,
+    const started = () => check ??= this.#begin(written, program, []);
+    await program.owed.runAttempt(written, {
+      owner: program.owner,
       finish: result => this.#finish(started(), result),
       finishExpired: result => this.#endAudit(started(), result),
-      retry: files => this.#runWritten(files, owner),
+      retry: files => this.#runWritten(files, program),
       cleanup: () => this.#open.delete(started()),
     }, async attempt => {
-      if (checkoutRemoved(this.#host.workspaceRoot)) return attempt.disabled();
-      const matching = this.#host.rules().filter(rule => isOn(rule) && written.some(file => takes(rule, file.edit.path)));
-      if (matching.length === 0) return attempt.disabled();
-      check = this.#begin(written, owner, matching);
+      if (initial && "error" in initial) throw initial.error;
+      if (initial) check = this.#begin(written, program, initial.matching, initial.finish, initial.canonical);
+      else check = this.#currentCheck(written, program);
+      if (!check) return attempt.disabled();
       await this.#run(check, attempt);
     });
   }
 
+  #currentCheck(written: readonly Gathered[], program: Program): LocalCheck | undefined {
+    if (checkoutRemoved(this.#host.workspaceRoot)) return undefined;
+    const active = this.#host.rules().filter(rule => isOn(rule) && (!program.ids || program.ids.has(rule.id)));
+    const matching = active.filter(rule => written.some(file => takes(rule, file.edit.path)));
+    if (!matching.length) return undefined;
+    return this.#begin(written, program, matching, undefined, program.ids ? active : matching);
+  }
+
   async #run(check: LocalCheck, attempt: OwedAttempt): Promise<void> {
-    if (this.#owed[check.owner].holds(check)) {
+    if (check.program.owed.holds(check)) {
       attempt.awaitRules(this.#host.catalogRevision(), { status: "failed", violations: [], failures: [...check.changed] });
       return;
     }
     const outcome = await this.#host.pool.run({
       root: this.#host.workspaceRoot,
-      policies: rrRunPolicies(check.rules),
-      options: rrRunOptions(check.rules),
+      policies: rrRunPolicies(check.runRules),
+      options: rrRunOptions(check.runRules),
+      priority: priorityOf(check),
       inputFiles: check.files.map(file => file.edit.path),
       alone: check.files.some(file => file.alone),
       signal: check.controller.signal,
@@ -197,7 +436,7 @@ export class RerailLocalChecks {
   }
 
   #queuedEdit(check: LocalCheck, attempt: OwedAttempt): RrLocalEdit {
-    const owner = this.#owed[check.owner];
+    const owner = check.program.owed;
     return {
       owner,
       expired: waited => {
@@ -205,19 +444,6 @@ export class RerailLocalChecks {
         return attempt.expired(failures);
       },
     };
-  }
-
-  /** At the worker's turn, check the current rules and disk again. A mismatched session edit still belongs to turnEnded. */
-  async #checkDisk(files: readonly Gathered[], owner: AuditOwner): Promise<void> {
-    const written = files.filter(file => asWritten(this.#host.workspaceRoot, file));
-    this.#defer(owner, files, written);
-    if (written.length > 0) await this.#runWritten(written, owner);
-  }
-
-  #defer(owner: AuditOwner, files: readonly Gathered[], written: readonly Gathered[]): void {
-    if (owner !== "session") return;
-    const unwritten = files.filter(file => !written.includes(file));
-    if (unwritten.length > 0) this.#owed.session.deferUnwritten(unwritten, ready => this.#runWritten(ready, "session"));
   }
 
   #estimatedWallMs(edits?: readonly CodeRuleEdit[]): number {
@@ -234,27 +460,25 @@ export class RerailLocalChecks {
     return Infinity;
   }
 
-  #recordUnread(edits: readonly CodeRuleEdit[], at: Pick<Gathered, "revision" | "scope" | "mode">, owner: AuditOwner): void {
+  #recordUnread(edits: readonly CodeRuleEdit[], at: Pick<Gathered, "revision" | "scope" | "mode">, owner: AuditOwner, plan: CheckPlan): void {
     if (edits.length === 0) return;
     const files = edits.map(edit => ({ edit, base: edit, ...at }));
-    const matching = this.#host.rules().filter(rule => isOn(rule) && files.some(file => takes(rule, file.edit.path)));
-    const check = this.#begin(files, owner, matching);
+    const active = "view" in plan ? plan.view.active : [];
+    const matching = active.filter(rule => files.some(file => takes(rule, file.edit.path)));
+    const check = this.#begin(files, this.#program(owner), matching);
     const failures = edits.map(edit => ({ clauseId: "source", code: "source-incomplete" as const, message: edit.readError!, path: edit.path, stage: "read" as const }));
     this.#finish(check, { status: "failed", violations: [], failures });
   }
 
-  #gathered(edit: CodeRuleEdit, revision: number, scope: AuditScope, mode: AuditMode, owner: AuditOwner): Gathered {
-    return this.#owed[owner].note({ edit, base: edit, revision, scope, mode }, owner);
-  }
-
-  #begin(files: readonly Gathered[], owner: AuditOwner, matching: readonly RerailRuleEntry[]): LocalCheck {
-    const { rules, failures } = unchangedRules(matching);
+  #begin(files: readonly Gathered[], program: Program, matching: readonly RerailRuleEntry[], finish?: (result: AuditResult) => void, canonical = matching): LocalCheck {
+    const { rules: runRules, failures } = unchangedRules(canonical);
+    const ids = new Set(matching.map(rule => rule.id));
+    const rules = runRules.filter(rule => ids.has(rule.id));
+    const changed = failures.filter(failure => failure.ruleId !== undefined && ids.has(failure.ruleId));
+    const owner = program.owner;
     const check: LocalCheck = {
-      files,
-      owner,
-      rules,
-      changed: failures,
-      auditId: this.#startAudit(files, owner, rules),
+      files, owner, program, rules, changed, runRules,
+      finish: finish ?? this.#finishAudit(files, owner, rules),
       controller: new AbortController(),
     };
     this.#open.add(check);
@@ -296,7 +520,7 @@ export class RerailLocalChecks {
     this.#lastWallMs = outcome.wallMs;
     const reported = current.filter(file => asWritten(this.#host.workspaceRoot, file));
     const found = rrViolations(outcome.findings, check.rules, path => !insideAny(this.#host.nestedCheckouts(), path));
-    const violations = reported.flatMap(file => editViolations(reportScope(file), file.edit, found, file.base, file.diskText));
+    const violations = reported.flatMap(file => reportedViolations(file, found));
     const steering = check.owner === "session" ? steeringFiles(reported, violations) : [];
     const failures = [...check.changed, ...rrRunFailures(outcome.failures, check.rules)];
     const status = current.length === 0 ? "superseded" : failures.length > 0 ? "failed" : "completed";
@@ -314,7 +538,14 @@ export class RerailLocalChecks {
   async #steer(check: LocalCheck, steering: readonly Gathered[], violations: readonly CodeRuleViolation[]): Promise<void> {
     const sourceOf = steerSourceOf(check.rules.map(rule => rule.provenance));
     const delivery = await steerByRevision(this.#host.steerTarget, steering, violations, { sourceOf, lane: LOCAL_LANE });
-    this.#owed.session.sent(steering, delivery, files => this.#runWritten(files, "session"));
+    check.program.owed.sent(steering, delivery, files => this.#runWritten(files, check.program));
+  }
+
+  #finishAudit(files: readonly Gathered[], owner: AuditOwner, rules: readonly RerailRuleEntry[]): (result: AuditResult) => void {
+    const id = this.#startAudit(files, owner, rules);
+    return result => {
+      if (id !== undefined) this.#record(() => this.#host.audits.finish(id, result));
+    };
   }
 
   #startAudit(files: readonly Gathered[], owner: AuditOwner, rules: readonly RerailRuleEntry[]): string | undefined {
@@ -339,9 +570,9 @@ export class RerailLocalChecks {
 
   /** Expiry ends the audit but leaves the queue entry abortable until its turn or close. */
   #endAudit(check: LocalCheck, result: AuditResult): void {
-    const id = check.auditId;
-    check.auditId = undefined;
-    if (id !== undefined) this.#record(() => this.#host.audits.finish(id, result));
+    const finish = check.finish;
+    check.finish = undefined;
+    finish?.(result);
   }
 
   #record<T>(operation: () => T): T | undefined {
