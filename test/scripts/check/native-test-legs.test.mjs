@@ -173,16 +173,21 @@ test-group = "fsevents"
 [[profile.default.overrides]]
 filter = """
     test(=a::flaky)
+#  | test(=d::commented_out)
   | test(=b::flaky)
 """
 retries = 1
+
+[[profile.default.overrides]]
+filter = "test(=e::no_retries)"
+retries = 0
 
 [[profile.second.overrides]]
 filter = "test(=c::other_profile)"
 retries = 1
 `;
 
-  it("retries the tests the default profile's overrides with retries name, and no other filter's", () => {
+  it("retries the tests the default profile's overrides with retries name, and no comment's or other filter's", () => {
     expect([...retriedTests(toml)]).toEqual(["a::flaky", "b::flaky"]);
   });
 

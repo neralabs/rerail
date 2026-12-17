@@ -189,13 +189,14 @@ export function envDelta(env, parent) {
 
 /**
  * The tests nextest's config `toml` (.config/nextest.toml's text) retries: each `test(=<path>)` in the filter of an
- * override that sets `retries`.
+ * override that sets `retries` above 0, outside its comments.
  */
 export function retriedTests(toml) {
   const names = new Set();
   for (const table of toml.split(/^(?=\[)/mu)) {
-    if (!table.startsWith("[[profile.default.overrides]]") || !/^retries\s*=/mu.test(table)) continue;
-    for (const match of table.matchAll(/test\(=([^)\s]+)\)/gu)) names.add(match[1]);
+    if (!table.startsWith("[[profile.default.overrides]]") || !/^retries\s*=\s*[1-9]/mu.test(table)) continue;
+    const code = table.replace(/^\s*#.*$/gmu, "");
+    for (const match of code.matchAll(/test\(=([^)\s]+)\)/gu)) names.add(match[1]);
   }
   return names;
 }

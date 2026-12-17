@@ -88,7 +88,7 @@ async function partsRead(stream: ReturnType<typeof messagesOf>, reads: number): 
 }
 
 // Issue #1500: each of these cases waits for the stream's next message within the case's time limit, which a busy
-// machine passes now and then. Each runs again once (docs/testing.md, "Known flakes: one retry, until the fix"); the
+// machine exceeds now and then. Each runs again once (docs/testing.md, "Known flakes: one retry, until the fix"); the
 // pull request that fixes #1500 removes the retries.
 const KNOWN_FLAKE = { retry: 1 };
 
