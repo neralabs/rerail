@@ -10,8 +10,8 @@ import { codeFiles, eachNode, lineOf, parseSource } from "./source-files.mjs";
 
 export const OWNER = "src/engine/git-guard/git-folder.ts";
 
-// Every dashboard stream reads Merge Assist's branch stamp, even with the experiment off. Only the historical
-// backfill keeps its entry test: changing it would give existing checkout rows a different meaning.
+// Only the historical checkout backfill keeps its entry test: changing it would give existing checkout rows a
+// different meaning.
 const LEFT_OUT = {
   path: "src/engine/storage/migrations.ts",
   statement: 'gitIsFile = lstatSync(join(row.checkout_path, ".git")).isFile()',

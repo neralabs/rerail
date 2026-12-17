@@ -366,13 +366,9 @@ This fix leaves how rule settings are read as it was.
 <summary>Other places that compare Windows paths</summary>
 
 - `physicalPath` and `storedPath` resolve through the same realpath; macOS and Linux keep the JavaScript one.
-- The file observer (`native/crates/observe/src/content_store/observe.rs`, `stored`) keys its store by the parts of a
-  path as Rust's `Path` compares them, so `c:\out\1`, `C:/out/./1` and `C:\out\\1` are one answer. It keeps `..`,
-  since through a link it can name another folder. It reads no answer or canonical form an earlier key kept under
-  another spelling. It looks up changes by generation, so it finds edits even when the log spells the root
-  differently. A store an earlier version wrote drops its Watchman cursors once, so the next run checks those
-  folders by their files' stats. Names in another case, 8.3 names and links stay apart, as `Path` keeps them.
-  This does not cover verbatim drive paths such as `\\?\C:\out`: their stored keys read back as network paths.
+- The file observer keeps one record for spellings of a path that differ only in the drive letter's case, a `.` part,
+  a doubled separator or the separator used: `c:\out\1`, `C:/out/./1` and `C:\out\\1` are one. Names in another case,
+  8.3 names and links stay apart. Verbatim drive paths such as `\\?\C:\out` are not covered.
 - The support bundle replaces recorded Windows paths in any case.
 - Set-up's folder prompt reads `~\` and the double quotes Explorer's "Copy as path" adds.
 
