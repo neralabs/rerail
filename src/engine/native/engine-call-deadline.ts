@@ -53,11 +53,13 @@ export async function withinEngineDeadline<T>(
     const cdb = ["C:\\Program Files (x86)\\Windows Kits\\10\\Debuggers\\x64\\cdb.exe", "C:\\Program Files\\Windows Kits\\10\\Debuggers\\x64\\cdb.exe"].find(existsSync);
     // cdb writes to a file (-logo) and reads nothing: with a pipe, cdb suspends this process, which then never drains
     // the pipe, and both wait. Symbols: the engine's PDB only, no symbol server.
-    const commands = `.sympath ${process.env.RERAIL_DIAG_SYMBOLS ?? ""}; .reload /f rerail_engine.win32-x64-msvc.node; !runaway 7; ~*k 80; q`;
+    // `.sympath` would take the rest of the line, `q` with it: the symbol path is `-y`. A `q` on stdin ends cdb if the
+    // commands do not, since this process is suspended while cdb runs and its own timeout cannot fire.
+    const commands = `!runaway 7; ~*k 80; q`;
     for (const pass of [1, 2]) {
       const at = `${process.pid}-${Date.now()}-${pass}`;
       const log = join(dir, `${at}.cdb.txt`);
-      const result = cdb === undefined ? undefined : spawnSync(cdb, ["-pv", "-p", String(process.pid), "-logo", log, "-c", commands], { stdio: "ignore", timeout: 120_000, env: { ...process.env, _NT_SYMBOL_PATH: process.env.RERAIL_DIAG_SYMBOLS ?? "" } });
+      const result = cdb === undefined ? undefined : spawnSync(cdb, ["-pv", "-p", String(process.pid), "-y", process.env.RERAIL_DIAG_SYMBOLS ?? "", "-logo", log, "-c", commands], { stdio: ["pipe", "ignore", "ignore"], input: "q\nq\n", timeout: 120_000 });
       writeFileSync(join(dir, `${at}.txt`), `${what}\n${cdb ?? "no cdb"}\nstatus ${String(result?.status)} ${String(result?.error ?? "")}\n`);
       process.stderr.write(`rerail-diag: wrote ${at}.txt\n`);
       if (pass === 1) await new Promise(done => setTimeout(done, 5000));
