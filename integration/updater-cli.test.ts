@@ -558,10 +558,11 @@ describe("rerail install --refresh", () => {
     };
     const refreshed = await run(["node", "dist/cli/cli.js", "install", "--refresh"], environment);
     expect(refreshed.exitCode).toBe(0);
-    expect(refreshed.stderr).toContain("mine:rr324-refresh");
-    expect(refreshed.stderr).toContain("repo-rr324.rerail");
+    expect(refreshed.stderr).toContain("Warning: 2 custom rules could not be loaded and are skipped:");
+    expect(refreshed.stderr).toContain("  mine:rr324-refresh (");
+    expect(refreshed.stderr).toContain("  .rerail/rules/repo-rr324.rerail (");
     expect(refreshed.stderr).toContain("RR324");
-    expect(refreshed.stderr).toContain("rerail rules test");
+    expect(refreshed.stderr).toContain("Run `rerail rules show mine:rr324-refresh`");
   }, 30_000);
 
 });

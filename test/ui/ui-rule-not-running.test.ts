@@ -236,22 +236,27 @@ describe("a .rerail rule Rerail turned off for its budget, in the dashboard", ()
   });
 
   it("hydrates quarantined library rules from /api/library-rules and audit failures from /api/sessions/:id in poll.js", async () => {
-    const json = (body: unknown): Response => new Response(JSON.stringify(body), { status: 200 });
+    const json = (body: unknown, headers?: Record<string, string>): Response => new Response(JSON.stringify(body), headers === undefined ? { status: 200 } : { status: 200, headers });
     const seen: string[] = [];
+    let libraryCalls = 0;
     vi.stubGlobal("location", { origin: "http://127.0.0.1:4737" });
-    vi.stubGlobal("fetch", async (input: string | URL) => {
+    vi.stubGlobal("fetch", async (input: string | URL, init?: RequestInit) => {
       const url = new URL(String(input), "http://127.0.0.1:4737");
       seen.push(url.pathname);
       if (url.pathname === "/healthz") return json({ version: "0.3.1", pid: 1 });
       if (url.pathname === "/api/repositories") return json({ repositories: [] });
       if (url.pathname === "/api/repository") return json({ repository: { setUp: true, repositoryKey: "repo-1", name: "acme-app" }, checkout: null });
       if (url.pathname === "/api/repository/rules") {
+        const headers = new Headers(init?.headers);
+        if (headers.get("if-none-match") === '"rules-v1"') return new Response(null, { status: 304 });
         return json({
           rules: [],
           unavailable: [{ sourceKind: "library_rule", sourceId: "local:test-timeout-within-suite", folder: "", reason: "missing" }],
-        });
+        }, { etag: '"rules-v1"' });
       }
       if (url.pathname === "/api/library-rules") {
+        libraryCalls += 1;
+        if (libraryCalls === 1) return new Response("unavailable", { status: 503 });
         return json({
           rules: [],
           quarantined: [
@@ -277,6 +282,11 @@ describe("a .rerail rule Rerail turned off for its budget, in the dashboard", ()
     });
     setScope({ repository: "repo-1" });
     setNeeds(() => ["rules"]);
+    // First poll fails `/api/library-rules` transiently (fallback reason) and clears the rules ETag so the next poll recovers.
+    await refreshNow();
+    expect(data.quarantinedRules).toEqual([
+      { ruleId: "local:test-timeout-within-suite", kind: "code", owner: "library", reason: "could not be read" },
+    ]);
     await refreshNow();
     expect(seen).toContain("/api/library-rules");
     expect(data.quarantinedRules).toEqual([

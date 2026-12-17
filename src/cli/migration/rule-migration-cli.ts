@@ -681,13 +681,6 @@ export async function runRuleMigrationCommand(
   }
 }
 
-/**
- * Upgrade-time hook called from `refreshActiveVersion` (`rerail update` → `rerail install --refresh`).
- *
- * Never prompts interactively, never writes `.rerail/rules/` files, and never throws or fails the refresh. Auto-retires
- * any already-merged matching local copies (best-effort) and prints one concise non-blocking notice if any custom rules
- * remain on this computer instead of `.rerail/rules/`.
- */
 interface BrokenCustomRule {
   readonly label: string;
   readonly location: string;
@@ -718,7 +711,8 @@ function worktreeSkippedCustomRules(
 
 /**
  * Collects every custom rule that fails validation on this Rerail version across library rules (`library_rules`)
- * and registered checkouts' `.rerail/rules/`. Never flags `being-read` rows.
+ * and registered checkouts' `.rerail/rules/`. Never flags `being-read` rows, and deduplicates identical skipped
+ * `.rerail/rules/` findings shared across worktrees of the same repository.
  */
 function collectBrokenCustomRulesOnRefresh(
   db: RerailDatabase,
@@ -745,16 +739,19 @@ function collectBrokenCustomRulesOnRefresh(
       libraryRuleId: entry.ruleId,
     });
   }
-  const seenCheckouts = new Set<string>();
+  const seenWorktreeRules = new Set<string>();
   const checkoutRows = db
     .select({ checkoutPath: checkouts.checkoutPath, repositoryKey: checkouts.repositoryKey })
     .from(checkouts)
     .all();
   for (const row of checkoutRows) {
-    if (seenCheckouts.has(row.checkoutPath)) continue;
-    seenCheckouts.add(row.checkoutPath);
     const repoName = repositoryDisplayName(db, row.repositoryKey, row.checkoutPath);
-    broken.push(...worktreeSkippedCustomRules(installedCatalog, row.checkoutPath, repoName));
+    for (const item of worktreeSkippedCustomRules(installedCatalog, row.checkoutPath, repoName)) {
+      const key = `${row.repositoryKey}\0${item.label}\0${item.reason}`;
+      if (seenWorktreeRules.has(key)) continue;
+      seenWorktreeRules.add(key);
+      broken.push(item);
+    }
   }
   return broken;
 }
@@ -774,6 +771,13 @@ function reportBrokenCustomRulesOnRefresh(broken: readonly BrokenCustomRule[], i
   }
 }
 
+/**
+ * Upgrade-time hook called from `refreshActiveVersion` (`rerail update` → `rerail install --refresh`).
+ *
+ * Never prompts interactively, never writes `.rerail/rules/` files, and never throws or fails the refresh. Auto-retires
+ * any already-merged matching local copies (best-effort), warns about any custom rules that fail to load, and prints
+ * one concise non-blocking notice if any custom rules remain on this computer instead of `.rerail/rules/`.
+ */
 export async function migrateLibraryRulesOnRefresh(
   home: string,
   options: MigrateOnRefreshOptions = {},
@@ -819,7 +823,11 @@ export async function migrateLibraryRulesOnRefresh(
       }
     }
 
-    reportBrokenCustomRulesOnRefresh(collectBrokenCustomRulesOnRefresh(db, installedCatalog, plans), activeIo);
+    try {
+      reportBrokenCustomRulesOnRefresh(collectBrokenCustomRulesOnRefresh(db, installedCatalog, plans), activeIo);
+    } catch {
+      // Best-effort broken-rule scan: never hide the remaining library-rule move notice.
+    }
 
     const pendingPlans = plans.filter(plan => plan.movable.some(rule => !rule.alreadyInRecommendedCheckout));
     if (pendingPlans.length === 0) return;
@@ -860,10 +868,10 @@ function resolveEffectiveOn(settings: readonly ReadSetting[], folders: readonly 
 }
 
 /**
- * Concise `rerail status` lines for machine-local custom rules attached to `repositoryKey`.
+ * Concise `rerail status` lines for custom rules attached to `repositoryKey` or skipped in `checkoutPath/.rerail/`.
  *
- * Returns 0 lines when the repository has no movable library rules, or 1 concise line naming either unmoved rules
- * or dual-present local copies. Fast (single indexed query when clean) and never throws.
+ * Returns 0 lines when the repository has no broken custom rules or movable library rules, otherwise warning lines
+ * naming any skipped custom rules followed by one line for unmoved or dual-present library copies. Never throws.
  */
 export function libraryRuleMigrationStatusLines(
   db: RerailDatabase,

@@ -316,8 +316,11 @@ pub(super) fn check_in(statements: &Statements, given: &BTreeMap<String, Vec<Str
         a.vars.iter().enumerate().filter(|(i, _)| typed(&a.rel, *i).is_some_and(|t| t == "doc" || super::place_type::is_place(t))).filter_map(|(_, v)| v.clone()).collect()
     };
     // Each document a clause's reads name, by the relation that names it (RR303; RR326: a clause naming two is the
-    // stage's cross part as written, as `phases::stage`'s `one_document` places it).
-    let named_documents = |c: &Clause| -> BTreeMap<String, String> {
+    // stage's cross part as written, as `phases::stage`'s `one_document` places it). Also tracks any binding top-level
+    // place-column read (`node`/`line`/`match`/`token`/`place`) whose document group is untied to the clause's `doc`
+    // column(s) (`untied_place`): e.g. `doc(d, p, _), project(o, ...)` without `docof(o, d)`, which silently joins
+    // rows from different files within whichever chunk they share.
+    let named_documents_and_untied = |c: &Clause| -> (BTreeMap<String, String>, Option<String>) {
         let mut root: BTreeMap<String, String> = BTreeMap::new();
         fn find(root: &mut BTreeMap<String, String>, x: &str) -> String {
             let mut x = x.to_owned();
@@ -358,13 +361,30 @@ pub(super) fn check_in(statements: &Statements, given: &BTreeMap<String, Vec<Str
             }
         }
         let named_doc = |a: &Atom| col_of(&a.rel).is_some_and(|t| t.iter().any(|t| t == "doc"));
+        let has_place_col = |a: &Atom| (0..a.vars.len()).any(|i| typed(&a.rel, i).is_some_and(super::place_type::is_place));
         let mut docs: BTreeMap<String, String> = BTreeMap::new();
         for (i, a) in c.atoms.iter().enumerate().filter(|(_, a)| a.binds && a.top && doc_rows(&a.rel) && named_doc(a) && !places(a).iter().any(|x| foreign.contains(x))) {
             let k = places(a).first().map_or_else(|| format!("#{i}"), |x| find(&mut root, x));
             docs.entry(k).or_insert_with(|| a.rel.clone());
         }
-        docs
+        let untied_place = if docs.is_empty() {
+            None
+        } else {
+            c.atoms
+                .iter()
+                .filter(|a| a.binds && a.top && doc_rows(&a.rel) && !named_doc(a) && has_place_col(a))
+                .find_map(|a| {
+                    let vs = places(a);
+                    if vs.iter().any(|x| foreign.contains(x)) {
+                        return None;
+                    }
+                    let tied = vs.iter().any(|x| docs.contains_key(&find(&mut root, x)));
+                    (!tied).then(|| a.rel.clone())
+                })
+        };
+        (docs, untied_place)
     };
+    let named_documents = |c: &Clause| named_documents_and_untied(c).0;
     for c in &clauses {
         for h in c.heads.iter().filter(|h| !routed(h) && !lifted.contains(h.as_str())) {
             // Read with a document's rows: one read with the run's values alone is a run constant, folded before the
@@ -373,10 +393,12 @@ pub(super) fn check_in(statements: &Statements, given: &BTreeMap<String, Vec<Str
             for r in c.read.iter().filter(|r| run(r) && with_rows) {
                 found.push(format!("line {}: RR323: `{h}`, a per-file relation, reads `{r}`, the run's relation of no document, whose rows lie in the cross part alone: declare `{h}` `cross_file` (decision 0729 rule 3)", c.line));
             }
-            let docs = named_documents(c);
+            let (docs, untied_place) = named_documents_and_untied(c);
             if docs.len() > 1 {
                 let names: Vec<&str> = docs.values().map(String::as_str).collect();
                 found.push(format!("line {}: RR303: `{h}`, a per-file relation, names two documents (`{}` and `{}`, by `doc` columns no place ties): a per-file rule is read at one document (rule 2). Tie them, or declare `{h}` `cross_file` for a pair across files (decision 0729)", c.line, names[0], names[1]));
+            } else if let (Some(doc_rel), Some(place_rel)) = (docs.values().next(), untied_place) {
+                found.push(format!("line {}: RR303: `{h}`, a per-file relation, joins `{doc_rel}` (by a `doc` column) with `{place_rel}` (by a place column) with no `docof` tying them to one document: a per-file rule is read at one document (rule 2). Tie them with `docof`, or pass the other file's facts through a `cross_file staged` relation (decision 0729)", c.line));
             }
             // A negation or an aggregate of a document's rows that holds no place or document variable asks of the
             // document the rule is evaluated at: where no positive read binds one, at each (rule 2).

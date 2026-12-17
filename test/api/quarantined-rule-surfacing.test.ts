@@ -213,6 +213,24 @@ describe("quarantined code rule rows", () => {
       await runtime.codeRulesOpened(session.sessionId);
       // Opening the code-rule workspace must not repeat the exact same quarantine note already delivered on session-start.
       expect(await runtime.collectDeliveries(session.sessionId)).toEqual([]);
+
+      // On Pi, `session-start` return deliveries are discarded by the host extension; the runtime must instead queue
+      // the note so Pi receives it on its next event without deduplicating it away.
+      const piSession = { host: "pi" as const, sessionId: "quarantined-pi-session", cwd: checkout };
+      expect(await runtime.ingest({ kind: "session-start", eventId: "pi-start", session: piSession })).toEqual([]);
+      await runtime.codeRulesOpened(piSession.sessionId);
+      const onPiPrompt = await runtime.ingest({
+        kind: "user-prompt",
+        eventId: "pi-prompt",
+        sessionId: piSession.sessionId,
+        session: piSession,
+        text: "hello",
+      });
+      expect(onPiPrompt).toEqual([expect.objectContaining({
+        content: expect.stringMatching(/policy rule test:broken \(library\) is skipped.*clauses\/0/su),
+        ruleIds: [],
+      })]);
+      expect(await runtime.collectDeliveries(piSession.sessionId)).toEqual([]);
     } finally {
       await runtime.dispose();
     }

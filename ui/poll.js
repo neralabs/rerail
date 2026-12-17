@@ -254,6 +254,7 @@ export function attachedPacksOf(entries, unavailable) {
 
 async function loadRules() {
   const sentAt = Date.now();
+  const started = generation;
   const body = await fetchFresh(`/api/repository/rules?${scopeQuery()}`, "rules");
   if (body === undefined) return false;
   // A rule the toast's Undo put back keeps the date it was first added.
@@ -270,9 +271,13 @@ async function loadRules() {
   } else {
     try {
       const libraryBody = (await get("/api/library-rules")).body;
+      if (started !== generation) return false;
       data.quarantinedRules = (libraryBody?.quarantined ?? [])
         .filter(entry => unavailableLibraryIds.has(entry.ruleId) && entry.code === undefined);
     } catch {
+      if (started !== generation) return false;
+      // Drop the cached rules ETag so the next poll retries `/api/library-rules` instead of letting the fallback stick.
+      etags.delete("rules");
       data.quarantinedRules = [...unavailableLibraryIds].map(ruleId => ({
         ruleId, kind: "code", owner: "library", reason: "could not be read",
       }));

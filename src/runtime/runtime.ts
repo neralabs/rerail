@@ -1897,11 +1897,15 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
         return [];
       }
       const sourceSignature = this.#sessions.get(sessionId)?.ruleSync?.sourceSignature;
-      const deliveries = await this.#ingestOrDropOwed(event, options);
+      let deliveries = await this.#ingestOrDropOwed(event, options);
       if (event.kind !== "assistant-delta" || event.final
           || sourceSignature !== this.#sessions.get(sessionId)?.ruleSync?.sourceSignature) {
         await waitingFor(waits, "rules", () => this.#sessionRulesBuilt(sessionId));
         this.recordRuleCoverage(sessionId);
+      }
+      if (event.kind === "session-start") {
+        const quarantineNote = this.#sessionStartQuarantineDelivery(sessionId);
+        if (quarantineNote !== undefined) deliveries = [...deliveries, quarantineNote];
       }
       return deliveries;
     });
@@ -4436,6 +4440,35 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
     }
   }
 
+  /**
+   * Surfaces quarantined code rules once the checkout's catalog has finished its off-thread build (`#sessionRulesBuilt`).
+   * Hosts that consume `session-start` return deliveries (Claude Code, Codex, Cursor, OMP) receive the note immediately;
+   * Pi discards `session-start` return deliveries, so on Pi the note is queued in `pendingSteers` instead so it rides
+   * the session's first prompt or tool event rather than being dropped and deduplicated.
+   */
+  #sessionStartQuarantineDelivery(sessionId: string): AdapterDelivery | undefined {
+    const state = this.#sessions.get(sessionId);
+    if (!recordsCoverage(state) || this.#stopped() || this.#catalogs.eligibility(state.checkout.root) !== "ok") return undefined;
+    const quarantined = this.#catalogs.catalog(state.checkout.root).quarantined().filter(entry => entry.code === undefined);
+    if (quarantined.length === 0) return undefined;
+    const note = quarantinedRulesNote(quarantined);
+    if (state.descriptor.host === "pi") {
+      if (!state.reportedNotes.has(note)) {
+        state.reportedNotes.add(note);
+        state.pendingSteers.push({ delivery: noteDelivery(state.descriptor, note), revision: Number.POSITIVE_INFINITY, scope: [], note: "budget-stop" });
+      }
+      return undefined;
+    }
+    const queuedIndex = state.pendingSteers.findIndex(pending => pending.delivery.content === note);
+    if (queuedIndex >= 0) {
+      const [queued] = state.pendingSteers.splice(queuedIndex, 1);
+      return queued!.delivery;
+    }
+    if (state.reportedNotes.has(note)) return undefined;
+    state.reportedNotes.add(note);
+    return noteDelivery(state.descriptor, note);
+  }
+
   /** A session's start, which happened at `observedAt` when it reaches the runtime later (`IngestOptions.observedAt`). */
   async #ingestSessionStart(
     event: Extract<AdapterEvent, { kind: "session-start" }>, observedAt: number | undefined, waits: EventWaits | undefined,
@@ -4445,22 +4478,6 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
     assertEventHost(session.host);
     if (this.#autostart) autostartDaemon();
     await waitingFor(waits, "session-open", () => this.#asOf(session.sessionId, observedAt, () => this.#router(session.host).ingest(event)));
-    const state = this.#sessions.get(session.sessionId);
-    if (state !== undefined && !state.closed && !this.#stopped() && this.#catalogs.eligibility(state.checkout.root) === "ok") {
-      const quarantined = this.#catalogs.catalog(state.checkout.root).quarantined().filter(entry => entry.code === undefined);
-      if (quarantined.length > 0) {
-        const note = quarantinedRulesNote(quarantined);
-        const queuedIndex = state.pendingSteers.findIndex(pending => pending.delivery.content === note);
-        if (queuedIndex >= 0) {
-          const [queued] = state.pendingSteers.splice(queuedIndex, 1);
-          return [queued!.delivery];
-        }
-        if (!state.reportedNotes.has(note)) {
-          state.reportedNotes.add(note);
-          return [noteDelivery(state.descriptor, note)];
-        }
-      }
-    }
     return [];
   }
 

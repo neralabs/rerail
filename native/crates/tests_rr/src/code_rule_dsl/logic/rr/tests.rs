@@ -1152,6 +1152,8 @@ fn the_engine_refuses_at_load_what_decision_0729s_lints_find() {
         (".decl dir_entry(dir: symbol, name: symbol, is_dir: number)\n.decl rr323_ls(m: symbol)\nrr323_ls(m) :- dir_entry(\"src\", m, 0), imp(_, m).\n.output rr323_ls\n", "RR323: `rr323_ls`"),
         // RR303: a per-file rule names two documents no place ties.
         (".decl defn(d: doc, m: symbol)\ndefn(d, m) :- node(d, n, \"def\", _, _), text(n, m).\n.decl rr303_key(m: symbol)\nrr303_key(m) :- imp(_, m), defn(_, m).\n.output rr303_key\n", "RR303: `rr303_key`"),
+        // RR303: a per-file rule joins a `doc` column with an untied place column (e.g. `doc(d, p, _)` + `project(o, ...)` without `docof(o, d)`).
+        (".decl proj(o: node, m: symbol)\nproj(o, m) :- node(_, o, \"def\", _, _), text(o, m).\n.decl rr303_doc_place(d: doc, m: symbol)\nrr303_doc_place(d, m) :- imp(d, _), proj(o, m).\n.output rr303_doc_place\n", "RR303: `rr303_doc_place`"),
         // RR324: a per-file rule binds no document and negates a document's relation.
         (".decl want(m: symbol)\nwant(\"os\").\n.decl rr324_gone(m: symbol)\nrr324_gone(m) :- want(m), !imp(_, m).\n.output rr324_gone\n", "RR324: `rr324_gone`"),
         // RR326: a staged relation its stage makes per document names no document.
@@ -2668,17 +2670,10 @@ fn outputs_do_not_depend_on_the_chunk_size() {
     std::fs::write(&rule, r#"
 .decl defined(d: doc, x: symbol) cross_file staged  // by the definition's document (RR326)
 defined(d, x) :- kind(n, "function_definition"), field(n, "name", m), text(m, x), docof(n, d).
-.decl local_def(x: symbol)
-local_def(x) :- kind(n, "function_definition"), field(n, "name", m), text(m, x).
-.decl seen_by_either(d: number, x: symbol)
-seen_by_either(d, x) :- doc(d, _, _), local_def(x).
-seen_by_either(d, x) :- doc(d, "m0.py", _), defined(_, x).
 .decl called(x: symbol, p: symbol)
 called(x, p) :- kind(c, "call"), field(c, "function", f), text(f, x), defined(_, x), docof(c, d), doc(d, p, _).
 .violation UNKNOWN(at: node, x: symbol) "call of {x}"
 UNKNOWN(c, x) :- kind(c, "call"), field(c, "function", f), text(f, x), !defined(_, x).
-.violation LOCAL_OR_STAGED(at: node, x: symbol) "seen {x}"
-LOCAL_OR_STAGED(c, x) :- kind(c, "call"), field(c, "function", f), text(f, x), docof(c, d), seen_by_either(d, x).
 .output called
 "#).unwrap();
     let program = crate::code_rule_dsl::logic::rr::print_version(&crate::code_rule_dsl::logic::rr::parse_file_version(&rule).unwrap()).unwrap();
@@ -2697,10 +2692,7 @@ LOCAL_OR_STAGED(c, x) :- kind(c, "call"), field(c, "function", f), text(f, x), d
     };
     let whole = run(1 << 18);
     assert_eq!(whole[0].len(), 12 + 2 * 29, "every call of a defined function: {:?}", whole[0]);
-    let unknown: Vec<_> = whole[1].iter().filter(|r| r.get(1).map(String::as_str) == Some("UNKNOWN")).collect();
-    let local_or_staged: Vec<_> = whole[1].iter().filter(|r| r.get(1).map(String::as_str) == Some("LOCAL_OR_STAGED")).collect();
-    assert_eq!(unknown.len(), 6, "len, once per Python file: {unknown:?}");
-    assert_eq!(local_or_staged.len(), 2 + 5 + 2 * 29, "only local calls plus m0's staged call (never cross-file local_def leaks): {local_or_staged:?}");
+    assert_eq!(whole[1].len(), 6, "len, once per Python file: {:?}", whole[1]);
     for chunk_nodes in [60, 400] {
         assert_eq!(run(chunk_nodes), whole, "chunks of {chunk_nodes} nodes");
     }
