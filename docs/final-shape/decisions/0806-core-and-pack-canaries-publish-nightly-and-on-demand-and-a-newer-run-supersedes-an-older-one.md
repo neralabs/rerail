@@ -42,8 +42,10 @@ publish however many merges had landed behind it.
      run's replaces a waiting one. So npm's `canary` moves only forward.
    - Those groups order jobs by when they arrive, not by run, and `notify-downstream` waits for the packs' proof, which
      can take half an hour. So the dispatch notifies nobody when npm's `canary` of core already holds a build newer
-     than the one it would name (`supersededReason` in `scripts/release/candidates/canary-dispatch.mjs`): the newer
-     run notifies of that one, and an older notice after it would move a consumer back.
+     than the one it would name (`supersededReason` in `scripts/release/candidates/canary-dispatch.mjs`): an older
+     notice after the newer one would move a consumer back. The newer run notifies of its build once its own checks
+     pass; the older run never does, even when the newer run's checks fail. A registry the job cannot read fails it
+     before anything is dispatched.
    - No group is shared by two jobs of one run: GitHub would cancel or replace one with the other.
    - The read-backs and the proof (`dist-tags`, `pack-dist-tags`, `prove`) and `refused-packs` have no group: they
      publish nothing, and a run's own result should not depend on another's.

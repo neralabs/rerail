@@ -11,7 +11,8 @@
 //     Reads `CANARY_DISPATCH_TARGETS`, `GITHUB_REPOSITORY_OWNER`, and `VERSION`, and dispatches every target via
 //     `gh api` (continuing through failures so one broken consumer never starves another). Dispatches nothing, with a
 //     notice, when npm's `canary` of core already holds a build newer than `VERSION`: runs overlap (decision 0806), and
-//     a newer run's notice must not be followed by an older one's.
+//     a newer run's notice must not be followed by an older one's. A registry that cannot be read fails the step before
+//     anything is dispatched; re-run the job.
 import { execFileSync } from "node:child_process";
 import { appendFileSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -137,12 +138,13 @@ export function dispatchTargets({ owner, version, targets, run, log, errorLog, s
 
 /**
  * Why a run notifies nobody of core `version`: npm's `canary` of core (`distTags`, its dist-tags) holds a newer build,
- * which a newer run published and notifies of. Null when `version` is not older than it.
+ * which a newer run published. That run notifies of it once its own checks pass; this one never does, even when that
+ * run fails to. Null when `version` is not older than it.
  */
 export function supersededReason(version, distTags) {
   const canary = distTags[CANARY_TAG];
   if (typeof canary !== "string" || compareVersions(version, canary) >= 0) return null;
-  return `Notifying nobody of ${version}: ${CANARY_TAG} already holds the newer ${canary}, whose run notifies of it.`;
+  return `Notifying nobody of ${version}: ${CANARY_TAG} already holds the newer ${canary}; its run notifies of it once its checks pass.`;
 }
 
 /**

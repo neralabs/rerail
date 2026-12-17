@@ -260,6 +260,22 @@ describe("canary-dispatch.mjs CLI", () => {
     expect(printed.some((line) => line.startsWith("::notice::"))).toBe(dispatched === 0);
   });
 
+  it("dispatch fails before dispatching anything when npm's dist-tags cannot be read", async () => {
+    const calls = [];
+    const run = main(["dispatch"], {
+      env: { CANARY_DISPATCH_TARGETS: "consumer-a/deploy.yml", GITHUB_REPOSITORY_OWNER: "example-org", VERSION: "0.3.1-canary.9" },
+      print: () => {},
+      error: () => {},
+      run: (command, args) => calls.push({ command, args }),
+      readDistTags: async () => {
+        throw new Error("@neralabs/rerail's dist-tags answer an anonymous request with 503");
+      },
+      root: join(import.meta.dirname, "..", ".."),
+    });
+    await expect(run).rejects.toThrow(/503/u);
+    expect(calls).toEqual([]);
+  });
+
   it("supersededReason names the newer canary build only when the version is older than it", () => {
     expect(supersededReason("0.3.1-canary.9", { canary: "0.3.2-canary.3" })).toContain("0.3.2-canary.3");
     expect(supersededReason("0.3.1", { canary: "0.3.1-canary.40" })).toBeNull();

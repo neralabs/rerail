@@ -659,8 +659,10 @@ environment) dispatches each workflow `vars.CANARY_DISPATCH_TARGETS` lists, once
   packs did (the job waits for the packs' jobs to end, not to pass); when only packs published, once their proof
   passed, the core they ship beside (the `pack-plan` job's `core`). A run that published nothing, or only packs whose
   proof failed, notifies nobody, and so does one whose version is older than npm's `canary` of core by the time it
-  notifies: a newer run published that build and notifies of it, and an older notice after it would move a consumer
-  back (a notice in the log and the step summary says so).
+  notifies (a notice in the log and the step summary says so): a newer run published that build, and an older notice
+  after it would move a consumer back. That run notifies of its build once its own checks pass; the older one never
+  does, even when the newer run's checks fail. A registry the job cannot read fails it before anything is dispatched:
+  re-run the job.
 - **Format:** `<repo>/<workflow file>` entries, separated by commas or newlines
   (`consumer-a/deploy.yml,consumer-b/update.yml`). A repeated entry is dispatched once. Rerail sets no limit on the
   number of entries, each one dispatch; GitHub scopes an App token to at most 500 repositories.
