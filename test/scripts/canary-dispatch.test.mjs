@@ -5,7 +5,7 @@ import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import { dispatchTargets, main, NO_TARGETS_WARNING, parseCanaryDispatchTargets } from "../../scripts/release/candidates/canary-dispatch.mjs";
+import { dispatchTargets, main, NO_TARGETS_WARNING, parseCanaryDispatchTargets, supersededReason } from "../../scripts/release/candidates/canary-dispatch.mjs";
 import { removeFolderSync } from "../support/platform/remove-folder.ts";
 
 const scratch = mkdtempSync(join(tmpdir(), "canary-dispatch-"));
@@ -181,14 +181,14 @@ describe("dispatchTargets", () => {
 });
 
 describe("canary-dispatch.mjs CLI", () => {
-  it("parse writes the deduplicated repos and the target count to GITHUB_OUTPUT, and warns of nothing", () => {
+  it("parse writes the deduplicated repos and the target count to GITHUB_OUTPUT, and warns of nothing", async () => {
     const outputFile = join(scratch, "github-output-nonempty.txt");
     const summaryFile = join(scratch, "summary-nonempty.md");
     writeFileSync(outputFile, "");
     writeFileSync(summaryFile, "");
     const printed = [];
 
-    const code = main(["parse"], {
+    const code = await main(["parse"], {
       env: {
         CANARY_DISPATCH_TARGETS: "consumer-a/deploy.yml, consumer-b/update.yml, consumer-a/image.yml",
         GITHUB_OUTPUT: outputFile,
@@ -207,14 +207,14 @@ describe("canary-dispatch.mjs CLI", () => {
     ["unset", undefined],
     ["empty", ""],
     ["separators only", " , \n "],
-  ])("parse with CANARY_DISPATCH_TARGETS %s writes count=0, exits 0, and warns in the log and the step summary, naming the variable", (_label, raw) => {
+  ])("parse with CANARY_DISPATCH_TARGETS %s writes count=0, exits 0, and warns in the log and the step summary, naming the variable", async (_label, raw) => {
     const outputFile = join(scratch, `github-output-empty-${_label}.txt`);
     const summaryFile = join(scratch, `summary-empty-${_label}.md`);
     writeFileSync(outputFile, "");
     writeFileSync(summaryFile, "");
     const printed = [];
 
-    const code = main(["parse"], {
+    const code = await main(["parse"], {
       env: { ...(raw === undefined ? {} : { CANARY_DISPATCH_TARGETS: raw }), GITHUB_OUTPUT: outputFile, GITHUB_STEP_SUMMARY: summaryFile },
       print: (line) => printed.push(line),
       error: () => {},
@@ -229,25 +229,45 @@ describe("canary-dispatch.mjs CLI", () => {
     });
   });
 
-  it("dispatch dispatches every target the environment lists", () => {
+  // Runs overlap (decision 0806): an older run's notice, sent after a newer run's, would move a consumer back.
+  it.each([
+    ["npm has no canary", {}, 2],
+    ["canary holds this version", { canary: "0.3.1-canary.9" }, 2],
+    ["canary holds an older build", { canary: "0.3.1-canary.8", latest: "0.3.0" }, 2],
+    ["canary holds a newer build", { canary: "0.3.1-canary.10" }, 0],
+  ])("dispatch, when %s, dispatches every target the environment lists or none", async (_label, distTags, dispatched) => {
     const calls = [];
-    const code = main(["dispatch"], {
+    const printed = [];
+    const read = [];
+    const code = await main(["dispatch"], {
       env: {
         CANARY_DISPATCH_TARGETS: "consumer-a/deploy.yml\nconsumer-b/update.yml",
         GITHUB_REPOSITORY_OWNER: "example-org",
         VERSION: "0.3.1-canary.9",
       },
-      print: () => {},
+      print: (line) => printed.push(line),
       error: () => {},
       run: (command, args) => calls.push({ command, args }),
+      readDistTags: async (name) => {
+        read.push(name);
+        return distTags;
+      },
+      root: join(import.meta.dirname, "..", ".."),
     });
     expect(code).toBe(0);
-    expect(calls).toHaveLength(2);
+    expect(read).toEqual(["@neralabs/rerail"]);
+    expect(calls).toHaveLength(dispatched);
+    expect(printed.some((line) => line.startsWith("::notice::"))).toBe(dispatched === 0);
   });
 
-  it("returns exit code 2 for an unknown command", () => {
+  it("supersededReason names the newer canary build only when the version is older than it", () => {
+    expect(supersededReason("0.3.1-canary.9", { canary: "0.3.2-canary.3" })).toContain("0.3.2-canary.3");
+    expect(supersededReason("0.3.1", { canary: "0.3.1-canary.40" })).toBeNull();
+  });
+
+  it("returns exit code 2 for an unknown command", async () => {
     const errors = [];
-    const code = main(["bogus"], {
+    const code = await main(["bogus"], {
       env: {},
       print: () => {},
       error: (line) => errors.push(line),

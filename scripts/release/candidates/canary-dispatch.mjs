@@ -9,10 +9,16 @@
 //
 //   dispatch
 //     Reads `CANARY_DISPATCH_TARGETS`, `GITHUB_REPOSITORY_OWNER`, and `VERSION`, and dispatches every target via
-//     `gh api` (continuing through failures so one broken consumer never starves another).
+//     `gh api` (continuing through failures so one broken consumer never starves another). Dispatches nothing, with a
+//     notice, when npm's `canary` of core already holds a build newer than `VERSION`: runs overlap (decision 0806), and
+//     a newer run's notice must not be followed by an older one's.
 import { execFileSync } from "node:child_process";
-import { appendFileSync, realpathSync } from "node:fs";
+import { appendFileSync, readFileSync, realpathSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { CANARY_TAG, compareVersions, readPublicDistTags } from "../dist-tags.mjs";
+
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 
 const TARGET_PATTERN = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+\.ya?ml$/u;
 
@@ -129,14 +135,29 @@ export function dispatchTargets({ owner, version, targets, run, log, errorLog, s
   return { dispatched, failures };
 }
 
-/** Runs `parse` or `dispatch`; `io` carries env, printers, and command runner. Returns the process exit code. */
-export function main(
+/**
+ * Why a run notifies nobody of core `version`: npm's `canary` of core (`distTags`, its dist-tags) holds a newer build,
+ * which a newer run published and notifies of. Null when `version` is not older than it.
+ */
+export function supersededReason(version, distTags) {
+  const canary = distTags[CANARY_TAG];
+  if (typeof canary !== "string" || compareVersions(version, canary) >= 0) return null;
+  return `Notifying nobody of ${version}: ${CANARY_TAG} already holds the newer ${canary}, whose run notifies of it.`;
+}
+
+/**
+ * Runs `parse` or `dispatch`; `io` carries env, printers, command runner, npm's dist-tag reader and the repository
+ * root (whose package.json names core). Resolves to the process exit code.
+ */
+export async function main(
   argv,
   io = {
     env: process.env,
     print: (line) => console.log(line),
     error: (line) => console.error(line),
     run: defaultRun,
+    readDistTags: readPublicDistTags,
+    root: ROOT,
   },
 ) {
   const [command] = argv;
@@ -155,6 +176,13 @@ export function main(
   }
 
   if (command === "dispatch") {
+    const core = JSON.parse(readFileSync(join(io.root, "package.json"), "utf8")).name;
+    const superseded = supersededReason(env.VERSION, await io.readDistTags(core));
+    if (superseded !== null) {
+      print(`::notice::${superseded}`);
+      if (env.GITHUB_STEP_SUMMARY) appendFileSync(env.GITHUB_STEP_SUMMARY, `${superseded}\n`);
+      return 0;
+    }
     dispatchTargets({
       owner: env.GITHUB_REPOSITORY_OWNER,
       version: env.VERSION,
@@ -183,7 +211,7 @@ function startedOnThisFile() {
 
 if (startedOnThisFile()) {
   try {
-    process.exitCode = main(process.argv.slice(2));
+    process.exitCode = await main(process.argv.slice(2));
   } catch (error) {
     console.error(`::error::${error instanceof Error ? error.message : String(error)}`);
     process.exitCode = 1;

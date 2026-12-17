@@ -28,14 +28,22 @@ publish however many merges had landed behind it.
      publishes them. With neither commit to diff from, the run publishes.
    - `workflow_dispatch` skips the diff, as before, so a maintainer publishes `main` at once
      (`gh workflow run release-canary.yml --ref main`).
-2. **A newer run supersedes an older one before it publishes.** Concurrency is per job, not per run.
+2. **A manual run supersedes an older run before it publishes.** Concurrency is per job, not per run.
    - Each job before the publish (`plan`, `pack-plan`, `package`, `shrinkwrap`, `pack-canaries`, `pack-cores`) has a
-     group of its own, `release-canary-<job>`, with `cancel-in-progress`. A newer run reaching that job cancels the
-     older run's, and with it everything after it. The newer run's plan diffs from the last published build, so it
-     covers what the cancelled run would have published.
+     group of its own, `release-canary-<job>`, which a manual run's job cancels in progress
+     (`cancel-in-progress: ${{ github.event_name == 'workflow_dispatch' }}`). A manual run reaching that job cancels
+     the older run's, and with it everything after it. A manual run skips the diff, so it publishes whatever the
+     cancelled run would have.
+   - A nightly run's job never cancels: it waits for a manual run's. Its plan may find nothing changed since the last
+     build and publish nothing, so cancelling a manual run, which publishes regardless (to exercise a new trusted
+     publisher, say), could lose that publish. Two nightly runs are a day apart and do not overlap.
    - Each job that publishes or notifies (`publish`, `pack-publish`, `notify-downstream`) has a group of its own without
      `cancel-in-progress`. One that has started is never cancelled. A newer run's job waits behind it, and an even newer
-     run's replaces a waiting one. So npm's `canary` and the downstream notices move only forward.
+     run's replaces a waiting one. So npm's `canary` moves only forward.
+   - Those groups order jobs by when they arrive, not by run, and `notify-downstream` waits for the packs' proof, which
+     can take half an hour. So the dispatch notifies nobody when npm's `canary` of core already holds a build newer
+     than the one it would name (`supersededReason` in `scripts/release/candidates/canary-dispatch.mjs`): the newer
+     run notifies of that one, and an older notice after it would move a consumer back.
    - No group is shared by two jobs of one run: GitHub would cancel or replace one with the other.
    - The read-backs and the proof (`dist-tags`, `pack-dist-tags`, `prove`) and `refused-packs` have no group: they
      publish nothing, and a run's own result should not depend on another's.
@@ -50,5 +58,7 @@ publish however many merges had landed behind it.
   `node-deps` and `lfs` actions). `env-matrix.yml` still saves the same stores on each push to `main` that changes
   what core ships, so a nightly run still restores them; it saves none of its own.
 - Two runs overlap only when one is started by hand while another runs. If the older run is already publishing when
-  the newer one starts, both publish, in order. In a window of seconds, when two runs reach the same job together, the
-  older run's job can be the one that survives; the next run publishes what the newer one held.
+  the newer one starts, both publish, in order. When a nightly run starts while a manual one builds, it waits job by
+  job behind the manual one and may publish the same code again under a newer run number. In a window of seconds,
+  when two manual runs reach the same job together, the older run's job can be the one that survives; the next run
+  publishes what the newer one held.

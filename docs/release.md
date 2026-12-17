@@ -578,12 +578,14 @@ on release journeys and human approval to promote to `latest`.
 - **Manual trigger.** `gh workflow run release-canary.yml --ref main` bypasses the diff check so a maintainer can
   publish `main` to `canary` at once (a fix a consumer needs before the night, or to exercise newly configured trusted
   publishers within npm's 2-day window), while still enforcing `publishRefusal` and already-published checks.
-- **Concurrency.** Per job, not per run, so a newer run supersedes an older one that has not started publishing. Each
+- **Concurrency.** Per job, not per run, so a manual run supersedes an older run that has not started publishing. Each
   job before the publish (`plan`, `pack-plan`, `package`, `shrinkwrap`, `pack-canaries`, `pack-cores`) has a group of
-  its own with `cancel-in-progress`: a newer run reaching that job cancels the older run's, and everything after it.
-  The jobs that publish or notify (`publish`, `pack-publish`, `notify-downstream`) are never cancelled once started; a
-  newer run's waits behind them, and an even newer one replaces a waiting one, so `canary` and the downstream notices
-  only move forward.
+  its own, which a manual run's job cancels in progress: a manual run reaching that job cancels the older run's, and
+  everything after it. A nightly run's job waits for a manual run's instead of cancelling it, so a manual publish is
+  never lost to a nightly run that finds nothing to publish. The jobs that publish or notify (`publish`,
+  `pack-publish`, `notify-downstream`) are never cancelled once started; a newer run's waits behind them, and an even
+  newer one replaces a waiting one, so `canary` only moves forward. A run notifies nobody of a core build older than
+  npm's `canary` ([Downstream notifications](#downstream-notifications)).
 - **Approval boundary.** The `publish` job runs in the `release-canary` GitHub environment (`main`-only deployment
   branch policy, no required reviewers) with a publish-only npm Trusted Publisher (`npm publish` only, never
   `npm dist-tag`; [runbook](publishing-the-engine-packages.md#set-up-the-trusted-publisher)). It never runs
@@ -656,7 +658,9 @@ environment) dispatches each workflow `vars.CANARY_DISPATCH_TARGETS` lists, once
 - **When, and which version:** when core published and its `dist-tags` passed, core's canary version, whatever the
   packs did (the job waits for the packs' jobs to end, not to pass); when only packs published, once their proof
   passed, the core they ship beside (the `pack-plan` job's `core`). A run that published nothing, or only packs whose
-  proof failed, notifies nobody.
+  proof failed, notifies nobody, and so does one whose version is older than npm's `canary` of core by the time it
+  notifies: a newer run published that build and notifies of it, and an older notice after it would move a consumer
+  back (a notice in the log and the step summary says so).
 - **Format:** `<repo>/<workflow file>` entries, separated by commas or newlines
   (`consumer-a/deploy.yml,consumer-b/update.yml`). A repeated entry is dispatched once. Rerail sets no limit on the
   number of entries, each one dispatch; GitHub scopes an App token to at most 500 repositories.

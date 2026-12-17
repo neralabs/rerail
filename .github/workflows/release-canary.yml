@@ -33,13 +33,15 @@ on:
 permissions:
   contents: read
 
-# Concurrency is per job, not per run (decision 0806). A newer run supersedes an older one that has not started
+# Concurrency is per job, not per run (decision 0806). A manual run supersedes an older run that has not started
 # publishing: each job before the publish (plan, pack-plan, package, shrinkwrap, pack-canaries, pack-cores) has a group
-# of its own with cancel-in-progress, so a newer run reaching that job cancels the older run's, and with it everything
-# after it. A job that publishes or notifies (publish, pack-publish, notify-downstream) is never cancelled once it has
-# started: its group queues a newer run's behind it, and a newer one still replaces a waiting one, so `canary` and the
-# downstream notices never move back to an older build. A job's group is its own, never shared with another job of the
-# same run, which would cancel or replace it.
+# of its own, cancelled in progress by a manual run's job, so a manual run reaching that job cancels the older run's,
+# and with it everything after it. A nightly run's job never cancels: it waits for a manual run's, so a manual publish,
+# which skips the diff, is never lost to a nightly run that finds nothing to publish. A job that publishes or notifies
+# (publish, pack-publish, notify-downstream) is never cancelled once it has started: its group queues a newer run's
+# behind it, and a newer one still replaces a waiting one, so `canary` moves only forward; notify-downstream also
+# notifies nobody of a build older than `canary` (canary-dispatch.mjs). A job's group is its own, never shared with
+# another job of the same run, which would cancel or replace it.
 
 jobs:
   plan:
@@ -47,7 +49,7 @@ jobs:
     if: github.repository == 'neralabs/rerail' && github.ref == 'refs/heads/main'
     concurrency:
       group: release-canary-plan
-      cancel-in-progress: true
+      cancel-in-progress: ${{ github.event_name == 'workflow_dispatch' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
@@ -93,7 +95,7 @@ jobs:
     needs: plan
     concurrency:
       group: release-canary-pack-plan
-      cancel-in-progress: true
+      cancel-in-progress: ${{ github.event_name == 'workflow_dispatch' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:
@@ -141,7 +143,7 @@ jobs:
     if: needs.plan.outputs.publish == 'true'
     concurrency:
       group: release-canary-package
-      cancel-in-progress: true
+      cancel-in-progress: ${{ github.event_name == 'workflow_dispatch' }}
     uses: ./.github/workflows/package.yml
     with:
       version: ${{ needs.plan.outputs.version }}
@@ -160,7 +162,7 @@ jobs:
     if: needs.plan.outputs.publish == 'true'
     concurrency:
       group: release-canary-shrinkwrap
-      cancel-in-progress: true
+      cancel-in-progress: ${{ github.event_name == 'workflow_dispatch' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -315,7 +317,7 @@ jobs:
     if: needs.pack-plan.outputs.packs != ''
     concurrency:
       group: release-canary-pack-canaries
-      cancel-in-progress: true
+      cancel-in-progress: ${{ github.event_name == 'workflow_dispatch' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -380,7 +382,7 @@ jobs:
       }}
     concurrency:
       group: release-canary-pack-cores
-      cancel-in-progress: true
+      cancel-in-progress: ${{ github.event_name == 'workflow_dispatch' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:

@@ -86,7 +86,6 @@ export function planCanaryPacks(packs, context) {
   return plan;
 }
 
-/** The commit `ref` names in `root`, or undefined when it names none. */
 /**
  * The commit pack `{ id, name, version }` diffs from at `after`: the commit its `canary` build was packed from
  * (`canaryCommit`, its gitHead) when that is an ancestor at the pack's current version, else the commit of its release

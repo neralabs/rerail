@@ -676,7 +676,7 @@ describe("release-canary.yml", () => {
   });
 
   // A run-wide group would either cancel a run mid-publish or keep a newer run waiting behind an older one's build.
-  it("lets a newer run cancel an older one's jobs before the publish, and never a job that publishes or notifies", () => {
+  it("lets a manual run cancel an older one's jobs before the publish, and never a job that publishes or notifies", () => {
     expect(concurrency).toBeUndefined();
     const cancelled = [];
     const queued = [];
@@ -684,7 +684,10 @@ describe("release-canary.yml", () => {
       if (job.concurrency === undefined) continue;
       // Its own group: one shared with another job of the run would cancel or replace that job.
       expect(job.concurrency.group, id).toBe(`release-canary-${id}`);
-      (job.concurrency["cancel-in-progress"] ? cancelled : queued).push(id);
+      const cancel = job.concurrency["cancel-in-progress"];
+      // A nightly run's job waits instead: it may find nothing to publish, so it never cancels a manual publish.
+      if (cancel !== false) expect(cancel, id).toBe("${{ github.event_name == 'workflow_dispatch' }}");
+      (cancel === false ? queued : cancelled).push(id);
     }
     expect(cancelled.sort()).toEqual(["pack-canaries", "pack-cores", "pack-plan", "package", "plan", "shrinkwrap"]);
     expect(queued.sort()).toEqual(["notify-downstream", "pack-publish", "publish"]);
