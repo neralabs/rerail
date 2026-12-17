@@ -55,7 +55,11 @@ function checkout(root: string, catalogs: CheckoutCatalogs, pool: RrLocalPool, o
   const runs = new CheckoutRerailRuns({
     sessionId: "python", workspaceRoot: root, catalog: catalogs.catalog(root), nestedCheckouts: () => [],
     editCheckWaitMs: opening ? 1000 : undefined,
-    audits: { start: () => "edit", finish: (_, result) => results.push(result), progress() {}, interrupt() {} },
+    audits: {
+      // The whole-checkout audit can also finish while the local worker runs.
+      start: audit => audit.ruleRevisions.some(rule => expected.includes(rule.ruleId)) ? "edit" : "other",
+      finish(id, result) { if (id === "edit") results.push(result); }, progress() {}, interrupt() {},
+    },
     steerTarget: { sessionId: "python", workspaceRoot: root, presentPath: path => path, steerShell: undefined, delivery: { async requestSteer() {} } },
   }, pool);
   async function edit(path: string, generatedText: string) {
@@ -78,8 +82,8 @@ it.each(["bad.py", "test_bad.py", "__init__.py", "bad.pyi", "reused.py", "config
     const { pool, reports } = workers(root);
     if (name === "configured.py") {
       setRuleSetting(catalogs.database, {
-        owner: { kind: "repository", repositoryKey }, folder: "", targetKind: "rule", targetId: "ruff-c408-unnecessary-collection-call",
-        on: true, mode: null, config: { "flake8-comprehensions.allow-dict-calls-with-keyword-arguments": true },
+        owner: { kind: "repository", repositoryKey }, folder: "", targetKind: "rule", targetId: "ruff-c901-complex-structure",
+        on: true, mode: null, config: { "mccabe.max-complexity": 1 },
       });
     }
     if (name === "upgraded.py") vi.spyOn(checks, "engineBuild").mockReturnValue("new engine");
@@ -108,10 +112,10 @@ it.each(["bad.py", "test_bad.py", "__init__.py", "bad.pyi", "reused.py", "config
         }
       }
       await runs.open(0);
-      const text = name === "configured.py" ? `${source}value = dict(a=1)\n` : source;
-      expect(await edit(`app/${name}`, text)).toEqual(name.endsWith(".pyi") ? ["ruff-e722-bare-except"] : expected);
+      const findings = name === "configured.py" ? [...expected, "ruff-c901-complex-structure"].sort() : expected;
+      expect(await edit(`app/${name}`, source)).toEqual(name.endsWith(".pyi") ? ["ruff-e722-bare-except"] : findings);
       const decisions = reports();
-      expect(decisions.filter(line => line.startsWith("  - prepared, and stored for later processes (decision 0073)"))).toEqual([]);
+      expect(decisions.filter(line => line === "  - prepared" || line.startsWith("  - prepared, and stored for later processes (decision 0073)"))).toEqual([]);
       expect(decisions.some(line => line.startsWith("  - read from the store: an earlier process prepared the same program and additions (decision 0073)"))).toBe(true);
     } finally {
       await runs.close();
