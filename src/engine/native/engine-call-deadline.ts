@@ -43,6 +43,26 @@ export async function withinEngineDeadline<T>(
   if (outcome !== EXPIRED) return outcome;
   // Answered or failed later, nothing reads it: no unhandled rejection.
   pending.catch(() => undefined);
+  // DIAGNOSTIC (issue 1696, throwaway branch): every thread's stack of this process, twice, 5 s apart, before giving up.
+  if (process.platform === "win32" && process.env.RERAIL_DIAG_DIR) {
+    const { spawnSync } = await import("node:child_process");
+    const { mkdirSync, writeFileSync, existsSync } = await import("node:fs");
+    const { join } = await import("node:path");
+    const dir = process.env.RERAIL_DIAG_DIR;
+    mkdirSync(dir, { recursive: true });
+    const cdb = ["C:\\Program Files (x86)\\Windows Kits\\10\\Debuggers\\x64\\cdb.exe", "C:\\Program Files\\Windows Kits\\10\\Debuggers\\x64\\cdb.exe"].find(existsSync);
+    // cdb writes to a file (-logo) and reads nothing: with a pipe, cdb suspends this process, which then never drains
+    // the pipe, and both wait. Symbols: the engine's PDB only, no symbol server.
+    const commands = `.sympath ${process.env.RERAIL_DIAG_SYMBOLS ?? ""}; .reload /f rerail_engine.win32-x64-msvc.node; !runaway 7; ~*k 80; q`;
+    for (const pass of [1, 2]) {
+      const at = `${process.pid}-${Date.now()}-${pass}`;
+      const log = join(dir, `${at}.cdb.txt`);
+      const result = cdb === undefined ? undefined : spawnSync(cdb, ["-pv", "-p", String(process.pid), "-logo", log, "-c", commands], { stdio: "ignore", timeout: 120_000, env: { ...process.env, _NT_SYMBOL_PATH: process.env.RERAIL_DIAG_SYMBOLS ?? "" } });
+      writeFileSync(join(dir, `${at}.txt`), `${what}\n${cdb ?? "no cdb"}\nstatus ${String(result?.status)} ${String(result?.error ?? "")}\n`);
+      process.stderr.write(`rerail-diag: wrote ${at}.txt\n`);
+      if (pass === 1) await new Promise(done => setTimeout(done, 5000));
+    }
+  }
   giveUp();
   const message = `the engine did not finish ${what} within ${Math.round(deadlineMs / 1000)} s, so it was stopped for this check; other repositories' checks go on`;
   log(`rerail: ${message}\n`);

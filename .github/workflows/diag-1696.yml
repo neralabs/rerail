@@ -1,0 +1,157 @@
+# Throwaway diagnostic for issue 1696 (never merged). Round 3: the tree of the last Windows job that hung
+# (9a5f28af79, job 152829323440, shard 11/12), its engine built here with its PDB, and that shard's 48 files run
+# together 8 times. A smoke job first proves the stack probe; the repeats run only if it wrote stacks.
+name: Diag 1696
+
+on:
+  push:
+    branches:
+      - gabrielgiangi/diag-1696-windows-hang
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  build:
+    name: Build the Windows engine with its PDB
+    runs-on: windows-2025-8-cores
+    timeout-minutes: 85
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Allow long paths in Git on Windows
+        run: git config --system core.longpaths true
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: ./.github/actions/lfs
+      - id: rust-toolchain
+        run: echo "channel=$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: ${{ steps.rust-toolchain.outputs.channel }}
+      - uses: ./.github/actions/cargo-target
+        with:
+          name: cargo-target-x86_64-pc-windows-msvc
+          mode: restore
+          ref: main
+      - uses: ./.github/actions/node-deps
+      - name: Build the native engine
+        run: |
+          node scripts/build/require-cargo.mjs
+          node scripts/build/require-lfs.mjs
+          node scripts/build/release-engine.mjs x86_64-pc-windows-msvc
+          mkdir -p symbols
+          find target -path '*release*' -maxdepth 3 -name '*.pdb' -print -exec cp {} symbols/ \;
+          ls -la native symbols
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: diag-engine
+          path: |
+            native/*.node
+            native/index.js
+            native/index.d.ts
+            symbols/*.pdb
+          if-no-files-found: error
+          retention-days: 3
+
+  smoke:
+    name: Probe smoke (a forced deadline)
+    needs: build
+    runs-on: windows-2025-8-cores
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Allow long paths in Git on Windows
+        run: git config --system core.longpaths true
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: ./.github/actions/lfs
+      - uses: ./.github/actions/node-deps
+      - name: Download this run's engine and its PDB
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          node scripts/check/ci/download-artifact.mjs --run "$GITHUB_RUN_ID" --name diag-engine --dest diag-engine
+          cp diag-engine/native/* native/ && mkdir -p symbols && cp diag-engine/symbols/rerail_engine.pdb symbols/
+      - name: Force a deadline
+        env:
+          RERAIL_DIAG_DIR: ${{ github.workspace }}/diag
+          RERAIL_DIAG_SYMBOLS: ${{ github.workspace }}\symbols
+        run: |
+          timeout 300 node --import tsx .github/diag/smoke.ts
+          ls -la diag
+          cat diag/*.txt | head -400
+          # The repeats run only if the probe wrote readable stacks of the engine.
+          grep -l "rerail_engine" diag/*.cdb.txt
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: diag3-smoke
+          path: diag/
+          retention-days: 3
+
+  shard:
+    name: Hung shard's files (${{ matrix.repeat }})
+    needs: smoke
+    runs-on: windows-2025-8-cores
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        repeat: [1, 2, 3, 4, 5, 6, 7, 8]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Allow long paths in Git on Windows
+        run: git config --system core.longpaths true
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: ./.github/actions/lfs
+      # The packs' test data, from the hung run itself (the share tests read it).
+      - uses: ./.github/actions/pack-test-data
+        with:
+          fetch: "false"
+          run-id: "49624352684"
+      - uses: ./.github/actions/node-deps
+      - name: Download this run's engine and its PDB
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          node scripts/check/ci/download-artifact.mjs --run "$GITHUB_RUN_ID" --name diag-engine --dest diag-engine
+          cp diag-engine/native/* native/ && mkdir -p symbols && cp diag-engine/symbols/rerail_engine.pdb symbols/
+      - name: Build dist
+        run: npm run build:js
+      - name: Read Python in
+        run: python3 -B -c "import json, os, pathlib, shutil, subprocess, sys"
+      - name: The shard's files, as CI runs them
+        env:
+          RERAIL_PACK_FIXTURES_IN_CONFORMANCE: "1"
+          RERAIL_RR_DESCRIBE_DEADLINE_MS: "300000"
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
+          RERAIL_DIAG_DIR: ${{ github.workspace }}/diag
+          RERAIL_DIAG_SYMBOLS: ${{ github.workspace }}\symbols
+        run: |
+          mkdir -p diag
+          read -ra tests <<< "$(tr '\n' ' ' < .github/diag/shard-files.txt)"
+          node_modules/.bin/vitest run --dir test --maxWorkers=4 "${tests[@]}" > diag/vitest.log 2>&1 || echo "vitest exit $?"
+          grep -E "did not finish|rerail-diag|Test Files|Tests " diag/vitest.log || true
+          # A run that never reached the tests (a bad file list) fails the job, not passes it.
+          grep -qE "Test Files " diag/vitest.log
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: diag3-${{ matrix.repeat }}
+          path: diag/
+          retention-days: 3
