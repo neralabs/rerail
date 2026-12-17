@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { build } from "esbuild";
+import { build, type BuildOptions } from "esbuild";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import { REQUIRED_NODE_MAJOR } from "../../src/engine/index.js";
@@ -11,6 +11,15 @@ import { linesRewrittenForOlderNode, OLDER_NODE_VERSION, olderNodeArguments } fr
 import { removeFolder } from "../support/platform/remove-folder.js";
 
 const manifestSchema = z.object({ scripts: z.record(z.string(), z.string()), bin: z.object({ rerail: z.string() }) });
+
+/**
+ * `options` with a `using` block after `entry` in its bundle. Node 22 cannot parse `using`, so the bundle differs from
+ * its build for Node 22 unless the package's build rewrites what Node 22 lacks, whatever the entry imports today.
+ */
+function withUsingBlock(options: BuildOptions, entry: string): BuildOptions {
+  const contents = `import ${JSON.stringify(`./${entry}`)};\n{ using block = { [Symbol.dispose]() {} }; }\n`;
+  return { ...options, entryPoints: [], stdin: { contents, resolveDir: process.cwd() } };
+}
 
 /**
  * Built by tsc, `rerail version` resolved and read 667 modules before printing one line: 1.5 s and 262 MB on a Windows
@@ -49,14 +58,12 @@ describe("the rerail command's bundle", () => {
       await writeFile(join(binding, "package.json"), JSON.stringify({ name: "better-sqlite3", main: "index.js" }));
       await writeFile(join(binding, "index.js"), "module.exports = class Database {};\n");
       const options = await scriptBundleOptions("build:ts", `src/cli/${entry}.ts`, root);
-      expect(await linesRewrittenForOlderNode(options)).toEqual([]);
+      expect(await linesRewrittenForOlderNode(withUsingBlock(options, `src/cli/${entry}.ts`))).toEqual([]);
       await build({ ...options, logLevel: "silent" });
       const file = join(root, "dist", "cli", `${entry}.js`);
       const result = spawnSync(process.execPath, [...olderNodeArguments(), file, ...args], { encoding: "utf8", timeout: 10_000 });
       expect(result.stderr).toContain(`Rerail needs Node ${REQUIRED_NODE_MAJOR} or newer. You have Node ${OLDER_NODE_VERSION}.`);
       expect(result.status).toBe(1);
-      // Today's imports can yield identical bundles for Node 22 and 24. Keep the next import under the same syntax limit.
-      expect(options.target).toBe(`node${OLDER_NODE_VERSION.split(".")[0]}`);
     } finally {
       await removeFolder(root);
     }
