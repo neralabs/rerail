@@ -22,7 +22,8 @@ afterEach(async () => {
 });
 
 describe("daemonFetch over node:http", () => {
-  it("routes unmocked http: requests through node:http without calling globalThis.fetch", async () => {
+  it("uses node:http for a loopback daemon even when the host replaces fetch", async () => {
+    vi.stubGlobal("fetch", vi.fn());
     const { url } = await startServer((req, res) => {
       res.writeHead(200, { "content-type": "application/json", "x-echo-auth": String(req.headers["x-rerail-access"] ?? "") });
       res.end(JSON.stringify({ ok: true, path: req.url }));
@@ -117,15 +118,6 @@ describe("daemonFetch over node:http", () => {
     const pending = transport(new URL("/slow", url), { signal: ac.signal });
     ac.abort(new Error("cancelled"));
     await expect(pending).rejects.toThrow();
-  });
-
-  it("still respects a stubbed globalThis.fetch in tests", async () => {
-    const stub = vi.fn(async () => new Response(JSON.stringify({ stubbed: true }), { status: 200 }));
-    vi.stubGlobal("fetch", stub);
-    const transport = daemonFetch({ url: "http://127.0.0.1:4737/" });
-    const resp = await transport(new URL("http://127.0.0.1:4737/healthz"), {});
-    expect(stub).toHaveBeenCalledTimes(1);
-    expect(await resp.json()).toEqual({ stubbed: true });
   });
 
   it("refuses https: without a certificate fingerprint", async () => {

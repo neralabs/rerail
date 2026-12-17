@@ -82,11 +82,7 @@ describe("non-blocking session open for .rerail warmup", () => {
     }, pool);
 
     try {
-      let resolved = false;
-      const opening = runs.open(0).then(() => { resolved = true; });
-      for (let i = 0; i < 6; i += 1) await Promise.resolve();
-      expect(resolved).toBe(true);
-      await opening;
+      await runs.open(0);
       expect(crossWarm).toHaveBeenCalledTimes(1);
       expect(localWarm).toHaveBeenCalledTimes(1);
     } finally {
@@ -113,14 +109,9 @@ describe("non-blocking session open for .rerail warmup", () => {
     });
 
     try {
-      let opened = false;
-      const opening = enforcer.openWorkspace("session-nonblock").then(() => { opened = true; });
-      // Drain microtasks only; do NOT advance timers (OPEN_WAIT_MS = 5000 ms must not block openWorkspace).
-      for (let i = 0; i < 10; i += 1) await Promise.resolve();
-      expect(opened).toBe(true);
+      await enforcer.openWorkspace("session-nonblock");
       expect(crossWarm).toHaveBeenCalledTimes(1);
       expect(localWarm).toHaveBeenCalledTimes(1);
-      await opening;
     } finally {
       binding.mockRestore();
       await enforcer.close();

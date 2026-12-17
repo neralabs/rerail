@@ -6,7 +6,8 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { build } from "esbuild";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { routeWarmClaudeHook, tryWarmClaudeHook } from "../../../src/hosts/claude/index.js";
 import { PACKAGE_ROOT, RERAIL_DATABASE_FILE } from "../../../src/engine/index.js";
 import { DAEMON_STATE_FILE } from "../../../src/runtime/daemon-control.js";
 import { testEngineEndpoint } from "../../support/platform/engine-endpoint.js";
@@ -16,6 +17,7 @@ const servers: Server[] = [];
 const tempDirs: string[] = [];
 
 afterEach(async () => {
+  vi.unstubAllGlobals();
   await Promise.all(servers.splice(0).map(s => new Promise<void>(r => s.close(() => r()))));
   await Promise.all(tempDirs.splice(0).map(d => removeFolder(d)));
 });
@@ -71,24 +73,7 @@ describe("warm hook fast path and lazy session crypto", () => {
   });
 
   it("posts warm POSIX events only for a running checkout and hands steers to routing", async () => {
-    const modPath = "../../../src/hosts/claude/claude-warm-hook.js";
-    const mod = await import(modPath) as {
-      tryWarmClaudeHook: (
-        input: Record<string, unknown>,
-        options: {
-          env?: NodeJS.ProcessEnv;
-          platform?: NodeJS.Platform;
-          packageRoot?: string;
-          databasePath?: string;
-          embedder?: unknown;
-          kernelSocketPath?: string;
-        },
-      ) => Promise<
-        | { status: "handled"; output: Record<string, unknown> }
-        | { status: "needs-routing"; deliveries: readonly unknown[]; facts: Record<string, unknown> }
-        | { status: "fallback" }
-      >;
-    };
+    vi.stubGlobal("fetch", vi.fn());
 
     const work = await makeTempDir("rerail-warm-hook-");
     const home = join(work, "home");
@@ -174,7 +159,7 @@ describe("warm hook fast path and lazy session crypto", () => {
     // 1. Happy warm path: /api/presentation + /healthz in parallel -> /events -> {}
     await writeState();
     seen.length = 0;
-    const ok = await mod.tryWarmClaudeHook(readInput, { env, platform: "linux", packageRoot: PACKAGE_ROOT });
+    const ok = await tryWarmClaudeHook(readInput, { env, platform: "linux", packageRoot: PACKAGE_ROOT });
     expect(ok).toEqual({ status: "handled", output: {} });
     expect([...seen].sort()).toEqual(["/api/presentation", "/events", "/healthz"]);
     expect(seen[2]).toBe("/events");
@@ -182,7 +167,7 @@ describe("warm hook fast path and lazy session crypto", () => {
     // 2. Stopped checkout: stops before /events (zero /events sent).
     repoState = "stopped";
     seen.length = 0;
-    const stopped = await mod.tryWarmClaudeHook(readInput, { env, platform: "linux", packageRoot: PACKAGE_ROOT });
+    const stopped = await tryWarmClaudeHook(readInput, { env, platform: "linux", packageRoot: PACKAGE_ROOT });
     expect(stopped).toEqual({ status: "handled", output: {} });
     expect(seen).not.toContain("/events");
     repoState = "started";
@@ -190,7 +175,7 @@ describe("warm hook fast path and lazy session crypto", () => {
     // 3. Wrong pid from /healthz: falls back BEFORE sending /events.
     healthPid = process.pid + 99999;
     seen.length = 0;
-    const wrongPid = await mod.tryWarmClaudeHook(readInput, { env, platform: "linux", packageRoot: PACKAGE_ROOT });
+    const wrongPid = await tryWarmClaudeHook(readInput, { env, platform: "linux", packageRoot: PACKAGE_ROOT });
     expect(wrongPid).toEqual({ status: "fallback" });
     expect(seen).not.toContain("/events");
     healthPid = process.pid;
@@ -198,20 +183,20 @@ describe("warm hook fast path and lazy session crypto", () => {
     // 4. Wrong packageRoot: falls back BEFORE /events.
     await writeState({ packageRoot: resolve(work, "other-pkg") });
     seen.length = 0;
-    expect(await mod.tryWarmClaudeHook(readInput, { env, platform: "linux", packageRoot: PACKAGE_ROOT })).toEqual({ status: "fallback" });
+    expect(await tryWarmClaudeHook(readInput, { env, platform: "linux", packageRoot: PACKAGE_ROOT })).toEqual({ status: "fallback" });
     expect(seen).toEqual([]);
 
     // 5. Pre-proof daemon version (< 0.1.5): falls back.
     await writeState({ version: "0.1.4" });
-    expect(await mod.tryWarmClaudeHook(readInput, { env, platform: "linux", packageRoot: PACKAGE_ROOT })).toEqual({ status: "fallback" });
+    expect(await tryWarmClaudeHook(readInput, { env, platform: "linux", packageRoot: PACKAGE_ROOT })).toEqual({ status: "fallback" });
 
     // 6. Windows platform: ALWAYS falls back so Windows pipe proofs stay per-connection.
     await writeState();
-    expect(await mod.tryWarmClaudeHook(readInput, { env, platform: "win32", packageRoot: PACKAGE_ROOT })).toEqual({ status: "fallback" });
+    expect(await tryWarmClaudeHook(readInput, { env, platform: "win32", packageRoot: PACKAGE_ROOT })).toEqual({ status: "fallback" });
 
     // 7. HTTPS daemon: falls back to PinnedDaemonAgent.
     await writeState({ url: `https://127.0.0.1:${port}/`, tlsFingerprint256: "AA:BB" });
-    expect(await mod.tryWarmClaudeHook(readInput, { env, platform: "linux", packageRoot: PACKAGE_ROOT })).toEqual({ status: "fallback" });
+    expect(await tryWarmClaudeHook(readInput, { env, platform: "linux", packageRoot: PACKAGE_ROOT })).toEqual({ status: "fallback" });
 
     // 8. Steer delivery returned: hands deliveries + facts to routing without dropping or resending.
     await writeState();
@@ -224,15 +209,19 @@ describe("warm hook fast path and lazy session crypto", () => {
       rules: [{ id: "r-1", state: "steered" }],
     }];
     seen.length = 0;
-    const steered = await mod.tryWarmClaudeHook(readInput, { env, platform: "linux", packageRoot: PACKAGE_ROOT });
-    expect(steered.status).toBe("needs-routing");
+    const steered = await tryWarmClaudeHook(readInput, { env, platform: "linux", packageRoot: PACKAGE_ROOT });
+    if (steered.status !== "needs-routing") throw new Error(`Expected routing, got ${steered.status}`);
+    expect(steered.deliveries).toEqual(eventDeliveries);
+    expect(await routeWarmClaudeHook(readInput, steered)).toMatchObject({
+      hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: "fix it" },
+    });
     expect([...seen].sort()).toEqual(["/api/presentation", "/events", "/healthz"]);
     expect(seen[2]).toBe("/events");
     eventDeliveries = [];
 
     // 9. Pending directory present: hands to routing so held steers are drained.
     await mkdir(join(storageRoot, "claude-code-pending"), { recursive: true });
-    const withPending = await mod.tryWarmClaudeHook(readInput, { env, platform: "linux", packageRoot: PACKAGE_ROOT });
+    const withPending = await tryWarmClaudeHook(readInput, { env, platform: "linux", packageRoot: PACKAGE_ROOT });
     expect(withPending.status).toBe("needs-routing");
   }, 30_000);
 });
