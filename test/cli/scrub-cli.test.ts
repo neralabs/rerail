@@ -7,9 +7,13 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { deserialize, serialize } from "node:v8";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { runResetCommand } from "../../src/cli/project-cli.js";
 import { rewriteAppendedFile, runScrubCommand, scrubHintOnce } from "../../src/cli/scrub-cli.js";
-import { HOOK_FAILURES_FILE, openRerailDatabase, readHookFailures, recordCheckout, RR_CHILDREN_FOLDER, stableJsonText, TEMP_CHILD_FOLDER_PREFIX } from "../../src/engine/index.js";
+import {
+  DATABASE_RECOVERY_ADVICE, HOOK_FAILURES_FILE, openRerailDatabase, readHookFailures, recordCheckout, RR_CHILDREN_FOLDER, stableJsonText, TEMP_CHILD_FOLDER_PREFIX,
+} from "../../src/engine/index.js";
 import { withPendingFileLock } from "../../src/harness/index.js";
+import { damageTable } from "../support/engine/damaged-page.js";
 import { backupPrivilegeSwitch } from "../support/platform/backup-privileges.js";
 import { NO_POSIX_MODES, POSIX_MODES } from "../support/platform/file-mode.js";
 import { linkFolder } from "../support/platform/links.js";
@@ -885,6 +889,26 @@ describe("rerail scrub alongside running sessions", () => {
     }
   });
 
+  // Scrub reads events directly. Both commands first reach audit_settings when VACUUM rewrites the file.
+  it.each([
+    ["scrub", "events", runScrubCommand],
+    ["scrub", "audit_settings", runScrubCommand],
+    ["reset", "audit_settings", runResetCommand],
+  ] as const)("%s gives recovery advice for a damaged %s page", async (command, table, run) => {
+    const { home, checkout, token, live, printed } = await scrubFixture();
+    live.$client.close();
+    const path = join(home, "rerail.sqlite");
+    damageTable(path, table);
+    vi.spyOn(process, "cwd").mockReturnValue(checkout);
+
+    expect(await run([], () => "usage"), printed()).toBe(1);
+    expect(printed()).toContain(path);
+    expect(printed()).toContain(table === "events" ? "secrets" : `${path}-wal`);
+    expect(printed()).toContain(DATABASE_RECOVERY_ADVICE);
+    expect(printed()).not.toContain(`rerail ${command} again`);
+    expect(printed()).not.toContain(token);
+  });
+
   it("reports a database rewrite that fails, still scrubs the rows, ledgers and daemon.log, and exits 1", async () => {
     const { home, ledger, token, live, printed } = await scrubFixture();
     try {
@@ -895,6 +919,8 @@ describe("rerail scrub alongside running sessions", () => {
       expect(await runScrubCommand([], () => "usage")).toBe(1);
 
       expect(printed()).toContain("database is locked");
+      expect(printed()).toContain("rerail scrub again");
+      expect(printed()).not.toContain(DATABASE_RECOVERY_ADVICE);
       expect(live.$client.prepare("SELECT payload_json FROM events").pluck().get()).not.toContain(token);
       expect(readFileSync(ledger, "utf8")).not.toContain(token);
       expect(readFileSync(join(home, "daemon.log"), "utf8")).not.toContain(token);

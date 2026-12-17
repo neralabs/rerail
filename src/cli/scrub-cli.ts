@@ -11,9 +11,8 @@ import { processStartedAtThroughEngine, processState, START_CLOCK_SLACK_MS } fro
 import { scrubSecrets, scrubValue } from "../engine/secret-scrub.js";
 import { eventCopy, payloadText, V8_ONLY_PAYLOAD } from "../engine/storage/damage/event-payload.js";
 import { openNoFollow } from "../engine/no-follow.js";
-import {
-  eraseFreedPages, openRerailDatabase, openSqliteDatabase, RERAIL_DATABASE_FILE, type RerailDatabase,
-} from "../engine/storage/database.js";
+import { DATABASE_RECOVERY_ADVICE, sqliteCorruption } from "../engine/storage/damage/database-damage.js";
+import { openRerailDatabase, openSqliteDatabase, RERAIL_DATABASE_FILE, type RerailDatabase } from "../engine/storage/database.js";
 import { hookFailureForDisk } from "../engine/storage/hook-records/hook-failures.js";
 import { readLedgerFile } from "../engine/storage/ledger-paths.js";
 import { defaultRerailHome, HOME_LOGS } from "../engine/storage/rerail-home.js";
@@ -21,7 +20,7 @@ import { type LeftoverChildFolders, removeLeftoverChildFolders } from "../engine
 import { storedList } from "../engine/storage/stored-list.js";
 import { tableColumns } from "../engine/storage/table-probe.js";
 import { type HookHost, withPendingFileLock } from "../harness/hook-adapter.js";
-import { preUpdateSnapshotPath } from "./project-cli.js";
+import { eraseFreedHistory, type EraseResult, preUpdateSnapshotPath } from "./project-cli.js";
 import {
   heldCopyStore, isRecordLine, openRecordLines, type LineStore, type RecordFolder, type RecordStore, scrubbedRecordLine,
   SESSION_RECORD_STORES, type WholeStore, writeRecord,
@@ -42,7 +41,7 @@ const PENDING_HOSTS = Object.keys({ "claude-code": true, codex: true, cursor: tr
 export const SCRUB_HINT_FILE = "scrub-hint.json";
 
 /** What `rerail scrub` rewrote in one database: rows changed, of those it read. */
-interface DatabaseReport {
+interface DatabaseReport extends EraseResult {
   failedRows: string[];
   events: { scrubbed: number; read: number };
   unreadableCopies: number;
@@ -55,10 +54,6 @@ interface DatabaseReport {
   workLinks: number;
   /** The reasons of `rerail feedback` notes it rewrote. */
   feedbackNotes: number;
-  /** False when another connection's read kept the WAL from being emptied (`eraseFreedPages`). */
-  erased: boolean;
-  /** Why `eraseFreedPages` failed (busy, or no disk space for `VACUUM`'s copy); the rows are rewritten all the same. */
-  eraseFailure?: string;
 }
 
 /** What `rerail scrub` rewrote below the checkouts' session folders, the files it left, and the folders it could not list. */
@@ -378,16 +373,9 @@ function scrubDatabase(database: RerailDatabase): DatabaseReport {
   }
   const workLinks = scrubWorkLinks(run);
   const feedbackNotes = scrubTextColumn(run, ["steer_feedback", "id", "reason"]);
-  let eraseFailure: string | undefined;
-  let erased = false;
-  try {
-    erased = eraseFreedPages(database);
-  } catch (error) {
-    eraseFailure = message(error);
-  }
   return {
-    failedRows: run.failedRows, events, unreadableCopies, audits, auditPages, unreadAudits, errors, workLinks, feedbackNotes, erased,
-    ...(eraseFailure === undefined ? {} : { eraseFailure }),
+    failedRows: run.failedRows, events, unreadableCopies, audits, auditPages, unreadAudits, errors, workLinks, feedbackNotes,
+    ...eraseFreedHistory(database, "scrub"),
   };
 }
 
@@ -1100,9 +1088,8 @@ function printDatabaseReport(path: string, report: DatabaseReport): boolean {
   const scrubbedAll = printUnreadAudits(path, report.unreadAudits);
   if (report.eraseFailure !== undefined) {
     process.stdout.write(
-      `Could not rewrite ${path} to erase the replaced text (${report.eraseFailure}). The rows are redacted, but their `
-      + `old text may remain in ${path}-wal or the file's free pages. Run rerail scrub again when Rerail is idle, with `
-      + "free disk space for a second copy of the database.\n",
+      `Could not rewrite ${path} to erase the replaced text (${report.eraseFailure.reason}). The rows are redacted, but their `
+      + `old text may remain in ${path}-wal or the file's free pages. ${report.eraseFailure.advice}\n`,
     );
     return false;
   }
@@ -1131,7 +1118,8 @@ function scrubDatabaseFile(path: string, openDatabase: () => RerailDatabase, ope
       db.$client.close();
     }
   } catch (error) {
-    process.stdout.write(`Could not scrub ${path} (${message(error)}); it may still hold secrets. Run rerail scrub again when Rerail is idle.\n`);
+    const advice = sqliteCorruption(error) === undefined ? "Run rerail scrub again when Rerail is idle." : DATABASE_RECOVERY_ADVICE;
+    process.stdout.write(`Could not scrub ${path} (${message(error)}); it may still hold secrets. ${advice}\n`);
     return false;
   }
 }

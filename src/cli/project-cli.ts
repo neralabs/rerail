@@ -1,6 +1,7 @@
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync } from "node:fs";
 import { placeFileSync, replaceFileSync } from "../engine/file-replace.js";
 import { dirname, join, resolve } from "node:path";
+import { DATABASE_RECOVERY_ADVICE, sqliteCorruption } from "../engine/storage/damage/database-damage.js";
 import { openObservedSqlite } from "../engine/storage/damage/observed-sqlite.js";
 import { loadRuleCatalog } from "../engine/catalog/rule-catalog.js";
 import { BLOCK_STEERS_NOTE } from "../engine/catalog/rule-mode.js";
@@ -240,17 +241,19 @@ function removeDeletedStatusFiles(database: string): void {
   }
 }
 
+/** A reader can keep the WAL open even when the rewrite itself succeeded. */
+export interface EraseResult {
+  erased: boolean;
+  eraseFailure: { reason: string; advice: string } | undefined;
+}
+
 /** What a reset of one repository's history did. */
-interface HistoryReset {
+interface HistoryReset extends EraseResult {
   repositoryKey: string;
   /** Ended sessions deleted. */
   sessions: number;
   /** Running sessions kept, their history dropped. */
   openSessions: number;
-  /** The file was rewritten, so the deleted history cannot be read back from it (`eraseFreedPages`). */
-  erased: boolean;
-  /** Why the rewrite failed, when it did. */
-  eraseFailure: string | undefined;
 }
 
 /** Deletes the history of the repository `cwd` is in from the database at `database`; undefined when Rerail has not seen it. */
@@ -262,18 +265,22 @@ function resetHistoryOf(database: string, cwd: string): HistoryReset | undefined
     const { repositoryKey } = checkout;
     const repository = listRepositories(db).find(candidate => candidate.repositoryKey === repositoryKey);
     const { sessions, openSessions } = resetRepositoryHistoryIn(db, repository === undefined ? [repositoryKey] : repositoryHistoryIds(repository));
-    return { repositoryKey, sessions, openSessions, ...eraseFreedHistory(db) };
+    return { repositoryKey, sessions, openSessions, ...eraseFreedHistory(db, "reset") };
   } finally {
     db.$client.close();
   }
 }
 
-/** Rewrites the database so the history just deleted cannot be read back; a failure is returned, not thrown. */
-function eraseFreedHistory(db: RerailDatabase): Pick<HistoryReset, "erased" | "eraseFailure"> {
+/** The row changes have committed. Retrying can free old pages after a busy or full disk, not repair damage. */
+export function eraseFreedHistory(db: RerailDatabase, command: "reset" | "scrub"): EraseResult {
   try {
     return { erased: eraseFreedPages(db), eraseFailure: undefined };
   } catch (error) {
-    return { erased: false, eraseFailure: error instanceof Error ? error.message : String(error) };
+    const reason = error instanceof Error ? error.message : String(error);
+    const advice = sqliteCorruption(error) === undefined
+      ? `Run rerail ${command} again when Rerail is idle, with free disk space for a second copy of the database.`
+      : DATABASE_RECOVERY_ADVICE;
+    return { erased: false, eraseFailure: { reason, advice } };
   }
 }
 
@@ -292,9 +299,8 @@ function reportRemovedHistory(database: string, { repositoryKey, sessions, openS
 function reportErase(database: string, { erased, eraseFailure }: HistoryReset): number {
   if (eraseFailure !== undefined) {
     process.stdout.write(
-      `Could not rewrite ${database} to erase the deleted history (${eraseFailure}). The history is deleted, but its `
-      + `text may remain in ${database}-wal or the file's free pages. Run rerail reset again when Rerail is idle, with `
-      + "free disk space for a second copy of the database.\n",
+      `Could not rewrite ${database} to erase the deleted history (${eraseFailure.reason}). The history is deleted, but its `
+      + `text may remain in ${database}-wal or the file's free pages. ${eraseFailure.advice}\n`,
     );
     return 1;
   }
@@ -311,7 +317,7 @@ function reportErase(database: string, { erased, eraseFailure }: HistoryReset): 
  * Code status line the daemon drew for it. Rules, other repositories, and settings stay; live sessions never observe a
  * rule reset. The file is then rewritten (`eraseFreedPages`) so the deleted history cannot be read back from its bytes
  * or its WAL. When that rewrite fails or another reader keeps the WAL, the history is still deleted; the command says
- * what may remain and exits 1, and running it again finishes the rewrite.
+ * what may remain and exits 1. SQLite damage needs recovery rather than another reset.
  */
 export function runResetCommand(args: readonly string[], usage: () => string): number {
   parseArguments(args, { flags: [], options: [] }, argument => `Unknown reset option: ${argument}\n\n${usage()}`);
