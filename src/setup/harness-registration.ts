@@ -1514,8 +1514,8 @@ async function claudeLocalDirectory(workspaceDir: string, context: Context): Pro
  */
 async function mainCheckoutRoot(directory: string): Promise<string | undefined> {
   try {
-    if (runGit(directory, ["rev-parse", "--show-toplevel"]).status !== 0) return undefined;
-    const worktrees = runGit(directory, ["worktree", "list", "--porcelain", "-z"]);
+    if (runGit(directory, ["rev-parse", "--show-toplevel"], { question: "locate-checkout" }).status !== 0) return undefined;
+    const worktrees = runGit(directory, ["worktree", "list", "--porcelain", "-z"], { question: "list-worktrees" });
     const first = worktrees.status === 0 ? worktrees.stdout.split("\0", 1)[0] : undefined;
     return first?.startsWith("worktree ") ? await realpath(first.slice("worktree ".length)) : undefined;
   } catch {

@@ -54,7 +54,7 @@ const FORMS = {
 
 /** A file each named rule covers, the owner aside. */
 const COVERED = {
-  "file-replace": "src/a.ts", "file-link": "src/a.ts", "file-place": "src/a.ts", "checkout-paths": "src/engine/catalog/a.ts", "no-follow": "src/a.ts",
+  "git-starts": "src/a.ts", "file-replace": "src/a.ts", "file-link": "src/a.ts", "file-place": "src/a.ts", "checkout-paths": "src/engine/catalog/a.ts", "no-follow": "src/a.ts",
 };
 
 /** A repository whose src/ loads node:child_process only in its owner, and whose test/ loads it too. */
@@ -74,7 +74,8 @@ const LINK_MEMBERS = {
 function moduleMembers(id) {
   const row = rule(id);
   if (id === "file-link") return Object.entries(LINK_MEMBERS);
-  return row.modules.map(module => [id === "file-place" ? "./engine/file-replace.js" : module, row.names]);
+  const localModule = { "file-place": "./engine/file-replace.js", "git-starts": "./engine/git-start.js" }[id];
+  return row.modules.map(module => [localModule ?? module, row.names]);
 }
 
 function exceptedUse(id, path) {
@@ -86,7 +87,7 @@ function exceptedUse(id, path) {
 
 describe("check-owned-builtins", () => {
   describe.each(Object.keys(COVERED))("the %s rule", (id) => {
-    const forms = Object.keys(FORMS).filter(form => id !== "file-place" || !["default import", "getBuiltinModule"].includes(form));
+    const forms = Object.keys(FORMS).filter(form => !["file-place", "git-starts"].includes(id) || !["default import", "getBuiltinModule"].includes(form));
     it.each(forms)("finds its names reached through %s, from every module it names", (form) => {
       const missed = [];
       for (const [module, names] of moduleMembers(id)) {

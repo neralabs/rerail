@@ -294,9 +294,9 @@ async function directoryExists(path: string): Promise<boolean> {
 async function checkoutBranch(checkoutPath: string, git: boolean): Promise<string | null> {
   if (!git) return null;
   try {
-    const symbolic = await runGitAsync(checkoutPath, ["symbolic-ref", "--short", "HEAD"]);
+    const symbolic = await runGitAsync(checkoutPath, ["symbolic-ref", "--short", "HEAD"], { question: "read-head" });
     if (symbolic.status === 0 && symbolic.stdout.trim().length > 0) return symbolic.stdout.trim();
-    const detached = await runGitAsync(checkoutPath, ["rev-parse", "--short", "HEAD"]);
+    const detached = await runGitAsync(checkoutPath, ["rev-parse", "--short", "HEAD"], { question: "read-head" });
     if (detached.status === 0 && detached.stdout.trim().length > 0) return `detached at ${detached.stdout.trim()}`;
     return null;
   } catch (error) {
@@ -320,7 +320,7 @@ export async function checkoutBranchName(checkoutPath: string): Promise<string |
 async function checkoutDirty(checkoutPath: string, git: boolean): Promise<boolean> {
   if (!git) return false;
   try {
-    const status = await runGitAsync(checkoutPath, ["status", "--porcelain"]);
+    const status = await runGitAsync(checkoutPath, ["status", "--porcelain"], { question: "list-changed-files" });
     return status.status === 0 && status.stdout.trim().length > 0;
   } catch (error) {
     if (error instanceof GitUnavailableError) return false;
@@ -332,7 +332,7 @@ async function checkoutDirty(checkoutPath: string, git: boolean): Promise<boolea
 async function checkoutInProgressGitOp(checkoutPath: string, git: boolean): Promise<InProgressGitOp | null> {
   if (!git) return null;
   try {
-    const gitDirResult = await runGitAsync(checkoutPath, ["rev-parse", "--git-dir"]);
+    const gitDirResult = await runGitAsync(checkoutPath, ["rev-parse", "--git-dir"], { question: "locate-checkout" });
     if (gitDirResult.status !== 0) return null;
     const rawGitDir = gitDirResult.stdout.trim();
     if (rawGitDir.length === 0) return null;
@@ -670,7 +670,7 @@ function chooseRuleFileName(rulesDir: string, ruleId: string, ext: ".rerail" | "
 async function isGitIgnored(checkoutRoot: string, git: boolean, relPath: string): Promise<boolean> {
   if (!git) return false;
   try {
-    const result = await runGitAsync(checkoutRoot, ["check-ignore", "-q", "--", relPath]);
+    const result = await runGitAsync(checkoutRoot, ["check-ignore", "-q", "--", relPath], { question: "read-ignore-files" });
     return result.status === 0;
   } catch (error) {
     if (error instanceof GitUnavailableError) return false;
@@ -1113,7 +1113,7 @@ export function formatDefaultBranchName(ref: string): string {
 
 /** Whether `checkoutPath` has an `origin` git remote configured. */
 async function hasOriginRemote(checkoutPath: string): Promise<boolean> {
-  const remotes = await runGitAsync(checkoutPath, ["remote"]);
+  const remotes = await runGitAsync(checkoutPath, ["remote"], { question: "read-remote" });
   if (remotes.status !== 0) return false;
   return remotes.stdout.split(/\r?\n/u).some(line => line.trim() === "origin");
 }
@@ -1121,7 +1121,7 @@ async function hasOriginRemote(checkoutPath: string): Promise<boolean> {
 /** Resolve `ref` to its commit SHA in `checkoutPath`, or `undefined` if it does not resolve to a commit. */
 async function resolveRefCommitSha(checkoutPath: string, ref: string): Promise<string | undefined> {
   try {
-    const verified = await runGitAsync(checkoutPath, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]);
+    const verified = await runGitAsync(checkoutPath, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`], { question: "read-history" });
     if (verified.status !== 0) return undefined;
     const sha = verified.stdout.trim();
     return sha.length > 0 ? sha : undefined;
@@ -1133,7 +1133,7 @@ async function resolveRefCommitSha(checkoutPath: string, ref: string): Promise<s
 
 /** Verify that `ref` resolves to a commit in `checkoutPath`. */
 async function refPointsToCommit(checkoutPath: string, ref: string): Promise<boolean> {
-  const verified = await runGitAsync(checkoutPath, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]);
+  const verified = await runGitAsync(checkoutPath, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`], { question: "read-history" });
   return verified.status === 0;
 }
 
@@ -1148,7 +1148,7 @@ async function refPointsToCommit(checkoutPath: string, ref: string): Promise<boo
 export async function findDefaultBranch(checkoutPath: string): Promise<string | undefined> {
   try {
     if (await hasOriginRemote(checkoutPath)) {
-      const symbolic = await runGitAsync(checkoutPath, ["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"]);
+      const symbolic = await runGitAsync(checkoutPath, ["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"], { question: "read-history" });
       if (symbolic.status === 0) {
         const target = symbolic.stdout.trim();
         if (target.length > 0 && await refPointsToCommit(checkoutPath, target)) return target;
@@ -1195,7 +1195,7 @@ export async function defaultBranchRuleIds(checkoutPath: string): Promise<Defaul
 
   const ruleIds = new Set<string>();
   try {
-    const listed = await runGitAsync(checkoutPath, ["ls-tree", "-z", branch, "--", `${WORKTREE_RULES_FOLDER}/`]);
+    const listed = await runGitAsync(checkoutPath, ["ls-tree", "-z", branch, "--", `${WORKTREE_RULES_FOLDER}/`], { question: "read-objects" });
     if (listed.status !== 0 || listed.stdout.length === 0) return { branch, ruleIds };
 
     const entries = listed.stdout.split("\0").filter(entry => entry.length > 0);
@@ -1213,7 +1213,7 @@ export async function defaultBranchRuleIds(checkoutPath: string): Promise<Defaul
       if (fileName.includes("/")) continue;
       if (!fileName.endsWith(".json") && !fileName.endsWith(RERAIL_DOCUMENT_EXTENSION)) continue;
 
-      const shown = await runGitAsync(checkoutPath, ["show", `${branch}:${relPath}`], { maxBuffer: MAX_RULE_FILE_BYTES });
+      const shown = await runGitAsync(checkoutPath, ["show", `${branch}:${relPath}`], { maxBuffer: MAX_RULE_FILE_BYTES, question: "read-objects" });
       if (shown.status !== 0) continue;
       const id = extractRuleIdFromText(fileName, shown.stdout);
       if (id !== undefined) ruleIds.add(id);
@@ -1280,7 +1280,7 @@ async function loadDefaultBranchRules(
 
   let listed;
   try {
-    listed = await runGitAsync(checkoutPath, ["ls-tree", "-r", "-l", "-z", branch, "--", `${WORKTREE_RULES_FOLDER}/`]);
+    listed = await runGitAsync(checkoutPath, ["ls-tree", "-r", "-l", "-z", branch, "--", `${WORKTREE_RULES_FOLDER}/`], { question: "read-objects" });
   } catch (error) {
     if (error instanceof GitUnavailableError) return { loaded, skippedReasons };
     throw error;
@@ -1315,7 +1315,7 @@ async function loadDefaultBranchRules(
       const size = sizeText === undefined ? Number.NaN : Number(sizeText);
       if (!Number.isNaN(size) && size > MAX_RULE_FILE_BYTES) continue;
 
-      const shown = await runGitAsync(checkoutPath, ["show", `${branch}:${relPath}`], { maxBuffer: MAX_RULE_FILE_BYTES });
+      const shown = await runGitAsync(checkoutPath, ["show", `${branch}:${relPath}`], { maxBuffer: MAX_RULE_FILE_BYTES, question: "read-objects" });
       if (shown.status !== 0) continue;
 
       const targetPath = join(tempRulesDir, ...innerPath.split("/"));

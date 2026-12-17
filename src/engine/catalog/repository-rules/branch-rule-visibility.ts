@@ -190,7 +190,7 @@ function readReftableHead(checkoutPath: string, commonDir: string, gitFolder: st
   const cached = lruGet(reftableHeadCache, cacheKey);
   if (cached !== undefined && cached.stamp === stamp) return cached.oid;
   try {
-    const result = runGit(checkoutPath, ["rev-parse", "--verify", "--quiet", "HEAD"]);
+    const result = runGit(checkoutPath, ["rev-parse", "--verify", "--quiet", "HEAD"], { question: "read-head" });
     if (result.status === 0) {
       const trimmed = result.stdout.trim();
       const oid = OID_RE.test(trimmed) ? trimmed.toLowerCase() : null;
@@ -290,6 +290,7 @@ function ruleIdOfBlob(commonDir: string, blobOid: string, fileName: string): Blo
   try {
     result = runGitBytes(commonDir, [`--git-dir=${commonDir}`, "cat-file", "blob", blobOid], {
       maxBuffer: MAX_RULE_DOCUMENT_BYTES + 4096,
+      question: "read-objects",
     });
   } catch (error) {
     if (error instanceof GitUnavailableError) {
@@ -331,7 +332,9 @@ export function committedRuleIds(commonDir: string, commitOid: string): Committe
   }
   let result;
   try {
-    result = runGitBytes(commonDir, [`--git-dir=${commonDir}`, "ls-tree", "-l", "-z", commitOid, "--", `${WORKTREE_RULES_FOLDER}/`]);
+    result = runGitBytes(commonDir, [`--git-dir=${commonDir}`, "ls-tree", "-l", "-z", commitOid, "--", `${WORKTREE_RULES_FOLDER}/`], {
+      question: "read-objects",
+    });
   } catch (error) {
     if (error instanceof GitUnavailableError) {
       lruSet(commitRuleIdsCache, key, "permanent-fail-open", MAX_COMMIT_RULES_CACHE);
@@ -384,7 +387,9 @@ function mergeBaseOid(commonDir: string, oidA: string, oidB: string): MergeBaseR
   }
   let result;
   try {
-    result = runGit(commonDir, [`--git-dir=${commonDir}`, "merge-base", "--end-of-options", oidA, oidB]);
+    result = runGit(commonDir, [`--git-dir=${commonDir}`, "merge-base", "--end-of-options", oidA, oidB], {
+      question: "read-history",
+    });
   } catch (error) {
     if (error instanceof GitUnavailableError) {
       lruSet(mergeBaseCache, key, "permanent-fail-open", MAX_MERGE_BASE_CACHE);
@@ -419,7 +424,7 @@ function committedRuleIdAtFile(commonDir: string, commitOid: string, fileName: s
   try {
     result = runGitBytes(commonDir, [
       `--git-dir=${commonDir}`, "ls-tree", "-l", "-z", commitOid, "--", `${WORKTREE_RULES_FOLDER}/${fileName}`,
-    ]);
+    ], { question: "read-objects" });
   } catch (error) {
     if (error instanceof GitUnavailableError) {
       lruSet(commitFileIdCache, key, "permanent-fail-open", MAX_COMMIT_FILE_ID_CACHE);
@@ -461,7 +466,7 @@ function wasCommittedBeforeInHistory(commonW: string, headW: string, fileName: s
   try {
     result = runGit(commonW, [
       `--git-dir=${commonW}`, "rev-list", "-n", String(MAX_HISTORY_COMMITS), headW, "--", `${WORKTREE_RULES_FOLDER}/${fileName}`,
-    ]);
+    ], { question: "read-history" });
   } catch (error) {
     if (error instanceof GitUnavailableError) {
       lruSet(historyPriorCache, key, "permanent-fail-open", MAX_HISTORY_CACHE);

@@ -67,7 +67,7 @@ export function declaredSubmodulePaths(root: string): readonly string[] {
   const known = keptPaths(root, facts);
   if (known !== undefined) return known;
   const answers: GitResult[] = [];
-  for (let step = submoduleStep(answers); "ask" in step; step = submoduleStep(answers)) answers.push(runGit(root, step.ask));
+  for (let step = submoduleStep(answers); "ask" in step; step = submoduleStep(answers)) answers.push(runGit(root, step.ask, { question: "read-submodules" }));
   return keep(root, facts, answers);
 }
 
@@ -139,7 +139,7 @@ const NOT_STARTED: GitResult = { status: null, stdout: "", stderr: "" };
 /** Git's answer to each question on the way to `root`'s declared submodules, asked as processes no thread waits on. */
 async function askedWithoutBlocking(root: string, options: GitReadOptions): Promise<GitResult[]> {
   const answers: GitResult[] = [];
-  for (let step = submoduleStep(answers); "ask" in step; step = submoduleStep(answers)) answers.push(await runGitAsync(root, step.ask, options));
+  for (let step = submoduleStep(answers); "ask" in step; step = submoduleStep(answers)) answers.push(await runGitAsync(root, step.ask, { ...options, question: "read-submodules" }));
   return answers;
 }
 

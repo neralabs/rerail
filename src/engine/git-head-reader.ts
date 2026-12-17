@@ -24,7 +24,7 @@ import { constants } from "node:fs";
 import { type FileHandle, lstat, open, realpath, stat } from "node:fs/promises";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileStamp } from "./file-stamp.js";
-import { gitHead, gitHome, type GitReadOptions, type GitResult, runGitAsync } from "./git.js";
+import { gitHead, gitHome, type GitQuestion, type GitReadOptions, type GitResult, runGitAsync } from "./git.js";
 import { openNoFollow } from "./no-follow.js";
 
 /** Where a checkout's Git files are, as its `.git` entry and its Git folder's `commondir` name them. */
@@ -294,7 +294,7 @@ export type NamedFiles = string[] | "unknown" | undefined;
 async function askWideFiles(cwd: string): Promise<NamedFiles> {
   const named: string[] = [];
   for (const variable of ["GIT_CONFIG_SYSTEM", "GIT_CONFIG_GLOBAL"]) {
-    const lines = namedFiles(await gitRun(cwd, ["var", variable]));
+    const lines = namedFiles(await gitRun(cwd, ["var", variable], "read-git-install"));
     if (!Array.isArray(lines)) return lines;
     named.push(...lines);
   }
@@ -351,7 +351,7 @@ interface Included {
 }
 
 async function askIncludes(cwd: string, signal: AbortSignal | undefined): Promise<Included | undefined> {
-  const printed = await gitRun(cwd, ["config", "--show-origin", "-z", "--get-regexp", String.raw`^include(if\..+)?\.path$`], signal);
+  const printed = await gitRun(cwd, ["config", "--show-origin", "-z", "--get-regexp", String.raw`^include(if\..+)?\.path$`], "read-config", signal);
   // Exit 1 with nothing printed: no include is set.
   if (printed?.status === 1 && printed.stdout === "") return { paths: [], byBranch: false };
   return printed?.status === 0 ? includedFiles(cwd, printed.stdout.split("\0")) : undefined;
@@ -553,7 +553,7 @@ function configReader(settleMs: number): (cwd: string, layout: Layout, signal: A
 
 /** Git's own answer: the checkout's Git folders where `cwd` is its top, and the commit `HEAD` names. */
 async function askHead(cwd: string, signal: AbortSignal | undefined): Promise<Asked> {
-  const printed = await gitRun(cwd, ["rev-parse", "--show-cdup", "--git-dir", "--git-common-dir", "--verify", "--quiet", "HEAD"], signal);
+  const printed = await gitRun(cwd, ["rev-parse", "--show-cdup", "--git-dir", "--git-common-dir", "--verify", "--quiet", "HEAD"], "read-head", signal);
   const lines = printedLines(printed);
   if (printed?.status === 0 && lines.length === 4) return askedOf(cwd, lines);
   if (namesNoCommit(printed, lines)) return { layout: undefined, head: undefined };
@@ -584,9 +584,9 @@ function askedOf(cwd: string, [cdup, gitDir = "", commonDir = "", head]: readonl
 }
 
 /** `runGitAsync`, or undefined where no Git can be started. */
-async function gitRun(cwd: string, args: readonly string[], signal?: AbortSignal): Promise<GitResult | undefined> {
+async function gitRun(cwd: string, args: readonly string[], question: GitQuestion, signal?: AbortSignal): Promise<GitResult | undefined> {
   try {
-    return await runGitAsync(cwd, args, { signal });
+    return await runGitAsync(cwd, args, { signal, question });
   } catch {
     return undefined;
   }

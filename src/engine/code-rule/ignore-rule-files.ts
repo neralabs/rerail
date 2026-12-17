@@ -1,6 +1,6 @@
 import { readFile, stat } from "node:fs/promises";
 import { basename, isAbsolute, relative, resolve, sep } from "node:path";
-import { gitConfigFiles, gitExcludeFiles, GitReads, type GitReadOptions } from "../git.js";
+import { gitExcludeFiles, gitIgnoreAndConfigFiles, GitReads } from "../git.js";
 
 /**
  * A change to Git's ignore rules in a session that can make them ignore more. `ignoresMore` holds each pattern the file
@@ -38,6 +38,8 @@ export class IgnoreRuleFiles {
   readonly #root: string;
   /** The checkouts whose exclude files are watched, physical. */
   readonly #checkouts = new Set<string>();
+  /** Checkouts whose `configFiles` were stamped while `core.excludesFile` timed out, retried on the next look. */
+  readonly #pendingExcludes = new Set<string>();
   /** The watched exclude files, absolute: compared at every look. */
   readonly #excludeFiles = new Set<string>();
   /** Each watched Git configuration file, absolute, with its stamp at the last look (`null`: absent). */
@@ -89,7 +91,7 @@ export class IgnoreRuleFiles {
         const change = await this.#change(file, named.has(file) ? "tool" : "observed");
         if (change !== undefined) changes.push(change);
       }
-      await this.#watch(checkouts);
+      await this.#watch([...this.#pendingExcludes, ...checkouts]);
       return changes;
     });
   }
@@ -124,7 +126,15 @@ export class IgnoreRuleFiles {
   async #followConfiguration(): Promise<void> {
     if (!(await this.#configurationChanged())) return;
     for (const checkout of this.#checkouts) {
-      for (const file of await this.#named(gitExcludeFiles, checkout)) this.#excludeFiles.add(file);
+      const files = await this.#git.run(signal => gitExcludeFiles(checkout, { signal }));
+      if (files === undefined) continue;
+      if (this.#pendingExcludes.delete(checkout)) {
+        const [infoExclude, ...configured] = files;
+        if (infoExclude !== undefined) await this.#watchExcludeFile(infoExclude);
+        for (const file of configured) this.#excludeFiles.add(file);
+      } else {
+        for (const file of files) this.#excludeFiles.add(file);
+      }
     }
   }
 
@@ -142,11 +152,17 @@ export class IgnoreRuleFiles {
 
   /** Watches the exclude and configuration files of each of `checkouts` not watched yet, from what they hold now. */
   async #watch(checkouts: readonly string[]): Promise<void> {
-    for (const checkout of checkouts) {
-      if (this.#checkouts.has(checkout)) continue;
+    for (const checkout of new Set(checkouts)) {
+      if (this.#checkouts.has(checkout) && !this.#pendingExcludes.has(checkout)) continue;
       this.#checkouts.add(checkout);
-      for (const file of await this.#named(gitExcludeFiles, checkout)) await this.#watchExcludeFile(file);
-      for (const file of await this.#named(gitConfigFiles, checkout)) {
+      const named = await this.#git.run(signal => gitIgnoreAndConfigFiles(checkout, { signal }));
+      if (named === undefined) continue;
+      if (named.excludeFiles === undefined) this.#pendingExcludes.add(checkout);
+      else {
+        this.#pendingExcludes.delete(checkout);
+        for (const file of named.excludeFiles) await this.#watchExcludeFile(file);
+      }
+      for (const file of named.configFiles) {
         if (!this.#configStamps.has(file)) this.#configStamps.set(file, await stampOf(file));
       }
     }
@@ -157,11 +173,6 @@ export class IgnoreRuleFiles {
     if (this.#excludeFiles.has(file)) return;
     this.#excludeFiles.add(file);
     this.#patterns.set(file, await patternsOf(file));
-  }
-
-  /** The files `read` (`gitExcludeFiles`, `gitConfigFiles`) has Git name for `checkout`; none when Git does not name them. */
-  async #named(read: (cwd: string, options: GitReadOptions) => Promise<string[] | undefined>, checkout: string): Promise<readonly string[]> {
-    return await this.#git.run(signal => read(checkout, { signal })) ?? [];
   }
 }
 
