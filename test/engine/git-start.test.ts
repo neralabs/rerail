@@ -4,6 +4,7 @@ import { closeSync, constants as fsConstants, existsSync, openSync, readdirSync,
 import { copyFile, mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { constants, tmpdir } from "node:os";
 import { join } from "node:path";
+import { build } from "esbuild";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../../src/engine/child-process.js", { spy: true });
@@ -25,9 +26,10 @@ import {
 import { startGitInThread } from "../../src/engine/git-starter/git-thread.js";
 import { readGitInstallation } from "../../src/engine/native/git-access.js";
 import { loadNativeBinding } from "../../src/engine/native/native.js";
+import { scriptBundleOptions } from "../support/build/script-bundle.js";
 import { removeFolder } from "../support/platform/remove-folder.js";
 import { blockingRuns, blockingRunsThroughEngine, lacksPrlimit } from "./support/blocking-git-runs.js";
-import { daemonProcess, until, useDaemon, watchedEnvironment } from "../support/processes/daemon-home.js";
+import { daemonProcess, packageRoot, until, useDaemon, watchedEnvironment } from "../support/processes/daemon-home.js";
 
 const LINUX = process.platform === "linux";
 const WINDOWS = process.platform === "win32";
@@ -548,6 +550,21 @@ describe("Git started in a thread of its own", () => {
   });
 });
 
+/**
+ * The daemon's entry bundled as `npm run build:ts` bundles it, with support/daemon-git-probe.ts first in the same
+ * bundle, so the probe hands over the Git module the entry configures. The bundle sits in a folder of its own under the
+ * build's `dist/cli`, where it finds the package root and the SQLite binding as the shipped entry does.
+ */
+async function daemonEntryWithGitProbe(): Promise<string> {
+  const options = await scriptBundleOptions("build:ts", "src/cli/daemon-entry.ts", packageRoot);
+  const made = await mkdtemp(join(packageRoot, "dist", "cli", "git-probe-"));
+  folders.push(made);
+  const outfile = join(made, "daemon-entry.js");
+  const contents = "import \"./test/engine/support/daemon-git-probe.ts\";\nimport \"./src/cli/daemon-entry.ts\";\n";
+  await build({ ...options, entryPoints: [], stdin: { contents, resolveDir: packageRoot }, outfile, logLevel: "silent" });
+  return outfile;
+}
+
 /** The preload records main-thread starts and runs its reads once the configured daemon first listens. */
 const watchDaemonGit = `const cp = require("node:child_process");
 const fs = require("node:fs");
@@ -571,9 +588,9 @@ require("node:diagnostics_channel").subscribe("rerail:daemon:git", git => {
 `;
 
 /**
- * Has the daemon, started from its built entry as `rerail daemon start` starts it, read HEAD 20 times through its own
- * Git module once it listens: the head it read, how many Git processes Node started meanwhile, and the system time
- * the daemon's main thread spent per read.
+ * Has the daemon, bundled from its entry ({@link daemonEntryWithGitProbe}) and started as `rerail daemon start` starts
+ * it, read HEAD 20 times through its own Git module once it listens: the head it read, how many Git processes Node
+ * started meanwhile, and the system time the daemon's main thread spent per read.
  */
 async function daemonReads(root: string): Promise<{ head: string | undefined; nodeStarts: number; mainThreadSystemMs: number }> {
   const home = await folder("home");
@@ -594,7 +611,7 @@ async function reads({ gitHead, gitAsksEnded }) {
 `);
   const env = watchedEnvironment(home);
   env.NODE_OPTIONS = `${env.NODE_OPTIONS ?? ""} --require ${JSON.stringify(preload)}`;
-  const daemon = daemonProcess(home, env);
+  const daemon = daemonProcess(home, env, [], "ignore", await daemonEntryWithGitProbe());
   const result = await useDaemon(daemon, () => existsSync(out), () => readFile(out, "utf8"), "the daemon's reads");
   return JSON.parse(result) as Awaited<ReturnType<typeof daemonReads>>;
 }
@@ -609,10 +626,10 @@ interface MovedReads {
 }
 
 /**
- * Has the daemon, started from its built entry with the two folders of `copies` first on `PATH`, each holding a copy of
- * this machine's Git, read HEAD once; then move the first folder away and read HEAD with a blocking call, then move the
- * second away and read it with a call that does not block. Each move takes away the Git the daemon kept, so each call
- * starts a program that is no longer there before Git is looked for again.
+ * Has the daemon, bundled from its entry ({@link daemonEntryWithGitProbe}) and started with the two folders of `copies`
+ * first on `PATH`, each holding a copy of this machine's Git, read HEAD once; then move the first folder away and read
+ * HEAD with a blocking call, then move the second away and read it with a call that does not block. Each move takes
+ * away the Git the daemon kept, so each call starts a program that is no longer there before Git is looked for again.
  */
 async function daemonReadsAfterMoves(root: string, copies: readonly string[]): Promise<MovedReads> {
   const home = await folder("home");
@@ -638,7 +655,7 @@ async function reads(git) {
   const env = watchedEnvironment(home);
   env.PATH = [...copies, ...(env.PATH === undefined ? [] : [env.PATH])].join(":");
   env.NODE_OPTIONS = `${env.NODE_OPTIONS ?? ""} --require ${JSON.stringify(preload)}`;
-  const daemon = daemonProcess(home, env);
+  const daemon = daemonProcess(home, env, [], "ignore", await daemonEntryWithGitProbe());
   const result = await useDaemon(daemon, () => existsSync(out), () => readFile(out, "utf8"), "the daemon's reads");
   return JSON.parse(result) as MovedReads;
 }
