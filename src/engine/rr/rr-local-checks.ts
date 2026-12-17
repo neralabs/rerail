@@ -93,6 +93,8 @@ interface RuleView {
   readonly takes: (path: string) => boolean;
 }
 
+type CheckPlan = { view: RuleView; wait: boolean } | { error: unknown };
+
 interface Batch {
   readonly finish: (result: AuditResult) => void;
   readonly matching: readonly RerailRuleEntry[];
@@ -233,29 +235,34 @@ export class RerailLocalChecks {
 
   /** The hook waits only for admitted checks. Turn end still sees all the work that can steer. */
   checkSplit(edits: readonly CodeRuleEdit[], revision: number, scope: AuditScope, mode: AuditMode, owner: AuditOwner, waitMs: number | undefined): SplitLocalCheck {
-    if (this.#rules().shards) return this.#schedule(edits, revision, scope, mode, owner, waitMs);
-    const wait = this.#waitForSingle(waitMs, edits);
+    if (this.#closed) return { waited: undefined, all: Promise.resolve() };
+    const plan = this.#plan(edits, waitMs);
+    if ("error" in plan || plan.view.shards) return this.#schedule(edits, revision, scope, mode, owner, waitMs, plan);
     const all = this.check(edits, revision, scope, mode, owner);
-    return { waited: wait ? all : undefined, all };
+    return { waited: plan.wait ? all : undefined, all };
   }
 
-  #schedule(edits: readonly CodeRuleEdit[], revision: number, scope: AuditScope, mode: AuditMode, owner: AuditOwner, waitMs: number | undefined): SplitLocalCheck {
+  /** Admission can fail before the pool sees the edit. Let the owed attempt record and retry that failure. */
+  #plan(edits: readonly CodeRuleEdit[], waitMs: number | undefined): CheckPlan {
+    try {
+      const view = this.#rules();
+      const wait = !view.shards && waitMs !== undefined && this.#host.pool.hasCapacity && this.quickWithin(waitMs, edits);
+      return { view, wait };
+    } catch (error) {
+      return { error };
+    }
+  }
+
+  #schedule(edits: readonly CodeRuleEdit[], revision: number, scope: AuditScope, mode: AuditMode, owner: AuditOwner, waitMs: number | undefined, admission?: CheckPlan): SplitLocalCheck {
     if (this.#closed) return { waited: undefined, all: Promise.resolve() };
-    this.#recordUnread(edits.filter(edit => edit.readError !== undefined), { revision, scope, mode }, owner);
+    const plan = admission ?? this.#plan(edits, waitMs);
+    this.#recordUnread(edits.filter(edit => edit.readError !== undefined), { revision, scope, mode }, owner, plan);
     const files = edits.filter(edit => edit.readError === undefined).map(edit => ({ edit, base: edit, revision, scope, mode }));
     if (!files.length) return { waited: undefined, all: Promise.resolve() };
-    let shards: readonly LocalRuleShard[] | undefined;
-    try {
-      shards = this.#rules().shards;
-    } catch (error) {
-      return this.#single(files, owner, { error });
-    }
+    if ("error" in plan) return this.#single(files, owner, plan);
+    const { shards } = plan.view;
     if (shards === undefined) return this.#single(files, owner);
     return this.#split(files, owner, matchingShards(shards, files.map(file => file.edit.path)), waitMs);
-  }
-
-  #waitForSingle(waitMs: number | undefined, edits: readonly CodeRuleEdit[]): boolean {
-    return waitMs !== undefined && this.#host.pool.hasCapacity && this.quickWithin(waitMs, edits);
   }
 
   #single(files: Gathered[], owner: AuditOwner, problem?: { error: unknown }): SplitLocalCheck {
@@ -455,10 +462,11 @@ export class RerailLocalChecks {
     return Infinity;
   }
 
-  #recordUnread(edits: readonly CodeRuleEdit[], at: Pick<Gathered, "revision" | "scope" | "mode">, owner: AuditOwner): void {
+  #recordUnread(edits: readonly CodeRuleEdit[], at: Pick<Gathered, "revision" | "scope" | "mode">, owner: AuditOwner, plan: CheckPlan): void {
     if (edits.length === 0) return;
     const files = edits.map(edit => ({ edit, base: edit, ...at }));
-    const matching = this.#host.rules().filter(rule => isOn(rule) && files.some(file => takes(rule, file.edit.path)));
+    const active = "view" in plan ? plan.view.active : [];
+    const matching = active.filter(rule => files.some(file => takes(rule, file.edit.path)));
     const check = this.#begin(files, this.#program(owner), matching);
     const failures = edits.map(edit => ({ clauseId: "source", code: "source-incomplete" as const, message: edit.readError!, path: edit.path, stage: "read" as const }));
     this.#finish(check, { status: "failed", violations: [], failures });

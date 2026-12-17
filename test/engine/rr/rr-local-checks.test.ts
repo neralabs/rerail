@@ -621,13 +621,16 @@ describe("RerailLocalChecks", () => {
     expect(steers).toMatchObject([{ revision: 1, scope: ["a.py"] }]);
   });
 
-  it("retries a local check when the rule lookup throws", async () => {
+  it.each(["single", "split"])("retries a %s local check when the rule lookup throws", async kind => {
     const { checks, edit, busy, release, catalog, results, steers } = busyChecks();
     release();
     await busy;
     vi.spyOn(catalog, "read").mockImplementationOnce(() => { throw new Error("rule lookup failed"); });
-    const checking = checks.check([edit("a.py")], 1, "ai-output", "steer");
-    expect(await checking.catch((error: unknown) => error)).toBeUndefined();
+    const files = [edit("a.py")];
+    const checking = async () => kind === "split"
+      ? checks.checkSplit(files, 1, "ai-output", "steer", "session", 1_000).all
+      : checks.check(files, 1, "ai-output", "steer");
+    expect(await checking().catch((error: unknown) => error)).toBeUndefined();
     await vi.advanceTimersByTimeAsync(0);
     expect(results).toMatchObject([{ status: "failed", failures: [{ code: "adapter-error" }] }, { status: "completed" }]);
     expect(steers).toMatchObject([{ revision: 1, scope: ["a.py"] }]);
