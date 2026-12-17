@@ -556,10 +556,9 @@ on release journeys and human approval to promote to `latest`.
 - **Version.** `<next>-canary.<N>` (`scripts/release/candidates/canary-build.mjs`), where `<next>` is core's next
   release version (`nextCoreVersion` in `scripts/release/core.mjs`) and `<N>` counts that version's builds: 1 for its
   first, then one past the highest `<next>-canary.<N>` npm has of core or any of its six engine packages, which a run
-  that failed after publishing the engines leaves without core. npm's version list can trail a publish by minutes, so
-  the plan also reads each one's `canary` dist-tag, and moves past a number npm already serves for any of the seven. A release
-  starts its next version's count again: after 0.3.2, the first build is `0.3.3-canary.1`. Every
-  `<next>-canary.<N>` sorts below `<next>`, and above every build of an earlier version.
+  that failed after publishing the engines leaves without core (`nextCanaryNumber`). A release starts its next
+  version's count again: after 0.3.2, the first build is `0.3.3-canary.1`. Every `<next>-canary.<N>` sorts below
+  `<next>`, and above every build of an earlier version.
 - **Packages.** Builds via `.github/workflows/package.yml` with `reuse-engines: true` and
   `trusted-workflow: .github/workflows/release-canary.yml`: unlike `release.yml` (which builds every engine, tray
   binary, tool, and GPU kernels package fresh in its own run), `release-canary.yml` may reuse unchanged artifacts only
@@ -568,11 +567,14 @@ on release journeys and human approval to promote to `latest`.
   publishing. It checks the packed shrinkwrap at the planned version and publishes all 18 packages under `canary` with
   provenance: the six engine packages (with integrity read-back), the eleven GPU kernels packages, and
   `@neralabs/rerail` last. Its `dist-tags` job verifies all 18 packages under `canary`.
-- **Guards.** On a push, `plan` skips when `package.json`'s version moved (a Release pull request merge, handled by
-  `release-pr.yml` and `release.yml`), when nothing core ships changed since the commit recorded in the current
+- **Guards.** `plan` skips when the current `canary` build is of a later commit that has this run's commit in its
+  history: a re-run of an older run, which would otherwise move `canary` back to older code under a higher number. On
+  a push, it also skips when `package.json`'s version moved (a Release pull request merge, handled by
+  `release-pr.yml` and `release.yml`), or when nothing core ships changed since the commit recorded in the current
   `canary` build's `gitHead` (falling back to the push's `before` commit when `canary` has no qualifying `gitHead` at
   the current version, so a cancelled or failed core push is picked up by the next push without walking back across a
-  Release pull request bump).
+  Release pull request bump). When npm refuses core's publish as already done, the run passes only if the build npm
+  has is from its own commit: a later run can publish the number an earlier run planned first.
   Both `plan` and `publish` enforce `publishRefusal` (`scripts/release/dist-tags.mjs`), refusing any version older than
   `latest` or older than `canary`. Because `canary` is independent of `next`, an in-flight `vX.Y.Z` release on `next`
   never blocks or races a `canary` publish.

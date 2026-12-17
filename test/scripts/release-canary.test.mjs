@@ -9,8 +9,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, it } from "vitest";
 import semver from "semver";
-import { CANARY_BUILD_PACKAGES, canaryBuildVersion, main, nextCanaryNumber, planCanaryBuild, resolveCanaryDiffBase } from "../../scripts/release/candidates/canary-build.mjs";
-import { CANARY_TAG, isCanaryBuildVersion, publishRefusal } from "../../scripts/release/dist-tags.mjs";
+import { CANARY_BUILD_PACKAGES, canaryAheadReason, canaryBuildVersion, main, nextCanaryNumber, planCanaryBuild, resolveCanaryDiffBase } from "../../scripts/release/candidates/canary-build.mjs";
+import { CANARY_TAG, isCanaryBuildVersion, publishedFromOtherCommit, publishRefusal } from "../../scripts/release/dist-tags.mjs";
 import { removeFolderSync } from "../support/platform/remove-folder.ts";
 
 const scratch = mkdtempSync(join(tmpdir(), "release-canary-"));
@@ -156,6 +156,20 @@ describe("nextCanaryNumber", () => {
   it("moves past numbers npm already serves while its version list and dist-tags still trail them", async () => {
     const served = [`${engine}@0.3.2-canary.12`, `${CORE}@0.3.2-canary.13`];
     assert.equal(await nextCanaryNumber("0.3.2", CANARY_BUILD_PACKAGES, npm({ [CORE]: ["0.3.2-canary.11"] }, {}, served)), 14);
+  });
+});
+
+describe("publishedFromOtherCommit", () => {
+  const [mine, later] = ["a".repeat(40), "b".repeat(40)];
+
+  it.each([
+    ["this run's own build, from a re-run of its failed jobs", { gitHead: mine }, null],
+    ["a later run's build at the number this run planned", { gitHead: later }, new RegExp(`built from ${later}, not from this run's ${mine}: a later run published this number first`, "u")],
+    ["a build that records no commit", {}, /built from a commit it does not record/u],
+  ])("%s", (_label, manifest, expected) => {
+    const problem = publishedFromOtherCommit("@neralabs/rerail", "0.3.2-canary.12", manifest, mine);
+    if (expected === null) assert.equal(problem, null);
+    else assert.match(problem, expected);
   });
 });
 
@@ -393,6 +407,37 @@ describe("canary-build.mjs CLI", () => {
     const out = parseGithubOutput(readFileSync(output, "utf8"));
     assert.equal(out.publish, "false");
     assert.match(out.reason, /nothing core ships changed/u);
+  });
+
+  it.each(["push", "workflow_dispatch"])("skips a %s re-run of an older run once a later commit's build is the canary build", async (event) => {
+    const repo = makeGitCheckout("0.3.0");
+    const before = repo.head();
+    writeFileSync(join(repo.root, "src", "index.ts"), "export const v = 2;\n");
+    const older = repo.commit("core change whose run failed, re-run later");
+    writeFileSync(join(repo.root, "src", "index.ts"), "export const v = 3;\n");
+    const newer = repo.commit("core change published as 0.3.1-canary.12");
+    const output = join(repo.root, "github-output");
+    writeFileSync(output, "");
+
+    assert.equal(canaryAheadReason(repo.root, newer, newer), null);
+    assert.equal(canaryAheadReason(repo.root, before, older), null);
+    assert.equal(canaryAheadReason(repo.root, "not a commit", older), null);
+    assert.equal(canaryAheadReason(repo.root, "f".repeat(40), older), null);
+    assert.match(canaryAheadReason(repo.root, newer, older), /a later commit than/u);
+
+    const { code } = await runCli(
+      repo.root,
+      ["plan", "--event", event, "--before", before, "--after", older],
+      {
+        env: { GITHUB_OUTPUT: output },
+        readDistTags: async () => ({ latest: "0.3.0", canary: "0.3.1-canary.12" }),
+        readPublishedManifest: async (_name, version) => (version === "0.3.1-canary.12" ? { version, gitHead: newer } : null),
+      },
+    );
+    assert.equal(code, 0);
+    const out = parseGithubOutput(readFileSync(output, "utf8"));
+    assert.equal(out.publish, "false");
+    assert.match(out.reason, new RegExp(`canary build is of ${newer.slice(0, 12)}, a later commit than ${older.slice(0, 12)}`, "u"));
   });
 
   it("does not walk back across a Release PR version bump when resolving canary gitHead", async () => {

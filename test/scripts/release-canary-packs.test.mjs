@@ -136,6 +136,31 @@ describe("canary-packs.mjs plan", () => {
     expect((await plan(repo.root, canaryOf("0".repeat(39) + "1"))).outputs.packs).toBe("a b");
   });
 
+  it.each(["push", "workflow_dispatch"])("leaves out a pack whose canary build is of a later commit, on a %s re-run of an older run", async (event) => {
+    const repo = checkout();
+    repo.write("packs/a/rules/x.json", '{ "older": true }\n');
+    repo.write("packs/b/rules/x.json", '{ "older": true }\n');
+    const older = repo.commit("a merge whose run failed, re-run later");
+    repo.write("packs/a/rules/x.json", '{ "newer": true }\n');
+    const newer = repo.commit("a merge whose run published a's canary");
+    const root = repo.root;
+    const outputFile = join(mkdtempSync(join(scratch, "out-")), "output");
+    writeFileSync(outputFile, "");
+    const printed = [];
+    const code = await main(["plan", "--event", event, "--after", older, "--core", "0.3.1-canary.7"], {
+      root,
+      env: { GITHUB_OUTPUT: outputFile },
+      print: (line) => printed.push(line),
+      readDistTags: async (packageName) => (packageName === name("a") ? { latest: "0.1.0", canary: "0.1.1-canary.3" } : { latest: "0.1.0" }),
+      readPublishedManifest: async (packageName, version) => (packageName === name("a") && version === "0.1.1-canary.3" ? { version, gitHead: newer } : null),
+      readPublishedVersions: async () => [],
+      readNextVersions: () => new Map([[name("a"), "0.1.1"], [name("b"), "0.1.1"]]),
+    });
+    expect(code).toBe(0);
+    expect(readFileSync(outputFile, "utf8")).toContain("packs=b\n");
+    expect(printed.join("\n")).toContain(`${name("a")}: the canary build is of ${newer.slice(0, 12)}, a later commit than ${older.slice(0, 12)}`);
+  });
+
   it("leaves out a pack npm never had with a notice and one no changeset bumps, and fails none of them", async () => {
     const repo = checkout();
     repo.write("packs/a/rules/x.json", '{ "changed": true }\n');

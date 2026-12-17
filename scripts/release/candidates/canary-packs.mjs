@@ -10,6 +10,8 @@
 //       - npm has never had it: its first publish is made by hand, as a release's is, and gives it the trusted
 //         publisher a canary needs (a notice, not a failure);
 //       - no pending changeset bumps it: the Release pull request's merge, which release-packs.yml publishes;
+//       - its `canary` build is of a later commit than `--after`, one that has it in its history: a re-run of an
+//         older run, which would move `canary` back to older files (canaryAheadReason in canary-build.mjs);
 //       - on a push, nothing it publishes (publishedChanges in ../packs.mjs, as the changeset check reads it) changed
 //         since its newest published version: the commit its `canary` build names (`gitHead`) when that commit is an
 //         ancestor at the pack's current version, else the commit of its release tag `<name>@<version>`
@@ -49,7 +51,7 @@ import {
   readPublishedVersionsOrNone,
 } from "../dist-tags.mjs";
 import { publishedChanges, publishedPacks, releasableChanges, releaseTag } from "../packs.mjs";
-import { canaryVersion, gitShow, nextCanaryNumber, resolveCanaryDiffBase } from "./canary-build.mjs";
+import { canaryAheadReason, canaryVersion, commitOf, gitShow, nextCanaryNumber, resolveCanaryDiffBase } from "./canary-build.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 
@@ -57,21 +59,23 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 const SERVE_PAUSE_MS = 30_000;
 
 /**
- * Why a run leaves out published pack `{ name, distTags, next, changed }` (planCanaryPack's), as `{ kind, reason }`
- * with `kind` `first` (never published) or `skip`, or null when it builds one.
+ * Why a run leaves out published pack `{ name, distTags, next, changed, canaryAhead }` (planCanaryPack's), as
+ * `{ kind, reason }` with `kind` `first` (never published) or `skip`, or null when it builds one.
  */
-export function packLeftOut({ name, distTags, next, changed = null }, event) {
+export function packLeftOut({ name, distTags, next, changed = null, canaryAhead = null }, event) {
   if (Object.keys(distTags).length === 0) return { kind: "first", reason: `${name} has never been published, so it has no trusted publisher yet: its first publish is made by hand (docs/publishing-a-new-pack.md)` };
   if (next === undefined) return { kind: "skip", reason: `no pending changeset bumps ${name}` };
+  if (canaryAhead !== null) return { kind: "skip", reason: `${name}: ${canaryAhead}` };
   if (event === "push" && changed !== null && changed.length === 0) return { kind: "skip", reason: `nothing ${name} publishes changed since its newest published version` };
   return null;
 }
 
 /**
- * What a run does with one published pack: `{ id, name, distTags, next, changed, canaryNumber }`, where `distTags`
- * are its npm dist-tags (`{}` when npm never had it), `next` the version its pending changesets give it (undefined for
- * none), `changed` the paths it publishes that changed since its newest published version (null when nothing tells,
- * or on `workflow_dispatch`), and `canaryNumber` the number of its build of `next` (nextCanaryNumber; read only for a
+ * What a run does with one published pack: `{ id, name, distTags, next, changed, canaryAhead, canaryNumber }`, where
+ * `distTags` are its npm dist-tags (`{}` when npm never had it), `next` the version its pending changesets give it
+ * (undefined for none), `changed` the paths it publishes that changed since its newest published version (null when
+ * nothing tells, or on `workflow_dispatch`), `canaryAhead` why its `canary` build, of a later commit, passes this run
+ * by (canaryAheadReason in canary-build.mjs; null when it does not), and `canaryNumber` the number of its build of `next` (nextCanaryNumber; read only for a
  * pack packLeftOut keeps). Returns `{ kind, version?, reason }`, `kind` one of `publish`, `first` (never published),
  * `skip` and `refused`.
  */
@@ -102,15 +106,6 @@ export function planCanaryPacks(packs, context) {
     plan[kind].push({ id: pack.id, name: pack.name, ...decision });
   }
   return plan;
-}
-
-/** The commit `ref` names in `root`, or undefined when it names none. */
-function commitOf(root, ref) {
-  try {
-    return execFileSync("git", ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
-  } catch {
-    return undefined;
-  }
 }
 
 /**
@@ -211,15 +206,19 @@ async function planCommand(argv, io) {
     const distTags = await io.readDistTags(pack.name);
     const next = nextVersions.get(pack.name);
     let changed = null;
-    if (context.event === "push" && next !== undefined && Object.keys(distTags).length > 0) {
+    let canaryAhead = null;
+    if (next !== undefined && Object.keys(distTags).length > 0) {
       const canary = distTags[CANARY_TAG];
       const canaryCommit = canary === undefined ? null : ((await io.readPublishedManifest(pack.name, canary))?.gitHead ?? null);
-      const base = packDiffBase(io.root, pack, { canaryCommit, after });
-      const files = JSON.parse(readFileSync(join(io.root, "packs", pack.id, "package.json"), "utf8")).files ?? [];
-      changed = packChanges(io.root, { id: pack.id, files }, base, after);
-      io.print(`${pack.name}: ${base === null ? "no commit to diff from" : `${changed.length} published file(s) changed since ${base.slice(0, 12)}`}`);
+      canaryAhead = canaryAheadReason(io.root, canaryCommit, after);
+      if (context.event === "push" && canaryAhead === null) {
+        const base = packDiffBase(io.root, pack, { canaryCommit, after });
+        const files = JSON.parse(readFileSync(join(io.root, "packs", pack.id, "package.json"), "utf8")).files ?? [];
+        changed = packChanges(io.root, { id: pack.id, files }, base, after);
+        io.print(`${pack.name}: ${base === null ? "no commit to diff from" : `${changed.length} published file(s) changed since ${base.slice(0, 12)}`}`);
+      }
     }
-    const entry = { ...pack, distTags, next, changed };
+    const entry = { ...pack, distTags, next, changed, canaryAhead };
     if (packLeftOut(entry, context.event) === null) entry.canaryNumber = await nextCanaryNumber(next, [pack.name], io);
     packs.push(entry);
   }

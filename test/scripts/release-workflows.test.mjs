@@ -736,6 +736,10 @@ describe("release-canary.yml", () => {
     expect(steps[core].env.PACKAGE_TARBALL).toBe("release/${{ needs.package.outputs.tarball }}");
     expect(steps[core].env.RELEASE_CHANNEL).toBe("canary");
     expect(steps[core].run).toContain("--tag canary --provenance");
+    // "Already on npm" passes only for this run's own build: another run can publish the number this one planned first.
+    expect(steps[core].env.RELEASE_COMMIT).toBe("${{ github.sha }}");
+    expect(steps[core].run.indexOf("publishedFromOtherCommit(")).toBeGreaterThan(steps[core].run.indexOf("alreadyOnRegistry("));
+    expect(steps[core].run.indexOf("publishedFromOtherCommit(")).toBeLessThan(steps[core].run.indexOf("is already on npm (a re-run)"));
     for (const step of steps.slice(engines)) {
       expect(step.if, step.name).toBeUndefined();
       expect(step["continue-on-error"], step.name).toBeUndefined();

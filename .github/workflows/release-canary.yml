@@ -255,11 +255,14 @@ jobs:
           RELEASE_VERSION: ${{ needs.plan.outputs.version }}
         run: node scripts/release/kernels/packages.mjs publish release
 
+      # npm refusing core as already published is success only when the build it has is this run's (a re-run of this
+      # run's failed jobs): a later run can publish the number this run planned first (publishedFromOtherCommit).
       - name: Publish core
         env:
           PACKAGE_TARBALL: release/${{ needs.package.outputs.tarball }}
           RELEASE_CHANNEL: canary
           RELEASE_VERSION: ${{ needs.plan.outputs.version }}
+          RELEASE_COMMIT: ${{ github.sha }}
         run: |
           set -euo pipefail
           errors="$RUNNER_TEMP/npm-publish.err"
@@ -269,6 +272,7 @@ jobs:
             cat "$errors" >&2
             node --input-type=module -e 'import { readFileSync } from "node:fs"; import { alreadyOnRegistry } from "./scripts/release/packs.mjs"; process.exit(alreadyOnRegistry(readFileSync(process.argv[1], "utf8")) ? 0 : 1);' "$errors" \
               || { echo "::error::npm publish @neralabs/rerail@${RELEASE_VERSION} failed" >&2; exit 1; }
+            node --input-type=module -e 'import { publishedFromOtherCommit, readPublishedManifest } from "./scripts/release/dist-tags.mjs"; const { RELEASE_VERSION: version, RELEASE_COMMIT: commit } = process.env; const problem = publishedFromOtherCommit("@neralabs/rerail", version, await readPublishedManifest("@neralabs/rerail", version), commit); if (problem !== null) { console.log(`::error::${problem}`); process.exit(1); }'
             echo "::notice::@neralabs/rerail@${RELEASE_VERSION} is already on npm (a re-run): not published again"
           fi
 
