@@ -44,14 +44,16 @@ name: Package
 #     artifact lookup namespaces its artifact name to that workflow, accepts only runs of that workflow on `main`
 #     (never `ci.yml`, `env-matrix.yml`, or any PR branch), and verifies both the GitHub artifact zip SHA-256 digest and
 #     the per-file `SHA256SUMS` manifest before using the downloaded files.
-#   - With `reuse-ci-engines` too (release-canary.yml), `native`'s engine lookup, after that workflow's own misses, reads
-#     the engine ci.yml's build jobs built from the same engine inputs with the same command (Linux x64, Windows x64,
-#     macOS arm64, on the same runner images): from ci.yml's pushes to main, then from its runs of pull requests of
-#     this repository merged into main, never a fork's or an open pull request's, with the same digest and `SHA256SUMS`
-#     checks (.github/actions/engine-artifact `ci-workflow`, docs/release.md "Automatic canary builds").
-# release.yml passes nothing (`reuse-engines: false`, `trusted-workflow: ""`), so builds every engine, tray binary,
-# tool and kernels package fresh and uploads or saves none for reuse: what it publishes comes from its own run, never
-# from an artifact another workflow uploaded.
+#   - With `reuse-ci-engines` too (release-canary.yml and release.yml), `native`'s engine lookup, after that workflow's
+#     own misses, reads the engine ci.yml's build jobs built from the same engine inputs with the same command (Linux
+#     x64, Windows x64, macOS arm64, on the same runner images) on a push to main, and with `ci-merged-pulls`
+#     (release-canary.yml alone) then on a run of a pull request of this repository merged into main; never a fork's
+#     or an open pull request's, with the same digest and `SHA256SUMS` checks (.github/actions/engine-artifact
+#     `ci-workflow`, docs/release.md "Automatic canary builds").
+# release.yml passes `reuse-engines`, `trusted-workflow: .github/workflows/release-canary.yml` and `reuse-ci-engines`:
+# a release takes what canary runs on main and ci.yml's pushes to main built from the same inputs, verified, and runs
+# every check and smoke on it; what it uploads on a miss no later run reads (its runs are not release-canary.yml's),
+# and it saves no compile cache store (a tag is no push to main).
 
 on:
   workflow_call:
@@ -66,7 +68,11 @@ on:
         type: boolean
         default: false
       reuse-ci-engines:
-        description: With reuse-engines and trusted-workflow, also take the engine ci.yml built from the same engine inputs, from its pushes to main or its runs of pull requests merged into main
+        description: With reuse-engines and trusted-workflow, also take the engine ci.yml built from the same engine inputs on a push to main
+        type: boolean
+        default: false
+      ci-merged-pulls:
+        description: With reuse-ci-engines, also take one ci.yml built on a run of a pull request of this repository merged into main
         type: boolean
         default: false
       trusted-workflow:
@@ -151,6 +157,7 @@ jobs:
           mode: find
           trusted-workflow: ${{ inputs.trusted-workflow }}
           ci-workflow: ${{ inputs.reuse-ci-engines && '.github/workflows/ci.yml' || '' }}
+          ci-merged-pulls: ${{ inputs.ci-merged-pulls }}
 
       - id: tray
         if: inputs.reuse-engines
@@ -204,7 +211,7 @@ jobs:
 
       # Straight after the engine build, before the tray program, so the store holds the engine's objects alone (as
       # release-cache.yml saves it) and a later smoke failure still keeps it. Only on a push to main when the caller
-      # opted in (`reuse-engines`, i.e. env-matrix.yml); release.yml never passes `reuse-engines` and never saves.
+      # opted in (`reuse-engines`: env-matrix.yml and release-canary.yml; release.yml runs on a tag and never saves).
       - name: Save the compile cache for later runs
         if: inputs.reuse-engines && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.engine.outputs.hit != 'true'
         uses: ./.github/actions/rust-compile-cache/save

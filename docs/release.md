@@ -16,7 +16,11 @@ throughout.
 
 `.github/workflows/release.yml` builds the seven packages the updater installs from, core and one engine package per
 operating system and processor, via `.github/workflows/package.yml`, and test-installs them on each platform before
-publishing.
+publishing. An engine, tray program, engine tool or GPU kernels package that `main`'s runs already built from the
+tag's inputs is reused, not built again: `release-canary.yml`'s artifacts from its runs on `main`, and the engines
+`ci.yml` built on a push to `main` ([Automatic canary builds](#automatic-canary-builds), **Engines CI built**; never a
+pull request's run), each verified by its zip digest and `SHA256SUMS`. Every check and smoke below runs on a reused one
+as on a built one.
 
 <details>
 <summary>Build and check steps</summary>
@@ -557,9 +561,9 @@ on release journeys and human approval to promote to `latest`.
   core's next release version (`nextCoreVersion` in `scripts/release/core.mjs`). Each run number strictly increases on
   `canary`, and every `<next>-canary.<N>` sorts below `<next>`.
 - **Packages.** Builds via `.github/workflows/package.yml` with `reuse-engines: true`,
-  `trusted-workflow: .github/workflows/release-canary.yml` and `reuse-ci-engines: true`: unlike `release.yml` (which
-  builds every engine, tray binary, tool, and GPU kernels package fresh in its own run), `release-canary.yml` may reuse
-  unchanged artifacts from earlier `release-canary.yml` runs on `main`, and the engines `ci.yml` built, verifying both
+  `trusted-workflow: .github/workflows/release-canary.yml`, `reuse-ci-engines: true` and `ci-merged-pulls: true`:
+  `release-canary.yml` may reuse unchanged artifacts from earlier `release-canary.yml` runs on `main`, and the engines
+  `ci.yml` built (`release.yml` reuses the same, but `ci.yml`'s from pushes to `main` alone), verifying both
   the GitHub artifact zip SHA-256 digest and a per-file `SHA256SUMS` manifest before unpacking and publishing. Every
   check and smoke of `package.yml`'s native job still runs on a reused engine. It checks the packed shrinkwrap at the
   planned version and publishes all 18 packages under `canary` with
@@ -573,10 +577,11 @@ on release journeys and human approval to promote to `latest`.
   - a run of `.github/workflows/ci.yml` in this repository, never a fork's (its head repository is this one), whose
     artifact has the canary's exact name, so the same engine inputs;
   - first a push to `main` of a commit in `main`'s history;
-  - otherwise a `pull_request` run whose head commit belongs to a pull request of this repository merged into `main`,
-    its merge commit in `main`'s history. An open pull request's run is never read: what reaches `canary` is code a
-    reviewed pull request merged. A pull request's run executes that pull request's workflow and scripts, so a
-    merged pull request's earlier commits are trusted as far as its review covered them.
+  - otherwise, for the canary alone (`ci-merged-pulls`), a `pull_request` run whose head commit belongs to a pull
+    request of this repository merged into `main`, its merge commit in `main`'s history. An open pull request's run is
+    never read: what reaches `canary` is code a reviewed pull request merged. A pull request's run executes that pull
+    request's workflow and scripts, so a merged pull request's earlier commits are trusted as far as its review
+    covered them. `release.yml` reads `main`'s pushes alone.
 
   The other three engines (macOS x64, Linux arm64, Windows arm64), which `ci.yml` doesn't build, the canary builds
   itself, from the compile cache ([Build cache](#build-cache)). The macOS x64 engine is cross-compiled on an Apple

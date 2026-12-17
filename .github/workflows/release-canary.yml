@@ -143,6 +143,7 @@ jobs:
       reuse-engines: true
       trusted-workflow: .github/workflows/release-canary.yml
       reuse-ci-engines: true
+      ci-merged-pulls: true
     # package.yml's builds read main's compile cache store, earlier release-canary.yml runs' verified artifacts, and
     # ci.yml's engines, whose runs' pull requests they read (merged into main or not).
     permissions:
