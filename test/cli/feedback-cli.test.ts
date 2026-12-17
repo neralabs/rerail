@@ -330,7 +330,7 @@ describe("rerail feedback", () => {
     ]);
   });
 
-  it("falls back to checkout scoping when RERAIL_SESSION_ID is blank, unknown, unsteered, or from another repository", async () => {
+  it("falls back to checkout scoping for stale or unrelated RERAIL_SESSION_ID, but never steals another session's steer for an open unsteered session in the same checkout", async () => {
     const { root, workspace, repositoryId, runIn, notes } = await steeredRepository();
     const { wt1, wt2 } = addWorktrees(workspace, root, ["wt1", "wt2"]);
     const otherRepo = join(root, "other-repo");
@@ -339,9 +339,13 @@ describe("rerail feedback", () => {
     const otherRepositoryId = startTestRepository(otherRepo);
     recordSteeredSessions(repositoryId, [
       { session: { host: "claude-code", sessionId: "wt1-steered", cwd: wt1! } },
-      { session: { host: "claude-code", sessionId: "wt1-unsteered", cwd: wt1! }, rules: [] },
+      { session: { host: "claude-code", sessionId: "wt1-open-unsteered", cwd: wt1! }, rules: [] },
+      { session: { host: "claude-code", sessionId: "wt1-ended-unsteered", cwd: wt1! }, rules: [] },
       { session: { host: "claude-code", sessionId: "wt2-later", cwd: wt2! } },
     ]);
+    const store = new SqliteSessionStore(defaultRerailDatabasePath(), { repositoryId });
+    store.closeSession("wt1-ended-unsteered");
+    store.close();
     recordSteeredSessions(otherRepositoryId, [
       { session: { host: "claude-code", sessionId: "other-repo-session", cwd: otherRepo } },
     ]);
@@ -349,8 +353,9 @@ describe("rerail feedback", () => {
     for (const [label, value] of [
       ["blank", "   "],
       ["unknown", "no-such-session"],
-      ["unsteered", "wt1-unsteered"],
+      ["ended", "wt1-ended-unsteered"],
       ["other-repo", "other-repo-session"],
+      ["open-unsteered", "wt1-open-unsteered"],
     ] as const) {
       await runIn(wt1!, { RERAIL_SESSION_ID: value }, RULE, `fallback-${label}`);
     }
@@ -358,19 +363,20 @@ describe("rerail feedback", () => {
     expect(notes().map(note => ({ sessionId: note.sessionId, reason: note.reason }))).toEqual([
       { sessionId: "wt1-steered", reason: "fallback-blank" },
       { sessionId: "wt1-steered", reason: "fallback-unknown" },
-      { sessionId: "wt1-steered", reason: "fallback-unsteered" },
+      { sessionId: "wt1-steered", reason: "fallback-ended" },
       { sessionId: "wt1-steered", reason: "fallback-other-repo" },
+      { sessionId: null, reason: "fallback-open-unsteered" },
     ]);
   });
 
-  it("recognizes a repository rule recorded in checkout_rule_files even when no session in the checkout was steered", async () => {
+  it("recognizes a repository rule recorded on another checkout or steered only in another worktree without misattributing it", async () => {
     const { root, workspace, repositoryId, runIn, notes } = await steeredRepository();
     const { wt1, wt2 } = addWorktrees(workspace, root, ["wt1", "wt2"]);
     const database = openRerailDatabase(defaultRerailDatabasePath());
     try {
-      const checkout = database.$client.prepare("SELECT checkout_path AS path FROM checkouts WHERE repository_key = ? LIMIT 1").get(repositoryId) as { path: string };
+      const wt2Checkout = recordCheckout(database, wt2!, "person").checkoutPath;
       database.insert(checkoutRuleFiles).values({
-        checkoutPath: checkout.path,
+        checkoutPath: wt2Checkout,
         fileName: "no-forbidden.rerail",
         ruleId: "no-forbidden",
         document: { kind: "rerail", stored: { id: "no-forbidden", source: '.policy "no-forbidden" revision 1\n', files: {} } },
@@ -381,17 +387,15 @@ describe("rerail feedback", () => {
       database.$client.close();
     }
     recordSteeredSessions(repositoryId, [
-      { session: { host: "claude-code", sessionId: "wt2-only", cwd: wt2! }, rules: ["no-forbidden"] },
+      { session: { host: "claude-code", sessionId: "wt2-only", cwd: wt2! }, rules: ["removed-pack-rule"] },
     ]);
 
-    await runIn(wt1!, {}, "no-forbidden", "manual note from unsteered worktree");
+    await runIn(wt1!, {}, "no-forbidden", "manual note for checkout rule");
+    await runIn(wt1!, {}, "removed-pack-rule", "manual note for rule steered in wt2");
 
-    expect(notes()).toEqual([expect.objectContaining({
-      ruleId: "no-forbidden",
-      packId: null,
-      host: null,
-      sessionId: null,
-      reason: "manual note from unsteered worktree",
-    })]);
+    expect(notes().map(note => ({ ruleId: note.ruleId, packId: note.packId, host: note.host, sessionId: note.sessionId, reason: note.reason }))).toEqual([
+      { ruleId: "no-forbidden", packId: null, host: null, sessionId: null, reason: "manual note for checkout rule" },
+      { ruleId: "removed-pack-rule", packId: null, host: null, sessionId: null, reason: "manual note for rule steered in wt2" },
+    ]);
   });
 });

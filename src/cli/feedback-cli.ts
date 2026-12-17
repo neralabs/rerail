@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
-import { and, asc, eq, inArray, sql, type SQL } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, sql, type SQL } from "drizzle-orm";
 import type { RerailHost } from "../engine/adapter-contract.js";
 import { listRepositories, lookupCheckout, repositoryHistoryIds } from "../engine/catalog/repository-registry.js";
 import { gitExecutable } from "../engine/git.js";
@@ -120,13 +120,36 @@ function steeredSession(
 }
 
 /**
- * The checkout's repository, and the session the rule steered with its coding agent, as far as Rerail knows: the
- * session the calling shell names (`RERAIL_SESSION_ID` or `CODEX_THREAD_ID`) when it was steered for `ruleId` in this
- * repository, else the session in this checkout the rule last steered. A note needs a repository: `rerail reset`
- * deletes notes by repository, and a steer only ever comes in one.
+ * Whether `sessionId` is an open session in this checkout and repository: if so, a missing steer receipt means this
+ * session was not steered for the rule, rather than a stale or inherited id that should fall back to another session
+ * in the same checkout.
+ */
+function activeShellSessionInCheckout(
+  database: RerailDatabase,
+  sessionId: string,
+  repositoryIds: readonly string[],
+  checkoutPath: string,
+): boolean {
+  return database.select({ id: sessions.sessionId })
+    .from(sessions)
+    .where(and(
+      eq(sessions.sessionId, sessionId),
+      inArray(sessions.repositoryId, repositoryIds),
+      isNull(sessions.endedAt),
+      sessionInCheckout(checkoutPath),
+    )).get() !== undefined;
+}
+
+/**
+ * The checkout's repository, its history ids, and the session the rule steered with its coding agent, as far as Rerail
+ * knows: the session the calling shell names (`RERAIL_SESSION_ID` or `CODEX_THREAD_ID`) when it was steered for
+ * `ruleId` in this repository, else (unless the shell names an open session in this checkout that was not steered for
+ * `ruleId`) the session in this checkout the rule last steered. A note needs a repository: `rerail reset` deletes
+ * notes by repository, and a steer only ever comes in one.
  */
 function steeredHere(database: RerailDatabase, ruleId: string, cwd: string, env: NodeJS.ProcessEnv): {
   repositoryId: string;
+  repositoryIds: readonly string[];
   session: { sessionId: string; host: RerailHost } | undefined;
 } {
   // Without Git no checkout is found at all: say that, not that this is no repository.
@@ -138,16 +161,20 @@ function steeredHere(database: RerailDatabase, ruleId: string, cwd: string, env:
   const repository = listRepositories(database).find(candidate => candidate.repositoryKey === checkout.repositoryKey);
   const repositoryIds = repository === undefined ? [checkout.repositoryKey] : repositoryHistoryIds(repository);
   const fromShell = shellSessionId(database, repositoryIds, env);
-  const session = (fromShell === undefined ? undefined : steeredSession(database, ruleId, repositoryIds, eq(sessions.sessionId, fromShell)))
-    ?? steeredSession(database, ruleId, repositoryIds, sessionInCheckout(checkout.checkoutPath));
-  return { repositoryId: checkout.repositoryKey, session };
+  const session = fromShell === undefined
+    ? steeredSession(database, ruleId, repositoryIds, sessionInCheckout(checkout.checkoutPath))
+    : steeredSession(database, ruleId, repositoryIds, eq(sessions.sessionId, fromShell))
+      ?? (activeShellSessionInCheckout(database, fromShell, repositoryIds, checkout.checkoutPath)
+        ? undefined
+        : steeredSession(database, ruleId, repositoryIds, sessionInCheckout(checkout.checkoutPath)));
+  return { repositoryId: checkout.repositoryKey, repositoryIds, session };
 }
 
 function record(database: RerailDatabase, ruleId: string, words: readonly string[], context: FeedbackContext): number {
   const reason = oneLine(words);
   if (ruleId.length > RULE_ID_MAX) throw new Error(`A rule id is at most ${RULE_ID_MAX} characters`);
   if (CONTROL.test(ruleId)) throw new Error("A rule id holds no control or invisible characters; use the id in brackets at the end of the steer's line");
-  const { repositoryId, session } = steeredHere(database, ruleId, context.cwd ?? process.cwd(), context.env ?? process.env);
+  const { repositoryId, repositoryIds, session } = steeredHere(database, ruleId, context.cwd ?? process.cwd(), context.env ?? process.env);
   // Which installed pack lists the rule, from the packs' manifests: a note needs no compiled rule, and compiling every
   // installed pack's rules (`loadRulePacks`) would cost each `rerail feedback` seconds.
   const home = defaultRerailHome(context.env);
@@ -159,7 +186,8 @@ function record(database: RerailDatabase, ruleId: string, words: readonly string
     || database.select({ id: checkoutRuleFiles.ruleId }).from(checkoutRuleFiles)
       .innerJoin(checkouts, eq(checkouts.checkoutPath, checkoutRuleFiles.checkoutPath))
       .where(and(eq(checkoutRuleFiles.ruleId, ruleId), eq(checkouts.repositoryKey, repositoryId)))
-      .get() !== undefined;
+      .get() !== undefined
+    || steeredSession(database, ruleId, repositoryIds, sql`1 = 1`) !== undefined;
   if (!known) throw new Error(`Rerail has no rule ${ruleId}; use the id in brackets at the end of the steer's line`);
   database.insert(steerFeedback).values({
     id: randomUUID(),
