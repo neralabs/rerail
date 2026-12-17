@@ -23,10 +23,9 @@
 //                   files LEFT_OUT names. A writer that opens its own new file and hands it to them puts it in place
 //                   unsynced, as session records were: writeLedgerFile kept its own copy of replaceFile's write, and
 //                   the copy missed the sync replaceFile gained. Each helper of the owner that puts a file in place
-//                   syncs it first, except for the separate session-record writer.
+//                   syncs it first, except for an empty session marker.
 //   unsynced-replace  Only file-replace.ts and ledger-paths.ts may load the private async writer. One exports the
-//                   replacement that always syncs; the other takes the unsynced entry for session records a hook
-//                   rewrites while its coding agent waits.
+//                   replacement that always syncs; the other skips the sync only when there are no bytes to lose.
 //   checkout-paths  realpath and realpathSync of node:fs, in the modules that key records by a checkout path or look
 //                   a caller's folder up in its checkout (KEYED). On Windows the JS realpath keeps the caller's
 //                   spelling (`c:\work\app`, VS Code's, or 8.3 short names, `C:\Users\RUNNER~1`) while Git prints
@@ -55,6 +54,12 @@
 //                   scrub, which kept its own list of files, never read them. In session-records.ts itself, each
 //                   store made through `listed()`, which every writer takes, must be named in SESSION_RECORD_STORES,
 //                   the list the scrub reads (`unlistedStoreProblems`).
+//   home-logs       Literal .log and .jsonl filenames apart from the session stores belong in HOME_LOGS. A filename
+//                   beside the list, even in the owner, gives a writer a log that `rerail scrub` never reads.
+//   sqlite-open     A better-sqlite3 connection, with or without `new`, anywhere in src/ but the opens SQLITE_OPENS
+//                   names (src/engine/storage/damage/observed-sqlite.ts and the stores other than rerail.sqlite). A
+//                   connection opened elsewhere reports no damaged page: status, hooks and the daemon then say nothing
+//                   of a damaged database, and a caller that passes just `path` may still open rerail.sqlite.
 //
 // One walk of each file finds every way to reach a name: an `import` (named, default or namespace), `import x =
 // require(...)`, the module's name as an argument of any call (`require`, `import()`, a `createRequire` result,
@@ -88,6 +93,31 @@ export const KEYED = [
 ];
 
 const inSrc = path => path.startsWith("src/");
+
+// A raw handle may point at rerail.sqlite even when its caller passes just `path`. Allow only the factory and the
+// known other stores. Uninstall reads checkouts with Node before removing the native driver and reports its own error.
+const SQLITE_OPENS = new Map([
+  ["src/engine/storage/damage/observed-sqlite.ts#openObservedSqlite", "path"],
+  ["src/runtime/remote-outbox.ts#openState", "REMOTE_OUTBOX_FILE"],
+  ["src/runtime/remote-cursors.ts#takenByRemotes", "outboxPath"],
+  ["src/setup/claude-status-store.ts#openStatusDatabase", "path"],
+  ["src/setup/settings-entries-store.ts#openDatabase", "path"],
+  ["src/cli/setup-cli.ts#recordedCheckouts", "path"],
+]);
+
+function allowedSqliteOpen(path, call) {
+  const file = call.arguments?.[0];
+  if (!file || file.text === ":memory:") return true;
+  const target = ts.isCallExpression(file) ? file.arguments.at(-1) ?? file : file;
+  return SQLITE_OPENS.get(`${path}#${functionName(call)}`) === target.getText();
+}
+
+function sqliteConstructor({ module, path }) {
+  const name = canonical(module, path).join(".");
+  if (module === "node:sqlite") return name === "DatabaseSync";
+  return module === "better-sqlite3" && name === "";
+}
+
 const inHookCode = path => path.startsWith("src/hosts/") || path.startsWith("src/harness/");
 
 /** The module of src/ that reads and writes session record files, by its repository path. */
@@ -530,20 +560,36 @@ class FileTexts {
   }
 }
 
+/** The ledger and watermark belong to a session directory, never the home itself. */
+function sessionLogName(node) {
+  if (node.text !== "events.jsonl" && node.text !== "watermarks.jsonl") return false;
+  return node.getSourceFile().fileName === RECORDS_OWNER;
+}
+
+/** Only a log's `files` array is read by scrub, not other constants in the module. */
+function listedHomeLog(node) {
+  if (node.getSourceFile().fileName !== "src/engine/storage/rerail-home.ts") return false;
+  const files = node.parent.parent;
+  if (!ts.isArrayLiteralExpression(node.parent) || !ts.isPropertyAssignment(files) || files.name.getText() !== "files") return false;
+  return ts.findAncestor(files, ts.isVariableDeclaration)?.name.getText() === "HOME_LOGS";
+}
+
 /** The checks {@link Walk#check} runs at a node of each kind, by method name, in this order. */
 const CHECKS = new Map([
   [ts.SyntaxKind.ImportDeclaration, ["checkBindings", "checkLoad"]],
   [ts.SyntaxKind.ImportEqualsDeclaration, ["checkBindings", "checkLoad"]],
   [ts.SyntaxKind.VariableDeclaration, ["checkBindings"]],
   [ts.SyntaxKind.ExportDeclaration, ["checkLoad"]],
-  [ts.SyntaxKind.StringLiteral, ["checkLoadingArgument"]],
-  [ts.SyntaxKind.NoSubstitutionTemplateLiteral, ["checkLoadingArgument"]],
+  [ts.SyntaxKind.StringLiteral, ["checkLoadingArgument", "checkHomeLog"]],
+  [ts.SyntaxKind.NoSubstitutionTemplateLiteral, ["checkLoadingArgument", "checkHomeLog"]],
+  [ts.SyntaxKind.TemplateTail, ["checkHomeLog"]],
   [ts.SyntaxKind.PropertyAccessExpression, ["checkMember"]],
   [ts.SyntaxKind.ElementAccessExpression, ["checkMember"]],
   [ts.SyntaxKind.ExportSpecifier, ["checkLocalExport"]],
   [ts.SyntaxKind.ExportAssignment, ["checkExportAssignment"]],
   [ts.SyntaxKind.VariableStatement, ["checkExportedVariables"]],
-  [ts.SyntaxKind.CallExpression, ["checkProgram", "checkOptions", "checkDecode"]],
+  [ts.SyntaxKind.CallExpression, ["checkProgram", "checkOptions", "checkDecode", "checkSqlite"]],
+  [ts.SyntaxKind.NewExpression, ["checkSqlite"]],
 ]);
 
 /** A file's walk: what each local name reaches inside a watched module, and every finding. */
@@ -556,7 +602,7 @@ class Walk {
     /** The rules on decoding a file's text ({@link FileTexts}). */
     this.decodeRules = rules.filter(rule => rule.decodes === true);
     this.texts = new FileTexts(this, this.decodeRules);
-    this.modules = new Set(rules.flatMap(rule => rule.modules));
+    this.modules = new Set(["better-sqlite3", "node:sqlite", ...rules.flatMap(rule => rule.modules)]);
     /** @type {Map<string, { module: string, path: string[] }>} */
     this.bindings = new Map();
     /** @type {Map<string, { line: number, rule: string, message: string }>} */
@@ -617,7 +663,10 @@ class Walk {
 
   /** What a variable's value reaches inside a watched module, if it has one the walk can tell. */
   valueOf(declaration) {
-    return declaration.initializer === undefined ? undefined : this.resolve(declaration.initializer);
+    const value = declaration.initializer;
+    if (value === undefined) return undefined;
+    // Setup loads node:sqlite once with `const module = sqlite ??= require(...)`.
+    return this.resolve(value.operatorToken?.kind === ts.SyntaxKind.QuestionQuestionEqualsToken ? value.right : value);
   }
 
   /**
@@ -707,6 +756,14 @@ class Walk {
     this.reportLoad(ts.findAncestor(node, ts.isStatement) ?? node, this.watched(node.text));
   }
 
+  /** Check filenames, not prose that mentions a log. Session files have their own registry. */
+  checkHomeLog(node) {
+    // The cooked text of a raw regex template drops the backslash before a literal dot.
+    if (!/^[\w. /-]*\.(?:log|jsonl)(?:\.\d+)?$/u.test(node.rawText ?? node.text)) return;
+    if (sessionLogName(node) || listedHomeLog(node)) return;
+    this.report(node, { id: "home-logs", message: "names a log outside HOME_LOGS in src/engine/storage/rerail-home.ts; use that list so rerail scrub reads the log" });
+  }
+
   /** A member read of an owned name: `fs.rename`, `fs["rename"]`, `fs.promises.rename`. */
   checkMember(node) {
     this.reportNamed(reaches, this.resolve(node), node);
@@ -729,6 +786,14 @@ class Walk {
     for (const declaration of node.declarationList.declarations) {
       this.reportNamed(exposes, this.valueOf(declaration), declaration);
     }
+  }
+
+  /** better-sqlite3 also opens a connection when called without `new`. */
+  checkSqlite(call) {
+    const reach = this.resolve(call.expression);
+    if (reach === undefined || !sqliteConstructor(reach)) return;
+    if (!inSrc(this.source.fileName) || allowedSqliteOpen(this.source.fileName, call)) return;
+    this.report(call, { id: "sqlite-open", message: "opens SQLite directly; use openObservedSqlite so Rerail reports database damage" });
   }
 
   /** A call of a name a rule with `options` owns, passing one of them: `rm(path, { maxRetries: 10 })`. */

@@ -5,6 +5,7 @@ import {
   answeredFacts, hookText, type AdapterDelivery, type AdapterEvent, type AdapterSession, type CallEffect, type EventAnswerFacts, type RerailEventLoop,
   type SteerRule,
 } from "../../engine/adapter-contract.js";
+import type { SessionStartFailure } from "../../harness/hook-host.js";
 import { commandEffect, editEffect, hostShell, namedPaths } from "../../harness/tool-inputs.js";
 import { missedSteerDigestEnabled } from "../../engine/experimental-features.js";
 import { ingestCursorTranscript, transcriptCarriesText } from "./cursor-transcript.js";
@@ -242,13 +243,9 @@ function relayedFirst(why: string, line: string): CursorHookOutput {
   };
 }
 
-/**
- * `answerAutostartOff`'s line, that Rerail records nothing until its daemon runs, relayed through the model
- * (`relayedFirst`). The model is told no more than the line: a daemon that comes up later in the session checks what
- * follows.
- */
-export function cursorRelayedLine(line: string): CursorHookOutput {
-  return relayedFirst("Rerail checks nothing until its daemon runs", line);
+/** Ask the model to relay the cause that prevented this session's start. */
+export function cursorRelayedLine(line: string, kind: SessionStartFailure): CursorHookOutput {
+  return relayedFirst(kind === "autostart-off" ? "Rerail checks nothing until its daemon runs" : "SQLite reported database damage", line);
 }
 
 /**

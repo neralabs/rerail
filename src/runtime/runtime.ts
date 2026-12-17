@@ -1305,8 +1305,8 @@ function unreadLinesNote(path: string, { count, first }: { count: number; first:
  * and `daemon.log` names the file and the first such line once for each read (`unreadLinesNote`). The entry that line
  * held is lost: when it was the newest `owed` entry or watermark snapshot, the one before it stands, so a steer the lost
  * entry no longer listed can go out again, and the watermarks open at the revision before it, whose number the next
- * change takes again. The last line, when no newline ends it and it is no JSON, is a write cut short, which the next
- * append cuts off (`truncateTo`, its first byte); a last line that is whole gets its newline first (`prefix`).
+ * change takes again. Keep the byte range of a last line that lacks a newline and is no JSON. The next append checks
+ * the file's size and last byte before cutting it off, and supplies any missing newline from the live file.
  */
 async function readLines(path: string, take: (value: unknown) => void): Promise<{ appendState: JsonlAppendState; unread: number }> {
   const unread = { count: 0, first: 0 };
@@ -1323,16 +1323,12 @@ async function readLines(path: string, take: (value: unknown) => void): Promise<
     if (unread.count === 1) unread.first = number;
   });
   if (unread.count > 0) process.stderr.write(unreadLinesNote(path, unread));
-  const appendState: JsonlAppendState = { prefix: "", truncateTo: null };
+  const appendState: JsonlAppendState = { cut: null };
   const result = { appendState, unread: unread.count };
   if (last === undefined || last.text === "") return result;
   const read = lineValue(last.text);
-  if (read === undefined) {
-    appendState.truncateTo = last.start;
-    return result;
-  }
-  appendState.prefix = "\n";
-  take(read.value);
+  if (read === undefined) appendState.cut = { start: last.start, end: last.end };
+  else take(read.value);
   return result;
 }
 
@@ -1943,7 +1939,7 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
 
   /** Writes an emptied `owed` entry to the ledger of a session not open here, when its last one owes something. */
   async #dropLedgerOwed(sessionId: string): Promise<void> {
-    const path = join(sessionDirectory(this.#storageRoot, sessionId), "events.jsonl");
+    const path = join(sessionDirectory(this.#storageRoot, sessionId), SESSION_LEDGER.file);
     try {
       const { entries, appendState } = await readSessionLedger(path, { sampleText: false });
       if (restoredOwed(entries).recorded === 0) return;
@@ -3218,7 +3214,7 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
     const startedAt = recordedStart ?? firstDatedEvent(ledger.entries) ?? startTime;
     const checkout = this.#startingCheckout(session);
     const restored = await this.#restoreRegistry(session, ledger.entries, checkout);
-    const watermarks = await JsonlWatermarkStore.open(join(ledger.directory, "watermarks.jsonl"));
+    const watermarks = await JsonlWatermarkStore.open(join(ledger.directory, WATERMARKS.file));
     // Saved settings win over the runtime's defaults; `#scheduleAuditRequests` keeps the strategy current.
     const auditSettings = this.#controls.getWorkspaceSettings(checkout.cwd);
     const steerStrategy = effectiveSteerStrategy(auditSettings ?? this.#auditSettings);
@@ -3447,7 +3443,7 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
     if (this.#storageRootIsDefault) await ignoreInGit(this.#storageRoot);
     await makeLedgerFolder(directory, { repair: this.#storageRootIsDefault });
     keepFolderPrivate(directory);
-    const path = join(directory, "events.jsonl");
+    const path = join(directory, SESSION_LEDGER.file);
     const { entries, lines, appendState } = await readSessionLedger(path, { sampleText: keepsSamples(session.host) });
     // The ledger marker survives a database reset. Never mistake resumed or reset history for a fresh session.
     // With no DB, ledger, or native replay history, this is the session's first observed Rerail participation.

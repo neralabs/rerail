@@ -11,7 +11,8 @@ import {
   type EngineLink,
   type EngineRuntimeConfiguration,
 } from "../runtime/daemon/engine-link.js";
-import { RERAIL_EVENT_MAX_FRAME_BYTES } from "../runtime/event-protocol.js";
+import { DATABASE_CORRUPT, eventErrorCode, RERAIL_EVENT_MAX_FRAME_BYTES } from "../runtime/event-protocol.js";
+import { databaseFailure, DATABASE_RECOVERY_ADVICE } from "../engine/storage/damage/database-damage.js";
 import { leaveUntaken, UntakenFolderFullError } from "../engine/storage/hook-records/untaken-events.js";
 import { scrubValue } from "../engine/secret-scrub.js";
 import { WITHHELD_OUTPUT, type Withheld } from "../engine/transcript-boundary.js";
@@ -169,26 +170,24 @@ export function autostartTurnedOff(error: unknown): boolean {
   return error instanceof DaemonUnreachableError && error.cause instanceof AutostartOffError;
 }
 
-/**
- * The session-start hook's answer when `RERAIL_AUTOSTART` kept it from reaching a daemon it may use: `answer` given the
- * line that says why (`autostartLine`), so the person learns as the session starts that nothing is recorded or checked
- * until such a daemon runs, and what to run. The answer rests on one lookup, and a daemon can come up later in the same
- * session (a start in flight, a restart at the heap ceiling, the person following the line) and record its later
- * events, so it says nothing of the rest of the session. A later hook can meet the same errors; that hook
- * (`startsSession` false), and any other failure, is rethrown, so it answers as any failed hook does.
- */
-export function answerAutostartOff<Output>(error: unknown, startsSession: boolean, answer: (line: string) => Output): Output {
-  const line = startsSession ? autostartLine(error) : undefined;
-  if (line === undefined) throw error;
-  return answer(line);
+export type SessionStartFailure = "autostart-off" | typeof DATABASE_CORRUPT;
+
+/** The daemon sends its refusal over the socket. A local checkout read throws the original SQLite error. */
+function sessionStartDamage(error: unknown): string | undefined {
+  return error instanceof Error && eventErrorCode(error) === DATABASE_CORRUPT ? error.message : databaseFailure(error);
 }
 
 /**
- * What a session's start tells the person when `RERAIL_AUTOSTART` kept its hook from reaching a daemon it may use
- * (`autostartOffLine`: none runs, or one runs that the hook may neither use nor replace); undefined for any other failure.
+ * Show recovery advice at session start for disabled autostart or a refusal due to database damage. Cursor also
+ * needs the reason: a daemon that encountered damage can still check other events. Later hooks still throw.
  */
-function autostartLine(error: unknown): string | undefined {
-  return error instanceof DaemonUnreachableError ? autostartOffLine(error.cause) : undefined;
+export function answerAutostartOff<Output>(error: unknown, startsSession: boolean, answer: (line: string, reason: SessionStartFailure) => Output): Output {
+  if (!startsSession) throw error;
+  const damage = sessionStartDamage(error);
+  if (damage !== undefined) return answer(`${damage}. ${DATABASE_RECOVERY_ADVICE}`, DATABASE_CORRUPT);
+  const line = error instanceof DaemonUnreachableError ? autostartOffLine(error.cause) : undefined;
+  if (line === undefined) throw error;
+  return answer(line, "autostart-off");
 }
 
 /**

@@ -6,7 +6,8 @@
  * power cut or an operating system crash takes about that much history, more while the disk stalls a sync.
  */
 import { existsSync } from "node:fs";
-import Database from "better-sqlite3";
+import type Database from "better-sqlite3";
+import { openObservedSqlite } from "../engine/storage/damage/observed-sqlite.js";
 import { syncHistoryLog } from "../engine/storage/log-sync.js";
 
 /**
@@ -64,7 +65,7 @@ class CommitWatch {
   #version(): number | undefined {
     if (this.#connection === undefined) {
       if (!existsSync(this.#path)) return undefined;
-      this.#connection = new Database(this.#path, { readonly: true, fileMustExist: true });
+      this.#connection = openObservedSqlite(this.#path, { readonly: true, fileMustExist: true });
       // A look never waits for a lock: one it cannot take counts as a commit.
       this.#connection.pragma("busy_timeout = 0");
     }
