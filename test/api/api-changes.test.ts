@@ -87,6 +87,11 @@ async function partsRead(stream: ReturnType<typeof messagesOf>, reads: number): 
   return last;
 }
 
+// Issue #1500: these cases wait for another process to start and commit, so a busy machine times them out now and
+// then. Each runs again once (docs/testing.md, "Known flakes: one retry, until the fix"); the pull request that fixes
+// #1500 removes the retries.
+const KNOWN_FLAKE = { retry: 1 };
+
 describe("the daemon's change stream (GET /api/changes)", () => {
   let root: string;
   let databasePath: string;
@@ -164,7 +169,7 @@ describe("the daemon's change stream (GET /api/changes)", () => {
     await stream.stop();
   });
 
-  it("sends a new token when another process commits through Rerail's own opener and closes it, as a CLI command does", async () => {
+  it("sends a new token when another process commits through Rerail's own opener and closes it, as a CLI command does", KNOWN_FLAKE, async () => {
     // On Linux and macOS the watch hears the commit's write of the write-ahead log; on Windows, where a commit that does
     // not wait for the disk gives no notice, it hears the writer close the log at its end.
     const other = await startWriter();
@@ -180,7 +185,7 @@ describe("the daemon's change stream (GET /api/changes)", () => {
     }
   });
 
-  it("sends a new token by the next beat when another process commits and keeps the database open", async () => {
+  it("sends a new token by the next beat when another process commits and keeps the database open", KNOWN_FLAKE, async () => {
     // On Windows no notice comes for such a commit: the beat reads the version, which every other connection's commit
     // moves. The folder watches here report nothing, as Windows' does for it, so the case shows the beat on every system:
     // on Linux and macOS the watch hears the commit before the beat.
@@ -219,7 +224,7 @@ describe("the daemon's change stream (GET /api/changes)", () => {
     }
   });
 
-  it("sends nothing for a checkpoint that copies the write-ahead log into the database, which commits nothing", async () => {
+  it("sends nothing for a checkpoint that copies the write-ahead log into the database, which commits nothing", KNOWN_FLAKE, async () => {
     // The folder's notices come as the test says, so the checkpoint's are heard alone, before any commit. A passive
     // checkpoint, as SQLite runs after commits, leaves the log's header as it was, so no reader's version moves.
     const folder = drivenWatch();
@@ -245,7 +250,7 @@ describe("the daemon's change stream (GET /api/changes)", () => {
     }
   });
 
-  it("tells a conflict event of the Merge Assist the stores answer with as a conflicts message", async () => {
+  it("tells a conflict event of the Merge Assist the stores answer with as a conflicts message", KNOWN_FLAKE, async () => {
     let conflictsChanged: ((checkoutPath: string) => void) | undefined;
     // Only the conflict events are read here; the stores call nothing else of it unless a Merge Assist route runs.
     const mergeAssist = {

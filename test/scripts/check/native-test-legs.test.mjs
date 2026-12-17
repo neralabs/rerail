@@ -2,7 +2,20 @@
 // legs take from the build (cargo's environment for a binary, libtest's lists and summaries).
 
 import { describe, expect, it } from "vitest";
-import { LEGS, binaryName, cargoBatches, coverProblems, envDelta, legArgs, legRuns, parseList, parseResult } from "../../../scripts/check/ci/native-test-legs.mjs";
+import {
+  LEGS,
+  binaryName,
+  cargoBatches,
+  coverProblems,
+  envDelta,
+  flakesToRetry,
+  legArgs,
+  legRuns,
+  parseFailed,
+  parseList,
+  parseResult,
+  retriedTests,
+} from "../../../scripts/check/ci/native-test-legs.mjs";
 
 /** A map of binary to tests, from an object of binary to an array of tests. */
 const tests = (object) => new Map(Object.entries(object).map(([binary, names]) => [binary, new Set(names)]));
@@ -139,5 +152,48 @@ describe("libtest's output", () => {
       passed: 3, failed: 1, ignored: 2, measured: 0,
     });
     expect(parseResult("test a::one ... ok")).toBeUndefined();
+  });
+
+  it("names a failed test, and no other line", () => {
+    expect(parseFailed("test a::one ... FAILED\r")).toBe("a::one");
+    expect(parseFailed("test a::one ... ok")).toBeUndefined();
+    expect(parseFailed("    a::one")).toBeUndefined();
+  });
+});
+
+describe("the known flakes' retry", () => {
+  const toml = `[profile.default]
+default-filter = "not test(=slow::one)"
+
+[[profile.default.overrides]]
+filter = "test(=fsevents::one)"
+test-group = "fsevents"
+
+[[profile.default.overrides]]
+filter = """
+    test(=a::flaky)
+  | test(=b::flaky)
+"""
+retries = 1
+
+[[profile.second.overrides]]
+filter = "test(=c::other_profile)"
+retries = 1
+`;
+
+  it("retries the tests the default profile's overrides with retries name, and no other filter's", () => {
+    expect([...retriedTests(toml)]).toEqual(["a::flaky", "b::flaky"]);
+  });
+
+  const retried = new Set(["a::flaky", "b::flaky"]);
+  const result = (failed) => ({ passed: 5, failed, ignored: 0, measured: 0 });
+  it.each([
+    ["every failure a known flake", { code: 101, failed: ["a::flaky", "b::flaky"], result: result(2) }, ["a::flaky", "b::flaky"]],
+    ["a failure no override names", { code: 101, failed: ["a::flaky", "c::real"], result: result(2) }, undefined],
+    ["a crash", { code: null, failed: ["a::flaky"], result: undefined }, undefined],
+    ["a failure the output did not name", { code: 101, failed: ["a::flaky"], result: result(2) }, undefined],
+    ["a pass", { code: 0, failed: [], result: result(0) }, undefined],
+  ])("after %s", (_, outcome, expected) => {
+    expect(flakesToRetry(outcome, retried)).toEqual(expected);
   });
 });
