@@ -15,8 +15,7 @@ import { RrSession } from "../../../src/engine/rr/rr-session.js";
 import { addPackSpecs } from "../../../src/setup/index.js";
 import { PACK_RULE_TIMEOUT } from "../../support/engine/pack-rerail-rule.js";
 import { profileRequests } from "../../support/engine/rr-profile.js";
-import { linkingPackStore } from "../../support/installed-packs.js";
-import { repositoryPath } from "../../support/oracles.js";
+import { linkingPackStore, pythonPackOf } from "../../support/installed-packs.js";
 import { removeFolder } from "../../support/platform/remove-folder.js";
 import { setUpTestRepository } from "../../support/repository-rules.js";
 
@@ -26,7 +25,11 @@ const expected = ["bandit-b110-try-except-pass", "bandit-b307-eval", "ruff-e722-
 
 beforeAll(async () => {
   vi.stubEnv("RERAIL_HOME", home);
-  const added = await addPackSpecs([repositoryPath("packs", "python")], linkingPackStore(home, {}));
+  // Keep the test, package and stub scopes distinct, with at least 128 local rules after cross-file rules drop out.
+  const python = pythonPackOf(join(home, "python"), [
+    ...expected, "bandit-b101-assert-used", "ruff-f822-undefined-export", "ruff-pyi010-non-empty-stub-body", "ruff-c901-complex-structure",
+  ], 160);
+  const added = await addPackSpecs([python], linkingPackStore(home, {}));
   expect(added).not.toHaveProperty("problem");
 }, PACK_RULE_TIMEOUT);
 
