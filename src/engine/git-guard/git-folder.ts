@@ -326,12 +326,14 @@ const TEXT_BYTES = 1 << 20;
 
 /**
  * The bytes of the regular file at `path`, as many as `length` takes of its size (none where it gives undefined): what
- * is there is read by {@link kindAt} first, so a pipe or a device is never opened. Null where nothing is there;
- * undefined where it is no regular file, or cannot be read whole.
+ * is there is read by one `stat` first, a link followed, so a pipe or a device is never opened, and a `.git` file whose
+ * kind a listing gave costs no `lstat`. Null where nothing is there; undefined where it is no regular file, or cannot
+ * be read whole.
  */
 async function fileStart(path: string, length: (size: number) => number | undefined): Promise<Buffer | null | undefined> {
-  const kind = await kindAt(path);
-  if (kind !== "file") return kind === "absent" ? null : undefined;
+  const found = await stat(path).catch(absentOr);
+  if (typeof found !== "object") return found === "absent" ? null : undefined;
+  if (!found.isFile()) return undefined;
   const handle = await open(path, READ_WITHOUT_WAITING).catch(() => undefined);
   return handle === undefined ? undefined : await readStart(handle, length);
 }

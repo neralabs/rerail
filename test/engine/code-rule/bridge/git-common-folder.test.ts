@@ -215,7 +215,7 @@ it("walks a repository nested in the checkout after one read, of its Git folder'
   const leftOut = await linkedWorktreeOf(nested, entries, async () => own).finally(() => {
     reads.recording = false;
   });
-  expect({ leftOut, reads: reads.made }).toEqual({ leftOut: false, reads: [["lstat", join(nested, ".git", "commondir")]] });
+  expect({ leftOut, reads: reads.made }).toEqual({ leftOut: false, reads: [["stat", join(nested, ".git", "commondir")]] });
 });
 
 /** A pipe made at `path`; when the case ends, a read still waiting on it gets its end, so it holds no thread past the case. */
@@ -233,8 +233,8 @@ function pipeAt(path: string): void {
 
 // Windows has no pipe in a folder. A read of a pipe waits for a writer: Git's own read of either one waits.
 it.skipIf(process.platform === "win32").each([
-  ["commondir", ["lstat"]],
-  ["HEAD", ["readlink", "lstat"]],
+  ["commondir", ["stat"]],
+  ["HEAD", ["readlink", "stat"]],
 ])("walks a repository nested in the checkout whose Git folder's %s is a pipe, never opening it", async (name, calls) => {
   const nested = join(root, "outer", `pipe-${name}`);
   mkdirSync(nested);
