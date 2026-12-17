@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { stubDaemonRequest } from "../../runtime/support/daemon-request.js";
 import { z } from "zod";
 import { type AdapterDelivery, codeRuleSchema, conflictNote, defaultRerailDatabasePath, type RerailEventLoop, sessionStartNote } from "../../../src/engine/index.js";
 import { RerailRuntime, SqliteSessionReader } from "../../../src/runtime/index.js";
@@ -500,9 +501,9 @@ describe("Claude Code hook with a running daemon", () => {
     startTestRepository(root);
     vi.stubEnv("RERAIL_ENGINE_SOCKET", undefined);
     await startNativeTestDaemon(root);
-    const reads = vi.spyOn(globalThis, "fetch");
+    const reads = stubDaemonRequest();
     const start = await runClaudeHook({ session_id: "noted-session", cwd: root, hook_event_name: "SessionStart", source: "startup" }, daemonHookOptions(root, { keepDatabase: false }));
-    const paths = reads.mock.calls.map(([input]) => new URL(input instanceof Request ? input.url : input).pathname);
+    const paths = reads.mock.calls.map(([url]) => url.pathname);
     reads.mockRestore();
     // The same note the daemon's HTTP API gives, read here after the hook.
     const note = sessionStartNote(await dashboardOrigin(root), "claude-code", "noted-session", await presentedSessionNoteRules({ host: "claude-code", sessionId: "noted-session", cwd: root }));

@@ -363,8 +363,6 @@ export function daemonEndpoint(state: Pick<DaemonState, "url" | "accessToken" | 
 }
 
 const require = createRequire(import.meta.url);
-/** Captured before tests may stub `globalThis.fetch`; reading the binding does not load `undici`. */
-const NATIVE_FETCH = globalThis.fetch;
 
 let httpModule: typeof import("node:http") | undefined;
 let httpsModule: typeof import("node:https") | undefined;
@@ -702,20 +700,14 @@ function nodeRequestFetch(
   };
 }
 
-/** Reaches an `http:` daemon over `node:http`, delegating to `globalThis.fetch` only when tests have stubbed it. */
-const httpDaemonFetch: DaemonFetch = async (endpoint, init) => {
-  if (globalThis.fetch !== NATIVE_FETCH) return await globalThis.fetch(endpoint, init);
-  return await nodeRequestFetch((url, options, onResponse) => nodeHttp().request(url, options, onResponse), false)(endpoint, init);
+/** The daemon's HTTP transport is independent of the host application's fetch implementation. */
+export const daemonHttp = {
+  request: nodeRequestFetch((url, options, onResponse) => nodeHttp().request(url, options, onResponse), false),
 };
 
-/**
- * How a Rerail process reaches the daemon `state` records: `node:http` for an `http:` daemon (so warm hooks avoid
- * loading `undici`, while still honoring a stubbed `globalThis.fetch` in tests); for an `https:` one, a client that
- * pins the certificate fingerprint the daemon recorded. An `https:` state without a fingerprint is refused rather than
- * trusted.
- */
-export function daemonFetch(state: Pick<DaemonState, "url" | "tlsFingerprint256">): DaemonFetch {
-  if (new URL(state.url).protocol !== "https:") return globalThis.fetch !== NATIVE_FETCH ? globalThis.fetch : httpDaemonFetch;
+/** Use the supplied transport only for HTTP. HTTPS always pins the daemon's recorded certificate. */
+export function daemonFetch(state: Pick<DaemonState, "url" | "tlsFingerprint256">, request: DaemonFetch = daemonHttp.request): DaemonFetch {
+  if (new URL(state.url).protocol !== "https:") return request;
   const fingerprint = state.tlsFingerprint256;
   if (fingerprint === undefined) {
     return async () => {

@@ -24,9 +24,6 @@ function nodeHttp(): typeof import("node:http") {
   return (httpModule ??= warmRequire("node:http") as typeof import("node:http"));
 }
 
-/** Captured at load so tests stubbing `globalThis.fetch` always bypass the warm HTTP fast path. */
-const NATIVE_FETCH = globalThis.fetch;
-
 const DAEMON_ACCESS_HEADER = "x-rerail-access";
 const EVENT_ANSWER_HEADER = "x-rerail-event-answer";
 const EVENT_ANSWER_WITH_UNACCEPTED_NOTE = 3;
@@ -242,28 +239,29 @@ export async function verifyWarmDaemonForHook(
   options: { env?: NodeJS.ProcessEnv; platform?: NodeJS.Platform; packageRoot?: string } = {},
 ): Promise<WarmDaemonCheck> {
   const platform = options.platform ?? process.platform;
-  if (platform === "win32" || globalThis.fetch !== NATIVE_FETCH) return { status: "fallback" };
-  const env = options.env ?? process.env;
-  const home = defaultRerailHome(env);
-  if (existsSync(`${join(home, RERAIL_DATABASE_FILE)}.upgrading`) || hasPendingUntakenFiles(home)) {
-    return { status: "fallback" };
-  }
-  let stateText: string;
-  let realWorkspace: string;
-  try {
-    stateText = readFileSync(join(home, DAEMON_STATE_FILE), "utf8");
-    realWorkspace = realpathSync(workspace);
-  } catch {
-    return { status: "fallback" };
-  }
-  const daemon = parseWarmDaemonState(stateText);
-  if (daemon === undefined) return { status: "fallback" };
-  const expectedRoot = options.packageRoot ?? PACKAGE_ROOT;
-  if (predatesProofVersion(daemon.version) || !samePhysicalFolder(daemon.packageRoot, expectedRoot)) {
-    return { status: "fallback" };
-  }
-  if (!pidAlivePosix(daemon.pid)) return { status: "fallback" };
+  if (platform === "win32") return { status: "fallback" };
+  const home = defaultRerailHome(options.env ?? process.env);
+  const state = warmState(home, workspace, options.packageRoot ?? PACKAGE_ROOT);
+  if (!state) return { status: "fallback" };
+  return await verifyWarmAnswer(host, state.daemon, state.realWorkspace);
+}
 
+function warmState(home: string, workspace: string, packageRoot: string) {
+  if (existsSync(`${join(home, RERAIL_DATABASE_FILE)}.upgrading`) || hasPendingUntakenFiles(home)) return undefined;
+  try {
+    const daemon = parseWarmDaemonState(readFileSync(join(home, DAEMON_STATE_FILE), "utf8"));
+    if (!daemon || !currentDaemon(daemon, packageRoot)) return undefined;
+    return { daemon, realWorkspace: realpathSync(workspace) };
+  } catch {
+    return undefined;
+  }
+}
+
+function currentDaemon(daemon: WarmDaemonState, expectedRoot: string): boolean {
+  return !predatesProofVersion(daemon.version) && samePhysicalFolder(daemon.packageRoot, expectedRoot) && pidAlivePosix(daemon.pid);
+}
+
+async function verifyWarmAnswer(host: RerailHost, daemon: WarmDaemonState, realWorkspace: string): Promise<WarmDaemonCheck> {
   const presUrl = new URL(`/api/presentation?${new URLSearchParams({ repository: realWorkspace, host })}`, daemon.origin);
   const [pres, health] = await Promise.all([
     httpGetJson(presUrl, daemon.accessToken, READ_TIMEOUT_MS),
@@ -273,10 +271,12 @@ export async function verifyWarmDaemonForHook(
   if (repoState === undefined) return { status: "fallback" };
   if (!rerailRunsIn(repoState)) return { status: "stopped" };
 
-  if (health === undefined || !isRecord(health.json) || health.json.status !== "ok" || health.json.pid !== daemon.pid) {
-    return { status: "fallback" };
-  }
+  if (!healthy(health?.json, daemon.pid)) return { status: "fallback" };
   return { status: "ready", daemon, workspace: realWorkspace };
+}
+
+function healthy(answer: unknown, pid: number): boolean {
+  return isRecord(answer) && answer.status === "ok" && answer.pid === pid;
 }
 
 function assertAllowedKeys(obj: Record<string, unknown>, allowed: ReadonlySet<string>, label: string): void {
