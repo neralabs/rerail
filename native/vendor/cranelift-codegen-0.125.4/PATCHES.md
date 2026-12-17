@@ -54,6 +54,11 @@ Four crates change; each is crates.io's 0.125.4 with the branch's diff for it:
       (`MachInst::pair`, at emission; loads that cannot trap only);
     - reductions: a 32-bit lanes' sum of two pairwise sums of a vector with itself is one `addv` on AArch64, and
       x86-64 lowers 64-bit lanes' pairwise sums (`iadd_pairwise` of `i64x2`).
+  - `build.rs` writes the package's version alone as `VERSION` (`version.rs`). Upstream appends the
+    revision `git rev-parse HEAD` names when the crate is in a Git checkout, which crates.io's never
+    is. Vendored here, that was rerail's commit, so every commit, even one that touched no Rust,
+    changed this crate's code: the compile cache (.github/actions/rust-compile-cache) then compiled
+    it and the hundred crates above it again on every build (the release builds' 100 misses of 558).
 - `cranelift-codegen-meta-0.125.4`: the instruction, and the two ISA flags.
 - `cranelift-assembler-x64-meta-0.125.4`: `pclmulqdq`, and its CPU feature.
 - `cranelift-native-0.125.4`: detects `pmull` and `pclmulqdq` on the host.
