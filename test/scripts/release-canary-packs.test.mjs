@@ -23,21 +23,21 @@ describe("planCanaryPack", () => {
   const pack = (fields) => ({ id: "a", name: name("a"), distTags: PUBLISHED, next: "0.3.1", changed: ["rules/x.json"], ...fields });
 
   it.each([
-    ["a pack whose published files changed", "push", {}, "publish"],
-    ["a pack with no commit to diff from", "push", { changed: null }, "publish"],
-    ["a pack nothing it publishes changed in", "push", { changed: [] }, "skip"],
+    ["a pack whose published files changed", "schedule", {}, "publish"],
+    ["a pack with no commit to diff from", "schedule", { changed: null }, "publish"],
+    ["a pack nothing it publishes changed in", "schedule", { changed: [] }, "skip"],
     ["any pack with a pending bump, by hand", "workflow_dispatch", { changed: [] }, "publish"],
-    ["a pack no pending changeset bumps: the Release pull request's merge", "push", { next: undefined }, "skip"],
-    ["a pack npm never had, which has no trusted publisher", "push", { distTags: {} }, "first"],
-    ["a version npm has already: a re-run", "push", { alreadyPublished: true }, "skip"],
-    ["a version older than the pack's canary", "push", { distTags: { ...PUBLISHED, canary: "0.3.1-canary.8" } }, "refused"],
-    ["a version older than the pack's latest", "push", { distTags: { latest: "0.4.0" } }, "refused"],
+    ["a pack no pending changeset bumps: the Release pull request's merge", "schedule", { next: undefined }, "skip"],
+    ["a pack npm never had, which has no trusted publisher", "schedule", { distTags: {} }, "first"],
+    ["a version npm has already: a re-run", "schedule", { alreadyPublished: true }, "skip"],
+    ["a version older than the pack's canary", "schedule", { distTags: { ...PUBLISHED, canary: "0.3.1-canary.8" } }, "refused"],
+    ["a version older than the pack's latest", "schedule", { distTags: { latest: "0.4.0" } }, "refused"],
   ])("%s: %s gives %s", (_, event, fields, kind) => {
     expect(planCanaryPack(pack(fields), { event, runNumber: "7" }).kind).toBe(kind);
   });
 
   it("versions a pack <next>-canary.<N>: newer than its latest, next and earlier canary builds, older than its next release", () => {
-    const { version } = planCanaryPack(pack({ distTags: { ...PUBLISHED, canary: "0.3.1-canary.6" } }), { event: "push", runNumber: "7" });
+    const { version } = planCanaryPack(pack({ distTags: { ...PUBLISHED, canary: "0.3.1-canary.6" } }), { event: "schedule", runNumber: "7" });
     expect(version).toBe("0.3.1-canary.7");
     expect(version).toBe(canaryVersion("0.3.1", 7));
     expect(isCanaryBuildVersion(version)).toBe(true);
@@ -76,7 +76,7 @@ function checkout() {
 }
 
 /** Runs `canary-packs.mjs plan` on `root` with npm and changesets as given: its exit code, outputs and printed lines. */
-async function plan(root, { event = "push", runNumber = "7", core = "0.3.1-canary.7", distTags = {}, manifests = {}, next = { [name("a")]: "0.1.1", [name("b")]: "0.1.1" } } = {}) {
+async function plan(root, { event = "schedule", runNumber = "7", core = "0.3.1-canary.7", distTags = {}, manifests = {}, next = { [name("a")]: "0.1.1", [name("b")]: "0.1.1" } } = {}) {
   const outputFile = join(mkdtempSync(join(scratch, "out-")), "output");
   writeFileSync(outputFile, "");
   const printed = [];

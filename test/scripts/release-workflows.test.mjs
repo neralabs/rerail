@@ -667,12 +667,29 @@ describe("release-canary.yml", () => {
   const wf = workflow("release-canary.yml");
   const { jobs, on, concurrency, permissions } = wf;
 
-  it("triggers on pushes to main and workflow_dispatch, with read-only default permissions and non-cancelling concurrency", () => {
+  it("triggers nightly and on workflow_dispatch, never on a push, with read-only default permissions", () => {
     expect(wf.name).toBe("Release canary");
-    expect(Object.keys(on).sort()).toEqual(["push", "workflow_dispatch"]);
-    expect(on.push).toEqual({ branches: ["main"] });
+    expect(Object.keys(on).sort()).toEqual(["schedule", "workflow_dispatch"]);
+    expect(on.schedule).toHaveLength(1);
+    expect(on.schedule[0].cron).toMatch(/^\d+ \d+ \* \* \*$/u);
     expect(permissions).toEqual({ contents: "read" });
-    expect(concurrency).toEqual({ group: "release-canary", "cancel-in-progress": false });
+  });
+
+  // A run-wide group would either cancel a run mid-publish or keep a newer run waiting behind an older one's build.
+  it("lets a newer run cancel an older one's jobs before the publish, and never a job that publishes or notifies", () => {
+    expect(concurrency).toBeUndefined();
+    const cancelled = [];
+    const queued = [];
+    for (const [id, job] of Object.entries(jobs)) {
+      if (job.concurrency === undefined) continue;
+      // Its own group: one shared with another job of the run would cancel or replace that job.
+      expect(job.concurrency.group, id).toBe(`release-canary-${id}`);
+      (job.concurrency["cancel-in-progress"] ? cancelled : queued).push(id);
+    }
+    expect(cancelled.sort()).toEqual(["pack-canaries", "pack-cores", "pack-plan", "package", "plan", "shrinkwrap"]);
+    expect(queued.sort()).toEqual(["notify-downstream", "pack-publish", "publish"]);
+    // Every job that publishes or dispatches runs in the release-canary environment, and so is queued, never cancelled.
+    for (const [id, job] of Object.entries(jobs)) if (job.environment !== undefined) expect(queued, id).toContain(id);
   });
 
   it("plans only on neralabs main with full history, passes GitHub context through env, and restricts reuse to release-canary.yml", () => {
@@ -683,7 +700,6 @@ describe("release-canary.yml", () => {
     const planStep = plan.steps.find((step) => step.id === "plan");
     expect(planStep.env).toEqual({
       EVENT: "${{ github.event_name }}",
-      BEFORE: "${{ github.event.before }}",
       AFTER: "${{ github.sha }}",
       RUN_NUMBER: "${{ github.run_number }}",
     });

@@ -1,7 +1,8 @@
 name: Release canary
 
-# Automatically publishes a `canary` build of `@neralabs/rerail`, its six engine packages, and its eleven GPU kernels
-# packages on every push to `main` that changes what core ships (scripts/release/core-paths.mjs), reusing only
+# Publishes a `canary` build of `@neralabs/rerail`, its six engine packages, and its eleven GPU kernels packages nightly,
+# when what core ships (scripts/release/core-paths.mjs) changed since the last canary build, and on demand by
+# `workflow_dispatch` (decision 0806), reusing only
 # artifacts uploaded by earlier `release-canary.yml` runs on `main` (`reuse-engines: true`,
 # `trusted-workflow: .github/workflows/release-canary.yml`) verified by artifact zip SHA-256 digest and per-file
 # `SHA256SUMS`.
@@ -10,10 +11,10 @@ name: Release canary
 # strictly monotonic under `canary`, and strictly older than `<nextCoreVersion>`, while leaving `next` untouched for
 # curated `vX.Y.Z` releases waiting on journeys and promotion to `latest` via release.yml.
 #
-# `plan` skips Release pull request merges (when `package.json`'s version changed), pushes that change nothing core
-# ships, and versions already published on npm. `workflow_dispatch` bypasses the commit diff check so maintainers can
-# trigger a publish on demand, while still enforcing `publishRefusal` (never trail `latest`, never move `canary` back)
-# and already-published checks.
+# On the nightly run, `plan` skips when nothing core ships changed since the commit the `canary` build was packed from,
+# or since the release tag after a Release pull request merge, and skips versions already published on npm.
+# `workflow_dispatch` bypasses the commit diff check so maintainers can trigger a publish on demand, while still
+# enforcing `publishRefusal` (never trail `latest`, never move `canary` back) and already-published checks.
 #
 # Trusted publishing: the `publish` job uses the `release-canary` GitHub environment (main-only deployment branch
 # policy, no required reviewers) paired with an npm Trusted Publisher allowing `npm publish` only. This workflow never
@@ -25,23 +26,28 @@ name: Release canary
 # fails the run in its own job, and core's canary still publishes and notifies downstream.
 
 on:
-  push:
-    branches: [main]
+  schedule:
+    - cron: "3 3 * * *"
   workflow_dispatch:
 
 permissions:
   contents: read
 
-# One publish at a time, queued rather than cancelled: never interrupt a mid-flight publish, and keep at most one
-# waiting run behind an active one.
-concurrency:
-  group: release-canary
-  cancel-in-progress: false
+# Concurrency is per job, not per run (decision 0806). A newer run supersedes an older one that has not started
+# publishing: each job before the publish (plan, pack-plan, package, shrinkwrap, pack-canaries, pack-cores) has a group
+# of its own with cancel-in-progress, so a newer run reaching that job cancels the older run's, and with it everything
+# after it. A job that publishes or notifies (publish, pack-publish, notify-downstream) is never cancelled once it has
+# started: its group queues a newer run's behind it, and a newer one still replaces a waiting one, so `canary` and the
+# downstream notices never move back to an older build. A job's group is its own, never shared with another job of the
+# same run, which would cancel or replace it.
 
 jobs:
   plan:
     name: Plan canary release
     if: github.repository == 'neralabs/rerail' && github.ref == 'refs/heads/main'
+    concurrency:
+      group: release-canary-plan
+      cancel-in-progress: true
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
@@ -71,26 +77,23 @@ jobs:
         name: Decide whether to publish canary
         env:
           EVENT: ${{ github.event_name }}
-          BEFORE: ${{ github.event.before }}
           AFTER: ${{ github.sha }}
           RUN_NUMBER: ${{ github.run_number }}
         run: |
-          set -euo pipefail
-          if [ "$EVENT" = push ] && [ -n "$BEFORE" ] && [[ ! "$BEFORE" =~ ^0+$ ]] && ! git cat-file -e "${BEFORE}^{commit}" 2>/dev/null; then
-            git fetch --no-tags --depth=1 origin "$BEFORE"
-          fi
           node scripts/release/candidates/canary-build.mjs plan \
             --event "$EVENT" \
-            --before "$BEFORE" \
             --after "$AFTER" \
             --run-number "$RUN_NUMBER"
 
-  # Plans the pack canary builds beside core's plan, whatever it decided: a merge that changes only packs publishes
+  # Plans the pack canary builds beside core's plan, whatever it decided: a night that changes only packs publishes
   # their canary builds alone. A job of its own, so an npm, git or changesets error here fails only the pack path, never
   # core's canary.
   pack-plan:
     name: Plan pack canaries
     needs: plan
+    concurrency:
+      group: release-canary-pack-plan
+      cancel-in-progress: true
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:
@@ -136,6 +139,9 @@ jobs:
     name: Package
     needs: plan
     if: needs.plan.outputs.publish == 'true'
+    concurrency:
+      group: release-canary-package
+      cancel-in-progress: true
     uses: ./.github/workflows/package.yml
     with:
       version: ${{ needs.plan.outputs.version }}
@@ -152,6 +158,9 @@ jobs:
     name: Packed shrinkwrap
     needs: [plan, package]
     if: needs.plan.outputs.publish == 'true'
+    concurrency:
+      group: release-canary-shrinkwrap
+      cancel-in-progress: true
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -195,6 +204,9 @@ jobs:
     name: Publish canary to npmjs
     needs: [plan, package, shrinkwrap]
     if: needs.plan.outputs.publish == 'true'
+    concurrency:
+      group: release-canary-publish
+      cancel-in-progress: false
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     environment: release-canary
@@ -301,6 +313,9 @@ jobs:
     name: Pack the pack canaries
     needs: pack-plan
     if: needs.pack-plan.outputs.packs != ''
+    concurrency:
+      group: release-canary-pack-canaries
+      cancel-in-progress: true
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -363,6 +378,9 @@ jobs:
         needs.pack-canaries.result == 'success' &&
         (needs.plan.outputs.publish != 'true' || needs.publish.result == 'success')
       }}
+    concurrency:
+      group: release-canary-pack-cores
+      cancel-in-progress: true
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -405,6 +423,9 @@ jobs:
     name: Publish pack canaries to npmjs
     needs: [plan, publish, pack-canaries, pack-cores]
     if: ${{ !cancelled() && needs.pack-cores.result == 'success' }}
+    concurrency:
+      group: release-canary-pack-publish
+      cancel-in-progress: false
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     environment: release-canary
@@ -574,6 +595,9 @@ jobs:
     name: Notify downstream consumers
     needs: [plan, pack-plan, dist-tags, prove]
     if: ${{ !cancelled() && (needs.dist-tags.result == 'success' || needs.prove.result == 'success') }}
+    concurrency:
+      group: release-canary-notify-downstream
+      cancel-in-progress: false
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     environment: release-canary

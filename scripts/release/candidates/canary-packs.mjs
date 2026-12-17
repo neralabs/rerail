@@ -2,14 +2,14 @@
 // Plans and checks the `canary` builds of the published rule packs, which release-canary.yml publishes beside core's
 // (docs/release.md, "Automatic canary builds"; docs/pack-format.md, "Versioning and release").
 //
-//   plan --event <push|workflow_dispatch> [--after <sha>] --run-number <N> [--core <version>]
+//   plan --event <schedule|workflow_dispatch> [--after <sha>] --run-number <N> [--core <version>]
 //     Which published packs the run packs and publishes under `canary`, each at `<next>-canary.<N>` (canaryVersion in
 //     canary-build.mjs): `<next>` is the version the pending changesets give the pack (`changeset status --output`),
 //     `<N>` the run number, which core's `canary` build of the run takes too. A pack is left out when:
 //       - npm has never had it: its first publish is made by hand, as a release's is, and gives it the trusted
 //         publisher a canary needs (a notice, not a failure);
 //       - no pending changeset bumps it: the Release pull request's merge, which release-packs.yml publishes;
-//       - on a push, nothing it publishes (publishedChanges in ../packs.mjs, as the changeset check reads it) changed
+//       - on a scheduled run, nothing it publishes (publishedChanges in ../packs.mjs, as the changeset check reads it) changed
 //         since its newest published version: the commit its `canary` build names (`gitHead`) when that commit is an
 //         ancestor at the pack's current version, else the commit of its release tag `<name>@<version>`
 //         (resolveCanaryDiffBase in canary-build.mjs, core's rule). A run that failed to publish is so picked up by
@@ -40,7 +40,7 @@ import { parseArgs } from "node:util";
 import { CORE_NAME, coreInstallSpecs, packedCoreRefusals } from "../core.mjs";
 import { CANARY_TAG, compareVersions, NEXT_TAG, NPM_SERVE_WAIT_MS, publishRefusal, readDistTagsOrNone, readPublishedManifestOrNone } from "../dist-tags.mjs";
 import { publishedChanges, publishedPacks, releasableChanges, releaseTag } from "../packs.mjs";
-import { canaryVersion, gitShow, resolveCanaryDiffBase } from "./canary-build.mjs";
+import { canaryVersion, commitOf, gitShow, resolveCanaryDiffBase } from "./canary-build.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 const POSITIVE_INT = /^[1-9]\d*$/u;
@@ -58,7 +58,7 @@ const SERVE_PAUSE_MS = 30_000;
 export function planCanaryPack({ name, distTags, next, changed = null, alreadyPublished = false }, { event, runNumber }) {
   if (Object.keys(distTags).length === 0) return { kind: "first", reason: `${name} has never been published, so it has no trusted publisher yet: its first publish is made by hand (docs/publishing-a-new-pack.md)` };
   if (next === undefined) return { kind: "skip", reason: `no pending changeset bumps ${name}` };
-  if (event === "push" && changed !== null && changed.length === 0) return { kind: "skip", reason: `nothing ${name} publishes changed since its newest published version` };
+  if (event === "schedule" && changed !== null && changed.length === 0) return { kind: "skip", reason: `nothing ${name} publishes changed since its newest published version` };
   const version = canaryVersion(next, runNumber);
   const refusal = publishRefusal(version, CANARY_TAG, distTags);
   if (refusal !== null) return { kind: "refused", version, reason: refusal };
@@ -87,22 +87,14 @@ export function planCanaryPacks(packs, context) {
 }
 
 /** The commit `ref` names in `root`, or undefined when it names none. */
-function commitOf(root, ref) {
-  try {
-    return execFileSync("git", ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
-  } catch {
-    return undefined;
-  }
-}
-
 /**
  * The commit pack `{ id, name, version }` diffs from at `after`: the commit its `canary` build was packed from
  * (`canaryCommit`, its gitHead) when that is an ancestor at the pack's current version, else the commit of its release
  * tag `<name>@<version>`, else null (resolveCanaryDiffBase).
  */
 export function packDiffBase(root, { id, name, version }, { canaryCommit = null, after = "HEAD" }) {
-  const released = commitOf(root, `refs/tags/${releaseTag(name, version)}`) ?? "";
-  return resolveCanaryDiffBase(root, { canaryCommit, before: released, after, currentVersion: version, file: `packs/${id}/package.json` });
+  const released = commitOf(root, `refs/tags/${releaseTag(name, version)}`) ?? null;
+  return resolveCanaryDiffBase(root, { canaryCommit, released, after, currentVersion: version, file: `packs/${id}/package.json` });
 }
 
 /** `file` at `rev`, or undefined where `rev` has none. */
@@ -138,7 +130,7 @@ export function readNextVersions(root) {
 }
 
 const USAGE = [
-  "usage: node scripts/release/candidates/canary-packs.mjs plan --event <push|workflow_dispatch> [--after <sha>] --run-number <N> [--core <version>]",
+  "usage: node scripts/release/candidates/canary-packs.mjs plan --event <schedule|workflow_dispatch> [--after <sha>] --run-number <N> [--core <version>]",
   "       node scripts/release/candidates/canary-packs.mjs check <folder> --core <version>",
 ].join("\n");
 
@@ -176,7 +168,7 @@ function writePlan(env, plan, core) {
 
 async function planCommand(argv, io) {
   const { values } = parseOptions(argv, { event: { type: "string" }, after: { type: "string" }, "run-number": { type: "string" }, core: { type: "string" } });
-  if (values.event !== "push" && values.event !== "workflow_dispatch") throw new UsageError("--event must be push or workflow_dispatch");
+  if (values.event !== "schedule" && values.event !== "workflow_dispatch") throw new UsageError("--event must be schedule or workflow_dispatch");
   if (values["run-number"] === undefined || !POSITIVE_INT.test(values["run-number"])) throw new UsageError("--run-number must be a positive integer");
   const context = { event: values.event, runNumber: values["run-number"] };
   const after = values.after || "HEAD";
@@ -194,7 +186,7 @@ async function planCommand(argv, io) {
     const distTags = await io.readDistTags(pack.name);
     const next = nextVersions.get(pack.name);
     let changed = null;
-    if (context.event === "push" && next !== undefined && Object.keys(distTags).length > 0) {
+    if (context.event === "schedule" && next !== undefined && Object.keys(distTags).length > 0) {
       const canary = distTags[CANARY_TAG];
       const canaryCommit = canary === undefined ? null : ((await io.readPublishedManifest(pack.name, canary))?.gitHead ?? null);
       const base = packDiffBase(io.root, pack, { canaryCommit, after });

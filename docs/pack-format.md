@@ -1213,8 +1213,8 @@ The scripts are in `scripts/release/`. To check a pack's tarball locally:
 
 ### Canary builds
 
-Between releases, a merge to `main` that changes what a published pack publishes, and whose changeset is still
-pending, also publishes the pack under `canary`, as `<next pack version>-canary.<N>`, `<N>` being the
+Between releases, the nightly `release-canary.yml` run publishes under `canary` each published pack whose published
+files changed on `main` since its newest published version, and whose changeset is still pending, as `<next pack version>-canary.<N>`, `<N>` being the
 `release-canary.yml` run number. Which packs, their core range, and the checks before and after the publish:
 [release.md](release.md#automatic-canary-builds), **Rule packs**.
 
