@@ -4,9 +4,25 @@ Every notable change to Rerail's core package, `@neralabs/rerail`, latest first.
 
 Versions are numbered as in [Semantic Versioning](https://semver.org/spec/v2.0.0.html), which promises nothing about compatibility below 1.0.0. A release is a patch unless it names a later version, and a patch can change or remove what you use, so read the notes before you update.
 
-## Unreleased
+## 0.3.2 (2026-12-17)
 
 0.3.2 gives a repository one configuration file, `.rerail/rerail.json`, which can list its rule packs and the Rerail version it needs, and `rerail config check` says whether it and the repository's own rule files are valid without running a scan. `.rerail/packs.json` keeps working, and `rerail config migrate` moves it into the new file. Scans of a diff or of given paths now run each pack's single-file rules over those files alone, so pull request reviews finish sooner, and custom rules that fail to load after an upgrade are reported instead of skipped silently. Nothing needs changing when you update.
+
+### Added
+
+- `.rerail/rerail.json` can now list the packs a repository runs, and the folders whose own `.rerail/rerail.json` it reads (`packs`, the entries of `.rerail/packs.json`, with `core` set to `>=0.3.2-0`); `.rerail/packs.json` is still read. `rerail config check [--json]` says whether a repository's configuration and its own rule files are valid without a scan, and `rerail config migrate` moves `.rerail/packs.json` into `.rerail/rerail.json`.
+
+### Changed
+
+- When the daemon answers the start check, Claude Code, Codex and Cursor command hooks can send the event without first loading the database or in-process runtime. Hooks still load the database code for local state checks, stop notes and steer receipts.
+
+### Fixed
+
+- Custom rules that fail to load after an upgrade are no longer skipped silently: rerail update and rerail status warn with each one's error, rerail rules show gives a library rule's error, coding agents are told when a session starts (Pi agents with their first prompt), and the dashboard lists skipped library rules on Overview and Custom rules.
+- Multi-pack scans and rules comparing node order or scopes run faster and use less memory, and join-model training no longer fails on duplicate split points.
+- A rule that offers its fix only under an option it reads, such as `typescript-eslint-no-explicit-any` with `fixToUnknown`, now runs when the option is not set. It failed with "relation(s) of the cross-file part hold or read a node id", which failed the whole scan.
+- `rerail scan --scope git-diff`, and a scan given `--path` or `--paths-from`, now run each rule pack's rules that judge a file on its own over the selected files alone, not over the whole repository; rules that read across files still read every file. A pull request's scan of an 850-file repository took about a minute instead of over ten.
+- In a policy, a `.rerail` relation with no place or `doc` column that binds a file and reads another such relation sharing no variable with it (as `seen(d: number, x) :- doc(d, _, _), local_def(x)`) now reads that file's rows alone, at any chunk size. Included rule files' conflicting declarations now name both locations; RR326 explains both cross-file rewrites.
 
 ## 0.3.1 (2026-12-16)
 
