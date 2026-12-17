@@ -6084,41 +6084,32 @@ export class CodeRuleBridge {
    */
   #keptByRerailFor(root: string): (absolute: string) => boolean {
     const rootPrefix = `${root}${sep}`;
+    const alone = [this];
     let lastMembers: readonly CodeRuleBridge[] | undefined;
-    let lastMemberCount = -1;
     let lastStates: readonly (readonly string[])[] = [];
-    let prefixes: Array<{ readonly exact: string; readonly prefix: string }> = [];
+    const prefixes: Array<{ readonly exact: string; readonly prefix: string }> = [];
 
+    // A shared reader can add a member in place. Compare its length with the saved states, not the live list.
+    const unchanged = (members: readonly CodeRuleBridge[]): boolean => {
+      if (members !== lastMembers || members.length !== lastStates.length) return false;
+      for (let index = 0; index < members.length; index += 1) {
+        if (lastStates[index] !== members[index]!.#rerailState) return false;
+      }
+      return true;
+    };
+    const addState = (state: readonly string[]): void => {
+      for (const kept of state) {
+        const prefix = `${kept}${sep}`;
+        if (kept === root || kept.startsWith(rootPrefix) || root.startsWith(prefix)) prefixes.push({ exact: kept, prefix });
+      }
+    };
     const refresh = (): void => {
-      const members = this.#reader?.members;
-      const count = members === undefined ? 1 : members.length;
-      if (members === lastMembers && count === lastMemberCount) {
-        let unchanged = true;
-        if (members === undefined) {
-          unchanged = lastStates[0] === this.#rerailState;
-        } else {
-          for (let index = 0; index < count; index += 1) {
-            if (lastStates[index] !== members[index]!.#rerailState) {
-              unchanged = false;
-              break;
-            }
-          }
-        }
-        if (unchanged) return;
-      }
+      const members = this.#reader?.members ?? alone;
+      if (unchanged(members)) return;
       lastMembers = members;
-      lastMemberCount = count;
-      const list = members ?? [this];
-      lastStates = list.map(member => member.#rerailState);
-      prefixes = [];
-      for (const stateList of lastStates) {
-        for (const kept of stateList) {
-          const prefix = `${kept}${sep}`;
-          if (kept === root || kept.startsWith(rootPrefix) || root.startsWith(prefix)) {
-            prefixes.push({ exact: kept, prefix });
-          }
-        }
-      }
+      lastStates = members.map(member => member.#rerailState);
+      prefixes.length = 0;
+      for (const state of lastStates) addState(state);
     };
 
     refresh();
