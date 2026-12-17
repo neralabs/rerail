@@ -1,62 +1,121 @@
 import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, it, vi } from "vitest";
-import { rerailRuleDocuments, rerailRuleFiles } from "../../../src/engine/catalog/rerail-rules/rerail-rule.js";
+import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
+import type { AuditResult } from "../../../src/engine/audit/audit.js";
+import * as checks from "../../../src/engine/catalog/pack-compile-checks.js";
 import { loadRuleCatalog } from "../../../src/engine/catalog/rule-catalog.js";
+import { setRuleSetting } from "../../../src/engine/catalog/rule-configuration.js";
+import { CheckoutCatalogs } from "../../../src/engine/code-rule/code-rule-dsl-catalog.js";
 import { localWorkerBudgets } from "../../../src/engine/rr/rr-budgets.js";
+import { CheckoutRerailRuns } from "../../../src/engine/rr/rr-checkout-runs.js";
 import { RrLocalPool } from "../../../src/engine/rr/rr-local-pool.js";
+import { prepareInstalledPacks } from "../../../src/engine/rr/rr-pack-program.js";
 import { RrSession } from "../../../src/engine/rr/rr-session.js";
-import { inRuleScope } from "../../../src/engine/rr/rr-rule-scope.js";
 import { addPackSpecs } from "../../../src/setup/index.js";
 import { PACK_RULE_TIMEOUT } from "../../support/engine/pack-rerail-rule.js";
 import { profileRequests } from "../../support/engine/rr-profile.js";
 import { linkingPackStore } from "../../support/installed-packs.js";
 import { repositoryPath } from "../../support/oracles.js";
 import { removeFolder } from "../../support/platform/remove-folder.js";
+import { setUpTestRepository } from "../../support/repository-rules.js";
 
-function matchingRules(home: string, path: string) {
-  const { documents, packs } = loadRuleCatalog(home);
-  return packs.get("python")!.rules.filter(rule => rule.on).map(rule => rule.id).sort().flatMap(id => {
-    const document = documents.get(id);
-    if (document?.kind !== "rerail") return [];
-    const parts = rerailRuleDocuments(document.rule);
-    return parts.every(part => part.fileLocal) && parts.some(part => inRuleScope(part, path)) ? [document.rule] : [];
-  });
+const home = realpathSync(mkdtempSync(join(tmpdir(), "rr-local-python-")));
+const source = "def run(code):\n    try:\n        return eval(code)\n    except:\n        pass\n";
+const expected = ["bandit-b110-try-except-pass", "bandit-b307-eval", "ruff-e722-bare-except"];
+
+beforeAll(async () => {
+  vi.stubEnv("RERAIL_HOME", home);
+  const added = await addPackSpecs([repositoryPath("packs", "python")], linkingPackStore(home, {}));
+  expect(added).not.toHaveProperty("problem");
+}, PACK_RULE_TIMEOUT);
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+});
+afterAll(() => removeFolder(home));
+
+/** Profile the actual workers, never the separate process building an image at open. */
+function workers(root: string) {
+  const folder = join(root, "reports");
+  const reports = profileRequests(folder);
+  vi.stubEnv("RERAIL_PROFILE", undefined);
+  const pool = new RrLocalPool(reported => {
+    vi.stubEnv("RERAIL_PROFILE", folder);
+    const session = new RrSession(localWorkerBudgets(), reported);
+    vi.stubEnv("RERAIL_PROFILE", undefined);
+    return session;
+  }, undefined, () => 1);
+  return { pool, reports };
 }
 
-it("reads the installed Python program and reports three findings on a new worker's first edit", async () => {
-  const home = realpathSync(mkdtempSync(join(tmpdir(), "rr-local-python-")));
-  let session: RrSession | undefined;
-  const pool = new RrLocalPool(reported => session = new RrSession(localWorkerBudgets(), reported));
-  try {
-    vi.stubEnv("RERAIL_HOME", home);
-    // Installing a pack must not spend a file check's deadline. Restore the normal limit for the edit.
-    const deadline = process.env.RERAIL_RR_DEADLINE_MS;
-    vi.stubEnv("RERAIL_RR_DEADLINE_MS", "1");
-    const added = await addPackSpecs([repositoryPath("packs", "python")], linkingPackStore(home, {}));
-    vi.stubEnv("RERAIL_RR_DEADLINE_MS", deadline);
-    expect(added).not.toHaveProperty("problem");
-    const root = join(home, "checkout");
-    const path = "app/bad.py";
-    mkdirSync(join(root, "app"), { recursive: true });
-    writeFileSync(join(root, path), "def run(code):\n    try:\n        return eval(code)\n    except:\n        pass\n");
-    const rules = matchingRules(home, path);
-    const policies = rules.flatMap(rerailRuleDocuments).map(part => part.path);
-    const request = { root, policies, inputFiles: [path], options: {}, files: rules.flatMap(rerailRuleFiles) };
-    const reports = profileRequests(join(home, "profile"));
-    const result = await pool.run(request);
-    if (result.status !== "completed") throw new Error(`${policies.length} policies: ${JSON.stringify(result)}`);
-    expect(result.failures).toEqual([]);
-    expect(result.findings.map(f => f.policy).sort()).toEqual(["bandit-b110-try-except-pass", "bandit-b307-eval", "ruff-e722-bare-except"]);
-    const decisions = reports();
-    expect(decisions.some(line => line.startsWith("  - read from the store: an earlier process prepared the same program and additions (decision 0073)"))).toBe(true);
-    expect(decisions.filter(line => line.startsWith("  - prepared, and stored for later processes (decision 0073)"))).toEqual([]);
-  } finally {
-    await pool.closeAll();
-    // A deadline removes the worker from the pool before the process exits.
-    await session?.close();
-    vi.unstubAllEnvs();
-    await removeFolder(home);
+function checkout(root: string, catalogs: CheckoutCatalogs, pool: RrLocalPool, opening: boolean) {
+  const results: AuditResult[] = [];
+  const runs = new CheckoutRerailRuns({
+    sessionId: "python", workspaceRoot: root, catalog: catalogs.catalog(root), nestedCheckouts: () => [],
+    editCheckWaitMs: opening ? 1000 : undefined,
+    audits: { start: () => "edit", finish: (_, result) => results.push(result), progress() {}, interrupt() {} },
+    steerTarget: { sessionId: "python", workspaceRoot: root, presentPath: path => path, steerShell: undefined, delivery: { async requestSteer() {} } },
+  }, pool);
+  async function edit(path: string, generatedText: string) {
+    writeFileSync(join(root, path), generatedText);
+    await runs.gather([{ path, language: "python", previousText: "", generatedText }], 1, "touched-files", "steer", "session");
+    await runs.settleUnwaited();
+    expect(results.map(result => result.failures)).toEqual([[]]);
+    return results.flatMap(result => result.violations?.map(item => item.ruleId) ?? []).sort();
   }
-}, PACK_RULE_TIMEOUT);
+  return { runs, edit };
+}
+
+it.each(["bad.py", "test_bad.py", "__init__.py", "bad.pyi", "reused.py", "configured.py", "upgraded.py", "slow.py"])(
+  "reads a prepared Python program on the first edit of %s", { timeout: PACK_RULE_TIMEOUT }, async name => {
+    vi.stubEnv("RERAIL_HOME", home);
+    const root = mkdtempSync(join(home, "checkout-"));
+    mkdirSync(join(root, "app"));
+    const repositoryKey = setUpTestRepository(root, { packs: ["python"] });
+    const catalogs = new CheckoutCatalogs();
+    const { pool, reports } = workers(root);
+    if (name === "configured.py") {
+      setRuleSetting(catalogs.database, {
+        owner: { kind: "repository", repositoryKey }, folder: "", targetKind: "rule", targetId: "ruff-c408-unnecessary-collection-call",
+        on: true, mode: null, config: { "flake8-comprehensions.allow-dict-calls-with-keyword-arguments": true },
+      });
+    }
+    if (name === "upgraded.py") vi.spyOn(checks, "engineBuild").mockReturnValue("new engine");
+    if (name === "slow.py") {
+      const catalog = loadRuleCatalog();
+      vi.spyOn(checks, "engineBuild").mockReturnValue("slow install");
+      // A preparation that outlives both a description and a file check, without waiting a minute.
+      vi.stubEnv("RERAIL_RR_DESCRIBE_DEADLINE_MS", "1");
+      vi.stubEnv("RERAIL_RR_DEADLINE_MS", "1");
+      await prepareInstalledPacks(home, catalog, [{ id: "python" }]);
+      vi.unstubAllEnvs();
+      vi.stubEnv("RERAIL_HOME", home);
+      vi.stubEnv("RERAIL_PROFILE_EACH", "1");
+    }
+    const { runs, edit } = checkout(root, catalogs, pool, name === "upgraded.py" || name === "configured.py");
+    try {
+      if (name === "reused.py") {
+        const other = mkdtempSync(join(home, "other-"));
+        setUpTestRepository(other, { rerailRules: ["bandit-b307-eval"] });
+        const first = checkout(other, catalogs, pool, false);
+        try {
+          expect(await first.edit("other.py", source)).toEqual(["bandit-b307-eval"]);
+          reports();
+        } finally {
+          await first.runs.close();
+        }
+      }
+      await runs.open(0);
+      const text = name === "configured.py" ? `${source}value = dict(a=1)\n` : source;
+      expect(await edit(`app/${name}`, text)).toEqual(name.endsWith(".pyi") ? ["ruff-e722-bare-except"] : expected);
+      const decisions = reports();
+      expect(decisions.filter(line => line.startsWith("  - prepared, and stored for later processes (decision 0073)"))).toEqual([]);
+      expect(decisions.some(line => line.startsWith("  - read from the store: an earlier process prepared the same program and additions (decision 0073)"))).toBe(true);
+    } finally {
+      await runs.close();
+      catalogs.close();
+    }
+  },
+);
