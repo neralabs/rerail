@@ -2,38 +2,40 @@
  * The bridge's common Git folder lookup against Git itself: each layout is made with Git, and the lookup must name the
  * folder `git rev-parse --git-common-dir` names there, or none where Git finds no repository. A folder nested in the
  * checkout is left out of its walk exactly when Git takes it for a linked worktree of the repository Git names there
- * (`linkedWorktreeOf`), whichever way its `.git` names its Git folder, and a nested repository costs the walk one read.
+ * (`linkedWorktreeOf`), whichever way its `.git` names its Git folder, a nested repository costs the walk one read, and a
+ * pipe in its Git folder is never opened.
  */
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { closeSync, constants, mkdirSync, openSync, rmSync, writeFileSync } from "node:fs";
 import type * as FileSystem from "node:fs/promises";
 import { mkdtemp, readdir, realpath } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, beforeAll, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, expect, it, onTestFinished, vi } from "vitest";
 import { gitCommonFolder, linkedWorktreeOf } from "../../../../src/engine/code-rule/code-rule-bridge.js";
 import { linkFolder } from "../../../support/platform/links.js";
 import { removeFolder } from "../../../support/platform/remove-folder.js";
 import { ProgramFailed, runProgram } from "../../../support/processes/run-program.js";
 
-/** Paths read while `recording`, one per file system call. */
-const reads = vi.hoisted(() => ({ recording: false, made: new Array<unknown>() }));
+/** The calls made while `recording`, one per file system call: its name and the path it was given. */
+const reads = vi.hoisted(() => ({ recording: false, made: new Array<readonly [string, unknown]>() }));
 
 // The reads Git's folder rules make, each recorded and passed on unchanged.
 vi.mock("node:fs/promises", async importOriginal => {
   const actual = await importOriginal<typeof FileSystem>();
-  const recorded = <Args extends unknown[], Result>(read: (...args: Args) => Result) => (...args: Args): Result => {
-    if (reads.recording) reads.made.push(args[0]);
+  const recorded = <Args extends unknown[], Result>(name: string, read: (...args: Args) => Result) => (...args: Args): Result => {
+    if (reads.recording) reads.made.push([name, args[0]]);
     return read(...args);
   };
   return {
     ...actual,
-    access: recorded(actual.access),
-    lstat: recorded(actual.lstat),
-    open: recorded(actual.open),
-    readFile: recorded(actual.readFile),
-    readlink: recorded(actual.readlink),
-    realpath: recorded(actual.realpath),
-    stat: recorded(actual.stat),
+    access: recorded("access", actual.access),
+    lstat: recorded("lstat", actual.lstat),
+    open: recorded("open", actual.open),
+    readFile: recorded("readFile", actual.readFile),
+    readlink: recorded("readlink", actual.readlink),
+    realpath: recorded("realpath", actual.realpath),
+    stat: recorded("stat", actual.stat),
   };
 });
 
@@ -185,6 +187,12 @@ const nestedLayouts: ReadonlyArray<readonly [string, string, (nested: string) =>
     mkdirSync(nested);
     writeFileSync(join(nested, ".git"), "gitdir: ../.git\n");
   }],
+  ["a .git file past Git's size bound", "too-large", nested => {
+    git(join(root, "outer"), "worktree", "add", "--quiet", "--detach", nested);
+    rmSync(join(nested, ".git"));
+    // Git takes the line ends off the end, so below its bound the file would name the worktree's Git folder.
+    writeFileSync(join(nested, ".git"), `gitdir: ${join(root, "outer", ".git", "worktrees", "too-large")}${"\n".repeat(1 << 20)}`);
+  }],
 ];
 
 it.each(nestedLayouts)("leaves %s out of the main checkout's walk exactly when Git takes it for a linked worktree of that repository", async (_layout, name, make) => {
@@ -207,5 +215,40 @@ it("walks a repository nested in the checkout after one read, of its Git folder'
   const leftOut = await linkedWorktreeOf(nested, entries, async () => own).finally(() => {
     reads.recording = false;
   });
-  expect({ leftOut, reads: reads.made }).toEqual({ leftOut: false, reads: [join(nested, ".git", "commondir")] });
+  expect({ leftOut, reads: reads.made }).toEqual({ leftOut: false, reads: [["lstat", join(nested, ".git", "commondir")]] });
+});
+
+/** A pipe made at `path`; when the case ends, a read still waiting on it gets its end, so it holds no thread past the case. */
+function pipeAt(path: string): void {
+  rmSync(path, { force: true });
+  execFileSync("mkfifo", [path]);
+  onTestFinished(() => {
+    try {
+      closeSync(openSync(path, constants.O_WRONLY | constants.O_NONBLOCK));
+    } catch {
+      // ENXIO: no read waits on it.
+    }
+  });
+}
+
+// Windows has no pipe in a folder. A read of a pipe waits for a writer: Git's own read of either one waits.
+it.skipIf(process.platform === "win32").each([
+  ["commondir", ["lstat"]],
+  ["HEAD", ["readlink", "lstat"]],
+])("walks a repository nested in the checkout whose Git folder's %s is a pipe, never opening it", async (name, calls) => {
+  const nested = join(root, "outer", `pipe-${name}`);
+  mkdirSync(nested);
+  git(nested, "init", "--quiet");
+  // A commondir, so the HEAD is read too.
+  writeFileSync(join(nested, ".git", "commondir"), ".\n");
+  const pipe = join(nested, ".git", name);
+  pipeAt(pipe);
+  const entries = await readdir(nested, { withFileTypes: true });
+  const own = await gitsAnswer(join(root, "outer"));
+  reads.made.length = 0;
+  reads.recording = true;
+  const leftOut = await linkedWorktreeOf(nested, entries, async () => own).finally(() => {
+    reads.recording = false;
+  });
+  expect({ leftOut, reads: reads.made.filter(([, path]) => path === pipe) }).toEqual({ leftOut: false, reads: calls.map(call => [call, pipe]) });
 });

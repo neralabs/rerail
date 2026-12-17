@@ -16,7 +16,7 @@
  * same rules.
  */
 import type { Dirent } from "node:fs";
-import { access, constants, lstat, open, readFile, readlink, realpath, stat } from "node:fs/promises";
+import { access, constants, type FileHandle, lstat, open, readlink, realpath, stat } from "node:fs/promises";
 import { join, resolve } from "node:path";
 
 /** What is at a path, links followed: "absent" where nothing is; undefined where it cannot be read. */
@@ -311,19 +311,39 @@ async function kindAt(path: string): Promise<EntryKind> {
   }
 }
 
-/** How the daemon opens a `HEAD` to read it: without waiting (Windows has no O_NONBLOCK), so a pipe holds no thread. */
+/** How the daemon opens a file to read it: without waiting (Windows has no O_NONBLOCK), so a pipe put there holds no thread. */
 const READ_WITHOUT_WAITING = constants.O_RDONLY | (constants.O_NONBLOCK ?? 0);
 
-/** The `HEAD` at `path`: its link's target, or the first 255 bytes of the file. */
-async function headAt(path: string): Promise<GitReads["head"]> {
-  const link = await readlink(path).catch(() => undefined);
-  if (link !== undefined) return { link };
+/** The bytes Git reads of a `HEAD` (`validate_headref`). */
+const HEAD_BYTES = 255;
+
+/**
+ * The most the daemon reads of a `.git` file or a `commondir`: 1 MiB, Git's own bound on a `.git` file (setup.c's
+ * `max_file_size`: a larger one is "too large to be a .git file"). A `commondir` Git writes holds one path, so one past
+ * it reads as one that cannot be read, and the walk, which reads one in every Git folder it meets, holds no more.
+ */
+const TEXT_BYTES = 1 << 20;
+
+/**
+ * The bytes of the regular file at `path`, as many as `length` takes of its size (none where it gives undefined): what
+ * is there is read by {@link kindAt} first, so a pipe or a device is never opened. Null where nothing is there;
+ * undefined where it is no regular file, or cannot be read whole.
+ */
+async function fileStart(path: string, length: (size: number) => number | undefined): Promise<Buffer | null | undefined> {
+  const kind = await kindAt(path);
+  if (kind !== "file") return kind === "absent" ? null : undefined;
   const handle = await open(path, READ_WITHOUT_WAITING).catch(() => undefined);
-  if (handle === undefined) return undefined;
+  return handle === undefined ? undefined : await readStart(handle, length);
+}
+
+/** {@link fileStart} of the file open at `handle`, which it closes; a pipe put there after the check is not read. */
+async function readStart(handle: FileHandle, length: (size: number) => number | undefined): Promise<Buffer | undefined> {
   try {
-    if (!(await handle.stat()).isFile()) return undefined;
-    const { bytesRead, buffer } = await handle.read(Buffer.alloc(255), 0, 255, 0);
-    return { text: buffer.toString("latin1", 0, bytesRead) };
+    const stats = await handle.stat();
+    const wanted = stats.isFile() ? length(stats.size) : undefined;
+    if (wanted === undefined) return undefined;
+    const { bytesRead, buffer } = await handle.read(Buffer.alloc(wanted), 0, wanted, 0);
+    return bytesRead === wanted ? buffer : undefined;
   } catch {
     return undefined;
   } finally {
@@ -331,10 +351,24 @@ async function headAt(path: string): Promise<GitReads["head"]> {
   }
 }
 
+/** The text of the `.git` file or `commondir` at `path` ({@link fileStart}); none past {@link TEXT_BYTES}. */
+async function textAt(path: string): Promise<GitReads["text"]> {
+  const bytes = await fileStart(path, size => (size > TEXT_BYTES ? undefined : size));
+  return bytes ? bytes.toString("utf8") : bytes;
+}
+
+/** The `HEAD` at `path`: its link's target, or the first {@link HEAD_BYTES} bytes of the file ({@link fileStart}). */
+async function headAt(path: string): Promise<GitReads["head"]> {
+  const link = await readlink(path).catch(() => undefined);
+  if (link !== undefined) return { link };
+  const bytes = await fileStart(path, size => Math.min(size, HEAD_BYTES));
+  return bytes ? { text: bytes.toString("latin1") } : undefined;
+}
+
 /** The daemon's reads: each waits off its thread, so a share that does not answer holds one pool thread. */
 const DAEMON_READS: AsyncGitReads = {
   kind: kindAt,
-  text: async path => await readFile(path, "utf8").catch((error: unknown) => (absentOr(error) === "absent" ? null : undefined)),
+  text: textAt,
   head: headAt,
   real: async path => await realpath(path).catch(() => undefined),
   enter: async path => await access(path, constants.X_OK).then(() => true, () => false),
