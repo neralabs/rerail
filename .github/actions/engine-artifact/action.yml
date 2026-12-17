@@ -14,6 +14,17 @@ description: >-
   target/debug/rerail-engine or target/debug/rerail-engine.exe). That command is not among the hashed inputs: a
   change to it must change the binary's name prefix here too, or a later run reads a binary the old command built.
 
+  With `trusted-workflow`, `find` reads only that workflow's runs on `ref`, under the name prefixed with the
+  workflow's (`release-canary-engine-<target>-<hash>`), and requires the artifact's zip digest and its per-file
+  SHA256SUMS. With `ci-workflow` too (release-canary.yml through package.yml's `reuse-ci-engines`; `addon` only), a
+  miss there reads the addon that workflow (ci.yml) built from the same inputs, under its unprefixed name
+  `engine-<target>-<hash>`, with the same digest and SHA256SUMS checks: first from its runs on `ref` (a push of a
+  commit in main's history), then from its `pull_request` runs of this repository whose head commit belongs to a
+  pull request of this repository merged into `ref`, its merge commit in `ref`'s history
+  (scripts/check/ci/trusted-artifact.mjs `--merged-pulls`). Never a fork's run, an open pull request's, or another
+  workflow's. ci.yml builds that addon with the command package.yml runs (scripts/build/release-engine.mjs) and
+  uploads it here, after its glibc check on Linux.
+
 inputs:
   target:
     description: The Rust target triple the engine is built for.
@@ -29,6 +40,9 @@ inputs:
     default: main
   trusted-workflow:
     description: Optional workflow path (e.g. .github/workflows/release-canary.yml) whose runs alone may supply reused artifacts, verified by zip digest and per-file SHA256SUMS.
+    default: ""
+  ci-workflow:
+    description: With trusted-workflow and kind addon, the workflow (.github/workflows/ci.yml) whose addon built from the same inputs `find` reads after a miss, from its runs on `ref` or its runs of pull requests merged into `ref`, verified the same way.
     default: ""
 
 outputs:
@@ -49,7 +63,12 @@ runs:
         TARGET: ${{ inputs.target }}
         KIND: ${{ inputs.kind }}
         TRUSTED_WORKFLOW: ${{ inputs.trusted-workflow }}
+        CI_WORKFLOW: ${{ inputs.ci-workflow }}
       run: |
+        if [ -n "$CI_WORKFLOW" ] && { [ -z "$TRUSTED_WORKFLOW" ] || [ "$KIND" != addon ]; }; then
+          echo "::error::engine-artifact: ci-workflow needs trusted-workflow and kind addon"
+          exit 1
+        fi
         prefix=""
         if [ -n "$TRUSTED_WORKFLOW" ]; then
           wf_base="$(basename "$TRUSTED_WORKFLOW")"
@@ -63,7 +82,11 @@ runs:
         fi
         hash="$(node scripts/check/ci/engine-inputs.mjs)"
         case "$KIND" in
-          addon) name="${prefix}engine-$TARGET-$hash" dir=native paths=$'native/*.node\nnative/index.js\nnative/index.d.ts\nnative/SHA256SUMS' ;;
+          addon)
+            name="${prefix}engine-$TARGET-$hash" dir=native paths=$'native/*.node\nnative/index.js\nnative/index.d.ts\nnative/SHA256SUMS'
+            # The name ci.yml's build jobs upload the same addon under (no workflow prefix).
+            echo "ci-name=engine-$TARGET-$hash" >> "$GITHUB_OUTPUT"
+            ;;
           binary) name="${prefix}rerail-engine-$TARGET-$hash" dir=target/release paths=$'target/release/rerail-engine\ntarget/release/SHA256SUMS' ;;
           debug-binary)
             name="${prefix}rerail-engine-debug-$TARGET-$hash"
@@ -87,9 +110,12 @@ runs:
         REF: ${{ inputs.ref }}
         OWN: ${{ github.head_ref || github.ref_name }}
         TRUSTED_WORKFLOW: ${{ inputs.trusted-workflow }}
+        CI_WORKFLOW: ${{ inputs.ci-workflow }}
+        CI_NAME: ${{ steps.hash.outputs.ci-name }}
       # A push, schedule or dispatch on `ref` of a commit in its history, or (when trusted-workflow is unset) any
       # earlier run of this pull request's own branch, in this repository (scripts/check/ci/trusted-artifact.mjs);
-      # never a pull request whose head branch, or a tag, is named `ref`.
+      # never a pull request whose head branch, or a tag, is named `ref`. With ci-workflow, after a miss, that
+      # workflow's addon: its runs on `ref`, then its runs of pull requests of this repository merged into `ref`.
       run: |
         id=""
         run_id=""
@@ -102,7 +128,19 @@ runs:
             id=""
             run_id=""
             digest=""
-            echo "No $NAME from $TRUSTED_WORKFLOW on $REF: building"
+            echo "No $NAME from $TRUSTED_WORKFLOW on $REF"
+            if [ -n "$CI_WORKFLOW" ]; then
+              read -r id run_id digest <<< "$(node scripts/check/ci/trusted-artifact.mjs "$CI_NAME" "$REF" --workflow "$CI_WORKFLOW" --with-digest --merged-pulls)" || true
+              if [ -n "$id" ] && [ -n "$digest" ]; then
+                echo "$CI_NAME from artifact $id (run $run_id, workflow $CI_WORKFLOW, $digest)"
+              else
+                id=""
+                run_id=""
+                digest=""
+                echo "No $CI_NAME from $CI_WORKFLOW on $REF or a pull request merged into it"
+              fi
+            fi
+            if [ -z "$id" ]; then echo "Building"; fi
           fi
         else
           read -r id run_id <<< "$(node scripts/check/ci/trusted-artifact.mjs "$NAME" "$REF" "$OWN")" || true

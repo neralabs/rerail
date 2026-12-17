@@ -12,7 +12,13 @@
 // commit is in the branch's history, and ci.yml saves nothing from a run on a tag. A run whose head repository is not
 // this one (a fork) is never read.
 //
-//   node scripts/check/ci/trusted-artifact.mjs <name> <ref> [<own>] [--workflow <path>] [--with-digest]
+// With `--merged-pulls` (release-canary.yml's reuse of the engines ci.yml built, .github/actions/engine-artifact's
+// `ci-workflow`; `--workflow` required), when no run on `ref` uploaded the artifact, also a `pull_request` run of that
+// workflow in this repository whose head commit belongs to a pull request of this repository merged into `ref`, with
+// its merge commit in `ref`'s history: the code a reviewed, merged pull request held, never an open one's or a fork's.
+// The artifact's name carries the hash of the engine's inputs, so it holds the engine of the merged source.
+//
+//   node scripts/check/ci/trusted-artifact.mjs <name> <ref> [<own>] [--workflow <path>] [--with-digest] [--merged-pulls]
 //     `<artifact id> <run id>` (or `<artifact id> <run id> <sha256:digest>` with `--with-digest`) on stdout, or nothing
 //     when no artifact qualifies or the lookup fails (a cold build).
 import { spawnSync } from "node:child_process";
@@ -45,16 +51,43 @@ export function trusted(run, branches) {
   return ownRepository(run) && (workflow === "" || run.path === workflow) && (onRef(run, branches.ref) || onOwn(run, branches));
 }
 
-/** Whether an artifact's summary of its run can name a trusted run at all, before the run is read. */
-function candidate(artifact, { ref, own, requireDigest = false }) {
+/**
+ * Whether an artifact's summary of its run can name a trusted run at all, before the run is read: named `name` exactly,
+ * unexpired, uploaded by a run of this repository's code, with a digest when one is required, and (unless `anyBranch`,
+ * the merged pull requests' pass) on `ref` or `own`.
+ */
+function candidate(artifact, name, { ref, own, requireDigest = false }, anyBranch = false) {
   const run = artifact.workflow_run;
-  if (run == null || artifact.expired || run.head_repository_id !== run.repository_id || ![ref, own].includes(run.head_branch)) {
-    return false;
-  }
+  if (artifact.name !== name || run == null || artifact.expired || run.head_repository_id !== run.repository_id) return false;
+  if (!anyBranch && ![ref, own].includes(run.head_branch)) return false;
   if (requireDigest && (typeof artifact.digest !== "string" || !SHA256_DIGEST.test(artifact.digest))) {
     return false;
   }
   return true;
+}
+
+/**
+ * Whether `run` is a `pull_request` run of `workflow` in this repository whose head commit belongs to a pull request of
+ * this repository merged into `ref`, its merge commit in `ref`'s history. GitHub lists the pull requests a commit belongs
+ * to (`commits/<sha>/pulls`), merged and open; a listing that fails counts the run out.
+ */
+export function mergedPull(api, run, { ref, workflow }, inHistory) {
+  if (run.event !== "pull_request" || run.path !== workflow || !ownRepository(run)) return false;
+  let pulls;
+  try {
+    pulls = api(`commits/${run.head_sha}/pulls`);
+  } catch (error) {
+    console.error(`trusted-artifact: pull requests of ${run.head_sha}: ${error.message}`);
+    return false;
+  }
+  return pulls.some(
+    (pull) =>
+      pull.merged_at != null &&
+      pull.base?.ref === ref &&
+      pull.head?.repo?.id === run.repository.id &&
+      typeof pull.merge_commit_sha === "string" &&
+      inHistory(pull.merge_commit_sha),
+  );
 }
 
 /** `ref`'s tip, or null when it can't be read (a dispatch naming a ref that is no branch): then no run on it qualifies. */
@@ -92,12 +125,15 @@ function qualifies(run, branches, inHistory) {
   return trusted(run, branches) && (onOwn(run, branches) || inHistory(run.head_sha));
 }
 
-/** The first of `artifacts` (one listing page, newest first) that a trusted run uploaded, or undefined. */
-function firstQualifying(api, artifacts, branches, inHistory) {
+/**
+ * The first of `artifacts` (one listing page, newest first) named `name` whose run `accepts`, or undefined. `anyBranch`
+ * reads runs on any branch (the merged pull requests' pass).
+ */
+function firstQualifying(api, artifacts, name, branches, accepts, anyBranch = false) {
   for (const artifact of artifacts) {
-    if (!candidate(artifact, branches)) continue;
+    if (!candidate(artifact, name, branches, anyBranch)) continue;
     const run = api(`actions/runs/${artifact.workflow_run.id}`);
-    if (qualifies(run, branches, inHistory)) {
+    if (accepts(run)) {
       const digest = typeof artifact.digest === "string" && artifact.digest.length > 0 ? artifact.digest : null;
       return { artifact: artifact.id, run: run.id, digest };
     }
@@ -112,26 +148,41 @@ function firstQualifying(api, artifacts, branches, inHistory) {
 export const PER_PAGE = 100;
 const MAX_PAGES = 10;
 
-/**
- * The newest artifact named `name` that a trusted run uploaded: `{ artifact, run, digest }`, or undefined. `api(path)`
- * returns the parsed JSON of a GET of the repository's REST path (`actions/artifacts?…`, `actions/runs/<id>`,
- * `branches/<ref>`, `compare/<sha>...<sha>`).
- */
-export function findArtifact(api, name, branches) {
-  const inHistory = history(api, branches.ref);
+/** The first artifact named `name`, newest first over the listing's pages, that `first` takes from a page. */
+function scan(api, name, first) {
   for (let page = 1; page <= MAX_PAGES; page++) {
     const { artifacts = [] } = api(`actions/artifacts?name=${encodeURIComponent(name)}&per_page=${PER_PAGE}&page=${page}`);
-    const found = firstQualifying(api, artifacts, branches, inHistory);
+    const found = first(artifacts);
     if (found !== undefined || artifacts.length < PER_PAGE) return found;
   }
   return undefined;
 }
 
-/** Parses CLI arguments: `<name> <ref> [<own>] [--workflow <path>] [--with-digest]`. */
+/**
+ * The newest artifact named `name` that a trusted run uploaded: `{ artifact, run, digest }`, or undefined. With
+ * `branches.mergedPulls`, when no run on `ref` (or `own`) uploaded one, the newest a merged pull request's run of
+ * `branches.workflow` uploaded (`mergedPull`): a run on `ref` is preferred however old. `api(path)` returns the parsed
+ * JSON of a GET of the repository's REST path (`actions/artifacts?…`, `actions/runs/<id>`, `branches/<ref>`,
+ * `compare/<sha>...<sha>`, `commits/<sha>/pulls`).
+ */
+export function findArtifact(api, name, branches) {
+  const inHistory = history(api, branches.ref);
+  const onBranch = scan(api, name, (artifacts) =>
+    firstQualifying(api, artifacts, name, branches, (run) => qualifies(run, branches, inHistory)),
+  );
+  if (onBranch !== undefined || !branches.mergedPulls) return onBranch;
+  if (!branches.workflow) throw new Error("trusted-artifact: merged pull requests are read only for one workflow");
+  return scan(api, name, (artifacts) =>
+    firstQualifying(api, artifacts, name, branches, (run) => mergedPull(api, run, branches, inHistory), true),
+  );
+}
+
+/** Parses CLI arguments: `<name> <ref> [<own>] [--workflow <path>] [--with-digest] [--merged-pulls]`. */
 export function parseArgs(argv) {
   const positional = [];
   let workflow = "";
   let withDigest = false;
+  let mergedPulls = false;
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === "--workflow") {
@@ -140,6 +191,8 @@ export function parseArgs(argv) {
       workflow = value;
     } else if (arg === "--with-digest") {
       withDigest = true;
+    } else if (arg === "--merged-pulls") {
+      mergedPulls = true;
     } else if (arg.startsWith("-")) {
       throw new Error(`trusted-artifact: unknown argument ${arg}`);
     } else {
@@ -149,7 +202,8 @@ export function parseArgs(argv) {
   const [name, ref, own] = positional;
   if (!name || !ref) throw new Error("trusted-artifact: <name> and <ref> are required");
   if (positional.length > 3) throw new Error(`trusted-artifact: unexpected argument ${positional[3]}`);
-  return { name, ref, own, workflow, withDigest };
+  if (mergedPulls && workflow === "") throw new Error("trusted-artifact: --merged-pulls requires --workflow");
+  return { name, ref, own, workflow, withDigest, mergedPulls };
 }
 
 /** A GET of `path` under this repository through gh (GH_TOKEN, GITHUB_REPOSITORY). */
@@ -161,8 +215,8 @@ function gh(path) {
 
 if (process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
-    const { name, ref, own, workflow, withDigest } = parseArgs(process.argv.slice(2));
-    const found = findArtifact(gh, name, { ref, own, workflow, requireDigest: withDigest });
+    const { name, ref, own, workflow, withDigest, mergedPulls } = parseArgs(process.argv.slice(2));
+    const found = findArtifact(gh, name, { ref, own, workflow, requireDigest: withDigest, mergedPulls });
     if (found !== undefined) {
       if (withDigest) {
         if (found.digest !== null && SHA256_DIGEST.test(found.digest)) {

@@ -97,10 +97,13 @@ jobs:
     # publishes nothing.
     with:
       reuse-engines: true
-    # package.yml's native builds read main's compile cache store and earlier runs' engines from their artifacts.
+    # package.yml's native builds read main's compile cache store and earlier runs' engines from their artifacts. Its
+    # native job asks for pull-requests: read, which only release-canary.yml's reuse of ci.yml's engines uses (a nested
+    # job gets no more than its caller grants).
     permissions:
       contents: read
       actions: read
+      pull-requests: read
 
   # Bundles the package with this checkout's rule packs once and puts it where every environment's VM fetches it.
   stage:

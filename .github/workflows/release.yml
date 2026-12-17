@@ -122,10 +122,13 @@ jobs:
     name: Package
     needs: metadata
     uses: ./.github/workflows/package.yml
-    # package.yml's native builds read main's compile cache store from its runs' artifacts.
+    # package.yml's native builds read main's compile cache store from its runs' artifacts. Its native job asks for
+    # pull-requests: read, which only release-canary.yml's reuse of ci.yml's engines uses (a nested job gets no more
+    # than its caller grants).
     permissions:
       contents: read
       actions: read
+      pull-requests: read
 
   # The tarball must ship the npm-shrinkwrap.json the tag's package-lock.json gives (docs/release.md, "Shrinkwrap"):
   # npm installs core's dependencies from it. It must also pin all six engine packages, each at the version and

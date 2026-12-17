@@ -556,14 +556,31 @@ on release journeys and human approval to promote to `latest`.
 - **Version.** `<next>-canary.<github.run_number>` (`scripts/release/candidates/canary-build.mjs`), where `<next>` is
   core's next release version (`nextCoreVersion` in `scripts/release/core.mjs`). Each run number strictly increases on
   `canary`, and every `<next>-canary.<N>` sorts below `<next>`.
-- **Packages.** Builds via `.github/workflows/package.yml` with `reuse-engines: true` and
-  `trusted-workflow: .github/workflows/release-canary.yml`: unlike `release.yml` (which builds every engine, tray
-  binary, tool, and GPU kernels package fresh in its own run), `release-canary.yml` may reuse unchanged artifacts only
-  from earlier `release-canary.yml` runs on `main` (never from `ci.yml`, `env-matrix.yml`, or any pull request),
-  verifying both the GitHub artifact zip SHA-256 digest and a per-file `SHA256SUMS` manifest before unpacking and
-  publishing. It checks the packed shrinkwrap at the planned version and publishes all 18 packages under `canary` with
+- **Packages.** Builds via `.github/workflows/package.yml` with `reuse-engines: true`,
+  `trusted-workflow: .github/workflows/release-canary.yml` and `reuse-ci-engines: true`: unlike `release.yml` (which
+  builds every engine, tray binary, tool, and GPU kernels package fresh in its own run), `release-canary.yml` may reuse
+  unchanged artifacts from earlier `release-canary.yml` runs on `main`, and the engines `ci.yml` built, verifying both
+  the GitHub artifact zip SHA-256 digest and a per-file `SHA256SUMS` manifest before unpacking and publishing. Every
+  check and smoke of `package.yml`'s native job still runs on a reused engine. It checks the packed shrinkwrap at the
+  planned version and publishes all 18 packages under `canary` with
   provenance: the six engine packages (with integrity read-back), the eleven GPU kernels packages, and
   `@neralabs/rerail` last. Its `dist-tags` job verifies all 18 packages under `canary`.
+- **Engines CI built.** `ci.yml`'s build jobs build the Linux x64, Windows x64 and macOS arm64 engines with the
+  command `package.yml` runs (`scripts/build/release-engine.mjs`), on the same runner images, and upload each as
+  `engine-<target>-<hash>`, the hash of the engine's inputs (`scripts/check/ci/engine-inputs.mjs`). When no earlier
+  canary has an engine of the canary's hash, `package.yml` takes `ci.yml`'s (`.github/actions/engine-artifact`
+  `ci-workflow`, `scripts/check/ci/trusted-artifact.mjs --merged-pulls`), from these runs alone:
+  - a run of `.github/workflows/ci.yml` in this repository, never a fork's (its head repository is this one), whose
+    artifact has the canary's exact name, so the same engine inputs;
+  - first a push to `main` of a commit in `main`'s history;
+  - otherwise a `pull_request` run whose head commit belongs to a pull request of this repository merged into `main`,
+    its merge commit in `main`'s history. An open pull request's run is never read: what reaches `canary` is code a
+    reviewed pull request merged. A pull request's run executes that pull request's workflow and scripts, so a
+    merged pull request's earlier commits are trusted as far as its review covered them.
+
+  The other three engines (macOS x64, Linux arm64, Windows arm64), which `ci.yml` doesn't build, the canary builds
+  itself, from the compile cache ([Build cache](#build-cache)). The macOS x64 engine is cross-compiled on an Apple
+  silicon runner, for the same minimum macOS (10.12, which the job checks), and its smokes run it under Rosetta 2.
 - **Guards.** On a push, `plan` skips when `package.json`'s version moved (a Release pull request merge, handled by
   `release-pr.yml` and `release.yml`), when nothing core ships changed since the commit recorded in the current
   `canary` build's `gitHead` (falling back to the push's `before` commit when `canary` has no qualifying `gitHead` at

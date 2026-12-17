@@ -696,6 +696,7 @@ describe("release-canary.yml", () => {
       version: "${{ needs.plan.outputs.version }}",
       "reuse-engines": true,
       "trusted-workflow": ".github/workflows/release-canary.yml",
+      "reuse-ci-engines": true,
     });
   });
 
@@ -988,6 +989,49 @@ describe("next-loads.yml", () => {
   it("runs only after Release and Release packs (checking next, not canary)", () => {
     const { on } = workflow("next-loads.yml");
     expect(on.workflow_run.workflows).toEqual(["Release", "Release packs"]);
+  });
+});
+
+// release-canary.yml alone takes the engines ci.yml built (docs/release.md, "Automatic canary builds"): the native job's
+// engine lookup names ci.yml only when its caller asks, and only release-canary.yml asks.
+describe("ci.yml's engines", () => {
+  const pkg = workflow("package.yml");
+
+  it("are read only by native's engine lookup, only when the caller passes reuse-ci-engines, and only release-canary.yml does", () => {
+    expect(pkg.on.workflow_call.inputs["reuse-ci-engines"]).toMatchObject({ type: "boolean", default: false });
+    const naming = Object.values(pkg.jobs)
+      .flatMap((job) => job.steps ?? [])
+      .filter((step) => step.with?.["ci-workflow"] !== undefined);
+    expect(naming.map((step) => [step.id, step.with.mode, step.with.kind])).toEqual([["engine", "find", undefined]]);
+    expect(naming[0].with["ci-workflow"]).toBe("${{ inputs.reuse-ci-engines && '.github/workflows/ci.yml' || '' }}");
+    const callers = readdirSync(WORKFLOWS)
+      .filter((name) => name.endsWith(".yml"))
+      .flatMap((name) => Object.values(workflow(name).jobs ?? {}).filter((job) => job.uses === "./.github/workflows/package.yml").map((job) => [name, job]));
+    expect(callers.length).toBeGreaterThan(1);
+    for (const [name, job] of callers) {
+      expect(job.with?.["reuse-ci-engines"], name).toBe(name === "release-canary.yml" ? true : undefined);
+      // The native job reads which pull request a ci.yml run's commit belongs to; a nested job gets no more than its caller grants.
+      expect(job.permissions, name).toEqual({ contents: "read", actions: "read", "pull-requests": "read" });
+    }
+    expect(pkg.jobs.native.permissions).toEqual({ contents: "read", actions: "read", "pull-requests": "read" });
+  });
+
+  // The Intel Mac engine is cross-compiled on Apple silicon; its smokes run it under Rosetta in an x64 Node.js, so they
+  // load the x86_64 engine, and a check holds both Mac engines' architecture and minimum macOS.
+  it("leave the Intel Mac engine cross-compiled on Apple silicon and smoked under Rosetta", () => {
+    const intel = pkg.jobs.native.strategy.matrix.include.find((leg) => leg.target === "x86_64-apple-darwin");
+    expect(intel).toEqual({ runner: "macos-15", target: "x86_64-apple-darwin", "node-arch": "x64" });
+    const steps = pkg.jobs.native.steps;
+    const rosetta = steps.findIndex((step) => step.name === "Install Rosetta 2");
+    const node = steps.findIndex((step) => step.uses?.startsWith("actions/setup-node@"));
+    expect(rosetta).toBeGreaterThan(-1);
+    expect(rosetta).toBeLessThan(node);
+    expect(steps[node].with.architecture).toBe("${{ matrix.node-arch }}");
+    const check = runs(steps, "want_min=10.12");
+    expect(check).toBeGreaterThan(runs(steps, "scripts/build/release-engine.mjs"));
+    expect(check).toBeLessThan(steps.findIndex((step) => step.name === "Smoke macOS Keychain device storage and native engine"));
+    const cache = workflow("release-cache.yml").jobs.cargo.strategy.matrix.include.find((leg) => leg.target === "x86_64-apple-darwin");
+    expect(cache.runner).toBe(intel.runner);
   });
 });
 

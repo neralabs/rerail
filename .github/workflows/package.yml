@@ -44,6 +44,11 @@ name: Package
 #     artifact lookup namespaces its artifact name to that workflow, accepts only runs of that workflow on `main`
 #     (never `ci.yml`, `env-matrix.yml`, or any PR branch), and verifies both the GitHub artifact zip SHA-256 digest and
 #     the per-file `SHA256SUMS` manifest before using the downloaded files.
+#   - With `reuse-ci-engines` too (release-canary.yml), `native`'s engine lookup, after that workflow's own misses, reads
+#     the engine ci.yml's build jobs built from the same engine inputs with the same command (Linux x64, Windows x64,
+#     macOS arm64, on the same runner images): from ci.yml's pushes to main, then from its runs of pull requests of
+#     this repository merged into main, never a fork's or an open pull request's, with the same digest and `SHA256SUMS`
+#     checks (.github/actions/engine-artifact `ci-workflow`, docs/release.md "Automatic canary builds").
 # release.yml passes nothing (`reuse-engines: false`, `trusted-workflow: ""`), so builds every engine, tray binary,
 # tool and kernels package fresh and uploads or saves none for reuse: what it publishes comes from its own run, never
 # from an artifact another workflow uploaded.
@@ -58,6 +63,10 @@ on:
         type: string
       reuse-engines:
         description: Download each target's engine an earlier run built from the same engine inputs instead of building it again, and upload each engine built on a miss for later runs
+        type: boolean
+        default: false
+      reuse-ci-engines:
+        description: With reuse-engines and trusted-workflow, also take the engine ci.yml built from the same engine inputs, from its pushes to main or its runs of pull requests merged into main
         type: boolean
         default: false
       trusted-workflow:
@@ -82,8 +91,14 @@ jobs:
         include:
           - runner: macos-15
             target: aarch64-apple-darwin
-          - runner: macos-15-intel
+          # Cross-compiled on Apple silicon: the Intel runner took 73 minutes for a build the Apple silicon one made in 35
+          # (both recompiling the same 100 crates, release-canary.yml's run 50114878994).
+          # The target sets the minimum macOS (10.12, rustc's default for it), not the runner, and the check below
+          # holds it. Node.js runs as x64 under Rosetta for the whole job, so `npm ci` installs x64 modules and the
+          # smokes below load the x86_64 engine as an Intel Mac does.
+          - runner: macos-15
             target: x86_64-apple-darwin
+            node-arch: x64
           # Linux engines link against the glibc 2.17 sysroot of napi-rs's cross toolchain: built on the runner's
           # own glibc (2.39 on Ubuntu 24.04), they failed to load on every older distribution. The toolchain's
           # linker also drops the symbol tables (`--strip`), which nothing loads at runtime
@@ -101,13 +116,15 @@ jobs:
             target: aarch64-pc-windows-msvc
             windows_runtime_smoke: false
     runs-on: ${{ matrix.runner }}
-    # The compile cache's store and the engines built from the same inputs: main's, read from its runs' artifacts.
+    # The compile cache's store and the engines built from the same inputs: main's, read from its runs' artifacts. With
+    # `reuse-ci-engines`, the pull requests a ci.yml run's commit belongs to (whether one was merged into main).
     permissions:
       contents: read
       actions: read
+      pull-requests: read
     # A cold build (no store from main) took 37 minutes for Apple Silicon and 42 for Windows x64 after the rule engine
-    # grew, and an Intel Mac was still compiling at 44: 45 cut the last two off. Keep this and release-cache.yml's the
-    # same.
+    # grew, and the Intel runner's was still compiling at 44: 45 cut the last two off. Keep this and release-cache.yml's
+    # the same.
     timeout-minutes: 120
     steps:
       # Windows refuses paths over 260 characters unless Git is told to use long paths. `npm run check` keeps
@@ -133,6 +150,7 @@ jobs:
           target: ${{ matrix.target }}
           mode: find
           trusted-workflow: ${{ inputs.trusted-workflow }}
+          ci-workflow: ${{ inputs.reuse-ci-engines && '.github/workflows/ci.yml' || '' }}
 
       - id: tray
         if: inputs.reuse-engines
@@ -142,11 +160,17 @@ jobs:
           mode: find
           trusted-workflow: ${{ inputs.trusted-workflow }}
 
+      # An x64 Node.js (`node-arch`) on Apple silicon runs under Rosetta 2, installed here when the image lacks it.
+      - name: Install Rosetta 2
+        if: matrix.node-arch == 'x64' && runner.os == 'macOS'
+        run: arch -x86_64 /usr/bin/true 2> /dev/null || sudo softwareupdate --install-rosetta --agree-to-license
+
       # No npm cache: on a tag, setup-node's cache misses on every runner but macOS arm64, and it saves on a miss.
       - name: Set up Node.js v24
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
+          architecture: ${{ matrix.node-arch }}
 
       # rust-toolchain.toml is the single pin: rustup reads it whenever cargo runs in this repository, so the
       # toolchain installed here must carry the same channel and components (otherwise the first cargo call
@@ -241,6 +265,30 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install --yes dbus-x11 gnome-keyring libsecret-tools
+
+      # A Mac engine and tray program are the target's architecture alone and keep its minimum macOS, whichever Mac
+      # compiled them: 11.0 for Apple silicon and 10.12 for Intel, rustc's defaults, which the releases have shipped.
+      - name: Check macOS engine and tray program architecture and minimum macOS
+        if: endsWith(matrix.target, '-apple-darwin')
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          case "$TARGET" in
+            x86_64-*) want_arch=x86_64 want_min=10.12 ;;
+            aarch64-*) want_arch=arm64 want_min=11.0 ;;
+          esac
+          for file in native/rerail_engine.*.node native/rerail-tray.*; do
+            arch="$(lipo -archs "$file")"
+            # LC_BUILD_VERSION's `minos`, or LC_VERSION_MIN_MACOSX's `version` (a minimum before 10.14).
+            min="$(otool -l "$file" | awk '/cmd LC_BUILD_VERSION|cmd LC_VERSION_MIN_MACOSX/ { found = 1 } found && ($1 == "minos" || $1 == "version") { print $2; exit }')"
+            echo "$file: $arch, macOS $min"
+            if [ "$arch" != "$want_arch" ] || [ "$min" != "$want_min" ]; then
+              echo "::error::$file is $arch for macOS $min, not $want_arch for macOS $want_min"
+              exit 1
+            fi
+          done
 
       - name: Smoke macOS Keychain device storage and native engine
         if: startsWith(matrix.runner, 'macos')
