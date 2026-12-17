@@ -50,7 +50,7 @@
 .pask.sees-edit{margin-top:0;border:0;border-radius:var(--radius-xl);background:var(--sheet-inset);padding:16px 18px}
 .enf{margin:0 0 24px;padding:24px 18px;border-radius:var(--radius-xl);background:var(--sheet-inset)}
 .enf .lbl{font-size:14px;font-weight:600;letter-spacing:-.005em;color:var(--foreground)}
-/* "On a violation" with the rule's enforcement tag at the right of the same line; the Steer · Log choice, then
+/* "On a violation" with the rule's enforcement tag at the right of the same line; the Steer · Log only choice, then
  * what the mode means, close together under it. */
 .enf .enfhead{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:10px}
 .enf .modechoice{display:flex;gap:6px;margin-bottom:10px}

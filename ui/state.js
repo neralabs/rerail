@@ -149,7 +149,7 @@ export const ui = {
   askIntent: "ask",
   /** History: the rule chosen (a `?rule=` link or a click); null shows the top-ranked one. */
   actRule: null,
-  /** History by rule's chip ("all", "logged" read Log, "steered", "declined"): what it counts (`?outcome=`). */
+  /** History by rule's chip ("all", "logged" read Log only, "steered", "declined"): what it counts (`?outcome=`). */
   histOutcome: "all",
   /** History: "unattributed" lists only the shown rule's violations no agent claimed (`?attribution=`); null lists them all. */
   histAttribution: null,
