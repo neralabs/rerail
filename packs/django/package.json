@@ -1,6 +1,6 @@
 {
   "name": "@neralabs/rerail-pack-django",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Rerail rule pack: Django and Django REST framework practice rules for models, querysets, transactions, views, settings, serializers, permissions and pagination.",
   "keywords": [
     "rerail",
@@ -25,7 +25,7 @@
     "README.md"
   ],
   "peerDependencies": {
-    "@neralabs/rerail": ">=0.3.0-0"
+    "@neralabs/rerail": ">=0.3.1-0"
   },
   "peerDependenciesMeta": {
     "@neralabs/rerail": {

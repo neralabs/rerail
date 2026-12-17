@@ -100,6 +100,18 @@ describe("the tags of the packs' rules", () => {
   });
 });
 
+describe("the dimensions of the packs' rules", () => {
+  // The Risk filter, Add rule packs and search sort a pack's rules by their risk, so a rule a pack ships without one
+  // is one they miss. Candidates are not in pack.json: this holds once a rule is promoted (docs/rule-dimensions.md).
+  it("gives every rule a pack ships a risk", () => {
+    const missing = packs.flatMap(id => {
+      const { rules } = JSON.parse(readFileSync(join(PACKS, id, "pack.json"), "utf8")) as { rules: { id: string; dimensions?: { risk?: string } }[] };
+      return rules.filter(rule => rule.dimensions?.risk === undefined).map(rule => `packs/${id}: ${rule.id}`);
+    });
+    expect(missing).toEqual([]);
+  });
+});
+
 describe("validatePack", () => {
   const temporary: string[] = [];
   afterEach(() => {
