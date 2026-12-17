@@ -83,6 +83,16 @@ describe("rerail's command dispatch", () => {
     expect(run).toMatchObject({ stdout: "No active Rerail customer profile.\n", stderr: "", status: 0 });
   }, 60_000);
 
+  it("allows --profile with profile status and profile --help while activation profiles are off", () => {
+    vi.stubEnv("RERAIL_EXPERIMENTAL_ACTIVATION_PROFILES", "0");
+    const status = rerail(["--profile", "acme", "profile", "status"]);
+    expect(status.stderr).not.toContain(experimentOffMessage("ACTIVATION_PROFILES"));
+    const help = rerail(["--profile", "acme", "profile", "--help"]);
+    expect(help.stdout).toMatch(/^Usage:\n  rerail \[--profile <name>\] profile /u);
+    expect(help.stderr).toBe("");
+    expect(help.status).toBe(0);
+  }, 60_000);
+
   it.each([
     [["remote", "list"]],
     [["remote", "exclude", "--repo", named]],
@@ -151,10 +161,6 @@ describe("rerail's command dispatch", () => {
   }, 60_000);
 
   it.each([
-    [["rules", "--help"], "  rerail rules export [--output <rules.json>]"],
-    [["rules", "-h"], "  rerail rules move "],
-    [["rules", "help"], "  rerail rules import <rules.json> [--replace]"],
-    [["packs", "--help"], "  rerail packs [list]"],
     [["state", "--help"], "  rerail state [--set-up | --never-started]"],
     [["manage", "--help"], "  rerail manage [--print]"],
     [["status", "--help"], "  rerail status"],

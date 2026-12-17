@@ -146,7 +146,10 @@ describe("command runners handle --help and -h", () => {
 
   it.each(cases)("%s prints its usage and exits 0 for --help and -h", async (_label, command, subcommand, run) => {
     const expected = `${commandUsage(command, subcommand)}\n`;
-    for (const flag of ["--help", "-h"]) {
+    const flags = subcommand === undefined && ["rules", "packs", "config", "provenance", "remote", "engine", "merge-assist", "activation", "profile"].includes(command)
+      ? ["--help", "-h", "help"]
+      : ["--help", "-h"];
+    for (const flag of flags) {
       const result = await captureStdout(() => run(flag));
       expect(result).toEqual({ exit: 0, stdout: expected });
     }

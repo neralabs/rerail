@@ -5,8 +5,6 @@ import { requireExperiment } from "../engine/experimental-features.js";
 import { loadNativeBinding, type CodeRuleDslSourceFormat, type NativeSlicePolicy } from "../engine/native/native.js";
 import { ENGINE_USAGE, hasHelpFlag, isHelpAction, writeCommandUsage } from "./usage/usage.js";
 
-export { ENGINE_USAGE };
-
 /**
  * The engine's text tools (list step 18, P spec-tooling §2.2.1–2.2.2): `dump` lowers rule files without a store
  * and prints their `rir`; `asm` assembles a `rir` file through the verifier and prints it again, or the refusal; `sql`

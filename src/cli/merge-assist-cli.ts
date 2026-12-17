@@ -471,7 +471,7 @@ export async function runMergeAssistCommand(args: readonly string[], usage: () =
   if (first !== undefined && ACTIONS.includes(first as MergeAssistAction) && hasHelpFlag(rest)) {
     return writeCommandUsage("merge-assist", first, stdout);
   }
-  if ((first === undefined || first.startsWith("-")) && hasHelpFlag(args)) {
+  if (first !== undefined && first.startsWith("-") && hasHelpFlag(args)) {
     return writeCommandUsage("merge-assist", undefined, stdout);
   }
   if (!mergeAssistExperimentEnabled()) return refuse(io, args.includes("--json"), "experimental-off", experimentOffMessage("MERGE_ASSIST"));

@@ -642,22 +642,26 @@ function printUpdateCheck(result: UpdateCheck): void {
   process.stdout.write(`Update available: ${result.updateAvailable ? "yes" : "no"}\n`);
 }
 
+/** Whether `args` for `rerail update` asks for help, and which subcommand (`check` or `status`) if any. */
+function updateHelpTarget(args: readonly string[]): { subcommand?: string } | undefined {
+  const action = args[0];
+  if (isHelpAction(action)) return {};
+  if ((action === "status" || action === "check") && hasHelpFlag(args.slice(1))) return { subcommand: action };
+  if ((action === undefined || action === "--channel") && hasHelpFlag(args)) return {};
+  return undefined;
+}
+
 async function runUpdateCommand(
   args: readonly string[],
   updater: ManagedUpdater,
   home: string,
-  loadPolicy: () => Promise<SignedUpdatePolicy | undefined>,
+  policy?: SignedUpdatePolicy,
 ): Promise<number> {
   const action = args[0];
-  if (isHelpAction(action)) return writeCommandUsage("update");
   if (action === "status") {
-    if (hasHelpFlag(args.slice(1))) return writeCommandUsage("update", "status");
     printStatus(await updater.status());
     return 0;
   }
-  if (action === "check" && hasHelpFlag(args.slice(1))) return writeCommandUsage("update", "check");
-  if ((action === undefined || action === "--channel") && hasHelpFlag(args)) return writeCommandUsage("update");
-  const policy = await loadPolicy();
   const requestedChannel = selectedChannel(args);
   const channel = authorizedUpdateChannel(policy, requestedChannel);
   if (action === "check") {
@@ -1071,12 +1075,12 @@ interface CommandContext {
  * still restricts `rerail update` and `rerail events`, so it can always be seen and taken away.
  */
 function needsActivationProfiles(command: string, args: readonly string[], profile: string | undefined): boolean {
-  if (profile !== undefined) return true;
   if (command === "profile") {
     const [action = "status", ...rest] = args;
     if (isHelpAction(action) || (["status", "select", "remove"].includes(action) && hasHelpFlag(rest))) return false;
     return !["status", "remove"].includes(action);
   }
+  if (profile !== undefined) return true;
   if (command === "activate") return !hasHelpFlag(args);
   if (command === "activation") return !(isHelpAction(args[0]) || (args[0] === "request" && hasHelpFlag(args.slice(1))));
   return false;
@@ -1165,14 +1169,17 @@ async function runReleaseCommand(command: string, args: readonly string[], conte
     return 0;
   }
   if (command === "events" && hasHelpFlag(args)) return writeCommandUsage("events");
+  if (command === "update") {
+    const help = updateHelpTarget(args);
+    if (help !== undefined) return writeCommandUsage("update", help.subcommand);
+  }
   // A profile stored earlier restricts these whether or not activation profiles are on.
-  const loadPolicy = () => signedUpdatePolicy(context.activation, context.profileStore, context.profile);
+  const policy = await signedUpdatePolicy(context.activation, context.profileStore, context.profile);
   if (command === "events") {
-    const policy = await loadPolicy();
     requireExperiment("EVENT_STREAM");
     return await runEvents(policy);
   }
-  if (command === "update") return await runUpdateCommand(args, context.updater, context.home, loadPolicy);
+  if (command === "update") return await runUpdateCommand(args, context.updater, context.home, policy);
   throw new Error(`Unknown command: ${command}\n\n${usage()}`);
 }
 

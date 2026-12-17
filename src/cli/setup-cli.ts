@@ -1592,10 +1592,14 @@ export async function runSetupCommand(
   nodeVersion: string = process.versions.node,
 ): Promise<number> {
   if (hasHelpFlag(args)) {
-    const text = commandUsage("setup");
-    if (io !== undefined) io.say(text);
-    else process.stdout.write(`${text}\n`);
-    return 0;
+    try {
+      const text = commandUsage("setup");
+      if (io !== undefined) io.say(text);
+      else process.stdout.write(`${text}\n`);
+      return 0;
+    } finally {
+      io?.close();
+    }
   }
   const activeIo = io ?? setupIo(args);
   try {
