@@ -126,12 +126,17 @@ repository's were, and the check has no exemption.
     relation with a rule that reads a staged one (its route) and binds no document by a document's facts; one whose
     rule binds its document (`limit(d, x) :- doc(d, "b.py", _), web_lim(x)`) is keyed.
   - In a policy's findings' cone (what the checks of unplaced findings read, decision 0431 R9: every finding and
-    what it reads), only a placeless per-file relation is keyed, and only when each of its rules reads one document:
-    no two groups of document facts that no place or document variable joins, and no link to another document. A
-    relation holding a place keeps its rows' places, and a rule written across documents (`SeesA(n) :- kind(n,
-    "program"), doc(d, "a.ts", _), src_line(d, 1, _)`) is read as written, in every file. Unkeyed, a placeless
-    relation (`local_def(x)`) held the rows of every file its chunk held, and a rule reading it at one document
-    (`seen(d, x) :- doc(d, _, _), local_def(x)`) matched by the chunk's other files.
+    what it reads), only one shape is keyed: a placeless relation (no place or `doc` column) with a rule that binds
+    a document and reads a placeless relation sharing no variable with what binds it, as `seen(d: number, x) :-
+    doc(d, _, _), local_def(x)` reads `local_def`. The reader, the read relation and the placeless relations that
+    one reads are keyed (unless a rule of theirs reads two documents as written: two groups of document facts that
+    no place or document variable joins, or a link to another document), so `seen` reads `local_def` at `d`,
+    where unkeyed it read every file its chunk held. Everything else in the cone stays unkeyed, as written: a join
+    of placeless relations by a value (`foreign(x, p) :- calls(x, p), defs(m, x), m != p`, decision 0677's
+    questions of other files by symbol, as the pytest, SQLAlchemy and Django packs' cross-file rules ask), a finding
+    or a relation with a place or `doc` column (`seen(d: doc, x)`) that reads `local_def`, and a rule written across
+    documents (`SeesA(n) :- kind(n, "program"), doc(d, "a.ts", _), src_line(d, 1, _)`, which keeps its matches in
+    every file). Those read the rows their chunk holds.
   - The library and the tests' programs kept to it, where a per-file rule had joined two files' rows and relied on
     the inference to move it: `python/references.rerail` (its per-file relations of names declare their `doc`
     column; their cross-file readers read them at `_`), core's `reference_edge` and `reference_open` (`cross_file
