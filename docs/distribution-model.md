@@ -86,7 +86,7 @@ beta    designated customer preview
 latest  stable customer release
 ```
 
-Channels progress `canary` → `next` → `latest` without colliding. Each night that what core ships changed on `main`, and whenever a maintainer asks, `.github/workflows/release-canary.yml` publishes a `<next>-canary.<run_number>` build of core, its six engine packages, and its eleven GPU kernels packages to `canary` (publish-only `release-canary` environment; [release](release.md#automatic-canary-builds)). Merging the **Release** pull request publishes a plain version of core and rule packs to `next`. That plain version is the promotable release candidate: once it is tested, a person approves its promotion to `latest` in the protected `release` environment, which `release.yml` waits for ([release](release.md#promoting)). Manual previews come from a hand-pushed `v<version>-next.N` or `-beta.N` tag.
+Channels progress `canary` → `next` → `latest` without colliding. Each night that what core ships changed on `main`, and whenever a maintainer asks, `.github/workflows/release-canary.yml` publishes a `<next>-canary.<N>` build of core, its six engine packages, and its eleven GPU kernels packages to `canary` (publish-only `release-canary` environment; [release](release.md#automatic-canary-builds)). Merging the **Release** pull request publishes a plain version of core and rule packs to `next`. That plain version is the promotable release candidate: once it is tested, a person approves its promotion to `latest` in the protected `release` environment, which `release.yml` waits for ([release](release.md#promoting)). Manual previews come from a hand-pushed `v<version>-next.N` or `-beta.N` tag.
 
 <details>
 <summary>How a release runs</summary>

@@ -5,7 +5,7 @@ How core and the engine packages it depends on are built, versioned and publishe
 
 ## Release
 
-Each night that what core ships changed on `main`, a `<next>-canary.<run_number>` build is published to `canary`, and a
+Each night that what core ships changed on `main`, a `<next>-canary.<N>` build is published to `canary`, and a
 maintainer can publish one at once ([Automatic canary builds](#automatic-canary-builds)). Merging the Release pull request tags a plain version;
 the tag builds, checks and publishes core and its six [engine packages](#engine-packages) to `next`, and the packs
 publish to `next` beside it. That plain version is the promotable release candidate: once it is tested, a person
@@ -555,9 +555,12 @@ nightly run publishes a `canary` build of core when what core ships (`coreChange
 `canary` carries nightly builds from `main`, leaving `next` dedicated to curated `vX.Y.Z` release candidates waiting
 on release journeys and human approval to promote to `latest`.
 
-- **Version.** `<next>-canary.<github.run_number>` (`scripts/release/candidates/canary-build.mjs`), where `<next>` is
-  core's next release version (`nextCoreVersion` in `scripts/release/core.mjs`). Each run number strictly increases on
-  `canary`, and every `<next>-canary.<N>` sorts below `<next>`.
+- **Version.** `<next>-canary.<N>` (`scripts/release/candidates/canary-build.mjs`), where `<next>` is core's next
+  release version (`nextCoreVersion` in `scripts/release/core.mjs`) and `<N>` counts that version's builds: 1 for its
+  first, then one past the highest `<next>-canary.<N>` npm has of core or any of its six engine packages, which a run
+  that failed after publishing the engines leaves without core (`nextCanaryNumber`). A release starts its next
+  version's count again: after 0.3.2, the first build is `0.3.3-canary.1`. Every `<next>-canary.<N>` sorts below
+  `<next>`, and above every build of an earlier version.
 - **Packages.** Builds via `.github/workflows/package.yml` with `reuse-engines: true` and
   `trusted-workflow: .github/workflows/release-canary.yml`: unlike `release.yml` (which builds every engine, tray
   binary, tool, and GPU kernels package fresh in its own run), `release-canary.yml` may reuse unchanged artifacts only
@@ -566,26 +569,29 @@ on release journeys and human approval to promote to `latest`.
   publishing. It checks the packed shrinkwrap at the planned version and publishes all 18 packages under `canary` with
   provenance: the six engine packages (with integrity read-back), the eleven GPU kernels packages, and
   `@neralabs/rerail` last. Its `dist-tags` job verifies all 18 packages under `canary`.
-- **Guards.** On the nightly run, `plan` skips when nothing core ships changed since the commit recorded in the
-  current `canary` build's `gitHead`, so a cancelled or failed run is picked up by the next. When that commit is from
-  before the current version (a Release pull request merged since, which `release.yml` publishes to `next`), it diffs
-  from the release tag `v<version>` instead, never walking back across the bump: a night whose only change is the
-  release publishes nothing. With neither commit to diff from, it publishes. It also skips when the planned version is
-  already published on npm (`readPublishedManifestOrNone`).
+- **Guards.** `plan` skips when the current `canary` build is of a later commit that has this run's commit in its
+  history: a re-run of an older run, which would otherwise move `canary` back to older code under a higher number. On
+  the nightly run, it also skips when nothing core ships changed since the commit recorded in the current `canary`
+  build's `gitHead`, so a cancelled or failed run is picked up by the next. When that commit is from before the current
+  version (a Release pull request merged since, which `release.yml` publishes to `next`), it diffs from the release tag
+  `v<version>` instead, never walking back across the bump: a night whose only change is the release publishes
+  nothing. With neither commit to diff from, it publishes. When npm refuses core's publish as already done, the run
+  passes only if the build npm has is from its own commit: a later run can publish the number an earlier run planned
+  first.
   Both `plan` and `publish` enforce `publishRefusal` (`scripts/release/dist-tags.mjs`), refusing any version older than
   `latest` or older than `canary`. Because `canary` is independent of `next`, an in-flight `vX.Y.Z` release on `next`
   never blocks or races a `canary` publish.
 - **Manual trigger.** `gh workflow run release-canary.yml --ref main` bypasses the diff check so a maintainer can
   publish `main` to `canary` at once (a fix a consumer needs before the night, or to exercise newly configured trusted
-  publishers within npm's 2-day window), while still enforcing `publishRefusal` and already-published checks.
-- **Concurrency.** Per job, not per run, so a manual run supersedes an older run that has not started publishing. Each
-  job before the publish (`plan`, `pack-plan`, `package`, `shrinkwrap`, `pack-canaries`, `pack-cores`) has a group of
-  its own, which a manual run's job cancels in progress: a manual run reaching that job cancels the older run's, and
-  everything after it. A nightly run's job waits for a manual run's instead of cancelling it, so a manual publish is
-  never lost to a nightly run that finds nothing to publish. The jobs that publish or notify (`publish`,
-  `pack-publish`, `notify-downstream`) are never cancelled once started; a newer run's waits behind them, and an even
-  newer one replaces a waiting one, so `canary` only moves forward. A run notifies nobody of a core build older than
-  npm's `canary` ([Downstream notifications](#downstream-notifications)).
+  publishers within npm's 2-day window), while still enforcing `publishRefusal`; the build takes the version's next
+  number.
+- **One run at a time.** The first job, `supersede` (`scripts/release/candidates/canary-supersede.mjs`), lets one run
+  at a time past it, and lets a newer run supersede an older one that has not started publishing. It cancels each
+  older run that has started neither publish job, when this run may: a manual run supersedes any older run, a nightly
+  one only an older nightly one, since its plan may find nothing to publish where a manual run publishes regardless.
+  Then it waits until every older run has completed, so a run that has started publishing is never cancelled, two runs
+  never plan the same number, and downstream notices arrive in the order of the builds. It holds `actions: write` for
+  the cancel, and installs nothing.
 - **Approval boundary.** The `publish` job runs in the `release-canary` GitHub environment (`main`-only deployment
   branch policy, no required reviewers) with a publish-only npm Trusted Publisher (`npm publish` only, never
   `npm dist-tag`; [runbook](publishing-the-engine-packages.md#set-up-the-trusted-publisher)). It never runs
@@ -598,9 +604,10 @@ on release journeys and human approval to promote to `latest`.
   is an ancestor at the pack's current version, else its release tag `@neralabs/rerail-pack-<id>@<version>`, so a
   failed run is picked up by the next. It plans packs whether or not core publishes, so a night that changes only packs
   publishes their builds alone (`scripts/release/candidates/canary-packs.mjs`).
-  - **Version.** `<next pack version>-canary.<github.run_number>`, `<next pack version>` being what the pending
-    changesets give the pack (`changeset status`), and `github.run_number` the `release-canary.yml` run number, which
-    core's build of the same run takes too. A pack no pending changeset bumps gets none: that is the Release pull
+  - **Version.** `<next pack version>-canary.<N>`, `<next pack version>` being what the pending changesets give the
+    pack (`changeset status`), and `<N>` counting the pack's own builds of that version as core's are counted: from 1,
+    one past the highest npm has. A pack's number is its own, not the number of core's build in the same run. A pack
+    no pending changeset bumps gets none: that is the Release pull
     request's merge, which `release-packs.yml` publishes under `next`.
   - **Core range.** Each pack's range on `main` is `>=X.Y.Z-0`. Rerail reads a range with prereleases included, so it
     admits every later core `canary` build; npm reads it without prereleases of a later release, so one `npm install`
@@ -658,11 +665,7 @@ environment) dispatches each workflow `vars.CANARY_DISPATCH_TARGETS` lists, once
 - **When, and which version:** when core published and its `dist-tags` passed, core's canary version, whatever the
   packs did (the job waits for the packs' jobs to end, not to pass); when only packs published, once their proof
   passed, the core they ship beside (the `pack-plan` job's `core`). A run that published nothing, or only packs whose
-  proof failed, notifies nobody, and so does one whose version is older than npm's `canary` of core by the time it
-  notifies (a notice in the log and the step summary says so): a newer run published that build, and an older notice
-  after it would move a consumer back. That run notifies of its build once its own checks pass; the older one never
-  does, even when the newer run's checks fail. A registry the job cannot read fails it before anything is dispatched:
-  re-run the job.
+  proof failed, notifies nobody.
 - **Format:** `<repo>/<workflow file>` entries, separated by commas or newlines
   (`consumer-a/deploy.yml,consumer-b/update.yml`). A repeated entry is dispatched once. Rerail sets no limit on the
   number of entries, each one dispatch; GitHub scopes an App token to at most 500 repositories.

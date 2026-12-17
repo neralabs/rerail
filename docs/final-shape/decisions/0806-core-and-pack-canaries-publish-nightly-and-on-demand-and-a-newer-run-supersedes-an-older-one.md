@@ -28,27 +28,21 @@ publish however many merges had landed behind it.
      publishes them. With neither commit to diff from, the run publishes.
    - `workflow_dispatch` skips the diff, as before, so a maintainer publishes `main` at once
      (`gh workflow run release-canary.yml --ref main`).
-2. **A manual run supersedes an older run before it publishes.** Concurrency is per job, not per run.
-   - Each job before the publish (`plan`, `pack-plan`, `package`, `shrinkwrap`, `pack-canaries`, `pack-cores`) has a
-     group of its own, `release-canary-<job>`, which a manual run's job cancels in progress
-     (`cancel-in-progress: ${{ github.event_name == 'workflow_dispatch' }}`). A manual run reaching that job cancels
-     the older run's, and with it everything after it. A manual run skips the diff, so it publishes whatever the
-     cancelled run would have.
-   - A nightly run's job never cancels: it waits for a manual run's. Its plan may find nothing changed since the last
-     build and publish nothing, so cancelling a manual run, which publishes regardless (to exercise a new trusted
-     publisher, say), could lose that publish. Two nightly runs are a day apart and do not overlap.
-   - Each job that publishes or notifies (`publish`, `pack-publish`, `notify-downstream`) has a group of its own without
-     `cancel-in-progress`. One that has started is never cancelled. A newer run's job waits behind it, and an even newer
-     run's replaces a waiting one. So npm's `canary` moves only forward.
-   - Those groups order jobs by when they arrive, not by run, and `notify-downstream` waits for the packs' proof, which
-     can take half an hour. So the dispatch notifies nobody when npm's `canary` of core already holds a build newer
-     than the one it would name (`supersededReason` in `scripts/release/candidates/canary-dispatch.mjs`): an older
-     notice after the newer one would move a consumer back. The newer run notifies of its build once its own checks
-     pass; the older run never does, even when the newer run's checks fail. A registry the job cannot read fails it
-     before anything is dispatched.
-   - No group is shared by two jobs of one run: GitHub would cancel or replace one with the other.
-   - The read-backs and the proof (`dist-tags`, `pack-dist-tags`, `prove`) and `refused-packs` have no group: they
-     publish nothing, and a run's own result should not depend on another's.
+2. **One run at a time, and a newer run supersedes an older one before it publishes.** The workflow has no
+   concurrency group. Its first job, `supersede` (`scripts/release/candidates/canary-supersede.mjs`), reads the
+   workflow's older runs that have not completed through the GitHub API.
+   - It cancels each one that has started neither publish job (`publish`, `pack-publish`), when this run may supersede
+     it: a manual run supersedes any older run, a nightly one only an older nightly one. A nightly plan may find
+     nothing to publish, where a manual run publishes regardless (to exercise a new trusted publisher, say), so a
+     nightly run never cancels a manual one.
+   - It then waits until every older run has completed. A run that has started publishing is never cancelled, and the
+     newer run's plan reads npm only after every older run has published or stopped.
+   - So no two runs plan the same canary number: a build's number is counted on npm (`nextCanaryNumber`), so two runs
+     planning at once would take the same one. And an older run's downstream notice never follows a newer one's.
+   - A run-wide group cannot do this. `cancel-in-progress` would cancel a run mid-publish; without it a newer run waits
+     behind the older one's whole build. Groups per job order jobs by when they arrive, not by run, and let two runs
+     plan the same number.
+   - The job holds `actions: write` for the cancel, checks out without credentials and installs nothing.
 
 ## Consequences
 
@@ -59,8 +53,9 @@ publish however many merges had landed behind it.
 - The canary's compile cache stores and its npm and LFS caches were saved only by a push run (`package.yml`, the
   `node-deps` and `lfs` actions). `env-matrix.yml` still saves the same stores on each push to `main` that changes
   what core ships, so a nightly run still restores them; it saves none of its own.
-- Two runs overlap only when one is started by hand while another runs. If the older run is already publishing when
-  the newer one starts, both publish, in order. When a nightly run starts while a manual one builds, it waits job by
-  job behind the manual one and may publish the same code again under a newer run number. In a window of seconds,
-  when two manual runs reach the same job together, the older run's job can be the one that survives; the next run
-  publishes what the newer one held.
+- A run cancelled by a newer one shows as cancelled. A newer run that waits for an older one that is publishing can
+  wait up to its 4-hour limit; a nightly run behind a manual one usually finds nothing left to publish.
+- GitHub cancels a run as a whole. An older run that starts its publish job in the second between the gate's reading
+  and its cancel is cancelled in that job's set-up, a minute before its first `npm publish`.
+- A re-run of an older run keeps its run number, so the gate does not hold it behind a newer run; its plan skips once a
+  later commit's build is the `canary` build (`canaryAheadReason`).

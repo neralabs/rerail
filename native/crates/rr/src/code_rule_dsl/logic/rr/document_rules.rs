@@ -411,7 +411,7 @@ pub(super) fn check_in(statements: &Statements, given: &BTreeMap<String, Vec<Str
         // A `.callable` relation is answered per call from its file's own relations: it reads no `docof`.
         for h in c.heads.iter().filter(|h| has(h, "staged") && !lifted.contains(h.as_str()) && !callable.contains(h.as_str()) && !has_doc(h)) {
             if !stage_cross && per_document {
-                found.push(format!("line {}: RR326: `{h}`, a staged relation, is made per document (its rule reads a document's rows, and no cross-file relation): declare a `doc` column on it and fill it from `docof` or `doc`, and read it at `_` where every file's rows are asked (decision 0729)", c.line));
+                found.push(format!("line {}: RR326: `{h}`, a staged relation, is made per document (its rule reads a document's rows, and no cross-file relation): declare a `doc` column on it and fill it from `docof` or `doc`, and read it at `_` where every file's rows are asked — or gather the per-file rows in a non-staged `cross_file` relation first and have `{h}` read that (decision 0729)", c.line));
             }
         }
     }

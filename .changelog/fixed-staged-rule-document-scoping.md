@@ -1,0 +1,1 @@
+In a policy, a `.rerail` relation with no place or `doc` column that binds a file and reads another such relation sharing no variable with it (as `seen(d: number, x) :- doc(d, _, _), local_def(x)`) now reads that file's rows alone, at any chunk size. Included rule files' conflicting declarations now name both locations; RR326 explains both cross-file rewrites.
