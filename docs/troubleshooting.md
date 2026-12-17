@@ -1352,14 +1352,14 @@ names each with the command that deletes it. Both lists in full:
 <details>
 <summary>Steps it runs, shared folders, and what it prints</summary>
 
-A `bin`, `versions` or `packs` folder that also holds other files, as when `RERAIL_HOME` is shared with other things,
+A `bin`, `versions`, `packs` or `kernels` folder that also holds other files, as when `RERAIL_HOME` is shared with other things,
 is kept too; only Rerail's files go.
 
 1. Disconnects every coding agent.
 2. Stops the daemon.
 3. Keeping your data, leaves the database where it is; removing everything, deletes it.
 4. Takes `~/.rerail/bin` off `PATH`, and deletes the `<file>.rerail.bak` it kept.
-5. Deletes `~/.rerail/current`, `~/.rerail/bin`, `~/.rerail/versions`, the rule packs and `~/.cache/rerail` (on Windows
+5. Deletes `~/.rerail/current`, `~/.rerail/bin`, `~/.rerail/versions`, the rule packs, the GPU kernels and `~/.cache/rerail` (on Windows
    `%USERPROFILE%\AppData\Local\rerail`, and the `~/.cache/rerail` an earlier release used there).
 
 It prints each removed path (`Removed <path> (<what>).`) and each kept one:
