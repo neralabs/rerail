@@ -70,6 +70,12 @@ const written = (path: string, generatedText: string, previousText?: string): Co
   ({ path, language: "python", generatedText, ...(previousText === undefined ? {} : { previousText }) });
 
 /**
+ * Waits up to vi.waitFor's second for `assertion` to hold, asking again each millisecond: a fake run starts after
+ * file reads and promise turns, not after a clock, so vi.waitFor's default 50 ms between tries only idles.
+ */
+const settled = (assertion: () => void): Promise<void> => vi.waitFor(assertion, { interval: 1 });
+
+/**
  * A session's edit checks over a checkout session whose resident process is a fake: its runs end when the test says.
  * The audits, steers, the files handed to the runs after edits, and how many fake children started and closed are
  * recorded. The checkout is `at`; its pool `slots`, one of its own unless a test shares one.
@@ -148,9 +154,9 @@ async function warmed(
 ): Promise<void> {
   const outcome: RrRunOutcome = { status: "completed", findings, failures, files: READ.length, wallMs: 1, peakRssBytes: 1, paths: READ };
   void fake.edits.warm();
-  await vi.waitFor(() => expect(fake.runs).toHaveLength(1));
+  await settled(() => expect(fake.runs).toHaveLength(1));
   fake.runs[0]!(outcome);
-  await vi.waitFor(() => expect(fake.runs).toHaveLength(2));
+  await settled(() => expect(fake.runs).toHaveLength(2));
   fake.runs.splice(1, 1)[0]!(outcome);
 }
 
@@ -180,13 +186,13 @@ describe("a session's edits checked by its .rerail rules in the checkout's sessi
     await warmed(fake);
     onDisk("a.py", "x = 1\nassert y\n");
     const first = fake.check(1, written("a.py", "x = 1\nassert y\n", "x = 1\n"));
-    await vi.waitFor(() => expect(fake.runs).toHaveLength(2));
+    await settled(() => expect(fake.runs).toHaveLength(2));
     fake.runs[1]!(completed([finding("assert", "a.py", 1, 6, 14)]));
     await first;
     if (steer === "dropped") fake.drops.drop(fake.steers[0]!.metadata);
     onDisk("a.py", "x = 1\nassert y\nz = 2\n");
     const next = fake.check(2, written("a.py", "x = 1\nassert y\nz = 2\n", "x = 1\nassert y\n"));
-    await vi.waitFor(() => expect(fake.runs).toHaveLength(3));
+    await settled(() => expect(fake.runs).toHaveLength(3));
     fake.runs[2]!(completed([finding("assert", "a.py", 1, 6, 14)]));
     await next;
     expect(fake.finished[1]!.violations?.map(violation => violation.span?.startLine)).toEqual(lines);
@@ -206,19 +212,19 @@ describe("a session's edits checked by its .rerail rules in the checkout's sessi
       return "discarded";
     });
     const checked = fake.check(1, written(path, text));
-    await vi.waitFor(() => expect(fake.runs).toHaveLength(2));
+    await settled(() => expect(fake.runs).toHaveLength(2));
     fake.runs[1]!(found);
     await checked;
     expect(fake.finished[0]!.violations).toMatchObject(violations);
     expect(delivery.mock.calls[0]![3]?.generatedEdit?.violations).toMatchObject(violations);
     fake.edits.rulesChanged();
-    await vi.waitFor(() => expect(fake.runs).toHaveLength(3));
+    await settled(() => expect(fake.runs).toHaveLength(3));
     fake.runs[2]!(found);
-    await vi.waitFor(() => expect(fake.steers.map(s => s.metadata)).toMatchObject([
+    await settled(() => expect(fake.steers.map(s => s.metadata)).toMatchObject([
       { revision: 2, scope: [path], generatedEdit: { violations } },
     ]));
     const next = fake.check(3, written(path, text));
-    await vi.waitFor(() => expect(fake.runs).toHaveLength(4));
+    await settled(() => expect(fake.runs).toHaveLength(4));
     fake.runs[3]!(found);
     await next;
     expect(fake.steers).toHaveLength(1);
@@ -231,16 +237,16 @@ describe("a session's edits checked by its .rerail rules in the checkout's sessi
     onDisk("app/views.py", "c.save()\nd.save()\n", new Date(Date.now() - 60_000));
     await warmed(fake);
     const checked = fake.check(1, written("a.py", "x = 1\n"));
-    await vi.waitFor(() => expect(fake.runs).toHaveLength(2));
+    await settled(() => expect(fake.runs).toHaveLength(2));
     fake.runs[1]!(completed([live, finding("models", "app/views.py", 1, 9, 17)]));
     await checked;
     fake.drops.drop(fake.steers.shift()!.metadata);
     const next = fake.check(2, written("a.py", "x = 2\n"));
-    await vi.waitFor(() => expect(fake.runs).toHaveLength(3));
+    await settled(() => expect(fake.runs).toHaveLength(3));
     fake.runs[2]!({ status: "failed", message: "process exited" });
     await next;
     fake.fallback.fallBack(fake.handedOver);
-    await vi.waitFor(() => expect(fake.finished).toHaveLength(3));
+    await settled(() => expect(fake.finished).toHaveLength(3));
     expect(fake.steers).toMatchObject([{ metadata: { revision: 2, scope: ["a.py"], generatedEdit: {
       violations: [{ ruleId: "models", path: "app/views.py", span: { startLine: 0 } }],
     } } }]);
@@ -252,7 +258,7 @@ describe("a session's edits checked by its .rerail rules in the checkout's sessi
     await warmed(fake);
     const checked = fake.check(1, written("a.py", "x = 1\n"), written("b.py", "y = 2\n"));
     const found = completed([finding("models", "a.py", 0, 0, 5), finding("models", "app/views.py", 0, 0, 8)]);
-    await vi.waitFor(() => expect(fake.runs).toHaveLength(2));
+    await settled(() => expect(fake.runs).toHaveLength(2));
     fake.runs[1]!(found);
     await checked;
     const first = fake.steers.shift()!.metadata!;
@@ -261,17 +267,17 @@ describe("a session's edits checked by its .rerail rules in the checkout's sessi
     const send = vi.spyOn(fake.delivery, "requestSteer");
     send.mockResolvedValueOnce("queued").mockRejectedValueOnce(new Error("send failed"));
     fake.edits.rulesChanged();
-    await vi.waitFor(() => expect(fake.runs).toHaveLength(3));
+    await settled(() => expect(fake.runs).toHaveLength(3));
     fake.runs[2]!(found);
     const elsewhere = { violations: [{ ruleId: "models", path: "app/views.py", span: { startLine: 0 } }] };
-    await vi.waitFor(() => expect(send.mock.calls.map(call => call[3])).toMatchObject([
+    await settled(() => expect(send.mock.calls.map(call => call[3])).toMatchObject([
       { revision: 2, generatedEdit: { violations: [{ ruleId: "models", path: "a.py", span: { startLine: 0 } }] } },
       { revision: 3, generatedEdit: elsewhere },
     ]));
     fake.edits.turnEnded();
-    await vi.waitFor(() => expect(fake.runs).toHaveLength(4));
+    await settled(() => expect(fake.runs).toHaveLength(4));
     fake.runs[3]!(found);
-    await vi.waitFor(() => expect(fake.steers.map(s => s.metadata)).toMatchObject([{
+    await settled(() => expect(fake.steers.map(s => s.metadata)).toMatchObject([{
       revision: 3, generatedEdit: elsewhere,
     }]));
   });
@@ -541,12 +547,12 @@ describe("a session's edits checked by its .rerail rules in the checkout's sessi
     await warmed(fake);
     onDisk("shell.py", "assert x\n");
     const checked = fake.edits.check([written("shell.py", "assert x\n")], 1, "ai-output", "log", "repository");
-    await vi.waitFor(() => expect(fake.runs).toHaveLength(2));
+    await settled(() => expect(fake.runs).toHaveLength(2));
     fake.runs[1]!({ status: "failed", message: "the .rerail session process exited (SIGSEGV)" });
     await checked;
-    await vi.waitFor(() => expect(fake.runs).toHaveLength(3));
+    await settled(() => expect(fake.runs).toHaveLength(3));
     fake.runs[2]!(completed([finding("assert", "shell.py", 0, 0, 8)]));
-    await vi.waitFor(() => expect(fake.finished).toHaveLength(2));
+    await settled(() => expect(fake.finished).toHaveLength(2));
     expect(fake.finished.map(result => [result.status, result.violations?.map(violation => violation.path)])).toEqual([["failed", []], ["completed", ["shell.py"]]]);
     expect(fake.handedOver).toEqual([]);
   });
@@ -566,9 +572,9 @@ describe("a session's edits checked by its .rerail rules in the checkout's sessi
     rules[0] = read();
     fake.catalog.version = "reread";
     fake.edits.rulesChanged();
-    await vi.waitFor(() => expect(fake.runs).toHaveLength(2));
+    await settled(() => expect(fake.runs).toHaveLength(2));
     fake.runs[1]!(completed([finding("assert", "a.py", 0, 0, 8)]));
-    await vi.waitFor(() => expect(fake.finished).toHaveLength(2));
+    await settled(() => expect(fake.finished).toHaveLength(2));
     expect(fake.finished[1]).toMatchObject({ status: "completed", failures: [] });
     expect(fake.finished[1]!.violations?.map(violation => violation.path)).toEqual(["a.py"]);
   });
@@ -623,13 +629,13 @@ describe("a session's edits checked by its .rerail rules in the checkout's sessi
       onDisk("a.py", "assert a\n");
       const found = completed([finding("rr-sample-assert", "a.py", 0, 0, 8)]);
       const checking = fake.check(1, written("a.py", "assert a\n", ""));
-      await vi.waitFor(() => expect(fake.runs).toHaveLength(2));
+      await settled(() => expect(fake.runs).toHaveLength(2));
       fake.runs[1]!(found);
       await checking;
       fake.edits.rulesChanged();
-      await vi.waitFor(() => expect(fake.runs).toHaveLength(3));
+      await settled(() => expect(fake.runs).toHaveLength(3));
       fake.runs[2]!(found);
-      await vi.waitFor(() => expect(fake.steers.map(s => s.metadata)).toMatchObject([{ revision: 2, scope: ["a.py"] }]));
+      await settled(() => expect(fake.steers.map(s => s.metadata)).toMatchObject([{ revision: 2, scope: ["a.py"] }]));
     } finally { fake.edits.close(); }
   });
 
@@ -648,7 +654,7 @@ describe("a session's edits checked by its .rerail rules in the checkout's sessi
       expect(fake.runs).toEqual([]);
       onDisk("a.py", "assert a\ny = 1\n");
       const checking = fake.edits.check([written("a.py", "assert a\ny = 1\n", "assert a\n")], 2, "ai-output", "steer");
-      await vi.waitFor(() => expect(fake.runs).toHaveLength(1));
+      await settled(() => expect(fake.runs).toHaveLength(1));
       fake.runs[0]!(completed([finding("rr-sample-assert", "a.py", 0, 0, 8)]));
       await checking;
       expect(fake.finished).toMatchObject([{ status: "completed", violations: [] }]);
@@ -668,10 +674,10 @@ describe("a session's edits checked by its .rerail rules in the checkout's sessi
       onDisk("a.py", "assert a\n");
       const checking = fake.check(1, written("a.py", "assert a\n", ""));
       expect(await checking.catch((error: unknown) => error)).toBeUndefined();
-      await vi.waitFor(() => expect(fake.runs).toHaveLength(1));
+      await settled(() => expect(fake.runs).toHaveLength(1));
       expect(fake.finished[0]).toMatchObject({ status: "failed", failures: [{ code: "adapter-error", message: expect.stringContaining(error.message) }] });
       fake.runs[0]!(completed([finding("rr-sample-assert", "a.py", 0, 0, 8)]));
-      await vi.waitFor(() => expect(fake.steers).toHaveLength(1));
+      await settled(() => expect(fake.steers).toHaveLength(1));
       const violations = [{ ruleId: "rr-sample-assert", path: "a.py", span: { startLine: 0 } }];
       expect(fake.finished[1]).toMatchObject({ status: "completed", violations });
       expect(fake.steers[0]!.metadata?.generatedEdit?.violations).toMatchObject(violations);
