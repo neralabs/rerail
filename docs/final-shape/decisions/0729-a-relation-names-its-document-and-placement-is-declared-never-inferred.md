@@ -123,7 +123,15 @@ repository's were, and the check has no exemption.
     it once (`docof(n, rr_dk)`, or the relation's own `doc` column). A rule that binds no document reads
     `doc(rr_dk, _, _)`: its rows are each document's. A relation read by name from outside the rules keeps
     `R(cols) :- R_rr_dk(_, cols)`. Not keyed: `cross_file`, `staged` and read-located relations, views, and a
-    relation whose rule reads a staged one (its route).
+    relation with a rule that reads a staged one (its route) and binds no document by a document's facts; one whose
+    rule binds its document (`limit(d, x) :- doc(d, "b.py", _), web_lim(x)`) is keyed.
+  - In a policy's findings' cone (what the checks of unplaced findings read, decision 0431 R9: every finding and
+    what it reads), only a placeless per-file relation is keyed, and only when each of its rules reads one document:
+    no two groups of document facts that no place or document variable joins, and no link to another document. A
+    relation holding a place keeps its rows' places, and a rule written across documents (`SeesA(n) :- kind(n,
+    "program"), doc(d, "a.ts", _), src_line(d, 1, _)`) is read as written, in every file. Unkeyed, a placeless
+    relation (`local_def(x)`) held the rows of every file its chunk held, and a rule reading it at one document
+    (`seen(d, x) :- doc(d, _, _), local_def(x)`) matched by the chunk's other files.
   - The library and the tests' programs kept to it, where a per-file rule had joined two files' rows and relied on
     the inference to move it: `python/references.rerail` (its per-file relations of names declare their `doc`
     column; their cross-file readers read them at `_`), core's `reference_edge` and `reference_open` (`cross_file

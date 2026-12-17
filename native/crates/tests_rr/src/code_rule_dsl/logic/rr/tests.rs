@@ -1152,8 +1152,6 @@ fn the_engine_refuses_at_load_what_decision_0729s_lints_find() {
         (".decl dir_entry(dir: symbol, name: symbol, is_dir: number)\n.decl rr323_ls(m: symbol)\nrr323_ls(m) :- dir_entry(\"src\", m, 0), imp(_, m).\n.output rr323_ls\n", "RR323: `rr323_ls`"),
         // RR303: a per-file rule names two documents no place ties.
         (".decl defn(d: doc, m: symbol)\ndefn(d, m) :- node(d, n, \"def\", _, _), text(n, m).\n.decl rr303_key(m: symbol)\nrr303_key(m) :- imp(_, m), defn(_, m).\n.output rr303_key\n", "RR303: `rr303_key`"),
-        // RR303: a per-file rule joins a `doc` column with an untied place column (e.g. `doc(d, p, _)` + `project(o, ...)` without `docof(o, d)`).
-        (".decl proj(o: node, m: symbol)\nproj(o, m) :- node(_, o, \"def\", _, _), text(o, m).\n.decl rr303_doc_place(d: doc, m: symbol)\nrr303_doc_place(d, m) :- imp(d, _), proj(o, m).\n.output rr303_doc_place\n", "RR303: `rr303_doc_place`"),
         // RR324: a per-file rule binds no document and negates a document's relation.
         (".decl want(m: symbol)\nwant(\"os\").\n.decl rr324_gone(m: symbol)\nrr324_gone(m) :- want(m), !imp(_, m).\n.output rr324_gone\n", "RR324: `rr324_gone`"),
         // RR326: a staged relation its stage makes per document names no document.
@@ -1180,6 +1178,17 @@ fn the_engine_refuses_at_load_what_decision_0729s_lints_find() {
     let printed = print_version(&v).unwrap();
     assert!(printed.contains(".decl dep(d: doc, m: symbol) cross_file") && printed.contains(".decl imp(d: doc, m: symbol)"), "the `doc` columns print as `doc`: {printed}");
     parse(&printed).unwrap();
+}
+
+/// Published rules that read a document's facts beside a place another read binds load: ruff-up009's `coding`
+/// (`document_line` beside `match_text`) and react-no-unescaped-entities' `unescaped` (`react_doc` beside
+/// `match_text`). Each rule is evaluated at one document, so decision 0729's load checks refuse neither.
+#[test]
+fn published_rules_reading_a_document_beside_a_matched_place_load() {
+    let root = rerail_store::source_tree::native().join("..");
+    for rule in ["packs/python/rules/ruff-up009-utf8-encoding-declaration.rerail", "packs/react/rules/react-no-unescaped-entities.rerail"] {
+        parse_file_version(&root.join(rule)).unwrap_or_else(|e| panic!("{rule}: {e}"));
+    }
 }
 
 /// A pattern's document binds a head's `doc` column (decision 0729 §2.1): `ast(d, n, {…})` reads `d` from a document
@@ -2670,10 +2679,17 @@ fn outputs_do_not_depend_on_the_chunk_size() {
     std::fs::write(&rule, r#"
 .decl defined(d: doc, x: symbol) cross_file staged  // by the definition's document (RR326)
 defined(d, x) :- kind(n, "function_definition"), field(n, "name", m), text(m, x), docof(n, d).
+.decl local_def(x: symbol)
+local_def(x) :- kind(n, "function_definition"), field(n, "name", m), text(m, x).
+.decl seen_by_either(d: number, x: symbol)
+seen_by_either(d, x) :- doc(d, _, _), local_def(x).
+seen_by_either(d, x) :- doc(d, "m0.py", _), defined(_, x).
 .decl called(x: symbol, p: symbol)
 called(x, p) :- kind(c, "call"), field(c, "function", f), text(f, x), defined(_, x), docof(c, d), doc(d, p, _).
 .violation UNKNOWN(at: node, x: symbol) "call of {x}"
 UNKNOWN(c, x) :- kind(c, "call"), field(c, "function", f), text(f, x), !defined(_, x).
+.violation LOCAL_OR_STAGED(at: node, x: symbol) "seen {x}"
+LOCAL_OR_STAGED(c, x) :- kind(c, "call"), field(c, "function", f), text(f, x), docof(c, d), seen_by_either(d, x).
 .output called
 "#).unwrap();
     let program = crate::code_rule_dsl::logic::rr::print_version(&crate::code_rule_dsl::logic::rr::parse_file_version(&rule).unwrap()).unwrap();
@@ -2692,7 +2708,10 @@ UNKNOWN(c, x) :- kind(c, "call"), field(c, "function", f), text(f, x), !defined(
     };
     let whole = run(1 << 18);
     assert_eq!(whole[0].len(), 12 + 2 * 29, "every call of a defined function: {:?}", whole[0]);
-    assert_eq!(whole[1].len(), 6, "len, once per Python file: {:?}", whole[1]);
+    let unknown: Vec<_> = whole[1].iter().filter(|r| r.get(1).map(String::as_str) == Some("UNKNOWN")).collect();
+    let local_or_staged: Vec<_> = whole[1].iter().filter(|r| r.get(1).map(String::as_str) == Some("LOCAL_OR_STAGED")).collect();
+    assert_eq!(unknown.len(), 6, "len, once per Python file: {unknown:?}");
+    assert_eq!(local_or_staged.len(), 2 + 5 + 2 * 29, "only local calls plus m0's staged call (never cross-file local_def leaks): {local_or_staged:?}");
     for chunk_nodes in [60, 400] {
         assert_eq!(run(chunk_nodes), whole, "chunks of {chunk_nodes} nodes");
     }
@@ -9114,7 +9133,8 @@ fn a_suppress_line_naming_a_bad_rule_or_a_linter_its_language_lacks_is_refused()
 }
 
 /// Each dialect's run of a `.language typescript` policy reads the other dialects' files as text (decision 0337): a
-/// rule of a `.tsx` or `.js` file sees a `.ts` file's `doc` and source lines.
+/// rule of a `.tsx` or `.js` file sees a `.ts` file's `doc` and source lines. The finding's rule names two documents
+/// (its node's and `a.ts`), so `DocKey` leaves it unkeyed: it reads `a.ts` from every file, as written.
 #[test]
 fn a_dialects_run_reads_the_others_files_as_text() {
     let dir = crate::code_rule_dsl::fixtures::temp().with_extension("rrlanes");
@@ -9123,10 +9143,8 @@ fn a_dialects_run_reads_the_others_files_as_text() {
     std::fs::write(&file, r#".policy "contract:lanes" revision 1
 .language typescript
 .scope include "**/*"
-.decl saw_a(d: doc) cross_file staged
-saw_a(d) :- doc(d, "a.ts", _), src_line(d, 1, _).
 .violation SeesA(at: node) code "A" "sees a.ts"
-SeesA(n) :- kind(n, "program"), saw_a(_).
+SeesA(n) :- kind(n, "program"), doc(d, "a.ts", _), src_line(d, 1, _).
 .violation Doc(at: span) code "D" "a document"
 Doc(@place(p, 1)) :- doc(_, p, _).
 .test lanes exactly
