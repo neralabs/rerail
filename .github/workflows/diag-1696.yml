@@ -90,7 +90,7 @@ jobs:
           ls -la diag
           cat diag/*.txt | head -400
           # The repeats run only if the probe wrote readable stacks of the engine.
-          grep -l "rerail_engine" diag/*.cdb.txt
+          grep -E "rerail_engine.*(pdb|private) symbols" diag/*.cdb.txt
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
