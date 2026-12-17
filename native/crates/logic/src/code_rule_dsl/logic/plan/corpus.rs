@@ -9217,7 +9217,7 @@ fn run_observed_within(
         // A cone that loads nothing (its requests the file system's, or a language's) still reads the exports its
         // rules read: the corpus's rows of them, bound as a load's would be. Their requests are keyed by them (a C
         // file's directives asked for each document's path; a phase keying `module_target` by its files' own rows).
-        for rel in split.exports.iter().filter(|e| load_f.is_input(e) && !crate::code_rule_dsl::typing::file_local::run_constant(head, e)) {
+        for rel in split.exports.iter().filter(|e| load_f.is_input(e) && !crate::code_rule_dsl::typing::file_local::run_constant_fields(&load_f, e)) {
             if !per_file.contains(rel) {
                 per_file.push(rel.clone());
             }
