@@ -24,9 +24,13 @@ export const RERAIL_EVENT_ERROR_CODES = [
 export type RerailEventErrorCode = (typeof RERAIL_EVENT_ERROR_CODES)[number];
 
 const ERROR_CODE_SET: ReadonlySet<string> = new Set(RERAIL_EVENT_ERROR_CODES);
-const RULE_MODE_SET: ReadonlySet<string> = new Set(RULE_MODES);
-const MECHANISM_SET: ReadonlySet<string> = new Set(["observe", "native-queue", "additional-context", "deferred-context"]);
-const STEER_STRATEGY_SET: ReadonlySet<string> = new Set(STEER_STRATEGIES);
+const MECHANISMS: readonly AdapterDelivery["mechanism"][] = ["observe", "native-queue", "additional-context", "deferred-context"];
+
+function choice<T extends string>(value: unknown, allowed: readonly T[], label: string): T {
+  const match = allowed.find(item => item === value);
+  if (match === undefined) throw new Error(`Invalid ${label}`);
+  return match;
+}
 
 /**
  * The header a hook sends with an event when it reads the answer's `dashboard` and `sessionNote`, with the answer
@@ -123,17 +127,15 @@ function parseSteerRule(value: unknown): SteerRule {
   if (!isRecord(value)) throw new Error("Invalid steer rule");
   assertAllowedKeys(value, STEER_RULE_KEYS, "steer rule");
   const id = nonEmptyString(value.id, "steer rule id");
-  if (value.state !== "steered" && value.state !== "logged") throw new Error("Invalid steer rule state");
-  if (value.title !== undefined && typeof value.title !== "string") throw new Error("Invalid steer rule title");
-  if (value.origin !== undefined && typeof value.origin !== "string") throw new Error("Invalid steer rule origin");
-  if (value.url !== undefined && typeof value.url !== "string") throw new Error("Invalid steer rule url");
-  return {
-    id,
-    state: value.state,
-    ...(value.title === undefined ? {} : { title: value.title }),
-    ...(value.origin === undefined ? {} : { origin: value.origin }),
-    ...(value.url === undefined ? {} : { url: value.url }),
-  };
+  const state = choice(value.state, ["steered", "logged"], "steer rule state");
+  const details: { title?: string; origin?: string; url?: string } = {};
+  for (const key of ["title", "origin", "url"] as const) {
+    const text = value[key];
+    if (text === undefined) continue;
+    if (typeof text !== "string") throw new Error(`Invalid steer rule ${key}`);
+    details[key] = text;
+  }
+  return { id, state, ...details };
 }
 
 const CONFLICT_NOTICE_KEYS: ReadonlySet<string> = new Set(["id", "text", "url"]);
@@ -169,8 +171,8 @@ function parseDelivery(value: unknown): AdapterDelivery {
   if (!isRecord(value)) throw new Error("Invalid delivery");
   assertAllowedKeys(value, DELIVERY_KEYS, "delivery");
   const sessionId = nonEmptyString(value.sessionId, "delivery.sessionId");
-  if (typeof value.requested !== "string" || !RULE_MODE_SET.has(value.requested)) throw new Error("Invalid delivery.requested");
-  if (typeof value.mechanism !== "string" || !MECHANISM_SET.has(value.mechanism)) throw new Error("Invalid delivery.mechanism");
+  const requested = choice(value.requested, RULE_MODES, "delivery.requested");
+  const mechanism = choice(value.mechanism, MECHANISMS, "delivery.mechanism");
   if (typeof value.content !== "string") throw new Error("Invalid delivery.content");
   const ruleIds = stringArray(value.ruleIds, "delivery.ruleIds");
   let rules: SteerRule[];
@@ -180,19 +182,12 @@ function parseDelivery(value: unknown): AdapterDelivery {
     if (!Array.isArray(value.rules)) throw new Error("Invalid delivery.rules");
     rules = value.rules.map(parseSteerRule);
   }
-  const delivery: AdapterDelivery = {
-    sessionId,
-    requested: value.requested as AdapterDelivery["requested"],
-    mechanism: value.mechanism as AdapterDelivery["mechanism"],
-    content: value.content,
-    ruleIds,
-    rules,
-  };
+  return deliveryDetails({ sessionId, requested, mechanism, content: value.content, ruleIds, rules }, value);
+}
+
+function deliveryDetails(delivery: AdapterDelivery, value: Record<string, unknown>): AdapterDelivery {
   if ("agentId" in value) delivery.agentId = nonEmptyString(value.agentId, "delivery.agentId");
-  if ("strategy" in value) {
-    if (typeof value.strategy !== "string" || !STEER_STRATEGY_SET.has(value.strategy)) throw new Error("Invalid delivery.strategy");
-    delivery.strategy = value.strategy as NonNullable<AdapterDelivery["strategy"]>;
-  }
+  if ("strategy" in value) delivery.strategy = choice(value.strategy, STEER_STRATEGIES, "delivery.strategy");
   if ("toolCallId" in value) delivery.toolCallId = nonEmptyString(value.toolCallId, "delivery.toolCallId");
   if ("rewound" in value) delivery.rewound = stringArray(value.rewound, "delivery.rewound");
   if ("conflict" in value) delivery.conflict = parseConflictNotice(value.conflict);
@@ -206,11 +201,7 @@ function parseSessionNote(value: unknown): SessionNoteRules {
   if (!isRecord(value) || typeof value.setUp !== "boolean") throw new Error("Invalid sessionNote");
   if (value.setUp) {
     assertAllowedKeys(value, SESSION_NOTE_SET_UP_KEYS, "sessionNote");
-    const count = value.ruleCount;
-    if (count !== null && (typeof count !== "number" || !Number.isInteger(count) || count < 0)) {
-      throw new Error("Invalid sessionNote.ruleCount");
-    }
-    return { setUp: true, ruleCount: count };
+    return { setUp: true, ruleCount: ruleCount(value.ruleCount) };
   }
   assertAllowedKeys(value, SESSION_NOTE_NOT_SET_UP_KEYS, "sessionNote");
   if ("accepted" in value) {
@@ -218,6 +209,18 @@ function parseSessionNote(value: unknown): SessionNoteRules {
     return { setUp: false, accepted: false };
   }
   return { setUp: false };
+}
+
+function ruleCount(count: unknown): number | null {
+  if (count !== null && (typeof count !== "number" || !Number.isInteger(count) || count < 0)) {
+    throw new Error("Invalid sessionNote.ruleCount");
+  }
+  return count;
+}
+
+function dashboardUrl(value: unknown): string | null {
+  if (value !== null && typeof value !== "string") throw new Error("Invalid dashboard");
+  return value;
 }
 
 const SUCCESS_FRAME_KEYS: ReadonlySet<string> = new Set(["eventId", "deliveries", "dashboard", "sessionNote"]);
@@ -231,10 +234,7 @@ export function decodeRerailEventResult(text: string): RerailEventSuccessFrame {
   if (!Array.isArray(raw.deliveries)) throw new Error("Invalid deliveries");
   const deliveries = raw.deliveries.map(parseDelivery);
   const frame: RerailEventSuccessFrame = { eventId, deliveries };
-  if ("dashboard" in raw) {
-    if (raw.dashboard !== null && typeof raw.dashboard !== "string") throw new Error("Invalid dashboard");
-    frame.dashboard = raw.dashboard;
-  }
+  if ("dashboard" in raw) frame.dashboard = dashboardUrl(raw.dashboard);
   if ("sessionNote" in raw) {
     frame.sessionNote = parseSessionNote(raw.sessionNote);
   }
@@ -260,9 +260,8 @@ export function decodeEngineRefusal(text: string): { code: RerailEventErrorCode;
 
 /** Encodes a hook event request without loading Zod; the daemon validates the full schema on arrival. */
 export function encodeEngineRequest(event: AdapterEvent, configuration?: EngineRuntimeConfiguration): string {
-  if (!isRecord(event) || typeof event.kind !== "string" || typeof event.eventId !== "string" || event.eventId.length === 0) {
-    throw new Error("Invalid engine event request");
-  }
+  if (!isRecord(event) || typeof event.kind !== "string") throw new Error("Invalid engine event request");
+  nonEmptyString(event.eventId, "engine event request");
   const payload = configuration === undefined ? { event } : { event, configuration };
   const body = JSON.stringify(payload);
   if (Buffer.byteLength(body) > RERAIL_EVENT_MAX_FRAME_BYTES) throw new RangeError("Kernel event exceeds frame limit");

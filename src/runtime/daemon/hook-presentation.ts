@@ -19,7 +19,6 @@ const READ_TIMEOUT_MS = 2_000;
 const MAX_RESPONSE_BYTES = 1_048_576;
 const FOOTER_DAEMON_HOSTS: readonly string[] = ["127.0.0.1", "[::1]", "localhost"];
 const PRESENCE_SET: ReadonlySet<string> = new Set(PRESENTATION_PRESENCES);
-const START_STATE_SET: ReadonlySet<string> = new Set(REPOSITORY_START_STATES);
 
 interface VerifiedHookDaemon {
   workspace: string;
@@ -103,36 +102,54 @@ interface ParsedHookPresentation {
   activeRuleCount?: number | null;
 }
 
+function validScope(scope: unknown): boolean {
+  if (scope === undefined || scope === null) return true;
+  return isRecord(scope) && typeof scope.repositoryKey === "string"
+    && (scope.checkoutPath === null || typeof scope.checkoutPath === "string");
+}
+
+function validPresentation(raw: Record<string, unknown>): boolean {
+  return typeof raw.presence === "string" && PRESENCE_SET.has(raw.presence)
+    && (raw.accepted === undefined || raw.accepted === false) && validScope(raw.scope);
+}
+
+function activeRules(session: unknown): number | null | undefined {
+  if (!isRecord(session) || !isRecord(session.hud)) return undefined;
+  const count = session.hud.activeRuleCount;
+  if (count === null) return null;
+  return validInteger(count, 0) ? count : undefined;
+}
+
+function validInteger(value: unknown, minimum: number): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= minimum;
+}
+
+function daemonPid(context: Record<string, unknown>): number | undefined {
+  if (!isRecord(context.daemon)) return undefined;
+  const pid = context.daemon.pid;
+  return validInteger(pid, 1) ? pid : undefined;
+}
+
 function parseHookPresentation(raw: unknown): ParsedHookPresentation | undefined {
-  if (!isRecord(raw)) return undefined;
-  if (typeof raw.presence !== "string" || !PRESENCE_SET.has(raw.presence)) return undefined;
-  if (typeof raw.repositoryState !== "string" || !START_STATE_SET.has(raw.repositoryState)) return undefined;
-  if (raw.accepted !== undefined && raw.accepted !== false) return undefined;
-  if (raw.scope !== undefined && raw.scope !== null) {
-    if (!isRecord(raw.scope) || typeof raw.scope.repositoryKey !== "string") return undefined;
-    if (raw.scope.checkoutPath !== null && typeof raw.scope.checkoutPath !== "string") return undefined;
-  }
-  let daemonPid: number | undefined;
-  let activeRuleCount: number | null | undefined;
-  if (raw.context !== undefined) {
-    if (!isRecord(raw.context) || !isRecord(raw.context.daemon)) return undefined;
-    const pid = raw.context.daemon.pid;
-    if (typeof pid !== "number" || !Number.isInteger(pid) || pid <= 0) return undefined;
-    daemonPid = pid;
-    const session = raw.context.session;
-    if (session !== null && session !== undefined) {
-      if (!isRecord(session) || !isRecord(session.hud)) return undefined;
-      const count = session.hud.activeRuleCount;
-      if (count !== null && (typeof count !== "number" || !Number.isInteger(count) || count < 0)) return undefined;
-      activeRuleCount = count;
-    }
-  }
-  return {
-    repositoryState: raw.repositoryState as RepositoryStartState,
-    ...(raw.accepted === false ? { accepted: false as const } : {}),
-    ...(daemonPid === undefined ? {} : { daemonPid }),
-    ...(activeRuleCount === undefined ? {} : { activeRuleCount }),
-  };
+  if (!isRecord(raw) || !validPresentation(raw)) return undefined;
+  const repositoryState = REPOSITORY_START_STATES.find(state => state === raw.repositoryState);
+  if (repositoryState === undefined) return undefined;
+  const parsed: ParsedHookPresentation = { repositoryState };
+  if (raw.accepted === false) parsed.accepted = false;
+  if (raw.context === undefined) return parsed;
+  return withContext(parsed, raw.context);
+}
+
+function withContext(parsed: ParsedHookPresentation, context: unknown): ParsedHookPresentation | undefined {
+  if (!isRecord(context)) return undefined;
+  const pid = daemonPid(context);
+  if (pid === undefined) return undefined;
+  parsed.daemonPid = pid;
+  if (context.session === null || context.session === undefined) return parsed;
+  const count = activeRules(context.session);
+  if (count === undefined) return undefined;
+  parsed.activeRuleCount = count;
+  return parsed;
 }
 
 /**
@@ -153,15 +170,17 @@ export async function readHookRepositoryState(cwd: string, host: RerailHost): Pr
   }
 }
 
+function dashboardScope(repositoryKey: string, checkout: unknown): RulesScope | null {
+  if (checkout === null) return { repositoryKey, checkoutPath: null };
+  if (!isRecord(checkout) || typeof checkout.checkoutPath !== "string") return null;
+  return { repositoryKey, checkoutPath: checkout.checkoutPath };
+}
+
 async function readDashboardScope(daemon: VerifiedHookDaemon): Promise<RulesScope | null> {
   try {
     const raw = await readJsonCapped(daemon, `/api/repository?${new URLSearchParams({ checkout: daemon.workspace })}`);
     if (!isRecord(raw) || !isRecord(raw.repository) || typeof raw.repository.repositoryKey !== "string") return null;
-    if (raw.checkout !== null && (!isRecord(raw.checkout) || typeof raw.checkout.checkoutPath !== "string")) return null;
-    return {
-      repositoryKey: raw.repository.repositoryKey,
-      checkoutPath: raw.checkout === null ? null : (raw.checkout.checkoutPath as string),
-    };
+    return dashboardScope(raw.repository.repositoryKey, raw.checkout);
   } catch {
     return null;
   }
@@ -248,12 +267,16 @@ async function fallbackSessionNoteRules(session: AdapterSession): Promise<Sessio
         })}`,
       ),
     );
-    if (parsed === undefined || parsed.daemonPid !== daemon.state.pid) return { setUp: true, ruleCount: null };
-    if (parsed.repositoryState !== "not-set-up") return { setUp: true, ruleCount: parsed.activeRuleCount ?? null };
-    return parsed.accepted === false ? { setUp: false, accepted: false } : { setUp: false };
+    return sessionRules(parsed, daemon.state.pid);
   } catch {
     return { setUp: true, ruleCount: null };
   }
+}
+
+function sessionRules(parsed: ParsedHookPresentation | undefined, pid: number): SessionNoteRules {
+  if (parsed === undefined || parsed.daemonPid !== pid) return { setUp: true, ruleCount: null };
+  if (parsed.repositoryState !== "not-set-up") return { setUp: true, ruleCount: parsed.activeRuleCount ?? null };
+  return parsed.accepted === false ? { setUp: false, accepted: false } : { setUp: false };
 }
 
 export async function hookSessionStartNote(session: AdapterSession, answered: EventAnswerFacts): Promise<string> {

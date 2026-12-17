@@ -224,6 +224,7 @@ describe("warm hook fast path and lazy session crypto", () => {
     const steered = await tryWarmClaudeHook(readInput, { env, platform: "linux", packageRoot: PACKAGE_ROOT });
     if (steered.status !== "needs-routing") throw new Error(`Expected routing, got ${steered.status}`);
     expect(steered.deliveries).toEqual(eventDeliveries);
+    expect(steered.facts).toEqual({ dashboard: `http://127.0.0.1:${port}/` });
     expect(await routeWarmClaudeHook(readInput, steered)).toMatchObject({
       hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: "fix it" },
     });

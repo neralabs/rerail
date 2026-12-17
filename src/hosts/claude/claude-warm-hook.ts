@@ -65,24 +65,10 @@ export async function tryWarmClaudeHook(
   if (CLAUDE_EVENTS[eventName] !== true) return { status: "handled", output: {} };
 
   const env = options.env ?? process.env;
-  if (
-    eventName === "SessionStart"
-    || eventName === "SessionEnd"
-    || input.stop_hook_active === true
-    || options.databasePath !== undefined
-    || options.embedder !== undefined
-    || options.kernelSocketPath !== undefined
-    || env.RERAIL_ENGINE_SOCKET !== undefined
-  ) {
-    return { status: "fallback" };
-  }
+  if (requiresRunner(eventName, input, options, env)) return { status: "fallback" };
 
   const workspace = claudeWorkspace(input.cwd);
-  const check = await verifyWarmDaemonForHook("claude-code", workspace, {
-    ...(options.env === undefined ? {} : { env: options.env }),
-    ...(options.platform === undefined ? {} : { platform: options.platform }),
-    ...(options.packageRoot === undefined ? {} : { packageRoot: options.packageRoot }),
-  });
+  const check = await verifyWarmDaemonForHook("claude-code", workspace, options);
   if (check.status === "stopped") return { status: "handled", output: {} };
   if (check.status === "fallback") return { status: "fallback" };
 
@@ -91,21 +77,32 @@ export async function tryWarmClaudeHook(
     modelPath: options.modelPath,
   });
 
+  return await sendWarmEvents(input, check.daemon, configuration);
+}
+
+function requiresRunner(event: string, input: Readonly<Record<string, unknown>>, options: WarmClaudeHookOptions, env: NodeJS.ProcessEnv): boolean {
+  return event === "SessionStart" || event === "SessionEnd" || input.stop_hook_active === true
+    || [options.databasePath, options.embedder, options.kernelSocketPath, env.RERAIL_ENGINE_SOCKET].some(value => value !== undefined);
+}
+
+function foregroundEvents(input: Readonly<Record<string, unknown>>, configuration: WarmEventConfiguration) {
   const rawEvents = claudeHookEvents(input);
   if (rawEvents.some(ev => ev.kind === "call" && ev.effect?.kind === "command" && ev.effect.background)) {
-    return { status: "fallback" };
+    return undefined;
   }
-  const hasBgEnded = rawEvents.some(ev => ev.kind === "background-ended");
-  if (hasBgEnded && lstatSync(join(configuration.storageRoot, "claude-code-pending"), { throwIfNoEntry: false }) !== undefined) {
-    return { status: "fallback" };
-  }
-  const events = hasBgEnded ? rawEvents.filter(ev => ev.kind !== "background-ended") : rawEvents;
+  if (!rawEvents.some(ev => ev.kind === "background-ended")) return rawEvents;
+  if (lstatSync(join(configuration.storageRoot, "claude-code-pending"), { throwIfNoEntry: false }) !== undefined) return undefined;
+  return rawEvents.filter(ev => ev.kind !== "background-ended");
+}
 
+async function sendWarmEvents(input: Readonly<Record<string, unknown>>, daemon: WarmDaemonState, configuration: WarmEventConfiguration): Promise<WarmClaudeHookResult> {
+  const events = foregroundEvents(input, configuration);
+  if (!events) return { status: "fallback" };
   const deliveries: AdapterDelivery[] = [];
   let facts: EventAnswerFacts = {};
   try {
     for (const ev of events) {
-      const answered = await warmPostEvent(check.daemon, ev, configuration);
+      const answered = await warmPostEvent(daemon, ev, configuration);
       deliveries.push(...answered.deliveries);
       facts = { ...facts, ...answered.facts };
     }
@@ -122,7 +119,7 @@ export async function tryWarmClaudeHook(
     deliveries,
     facts,
     storageRoot: configuration.storageRoot,
-    daemon: check.daemon,
+    daemon,
     configuration,
   };
 }

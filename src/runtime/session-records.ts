@@ -337,13 +337,8 @@ export interface CursorTranscriptState {
 
 type SafeParseResult<T> = { success: true; data: T } | { success: false; data?: undefined; error: Error };
 
-function parseKeptCall(value: unknown): SafeParseResult<KeptCall> {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    return { success: false, error: new Error("Invalid Cursor tool call entry") };
-  }
-  const obj = value as Record<string, unknown>;
-  const keys = Object.keys(obj);
-  if (keys.length !== 2 || typeof obj.key !== "string" || typeof obj.toolUseId !== "string") {
+function parseKeptCall(obj: unknown): SafeParseResult<KeptCall> {
+  if (!isRecord(obj) || Object.keys(obj).length !== 2 || typeof obj.key !== "string" || typeof obj.toolUseId !== "string") {
     return { success: false, error: new Error("Invalid Cursor tool call entry") };
   }
   return { success: true, data: { key: obj.key, toolUseId: obj.toolUseId } };
@@ -375,21 +370,14 @@ export const CursorToolCallsSchema = {
   },
 };
 
-function parseCursorTranscriptState(value: unknown): SafeParseResult<CursorTranscriptState> {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    return { success: false, error: new Error("Invalid Cursor transcript state") };
-  }
-  const obj = value as Record<string, unknown>;
-  const keys = Object.keys(obj);
-  if (
-    keys.length !== 4
-    || (obj.path !== null && typeof obj.path !== "string")
-    || typeof obj.offset !== "number"
-    || !Number.isInteger(obj.offset)
-    || obj.offset < 0
-    || typeof obj.latestAssistantText !== "string"
-    || typeof obj.nativeTextMode !== "boolean"
-  ) {
+function transcriptPosition(obj: Readonly<Record<string, unknown>>): obj is Readonly<Record<string, unknown>> & Pick<CursorTranscriptState, "path" | "offset"> {
+  return (obj.path === null || typeof obj.path === "string")
+    && typeof obj.offset === "number" && Number.isInteger(obj.offset) && obj.offset >= 0;
+}
+
+function parseCursorTranscriptState(obj: unknown): SafeParseResult<CursorTranscriptState> {
+  if (!isRecord(obj) || Object.keys(obj).length !== 4 || !transcriptPosition(obj)
+    || typeof obj.latestAssistantText !== "string" || typeof obj.nativeTextMode !== "boolean") {
     return { success: false, error: new Error("Invalid Cursor transcript state") };
   }
   return {

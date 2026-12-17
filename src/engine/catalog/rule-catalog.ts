@@ -646,17 +646,10 @@ function rerailFileStamp(path: string): RerailFileStamp {
 
 /** Whether every `.rerail` file kept in `entries` still has the same modification time, size, and presence on disk. */
 function rerailFilesUnchanged(entries: readonly RerailFileStamp[] | undefined): boolean {
-  if (entries === undefined) return false;
-  for (let i = 0; i < entries.length; i += 1) {
-    const entry = entries[i]!;
-    try {
-      const info = statSync(entry.path);
-      if (entry.missing || info.mtimeMs !== entry.mtimeMs || info.size !== entry.size) return false;
-    } catch {
-      if (!entry.missing) return false;
-    }
-  }
-  return true;
+  return entries !== undefined && entries.every(entry => {
+    const now = rerailFileStamp(entry.path);
+    return now.missing === entry.missing && now.mtimeMs === entry.mtimeMs && now.size === entry.size;
+  });
 }
 
 let installed: {

@@ -2,18 +2,9 @@ import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from "
 import type { IncomingMessage } from "node:http";
 import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
-import type {
-  AdapterDelivery,
-  AdapterEvent,
-  ConflictNotice,
-  EventAnswerFacts,
-  RerailHost,
-  SessionNoteRules,
-  SteerRule,
-} from "../../engine/adapter-contract.js";
-import { STEER_STRATEGIES } from "../../engine/adapter-contract.js";
+import type { AdapterDelivery, AdapterEvent, EventAnswerFacts, RerailHost } from "../../engine/adapter-contract.js";
 import { REPOSITORY_START_STATES, rerailRunsIn, type RepositoryStartState } from "../../engine/catalog/repository-model.js";
-import { RULE_MODES } from "../../engine/catalog/rule-mode.js";
+import { decodeRerailEventResult, EVENT_ANSWER_HEADER, EVENT_ANSWER_WITH_UNACCEPTED_NOTE } from "./event-wire.js";
 import { bundledModelPath, PACKAGE_ROOT } from "../../engine/package-root.js";
 import { PRESENTATION_PRESENCES } from "../../engine/storage/presentation-presence.js";
 import { DAEMON_STATE_FILE, defaultRerailHome, RERAIL_DATABASE_FILE } from "../../engine/storage/rerail-home.js";
@@ -25,8 +16,6 @@ function nodeHttp(): typeof import("node:http") {
 }
 
 const DAEMON_ACCESS_HEADER = "x-rerail-access";
-const EVENT_ANSWER_HEADER = "x-rerail-event-answer";
-const EVENT_ANSWER_WITH_UNACCEPTED_NOTE = 3;
 const EVENTS_PATH = "/events";
 const UNTAKEN_EVENTS_DIR = "untaken-events";
 const READ_TIMEOUT_MS = 2_000;
@@ -34,10 +23,6 @@ const ENGINE_WAIT_MS = 30_000;
 const MAX_RESPONSE_BYTES = 1_048_576;
 const FOOTER_DAEMON_HOSTS: ReadonlySet<string> = new Set(["127.0.0.1", "[::1]", "localhost"]);
 const PRESENCE_SET: ReadonlySet<string> = new Set(PRESENTATION_PRESENCES);
-const START_STATE_SET: ReadonlySet<string> = new Set(REPOSITORY_START_STATES);
-const RULE_MODE_SET: ReadonlySet<string> = new Set(RULE_MODES);
-const MECHANISM_SET: ReadonlySet<string> = new Set(["observe", "native-queue", "additional-context", "deferred-context"]);
-const STEER_STRATEGY_SET: ReadonlySet<string> = new Set(STEER_STRATEGIES);
 const REDIRECT_STATUSES: ReadonlySet<number> = new Set([301, 302, 303, 307, 308]);
 const SEMVER = /^\s*v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?\s*$/u;
 
@@ -86,15 +71,8 @@ function predatesProofVersion(version: string): boolean {
 }
 
 function isBareLoopbackHttp(origin: URL): boolean {
-  return (
-    origin.protocol === "http:"
-    && FOOTER_DAEMON_HOSTS.has(origin.hostname)
-    && origin.username === ""
-    && origin.password === ""
-    && origin.pathname === "/"
-    && origin.search === ""
-    && origin.hash === ""
-  );
+  return origin.protocol === "http:" && FOOTER_DAEMON_HOSTS.has(origin.hostname)
+    && origin.pathname === "/" && [origin.username, origin.password, origin.search, origin.hash].every(field => field === "");
 }
 
 function samePhysicalFolder(a: string, b: string): boolean {
@@ -123,44 +101,29 @@ function hasPendingUntakenFiles(home: string): boolean {
   }
 }
 
+function hasIdentity(raw: Record<string, unknown>): raw is Record<string, unknown> & Pick<WarmDaemonState, "pid" | "url" | "version"> {
+  return typeof raw.pid === "number" && Number.isInteger(raw.pid) && raw.pid > 0
+    && typeof raw.url === "string" && typeof raw.version === "string";
+}
+
+function nonempty(path: unknown): path is string {
+  return typeof path === "string" && path !== "";
+}
+
+/** The caller falls back on unreadable JSON, an invalid URL or a missing file. */
 function parseWarmDaemonState(text: string): WarmDaemonState | undefined {
-  let raw: unknown;
-  try {
-    raw = JSON.parse(text);
-  } catch {
-    return undefined;
-  }
-  if (!isRecord(raw)) return undefined;
-  if (
-    typeof raw.pid !== "number"
-    || !Number.isInteger(raw.pid)
-    || raw.pid <= 0
-    || typeof raw.url !== "string"
-    || typeof raw.version !== "string"
-    || typeof raw.kernelSocketPath !== "string"
-    || raw.kernelSocketPath === ""
-    || typeof raw.packageRoot !== "string"
-    || raw.packageRoot === ""
-  ) {
-    return undefined;
-  }
-  if (raw.accessToken !== undefined && typeof raw.accessToken !== "string") return undefined;
-  let origin: URL;
-  try {
-    origin = new URL(raw.url);
-  } catch {
-    return undefined;
-  }
+  const raw: unknown = JSON.parse(text);
+  if (!isRecord(raw) || !hasIdentity(raw)) return undefined;
+  const { pid, url, version, kernelSocketPath, packageRoot, accessToken } = raw;
+  if (!nonempty(kernelSocketPath) || !nonempty(packageRoot)) return undefined;
+  const origin = new URL(url);
   if (!isBareLoopbackHttp(origin)) return undefined;
-  return {
-    pid: raw.pid,
-    url: raw.url,
-    origin,
-    version: raw.version,
-    kernelSocketPath: raw.kernelSocketPath,
-    packageRoot: raw.packageRoot,
-    accessToken: raw.accessToken,
-  };
+  return authorizedState({ pid, url, origin, version, kernelSocketPath, packageRoot }, accessToken);
+}
+
+function authorizedState(state: WarmDaemonState, accessToken: unknown): WarmDaemonState | undefined {
+  if (accessToken !== undefined && typeof accessToken !== "string") return undefined;
+  return { ...state, accessToken };
 }
 
 async function readIncomingCapped(response: IncomingMessage, maxBytes: number): Promise<string> {
@@ -222,16 +185,15 @@ async function httpGetJson(
 function parsePresentationState(raw: unknown): RepositoryStartState | undefined {
   if (!isRecord(raw)) return undefined;
   if (typeof raw.presence !== "string" || !PRESENCE_SET.has(raw.presence)) return undefined;
-  if (typeof raw.repositoryState !== "string" || !START_STATE_SET.has(raw.repositoryState)) return undefined;
   if (raw.accepted !== undefined && raw.accepted !== false) return undefined;
-  return raw.repositoryState as RepositoryStartState;
+  return REPOSITORY_START_STATES.find(state => state === raw.repositoryState);
 }
 
 /**
  * Verifies a warm, live loopback HTTP daemon for a POSIX hook without loading `daemon-control.ts`:
  * checks no untaken/upgrade state, reads `daemon.json`, verifies package root, release >= 0.1.5, live pid,
- * `GET /api/presentation` (returning `stopped` without calling `/healthz` when stopped), and `GET /healthz`
- * matching `pid === state.pid`. Any mismatch or error returns `fallback` so the full path handles it.
+ * and asks for presentation and health together. A stopped repository gets no event. A running repository
+ * needs the health response to name the recorded pid, or the full path handles it.
  */
 export async function verifyWarmDaemonForHook(
   host: RerailHost,
@@ -279,127 +241,9 @@ function healthy(answer: unknown, pid: number): boolean {
   return isRecord(answer) && answer.status === "ok" && answer.pid === pid;
 }
 
-function assertAllowedKeys(obj: Record<string, unknown>, allowed: ReadonlySet<string>, label: string): void {
-  for (const key of Object.keys(obj)) {
-    if (!allowed.has(key)) throw new Error(`Unexpected key "${key}" in ${label}`);
-  }
-}
-
-function nonEmptyString(value: unknown, label: string): string {
-  if (typeof value !== "string" || value.length === 0) throw new Error(`Invalid ${label}`);
-  return value;
-}
-
-function stringArray(value: unknown, label: string): string[] {
-  if (!Array.isArray(value) || !value.every(item => typeof item === "string")) throw new Error(`Invalid ${label}`);
-  return value as string[];
-}
-
-const STEER_RULE_KEYS: ReadonlySet<string> = new Set(["id", "title", "state", "origin", "url"]);
-const CONFLICT_KEYS: ReadonlySet<string> = new Set(["id", "text", "url"]);
-const DELIVERY_KEYS: ReadonlySet<string> = new Set([
-  "sessionId", "agentId", "requested", "mechanism", "content", "ruleIds", "rules", "strategy", "toolCallId", "rewound", "conflict",
-]);
-const SESSION_NOTE_SET_UP_KEYS: ReadonlySet<string> = new Set(["setUp", "ruleCount"]);
-const SESSION_NOTE_NOT_SET_UP_KEYS: ReadonlySet<string> = new Set(["setUp", "accepted"]);
-const SUCCESS_KEYS: ReadonlySet<string> = new Set(["eventId", "deliveries", "dashboard", "sessionNote"]);
-
-function parseSteerRule(value: unknown): SteerRule {
-  if (!isRecord(value)) throw new Error("Invalid steer rule");
-  assertAllowedKeys(value, STEER_RULE_KEYS, "steer rule");
-  const id = nonEmptyString(value.id, "steer rule id");
-  if (value.state !== "steered" && value.state !== "logged") throw new Error("Invalid steer rule state");
-  if (value.title !== undefined && typeof value.title !== "string") throw new Error("Invalid steer rule title");
-  if (value.origin !== undefined && typeof value.origin !== "string") throw new Error("Invalid steer rule origin");
-  if (value.url !== undefined && typeof value.url !== "string") throw new Error("Invalid steer rule url");
-  return {
-    id,
-    state: value.state,
-    ...(value.title === undefined ? {} : { title: value.title }),
-    ...(value.origin === undefined ? {} : { origin: value.origin }),
-    ...(value.url === undefined ? {} : { url: value.url }),
-  };
-}
-
-function parseConflict(value: unknown): ConflictNotice {
-  if (!isRecord(value)) throw new Error("Invalid conflict notice");
-  assertAllowedKeys(value, CONFLICT_KEYS, "conflict notice");
-  const id = nonEmptyString(value.id, "conflict id");
-  if (typeof value.text !== "string") throw new Error("Invalid conflict text");
-  if (value.url !== undefined && typeof value.url !== "string") throw new Error("Invalid conflict url");
-  return { id, text: value.text, ...(value.url === undefined ? {} : { url: value.url }) };
-}
-
-function parseDelivery(value: unknown): AdapterDelivery {
-  if (!isRecord(value)) throw new Error("Invalid delivery");
-  assertAllowedKeys(value, DELIVERY_KEYS, "delivery");
-  const sessionId = nonEmptyString(value.sessionId, "delivery.sessionId");
-  if (typeof value.requested !== "string" || !RULE_MODE_SET.has(value.requested)) throw new Error("Invalid delivery.requested");
-  if (typeof value.mechanism !== "string" || !MECHANISM_SET.has(value.mechanism)) throw new Error("Invalid delivery.mechanism");
-  if (typeof value.content !== "string") throw new Error("Invalid delivery.content");
-  const ruleIds = stringArray(value.ruleIds, "delivery.ruleIds");
-  let rules: SteerRule[];
-  if (value.rules === undefined) {
-    rules = [];
-  } else {
-    if (!Array.isArray(value.rules)) throw new Error("Invalid delivery.rules");
-    rules = value.rules.map(parseSteerRule);
-  }
-  const delivery: AdapterDelivery = {
-    sessionId,
-    requested: value.requested as AdapterDelivery["requested"],
-    mechanism: value.mechanism as AdapterDelivery["mechanism"],
-    content: value.content,
-    ruleIds,
-    rules,
-  };
-  if ("agentId" in value) delivery.agentId = nonEmptyString(value.agentId, "delivery.agentId");
-  if ("strategy" in value) {
-    if (typeof value.strategy !== "string" || !STEER_STRATEGY_SET.has(value.strategy)) throw new Error("Invalid delivery.strategy");
-    delivery.strategy = value.strategy as NonNullable<AdapterDelivery["strategy"]>;
-  }
-  if ("toolCallId" in value) delivery.toolCallId = nonEmptyString(value.toolCallId, "delivery.toolCallId");
-  if ("rewound" in value) delivery.rewound = stringArray(value.rewound, "delivery.rewound");
-  if ("conflict" in value) delivery.conflict = parseConflict(value.conflict);
-  return delivery;
-}
-
-function parseSessionNote(value: unknown): SessionNoteRules {
-  if (!isRecord(value) || typeof value.setUp !== "boolean") throw new Error("Invalid sessionNote");
-  if (value.setUp) {
-    assertAllowedKeys(value, SESSION_NOTE_SET_UP_KEYS, "sessionNote");
-    const count = value.ruleCount;
-    if (count !== null && (typeof count !== "number" || !Number.isInteger(count) || count < 0)) {
-      throw new Error("Invalid sessionNote.ruleCount");
-    }
-    return { setUp: true, ruleCount: count };
-  }
-  assertAllowedKeys(value, SESSION_NOTE_NOT_SET_UP_KEYS, "sessionNote");
-  if ("accepted" in value) {
-    if (value.accepted !== false) throw new Error("Invalid sessionNote.accepted");
-    return { setUp: false, accepted: false };
-  }
-  return { setUp: false };
-}
-
 function decodeWarmResult(text: string, expectedEventId: string): WarmEventAnswer {
-  const raw: unknown = JSON.parse(text);
-  if (!isRecord(raw)) throw new Error("Invalid event result frame");
-  assertAllowedKeys(raw, SUCCESS_KEYS, "event result frame");
-  const eventId = nonEmptyString(raw.eventId, "eventId");
+  const { eventId, deliveries, ...facts } = decodeRerailEventResult(text);
   if (eventId !== expectedEventId) throw new Error("Kernel response event identity mismatch");
-  if (!Array.isArray(raw.deliveries)) throw new Error("Invalid deliveries");
-  const deliveries = raw.deliveries.map(parseDelivery);
-  let dashboard: string | null | undefined;
-  if ("dashboard" in raw) {
-    if (raw.dashboard !== null && typeof raw.dashboard !== "string") throw new Error("Invalid dashboard");
-    dashboard = raw.dashboard;
-  }
-  const sessionNote = "sessionNote" in raw ? parseSessionNote(raw.sessionNote) : undefined;
-  const facts: EventAnswerFacts = {
-    ...(dashboard === undefined ? {} : { dashboard }),
-    ...(sessionNote === undefined ? {} : { sessionNote }),
-  };
   return { eventId, deliveries, facts };
 }
 

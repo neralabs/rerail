@@ -163,6 +163,10 @@ export function ruleFileSha256(path: string): string | undefined {
       return undefined;
     }
   }
+  return readRuleDigest(path);
+}
+
+function readRuleDigest(path: string): string | undefined {
   let descriptor: number;
   try {
     descriptor = openSync(path, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
