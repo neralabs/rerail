@@ -29,7 +29,6 @@ import {
   type EngineLink,
   type EngineRuntimeConfiguration,
 } from "./daemon/engine-link.js";
-export { engineLink, engineRequestBody, ingestEngineEvent, ingestEngineEventAnswer, type EngineLink, type EngineRuntimeConfiguration };
 import { defaultRerailDatabasePath, failWhileWriteLocked, openRerailDatabase, type RerailDatabase } from "../engine/storage/database.js";
 import { databaseDamageObserved } from "../engine/storage/damage/database-damage.js";
 import { isBusy } from "../engine/storage/sqlite-wal.js";
@@ -52,6 +51,8 @@ import {
 import { type EventWaits, HookEventTiming, waitingFor } from "./daemon/hook-event-timing.js";
 import { SessionLanes } from "./session-lanes.js";
 import { keepReceipt, keptReceipts, steerReceiptWrite } from "./session-store.js";
+
+export { engineLink, engineRequestBody, ingestEngineEvent, ingestEngineEventAnswer, type EngineLink, type EngineRuntimeConfiguration };
 
 export interface EngineService {
   /** Where it listens: the socket path it was given, or its `pipeFallback` when another process held that pipe. */

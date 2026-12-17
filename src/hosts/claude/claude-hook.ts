@@ -61,7 +61,10 @@ export async function runClaudeHook(input: HookInput, options: HookOptions = {})
   const workspace = claudeWorkspace(input.cwd);
   const event = requiredText(input, "hook_event_name");
   const startsSession = event === "SessionStart";
-  const handsOver = event === "SessionEnd" && options.embedder === undefined;
+  const embedded = options.embedder !== undefined;
+  const handsOver = event === "SessionEnd" && !embedded;
+  // An embedded session must not pass its own ID to commands in the caller's shell.
+  const env = embedded ? { ...process.env, CLAUDE_ENV_FILE: undefined } : process.env;
   return await hookRerailStarted("claude-code", workspace, options.databasePath).then(async started => {
     if (!started) {
       return await hookOffHereOutput("claude-code", workspace, options.databasePath,
@@ -69,7 +72,7 @@ export async function runClaudeHook(input: HookInput, options: HookOptions = {})
     }
     const handed = { left: false };
     const output = await runHostHook("claude-code", workspace, requiredText(input, "session_id"), startsSession, waiting, (runtime, storageRoot) =>
-      handleClaudeEvent(input, handsOver ? handingOver(runtime, handed) : runtime, storageRoot), event);
+      handleClaudeEvent(input, handsOver ? handingOver(runtime, handed) : runtime, storageRoot, env), event);
     return handed.left ? endsOnceWritten(output) : output;
   }).catch((error: unknown) => answerAutostartOff(error, startsSession, line => ({ systemMessage: line })));
 }
