@@ -469,3 +469,23 @@ export function sessionStartNote(
     `The user can type ${sigil}rerail to see what Rerail is doing and every Rerail command.`,
   ].join("\n");
 }
+
+/**
+ * What the agent is told when Rerail skipped one or more rules because they could not be loaded (quarantined):
+ * names each skipped rule and its reason, tells the agent those rules are not checking its work, and says how to inspect
+ * or test a fix.
+ */
+export function quarantinedRulesNote(
+  quarantined: readonly { readonly ruleId: string; readonly owner: string; readonly reason: string }[],
+): string {
+  const one = quarantined.length === 1;
+  const header = one
+    ? `Rerail: policy rule ${quarantined[0]!.ruleId} (${quarantined[0]!.owner}) is skipped because it could not be loaded; it is not checking your work.`
+    : `Rerail: ${quarantined.length} policy rules are skipped because they could not be loaded; they are not checking your work.`;
+  const details = quarantined.map(({ ruleId, owner, reason }) => `  - ${ruleId} (${owner}): ${reason}`);
+  const firstId = quarantined[0]?.ruleId;
+  const hint = firstId === undefined
+    ? "Tell the user or fix the skipped rules and verify them with `rerail rules test`."
+    : `Tell the user, or inspect with \`rerail rules show ${firstId}\` and verify any fix with \`rerail rules test\`.`;
+  return [header, ...details, hint].join("\n");
+}
