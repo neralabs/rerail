@@ -24,7 +24,7 @@
  * a regular file of at most `MAX_RULE_FILE_BYTES`, has no fingerprint, so it never holds the daemon's thread.
  */
 import { createHash } from "node:crypto";
-import { closeSync, constants, fstatSync, openSync, readFileSync } from "node:fs";
+import { type BigIntStats, closeSync, constants, fstatSync, openSync, readFileSync } from "node:fs";
 import { dirname, sep } from "node:path";
 import { MAX_RULE_FILE_BYTES } from "../catalog/rule-documents.js";
 import type { RrDescription } from "../native/native.js";
@@ -86,6 +86,23 @@ let generation = 0;
 /** The reads a read under `withRuleFilesRead` asked for, while it runs. */
 let asked: Set<Promise<void>> | undefined;
 
+/** Key each digest by the file we opened, not a path that can change between stat and open. */
+const ruleDigests = new Map<string, string>();
+
+function digestOf(descriptor: number, info: BigIntStats): string {
+  const key = `${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`;
+  const safeBefore = BigInt(Date.now() - 2_000) * 1_000_000n;
+  const settled = info.mtimeNs < safeBefore && info.ctimeNs < safeBefore;
+  const cached = settled ? ruleDigests.get(key) : undefined;
+  if (cached !== undefined) return cached;
+  const digest = createHash("sha256").update(readFileSync(descriptor)).digest("hex");
+  if (settled) {
+    if (ruleDigests.size >= 4096) ruleDigests.clear();
+    ruleDigests.set(key, digest);
+  }
+  return digest;
+}
+
 /**
  * The SHA-256 of the file at `path` in hex, or undefined when it cannot be read, is no regular file or is larger than
  * `MAX_RULE_FILE_BYTES`: opened without waiting and checked before it is read, so a named pipe at a rule file's path
@@ -99,9 +116,9 @@ export function ruleFileSha256(path: string): string | undefined {
     return undefined;
   }
   try {
-    const info = fstatSync(descriptor);
+    const info = fstatSync(descriptor, { bigint: true });
     if (!info.isFile() || info.size > MAX_RULE_FILE_BYTES) return undefined;
-    return createHash("sha256").update(readFileSync(descriptor)).digest("hex");
+    return digestOf(descriptor, info);
   } catch {
     return undefined;
   } finally {

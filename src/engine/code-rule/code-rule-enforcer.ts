@@ -1,5 +1,5 @@
 import type { DirectoryAnalysisRegistration } from "../native/analysis-scope.js";
-import { constants, type Dirent, type Stats } from "node:fs";
+import { constants, lstatSync, type Dirent, type Stats } from "node:fs";
 import { openNoFollow } from "../no-follow.js";
 import { lstat, mkdtemp, opendir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -407,6 +407,59 @@ export type SourceFactsCache = {
   serverGraphs: Map<string, Promise<ReadonlySet<string> | null>>;
 };
 
+const MANIFEST_INPUTS = ["package.json", ".npmignore", ".gitignore", "tsconfig.json", "jsconfig.json"];
+
+/** A config can extend another outside the folder tree. In that case always use a fresh reader. */
+function manifestStamp(folder: string, name: string): string | undefined {
+  const info = lstatSync(join(folder, name), { bigint: true, throwIfNoEntry: false });
+  if (!info) return "-";
+  if (!info.isFile() || name.endsWith("config.json")) return undefined;
+  const safeBefore = BigInt(Date.now() - 2_000) * 1_000_000n;
+  if (info.mtimeNs >= safeBefore || info.ctimeNs >= safeBefore) return undefined;
+  return `${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`;
+}
+
+function inputStamps(root: string, file: string): string | undefined {
+  const parts: string[] = [];
+  let folder = dirname(resolve(root, file));
+  if (!withinCheckout(root, folder)) return undefined;
+  for (;;) {
+    const dir = lstatSync(folder, { bigint: true, throwIfNoEntry: false });
+    if (!dir?.isDirectory()) return undefined;
+    const inputs = MANIFEST_INPUTS.map(name => manifestStamp(folder, name));
+    if (inputs.includes(undefined)) return undefined;
+    parts.push(`${folder}:${dir.dev}:${dir.ino}:${inputs.join("|")}`);
+    if (folder === root) return JSON.stringify(parts);
+    folder = dirname(folder);
+  }
+}
+
+/** Keep only the last group of folders. Never share an overlay's graph or a walk's path checks across edits. */
+class ManifestReads {
+  #last: { key: string; reader: NativePackageFactsReader } | undefined;
+
+  forEdits(root: string, edits: readonly CodeRuleEdit[]): SourceFactsCache {
+    const key = this.#key(root, edits);
+    if (key === undefined) {
+      this.#last = undefined;
+      return sourceFactsCache();
+    }
+    if (key !== this.#last?.key) this.#last = { key, reader: new (loadNativeBinding().PackageFactsReader)(root) };
+    return { ...sourceFactsCache(), reader: this.#last.reader };
+  }
+
+  #key(root: string, edits: readonly CodeRuleEdit[]): string | undefined {
+    try {
+      if (edits.some(edit => MANIFEST_INPUTS.includes(posix.basename(edit.path)))) return undefined;
+      const inputs = edits.filter(edit => hasGeneratedText(edit) && loadNativeBinding().readsPackageManifests(edit.language));
+      const stamps = inputs.map(edit => inputStamps(root, edit.path));
+      return stamps.length && !stamps.includes(undefined) ? JSON.stringify(stamps) : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+}
+
 export function sourceFactsCache(): SourceFactsCache {
   return { folders: new Map(), serverGraphs: new Map() };
 }
@@ -712,6 +765,7 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
   #gitIgnoreOpenAgainAt = 0;
   /** The ignore-read errors this lane has logged: each distinct one once, however many paths ask. */
   readonly #gitIgnoreReported = new Set<string>();
+  readonly #manifestReads = new ManifestReads();
   #scope: AuditScope;
   #mode: AuditMode;
   #workspace: PreparedWorkspace | undefined;
@@ -2660,7 +2714,7 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
     pass?: SourceFactsCache,
   ): Promise<{ evaluation: Evaluation; repackaged: CodeRuleEdit[] }> {
     const serverGraph = workspace.readsServerGraph();
-    const cache = pass ?? sourceFactsCache();
+    const cache = pass ?? this.#manifestReads.forEdits(this.#workspaceRoot, [edit]);
     const overlay = pass === undefined ? overlayOf(edit) : undefined;
     // An edit that deletes its source, or has no generated text, sends no file of its own and waits for no facts.
     const own: WorkspaceFile[] = hasGeneratedText(edit)
@@ -2687,7 +2741,8 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
    * removed, and the applied sources an edit gives other facts (`#recheckedFolder`), each once, none of `edits` again.
    */
   async #applyTogether({ workspace, packages }: PreparedWorkspace, edits: readonly CodeRuleEdit[]): Promise<AppliedTogether> {
-    const context = { packages, cache: sourceFactsCache(), serverGraph: workspace.readsServerGraph(), sent: new Set(edits.map(edit => edit.path)) };
+    const cache = this.#manifestReads.forEdits(this.#workspaceRoot, edits);
+    const context = { packages, cache, serverGraph: workspace.readsServerGraph(), sent: new Set(edits.map(edit => edit.path)) };
     const files: WorkspaceFile[] = [];
     const repackaged = new Map<string, CodeRuleEdit[]>();
     for (const edit of edits) {

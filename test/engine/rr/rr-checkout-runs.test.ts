@@ -308,6 +308,44 @@ describe("a session's .rerail runs of one checkout", () => {
     }
   });
 
+  it("waits for the quick shard at the edit and keeps its unwaited sibling for turn end", async () => {
+    vi.spyOn(CheckoutRrSession.prototype, "warm").mockResolvedValue(undefined);
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "rr-checkout-split-")));
+    tempDirs.push(root);
+    writeFileSync(join(root, "a.ts"), "x\n");
+    const rules = Array.from({ length: 49 }, (_, n): RerailRuleEntry => ({
+      id: `rule-${n}`, fileLocal: true, files: [], config: null, placement: [{ folder: "", mode: "steer" }],
+      documents: [{ path: `/rules/${n}.rerail`, scope: { include: [], exclude: [], text: [] }, language: "typescript" }],
+      provenance: { ruleId: `rule-${n}`, revision: 1, payloadHash: "h", source: { kind: "pack", id: "sample", packId: "sample" }, repositoryKey: "repo", checkoutPath: root, placement: [] },
+    }));
+    const held = Promise.withResolvers<void>();
+    const pool = new RrLocalPool(() => ({
+      lost: undefined, forget: () => undefined, close: async () => undefined,
+      async run(_root, run) {
+        const slow = run.policies.length > 1;
+        if (slow && run.inputFiles?.length) await held.promise;
+        return { status: "completed", findings: [], failures: [], files: 1, wallMs: slow ? 950 : 40, peakRssBytes: 1024 };
+      },
+    }), new PoolMemory(), () => 2);
+    const runs = checkoutRuns(rules, pool, root);
+    try {
+      await runs.open();
+      const edit = { path: "a.ts", language: "typescript", generatedText: "x\n" } as const;
+      const waited = runs.gather([edit], 1, "touched-files", "steer", "session");
+      expect(waited).toBeDefined();
+      await waited;
+      let ended = false;
+      const settling = runs.settleUnwaited().then(() => { ended = true; });
+      await new Promise(resolve => setImmediate(resolve));
+      expect(ended).toBe(false);
+      held.resolve();
+      await settling;
+    } finally {
+      held.resolve();
+      await runs.close();
+    }
+  });
+
   for (const limit of [1, 2]) {
     it(`waits for a quick file-local check when gather takes the last free worker (pool limit ${limit})`, async () => {
       vi.spyOn(CheckoutRrSession.prototype, "warm").mockResolvedValue(undefined);
