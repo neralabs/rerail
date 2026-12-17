@@ -39,10 +39,15 @@ function repositoryItems() {
   const packs = sections.filter(s => s.kind === "pack")
     .sort((a, b) => packRank(a.pack) - packRank(b.pack) || a.pack.name.localeCompare(b.pack.name, undefined, { sensitivity: "base" }));
   return {
-    // Keep the Custom rules link available, but wait for pending pack definitions before showing its count (a rule
-    // whose pack has not answered yet may be the checkout's own `.rerail/rules`).
-    custom: mine !== undefined && mine.groups[0].all.length > 0
-      ? { hash: "created", label: CUSTOM_RULES, n: hasPendingPackDefinitions() ? null : onCount(mine), current: onCustomRules() } : null,
+    // Keep the Custom rules link available whenever the repo has readable or quarantined custom rules, waiting for
+    // pending pack definitions before showing its count (a rule whose pack has not answered yet may be `.rerail/rules`).
+    custom: (mine !== undefined && mine.groups[0].all.length > 0) || data.quarantinedRules.length > 0
+      ? {
+        hash: "created",
+        label: CUSTOM_RULES,
+        n: hasPendingPackDefinitions() || mine === undefined || mine.groups[0].all.length === 0 ? null : onCount(mine),
+        current: onCustomRules(),
+      } : null,
     packs: packs.map(s => ({ hash: `pack/${s.pack.id}`, label: s.pack.name, n: onCount(s), pack: s.pack, current: ui.view === "pack" && ui.pack === s.pack.id })),
   };
 }

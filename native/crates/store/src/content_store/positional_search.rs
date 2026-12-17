@@ -59,27 +59,6 @@ impl ContentStore {
     /// token per preorder node. The value stream contains distinct bounded values for file filtering.
     /// All string construction and validation finish before the short write transaction starts.
     pub fn put_positional_search_indexes_bulk(&self, indexes: &[TapeSearchIndex]) -> StoreResult<()> {
-        self.positional_schema()?;
-        self.require_write_capacity()?;
-        let mut connection = self
-            .connection
-            .lock()
-            .expect("content store mutex poisoned");
-        let transaction = super::connection::begin(&mut connection, TransactionBehavior::Immediate)?;
-        // W's index of the tapes (its sets, `search_index_sets`, and kinds), kept facts, in the same transaction: its
-        // tokens are the store's ids.
-        let written = super::atoms::mapped(|| self.put_search_indexes_transaction(&transaction, indexes))?;
-        self.commit(transaction)?;
-        drop(connection);
-        self.note_kept(&super::search_index::space(), written);
-        Ok(())
-    }
-
-    fn put_search_indexes_transaction(
-        &self,
-        transaction: &Connection,
-        indexes: &[TapeSearchIndex],
-    ) -> StoreResult<Option<super::kept_facts::ChainRows>> {
         if indexes.len() > MAX_PUBLICATION_BATCH {
             return Err(StoreError::Invalid(
                 "search-index publication exceeds 64 tapes".to_owned(),
@@ -102,6 +81,34 @@ impl ContentStore {
                 ));
             }
         }
+        self.positional_schema()?;
+        self.require_write_capacity()?;
+        let all_documents: Vec<super::search_index::Document<'_>> = indexes
+            .iter()
+            .map(|index| super::search_index::Document { tape: index.tape_id.0, version: index.index_version, nodes: index.node_count, errors: false, kinds: &index.kind_tokens })
+            .collect();
+        let (texts, process_ids) = self.intern_search_index_tokens(&all_documents)?;
+        let mut connection = self
+            .connection
+            .lock()
+            .expect("content store mutex poisoned");
+        let transaction = super::connection::begin(&mut connection, TransactionBehavior::Immediate)?;
+        // W's index of the tapes (its sets, `search_index_sets`, and kinds), kept facts, in the same transaction: its
+        // tokens are the store's ids.
+        let written = super::atoms::mapped(|| self.put_search_indexes_transaction(&transaction, indexes, &texts, &process_ids))?;
+        self.commit(transaction)?;
+        drop(connection);
+        self.note_kept(&super::search_index::space(), written);
+        Ok(())
+    }
+
+    fn put_search_indexes_transaction(
+        &self,
+        transaction: &Connection,
+        indexes: &[TapeSearchIndex],
+        texts: &[&str],
+        process_ids: &[i64],
+    ) -> StoreResult<Option<super::kept_facts::ChainRows>> {
         let mut unique = BTreeMap::new();
         for index in indexes {
             if let Some(previous) = unique.insert(index.tape_id.0, index)
@@ -213,7 +220,7 @@ impl ContentStore {
             .iter()
             .map(|index| super::search_index::Document { tape: index.tape_id.0, version: index.index_version, nodes: index.node_count, errors: false, kinds: &index.kind_tokens })
             .collect();
-        let puts = self.search_index_puts(transaction, &documents)?;
+        let puts = self.search_index_puts(transaction, &documents, texts, process_ids)?;
         super::kept_facts::write_space(&self.database_path, transaction, &super::search_index::space(), puts, None)
     }
 

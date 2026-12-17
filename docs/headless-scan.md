@@ -65,6 +65,9 @@ rerail scan [--repo <dir>] [--scope repository|git-diff] [--base <ref>] [--revis
   If a Git object prevents path lookup, the scan reports the path and fails.
 - `--scope git-diff`: the merge base is of `<ref>` and `HEAD`, so `--base` gives a pull request's changes. Deleted
   files are not scanned. No changed files is a completed scan with nothing in it.
+- With `--scope git-diff`, `--path` or `--paths-from`, a rule pack's rule that judges each file on its own reads only
+  the selected files, and a rule that reads across files still reads the whole repository. Either way the report
+  keeps only the findings in the selected files.
 - `--rules-ref`: replaces the working tree's rules, the packs its `.rerail/rerail.json` or `.rerail/packs.json` lists
   and every pack that file keeps in the repository, so a change cannot edit the rules that judge it (see
   [Which rules run](#which-rules-run)).

@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createRerailApi, DatabaseApiStores, operations } from "../../src/api/index.js";
 import { type RuleCatalog, PACKAGE_ROOT, readRuleCatalog, recordCheckout, ruleSettings, setUpRepository } from "../../src/engine/index.js";
-import { toStoredRules } from "../../ui/poll.js";
+import { changeScope, loadSession, refetch, refreshNow, setNeeds, toStoredRules } from "../../ui/poll.js";
 import { enforcementOf } from "../../ui/render/enforcement.js";
 import { renderPanel } from "../../ui/render/panel.js";
 import { sheetState } from "../../ui/render/rule-sheet-actions.js";
@@ -14,7 +14,9 @@ import { renderRuleTable } from "../../ui/render/rules.js";
 import { isBudgetStopped, isRunning, notRunningReason } from "../../ui/derive.js";
 import { data, runningCount, setScope, ui } from "../../ui/state.js";
 import { clearCriteria, matches, tick } from "../../ui/models/rule-search.js";
-import { renderBudgetStops } from "../../ui/views/overview.js";
+import { renderBudgetStops, renderLeftOut } from "../../ui/views/overview.js";
+import { render as renderPack } from "../../ui/views/pack.js";
+import { renderAuditFailure } from "../../ui/views/sessions.js";
 import { removeFolder } from "../support/platform/remove-folder.js";
 import { installDom } from "./support/dom-stub.js";
 
@@ -76,7 +78,7 @@ describe("a rule whose stored options no longer apply, on the page", () => {
     const running = body.rules.filter(candidate => candidate.on && candidate.configError === null).length;
     expect(running).toBeGreaterThan(0);
     expect(runningCount()).toBe(running);
-    // The State filter counts it as Off, not as Steer or Log.
+    // The State filter counts it as Off, not as Steer or Log only.
     tick("state:steer");
     tick("state:log");
     expect(matches(stored)).toBe(false);
@@ -136,6 +138,9 @@ describe("a .rerail rule Rerail turned off for its budget, in the dashboard", ()
     vi.unstubAllGlobals();
     setScope(null);
     data.rules = new Map();
+    data.quarantinedRules = [];
+    data.sessionDetail.clear();
+    data.sessions = { key: null, owner: null, rows: [], total: 0, next: null, pages: 0 };
     data.repository = null;
     data.loaded = false;
     ui.view = "overview";
@@ -187,5 +192,168 @@ describe("a .rerail rule Rerail turned off for its budget, in the dashboard", ()
     expect(tagged.map(node => node.getAttribute("title"))).toEqual([REASON, REASON, REASON, REASON]);
     expect(enforcementOf(data.rules.get("complexity-cyclomatic-typescript") as Parameters<typeof enforcementOf>[0]))
       .toMatchObject({ label: "Turned off by Rerail", tip: REASON });
+  });
+
+  it("shows quarantined custom library rules on Overview and Custom rules, and shows failed audits in Sessions", () => {
+    const root = installDom();
+    data.repository = { setUp: true, repositoryKey: "repo-1", name: "acme-app" };
+    data.loaded = true;
+    data.rulesAnswered = true;
+    data.packsAnswered = true;
+    data.quarantinedRules = [{
+      ruleId: "local:test-timeout-within-suite",
+      kind: "code",
+      owner: "library",
+      reason: "line 46: RR324: `web_test`, a per-file relation, binds no document",
+    }];
+    setScope({ repository: "repo-1", checkout: "/work/app" });
+
+    // Overview shows the quarantined library rule and its exact reason.
+    renderLeftOut(root);
+    expect(root.textContent).toContain("1 custom rule on this computer could not be loaded and is skipped.");
+    expect(root.textContent).toContain("local:test-timeout-within-suite");
+    expect(root.textContent).toContain("line 46: RR324");
+    expect(root.textContent).toContain("rerail rules show local:test-timeout-within-suite");
+
+    // Custom rules page shows it too even when no readable custom rules remain.
+    ui.view = "created";
+    ui.pack = null;
+    renderPack(root);
+    expect(root.textContent).toContain("local:test-timeout-within-suite");
+    expect(root.textContent).toContain("line 46: RR324");
+
+    // Sessions view shows the failed audit banner from `detail.audit` (and clears when completed).
+    const auditRoot = installDom();
+    renderAuditFailure(auditRoot, {
+      status: "failed",
+      failureCount: 1,
+      onlyFailure: { path: null, message: "policy rule local:test-timeout-within-suite (library) is skipped: line 46: RR324" },
+    });
+    expect(auditRoot.textContent).toContain("Audit failed");
+    expect(auditRoot.textContent).toContain("policy rule local:test-timeout-within-suite (library) is skipped: line 46: RR324");
+    renderAuditFailure(auditRoot, { status: "completed", failureCount: 0, onlyFailure: null });
+    expect(auditRoot.textContent).toBe("");
+  });
+
+  it("hydrates quarantined library rules from /api/library-rules and audit failures from /api/sessions/:id in poll.js", async () => {
+    const json = (body: unknown, headers?: Record<string, string>): Response => new Response(JSON.stringify(body), headers === undefined ? { status: 200 } : { status: 200, headers });
+    const seen: string[] = [];
+    let libraryCalls = 0;
+    vi.stubGlobal("location", { origin: "http://127.0.0.1:4737" });
+    vi.stubGlobal("fetch", async (input: string | URL, init?: RequestInit) => {
+      const url = new URL(String(input), "http://127.0.0.1:4737");
+      seen.push(url.pathname);
+      if (url.pathname === "/healthz") return json({ version: "0.3.1", pid: 1 });
+      if (url.pathname === "/api/repositories") return json({ repositories: [] });
+      if (url.pathname === "/api/repository") return json({ repository: { setUp: true, repositoryKey: "repo-1", name: "acme-app" }, checkout: null });
+      if (url.pathname === "/api/repository/rules") {
+        const headers = new Headers(init?.headers);
+        if (headers.get("if-none-match") === '"rules-v1"') return new Response(null, { status: 304 });
+        return json({
+          rules: [],
+          unavailable: [{ sourceKind: "library_rule", sourceId: "local:test-timeout-within-suite", folder: "", reason: "missing" }],
+        }, { etag: '"rules-v1"' });
+      }
+      if (url.pathname === "/api/library-rules") {
+        libraryCalls += 1;
+        if (libraryCalls !== 2) return new Response("unavailable", { status: 503 });
+        return json({
+          rules: [],
+          quarantined: [
+            { ruleId: "local:test-timeout-within-suite", kind: "code", owner: "library", reason: "line 46: RR324" },
+            { ruleId: "local:unrelated-other-repo", kind: "code", owner: "library", reason: "ignored" },
+          ],
+        });
+      }
+      if (url.pathname === "/api/sessions/sess-1") {
+        return json({
+          session: { sessionId: "sess-1", host: "claude-code", cwd: "/work/app", startedAt: 1, endedAt: null, eventCount: 2, violationCount: 0, steeredViolations: 0 },
+          gaps: { droppedEvents: 0, uncheckedBoundaries: 0, codeRulesPendingBoundaries: 0, ignoredEdits: 0, ignoreRuleChanges: 0 },
+          declined: { violations: 0, notes: [] },
+          audit: {
+            status: "failed",
+            failureCount: 1,
+            onlyFailure: { path: null, message: "policy rule local:test-timeout-within-suite (library) is skipped: line 46: RR324" },
+          },
+        });
+      }
+      if (url.pathname === "/api/sessions/sess-1/events") return json({ events: [], nextAfter: 0 });
+      throw new Error(`unexpected ${url.pathname}`);
+    });
+    setScope({ repository: "repo-1" });
+    setNeeds(() => ["rules"]);
+    // The first poll's `/api/library-rules` fails: a missing library rule may just be deleted, so none is shown
+    // quarantined, and the rules ETag is dropped so the next poll asks again instead of the guess sticking.
+    await refreshNow();
+    expect(data.quarantinedRules).toEqual([]);
+    await refreshNow();
+    expect(libraryCalls).toBe(2);
+    expect(data.quarantinedRules).toEqual([
+      { ruleId: "local:test-timeout-within-suite", kind: "code", owner: "library", reason: "line 46: RR324" },
+    ]);
+    // A later failure keeps what the last answer said about the rules still missing.
+    refetch("rules");
+    await refreshNow();
+    expect(libraryCalls).toBe(3);
+    expect(data.quarantinedRules).toEqual([
+      { ruleId: "local:test-timeout-within-suite", kind: "code", owner: "library", reason: "line 46: RR324" },
+    ]);
+    await loadSession("sess-1");
+    expect(data.sessionDetail.get("sess-1")?.audit).toEqual({
+      status: "failed",
+      failureCount: 1,
+      onlyFailure: { path: null, message: "policy rule local:test-timeout-within-suite (library) is skipped: line 46: RR324" },
+    });
+  });
+
+  it("drops a repository's quarantined library rules that answer after the page moved to another repository", async () => {
+    vi.stubGlobal("location", { origin: "http://127.0.0.1:4737" });
+    const json = (body: unknown): Response => new Response(JSON.stringify(body), { status: 200 });
+    const library = Promise.withResolvers<Response>();
+    let libraryAsked = false;
+    // repo-2's own context read, held until the test lets it answer: it is asked once repo-1's poll has ended.
+    const repo2Held = Promise.withResolvers<void>();
+    let repo2Asked = false;
+    vi.stubGlobal("fetch", async (input: string | URL) => {
+      const url = new URL(String(input), "http://127.0.0.1:4737");
+      const repository = url.searchParams.get("repository");
+      if (url.pathname === "/healthz") return json({ version: "0.3.1", pid: 1 });
+      if (url.pathname === "/api/repositories") return json({ repositories: [] });
+      if (url.pathname === "/api/repository" && repository === "repo-1") {
+        return json({ repository: { setUp: true, repositoryKey: "repo-1", name: "acme-app" }, checkout: null });
+      }
+      if (url.pathname === "/api/repository" && repository === "repo-2") {
+        repo2Asked = true;
+        await repo2Held.promise;
+        return json({ repository: { setUp: true, repositoryKey: "repo-2", name: "billing" }, checkout: null });
+      }
+      if (url.pathname === "/api/repository/rules" && repository === "repo-1") {
+        return json({ rules: [], unavailable: [{ sourceKind: "library_rule", sourceId: "local:a-only", folder: "", reason: "missing" }] });
+      }
+      if (url.pathname === "/api/repository/rules" && repository === "repo-2") return json({ rules: [], unavailable: [] });
+      if (url.pathname === "/api/library-rules") {
+        libraryAsked = true;
+        return library.promise;
+      }
+      // The change stream stays open with nothing on it.
+      return new Promise<Response>(() => undefined);
+    });
+    setScope({ repository: "repo-1" });
+    setNeeds(() => ["rules"]);
+    void refreshNow();
+    await vi.waitFor(() => expect(libraryAsked).toBe(true));
+    changeScope({ repository: "repo-2" });
+    library.resolve(json({
+      rules: [],
+      quarantined: [{ ruleId: "local:a-only", kind: "code", owner: "library", reason: "line 3: RR324" }],
+    }));
+    // repo-1's poll has ended and repo-2's has begun, before any of repo-2's rules answered: nothing of repo-1's shows.
+    await vi.waitFor(() => expect(repo2Asked).toBe(true));
+    expect(data.quarantinedRules).toEqual([]);
+    expect(data.rulesAnswered).toBe(false);
+    repo2Held.resolve();
+    await refreshNow();
+    expect(data.rulesAnswered).toBe(true);
+    expect(data.quarantinedRules).toEqual([]);
   });
 });

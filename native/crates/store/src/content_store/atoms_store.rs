@@ -51,6 +51,10 @@ impl super::ContentStore {
             // Due, and with atoms a flush would write (not only those a component reserves, `Atoms::pending`).
             if self.atoms.due_now() && self.atoms.flush_wanted() && !self.atoms.flush_queued.swap(true, Ordering::AcqRel) {
                 self.queue_atoms_flush();
+            } else if self.atoms.has_lease() && self.atoms.flush_wanted() {
+                // Keep the writer running while this handle holds `<db>-atoms.lock` so another process or shared
+                // object waiting on `-atoms.want` triggers a flush within `WANT_CHECK`.
+                self.ensure_writer_started();
             }
         } else if self.atoms.due() && self.atoms.flush_wanted() {
             self.flush_atoms()?;

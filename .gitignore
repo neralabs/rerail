@@ -12,9 +12,11 @@ target/
 coverage/
 .DS_Store
 __pycache__/
-# Rerail's local files (content store, pack data, runtimes); the packs the repository runs on itself are tracked.
+# Rerail's local files (content store, pack data, runtimes); the repository's own Rerail configuration (the core range
+# it needs and the packs it runs on itself) is tracked.
 **/.rerail/*
 !/.rerail/packs.json
+!/.rerail/rerail.json
 /tmp/
 
 # Local secrets, such as the Bedrock API key for model testing. An example file stays committable.

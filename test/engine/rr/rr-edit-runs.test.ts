@@ -391,6 +391,22 @@ describe("an audit's .rerail run", () => {
     expect((await run.results()).violations.map(violation => violation.path)).toEqual(["src/a.py"]);
   });
 
+  it.each([
+    { scope: "touched-files", paths: ["src/a.py"], runs: [{ policies: ["rr-sample-local"], sourcePaths: ["src/a.py"] }, { policies: ["rr-sample-assert"], sourcePaths: undefined }] },
+    { scope: "repository", paths: undefined, runs: [{ policies: ["rr-sample-local", "rr-sample-assert"], sourcePaths: undefined }] },
+  ])("in a $scope audit, reads only the files given for its file-local rules, the checkout for the others", async ({ paths, runs }) => {
+    const local = { ...rule("rr-sample-local", [{ folder: "", mode: "steer" }]), fileLocal: true };
+    const cross = rule("rr-sample-assert", [{ folder: "", mode: "steer" }]);
+    const requests: { policies: string[]; sourcePaths: string[] | undefined }[] = [];
+    const run = new RrAuditRun({ root, rules: [local, cross], paths, nestedCheckouts: [] }, new RrRunSlots(async request => {
+      requests.push({ policies: request.policies, sourcePaths: request.sourcePaths });
+      return completed(request.policies.map(policy => finding(policy.slice(policy.lastIndexOf("/") + 1, -".rerail".length), "src/a.py", 0, 0, 5)));
+    }));
+    const { violations } = await run.results();
+    expect(requests).toEqual(runs.map(({ policies, sourcePaths }) => ({ policies: policies.map(id => policyOf(rule(id, []))), sourcePaths })));
+    expect(violations.map(violation => violation.ruleId).sort()).toEqual(["rr-sample-assert", "rr-sample-local"]);
+  });
+
   it("kills its child when stopped while the audit waits for it, and gives the audit no results to record as complete", async () => {
     const assert = rule("rr-sample-assert", [{ folder: "", mode: "steer" }]);
     let signal: AbortSignal | undefined;
