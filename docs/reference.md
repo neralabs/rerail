@@ -940,7 +940,17 @@ one and each worktree) share.
   session past its deadline or its memory is stopped and lost. A scan's run takes the runner's default deadline, since
   no agent waits for it.
   `RERAIL_RR_DEADLINE_MS` replaces all of them. The daemon's `.rerail` children share half the machine: every run
-  over a checkout, every session's check and its first run take turns in one queue, one child computing at a time. Rules whose findings depend only on the edited file are the exception: they are checked on that file alone, in single-thread workers of their own outside this queue (one per core, at most 8, started as checks ask for them, those past two closed after a minute with no check; `RERAIL_RR_LOCAL_WORKERS` replaces the most). Checks of one checkout and rule set that wait for a worker run together in one run, each reporting its own files' findings; a checkout's checks asked while the first worker for its rules still compiles them wait for that worker rather than start another. They can wait for other file-local checks but not for a whole-checkout run. A cross-file pack that passes its budget does not stop them.
+  over a checkout, every session's check and its first run take turns in one queue, one child computing at a time.
+  Rules that depend only on the edited file use separate single-thread workers. Rerail starts them as needed,
+  one per core up to eight by default. `RERAIL_RR_LOCAL_WORKERS` overrides the limit. Waiting checks of one checkout
+  and rule set can run together. Each reports only its own files' findings. A whole-checkout run cannot hold up
+  these checks or stop them by spending its budget.
+
+  With more than 32 active file-local rules, Rerail groups them by language, file scope and shared rule code.
+  The edit can return a quick group's warnings while slower checks continue. The one-second hook waits up to
+  850 ms for groups expected to finish in 430 ms including queue time. If a group is busy, an idle worker can
+  compile a second copy without reading the waiting edit. The first available copy checks the edit. After a
+  quiet minute Rerail closes spare workers beyond two but keeps the last warm copy of each group.
   A session's check after a completed run of its rules goes before every run that reads a checkout cold (a first run,
   a run over the whole checkout after edits, a scan's run), so a ready checkout's check waits only for the turn going
   on. No run waits in the queue longer than its own deadline: one whose turn has not come by then starts no process
