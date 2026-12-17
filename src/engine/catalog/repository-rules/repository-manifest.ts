@@ -1,10 +1,11 @@
 /**
- * Optional top-level repository version manifest: `<repo>/.rerail/rerail.json` (Decision 0797 §2).
+ * Optional top-level repository configuration: `<repo>/.rerail/rerail.json` (Decision 0797 §2, Decision 0800). It
+ * holds the range of Rerail core versions the repository's `.rerail/` folder needs (`core`) and, optionally, the packs
+ * it runs (`packs`), whose entries are `.rerail/packs.json`'s, read by the same code (`parseDeclaredPacks`).
  *
- * Lives beside `.rerail/packs.json` and outside `.rerail/rules/` so older Rerails scanning `.rerail/rules/*.json`
- * ignore it and `.rerail/packs.json` keeps its strict `rerail.packs/1` schema. Reuses the exact semver `core` range
- * evaluation installed packs use (`satisfiesCoreRange` / `isOlderThanCoreRange` in `rule-catalog.ts`), and enforces
- * bounded regular-file no-follow reads (`readRuleFileText` in `rule-documents.ts`).
+ * Lives outside `.rerail/rules/` so older Rerails scanning `.rerail/rules/*.json` ignore it. Reuses the exact semver
+ * `core` range evaluation installed packs use (`satisfiesCoreRange` / `isOlderThanCoreRange` in `rule-catalog.ts`), and
+ * enforces bounded regular-file no-follow reads (`readRuleFileText` in `rule-documents.ts`).
  */
 import { lstatSync, type Stats } from "node:fs";
 import { lstat } from "node:fs/promises";
@@ -13,6 +14,7 @@ import semver from "semver";
 import { z } from "zod";
 import { activeCoreVersion, isOlderThanCoreRange, satisfiesCoreRange } from "../rule-catalog.js";
 import { readJsonDocument, readRuleFileText } from "../rule-documents.js";
+import { declaredPackEntriesSchema, PacksFileError, parseDeclaredPacks, pathProblem, type DeclaredPack } from "../packs-file/packs-file.js";
 
 /** Where a repository declares the Rerail core versions its `.rerail/` folder needs, relative to its top level. */
 export const REPOSITORY_MANIFEST_FILE = ".rerail/rerail.json";
@@ -26,9 +28,32 @@ export const REPOSITORY_MANIFEST_SIZE_LABEL = "16 KiB";
 /** Maximum length of the `core` semver range string in `.rerail/rerail.json`. */
 export const MAX_REPOSITORY_MANIFEST_CORE_LENGTH = 256;
 
+/**
+ * The first Rerail core release that reads `packs` and `configs` in `.rerail/rerail.json`: the release Decision 0800
+ * ships in. 0.3.1 shipped without them, so this is 0.3.2; a merge after 0.3.2 is cut without this change must raise it
+ * to the next release. A manifest that lists packs must exclude every release before it (`core` as `>=0.3.2-0`), so an
+ * older one stops at the upgrade message instead of scanning without them (Decision 0800 §2).
+ */
+export const REPOSITORY_MANIFEST_PACKS_FLOOR = "0.3.2";
+
+/** The `core` a manifest that lists packs is written with when it has none to keep: `>=0.3.2-0`, canary builds included. */
+export const REPOSITORY_MANIFEST_PACKS_CORE = `>=${REPOSITORY_MANIFEST_PACKS_FLOOR}-0`;
+
 /** Validated contents of `.rerail/rerail.json`. */
 export interface RepositoryManifest {
   readonly core: string;
+  /** The packs it lists; undefined when it has no `packs` key, and so says nothing about packs. */
+  readonly packs?: readonly DeclaredPack[];
+  /** The folders whose own `.rerail/rerail.json` it references (Decision 0800 §9); undefined without the key. */
+  readonly configs?: readonly string[];
+}
+
+/** A folder's own `.rerail/rerail.json`, which the file above it references in its `configs` (Decision 0800 §9). */
+export interface ReferencedConfiguration {
+  /** The packs it lists, with paths relative to its folder, as written. */
+  readonly packs: readonly DeclaredPack[];
+  /** The folders inside its folder whose own file it references in turn. */
+  readonly configs: readonly string[];
 }
 
 /** A repository manifest that failed validation, could not be read, or excludes the running Rerail version. */
@@ -44,14 +69,80 @@ export type RepositoryManifestCheck =
     readonly path: string;
     readonly reason: string;
     readonly unsatisfiedCore?: { readonly range: string; readonly current: string };
+    /** The valid `core` range the running Rerail satisfies, when the file was refused for something after it. */
+    readonly core?: string;
     /** True when the manifest could not be read due to an OS I/O error (e.g. EACCES), not a parsed/refused file. */
     readonly unreadable?: true;
   };
 
-/** Strict schema for `.rerail/rerail.json`: `{ "core": "<semver-range>" }`. */
+/** Strict schema for `.rerail/rerail.json`: `{ "core": "<semver-range>", "packs"?: [...], "configs"?: [...] }`. */
 const repositoryManifestSchema = z.object({
   core: z.string().max(MAX_REPOSITORY_MANIFEST_CORE_LENGTH),
+  // Lazy: `packs-file.ts` reaches this module back through `worktree-pack.ts`, so the shape is read at the first parse.
+  packs: z.lazy(() => declaredPackEntriesSchema).optional(),
+  configs: z.array(z.string()).optional(),
 }).strict();
+
+/** Strict schema for a folder's own `.rerail/rerail.json`: `{ "packs": [...], "configs"?: [...] }`, and no `core`. */
+const referencedConfigurationSchema = z.object({
+  packs: z.lazy(() => declaredPackEntriesSchema),
+  configs: z.array(z.string()).optional(),
+}).strict();
+
+/**
+ * `configs`, each a folder inside the folder of the file `label` that lists it, as a `path` is (`pathProblem`), and
+ * distinct. Throws `PacksFileError` naming `label` and the entry.
+ */
+function configFolders(configs: readonly string[], label: string): readonly string[] {
+  return configs.map((folder, index) => {
+    const problem = pathProblem(folder);
+    if (problem !== undefined) throw new PacksFileError(`${label} configs[${index}] ${JSON.stringify(folder)} ${problem}`);
+    if (configs.indexOf(folder) !== index) throw new PacksFileError(`${label} lists ${folder} in configs twice`);
+    return folder;
+  });
+}
+
+/**
+ * Parses `text`, a folder's own `.rerail/rerail.json` that the file above it references, named `label` in messages.
+ * It lists `packs` and may list `configs`; it has no `core`, since one Rerail runs the whole tree at the root's range.
+ */
+export function checkReferencedConfigurationText(
+  text: string,
+  label: string,
+): { readonly ok: true; readonly configuration: ReferencedConfiguration } | { readonly ok: false; readonly reason: string } {
+  let value: unknown;
+  try {
+    value = readJsonDocument(label, text);
+  } catch (error) {
+    return { ok: false, reason: sanitizeMessage(error instanceof Error ? error.message : String(error)) };
+  }
+  if (typeof value === "object" && value !== null && !Array.isArray(value) && "core" in value) {
+    return { ok: false, reason: sanitizeMessage(`${label} has a core, which only the repository's top-level ${REPOSITORY_MANIFEST_FILE} has: one Rerail runs the whole tree. Remove it.`) };
+  }
+  const parsed = referencedConfigurationSchema.safeParse(value);
+  if (!parsed.success) {
+    const issue = parsed.error.issues[0];
+    const where = issue === undefined || issue.path.length === 0 ? "" : `${issue.path.map(String).join(".")}: `;
+    const unknown = issue?.code === "unrecognized_keys" && "keys" in issue && Array.isArray(issue.keys) ? `unrecognized key(s): ${issue.keys.map(key => JSON.stringify(String(key))).join(", ")}` : undefined;
+    return { ok: false, reason: sanitizeMessage(`${label} is invalid: ${unknown ?? `${where}${issue?.message ?? "invalid"}`}`) };
+  }
+  try {
+    return { ok: true, configuration: { packs: parseDeclaredPacks(parsed.data.packs, label), configs: configFolders(parsed.data.configs ?? [], label) } };
+  } catch (error) {
+    if (!(error instanceof PacksFileError)) throw error;
+    return { ok: false, reason: sanitizeMessage(error.message) };
+  }
+}
+
+/** Whether the valid semver `range` admits a Rerail release before {@link REPOSITORY_MANIFEST_PACKS_FLOOR} (prereleases included). */
+export function admitsCoreBeforePacksFloor(range: string): boolean {
+  return semver.intersects(range, `<${REPOSITORY_MANIFEST_PACKS_FLOOR}-0`, { includePrerelease: true });
+}
+
+/** Why a manifest that lists packs (or `configs`, `what`) cannot keep `range`, naming the `core` to write. */
+export function packsFloorMessage(label: string, range: string, what: "packs" | "configs" = "packs"): string {
+  return `${label} lists ${what}, which Rerail reads there from ${REPOSITORY_MANIFEST_PACKS_FLOOR}, but its core ${range} admits earlier releases, which would scan without them. Write "core": "${REPOSITORY_MANIFEST_PACKS_CORE}".`;
+}
 
 /** Escapes ASCII and C1 control characters so untrusted manifest content cannot inject newlines or terminal escapes. */
 function sanitizeMessage(text: string): string {
@@ -103,7 +194,9 @@ export function checkRepositoryManifestRange(
  * Parses and checks `.rerail/rerail.json` `text` against `coreVersion`.
  *
  * Checks a valid string `core` range before rejecting unrecognized keys so a newer Rerail adding future manifest keys
- * alongside a higher `core` range produces the clear upgrade message on older Rerails instead of a schema error.
+ * alongside a higher `core` range produces the clear upgrade message on older Rerails instead of a schema error. Then,
+ * when the file lists `packs`, that `core` excludes every release before {@link REPOSITORY_MANIFEST_PACKS_FLOOR}, and
+ * each entry is one `parseDeclaredPacks` accepts.
  */
 export function checkRepositoryManifestText(
   text: string,
@@ -127,12 +220,34 @@ export function checkRepositoryManifestText(
     const issue = parsed.error.issues[0];
     if (issue?.code === "unrecognized_keys" && "keys" in issue && Array.isArray(issue.keys)) {
       const keys = issue.keys.map(key => JSON.stringify(String(key))).join(", ");
-      return { ok: false, path, reason: sanitizeMessage(`${label} is invalid: unrecognized key(s): ${keys}`) };
+      return { ok: false, path, reason: sanitizeMessage(`${label} is invalid: unrecognized key(s): ${keys}`), ...satisfiedCore(coreCheck) };
     }
     const where = issue === undefined || issue.path.length === 0 ? "" : `${issue.path.map(String).join(".")}: `;
-    return { ok: false, path, reason: sanitizeMessage(`${label} is invalid: ${where}${issue?.message ?? "invalid"}`) };
+    return { ok: false, path, reason: sanitizeMessage(`${label} is invalid: ${where}${issue?.message ?? "invalid"}`), ...satisfiedCore(coreCheck) };
   }
-  return coreCheck ?? checkRepositoryManifestRange(parsed.data.core, path, coreVersion, label);
+  const checked = coreCheck ?? checkRepositoryManifestRange(parsed.data.core, path, coreVersion, label);
+  const { packs, configs } = parsed.data;
+  if (!checked.ok || (packs === undefined && configs === undefined)) return checked;
+  const core = checked.manifest!.core;
+  if (admitsCoreBeforePacksFloor(core)) return { ok: false, path, reason: sanitizeMessage(packsFloorMessage(label, core, packs === undefined ? "configs" : "packs")), core };
+  try {
+    return {
+      ok: true,
+      manifest: {
+        core,
+        ...(packs === undefined ? {} : { packs: parseDeclaredPacks(packs, label) }),
+        ...(configs === undefined ? {} : { configs: configFolders(configs, label) }),
+      },
+    };
+  } catch (error) {
+    if (!(error instanceof PacksFileError)) throw error;
+    return { ok: false, path, reason: sanitizeMessage(error.message), core };
+  }
+}
+
+/** `{ core }` of a `core` check the running Rerail satisfied, to carry on a refusal of the rest of the file. */
+function satisfiedCore(check: RepositoryManifestCheck | undefined): { core?: string } {
+  return check?.ok === true && check.manifest !== undefined ? { core: check.manifest.core } : {};
 }
 
 /** The lstat of `path`, or undefined when nothing is there. */

@@ -12,9 +12,9 @@ name: Release
 # unless the release journeys (journeys.yml), which the run starts once the version is on `next`, passed on the candidate
 # set npm then holds. The tag must equal package.json's version, and the version must not be older than core's
 # `latest`. Merging the Release pull request makes the tag: release-pr.yml tags the version it set
-# (docs/distribution-model.md, "Release channels"). After publishing, the dist-tags job lists the dist-tags of core
-# and the engine packages in the run summary and fails if a package's dist-tag for the channel is not the version just
-# published, or, for a `next` release, its `next` is older than its `latest`.
+# (docs/distribution-model.md, "Release channels"). After publishing, the dist-tags job lists the dist-tags of core,
+# the engine packages and the GPU kernels packages in the run summary and fails if a package's dist-tag for the
+# channel is not the version just published, or, for a `next` release, its `next` is older than its `latest`.
 #
 # `workflow_dispatch` with no inputs builds and uploads the tarballs as a run artifact without publishing, so a build
 # can be installed and checked by hand. With `latest`, for a put-back or a promotion whose approval GitHub failed after
@@ -271,14 +271,16 @@ jobs:
     needs: [metadata, package, shrinkwrap, windows-install, unix-install]
     if: (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && inputs.publish != '' && github.ref == 'refs/heads/main')
     runs-on: ubuntu-24.04
-    # Seven uploads, six of them 35 to 42 MB, each with its provenance attestation, then up to 5 minutes of reading the
+    # Seven uploads, six of them 35 to 42 MB, each with its provenance attestation, then up to 20 minutes of reading the
     # engine packages back while the registry does not serve them yet; then eleven GPU kernels packages of 2 to 50 MB.
     # Waiting for the approval is not counted.
-    timeout-minutes: 45
+    timeout-minutes: 60
     environment: release
     permissions:
       contents: read
       id-token: write
+    outputs:
+      kernels: ${{ steps.kernels-specs.outputs.specs }}
     steps:
       - name: Set up Node.js v24
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -302,6 +304,18 @@ jobs:
         with:
           name: rerail-package
           path: release
+
+      # For the dist-tags job, which reads each kernels package back: nothing else checks that npm serves them, and a
+      # re-run takes a version npm still has staged as published.
+      - id: kernels-specs
+        name: List GPU kernels package dist-tag specs
+        env:
+          RELEASE_CHANNEL: ${{ needs.metadata.outputs.channel }}
+        run: |
+          set -euo pipefail
+          specs="$(node scripts/release/kernels/packages.mjs specs release "$RELEASE_CHANNEL")"
+          test -n "$specs" || { echo "::error::No GPU kernels packages found in release/kernels-packages.json" >&2; exit 1; }
+          echo "specs=${specs}" >> "$GITHUB_OUTPUT"
 
       # Checked again here, not only in metadata, whose outputs a re-run reuses, so an older run re-run after a newer
       # version shipped must not move the channel back. The engine packages follow core's channel, so core's answer
@@ -347,13 +361,13 @@ jobs:
             echo "::notice::@neralabs/rerail@${RELEASE_VERSION} is already on npm (a re-run): not published again"
           fi
 
-  # Reads the dist-tags of core and of the engine packages published with it back from npm with `npm dist-tag ls`;
-  # they are public, so no token is needed.
+  # Reads the dist-tags of core and of the engine and GPU kernels packages published with it back from npm with
+  # `npm dist-tag ls`; they are public, so no token is needed.
   dist-tags:
     name: Published dist-tags
     needs: [metadata, publish]
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 30
     steps:
       - name: Set up Node.js v24
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -366,14 +380,16 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
-      - name: Check the dist-tag of core and of each engine package
+      - name: Check the dist-tag of core, each engine package, and each GPU kernels package
         env:
           VERSION: ${{ needs.metadata.outputs.version }}
           CHANNEL: ${{ needs.metadata.outputs.channel }}
+          KERNELS: ${{ needs.publish.outputs.kernels }}
         run: |
           set -euo pipefail
+          test -n "$KERNELS" || { echo "::error::No GPU kernels packages were reported by publish" >&2; exit 1; }
           engines="$(node scripts/release/engine/release.mjs specs "$VERSION" "$CHANNEL")"
-          RELEASED="@neralabs/rerail@${VERSION}:${CHANNEL} ${engines}" node scripts/release/dist-tags-check.mjs
+          RELEASED="@neralabs/rerail@${VERSION}:${CHANNEL} ${engines} ${KERNELS}" node scripts/release/dist-tags-check.mjs
 
   # The release journeys (journeys.yml) on the candidate set of the version just published: core at that version and
   # each published pack at its `next`, installed from npm. A plain version's promotion needs their pass on the set npm
@@ -425,7 +441,7 @@ jobs:
         )
       }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 40
     environment: release
     permissions:
       contents: read

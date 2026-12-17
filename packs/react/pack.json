@@ -31,6 +31,7 @@
       "title": "eslint-plugin-react button-has-type: Disallow usage of `button` elements without an explicit `type` attribute",
       "group": "eslint-plugin-react",
       "tags": ["templates"],
+      "dimensions": { "risk": "correctness", "layer": "ui", "severity": "medium" },
       "on": false,
       "examples": {
         "caught": {
@@ -49,6 +50,7 @@
       "title": "eslint-plugin-react-hooks error-boundaries: Validates usage of error boundaries instead of try/catch for errors in child components",
       "group": "eslint-plugin-react-hooks",
       "tags": ["error-handling", "rendering"],
+      "dimensions": { "risk": "correctness", "layer": "ui", "severity": "medium" },
       "on": false,
       "examples": {
         "caught": {
@@ -68,6 +70,7 @@
       "mode": "log",
       "group": "eslint-plugin-react-hooks",
       "tags": ["side-effects", "rendering"],
+      "dimensions": { "risk": "correctness", "layer": "ui", "severity": "medium" },
       "examples": {
         "caught": {
           "path": "src/Title.jsx",
@@ -85,6 +88,7 @@
       "title": "eslint-plugin-react-hooks globals: Validates against assignment/mutation of globals during render",
       "group": "eslint-plugin-react-hooks",
       "tags": ["side-effects", "mutability"],
+      "dimensions": { "risk": "correctness", "layer": "ui", "severity": "medium" },
       "examples": {
         "caught": {
           "path": "src/Counter.jsx",
@@ -102,6 +106,7 @@
       "title": "eslint-plugin-react-hooks immutability: Validates against mutating props, state, and other values that are immutable",
       "group": "eslint-plugin-react-hooks",
       "tags": ["mutability", "component-state"],
+      "dimensions": { "risk": "correctness", "layer": "ui", "severity": "medium" },
       "examples": {
         "caught": {
           "path": "src/Card.jsx",
@@ -119,6 +124,7 @@
       "title": "eslint-plugin-react-hooks purity: Validates that components/hooks are pure by checking known-impure functions",
       "group": "eslint-plugin-react-hooks",
       "tags": ["side-effects", "rendering"],
+      "dimensions": { "risk": "correctness", "layer": "ui", "severity": "medium" },
       "on": false,
       "examples": {
         "caught": {
@@ -137,6 +143,7 @@
       "title": "eslint-plugin-react-hooks refs: Validates correct usage of refs, not reading/writing during render",
       "group": "eslint-plugin-react-hooks",
       "tags": ["side-effects", "rendering"],
+      "dimensions": { "risk": "correctness", "layer": "ui", "severity": "medium" },
       "examples": {
         "caught": {
           "path": "src/Counter.jsx",
@@ -154,6 +161,7 @@
       "title": "eslint-plugin-react-hooks rules-of-hooks: Enforces the Rules of Hooks",
       "group": "eslint-plugin-react-hooks",
       "tags": ["control-flow", "rendering"],
+      "dimensions": { "risk": "correctness", "layer": "ui", "severity": "high" },
       "examples": {
         "caught": {
           "path": "src/Profile.jsx",
@@ -171,6 +179,7 @@
       "title": "eslint-plugin-react-hooks set-state-in-effect: Validates against calling setState synchronously in an effect",
       "group": "eslint-plugin-react-hooks",
       "tags": ["component-state", "side-effects"],
+      "dimensions": { "risk": "performance", "layer": "ui", "severity": "medium" },
       "examples": {
         "caught": {
           "path": "src/Name.jsx",
@@ -188,6 +197,7 @@
       "title": "eslint-plugin-react-hooks set-state-in-render: Validates against setting state during render",
       "group": "eslint-plugin-react-hooks",
       "tags": ["component-state", "rendering"],
+      "dimensions": { "risk": "correctness", "layer": "ui", "severity": "high" },
       "on": false,
       "examples": {
         "caught": {
@@ -206,6 +216,7 @@
       "title": "eslint-plugin-react-hooks static-components: Validates that components are static, not recreated every render",
       "group": "eslint-plugin-react-hooks",
       "tags": ["rendering", "component-state"],
+      "dimensions": { "risk": "correctness", "layer": "ui", "severity": "medium" },
       "on": false,
       "examples": {
         "caught": {
@@ -224,6 +235,7 @@
       "title": "eslint-plugin-react iframe-missing-sandbox: Enforce sandbox attribute on iframe elements",
       "group": "eslint-plugin-react",
       "tags": ["templates"],
+      "dimensions": { "risk": "security", "layer": "ui", "severity": "medium" },
       "on": false,
       "examples": {
         "caught": {
@@ -242,6 +254,7 @@
       "title": "eslint-plugin-react jsx-key: Disallow missing `key` props in iterators/collection literals",
       "group": "eslint-plugin-react",
       "tags": ["rendering", "collections"],
+      "dimensions": { "risk": "correctness", "layer": "ui", "severity": "medium" },
       "examples": {
         "caught": {
           "path": "src/List.jsx",
@@ -259,6 +272,7 @@
       "title": "eslint-plugin-react jsx-no-comment-textnodes: Disallow comments from being inserted as text nodes",
       "group": "eslint-plugin-react",
       "tags": ["templates"],
+      "dimensions": { "risk": "correctness", "layer": "ui", "severity": "low" },
       "examples": {
         "caught": {
           "path": "src/Banner.jsx",
@@ -276,6 +290,7 @@
       "title": "eslint-plugin-react jsx-no-constructed-context-values: Disallows JSX context provider values from taking values that will cause needless rerenders",
       "group": "eslint-plugin-react",
       "tags": ["rendering", "component-state"],
+      "dimensions": { "risk": "performance", "layer": "ui", "severity": "medium" },
       "on": false,
       "examples": {
         "caught": {
@@ -294,6 +309,7 @@
       "title": "eslint-plugin-react jsx-no-duplicate-props: Disallow duplicate properties in JSX",
       "group": "eslint-plugin-react",
       "tags": ["templates"],
+      "dimensions": { "risk": "correctness", "layer": "ui", "severity": "medium" },
       "examples": {
         "caught": {
           "path": "src/Field.jsx",
@@ -311,6 +327,7 @@
       "title": "eslint-plugin-react jsx-no-leaked-render: Disallow problematic leaked values from being rendered",
       "group": "eslint-plugin-react",
       "tags": ["rendering", "templates"],
+      "dimensions": { "risk": "correctness", "layer": "ui", "severity": "medium" },
       "on": false,
       "examples": {
         "caught": {
@@ -329,6 +346,7 @@
       "title": "eslint-plugin-react jsx-no-script-url: Disallow usage of `javascript:` URLs",
       "group": "eslint-plugin-react",
       "tags": ["injection", "templates"],
+      "dimensions": { "risk": "security", "layer": "ui", "severity": "medium" },
       "on": false,
       "examples": {
         "caught": {
@@ -347,6 +365,7 @@
       "title": "eslint-plugin-react jsx-no-target-blank: Disallow `target=\"_blank\"` attribute without `rel=\"noreferrer\"`",
       "group": "eslint-plugin-react",
       "tags": ["templates"],
+      "dimensions": { "risk": "security", "layer": "ui", "severity": "medium" },
       "examples": {
         "caught": {
           "path": "src/Docs.jsx",
@@ -364,6 +383,7 @@
       "title": "eslint-plugin-react jsx-no-undef: Disallow undeclared variables in JSX",
       "group": "eslint-plugin-react",
       "tags": ["templates", "imports"],
+      "dimensions": { "risk": "correctness", "layer": "ui", "severity": "high" },
       "examples": {
         "caught": {
           "path": "src/Page.jsx",
@@ -381,6 +401,7 @@
       "title": "eslint-plugin-react no-access-state-in-setstate: Disallow when this.state is accessed within setState",
       "group": "eslint-plugin-react",
       "tags": ["component-state"],
+      "dimensions": { "risk": "correctness", "layer": "ui", "severity": "medium" },
       "on": false,
       "examples": {
         "caught": {
@@ -399,6 +420,7 @@
       "title": "eslint-plugin-react no-array-index-key: Disallow usage of Array index in keys",
       "group": "eslint-plugin-react",
       "tags": ["rendering", "collections"],
+      "dimensions": { "risk": "correctness", "layer": "ui", "severity": "medium" },
       "on": false,
       "examples": {
         "caught": {
@@ -417,6 +439,7 @@
       "title": "eslint-plugin-react no-children-prop: Disallow passing of children as props",
       "group": "eslint-plugin-react",
       "tags": ["templates"],
+      "dimensions": { "risk": "maintainability", "layer": "ui", "severity": "low" },
       "examples": {
         "caught": {
           "path": "src/Card.jsx",
@@ -434,6 +457,7 @@
       "title": "eslint-plugin-react no-danger: Disallow usage of dangerous JSX properties",
       "group": "eslint-plugin-react",
       "tags": ["injection", "templates"],
+      "dimensions": { "risk": "security", "layer": "ui", "severity": "high" },
       "on": false,
       "examples": {
         "caught": {
@@ -452,6 +476,7 @@
       "title": "eslint-plugin-react no-danger-with-children: Disallow when a DOM element is using both children and dangerouslySetInnerHTML",
       "group": "eslint-plugin-react",
       "tags": ["templates"],
+      "dimensions": { "risk": "correctness", "layer": "ui", "severity": "high" },
       "examples": {
         "caught": {
           "path": "src/Note.jsx",
@@ -469,6 +494,7 @@
       "title": "eslint-plugin-react no-deprecated: Disallow usage of deprecated methods",
       "group": "eslint-plugin-react",
       "tags": ["deprecation"],
+      "dimensions": { "risk": "maintainability", "layer": "ui", "severity": "medium", "hazard": "deps.deprecated-api" },
       "examples": {
         "caught": {
           "path": "src/main.jsx",
@@ -486,6 +512,7 @@
       "title": "eslint-plugin-react no-did-mount-set-state: Disallow usage of setState in componentDidMount",
       "group": "eslint-plugin-react",
       "tags": ["component-state", "rendering"],
+      "dimensions": { "risk": "performance", "layer": "ui", "severity": "low" },
       "on": false,
       "examples": {
         "caught": {
@@ -504,6 +531,7 @@
       "title": "eslint-plugin-react no-did-update-set-state: Disallow usage of setState in componentDidUpdate",
       "group": "eslint-plugin-react",
       "tags": ["component-state", "rendering"],
+      "dimensions": { "risk": "performance", "layer": "ui", "severity": "medium" },
       "on": false,
       "examples": {
         "caught": {
@@ -522,6 +550,7 @@
       "title": "eslint-plugin-react no-direct-mutation-state: Disallow direct mutation of this.state",
       "group": "eslint-plugin-react",
       "tags": ["component-state", "mutability"],
+      "dimensions": { "risk": "correctness", "layer": "ui", "severity": "medium" },
       "examples": {
         "caught": {
           "path": "src/Counter.jsx",
@@ -539,6 +568,7 @@
       "title": "eslint-plugin-react no-find-dom-node: Disallow usage of findDOMNode",
       "group": "eslint-plugin-react",
       "tags": ["deprecation"],
+      "dimensions": { "risk": "maintainability", "layer": "ui", "severity": "medium", "hazard": "deps.deprecated-api" },
       "examples": {
         "caught": {
           "path": "src/Focus.jsx",
@@ -556,6 +586,7 @@
       "title": "eslint-plugin-react no-is-mounted: Disallow usage of isMounted",
       "group": "eslint-plugin-react",
       "tags": ["deprecation"],
+      "dimensions": { "risk": "maintainability", "layer": "ui", "severity": "medium", "hazard": "deps.deprecated-api" },
       "examples": {
         "caught": {
           "path": "src/Loader.jsx",
@@ -573,6 +604,7 @@
       "title": "eslint-plugin-react no-object-type-as-default-prop: Disallow usage of referential-type variables as default param in functional component",
       "group": "eslint-plugin-react",
       "tags": ["rendering", "component-state"],
+      "dimensions": { "risk": "performance", "layer": "ui", "severity": "medium" },
       "on": false,
       "examples": {
         "caught": {
@@ -591,6 +623,7 @@
       "title": "eslint-plugin-react no-render-return-value: Disallow usage of the return value of ReactDOM.render",
       "group": "eslint-plugin-react",
       "tags": ["deprecation"],
+      "dimensions": { "risk": "maintainability", "layer": "ui", "severity": "low" },
       "examples": {
         "caught": {
           "path": "src/main.jsx",
@@ -608,6 +641,7 @@
       "title": "eslint-plugin-react no-string-refs: Disallow using string references",
       "group": "eslint-plugin-react",
       "tags": ["deprecation"],
+      "dimensions": { "risk": "maintainability", "layer": "ui", "severity": "medium", "hazard": "deps.deprecated-api" },
       "examples": {
         "caught": {
           "path": "src/Search.jsx",
@@ -625,6 +659,7 @@
       "title": "eslint-plugin-react no-unescaped-entities: Disallow unescaped HTML entities from appearing in markup",
       "group": "eslint-plugin-react",
       "tags": ["templates", "strings"],
+      "dimensions": { "risk": "correctness", "layer": "ui", "severity": "low" },
       "examples": {
         "caught": {
           "path": "src/Empty.jsx",
@@ -642,6 +677,7 @@
       "title": "eslint-plugin-react no-unknown-property: Disallow usage of unknown DOM property",
       "group": "eslint-plugin-react",
       "tags": ["templates"],
+      "dimensions": { "risk": "correctness", "layer": "ui", "severity": "medium" },
       "examples": {
         "caught": {
           "path": "src/Field.jsx",
@@ -659,6 +695,7 @@
       "title": "eslint-plugin-react no-unsafe: Disallow usage of unsafe lifecycle methods",
       "group": "eslint-plugin-react",
       "tags": ["deprecation"],
+      "dimensions": { "risk": "maintainability", "layer": "ui", "severity": "medium", "hazard": "deps.deprecated-api" },
       "on": false,
       "examples": {
         "caught": {
@@ -677,6 +714,7 @@
       "title": "eslint-plugin-react no-unstable-nested-components: Disallow creating unstable components inside components",
       "group": "eslint-plugin-react",
       "tags": ["rendering", "component-state"],
+      "dimensions": { "risk": "correctness", "layer": "ui", "severity": "medium" },
       "on": false,
       "examples": {
         "caught": {
@@ -695,6 +733,7 @@
       "title": "eslint-plugin-react self-closing-comp: Disallow extra closing tags for components without children",
       "group": "eslint-plugin-react",
       "tags": ["templates", "formatting"],
+      "dimensions": { "risk": "maintainability", "layer": "ui", "severity": "low" },
       "on": false,
       "examples": {
         "caught": {
@@ -713,6 +752,7 @@
       "title": "eslint-plugin-react void-dom-elements-no-children: Disallow void DOM elements (e.g. `<img />`, `<br />`) from receiving children",
       "group": "eslint-plugin-react",
       "tags": ["templates"],
+      "dimensions": { "risk": "correctness", "layer": "ui", "severity": "high" },
       "on": false,
       "examples": {
         "caught": {
@@ -731,6 +771,7 @@
       "title": "React practice: useCallback whose result only built-in elements or direct calls use",
       "group": "React practice",
       "tags": ["caching", "rendering"],
+      "dimensions": { "risk": "performance", "layer": "ui", "severity": "low" },
       "examples": {
         "caught": {
           "path": "src/components/SaveButton.tsx",
@@ -748,6 +789,7 @@
       "title": "React practice: Hook dependency rebuilt on every render",
       "group": "React practice",
       "tags": ["rendering", "side-effects"],
+      "dimensions": { "risk": "performance", "layer": "ui", "severity": "medium" },
       "examples": {
         "caught": {
           "path": "src/components/TodoList.tsx",
@@ -765,6 +807,7 @@
       "title": "React practice: Navigation, analytics or dispatch called during render",
       "group": "React practice",
       "tags": ["side-effects", "rendering"],
+      "dimensions": { "risk": "correctness", "layer": "ui", "severity": "medium" },
       "examples": {
         "caught": {
           "path": "app/settings/billing/page-view.tsx",
@@ -782,6 +825,7 @@
       "title": "React practice: Effect writes a .then result to state without a stale-result guard",
       "group": "React practice",
       "tags": ["async", "side-effects"],
+      "dimensions": { "risk": "correctness", "layer": "ui", "severity": "medium" },
       "examples": {
         "caught": {
           "path": "src/features/profile/ProfileCard.tsx",
@@ -799,6 +843,7 @@
       "title": "React practice: Query cache update in a mutate call's own callbacks",
       "group": "React practice",
       "tags": ["caching", "async"],
+      "dimensions": { "risk": "correctness", "layer": "ui", "severity": "medium" },
       "examples": {
         "caught": {
           "path": "src/settings/ProfileForm.tsx",
@@ -816,6 +861,7 @@
       "title": "React practice: Mount ref set false in cleanup and never set back to true",
       "group": "React practice",
       "tags": ["side-effects", "component-state"],
+      "dimensions": { "risk": "correctness", "layer": "ui", "severity": "medium" },
       "examples": {
         "caught": {
           "path": "src/components/OrderPanel.tsx",
@@ -833,6 +879,7 @@
       "title": "React practice: useMemo around a value or a cheap expression",
       "group": "React practice",
       "tags": ["caching", "rendering"],
+      "dimensions": { "risk": "performance", "layer": "ui", "severity": "low" },
       "examples": {
         "caught": {
           "path": "src/presentation/ParamsProvider.tsx",
@@ -850,6 +897,7 @@
       "title": "React practice: Store selector returns a new object or array",
       "group": "React practice",
       "tags": ["component-state", "rendering"],
+      "dimensions": { "risk": "performance", "layer": "ui", "severity": "medium" },
       "examples": {
         "caught": {
           "path": "src/calendar/NowLine.tsx",
@@ -867,6 +915,7 @@
       "title": "React practice: Request in an effect in a file that uses a data library",
       "group": "React practice",
       "tags": ["http", "side-effects"],
+      "dimensions": { "risk": "maintainability", "layer": "ui", "severity": "medium" },
       "examples": {
         "caught": {
           "path": "src/teams/TeamPicker.tsx",
@@ -884,6 +933,7 @@
       "title": "React practice: Value that reads nothing from the component, built every render",
       "group": "React practice",
       "tags": ["rendering"],
+      "dimensions": { "risk": "performance", "layer": "ui", "severity": "low" },
       "examples": {
         "caught": {
           "path": "src/settings/ShortcutTable.tsx",
@@ -901,6 +951,7 @@
       "title": "React practice: Run-once lifecycle hook reading component values",
       "group": "React practice",
       "tags": ["side-effects", "idioms"],
+      "dimensions": { "risk": "correctness", "layer": "ui", "severity": "medium" },
       "examples": {
         "caught": {
           "path": "src/components/InvoiceHeader.tsx",
