@@ -525,8 +525,12 @@ describe("rerail scrub alongside running sessions", () => {
       event.run("middle", JSON.stringify(payload), damaged);
       event.run("after", JSON.stringify(payload), copy);
       event.run("clean", "false", copy.subarray(0, 3));
-      event.run("placeholder", '{"encoding":"node:v8"}', damaged);
+      const placeholder = '{"encoding":"node:v8"}';
+      event.run("placeholder", placeholder, damaged);
       event.run("plain", `use ${token}`, damaged);
+      // The same placeholder can stand for a readable value that JSON cannot encode.
+      const readable = serialize(undefined);
+      event.run("undefined", placeholder, readable);
       live.$client.prepare(
         "INSERT INTO audits (audit_id, session_id, workspace_root, scope, mode, revision, rule_provenance_json, paths_json, started_at, finished_at, status, violations_json, failures_json) "
           + "VALUES ('a1', 's1', ?, 'repository', 'log', 1, '[]', '[]', 1, 2, 'completed', '[]', ?)",
@@ -537,14 +541,18 @@ describe("rerail scrub alongside running sessions", () => {
       const rows = live.$client.prepare<[], { json: string; v8: Buffer | null }>("SELECT payload_json AS json, payload_v8 AS v8 FROM events ORDER BY sequence").all();
       const clean = { text: redacted(payload.text, token) };
       const pair = [JSON.stringify(clean), clean];
+      expect(rows.pop()).toEqual({ json: placeholder, v8: readable });
       expect(rows.map(row => row.v8 === null ? [row.json] : [row.json, deserialize(row.v8)]))
-        .toEqual([pair, pair, pair, ["false", false], ['{"encoding":"node:v8"}'], [clean.text]]);
-      expect(printed()).toContain(`Removed unreadable binary copies from 4 events in ${path}.\n`);
+        .toEqual([pair, pair, pair, ["false", false], [placeholder], [clean.text]]);
 
       const first = printed();
+      const notice = first.split("\n").find(line => line.includes("unreadable"));
+      expect(notice).toMatch(/\b4 events\b/u);
+      expect(notice).toContain(path);
+      expect(first).not.toContain(token);
       expect(await runScrubCommand([], () => "usage")).toBe(0);
-      expect(printed().slice(first.length)).toContain("0 of 6 events, 0 of 1 audit,");
-      expect(printed().slice(first.length)).not.toContain("Removed unreadable binary copies");
+      expect(printed().slice(first.length)).toContain("0 of 7 events, 0 of 1 audit,");
+      expect(printed().slice(first.length)).not.toContain("unreadable");
     } finally {
       live.$client.close();
     }
@@ -564,8 +572,12 @@ describe("rerail scrub alongside running sessions", () => {
       const clean = redacted(text, token);
       expect(client.prepare("SELECT payload_json FROM events ORDER BY sequence").pluck().all()).toEqual([clean, text, clean]);
       expect(printed()).toContain("2 of 3 events, 4 of 4 audits,");
-      expect(printed()).toContain(`Could not scrub 1 row in ${join(home, "rerail.sqlite")}. It may still hold secrets.\nIn read order: events row 2.\n`);
-      expect(printed()).not.toContain("Removed unreadable binary copies");
+      const warning = printed().split("\n").find(line => /\b1 row\b/u.test(line));
+      expect(warning).toContain(join(home, "rerail.sqlite"));
+      expect(warning).toContain("secrets");
+      expect(printed()).toMatch(/\bevents row 2\b/u);
+      expect(printed()).not.toContain("unreadable");
+      expect(printed()).not.toContain(token);
     } finally {
       live.$client.close();
     }
@@ -1082,6 +1094,7 @@ describe("rerail scrub alongside running sessions", () => {
         expect(printed()).toContain(`and ${changed} held steer files across`);
         for (const [file, value] of files) expect(readFileSync(file, "utf8"), file).toBe(redacted(value, token));
       }
+      expect(printed()).toContain(join(folder, `${digest} (copy).json`));
       expect(printed()).not.toContain(`Left ${folder}`);
     } finally {
       live.$client.close();
