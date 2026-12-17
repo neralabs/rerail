@@ -76,7 +76,7 @@ describe("a rule whose stored options no longer apply, on the page", () => {
     const running = body.rules.filter(candidate => candidate.on && candidate.configError === null).length;
     expect(running).toBeGreaterThan(0);
     expect(runningCount()).toBe(running);
-    // The State filter counts it as Off, not as Steer or Log.
+    // The State filter counts it as Off, not as Steer or Log only.
     tick("state:steer");
     tick("state:log");
     expect(matches(stored)).toBe(false);

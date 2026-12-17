@@ -289,7 +289,7 @@ secret-like files. These controls bind only an agent that reaches Rerail through
   (`engineRequest`, `src/engine/rr/rr-child.ts`; `withholds`, `native/src/content_store/secret_names.rs`). A JSON code
   rule an agent last wrote in the library (`library_rules.changed_by_agent`, set by MCP writes and by
   `rerail rules add` or `/rerail-create` in a coding agent's session, and kept by `rerail rules export` and
-  `import`), and a checkout's own rules (`.rerail/rules/`, and packs its `.rerail/packs.json` lists), run on no
+  `import`), and a checkout's own rules (`.rerail/rules/`, and packs its `.rerail/rerail.json` or `.rerail/packs.json` lists), run on no
   secret-like path (`outsideSecretPaths`, `src/engine/catalog/agent-rule-scope.ts`).
 
 </details>
@@ -321,7 +321,7 @@ without hooks or network.
   a `dev`/`ino` recheck. Directory walks skip symlinks, and the `.rerail` run's walk of a folder outside Git enters no
   directory link whose real path leaves its root. `#writeSource` (rewind) writes a new file under a random name
   with `O_CREAT|O_EXCL`, which refuses any name that exists (`src/engine/code-rule/code-rule-bridge.ts`).
-- **Rule files the repository holds** (`.rerail/rules/`, `.rerail/packs.json` and the folder packs it lists) are read
+- **Rule files the repository holds** (`.rerail/rules/`, `.rerail/rerail.json`, `.rerail/packs.json` and the folder packs they list) are read
   as B5 reads a pack's: regular files of at most 1 MiB, never through a link and never a pipe, and folders of at most
   5,000 entries (`readRuleFileText`, `src/engine/catalog/rule-documents.ts`). The daemon has the engine read `.rerail`
   rule files off its thread (T4), and the fingerprint that tells whether a rule or a file it includes changed reads
@@ -616,7 +616,7 @@ that checks less (T4), with no person in the loop.
   `.rerail` rule reads one, so a rule the agent writes cannot report on what such a file holds (B2, T5).
 - **What the person sees.** `/rerail-create` adds a rule the person asks for only after they say yes to its read-back,
   and lists every rule it suggests and adds with each message the rule can steer with. The dashboard lists every rule
-  in Custom rules, and a rule's page sets it to Log or turns it off, and removes one kept on this computer; a rule
+  in Custom rules, and a rule's page sets it to Log only or turns it off, and removes one kept on this computer; a rule
   written in the repository's `.rerail/rules/` also shows in the pull request's diff. This shows a change after it is
   made; it does not prevent it.
 - **CI.** `rerail scan --rules-ref <ref>` judges a pull request with the rules at a ref the pull request does not
@@ -1026,7 +1026,7 @@ code runs. No Nera-held signature is verified ([distribution-model.md](distribut
 - **Signatures before code.** Before the health check runs staged code, `npm audit signatures` checks registry
   signatures and provenance attestations of everything installed, the engine package among them. Failure aborts the
   update and leaves nothing staged.
-- **Pack files read as data.** Whoever made a pack (npm, a tarball, a folder, or a folder `.rerail/packs.json`
+- **Pack files read as data.** Whoever made a pack (npm, a tarball, a folder, or a folder `.rerail/rerail.json` or `.rerail/packs.json`
   lists), it is refused unread when any file Rerail reads from it is a symbolic link, a pipe or larger than 1 MiB, and
   why it is refused names the file without quoting it (B5).
 
@@ -1327,7 +1327,7 @@ request's code holds a secret: the Rerail check (below) hands the app key only t
 - **The Rerail check holds no key where it reads the pull request.** `reviewer-check.yml` runs on
   `pull_request_target` for every pull request, a fork's included, so the rules and the pass rule come from the base
   branch, and it hands the called workflow the app key without a same-repository gate. Its safety rests on the called
-  workflow, read at `check.yml@f307df49` (Reviewer v0.2.1): the `scan` job checks the pull request out as data with
+  workflow, read at `check.yml@82cc0a6b` (Reviewer v0.3.1): the `scan` job checks the pull request out as data with
   `contents: read`, no app key and no Actions cache, after it has uploaded the reviewer's own source. That job
   installs the core and the packs at `next` from npm, and reads which versions `next` names from the reviewer's own
   folder, so a `.npmrc` in the pull request can't change them. The `check` job, with no `GITHUB_TOKEN` scopes, is the

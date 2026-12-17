@@ -46,6 +46,7 @@
       "title": "PHP_CodeSniffer Generic.CodeAnalysis.EmptyStatement: Empty statement",
       "group": "PHP_CodeSniffer",
       "tags": ["dead-code"],
+      "dimensions": { "risk": "correctness", "layer": "code", "severity": "medium" },
       "on": false
     },
     {
@@ -54,6 +55,7 @@
       "title": "PHP_CodeSniffer Generic.PHP.BacktickOperator: Backtick operator",
       "group": "PHP_CodeSniffer",
       "tags": ["processes", "injection"],
+      "dimensions": { "risk": "security", "layer": "code", "severity": "high" },
       "on": false
     },
     {
@@ -62,6 +64,7 @@
       "title": "PHP_CodeSniffer Generic.PHP.DeprecatedFunctions: Deprecated functions",
       "group": "PHP_CodeSniffer",
       "tags": ["deprecation"],
+      "dimensions": { "risk": "maintainability", "layer": "code", "severity": "medium", "hazard": "deps.deprecated-api" },
       "on": false
     },
     {
@@ -70,6 +73,7 @@
       "title": "PHP_CodeSniffer Generic.PHP.ForbiddenFunctions: Forbidden functions",
       "group": "PHP_CodeSniffer",
       "tags": ["idioms"],
+      "dimensions": { "risk": "maintainability", "layer": "code", "severity": "low" },
       "on": false
     },
     {
@@ -77,7 +81,8 @@
       "document": "rules/phpcs-generic-php-lower-case-constant.rerail",
       "title": "PHP_CodeSniffer Generic.PHP.LowerCaseConstant: Lower-case constant",
       "group": "PHP_CodeSniffer",
-      "tags": ["formatting"]
+      "tags": ["formatting"],
+      "dimensions": { "risk": "maintainability", "layer": "code", "severity": "low" }
     },
     {
       "id": "phpcs-generic-php-no-silenced-errors",
@@ -85,6 +90,7 @@
       "title": "PHP_CodeSniffer Generic.PHP.NoSilencedErrors: No silenced errors",
       "group": "PHP_CodeSniffer",
       "tags": ["error-handling"],
+      "dimensions": { "risk": "correctness", "layer": "code", "severity": "medium" },
       "on": false
     },
     {
@@ -93,6 +99,7 @@
       "title": "PHP_CodeSniffer Squiz.PHP.DisallowSizeFunctionsInLoops: Size functions in loops",
       "group": "PHP_CodeSniffer",
       "tags": ["control-flow", "collections"],
+      "dimensions": { "risk": "performance", "layer": "code", "severity": "low" },
       "on": false,
       "examples": {
         "caught": {
@@ -111,6 +118,7 @@
       "title": "PHP_CodeSniffer Squiz.PHP.Eval: Eval",
       "group": "PHP_CodeSniffer",
       "tags": ["injection"],
+      "dimensions": { "risk": "security", "layer": "code", "severity": "high", "hazard": "input.code-injection" },
       "on": false,
       "examples": {
         "caught": {
@@ -129,6 +137,7 @@
       "title": "PHPStan argument.sprintf: sprintf() argument count",
       "group": "PHPStan",
       "tags": ["strings"],
+      "dimensions": { "risk": "correctness", "layer": "code", "severity": "high" },
       "examples": {
         "caught": {
           "path": "app/greet.php",
@@ -145,14 +154,16 @@
       "document": "rules/phpstan-argument-sscanf.rerail",
       "title": "PHPStan argument.sscanf: sscanf() argument count",
       "group": "PHPStan",
-      "tags": ["strings"]
+      "tags": ["strings"],
+      "dimensions": { "risk": "correctness", "layer": "code", "severity": "medium" }
     },
     {
       "id": "phpstan-array-duplicate-key",
       "document": "rules/phpstan-array-duplicate-key.rerail",
       "title": "PHPStan array.duplicateKey: Duplicate array key",
       "group": "PHPStan",
-      "tags": ["collections"]
+      "tags": ["collections"],
+      "dimensions": { "risk": "correctness", "layer": "code", "severity": "medium" }
     },
     {
       "id": "phpstan-if-always-false",
@@ -160,6 +171,7 @@
       "title": "PHPStan if.alwaysFalse: If condition always false",
       "group": "PHPStan",
       "tags": ["dead-code", "comparisons"],
+      "dimensions": { "risk": "correctness", "layer": "code", "severity": "medium" },
       "on": false
     },
     {
@@ -168,6 +180,7 @@
       "title": "PHPStan missingType.return: Missing function return type",
       "group": "PHPStan",
       "tags": ["types"],
+      "dimensions": { "risk": "maintainability", "layer": "code", "severity": "low" },
       "on": false
     },
     {
@@ -176,6 +189,7 @@
       "title": "PHPStan argument.type: random_int() parameters",
       "group": "PHPStan",
       "tags": ["numbers", "cryptography"],
+      "dimensions": { "risk": "correctness", "layer": "code", "severity": "high" },
       "on": false
     },
     {
@@ -183,7 +197,8 @@
       "document": "rules/psalm-forbidden-code.rerail",
       "title": "Psalm ForbiddenCode: Forbidden code",
       "group": "Psalm",
-      "tags": ["debug-code", "processes"]
+      "tags": ["debug-code", "processes"],
+      "dimensions": { "risk": "security", "layer": "code", "severity": "high" }
     }
   ]
 }
