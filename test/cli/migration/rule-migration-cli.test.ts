@@ -829,6 +829,77 @@ describe("migrateLibraryRulesOnRefresh", () => {
     expect(output).toContain("rerail rules show local:broken-timeout");
   });
 
+  it("names a skipped .rerail/rules file once for all the worktrees of one repository", async () => {
+    const home = await makeTempDir("rerail-mig-worktrees-home-");
+    const repo = await initGitRepo({ remoteUrl: "https://github.com/acme/webapp.git" });
+    await mkdir(join(repo, WORKTREE_RULES_FOLDER), { recursive: true });
+    await writeFile(join(repo, WORKTREE_RULES_FOLDER, "bad.json"), "{ not valid json\n");
+    git(repo, "add", ".");
+    git(repo, "commit", "--quiet", "-m", "add a broken rule");
+    const worktree = join(await makeTempDir("rerail-mig-worktree-"), "webapp-feature");
+    git(repo, "worktree", "add", "--quiet", "-b", "feature", worktree);
+
+    const db = openHomeDb(home);
+    try {
+      const main = recordCheckout(db, repo, "person");
+      expect(recordCheckout(db, realpathSync(worktree), "person").repositoryKey).toBe(main.repositoryKey);
+    } finally {
+      db.$client.close();
+    }
+
+    const refreshIo = createMemoryIo({ interactive: false });
+    await migrateLibraryRulesOnRefresh(home, { io: refreshIo.io, env: {} });
+    expect(refreshIo.lines).toEqual([
+      "Warning: 1 custom rule could not be loaded and is skipped:",
+      expect.stringMatching(/^ {2}\.rerail\/rules\/bad\.json \(webapp\): \.rerail[/\\]rules[/\\]bad\.json is not valid JSON/u),
+    ]);
+  });
+
+  it("still warns about the other checkouts' rules and prints the move notice when one checkout's rules cannot be read", async () => {
+    const home = await makeTempDir("rerail-mig-unreadable-home-");
+    const webapp = await initGitRepo({ remoteUrl: "https://github.com/acme/webapp.git" });
+    await mkdir(join(webapp, WORKTREE_RULES_FOLDER), { recursive: true });
+    await writeFile(join(webapp, WORKTREE_RULES_FOLDER, "bad.json"), "{ not valid json\n");
+    const legacy = await initGitRepo({ remoteUrl: "https://github.com/acme/legacy.git" });
+    const db = openHomeDb(home);
+    try {
+      const checkout = recordCheckout(db, webapp, "person");
+      setUpRepository(db, checkout.repositoryKey, { packs: [], rules: [], settings: [] });
+      storeJsonLibraryRule(db, home, "local:web-rule");
+      addAttachment(db, { repositoryKey: checkout.repositoryKey, folder: "", sourceKind: "library_rule", sourceId: "local:web-rule" });
+      recordCheckout(db, legacy, "person");
+    } finally {
+      db.$client.close();
+    }
+
+    // An old checkout whose rules folder the refresh cannot read: its catalog throws a file-system error.
+    vi.resetModules();
+    vi.doMock("../../../src/engine/catalog/worktree-pack.js", async () => {
+      const actual = await vi.importActual<typeof import("../../../src/engine/catalog/worktree-pack.js")>("../../../src/engine/catalog/worktree-pack.js");
+      return {
+        ...actual,
+        worktreeRuleCatalog: (...args: Parameters<typeof actual.worktreeRuleCatalog>) => {
+          if (args[1] === legacy) throw Object.assign(new Error(`EACCES: permission denied, opendir '${legacy}'`), { code: "EACCES" });
+          return actual.worktreeRuleCatalog(...args);
+        },
+      };
+    });
+    try {
+      // Imported again after `vi.resetModules`, so the refresh reads the mocked worktree catalog.
+      const fresh = await import("../../../src/cli/migration/rule-migration-cli.js");
+      const refreshIo = createMemoryIo({ interactive: false });
+      await fresh.migrateLibraryRulesOnRefresh(home, { io: refreshIo.io, env: {} });
+      expect(refreshIo.lines).toEqual([
+        "Warning: 1 custom rule could not be loaded and is skipped:",
+        expect.stringMatching(/^ {2}\.rerail\/rules\/bad\.json \(webapp\): /u),
+        "Note: 1 custom rule across 1 repository (webapp) is still kept on this computer instead of .rerail/rules/. Run `rerail rules move` to move them into your repository.",
+      ]);
+    } finally {
+      vi.doUnmock("../../../src/engine/catalog/worktree-pack.js");
+      vi.resetModules();
+    }
+  });
+
   it("returns silently when no database exists and warns concisely without throwing when the database is unreadable", async () => {
     const missingHome = await makeTempDir("rerail-mig-empty-home-");
     const missingIo = createMemoryIo({ interactive: true });

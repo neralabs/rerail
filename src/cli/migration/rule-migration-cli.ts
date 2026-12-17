@@ -688,7 +688,10 @@ interface BrokenCustomRule {
   readonly libraryRuleId?: string;
 }
 
-/** Skipped `.rerail/` entries in `checkoutPath` that are real read failures (not `being-read` or installed packs). */
+/**
+ * Skipped `.rerail/` entries in `checkoutPath` that are real read failures (not `being-read` or installed packs), each
+ * reason naming its files relative to the checkout, as its label does, so every worktree of a repository gives the same.
+ */
 function worktreeSkippedCustomRules(
   installedCatalog: RuleCatalog,
   checkoutPath: string,
@@ -704,7 +707,7 @@ function worktreeSkippedCustomRules(
     const abs = resolve(entry.path);
     if (abs !== rerailRoot && !abs.startsWith(prefix)) continue;
     const rel = relative(checkoutPath, abs).split(sep).join("/");
-    broken.push({ label: rel, location: repoName, reason: entry.reason });
+    broken.push({ label: rel, location: repoName, reason: entry.reason.replaceAll(`${checkoutPath}${sep}`, "") });
   }
   return broken;
 }
@@ -712,7 +715,8 @@ function worktreeSkippedCustomRules(
 /**
  * Collects every custom rule that fails validation on this Rerail version across library rules (`library_rules`)
  * and registered checkouts' `.rerail/rules/`. Never flags `being-read` rows, and deduplicates identical skipped
- * `.rerail/rules/` findings shared across worktrees of the same repository.
+ * `.rerail/rules/` findings shared across worktrees of the same repository. A checkout whose rules cannot be read
+ * is passed over, so it hides neither the other checkouts' findings nor the refresh's later notices.
  */
 function collectBrokenCustomRulesOnRefresh(
   db: RerailDatabase,
@@ -746,7 +750,13 @@ function collectBrokenCustomRulesOnRefresh(
     .all();
   for (const row of checkoutRows) {
     const repoName = repositoryDisplayName(db, row.repositoryKey, row.checkoutPath);
-    for (const item of worktreeSkippedCustomRules(installedCatalog, row.checkoutPath, repoName)) {
+    let skipped: BrokenCustomRule[];
+    try {
+      skipped = worktreeSkippedCustomRules(installedCatalog, row.checkoutPath, repoName);
+    } catch {
+      continue;
+    }
+    for (const item of skipped) {
       const key = `${row.repositoryKey}\0${item.label}\0${item.reason}`;
       if (seenWorktreeRules.has(key)) continue;
       seenWorktreeRules.add(key);
@@ -823,11 +833,7 @@ export async function migrateLibraryRulesOnRefresh(
       }
     }
 
-    try {
-      reportBrokenCustomRulesOnRefresh(collectBrokenCustomRulesOnRefresh(db, installedCatalog, plans), activeIo);
-    } catch {
-      // Best-effort broken-rule scan: never hide the remaining library-rule move notice.
-    }
+    reportBrokenCustomRulesOnRefresh(collectBrokenCustomRulesOnRefresh(db, installedCatalog, plans), activeIo);
 
     const pendingPlans = plans.filter(plan => plan.movable.some(rule => !rule.alreadyInRecommendedCheckout));
     if (pendingPlans.length === 0) return;
