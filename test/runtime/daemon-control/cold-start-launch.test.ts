@@ -136,7 +136,11 @@ describe("cold-start daemon launch latency", () => {
       let held = kind !== "new";
       const publish = () => writeFile(join(home, DAEMON_STATE_FILE), JSON.stringify(state));
       poll.mockClear();
-      if (held) poll.mockImplementationOnce(publish);
+      if (held) {
+        await mkdir(join(home, "locks"), { recursive: true });
+        await writeFile(join(home, "locks", "daemon.json"), JSON.stringify({ pid }));
+        poll.mockImplementationOnce(publish);
+      }
       const machine = fakeMachine("linux", {
         env: { PATH: process.env.PATH, RERAIL_HOME: home },
         kill: (target, signal) => process.kill(target, signal),

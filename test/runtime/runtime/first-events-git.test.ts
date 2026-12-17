@@ -334,6 +334,8 @@ describe("a repository's first events in a daemon", () => {
       await stops("second", "second-stop");
       expect(mainListings() - scannedByThird).toBe(0);
 
+      // Leave second as the sole reader. Otherwise third can record the unclaimed write.
+      await runtime.closeSession("third");
       const input = { file_path: join(main, "writer.py"), content: "print(1)\n" };
       const call = { sessionId: "second", toolCallId: "write", toolName: "Write", input, cwd: main };
       await runtime.ingest({ kind: "call", eventId: "write-call", ...call, effect: effectOf(call.toolName, input) });

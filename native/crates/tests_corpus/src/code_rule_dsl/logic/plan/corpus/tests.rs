@@ -35,9 +35,39 @@ request(2) :- doc(_, "remove.py", _).
     super::TEST_TAPE_CACHE.with(|p| p.replace(previous));
 }
 
+// Both journal settings are process-wide. Switch them back before releasing the store's exclusive guard.
+struct WatchedStore {
+    journal_before: bool,
+    _switches: super::switches::Set,
+    _dir: tempfile::TempDir,
+}
+
+impl Drop for WatchedStore {
+    fn drop(&mut self) {
+        use crate::content_store::observe;
+        observe::set_journal(self.journal_before);
+        observe::set_journal_wait_least(std::time::Duration::from_nanos(observe::JOURNAL_WAIT_LEAST_NS));
+    }
+}
+
+fn watched_store() -> WatchedStore {
+    let journal_before = {
+        let _reading = super::switches::reading();
+        // The first observer sets the process default for tests without a workload store.
+        super::observe(|_| ());
+        std::env::var_os("RERAIL_TAPE_CACHE").is_some() && !std::env::var("RERAIL_JOURNAL").is_ok_and(|v| v == "off")
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let switches = super::switches::set(&[("RERAIL_TAPE_CACHE", dir.path().join("store.sqlite").to_str().unwrap())]);
+    crate::content_store::observe::set_journal(true);
+    crate::content_store::observe::set_journal_wait_least(std::time::Duration::from_secs(2));
+    WatchedStore { journal_before, _switches: switches, _dir: dir }
+}
+
 #[test]
 fn an_edit_lists_the_corpus_once_across_policy_groups() {
-    let dir = tempfile::tempdir().unwrap();
+    let parent = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir_in(parent.path()).unwrap();
     let root = dir.path();
     let repo = gix::init(root).unwrap();
     let who = gix::actor::SignatureRef { name: "t".into(), email: "t@t".into(), time: "1 +0000" };
@@ -48,17 +78,25 @@ fn an_edit_lists_the_corpus_once_across_policy_groups() {
     repo.commit_as(who, who, "HEAD", "initial", tree, std::iter::empty::<gix::ObjectId>()).unwrap();
     let label = crate::code_rule_dsl::language::label_of_path("a.ts").unwrap();
     std::fs::write(root.join("a.ts"), source).unwrap();
-    // Both roots must exist before the observer can retain their parent's listing.
-    let other = tempfile::tempdir().unwrap();
-    std::fs::write(other.path().join("c.ts"), "export const k = 3;").unwrap();
+    let _store = watched_store();
+    let watch = || super::observe(|observer| {
+        observer.watch(&[parent.path().to_owned()]);
+        assert!(!observer.watched().is_empty());
+    });
     {
         let _check = super::ObservedBatch::begin();
+        watch();
+        // The next batch must see a sibling that was absent from this listing.
+        assert_eq!(super::observe(|o| o.listing(parent.path()).unwrap().len()), 1);
         assert_eq!(super::corpus_files(root).unwrap().of(label), ["a.ts"]);
     }
+    let other = tempfile::tempdir_in(parent.path()).unwrap();
+    std::fs::write(other.path().join("c.ts"), "export const k = 3;").unwrap();
     std::fs::write(root.join("a.ts"), "export const n = 2;").unwrap();
     std::fs::write(root.join("b.ts"), "export const m = 1;").unwrap();
     let decisions = crate::code_rule_dsl::logic::profile::Deciding::open();
     let _check = super::ObservedBatch::begin();
+    watch();
     assert_eq!(super::corpus_files(root).unwrap().of(label), ["a.ts", "b.ts"]);
     let _group = super::ObservedBatch::begin();
     let options = serde_json::json!({"secretNames": {"files": ["b.ts"], "folders": []}});
@@ -874,16 +912,8 @@ fn a_load_whose_chunk_fails_ends_the_run_with_its_error() {
 /// `/var`).
 #[test]
 fn a_header_edit_asks_again_only_for_the_units_that_read_it() {
-    // Its runs compare with each other: the switches held over all of them (`switches::reading`), or a test setting
-    // its own on another thread (`RERAIL_INLINE_ONLY`, `RERAIL_CROSS_MEMO`) gave one run a mode another had not.
-    let _switches = super::switches::reading();
     crate::install_store_functions();
-    // The journal names what changed (decision 0105): the engine's tests run without it, and this one turns it on
-    // (after the first observer, which turns it off once a process).
-    super::observe(|_| ());
-    crate::content_store::observe::set_journal(true);
-    // Its answer whatever it costs: slower than the `stat`s, a fresh header's would ask again for its unit (Q221).
-    crate::content_store::observe::set_journal_wait_least(std::time::Duration::from_secs(2));
+    let _store = watched_store();
     let dir = crate::code_rule_dsl::fixtures::temp().with_extension("c-units-kept");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("real/sys")).unwrap();
