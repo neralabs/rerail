@@ -315,7 +315,7 @@ body[data-panel="open"] .panel{display:flex}
 .oc-logged{color:var(--log-fg)} .oc-steered{color:var(--steer-fg)} .oc-blocked{color:var(--danger-foreground)}
 
 /* ---- banners ---- */
-.welcome{display:flex;align-items:flex-start;gap:12px;margin:16px 0 0;padding:14px 16px;background:var(--info-subtle);border-radius:var(--radius-xl);color:var(--info-foreground)}
+.welcome{display:flex;align-items:flex-start;gap:12px;margin:16px 0 0;padding:16px;background:var(--info-subtle);border-radius:var(--radius-xl);color:var(--info-foreground)}
 .welcome .ico{margin-top:1px}
 .welcome b{font-size:14px}
 /* A banner's text keeps to the width a page's description has, three quarters, so a long message does not run the banner's whole width. */
@@ -324,6 +324,18 @@ body[data-panel="open"] .panel{display:flex}
 /* A banner's lines of text: 18px lines, 2px apart. Its row of buttons keeps its own spacing. */
 .welcome p:not(.acts){margin-top:2px;line-height:1.4}
 .welcome p.acts{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px;opacity:1}
+/* What a Rerail update did (render/pack-updates.js): one paragraph with the counts under the first line, then a line
+ * with where to see the rules. The two sit closer to each other (4px) than the first does to the bold line (8px), so
+ * they read as one description under a title. */
+.welcome.updated p:not(.acts){max-width:92ch;margin-top:8px}
+.welcome.updated p.foot{margin-top:4px}
+/* "What's new in Rerail 0.3.7" leaves the dashboard for the release notes, as Settings' link does. */
+.welcome.updated a.rel{color:var(--brand-foreground);text-decoration:none;white-space:nowrap}
+.welcome.updated a.rel:hover{text-decoration:underline;text-underline-offset:3px}
+/* A link that opens or closes something in place ("3 more", "Show less"): a real button that reads as a text link. */
+.linkbtn{appearance:none;background:none;border:0;padding:0;margin:0;font:inherit;color:var(--brand-foreground);cursor:pointer;border-radius:3px;text-align:left}
+.linkbtn:hover{text-decoration:underline;text-underline-offset:3px}
+.linkbtn:focus-visible{outline:2px solid var(--brand);outline-offset:2px}
 .welcome p.acts:has(> .textlink){align-items:center;column-gap:16px}
 .welcome .x{margin-left:auto;width:28px;height:28px;border-radius:6px;display:grid;place-items:center;color:var(--info-foreground);flex:none}
 .welcome .x:hover{background:var(--subtle)}
@@ -386,6 +398,8 @@ section.group{margin-bottom:24px}
 .rmeta > *{flex:none}
 .rmeta > .rid{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .rlabels{display:inline-flex;gap:4px;align-items:center}
+/* New or Updated with a Rerail update, first on the line: a label, not a control. New is in the notice's colours. */
+.rmark[data-kind="new"]{background:var(--info-subtle);color:var(--info-foreground)}
 /* A risk's glyph in its chip: the chip's own colour, a little quieter than the word. */
 .rchip .ico{opacity:.75;flex:none}
 /* The tag a typed word found a rule by, when nothing else in the rule has the word: quiet text, not a chip. */

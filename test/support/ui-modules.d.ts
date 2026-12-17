@@ -228,6 +228,8 @@ declare module "*/ui/state.js" {
     accessRequired: boolean;
     /** Whether a poll has answered for the scope: the sidebar's Merge Assist count waits for it. */
     loaded: boolean;
+    /** The updates Rerail recorded for the scoped repository, newest first (`models/pack-updates.js`). */
+    packUpdates: import("*/ui/models/pack-updates.js").PackUpdate[];
     /** `GET /api/merge-assist` for the scoped checkout (`MergeAssistStatus`). */
     mergeAssist: import("../../src/engine/index.js").MergeAssistStatus | null;
     mergeAssistError: string | null;
@@ -324,6 +326,9 @@ declare module "*/ui/shell.js" {
   export function syncUrl(): void;
   /** Who a change to pack `packId`'s rules belongs to: this worktree for its own rules, else the repository. */
   export function changeOwner(packId?: string): "repository" | "checkout";
+  export function go(route: import("*/ui/routes.js").Route): void;
+  export function invalidate(): void;
+  export const writes: Record<string, (...args: never[]) => unknown>;
 }
 
 declare module "*/ui/rule-remove.js" {
@@ -430,7 +435,7 @@ declare module "*/ui/models/rule-search.js" {
   /** One filter's choices: groups of `[value, label, count, under?]` under each group's label. */
   type Choice = [string, string, number] | [string, string, number, boolean];
   type Choices = Array<[string, Choice[]]>;
-  type Sets = Record<"pack" | "risk" | "tag" | "source" | "state", Set<string>>;
+  type Sets = Record<"pack" | "risk" | "tag" | "source" | "state" | "update", Set<string>>;
   type Applied = [string, string, string?];
   export const criteria: Sets;
   export function onSearch(): boolean;
@@ -445,7 +450,9 @@ declare module "*/ui/models/rule-search.js" {
   export function criteriaOn(): boolean;
   export function filtering(): boolean;
   export function matches(stored: object): boolean;
-  export function choices(base: readonly Stored[]): Record<"pack" | "risk" | "tag" | "source" | "state", Choices>;
+  export function choices(base: readonly Stored[]): Record<"pack" | "risk" | "tag" | "source" | "state" | "update", Choices>;
+  /** Set the ticks `ticks` and nothing else, and carry them to `place` ("pack:<id>" or "language:<id>"), the page about to open. */
+  export function carryTicks(ticks: readonly string[], place: string): void;
   export function offeredChoices(groups: Choices, picked: ReadonlySet<string>): Choices;
   export function applied(): Applied[];
   export function appliedSets(): Array<{ kind: string; items: Applied[] }>;
@@ -516,6 +523,8 @@ declare module "*/ui/history-model.js" {
   export interface RankedRule { id: string; title: string; origin: string; count: number; declined: number; unattributed: number }
   export function filterRanked(ranked: RankedRule[], query: string): RankedRule[];
   export function historyOrigin(id: string): string;
+  /** A row's title: the stored rule's, else the name the update record keeps for a rule an update removed, else its id. */
+  export function historyTitle(id: string): string;
   export function rankedRules(outcome?: Outcome): RankedRule[];
   export function outcomesOf(id: string): Record<Outcome, number>;
   export function inRange(id: string, outcome?: Outcome): number;
@@ -710,6 +719,83 @@ declare module "*/ui/render/rule-changes.js" {
   export function editedIn(pack: { id: string } | null): { original: Changed; copy: Changed }[];
   /** The sections of a rule's details that an edit changed, in the details' order. */
   export function changedParts(was: Changed, now: Changed): string[];
+}
+
+declare module "*/ui/models/pack-updates.js" {
+  type Stored = { rule: { id: string } };
+  /** A rule an update removed while it was on, as the record names it. */
+  export interface RemovedRule { id: string; packId: string; title: string; why: string; violations: number }
+  /** What one update did to one pack: each list is the update's own, taken when it ran. */
+  export interface UpdatedPack {
+    id: string; name: string; from: string; to: string; added: string[]; updated: Array<{ id: string; change: string }>;
+    removed: RemovedRule[]; moved: Array<{ id: string; from: string }>;
+  }
+  export interface RetiredPack { id: string; name: string; into: string }
+  /** One update as the page keeps it. */
+  export interface PackUpdate {
+    at: number; core: { from: string; to: string } | null; packs: UpdatedPack[]; retired: RetiredPack[]; newRulesSetToLog: boolean;
+    fresh: Set<string>; changed: Map<string, string>; removed: RemovedRule[]; moved: Map<string, { id: string; name: string }>;
+  }
+  /** What the updates did to one pack in this repository. */
+  export interface PackChanges<R extends Stored = Stored> {
+    pack: { id: string; name: string; from: string; to: string }; at: number; since: number; times: number;
+    fresh: R[]; changed: R[]; removed: RemovedRule[]; moved: R[]; retired: RetiredPack[];
+  }
+  export const MARK_DAYS: number;
+  export const NAMED_PACKS: number;
+  export function toPackUpdates(raw: unknown): PackUpdate[];
+  export function lastUpdate(): PackUpdate | null;
+  export function marksEnd(update: PackUpdate): number;
+  export function marksOver(update: PackUpdate): boolean;
+  export function markedUpdates(): PackUpdate[];
+  export function newIn(stored: Stored): PackUpdate | undefined;
+  export function updatedIn(stored: Stored): PackUpdate | undefined;
+  export function movedIn(stored: Stored): PackUpdate | undefined;
+  export function isNew(stored: Stored): boolean;
+  export function isUpdated(stored: Stored): boolean;
+  export function isMoved(stored: Stored): boolean;
+  export function changesOf(from: readonly PackUpdate[]): PackChanges[];
+  export function markedChanges(): PackChanges[];
+  export function asPackSets(stored: Stored): boolean;
+  /** How rules are set now, as the pieces of a list: `[14, "steer"]`, `[4, "log"]`, `[1, "is off"]`. */
+  export function modesOf(rules: readonly Stored[]): Array<[number, string]>;
+  export function answeredLog<R extends Stored>(fresh: readonly R[]): R[];
+  export function dayOf(time: number): string;
+  export function headline(entries: readonly PackChanges[]): string;
+  /** The pieces of a notice's paragraph; `wrap(kind, words)` turns a count into its link. */
+  export function countsOf(fresh: readonly Stored[], changed: readonly Stored[], wrap?: (kind: "new" | "updated", words: string) => unknown): unknown[];
+  export function tickOf(kind: "new" | "updated" | "moved", update?: PackUpdate | null): string;
+  export function tickHas(value: string, stored: Stored): boolean;
+  export function tickListsNew(value: string): boolean;
+  export function tickLabel(value: string): string;
+  /** The update that removed rule `id` while it was on, with the rule as the record names it. */
+  export function removedBy(id: string): { rule: RemovedRule; update: PackUpdate } | null;
+}
+
+declare module "*/ui/render/pack-updates.js" {
+  type Stored = { rule: { id: string } };
+  type Row = [string, unknown];
+  /** Overview's notice of what the updates still marked changed; null when there is none, or it was closed. */
+  export function packUpdateNotice(): HTMLElement | null;
+  export function packUpdateNoticeKey(): string;
+  /** A pack's notice, or with no pack the one notice of the language's page that shows. */
+  export function packUpdateNote(pack: { id: string; name?: string } | null | undefined): HTMLElement | null;
+  export function packUpdateNoteKey(pack: { id: string } | null | undefined): string;
+  /** A row's "New" or "Updated" label, into `span`. */
+  export function rowMark(span: HTMLElement, stored: Stored): void;
+  /** The line over rule table `table` that sets the new rules among `shown` together. */
+  export function bulkBar(table: HTMLElement, shown: readonly Stored[], pack: { id: string } | null | undefined): void;
+  /** Settings' row for the last update's record; null while Rerail has recorded none. */
+  export function lastUpdateRow(): HTMLElement | null;
+  export function lastUpdateKey(): string;
+  /** A rule's Source rows, with when it arrived or was updated with an update. */
+  export function updateRows(rows: Row[], stored: Stored, fmtDay: (time: number) => string): Row[];
+  export function updateRowsKey(stored: Stored): string;
+  /** What History says of a rule an update removed; null for any other rule. */
+  export function removedMark(id: string): HTMLElement | null;
+  export function removedMarkKey(id: string): number | null;
+  export const packUpdateActions: Record<"pudismiss" | "pumore" | "purecord" | "purecordopen" | "putolog" | "putosteer" | "puoff", () => void>
+    & Record<"pudismisspack" | "pushownew" | "pushowupdated" | "pushowmoved" | "pushowpack" | "pushowlanguage" | "puhistory", (target: string) => void>;
 }
 
 declare module "*/ui/render/enforcement.js" {

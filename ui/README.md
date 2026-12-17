@@ -38,6 +38,16 @@ code, and after a daemon restart the challenge this browser's key signs.
   are off while their edited copy runs in their place, and those rows read "Edited"; a rule's Source shows Last edited,
   what an edited copy was edited from and what changed, and on the original a link to its edited copy. A worktree's
   own rule files and other publishers' packs are not counted.
+- `render/pack-updates.js` says what a Rerail update did to the rule packs added here, after the fact, over
+  `models/pack-updates.js` (no DOM): the record Rerail keeps of each update, read from `packUpdates` on the
+  repository's context (`GET /api/repository`), newest first. A daemon that sends no record shows none of it. Overview
+  has one notice; a pack's page and a language's page have their own, with one link that ticks New and Updated in the
+  rule list's Update filter (`models/rule-search.js`); a row reads "New" or "Updated"; while the filter lists the new
+  rules, a line over the table sets them to Log only, back to Steer, or off together; a rule's Source says when it arrived
+  or was updated with an update and what the update changed; Settings' About Rerail keeps the last update's record,
+  with the rules it removed; History names a removed rule and says the update removed it. The notices, the labels and
+  the filter's ticks last 30 days from each update; the record and a rule's details stay. Closing a notice is kept per
+  repository in the browser's storage.
 - `render/` holds what several views or the sheet share: a rule list's table (Rule · Enforcement · Violations ·
   On/off, as Overview's Most violations; a rule's second line leads with its risk as a label, then its id) and its controls: the search box, the filters as menus of tick boxes, the line of what is applied, and Sort (`rules.js`, `rule-controls.js`); the rows that are not rules: a place's heading on Search and on a language's page, a section's heading on a pack's page, and the line that lists the rest of a folded place (`search-rows.js`); the range control, the repository choices (`repos.js`), the rule sheet (`panel.js`, its
   state and clicks in `rule-sheet-actions.js`, its pure text and prompts in `rule-sheet-model.js`), a rule pack in the

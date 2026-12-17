@@ -4,6 +4,7 @@
  */
 import { data, ui, sinceFor, titleOf, attachedPackOf, packDefinitionPending, packOfRule, packsAnswer } from "./state.js";
 import { fmt } from "./format.js";
+import { removedBy } from "./models/pack-updates.js";
 import { CUSTOM_RULES, isFromPack, packOriginName, UNKNOWN_PACK_ORIGIN, violationOutcomes, violationsOf } from "./derive.js";
 
 /**
@@ -44,10 +45,10 @@ export function findingsOwner(id) {
   return filter === null ? id : `${id}\u0000${filter}`;
 }
 
-/** A row's title: the stored rule's, else (a rule no longer here) its id. */
+/** A row's title: the stored rule's, else (a rule no longer here) the name Rerail's update record keeps for a rule it removed, else its id. */
 export const historyTitle = id => {
   const stored = data.rules.get(id);
-  return stored ? titleOf(stored) : id;
+  return stored ? titleOf(stored) : removedBy(id)?.rule.title ?? id;
 };
 
 /** Pack origin label for a pack rule; empty while its pack definition is pending. */

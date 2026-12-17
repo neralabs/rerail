@@ -41,6 +41,11 @@ export const data = {
   repository: null,
   /** The scoped checkout as the daemon resolved it (`{checkoutPath, folder, state}`), or `null`. */
   checkout: null,
+  /**
+   * What Rerail's updates did to the rule packs added to the scoped repository, newest first (`repository_context_get`,
+   * `toPackUpdates` in `models/pack-updates.js`); empty while Rerail has recorded none.
+   */
+  packUpdates: [],
   /** Current Git branch of the scoped checkout (e.g. "main" or "detached at abc1234"), when the repo has library rules; `null` otherwise. */
   checkoutBranch: null,
   /** Every repository Rerail knows (`GET /api/repositories`): the picker and Settings. */

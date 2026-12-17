@@ -5,7 +5,8 @@
  * that help find it. Nothing here touches the DOM (`render/rule-controls.js` and `render/search-rows.js` draw it).
  *
  * - Where a rule lives (`homeOf`), the languages it runs on (`languagesOf`), its tags, source and state.
- * - The filters: Language or framework (Search; on a language's page it is Rule pack), Risk, Tag, Source and State,
+ * - The filters: Language or framework (Search; on a language's page it is Rule pack), Risk, Tag, Source, State and
+ *   Update (the rules a Rerail update added or updated, while they are marked: `pack-updates.js`),
  *   several ticks each (`criteria`), and the typed word. Ticks in one filter widen the list and a second filter
  *   narrows it. A language holds its packs: a pack ticked under a language takes the language's own tick away. A
  *   page's filters are its own (`pageShown`): a pack's page, a language's page and Custom rules start with none each
@@ -19,6 +20,7 @@ import { andList, fmt, plural } from "../format.js";
 import { categoryLabel, CUSTOM_PACK, CUSTOM_RULES, IN_REPO, isCustomPack, isLog, isRerailPack, isRunning, isWorktreePack, publisherLabel, RISK_LABELS, tagLabel } from "../derive.js";
 import { data, ui, attachedPackOf, dimensionsOf, fires, isAttached, isCustomRule, onCustomRules, packById, packDefinitionPending, packGroups, packOfRule, packRuleOf, rulesArray, searchText } from "../state.js";
 import { filedLanguage, languageIds, languageName, languagesShown, shownLanguage } from "./languages.js";
+import { updateApplied, updateChoices, updateKeeps } from "./pack-updates.js";
 
 /* ---------- the pages ---------- */
 
@@ -121,8 +123,8 @@ export const STATE_LABELS = [["steer", "Steer"], ["log", "Log"], ["off", "Off"]]
 
 /* ---------- the filters ---------- */
 
-const SETS = ["pack", "risk", "tag", "source", "state"];
-const emptySets = () => ({ pack: new Set(), risk: new Set(), tag: new Set(), source: new Set(), state: new Set() });
+const SETS = ["pack", "risk", "tag", "source", "state", "update"];
+const emptySets = () => ({ pack: new Set(), risk: new Set(), tag: new Set(), source: new Set(), state: new Set(), update: new Set() });
 /** What is ticked on the page that shows. `pack` and `source` count across packs only: a pack's page is one pack, from one source. */
 export const criteria = emptySets();
 
@@ -164,7 +166,7 @@ export function openGroup(key) { opened.add(key); }
  *   opened, so nobody comes back to a short list and wonders where the rules went.
  * - Search keeps its word and its ticks while the person looks at another page, and has them when they come back.
  * - One link takes the filters along, because that is what it offers: "Search all packs" under a narrowed page
- *   (`carryToSearch`).
+ *   (`carryToSearch`). A notice's link names the ticks its page opens with (`carryTicks`).
  * A page also starts folded: what the person listed in full on the page before is not kept.
  */
 let placeKey = null, searchKept = null, carry = false;
@@ -197,6 +199,15 @@ export function carryToSearch() {
   criteria.source.clear();
   carry = true;
 }
+/**
+ * A notice's link ("Show the new and updated rules"): the page `place` (`pack:<id>`, `language:<id>`) lists the rules
+ * `ticks` name, and nothing else is applied there. On the page that shows, the ticks are set at once.
+ */
+export function carryTicks(ticks, place) {
+  clearCriteria();
+  for (const what of ticks) tick(what, true);
+  carry = place !== placeKey;
+}
 /** A language pack's "See them": its language's page opens next, and lists the pack the person came from last. */
 export function comeFrom(packId) { comingFrom = packId; }
 
@@ -207,7 +218,7 @@ export const sourcesHere = () => (acrossPacks() ? criteria.source : NO_SOURCE);
 /** Whether a tick narrows the page shown. */
 export function criteriaOn() {
   pageShown();
-  return criteria.risk.size + criteria.tag.size + criteria.state.size + packTicks() + sourcesHere().size > 0;
+  return criteria.risk.size + criteria.tag.size + criteria.state.size + criteria.update.size + packTicks() + sourcesHere().size > 0;
 }
 /** Whether the page's list is narrowed: a tick, or a typed word. */
 export const filtering = () => criteriaOn() || ui.query !== "";
@@ -227,6 +238,7 @@ function keeps(stored, skip = null) {
   if (skip !== "state" && criteria.state.size > 0 && !criteria.state.has(stateOf(stored))) return false;
   if (skip !== "pack" && packTicks() > 0 && !keysOf(stored).some(key => criteria.pack.has(key))) return false;
   if (skip !== "source" && sources.size > 0 && !sources.has(sourceOf(stored))) return false;
+  if (skip !== "update" && criteria.update.size > 0 && !updateKeeps(criteria.update, stored)) return false;
   return !ui.query || wordFinds(stored, ui.query);
 }
 /** Whether the page shown lists a rule: it passes the page's filters and the typed word. */
@@ -274,6 +286,7 @@ export function choices(base) {
     tag: [["", tags.map(tag => [tag, tagLabel(tag), count("tag", stored => tagsOf(stored).includes(tag))])]],
     source: [["", sources.length < 2 ? [] : sources.map(source => [source, sourceName(source), count("source", stored => sourceOf(stored) === source)])]],
     state: [["", STATE_LABELS.map(([state, label]) => [state, label, count("state", stored => stateOf(stored) === state)])]],
+    update: updateChoices(base, count, criteria.update),
   };
 }
 
@@ -294,6 +307,7 @@ export function applied() {
     ...[...criteria.tag].map(tag => [`tag:${tag}`, tagLabel(tag)]).sort((a, b) => a[1].localeCompare(b[1])),
     ...[...sourcesHere()].map(source => [`source:${source}`, sourceName(source)]),
     ...STATE_LABELS.filter(([state]) => criteria.state.has(state)).map(([state, label]) => [`state:${state}`, label]),
+    ...updateApplied(criteria.update),
   ];
 }
 /**

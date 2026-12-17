@@ -3,8 +3,8 @@
  * the shown repo's Follow .gitignore. Repos: every repo Rerail knows, with how many rules it has and a switch where it
  * has any. Coding agents: which are connected, whether each connected one's tools can read Rerail's data, with the
  * command that changes the connection. About Rerail (`#settings?section=about`, where the top bar's version leads):
- * the version, its release notes and how to update, when it was installed, and an Update row while a newer version is
- * out. Uninstall: the command. Settings are the machine's: the page shows with or without a repository in scope.
+ * the version, its release notes and how to update, when it was installed, what the last update did to the shown
+ * repo's rule packs (`render/pack-updates.js`), and an Update row while a newer version is out. Uninstall: the command. Settings are the machine's: the page shows with or without a repository in scope.
  */
 import { h, setContent, icon } from "../dom.js";
 import { andList, failed, fmt, plural } from "../format.js";
@@ -15,6 +15,7 @@ import { applyTheme, invalidate, toast } from "../shell.js";
 import { loadRepoRuleCounts } from "../repo-rule-counts.js";
 import { repoTag } from "../repo-rules.js";
 import { repoCounts } from "../render/repos.js";
+import { lastUpdateKey, lastUpdateRow, packUpdateActions } from "../render/pack-updates.js";
 import { agentStatus, availableRelease, installedLabel, preReleaseNote, promotedNote, releaseHeadline, releaseUrl } from "../settings-model.js";
 
 export const needs = [];
@@ -141,6 +142,7 @@ function about() {
     h("div.list", null,
       version === null ? null : versionRow(version, latest),
       installed === null ? null : row("Installed", null, h("span.val", null, installed)),
+      lastUpdateRow(),
       latest === null ? null : updateRow(latest)));
 }
 
@@ -190,7 +192,7 @@ export function render(root) {
   refreshCounts();
   const counts = data.repositories.map(repoCounts);
   const sig = JSON.stringify([ui.theme, data.presence, ui.scope, data.followGitignore, data.health?.installedAt, data.health?.version, data.health?.update, data.health?.database.path,
-    data.repositories, data.repository?.repositoryKey, data.repository?.name, counts, data.agents, data.agentsError, clearAsk, clearing]);
+    data.repositories, data.repository?.repositoryKey, data.repository?.name, counts, data.agents, data.agentsError, clearAsk, clearing, lastUpdateKey()]);
   setContent(root, sig, () => h("div.settings", null, general(), repos(), agents(), about(), uninstall()));
   if (scrollToAbout) scrollToAboutSection();
 }
@@ -257,6 +259,7 @@ async function clearHistory() {
 }
 
 export const actions = {
+  ...packUpdateActions,
   theme: v => applyTheme(v),
   presence: v => savePresence(v),
   gitignore: v => saveFollowGitignore(v === "on", { toast, invalidate }),

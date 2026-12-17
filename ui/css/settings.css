@@ -38,3 +38,20 @@
 .agent .rt2 .tip{font-size:12.5px;line-height:1.5;color:var(--muted-foreground);max-width:var(--measure)}
 .agent > .btn{margin-left:auto;flex:none}
 .agent.off{opacity:.55}
+
+/* ---------- About Rerail: the last update's record (render/pack-updates.js) ---------- */
+/* Groups with space between them, each a sentence and a short list, in the row's own quiet text; only links differ. */
+.recline{display:block}
+.recline + .recline{margin-top:2px}
+.recgroup{display:block}
+.recgroup + .recgroup{margin-top:18px}
+.reclist{margin:4px 0 0;padding-left:18px;display:grid;gap:3px}
+.reclist li::marker{color:var(--muted-foreground)}
+/* The line that closes a group (until when the rules are marked; the docs link) stands a little off its list. */
+.reclist + .recline{margin-top:10px}
+.srow2 .rt .sub .recgroup .relline{margin-top:10px}
+.sub > .recline.recfold{margin-top:18px}
+.sub > .recfold + .recgroup{margin-top:18px}
+/* The row is tall: its date sits level with "Last update", not half way down. */
+.srow2.lastupdate{align-items:flex-start}
+.srow2.lastupdate .val{padding-top:2px}

@@ -126,3 +126,8 @@
 .morerow:first-child{border-top:0}
 /* The line that lists the rest of a folded place. */
 .morerow.restrow{padding:8px 22px;background:transparent}
+
+/* ---------- the new rules of a Rerail update, set together (render/pack-updates.js) ---------- */
+/* One quiet line over the table while the Update filter lists the new rules. Its actions are plain links, at the right. */
+.newbarrow{display:flex;flex-wrap:wrap;align-items:center;gap:4px 16px;padding:9px 15px;border-bottom:1px solid var(--border);font-size:13px;color:var(--muted-foreground)}
+.newbarrow .grow{flex:1}

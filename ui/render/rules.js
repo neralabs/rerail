@@ -1,7 +1,7 @@
 /**
  * A rule list's table (`#pack/<id>`, `#created`, `#search`): the column labels Rule · Enforcement · Violations · On/off, then one row per
  * rule, reconciled in place on every poll. A row opens the rule's sheet; its switch turns the rule on or off. Under
- * the rule's name, one line: its labels first (From main or This checkout, Internal testing, Not running, Edited, then its risk), then its id,
+ * the rule's name, one line: its labels first (New or Updated with a Rerail update, From main or This checkout, Internal testing, Not running, Edited, then its risk), then its id,
  * kept to one line and cut with "…" when there is no room, then the folders it is added at. Nothing on that line is a
  * control. When Rerail last saw a violation of the rule is in the hover on its name and on its count. Search rules and a
  * narrowed page add rows that are not rules (`search-rows.js`).
@@ -12,6 +12,7 @@ import { INTERNAL_TESTING, isBudgetStopped, isInternalTesting, isLog, isRunning,
 import { isMeasured, isAudited, fires, allFires, activityOf, activityAllOf, rangeLabel, titleOf, panelRuleId, rulesArray, ui, data } from "../state.js";
 import { enforcementTag, ruleTableHead, updateEnforcementTag } from "./enforcement.js";
 import { editedCopiesIn } from "./rule-changes.js";
+import { rowMark } from "./pack-updates.js";
 import { extraRow, rowLabels, updateExtraRow } from "./search-rows.js";
 
 export const CREATE_COMMAND = "/rerail-create";
@@ -33,10 +34,12 @@ function createRow(stored) {
   const ruleOrigin = h("span.badge", { hidden: true });
   const folder = h("span.mono", { title: "Added at" });
   const labels = h("span.rlabels", { hidden: true });
+  // New or Updated with a Rerail update, while the update's rules are marked (`pack-updates.js`).
+  const mark = h("span.badge.rmark", { hidden: true });
   const row = h("div.row", { "data-act": "detail", "data-i": id },
     h("div.rmain", null, h("div.rtitle", null, title), h("div.rside", null, enforcement, count, sw),
-      h("div.rmeta", null, ruleOrigin, internal, stopped, edited, labels, h("span.mono.rid", { title: id }, id), folder)));
-  row._r = { title, count, sw, enforcement, ruleOrigin, internal, stopped, edited, folder, labels };
+      h("div.rmeta", null, mark, ruleOrigin, internal, stopped, edited, labels, h("span.mono.rid", { title: id }, id), folder)));
+  row._r = { title, count, sw, enforcement, ruleOrigin, internal, stopped, edited, folder, labels, mark };
   return row;
 }
 
@@ -110,6 +113,7 @@ function updateRow(row, stored) {
   setText(r.folder, stored.folders.filter(f => f !== "").join(", "));
   setAttr(r.folder, "hidden", stored.folders.every(f => f === ""));
   rowLabels(r.labels, stored);
+  rowMark(r.mark, stored);
 }
 
 /* ---------- the table ---------- */
