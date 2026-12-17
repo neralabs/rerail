@@ -5,9 +5,10 @@ import { join, resolve } from "node:path";
 import type { AdapterDelivery, AdapterEvent, EventAnswerFacts, RerailHost } from "../../engine/adapter-contract.js";
 import { REPOSITORY_START_STATES, rerailRunsIn, type RepositoryStartState } from "../../engine/catalog/repository-model.js";
 import { decodeRerailEventResult, EVENT_ANSWER_HEADER, EVENT_ANSWER_WITH_UNACCEPTED_NOTE } from "./event-wire.js";
-import { bundledModelPath, PACKAGE_ROOT } from "../../engine/package-root.js";
+import { PACKAGE_ROOT } from "../../engine/package-root.js";
 import { PRESENTATION_PRESENCES } from "../../engine/storage/presentation-presence.js";
 import { DAEMON_STATE_FILE, defaultRerailHome, RERAIL_DATABASE_FILE } from "../../engine/storage/rerail-home.js";
+import { resolveSessionPaths } from "../session-paths.js";
 
 const warmRequire = createRequire(import.meta.url);
 let httpModule: typeof import("node:http") | undefined;
@@ -284,20 +285,13 @@ export async function warmPostEvent(
   return decodeWarmResult(text, event.eventId);
 }
 
-/** Resolves storageRoot, modelPath and databasePath identically to `resolveSessionPaths` without importing `node:crypto`. */
+/** The session's storage root and model path as `resolveSessionPaths` gives them, and the home's database. */
 export function warmSessionConfiguration(
   workspace: string,
   env: NodeJS.ProcessEnv = process.env,
   given: { storageRoot?: string | undefined; modelPath?: string | undefined } = {},
 ): WarmEventConfiguration {
-  const pick = (explicit: string | undefined, envVal: string | undefined): string | undefined => {
-    if (explicit !== undefined && explicit !== "") return explicit;
-    return envVal === undefined || envVal === "" ? undefined : envVal;
-  };
-  const storageRaw = pick(given.storageRoot, env.RERAIL_STORAGE_ROOT);
-  const modelRaw = pick(given.modelPath, env.RERAIL_MODEL_PATH);
-  const storageRoot = storageRaw === undefined ? join(resolve(workspace), ".rerail", "sessions") : resolve(workspace, storageRaw);
-  const modelPath = modelRaw === undefined ? bundledModelPath() : resolve(workspace, modelRaw);
+  const { storageRoot, modelPath } = resolveSessionPaths(workspace, given, env);
   const databasePath = join(defaultRerailHome(env), RERAIL_DATABASE_FILE);
   return { storageRoot, modelPath, databasePath, workspaceRoot: workspace };
 }

@@ -6,9 +6,10 @@ import { dirname, join } from "node:path";
 import { removeScratch, renameWithRetry, replaceFile } from "../file-replace.js";
 
 const KEY = /^[0-9a-f]{64}$/u;
-// Leave room for a second selection across an update. Bound logical bytes, including sparse files a copy could fill.
+// Leave room for a second selection across an update. Bound a store's logical bytes, including sparse files a copy
+// could fill: a bound of the image alone, apart from the walk's file and source limits.
 const KEPT = 2;
-const MAX_BYTES = 512 * 1024 ** 2;
+const STORE_SIZE_BOUND = 512 * 1024 ** 2;
 const MAX_ENTRIES = 16_384;
 
 function image(home: string, key: string): string {
@@ -32,7 +33,7 @@ async function entries(store: string): Promise<string[]> {
 /** Hash what the worker will open, not a list of paths supplied by an image. Never follow a link out of it. */
 async function digest(store: string, copy?: string): Promise<string> {
   const hash = createHash("sha256");
-  let left = MAX_BYTES;
+  let left = STORE_SIZE_BOUND;
   for (const name of await entries(store)) {
     const path = join(store, name);
     const file = await lstat(path);

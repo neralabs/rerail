@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { getTableName } from "drizzle-orm";
 import { defaultRerailDatabasePath, openRerailDatabase, type RerailDatabase } from "../../engine/storage/database.js";
-import { rerailRunsIn, type RepositoryStartState, type RepositoryStatus } from "../../engine/catalog/repository-model.js";
+import { rerailRunsIn, stateOf, type RepositoryStartState, type RepositoryStatus } from "../../engine/catalog/repository-model.js";
 import type { RepositoryIdentityLocation } from "../../engine/catalog/repository-identity.js";
 import { checkoutStatus, lookupCheckout, lookupCheckoutAt, startEverRecorded } from "../../engine/catalog/repository-registry.js";
 import { checkouts, repositories } from "../../engine/storage/schema.js";
@@ -11,12 +11,6 @@ import { holdsTable } from "../../engine/storage/table-probe.js";
 export const STOPPED_STATUS: RepositoryStatus = { started: false, setUp: false, startedBy: "repository" };
 
 const START_TABLES = [getTableName(repositories), getTableName(checkouts)];
-
-/** Maps a resolved repository status to the three-way start state shown to callers. */
-export function stateOf(status: RepositoryStatus): RepositoryStartState {
-  if (!status.started) return "stopped";
-  return status.setUp ? "started" : "not-set-up";
-}
 
 /**
  * Whether the tables a start state is read from are there. A read-only open of a database whose creator has not

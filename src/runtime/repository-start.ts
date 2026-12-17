@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { basename } from "node:path";
 import { and, asc, eq, getTableName, inArray, sql } from "drizzle-orm";
 import { defaultRerailDatabasePath, openRerailDatabase, type RerailDatabase } from "../engine/storage/database.js";
-import type { CheckoutContext, EffectiveRule, RepositoryKey, RepositoryStartState } from "../engine/catalog/repository-model.js";
+import { stateOf, type CheckoutContext, type EffectiveRule, type RepositoryKey, type RepositoryStartState } from "../engine/catalog/repository-model.js";
 import { idRefusedNotice, readCloneIdAt, repositoryFolderName, repositoryIdentityLocation, type RepositoryIdentityLocation } from "../engine/catalog/repository-identity.js";
 import { isHomeFolder } from "../engine/catalog/checkout-control.js";
 import {
@@ -41,7 +41,6 @@ import {
   isRerailStarted,
   quietRead,
   readOnly,
-  stateOf,
   workspaceNeverStarted,
   workspaceStartState,
 } from "./daemon/start-state.js";
