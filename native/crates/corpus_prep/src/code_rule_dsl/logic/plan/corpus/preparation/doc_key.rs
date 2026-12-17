@@ -110,14 +110,55 @@ pub fn keyed(v: &Version, f: &Fields<'_>) -> BTreeSet<String> {
     let reached = cone(held.iter().cloned().collect(), &held);
     held.extend(reached);
     // The findings' cone (decision 0431 R9's checks read every finding): its relations keep where their rules read, as
-    // written, but one whose rows name no place or document (`local_def(x)`) is keyed. Unkeyed, it held the rows of
-    // every file its chunk held, and a finding reading it at its own document (`seen(d, x) :- doc(d, _, _),
-    // local_def(x)`) matched by the chunk's other files: its results moved with the chunk size.
+    // written, but one whose rows name no place or document (placeless) and whose rule binds a document beside a
+    // placeless relation it shares no variable with (`seen(d, x) :- doc(d, _, _), local_def(x)`) is keyed, and so is
+    // that relation, with the placeless relations it reads (`within_doc`). Unkeyed, `local_def` held the rows of every
+    // file its chunk held, and `seen` matched by the chunk's other files: its results moved with the chunk size. A
+    // join of placeless relations by a value (`pmi_copy(q, x, qi, l) :- pmi_target(q, x), pmi_imp_at(qi, q, x, l)`)
+    // is a question of other files by symbol (decision 0677), and stays unkeyed.
     let checks: Vec<String> = by_head.keys().copied().filter(|h| unplaced(h)).map(str::to_owned).collect();
     let findings = cone(checks.clone(), &held);
     held.extend(checks);
     let placeless = |h: &str| {
         f.declared(h) && crate::code_rule_dsl::typing::file_local::document_column(h).is_none() && !f.types(h).iter().any(|t| is_place(t) || *t == "doc")
+    };
+    let within_doc: BTreeSet<&str> = {
+        let local = |x: &str| findings.contains(x) && placeless(x) && per_file(x);
+        // A positive read's variables, and whether it binds a document: a document's fact, or a derived relation with
+        // a place or a `doc` column.
+        let binds_doc = |x: &str| document_facts(f, x) || (f.derives(x) && f.declared(x) && !placeless(x));
+        let mut seeds: Vec<&str> = Vec::new();
+        for (&h, rules) in &by_head {
+            if !local(h) {
+                continue;
+            }
+            for r in rules {
+                let atoms: Vec<AtomRef<'_>> = r.body().filter_map(|l| match l.view() {
+                    L::Atom(a) if !a.neg() => Some(a),
+                    _ => None,
+                }).collect();
+                let doc_vars: BTreeSet<Slot> = atoms.iter().filter(|a| binds_doc(v.rel_name(a.rel()))).flat_map(|a| a.args().filter_map(|x| x.var())).collect();
+                if doc_vars.is_empty() {
+                    continue;
+                }
+                for a in &atoms {
+                    let y = v.rel_name(a.rel());
+                    if local(y) && a.args().filter_map(|x| x.var()).all(|x| !doc_vars.contains(&x)) {
+                        seeds.extend([h, y]);
+                    }
+                }
+            }
+        }
+        // Each seed read relation's placeless sources: its rows are its document's only once theirs are.
+        let mut out: BTreeSet<&str> = BTreeSet::new();
+        while let Some(x) = seeds.pop() {
+            if out.insert(x) {
+                for r in rules_of(x) {
+                    seeds.extend(r.reads().map(|a| v.rel_name(a.rel())).filter(|y| local(y)));
+                }
+            }
+        }
+        out
     };
     // A view of one document's fact (`under(x, y) :- within(x, y)`), holding a place: each row is its node's
     // document's already, and it is held in place (decisions 0329, 0353), not made a relation of each document.
@@ -143,14 +184,14 @@ pub fn keyed(v: &Version, f: &Fields<'_>) -> BTreeSet<String> {
         .map(|r| v.rel_name(r.head().rel()))
         .collect();
     // Each head that may be keyed, decided once; then the least set, by a worklist over the readers: a head is keyed
-    // once one of its rules reads a document's facts or a keyed relation. In the findings' cone, only a placeless one
-    // whose rules each read one document (`spans`): one holding a place keeps its rows' places, and a rule written
-    // across documents (`a_names(x) :- kind(n, "module"), doc(d, "a.py", _), …`) reads them as written.
+    // once one of its rules reads a document's facts or a keyed relation. In the findings' cone, only one of
+    // `within_doc` whose rules each read one document (`spans`): a rule written across documents (`a_names(x) :-
+    // kind(n, "module"), doc(d, "a.py", _), …`) reads them as written.
     let eligible: BTreeSet<&str> = by_head
         .keys()
         .copied()
         .filter(|h| per_file(h) && !held.contains(*h) && !view(h) && !routed.contains(h))
-        .filter(|h| !findings.contains(*h) || (placeless(h) && !rules_of(h).iter().any(|&r| spans(v, f, r))))
+        .filter(|h| !findings.contains(*h) || (within_doc.contains(h) && !rules_of(h).iter().any(|&r| spans(v, f, r))))
         .collect();
     let mut readers: std::collections::HashMap<&str, Vec<&str>> = std::collections::HashMap::new();
     let mut out: BTreeSet<String> = BTreeSet::new();

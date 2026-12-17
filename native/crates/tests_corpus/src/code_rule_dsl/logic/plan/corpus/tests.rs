@@ -3585,6 +3585,38 @@ SeesA(n) :- kind(n, "module"), doc(d, "a.py", _), document_line_by_number(d, 1, 
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Decision 0677 in a policy's findings' cone: placeless relations joined by a value (`foreign(x, p) :- calls(x, p),
+/// defs(m, x), m != p`: a call in one file of a name another file defines) ask other files by symbol, and the finding
+/// reads the answer back by its own file's path (`CallsForeign`). DocKey keys none of them: keyed, each file's
+/// `foreign` read its own `defs` alone, and the policy (as the pytest and SQLAlchemy packs' cross-file rules) found
+/// nothing.
+#[test]
+fn a_findings_cone_leaves_a_join_of_placeless_relations_by_a_value_unkeyed() {
+    const POLICY: &str = r#"
+.policy "test:findings-cone-value-join" revision 1
+.language python
+.mode steer
+.decl defs(m: symbol, x: symbol)
+defs(p, x) :- kind(n, "function_definition"), field(n, "name", i), text(i, x), docof(n, d), doc(d, p, _).
+.decl calls(x: symbol, p: symbol)
+calls(x, p) :- kind(c, "call"), field(c, "function", f), text(f, x), docof(c, d), doc(d, p, _).
+.decl foreign(x: symbol, p: symbol)
+foreign(x, p) :- calls(x, p), defs(m, x), m != p.
+.violation CallsForeign(at: node, x: symbol) "calls {x} from another file"
+CallsForeign(c, x) :- kind(c, "call"), field(c, "function", f), text(f, x), docof(c, d), doc(d, p, _), foreign(x, p).
+"#;
+    let version = crate::code_rule_dsl::logic::rr::parse_version(POLICY).unwrap();
+    let placed = crate::code_rule_dsl::logic::plan::body::Placed::whole(version.clone());
+    let keyed = crate::code_rule_dsl::logic::plan::corpus::preparation::doc_key::keyed(&version, &placed.fields().unwrap());
+    for rel in ["defs", "calls", "foreign", "CallsForeign"] {
+        assert!(!keyed.contains(rel), "`{rel}` is not keyed: {keyed:?}");
+    }
+    let files = [("a.py", "def from_a():\n    pass\n\nfrom_b()\n"), ("b.py", "def from_b():\n    pass\n\nfrom_a()\nfrom_b()\n")];
+    let (_, rows) = staged_rows("findings-cone-value-join", POLICY, &files, "violation");
+    let row = |path: &str, line: &str| ["CallsForeign", "CallsForeign", path, line, "0"].map(str::to_owned).to_vec();
+    assert_eq!(rows, [row("a.py", "4"), row("b.py", "4")], "{rows:?}");
+}
+
 /// Stages in layers: a staged relation whose cone holds a per-file relation reading another staged one (`called`
 /// over `call_of`, which reads `defined`; the data layer's `la_over` over `la_hit`) is made by a stage after the one
 /// making `defined`, each file's `call_of` reading the first stage's rows, and the program reads both stages' exports.
