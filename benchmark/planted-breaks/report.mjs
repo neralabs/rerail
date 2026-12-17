@@ -56,18 +56,27 @@ function sameRoot(a, b) {
   return fold(normalizePosix(resolve(a))) === fold(normalizePosix(resolve(b)));
 }
 
-function matchWorkerRun(audit, rel, workerRuns) {
+// The daemon timestamps both the audit and the IPC send. A sibling can finish first on the same file.
+function matchWorkerRun(audit, rel, workerRuns, targetRuleId) {
   const candidates = workerRuns.filter(run => {
-    if (!Array.isArray(run.inputFiles) || run.inputFiles.length === 0) return false;
+    if (!run.inputFiles?.some(path => samePath(path, rel))) return false;
     if (!sameRoot(run.root, audit.workspaceRoot)) return false;
-    if (!run.inputFiles.some(p => samePath(p, rel))) return false;
-    if (run.startedAt < audit.startedAt - 250) return false;
-    if (audit.finishedAt !== null && run.startedAt > audit.finishedAt + 250) return false;
-    return true;
+    return run.startedAt >= audit.startedAt && run.startedAt <= (audit.finishedAt ?? Infinity);
   });
-  if (candidates.length === 0) return null;
-  candidates.sort((a, b) => Math.abs(a.startedAt - audit.startedAt) - Math.abs(b.startedAt - audit.startedAt));
-  return candidates[0];
+  const relevant = candidates.filter(run => run.ruleIds.includes(targetRuleId));
+  const worker = relevant.sort((a, b) => a.startedAt - b.startedAt)[0] ?? null;
+  const ruleSetCount = new Set(candidates.map(run => JSON.stringify(run.ruleIds))).size;
+  return { worker, ruleSetCount };
+}
+
+function workerTimes(worker, audit, expired) {
+  const end = worker?.finishedAt ?? null;
+  const start = worker?.startedAt ?? null;
+  const waitedUntil = start ?? (expired ? audit.finishedAt : null);
+  return {
+    queueWaitMs: waitedUntil === null ? null : Math.max(0, waitedUntil - audit.startedAt),
+    execMs: start === null || end === null ? null : Math.max(0, end - start),
+  };
 }
 
 function classifyBreakReason({ landing, auditTrail, postHook, laterWrites, targetRuleId }) {
@@ -125,6 +134,10 @@ function collapseByWrite(lineRecords) {
   return [...byWrite.values()];
 }
 
+function deliveryBucket(landed) {
+  return landed === "underWrite" ? "own_answer" : landed === "never" ? "never" : "later";
+}
+
 export function buildReport({
   client,
   scale,
@@ -142,10 +155,7 @@ export function buildReport({
 }) {
   const scored = countSteers(breaks, hooks, process.platform, writes, windowS);
   const writeRows = collapseByWrite(scored.breaks);
-  const postByCall = new Map();
-  for (const row of hooks) {
-    if (row.ev === "PostToolUse" && row.call) postByCall.set(`${row.s}\0${row.call}`, row);
-  }
+  const postByCall = new Map(hooks.filter(row => row.ev === "PostToolUse" && row.call).map(row => [`${row.s}\0${row.call}`, row]));
 
   const breakRecords = writeRows.map((row, index) => {
     const targetRuleId = row.rules[0].id;
@@ -165,22 +175,11 @@ export function buildReport({
     });
 
     const auditTrail = matchingAudits.map(a => {
-      const worker = matchWorkerRun(a, rel, workerRuns);
+      const { worker, ruleSetCount } = matchWorkerRun(a, rel, workerRuns, targetRuleId);
       const queueExpired = a.failures.some(isQueueExpiryFailure);
       const killedBudget = a.failures.some(isKilledBudgetFailure);
       const budgetExceeded = a.failures.some(isBudgetFailure);
-      const queueWaitMs =
-        worker !== null
-          ? Math.max(0, worker.startedAt - a.startedAt)
-          : queueExpired && a.finishedAt !== null
-            ? Math.max(0, a.finishedAt - a.startedAt)
-            : null;
-      const execMs =
-        worker !== null && worker.finishedAt !== null
-          ? Math.max(0, worker.finishedAt - worker.startedAt)
-          : worker !== null && a.finishedAt !== null
-            ? Math.max(0, a.finishedAt - worker.startedAt)
-            : null;
+      const { queueWaitMs, execMs } = workerTimes(worker, a, queueExpired);
       const ruleFound = a.violations.some(
         v => v.ruleId === targetRuleId && samePath(v.path ?? "", rel) && (targetLines.includes(violationLine(v)) || targetLines.length === 0),
       );
@@ -194,6 +193,10 @@ export function buildReport({
         budgetExceeded,
         queuedAtMs: a.startedAt,
         queuedT: Math.round(a.startedAt - t0Ms) / 1000,
+        ruleSetCount,
+        workerRuleIds: worker?.ruleIds ?? [],
+        workerFileCount: worker?.inputFiles.length ?? null,
+        workerFinishedAtMs: worker?.finishedAt ?? null,
         workerStartedAtMs: worker?.startedAt ?? null,
         workerStartedT: worker ? Math.round(worker.startedAt - t0Ms) / 1000 : null,
         finishedAtMs: a.finishedAt,
@@ -210,7 +213,7 @@ export function buildReport({
     const primary = auditTrail[0] ?? null;
     const completedClean = auditTrail.find(a => a.status === "completed" && !a.budgetExceeded && a.ruleFound) ?? null;
     const display = completedClean ?? primary;
-    const landing = row.landed === "underWrite" ? "own_answer" : row.landed === "never" ? "never" : "later";
+    const landing = deliveryBucket(row.landed);
     const reason = classifyBreakReason({ landing, auditTrail, postHook, laterWrites, targetRuleId });
 
     return {
@@ -228,6 +231,10 @@ export function buildReport({
       postToolUseT: postHook?.t != null ? Math.round(postHook.t * 1000) / 1000 : null,
       queuedT: primary?.queuedT ?? null,
       queuedAtMs: primary?.queuedAtMs ?? null,
+      ruleSetCount: display?.ruleSetCount ?? 0,
+      workerRuleIds: display?.workerRuleIds ?? [],
+      workerFileCount: display?.workerFileCount ?? null,
+      workerFinishedAtMs: display?.workerFinishedAtMs ?? null,
       workerStartedT: display?.workerStartedT ?? null,
       workerStartedAtMs: display?.workerStartedAtMs ?? null,
       finishedT: display?.finishedT ?? null,
