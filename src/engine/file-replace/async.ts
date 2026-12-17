@@ -39,7 +39,7 @@ export function replaceFile(path: string, text: string, options: ReplaceFileOpti
   return writeReplacement(path, text, options, true);
 }
 
-/** Only ledger-paths.ts uses this entry. A hook cannot answer while it waits for a sync. */
+/** An empty marker records only its presence. A hook need not wait for a sync when there are no bytes to lose. */
 export function replaceLedgerFile(path: string, text: string, mode: number): Promise<void> {
-  return writeReplacement(path, text, { mode }, false);
+  return writeReplacement(path, text, { mode }, text !== "");
 }

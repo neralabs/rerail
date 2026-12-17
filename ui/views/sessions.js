@@ -4,7 +4,7 @@
  * transcript with the violations Rerail saw and steered in it and the steers the coding agent declined with its
  * reasons, filtered to one rule from its dropdown in either Show all events state.
  */
-import { h, setAttr, setText, setClass, chevron, searchIcon, syncChildren } from "../dom.js";
+import { h, icon, setAttr, setContent, setText, setClass, chevron, searchIcon, syncChildren } from "../dom.js";
 import { fmt, plural, ago, clock, stamp, daysAgo, shortSessionId, startOfDay, truncate, SHARED_COUNT_TITLE } from "../format.js";
 import { data, ui, repoName, titleOf as ruleTitle, packRuleOf } from "../state.js";
 import { ensureTitle, loadSession, loadSessionFindings, loadMoreSessions, loadEarlier } from "../poll.js";
@@ -115,6 +115,7 @@ function build() {
   el.resumeBox = h("div.pask.sresume", { hidden: true },
     h("button.x", { "data-act": "resumetoggle", "aria-label": "Close", title: "Close" }, "✕"),
     el.resumeLbl, el.resumeText, h("div.foot", null, h("span"), el.resumeCopy));
+  el.auditError = h("div.banners");
   // The one filter on the timeline: a rule that logged in this session, with how many; "All rules" lifts it.
   el.rule = h("select", { id: "srule", "aria-label": "Filter the timeline to one rule" });
   el.ruleCtl = h("label.sortctl.srule", null, el.rule);
@@ -136,7 +137,8 @@ function build() {
         h("div.l1", null, el.title, el.hpickWrap, h("span.acts", null, el.resume)),
         h("div.l2.when", null, el.started, el.state, el.last),
         h("div.l2.stats", null, el.events, el.violations, el.steered, el.steers, el.declined, el.shared),
-        el.resumeBox),
+        el.resumeBox,
+        el.auditError),
       h("div.tfilter", null, el.ruleCtl, h("label.tall", null, el.showAll, " Show all events")),
       el.scroll)));
   el.root = h("div", null, h("div.ghead.hhead", null, h("h2", null, "History by session"), el.lead), el.ltrow, el.empty, el.sess);
@@ -376,6 +378,25 @@ function renderHeader(sess) {
   setAttr(v.resume, "class", ui.resumeOpen ? "btn sm open" : "btn sm solid");
   setAttr(v.resumeBox, "hidden", !ui.resumeOpen);
   if (ui.resumeOpen) renderResumeBox(rc);
+  renderAuditFailure(v.auditError, data.sessionDetail.get(sess.sessionId)?.audit ?? null);
+}
+
+/** Warning banner in the session header when the session's latest audit failed (same failure the status line shows). */
+export function renderAuditFailure(root, audit) {
+  const failed = audit?.status === "failed" ? audit : null;
+  setContent(root, JSON.stringify(failed), () => {
+    if (failed === null) return null;
+    const only = failed.onlyFailure ?? null;
+    const heading = failed.failureCount > 1
+      ? `Audit failed (${fmt(failed.failureCount)} failures)`
+      : "Audit failed";
+    const detail = only !== null
+      ? (only.path ? `${only.path}: ${only.message}` : only.message)
+      : "The latest audit in this session failed.";
+    return h("div.welcome.warn", { role: "status" }, icon("steered", 22), h("div", null,
+      h("b", null, heading),
+      h("p", null, detail)));
+  });
 }
 
 function renderResumeBox(rc) {

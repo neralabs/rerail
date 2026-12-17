@@ -7,14 +7,14 @@ name: Release canary
 # `SHA256SUMS`, and the engines ci.yml built from the same engine inputs (`reuse-ci-engines`: its pushes to main, then its
 # runs of pull requests of this repository merged into main; docs/release.md, "Automatic canary builds").
 #
-# Each build takes `<nextCoreVersion>-canary.<github.run_number>` (scripts/release/candidates/canary-build.mjs):
-# strictly monotonic under `canary`, and strictly older than `<nextCoreVersion>`, while leaving `next` untouched for
-# curated `vX.Y.Z` releases waiting on journeys and promotion to `latest` via release.yml.
+# Each build takes `<nextCoreVersion>-canary.<N>` (scripts/release/candidates/canary-build.mjs), `<N>` counting that
+# version's builds from 1, read from what npm has: strictly monotonic under `canary`, and strictly older than
+# `<nextCoreVersion>`, while leaving `next` untouched for curated `vX.Y.Z` releases waiting on journeys and promotion
+# to `latest` via release.yml.
 #
-# `plan` skips Release pull request merges (when `package.json`'s version changed), pushes that change nothing core
-# ships, and versions already published on npm. `workflow_dispatch` bypasses the commit diff check so maintainers can
-# trigger a publish on demand, while still enforcing `publishRefusal` (never trail `latest`, never move `canary` back)
-# and already-published checks.
+# `plan` skips Release pull request merges (when `package.json`'s version changed) and pushes that change nothing core
+# ships. `workflow_dispatch` bypasses the commit diff check so maintainers can trigger a publish on demand, while still
+# enforcing `publishRefusal` (never trail `latest`, never move `canary` back).
 #
 # Trusted publishing: the `publish` job uses the `release-canary` GitHub environment (main-only deployment branch
 # policy, no required reviewers) paired with an npm Trusted Publisher allowing `npm publish` only. This workflow never
@@ -74,7 +74,6 @@ jobs:
           EVENT: ${{ github.event_name }}
           BEFORE: ${{ github.event.before }}
           AFTER: ${{ github.sha }}
-          RUN_NUMBER: ${{ github.run_number }}
         run: |
           set -euo pipefail
           if [ "$EVENT" = push ] && [ -n "$BEFORE" ] && [[ ! "$BEFORE" =~ ^0+$ ]] && ! git cat-file -e "${BEFORE}^{commit}" 2>/dev/null; then
@@ -83,8 +82,7 @@ jobs:
           node scripts/release/candidates/canary-build.mjs plan \
             --event "$EVENT" \
             --before "$BEFORE" \
-            --after "$AFTER" \
-            --run-number "$RUN_NUMBER"
+            --after "$AFTER"
 
   # Plans the pack canary builds beside core's plan, whatever it decided: a merge that changes only packs publishes
   # their canary builds alone. A job of its own, so an npm, git or changesets error here fails only the pack path, never
@@ -120,7 +118,6 @@ jobs:
         env:
           EVENT: ${{ github.event_name }}
           AFTER: ${{ github.sha }}
-          RUN_NUMBER: ${{ github.run_number }}
           CORE_PUBLISH: ${{ needs.plan.outputs.publish }}
           CORE_VERSION: ${{ needs.plan.outputs.version }}
         run: |
@@ -130,7 +127,6 @@ jobs:
           node scripts/release/candidates/canary-packs.mjs plan \
             --event "$EVENT" \
             --after "$AFTER" \
-            --run-number "$RUN_NUMBER" \
             --core "$core"
 
   package:
@@ -264,11 +260,14 @@ jobs:
           RELEASE_VERSION: ${{ needs.plan.outputs.version }}
         run: node scripts/release/kernels/packages.mjs publish release
 
+      # npm refusing core as already published is success only when the build it has is this run's (a re-run of this
+      # run's failed jobs): a later run can publish the number this run planned first (publishedFromOtherCommit).
       - name: Publish core
         env:
           PACKAGE_TARBALL: release/${{ needs.package.outputs.tarball }}
           RELEASE_CHANNEL: canary
           RELEASE_VERSION: ${{ needs.plan.outputs.version }}
+          RELEASE_COMMIT: ${{ github.sha }}
         run: |
           set -euo pipefail
           errors="$RUNNER_TEMP/npm-publish.err"
@@ -278,6 +277,7 @@ jobs:
             cat "$errors" >&2
             node --input-type=module -e 'import { readFileSync } from "node:fs"; import { alreadyOnRegistry } from "./scripts/release/packs.mjs"; process.exit(alreadyOnRegistry(readFileSync(process.argv[1], "utf8")) ? 0 : 1);' "$errors" \
               || { echo "::error::npm publish @neralabs/rerail@${RELEASE_VERSION} failed" >&2; exit 1; }
+            node --input-type=module -e 'import { publishedFromOtherCommit, readPublishedManifest } from "./scripts/release/dist-tags.mjs"; const { RELEASE_VERSION: version, RELEASE_COMMIT: commit } = process.env; const problem = publishedFromOtherCommit("@neralabs/rerail", version, await readPublishedManifest("@neralabs/rerail", version), commit); if (problem !== null) { console.log(`::error::${problem}`); process.exit(1); }'
             echo "::notice::@neralabs/rerail@${RELEASE_VERSION} is already on npm (a re-run): not published again"
           fi
 

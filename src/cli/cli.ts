@@ -41,7 +41,7 @@ import {
   parsePublicHosts,
   type ParsedArguments,
 } from "../daemon/daemon.js";
-import { commitEveryWriteDurably, DatabaseUpgradeWaitError, defaultRerailDatabasePath, openRerailDatabase, RERAIL_DATABASE_FILE } from "../engine/storage/database.js";
+import { commitEveryWriteDurably, DatabaseUpgradeWaitError, defaultRerailDatabasePath, openRerailDatabase, RERAIL_DATABASE_FILE, upgradeNoticeLines } from "../engine/storage/database.js";
 import {
   commandOpeningLine,
   dashboardAccessLink,
@@ -72,6 +72,7 @@ import {
   type CommandOpening,
   type RunningDaemon,
 } from "../runtime/daemon-control.js";
+import { databaseDamageLine, databaseDamageObserved, DATABASE_RECOVERY_ADVICE, sqliteCorruption } from "../engine/storage/damage/database-damage.js";
 import { deviceSecretStore } from "../activation/device-keystore.js";
 import { runRerailMcpBridge } from "../api/mcp-bridge.js";
 import { runResetCommand, runRulesCommand, updateWithSnapshot } from "./project-cli.js";
@@ -327,13 +328,14 @@ async function runStatusCommand(home: string): Promise<number> {
   const agents = await connectedCodingAgents(home, install);
   // First, since every other step a line below names runs through the launcher, which needs the install back.
   if (install === "gone") process.stdout.write(`${goneInstallLine(home, agents)}\n`);
-  process.stdout.write(workspaceStatusBesideUpgrade(process.cwd()));
+  const checkout = readWorkspaceStatus(process.cwd());
+  process.stdout.write(checkout.line);
   const code = printStartingDaemon(home, lookup) ?? printDaemonStatus(lookup);
   for (const line of hookHealthLines(home, lookup, install, agents)) process.stdout.write(`${line}\n`);
-  for (const line of ruleMigrationStatusLines(home, process.cwd())) process.stdout.write(`${line}\n`);
+  for (const line of migrationStatusLines(home, process.cwd())) process.stdout.write(`${line}\n`);
   printRemoteStatus(home);
   printCodingAgentDataAccess(agents);
-  return code;
+  return printDatabaseDamage(code, lookup, checkout.damagedFile);
 }
 
 /**
@@ -363,17 +365,32 @@ function neverSetUp(home: string, lookup: DaemonLookup, install: ManagedInstall)
   return lookup.status === "absent" && install === "absent" && !existsSync(join(home, RERAIL_DATABASE_FILE));
 }
 
-/**
- * {@link workspaceStatus}, or, while another process holds the database's write lock to upgrade it, that it cannot tell
- * yet and why. Only this line reads the database, so the rest of the status still prints.
- */
-function workspaceStatusBesideUpgrade(workspace: string): string {
+/** A hook, the daemon or this command may have been the first reader to meet a damaged page. */
+function damagedDatabase(): string | undefined {
+  const path = defaultRerailDatabasePath();
+  return databaseDamageObserved(path) ? path : undefined;
+}
+
+/** Report a damaged file once, keeping the exit codes for a missing or unresponsive daemon. */
+function printDatabaseDamage(code: number, lookup: DaemonLookup, local: string | undefined): number {
+  const database = lookup.status === "running" ? lookup.health.database : undefined;
+  const path = database?.damageObserved ? database.path : local ?? damagedDatabase();
+  if (path === undefined) return code;
+  process.stdout.write(`${databaseDamageLine(path)}. Hook events may not be recorded. ${DATABASE_RECOVERY_ADVICE}\n`);
+  return code === 0 ? 5 : code;
+}
+
+/** A locked or damaged database can hide the checkout state. Still print the daemon's status and any recovery steps. */
+function readWorkspaceStatus(workspace: string): { line: string; damagedFile?: string } {
   try {
-    return workspaceStatus(workspace);
+    return { line: workspaceStatus(workspace) };
   } catch (error) {
+    if (sqliteCorruption(error) !== undefined) {
+      return { line: `Rerail in ${repositoryName(workspace)}: unknown, since its database is damaged.\n`, damagedFile: defaultRerailDatabasePath() };
+    }
     if (!(error instanceof DatabaseUpgradeWaitError)) throw error;
     const until = error.underway === undefined ? "while another process holds the database" : "until the database upgrade finishes";
-    return `Rerail in ${repositoryFolderName(repositoryIdentityLocation(workspace))}: unknown ${until}. Run rerail status again then.\n`;
+    return { line: `Rerail in ${repositoryName(workspace)}: unknown ${until}. Run rerail status again then.\n` };
   }
 }
 
@@ -404,18 +421,20 @@ function noRepoStatus(workspace: string): string {
     : `Rerail needs Git to tell whether this is a repo, and found none where it looks: ${git.looked.join(", ")}. Install Git, then run rerail status again.\n`;
 }
 
-/** Concise status lines for machine-local library rules attached to `workspace`'s repository; empty when clean or unreadable. */
-function ruleMigrationStatusLines(home: string, workspace: string): string[] {
+/** Upgrade notices belong to the file, even outside a checkout or when the library rules cannot be read. */
+function migrationStatusLines(home: string, workspace: string): string[] {
   const databasePath = join(home, RERAIL_DATABASE_FILE);
   if (!existsSync(databasePath)) return [];
   let database;
+  let notices: string[] = [];
   try {
     database = openRerailDatabase(databasePath, { readonly: true });
+    notices = upgradeNoticeLines(database);
     const checkout = lookupCheckout(database, workspace);
-    if (checkout === undefined) return [];
-    return libraryRuleMigrationStatusLines(database, loadRuleCatalog(home), checkout.checkoutPath, checkout.repositoryKey);
+    if (checkout === undefined) return notices;
+    return notices.concat(libraryRuleMigrationStatusLines(database, loadRuleCatalog(home), checkout.checkoutPath, checkout.repositoryKey));
   } catch {
-    return [];
+    return notices;
   } finally {
     database?.$client.close();
   }
@@ -756,10 +775,21 @@ async function runSessionCommand(rawArgs: readonly string[]): Promise<number> {
   process.stdout.write(`${renderRerailSummary({
     ...summary,
     ...summaryCounts(summary, cwd),
+    ...await summaryDamage(),
     repositoryName: repositoryName(cwd),
     sigil: ADAPTER_CAPABILITIES[host].commandSigil,
   })}\n`);
   return open ? await openSessionPage(summary, cwd) : 0;
+}
+
+/**
+ * The damaged file `/rerail` names: where a daemon runs, its read failed on that file, which stands instead of saying
+ * Rerail is not running; where none runs, as after the recovery advice's `rerail daemon stop`, it follows that line.
+ */
+async function summaryDamage(): Promise<Pick<RerailSummaryInput, "damagedFile" | "noDaemon">> {
+  const damagedFile = damagedDatabase();
+  if (damagedFile === undefined) return {};
+  return (await lookupDaemon(defaultRerailHome())).status === "absent" ? { damagedFile, noDaemon: true } : { damagedFile };
 }
 
 /** `rerail daemon start [options]` or `rerail daemon stop`, in `home`. */

@@ -317,12 +317,44 @@ describe("check-owned-builtins", () => {
     ])).toEqual([]);
   });
 
+  it("refuses raw Rerail database opens even beside the outbox's own file", () => {
+    const path = "src/runtime/remote-outbox.ts";
+    const problems = ownedBuiltinProblems([{ path, text: [
+      'import Sqlite from "better-sqlite3";',
+      'import { DatabaseSync as Builtin } from "node:sqlite";',
+      'function openState(home) { return new Sqlite(join(home, REMOTE_OUTBOX_FILE)); }',
+      'const open = Sqlite;',
+      'new Sqlite(path, { readonly: true });',
+      'open(join(home, RERAIL_DATABASE_FILE));',
+      'new Builtin("rerail.sqlite");',
+    ].join("\n") }]);
+    expect(rules(problems)).toEqual([5, 6, 7].map(line => `${path}:${line}:sqlite-open`));
+  });
+
+  it("refuses an unlisted home log beside the list or in another writer", () => {
+    const problems = ownedBuiltinProblems([
+      { path: "src/engine/storage/rerail-home.ts", text: 'const HOME_LOGS = { daemon: { format: "text", files: ["daemon.log"] } };\nconst extra = "extra.log";' },
+      { path: "src/hosts/a.ts", text: 'appendFileSync(join(home, "notes.jsonl"), line);\nconst more = `${kind}.log`;\nconst pattern = String.raw`console\\.log`;' },
+    ]);
+    expect(rules(problems)).toEqual(["src/engine/storage/rerail-home.ts:2:home-logs", "src/hosts/a.ts:1:home-logs", "src/hosts/a.ts:2:home-logs"]);
+  });
+
+  it("refuses a home log even when the local has a session reader's name", () => {
+    const problems = ownedBuiltinProblems([{ path: "src/hosts/a.ts", text: [
+      'const directory = home;',
+      'join(directory, "events.jsonl");',
+      'join(ledger.directory, "watermarks.jsonl");',
+      'join(renamed, SESSION_LEDGER.file);',
+    ].join("\n") }]);
+    expect(rules(problems)).toEqual(["src/hosts/a.ts:2:home-logs", "src/hosts/a.ts:3:home-logs"]);
+  });
+
   // Before the stores were listed, the session wrote its watermarks with openLedgerFile and each host's hooks wrote
   // the files beside their held steers with writeLedgerFile, each raw: a writer of each folder of a session's records,
   // planted again, however it reaches the two. A write through replaceFile or node:fs is not one the row sees.
   it("flags a call of writeLedgerFile or openLedgerFile outside session-records.ts, however it reaches the two", () => {
     const problems = ownedBuiltinProblems([
-      { path: "src/runtime/a.ts", text: 'import * as ledger from "../engine/storage/ledger-paths.js";\nconst file = join(sessionDirectory(root, id), "watermarks.jsonl");\nawait ledger.openLedgerFile(file, O_APPEND);\n' },
+      { path: "src/runtime/a.ts", text: 'import * as ledger from "../engine/storage/ledger-paths.js";\nconst file = join(sessionDirectory(root, id), WATERMARKS.file);\nawait ledger.openLedgerFile(file, O_APPEND);\n' },
       { path: "src/hosts/codex/b.ts", text: 'import { writeLedgerFile } from "../../engine/storage/ledger-paths.js";\nawait writeLedgerFile(`${pendingPath(root, "codex", id)}.notes`, folder, text);\n' },
       { path: "src/hosts/cursor/c.ts", text: 'const { writeLedgerFile: write } = await import("../../engine/storage/ledger-paths.js");\nawait write(path, folder, text);\n' },
       { path: "src/harness/d.ts", text: 'export { openLedgerFile } from "../engine/storage/ledger-paths.js";\n' },

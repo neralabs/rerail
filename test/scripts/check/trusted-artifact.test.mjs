@@ -2,14 +2,13 @@
 // come only from main's own pushes, schedules and dispatches in this repository of a commit in main's history, never
 // from a pull request whose head branch is named main, nor from a run on a tag named main outside main's history.
 import { describe, expect, it } from "vitest";
-import { findArtifact, mergedPull, parseArgs, PER_PAGE, trusted } from "../../../scripts/check/ci/trusted-artifact.mjs";
+import { findArtifact, parseArgs, PER_PAGE, trusted } from "../../../scripts/check/ci/trusted-artifact.mjs";
 
 const REPOSITORY = 1;
 const FORK = 2;
 const DIGEST_A = `sha256:${"a".repeat(64)}`;
 const DIGEST_B = `sha256:${"b".repeat(64)}`;
 const CANARY_WORKFLOW = ".github/workflows/release-canary.yml";
-const CI_WORKFLOW = ".github/workflows/ci.yml";
 
 /** A workflow run as the REST API returns it. */
 const run = (id, { branch = "main", event = "push", head = REPOSITORY, sha = "on-main", path = ".github/workflows/ci.yml" } = {}) => ({
@@ -23,9 +22,8 @@ const run = (id, { branch = "main", event = "push", head = REPOSITORY, sha = "on
 });
 
 /** An artifact listing's entry for `of`, a run from `run`, or one whose run the listing does not name (`null`). */
-const artifact = (id, of, expired = false, digest = null, name = "engine-x") => ({
+const artifact = (id, of, expired = false, digest = null) => ({
   id,
-  name,
   expired,
   ...(digest !== null ? { digest } : {}),
   workflow_run: of && { id: of.id, head_branch: of.head_branch, repository_id: of.repository.id, head_repository_id: of.head_repository.id },
@@ -39,19 +37,14 @@ function listing(entries, path) {
   const query = new URLSearchParams(path.slice(path.indexOf("?") + 1));
   const size = Number(query.get("per_page"));
   const start = (Number(query.get("page")) - 1) * size;
-  // Named as asked unless the entry names another (an artifact a looser name filter could return).
-  return {
-    artifacts: entries
-      .slice(start, start + size)
-      .map(([id, of, expired, digest, name]) => artifact(id, of, expired, digest, name ?? query.get("name"))),
-  };
+  return { artifacts: entries.slice(start, start + size).map(([id, of, expired, digest]) => artifact(id, of, expired, digest)) };
 }
 
 /**
  * The API over `runs` and their artifacts, newest first, and main's history, recording the paths it was asked for. A
- * path `fails` names throws, as gh does on an HTTP error. `pulls` maps a commit to the pull requests GitHub lists for it.
+ * path `fails` names throws, as gh does on an HTTP error.
  */
-function api(entries, { fails = () => false, pulls = {} } = {}) {
+function api(entries, { fails = () => false } = {}) {
   const runs = new Map(entries.filter(([, of]) => of !== null).map(([, of]) => [of.id, of]));
   const asked = [];
   const get = (path) => {
@@ -60,7 +53,6 @@ function api(entries, { fails = () => false, pulls = {} } = {}) {
     if (path.startsWith("actions/artifacts?")) return listing(entries, path);
     if (path === "branches/main") return { commit: { sha: MAIN.at(-1) } };
     if (path.startsWith("compare/")) return { behind_by: MAIN.includes(path.slice("compare/".length).split("...")[0]) ? 0 : 1 };
-    if (path.startsWith("commits/")) return pulls[path.slice("commits/".length).split("/")[0]] ?? [];
     return runs.get(Number(path.slice("actions/runs/".length)));
   };
   return { get, asked };
@@ -114,7 +106,6 @@ describe("parseArgs", () => {
       own: "feature",
       workflow: "",
       withDigest: false,
-      mergedPulls: false,
     });
     expect(parseArgs(["engine-x", "main", "--workflow", CANARY_WORKFLOW, "--with-digest"])).toEqual({
       name: "engine-x",
@@ -122,81 +113,10 @@ describe("parseArgs", () => {
       own: undefined,
       workflow: CANARY_WORKFLOW,
       withDigest: true,
-      mergedPulls: false,
     });
     expect(() => parseArgs(["engine-x"])).toThrow(/<name> and <ref>/);
     expect(() => parseArgs(["engine-x", "main", "--workflow"])).toThrow(/--workflow requires a value/);
     expect(() => parseArgs(["engine-x", "main", "--bogus"])).toThrow(/unknown argument/);
-    expect(parseArgs(["engine-x", "main", "--workflow", CI_WORKFLOW, "--with-digest", "--merged-pulls"])).toMatchObject({ workflow: CI_WORKFLOW, mergedPulls: true });
-    expect(() => parseArgs(["engine-x", "main", "--merged-pulls"])).toThrow(/--merged-pulls requires --workflow/);
-  });
-});
-
-// release-canary.yml's reuse of the engines ci.yml built (.github/actions/engine-artifact's `ci-workflow`): main's own
-// runs first, then the runs of pull requests of this repository merged into main, never an open one's or a fork's.
-describe("merged pull requests", () => {
-  const ci = { ref: "main", own: undefined, workflow: CI_WORKFLOW, requireDigest: true, mergedPulls: true };
-  /** A pull request GitHub lists for a commit. */
-  const pull = ({ merged = true, base = "main", head = REPOSITORY, merge = "on-main" } = {}) => ({
-    merged_at: merged ? "2026-12-17T00:00:00Z" : null,
-    base: { ref: base },
-    head: { repo: { id: head } },
-    merge_commit_sha: merged ? merge : null,
-  });
-  const prRun = (id, sha, extra = {}) => run(id, { branch: `feature-${id}`, event: "pull_request", sha, ...extra });
-
-  it("takes the run of a merged pull request's commit when main's runs uploaded none", () => {
-    const { get } = api([[10, prRun(100, "pr-head"), false, DIGEST_A]], { pulls: { "pr-head": [pull()] } });
-    expect(findArtifact(get, "engine-x", ci)).toEqual({ artifact: 10, run: 100, digest: DIGEST_A });
-  });
-
-  it("prefers main's own push however old over a newer merged pull request's run", () => {
-    const { get } = api(
-      [
-        [10, prRun(100, "pr-head"), false, DIGEST_A],
-        [11, run(101), false, DIGEST_B],
-      ],
-      { pulls: { "pr-head": [pull()] } },
-    );
-    expect(findArtifact(get, "engine-x", ci)).toEqual({ artifact: 11, run: 101, digest: DIGEST_B });
-  });
-
-  it("refuses a fork's pull request, an open one, one merged elsewhere or outside main's history, and another workflow's run", () => {
-    const refused = [
-      // A fork's run, even of a merged pull request.
-      [prRun(100, "fork-head", { head: FORK }), { "fork-head": [pull({ head: FORK })] }],
-      // This repository's run of a fork's pull request's commit.
-      [prRun(101, "fork-pr"), { "fork-pr": [pull({ head: FORK })] }],
-      [prRun(102, "open"), { open: [pull({ merged: false })] }],
-      [prRun(103, "other-base"), { "other-base": [pull({ base: "release" })] }],
-      [prRun(104, "unmerged-history"), { "unmerged-history": [pull({ merge: "orphan" })] }],
-      [prRun(105, "no-pull"), {}],
-      [prRun(106, "env", { path: ".github/workflows/env-matrix.yml" }), { env: [pull()] }],
-      // A push on another branch is no pull request's run.
-      [run(107, { branch: "feature", sha: "pushed" }), { pushed: [pull()] }],
-    ];
-    for (const [of, pulls] of refused) {
-      const { get } = api([[10, of, false, DIGEST_A]], { pulls });
-      expect(findArtifact(get, "engine-x", ci), String(of.id)).toBeUndefined();
-    }
-  });
-
-  it("refuses an artifact of another engine's inputs, and one without a digest", () => {
-    const pulls = { "pr-head": [pull()] };
-    const otherHash = api([[10, prRun(100, "pr-head"), false, DIGEST_A, "engine-y"]], { pulls });
-    expect(findArtifact(otherHash.get, "engine-x", ci)).toBeUndefined();
-    expect(otherHash.asked).not.toContain("actions/runs/100");
-    const noDigest = api([[10, prRun(100, "pr-head"), false, null]], { pulls });
-    expect(findArtifact(noDigest.get, "engine-x", ci)).toBeUndefined();
-  });
-
-  it("counts a run out when its pull requests can't be listed, and reads none without --merged-pulls", () => {
-    const failing = api([[10, prRun(100, "pr-head"), false, DIGEST_A]], { fails: (path) => path.startsWith("commits/") });
-    expect(findArtifact(failing.get, "engine-x", ci)).toBeUndefined();
-    const plain = api([[10, prRun(100, "pr-head"), false, DIGEST_A]], { pulls: { "pr-head": [pull()] } });
-    expect(findArtifact(plain.get, "engine-x", { ...ci, mergedPulls: false })).toBeUndefined();
-    expect(plain.asked.some((path) => path.startsWith("commits/"))).toBe(false);
-    expect(mergedPull(plain.get, prRun(100, "pr-head"), ci, () => true)).toBe(true);
   });
 });
 

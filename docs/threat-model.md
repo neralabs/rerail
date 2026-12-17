@@ -908,7 +908,8 @@ history. Secrets in unknown formats can still be stored, and nothing is encrypte
 **Redaction before disk** (`src/engine/secret-scrub.ts`). The scrubber covers these disk writes: stored events (prompts,
 replies, tool inputs and outputs, errors), ledger entries except the text of a conversation rule added to the session,
 the session's watermarks, held steers (`<host>-pending/*.json`) and the files hooks keep beside them, stored findings
-and audit errors, work-link URLs, the reasons `rerail feedback` keeps, and Rerail's `daemon.log` lines. Each file of a
+and audit errors, work-link URLs, the reasons `rerail feedback` keeps, all hook failure fields except the event,
+host, session, version and time in `hook-failures.jsonl`, and Rerail's `daemon.log` lines. Each file of a
 session's records is written through its store in `src/runtime/session-records.ts`, which `rerail scrub` reads too.
 Rule matching and steers use the original text in memory. It redacts:
 
@@ -949,13 +950,16 @@ Rule matching and steers use the original text in memory. It redacts:
 - **Erasure.** Database writers use `secure_delete`. `rerail reset` checkpoints the WAL, runs `VACUUM`, and checkpoints
   again, so deleted history cannot be read back from the file.
 - **History stored by older versions.** `rerail scrub` redacts those writes in the database, its pre-update copy, every
-  recorded checkout's ledgers and held steers, and `daemon.log`, removes the rule child folders a stopped process left,
-  then rewrites the database file. In a records folder or
-  held-steer folder this account may not list (one another account shares), it scrubs those of the sessions the
-  database records and names the folder in its summary; what a session it does not record left there stays. Daemon
-  and sessions keep running: ledgers and `daemon.log` are rewritten in place, never through a symlink, without losing
-  concurrent appends, and held steers under their hook's lock. A failing step (`VACUUM` included) is reported, the
-  rest still run, and the command exits 1.
+  recorded checkout's ledgers and held steers, `daemon.log`, `hook-failures.jsonl` and `hook-failures.jsonl.1`.
+  It checks regular files at any depth under `.rerail/sessions/`, even in renamed folders, skipping links and hook
+  locks. An unfinished line of a ledger or of the live hook log, or a rejected row, can still hold secrets. Scrub names
+  the file or row, continues while the transaction remains open, and exits 1. It removes the rule child folders a stopped process left and
+  rewrites the database file. If this account cannot list a folder, scrub names it and checks the original paths
+  it can work out from the database. Other sessions or copies in that folder can keep their secrets. Daemon
+  and sessions keep running: scrub rewrites ledgers and logs in place, never through a symlink, without losing
+  concurrent appends. Scrub locks live held-steer files but not copies. It names replacements still in progress
+  and damaged held files it cannot read as JSON. It reports a failed step (including `VACUUM`), runs the rest
+  and exits 1.
   `rerail update` suggests it once.
 - **Removing everything.** `rerail install --remove --delete-data` deletes the databases, every `~/.rerail-clean-*`
   backup, the content cache and every recorded checkout's `.rerail/sessions`, rather than keeping them, then
@@ -1327,15 +1331,15 @@ request's code holds a secret: the Rerail check (below) hands the app key only t
 - **The Rerail check holds no key where it reads the pull request.** `reviewer-check.yml` runs on
   `pull_request_target` for every pull request, a fork's included, so the rules and the pass rule come from the base
   branch, and it hands the called workflow the app key without a same-repository gate. Its safety rests on the called
-  workflow, read at `check.yml@82cc0a6b` (Reviewer v0.3.1): the `scan` job checks the pull request out as data with
-  `contents: read`, no app key and no Actions cache, after it has uploaded the reviewer's own source. That job
-  installs the core and the packs at `next` from npm, and reads which versions `next` names from the reviewer's own
-  folder, so a `.npmrc` in the pull request can't change them. The `check` job, with no `GITHUB_TOKEN` scopes, is the
-  only one that names `REVIEWER_APP_PRIVATE_KEY`. It mints a neralabs-reviewer token with `checks: write` only, runs
-  the reviewer source the scan uploaded before checkout, and posts the check from the scan's results, which it
-  validates first. No job asks for more than the caller's `contents: read`. No model runs, and nothing goes to the
-  Rerail remote. Moving the pin means reading `check.yml` again. The check is report-only: main's ruleset does not
-  require it.
+  workflow, read at `check.yml@1059fb81` (Reviewer v0.3.1 with neralabs/reviewer#31): the `scan` job checks the pull
+  request out as data with `contents: read`, no app key and no Actions cache, after it has uploaded the reviewer's own
+  source. That job installs the core the base branch's `.rerail/rerail.json` `core` range admits (a semver range only,
+  read with no symlink followed) and the packs at `next` from npm, and asks npm from the reviewer's own folder, so a
+  `.npmrc` in the pull request can't change them. The `check` job, with no `GITHUB_TOKEN` scopes, is the only one that
+  names `REVIEWER_APP_PRIVATE_KEY`. It mints a neralabs-reviewer token with `checks: write` only, runs the reviewer
+  source the scan uploaded before checkout, and posts the check from the scan's results, which it validates first. No
+  job asks for more than the caller's `contents: read`. No model runs, and nothing goes to the Rerail remote. Moving
+  the pin means reading `check.yml` again. The check is report-only: main's ruleset does not require it.
 - **No branch code beside the write token.** `dependabot-pins.yml` runs branch code in a read-only job that uploads a
   patch; a second job applies only pin-file changes, then mints the write token and pushes.
 
@@ -1345,6 +1349,12 @@ request's code holds a secret: the Rerail check (below) hands the app key only t
 <summary>What remains</summary>
 
 - `release.yml` runs on any `v*` tag; the `release` environment approval is the only gate.
+- The core that the review (`reviewer.yml`) and the Rerail check (`reviewer-check.yml`) run is the newest release npm
+  has in the `core` range of the base branch's `.rerail/rerail.json`. While that range admits the 0.3.2 canaries and
+  0.3.2 is unreleased, that is a `release-canary.yml` publish: every core-changing merge to main publishes one, through
+  an environment with no required reviewer, so it is as trusted as main itself, not as a `release` approval. The
+  scan holds no key and reads the pull request as data; what such a core gets wrong is the check's verdict and the
+  findings the review is shown. The range's upper bound keeps a new core line behind an edit to that file.
 - An approval, the bot's included, survives later pushes: main's ruleset does not dismiss stale approvals, so a
   contributor can push to a branch after it is approved and merge it unreviewed.
 - `scripts/host/host-auth.ts` (developer smoke runs) copies an access-only OAuth token (no refresh token) into a
