@@ -1,7 +1,7 @@
 import { appendFileSync, truncateSync } from "node:fs";
-import { mkdtemp, readFile, realpath, writeFile } from "node:fs/promises";
+import { mkdtemp, open, readFile, realpath, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { describe, expect, expectTypeOf, it, onTestFinished, vi } from "vitest";
 import { readSessionLedger } from "../../../src/runtime/runtime.js";
 import * as records from "../../../src/runtime/session-records.js";
@@ -56,6 +56,24 @@ it.each([
   await expect(append("B")).rejects.toBe(full);
   await append("C");
   expect(await read()).toMatchObject({ entries: [event("A"), event("C")], lines: 2 });
+});
+
+it("keeps the append's own error when reading what it left fails too", async () => {
+  const { path, append } = await ledger();
+  const opened = await open(path);
+  const handles: { stat: () => Promise<unknown> } = Object.getPrototypeOf(opened);
+  await opened.close();
+  const unreadable = Object.assign(new Error("i/o error"), { code: "EIO" });
+  const stat = vi.spyOn(handles, "stat");
+  onTestFinished(() => stat.mockRestore());
+  watchFileCalls(dirname(path), call => {
+    if (call.kind !== "write" || call.path !== path) return;
+    return () => {
+      stat.mockRejectedValueOnce(unreadable);
+      throw full;
+    };
+  });
+  await expect(append("B")).rejects.toBe(full);
 });
 
 it("starts a fresh line after a cut scrub reserve in a live ledger", async () => {

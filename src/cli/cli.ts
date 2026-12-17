@@ -775,11 +775,21 @@ async function runSessionCommand(rawArgs: readonly string[]): Promise<number> {
   process.stdout.write(`${renderRerailSummary({
     ...summary,
     ...summaryCounts(summary, cwd),
-    damagedFile: damagedDatabase(),
+    ...await summaryDamage(),
     repositoryName: repositoryName(cwd),
     sigil: ADAPTER_CAPABILITIES[host].commandSigil,
   })}\n`);
   return open ? await openSessionPage(summary, cwd) : 0;
+}
+
+/**
+ * The damaged file `/rerail` names: where a daemon runs, its read failed on that file, which stands instead of saying
+ * Rerail is not running; where none runs, as after the recovery advice's `rerail daemon stop`, it follows that line.
+ */
+async function summaryDamage(): Promise<Pick<RerailSummaryInput, "damagedFile" | "noDaemon">> {
+  const damagedFile = damagedDatabase();
+  if (damagedFile === undefined) return {};
+  return (await lookupDaemon(defaultRerailHome())).status === "absent" ? { damagedFile, noDaemon: true } : { damagedFile };
 }
 
 /** `rerail daemon start [options]` or `rerail daemon stop`, in `home`. */

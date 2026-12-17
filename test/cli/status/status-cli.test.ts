@@ -290,6 +290,25 @@ describe("rerail status", () => {
     }
   });
 
+  // The recovery advice stops the daemon, and the damage stays recorded until a daemon start finds the file sound.
+  it("session with no daemon running says so and how to start it, then names the damage still recorded", async () => {
+    const own = realpathSync(mkdtempSync(join(tmpdir(), "rerail-session-stopped-")));
+    users.push(own);
+    const path = join(own, RERAIL_DATABASE_FILE);
+    setUpTestRepository(folder, {}, path);
+    damageTable(path, "events");
+    const db = openRerailDatabase(path, { readonly: true });
+    try {
+      expect(() => db.$client.prepare("SELECT * FROM events").all()).toThrow("database disk image is malformed");
+    } finally {
+      db.$client.close();
+    }
+    const { lines } = await commandHere(own, ["session", "codex", "s"]);
+    expect(lines.slice(0, 4)).toEqual([
+      "✕ Rerail is not running.", "  Start it with `rerail daemon start` in a terminal.", `SQLite reported damage in ${path}`, `  ${DATABASE_RECOVERY_ADVICE}`,
+    ]);
+  });
+
   it("status still reports damage after restart before any session runs", async () => {
     const own = realpathSync(mkdtempSync(join(tmpdir(), "rerail-restart-")));
     users.push(own);

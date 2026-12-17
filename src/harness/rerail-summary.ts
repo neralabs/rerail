@@ -4,8 +4,12 @@ import { databaseDamageLine, DATABASE_RECOVERY_ADVICE } from "../engine/storage/
 import type { SessionPresentation, SummaryState } from "../presentation/session-presentation.js";
 
 export interface RerailSummaryInput {
-  /** What to report instead of a missing daemon if its read failed on a damaged file. */
+  /**
+   * A file SQLite reported damaged: reported instead of a missing daemon, since a daemon's read failed on it, or, where
+   * no daemon runs (`noDaemon`), after the lines that say how to start one.
+   */
   damagedFile?: string | undefined;
+  noDaemon?: true;
   /** This session's presentation, read on demand; null where the coding agent cannot name its session (Cursor). */
   presentation: SessionPresentation | null;
   /** The repository's state when there is no session presentation; ignored otherwise. */
@@ -30,8 +34,10 @@ export interface RerailSummaryInput {
 
 const plural = (count: number, noun: string): string => `${count} ${noun}${count === 1 ? "" : "s"}`;
 
-function missingSummary({ damagedFile }: RerailSummaryInput): readonly string[] {
-  return damagedFile === undefined ? NOT_RUNNING : [databaseDamageLine(damagedFile), `  ${DATABASE_RECOVERY_ADVICE}`];
+function missingSummary({ damagedFile, noDaemon }: RerailSummaryInput): readonly string[] {
+  if (damagedFile === undefined) return NOT_RUNNING;
+  const damage = [databaseDamageLine(damagedFile), `  ${DATABASE_RECOVERY_ADVICE}`];
+  return noDaemon === true ? [...NOT_RUNNING, ...damage] : damage;
 }
 
 const NOT_RUNNING: readonly string[] = ["✕ Rerail is not running.", "  Start it with `rerail daemon start` in a terminal."];

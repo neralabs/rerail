@@ -443,13 +443,24 @@ export async function appendRecordLine(store: LineStore, path: string, value: un
     try {
       await handle.appendFile(`${prefix}${text}\n`, "utf8");
     } catch (error) {
-      // A write of just the separator leaves no unfinished bytes.
-      const { size: end } = await handle.stat();
-      if (end > size && linePrefix(handle.fd, end)) state.cut = { start: size, end };
+      await noteCut(handle, size, state);
       throw error;
     }
   } finally {
     await handle.close();
+  }
+}
+
+/**
+ * Notes in `state` the unfinished bytes a failed append left past `size`. A write of just the separator leaves none. A
+ * read that fails here notes nothing, and the append's own error stays the one its caller gets.
+ */
+async function noteCut(handle: FileHandle, size: number, state: JsonlAppendState): Promise<void> {
+  try {
+    const { size: end } = await handle.stat();
+    if (end > size && linePrefix(handle.fd, end)) state.cut = { start: size, end };
+  } catch {
+    // The append's error says what failed; this read only looked for what it left.
   }
 }
 

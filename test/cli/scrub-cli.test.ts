@@ -161,10 +161,13 @@ describe("rerail scrub", () => {
     ]);
     expect(output).toHaveBeenCalledWith("Scrubbed 4 lines in the hook failure log.\n");
 
+    // A hook may still be appending to the live part. No hook appends to the part moved aside.
     const cut = `{"reason":"${key}`;
     writeFileSync(path, cut);
-    expect(await runScrubCommand([], () => "usage")).toBe(0);
+    writeFileSync(`${path}.1`, cut);
+    expect(await runScrubCommand([], () => "usage")).toBe(1);
     expect(readFileSync(path, "utf8")).toBe(cut);
+    expect(readFileSync(`${path}.1`, "utf8")).toBe(`{"reason":"${marker}`);
     expect(output).toHaveBeenCalledWith(`Unfinished last line in ${path} may still hold a secret.\n`);
   });
 
@@ -546,9 +549,8 @@ describe("rerail scrub alongside running sessions", () => {
         .toEqual([pair, pair, pair, ["false", false], [placeholder], [clean.text]]);
 
       const first = printed();
-      const notice = first.split("\n").find(line => line.includes("unreadable"));
-      expect(notice).toMatch(/\b4 events\b/u);
-      expect(notice).toContain(path);
+      expect(first).toContain(`Rebuilt the unreadable binary copies of 2 events in ${path} from their scrubbed text.\n`);
+      expect(first).toContain(`Removed the unreadable binary copies of 2 events in ${path}; their text held no payload to rebuild them from, so those payloads are lost.\n`);
       expect(first).not.toContain(token);
       expect(await runScrubCommand([], () => "usage")).toBe(0);
       expect(printed().slice(first.length)).toContain("0 of 7 events, 0 of 1 audit,");
@@ -1387,7 +1389,7 @@ describe("rerail scrub under a key the record's writer does not use", () => {
       const after = sampleLine("after");
       writeFileSync(ledger, `${before}${joined}\n${after}${cut}`);
 
-      expect(await runScrubCommand([], () => "usage"), printed()).toBe(0);
+      expect(await runScrubCommand([], () => "usage"), printed()).toBe(1);
       expect(readFileSync(ledger, "utf8")).toBe(`${before}${redacted(joined, token).padEnd(joined.length)}\n${after}${cut}`);
       expect(printed()).toContain("Scrubbed 1 line in 1 session ledger ");
       expect(printed()).toContain(`Unfinished last line in ${ledger} may still hold a secret.\n`);
@@ -1922,6 +1924,44 @@ describe("rerail scrub over a held-steers file that is no list", () => {
       expect(printed()).toContain(`Left ${writing} (a hook may still be writing it); run rerail scrub again.\n`);
       expect(printed()).not.toContain(token.slice(4));
     } finally {
+      live.$client.close();
+    }
+  });
+
+  // Where the system does not say when a process started, a later process given the hook's pid looks like the hook to
+  // every run, so the scrub asks for the file's deletion instead of another run.
+  it("leaves a temporary replacement whose writer's pid another process may hold to be deleted, and exits 1", async () => {
+    const { sessions, token, live, printed } = await scrubFixture();
+    // Past Linux's largest pid, so no real process holds it. The stand-in process table has one running there, whose
+    // start it does not say, as a system whose start times Rerail does not read; every other pid is this computer's.
+    const reused = 2 ** 22 + 1;
+    type Read = (pid: number, ...rest: unknown[]) => unknown;
+    vi.doMock("../../src/engine/process-liveness.js", async importOriginal => {
+      const actual = await importOriginal<{ processState: Read; processStartedAtThroughEngine: Read }>();
+      return {
+        ...actual,
+        processState: (pid: number, ...rest: unknown[]) => (pid === reused ? "running" : actual.processState(pid, ...rest)),
+        processStartedAtThroughEngine: (pid: number, ...rest: unknown[]) =>
+          (pid === reused ? undefined : actual.processStartedAtThroughEngine(pid, ...rest)),
+      };
+    });
+    try {
+      vi.resetModules();
+      const scrub = (await import("../../src/cli/scrub-cli.js")).runScrubCommand;
+      mkdirSync(join(sessions, "claude-code-pending"), { recursive: true });
+      const writing = `${heldFile(sessions, "s1")}.${reused}.${randomUUID()}.tmp`;
+      const text = JSON.stringify([{ sessionId: "s1", content: `key ${token}` }]);
+      writeFileSync(writing, text);
+
+      expect(await scrub([], () => "usage")).toBe(1);
+      expect(readFileSync(writing, "utf8")).toBe(text);
+      expect(printed()).toContain(
+        `Left ${writing}: a running process holds the id of the process that wrote it, and this system does not say when that process `
+          + "started, so Rerail cannot tell whether a hook is still writing it. Delete it when no coding agent is running.\n",
+      );
+      expect(printed()).not.toContain("run rerail scrub again");
+    } finally {
+      vi.doUnmock("../../src/engine/process-liveness.js");
       live.$client.close();
     }
   });

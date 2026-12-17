@@ -56,6 +56,10 @@
 //                   the list the scrub reads (`unlistedStoreProblems`).
 //   home-logs       Literal .log and .jsonl filenames apart from the session stores belong in HOME_LOGS. A filename
 //                   beside the list, even in the owner, gives a writer a log that `rerail scrub` never reads.
+//   sqlite-open     A better-sqlite3 connection, with or without `new`, anywhere in src/ but the opens SQLITE_OPENS
+//                   names (src/engine/storage/damage/observed-sqlite.ts and the stores other than rerail.sqlite). A
+//                   connection opened elsewhere reports no damaged page: status, hooks and the daemon then say nothing
+//                   of a damaged database, and a caller that passes just `path` may still open rerail.sqlite.
 //
 // One walk of each file finds every way to reach a name: an `import` (named, default or namespace), `import x =
 // require(...)`, the module's name as an argument of any call (`require`, `import()`, a `createRequire` result,
