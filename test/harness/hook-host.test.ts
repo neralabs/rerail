@@ -31,6 +31,7 @@ import { runCodexHook } from "../../src/hosts/codex/index.js";
 import { markCursorCloud, runCursorHook } from "../../src/hosts/cursor/index.js";
 import { hookOptions, serveText, temporaryDirectories, sessionDatabaseQuery } from "../support/hook-events.js";
 import { fakeMachine } from "../support/platform/daemon-machine.js";
+import { gitRepository } from "../support/repository-setup.js";
 import { DEAD_PID } from "../support/processes/daemon-home.js";
 
 /** Resolves once `acquireLock` sees `EEXIST` on `path`, proving a contender reached the held session lock file. */
@@ -902,6 +903,27 @@ describe("a session's start where RERAIL_AUTOSTART keeps hooks from starting or 
     const { embedder: _testRuntime, ...daemonPath } = hookOptions(root);
     expect(await serveText(parsed => run(parsed, daemonPath), JSON.stringify(input(root)))).toEqual({ stdout: "{}\n", stderr: `rerail hook: ${reason}\n` });
     expect(existsSync(join(process.env.RERAIL_HOME!, HOOK_FAILURES_FILE))).toBe(true);
+  });
+});
+
+describe("a session's start where Rerail is off and the module holding its note does not load", () => {
+  afterEach(() => {
+    vi.doUnmock("../../src/runtime/daemon/hook-presentation.js");
+    vi.doUnmock("../../src/harness/hook-fallback.js");
+  });
+
+  // The running daemon answers that Rerail is off in the repository, so only the note loads the hook's local module, which
+  // an update can leave missing. The session starts with no note, as `offHereNote` gives one where it cannot tell.
+  it("answers nothing and writes no hook error", async () => {
+    const repository = gitRepository(join(await temporaryDirectory({ started: false }), "acme-api"));
+    vi.resetModules();
+    vi.doMock("../../src/runtime/daemon/hook-presentation.js", async importOriginal => ({ ...await importOriginal<object>(), readHookRepositoryState: async () => "stopped" }));
+    vi.doMock("../../src/harness/hook-fallback.js", () => {
+      throw new Error("Cannot find module 'dist/harness/hook-fallback.js'");
+    });
+    const fresh = await import("../../src/hosts/claude/index.js");
+    const start = JSON.stringify({ session_id: "s", cwd: repository, hook_event_name: "SessionStart", source: "startup" });
+    expect(await serveText(input => fresh.runClaudeHook(input), start)).toEqual({ stdout: "{}\n", stderr: "" });
   });
 });
 

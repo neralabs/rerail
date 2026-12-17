@@ -30,7 +30,6 @@ it("records the steer printed by the built Claude Code hook with an explicit emb
   await writeFile(pending, JSON.stringify([steer]));
 
   const written = { stdout: "", stderr: "" };
-  vi.stubEnv("CLAUDE_ENV_FILE", undefined);
   await serveHook(input => runClaudeHook(input, options), {
     stdin: Readable.from([JSON.stringify({ cwd: root, session_id: "session-1", hook_event_name: "SessionStart", source: "startup" })]),
     stdout: { write(chunk, callback) { written.stdout += chunk; callback(); } },

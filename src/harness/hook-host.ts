@@ -44,7 +44,6 @@ import {
   type SessionLock,
 } from "./hook-adapter.js";
 import type { SemanticEmbedder } from "../engine/native/semantic-types.js";
-
 import { rerailRunsIn } from "../engine/catalog/repository-model.js";
 import type * as HookFallback from "./hook-fallback.js";
 
@@ -84,9 +83,13 @@ export async function recordHookReceipt(
   await (await loadHookFallback()).recordReceipt(engineLink(endpoint), configuration, databasePath, receipt);
 }
 
-/** What a session starting in `workspace` where Rerail is off tells the person (`offHereNote`). */
+/**
+ * What a session starting in `workspace` where Rerail is off tells the person (`offHereNote`). Like `offHereNote` it never
+ * throws: where the module that holds the note does not load, the person is told nothing.
+ */
 export async function hookOffHereNote(host: RerailHost, workspace: string, databasePath?: string): Promise<string | undefined> {
-  return (await loadHookFallback()).offHereNote(host, workspace, databasePath);
+  const fallback = await loadHookFallback().catch(() => undefined);
+  return fallback?.offHereNote(host, workspace, databasePath);
 }
 
 /** A plain stop note for hosts that show it as a system message. Later hooks need not load the note reader. */
