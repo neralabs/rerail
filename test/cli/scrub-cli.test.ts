@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { type FileHandle, mkdtemp, open } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -1188,6 +1188,13 @@ describe("rerail scrub alongside running sessions", () => {
 /** `text` with each copy of `token`, a fixture's, as the scrub redacts it. */
 const redacted = (text: string, token: string): string => text.replaceAll(token, `[redacted:github-token:${createHash("sha256").update(token).digest("hex").slice(0, 6)}]`);
 
+function expectCleanCopy(path: string, before: string, token: string) {
+  const after = readFileSync(path, "utf8");
+  const entries = (text: string) => text.trimEnd().split("\n").map(line => JSON.parse(line) as unknown);
+  expect(after, path).not.toContain(token);
+  expect(entries(after), path).toEqual(entries(redacted(before, token)));
+}
+
 /** A steer whose every id holds `kept` and whose text and rule's title hold `token`, as a ledger or a hook holds one. */
 const steerWithIds = (token: string, kept: string) => ({
   sessionId: `s-${kept}`, agentId: `agent-${kept}`, toolCallId: `call-${kept}`, requested: "steer", mechanism: "additional-context", content: `key ${token}`,
@@ -1238,6 +1245,25 @@ describe("rerail scrub under a key the record's writer does not use", () => {
     }
   });
 
+  it("names a stray non-JSON file without a newline and exits 1 on every scrub until removal", async () => {
+    const { ledger, token, live, printed } = await scrubFixture();
+    try {
+      const path = join(ledger, "..", "notes");
+      writeFileSync(path, `key ${token}`);
+      for (let run = 0; run < 2; run++) {
+        const start = printed().length;
+        expect(await runScrubCommand([], () => "usage")).toBe(1);
+        expect(printed().slice(start)).toContain(`Left ${path}: it is not JSON. Delete it to remove what it holds.\n`);
+        expect(printed()).not.toContain(token);
+      }
+      expect(readFileSync(path, "utf8")).toBe(`key ${token}`);
+      unlinkSync(path);
+      expect(await runScrubCommand([], () => "usage")).toBe(0);
+    } finally {
+      live.$client.close();
+    }
+  });
+
   it("scrubs file-manager copies of the ledger and watermarks, not hook locks", async () => {
     const { sessions, ledger, token, live, printed } = await scrubFixture();
     try {
@@ -1255,9 +1281,7 @@ describe("rerail scrub under a key the record's writer does not use", () => {
       for (const [name, line] of copies) writeFileSync(join(ledger, "..", name), `${line}\n`);
 
       expect(await runScrubCommand([], () => "usage"), printed()).toBe(0);
-      for (const [name, line] of copies) {
-        expect(readFileSync(join(ledger, "..", name), "utf8"), name).toBe(`${redacted(line, token).padEnd(line.length)}\n`);
-      }
+      for (const [name, line] of copies) expectCleanCopy(join(ledger, "..", name), line, token);
       expect(readFileSync(lock, "utf8")).toBe(`${token}\n`);
       expect(printed()).toContain("Scrubbed 6 lines in 6 session ledgers ");
     } finally {
@@ -1280,7 +1304,7 @@ describe("rerail scrub under a key the record's writer does not use", () => {
       writeFileSync(join(folder, "entry"), JSON.stringify({ type: "event", eventId: id, note: "password=k7Qm2xVp9Lw4" }));
 
       expect(await runScrubCommand([], () => "usage"), printed()).toBe(0);
-      expect(readFileSync(join(folder, "events.jsonl"), "utf8")).toBe(redacted(lines, token).padEnd(lines.length));
+      expectCleanCopy(join(folder, "events.jsonl"), lines, token);
       expect(readFileSync(join(folder, "backup"), "utf8")).toBe(redacted(steer, token));
       expect(readFileSync(join(folder, `${sessionDigest}.patches`), "utf8")).toBe(redacted(calls, token));
       expect(readFileSync(join(folder, "entry"), "utf8")).toBe(JSON.stringify({ type: "event", eventId: id, note: "password=[redacted:password]" }));

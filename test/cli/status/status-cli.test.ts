@@ -12,9 +12,9 @@ import { afterAll, describe, expect, it, type TestContext, vi } from "vitest";
 import { stubUserHome } from "../../support/user-home.js";
 import { damageTable, putBackDamagedTable } from "../../support/engine/damaged-page.js";
 import { closeNativeTestDaemons, startNativeTestDaemon } from "../../support/native-daemon.js";
-import { LOCKS_DIR, openRerailDatabase, PACKAGE_ROOT, RERAIL_DATABASE_FILE, repositoryIdentityLocation } from "../../../src/engine/index.js";
+import { DATABASE_RECOVERY_ADVICE, LOCKS_DIR, openRerailDatabase, PACKAGE_ROOT, RERAIL_DATABASE_FILE, repositoryIdentityLocation } from "../../../src/engine/index.js";
 import { collectSupportBundle } from "../../../src/cli/support-bundle.js";
-import { workspaceStartState } from "../../../src/runtime/index.js";
+import { addRemote, workspaceStartState } from "../../../src/runtime/index.js";
 import { holdHomeAsDaemon } from "../../support/processes/home-lock.js";
 import { registerHarnesses } from "../../../src/setup/index.js";
 import { symlinkOrSkip } from "../../support/platform/links.js";
@@ -40,7 +40,15 @@ function status(cwd: string, env: NodeJS.ProcessEnv): SpawnSyncReturns<string> {
   });
 }
 
-const RECOVERY = "Pause coding agents, then run rerail daemon stop. Before trying recovery, keep the original database and any -wal and -shm files together. Work on a copy or restore a known-good backup. Restart the daemon to clear the warning if SQLite's quick check passes.";
+function runningDaemon(path: string, damageObserved: boolean) {
+  vi.doMock("../../../src/runtime/daemon-control.js", async importOriginal => ({
+    ...await importOriginal<Record<string, unknown>>(),
+    lookupDaemon: async () => ({
+      status: "running", state: { version: "test", pid: 123, url: "http://127.0.0.1:1/" },
+      health: { ui: "bundled", database: { path, exists: true, damageObserved }, healthy: true, native: { ok: true, kernelVersion: "test" }, model: { ok: true, message: "ok" } },
+    }),
+  }));
+}
 
 describe("rerail status", () => {
   const home = mkdtempSync(join(tmpdir(), "rerail-status-home-"));
@@ -152,31 +160,39 @@ describe("rerail status", () => {
     }
   });
 
-  it.each(["daemon health", "checkout read"])("names the damaged file and exits nonzero after %s reports corruption", async source => {
+  it.each([
+    { source: "daemon health", daemon: "running", exit: 5 },
+    { source: "checkout read", daemon: "running", exit: 5 },
+    { source: "checkout read", daemon: "stopped", exit: 3 },
+    { source: "outbox read", daemon: "running", exit: 5 },
+  ])("names the damaged file reported by $source with the daemon $daemon and exits $exit", async ({ source, daemon, exit }) => {
     const own = mkdtempSync(join(tmpdir(), "rerail-status-damaged-"));
     users.push(own);
-    const local = source === "checkout read";
-    const path = join(own, local ? RERAIL_DATABASE_FILE : "daemon.sqlite");
-    if (local) {
+    const path = join(own, source === "daemon health" ? "daemon.sqlite" : RERAIL_DATABASE_FILE);
+    if (daemon === "running") runningDaemon(path, source === "daemon health");
+    damageLocalRead(source, own, path);
+    const { lines, code } = await commandHere(own);
+    expect(lines.some(line => line.startsWith("The Rerail daemon is not running"))).toBe(daemon === "stopped");
+    if (source === "checkout read") expect(lines[0]).toContain(`Rerail in ${basename(folder)}: unknown`);
+    if (source === "outbox read") expect(lines).toContain("Remote sink: status unreadable (database disk image is malformed)");
+    expect(lines).toContain(`SQLite reported damage in ${path}. Hook events may not be recorded. ${DATABASE_RECOVERY_ADVICE}`);
+    expect(code).toBe(exit);
+  });
+
+  function damageLocalRead(source: string, own: string, path: string) {
+    if (source === "checkout read") {
       writeFileSync(path, "");
       vi.doMock("../../../src/runtime/repository-start.js", async importOriginal => ({
         ...await importOriginal<Record<string, unknown>>(),
         workspaceStartState() { throw new Database.SqliteError("database disk image is malformed", "SQLITE_CORRUPT"); },
       }));
-    } else {
-      vi.doMock("../../../src/runtime/daemon-control.js", async importOriginal => ({
-        ...await importOriginal<Record<string, unknown>>(),
-        lookupDaemon: async () => ({
-          status: "running", state: { version: "test", pid: 123, url: "http://127.0.0.1:1/" },
-          health: { ui: "bundled", database: { path, exists: true, damageObserved: true }, healthy: true, native: { ok: true, kernelVersion: "test" }, model: { ok: true, message: "ok" } },
-        }),
-      }));
     }
-    const { lines, code } = await commandHere(own);
-    expect(lines).toContain(`SQLite reported damage in ${path}. Hook events may not be recorded. ${RECOVERY}`);
-    expect(code).toBe(local ? 3 : 5);
-    if (local) expect(lines[0]).toContain(`Rerail in ${basename(folder)}: unknown`);
-  });
+    if (source === "outbox read") {
+      addRemote({ url: "https://example.com", token: "test-token", content: false }, own);
+      openRerailDatabase(path).$client.close();
+      damageTable(path, "events");
+    }
+  }
 
   it("names the scan request a hook upgrade left out in later status and the scrubbed support bundle", async () => {
     const own = realpathSync(mkdtempSync(join(tmpdir(), "rerail-upgrade-")));
@@ -267,7 +283,7 @@ describe("rerail status", () => {
       await startNativeTestDaemon(folder);
       await putBackDamagedTable(path, table);
       const { lines } = await commandHere(own, ["session", "codex", "s"]);
-      expect(lines.slice(0, 2)).toEqual([`SQLite reported damage in ${path}`, `  ${RECOVERY}`]);
+      expect(lines.slice(0, 2)).toEqual([`SQLite reported damage in ${path}`, `  ${DATABASE_RECOVERY_ADVICE}`]);
     } finally {
       await closeNativeTestDaemons();
       vi.unstubAllEnvs();
@@ -296,7 +312,7 @@ describe("rerail status", () => {
         const daemon = await restarted.startNativeTestDaemon(folder);
         expect(daemon.health().database).toMatchObject({ damageObserved: true });
         const { lines, code } = await commandHere(own);
-        expect(lines).toContain(`SQLite reported damage in ${path}. Hook events may not be recorded. ${RECOVERY}`);
+        expect(lines).toContain(`SQLite reported damage in ${path}. Hook events may not be recorded. ${DATABASE_RECOVERY_ADVICE}`);
         expect(code).toBe(5);
       } finally {
         await restarted.closeNativeTestDaemons();

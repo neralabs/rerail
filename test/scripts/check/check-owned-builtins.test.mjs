@@ -317,6 +317,20 @@ describe("check-owned-builtins", () => {
     ])).toEqual([]);
   });
 
+  it("refuses raw Rerail database opens even beside the outbox's own file", () => {
+    const path = "src/runtime/remote-outbox.ts";
+    const problems = ownedBuiltinProblems([{ path, text: [
+      'import Sqlite from "better-sqlite3";',
+      'import { DatabaseSync as Builtin } from "node:sqlite";',
+      'function openState(home) { return new Sqlite(join(home, REMOTE_OUTBOX_FILE)); }',
+      'const open = Sqlite;',
+      'new Sqlite(path, { readonly: true });',
+      'open(join(home, RERAIL_DATABASE_FILE));',
+      'new Builtin("rerail.sqlite");',
+    ].join("\n") }]);
+    expect(rules(problems)).toEqual([5, 6, 7].map(line => `${path}:${line}:sqlite-open`));
+  });
+
   it("refuses an unlisted home log beside the list or in another writer", () => {
     const problems = ownedBuiltinProblems([
       { path: "src/engine/storage/rerail-home.ts", text: 'const HOME_LOGS = { daemon: { format: "text", files: ["daemon.log"] } };\nconst extra = "extra.log";' },

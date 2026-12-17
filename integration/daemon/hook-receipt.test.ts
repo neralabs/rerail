@@ -2,7 +2,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { Readable } from "node:stream";
 import { afterEach, expect, it, vi } from "vitest";
-import { sessionStartNote, type AdapterDelivery } from "../../src/engine/index.js";
+import { DATABASE_RECOVERY_ADVICE, sessionStartNote, type AdapterDelivery } from "../../src/engine/index.js";
 import { pendingPath, type serveHook } from "../../src/harness/index.js";
 import type { runClaudeHook } from "../../src/hosts/claude/index.js";
 import { damageTable } from "../../test/support/engine/damaged-page.js";
@@ -22,7 +22,7 @@ it("names the damaged database when the built hook reads the checkout through it
   damageTable(options.databasePath!, "checkouts");
   const input = { cwd, session_id: "a", hook_event_name: "SessionStart", source: "startup" };
   await expect(built.runClaudeHook(input, options)).resolves.toEqual({
-    systemMessage: `SQLite reported damage in ${options.databasePath}: database disk image is malformed. Pause coding agents, then run rerail daemon stop. Before trying recovery, keep the original database and any -wal and -shm files together. Work on a copy or restore a known-good backup. Restart the daemon to clear the warning if SQLite's quick check passes.`,
+    systemMessage: `SQLite reported damage in ${options.databasePath}: database disk image is malformed. ${DATABASE_RECOVERY_ADVICE}`,
   });
 });
 

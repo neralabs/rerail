@@ -36,6 +36,7 @@ import {
 } from "./remote-config.js";
 import { POSTED_EVENTS_STREAM } from "./remote-cursors.js";
 import { V8_ONLY_PAYLOAD } from "../engine/storage/damage/event-payload.js";
+import { openObservedSqlite } from "../engine/storage/damage/observed-sqlite.js";
 
 export const SINK_PROTOCOL = 1;
 /** C1: one batch is at most 5 MB uncompressed. */
@@ -478,7 +479,7 @@ export class RemoteOutbox {
   #openRerail(): Database.Database | undefined {
     const path = join(this.#home, RERAIL_DATABASE_FILE);
     if (!existsSync(path)) return undefined;
-    const database = new Database(path, { readonly: true, fileMustExist: true });
+    const database = openObservedSqlite(path, { readonly: true, fileMustExist: true });
     database.pragma("busy_timeout = 5000");
     return database;
   }

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { defaultRerailDatabasePath, SqliteAuditControlStore } from "../../src/engine/index.js";
+import { DATABASE_RECOVERY_ADVICE, defaultRerailDatabasePath, SqliteAuditControlStore } from "../../src/engine/index.js";
 import { runClaudeHook } from "../../src/hosts/claude/index.js";
 import { runCodexHook } from "../../src/hosts/codex/index.js";
 import { runCursorHook } from "../../src/hosts/cursor/index.js";
@@ -19,10 +19,8 @@ describe.each([
   const input = (cwd: string) => host === "Cursor" ? { cwd, hook_event_name: "sessionStart", conversation_id: "a" }
     : { cwd, hook_event_name: "SessionStart", session_id: "a", source: "startup" };
   function advice(path: string) {
-    const line = `SQLite reported damage in ${path}: database disk image is malformed. Pause coding agents, then run rerail daemon stop. Before trying recovery, keep the original database and any -wal and -shm files together. Work on a copy or restore a known-good backup. Restart the daemon to clear the warning if SQLite's quick check passes.`;
-    return host === "Cursor" ? {
-      additional_context: `SQLite reported database damage, and Cursor shows the user nothing from Rerail. Begin your first reply with this line, exactly as written:\n${line}`,
-    } : { systemMessage: line };
+    const line = `SQLite reported damage in ${path}: database disk image is malformed. ${DATABASE_RECOVERY_ADVICE}`;
+    return host === "Cursor" ? { additional_context: expect.stringContaining(`\n${line}`) } : { systemMessage: line };
   }
 
   it("gives recovery advice when the hook cannot read the checkout", async () => {

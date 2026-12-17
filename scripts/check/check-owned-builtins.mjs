@@ -89,6 +89,31 @@ export const KEYED = [
 ];
 
 const inSrc = path => path.startsWith("src/");
+
+// A raw handle may point at rerail.sqlite even when its caller passes just `path`. Allow only the factory and the
+// known other stores. Uninstall reads checkouts with Node before removing the native driver and reports its own error.
+const SQLITE_OPENS = new Map([
+  ["src/engine/storage/damage/observed-sqlite.ts#openObservedSqlite", "path"],
+  ["src/runtime/remote-outbox.ts#openState", "REMOTE_OUTBOX_FILE"],
+  ["src/runtime/remote-cursors.ts#takenByRemotes", "outboxPath"],
+  ["src/setup/claude-status-store.ts#openStatusDatabase", "path"],
+  ["src/setup/settings-entries-store.ts#openDatabase", "path"],
+  ["src/cli/setup-cli.ts#recordedCheckouts", "path"],
+]);
+
+function allowedSqliteOpen(path, call) {
+  const file = call.arguments?.[0];
+  if (!file || file.text === ":memory:") return true;
+  const target = ts.isCallExpression(file) ? file.arguments.at(-1) ?? file : file;
+  return SQLITE_OPENS.get(`${path}#${functionName(call)}`) === target.getText();
+}
+
+function sqliteConstructor({ module, path }) {
+  const name = canonical(module, path).join(".");
+  if (module === "node:sqlite") return name === "DatabaseSync";
+  return module === "better-sqlite3" && name === "";
+}
+
 const inHookCode = path => path.startsWith("src/hosts/") || path.startsWith("src/harness/");
 
 /** The module of src/ that reads and writes session record files, by its repository path. */
@@ -559,7 +584,8 @@ const CHECKS = new Map([
   [ts.SyntaxKind.ExportSpecifier, ["checkLocalExport"]],
   [ts.SyntaxKind.ExportAssignment, ["checkExportAssignment"]],
   [ts.SyntaxKind.VariableStatement, ["checkExportedVariables"]],
-  [ts.SyntaxKind.CallExpression, ["checkProgram", "checkOptions", "checkDecode"]],
+  [ts.SyntaxKind.CallExpression, ["checkProgram", "checkOptions", "checkDecode", "checkSqlite"]],
+  [ts.SyntaxKind.NewExpression, ["checkSqlite"]],
 ]);
 
 /** A file's walk: what each local name reaches inside a watched module, and every finding. */
@@ -572,7 +598,7 @@ class Walk {
     /** The rules on decoding a file's text ({@link FileTexts}). */
     this.decodeRules = rules.filter(rule => rule.decodes === true);
     this.texts = new FileTexts(this, this.decodeRules);
-    this.modules = new Set(rules.flatMap(rule => rule.modules));
+    this.modules = new Set(["better-sqlite3", "node:sqlite", ...rules.flatMap(rule => rule.modules)]);
     /** @type {Map<string, { module: string, path: string[] }>} */
     this.bindings = new Map();
     /** @type {Map<string, { line: number, rule: string, message: string }>} */
@@ -633,7 +659,10 @@ class Walk {
 
   /** What a variable's value reaches inside a watched module, if it has one the walk can tell. */
   valueOf(declaration) {
-    return declaration.initializer === undefined ? undefined : this.resolve(declaration.initializer);
+    const value = declaration.initializer;
+    if (value === undefined) return undefined;
+    // Setup loads node:sqlite once with `const module = sqlite ??= require(...)`.
+    return this.resolve(value.operatorToken?.kind === ts.SyntaxKind.QuestionQuestionEqualsToken ? value.right : value);
   }
 
   /**
@@ -753,6 +782,14 @@ class Walk {
     for (const declaration of node.declarationList.declarations) {
       this.reportNamed(exposes, this.valueOf(declaration), declaration);
     }
+  }
+
+  /** better-sqlite3 also opens a connection when called without `new`. */
+  checkSqlite(call) {
+    const reach = this.resolve(call.expression);
+    if (reach === undefined || !sqliteConstructor(reach)) return;
+    if (!inSrc(this.source.fileName) || allowedSqliteOpen(this.source.fileName, call)) return;
+    this.report(call, { id: "sqlite-open", message: "opens SQLite directly; use openObservedSqlite so Rerail reports database damage" });
   }
 
   /** A call of a name a rule with `options` owns, passing one of them: `rm(path, { maxRetries: 10 })`. */

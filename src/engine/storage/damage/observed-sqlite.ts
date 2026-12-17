@@ -32,9 +32,8 @@ function watchStatement(path: string, statement: Database.Statement): void {
 
 /** The driver runs BEGIN and COMMIT itself, outside the statements it hands to us. */
 function watchTransactions(path: string, client: Database.Database): void {
-  const transaction = observed(path, client.transaction.bind(client));
   client.transaction = fn => {
-    const run = transaction(fn);
+    const run = observed(path, () => (Database.prototype.transaction<typeof fn>).call(client, fn))();
     const start = observed(path, run);
     return Object.assign(start, {
       default: start,
@@ -48,11 +47,11 @@ function watchTransactions(path: string, client: Database.Database): void {
 /** All connections to the Rerail file, including those that must not run schema upgrades. Only wrap this handle. */
 export function openObservedSqlite(path: string, options: Database.Options): Database.Database {
   const client = observed(path, () => new Database(path, options))();
-  client.exec = observed(path, client.exec);
-  client.pragma = observed(path, client.pragma);
-  const prepare = client.prepare.bind(client);
+  // A busy-wait guard may start after the connection opens. Look up each driver method when it runs.
+  client.exec = observed(path, sql => Database.prototype.exec.call(client, sql));
+  client.pragma = observed(path, (source, options) => Database.prototype.pragma.call(client, source, options));
   client.prepare = <Params extends NonNullable<unknown>, Row>(sql: string) => {
-    const statement = observed(path, () => prepare<Params, Row>(sql))();
+    const statement = observed(path, () => (Database.prototype.prepare<Params, Row>).call(client, sql))();
     watchStatement(path, statement);
     return statement;
   };
