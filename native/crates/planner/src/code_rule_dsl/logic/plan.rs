@@ -12064,11 +12064,7 @@ fn decoded_outputs_within(
     Ok((outputs, all_nodes))
 }
 
-/// The native outputs are decoded in parallel with no hold of the connection's symbols (`output_rows_parts`). A read
-/// of them held across that loop deadlocked a whole-checkout scan: the decoding thread waited at the loop's join for a
-/// piece another worker had taken; that worker, waiting at a join of its own, took a stratum's job (`run_one`) that
-/// read the symbols, queued behind a writer of them (`sym_atom`), and the writer waited for the decoder's read. Here
-/// the writer holds them for the whole decode: one that waits for them never returns.
+/// A writer holds the symbols for the whole decode, so a decode that takes their lock never returns.
 #[cfg(test)]
 mod decode_tests {
     use super::*;
@@ -12078,27 +12074,30 @@ mod decode_tests {
         let path = crate::code_rule_dsl::fixtures::temp();
         drop(crate::content_store::ContentStore::open(&path).unwrap());
         let db = Connection::open(&path).unwrap();
-        // Two outputs of 4,096 rows together: decoded by the parallel loop.
+        // Two outputs of 4,096 rows together: decoded by the parallel loop. Each row is a name and a number; the
+        // writer interns the names and holds the symbols until the decode is done.
         let n = 2048usize;
-        for rel in ["a", "b"] {
-            let flat: Vector<i64> = (0..2 * n as i64).collect();
-            let rows = crate::code_rule_dsl::facts::rows::Rows::frozen(2, flat, n);
-            crate::code_rule_dsl::logic::native::component::hold_as(&db, rel, crate::code_rule_dsl::logic::native::component::InRel::held(rows, n, vec![b'i'; 2], Vector::new()));
-        }
         let shared = crate::code_rule_dsl::logic::native::component::symbols(&db).unwrap();
-        let writing = shared.write().unwrap();
+        let mut writing = shared.write().unwrap();
+        let flat: Vector<i64> = (0..n as i64).flat_map(|i| [writing.id(&format!("name {i}")), i]).collect();
+        for rel in ["a", "b"] {
+            let rows = crate::code_rule_dsl::facts::rows::Rows::frozen(2, flat.clone(), n);
+            crate::code_rule_dsl::logic::native::component::hold_as(&db, rel, crate::code_rule_dsl::logic::native::component::InRel::held(rows, n, vec![b's', b'i'], Vector::new()));
+        }
         let (tx, rx) = std::sync::mpsc::channel();
         let decoder = std::thread::spawn(move || {
             let native: BTreeSet<String> = ["a", "b"].map(String::from).into();
-            let types = |_: &str| Some(vec!["number".to_owned(), "number".to_owned()]);
-            let got = decoded_outputs(&["a", "b"], &|_| false, &types, &db, None, "", true, &BTreeSet::new(), &native);
-            tx.send(got.map(|(outputs, _)| outputs.into_iter().map(|(name, rows)| (name, rows.len(), rows.row(n - 1).to_vec())).collect::<Vec<_>>())).unwrap();
+            let domains: lower::Domains = ["a", "b"].map(|rel| (rel.to_owned(), vec![lower::Domain::Name, lower::Domain::Int])).into();
+            let lowered = lower::Lowering { domains: &domains, dialect: crate::code_rule_dsl::language::GrammarDialect::Python };
+            let got = decoded_outputs(&["a", "b"], &|_| false, &|_| None, &db, Some(lowered), "", true, &BTreeSet::new(), &native);
+            let last = |rows: &output::Rows| (rows.text(rows.row(n - 1)[0]).to_owned(), rows.row(n - 1)[1]);
+            tx.send(got.map(|(outputs, _)| outputs.into_iter().map(|(name, rows)| (name, rows.len(), last(&rows))).collect::<Vec<_>>())).unwrap();
         });
         let got = rx.recv_timeout(std::time::Duration::from_secs(60));
         drop(writing);
         decoder.join().unwrap();
         let got = got.expect("the outputs decoded while a writer held the symbols").unwrap();
-        let last = vec![2 * n as i64 - 2, 2 * n as i64 - 1];
+        let last = (format!("name {}", n - 1), n as i64 - 1);
         assert_eq!(got, vec![("a".to_owned(), n, last.clone()), ("b".to_owned(), n, last)]);
     }
 }

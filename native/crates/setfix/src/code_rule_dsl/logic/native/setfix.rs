@@ -9160,10 +9160,8 @@ pub fn output_rows(conn: &Connection, table: &str, how: &[Shown]) -> Result<Opti
 /// Decodes a held native relation directly into flat `(vals, texts, count)` parts suitable for `output::Rows::of_parts`,
 /// avoiding intermediate `Vec<Vec<rusqlite::types::Value>>`, per-cell `String` clones, and per-row `Vec<Cell>` allocations.
 /// Deduplicates symbols and packed paths per relation via integer hash maps so `syms.with_name` runs once per unique atom.
-/// The texts are read through a cursor of its own over the symbols' arena (`Interner::for_loading`), never under their
-/// lock: the planner decodes its outputs in parallel, and a read of the lock held across that loop deadlocked a scan
-/// (its thread waited at the loop's join for a piece another worker had taken; that worker, waiting at a join of its own,
-/// took a stratum's job, which queued behind a writer of the symbols, `sym_atom`, and the writer waited for the read).
+/// The texts are read through a cursor of its own (`Interner::for_loading`), never under the symbols' lock, because
+/// callers decode in parallel (see `Symbols`).
 pub fn output_rows_parts(
     rel: &InRel,
     symbols: &Symbols,
