@@ -18,6 +18,7 @@ import { storedList } from "../engine/storage/stored-list.js";
 import { tableColumns } from "../engine/storage/table-probe.js";
 import { type HookHost, withPendingFileLock } from "../harness/hook-adapter.js";
 import { preUpdateSnapshotPath } from "./project-cli.js";
+import { hasHelpFlag, writeCommandUsage } from "./usage/usage.js";
 import { DAEMON_LOG_FILE } from "../runtime/daemon-control.js";
 import {
   openRecordLines, type LineStore, type RecordFolder, type RecordStore, scrubbedRecordLine, SESSION_RECORD_STORES, type WholeStore, writeRecord,
@@ -1010,6 +1011,7 @@ function scrubRecordingDatabase(path: string): { complete: boolean; recorded: Re
  * nothing.
  */
 export async function runScrubCommand(args: readonly string[], usage: () => string): Promise<number> {
+  if (hasHelpFlag(args)) return writeCommandUsage("scrub");
   parseArguments(args, { flags: [], options: [] }, argument => `Unknown scrub option: ${argument}\n\n${usage()}`);
   const home = defaultRerailHome();
   const path = join(home, RERAIL_DATABASE_FILE);

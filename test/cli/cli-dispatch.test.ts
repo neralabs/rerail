@@ -150,6 +150,37 @@ describe("rerail's command dispatch", () => {
     expect(run.status).toBe(0);
   }, 60_000);
 
+  it.each([
+    [["rules", "--help"], "  rerail rules export [--output <rules.json>]"],
+    [["rules", "-h"], "  rerail rules move "],
+    [["rules", "help"], "  rerail rules import <rules.json> [--replace]"],
+    [["packs", "--help"], "  rerail packs [list]"],
+    [["state", "--help"], "  rerail state [--set-up | --never-started]"],
+    [["manage", "--help"], "  rerail manage [--print]"],
+    [["status", "--help"], "  rerail status"],
+    [["version", "--help"], "  rerail version"],
+    [["session", "-h"], "  rerail session [<host> [<session-id>]] [--open]"],
+    [["start", "--help"], "  rerail start "],
+    [["stop", "-h"], "  rerail stop "],
+    [["daemon", "--help"], "  rerail daemon start "],
+    [["daemon", "start", "--help"], "  rerail daemon start "],
+    [["daemon", "stop", "--help"], "  rerail daemon stop"],
+    [["seed", "--help"], "  rerail seed"],
+    [["scope", "--help"], "  rerail scope delete "],
+    [["update", "check", "--help"], "  rerail update check [--channel <tag>]"],
+    [["update", "status", "--help"], "  rerail update status"],
+    [["events", "--help"], "  rerail [--profile <name>] events "],
+    [["activate", "--help"], "  rerail [--profile <name>] activate --file "],
+  ] as Array<[string[], string]>)("%j prints command usage on stdout and exits 0", (args, expectedLine) => {
+    vi.stubEnv("RERAIL_EXPERIMENTAL_EVENT_STREAM", "0");
+    vi.stubEnv("RERAIL_EXPERIMENTAL_ACTIVATION_PROFILES", "0");
+    const run = rerail(args);
+    expect(run.stdout).toMatch(/^Usage:\n/u);
+    expect(run.stdout).toContain(expectedLine);
+    expect(run.stderr).toBe("");
+    expect(run.status).toBe(0);
+  }, 60_000);
+
   it("bare rerail points a newcomer at rerail setup and rerail help, without the usage, and exits 1", () => {
     const run = rerail([]);
     expect(run.stderr).toBe("rerail: Missing command.\nTo get started, run rerail setup inside one of your repositories.\nrerail help lists every command.\n");

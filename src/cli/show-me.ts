@@ -17,6 +17,7 @@ import { removeLibraryRule, storedLibraryRows, upsertLibraryRule } from "../engi
 import { defaultRerailDatabasePath, openRerailDatabase, type RerailDatabase } from "../engine/storage/database.js";
 import { libraryRules, ruleAttachments } from "../engine/storage/schema.js";
 import { workspaceStartState } from "../runtime/repository-start.js";
+import { hasHelpFlag, writeCommandUsage } from "./usage/usage.js";
 
 export const SHOW_ME_RULE_ID = "local:rerail-show-me";
 /** The one file the demo rule checks, at the top of the checkout. */
@@ -178,6 +179,7 @@ function cleanupText({ fileRemoved, ruleRemoved }: ShowMeCleanup): string {
 /** `rerail show-me [--repo <dir>] [--json]` and `rerail show-me --cleanup [--repo <dir>] [--json]`. */
 export function runShowMeCommand(args: readonly string[], usage: () => string, io: ShowMeCommandIo = {}): number {
   const stdout = io.stdout ?? process.stdout;
+  if (hasHelpFlag(args)) return writeCommandUsage("show-me", undefined, stdout);
   const { flags, options } = parseArguments(
     args,
     { flags: ["--cleanup", "--json"], options: ["--repo"] },

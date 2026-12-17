@@ -42,6 +42,7 @@ import { loadNativeBinding, type NativeBinding } from "../../engine/native/nativ
 import { clean } from "../../harness/setup-screens.js";
 import { rulesAtRef } from "../headless-scan.js";
 import { declaredScanPacks } from "../scan-packs.js";
+import { hasHelpFlag, isHelpAction, writeCommandUsage } from "../usage/usage.js";
 
 /** The schema id of `rerail config check --json`'s document. */
 export const CONFIG_SCHEMA = "rerail.config/1";
@@ -245,6 +246,7 @@ const packCount = (count: number): string => count === 1 ? "1 pack" : `${count} 
  * is not.
  */
 async function runCheck(args: readonly string[], usage: () => string, place: ConfigPlace): Promise<number> {
+  if (hasHelpFlag(args)) return writeCommandUsage("config", "check", place.out);
   const { flags, options } = parseArguments(args, { flags: ["--json", "--no-rules"], options: ["--rules-ref"] }, argument => `Unknown config check option: ${argument}\n\n${usage()}`);
   const root = topLevel(place.cwd);
   const ref = options.get("--rules-ref");
@@ -277,6 +279,7 @@ function say(out: ConfigPlace["out"], lines: readonly string[]): void {
  * removed after the manifest was written, says to remove it by hand, and exits 1.
  */
 function runMigrate(args: readonly string[], usage: () => string, place: ConfigPlace): number {
+  if (hasHelpFlag(args)) return writeCommandUsage("config", "migrate", place.out);
   parseArguments(args, { flags: [], options: [] }, argument => `Unknown config migrate option: ${argument}\n\n${usage()}`);
   const root = topLevel(place.cwd);
   const coreVersion = activeCoreVersion();
@@ -338,6 +341,7 @@ function runMigrate(args: readonly string[], usage: () => string, place: ConfigP
 /** `rerail config check` or `rerail config migrate`. */
 export async function runConfigCommand(args: readonly string[], usage: () => string, place: ConfigPlace = { cwd: process.cwd(), out: process.stdout }): Promise<number> {
   const [subcommand, ...rest] = args;
+  if (isHelpAction(subcommand)) return writeCommandUsage("config", undefined, place.out);
   if (subcommand === "check") return await runCheck(rest, usage, place);
   if (subcommand === "migrate") return runMigrate(rest, usage, place);
   throw new Error(`${CONFIG_USAGE}\n\n${usage()}`);

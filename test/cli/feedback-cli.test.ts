@@ -219,4 +219,13 @@ describe("rerail feedback", () => {
     expect(out).toBe(`Rerail has no feedback notes on ${RULE}.\n`);
     expect(existsSync(databasePath)).toBe(false);
   });
+
+  it("keeps -h and --help inside a feedback reason instead of printing usage", async () => {
+    const { run, notes } = await steeredRepository();
+
+    const output = await run(RULE, "the", "-h", "and", "--help", "flags", "stay", "text");
+
+    expect(output).toContain(`Rerail kept your note on ${RULE}`);
+    expect(notes()).toEqual([expect.objectContaining({ ruleId: RULE, reason: "the -h and --help flags stay text" })]);
+  });
 });

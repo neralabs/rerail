@@ -27,6 +27,7 @@ import { defaultRerailDatabasePath, openRerailDatabase } from "../engine/storage
 import { readRulesDashboard } from "../presentation/session-presentation.js";
 import { createMergeAssistService, MergeAssistError, type MergeAssistService, type MergeAssistSettingsChange } from "../runtime/merge-assist/service.js";
 import type { GithubClient } from "../runtime/merge-assist/github.js";
+import { hasHelpFlag, isHelpAction, writeCommandUsage } from "./usage/usage.js";
 
 const ACTIONS = ["status", "on", "off", "scan", "conflicts", "dismiss", "settings"] as const;
 type MergeAssistAction = (typeof ACTIONS)[number];
@@ -464,8 +465,16 @@ function refuse(io: MergeAssistCommandIo, json: boolean, code: string, message: 
  * Refused before anything is read or opened while the experiment is off ({@link mergeAssistExperimentEnabled}).
  */
 export async function runMergeAssistCommand(args: readonly string[], usage: () => string, io: MergeAssistCommandIo = {}): Promise<number> {
-  if (!mergeAssistExperimentEnabled()) return refuse(io, args.includes("--json"), "experimental-off", experimentOffMessage("MERGE_ASSIST"));
   const stdout = io.stdout ?? process.stdout;
+  const [first, ...rest] = args;
+  if (isHelpAction(first)) return writeCommandUsage("merge-assist", undefined, stdout);
+  if (first !== undefined && ACTIONS.includes(first as MergeAssistAction) && hasHelpFlag(rest)) {
+    return writeCommandUsage("merge-assist", first, stdout);
+  }
+  if ((first === undefined || first.startsWith("-")) && hasHelpFlag(args)) {
+    return writeCommandUsage("merge-assist", undefined, stdout);
+  }
+  if (!mergeAssistExperimentEnabled()) return refuse(io, args.includes("--json"), "experimental-off", experimentOffMessage("MERGE_ASSIST"));
   const { step, root, name, json } = invocation(args, usage);
   const session = io.openService?.() ?? openDefaultService(io.github);
   let outcome: Outcome;

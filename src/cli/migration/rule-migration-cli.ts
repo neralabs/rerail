@@ -30,6 +30,7 @@ import { readLibraryRow, storedLibraryRows } from "../../engine/catalog/rule-lib
 import { stderrRowLog } from "../../engine/catalog/rule-quarantine.js";
 import { WORKTREE_PACK_ID, WORKTREE_RULES_FOLDER, worktreeRuleCatalog } from "../../engine/catalog/worktree-pack.js";
 import { compareDeterministicStrings } from "../../engine/stable-json.js";
+import { commandUsage, hasHelpFlag } from "../usage/usage.js";
 import {
   defaultRerailDatabasePath,
   openRerailDatabase,
@@ -626,6 +627,12 @@ export async function runRuleMigrationCommand(
   io?: RuleMigrationIo,
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<number> {
+  if (hasHelpFlag(args)) {
+    const text = commandUsage("rules", "move");
+    if (io !== undefined) io.say(text);
+    else process.stdout.write(`${text}\n`);
+    return 0;
+  }
   const parsed = parseMoveArguments(args, usage);
   const session = agentSession(env);
   if (parsed.removeLocal && session !== undefined) {

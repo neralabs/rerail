@@ -16,6 +16,7 @@ import { listRepositories, lookupCheckout, repositoryHistoryIds } from "../engin
 import { defaultRulesDumpPath, exportRulesDump, importRulesDump } from "../engine/catalog/rule-bootstrap.js";
 import { recordEveryRepositoryRules } from "../engine/catalog/repository-rules/recorded-rules.js";
 import { agentRunsText, agentSession } from "../engine/agent-session.js";
+import { hasHelpFlag, isHelpAction, writeCommandUsage } from "./usage/usage.js";
 
 /** Where `rerail update` leaves a consistent copy of the Rerail database before it switches versions. */
 export function preUpdateSnapshotPath(databasePath: string): string {
@@ -160,8 +161,10 @@ export function runRulesCommand(
 ): number {
   const stdout = io.stdout ?? process.stdout;
   const action = args[0];
+  if (isHelpAction(action)) return writeCommandUsage("rules", undefined, stdout);
   const database = defaultRerailDatabasePath();
   if (action === "export") {
+    if (hasHelpFlag(args.slice(1))) return writeCommandUsage("rules", "export", stdout);
     const { options } = parseArguments(
       args.slice(1),
       { flags: [], options: ["--output"] },
@@ -188,6 +191,7 @@ export function runRulesCommand(
     return 0;
   }
   if (action === "import") {
+    if (hasHelpFlag(args.slice(1))) return writeCommandUsage("rules", "import", stdout);
     const session = agentSession(env);
     if (session !== undefined) throw new Error(`${agentRunsText("rules import", session)}: it replaces your rules. Run it in a terminal of your own.`);
     const file = args[1];
@@ -314,6 +318,7 @@ function reportErase(database: string, { erased, eraseFailure }: HistoryReset): 
  * what may remain and exits 1, and running it again finishes the rewrite.
  */
 export function runResetCommand(args: readonly string[], usage: () => string): number {
+  if (hasHelpFlag(args)) return writeCommandUsage("reset");
   parseArguments(args, { flags: [], options: [] }, argument => `Unknown reset option: ${argument}\n\n${usage()}`);
   const database = defaultRerailDatabasePath();
   if (!existsSync(database)) {

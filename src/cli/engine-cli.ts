@@ -3,12 +3,9 @@ import { basename, extname, resolve } from "node:path";
 import { bundledCodeRuleDslDirectory } from "../engine/code-rule/code-rule-compile.js";
 import { requireExperiment } from "../engine/experimental-features.js";
 import { loadNativeBinding, type CodeRuleDslSourceFormat, type NativeSlicePolicy } from "../engine/native/native.js";
+import { ENGINE_USAGE, hasHelpFlag, isHelpAction, writeCommandUsage } from "./usage/usage.js";
 
-export const ENGINE_USAGE = [
-  "  rerail engine dump --rule <file>... [--clause <id>] [--fused] [--setplan]   experimental: rerail engine needs RERAIL_EXPERIMENTAL_ENGINE_TOOLS=1",
-  "  rerail engine asm <file.rir>",
-  "  rerail engine sql <store.sqlite> <request.json>",
-];
+export { ENGINE_USAGE };
 
 /**
  * The engine's text tools (list step 18, P spec-tooling §2.2.1–2.2.2): `dump` lowers rule files without a store
@@ -17,8 +14,12 @@ export const ENGINE_USAGE = [
  * RERAIL_EXPERIMENTAL_ENGINE_TOOLS=1.
  */
 export function runEngineCommand(args: readonly string[], usage: () => string): number {
-  requireExperiment("ENGINE_TOOLS");
   const [subcommand, ...rest] = args;
+  if (isHelpAction(subcommand)) return writeCommandUsage("engine");
+  if ((subcommand === "dump" || subcommand === "asm" || subcommand === "sql") && hasHelpFlag(rest)) {
+    return writeCommandUsage("engine", subcommand);
+  }
+  requireExperiment("ENGINE_TOOLS");
   if (subcommand === "dump") return dump(rest, usage);
   if (subcommand === "asm") return assemble(rest, usage);
   if (subcommand === "sql") return sql(rest, usage);
