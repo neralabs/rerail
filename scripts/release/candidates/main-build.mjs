@@ -29,7 +29,7 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import semver from "semver";
 import { nextCoreVersion, setLockVersion, setPackageVersion } from "../core.mjs";
-import { isCanaryBuildVersion } from "./canary-build.mjs";
+import { isCanaryBuildVersion } from "../dist-tags.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 

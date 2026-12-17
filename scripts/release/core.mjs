@@ -752,17 +752,42 @@ export function packedPackRefusals(folder, { commit, coreVersion, published = pu
   return entries.flatMap((entry) => packedRefusals(folder, entry, { published, commit, coreVersion, tagCommitOf }));
 }
 
-/** Why the tarball of manifest entry `entry` in `folder` can't be published (packedPackRefusals), each naming the pack. */
-function packedRefusals(folder, entry, context) {
+/** `refusalsOf(directory)` for the tarball of manifest entry `entry` in `folder`, unpacked at `directory` meanwhile. */
+function inUnpacked(folder, entry, refusalsOf) {
   const unpacked = mkdtempSync(join(tmpdir(), `rerail-packed-${entry.id}-`));
   try {
     // The archive on standard input, unpacked in the working folder: GNU tar on Windows reads a drive letter's colon
     // as a remote host, and fails on an absolute path given to -C.
     execFileSync("tar", ["-xzf", "-"], { cwd: unpacked, input: readFileSync(join(folder, entry.file)) });
-    return unpackedRefusals(join(unpacked, "package"), entry, context);
+    return refusalsOf(join(unpacked, "package"));
   } finally {
     rmSync(unpacked, { recursive: true, force: true });
   }
+}
+
+/** Why the tarball of manifest entry `entry` in `folder` can't be published (packedPackRefusals), each naming the pack. */
+const packedRefusals = (folder, entry, context) => inUnpacked(folder, entry, (directory) => unpackedRefusals(directory, entry, context));
+
+/**
+ * Why the one core `coreVersion` refuses the pack tarballs in `folder` (packs-pack.ts's, with their manifest.json): a
+ * core range that does not admit it, or what it refuses of the pack as packed (coreRefusals). release-canary.yml
+ * checks each pack `canary` build so against the core `canary` build it ships beside, before publishing it. Installs
+ * and runs that core, so it belongs in a job holding no write token. Returns the failures, each naming its pack; none
+ * when the core loads every pack.
+ */
+export function packedCoreRefusals(folder, coreVersion) {
+  const entries = JSON.parse(readFileSync(join(folder, "manifest.json"), "utf8"));
+  return entries.flatMap((entry) =>
+    inUnpacked(folder, entry, (directory) => {
+      const pack = `${entry.name}@${entry.version}`;
+      const range = JSON.parse(readFileSync(join(directory, "package.json"), "utf8")).peerDependencies?.[CORE_NAME];
+      if (range === undefined) return [`${pack}: its package.json has no core range`];
+      if (!semver.satisfies(coreVersion, range, { includePrerelease: true })) return [`${pack}: its core range ${range} does not admit core ${coreVersion}`];
+      const refusals = coreRefusals(coreVersion, { [entry.id]: packToCheck(directory) })[entry.id] ?? [];
+      if (refusals.length === 0) console.log(`${pack}: core ${coreVersion} loads it`);
+      return refusals.length === 0 ? [] : [`${pack}: core ${coreVersion} refuses ${refusals.join("; ")}`];
+    }),
+  );
 }
 
 /** Why the pack unpacked at `directory` from manifest entry `entry` can't be published (packedRefusals). */
@@ -781,3 +806,21 @@ function unpackedRefusals(directory, { id, name, version }, context) {
 
 /** The core range that leaves out every core older than `floor`: what the Release pull request writes. */
 export const raisedCoreRange = (floor) => `>=${floor}-0`;
+
+/**
+ * The core range a pack `canary` build ships with beside core `canary` build `core` (packs-pack.ts --core), given its
+ * own `range`. Rerail reads a range with prereleases included, npm without them past the comparator's own release, so
+ * `>=0.3.0-0` admits `0.3.1-canary.2` in Rerail and refuses it in npm, which then refuses to install the two in one
+ * project. Where Rerail admits `core` and npm does not, the range gains `|| >=<core's release>-0`, which admits that
+ * core in npm's reading too and no core older than `range`'s floor in Rerail's: npm and Rerail read a prerelease of
+ * the floor's own release alike, so the two differ only for a core on a later release, which the added bound starts
+ * at. Otherwise it is left as it is: npm admits `core` already, or Rerail refuses it, which the canary run's check
+ * (packedCoreRefusals) then reports. Throws for a range other than one open lower bound (isOpenRange), whose upper
+ * bound the added alternative would lift.
+ */
+export function canaryCoreRange(range, core) {
+  if (semver.satisfies(core, range) || !semver.satisfies(core, range, { includePrerelease: true })) return range;
+  if (!isOpenRange(range)) throw new Error(`core range ${range} is not one open lower bound, so it can't be widened to admit core ${core} in npm's reading`);
+  const { major, minor, patch } = semver.parse(core);
+  return `${range} || >=${major}.${minor}.${patch}-0`;
+}
