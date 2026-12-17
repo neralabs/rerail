@@ -30,7 +30,7 @@ export {
   startDaemon,
   stopDaemon,
 } from "./daemon-control.js";
-export { engineRequestBody, type EngineService, ingestEngineEvent, parseEngineRequest, startEngineService } from "./engine-service.js";
+export { engineRequestBody, type EngineService, engineWorktreeWalks, ingestEngineEvent, parseEngineRequest, startEngineService } from "./engine-service.js";
 export { ENGINE_CHALLENGE_HEADER, ENGINE_PROOF_PATH, engineProof } from "./daemon/engine-proof.js";
 export { WAITED_START_FAILED_FILE } from "./daemon/daemon-waits.js";
 export {

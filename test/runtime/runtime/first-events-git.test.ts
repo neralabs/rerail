@@ -1,10 +1,15 @@
 import * as childProcess from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
+import * as fs from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, type MockInstance, vi } from "vitest";
 
 vi.mock("node:child_process", { spy: true });
+vi.mock("node:fs/promises", async importOriginal => {
+  const actual = await importOriginal<typeof fs>();
+  return { ...actual, opendir: vi.fn(actual.opendir) };
+});
 
 /** What each placement's submodule read waits for first, by the checkout it reads: nothing unless a case sets it. */
 const submoduleReads = vi.hoisted(() => ({ before: (_checkout: string): Promise<void> | undefined => undefined }));
@@ -41,7 +46,8 @@ vi.mock("../../../src/engine/code-rule/checkout-code-rule-router.js", async () =
   return actual;
 });
 
-import { codeRuleSchema } from "../../../src/engine/index.js";
+import { CodeRuleBridge, codeRuleSchema, RepositoryWorktreeWalks } from "../../../src/engine/index.js";
+import { StampTreeWatch } from "../../engine/code-rule/worktree-walks/support/stamp-tree-watch.js";
 import { RerailRuntime, SqliteSessionReader } from "../../../src/runtime/index.js";
 import { testEmbedder } from "../../support/hook-events.js";
 import { setUpTestRepository } from "../../support/repository-rules.js";
@@ -106,6 +112,12 @@ async function blockingGitStarts(act: () => Promise<unknown>, installation: bool
   await act();
   const counted = (call: readonly unknown[]): boolean => isGit(call) && (installation || !(call[1] as string[]).includes(`--git-dir=${NULL_DEVICE}`));
   return calls.slice(before).filter(counted).map(([, args]) => (args as string[]).filter((arg, i, all) => arg !== "-c" && all[i - 1] !== "-c"));
+}
+
+function openedBridge(opened: MockInstance<CodeRuleBridge["openWorkspace"]>, sessionId: string): CodeRuleBridge {
+  const bridge = opened.mock.contexts[opened.mock.calls.findIndex(([id]) => id === sessionId)];
+  if (!(bridge instanceof CodeRuleBridge)) throw new Error(`Code rules did not open for ${sessionId}`);
+  return bridge;
 }
 
 describe("a repository's first events in a daemon", () => {
@@ -216,6 +228,36 @@ describe("a repository's first events in a daemon", () => {
       placing.resolve();
       submoduleReads.before = () => undefined;
       await runtime.dispose();
+    }
+  });
+
+  it("checks the first shell edit after startup without listing the checkout again", { timeout: 30_000 }, async () => {
+    const { root, checkouts: [main], databasePath } = startedRepository(0);
+    const cwd = main!;
+    setUpTestRepository(cwd, { library: [{ kind: "code", rule: printRule }] }, databasePath);
+    const watch = new StampTreeWatch({ byFolder: process.platform === "linux" });
+    const worktreeWalks = new RepositoryWorktreeWalks({ gapMs: 0, treeWatch: watch });
+    const runtime = new RerailRuntime({ storageRoot: join(root, "sessions"), databasePath, workspaceRoot: cwd, autostart: false, embedder: testEmbedder, worktreeWalks, discoveryWaitMs: Infinity });
+    const opened = vi.spyOn(CodeRuleBridge.prototype, "openWorkspace");
+    const listings = () => vi.mocked(fs.opendir).mock.calls.filter(([path]) => path === cwd).length;
+    try {
+      const sessionId = "first-result";
+      await runtime.ingest({ kind: "session-start", eventId: "first-start", session: { host: "claude-code", sessionId, cwd } });
+      await runtime.codeRulesOpened(sessionId);
+      await openedBridge(opened, sessionId).settleWalk();
+      const before = listings();
+      expect(before).toBeGreaterThan(0);
+      audited.calls.length = 0;
+      const tool = { sessionId, toolCallId: "shell", toolName: "Bash", input: { command: "python3 write.py" }, cwd };
+      await runtime.ingest({ kind: "call", eventId: "first-call", ...tool, effect: effectOf(tool.toolName, tool.input) });
+      writeFileSync(join(cwd, "app.py"), "print(1)\n");
+      await runtime.ingest({ kind: "result", eventId: "first-result", ...tool, output: "" });
+      expect(listings() - before).toBe(0);
+      expect(audited.calls.flatMap(([, batch]) => batch.edits.map(edit => edit.path))).toEqual(["app.py"]);
+    } finally {
+      opened.mockRestore();
+      await runtime.dispose();
+      worktreeWalks.close();
     }
   });
 

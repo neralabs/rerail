@@ -1474,7 +1474,7 @@ export function engineWorktreeWalks(): RepositoryWorktreeWalks {
   if (treeWatch === undefined) {
     process.stderr.write("rerail: the engine is older than Rerail and has no file-system watch: every walk reads every other worktree\n");
   }
-  return new RepositoryWorktreeWalks({ treeWatch });
+  return new RepositoryWorktreeWalks({ treeWatch, keepRuleFileReads: true });
 }
 
 /** A timing for each hook event, writing to `log` (`HookEventTiming`). */

@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { subscribe, unsubscribe } from "node:diagnostics_channel";
 import { writeFileSync } from "node:fs";
 import { cp, lstat, mkdir, rename, rm, writeFile } from "node:fs/promises";
@@ -557,6 +558,29 @@ describe("what a walk looks at in a watched worktree that no notice tells of", (
     expect(statsUnder(main, worktrees[1]!, worktrees[2]!)).toEqual([3, 3, 3]);
   });
 
+  it("drops both nested index answers when the walk releases a worktree but keeps its parent", async () => {
+    const { main, worktrees, checkouts } = await repository(["outer", "outer/lib"]);
+    const root = worktrees[0]!;
+    const nested = worktrees[1]!;
+    const looks = new WorktreeLooks();
+    const watching = await session(main, checkouts, noticedWalks(undefined, { looks }));
+    const reads = new GitReads();
+    const look = async () => {
+      const result = await looks.look(reads, looks.begin(), root, [nested]);
+      return [Array.from(result.nested.get(nested)!.keys()), result.forced.get(nested)];
+    };
+    expect(await look()).toEqual([[], ""]);
+    // Moving the checkout leaves its index intact under main. The replacement has a different index.
+    git(main, "worktree", "move", nested, join(dirname(main), "aside"));
+    await turn(watching);
+    expect(watching.checkouts.registered()).toEqual(new Set([main, root]));
+    git(main, "worktree", "add", "--quiet", "--detach", nested);
+    await writeFile(join(nested, ".gitignore"), "src/a.py\n");
+    const blob = execFileSync("git", ["rev-parse", "HEAD:src/a.py"], { cwd: nested, encoding: "utf8" }).trim();
+    execFileSync("git", ["update-index", "--index-info"], { cwd: nested, input: `100644 ${blob} 2\tconflict.py\n` });
+    expect(await look()).toEqual([["conflict.py"], "src/a.py\0"]);
+  });
+
   it("asks Git for the ignore files again after it could not name them, so a later change to one counts", async () => {
     const { main } = await repository();
     const looks = new WorktreeLooks();
@@ -961,6 +985,27 @@ describe("the sessions taking one walk", () => {
     await a.settled();
     await b.settled();
     expect(takes).toEqual(["a reads", "b reads", "b read"]);
+    await Promise.all([a.close(), b.close()]);
+  });
+
+  // The first walk fails `a`'s preparation; a walk failed whole would be walked again, preparing again.
+  it.each([
+    ["throws", (): Promise<void> => { throw new Error("the preparation failed"); }],
+    ["rejects", (): Promise<void> => Promise.reject(new Error("the preparation failed"))],
+  ])("walks once for every session when one session's preparation %s", async (_how, fail) => {
+    const { worktrees } = await repository(["w1"]);
+    const walks = new WorktreeWalks({ gapMs: 0 });
+    const took: string[] = [];
+    let tries = 0;
+    const a = walks.watch({
+      ...taken(watcherOf([worktrees[0]!], []), async () => { took.push("a"); }),
+      prepare: () => (tries++ === 0 ? fail() : undefined),
+    });
+    const b = walks.watch(taken(watcherOf([worktrees[0]!], []), async () => { took.push("b"); }));
+    a.request();
+    await a.settled();
+    await b.settled();
+    expect({ tries, took: took.toSorted() }).toEqual({ tries: 1, took: ["a", "b"] });
     await Promise.all([a.close(), b.close()]);
   });
 });
