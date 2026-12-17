@@ -11,7 +11,7 @@
 import { type AuditFailure, type AuditMode, type AuditOwner, type AuditRecorder, type AuditResult, type AuditScope } from "../audit/audit.js";
 import type { CodeRuleEdit, CodeRuleViolation } from "../code-rule/code-rule.js";
 import type { RerailRuleEntry } from "../code-rule/code-rule-dsl-catalog.js";
-import { editViolations } from "../code-rule/edit-findings/generated-lines.js";
+import { editViolations, type ReportBase } from "../code-rule/edit-findings/generated-lines.js";
 import { steerByRevision, steerDropped, steerSourceOf, type SteerTarget } from "../code-rule/edit-findings/steer-publication.js";
 import { asWritten, type OwedAttempt, OwedEdits, reportScope, steeringFiles, type Gathered } from "./rr-edit-runs.js";
 import type { RrLocalEdit, RrLocalOutcome, RrLocalPool } from "./rr-local-pool.js";
@@ -118,8 +118,35 @@ function joined(results: readonly AuditResult[]): AuditResult {
   return { status, violations: results.flatMap(r => r.violations ?? []), failures: results.flatMap(r => r.failures ?? []) };
 }
 
-function overlaps(program: Program, prior: Program): boolean {
-  return !program.ids || !prior.ids || [...program.ids].some(id => prior.ids?.has(id));
+/** After a catalog change, siblings in one program can owe different lines of the same file. */
+class MergedBase implements ReportBase {
+  // Let any surviving line through the disk retry check. Reporting below uses each rule's actual preimage.
+  readonly previousText = "";
+  readonly inherited = new Map<string, ReportBase>();
+  readonly #current: ReportBase;
+
+  constructor(current: ReportBase) {
+    this.#current = current;
+  }
+
+  forRule(id: string): ReportBase {
+    return this.inherited.get(id) ?? this.#current;
+  }
+}
+
+function inherit(file: Gathered, prior: Program, base: ReportBase): Gathered {
+  if (!prior.ids) return { ...file, base };
+  const merged = file.base instanceof MergedBase ? file.base : new MergedBase(file.base);
+  for (const id of prior.ids) merged.inherited.set(id, base instanceof MergedBase ? base.forRule(id) : base);
+  return { ...file, base: merged };
+}
+
+function reportedViolations(file: Gathered, found: readonly CodeRuleViolation[]): CodeRuleViolation[] {
+  const { base, edit, diskText } = file;
+  const scope = reportScope(file);
+  if (!(base instanceof MergedBase)) return editViolations(scope, edit, found, base, diskText);
+  const groups = Map.groupBy(found.filter(v => v.path === edit.path), v => base.forRule(v.ruleId));
+  return [...groups].flatMap(([before, violations]) => editViolations(scope, edit, violations, before, diskText));
 }
 
 function priorityOf(check: LocalCheck): 0 | 1 | 2 | undefined {
@@ -239,15 +266,14 @@ export class RerailLocalChecks {
   }
 
   /** On a catalog reshuffle transfer an unreported base to the new programs that inherited the rule. */
-  #move(file: Gathered, owner: AuditOwner, programs: Program[]): Map<Program, Gathered> {
+  #move(file: Gathered, owner: AuditOwner, programs: Program[]): Gathered {
     const previous = this.#previous[owner].get(file.edit.path) ?? [];
-    const moved = new Map<Program, Gathered>();
+    let moved = file;
     for (const prior of previous) {
       if (programs.includes(prior)) continue;
       const noted = prior.owed.note(file, owner);
       prior.owed.supersede(file.edit.path);
-      if (noted.base === file.base) continue;
-      for (const program of programs) if (overlaps(program, prior)) moved.set(program, noted);
+      if (noted.base !== file.base) moved = inherit(moved, prior, noted.base);
     }
     this.#previous[owner].set(file.edit.path, programs);
     return moved;
@@ -257,7 +283,7 @@ export class RerailLocalChecks {
     const moved = files.map(file => this.#move(file, owner, programs));
     const onDisk = files.map(file => asWritten(this.#host.workspaceRoot, file));
     return programs.map(program => {
-      const noted = files.map((file, i) => program.owed.note(moved[i]!.get(program) ?? file, owner));
+      const noted = moved.map(file => program.owed.note(file, owner));
       const written = noted.filter((_, i) => onDisk[i]);
       if (owner === "session") program.owed.deferUnwritten(noted.filter((_, i) => !onDisk[i]), ready => this.#runWritten(ready, program));
       return written;
@@ -488,7 +514,7 @@ export class RerailLocalChecks {
     this.#lastWallMs = outcome.wallMs;
     const reported = current.filter(file => asWritten(this.#host.workspaceRoot, file));
     const found = rrViolations(outcome.findings, check.rules, path => !insideAny(this.#host.nestedCheckouts(), path));
-    const violations = reported.flatMap(file => editViolations(reportScope(file), file.edit, found, file.base, file.diskText));
+    const violations = reported.flatMap(file => reportedViolations(file, found));
     const steering = check.owner === "session" ? steeringFiles(reported, violations) : [];
     const failures = [...check.changed, ...rrRunFailures(outcome.failures, check.rules)];
     const status = current.length === 0 ? "superseded" : failures.length > 0 ? "failed" : "completed";

@@ -79,19 +79,22 @@ describe.skipIf(process.platform === "win32")("a rule file's fingerprint", { tim
     const hashProto = Object.getPrototypeOf(createHash("sha256")) as { update: (...args: unknown[]) => unknown };
     const updateSpy = vi.spyOn(hashProto, "update");
     try {
-      for (let i = 0; i < 5; i += 1) {
-        expect(ruleFileSha256(rule)).toBe(first);
-      }
+      expect(ruleFileSha256(rule)).toBe(first);
       expect(updateSpy).not.toHaveBeenCalled();
+
+      // Both revisions are outside the race window. A same-length write must change the cache key.
+      writeFileSync(rule, '.policy "cached" revision 2\n');
+      const second = ruleFileSha256(rule);
+      expect(second).toMatch(/^[0-9a-f]{64}$/u);
+      expect(second).not.toBe(first);
+      // Inside the race window even an unchanged stamp cannot justify reusing a digest.
+      clock.mockReturnValue(past.getTime() + 10_000);
+      updateSpy.mockClear();
+      expect(ruleFileSha256(rule)).toBe(second);
+      expect(updateSpy).toHaveBeenCalledOnce();
     } finally {
       clock.mockRestore();
       updateSpy.mockRestore();
     }
-
-    // Second-writer edit of identical byte length must invalidate immediately even if written rapidly.
-    writeFileSync(rule, '.policy "cached" revision 2\n');
-    const second = ruleFileSha256(rule);
-    expect(second).toMatch(/^[0-9a-f]{64}$/u);
-    expect(second).not.toBe(first);
   });
 });

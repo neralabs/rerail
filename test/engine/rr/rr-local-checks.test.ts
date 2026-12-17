@@ -165,6 +165,23 @@ describe("RerailLocalChecks", () => {
     return { checks, edit, busy: checks.warm(), release: held.resolve, failWarm: held.reject, results, steers, runs, pool, start, worker, drops, rules, catalog, delivery };
   }
 
+  it("reports only the undelivered rule when two shards merge before the next edit", async () => {
+    const ids = Array.from({ length: 49 }, (_, i) => `rule-${String(i).padStart(2, "0")}`);
+    const { checks, edit, busy, release, delivery, steers, rules, catalog } = busyChecks(ids);
+    release();
+    await busy;
+    vi.spyOn(delivery, "requestSteer").mockRejectedValueOnce(new Error("delivery failed"));
+    await checks.check([edit("a.py")], 1, "ai-output", "steer");
+    expect(steers.flatMap(s => s?.ruleIds ?? []).sort()).toEqual(ids.slice(0, 48));
+
+    rules.splice(1, 47);
+    catalog.version = "v2";
+    checks.rulesChanged();
+    await checks.check([edit("a.py", "assert x\n", "assert x\ny = 1\n")], 2, "ai-output", "steer");
+    await checks.turnEnded();
+    expect(steers.slice(1).map(s => s?.ruleIds)).toEqual([["rule-48"]]);
+  });
+
   it("steers an edit that outwaited the worker, before later work and without another write to that file", async () => {
     const { checks, edit, busy, release, results, steers } = busyChecks();
     let settled = false;
