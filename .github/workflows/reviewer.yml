@@ -114,10 +114,10 @@ jobs:
     # `reviewer_ref` is where the called workflow loads the reviewer's own code from, so it is the same commit:
     # Dependabot moves `uses:` alone, and `npm run check:pins` fails until `npm run deps:sync` brings `reviewer_ref`
     # along (scripts/deps/sync-pins.mjs).
-    uses: neralabs/reviewer/.github/workflows/review.yml@82cc0a6b81c7093a6bb0a0dc7efe93827332b390 # v0.3.1
+    uses: neralabs/reviewer/.github/workflows/review.yml@1059fb812729197413bf17a7947182baa663651e # v0.3.1-1-g1059fb8
     with:
       app_client_id: ${{ vars.REVIEWER_APP_CLIENT_ID }}
-      reviewer_ref: 82cc0a6b81c7093a6bb0a0dc7efe93827332b390
+      reviewer_ref: 1059fb812729197413bf17a7947182baa663651e
       allow_approve: true
       handle: "@neralabs-reviewer"
       bot_login: neralabs-reviewer[bot]
@@ -137,12 +137,13 @@ jobs:
       # can be a blocker that names its rule. The review itself never sees the scan. The scan result is sent to the
       # Rerail remote (send_results), in a job that holds only the remote's URL and token. To turn it off, remove these
       # two inputs and the two RESULTS_SINK secrets.
-      # The scan runs only what npm publishes on `next`: the core `next` points at, and each listed pack at its `next`
-      # version, packs/rerail as @neralabs/rerail-pack-rerail. A pack not on `next` is left out with a notice, so a
-      # review never judges with rules nobody has published; next-loads.yml fails when that core refuses a pack on
-      # `next`. No rerail_packs or rerail_repo_packs: either would replace the file's packs.
+      # The core is the one the base branch's .rerail/rerail.json asks for: with no rerail_package, the reviewer installs
+      # the newest release npm has in its `core` range (>=0.3.2-0, the 0.3.2 canaries until 0.3.2 ships). Each listed
+      # pack runs at its `next` version, packs/rerail as @neralabs/rerail-pack-rerail (from the base branch when `next`
+      # has no version of it, with a notice). A published pack not on `next` is left out with a notice, so a review
+      # never judges with rules nobody has published. The packs stay in .rerail/packs.json: the reviewer moves them to
+      # `next` only from that file. No rerail_packs or rerail_repo_packs: either would replace the file's packs.
       modules: rerail
-      rerail_package: "@neralabs/rerail@next"
       rerail_pack_tag: next
       send_results: true
     # Named, not `secrets: inherit`: the reviewer gets these and nothing else this repo can see.
