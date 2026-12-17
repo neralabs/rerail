@@ -26,8 +26,14 @@ import {
   recordedCheckoutsReader,
   recordedCheckoutsVersionReader,
 } from "../../../src/engine/catalog/repository-registry.js";
-import { outsideGit, repositoryIdentityLocation } from "../../../src/engine/catalog/repository-identity.js";
+import { recentScan } from "../../../src/engine/catalog/rule-packs.js";
+import { declaredSubmodulePaths, keptSubmoduleCount } from "../../../src/engine/catalog/checkouts/declared-submodules.js";
+import { keptAnswerCounts, outsideGit, repositoryIdentityLocation, worktreeRegistry } from "../../../src/engine/catalog/repository-identity.js";
 import { setUpRepository } from "../../../src/engine/catalog/rule-configuration.js";
+import { holdsRecordedCatalog, recordCheckoutRules } from "../../../src/engine/catalog/repository-rules/recorded-rules.js";
+import { CheckoutCatalogs } from "../../../src/engine/code-rule/code-rule-dsl-catalog.js";
+import { IgnoreRuleFiles } from "../../../src/engine/code-rule/ignore-rule-files.js";
+import { codeRule, testBundle } from "../../support/rule-configuration-builders.js";
 import { shortSpelling } from "../support/short-path.js";
 import { removeFolder, removeFolderSync } from "../../support/platform/remove-folder.js";
 import { runProgram } from "../../support/processes/run-program.js";
@@ -982,14 +988,62 @@ describe("the repository registry", () => {
     const worktree = join(root, "feature");
     git(main, "worktree", "add", "-q", "-b", "feature", worktree);
     recordCheckout(database, main, "person");
-    recordCheckout(database, worktree, "person");
+    const checkout = recordCheckout(database, worktree, "person");
     checkoutSetting(database, worktree);
     checkoutSetting(database, main);
-    git(main, "worktree", "remove", worktree);
+    mkdirSync(join(worktree, ".rerail", "rules"), { recursive: true });
+    writeFileSync(join(worktree, ".rerail", "rules", "local.json"), JSON.stringify(codeRule("local")));
+    recordCheckoutRules(database, testBundle(), checkout);
+    expect(holdsRecordedCatalog(database.$client.name, worktree)).toBe(true);
+    const catalogs = new CheckoutCatalogs(database.$client.name, { ruleCatalog: testBundle() });
+    try {
+      const live = catalogs.catalog(main);
+      catalogs.catalog(worktree);
+      expect(catalogs.holdsCatalog(worktree)).toBe(true);
+      const before = keptSubmoduleCount();
+      writeFileSync(join(worktree, ".gitmodules"), '[submodule "lib"]\n\tpath = lib\n\turl = ../lib\n');
+      declaredSubmodulePaths(worktree);
+      expect(keptSubmoduleCount()).toBe(before + 1);
+      worktreeRegistry(join(worktree, ".rerail"));
+      const held = keptAnswerCounts(worktree);
+      expect(held.heldTopLevels).toBeGreaterThan(0);
+      expect(held.gitAcceptances).toBeGreaterThan(0);
+      expect(recentScan(worktree, 0).files).toContain(".gitmodules");
+      git(main, "worktree", "remove", "--force", worktree);
 
-    expect(await pruneCheckouts(database)).toEqual([worktree]);
+      expect(await pruneCheckouts(database)).toEqual([worktree]);
+      expect.soft(keptSubmoduleCount()).toBe(before);
+      expect.soft(keptAnswerCounts(worktree)).toMatchObject({ heldTopLevels: 0, gitAcceptances: 0 });
+      expect(catalogs.holdsCatalog(worktree)).toBe(false);
+      expect(catalogs.catalog(main)).toBe(live);
+      expect(holdsRecordedCatalog(database.$client.name, worktree)).toBe(false);
+    } finally {
+      catalogs.close();
+    }
     expect(listRepositories(database)[0]?.checkouts.map(row => row.checkoutPath)).toEqual([main]);
     expect(settingOwners(database)).toEqual([{ owner_kind: "checkout", owner_id: main }]);
+    git(main, "worktree", "add", "-q", "--detach", worktree);
+    expect(recentScan(worktree, 0).files).not.toContain(".gitmodules");
+  });
+
+  it("stops comparing a pruned worktree's excludes but keeps the shared exclude file", async ({ onTestFinished }) => {
+    const root = await temporary("rerail-prune-excludes-");
+    const database = open(join(root, "rerail.sqlite"));
+    const main = gitRepository(join(root, "main"));
+    const nested = join(main, "feature");
+    git(main, "worktree", "add", "-q", "--detach", nested);
+    recordCheckout(database, main, "person");
+    recordCheckout(database, nested, "person");
+    git(main, "config", "core.excludesFile", "project.ignore");
+    writeFileSync(join(nested, "project.ignore"), "!keep/\n");
+    const files = await IgnoreRuleFiles.open(main, [main, nested]);
+    onTestFinished(() => files.close());
+    git(main, "worktree", "remove", "--force", nested);
+    expect(await pruneCheckouts(database)).toEqual([nested]);
+    writeFileSync(join(main, ".git", "info", "exclude"), "build/\n");
+    expect(await files.changes({ named: [], observed: [] }, [main])).toEqual([
+      { path: ".git/info/exclude", via: "observed", ignoresMore: ["build/"] },
+    ]);
   });
 
   it("keeps a removed checkout seen again since the prune began, and forgets it at the next one", async () => {

@@ -840,11 +840,13 @@ fn a_run_whose_lease_another_process_took_makes_atoms_in_its_waves_without_sql()
     let want = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false)
         .open(super::super::atoms::suffixed(&path, "-atoms.want")).unwrap();
     want.lock_shared().unwrap();
-    // Past the arena's last look at the want file (`WANT_CHECK`).
-    std::thread::sleep(std::time::Duration::from_millis(60));
+    // The commit looks at the want file again, not at what the arena saw before the lock (`WANT_CHECK`).
+    atoms.forget_wanted();
     store.immediate_transaction(|_| Ok(())).unwrap();
     assert!(!atoms.leased_now(), "the run gave its lease to the process waiting for it");
     drop(want);
+    // And the interning sees no process waiting now, so it queues no flush: the next commit writes the atom.
+    atoms.forget_wanted();
     let waves = rerail_prof::code_rule_dsl::logic::profile::waves();
     let made = store.intern_atoms(&["in the waves"]).unwrap();
     assert!(!atoms.leased_now(), "the run took the lease again inside its waves, reading the store's end there");
@@ -929,10 +931,15 @@ fn forking_releases_the_atoms_lease() {
         .open(super::super::atoms::suffixed(&path2, "-atoms.want"))
         .unwrap();
     want.lock_shared().unwrap();
-    std::thread::sleep(std::time::Duration::from_millis(60));
+    // The commit looks at the want file again, not at what the arena saw before the lock (`WANT_CHECK`).
+    atoms2.forget_wanted();
     store2.immediate_transaction(|_| Ok(())).unwrap();
     assert!(!atoms2.leased_now(), "lease yielded to waiting process");
     drop(want);
+    // And the interning sees no process waiting now. Within `WANT_CHECK` of the commit's look, it saw the one that
+    // left still waiting and queued a flush: the store's writer then stored "provisional" before `another` did, and
+    // there was nothing to fork over.
+    atoms2.forget_wanted();
     let waves = rerail_prof::code_rule_dsl::logic::profile::waves();
     store2.intern_atoms(&["provisional"]).unwrap();
     drop(waves);

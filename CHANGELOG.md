@@ -4,6 +4,25 @@ Every notable change to Rerail's core package, `@neralabs/rerail`, latest first.
 
 Versions are numbered as in [Semantic Versioning](https://semver.org/spec/v2.0.0.html), which promises nothing about compatibility below 1.0.0. A release is a patch unless it names a later version, and a patch can change or remove what you use, so read the notes before you update.
 
+## 0.3.2 (2026-12-17)
+
+0.3.2 is a breaking update to `.rerail`, the language Rerail's rules are written in, and gives a repository one configuration file, `.rerail/rerail.json`, listing its rule packs and the Rerail version it needs. `rerail config check` says whether the file and the repository's own rule files are valid without a scan. `.rerail/packs.json` keeps working, and `rerail config migrate` moves it into the new file. Scans of a diff or of given paths now run each pack's single-file rules over those files alone, so pull request reviews finish sooner. Before you update: run `rerail packs update` right after, and port your own `.rerail` rules with docs/writing-rules.md.
+
+### Added
+
+- `.rerail/rerail.json` can now list a repository's packs (`packs`, the entries of `.rerail/packs.json`, with `core` set to `>=0.3.2-0`) and the folders whose own `.rerail/rerail.json` it reads. `.rerail/packs.json` is still read. `rerail config check [--json]` says whether a repository's configuration and its own rule files are valid without a scan. `rerail config migrate` moves `.rerail/packs.json` into `.rerail/rerail.json`.
+
+### Changed
+
+- When the daemon answers the start check, Claude Code, Codex and Cursor command hooks can send the event without first loading the database or in-process runtime. Hooks still load the database code for local state checks, stop notes and steer receipts.
+- `rerail scan --scope git-diff`, and a scan given `--path` or `--paths-from`, now run each rule pack's rules that judge a file on its own over the selected files alone, not over the whole repository. Rules that read across files still read every file.
+
+### Fixed
+
+- Custom rules that fail to load after an upgrade are no longer skipped silently: rerail update and rerail status warn with each one's error, rerail rules show gives a library rule's error, coding agents are told when a session starts (Pi agents with their first prompt), and the dashboard lists skipped library rules on Overview and Custom rules.
+- Join-model training no longer fails with "two buckets with the same split point" when distinct numbers round to the same value.
+- A rule that offers its fix only under an option it reads, such as `typescript-eslint-no-explicit-any` with `fixToUnknown`, now runs when the option is not set. It failed with "relation(s) of the cross-file part hold or read a node id", which failed the whole scan.
+
 ## 0.3.1 (2026-12-16)
 
 0.3.1 is a breaking update to `.rerail`, the language Rerail's rules are written in. A rule file can now name the engine version it targets, so a Rerail too old for it refuses it instead of misreading it. The dashboard now lists rule packs by language and searches every rule in the repo. Every rule pack is rewritten for 0.3.0, and packs written for earlier versions are reported as incompatible: run `rerail packs update` after you update. If you wrote your own `.rerail` rules, port them with the table of changes in docs/writing-rules.md.
@@ -19,14 +38,14 @@ Versions are numbered as in [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- The dashboard calls the mode Log everywhere; its choice and History's chip said Log only. It also says a violation was seen, not found: a violation is seen in either mode, and the mode decides whether your coding agent is told.
+- The dashboard says a violation was seen, not logged: a violation is seen in either mode, and the mode decides whether your coding agent is told.
 - The dashboard's menu lists Custom rules and the repo's custom packs under Custom, and one row per language under Rule packs. A language's page lists every rule that runs on its code, under the rule pack it lives in. Add rule packs groups packs by language and leaves custom packs out. A custom pack's page has no Remove pack.
 - The dashboard's rule lists filter by risk and by state with several ticks at once, in place of the single Filter. One line says what is applied and how many rules it shows. A language's pack page counts the rules for its language that live in other packs.
 - A rule's row in the dashboard leads with its risk as a label, then its id on one line. Its details show the same risk first under Source. Its last violation's date is in the hover on its name and on its count. The day-one welcome counts custom packs apart from rule packs and names no pack.
 
 ### Removed
 
-- The dashboard's rule rows no longer carry the On this computer tag; a rule's details still say where it lives. The rule lists' Filter no longer offers On or Has violations: tick Steer and Log under State, or sort by Most violations.
+- The dashboard's rule rows no longer carry the On this computer tag; a rule's details still say where it lives. The rule lists' Filter no longer offers On or Has violations: tick Steer and Log only under State, or sort by Most violations.
 
 ## 0.3.0 (2026-12-15)
 
@@ -52,7 +71,7 @@ Versions are numbered as in [Semantic Versioning](https://semver.org/spec/v2.0.0
 - When refreshing Claude Code status lines, Rerail now skips finished sessions whose status lines are already gone.
 - When a language feature stops compilation, `rerail rules show` explains why a repository or library rule cannot run, and `rerail rules add` gives the same reason after updating a library rule or saving a pack copy, both keeping stdout unchanged. `rerail rules test` reports unfinished validation, exits 1, and gives `valid: null` and the reason in JSON.
 - Repository `.rerail/rules/` now spread from a person-started primary worktree in bare clones (`git clone --bare`), preferring the worktree on the bare repository's `HEAD` branch without allowing coding agents to self-promote. Worktrees that delete or rename a committed rule on their branch are no longer steered by main's copy, while uncommitted and newly committed main rules still spread.
-- In History by rule, Log, Steered, and Declined filter the selected rule's rows, count, and Load more, with History keeping the matching count if it cannot show the rows. Dashboard counts say seen for violations detected in any mode.
+- In History by rule, Log only, Steered, and Declined filter the selected rule's rows, count, and Load more, with History keeping the matching count if it cannot show the rows. Dashboard counts say seen for violations detected in any mode.
 - Rule checks now let go of old results after edits, even when another program keeps the files open.
 - The daemon keeps fewer files open when you work in several checkouts, even after you end the sessions.
 

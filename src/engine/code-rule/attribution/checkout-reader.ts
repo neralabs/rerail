@@ -187,6 +187,11 @@ export class CheckoutReaders<State, Member> {
     return this.#handed.get(path);
   }
 
+  /** A new checkout at a released path can write the same bytes. That is a new change. */
+  forgetHanded(released: (path: string) => boolean): void {
+    for (const path of this.#handed.keys()) if (released(path)) this.#handed.delete(path);
+  }
+
   /** Forgets that the change at `path` (absolute) was handed: its audit failed, and the next read hands it again. */
   unhand(path: string): void {
     this.#handed.delete(path);

@@ -1967,6 +1967,11 @@ impl Atoms {
     pub fn complete_now(&self) -> bool {
         self.complete.load(Ordering::Acquire)
     }
+    /// Forgets what the last look for a process waiting for the lease saw (`wanted`): the next looks at
+    /// `<db>-atoms.want` again, however soon after the last (`WANT_CHECK`).
+    pub fn forget_wanted(&self) {
+        *self.wanted.lock() = (None, false);
+    }
     /// The atoms of the store at `path` (`for_path`).
     pub fn of_path(path: &Path) -> Arc<Atoms> {
         Self::for_path(path)

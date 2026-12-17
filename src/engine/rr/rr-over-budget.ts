@@ -20,6 +20,7 @@ import { createHash } from "node:crypto";
 import { lstatSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
+import { checkoutRecords } from "../catalog/checkouts/checkout-removal.js";
 import { filePlacementInputs } from "../catalog/checkouts/git-placement.js";
 import { replaceFileSync } from "../file-replace.js";
 import { stableJsonText } from "../stable-json.js";
@@ -119,6 +120,7 @@ function changed(): void {
  * checkout removed and its path reused, by a clone or a worktree of another repository, has another entry, read again.
  */
 const repositories = new Map<string, { readonly entry: string; readonly common: string }>();
+checkoutRecords(repositories);
 
 /**
  * What tells `root`'s `.git` entry from another at its path: its file id, read as bigint as `git-placement.ts` reads it
