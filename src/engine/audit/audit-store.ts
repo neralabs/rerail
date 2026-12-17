@@ -26,6 +26,7 @@ import {
   type AuditScope,
   type AuditStatus,
   type AuditRuleProvenance,
+  type Claimant,
   type LogReason,
 } from "./audit.js";
 import type { AgentRef } from "../adapter-contract.js";
@@ -429,7 +430,7 @@ export interface AuditReader {
   /** The distinct paths of a repository audit's violations, as it records them; none for an unknown or unreadable one. */
   repositoryAuditViolationPaths(auditId: string): string[];
   /** The agents each audit of `auditIds` steered, in the order recorded; an id with none is absent. */
-  claimants(auditIds: readonly string[]): Map<string, AgentRef[]>;
+  claimants(auditIds: readonly string[]): Map<string, Claimant[]>;
   /** Distinct sessions with a violation from an audit started at or after `since`. */
   sessionsWithViolations(since: number, repositoryIds?: readonly string[], checkout?: string): number;
 }
@@ -471,7 +472,7 @@ function paging(query: Pick<AuditQuery, "limit" | "offset">): { limit: number; o
   };
 }
 
-function record(source: AuditSource, row: AuditReadRow, claimants: AgentRef[]): AuditRecord {
+function record(source: AuditSource, row: AuditReadRow, claimants: Claimant[]): AuditRecord {
   const { ruleRevisions, ruleProvenance, paths, violations, failures } = readLists(source, row);
   const blindFiles = blindFilePaths(failures);
   return {
@@ -503,24 +504,35 @@ function record(source: AuditSource, row: AuditReadRow, claimants: AgentRef[]): 
   };
 }
 
-/** The records of `rows`, each with its claimants, read for all of them in one statement. */
+/** The records of `rows`, each with its claimants and their evidence, read for all of them in one statement. */
 function records(source: AuditSource, rows: readonly AuditReadRow[]): AuditRecord[] {
-  const claimants = readClaimants(source.database, rows.map(row => row.auditId));
+  const claimants = readClaimants(source.database, rows.map(row => row.auditId), true);
   return rows.map(row => record(source, row, claimants.get(row.auditId) ?? []));
 }
 
-/** `AuditReader.claimants`: an `agent_id` of `''` is the session's own agent, which an `AgentRef` names with none. */
-function readClaimants(database: RerailDatabase, auditIds: readonly string[]): Map<string, AgentRef[]> {
-  const claimants = new Map<string, AgentRef[]>();
+/**
+ * `AuditReader.claimants`: an `agent_id` of `''` is the session's own agent, which an `AgentRef` names with none. With
+ * `evidence`, each claimant with what Rerail kept of why it claims the change (`Claimant`); none for one recorded before.
+ */
+function readClaimants(database: RerailDatabase, auditIds: readonly string[], evidence = false): Map<string, Claimant[]> {
+  const claimants = new Map<string, Claimant[]>();
   if (auditIds.length === 0) return claimants;
   // The ids go in as one JSON array, as `workspaceRoots` passes them.
-  const rows = database.select({ auditId: auditClaimants.auditId, sessionId: auditClaimants.sessionId, agentId: auditClaimants.agentId })
+  const rows = database.select({
+    auditId: auditClaimants.auditId, sessionId: auditClaimants.sessionId, agentId: auditClaimants.agentId,
+    basis: auditClaimants.basis, toolCallId: auditClaimants.toolCallId,
+  })
     .from(auditClaimants)
     .where(sql`${auditClaimants.auditId} IN (SELECT value FROM json_each(${JSON.stringify(auditIds)}))`)
     .orderBy(sql`rowid`)
     .all();
-  for (const { auditId, sessionId, agentId } of rows) {
-    const claimant: AgentRef = agentId === "" ? { sessionId } : { sessionId, agentId };
+  for (const { auditId, sessionId, agentId, basis, toolCallId } of rows) {
+    const claimant: Claimant = {
+      sessionId,
+      ...(agentId === "" ? {} : { agentId }),
+      ...(evidence && basis !== null ? { basis } : {}),
+      ...(evidence && toolCallId !== null ? { toolCallId } : {}),
+    };
     const known = claimants.get(auditId);
     if (known === undefined) claimants.set(auditId, [claimant]);
     else known.push(claimant);
@@ -553,8 +565,9 @@ function auditOwner(database: RerailDatabase, input: AuditInput): Pick<typeof au
  */
 function claimantRows(auditId: string, input: AuditInput): Array<typeof auditClaimants.$inferInsert> {
   if (input.attribution === "unattributed") return [];
-  const claimants = input.claimants ?? (input.attribution === "writer" ? [{ sessionId: input.sessionId }] : []);
-  const rows = new Map(claimants.map(({ sessionId, agentId = "" }) => [JSON.stringify([sessionId, agentId]), { auditId, sessionId, agentId }]));
+  const claimants: readonly Claimant[] = input.claimants ?? (input.attribution === "writer" ? [{ sessionId: input.sessionId }] : []);
+  const rows = new Map(claimants.map(({ sessionId, agentId = "", basis = null, toolCallId = null }) =>
+    [JSON.stringify([sessionId, agentId]), { auditId, sessionId, agentId, basis, toolCallId }]));
   return [...rows.values()];
 }
 
@@ -1489,7 +1502,7 @@ export class SqliteAuditStore implements AuditRecorder, AuditReader {
   workspaceRoots(auditIds: readonly string[]): Map<string, string> {
     return workspaceRoots(this.#recorded(), auditIds);
   }
-  claimants(auditIds: readonly string[]): Map<string, AgentRef[]> {
+  claimants(auditIds: readonly string[]): Map<string, Claimant[]> {
     return readClaimants(this.#recorded(), auditIds);
   }
   sessionsWithViolations(since: number, repositoryIds?: readonly string[], checkout?: string): number {
@@ -1580,7 +1593,7 @@ export class SqliteAuditReader implements AuditReader {
     const database = this.#database.open();
     return database === undefined ? new Map() : workspaceRoots(database, auditIds);
   }
-  claimants(auditIds: readonly string[]): Map<string, AgentRef[]> {
+  claimants(auditIds: readonly string[]): Map<string, Claimant[]> {
     const database = this.#database.open();
     return database === undefined ? new Map() : readClaimants(database, auditIds);
   }

@@ -44,11 +44,42 @@ describe("RepositoryClaims", () => {
     expect(claimants(claims, `${MAIN}/src/other.py`, 15).sort()).toEqual(["a", "b"]);
   });
 
+  // #1617: a tie records what each claimant had, so a wrong one can be traced to the call that made it.
+  it("gives each claimant the evidence that put it in the deciding rank: its basis and its call that began last there", () => {
+    const claims = new RepositoryClaims();
+    claims.home(A, MAIN);
+    claims.begin(A, "write", 10, edit(`${MAIN}/src/a.py`));
+    claims.finish(A, "write", 12, "ok");
+    expect(claims.claimsOn({ path: `${MAIN}/src/a.py`, checkout: MAIN, stamp: 11 }).evidence).toEqual([{ agent: A, basis: "edit-tool", callId: "write" }]);
+
+    claims.begin(B, "redirect", 20, command([W1], [`${MAIN}/src/out.py`]));
+    expect(claims.claimsOn({ path: `${MAIN}/src/out.py`, checkout: MAIN, stamp: 21 }).evidence).toEqual([{ agent: B, basis: "command-target", callId: "redirect" }]);
+
+    // A tie by presence: A works in the checkout, B reached in; A's later call is the one kept.
+    claims.begin(A, "first", 30, command([]));
+    claims.begin(A, "second", 31, command([]));
+    claims.begin(B, "cd", 30, command([MAIN]));
+    expect(claims.claimsOn({ path: `${MAIN}/src/c.py`, checkout: MAIN, stamp: 32 }).evidence).toEqual([
+      { agent: A, basis: "in-checkout", callId: "second" },
+    ]);
+    // A declaration names no call: one by an agent that works in the checkout ties with A there.
+    const C = { sessionId: "c" };
+    claims.home(C, MAIN);
+    expect(claims.claimsOn({ path: `${MAIN}/src/c.py`, checkout: MAIN, stamp: 32 }, folder => folder, [C]).evidence).toEqual([
+      { agent: A, basis: "in-checkout", callId: "second" },
+      { agent: C, basis: "declared" },
+    ]);
+    // An agent that reached into the checkout from elsewhere, where none works in it.
+    const reached = new RepositoryClaims();
+    reached.begin(B, "cd", 10, command([MAIN]));
+    expect(reached.claimsOn({ path: `${MAIN}/src/d.py`, checkout: MAIN, stamp: 11 }).evidence).toEqual([{ agent: B, basis: "reached-in", callId: "cd" }]);
+  });
+
   it("never gives a change to a call that ran in another checkout", () => {
     const claims = new RepositoryClaims();
     claims.home(A, MAIN);
     claims.begin(A, "tests", 10, command([MAIN]));
-    expect(claims.claimsOn({ path: `${W1}/src/a.py`, checkout: W1, stamp: 15 })).toEqual({ agents: [], covering: [A] });
+    expect(claims.claimsOn({ path: `${W1}/src/a.py`, checkout: W1, stamp: 15 })).toEqual({ agents: [], evidence: [], covering: [A] });
   });
 
   it("gives a change to the agent that reached in with a cd, when none that works there had a call running (#1030)", () => {
@@ -116,7 +147,7 @@ describe("RepositoryClaims", () => {
     claims.begin(A, "bash", 10, command([]));
     claims.finish(A, "bash", 20, "ok");
     claims.release("a", 30);
-    expect(claims.claimsOn({ path: `${MAIN}/a.py`, checkout: MAIN, stamp: 15 })).toEqual({ agents: [], covering: [A] });
+    expect(claims.claimsOn({ path: `${MAIN}/a.py`, checkout: MAIN, stamp: 15 })).toEqual({ agents: [], evidence: [], covering: [A] });
   });
 
   it(`forgets a released session's calls ${RELEASED_CALLS_MS} ms after its release, running or finished`, () => {
@@ -128,8 +159,8 @@ describe("RepositoryClaims", () => {
     claims.begin(B, "lint", 30 + RELEASED_CALLS_MS - 1, command([W1]));
     expect(claimants(claims, `${MAIN}/a.py`, 15)).toEqual(["a"]);
     claims.begin(B, "test", 30 + RELEASED_CALLS_MS, command([W1]));
-    expect(claims.claimsOn({ path: `${MAIN}/a.py`, checkout: MAIN, stamp: 15 })).toEqual({ agents: [], covering: [] });
-    expect(claims.claimsOn({ path: `${MAIN}/a.py`, checkout: MAIN, stamp: 26 })).toEqual({ agents: [], covering: [] });
+    expect(claims.claimsOn({ path: `${MAIN}/a.py`, checkout: MAIN, stamp: 15 })).toEqual({ agents: [], evidence: [], covering: [] });
+    expect(claims.claimsOn({ path: `${MAIN}/a.py`, checkout: MAIN, stamp: 26 })).toEqual({ agents: [], evidence: [], covering: [] });
   });
 
   it("keeps the calls of a session released and back before they would go", () => {

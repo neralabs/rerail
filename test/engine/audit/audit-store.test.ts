@@ -137,6 +137,33 @@ describe("SQLite audit persistence", () => {
     }
   });
 
+  // Decision 0801: a tie records what each claimant had, so a wrong one can be traced.
+  it("keeps each claimant's evidence with its audit, and reads none for a claimant recorded without it", async () => {
+    const path = await temporaryDatabase();
+    const store = new SqliteAuditStore(path);
+    const client = new Database(path);
+    try {
+      client.prepare("INSERT INTO repositories (repository_key, display_name, created_at, updated_at) VALUES ('repo', 'repo', 1, 1)").run();
+      client.prepare("INSERT INTO checkouts (checkout_path, repository_key, clone_id, created_at, last_seen_at, accepted) VALUES ('/workspace', 'repo', 'clone', 1, 1, 1)").run();
+      const tie = store.start({ ...input, attribution: "tie", claimants: [
+        { sessionId: "session-a", basis: "in-checkout", toolCallId: "shell-1" },
+        { sessionId: "session-b", agentId: "worker", basis: "declared" },
+        { sessionId: "session-c" },
+      ] });
+      expect(store.get(tie)?.claimants).toEqual([
+        { sessionId: "session-a", basis: "in-checkout", toolCallId: "shell-1" },
+        { sessionId: "session-b", agentId: "worker", basis: "declared" },
+        { sessionId: "session-c" },
+      ]);
+      // The violations' readers name the agents alone.
+      expect(store.claimants([tie]).get(tie)).toEqual([{ sessionId: "session-a" }, { sessionId: "session-b", agentId: "worker" }, { sessionId: "session-c" }]);
+      expect(() => client.prepare("UPDATE audit_claimants SET basis = 'guessed' WHERE audit_id = ?").run(tie)).toThrow(/CHECK constraint failed/u);
+    } finally {
+      client.close();
+      store.close();
+    }
+  });
+
   it("leaves running the writer audit another session runs for a session that opens again, and interrupts it at its runner's open", async () => {
     const store = new SqliteAuditStore(await temporaryDatabase());
     // Session b's evaluator audits a change session a's agent wrote: the audit is a's, run by b.

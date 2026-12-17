@@ -13,7 +13,7 @@ import { createRerailApi } from "../../src/api/http.js";
 import { operations } from "../../src/api/operations.js";
 import { DatabaseApiStores } from "../../src/api/stores.js";
 import {
-  type AgentRef, type AuditAttribution, audits, checkouts, type CodeRuleViolation, type LogReason, openRerailDatabase, provenanceClaims, type RerailDatabase,
+  type AgentRef, type AuditAttribution, audits, checkouts, type Claimant, type CodeRuleViolation, type LogReason, openRerailDatabase, provenanceClaims, type RerailDatabase,
   repositories, sessions, SqliteAuditStore, steerFeedback,
 } from "../../src/engine/index.js";
 import { SqliteSessionStore } from "../../src/runtime/index.js";
@@ -61,7 +61,7 @@ describe("attribution over the API", () => {
     await removeFolder(root);
   });
 
-  function seedAudit(audit: { at: number; finishedAt?: number; path: string; attribution: AuditAttribution; claimants?: AgentRef[]; logReason?: LogReason }): string {
+  function seedAudit(audit: { at: number; finishedAt?: number; path: string; attribution: AuditAttribution; claimants?: Claimant[]; logReason?: LogReason }): string {
     const auditId = auditStore.start({
       sessionId: WRITER.sessionId,
       workspaceRoot: root,
@@ -95,7 +95,9 @@ describe("attribution over the API", () => {
   function seedThree(): { writer: string; tie: string; unattributed: string } {
     return {
       writer: seedAudit({ at: 2_000, path: "src/a.ts", attribution: "writer" }),
-      tie: seedAudit({ at: 2_100, path: "src/b.ts", attribution: "tie", claimants: [{ sessionId: WRITER.sessionId }, { sessionId: OTHER.sessionId, agentId: "sub-1" }] }),
+      tie: seedAudit({ at: 2_100, path: "src/b.ts", attribution: "tie", claimants: [
+        { sessionId: WRITER.sessionId, basis: "in-checkout", toolCallId: "shell-1" }, { sessionId: OTHER.sessionId, agentId: "sub-1", basis: "reached-in", toolCallId: "cd-1" },
+      ] }),
       unattributed: seedAudit({ at: 2_200, path: "src/c.ts", attribution: "unattributed", logReason: "unattributed" }),
     };
   }
@@ -109,7 +111,9 @@ describe("attribution over the API", () => {
     expect(byId.get(ids.writer)).toMatchObject({ sessionId: WRITER.sessionId, attribution: "writer", logReason: null, claimants: [{ sessionId: WRITER.sessionId }] });
     expect(byId.get(ids.tie)).toMatchObject({
       sessionId: null, repositoryId: "repo", recordedBy: WRITER.sessionId, attribution: "tie", logReason: null,
-      claimants: [{ sessionId: WRITER.sessionId }, { sessionId: OTHER.sessionId, agentId: "sub-1" }],
+      claimants: [
+        { sessionId: WRITER.sessionId, basis: "in-checkout", toolCallId: "shell-1" }, { sessionId: OTHER.sessionId, agentId: "sub-1", basis: "reached-in", toolCallId: "cd-1" },
+      ],
     });
     expect(byId.get(ids.unattributed)).toMatchObject({ sessionId: null, repositoryId: "repo", attribution: "unattributed", logReason: "unattributed", claimants: [] });
   });
@@ -124,7 +128,7 @@ describe("attribution over the API", () => {
       { auditId: ids.tie, sessionId: null, attribution: "tie", logReason: null, logged: false },
       { auditId: ids.writer, sessionId: WRITER.sessionId, attribution: "writer", logReason: null, logged: false },
     ]);
-    // Each agent of the tie with its session's coding agent, which names it in the dashboard.
+    // Each agent of the tie with its session's coding agent, which names it in the dashboard; the evidence is the audit's.
     expect(all.violations[1]!.claimants).toEqual([
       { sessionId: WRITER.sessionId, host: "codex" }, { sessionId: OTHER.sessionId, agentId: "sub-1", host: "claude-code" },
     ]);

@@ -19,7 +19,7 @@ import type {
 } from "./code-rule.js";
 import { type AgentRef, type CallEffect, UNKNOWN_EFFECT, writtenFiles } from "../adapter-contract.js";
 import { appendToGroup } from "./code-rule.js";
-import type { AuditAttributed, AuditMode } from "../audit/audit.js";
+import type { AuditAttributed, AuditMode, Claimant } from "../audit/audit.js";
 import { fileStamp, stampTime } from "../file-stamp.js";
 import {
   gitBranchTips,
@@ -3560,7 +3560,7 @@ export class CodeRuleBridge {
       const after = new Map([...pending.preimages.keys()].map(path => [path, this.#observedSource(path)?.digest]));
       this.#rewindable.set(toolCallId, { revision: this.#revision + 1, preimages: pending.preimages, after, fromCapture: notFromCapture.size === 0 });
     }
-    const writer = [this.#agent(pending.agentId)];
+    const writer: Claimant[] = [{ ...this.#agent(pending.agentId), basis: "tool-call", toolCallId }];
     return [await this.#auditEdits(discovery, edits, ["edit", "function"], uncaptured, undefined, { attribution: "writer", claimants: writer })];
   }
 
@@ -5187,7 +5187,8 @@ export class CodeRuleBridge {
         ? { attribution: "unattributed", logReason: "unattributed" }
         : { attribution: agents.length > 1 ? "tie" : "writer", claimants: agents };
       const [first = members[0]!, ...others] = claimants;
-      const key = JSON.stringify(agents);
+      // The claimants' evidence differs call to call: the agents alone decide which audit a change joins.
+      const key = JSON.stringify(agents.map(({ sessionId, agentId }) => [sessionId, agentId]));
       const audits = share(first).audits;
       const audit = audits.get(key) ?? { edits: [], attributed, mode: unclaimed ? "log" : undefined, revision: undefined };
       audits.set(key, audit);
@@ -5218,11 +5219,12 @@ export class CodeRuleBridge {
    * edit tool's result that checked it, handed it already (`CheckoutReaders.hand`). It is stamped when the walk observed
    * it, or for a file gone when its folder was (removing an entry stamps the folder; a later change there moves the
    * stamp on); with no stamp to go by, a call that ran at some point since the walk that last saw the file began claims
-   * it. A file a program declared an agent wrote claims it for that agent too (`declaredWriters`).
+   * it. A file a program declared an agent wrote claims it for that agent too (`declaredWriters`). Each claimant comes
+   * with its evidence (`ClaimEvidence`), which its audit records.
    */
   async #attribute(
     discovery: SourceDiscovery, walk: WalkStart, edit: CodeRuleEdit, uncaptured: ReadonlyMap<string, string>, checkouts: Map<string, string>,
-  ): Promise<readonly AgentRef[] | undefined> {
+  ): Promise<readonly Claimant[] | undefined> {
     const checkoutOf = (folder: string): string => {
       let checkout = checkouts.get(folder);
       if (checkout === undefined) checkouts.set(folder, checkout = this.#checkoutOfFolder(discovery.root, folder));
@@ -5237,9 +5239,9 @@ export class CodeRuleBridge {
     const since = walk.previous.get(edit.path)?.observedAt ?? discovery.startedAt;
     const change = stamp === undefined ? { path, checkout, stamp: walk.observedAt, since } : { path, checkout, stamp };
     const declared = stamp === undefined ? [] : this.#declaredWriters?.(path, stamp) ?? [];
-    const { agents } = this.#sharedClaims().claimsOn(change, checkoutOf, declared);
+    const { agents, evidence } = this.#sharedClaims().claimsOn(change, checkoutOf, declared);
     this.#readers.attributed(path, agents);
-    return agents;
+    return evidence.map(({ agent, basis, callId }) => ({ ...agent, basis, ...(callId === undefined ? {} : { toolCallId: callId }) }));
   }
 
   /** The open sessions of `agents`, each once, in the order the claims gave them. */

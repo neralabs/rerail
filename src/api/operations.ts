@@ -4,7 +4,8 @@ import { createInsertSchema, createSelectSchema } from "drizzle-zod";
 import { eq } from "drizzle-orm";
 import { z } from "zod";
 import { SECRET_FILE_FINDING_MESSAGE, withheldViolation, type CodeRuleViolation, type CodeRuleViolationFix, type CodeRuleSourceSpan } from "../engine/code-rule/code-rule.js";
-import { AUDIT_ATTRIBUTIONS, AUDIT_BLIND_REASONS, AUDIT_FAILURE_CODES, AUDIT_MODES, AUDIT_ORIGINS, AUDIT_SCOPES, AUDIT_STATUSES, LOG_REASONS, type AuditFailure } from "../engine/audit/audit.js";
+import { AUDIT_ATTRIBUTIONS, AUDIT_BLIND_REASONS, AUDIT_FAILURE_CODES, AUDIT_MODES, AUDIT_ORIGINS, AUDIT_SCOPES, AUDIT_STATUSES,
+  CLAIM_BASES, LOG_REASONS, type AuditFailure } from "../engine/audit/audit.js";
 import type { AuditQuery, RepositoryAuditEntryQuery, RepositoryAuditQuery, ViolationFinding, ViolationHistoryEntry, ViolationHistoryQuery } from "../engine/audit/audit-store.js";
 import { checkoutRealpath, physicalPath, withinCheckout } from "../engine/catalog/checkout-control.js";
 import { checkoutAcceptance, placedCheckout } from "../engine/catalog/repository-registry.js";
@@ -207,7 +208,10 @@ const attributionField = z.enum(AUDIT_ATTRIBUTIONS).nullable()
   .describe("Whose change the audit read: writer (one agent's, in claimants), tie (several agents claimed it; each was steered, all in claimants), unattributed (no agent claimed it; it steered no one and stays out of the rules' figures). Null for an audit recorded before Rerail attributed changes.");
 const logReasonField = z.enum(LOG_REASONS).nullable()
   .describe("Why an audit in Log mode told no one: rule (its rules were on Log), approval (its rules await approval, so they only log), unattributed (no agent to steer), rewind (the change was rolled back). Null for a steer, or an audit recorded before Rerail kept the reason.");
-const claimantsField = z.array(agentRefSchema).describe("The agents the audit's change is attributed to: one writer, or each agent of a tie; empty for an unattributed audit or one recorded before.");
+const claimantsField = z.array(agentRefSchema.extend({
+  basis: z.enum(CLAIM_BASES).optional().describe("Why the agent claims the change: tool-call (its own tool call captured it), edit-tool (an edit tool's call named the file and its result checked the write), command-target (a command wrote to the file by name), in-checkout (a call ran in the checkout the agent works in), reached-in (a call ran in the checkout from another folder), declared (a program said the agent wrote it). Absent for a claimant recorded before Rerail kept it."),
+  toolCallId: z.string().optional().describe("The agent's tool call that claims the change; absent for a declaration or a claimant recorded before."),
+}).strict()).describe("The agents the audit's change is attributed to, each with the evidence it had: one writer, or each agent of a tie; empty for an unattributed audit or one recorded before.");
 
 // `ruleProvenance` is the audit's provenance wherever the database keeps it; the id of its stored copy stays inside.
 export const auditRecordSchema = createSelectSchema(audits).omit({ ruleProvenanceId: true }).extend({

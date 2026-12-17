@@ -39,6 +39,23 @@ export type AuditAttribution = (typeof AUDIT_ATTRIBUTIONS)[number];
  */
 export const LOG_REASONS = ["rule", "approval", "unattributed", "rewind"] as const;
 export type LogReason = (typeof LOG_REASONS)[number];
+/**
+ * Why an agent claims the change an audit checks (docs/attribution-registry.md, "Attribution order"): `tool-call`, the
+ * agent's own tool call captured the change; `edit-tool`, an edit tool's call named the file and its result checked the
+ * write; `command-target`, a command wrote to the file by name; `in-checkout`, a call ran in the checkout the agent
+ * works in; `reached-in`, a call ran in the checkout from another folder; `declared`, a program said the agent wrote the
+ * file (`rerail provenance claim`).
+ */
+export const CLAIM_BASES = ["tool-call", "edit-tool", "command-target", "in-checkout", "reached-in", "declared"] as const;
+export type ClaimBasis = (typeof CLAIM_BASES)[number];
+/**
+ * An agent an audit's change is attributed to, with the evidence it had where Rerail kept it: why it claims the change
+ * (`basis`), and the tool call that did, where one did. Kept so a wrong attribution conflict can be traced (#1617).
+ */
+export interface Claimant extends AgentRef {
+  readonly basis?: ClaimBasis;
+  readonly toolCallId?: string;
+}
 
 /** Audits recorded before repository-owned rules: the rule's project-catalog applicability. */
 export interface LegacyAuditRuleProvenance {
@@ -270,9 +287,10 @@ export interface AuditInput {
   logReason?: LogReason;
   /**
    * The agents the audit steers: the writer for `writer`, which then owns the audit with its session, and each tied
-   * agent for `tie`. Ignored for `unattributed`. A `writer` audit without them claims for `sessionId`'s own agent.
+   * agent for `tie`, each with its evidence. Ignored for `unattributed`. A `writer` audit without them claims for
+   * `sessionId`'s own agent.
    */
-  claimants?: readonly AgentRef[];
+  claimants?: readonly Claimant[];
 }
 
 export interface AuditResult {
@@ -293,8 +311,8 @@ export interface AuditRecord extends Omit<AuditInput, "ruleProvenance" | "origin
   /** Null for an audit recorded before attribution, or one it did not decide. */
   attribution: AuditAttribution | null;
   logReason: LogReason | null;
-  /** The agents the audit steered, in the order recorded; empty for an unattributed or older audit. */
-  claimants: AgentRef[];
+  /** The agents the audit steered, in the order recorded, each with the evidence kept; empty for an unattributed or older audit. */
+  claimants: Claimant[];
   origin: AuditOrigin;
   ruleProvenance: AuditRuleProvenance[];
   auditId: string;

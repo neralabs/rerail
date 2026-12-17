@@ -480,6 +480,17 @@ export const RERAIL_MIGRATIONS: readonly Migration[] = [
       addColumn(database, "sessions", "canonical_cwd", "text");
     },
   },
+  {
+    // Decision 0801: steering covers agents' changes, and history is the facts each audit's recorder writes. An
+    // attribution conflict keeps each claimant's evidence (`audit_claimants.basis`, `tool_call_id`); a claimant
+    // recorded before has none.
+    id: "state-based-history",
+    up(database) {
+      addColumn(database, "audit_claimants", "basis",
+        `text CONSTRAINT "audit_claimants_basis" CHECK("audit_claimants"."basis" IN ('tool-call', 'edit-tool', 'command-target', 'in-checkout', 'reached-in', 'declared'))`);
+      addColumn(database, "audit_claimants", "tool_call_id", "text");
+    },
+  },
 ];
 
 /**
