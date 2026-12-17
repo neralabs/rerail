@@ -7,7 +7,15 @@ import { join } from "node:path";
 import { sql } from "drizzle-orm";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { runFeedbackCommand } from "../../src/cli/feedback-cli.js";
-import { defaultRerailDatabasePath, openRerailDatabase, steerFeedback } from "../../src/engine/index.js";
+import {
+  checkoutRuleFiles,
+  defaultRerailDatabasePath,
+  openRerailDatabase,
+  recordCheckout,
+  steerFeedback,
+  type AdapterSession,
+  type RerailHost,
+} from "../../src/engine/index.js";
 import { SqliteSessionStore } from "../../src/runtime/index.js";
 import { installPackDirectory, versionOf } from "../support/installed-packs.js";
 import { repositoryPath } from "../support/oracles.js";
@@ -62,17 +70,18 @@ async function steeredRepository() {
   store.close();
 
   const stdin = { value: "" };
-  async function run(...args: string[]): Promise<string> {
+  async function runIn(cwd: string, env: NodeJS.ProcessEnv, ...args: string[]): Promise<string> {
     let out = "";
     await runFeedbackCommand(args, () => "usage", {
       packageVersion: "9.9.9",
-      cwd: workspace,
-      env: { RERAIL_HOME: home },
+      cwd,
+      env: { RERAIL_HOME: home, ...env },
       stdout: { write: (text: string) => (out += text) },
       stdin: () => stdin.value,
     });
     return out;
   }
+  const run = (...args: string[]): Promise<string> => runIn(workspace, {}, ...args);
   const notes = () => {
     const database = openRerailDatabase(defaultRerailDatabasePath());
     try {
@@ -81,7 +90,39 @@ async function steeredRepository() {
       database.$client.close();
     }
   };
-  return { root, run, notes, stdin };
+  return { root, home, workspace, repositoryId, run, runIn, notes, stdin };
+}
+
+/** Commit an empty initial revision and add linked worktrees, recording each checkout in the Rerail database. */
+function addWorktrees(main: string, root: string, names: readonly string[]): Record<string, string> {
+  execFileSync("git", ["-C", main, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "--allow-empty", "-qm", "init"]);
+  const database = openRerailDatabase(defaultRerailDatabasePath());
+  try {
+    const paths: Record<string, string> = {};
+    for (const name of names) {
+      const worktree = join(root, name);
+      execFileSync("git", ["-C", main, "worktree", "add", "-q", "-b", name, worktree]);
+      recordCheckout(database, worktree, "person");
+      paths[name] = worktree;
+    }
+    return paths;
+  } finally {
+    database.$client.close();
+  }
+}
+
+/** Open each session in order and record a steer for `rules` (default `[RULE]`). */
+function recordSteeredSessions(repositoryId: string, entries: readonly { session: AdapterSession; rules?: readonly string[] }[]): void {
+  const store = new SqliteSessionStore(defaultRerailDatabasePath(), { repositoryId });
+  try {
+    for (const [index, entry] of entries.entries()) {
+      store.openSession(entry.session, 1_000 + index);
+      const steered = entry.rules ?? [RULE];
+      if (steered.length > 0) store.recordSteer(entry.session, `receipt-${entry.session.sessionId}-${index}`, steered);
+    }
+  } finally {
+    store.close();
+  }
 }
 
 describe("rerail feedback", () => {
@@ -218,5 +259,139 @@ describe("rerail feedback", () => {
 
     expect(out).toBe(`Rerail has no feedback notes on ${RULE}.\n`);
     expect(existsSync(databasePath)).toBe(false);
+  });
+
+  it("attributes multi-worktree concurrent steers to the running session or its checkout, never another worktree's", async () => {
+    const { root, workspace, repositoryId, runIn, notes } = await steeredRepository();
+    const { wt1, wt2, wt3 } = addWorktrees(workspace, root, ["wt1", "wt2", "wt3"]);
+    const wt1Subdir = join(wt1!, "src", "nested");
+    mkdirSync(wt1Subdir, { recursive: true });
+    recordSteeredSessions(repositoryId, [
+      { session: { host: "claude-code", sessionId: "repro-A", cwd: wt1! } },
+      { session: { host: "claude-code", sessionId: "repro-B", cwd: wt2! } },
+    ]);
+
+    // With RERAIL_SESSION_ID set (Claude Code / Pi), session A gets the note even though session B was steered later.
+    await runIn(wt1!, { RERAIL_SESSION_ID: "repro-A" }, RULE, "wt1 via env");
+    // Without an env var (Cursor, OMP, or manual terminal), checkout scoping still picks session A from wt1 or a subdir.
+    await runIn(wt1!, {}, RULE, "wt1 via checkout");
+    await runIn(wt1Subdir, {}, RULE, "wt1 subdir via checkout");
+    // In a worktree with no steered session for the rule, the note stays unattributed rather than landing on wt2's session.
+    await runIn(wt3!, {}, RULE, "wt3 unsteered");
+
+    expect(notes().map(note => ({ sessionId: note.sessionId, host: note.host, reason: note.reason }))).toEqual([
+      { sessionId: "repro-A", host: "claude-code", reason: "wt1 via env" },
+      { sessionId: "repro-A", host: "claude-code", reason: "wt1 via checkout" },
+      { sessionId: "repro-A", host: "claude-code", reason: "wt1 subdir via checkout" },
+      { sessionId: null, host: null, reason: "wt3 unsteered" },
+    ]);
+  });
+
+  it.each<[string, RerailHost, string]>([
+    ["Claude Code RERAIL_SESSION_ID", "claude-code", "RERAIL_SESSION_ID"],
+    ["Pi RERAIL_SESSION_ID", "pi", "RERAIL_SESSION_ID"],
+    ["Codex CODEX_THREAD_ID", "codex", "CODEX_THREAD_ID"],
+  ])("uses %s to pick an earlier session in the same checkout, falling back to latest without it", async (_, host, envVar) => {
+    const { workspace, repositoryId, runIn, notes } = await steeredRepository();
+    recordSteeredSessions(repositoryId, [
+      { session: { host, sessionId: "first", cwd: workspace } },
+      { session: { host, sessionId: "second", cwd: workspace } },
+    ]);
+
+    await runIn(workspace, { [envVar]: "first" }, RULE, "from first");
+    await runIn(workspace, {}, RULE, "without env");
+
+    expect(notes().map(note => ({ sessionId: note.sessionId, host: note.host, reason: note.reason }))).toEqual([
+      { sessionId: "first", host, reason: "from first" },
+      { sessionId: "second", host, reason: "without env" },
+    ]);
+  });
+
+  it("picks the inner session when both RERAIL_SESSION_ID and CODEX_THREAD_ID are set across nested hosts", async () => {
+    const { workspace, repositoryId, runIn, notes } = await steeredRepository();
+    recordSteeredSessions(repositoryId, [
+      { session: { host: "claude-code", sessionId: "parent-claude", cwd: workspace } },
+      { session: { host: "codex", sessionId: "child-codex", cwd: workspace, dispatchedBy: { sessionId: "parent-claude" } } },
+      { session: { host: "codex", sessionId: "parent-codex", cwd: workspace } },
+      { session: { host: "claude-code", sessionId: "child-claude", cwd: workspace } },
+    ]);
+
+    // Claude Code spawned Codex: Codex inherits RERAIL_SESSION_ID and records its parent in dispatchedBy.
+    await runIn(workspace, { RERAIL_SESSION_ID: "parent-claude", CODEX_THREAD_ID: "child-codex" }, RULE, "codex child");
+    // Codex spawned Claude Code: Claude Code sets its own RERAIL_SESSION_ID while inheriting CODEX_THREAD_ID.
+    await runIn(workspace, { CODEX_THREAD_ID: "parent-codex", RERAIL_SESSION_ID: "child-claude" }, RULE, "claude child");
+    // Stale/unrelated RERAIL_SESSION_ID alongside a real Codex thread yields to CODEX_THREAD_ID.
+    await runIn(workspace, { RERAIL_SESSION_ID: "stale-id", CODEX_THREAD_ID: "parent-codex" }, RULE, "stale with codex");
+
+    expect(notes().map(note => ({ sessionId: note.sessionId, host: note.host, reason: note.reason }))).toEqual([
+      { sessionId: "child-codex", host: "codex", reason: "codex child" },
+      { sessionId: "child-claude", host: "claude-code", reason: "claude child" },
+      { sessionId: "parent-codex", host: "codex", reason: "stale with codex" },
+    ]);
+  });
+
+  it("falls back to checkout scoping when RERAIL_SESSION_ID is blank, unknown, unsteered, or from another repository", async () => {
+    const { root, workspace, repositoryId, runIn, notes } = await steeredRepository();
+    const { wt1, wt2 } = addWorktrees(workspace, root, ["wt1", "wt2"]);
+    const otherRepo = join(root, "other-repo");
+    mkdirSync(otherRepo);
+    execFileSync("git", ["init", "-q", otherRepo]);
+    const otherRepositoryId = startTestRepository(otherRepo);
+    recordSteeredSessions(repositoryId, [
+      { session: { host: "claude-code", sessionId: "wt1-steered", cwd: wt1! } },
+      { session: { host: "claude-code", sessionId: "wt1-unsteered", cwd: wt1! }, rules: [] },
+      { session: { host: "claude-code", sessionId: "wt2-later", cwd: wt2! } },
+    ]);
+    recordSteeredSessions(otherRepositoryId, [
+      { session: { host: "claude-code", sessionId: "other-repo-session", cwd: otherRepo } },
+    ]);
+
+    for (const [label, value] of [
+      ["blank", "   "],
+      ["unknown", "no-such-session"],
+      ["unsteered", "wt1-unsteered"],
+      ["other-repo", "other-repo-session"],
+    ] as const) {
+      await runIn(wt1!, { RERAIL_SESSION_ID: value }, RULE, `fallback-${label}`);
+    }
+
+    expect(notes().map(note => ({ sessionId: note.sessionId, reason: note.reason }))).toEqual([
+      { sessionId: "wt1-steered", reason: "fallback-blank" },
+      { sessionId: "wt1-steered", reason: "fallback-unknown" },
+      { sessionId: "wt1-steered", reason: "fallback-unsteered" },
+      { sessionId: "wt1-steered", reason: "fallback-other-repo" },
+    ]);
+  });
+
+  it("recognizes a repository rule recorded in checkout_rule_files even when no session in the checkout was steered", async () => {
+    const { root, workspace, repositoryId, runIn, notes } = await steeredRepository();
+    const { wt1, wt2 } = addWorktrees(workspace, root, ["wt1", "wt2"]);
+    const database = openRerailDatabase(defaultRerailDatabasePath());
+    try {
+      const checkout = database.$client.prepare("SELECT checkout_path AS path FROM checkouts WHERE repository_key = ? LIMIT 1").get(repositoryId) as { path: string };
+      database.insert(checkoutRuleFiles).values({
+        checkoutPath: checkout.path,
+        fileName: "no-forbidden.rerail",
+        ruleId: "no-forbidden",
+        document: { kind: "rerail", stored: { id: "no-forbidden", source: '.policy "no-forbidden" revision 1\n', files: {} } },
+        payloadHash: "hash-no-forbidden",
+        recordedAt: Date.now(),
+      }).run();
+    } finally {
+      database.$client.close();
+    }
+    recordSteeredSessions(repositoryId, [
+      { session: { host: "claude-code", sessionId: "wt2-only", cwd: wt2! }, rules: ["no-forbidden"] },
+    ]);
+
+    await runIn(wt1!, {}, "no-forbidden", "manual note from unsteered worktree");
+
+    expect(notes()).toEqual([expect.objectContaining({
+      ruleId: "no-forbidden",
+      packId: null,
+      host: null,
+      sessionId: null,
+      reason: "manual note from unsteered worktree",
+    })]);
   });
 });
