@@ -55,7 +55,7 @@ export async function withinEngineDeadline<T>(
     // the pipe, and both wait. Symbols: the engine's PDB only, no symbol server.
     // `.sympath` would take the rest of the line, `q` with it: the symbol path is `-y`. A `q` on stdin ends cdb if the
     // commands do not, since this process is suspended while cdb runs and its own timeout cannot fire.
-    const commands = `!runaway 7; ~*k 80; lm m rerail*; q`;
+    const commands = `ld rerail_engine_win32_x64_msvc; !runaway 7; ~*k 80; lm m rerail*; q`;
     for (const pass of [1, 2]) {
       const at = `${process.pid}-${Date.now()}-${pass}`;
       const log = join(dir, `${at}.cdb.txt`);
