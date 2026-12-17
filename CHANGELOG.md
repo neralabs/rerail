@@ -4,6 +4,10 @@ Every notable change to Rerail's core package, `@neralabs/rerail`, latest first.
 
 Versions are numbered as in [Semantic Versioning](https://semver.org/spec/v2.0.0.html), which promises nothing about compatibility below 1.0.0. A release is a patch unless it names a later version, and a patch can change or remove what you use, so read the notes before you update.
 
+## Unreleased
+
+0.3.2 gives a repository one configuration file, `.rerail/rerail.json`, which can list its rule packs and the Rerail version it needs, and `rerail config check` says whether it and the repository's own rule files are valid without running a scan. `.rerail/packs.json` keeps working, and `rerail config migrate` moves it into the new file. Scans of a diff or of given paths now run each pack's single-file rules over those files alone, so pull request reviews finish sooner, and custom rules that fail to load after an upgrade are reported instead of skipped silently. Nothing needs changing when you update.
+
 ## 0.3.1 (2026-12-16)
 
 0.3.1 is a breaking update to `.rerail`, the language Rerail's rules are written in. A rule file can now name the engine version it targets, so a Rerail too old for it refuses it instead of misreading it. The dashboard now lists rule packs by language and searches every rule in the repo. Every rule pack is rewritten for 0.3.0, and packs written for earlier versions are reported as incompatible: run `rerail packs update` after you update. If you wrote your own `.rerail` rules, port them with the table of changes in docs/writing-rules.md.
