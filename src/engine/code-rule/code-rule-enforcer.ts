@@ -1908,7 +1908,7 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
       return;
     }
     this.#unreportedRepackaged.delete(path);
-    for (const source of repackaged) this.#unreportedRepackaged.delete(source.path);
+    for (const source of repackaged) this.#recordRepackaged(source, stored, reported.get(source.path));
     this.#recordPublished(path, stored, edit, own, base);
     this.#evaluation = result;
     this.#storeReadyViolations(path, stored, edit, own, reported);
@@ -1946,6 +1946,22 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
     this.#pending.set(path, stored);
   }
 
+  /** A manifest can change a source's findings without writing the source. A lost steer must retry that
+   * source at the reporting revision: applying the same manifest again would see unchanged facts. */
+  #recordRepackaged(source: CodeRuleEdit, report: StoredEdit, findings: CodeRuleViolation[] | undefined): void {
+    const { path } = source;
+    this.#unreportedRepackaged.delete(path);
+    const applied = this.#applied.get(path);
+    if (findings === undefined || !applied || (this.#versions.get(path) ?? 0) > report.revision) return;
+    this.#owed.supersede(path);
+    this.#versions.set(path, report.revision);
+    applied.revision = report.revision;
+    applied.scope = report.scope;
+    applied.mode = report.mode;
+    applied.attributed = report.attributed;
+    this.#recordPublished(path, applied, source, findings, source);
+  }
+
   #recordPublished(path: string, stored: StoredEdit, edit: CodeRuleEdit, own: readonly CodeRuleViolation[], base: ReportBase): void {
     if (edit.deleted || !own.some((violation) => steers(violation.mode))) {
       this.#unreported.delete(path);
@@ -1976,6 +1992,8 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
     try {
       this.#retryEdit(file, await this.#store(edit, revision, scope, mode, attributed));
     } catch (error) {
+      // Retry the read, not the stale applied copy. A newer write or close removes this obligation.
+      this.#owed.deferUnwritten([file], async ([due]) => this.#trackAudit(this.#retryCurrentFile(due!, previous), true));
       this.#recordImmediate(scope, mode, file.revision, [path], [failure("spool", "adapter-error", errorMessage(error), path, "persistence")], attributed);
     }
   }
@@ -2028,8 +2046,6 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
     const readyViolations = this.#readyViolationsAt(stored.revision);
     // Each source the evaluation reported again owns its findings: a later edit of it in the same batch replaces them,
     // and its later revisions supersede them (`#versions`).
-    for (const source of reported.keys())
-      if ((this.#versions.get(source) ?? 0) < stored.revision) this.#versions.set(source, stored.revision);
     for (const [slot, violations] of [[path, own] as const, ...reported]) {
       readyViolations.set(slot, violations);
       // What the source reports now supersedes what an audit steered for it before.

@@ -9,7 +9,8 @@ import type { RerailRuleEntry } from "../../../src/engine/code-rule/code-rule-ds
 import { CheckoutRrSession, type ResidentRrSession } from "../../../src/engine/rr/rr-checkout-session.js";
 import { RerailEditChecks } from "../../../src/engine/rr/rr-edit-checks.js";
 import { clearBudgetStops, forgetBudgetStops, repositoryOf } from "../../../src/engine/rr/rr-over-budget.js";
-import { checkoutOwedEdits, type Gathered } from "../../../src/engine/rr/rr-edit-runs.js";
+import { type Gathered, RerailEditRuns } from "../../../src/engine/rr/rr-edit-runs.js";
+import { RrRunQueue } from "../../../src/engine/rr/rr-run-queue.js";
 import { RrRunSlots } from "../../../src/engine/rr/rr-run-slots.js";
 import type { RrBudgets, RrFinding, RrRunOutcome } from "../../../src/engine/rr/rr-runner.js";
 import { ruleFileSha256 } from "../../../src/engine/rr/rr-rule-reads.js";
@@ -119,23 +120,20 @@ function checks(rules: RerailRuleEntry[], scope: AuditScope = "touched-files", a
   };
   const handedOver: Gathered[] = [];
   const steerTarget = { sessionId: "session", delivery, workspaceRoot: at, presentPath: (path: string) => path, steerShell: undefined };
+  const host = {
+    sessionId: "session", workspaceRoot: at, rules: () => catalog.read(), catalogRevision: () => catalog.version,
+    audits, steerTarget, nestedCheckouts: () => [],
+  };
+  const fallback = new RerailEditRuns({ ...host, queue: new RrRunQueue(at, { deadlineMs: 30_000, quietMs: 1 }, slots) });
   const edits = new RerailEditChecks({
-    sessionId: "session",
-    workspaceRoot: at,
-    rules: () => catalog.read(),
-    catalogRevision: () => catalog.version,
-    audits,
-    steerTarget,
-    nestedCheckouts: () => [],
-    session,
-    fallBack: files => void handedOver.push(...files),
-  }, checkoutOwedEdits(at, steerTarget));
+    ...host, session, fallBack: files => void handedOver.push(...files),
+  }, fallback.owed);
   const check = (revision: number, ...edited: CodeRuleEdit[]) => edits.check(edited, revision, scope, "steer");
   // Undefined: the next child the session starts is a fresh one (the fake hands out one resident throughout).
   const lose = (why: string | undefined) => {
     lost = why;
   };
-  return { runs, children, started, finished, steers, handedOver, edits, check, lose, drops, catalog, delivery };
+  return { runs, children, started, finished, steers, handedOver, fallback, edits, check, lose, drops, catalog, delivery };
 }
 
 /**
@@ -194,19 +192,88 @@ describe("a session's edits checked by its .rerail rules in the checkout's sessi
     expect(fake.finished[1]!.violations?.map(violation => violation.span?.startLine)).toEqual(lines);
   });
 
-  it("reports a finding the edit caused in a file it did not write, which the run before did not have", async () => {
-    const models = rule("models");
-    const fake = checks([models]);
-    const past = new Date(Date.now() - 60_000);
-    onDisk("app/views.py", "c.hits += 1\nc.save()\n", past);
+  it("recovers a discarded finding the edit caused in another file, once and without another write", async () => {
+    const fake = checks([rule("models")]);
+    onDisk("app/views.py", "c.hits += 1\nc.save()\n", new Date(Date.now() - 60_000));
     await warmed(fake);
-    onDisk("app/models.py", "class C:\n    hits = IntegerField()\n");
-    const checked = fake.check(1, written("app/models.py", "class C:\n    hits = IntegerField()\n"));
+    const path = "app/models.py";
+    const text = "class C:\n    hits = IntegerField()\n";
+    onDisk(path, text);
+    const found = completed([finding("models", "app/views.py", 0, 0, 11)]);
+    const violations = [{ ruleId: "models", path: "app/views.py", span: { startLine: 0 } }];
+    const delivery = vi.spyOn(fake.delivery, "requestSteer").mockImplementationOnce(async (_s, _d, _text, meta) => {
+      fake.drops.drop(meta, 2);
+      return "discarded";
+    });
+    const checked = fake.check(1, written(path, text));
     await vi.waitFor(() => expect(fake.runs).toHaveLength(2));
-    fake.runs[1]!(completed([finding("models", "app/views.py", 0, 0, 11)]));
+    fake.runs[1]!(found);
     await checked;
-    expect(fake.finished[0]!.violations?.map(violation => violation.path)).toEqual(["app/views.py"]);
-    expect(fake.steers[0]!.metadata?.generatedEdit?.violations.map(violation => violation.path)).toEqual(["app/views.py"]);
+    expect(fake.finished[0]!.violations).toMatchObject(violations);
+    expect(delivery.mock.calls[0]![3]?.generatedEdit?.violations).toMatchObject(violations);
+    fake.edits.rulesChanged();
+    await vi.waitFor(() => expect(fake.runs).toHaveLength(3));
+    fake.runs[2]!(found);
+    await vi.waitFor(() => expect(fake.steers.map(s => s.metadata)).toMatchObject([
+      { revision: 2, scope: [path], generatedEdit: { violations } },
+    ]));
+    const next = fake.check(3, written(path, text));
+    await vi.waitFor(() => expect(fake.runs).toHaveLength(4));
+    fake.runs[3]!(found);
+    await next;
+    expect(fake.steers).toHaveLength(1);
+  });
+
+  it("keeps just the live findings owed elsewhere when a new edit takes over and the session exits", async () => {
+    const live = finding("models", "app/views.py", 0, 0, 8);
+    const slots = new RrRunSlots(async () => completed([live, finding("models", "app/other.py", 0, 0, 8)]));
+    const fake = checks([rule("models")], "touched-files", root, slots);
+    onDisk("app/views.py", "c.save()\nd.save()\n", new Date(Date.now() - 60_000));
+    await warmed(fake);
+    const checked = fake.check(1, written("a.py", "x = 1\n"));
+    await vi.waitFor(() => expect(fake.runs).toHaveLength(2));
+    fake.runs[1]!(completed([live, finding("models", "app/views.py", 1, 9, 17)]));
+    await checked;
+    fake.drops.drop(fake.steers.shift()!.metadata);
+    const next = fake.check(2, written("a.py", "x = 2\n"));
+    await vi.waitFor(() => expect(fake.runs).toHaveLength(3));
+    fake.runs[2]!({ status: "failed", message: "process exited" });
+    await next;
+    fake.fallback.fallBack(fake.handedOver);
+    await vi.waitFor(() => expect(fake.finished).toHaveLength(3));
+    expect(fake.steers).toMatchObject([{ metadata: { revision: 2, scope: ["a.py"], generatedEdit: {
+      violations: [{ ruleId: "models", path: "app/views.py", span: { startLine: 0 } }],
+    } } }]);
+  });
+
+  it("retries a failed cross-file steer after its sources advanced to different revisions", async () => {
+    const fake = checks([rule("models")]);
+    onDisk("app/views.py", "c.save()\n", new Date(Date.now() - 60_000));
+    await warmed(fake);
+    const checked = fake.check(1, written("a.py", "x = 1\n"), written("b.py", "y = 2\n"));
+    const found = completed([finding("models", "a.py", 0, 0, 5), finding("models", "app/views.py", 0, 0, 8)]);
+    await vi.waitFor(() => expect(fake.runs).toHaveLength(2));
+    fake.runs[1]!(found);
+    await checked;
+    const first = fake.steers.shift()!.metadata!;
+    fake.drops.drop({ ...first, scope: ["a.py"] }, 2);
+    fake.drops.drop({ ...first, scope: ["b.py"] }, 3);
+    const send = vi.spyOn(fake.delivery, "requestSteer");
+    send.mockResolvedValueOnce("queued").mockRejectedValueOnce(new Error("send failed"));
+    fake.edits.rulesChanged();
+    await vi.waitFor(() => expect(fake.runs).toHaveLength(3));
+    fake.runs[2]!(found);
+    const elsewhere = { violations: [{ ruleId: "models", path: "app/views.py", span: { startLine: 0 } }] };
+    await vi.waitFor(() => expect(send.mock.calls.map(call => call[3])).toMatchObject([
+      { revision: 2, generatedEdit: { violations: [{ ruleId: "models", path: "a.py", span: { startLine: 0 } }] } },
+      { revision: 3, generatedEdit: elsewhere },
+    ]));
+    fake.edits.turnEnded();
+    await vi.waitFor(() => expect(fake.runs).toHaveLength(4));
+    fake.runs[3]!(found);
+    await vi.waitFor(() => expect(fake.steers.map(s => s.metadata)).toMatchObject([{
+      revision: 3, generatedEdit: elsewhere,
+    }]));
   });
 
   it("reports no finding of a rule just turned on in a file it did not write as one the edit caused", async () => {
@@ -602,10 +669,12 @@ describe("a session's edits checked by its .rerail rules in the checkout's sessi
       const checking = fake.check(1, written("a.py", "assert a\n", ""));
       expect(await checking.catch((error: unknown) => error)).toBeUndefined();
       await vi.waitFor(() => expect(fake.runs).toHaveLength(1));
-      expect(fake.finished[0]).toMatchObject({ status: "failed", failures: [{ code: "adapter-error", message: "The .rerail check failed unexpectedly: check unavailable" }] });
+      expect(fake.finished[0]).toMatchObject({ status: "failed", failures: [{ code: "adapter-error", message: expect.stringContaining(error.message) }] });
       fake.runs[0]!(completed([finding("rr-sample-assert", "a.py", 0, 0, 8)]));
       await vi.waitFor(() => expect(fake.steers).toHaveLength(1));
-      expect(fake.finished[1]).toMatchObject({ status: "completed", violations: [{ path: "a.py" }] });
+      const violations = [{ ruleId: "rr-sample-assert", path: "a.py", span: { startLine: 0 } }];
+      expect(fake.finished[1]).toMatchObject({ status: "completed", violations });
+      expect(fake.steers[0]!.metadata?.generatedEdit?.violations).toMatchObject(violations);
     } finally {
       spy.mockRestore();
       fake.edits.close();

@@ -74,8 +74,6 @@ export class RerailLocalChecks {
   readonly #owed: Record<AuditOwner, OwedEdits>;
   /** Checks we can still cancel, including retries waiting for a free worker. */
   readonly #open = new Set<LocalCheck>();
-  /** The same edits keep their own turn even if the queue wait expires or the rules change. */
-  readonly #alone = new WeakSet<Gathered>();
   /** How long the last completed check's run took here; fallback when `quickWithin` is called without specific edits. */
   #lastWallMs = Infinity;
   #closed = false;
@@ -188,7 +186,7 @@ export class RerailLocalChecks {
       policies: rrRunPolicies(check.rules),
       options: rrRunOptions(check.rules),
       inputFiles: check.files.map(file => file.edit.path),
-      alone: check.files.some(file => this.#alone.has(file)),
+      alone: check.files.some(file => file.alone),
       signal: check.controller.signal,
     }, () => this.#queuedEdit(check, attempt));
     if (outcome.status === "waited") {
@@ -288,9 +286,9 @@ export class RerailLocalChecks {
   #unrun(check: LocalCheck, attempt: OwedAttempt, current: readonly Gathered[], outcome: Exclude<RrLocalOutcome, { status: "left" | "completed" }>): void {
     const failures = [...check.changed, ...rrStoppedFailures(outcome, check.rules)];
     if (outcome.status !== "killed") return attempt.unrun(failures, outcome.status);
-    const fresh = outcome.cold && !current.some(file => this.#alone.has(file));
+    const fresh = outcome.cold && !current.some(file => file.alone);
     if (!outcome.batched && !fresh) return attempt.unrun(failures, "stop");
-    current.forEach(file => this.#alone.add(file));
+    current.forEach(file => { file.alone = true; });
     attempt.unrun(failures, outcome.batched ? "split" : "failed");
   }
 

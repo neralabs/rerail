@@ -17,7 +17,7 @@ import { type AuditFailure, type AuditMode, type AuditOwner, type AuditRecorder,
 import type { CodeRuleEdit, CodeRuleViolation } from "../code-rule/code-rule.js";
 import type { RerailRuleEntry } from "../code-rule/code-rule-dsl-catalog.js";
 import { editViolations, hasSurvivingGeneratedLines, reportsWholeFile, type ReportBase } from "../code-rule/edit-findings/generated-lines.js";
-import { steerByRevision, type SteerDeliveryReport, steerDropped, steerSourceOf, type SteerTarget } from "../code-rule/edit-findings/steer-publication.js";
+import { deliverEditSteer, steerByRevision, type SteerDeliveryReport, steerDropped, steerSourceOf, type SteerTarget } from "../code-rule/edit-findings/steer-publication.js";
 import { steers } from "../catalog/rule-mode.js";
 import type { RrClaim, RrRunOwner, RrRunQueue, RrRunTiming } from "./rr-run-queue.js";
 import { rrRunOptions, rrRunPolicies, type RrRunOutcome } from "./rr-runner.js";
@@ -74,6 +74,8 @@ export interface Gathered {
   readonly mode: AuditMode;
   /** Disk snapshot verified during a retry after another writer modified the file while leaving some generated lines intact. */
   readonly diskText?: string;
+  /** A file-local retry keeps its own turn even when projected onto newer disk text. */
+  alone?: boolean;
 }
 
 /** A run that carries this session's gathered files, made when its turn came. */
@@ -316,11 +318,23 @@ export class OwedAttempt {
   }
 }
 
+interface OwedReport {
+  readonly base: ReportBase;
+  /** The sources of one steer share its finding ids. The first retry takes them for the next report. */
+  elsewhere?: Set<string>;
+}
+
+interface CheckoutReport {
+  readonly steering: Gathered[];
+  readonly violations: CodeRuleViolation[];
+  readonly elsewhere: Set<string>;
+}
+
 /** A session's newest write owns all its unreported lines, even across a handoff to a run after edits.
  * File-local and cross-file rules report independently, as do session and repository audits. */
 export class OwedEdits {
   readonly #latest = new Map<string, number>();
-  readonly #bases = new Map<string, ReportBase>();
+  readonly #bases = new Map<string, OwedReport>();
   readonly #recovering = new WeakSet<Gathered>();
   /** Files a reading of the rules released from a hold: their next check runs the rules unchanged by then (`holds`). */
   readonly #released = new WeakSet<Gathered>();
@@ -330,7 +344,7 @@ export class OwedEdits {
    * checks it again, until a write of the file or an event finds whether the runtime dropped or discarded it (`note`,
    * `#recoverDropped`).
    */
-  readonly #sent = new Map<string, { file: Gathered; base: ReportBase; run: Retry; discarded: boolean }>();
+  readonly #sent = new Map<string, { file: Gathered; report: OwedReport; run: Retry; discarded: boolean }>();
   readonly #root: string;
   readonly #dropped: (path: string, revision: number) => number | undefined;
   readonly #allowDiskProjection: boolean;
@@ -391,10 +405,10 @@ export class OwedEdits {
     if (owner !== "session") return file;
     const sent = this.#sent.get(path);
     this.#sent.delete(path);
-    const base = this.#bases.get(path)
-      ?? (sent !== undefined && (sent.discarded || this.#dropped(path, sent.file.revision) !== undefined) ? sent.base : file.base);
-    this.#bases.set(path, base);
-    return { ...file, base };
+    const report = this.#bases.get(path)
+      ?? (sent !== undefined && (sent.discarded || this.#dropped(path, sent.file.revision) !== undefined) ? sent.report : { base: file.base });
+    this.#bases.set(path, report);
+    return { ...file, base: report.base };
   }
 
   /**
@@ -407,16 +421,69 @@ export class OwedEdits {
   sent(files: readonly Gathered[], report: SteerDeliveryReport, run: Retry): void {
     for (const file of this.current(files)) {
       const path = file.edit.path;
-      const base = this.#bases.get(path);
+      const owed = this.#bases.get(path);
       const delivery = report.get(path);
-      if (base === undefined || delivery === undefined) continue;
+      if (owed === undefined || delivery === undefined) continue;
       if (delivery === "failed") {
         this.deferUnwritten([file], run);
       } else {
-        this.#sent.set(path, { file, base, run, discarded: delivery === "discarded" });
+        this.#sent.set(path, { file, report: owed, run, discarded: delivery === "discarded" });
         this.#bases.delete(path);
       }
     }
+  }
+
+  /** The resident run identifies new findings elsewhere. Both it and its fallback can confirm an old
+   * one by id in the fresh result, even when the resident session already knows that finding. */
+  checkoutReport(files: Gathered[], found: CodeRuleViolation[], caused: CodeRuleViolation[] = []): CheckoutReport {
+    const own = files.flatMap(file => editViolations(reportScope(file), file.edit, found, file.base, file.diskText));
+    const previous = this.#takeElsewhere(files);
+    const other = new Set(caused);
+    if (previous.size > 0) {
+      const paths = new Set(files.map(file => file.edit.path));
+      for (const item of found) if (previous.has(item.id) && !paths.has(item.path!)) other.add(item);
+    }
+    const elsewhere = new Set([...other].filter(item => steers(item.mode)).map(item => item.id));
+    const steering = steeringFiles(files, own);
+    if (elsewhere.size > 0) this.#keepSources(files, steering, elsewhere);
+    return { steering, violations: [...own, ...other], elsewhere };
+  }
+
+  #keepSources(files: Gathered[], steering: Gathered[], elsewhere: Set<string>): void {
+    const sources = files.filter(file => file.mode === "steer");
+    const revision = newest(sources);
+    for (const file of sources) {
+      const report = this.#bases.get(file.edit.path);
+      if (!report || file.revision !== revision) continue;
+      report.elsewhere = elsewhere;
+      if (!steering.includes(file)) steering.push(file);
+    }
+  }
+
+  #takeElsewhere(files: Gathered[]): Set<string> {
+    const ids = new Set<string>();
+    for (const file of files) {
+      const shared = this.#bases.get(file.edit.path)?.elsewhere;
+      shared?.forEach(id => ids.add(id));
+      shared?.clear();
+    }
+    return ids;
+  }
+
+  /** Each revision owns its own delivery outcome. Findings caused elsewhere travel once, with the
+   * newest sources, so a failed send cannot repeat a warning already queued at an older revision. */
+  async steerCheckout(target: SteerTarget, rules: readonly RerailRuleEntry[], report: CheckoutReport, run: Retry): Promise<void> {
+    const { steering, violations, elsewhere } = report;
+    if (steering.length === 0) return;
+    const request = { sourceOf: steerSourceOf(rules.map(rule => rule.provenance)), lane: CHECKOUT_LANE };
+    const revision = newest(steering);
+    const earlier = steering.filter(file => file.revision !== revision);
+    if (earlier.length > 0) this.sent(earlier, await steerByRevision(target, earlier, violations, request), run);
+    const latest = steering.filter(file => file.revision === revision);
+    const paths = new Set(latest.map(file => file.edit.path));
+    const sending = violations.filter(item => paths.has(item.path!) || elsewhere.has(item.id));
+    const sent = await deliverEditSteer(target, { ...request, revision, sourceScope: [...paths], violations: sending });
+    if (sent !== "none") this.sent(latest, new Map([...paths].map(path => [path, sent])), run);
   }
 
   current(files: readonly Gathered[]): Gathered[] {
@@ -523,9 +590,9 @@ export class OwedEdits {
       const now = this.#dropped(path, sent.file.revision);
       if (now === undefined || now <= sent.file.revision) continue;
       this.#sent.delete(path);
-      this.#bases.set(path, sent.base);
+      this.#bases.set(path, sent.report);
       this.#latest.set(path, now);
-      due.push({ file: { ...sent.file, base: sent.base, revision: now }, run: sent.run, rulesRead: undefined });
+      due.push({ file: { ...sent.file, revision: now }, run: sent.run, rulesRead: undefined });
     }
     return this.#checkAgain(due);
   }
@@ -747,20 +814,13 @@ export class RerailEditRuns implements RrRunOwner {
     const files = this.#asWritten(current);
     const nested = this.#host.nestedCheckouts();
     const found = rrViolations(outcome.findings, flight.rules, path => !insideAny(nested, path));
-    const violations = files.flatMap(file => editViolations(reportScope(file), file.edit, found, file.base, file.diskText));
-    const steering = steeringFiles(files, violations);
+    const report = this.owed.checkoutReport(files, found);
     const failures = [...flight.changed, ...rrRunFailures(outcome.failures, flight.rules)];
     flight.attempt.complete(
-      { status: failures.length > 0 ? "failed" : "completed", violations, failures },
-      { forget: files.filter(file => !steering.includes(file)) },
+      { status: failures.length > 0 ? "failed" : "completed", violations: report.violations, failures },
+      { forget: files.filter(file => !report.steering.includes(file)) },
     );
-    if (!this.#closed && steering.length > 0) void this.#steer(flight, steering, violations);
-  }
-
-  /** The steering findings of `steering`, one background steer per revision; a queued one's base is set aside. */
-  async #steer(flight: Flight, steering: readonly Gathered[], violations: readonly CodeRuleViolation[]): Promise<void> {
-    const sourceOf = steerSourceOf(flight.rules.map(rule => rule.provenance));
-    this.owed.sent(steering, await steerByRevision(this.#host.steerTarget, steering, violations, { sourceOf, lane: CHECKOUT_LANE }), this.#retry);
+    if (!this.#closed && report.steering.length > 0) void this.owed.steerCheckout(this.#host.steerTarget, flight.rules, report, this.#retry);
   }
 
   /** The audit of a flight, started as it claims its files: the rules it carries and the files it was run for. */

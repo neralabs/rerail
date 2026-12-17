@@ -67,6 +67,13 @@ With eight agent sessions editing at once on an 8-core machine, seeded findings 
    A multi-file steer keeps the unaffected files' findings. Send each file's own findings at its revision, even
    after a retry. A steer discarded on arrival keeps its base just like a queued steer dropped later. A delivery
    error leaves the file pending until turn end.
+
+   A checkout rule can find a problem in a file the edit did not write. Keep those finding IDs with the edits
+   that sent the warning. On a retry, the resident check or the queued check reports only IDs it still finds,
+   even if the resident check has seen them before. If the edits now have different revisions, the newest group
+   carries those findings once. A native manifest edit can change a source's findings too. Retry the source at
+   the revision that reported it. If storing its current text fails, read it again at the next event. Projecting
+   a file-local retry onto newer text does not give it another cold start.
 4. **The pool scales with the cores** (`localWorkerCount`, `RrLocalPool`): up to one worker per core, at most 8,
    started as checks ask; workers past two close once 60 s pass with no check ending, since a worker's cold start
    compiles the pack's programs again. Checks of one checkout and rule set waiting for a worker run together in one

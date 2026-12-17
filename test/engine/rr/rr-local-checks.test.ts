@@ -624,11 +624,13 @@ describe("RerailLocalChecks", () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(results).toMatchObject([
       { status: "interrupted" },
-      { status: "failed", failures: [{ code: "adapter-error", message: "The .rerail check failed unexpectedly: pool rejected the check" }] },
+      { status: "failed", failures: [{ code: "adapter-error", message: expect.stringContaining("pool rejected the check") }] },
     ]);
     await checks.turnEnded();
     await vi.advanceTimersByTimeAsync(0);
-    expect(steers).toMatchObject([{ revision: 1, scope: ["a.py"] }]);
+    expect(steers).toMatchObject([{ revision: 1, scope: ["a.py"], generatedEdit: {
+      violations: [{ ruleId: "no-assert", path: "a.py", span: { startLine: 0 } }],
+    } }]);
   });
 
   it("forgets the lines written while all the matching rules were off", async () => {
@@ -651,6 +653,22 @@ describe("RerailLocalChecks", () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(results).toMatchObject([{ status: "completed", failures: [{ code: "budget-exceeded" }] }, { status: "completed" }]);
     expect(steers).toMatchObject([{ revision: 1, scope: ["a.py"] }]);
+  });
+
+  it("runs a cold compile retry alone just once when turn end projects the edit onto newer text", async () => {
+    const { pool, checks, edit, release, busy, results } = busyChecks();
+    release();
+    await busy;
+    const cold: RrLocalOutcome = { ...killed, cold: true };
+    const runs = vi.spyOn(pool, "run").mockImplementationOnce(async () => {
+      edit("a.py", "", "assert x\ny = 2\n");
+      return cold;
+    }).mockResolvedValueOnce(cold);
+    await checks.check([edit("a.py")], 1, "ai-output", "steer");
+    await checks.turnEnded();
+    await checks.turnEnded();
+    expect(runs.mock.calls.map(([run]) => run.alone)).toEqual([false, true]);
+    expect(results.map(result => result.failures?.[0]?.code)).toEqual(["budget-exceeded", "budget-exceeded"]);
   });
 
   it.each(["queue expiry", "turn end"])("checks surviving session lines at %s without blaming the other writer", async boundary => {

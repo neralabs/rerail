@@ -29,6 +29,7 @@ import type {
   NativeRepositoryIndexOptions,
 } from "../../../src/engine/native/native.js";
 import { linkFolder } from "../../support/platform/links.js";
+import { droppedSteers } from "../../support/steers.js";
 import { fixturesPath } from "../../support/oracles.js";
 import { testCodeRuleCatalog } from "../../support/repository-rules.js";
 import { gateStorageAttachments } from "../support/storage-attach-gate.js";
@@ -168,7 +169,8 @@ function editableCodeRules(initial: readonly CodeRule[]) {
   };
 }
 
-async function fixture({ codeRules = [needleCodeRule(1)], undelivered, revised, ...options }: {
+async function fixture({ codeRules = [needleCodeRule(1)], undelivered, revised, drops, ...options }: {
+  drops?: ReturnType<typeof droppedSteers>;
   scope?: "repository" | "touched-files" | "ai-output";
   mode?: "steer" | "log";
   audits?: AuditRecorder;
@@ -190,7 +192,7 @@ async function fixture({ codeRules = [needleCodeRule(1)], undelivered, revised, 
   const requestSteer = vi.fn(async (_sessionId: string, _delivery: "steer", _content: string, _metadata?: SteerMetadata) => undefined);
   const enforcer = new NativeCodeRuleEnforcer(catalog, {
     workspaceRoot: root,
-    steerDelivery: { requestSteer, ...(undelivered === undefined ? {} : { undelivered }), ...(revised === undefined ? {} : { revised }) },
+    steerDelivery: { requestSteer, ...drops, ...(undelivered === undefined ? {} : { undelivered }), ...(revised === undefined ? {} : { revised }) },
     ...options,
   });
   return { root, catalog, enforcer, requestSteer, rules };
@@ -1422,6 +1424,32 @@ describe("mechanical code rule regressions", () => {
     } finally { await enforcer.close(); }
   });
 
+  it("checks the current file again if a dropped steer's recovery spool write fails", async () => {
+    const { recorder, audits } = recordingAudits();
+    const drops = droppedSteers();
+    const { root, enforcer, requestSteer } = await fixture({ audits: recorder, scope: "touched-files", drops });
+    const path = "api/a.py";
+    try {
+      await enforcer.openWorkspace("retry-spool");
+      await enforcer.auditGeneratedEdits("retry-spool", {
+        revision: 1, checkpoints: ["edit"], edits: [{ path, language: "python", generatedText: "NEEDLE\n" }],
+      });
+      await enforcer.settle();
+      drops.drop(requestSteer.mock.calls[0]![3], 2);
+      await writeFile(join(root, path), "x".repeat(9 * 1024 * 1024));
+      vi.mocked(writeFile).mockRejectedValueOnce(new Error("spool full"));
+      enforcer.turnEnded();
+      await enforcer.settle();
+      expect([...audits.values()].at(-1)?.result).toMatchObject({ status: "failed", failures: [{ path, stage: "persistence", message: "spool full" }] });
+      await writeFile(join(root, path), "safe()\nNEEDLE\n");
+      enforcer.turnEnded();
+      await enforcer.settle();
+      expect(requestSteer.mock.calls.map(call => call[3])).toMatchObject([
+        { revision: 1 }, { revision: 2, scope: [path], generatedEdit: { violations: [{ ruleId: "test:needle", path, span: { startLine: 1 } }] } },
+      ]);
+    } finally { await enforcer.close(); }
+  });
+
   // A check of several where one log edit's stored text cannot be loaded: that edit alone fails, as `#check` fails it,
   // and the others are checked in the same engine call.
   it("fails only the log edit whose stored text could not be loaded in a check of several", async () => {
@@ -1430,6 +1458,7 @@ describe("mechanical code rule regressions", () => {
     const logged = [...LOGGED, "api/z_big.py"];
     // Past the bytes the evaluator keeps in memory, so it is stored on disk, and read back as it is checked.
     const text = (path: string) => (path === "api/z_big.py" ? "x".repeat(9 * 1024 * 1024) : "safe()\n");
+    let spool: string;
     try {
       await enforcer.openWorkspace("lost-in-several");
       await settled(enforcer);
@@ -1443,8 +1472,7 @@ describe("mechanical code rule regressions", () => {
       expect(auditForPath(audits, "api/z_big.py")).toMatchObject({
         result: { status: "failed", failures: [expect.objectContaining({ message: "Retained source is unavailable" })] },
       });
-      // A retry can still read the spool while an early removal is in flight.
-      expect(vi.mocked(rm).mock.calls.map(([path]) => path)).not.toContain(reads.mock.calls[0]![0]);
+      spool = String(reads.mock.calls[0]![0]);
       const before = audits.size;
       enforcer.turnEnded();
       await enforcer.settleGeneratedEdits();
@@ -1453,6 +1481,7 @@ describe("mechanical code rule regressions", () => {
       vi.mocked(readFile).mockReset();
       await enforcer.close();
     }
+    expect(existsSync(spool)).toBe(false);
   });
 
   // A check of several none of whose texts could be read ends the tool call's revision, whose first edit was checked
