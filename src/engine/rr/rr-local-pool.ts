@@ -53,6 +53,7 @@ class LocalWorker implements PoolMember {
   lastPolicies = "";
   startedAt = 0;
   fastWarm = false;
+  lastUsed = 0;
 
   constructor(
     start: StartResidentSession,
@@ -126,6 +127,9 @@ const BATCH_MOST = 16;
 /** The most workers compiling a policy set cold at once, so bursts do not thrash every core and starve the daemon. */
 const MAX_COLD_COMPILES = 3;
 
+/** More than two copies of each shard can exhaust the memory held for other rule sets. */
+const SHARD_COPIES = 2;
+
 /** A cold compile at or above this wall time caps workers for that policy set at `MAX_COLD_COMPILES` once warm. */
 const SLOW_COLD_MS = 10_000;
 
@@ -182,6 +186,7 @@ export class RrLocalPool {
   readonly #coldDeadlineMs: () => number;
   readonly #workers: LocalWorker[] = [];
   readonly #queue: QueuedLocal[] = [];
+  #sequence = 0;
   /** Last warm wall time (ms) measured per policy set, shared across all sessions and checkouts in this pool. */
   readonly #measured = new Map<string, number>();
   /** Cold-compile wall time (ms) measured per policy set, so slow packs reuse warm workers instead of spawning cold. */
@@ -255,7 +260,13 @@ export class RrLocalPool {
     this.#pruneDead();
     const room = this.#room(priority);
     if (typeof room !== "number") return false;
-    if (policyKey !== undefined && this.#warmIdle(policyKey)) return true;
+    if (policyKey !== undefined) return this.#canUse(policyKey, priority, room);
+    return !this.#coldBlocked() && (room > 0 || this.#workers.some(worker => worker.idle));
+  }
+
+  #canUse(policyKey: string, priority: number | undefined, room: number): boolean {
+    if (this.#warmIdle(policyKey)) return true;
+    if (this.#waitForWarm(policyKey, priority)) return false;
     return !this.#coldBlocked(policyKey) && (room > 0 || this.#workers.some(worker => worker.idle));
   }
 
@@ -281,10 +292,16 @@ export class RrLocalPool {
     if (policyKey === undefined) return false;
     const coldMs = this.#coldMs.get(policyKey);
     if (coldMs === undefined || coldMs < SLOW_COLD_MS) return false;
-    const readyOrCompiling = this.#workers.filter(
-      worker => worker.compiled.has(policyKey) || (worker.compiling && worker.lastPolicies === policyKey),
-    ).length;
-    return readyOrCompiling >= MAX_COLD_COMPILES;
+    return this.#copies(policyKey) >= MAX_COLD_COMPILES;
+  }
+
+  #copies(key: string): number {
+    return this.#workers.filter(worker => worker.live &&
+      (worker.compiled.has(key) || (worker.compiling && worker.lastPolicies === key))).length;
+  }
+
+  #waitForWarm(key: string, priority?: number): boolean {
+    return priority !== undefined && this.#copies(key) > 0;
   }
 
   /** How many file-local checks are currently queued waiting for a worker. */
@@ -513,6 +530,7 @@ export class RrLocalPool {
     const at = entry.edit === undefined ? this.#batchInsertAt ?? this.#queue.length : this.#replaceOlder(entry, entry.edit);
     this.#queue.splice(at, 0, entry);
     if (this.#batchInsertAt !== undefined) this.#batchInsertAt = at + 1;
+    else this.#replicate(entry);
   }
 
   /** A fresh write takes the earliest turn it replaces. A retry keeps its batch's position. */
@@ -558,6 +576,7 @@ export class RrLocalPool {
     if (typeof room !== "number") return room;
     const warm = this.#warmIdle(policyKey);
     if (warm !== undefined) return { worker: warm };
+    if (this.#waitForWarm(policyKey, priority)) return { worker: undefined };
     if (this.#coldBlocked(policyKey)) return { worker: undefined };
     return this.#spread(room, priority);
   }
@@ -576,7 +595,7 @@ export class RrLocalPool {
     const background = priority !== undefined && priority > 0;
     const eligible = background ? idle.filter(worker => !worker.fastWarm) : idle;
     const candidates = eligible.length ? eligible : idle;
-    return candidates.sort((a, b) => a.compiled.size - b.compiled.size)[0];
+    return candidates.sort((a, b) => a.compiled.size - b.compiled.size || a.lastUsed - b.lastUsed)[0];
   }
 
   #spawn(): { worker: LocalWorker | undefined } | { failed: string } {
@@ -608,6 +627,7 @@ export class RrLocalPool {
     worker.compiling = cold;
     worker.lastPolicies = policyKey;
     worker.startedAt = performance.now();
+    worker.lastUsed = ++this.#sequence;
     if (request.priority === 0) worker.fastWarm = true;
     this.#memory.used(worker);
     try {
@@ -671,7 +691,24 @@ export class RrLocalPool {
       const turns = this.#queue.slice().sort((a, b) => this.#rank(a) - this.#rank(b));
       if (!turns.some(next => this.#startTurn(next))) break;
     }
+    for (const entry of this.#queue) this.#replicate(entry);
     this.#notifyCapacity();
+  }
+
+  /** The edit stays queued. Either the busy worker or the new copy can take it first. */
+  #replicate({ request, policyKey }: QueuedLocal): void {
+    const { root, policies, options, priority } = request;
+    if (priority === undefined || this.#warming.has(policyKey)) return;
+    const copies = this.#copies(policyKey);
+    if (!copies || copies >= SHARD_COPIES) return;
+    const idle = this.#copyTarget(policyKey, priority);
+    if (idle) void this.#execute(idle, { root, policies, options, priority, inputFiles: [] }, policyKey, false);
+  }
+
+  #copyTarget(key: string, priority: number): LocalWorker | undefined {
+    if (typeof this.#room(priority) !== "number" || this.#coldBlocked(key)) return undefined;
+    if (this.#warmIdle(key)) return undefined;
+    return this.#preferred(this.#workers.filter(worker => worker.idle), priority);
   }
 
   #rank(entry: QueuedLocal): number {
@@ -683,7 +720,7 @@ export class RrLocalPool {
     if (!this.#canStart(next.policyKey, next.request.priority)) return false;
     const expired = next.request.alone
       ? [next]
-      : this.#queue.filter(entry => entry === next || this.#batchableExpired(entry, next)).slice(0, BATCH_MOST);
+      : [next, ...this.#queue.filter(entry => entry !== next && this.#batchableExpired(entry, next)).slice(0, BATCH_MOST - 1)];
     this.#triggerRetries(expired, this.#queue.indexOf(next));
     return true;
   }
@@ -741,7 +778,7 @@ export class RrLocalPool {
 
   /** Takes `next` and, behind it, the queued checks of the same checkout and rule set that keep no expired turn. */
   #takeBatch(next: QueuedLocal): QueuedLocal[] {
-    const batch = next.request.alone ? [next] : this.#queue.filter(entry => entry === next || this.#batchable(entry, next)).slice(0, BATCH_MOST);
+    const batch = next.request.alone ? [next] : [next, ...this.#queue.filter(entry => entry !== next && this.#batchable(entry, next)).slice(0, BATCH_MOST - 1)];
     for (const entry of batch) {
       this.#queue.splice(this.#queue.indexOf(entry), 1);
       entry.cleanup();

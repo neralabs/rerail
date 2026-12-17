@@ -51,6 +51,22 @@ function makeWorker(onRun: (root: string, policies: readonly string[], inputFile
   return worker;
 }
 
+
+function shard(name: string, root = "/initial"): RrLocalRequest {
+  return { root, policies: [`/${name}.rerail`], options: {}, inputFiles: [`${name}.py`], priority: 0 };
+}
+
+function shardWorkers(limit: number, run: Parameters<typeof makeWorker>[0]) {
+  const workers: FakeWorker[] = [];
+  const pool = new RrLocalPool(() => {
+    const worker = makeWorker(run);
+    workers.push(worker);
+    return worker.session;
+  }, new PoolMemory(), () => limit, () => 5_000);
+  pool.hold();
+  return { pool, workers };
+}
+
 describe("RrLocalPool", () => {
   it("runs file-local checks in parallel across workers and never blocks behind PROCESS_SLOTS", async () => {
     const slots = new RrRunSlots();
@@ -786,6 +802,80 @@ describe("RrLocalPool", () => {
       await r1;
     } finally {
       for (const g of gates) g.resolve(OK);
+      await pool.release();
+    }
+  });
+
+  it.each(["copy", "original"])("lets the %s finish first while one idle worker compiles a busy shard without reading the queued files", async winner => {
+    vi.useFakeTimers();
+    const busy = Promise.withResolvers<RrRunOutcome>();
+    const copy = Promise.withResolvers<RrRunOutcome>();
+    const { pool, workers } = shardWorkers(3, async (root, _, files) => {
+      if (root === "/busy") return busy.promise;
+      return files?.length === 0 ? copy.promise : OK;
+    });
+    try {
+      for (const name of ["a", "b", "c"]) await pool.run(shard(name));
+      const held = pool.run(shard("a", "/busy"));
+      const first = pool.run(shard("a", "/first"));
+      const second = pool.run(shard("a", "/second"));
+      expect(workers.map(worker => worker.calls.map(call => call.inputFiles))).toEqual([[["a.py"], ["a.py"]], [["b.py"], []], [["c.py"]]]);
+      const chosen = winner === "copy" ? 1 : 0;
+      (chosen ? copy : busy).resolve(OK);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(workers[chosen]!.calls.slice(-2).map(call => [call.root, call.inputFiles])).toEqual([["/first", ["a.py"]], ["/second", ["a.py"]]]);
+      expect(workers[2]!.calls).toHaveLength(1);
+      copy.resolve(OK);
+      busy.resolve(OK);
+      expect((await Promise.all([held, first, second])).map(run => run.status)).toEqual(["completed", "completed", "completed"]);
+    } finally {
+      busy.resolve(OK);
+      copy.resolve(OK);
+      await pool.release();
+    }
+  });
+
+  it("starts a copy for a waiting shard when another worker frees up", async () => {
+    const a = Promise.withResolvers<RrRunOutcome>();
+    const b = Promise.withResolvers<RrRunOutcome>();
+    const { pool, workers } = shardWorkers(2, async root => {
+      if (root === "/held-a") return a.promise;
+      return root === "/held-b" ? b.promise : OK;
+    });
+    try {
+      await pool.run(shard("a"));
+      await pool.run(shard("b"));
+      const heldA = pool.run(shard("a", "/held-a"));
+      const heldB = pool.run(shard("b", "/held-b"));
+      const queued = pool.run(shard("a", "/queued"));
+      expect(pool.queued).toBe(1);
+      b.resolve(OK);
+      await heldB;
+      expect(workers[1]!.calls[2]).toEqual({ root: "/queued", policies: ["/a.rerail"], inputFiles: [] });
+      expect((await queued).status).toBe("completed");
+      a.resolve(OK);
+      await heldA;
+    } finally {
+      a.resolve(OK);
+      b.resolve(OK);
+      await pool.release();
+    }
+  });
+
+  it("waits for the first warm-up without starting a second compile on an idle worker", async () => {
+    const cold = Promise.withResolvers<RrRunOutcome>();
+    const { pool, workers } = shardWorkers(2, async (_, __, files) => files?.length === 0 ? cold.promise : OK);
+    try {
+      const warming = pool.warm(shard("a"));
+      await pool.run(shard("b"));
+      const waiting = pool.run(shard("a", "/waiting"));
+      expect([pool.queued, workers[1]!.calls.length]).toEqual([1, 1]);
+      cold.resolve(OK);
+      await warming;
+      expect((await waiting).status).toBe("completed");
+      expect(workers[0]!.calls.at(-1)?.root).toBe("/waiting");
+    } finally {
+      cold.resolve(OK);
       await pool.release();
     }
   });
