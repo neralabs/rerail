@@ -47,8 +47,8 @@ class LocalWorker implements PoolMember {
   busy = false;
   /** True while this worker is running a cold compile of a policy set not yet in `compiled`. */
   compiling = false;
-  /** Policy sets this worker has already compiled, so later checks of them run warm under the shorter deadline. */
-  readonly compiled = new Set<string>();
+  /** Compiled policy sets use the warm deadline. True marks a shard to keep across idle periods. */
+  readonly compiled = new Map<string, boolean>();
   /** Which policy set the pool is compiling or has just finished on this worker. */
   lastPolicies = "";
   startedAt = 0;
@@ -117,7 +117,7 @@ const KEPT_WORKERS = 2;
 /**
  * How long no worker finishes before the pool closes its surplus idle workers: 60 s. A worker's cold start compiles
  * the pack's programs again, seconds of work, so a burst's workers outlive the pause between an agent's turns; once a
- * minute passes with no check ending, the burst is over and their memory goes back.
+ * minute passes with no check ending, only spare copies give their memory back. PoolMemory can still evict any idle worker.
  */
 const SURPLUS_IDLE_MS = 60_000;
 
@@ -636,7 +636,7 @@ export class RrLocalPool {
         { policies: [...request.policies], options: { ...request.options }, inputFiles: [...request.inputFiles] },
         deadlineMs,
       );
-      return this.#finished(worker, outcome, measure && request.inputFiles.length > 0);
+      return this.#finished(worker, outcome, measure && request.inputFiles.length > 0, request.priority !== undefined);
     } catch (error) {
       this.#removeWorker(worker);
       void worker.session.close();
@@ -649,11 +649,11 @@ export class RrLocalPool {
   }
 
   /** A warm-up compiles a rule set but tells us nothing about the time to check an edit. */
-  #finished(worker: LocalWorker, outcome: RrRunOutcome, checkedFiles: boolean): RrLocalOutcome {
+  #finished(worker: LocalWorker, outcome: RrRunOutcome, checkedFiles: boolean, shard: boolean): RrLocalOutcome {
     const key = worker.lastPolicies;
     if (outcome.status === "completed") {
       if (worker.compiling) this.#coldMs.set(key, outcome.wallMs);
-      worker.compiled.add(key);
+      worker.compiled.set(key, shard || worker.compiled.get(key) === true);
       if (checkedFiles) this.#observe(worker, outcome.wallMs);
       if (worker.live) return outcome;
     }
@@ -671,12 +671,23 @@ export class RrLocalPool {
     return outcome.status === "killed" && worker.compiling ? { ...outcome, cold: true } : outcome;
   }
 
+  #holdsLastShard(worker: LocalWorker): boolean {
+    for (const [key, shard] of worker.compiled) {
+      if (!shard) continue;
+      const another = this.#workers.find(other => other !== worker && other.live && other.compiled.get(key));
+      if (!another) return true;
+    }
+    return false;
+  }
+
   #armIdle(): void {
     clearTimeout(this.#idle);
     if (this.#workers.length <= KEPT_WORKERS) return;
     this.#idle = setTimeout(() => {
-      const idle = this.#workers.filter(worker => !worker.busy);
-      for (const worker of idle.slice(0, this.#workers.length - KEPT_WORKERS)) {
+      const idle = this.#workers.filter(worker => worker.idle).sort((a, b) => a.lastUsed - b.lastUsed);
+      for (const worker of idle) {
+        if (this.#workers.length <= KEPT_WORKERS) break;
+        if (this.#holdsLastShard(worker)) continue;
         this.#removeWorker(worker);
         void worker.session.close();
       }

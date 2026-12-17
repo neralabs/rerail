@@ -879,4 +879,37 @@ describe("RrLocalPool", () => {
       await pool.release();
     }
   });
+
+  it("keeps the last warm worker of every shard through a quiet minute and closes a spare copy", async () => {
+    vi.useFakeTimers();
+    const hold = Promise.withResolvers<RrRunOutcome>();
+    const { pool, workers } = shardWorkers(3, async root => root === "/held" ? hold.promise : OK);
+    try {
+      for (const name of ["a", "b", "c"]) await pool.run(shard(name));
+      const busy = pool.run(shard("c", "/held"));
+      await pool.run(shard("c", "/queued"));
+      hold.resolve(OK);
+      await busy;
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(workers.map(worker => worker.closed)).toEqual([false, false, true]);
+      for (const name of ["a", "b", "c"]) await pool.run(shard(name, "/next"));
+      expect(workers).toHaveLength(3);
+      expect(workers[0]!.calls.at(-1)?.policies).toEqual(["/c.rerail"]);
+    } finally {
+      hold.resolve(OK);
+      await pool.release();
+    }
+  });
+
+  it("keeps three distinct warm shards after a minute without a spare", async () => {
+    vi.useFakeTimers();
+    const { pool, workers } = shardWorkers(3, async () => OK);
+    try {
+      for (const name of ["a", "b", "c"]) await pool.run(shard(name));
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(workers.map(worker => worker.closed)).toEqual([false, false, false]);
+    } finally {
+      await pool.release();
+    }
+  });
 });
