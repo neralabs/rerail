@@ -530,7 +530,7 @@ export function renderReadRepoQuestion(input: ReadRepoInput, lane: SetupLane): s
 
 // ── T3a · The repository's own configuration ───────────────────────────────
 
-/** One pack the repository's `.rerail/packs.json` lists, as the question shows it. */
+/** One pack the repository's configuration in `.rerail` lists, as the question shows it. */
 export interface ConfiguredPackLine {
   /** `complexity@0.1.9`, or the folder for a pack kept in the repository. */
   readonly label: string;
@@ -589,7 +589,7 @@ export function repoConfigQuestion(input: RepoConfigInput): QuestionForm {
         : [
           "  It can’t be used as it is:",
           ...input.problems.map(problem => `    ${clean(problem)}`),
-          "  Fix .rerail/packs.json and run set-up again, or scan to suggest packs.",
+          "  Fix it in .rerail and run set-up again, or scan to suggest packs.",
         ]),
     ],
     choices: [

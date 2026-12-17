@@ -457,8 +457,16 @@ fn request(rel: &str) -> bool {
 /// gates.
 /// A relation the merge leaves as it is: an input, a lattice, demanded, a gate. (An output merges, and keeps its name
 /// as a copy of its class.)
+///
+/// Hiding's `rr_below_<column>_<value>` (`hide::host_columns`) is no such qualifier: it says where the rows' values
+/// lie, proven from the relation's rules (as `merge::fixed` reads it), and nothing outside the rules fills a relation
+/// for it. Counted, a fix edit's keyed relation (`rr_fixedit_…_rr_dk`) whose one rule tested an option the run does not
+/// set went empty, while its reader `rr_fixedit_…(…) :- rr_fixedit_…_rr_dk(_, …)` stayed: it then read the empty
+/// relation as the run's facts, and the split placed it as an output of no document in the cross-file part, holding a
+/// node (decision 0677), so the policy did not run.
 fn fixed(f: &Fields<'_>, rel: &str) -> bool {
-    f.is_input(rel) || f.native(rel).is_some() || f.lattice(rel) || f.demanded(rel) || f.gate(rel) || !f.qualifiers_of(rel).is_empty() || request(rel)
+    let qualified = f.qualifiers_of(rel).iter().any(|q| !q.starts_with("rr_below_"));
+    f.is_input(rel) || f.native(rel).is_some() || f.lattice(rel) || f.demanded(rel) || f.gate(rel) || qualified || request(rel)
 }
 
 fn fields<'v>(cx: &Cx<'v>) -> Result<(&'v Arc<Version>, Arc<FieldsData>)> {

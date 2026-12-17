@@ -3,15 +3,17 @@
 
 use super::{describe, run, spans::{self, FileSpans}};
 use crate::code_rule_dsl::logic::plan::corpus::session::Handle;
+use crate::code_rule_dsl::logic::rr::lower::engine_version::CURRENT;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
 /// A rule's own library file, kept beside it under `lib/`, as a pack keeps one.
 const CALLS: &str = ".decl shout_call(c: node)\nshout_call(c) :- kind(c, \"call\"), field(c, \"function\", f), text(f, \"shout\").\n";
 
-/// Each call of `shout()`, through the library file beside the rule.
-const SHOUT: &str = ".policy \"rr-host-shout\" revision 2
-.engine \"0.3.0\"
+/// Each call of `shout()`, through the library file beside the rule, written for this build's engine (`.engine`).
+static SHOUT: LazyLock<String> = LazyLock::new(|| format!(".policy \"rr-host-shout\" revision 2
+.engine \"{CURRENT}\"
 .description \"Calls of shout().\"
 .tags \"logging\"
 .tags \"error-handling\", \"http\"
@@ -30,7 +32,7 @@ Shout(c) :- shout_call(c).
     .fixture \"a.py\" `shout(1)`
     .expect Shout at \"a.py\":1
 .end
-";
+"));
 
 /// A valid program that declares no finding: its run fails (`tools::run_rr`).
 const QUIET: &str = ".policy \"rr-host-quiet\" revision 1\n.language python\n.mode log\n.decl q(n: node)\nq(n) :- kind(n, \"call\").\n";
@@ -71,7 +73,7 @@ fn describe_reads_what_a_rule_states_and_names_why_a_file_is_refused() {
         "rr-host-describe",
         &[
             ("lib/calls.rerail", CALLS),
-            ("shout.rerail", SHOUT),
+            ("shout.rerail", &SHOUT),
             ("bad.rerail", ".policy \"bad\" revision 1\nBad(c) :- kind(c, \"call\"\n"),
             ("coded.rerail", ".policy \"coded\" revision 1\n.language python\n.mode steer\n.violation Coded(at: node, c: symbol) code {c} \"x\"\nCoded(n, \"A1\") :- kind(n, \"call\").\n"),
         ],
@@ -82,7 +84,7 @@ fn describe_reads_what_a_rule_states_and_names_why_a_file_is_refused() {
     assert_eq!(row["ok"], true, "{row:#}");
     assert_eq!([&row["id"], &row["revision"], &row["description"], &row["mode"], &row["language"]], [&json!("rr-host-shout"), &json!(2), &json!("Calls of shout()."), &json!("log"), &json!("python")]);
     assert_eq!(row["tags"], json!(["logging", "error-handling", "http"]), "every .tags line's words, in order");
-    assert_eq!([&row["engine"], &row["engineWarning"]], [&json!("0.3.0"), &Value::Null], "the .engine header reads beside .tags");
+    assert_eq!([&row["engine"], &row["engineWarning"]], [&json!(CURRENT), &Value::Null], "the .engine header reads beside .tags");
     assert_eq!(row["scope"], json!({"include": ["**/*.py"], "exclude": ["vendor/**"], "text": [], "toolCalls": false, "calls": null}));
     let violations = json!([{"name": "Shout", "suppress": [{"tool": "ruff", "rules": ["T201"]}], "fixes": []}]);
     assert_eq!([&row["codes"], &row["tests"], &row["violations"], &row["options"]], [&json!(["Shout"]), &json!(1), &violations, &json!([])]);
@@ -158,7 +160,7 @@ fn describe_gives_the_calls_a_tool_call_rules_finding_can_be_at() {
 #[test]
 fn a_description_is_kept_while_the_files_it_read_hold() {
     let coded = ".policy \"coded\" revision 1\n.language python\n.mode steer\n.violation Coded(at: node, c: symbol) code {c} \"x\"\nCoded(n, \"A1\") :- kind(n, \"call\").\n";
-    let root = folder("rr-host-describe-kept", &[("lib/calls.rerail", CALLS), ("shout.rerail", SHOUT), ("coded.rerail", coded)]);
+    let root = folder("rr-host-describe-kept", &[("lib/calls.rerail", CALLS), ("shout.rerail", &SHOUT), ("coded.rerail", coded)]);
     let (shout, calls) = (root.join("shout.rerail"), root.join("lib/calls.rerail"));
     assert_eq!(describe::kept(&shout), None, "nothing kept before the first describe");
     let first = describe::describe(&[shout.clone(), root.join("coded.rerail")]);
@@ -205,7 +207,7 @@ fn a_describe_keeps_its_images_in_a_few_transactions() {
 #[test]
 fn a_run_goes_on_past_a_policy_that_fails_and_spans_each_finding() {
     let root = folder("rr-host-run", &[("src/text.py", MULTI_BYTE), ("src/call.py", MULTI_LINE)]);
-    let rules = folder("rr-host-run-rules", &[("lib/calls.rerail", CALLS), ("shout.rerail", SHOUT), ("quiet.rerail", QUIET)]);
+    let rules = folder("rr-host-run-rules", &[("lib/calls.rerail", CALLS), ("shout.rerail", &SHOUT), ("quiet.rerail", QUIET)]);
     let result = run_over(&root, &[rules.join("quiet.rerail"), rules.join("shout.rerail")]);
     let _ = (std::fs::remove_dir_all(&root), std::fs::remove_dir_all(&rules));
     let failures = result["failures"].as_array().unwrap();
@@ -226,7 +228,7 @@ fn a_run_goes_on_past_a_policy_that_fails_and_spans_each_finding() {
 fn a_file_with_bytes_that_are_not_utf8_in_a_literal_is_scanned_and_fails_no_run() {
     let root = folder("rr-host-not-utf8", &[("src/text.py", MULTI_BYTE), ("src/call.py", MULTI_LINE)]);
     std::fs::write(root.join("src/binary.py"), b"blob = '\xf0\xf0\xf0\xf0'; shout(3)\n").unwrap();
-    let rules = folder("rr-host-not-utf8-rules", &[("lib/calls.rerail", CALLS), ("shout.rerail", SHOUT)]);
+    let rules = folder("rr-host-not-utf8-rules", &[("lib/calls.rerail", CALLS), ("shout.rerail", &SHOUT)]);
     let result = run_over(&root, &[rules.join("shout.rerail")]);
     let _ = (std::fs::remove_dir_all(&root), std::fs::remove_dir_all(&rules));
     assert!(result["failures"].as_array().unwrap().is_empty(), "{result:#}");
@@ -256,7 +258,7 @@ fn found_at(result: &Value) -> Vec<(String, i64)> {
 #[test]
 fn a_sessions_run_after_an_edit_finds_what_a_run_with_nothing_kept_finds() {
     let root = folder("rr-host-session", &[("a.py", "shout(1)\n"), ("b.py", "x = 1\n")]);
-    let rules = folder("rr-host-session-rules", &[("lib/calls.rerail", CALLS), ("shout.rerail", SHOUT)]);
+    let rules = folder("rr-host-session-rules", &[("lib/calls.rerail", CALLS), ("shout.rerail", &SHOUT)]);
     let policies = [rules.join("shout.rerail")];
     let (kept, out) = (root.with_extension("session"), root.with_extension("session-out"));
     std::fs::create_dir_all(&out).unwrap();
@@ -797,7 +799,7 @@ fn a_policy_runs_with_its_own_options_and_its_findings_carry_their_fixes() {
     let root = folder("rr-host-fixes", &[("a.py", text)]);
     // The same rule under another id, given no value in either run: it reads the option unset beside one given a value.
     let unset = QUIETEN.replace("rr-host-quieten", "rr-host-unset");
-    let rules = folder("rr-host-fixes-rules", &[("lib/calls.rerail", CALLS), ("quieten.rerail", QUIETEN), ("unset.rerail", &unset), ("shout.rerail", SHOUT)]);
+    let rules = folder("rr-host-fixes-rules", &[("lib/calls.rerail", CALLS), ("quieten.rerail", QUIETEN), ("unset.rerail", &unset), ("shout.rerail", &SHOUT)]);
     let policies = [rules.join("quieten.rerail"), rules.join("unset.rerail"), rules.join("shout.rerail")];
     let quiet = run_with(&root, &policies, json!({}));
     let mut values = serde_json::Map::new();
@@ -816,6 +818,47 @@ fn a_policy_runs_with_its_own_options_and_its_findings_carry_their_fixes() {
     assert_eq!(finding(&loud, "rr-host-shout")["fix"], Value::Null);
     let fixes = json!([{"name": "Shout", "suppress": [], "fixes": ["never", "quiet"]}]);
     assert_eq!([&describe[0]["violations"], &describe[0]["options"]], [&fixes, &json!(["loud"])]);
+}
+
+/// Each `any` type, with a fix only under an option, as typescript-eslint's `no-explicit-any` offers it: the fix rule
+/// tests the option and a per-file relation of the rule's own beside it, and the library makes a cross-file part.
+const UNSET_OPTION_FIX: &str = ".policy \"rr-host-unset-option-fix\" revision 1
+.language typescript
+.mode log
+.scope include \"**/*.ts\"
+
+#include \"tsx/names.rerail\"
+
+.violation Any(at: node) \"any is used here\"
+    fix safe unknown \"Use unknown\"
+Any(a) :- kind(a, \"predefined_type\"), text(a, \"any\").
+.decl keyof_any(a: node)
+keyof_any(a) :- child(k, a, _), kind(k, \"index_type_query\").
+unknown(a) :- option(\"fixToUnknown\", \"true\"), !keyof_any(a) => replace(a, `unknown`).
+";
+
+/// A fix whose rule tests an option the run does not set offers nothing, and the policy runs: its edit's relation is
+/// empty, made by no rule, not the run's relation of no document in the cross-file part, which held the finding's node
+/// (decision 0677) and failed the policy. Given the option, the fix is offered.
+#[test]
+fn a_fix_under_an_option_the_run_does_not_set_offers_nothing_and_the_policy_runs() {
+    let text = "let x: any = 1;\n";
+    let root = folder("rr-host-unset-option-fix", &[("a.ts", text)]);
+    let rules = folder("rr-host-unset-option-fix-rules", &[("any.rerail", UNSET_OPTION_FIX)]);
+    let policies = [rules.join("any.rerail")];
+    let unset = run_with(&root, &policies, json!({}));
+    let mut values = serde_json::Map::new();
+    values.insert(policies[0].display().to_string(), json!({"fixToUnknown": true}));
+    let set = run_with(&root, &policies, Value::Object(values));
+    let _ = (std::fs::remove_dir_all(&root), std::fs::remove_dir_all(&rules));
+    let fixes = |result: &Value| -> Vec<Value> {
+        assert_eq!(result["failures"], json!([]), "{result:#}");
+        result["findings"].as_array().unwrap().iter().map(|finding| finding["fix"].clone()).collect()
+    };
+    assert_eq!(fixes(&unset), [Value::Null]);
+    let fixed = fixes(&set);
+    assert_eq!(fixed.len(), 1, "{set:#}");
+    assert_eq!(applied(text, &fixed[0]), "let x: unknown = 1;\n");
 }
 
 /// Calls of shout() with three fixes, the first two not offered: two rules whose edits overlap (the call, and its
@@ -1016,7 +1059,7 @@ fn describe_lists_the_values_a_rule_states_its_options_take() {
 #[test]
 fn a_policy_given_a_run_settings_name_as_an_option_does_not_run() {
     let root = folder("rr-host-reserved", &[("a.py", "shout(1)\n")]);
-    let rules = folder("rr-host-reserved-rules", &[("lib/calls.rerail", CALLS), ("quieten.rerail", QUIETEN), ("shout.rerail", SHOUT)]);
+    let rules = folder("rr-host-reserved-rules", &[("lib/calls.rerail", CALLS), ("quieten.rerail", QUIETEN), ("shout.rerail", &SHOUT)]);
     let mut values = serde_json::Map::new();
     values.insert(rules.join("quieten.rerail").display().to_string(), json!({"phase_dir": "elsewhere"}));
     let result = run_with(&root, &[rules.join("quieten.rerail"), rules.join("shout.rerail")], Value::Object(values));
@@ -1123,7 +1166,7 @@ fn a_run_given_its_files_reads_each_in_its_own_dialect() {
 #[test]
 fn a_run_given_its_files_keeps_to_the_policys_scope() {
     let root = folder("rr-host-given-scope", &[("a.py", "shout(1)\n"), ("vendor/b.py", "shout(2)\n")]);
-    let rules = folder("rr-host-given-scope-rules", &[("lib/calls.rerail", CALLS), ("shout.rerail", SHOUT)]);
+    let rules = folder("rr-host-given-scope-rules", &[("lib/calls.rerail", CALLS), ("shout.rerail", &SHOUT)]);
     let result = run_given(&root, &[rules.join("shout.rerail")], &["a.py", "vendor/b.py"]);
     let _ = (std::fs::remove_dir_all(&root), std::fs::remove_dir_all(&rules));
     let paths: Vec<&str> = result["findings"].as_array().unwrap().iter().map(|f| f["path"].as_str().unwrap()).collect();
@@ -1353,7 +1396,7 @@ fn describe_reports_whether_a_policy_is_file_local() {
 #[test]
 fn run_kept_with_input_files_lists_only_non_secret_input_files_and_matches_full_findings() {
     let root = folder("rr-host-kept-input-files", &[("a.py", "shout(1)\n"), ("b.py", "shout(2)\n"), (".env", "SECRET=1\n")]);
-    let rules = folder("rr-host-kept-input-files-rules", &[("lib/calls.rerail", CALLS), ("shout.rerail", SHOUT)]);
+    let rules = folder("rr-host-kept-input-files-rules", &[("lib/calls.rerail", CALLS), ("shout.rerail", &SHOUT)]);
     let policy = rules.join("shout.rerail");
     let full = run_over(&root, std::slice::from_ref(&policy));
     let out = root.with_extension("kept-out");
@@ -1372,4 +1415,25 @@ fn run_kept_with_input_files_lists_only_non_secret_input_files_and_matches_full_
     let full_a: Vec<&Value> = full["findings"].as_array().unwrap().iter().filter(|f| f["path"] == "a.py").collect();
     let kept_a: Vec<&Value> = kept["findings"].as_array().unwrap().iter().collect();
     assert_eq!(kept_a, full_a, "{kept:#} vs {full:#}");
+}
+
+/// A run given `sourcePaths` reads only the files of the corpus's own listing under them: a file a whole run reads
+/// gives the same findings, the rest are not read, and a named file the listing leaves out (in an ignored folder,
+/// or deleted) is not read either, as `inputFiles` would read it.
+#[test]
+fn a_run_given_source_paths_reads_only_the_listed_files_under_them() {
+    let root = folder("rr-host-source-paths", &[("a.py", "shout(1)\n"), ("b.py", "shout(2)\n"), ("node_modules/c.py", "shout(3)\n")]);
+    let rules = folder("rr-host-source-paths-rules", &[("lib/calls.rerail", CALLS), ("shout.rerail", &SHOUT)]);
+    let policy = rules.join("shout.rerail");
+    let full = run_over(&root, std::slice::from_ref(&policy));
+    let out = root.with_extension("source-paths-out");
+    let _ = std::fs::remove_dir_all(&out);
+    std::fs::create_dir_all(&out).unwrap();
+    let request = json!({"root": root, "policies": [policy], "out": out, "sourcePaths": ["a.py", "node_modules/c.py", "gone.py"]});
+    let given: Value = serde_json::from_str(&run::run(&request.to_string()).unwrap()).unwrap();
+    let _ = (std::fs::remove_dir_all(&root), std::fs::remove_dir_all(&rules), std::fs::remove_dir_all(&out));
+    assert_eq!((full["files"].as_u64(), given["files"].as_u64()), (Some(2), Some(1)), "{given:#} vs {full:#}");
+    let full_a: Vec<&Value> = full["findings"].as_array().unwrap().iter().filter(|f| f["path"] == "a.py").collect();
+    assert!(!full_a.is_empty(), "{full:#}");
+    assert_eq!(given["findings"].as_array().unwrap().iter().collect::<Vec<_>>(), full_a, "{given:#} vs {full:#}");
 }

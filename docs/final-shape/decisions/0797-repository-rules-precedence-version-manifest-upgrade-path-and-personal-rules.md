@@ -1,6 +1,6 @@
 # 0797. Repository rules precedence, version manifest, upgrade path and personal rules
 
-Status: decided (2026-12-11). §1, §4 (experimental gate `RERAIL_EXPERIMENTAL_PERSONAL_RULES=1`), and §5 built in PR #1575; §2 built in #1607; §3 (`rerail rules migrate`) and non-experimental personal-rules UX (#1608) planned as follow-up issues. Complements decision 0798 (per-file `.engine "<semver>"` in `.rerail` rules).
+Status: decided (2026-12-11). §1, §4 (experimental gate `RERAIL_EXPERIMENTAL_PERSONAL_RULES=1`), and §5 built in PR #1575; §2 built in #1607; §3 (`rerail rules migrate`) and non-experimental personal-rules UX (#1608) planned as follow-up issues. Complements decision 0798 (per-file `.engine "<semver>"` in `.rerail` rules). §2 is extended by 0800: the manifest also lists the packs (`packs`).
 
 ## Intro
 

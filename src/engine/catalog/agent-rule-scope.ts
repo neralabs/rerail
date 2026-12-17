@@ -2,7 +2,7 @@
  * The scope of a rule a coding agent can write: no file named like one holding secrets. A rule's findings in a file say
  * which clause fired where, so whoever writes the rule chooses what they tell about the file: one clause per guess at
  * its next character reads the file through them. Such rules are those an agent wrote in the library, and a checkout's
- * own (its `.rerail/rules/` folder and the packs its `.rerail/packs.json` lists), which any edit in the checkout can
+ * own (its `.rerail/rules/` folder and the packs its `.rerail` configuration lists), which any edit in the checkout can
  * write. A rule written in `.rerail` reads no such file whoever wrote it (the run is given the names: `rr-child.ts`),
  * and a conversation rule reads no file.
  */
