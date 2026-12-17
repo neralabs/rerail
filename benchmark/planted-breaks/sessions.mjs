@@ -57,6 +57,22 @@ function isRerailClaudeCommand(entry) {
   return entry?.type === "command" && /claude-hook\.js/iu.test(`${entry.command ?? ""} ${JSON.stringify(entry.args ?? "")}`);
 }
 
+// Why a Claude Code hook never read its event, for a row whose event was not sent.
+function claudeSendError(sentAt, sendError, timedOut) {
+  if (sentAt !== undefined) return {};
+  return { sendError: sendError ?? (timedOut ? "hook command timed out" : "event did not reach hook stdin") };
+}
+
+// How a Claude Code hook ended: its failure line, a timeout, a non-zero exit and whether it steered.
+function claudeExitFields(failure, timedOut, code, stdout) {
+  return {
+    ...(failure === undefined ? {} : { err: failure }),
+    ...(timedOut ? { to: true } : {}),
+    ...(code !== 0 && !timedOut ? { code } : {}),
+    ...(/additionalContext|systemMessage/.test(stdout) ? { steer: true } : {}),
+  };
+}
+
 /** Spawns Claude Code's registered command hook, identical to load/sessions.mjs HookRunner. */
 export class ClaudeHookRunner {
   #env;
@@ -140,7 +156,7 @@ export class ClaudeHookRunner {
           ...hookPlacement(payload, meta),
           t: meta.at(),
           ...timing,
-          ...(sentAt === undefined ? { sendError: sendError ?? (timedOut ? "hook command timed out" : "event did not reach hook stdin") } : {}),
+          ...claudeSendError(sentAt, sendError, timedOut),
           ev: payload.hook_event_name,
           tool: payload.tool_name,
           call: payload.tool_use_id,
@@ -148,10 +164,7 @@ export class ClaudeHookRunner {
           ok,
           form: "command",
           ...hookFindingFields(stdout, ok, payload.hook_event_name),
-          ...(failure === undefined ? {} : { err: failure }),
-          ...(timedOut ? { to: true } : {}),
-          ...(code !== 0 && !timedOut ? { code } : {}),
-          ...(/additionalContext|systemMessage/.test(stdout) ? { steer: true } : {}),
+          ...claudeExitFields(failure, timedOut, code, stdout),
         };
         this.#record(row);
         resolveRun(row);
@@ -166,20 +179,40 @@ const psQuote = text => `'${String(text).replaceAll("'", "''")}'`;
 const shQuote = text => `'${String(text).replaceAll("'", "'\\''")}'`;
 const patchLines = (prefix, text) => text.replace(/\r\n/g, "\n").replace(/\n$/, "").split("\n").map(line => prefix + line).join("\n");
 
+// The commands Codex's shell tool runs for each kind of call, in bash and in PowerShell; each takes quoted paths.
+const BASH_SHELL = {
+  quote: shQuote,
+  read: file => `cat -- ${file}`,
+  glob: root => `rg --files -g '*.py' ${root}`,
+  write: file => `python scripts/report.py > ${file}`,
+  edit: file => `sed -i 's/limit=/limit =/' ${file} && python -m pytest -q`,
+  other: command => command,
+};
+const POWERSHELL = {
+  quote: psQuote,
+  read: file => `Get-Content -LiteralPath ${file}`,
+  glob: root => `Get-ChildItem -LiteralPath ${root} -Filter '*.py' -Recurse -Name`,
+  write: file => `python scripts/report.py | Set-Content -LiteralPath ${file}`,
+  edit: file => `Add-Content -LiteralPath ${file} -Value '# touched by a command'; python -m pytest -q`,
+  other: command => (command === "ls -la" ? "Get-ChildItem -Force" : command),
+};
+
+// A Bash call's command in the shell: the reference report write and rename edit, else the command itself.
+function commandBody(shell, command) {
+  const { write, edit } = referenceShellTarget(command);
+  if (write) return shell.write(shell.quote(write));
+  if (edit) return shell.edit(shell.quote(edit));
+  return shell.other(command);
+}
+
 function shellBody(tool, input, cwd, win) {
-  const q = win ? psQuote : shQuote;
-  if (tool === "Read") return win ? `Get-Content -LiteralPath ${q(input.file_path)}` : `cat -- ${q(input.file_path)}`;
+  const shell = win ? POWERSHELL : BASH_SHELL;
+  const q = shell.quote;
+  if (tool === "Read") return shell.read(q(input.file_path));
   const root = q(input.path ?? cwd);
   if (tool === "Grep") return `rg -l ${q(input.pattern)} ${root}`;
-  if (tool === "Glob") return win ? `Get-ChildItem -LiteralPath ${root} -Filter '*.py' -Recurse -Name` : `rg --files -g '*.py' ${root}`;
-  const { write, edit } = referenceShellTarget(input.command);
-  if (write) return win ? `python scripts/report.py | Set-Content -LiteralPath ${q(write)}` : `python scripts/report.py > ${q(write)}`;
-  if (edit) {
-    return win
-      ? `Add-Content -LiteralPath ${q(edit)} -Value '# touched by a command'; python -m pytest -q`
-      : `sed -i 's/limit=/limit =/' ${q(edit)} && python -m pytest -q`;
-  }
-  return win && input.command === "ls -la" ? "Get-ChildItem -Force" : input.command;
+  if (tool === "Glob") return shell.glob(root);
+  return commandBody(shell, input.command);
 }
 
 function patchBody(tool, input) {
@@ -191,6 +224,19 @@ function patchBody(tool, input) {
   return `*** Begin Patch\n${body}\n*** End Patch`;
 }
 
+// Codex's own tool for a call: apply_patch for an edit or a write, else its shell, through bash -lc off Windows.
+function codexTool(toolName, toolInput, cwd, win) {
+  if (toolName === "Edit" || toolName === "Write") return { patch: true, name: "apply_patch", command: patchBody(toolName, toolInput) };
+  const body = shellBody(toolName, toolInput, cwd, win);
+  return { patch: false, name: "Bash", command: win ? body : `bash -lc ${shQuote(body)}` };
+}
+
+function codexResponse(patch, toolInput, toolResponse) {
+  return patch
+    ? `Success. Updated the following files:\n${toolInput.file_path}`
+    : toolResponse.stdout ?? toolResponse.file?.content ?? toolResponse.filenames?.join("\n") ?? "";
+}
+
 export function codexLoadEvent(input, platform = process.platform) {
   const { prompt_id, tool_name, tool_input, tool_response, ...base } = input;
   const result = {
@@ -200,21 +246,54 @@ export function codexLoadEvent(input, platform = process.platform) {
     permission_mode: "bypassPermissions",
   };
   if (!tool_name) return result;
-  const win = platform === "win32";
-  const patch = tool_name === "Edit" || tool_name === "Write";
-  const body = patch ? patchBody(tool_name, tool_input) : shellBody(tool_name, tool_input, input.cwd, win);
-  result.tool_name = patch ? "apply_patch" : "Bash";
-  result.tool_input = { command: patch || win ? body : `bash -lc ${shQuote(body)}` };
-  if (tool_response !== undefined) {
-    result.tool_response = patch
-      ? `Success. Updated the following files:\n${tool_input.file_path}`
-      : tool_response.stdout ?? tool_response.file?.content ?? tool_response.filenames?.join("\n") ?? "";
-  }
+  const tool = codexTool(tool_name, tool_input, input.cwd, platform === "win32");
+  result.tool_name = tool.name;
+  result.tool_input = { command: tool.command };
+  if (tool_response !== undefined) result.tool_response = codexResponse(tool.patch, tool_input, tool_response);
   return result;
 }
 
 function commandFor(entry) {
   return process.platform === "win32" ? (entry.commandWindows ?? entry.command) : entry.command;
+}
+
+// The shell Codex runs a hook command in: Windows PowerShell on Windows, else bash -lc.
+function codexShell(entry, env) {
+  const ps = `${env.SystemRoot ?? env.SYSTEMROOT ?? "C:\\Windows"}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe`;
+  return process.platform === "win32" ? [ps, ["-NoProfile", "-Command", commandFor(entry)]] : ["bash", ["-lc", commandFor(entry)]];
+}
+
+// Why a Codex hook never read its event, for a row whose event was not sent.
+function codexSendError({ failedToStart, timedOut, sent }) {
+  if (!failedToStart && sent !== undefined) return {};
+  return { sendError: failedToStart ? "could not start the hook shell" : timedOut ? "hook command timed out" : "event did not reach hook stdin" };
+}
+
+function codexFailure(ok, code, fault, failedToStart) {
+  return !ok ? { code, err: (fault ?? (failedToStart ? "could not start the hook shell" : "hook command failed")).slice(0, 200) } : {};
+}
+
+function timeoutAndSteer(timedOut, stdout) {
+  return {
+    ...(timedOut ? { to: true } : {}),
+    ...(/additionalContext|systemMessage/.test(stdout) ? { steer: true } : {}),
+  };
+}
+
+// A Codex hook's row once its shell closed; `sentAt` is the time the event reached the hook, when it did.
+function codexHookRow(run) {
+  const { code, stdout, stderr, timedOut, failedToStart, sent, clock, event } = run;
+  const fault = /rerail hook: ([^\r\n]*)/iu.exec(stderr)?.[1];
+  const ok = code === 0 && !fault && !timedOut && !failedToStart;
+  return {
+    ...clock.finish(!failedToStart && sent !== undefined),
+    ok,
+    sentAt: failedToStart ? undefined : sent,
+    ...hookFindingFields(stdout, ok, event),
+    ...codexSendError(run),
+    ...codexFailure(ok, code, fault, failedToStart),
+    ...timeoutAndSteer(timedOut, stdout),
+  };
 }
 
 /** Spawns Codex's registered command hook through PowerShell (Windows) or bash -lc (Linux). */
@@ -234,9 +313,9 @@ export class CodexHookRunner {
     this.#doc = JSON.parse(readFileSync(settingsFile, "utf8"));
   }
 
-  async run(input, cwd, meta) {
+  // The event as Codex sends it; with no PostToolUseFailure hook registered, a failed call reaches PostToolUse.
+  #payload(input) {
     const ev = input.hook_event_name;
-    if (ev === "SessionEnd" && !this.#doc.hooks?.[ev]) return { ms: 0, ok: true, sent: true };
     const payload = codexLoadEvent(input);
     if (ev === "PostToolUseFailure" && !this.#doc.hooks?.[ev]) {
       payload.hook_event_name = "PostToolUse";
@@ -244,56 +323,55 @@ export class CodexHookRunner {
       delete payload.error;
       delete payload.is_interrupt;
     }
+    return payload;
+  }
+
+  #entry(ev, payload) {
     const event = ev === "Notification" ? "PreToolUse" : payload.hook_event_name;
     const entry = this.#doc.hooks?.[event]
       ?.flatMap(group => group.hooks ?? [])
       .find(h => h.type === "command" && /codex-hook\.js/iu.test(commandFor(h)));
     if (!entry) throw new Error(`No Rerail Codex command registered for ${event} in ${this.#settingsFile}`);
+    return entry;
+  }
+
+  // Runs the hook command in its shell with the event on stdin; resolves with its row once the shell closes.
+  #spawn(entry, payload, cwd, meta) {
+    const clock = requestClock();
+    const [file, args] = codexShell(entry, this.#env);
+    const timeoutMs = Math.min(this.#timeoutMs, meta.timeoutMs ?? Infinity);
+    return new Promise(resolveRun => {
+      const run = { stdout: "", stderr: "", timedOut: false, failedToStart: false, sent: undefined, clock, event: payload.hook_event_name };
+      const child = spawn(file, args, { cwd, env: this.#env, windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
+      const timer = setTimeout(() => {
+        run.timedOut = true;
+        child.kill("SIGKILL");
+      }, timeoutMs);
+      child.stdout.on("data", b => { clock.reply(); run.stdout += b; });
+      child.stderr.on("data", b => { run.stderr += b; });
+      child.stdin.on("error", () => {});
+      child.stdin.end(JSON.stringify(payload), error => {
+        if (!error) {
+          clock.sent();
+          run.sent = meta.at();
+        }
+      });
+      child.on("error", () => { run.failedToStart = true; });
+      child.on("close", code => {
+        clearTimeout(timer);
+        resolveRun(codexHookRow({ ...run, code }));
+      });
+    });
+  }
+
+  async run(input, cwd, meta) {
+    const ev = input.hook_event_name;
+    if (ev === "SessionEnd" && !this.#doc.hooks?.[ev]) return { ms: 0, ok: true, sent: true };
+    const payload = this.#payload(input);
+    const entry = this.#entry(ev, payload);
     this.inflight += 1;
     try {
-      const clock = requestClock();
-      const ps = `${this.#env.SystemRoot ?? this.#env.SYSTEMROOT ?? "C:\\Windows"}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe`;
-      const [file, args] = process.platform === "win32" ? [ps, ["-NoProfile", "-Command", commandFor(entry)]] : ["bash", ["-lc", commandFor(entry)]];
-      const timeoutMs = Math.min(this.#timeoutMs, meta.timeoutMs ?? Infinity);
-      const { sentAt, ...row } = await new Promise(resolveRun => {
-        let stdout = "";
-        let stderr = "";
-        let timedOut = false;
-        let failedToStart = false;
-        let sent;
-        const child = spawn(file, args, { cwd, env: this.#env, windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
-        const timer = setTimeout(() => {
-          timedOut = true;
-          child.kill("SIGKILL");
-        }, timeoutMs);
-        child.stdout.on("data", b => { clock.reply(); stdout += b; });
-        child.stderr.on("data", b => { stderr += b; });
-        child.stdin.on("error", () => {});
-        child.stdin.end(JSON.stringify(payload), error => {
-          if (!error) {
-            clock.sent();
-            sent = meta.at();
-          }
-        });
-        child.on("error", () => { failedToStart = true; });
-        child.on("close", code => {
-          clearTimeout(timer);
-          const fault = /rerail hook: ([^\r\n]*)/iu.exec(stderr)?.[1];
-          const ok = code === 0 && !fault && !timedOut && !failedToStart;
-          resolveRun({
-            ...clock.finish(!failedToStart && sent !== undefined),
-            ok,
-            sentAt: failedToStart ? undefined : sent,
-            ...hookFindingFields(stdout, ok, payload.hook_event_name),
-            ...(failedToStart || sent === undefined
-              ? { sendError: failedToStart ? "could not start the hook shell" : timedOut ? "hook command timed out" : "event did not reach hook stdin" }
-              : {}),
-            ...(!ok ? { code, err: (fault ?? (failedToStart ? "could not start the hook shell" : "hook command failed")).slice(0, 200) } : {}),
-            ...(timedOut ? { to: true } : {}),
-            ...(/additionalContext|systemMessage/.test(stdout) ? { steer: true } : {}),
-          });
-        });
-      });
+      const { sentAt, ...row } = await this.#spawn(entry, payload, cwd, meta);
       const result = {
         ...row,
         ...dispatchPaths(input, sentAt),
@@ -404,15 +482,27 @@ function codeFiles(rng, repository, root, count) {
   return Array.from({ length: count }, () => join(root, pick(rng, code)));
 }
 
+// The worktrees a lead session also edits in, drawn from its repository's.
+function crossRootsOf(rng, place, options) {
+  const { worktrees } = place.repository;
+  return place.role === "lead" && worktrees.length > 0
+    ? Array.from({ length: Math.min(options.crossWorktrees, worktrees.length) }, () => pick(rng, worktrees))
+    : [];
+}
+
+// A fleet session runs the fleet's streams and think time; every other session the lead's.
+function paceOf(place, options) {
+  const fleet = place.role === "fleet" && options.fleetStreams > 0;
+  return fleet
+    ? { streams: options.fleetStreams, thinkMs: options.fleetThinkMs }
+    : { streams: options.streams, thinkMs: options.thinkMs };
+}
+
 export function buildSessionSpecs(options, field, transcriptDir) {
   return placements(field, options.sessions).map((place, index) => {
     const rng = random(options.seed + 1000 * (index + 1));
     const hex = (n => n.toString(16).padStart(8, "0"))(Math.floor(rng() * 0xffffffff));
-    const fleet = place.role === "fleet" && options.fleetStreams > 0;
-    const crossRoots =
-      place.role === "lead" && place.repository.worktrees.length > 0
-        ? Array.from({ length: Math.min(options.crossWorktrees, place.repository.worktrees.length) }, () => pick(rng, place.repository.worktrees))
-        : [];
+    const crossRoots = crossRootsOf(rng, place, options);
     return {
       index,
       rng,
@@ -424,8 +514,7 @@ export function buildSessionSpecs(options, field, transcriptDir) {
       crossRoots,
       crossFiles: crossRoots.flatMap(root => codeFiles(rng, place.repository, root, 5)),
       crossShare: crossRoots.length > 0 ? options.crossShare : 0,
-      streams: fleet ? options.fleetStreams : options.streams,
-      thinkMs: fleet ? options.fleetThinkMs : options.thinkMs,
+      ...paceOf(place, options),
       id: `${hex}-load-4000-8000-${String(index).padStart(12, "0")}`,
     };
   });
@@ -483,6 +572,22 @@ export class Session {
     };
   }
 
+  // One tool call on the stream; on the first stream the turn's last call also ends the turn. True when it did.
+  #callStep(steps, at, stream) {
+    this.calls += 1;
+    const tool = weighted(this.rng, TOOL_MIX);
+    const id = `toolu_load${this.spec.index}x${this.calls}`;
+    steps.push({ at, stream, id, tool, turn: this.promptId, call: this.#tool(tool) });
+    if (stream !== 0 || ++this.turnCalls < this.turnLength) return false;
+    steps.push({ at, stream, ...this.#stop() });
+    return true;
+  }
+
+  // When the stream acts next: a short pause before the first stream's next prompt, else a think time.
+  #nextAt(at, stream, promptNext) {
+    return at + (stream === 0 && promptNext ? 2_000 + this.rng() * 8_000 : exponential(this.rng, this.spec.thinkMs, 500));
+  }
+
   plan(durationMs, offsetMs = 0) {
     const first = this.#prompt();
     const next = Array.from({ length: this.spec.streams }, () => offsetMs + this.rng() * this.spec.thinkMs);
@@ -494,17 +599,10 @@ export class Session {
       if (stream === 0 && promptNext) {
         steps.push({ at, stream, ...this.#prompt() });
         promptNext = false;
-      } else {
-        this.calls += 1;
-        const tool = weighted(this.rng, TOOL_MIX);
-        const id = `toolu_load${this.spec.index}x${this.calls}`;
-        steps.push({ at, stream, id, tool, turn: this.promptId, call: this.#tool(tool) });
-        if (stream === 0 && ++this.turnCalls >= this.turnLength) {
-          steps.push({ at, stream, ...this.#stop() });
-          promptNext = true;
-        }
+      } else if (this.#callStep(steps, at, stream)) {
+        promptNext = true;
       }
-      next[stream] = at + (stream === 0 && promptNext ? 2_000 + this.rng() * 8_000 : exponential(this.rng, this.spec.thinkMs, 500));
+      next[stream] = this.#nextAt(at, stream, promptNext);
     }
     const last = this.#stop();
     return { offset: offsetMs, first, steps, last };
@@ -553,16 +651,15 @@ export class Session {
     await this.hook("SessionEnd", { reason: "other" }, { drain: drained, timeoutMs: OTHER_HOOK_MS });
   }
 
-  async #drain(deadline, drainMs) {
-    const observation = this.observation;
-    const { now = Date.now, sleep, signal } = this.context;
-    const end = deadline + drainMs;
-    if (!observation?.breaks.length || drainMs <= 0 || now() >= end || signal?.aborted) return false;
-    const pending = () => countSteers(observation.breaks, observation.answers, process.platform).counts.never > 0;
-    if (!pending()) return false;
-    const send = (event, extra) => now() < end && !signal?.aborted && this.hook(event, extra, { drain: true, timeoutMs: Math.max(1_000, end - now()) });
-    const turn = `${this.spec.id.slice(0, 8)}-drain`;
-    await send("UserPromptSubmit", { prompt_id: turn, prompt: "Check for any remaining findings." });
+  // True when there is nothing to drain: no planted break, no drain time, the drain's end passed, or the run stopped.
+  #skipDrain(end, drainMs) {
+    const { now = Date.now, signal } = this.context;
+    return !this.observation?.breaks.length || drainMs <= 0 || now() >= end || signal?.aborted;
+  }
+
+  // One inspecting call every DRAIN_STEP_MS while a planted break is still unanswered and the drain lasts.
+  async #drainCalls({ turn, deadline, end, pending, send }) {
+    const { now = Date.now, sleep } = this.context;
     let next = deadline;
     for (let n = 0; next < end && now() < end && pending(); n += 1) {
       if (next > now()) await sleep(next - now());
@@ -577,6 +674,19 @@ export class Session {
       await send("PostToolUse", { ...pair, tool_response: { stdout: "", stderr: "", interrupted: false } });
       next = Math.max(next + DRAIN_STEP_MS, deadline + Math.ceil((now() - deadline) / DRAIN_STEP_MS) * DRAIN_STEP_MS);
     }
+  }
+
+  async #drain(deadline, drainMs) {
+    const observation = this.observation;
+    const { now = Date.now, signal } = this.context;
+    const end = deadline + drainMs;
+    if (this.#skipDrain(end, drainMs)) return false;
+    const pending = () => countSteers(observation.breaks, observation.answers, process.platform).counts.never > 0;
+    if (!pending()) return false;
+    const send = (event, extra) => now() < end && !signal?.aborted && this.hook(event, extra, { drain: true, timeoutMs: Math.max(1_000, end - now()) });
+    const turn = `${this.spec.id.slice(0, 8)}-drain`;
+    await send("UserPromptSubmit", { prompt_id: turn, prompt: "Check for any remaining findings." });
+    await this.#drainCalls({ turn, deadline, end, pending, send });
     await send("Stop", { prompt_id: turn, stop_hook_active: false, last_assistant_message: "Finished checking." });
     return true;
   }
@@ -594,19 +704,35 @@ export class Session {
     }
   }
 
+  #skipBreak(step, reason) {
+    this.context.recordSkippedBreak?.({
+      s: this.spec.index,
+      call: step.id,
+      path: step.call.writePath,
+      reason,
+      t: this.context.at(),
+    });
+  }
+
+  #recordBreak(broken) {
+    if (this.observation) this.observation.breaks.push({ ...broken, order: ++this.observation.order });
+    this.context.recordBreak?.(broken);
+  }
+
+  // Records the call's write, the break it planted, and a break it could not plant with the reason.
+  #recordCall({ call, step, write, effect, opening }) {
+    if (write.path && effect !== false) this.context.recordWrite?.({ ...write, effect: step.call.writeEffect });
+    if (call.rules) this.#recordBreak({ ...write, rules: call.rules, fixture: call.fixture, ruleState: call.ruleState, opening });
+    if (call.skipped) this.#skipBreak(step, opening.noteAt === null ? "start note not observed" : call.skipped);
+  }
+
   async #toolCall(step, activeTurn, window, opening) {
     const action = async () => {
       const call = (await step.call.ready?.(window.seed)) ?? step.call;
       const extra = { tool_name: step.tool, tool_input: call.input, tool_use_id: step.id };
       await window.send("PreToolUse", { ...extra, prompt_id: activeTurn() });
       if (call.rules && !window.seed()) {
-        this.context.recordSkippedBreak?.({
-          s: this.spec.index,
-          call: step.id,
-          path: step.call.writePath,
-          reason: "window cutoff",
-          t: this.context.at(),
-        });
+        this.#skipBreak(step, "window cutoff");
         return { ...extra, prompt_id: activeTurn(), error: "Seeded edit did not run: load window cutoff", is_interrupt: false };
       }
       const effect = call.apply?.();
@@ -623,21 +749,7 @@ export class Session {
         t: this.context.at(),
         atMs: writeAtMs,
       };
-      if (write.path && effect !== false) this.context.recordWrite?.({ ...write, effect: step.call.writeEffect });
-      if (call.rules) {
-        const broken = { ...write, rules: call.rules, fixture: call.fixture, ruleState: call.ruleState, opening };
-        if (this.observation) this.observation.breaks.push({ ...broken, order: ++this.observation.order });
-        this.context.recordBreak?.(broken);
-      }
-      if (call.skipped) {
-        this.context.recordSkippedBreak?.({
-          s: this.spec.index,
-          call: step.id,
-          path: step.call.writePath,
-          reason: opening.noteAt === null ? "start note not observed" : call.skipped,
-          t: this.context.at(),
-        });
-      }
+      this.#recordCall({ call, step, write, effect, opening });
       return { ...extra, prompt_id: turn, tool_response: call.response(effect) };
     };
     const answer = await withWrite(this.context.options, step.call.writePath, action);
@@ -653,49 +765,54 @@ export class Session {
     return { root: checkout, file: pick(this.rng, files) };
   }
 
+  // An appending edit; with the violation share it plants the file's rule once the call is ready to run.
+  #edit() {
+    const { file, root } = this.#target();
+    const rule = this.rng() < this.context.options.violationShare ? breakRuleId(file, root) : undefined;
+    const name = `LOAD_${this.spec.index}_${this.calls}`;
+    const clean = file.endsWith(".ts") ? `\nexport const ${name} = ${this.calls};` : `\n${name} = ${this.calls}`;
+    return {
+      input: { file_path: file, clean, rule },
+      writePath: file,
+      writeEffect: "append",
+      checkout: root,
+      ready: async canSeed => {
+        if (!rule) return prepareEdit(file, clean);
+        const outside = ruleState => ({ ...prepareEdit(file, clean), ruleState, skipped: "window cutoff" });
+        if (!canSeed()) return outside({ id: rule, status: "not-checked" });
+        const { ruleState, source, reason } = await eligibleFixture(this.context, root, file);
+        if (!canSeed()) return outside(ruleState);
+        return {
+          ...prepareEdit(file, source?.addition ?? clean, source),
+          ruleState,
+          skipped: source ? undefined : reason ?? ruleState.status,
+        };
+      },
+    };
+  }
+
+  #write() {
+    const targetRoot = this.#target().root;
+    const file = join(targetRoot, "src", `load_${this.spec.index}`, `w_${this.calls % 12}.py`);
+    const content = text(this.rng, 1500, 6000, i => `def written_${i}(value):\n    return value + ${i}\n`);
+    return {
+      input: { file_path: file, content },
+      writePath: file,
+      writeEffect: "replace",
+      checkout: targetRoot,
+      apply: () => {
+        mkdirSync(dirname(file), { recursive: true });
+        writeFileSync(file, content);
+      },
+      response: () => ({ type: "create", filePath: file, content, structuredPatch: [] }),
+    };
+  }
+
   #tool(toolName) {
     const rng = this.rng;
     const { checkout, files } = this.spec;
-    if (toolName === "Edit") {
-      const { file, root } = this.#target();
-      const rule = rng() < this.context.options.violationShare ? breakRuleId(file, root) : undefined;
-      const name = `LOAD_${this.spec.index}_${this.calls}`;
-      const clean = file.endsWith(".ts") ? `\nexport const ${name} = ${this.calls};` : `\n${name} = ${this.calls}`;
-      return {
-        input: { file_path: file, clean, rule },
-        writePath: file,
-        writeEffect: "append",
-        checkout: root,
-        ready: async canSeed => {
-          if (!rule) return prepareEdit(file, clean);
-          const outside = ruleState => ({ ...prepareEdit(file, clean), ruleState, skipped: "window cutoff" });
-          if (!canSeed()) return outside({ id: rule, status: "not-checked" });
-          const { ruleState, source, reason } = await eligibleFixture(this.context, root, file);
-          if (!canSeed()) return outside(ruleState);
-          return {
-            ...prepareEdit(file, source?.addition ?? clean, source),
-            ruleState,
-            skipped: source ? undefined : reason ?? ruleState.status,
-          };
-        },
-      };
-    }
-    if (toolName === "Write") {
-      const targetRoot = this.#target().root;
-      const file = join(targetRoot, "src", `load_${this.spec.index}`, `w_${this.calls % 12}.py`);
-      const content = text(rng, 1500, 6000, i => `def written_${i}(value):\n    return value + ${i}\n`);
-      return {
-        input: { file_path: file, content },
-        writePath: file,
-        writeEffect: "replace",
-        checkout: targetRoot,
-        apply: () => {
-          mkdirSync(dirname(file), { recursive: true });
-          writeFileSync(file, content);
-        },
-        response: () => ({ type: "create", filePath: file, content, structuredPatch: [] }),
-      };
-    }
+    if (toolName === "Edit") return this.#edit();
+    if (toolName === "Write") return this.#write();
     if (toolName === "Bash") return this.#bash();
     if (toolName === "Read") return this.#read(pick(rng, files));
     const sample = Array.from({ length: 20 }, () => pick(rng, files));

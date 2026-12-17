@@ -13,28 +13,45 @@ export function steerFindings(text) {
   return findings;
 }
 
-export function hookFindingFields(body, ok, event) {
-  const fields = event === "SessionStart" ? { startNote: false } : {};
-  if (!ok || !/additionalContext|systemMessage|"reason"/u.test(body)) return fields;
-  let answer;
+// The hook's answer as JSON, wrapped so that a body of `null` still reads as parsed.
+function parsedAnswer(body) {
   try {
-    answer = JSON.parse(body);
+    return { answer: JSON.parse(body) };
   } catch {
-    return fields;
+    return undefined;
   }
+}
+
+// Whether a SessionStart answer opens with Rerail's start note; undefined for any other answer.
+function startNote(answer, event) {
   const output = answer?.hookSpecificOutput;
   const context = output?.additionalContext ?? answer?.additionalContext;
-  if (event === "SessionStart" && (output?.hookEventName ?? event) === event && typeof context === "string") {
-    fields.startNote = /^Rerail (?:is on (?:in this repo|here, but this repo)|runs none of the rules of the repository)\b/mu.test(context);
-  }
-  const texts = [
+  if (event !== "SessionStart" || (output?.hookEventName ?? event) !== event || typeof context !== "string") return undefined;
+  return /^Rerail (?:is on (?:in this repo|here, but this repo)|runs none of the rules of the repository)\b/mu.test(context);
+}
+
+function answerTexts(answer) {
+  const output = answer?.hookSpecificOutput;
+  return [
     output?.additionalContext,
     answer?.additionalContext,
     answer?.systemMessage,
     answer?.decision === "block" ? answer.reason : undefined,
   ];
-  const findings = texts.flatMap(steerFindings);
+}
+
+function answerFields(answer, event, fields) {
+  const note = startNote(answer, event);
+  if (note !== undefined) fields.startNote = note;
+  const findings = answerTexts(answer).flatMap(steerFindings);
   return findings.length ? { ...fields, findings } : fields;
+}
+
+export function hookFindingFields(body, ok, event) {
+  const fields = event === "SessionStart" ? { startNote: false } : {};
+  if (!ok || !/additionalContext|systemMessage|"reason"/u.test(body)) return fields;
+  const parsed = parsedAnswer(body);
+  return parsed ? answerFields(parsed.answer, event, fields) : fields;
 }
 
 function locations(path, hook, platform) {
@@ -67,46 +84,71 @@ function indexBreaks(breaks, platform) {
       : [];
 }
 
+// Whether the answer came in the break's own turn, before that turn's Stop.
+function inTurn(answer, broken, stop) {
+  return answer.turn != null && answer.turn === broken.turn && (!stop || order(answer, stop) <= 0);
+}
+
+function landedBucket(answer, broken, stop, windowS) {
+  if (answer.t >= windowS) return "afterWindow";
+  if (!inTurn(answer, broken, stop)) return "laterTurn";
+  return answer.ev === "PostToolUse" && answer.call === broken.call ? "underWrite" : "sameTurn";
+}
+
 function landing(broken, answer, stop, windowS) {
   if (!answer) return { ...broken, landed: "never", delayS: null, hook: null };
   const { ev: event, call, turn, t, finishedAtMs } = answer;
-  const inTurn = turn != null && turn === broken.turn && (!stop || order(answer, stop) <= 0);
-  const underWrite = event === "PostToolUse" && call === broken.call;
-  const landed = t >= windowS ? "afterWindow" : !inTurn ? "laterTurn" : underWrite ? "underWrite" : "sameTurn";
   return {
     ...broken,
-    landed,
+    landed: landedBucket(answer, broken, stop, windowS),
     delayS: Math.round((t - broken.t) * 1000) / 1000,
     hook: { event, call: call ?? null, turn: turn ?? null, t, atMs: finishedAtMs ?? null },
   };
 }
 
-export function countSteers(breaks, hooks, platform, writes = null, windowS = Infinity) {
-  const expected = breaks.flatMap(broken => broken.rules.map(rule => ({ ...broken, rules: [rule] })));
-  const match = indexBreaks(expected, platform);
-  const first = new Map();
-  const stops = new Map();
-  const replaced = new Map();
-  const timeline = [
+// Replaced files and the answers that can carry findings, in the order they happened.
+function timelineOf(hooks, writes) {
+  return [
     ...(writes ?? []).filter(row => row.effect === "replace"),
     ...hooks.filter(row => row.ok && (toolEvent(row) || row.ev === "Stop" || row.ev === "UserPromptSubmit")),
   ].sort(order);
-  for (const row of timeline) {
+}
+
+// The one break a finding names among those whose file no later write replaced, else undefined.
+function matchedBreak({ match, replaced, platform }, row, finding) {
+  const candidates = match(row, finding).filter(broken => {
+    const replacement = replaced.get(locations(broken.path, broken, platform)[0]);
+    return !replacement || order(replacement, broken) < 0;
+  });
+  return candidates.length === 1 ? candidates[0] : undefined;
+}
+
+// Records the row as the first answer of each break of its own session that its findings name.
+function takeFindings(state, row) {
+  for (const finding of row.findings ?? []) {
+    const broken = matchedBreak(state, row, finding);
+    if (broken && broken.s === row.s && !state.first.has(broken)) state.first.set(broken, row);
+  }
+}
+
+// Each break's first answer naming it, and each turn's first Stop.
+function firstAnswers(expected, hooks, writes, platform) {
+  const state = { match: indexBreaks(expected, platform), replaced: new Map(), first: new Map(), platform };
+  const stops = new Map();
+  for (const row of timelineOf(hooks, writes)) {
     if (row.effect === "replace") {
-      replaced.set(locations(row.path, row, platform)[0], row);
+      state.replaced.set(locations(row.path, row, platform)[0], row);
       continue;
     }
     if (row.ev === "Stop" && !stops.has(turnOf(row))) stops.set(turnOf(row), row);
-    for (const finding of row.findings ?? []) {
-      const candidates = match(row, finding).filter(broken => {
-        const replacement = replaced.get(locations(broken.path, broken, platform)[0]);
-        return !replacement || order(replacement, broken) < 0;
-      });
-      if (candidates.length !== 1) continue;
-      const [broken] = candidates;
-      if (broken.s === row.s && !first.has(broken)) first.set(broken, row);
-    }
+    takeFindings(state, row);
   }
+  return { first: state.first, stops };
+}
+
+export function countSteers(breaks, hooks, platform, writes = null, windowS = Infinity) {
+  const expected = breaks.flatMap(broken => broken.rules.map(rule => ({ ...broken, rules: [rule] })));
+  const { first, stops } = firstAnswers(expected, hooks, writes, platform);
   const records = expected.map(broken => landing(broken, first.get(broken), stops.get(turnOf(broken)), windowS));
   const counts = { underWrite: 0, sameTurn: 0, laterTurn: 0, ...(windowS < Infinity ? { afterWindow: 0 } : {}), never: 0 };
   for (const row of records) counts[row.landed] += 1;

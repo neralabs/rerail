@@ -154,6 +154,38 @@ function dirty(rng, worktrees, files, share) {
   return count;
 }
 
+const extensionOf = language => (language === "typescript" ? "ts" : "py");
+
+// The clones nested in the factory checkout; only the tool clone has worktrees and is TypeScript.
+async function nestedRepositories(rng, options, factory, wt, concurrency) {
+  const repositories = [];
+  for (const name of nestedNames(options.nested)) {
+    const tool = name === "tool";
+    const language = tool ? "typescript" : "python";
+    const count = tool ? Math.min(600, Math.max(60, Math.round(options.files * 0.24))) : Math.min(250, Math.max(40, Math.round(options.files * 0.1)));
+    const list = smallFiles(rng, count, extensionOf(language));
+    const main = join(factory, ".scratch", "assets", name);
+    const sha = await makeRepository(rng, main, list, ["node_modules/", "dist/", "out/"]);
+    const worktrees = await addWorktrees(main, sha, wt, name, tool ? options.sideWorktrees : 0, concurrency);
+    repositories.push({ name, language, main, worktrees, files: list.map(f => f.path), nestedIn: "factory" });
+  }
+  return repositories;
+}
+
+// The small started repositories, every second one TypeScript.
+async function otherRepositories(rng, options, home) {
+  const repositories = [];
+  for (let i = 1; i <= options.otherRepos; i += 1) {
+    const name = otherName(i);
+    const language = i % 2 === 0 ? "typescript" : "python";
+    const list = smallFiles(rng, 40 + Math.floor(rng() * 160), extensionOf(language));
+    const main = join(home, name);
+    await makeRepository(rng, main, list, ["node_modules/", "out/"]);
+    repositories.push({ name, language, main, worktrees: [], files: list.map(f => f.path) });
+  }
+  return repositories;
+}
+
 export async function buildField(options, log) {
   const rng = random(options.seed);
   const root = options.fieldRoot;
@@ -174,17 +206,7 @@ export async function buildField(options, log) {
   const repositories = [
     { name: "factory", language: "python", main: factory, worktrees: factoryWorktrees, files: factoryList.map(f => f.path) },
   ];
-
-  const nested = nestedNames(options.nested);
-  for (const name of nested) {
-    const language = name === "tool" ? "typescript" : "python";
-    const list = smallFiles(rng, name === "tool" ? Math.min(600, Math.max(60, Math.round(options.files * 0.24))) : Math.min(250, Math.max(40, Math.round(options.files * 0.1))), language === "typescript" ? "ts" : "py");
-    const main = join(factory, ".scratch", "assets", name);
-    const sha = await makeRepository(rng, main, list, ["node_modules/", "dist/", "out/"]);
-    const wtCount = name === "tool" ? options.sideWorktrees : 0;
-    const worktrees = await addWorktrees(main, sha, wt, name, wtCount, concurrency);
-    repositories.push({ name, language, main, worktrees, files: list.map(f => f.path), nestedIn: "factory" });
-  }
+  repositories.push(...(await nestedRepositories(rng, options, factory, wt, concurrency)));
 
   const graphCount = Math.min(800, Math.max(80, Math.round(options.files * 0.32)));
   const graphList = smallFiles(rng, graphCount, "py");
@@ -192,15 +214,7 @@ export async function buildField(options, log) {
   const graphSha = await makeRepository(rng, graph, graphList, [".venv/", "out/"]);
   const graphWorktrees = await addWorktrees(graph, graphSha, wt, "graph", options.sideWorktrees, concurrency);
   repositories.push({ name: "graph", language: "python", main: graph, worktrees: graphWorktrees, files: graphList.map(f => f.path) });
-
-  for (let i = 1; i <= options.otherRepos; i += 1) {
-    const name = otherName(i);
-    const language = i % 2 === 0 ? "typescript" : "python";
-    const list = smallFiles(rng, 40 + Math.floor(rng() * 160), language === "typescript" ? "ts" : "py");
-    const main = join(home, name);
-    await makeRepository(rng, main, list, ["node_modules/", "out/"]);
-    repositories.push({ name, language, main, worktrees: [], files: list.map(f => f.path) });
-  }
+  repositories.push(...(await otherRepositories(rng, options, home)));
 
   const worktreeCount = repositories.reduce((sum, repo) => sum + repo.worktrees.length, 0);
   const seconds = Math.round((Date.now() - t0) / 1000);

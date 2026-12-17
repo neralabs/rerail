@@ -207,6 +207,13 @@ describe("exact finding delivery in RerailRuntime", () => {
     const recordedFindings: { revision: number; mode: string; lines: number[] }[] = [];
     const published = new Map<string, { previousText: string | undefined; revision: number }>();
 
+    // The text the lane compares against: the published steer's own base when the runtime dropped that steer.
+    const baseTextOf = (delivery: RuleSteerDelivery, sid: string, edit: Edit): string | undefined => {
+      const prior = published.get(edit.path);
+      const dropped = prior !== undefined && delivery.wasUndelivered?.(sid, edit.path, prior.revision) === true;
+      return dropped ? prior.previousText : edit.previousText;
+    };
+
     const runLocalLane = async (
       delivery: RuleSteerDelivery,
       sid: string,
@@ -215,9 +222,7 @@ describe("exact finding delivery in RerailRuntime", () => {
       revision: number,
       mode: string,
     ): Promise<void> => {
-      const prior = published.get(edit.path);
-      const dropped = prior !== undefined && delivery.wasUndelivered?.(sid, edit.path, prior.revision) === true;
-      const baseText = dropped ? prior.previousText : edit.previousText;
+      const baseText = baseTextOf(delivery, sid, edit);
       published.delete(edit.path);
       if (revision === 1) await firstCheckGate.promise;
       const diskText = await readFile(join(workspaceRoot, edit.path), "utf8");

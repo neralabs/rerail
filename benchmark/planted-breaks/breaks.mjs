@@ -71,6 +71,24 @@ function buildFixture(options, selection) {
   return cache.get(selection);
 }
 
+// The fixture of the rule document the checkout installed: a reason when that document cannot serve, the source
+// when it does, and undefined when there is no document or it holds no usable fixture.
+function installedFixture(document, id, ruleState, selection) {
+  if (typeof document !== "string") return undefined;
+  const policy = policyOf(document);
+  if (policy?.[1] !== id) return { ruleState, reason: "installed rule document unavailable" };
+  if (Number(policy[2]) !== ruleState.revision) return { ruleState, reason: "revision differs" };
+  const source = readFixture(document, selection, "installed pack");
+  return source ? { ruleState, source } : undefined;
+}
+
+function repoFixture(options, selection, ruleState) {
+  const source = buildFixture(options, selection);
+  if (!source) return { ruleState, reason: "fixture unavailable in this build" };
+  if (ruleState.revision !== source.fixture.revision) return { ruleState, reason: "revision differs" };
+  return { ruleState, source };
+}
+
 export async function eligibleFixture({ options, ruleFor }, root, file) {
   const id = breakRuleId(file, root);
   if (!id) return { reason: "no supported rule for this file" };
@@ -78,17 +96,7 @@ export async function eligibleFixture({ options, ruleFor }, root, file) {
   if (ruleState.status !== "on") return { ruleState };
   const selection = selections[extname(file)];
   if (ruleState.pack !== selection[0]) return { ruleState, reason: "rule not from the selected pack" };
-  if (typeof document === "string") {
-    const policy = policyOf(document);
-    if (policy?.[1] !== id) return { ruleState, reason: "installed rule document unavailable" };
-    if (Number(policy[2]) !== ruleState.revision) return { ruleState, reason: "revision differs" };
-    const source = readFixture(document, selection, "installed pack");
-    if (source) return { ruleState, source };
-  }
-  const source = buildFixture(options, selection);
-  if (!source) return { ruleState, reason: "fixture unavailable in this build" };
-  if (ruleState.revision !== source.fixture.revision) return { ruleState, reason: "revision differs" };
-  return { ruleState, source };
+  return installedFixture(document, id, ruleState, selection) ?? repoFixture(options, selection, ruleState);
 }
 
 const fold = path => (process.platform === "win32" ? path.toLowerCase() : path);
@@ -109,6 +117,42 @@ async function checkoutJson(daemon, path, root, timeoutMs) {
   return response.json();
 }
 
+function viewRule(row) {
+  const id = row.rule?.id;
+  const pack = row.source?.kind === "pack" ? row.source.packId : undefined;
+  return {
+    id,
+    pack,
+    revision: row.revision ?? row.rule?.revision,
+    folder: row.folder,
+    on: row.on,
+    mode: row.mode,
+    invalidConfig: row.configError != null,
+    inactive: row.inactive != null,
+    document: pack && row.on && fixtureRuleIds.has(id) && row.kind === "rerail" ? row.rule.source : undefined,
+  };
+}
+
+// Both answers name the checkout asked for, and the rules answer holds a list.
+function viewMatches(view, checkout, root) {
+  return sameRoot(view?.checkoutPath, root) && sameRoot(checkout?.checkoutPath, root) && Array.isArray(view.rules);
+}
+
+// A refused, stopped or never set-up checkout reads as one with no rules; undefined for any other.
+function idleCheckout(checkout) {
+  if (!checkout.idRefused && checkout.state !== "stopped" && checkout.state !== "not-set-up") return undefined;
+  return { state: checkout.state, rules: [], refused: !!checkout.idRefused };
+}
+
+function checkoutView(view, checkout, root) {
+  if (!viewMatches(view, checkout, root)) return null;
+  const idle = idleCheckout(checkout);
+  if (idle) return idle;
+  if (checkout.state !== "started") return null;
+  const rules = view.rules.filter(row => row?.kind === "code" || row?.kind === "rerail").map(row => viewRule(row));
+  return { state: checkout.state, rules };
+}
+
 async function readCheckout(daemon, root, timeoutMs) {
   if (!daemon || timeoutMs <= 0) return null;
   try {
@@ -116,33 +160,36 @@ async function readCheckout(daemon, root, timeoutMs) {
       checkoutJson(daemon, "/api/repository/rules", root, timeoutMs),
       checkoutJson(daemon, "/api/repository", root, timeoutMs),
     ]);
-    const checkout = context?.checkout;
-    if (!sameRoot(view?.checkoutPath, root) || !sameRoot(checkout?.checkoutPath, root) || !Array.isArray(view.rules)) return null;
-    if (checkout.idRefused || checkout.state === "stopped" || checkout.state === "not-set-up") {
-      return { state: checkout.state, rules: [], refused: !!checkout.idRefused };
-    }
-    if (checkout.state !== "started") return null;
-    const rules = view.rules
-      .filter(row => row?.kind === "code" || row?.kind === "rerail")
-      .map(row => {
-        const id = row.rule?.id;
-        const pack = row.source?.kind === "pack" ? row.source.packId : undefined;
-        return {
-          id,
-          pack,
-          revision: row.revision ?? row.rule?.revision,
-          folder: row.folder,
-          on: row.on,
-          mode: row.mode,
-          invalidConfig: row.configError != null,
-          inactive: row.inactive != null,
-          document: pack && row.on && fixtureRuleIds.has(id) && row.kind === "rerail" ? row.rule.source : undefined,
-        };
-      });
-    return { state: checkout.state, rules };
+    return checkoutView(view, context?.checkout, root);
   } catch {
     return null;
   }
+}
+
+// A path under the checkout, written relative to it.
+function insideRoot(leaf) {
+  return leaf !== "" && leaf !== ".." && !leaf.startsWith("../") && !isAbsolute(leaf);
+}
+
+// The status a checkout's view gives before any rule is read, or undefined for a started checkout.
+function viewStatus(view, leaf) {
+  if (!view || !insideRoot(leaf)) return { status: "unknown" };
+  if (view.refused) return { status: "checkout-refused" };
+  return view.state !== "started" ? { status: view.state } : undefined;
+}
+
+function scopeStatus(scope) {
+  if (scope.on === false) return "off";
+  if (scope.on !== true) return "unknown";
+  if (scope.invalidConfig || scope.inactive) return "inactive";
+  return scope.mode === "log" ? "log-only" : "on";
+}
+
+// The rule's rows whose folder holds the file, the deepest first.
+function ruleScopes(view, id, leaf) {
+  return view.rules
+    .filter(row => row.id === id && typeof row.folder === "string" && (row.folder === "" || leaf.startsWith(`${fold(row.folder)}/`)))
+    .sort((a, b) => b.folder.length - a.folder.length);
 }
 
 function statusFor(view, root, file, id, includeDocument) {
@@ -154,25 +201,17 @@ function statusFor(view, root, file, id, includeDocument) {
     ...(includeDocument && status === "on" ? { document: rows[0].document } : {}),
   });
   const leaf = fold(relative(root, file).split(sep).join("/"));
-  if (!view || !leaf || leaf === ".." || leaf.startsWith("../") || isAbsolute(leaf)) return result("unknown");
-  if (view.refused) return result("checkout-refused");
-  if (view.state !== "started") return result(view.state);
-  const scopes = view.rules
-    .filter(row => row.id === id && typeof row.folder === "string" && (row.folder === "" || leaf.startsWith(`${fold(row.folder)}/`)))
-    .sort((a, b) => b.folder.length - a.folder.length);
-  if (!scopes.length) return result("absent");
-  const [scope] = scopes;
-  if (scope.on === false) return result("off", scopes);
-  if (scope.on !== true) return result("unknown", scopes);
-  if (scope.invalidConfig || scope.inactive) return result("inactive", scopes);
-  if (scope.mode === "log") return result("log-only", scopes);
-  return result("on", scopes);
+  const early = viewStatus(view, leaf);
+  if (early) return result(early.status);
+  const scopes = ruleScopes(view, id, leaf);
+  return scopes.length ? result(scopeStatus(scopes[0]), scopes) : result("absent");
 }
 
 export function checkoutRuleReader(currentDaemon, timeoutMs = 10_000) {
   const checkouts = new Map();
   let daemon;
-  async function read(root, file, id, includeDocument) {
+  // The reading of the checkout under the current daemon, started when none is cached; a new daemon empties the cache.
+  function readingOf(root) {
     const current = currentDaemon();
     if (current !== daemon) {
       checkouts.clear();
@@ -183,6 +222,10 @@ export function checkoutRuleReader(currentDaemon, timeoutMs = 10_000) {
       reading = readCheckout(daemon, root, timeoutMs);
       checkouts.set(root, reading);
     }
+    return { current, reading };
+  }
+  async function read(root, file, id, includeDocument) {
+    const { current, reading } = readingOf(root);
     const view = await reading;
     if (checkouts.get(root) !== reading || currentDaemon() !== current) return { id, status: "unknown", scopes: [] };
     if (!view || view.rules.length === 0) checkouts.delete(root);

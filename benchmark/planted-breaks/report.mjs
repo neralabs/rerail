@@ -79,40 +79,60 @@ function workerTimes(worker, audit, expired) {
   };
 }
 
-function classifyBreakReason({ landing, auditTrail, postHook, laterWrites, targetRuleId }) {
-  if (landing === "own_answer") return "steered-in-own-answer";
-  const expired = auditTrail.some(a => a.queueExpired);
-  const killedBudget = auditTrail.some(a => a.killedBudget);
-  const retriedClean = auditTrail.some(a => a.status === "completed" && !a.budgetExceeded && a.ruleFound);
-  const anyStarted = auditTrail.some(a => a.workerStartedAtMs !== null);
-  const anySuperseded = auditTrail.some(a => a.status === "superseded");
-  const anyFailed = auditTrail.some(a => a.status === "failed");
-  const anyRuleFound = auditTrail.some(a => a.ruleFound);
-  const appendWrites = laterWrites.filter(w => w.effect === "append").length;
+// What a break's audits and the session's later writes to its file show.
+function trailFacts(auditTrail, laterWrites) {
+  return {
+    expired: auditTrail.some(a => a.queueExpired),
+    killedBudget: auditTrail.some(a => a.killedBudget),
+    retriedClean: auditTrail.some(a => a.status === "completed" && !a.budgetExceeded && a.ruleFound),
+    anyStarted: auditTrail.some(a => a.workerStartedAtMs !== null),
+    anySuperseded: auditTrail.some(a => a.status === "superseded"),
+    anyFailed: auditTrail.some(a => a.status === "failed"),
+    anyRuleFound: auditTrail.some(a => a.ruleFound),
+    appendWrites: laterWrites.filter(w => w.effect === "append").length,
+  };
+}
 
-  if (landing === "never") {
-    if (auditTrail.length === 0) return "never-audited";
-    if (expired && !retriedClean && appendWrites === 0) return "local-queue-expired-completed-no-retry";
-    if (expired && !retriedClean && appendWrites > 0) return "local-queue-expired-and-later-appends";
-    if (killedBudget && !retriedClean) return "local-worker-budget-killed-no-retry";
-    if (anySuperseded && appendWrites > 0 && !anyRuleFound) return "superseded-by-append-lost-base";
-    if (anyRuleFound && appendWrites > 0) return "finding-recorded-steer-dropped-on-append";
-    if (anyRuleFound) return "finding-recorded-never-delivered";
-    if (anyFailed) return "audit-failed-without-recovery";
-    if (!anyStarted) return "queued-never-started";
-    return `unsteered-other(${auditTrail.map(a => a.status).join("->") || targetRuleId})`;
-  }
+// Why an audited break never reached the agent: the first entry whose test holds.
+const NEVER_REASONS = [
+  [f => f.expired && !f.retriedClean && f.appendWrites === 0, "local-queue-expired-completed-no-retry"],
+  [f => f.expired && !f.retriedClean && f.appendWrites > 0, "local-queue-expired-and-later-appends"],
+  [f => f.killedBudget && !f.retriedClean, "local-worker-budget-killed-no-retry"],
+  [f => f.anySuperseded && f.appendWrites > 0 && !f.anyRuleFound, "superseded-by-append-lost-base"],
+  [f => f.anyRuleFound && f.appendWrites > 0, "finding-recorded-steer-dropped-on-append"],
+  [f => f.anyRuleFound, "finding-recorded-never-delivered"],
+  [f => f.anyFailed, "audit-failed-without-recovery"],
+  [f => !f.anyStarted, "queued-never-started"],
+];
 
-  // landing === "later"
+function neverReason(facts, auditTrail, targetRuleId) {
+  if (auditTrail.length === 0) return "never-audited";
+  const reason = NEVER_REASONS.find(([holds]) => holds(facts));
+  return reason ? reason[1] : `unsteered-other(${auditTrail.map(a => a.status).join("->") || targetRuleId})`;
+}
+
+// Whether the check that found the break finished after the write's own PostToolUse answer.
+function finishedAfterPost(firstClean, postHook) {
+  return firstClean && postHook?.finishedAtMs != null && firstClean.finishedAtMs != null && firstClean.finishedAtMs > postHook.finishedAtMs;
+}
+
+function lateCheckReason(firstClean) {
+  return firstClean.queueWaitMs != null && firstClean.queueWaitMs > 250
+    ? "queued-behind-busy-workers-finished-after-post-tool-use"
+    : "check-exec-finished-after-post-tool-use";
+}
+
+function laterReason({ expired, killedBudget, retriedClean }, auditTrail, postHook) {
   if (expired && retriedClean) return "expired-then-retried-steered-later";
   if (killedBudget && retriedClean) return "killed-then-retried-steered-later";
   const firstClean = auditTrail.find(a => a.status === "completed" && a.ruleFound) ?? auditTrail[0];
-  if (firstClean && postHook?.finishedAtMs != null && firstClean.finishedAtMs != null && firstClean.finishedAtMs > postHook.finishedAtMs) {
-    return firstClean.queueWaitMs != null && firstClean.queueWaitMs > 250
-      ? "queued-behind-busy-workers-finished-after-post-tool-use"
-      : "check-exec-finished-after-post-tool-use";
-  }
-  return "steered-later";
+  return finishedAfterPost(firstClean, postHook) ? lateCheckReason(firstClean) : "steered-later";
+}
+
+function classifyBreakReason({ landing, auditTrail, postHook, laterWrites, targetRuleId }) {
+  if (landing === "own_answer") return "steered-in-own-answer";
+  const facts = trailFacts(auditTrail, laterWrites);
+  return landing === "never" ? neverReason(facts, auditTrail, targetRuleId) : laterReason(facts, auditTrail, postHook);
 }
 
 function collapseByWrite(lineRecords) {

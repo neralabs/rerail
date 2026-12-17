@@ -55,13 +55,27 @@ export function resolveModelEnv(repoRoot, baseEnv) {
  * Builds an isolated process environment for one simulator run. Handles case-insensitive Windows
  * env keys (HOME/USERPROFILE, TEMP/TMP) without leaking NODE_OPTIONS.
  */
-export function buildRunEnv({ repoRoot, profileDir, rerailHome, client, extraEnv = {} }) {
+// This process's environment without NODE_OPTIONS, in any letter case.
+function inheritedEnv() {
   const env = {};
   for (const [k, v] of Object.entries(process.env)) {
     if (v === undefined) continue;
     if (k.toUpperCase() === "NODE_OPTIONS") continue;
     env[k] = v;
   }
+  return env;
+}
+
+// Sets each extra variable as a string, and removes one given as undefined.
+function applyExtraEnv(env, extraEnv) {
+  for (const [k, v] of Object.entries(extraEnv)) {
+    if (v === undefined) delete env[k];
+    else env[k] = String(v);
+  }
+}
+
+export function buildRunEnv({ repoRoot, profileDir, rerailHome, client, extraEnv = {} }) {
+  const env = inheritedEnv();
   if (process.platform === "win32") {
     env.USERPROFILE = profileDir;
     env.HOME = profileDir;
@@ -72,10 +86,7 @@ export function buildRunEnv({ repoRoot, profileDir, rerailHome, client, extraEnv
   if (client === "codex-cli") env.CODEX_HOME = join(profileDir, ".codex");
   const modelPath = resolveModelEnv(repoRoot, env);
   if (modelPath) env.RERAIL_MODEL_PATH = modelPath;
-  for (const [k, v] of Object.entries(extraEnv)) {
-    if (v === undefined) delete env[k];
-    else env[k] = String(v);
-  }
+  applyExtraEnv(env, extraEnv);
   return env;
 }
 
@@ -167,61 +178,66 @@ function runCliAsync(node, args, env, cwd, timeoutMs = 120_000) {
   });
 }
 
+const CODEX_EVENTS = ["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop"];
+const CLAUDE_EVENTS = [
+  "SessionStart",
+  "SessionEnd",
+  "UserPromptSubmit",
+  "MessageDisplay",
+  "PreToolUse",
+  "PostToolUse",
+  "PostToolUseFailure",
+  "Stop",
+  "StopFailure",
+  "SubagentStart",
+  "SubagentStop",
+];
+
+function claudeSettingsFile(env) {
+  const home = process.platform === "win32" ? env.USERPROFILE : env.HOME;
+  return join(home, ".claude", "settings.json");
+}
+
+// Writes a settings file that registers the one hook command for each event.
+function writeHookFile(settingsFile, events, entry) {
+  const hooks = {};
+  for (const ev of events) hooks[ev] = [{ hooks: [entry] }];
+  mkdirSync(dirname(settingsFile), { recursive: true });
+  writeFileSync(settingsFile, `${JSON.stringify({ hooks }, null, 2)}\n`);
+  return settingsFile;
+}
+
 function writeFallbackHookRegistration({ repoRoot, env, client }) {
   if (client === "codex-cli") {
     const codexHook = join(repoRoot, "dist", "hosts", "codex", "codex-hook.js");
-    const settingsFile = join(env.CODEX_HOME, "hooks.json");
     const psQuote = value => `'${value.replaceAll("'", "''")}'`;
-    const entry = {
+    return writeHookFile(join(env.CODEX_HOME, "hooks.json"), CODEX_EVENTS, {
       type: "command",
       command: `"${process.execPath}" "${codexHook}"`,
       commandWindows: `& ${psQuote(process.execPath)} ${psQuote(codexHook)}`,
-    };
-    const hooks = {};
-    for (const ev of ["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop"]) {
-      hooks[ev] = [{ hooks: [entry] }];
-    }
-    mkdirSync(dirname(settingsFile), { recursive: true });
-    writeFileSync(settingsFile, `${JSON.stringify({ hooks }, null, 2)}\n`);
-    return settingsFile;
+    });
   }
-  const home = process.platform === "win32" ? env.USERPROFILE : env.HOME;
-  const settingsFile = join(home, ".claude", "settings.json");
   const claudeHook = join(repoRoot, "dist", "hosts", "claude", "claude-hook.js");
   const launcher = join(repoRoot, "dist", "harness", "hook-launcher.js");
   const entry =
     process.platform === "win32" && existsSync(launcher)
       ? { type: "command", command: process.execPath, args: [launcher, process.execPath, claudeHook] }
       : { type: "command", command: process.execPath, args: [claudeHook] };
-  const hooks = {};
-  for (const ev of [
-    "SessionStart",
-    "SessionEnd",
-    "UserPromptSubmit",
-    "MessageDisplay",
-    "PreToolUse",
-    "PostToolUse",
-    "PostToolUseFailure",
-    "Stop",
-    "StopFailure",
-    "SubagentStart",
-    "SubagentStop",
-  ]) {
-    hooks[ev] = [{ hooks: [entry] }];
-  }
-  mkdirSync(dirname(settingsFile), { recursive: true });
-  writeFileSync(settingsFile, `${JSON.stringify({ hooks }, null, 2)}\n`);
-  return settingsFile;
+  return writeHookFile(claudeSettingsFile(env), CLAUDE_EVENTS, entry);
+}
+
+// The settings file the install wrote, or the fallback registration when the checkout holds Git LFS pointers.
+function installedHooks(run, settingsFile, registration, agents) {
+  if (run.code === 0 && existsSync(settingsFile)) return settingsFile;
+  if (/holds Git LFS pointers/iu.test(run.stderr)) return writeFallbackHookRegistration(registration);
+  throw new Error(`install --agents ${agents} failed (exit ${run.code}): ${run.stderr.slice(0, 400)}`);
 }
 
 export async function registerClientHooks({ repoRoot, env, client }) {
   const cli = join(repoRoot, "dist", "cli", "cli.js");
   if (client === "codex-cli") {
     const run = await runCliAsync(process.execPath, [cli, "install", "--root", repoRoot, "--agents", "codex"], env, repoRoot);
-    const settingsFile = join(env.CODEX_HOME, "hooks.json");
-    if (run.code === 0 && existsSync(settingsFile)) return settingsFile;
-    if (/holds Git LFS pointers/iu.test(run.stderr)) return writeFallbackHookRegistration({ repoRoot, env, client });
-    throw new Error(`install --agents codex failed (exit ${run.code}): ${run.stderr.slice(0, 400)}`);
+    return installedHooks(run, join(env.CODEX_HOME, "hooks.json"), { repoRoot, env, client }, "codex");
   }
   const run = await runCliAsync(
     process.execPath,
@@ -229,14 +245,11 @@ export async function registerClientHooks({ repoRoot, env, client }) {
     { ...env, RERAIL_CLAUDE_HOOKS: "command" },
     repoRoot,
   );
-  const home = process.platform === "win32" ? env.USERPROFILE : env.HOME;
-  const settingsFile = join(home, ".claude", "settings.json");
-  if (run.code === 0 && existsSync(settingsFile)) return settingsFile;
-  if (/holds Git LFS pointers/iu.test(run.stderr)) return writeFallbackHookRegistration({ repoRoot, env, client });
-  throw new Error(`install --agents claude-code failed (exit ${run.code}): ${run.stderr.slice(0, 400)}`);
+  return installedHooks(run, claudeSettingsFile(env), { repoRoot, env, client }, "claude-code");
 }
 
-export async function waitForCatalogReady({ state, repositories, timeoutMs = 120_000 }) {
+// One checkout per language the field holds, with the rule whose listing shows its pack loaded.
+function catalogSample(repositories) {
   const checks = [
     ["python", "bandit-b101-assert-used"],
     ["typescript", "typescript-eslint-no-unused-expressions"],
@@ -246,23 +259,33 @@ export async function waitForCatalogReady({ state, repositories, timeoutMs = 120
     const repo = repositories.find(r => r.language === lang);
     if (repo) sample.push({ root: repo.main, ruleId });
   }
+  return sample;
+}
+
+// Whether the daemon lists the rule for the checkout yet; false on a failed or partial answer.
+async function catalogLists(state, root, ruleId) {
+  try {
+    const url = new URL("/api/repository/rules", state.url);
+    url.searchParams.set("checkout", root);
+    const res = await fetch(url, {
+      headers: state.accessToken === undefined ? {} : { "x-rerail-access": state.accessToken },
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!res.ok) return false;
+    const data = await res.json();
+    return Array.isArray(data?.rules) && data.rules.some(r => r?.rule?.id === ruleId);
+  } catch {
+    // Retry until pack rule descriptions finish loading.
+    return false;
+  }
+}
+
+export async function waitForCatalogReady({ state, repositories, timeoutMs = 120_000 }) {
+  const sample = catalogSample(repositories);
   const deadline = Date.now() + timeoutMs;
   for (const { root, ruleId } of sample) {
     while (Date.now() < deadline) {
-      try {
-        const url = new URL("/api/repository/rules", state.url);
-        url.searchParams.set("checkout", root);
-        const res = await fetch(url, {
-          headers: state.accessToken === undefined ? {} : { "x-rerail-access": state.accessToken },
-          signal: AbortSignal.timeout(10_000),
-        });
-        if (res.ok) {
-          const data = await res.json();
-          if (Array.isArray(data?.rules) && data.rules.some(r => r?.rule?.id === ruleId)) break;
-        }
-      } catch {
-        // Retry until pack rule descriptions finish loading.
-      }
+      if (await catalogLists(state, root, ruleId)) break;
       await new Promise(r => setTimeout(r, 300));
     }
   }

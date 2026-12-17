@@ -128,6 +128,21 @@ for (const sig of ["SIGINT", "SIGTERM"]) {
   });
 }
 
+// The worker count and deadline the run sets for the daemon, each only when given.
+function extraEnvOf(opts) {
+  const extraEnv = {};
+  if (opts.localWorkers > 0) extraEnv.RERAIL_RR_LOCAL_WORKERS = String(opts.localWorkers);
+  if (opts.deadlineMs > 0) extraEnv.RERAIL_RR_DEADLINE_MS = String(opts.deadlineMs);
+  return extraEnv;
+}
+
+// Stops a daemon still running, then removes the run's folder unless the run keeps it.
+async function endRun({ daemon, env, runRoot, opts, kept = () => {} }) {
+  if (daemon) stopDaemon({ repoRoot: REPO_ROOT, env, state: daemon.state });
+  if (!opts.keep) await removeDirWithRetry(runRoot);
+  else kept();
+}
+
 async function runClientHalf(client, opts, revision) {
   const log = msg => console.error(`[${client}] ${msg}`);
   const runRoot = mkdtempSync(join(opts.workDir, `pb-${client}-`));
@@ -137,11 +152,7 @@ async function runClientHalf(client, opts, revision) {
   mkdirSync(fieldRoot, { recursive: true });
   mkdirSync(rerailHome, { recursive: true });
 
-  const extraEnv = {};
-  if (opts.localWorkers > 0) extraEnv.RERAIL_RR_LOCAL_WORKERS = String(opts.localWorkers);
-  if (opts.deadlineMs > 0) extraEnv.RERAIL_RR_DEADLINE_MS = String(opts.deadlineMs);
-
-  const env = buildRunEnv({ repoRoot: REPO_ROOT, profileDir, rerailHome, client, extraEnv });
+  const env = buildRunEnv({ repoRoot: REPO_ROOT, profileDir, rerailHome, client, extraEnv: extraEnvOf(opts) });
   let daemon = null;
   let inspector = null;
   const unregister = registerCleanup(() => {
@@ -265,9 +276,7 @@ async function runClientHalf(client, opts, revision) {
   } finally {
     unregister();
     inspector?.close();
-    if (daemon) stopDaemon({ repoRoot: REPO_ROOT, env, state: daemon.state });
-    if (!opts.keep) await removeDirWithRetry(runRoot);
-    else log(`kept temp dir: ${runRoot}`);
+    await endRun({ daemon, env, runRoot, opts, kept: () => log(`kept temp dir: ${runRoot}`) });
   }
 }
 
@@ -282,10 +291,7 @@ async function runSecondWriterCheck(opts) {
   const rerailHome = join(profileDir, ".rerail");
   mkdirSync(join(repoDir, "src"), { recursive: true });
   mkdirSync(rerailHome, { recursive: true });
-  const extraEnv = {};
-  if (opts.localWorkers > 0) extraEnv.RERAIL_RR_LOCAL_WORKERS = String(opts.localWorkers);
-  if (opts.deadlineMs > 0) extraEnv.RERAIL_RR_DEADLINE_MS = String(opts.deadlineMs);
-  const env = buildRunEnv({ repoRoot: REPO_ROOT, profileDir, rerailHome, client: "claude-code", extraEnv });
+  const env = buildRunEnv({ repoRoot: REPO_ROOT, profileDir, rerailHome, client: "claude-code", extraEnv: extraEnvOf(opts) });
   let daemon = null;
   const unregister = registerCleanup(() => {
     if (daemon) stopDaemon({ repoRoot: REPO_ROOT, env, state: daemon.state });
@@ -368,8 +374,7 @@ async function runSecondWriterCheck(opts) {
     return { equal, daemonFindings, freshFindings, audits: finalAudits };
   } finally {
     unregister();
-    if (daemon) stopDaemon({ repoRoot: REPO_ROOT, env, state: daemon.state });
-    if (!opts.keep) await removeDirWithRetry(runRoot);
+    await endRun({ daemon, env, runRoot, opts });
   }
 }
 
