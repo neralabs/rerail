@@ -1,6 +1,6 @@
 /**
- * A declared pack's `config` in `.rerail/packs.json` as option values for its rules. Each option
- * applies to every rule of the pack that declares it, as a rule setting's `config` for that rule over the whole
+ * A declared pack's `config` in `.rerail/rerail.json` or `.rerail/packs.json` as option values for its rules. Each
+ * option applies to every rule of the pack that declares it, as a rule setting's `config` for that rule over the whole
  * repository (docs/rule-scoping.md), and is checked here against each of them: the file is refused, naming itself, the
  * pack and the option, when no rule of the pack declares an option or a rule does not allow its value. Any reader of
  * the file (a headless scan, later a session) runs the pack's rules with the values this returns.
@@ -19,7 +19,8 @@ export interface DeclaredRuleConfig {
 
 /**
  * The option values `pack`'s `config` gives each rule of the pack it loaded as (`packId` in `catalog`); empty without
- * `config`. `label` names the file in messages (`.rerail/packs.json`, or `<ref>:.rerail/packs.json`). Throws
+ * `config`. `label` names the file in messages (`.rerail/rerail.json`, `.rerail/packs.json`, or either after
+ * `<ref>:`). Throws
  * `PacksFileError` for an option no rule of the pack declares, or a value a rule that declares the option does not
  * allow (its declaration, or the rule's checks with the value in place, refuse it).
  */

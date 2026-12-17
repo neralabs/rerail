@@ -145,7 +145,7 @@ function renderHead(all, pack) {
   setAttr(page.share, "title", `Violations of these rules, of all violations ${rangeLabel()}`);
   // Remove pack sits at the title's right; once clicked, its question takes the counts line and the button goes. The
   // worktree's own rules are no attachment to remove: the files in its `.rerail/rules` decide them. Nor is a custom
-  // pack: the repo's `.rerail/packs.json` lists it.
+  // pack: the repo's `.rerail` configuration lists it.
   const asking = pack ? ui.removeAsk === pack.id : false;
   setContent(page.removeButton, JSON.stringify([pack?.id, asking]), () => (pack && !asking && !isWorktreePack(pack) && !isCustomPack(pack)
     ? h("button.btn.sm.danger.outline", { "data-act": "removepack", "data-i": pack.id }, "Remove pack")
