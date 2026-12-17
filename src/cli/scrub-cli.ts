@@ -1,7 +1,7 @@
 import { constants as bufferLimits } from "node:buffer";
-import { constants, type Dirent, existsSync, lstatSync, writeFileSync } from "node:fs";
+import { constants, existsSync, lstatSync, writeFileSync } from "node:fs";
 import { type FileHandle, opendir } from "node:fs/promises";
-import { basename, dirname, isAbsolute, join } from "node:path";
+import { basename, dirname, isAbsolute, join, relative } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { serialize } from "node:v8";
 import { parseArguments } from "../daemon/daemon.js";
@@ -735,8 +735,9 @@ function originalStore(folder: string, name: string): RecordStore | undefined {
   return storesIn("held").find(store => store.file === suffix);
 }
 
-async function scrubListedFile(path: string, report: SessionFilesReport): Promise<void> {
-  const folder = basename(dirname(path));
+async function scrubListedFile(sessions: string, path: string, report: SessionFilesReport): Promise<void> {
+  // An archive can contain a digest folder or even a copy of the hook's locks folder.
+  const folder = relative(sessions, dirname(path));
   const name = basename(path);
   if (/^[0-9a-f]{64}\.lock$/iu.test(name) && PENDING_HOSTS.some(host => folder === `${host}-locks`)) return;
   const store = originalStore(folder, name);
@@ -745,17 +746,22 @@ async function scrubListedFile(path: string, report: SessionFilesReport): Promis
   await scrubWhole(undefined, path, report);
 }
 
+interface RecordEntries {
+  files: string[];
+  folders: string[];
+}
+
 /** Only a refused listing needs the paths the database can reconstruct. */
-async function recordFiles(folder: string, sessionIds: readonly string[], report: SessionFilesReport): Promise<string[]> {
+async function recordEntries(folder: string, sessionIds: readonly string[], report: SessionFilesReport): Promise<RecordEntries> {
   if (PENDING_HOSTS.some(host => basename(folder) === `${host}-pending`)) {
     const recorded = () => sessionIds.flatMap(id => {
       const digest = basename(sessionDirectory(dirname(folder), id));
       return storesIn("held").map(store => join(folder, `${digest}${store.file}`));
     }).filter(realFile);
-    return await listedOrRecorded(folder, entry => entry.isFile(), recorded, "held steer file", report);
+    return await listedOrRecorded(folder, recorded, "held steer file", report);
   }
   const recorded = () => storesIn("session").map(store => join(folder, store.file)).filter(realFile);
-  return await listedOrRecorded(folder, entry => entry.isFile(), recorded, "session file", report);
+  return await listedOrRecorded(folder, recorded, "session file", report);
 }
 
 /**
@@ -781,11 +787,18 @@ async function scrubWhole(store: WholeStore | undefined, path: string, report: S
     }
     const outcome = await underHookLock(store, path, () => rewriteWhole(store, path));
     if (Buffer.isBuffer(outcome)) return countLines(report, await rewriteLineCopy(path, outcome));
-    if (outcome === "scrubbed") report.pendingFiles += 1;
+    if (outcome === "scrubbed") {
+      report.pendingFiles += 1;
+      if (store === undefined) reportCopy(path);
+    }
     if (outcome === "no JSON") report.damaged.push(path);
   } catch (error) {
     report.skipped.push(`${path} (${message(error)})`);
   }
+}
+
+function reportCopy(path: string): void {
+  process.stdout.write(`Scrubbed copy ${scrubSecrets(path)}.\n`);
 }
 
 /** A process that started after the last write cannot be the writer, even if it has the same pid. */
@@ -855,8 +868,18 @@ function realFile(path: string): boolean {
   }
 }
 
+/** List one level at a time so the directory handle closes before we descend. Never follow links. */
+async function listRecords(folder: string): Promise<RecordEntries> {
+  const entries: RecordEntries = { files: [], folders: [] };
+  for await (const entry of await opendir(folder)) {
+    if (entry.isFile()) entries.files.push(join(folder, entry.name));
+    if (entry.isDirectory()) entries.folders.push(join(folder, entry.name));
+  }
+  return entries;
+}
+
 /**
- * The paths in `folder` it lists that `listed` keeps, or, where this account may not list it, the `recorded` ones: those
+ * The regular files and folders in `folder`, or, where this account may not list it, the `recorded` ones: those
  * the database's session ids name, the folder then named in `report` as unlisted with how many `kind`s the database
  * named there, since what a session it does not record left there is not scrubbed. That is no failure: in a records
  * folder another account shares, this one may make its own session folders and held steers but list neither the
@@ -865,21 +888,21 @@ function realFile(path: string): boolean {
  */
 async function listedOrRecorded(
   folder: string,
-  listed: (entry: Dirent) => boolean,
   recorded: () => string[],
-  kind: string,
+  kind: "session folder" | "session file" | "held steer file",
   report: SessionFilesReport,
-): Promise<string[]> {
-  const paths: string[] = [];
+): Promise<RecordEntries> {
   try {
-    for await (const entry of await opendir(folder)) if (listed(entry)) paths.push(join(folder, entry.name));
-    return paths;
+    return await listRecords(folder);
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
     if (code !== "EACCES" && code !== "EPERM") throw error;
     const found = recorded();
     report.warnings.add(`Could not list ${folder} (${code}): scrubbed the ${plural(found.length, kind)} the database records there; ${unlisted(kind)}.`);
-    return found;
+    if (kind !== "session folder") return { files: found, folders: [] };
+    // Even if listing the root failed, a hook's own folder can still be reached directly.
+    const pending = PENDING_HOSTS.map(host => join(folder, `${host}-pending`)).filter(realDirectory);
+    return { files: [], folders: [...found, ...pending] };
   }
 }
 
@@ -889,15 +912,6 @@ const unlisted = (kind: string): string => kind === "session file" ? "unlisted c
 interface RecordedSessions {
   readonly checkouts: readonly string[];
   readonly sessionIds: readonly string[];
-}
-
-/** The session folders in `sessions`, a checkout's records folder, as {@link listedOrRecorded} finds them. */
-async function sessionFolders(sessions: string, sessionIds: readonly string[], report: SessionFilesReport): Promise<string[]> {
-  const recorded = () => sessionIds.map(id => sessionDirectory(sessions, id)).filter(folder => realDirectory(folder));
-  const folders = await listedOrRecorded(sessions, entry => entry.isDirectory(), recorded, "session folder", report);
-  // Even if listing the root failed, a hook's own folder can still be reached directly.
-  const pending = PENDING_HOSTS.map(host => join(sessions, `${host}-pending`)).filter(realDirectory);
-  return [...new Set([...folders, ...pending])];
 }
 
 /**
@@ -923,9 +937,18 @@ async function scrubSessionFiles(recorded: RecordedSessions): Promise<SessionFil
 
 /** Copies of several stores can share a folder. Check each regular file, never a link. */
 async function scrubCheckout(sessions: string, sessionIds: readonly string[], report: SessionFilesReport): Promise<void> {
-  for (const store of storesIn("records")) await scrubRecordFile(store, join(sessions, store.file), report);
-  for (const folder of await sessionFolders(sessions, sessionIds, report)) {
-    for (const path of await recordFiles(folder, sessionIds, report)) await scrubListedFile(path, report);
+  const recorded = () => sessionIds.map(id => sessionDirectory(sessions, id)).filter(realDirectory);
+  const root = await listedOrRecorded(sessions, recorded, "session folder", report);
+  const stores = storesIn("records");
+  for (const store of stores) await scrubRecordFile(store, join(sessions, store.file), report);
+  for (const path of root.files) {
+    if (!stores.some(store => store.file === basename(path))) await scrubWhole(undefined, path, report);
+  }
+  const pending = root.folders;
+  for (let folder = pending.pop(); folder !== undefined; folder = pending.pop()) {
+    const entries = await recordEntries(folder, sessionIds, report);
+    for (const path of entries.files) await scrubListedFile(sessions, path, report);
+    for (const child of entries.folders) pending.push(child);
   }
 }
 
@@ -966,6 +989,7 @@ async function rewriteLineCopy(path: string, bytes: Buffer): Promise<number> {
   const handle = await openRecordLines(undefined, path, constants.O_WRONLY);
   try {
     await writeAt(handle, terminated ? output : output.subarray(0, -1), 0);
+    reportCopy(path);
     return changed;
   } finally {
     await handle.close();

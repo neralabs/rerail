@@ -1289,6 +1289,31 @@ describe("rerail scrub under a key the record's writer does not use", () => {
     }
   });
 
+  it.each(["the records root", "an archived session"])(
+    "names and scrubs a detached ledger in %s through its last byte", async location => {
+      const { root, sessions, token, live, printed } = await scrubFixture();
+      try {
+        const folder = location === "the records root" ? sessions : join(sessions, "archive", sessionDigest);
+        const copy = join(folder, "events.jsonl");
+        mkdirSync(folder, { recursive: true });
+        const text = sampleLine("first") + sampleLine(token).trimEnd();
+        writeFileSync(copy, text);
+        const outside = join(root, "outside");
+        mkdirSync(outside);
+        writeFileSync(join(outside, "events.jsonl"), text);
+        linkFolder(outside, join(folder, "link"));
+
+        expect(await runScrubCommand([], () => "usage"), printed()).toBe(0);
+        expectCleanCopy(copy, text, token);
+        expect(readFileSync(join(outside, "events.jsonl"), "utf8")).toBe(text);
+        expect(printed()).toContain(copy);
+        expect(printed()).not.toContain(token);
+      } finally {
+        live.$client.close();
+      }
+    },
+  );
+
   it("scrubs the last entry of a copied ledger beside a held file even without a final newline", async () => {
     const { sessions, token, live, printed } = await scrubFixture();
     try {
