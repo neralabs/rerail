@@ -402,7 +402,7 @@ function readDocuments(
 
 /**
  * What a folder of rule documents is called as a pack, and where it came from: the checkout's own rules
- * (`WORKTREE_IDENTITY`), or a folder `.rerail/packs.json` lists that has no `pack.json` (`packs-file.ts`).
+ * (`WORKTREE_IDENTITY`), or a folder the `.rerail` configuration lists that has no `pack.json` (`packs-file.ts`).
  */
 export interface FolderPackIdentity {
   readonly id: string;
