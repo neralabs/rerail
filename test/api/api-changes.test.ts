@@ -87,9 +87,9 @@ async function partsRead(stream: ReturnType<typeof messagesOf>, reads: number): 
   return last;
 }
 
-// Issue #1500: these cases wait for another process to start and commit, so a busy machine times them out now and
-// then. Each runs again once (docs/testing.md, "Known flakes: one retry, until the fix"); the pull request that fixes
-// #1500 removes the retries.
+// Issue #1500: each of these cases waits for the stream's next message within the case's time limit, which a busy
+// machine passes now and then. Each runs again once (docs/testing.md, "Known flakes: one retry, until the fix"); the
+// pull request that fixes #1500 removes the retries.
 const KNOWN_FLAKE = { retry: 1 };
 
 describe("the daemon's change stream (GET /api/changes)", () => {

@@ -156,6 +156,7 @@ describe("libtest's output", () => {
 
   it("names a failed test, and no other line", () => {
     expect(parseFailed("test a::one ... FAILED\r")).toBe("a::one");
+    expect(parseFailed("test a::one ... FAILED <0.012s>")).toBe("a::one");
     expect(parseFailed("test a::one ... ok")).toBeUndefined();
     expect(parseFailed("    a::one")).toBeUndefined();
   });

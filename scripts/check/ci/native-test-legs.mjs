@@ -200,9 +200,9 @@ export function retriedTests(toml) {
   return names;
 }
 
-/** The test a libtest output line (`test <path> ... FAILED`) says failed, or undefined. */
+/** The test a libtest output line (`test <path> ... FAILED`, with its time under `--report-time`) says failed, or undefined. */
 export function parseFailed(line) {
-  return /^test (\S+) \.\.\. FAILED$/u.exec(line.trimEnd())?.[1];
+  return /^test (\S+) \.\.\. FAILED(?: <[^>]*>)?$/u.exec(line.trimEnd())?.[1];
 }
 
 /**
