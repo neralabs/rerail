@@ -81,8 +81,8 @@ function envValue(env: NodeJS.ProcessEnv, name: string): string | undefined {
  * The session id the calling shell names, when its coding agent exposes one: Claude Code (`CLAUDE_ENV_FILE`) and Pi
  * (`passLineage`) set `RERAIL_SESSION_ID`; Codex sets `CODEX_THREAD_ID` without replacing an inherited
  * `RERAIL_SESSION_ID`. When both are set and distinct, a Codex session whose lineage names `RERAIL_SESSION_ID` is the
- * inner session (its parent is ignored); otherwise `RERAIL_SESSION_ID` wins when it names a session in this
- * repository, and a stale or unrelated `RERAIL_SESSION_ID` yields to `CODEX_THREAD_ID`.
+ * inner session (its parent is ignored); otherwise `RERAIL_SESSION_ID` wins when it names an open session in this
+ * repository, and an ended, stale or unrelated `RERAIL_SESSION_ID` yields to `CODEX_THREAD_ID`.
  */
 function shellSessionId(database: RerailDatabase, repositoryIds: readonly string[], env: NodeJS.ProcessEnv): string | undefined {
   const rerail = envValue(env, "RERAIL_SESSION_ID");
@@ -92,9 +92,11 @@ function shellSessionId(database: RerailDatabase, repositoryIds: readonly string
   const codexRow = database.select({ dispatchedBy: sessions.dispatchedBySessionId })
     .from(sessions).where(eq(sessions.sessionId, codex)).get();
   if (codexRow?.dispatchedBy === rerail) return codex;
-  const rerailInRepo = database.select({ id: sessions.sessionId })
-    .from(sessions).where(and(eq(sessions.sessionId, rerail), inArray(sessions.repositoryId, repositoryIds))).get() !== undefined;
-  return rerailInRepo ? rerail : codex;
+  const rerailActiveInRepo = database.select({ id: sessions.sessionId })
+    .from(sessions)
+    .where(and(eq(sessions.sessionId, rerail), inArray(sessions.repositoryId, repositoryIds), isNull(sessions.endedAt)))
+    .get() !== undefined;
+  return rerailActiveInRepo ? rerail : codex;
 }
 
 /** The latest session in `repositoryIds` matching `scope` that received a steer for `ruleId`. */

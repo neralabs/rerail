@@ -350,14 +350,15 @@ describe("rerail feedback", () => {
       { session: { host: "claude-code", sessionId: "other-repo-session", cwd: otherRepo } },
     ]);
 
-    for (const [label, value] of [
-      ["blank", "   "],
-      ["unknown", "no-such-session"],
-      ["ended", "wt1-ended-unsteered"],
-      ["other-repo", "other-repo-session"],
-      ["open-unsteered", "wt1-open-unsteered"],
+    for (const [label, env] of [
+      ["blank", { RERAIL_SESSION_ID: "   " }],
+      ["unknown", { RERAIL_SESSION_ID: "no-such-session" }],
+      ["ended", { RERAIL_SESSION_ID: "wt1-ended-unsteered" }],
+      ["other-repo", { RERAIL_SESSION_ID: "other-repo-session" }],
+      ["open-unsteered", { RERAIL_SESSION_ID: "wt1-open-unsteered" }],
+      ["ended-with-open-codex", { RERAIL_SESSION_ID: "wt1-ended-unsteered", CODEX_THREAD_ID: "wt1-open-unsteered" }],
     ] as const) {
-      await runIn(wt1!, { RERAIL_SESSION_ID: value }, RULE, `fallback-${label}`);
+      await runIn(wt1!, env, RULE, `fallback-${label}`);
     }
 
     expect(notes().map(note => ({ sessionId: note.sessionId, reason: note.reason }))).toEqual([
@@ -366,6 +367,7 @@ describe("rerail feedback", () => {
       { sessionId: "wt1-steered", reason: "fallback-ended" },
       { sessionId: "wt1-steered", reason: "fallback-other-repo" },
       { sessionId: null, reason: "fallback-open-unsteered" },
+      { sessionId: null, reason: "fallback-ended-with-open-codex" },
     ]);
   });
 
