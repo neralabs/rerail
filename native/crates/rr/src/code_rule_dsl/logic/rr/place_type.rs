@@ -186,14 +186,14 @@ impl<F: Reads> Seen<'_, F> {
             }
         }
     }
-    fn lits(&mut self, decls: &Decls<'_>, lits: Vec<LitAt>, line: usize) -> Result<(), Error> {
+    fn lits(&mut self, decls: &Decls<'_>, lits: Vec<LitAt>, where_line: &str) -> Result<(), Error> {
         let mut stack = lits;
         while let Some(l) = stack.pop() {
             let written = self.f.written_rel(&l);
             match self.f.lit(&l) {
                 L::Atom { rel, args, .. } => {
                     let written = written.unwrap_or_else(|| rel.clone());
-                    self.atom(decls, &written, &rel, &args, line)?;
+                    self.atom(decls, &written, &rel, &args, where_line)?;
                 }
                 L::Group { alts, .. } => stack.extend(alts.into_iter().flatten()),
                 L::Cmp { l: a, op, r: b } => {
@@ -213,9 +213,9 @@ impl<F: Reads> Seen<'_, F> {
         }
         Ok(())
     }
-    fn atom(&mut self, decls: &Decls<'_>, written: &str, rel: &str, args: &[At], line: usize) -> Result<(), Error> {
+    fn atom(&mut self, decls: &Decls<'_>, written: &str, rel: &str, args: &[At], where_line: &str) -> Result<(), Error> {
         if let Some((_, names)) = ENGINE_ONLY.iter().find(|(r, _)| *r == written).filter(|_| !self.own.contains(written)) {
-            return Err(Error::Syntax(format!("line {line}: `{written}` is the engine's read of a node or a span alike: read {names} (decision 0724 §4)")));
+            return Err(Error::Syntax(format!("{where_line}: `{written}` is the engine's read of a node or a span alike: read {names} (decision 0724 §4)")));
         }
         let groups = |me: &Self| match args.first().map(|a| me.f.tv(a)) {
             Some(T::Str(re)) => super::lower::groups(&re),
@@ -238,10 +238,10 @@ impl<F: Reads> Seen<'_, F> {
                 }
             }
             ("match_all", None) if args.len() == 3 => {
-                return Err(Error::Syntax(format!("line {line}: `match_all(re, x, m)` over a place is typed by x's type: node_regex_match, line_regex_match, match_regex_match or token_regex_match (decision 0724 §4)")));
+                return Err(Error::Syntax(format!("{where_line}: `match_all(re, x, m)` over a place is typed by x's type: node_regex_match, line_regex_match, match_regex_match or token_regex_match (decision 0724 §4)")));
             }
             ("match_group", None) => {
-                return Err(Error::Syntax(format!("line {line}: `match_group` is typed by its subject's type: node_regex_group, line_regex_group, match_regex_group or token_regex_group (decision 0724 §4)")));
+                return Err(Error::Syntax(format!("{where_line}: `match_group` is typed by its subject's type: node_regex_group, line_regex_group, match_regex_group or token_regex_group (decision 0724 §4)")));
             }
             // `match(re, s)` and `match_all(re, s, …)` over a symbol: checked once the subject's types are known.
             ("match" | "match_all", None) => {}
@@ -309,7 +309,17 @@ fn text_matches<F: Reads>(f: &F, lits: Vec<LitAt>, out: &mut Vec<(String, Vec<St
 /// the first variable of two place types, and at the first engine read a rule reads by its own name.
 pub(super) fn check_in(statements: &Statements, given: &BTreeMap<String, Vec<String>>) -> Result<(), Error> {
     let mut own_decls: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut own_decl_at: BTreeMap<String, String> = BTreeMap::new();
     let mut own = BTreeSet::new();
+    let typed_conflict = |a: &[String], b: &[String]| -> bool {
+        if a.len() != b.len() {
+            return true;
+        }
+        a.iter().zip(b).any(|(x, y)| {
+            let (cx, cy) = (canonical_place(x), canonical_place(y));
+            (TYPED.contains(&cx) || TYPED.contains(&cy)) && cx != cy
+        })
+    };
     for s in statements.iter() {
         let (t, n) = s.tape();
         // A `.violation`'s columns are a relation's as a `.decl`'s are: its `at: node` takes no line.
@@ -319,22 +329,47 @@ pub(super) fn check_in(statements: &Statements, given: &BTreeMap<String, Vec<Str
             _ => continue,
         };
         if let Ok((name, cols)) = read {
+            let col_types: Vec<String> = cols.into_iter().map(|(_, t)| t).collect();
+            let here = s.where_line();
             // Its own relation where core has none of the name's arity, or reads it by the engine's name alone.
-            if ENGINE_ONLY.iter().any(|(r, _)| *r == name) || core_decls().get(&name).is_some_and(|core| core.len() != cols.len()) {
+            let overrides_core = ENGINE_ONLY.iter().any(|(r, _)| *r == name)
+                || core_decls().get(&name).is_some_and(|core| core.len() != col_types.len());
+            if overrides_core {
                 own.insert(name.clone());
             }
-            own_decls.insert(name, cols.into_iter().map(|(_, t)| t).collect());
+            if let Some(prev) = own_decls.get(&name) {
+                let prev_at = own_decl_at.get(&name).map(String::as_str).unwrap_or("an earlier declaration");
+                let prev_is_core = prev_at.starts_with("core.rerail:");
+                if !(prev_is_core && overrides_core) && typed_conflict(prev, &col_types) {
+                    return Err(Error::Syntax(format!(
+                        "{here}: `{name}` is already declared at {prev_at} with incompatible column types (({}) vs ({})): rename one of the relations",
+                        prev.join(", "),
+                        col_types.join(", "),
+                    )));
+                }
+            } else if let Some(prev) = given.get(&name) {
+                let prev_is_core = core_decls().contains_key(&name);
+                if !(prev_is_core && overrides_core) && typed_conflict(prev, &col_types) {
+                    return Err(Error::Syntax(format!(
+                        "{here}: `{name}` is already declared in an included file with incompatible column types (({}) vs ({})): rename one of the relations",
+                        prev.join(", "),
+                        col_types.join(", "),
+                    )));
+                }
+            }
+            own_decls.insert(name.clone(), col_types);
+            own_decl_at.insert(name, here);
         }
     }
     let decls = Decls { own_decls: &own_decls, given, own: &own };
     for s in statements.iter().filter(|s| s.what() == Some(S::Clause)) {
         let (f, n) = (s.file().as_ref(), s.node());
-        let line = s.line();
+        let where_line = s.where_line();
         let body: Vec<LitAt> = f.tape().get(n, Field::Body).map_or_else(Vec::new, |b| f.body_at(b, 0));
         // Each alternative of a disjunction is a rule of its own, as the lowering makes it: its variables are typed in
         // it alone (`rr_at = n ; rr_at = SPAN` gives `rr_at` a node in one and a match in the other).
         for body in conjunctions(f, body) {
-            check_clause(f, n, line, &decls, &own, body)?;
+            check_clause(f, n, &where_line, &decls, &own, body)?;
         }
     }
     Ok(())
@@ -376,14 +411,14 @@ fn conjunctions<F: Reads>(f: &F, body: Vec<LitAt>) -> Vec<Vec<LitAt>> {
 }
 
 /// One conjunction of clause `n`'s body checked: an error at its first variable of two place types.
-fn check_clause<F: Reads>(f: &F, n: u32, line: usize, decls: &Decls<'_>, own: &BTreeSet<String>, body: Vec<LitAt>) -> Result<(), Error> {
+fn check_clause<F: Reads>(f: &F, n: u32, where_line: &str, decls: &Decls<'_>, own: &BTreeSet<String>, body: Vec<LitAt>) -> Result<(), Error> {
     {
         let mut seen = Seen { f, own, types: BTreeMap::new(), same: Vec::new() };
         for h in f.heads_at(n) {
             seen.args(decls.get(&h.rel), &h.args, true);
         }
         let body_lits = body.clone();
-        seen.lits(decls, body.clone(), line)?;
+        seen.lits(decls, body.clone(), where_line)?;
         let mut matches = Vec::new();
         text_matches(f, body, &mut matches);
         // A match's groups are matches once its subject is a place: to a fixpoint through the equalities.
@@ -404,7 +439,7 @@ fn check_clause<F: Reads>(f: &F, n: u32, line: usize, decls: &Decls<'_>, own: &B
         // A head's `doc` column is bound by a `doc` column of the body (decision 0729 §2.1): a document key is read,
         // never computed or taken from a number.
         let mut body = Seen { f, own, types: BTreeMap::new(), same: seen.same.clone() };
-        body.lits(decls, body_lits.clone(), line)?;
+        body.lits(decls, body_lits.clone(), where_line)?;
         body.join();
         for h in f.heads_at(n) {
             let Some(cols) = decls.get(&h.rel) else { continue };
@@ -414,7 +449,7 @@ fn check_clause<F: Reads>(f: &F, n: u32, line: usize, decls: &Decls<'_>, own: &B
                     && !body.types.get(&v).is_some_and(|ts| ts.contains("doc"))
                 {
                     return Err(Error::Syntax(format!(
-                        "line {line}: {v} fills {}'s `doc` column but no `doc` column of the body binds it: read it from `docof(n, {v})`, `doc({v}, …)` or another relation's `doc` column (decision 0729)",
+                        "{where_line}: {v} fills {}'s `doc` column but no `doc` column of the body binds it: read it from `docof(n, {v})`, `doc({v}, …)` or another relation's `doc` column (decision 0729)",
                         h.rel
                     )));
                 }
@@ -427,7 +462,7 @@ fn check_clause<F: Reads>(f: &F, n: u32, line: usize, decls: &Decls<'_>, own: &B
                 let mut ts = types.iter().copied();
                 let (a, b) = (ts.next().unwrap_or(&""), ts.next().unwrap_or(&""));
                 return Err(Error::Syntax(format!(
-                    "line {line}: {v} is a {a} in one column and a {b} in another: give each column one type, and convert with a function (node_to_line, line_to_node, match_to_node, node_to_first_token, docof, …: decisions 0724 §4, 0729)"
+                    "{where_line}: {v} is a {a} in one column and a {b} in another: give each column one type, and convert with a function (node_to_line, line_to_node, match_to_node, node_to_first_token, docof, …: decisions 0724 §4, 0729)"
                 )));
             }
         }
