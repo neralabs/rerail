@@ -244,7 +244,7 @@ Restart open coding agent sessions afterwards.
 
 `rerail install --remove` takes Rerail out of every coding agent and off `PATH`, backing up each file it changes and
 leaving other tools' entries alone. It stops the daemon, then deletes, naming each path, `~/.rerail/current`, the
-launcher, every version, the rule packs and the cache `~/.cache/rerail` (on Windows
+launcher, every version, the rule packs, the GPU kernels and the cache `~/.cache/rerail` (on Windows
 `%USERPROFILE%\AppData\Local\rerail`, and the `~/.cache/rerail` an earlier release used there).
 
 Keeping your data leaves it where it is, in `~/.rerail`: `rerail.sqlite` holds the rules kept on this computer and
