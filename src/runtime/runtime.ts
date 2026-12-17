@@ -3274,6 +3274,7 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
       eventTime: () => opened.observedAt,
       ...walkResumeOption(suspension),
       heldCalls: heldCallsOf(opened.restoredCalls),
+      sessionWatch: () => this.#worktreeWalks.sessionWatch(),
       // Every checkout of a clone has its clone id; a checkout the catalog does not know walks on its own. The walk is
       // looked up at the session's first walk, as one dropped when its last session left is no longer the repository's.
       worktreeWalks: () => this.#worktreeWalks.of(this.#catalogs.checkout(checkout.root)?.cloneId ?? checkout.root),
@@ -3297,11 +3298,12 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
       // Rerail's own records and database, wherever they are kept: no reader takes a change of them in.
       rerailState: [this.#storageRoot, ...databaseFiles(this.#sessionStore.path)],
       // The checkouts the session works in: its calls register each one they reach while it is open, and its walks
-      // read them. Its close lets go of them all (`closeSession`).
+      // read them. The walk lets go of one it finds gone, and `closeSession` lets go of them all.
       checkouts: {
         register: root => {
           if (!opened.closed) this.#worktreeWalks.registrations.register(session.sessionId, root);
         },
+        unregister: root => this.#worktreeWalks.registrations.unregister(session.sessionId, root),
         registered: () => this.#worktreeWalks.registrations.of(session.sessionId),
       },
       // A folder a call reaches outside them is placed before its checkout is looked up, with no Git the daemon waits on;

@@ -6,6 +6,7 @@
 import { createHash } from "node:crypto";
 import { and, eq, getTableColumns, inArray, or, sql, type SQL } from "drizzle-orm";
 import type { RerailDatabase } from "../storage/database.js";
+import { onCheckoutRemoval } from "./checkouts/checkout-removal.js";
 import {
   folderContains,
   normalizeFolder,
@@ -391,13 +392,26 @@ function signatureRowsOf(read: SignatureRead, ruleCatalog: RuleCatalog, reposito
   };
 }
 
-/** A connection's {@link signatureStatement}, and the last signature of each checkout with the row it was hashed from. */
-interface SignatureReader {
-  readonly statement: ReturnType<typeof signatureStatement>;
-  readonly last: Map<string, { readonly read: string; readonly signature: string }>;
-}
-
+/** The connection owns its reader. The removal listener must not keep either alive. */
+const stopReading = new FinalizationRegistry<() => void>(stop => stop());
 const signatureReaders = new WeakMap<RerailDatabase, SignatureReader>();
+
+/** A connection's statement and the last signature of each checkout with the row it was hashed from. */
+class SignatureReader {
+  readonly statement: ReturnType<typeof signatureStatement>;
+  // checkout removal: forget
+  readonly last = new Map<string, { readonly owners: readonly string[]; readonly read: string; readonly signature: string }>();
+
+  constructor(db: RerailDatabase) {
+    this.statement = signatureStatement(db);
+    const reader = new WeakRef(this);
+    stopReading.register(this, onCheckoutRemoval(removed => reader.deref()?.forget(removed)));
+  }
+
+  forget(removed: (path: string) => boolean): void {
+    for (const [key, { owners }] of this.last) if (owners.some(removed)) this.last.delete(key);
+  }
+}
 
 /** Checkouts whose last signature a connection keeps: more than a runtime knows, and a bound on what it keeps. */
 const KEPT_SIGNATURES = 1024;
@@ -417,7 +431,7 @@ export function ruleConfigurationSignature(
 ): string {
   let reader = signatureReaders.get(db);
   if (reader === undefined) {
-    reader = { statement: signatureStatement(db), last: new Map() };
+    reader = new SignatureReader(db);
     signatureReaders.set(db, reader);
   }
   const row = reader.statement.get({ key: repositoryKey, owners: JSON.stringify(ownerCheckoutPaths) })!;
@@ -427,7 +441,7 @@ export function ruleConfigurationSignature(
   if (last?.read === read) return last.signature;
   const signature = signatureOf(ruleCatalog.digest, ownerCheckoutPaths, signatureRowsOf(row, ruleCatalog, repositoryKey));
   if (reader.last.size >= KEPT_SIGNATURES) reader.last.clear();
-  reader.last.set(checkout, { read, signature });
+  reader.last.set(checkout, { owners: [...ownerCheckoutPaths], read, signature });
   return signature;
 }
 
