@@ -416,7 +416,7 @@ describe("canary-build.mjs CLI", () => {
       assert.equal(code, 0);
       const out = parseGithubOutput(readFileSync(output, "utf8"));
       assert.equal(out.publish, "false", after);
-      assert.match(out.reason, /nothing core ships changed/u);
+      assert.match(out.reason, /nothing core ships changed since v0\.3\.1 /u);
     }
 
     writeFileSync(join(repo.root, "src", "index.ts"), "export const v = 3;\n");
@@ -425,6 +425,20 @@ describe("canary-build.mjs CLI", () => {
     const { code } = await runCli(repo.root, ["plan", "--event", "schedule", "--after", coreCommit], { env: { GITHUB_OUTPUT: output }, ...npm });
     assert.equal(code, 0);
     assert.equal(parseGithubOutput(readFileSync(output, "utf8")).version, "0.3.2-canary.1");
+  });
+
+  it("warns, and publishes, when the canary build predates the version and its release tag is missing", async () => {
+    const repo = makeGitCheckout("0.3.0");
+    const commitA = repo.head();
+    writeFileSync(join(repo.root, "package.json"), `${JSON.stringify({ name: "@neralabs/rerail", version: "0.3.1" }, null, 2)}\n`);
+    const releaseCommit = repo.commit("Release 0.3.1, its tag not pushed");
+    const output = join(repo.root, "github-output");
+    writeFileSync(output, "");
+
+    const { code, printed } = await runCli(repo.root, ["plan", "--event", "schedule", "--after", releaseCommit], { env: { GITHUB_OUTPUT: output }, ...npmWithCanaryAt(commitA, { next: "0.3.1" }) });
+    assert.equal(code, 0);
+    assert.match(printed, /::warning::No release tag v0\.3\.1 to diff from/u);
+    assert.equal(parseGithubOutput(readFileSync(output, "utf8")).publish, "true");
   });
 
   it("publishes a scheduled run with neither a canary build nor a release tag to diff from", async () => {

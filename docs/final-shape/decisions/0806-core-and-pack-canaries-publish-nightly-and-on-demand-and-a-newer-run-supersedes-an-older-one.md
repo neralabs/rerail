@@ -29,14 +29,17 @@ publish however many merges had landed behind it.
    - `workflow_dispatch` skips the diff, as before, so a maintainer publishes `main` at once
      (`gh workflow run release-canary.yml --ref main`).
 2. **One run at a time, and a newer run supersedes an older one before it publishes.** The workflow has no
-   concurrency group. Its first job, `supersede` (`scripts/release/candidates/canary-supersede.mjs`), reads the
-   workflow's older runs that have not completed through the GitHub API.
-   - It cancels each one that has started neither publish job (`publish`, `pack-publish`), when this run may supersede
-     it: a manual run supersedes any older run, a nightly one only an older nightly one. A nightly plan may find
-     nothing to publish, where a manual run publishes regardless (to exercise a new trusted publisher, say), so a
-     nightly run never cancels a manual one.
-   - It then waits until every older run has completed. A run that has started publishing is never cancelled, and the
-     newer run's plan reads npm only after every older run has published or stopped.
+   concurrency group. Its first job, `supersede` (`scripts/release/candidates/canary-supersede.mjs`), reads through the
+   GitHub API the workflow's runs on `main` (nightly or manual, of this repository) that have not completed and are
+   ahead of it: whose `supersede` job started before its own, the lower run id first in the same second. Runs are so
+   taken in the order they reach the gate, not by run number: a re-run of an older run keeps its number, and queues
+   behind a newer run already past the gate. Two gates never wait for each other.
+   - It cancels each run ahead that has started neither publish job (`publish`, `pack-publish`), when this run may
+     supersede it: a manual run supersedes any run, a nightly one only a nightly one. A nightly plan may find nothing
+     to publish, where a manual run publishes regardless (to exercise a new trusted publisher, say), so a nightly run
+     never cancels a manual one.
+   - It then waits until every run ahead has completed. A run that has started publishing is never cancelled, and the
+     plan reads npm only after every run ahead has published or stopped.
    - So no two runs plan the same canary number: a build's number is counted on npm (`nextCanaryNumber`), so two runs
      planning at once would take the same one. And an older run's downstream notice never follows a newer one's.
    - A run-wide group cannot do this. `cancel-in-progress` would cancel a run mid-publish; without it a newer run waits
@@ -57,5 +60,6 @@ publish however many merges had landed behind it.
   wait up to its 4-hour limit; a nightly run behind a manual one usually finds nothing left to publish.
 - GitHub cancels a run as a whole. An older run that starts its publish job in the second between the gate's reading
   and its cancel is cancelled in that job's set-up, a minute before its first `npm publish`.
-- A re-run of an older run keeps its run number, so the gate does not hold it behind a newer run; its plan skips once a
-  later commit's build is the `canary` build (`canaryAheadReason`).
+- Re-running only a run's failed jobs runs neither the gate nor the plan, so its publish keeps the number planned
+  then. If another run published that number since, the publish fails (npm refuses core's version, or the engines'
+  integrity read-back fails) and nothing moves `canary` back; start a new run instead.

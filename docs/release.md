@@ -586,12 +586,14 @@ on release journeys and human approval to promote to `latest`.
   publishers within npm's 2-day window), while still enforcing `publishRefusal`; the build takes the version's next
   number.
 - **One run at a time.** The first job, `supersede` (`scripts/release/candidates/canary-supersede.mjs`), lets one run
-  at a time past it, and lets a newer run supersede an older one that has not started publishing. It cancels each
-  older run that has started neither publish job, when this run may: a manual run supersedes any older run, a nightly
-  one only an older nightly one, since its plan may find nothing to publish where a manual run publishes regardless.
-  Then it waits until every older run has completed, so a run that has started publishing is never cancelled, two runs
-  never plan the same number, and downstream notices arrive in the order of the builds. It holds `actions: write` for
-  the cancel, and installs nothing.
+  at a time past it, in the order runs reach it (a re-run of an older run included), and lets a later run supersede an
+  earlier one that has not started publishing. It cancels each run ahead of it that has started neither publish job,
+  when it may: a manual run supersedes any run, a nightly one only a nightly one, since its plan may find nothing to
+  publish where a manual run publishes regardless. Then it waits until every run ahead has completed, so a run that has
+  started publishing is never cancelled, two runs never plan the same number, and downstream notices arrive in the
+  order of the builds. It holds `actions: write` for the cancel, and installs nothing. Re-running only a run's failed
+  jobs runs neither the gate nor the plan: the publish then fails rather than publishing a number another run took
+  since (npm refuses the version, or the engines' integrity read-back fails); start a new run instead.
 - **Approval boundary.** The `publish` job runs in the `release-canary` GitHub environment (`main`-only deployment
   branch policy, no required reviewers) with a publish-only npm Trusted Publisher (`npm publish` only, never
   `npm dist-tag`; [runbook](publishing-the-engine-packages.md#set-up-the-trusted-publisher)). It never runs

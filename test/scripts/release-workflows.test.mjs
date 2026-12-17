@@ -8,7 +8,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
-import { PUBLISHING_JOBS } from "../../scripts/release/candidates/canary-supersede.mjs";
+import { GATE_JOB, PUBLISHING_JOBS } from "../../scripts/release/candidates/canary-supersede.mjs";
 import { RECORDING_WORKFLOWS } from "../../scripts/release/candidates/journeys-record.mjs";
 import { TRACK_JOB } from "../../scripts/release/candidates/nightly-issue.mjs";
 import { NPM_SERVE_WAIT_MS } from "../../scripts/release/dist-tags.mjs";
@@ -684,6 +684,7 @@ describe("release-canary.yml", () => {
     const { supersede, plan } = jobs;
     expect(supersede.if).toBe(plan.if);
     expect(plan.needs).toBe("supersede");
+    expect(supersede.name).toBe(GATE_JOB);
     expect(supersede.permissions).toEqual({ contents: "read", actions: "write" });
     expect(supersede.steps.find((step) => String(step.uses ?? "").startsWith("actions/checkout@")).with["persist-credentials"]).toBe(false);
     expect(supersede.steps.filter((step) => step.run !== undefined).map((step) => step.run)).toEqual(["node scripts/release/candidates/canary-supersede.mjs gate"]);

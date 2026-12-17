@@ -36,10 +36,11 @@ permissions:
 
 # One run at a time goes past `supersede`, and a newer run supersedes an older one that has not started publishing
 # (decision 0806; scripts/release/candidates/canary-supersede.mjs). A run-wide concurrency group could only either
-# cancel a run mid-publish or keep a newer run waiting behind an older one's build. Instead `supersede` cancels each
-# older run that has started neither publish job, when this run may (a manual run supersedes any older run, a nightly
-# one only an older nightly one), and waits until every older run has completed. So a plan reads npm only after every
-# older run has published or stopped: no two runs take the same canary number, and downstream notices arrive in order.
+# cancel a run mid-publish or keep a newer run waiting behind an older one's build. Instead `supersede` takes runs in the
+# order they reach it, re-runs included: it cancels each run ahead of this one that has started neither publish job,
+# when this run may (a manual run supersedes any run, a nightly one only a nightly one), and waits until every run ahead
+# has completed. So a plan reads npm only after every run ahead has published or stopped: no two runs take the same
+# canary number, and downstream notices arrive in order.
 
 jobs:
   # Holds `actions: write` to cancel an older run, and runs nothing but the gate: no dependency is installed.
