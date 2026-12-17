@@ -390,11 +390,11 @@ export interface RulePack {
    */
   readonly localSource?: RulePackLocalSource;
   /**
-   * For a pack a checkout's `.rerail/packs.json` keeps in the repository (`checkout-packs.ts`): the folders it is attached
+   * For a pack a checkout's `.rerail` configuration keeps in the repository (`checkout-packs.ts`): the folders it is attached
    * at there without an attachment row, as a checkout's own rules are, `""` for the whole checkout.
    */
   readonly checkoutFolders?: readonly string[];
-  /** For a pack a checkout's `.rerail/packs.json` keeps in the repository: the `path` its entry gives (`api/.rerail`). */
+  /** For a pack a checkout's `.rerail` configuration keeps in the repository: the `path` its entry gives (`api/.rerail`). */
   readonly listedPath?: string;
   readonly category: RulePackCategory;
   /** The languages the pack is for, by registry id, the one it is filed under first; empty when its `pack.json` does not say. */

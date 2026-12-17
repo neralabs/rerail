@@ -10,10 +10,12 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   acceptedFloor,
   admittedCores,
+  canaryCoreRange,
   coreInstallSpecs,
   coreRefusals,
   newerFloor,
   PACK_LOADER,
+  packedCoreRefusals,
   packedPackRefusals,
   packRuleDocuments,
   packToCheck,
@@ -110,13 +112,13 @@ describe("coreInstallSpecs", () => {
   });
 });
 
-/** A stand-in core 9.9.9 under a fresh $RERAIL_RELEASE_CORES: its validateCodeRule and pack loader, written as given. */
-const standInCore = ({ validate, loader }) => {
+/** A stand-in core `version` under a fresh $RERAIL_RELEASE_CORES: its validateCodeRule and pack loader, written as given. */
+const standInCore = ({ validate, loader, version = "9.9.9" }) => {
   const cores = temporary();
-  const core = join(cores, "9.9.9", "node_modules", "@neralabs", "rerail");
-  write(join(core, "package.json"), JSON.stringify({ name: "@neralabs/rerail", version: "9.9.9", type: "module", exports: { "./rules": "./rules.js" } }));
+  const core = join(cores, version, "node_modules", "@neralabs", "rerail");
+  write(join(core, "package.json"), JSON.stringify({ name: "@neralabs/rerail", version, type: "module", exports: { "./rules": "./rules.js" } }));
   write(join(core, "rules.js"), validate);
-  write(join(cores, "9.9.9", PACK_LOADER), loader);
+  write(join(cores, version, PACK_LOADER), loader);
   return cores;
 };
 
@@ -230,22 +232,23 @@ describe("unpublishedFloorRefusal", () => {
   });
 });
 
+/** A folder as packs-pack.ts leaves it: one tarball per pack (package/ inside) and manifest.json naming them. */
+const packed = (packs) => {
+  const folder = temporary();
+  const manifest = packs.map(({ id, range, rules, extra }) => {
+    const source = temporary();
+    const directory = pack(rules, extra, join(source, "package"));
+    write(join(directory, "package.json"), JSON.stringify({ name: `@neralabs/rerail-pack-${id}`, version: "1.0.0", peerDependencies: { "@neralabs/rerail": range } }));
+    const file = `neralabs-rerail-pack-${id}-1.0.0.tgz`;
+    // No path for tar: GNU tar on Windows reads a drive letter's colon as a remote host.
+    writeFileSync(join(folder, file), execFileSync("tar", ["-czf", "-", "package"], { cwd: source }));
+    return { id, name: `@neralabs/rerail-pack-${id}`, version: "1.0.0", file };
+  });
+  write(join(folder, "manifest.json"), JSON.stringify(manifest));
+  return folder;
+};
+
 describe("packedPackRefusals", () => {
-  /** A folder as packs-pack.ts leaves it: one tarball per pack (package/ inside) and manifest.json naming them. */
-  const packed = (packs) => {
-    const folder = temporary();
-    const manifest = packs.map(({ id, range, rules, extra }) => {
-      const source = temporary();
-      const directory = pack(rules, extra, join(source, "package"));
-      write(join(directory, "package.json"), JSON.stringify({ name: `@neralabs/rerail-pack-${id}`, version: "1.0.0", peerDependencies: { "@neralabs/rerail": range } }));
-      const file = `neralabs-rerail-pack-${id}-1.0.0.tgz`;
-      // No path for tar: GNU tar on Windows reads a drive letter's colon as a remote host.
-      writeFileSync(join(folder, file), execFileSync("tar", ["-czf", "-", "package"], { cwd: source }));
-      return { id, name: `@neralabs/rerail-pack-${id}`, version: "1.0.0", file };
-    });
-    write(join(folder, "manifest.json"), JSON.stringify(manifest));
-    return folder;
-  };
   const cores = () => standInCore({ validate: "export const validateCodeRule = () => ({ ok: true });\n", loader: LOADER });
   const context = { commit: "c", coreVersion: "9.9.10", published: ["9.9.9"], tagCommitOf: () => undefined };
 
@@ -265,5 +268,34 @@ describe("packedPackRefusals", () => {
     expect(withCores(cores(), () => packedPackRefusals(folder, { ...context, coreVersion: "9.9.9" }))).toEqual([
       "@neralabs/rerail-pack-react@1.0.0: its core range >=9.9.10-0 admits core 9.9.10, which is not on npm, and this commit holds core 9.9.9, so no core 9.9.10 can be checked to load it",
     ]);
+  });
+
+  it("loads a pack canary build's widened core range as it loads the range it was widened from", () => {
+    const widened = canaryCoreRange(">=9.9.9-0", "9.9.10-canary.1");
+    expect(widened).toBe(">=9.9.9-0 || >=9.9.10-0");
+    const refusing = { rules: ["a"], extra: { refuse: "relation compiled is read by the rule for memoized and not declared" } };
+    for (const range of [">=9.9.9-0", widened]) {
+      expect(withCores(cores(), () => packedPackRefusals(packed([{ id: "loads", range, rules: ["a"] }]), context)), range).toEqual([]);
+      expect(withCores(cores(), () => packedPackRefusals(packed([{ id: "react", range, ...refusing }]), context)), range).toEqual([
+        `@neralabs/rerail-pack-react@1.0.0: core 9.9.9, which its core range ${range} admits, refuses the pack: relation compiled is read by the rule for memoized and not declared`,
+      ]);
+    }
+  });
+});
+
+describe("packedCoreRefusals", () => {
+  const core = "9.9.10-canary.1";
+  const cores = () => standInCore({ validate: "export const validateCodeRule = () => ({ ok: true });\n", loader: LOADER, version: core });
+
+  it.each([
+    ["the range a pack canary build ships with beside it", canaryCoreRange(">=9.9.9-0", core), []],
+    ["a range npm admits it under already, left as it is", canaryCoreRange(">=9.9.10-0", core), []],
+    [
+      "a range even Rerail refuses it under, left as it is and reported",
+      canaryCoreRange(">=9.9.11-0", core),
+      [`@neralabs/rerail-pack-a@1.0.0: its core range >=9.9.11-0 does not admit core ${core}`],
+    ],
+  ])("a canary core: %s", (_, range, refusals) => {
+    expect(withCores(cores(), () => packedCoreRefusals(packed([{ id: "a", range, rules: ["a"] }]), core))).toEqual(refusals);
   });
 });

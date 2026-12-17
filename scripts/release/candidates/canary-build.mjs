@@ -20,7 +20,6 @@ import { appendFileSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import semver from "semver";
 import { CORE_NAME, nextCoreVersion } from "../core.mjs";
 import { coreChanges } from "../core-paths.mjs";
 import { CANARY_TAG, publishRefusal, readPublicDistTags, readPublishedManifestOrNone } from "../dist-tags.mjs";
@@ -34,25 +33,24 @@ const POSITIVE_INT = /^[1-9]\d*$/u;
 const ZERO_SHA = /^0+$/u;
 const FULL_SHA = /^[0-9a-f]{40}$/u;
 const PLAIN_VERSION = /^\d+\.\d+\.\d+$/u;
-const CANARY_BUILD_VERSION = /^\d+\.\d+\.\d+-canary\.[1-9]\d*$/u;
 
 /**
- * The version of a `canary` build from `main` for workflow run `runNumber`: `<nextCoreVersion>-canary.<N>`,
- * strictly newer than `current` and strictly older than `<nextCoreVersion>`. Matches `nextCoreVersion(current, changelog)`.
- * Throws on a non-positive-integer `runNumber` or a non-plain next release version.
+ * The version of a `canary` build of a package whose next release is `next`, for workflow run `runNumber`:
+ * `<next>-canary.<N>`, strictly older than `next` and newer with each run. Throws on a non-positive-integer `runNumber`
+ * or a non-plain `next`.
  */
-export function canaryBuildVersion(current, changelog, runNumber) {
+export function canaryVersion(next, runNumber) {
   const number = typeof runNumber === "number" ? (Number.isSafeInteger(runNumber) && runNumber > 0 ? String(runNumber) : "") : String(runNumber ?? "");
   if (!POSITIVE_INT.test(number)) throw new Error(`${runNumber} is not a positive integer run number`);
-  const next = nextCoreVersion(current, changelog);
   if (!PLAIN_VERSION.test(next)) throw new Error(`next release version ${next} is not a plain X.Y.Z version`);
   return `${next}-${CANARY_BUILD}.${number}`;
 }
 
-/** Whether `version` is a `canary` build version (`<X.Y.Z>-canary.<N>` with positive integer `N`). */
-export function isCanaryBuildVersion(version) {
-  return typeof version === "string" && CANARY_BUILD_VERSION.test(version) && semver.valid(version) === version;
-}
+/**
+ * The version of core's `canary` build from `main` for workflow run `runNumber`: `<nextCoreVersion>-canary.<N>`
+ * (canaryVersion), strictly newer than `current`. Matches `nextCoreVersion(current, changelog)`.
+ */
+export const canaryBuildVersion = (current, changelog, runNumber) => canaryVersion(nextCoreVersion(current, changelog), runNumber);
 
 /**
  * Why a `push` to `main` needs no `canary` build based on its commit diff alone, or null when it should be considered:
@@ -137,7 +135,8 @@ function parsePlanArgs(argv) {
   };
 }
 
-function gitShow(root, rev, file) {
+/** `file` at git revision `rev` in `root`, as text; throws when the revision has no such file. */
+export function gitShow(root, rev, file) {
   return execFileSync("git", ["show", `${rev}:${file}`], {
     cwd: root,
     encoding: "utf8",
@@ -157,13 +156,14 @@ function isGitAncestor(root, ancestor, descendant) {
 
 /**
  * Resolves the git diff base for a `push`: uses `canaryCommit` (from the published `canary` build's `gitHead`) when it
- * is a valid 40-hex commit SHA, an ancestor of `after`, and its `package.json` version equals `currentVersion` (never
- * walking back across a Release PR version bump). Otherwise falls back to `before` when non-empty and non-zero, or null.
+ * is a valid 40-hex commit SHA, an ancestor of `after`, and the version its `file` (`package.json`: core's; a pack's,
+ * canary-packs.mjs) names equals `currentVersion` (never walking back across a Release PR version bump). Otherwise falls
+ * back to `before` when non-empty and non-zero (core: the push's; a pack: its last release's tag), or null.
  */
-export function resolveCanaryDiffBase(root, { canaryCommit = null, before = "", after = "HEAD", currentVersion }) {
+export function resolveCanaryDiffBase(root, { canaryCommit = null, before = "", after = "HEAD", currentVersion, file = "package.json" }) {
   if (typeof canaryCommit === "string" && FULL_SHA.test(canaryCommit) && isGitAncestor(root, canaryCommit, after)) {
     try {
-      const canaryVersion = JSON.parse(gitShow(root, canaryCommit, "package.json")).version;
+      const canaryVersion = JSON.parse(gitShow(root, canaryCommit, file)).version;
       if (canaryVersion === currentVersion) return canaryCommit;
     } catch {
       // Fall back to `before` if package.json at canaryCommit cannot be read.

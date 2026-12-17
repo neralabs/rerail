@@ -130,6 +130,21 @@ export const COMMAND_CASES: Record<string, CommandCase> = {
       expect(list.stdout).toContain("javascript@");
     },
   },
+  "config check": {
+    run: ["config", "check", "--json"],
+    status: 0,
+    check: async ({ stdout }) => {
+      expect(parsed(stdout)).toMatchObject({ schema: "rerail.config/1", valid: true, ref: null, problems: [] });
+    },
+  },
+  // The sandbox's repository lists no packs, so there is nothing to move and nothing is written.
+  "config migrate": {
+    run: ["config", "migrate"],
+    status: 0,
+    check: async ({ stdout }) => {
+      expect(stdout).toMatch(/^There is nothing to move: /u);
+    },
+  },
   "rules test": {
     run: ["rules", "test", DRAFT_FILE, "--json"],
     status: 0,

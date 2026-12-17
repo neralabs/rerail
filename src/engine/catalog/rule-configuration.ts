@@ -241,7 +241,7 @@ function libraryEntry(row: StoredLibraryRow, named: StoredRowLog): LibraryEntry 
 
 /**
  * A checkout's own rules (`worktree-pack.ts`): in its catalog alone, and present in it for the whole checkout. And the
- * packs its `.rerail/packs.json` keeps in the repository (`checkout-packs.ts`), each at the folders the file gives it.
+ * packs its `.rerail` configuration keeps in the repository (`checkout-packs.ts`), each at the folders the file gives it.
  */
 function worktreeAttachments(ruleCatalog: RuleCatalog, repositoryKey: RepositoryKey): AttachmentRow[] {
   const own: AttachmentRow[] = isWorktreePack(ruleCatalog.packs.get(WORKTREE_PACK_ID))
@@ -602,7 +602,7 @@ class ConfigurationResolver {
     return true;
   }
 
-  /** The ids of the rules of the checkout's own pack (`.rerail/rules/`) and of the packs its `.rerail/packs.json` lists. */
+  /** The ids of the rules of the checkout's own pack (`.rerail/rules/`) and of the packs its `.rerail` configuration lists. */
   #checkoutHeld(): ReadonlySet<string> {
     this.#checkoutHeldIds ??= new Set([...this.#ruleCatalog.packs.values()]
       .filter(pack => isWorktreePack(pack) || pack.checkoutFolders !== undefined)
