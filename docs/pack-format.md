@@ -1214,8 +1214,8 @@ The scripts are in `scripts/release/`. To check a pack's tarball locally:
 ### Canary builds
 
 Between releases, a merge to `main` that changes what a published pack publishes, and whose changeset is still
-pending, also publishes the pack under `canary`, as `<next pack version>-canary.<N>`, `<N>` being the
-`release-canary.yml` run number. Which packs, their core range, and the checks before and after the publish:
+pending, also publishes the pack under `canary`, as `<next pack version>-canary.<N>`, `<N>` counting the
+pack's builds of that version from 1. Which packs, their core range, and the checks before and after the publish:
 [release.md](release.md#automatic-canary-builds), **Rule packs**.
 
 - `canary` never moves `latest` or `next`, and a canary build gets no tag, GitHub Release or promotion: the next

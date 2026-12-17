@@ -138,6 +138,18 @@ export async function readDistTagsOrNone(name) {
   return await response.json();
 }
 
+/**
+ * Every version npm lists for `name`, read anonymously from its abbreviated packument, or none (`[]`) when npm never
+ * had the package (401 or 404, as readDistTagsOrNone reads them). The list can trail a publish by minutes, where
+ * readPublishedManifestOrNone for that version sees it sooner. Any other answer throws.
+ */
+export async function readPublishedVersionsOrNone(name) {
+  const response = await fetch(`${REGISTRY}/${name.replace("/", "%2f")}`, { headers: { accept: "application/vnd.npm.install-v1+json" } });
+  if (response.status === 401 || response.status === 404) return [];
+  if (!response.ok) throw new Error(`${name}'s versions answer an anonymous request with ${response.status}`);
+  return Object.keys((await response.json()).versions ?? {});
+}
+
 /** Points `name`'s dist-tag `tag` at `version`, with npm's output on the terminal; throws when npm fails. */
 export const addDistTag = (name, version, tag) => execFileSync("npm", ["dist-tag", "add", `${name}@${version}`, tag, "--registry", REGISTRY], { stdio: "inherit" });
 

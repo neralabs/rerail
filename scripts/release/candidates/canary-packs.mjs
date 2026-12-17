@@ -2,10 +2,11 @@
 // Plans and checks the `canary` builds of the published rule packs, which release-canary.yml publishes beside core's
 // (docs/release.md, "Automatic canary builds"; docs/pack-format.md, "Versioning and release").
 //
-//   plan --event <push|workflow_dispatch> [--after <sha>] --run-number <N> [--core <version>]
+//   plan --event <push|workflow_dispatch> [--after <sha>] [--core <version>]
 //     Which published packs the run packs and publishes under `canary`, each at `<next>-canary.<N>` (canaryVersion in
 //     canary-build.mjs): `<next>` is the version the pending changesets give the pack (`changeset status --output`),
-//     `<N>` the run number, which core's `canary` build of the run takes too. A pack is left out when:
+//     `<N>` counts the pack's builds of that version, as core's count its own: 1 for the first, one past the highest
+//     npm has for the next (nextCanaryNumber). A pack is left out when:
 //       - npm has never had it: its first publish is made by hand, as a release's is, and gives it the trusted
 //         publisher a canary needs (a notice, not a failure);
 //       - no pending changeset bumps it: the Release pull request's merge, which release-packs.yml publishes;
@@ -13,8 +14,7 @@
 //         since its newest published version: the commit its `canary` build names (`gitHead`) when that commit is an
 //         ancestor at the pack's current version, else the commit of its release tag `<name>@<version>`
 //         (resolveCanaryDiffBase in canary-build.mjs, core's rule). A run that failed to publish is so picked up by
-//         the next; with neither commit to diff from, the pack is planned;
-//       - npm has its planned version already (a re-run).
+//         the next; with neither commit to diff from, the pack is planned.
 //     `workflow_dispatch` skips the diff, as core's plan does. A version publishRefusal refuses under `canary` (older
 //     than the pack's `latest` or `canary`) is refused, and the other packs go on. `--core` is the version of the core
 //     `canary` build the run publishes; without it the packs ship beside the newest core npm has on `canary`, `next`
@@ -38,32 +38,50 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { CORE_NAME, coreInstallSpecs, packedCoreRefusals } from "../core.mjs";
-import { CANARY_TAG, compareVersions, NEXT_TAG, NPM_SERVE_WAIT_MS, publishRefusal, readDistTagsOrNone, readPublishedManifestOrNone } from "../dist-tags.mjs";
+import {
+  CANARY_TAG,
+  compareVersions,
+  NEXT_TAG,
+  NPM_SERVE_WAIT_MS,
+  publishRefusal,
+  readDistTagsOrNone,
+  readPublishedManifestOrNone,
+  readPublishedVersionsOrNone,
+} from "../dist-tags.mjs";
 import { publishedChanges, publishedPacks, releasableChanges, releaseTag } from "../packs.mjs";
-import { canaryVersion, gitShow, resolveCanaryDiffBase } from "./canary-build.mjs";
+import { canaryVersion, gitShow, nextCanaryNumber, resolveCanaryDiffBase } from "./canary-build.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
-const POSITIVE_INT = /^[1-9]\d*$/u;
 
 /** How often a check reads npm again while it does not serve a core published minutes ago, for up to NPM_SERVE_WAIT_MS. */
 const SERVE_PAUSE_MS = 30_000;
 
 /**
- * What a run does with one published pack: `{ id, name, distTags, next, changed, alreadyPublished }`, where `distTags`
- * are its npm dist-tags (`{}` when npm never had it), `next` the version its pending changesets give it (undefined for
- * none), `changed` the paths it publishes that changed since its newest published version (null when nothing tells,
- * or on `workflow_dispatch`), and `alreadyPublished` whether npm has the planned version. Returns `{ kind, version?,
- * reason }`, `kind` one of `publish`, `first` (never published), `skip` and `refused`.
+ * Why a run leaves out published pack `{ name, distTags, next, changed }` (planCanaryPack's), as `{ kind, reason }`
+ * with `kind` `first` (never published) or `skip`, or null when it builds one.
  */
-export function planCanaryPack({ name, distTags, next, changed = null, alreadyPublished = false }, { event, runNumber }) {
+export function packLeftOut({ name, distTags, next, changed = null }, event) {
   if (Object.keys(distTags).length === 0) return { kind: "first", reason: `${name} has never been published, so it has no trusted publisher yet: its first publish is made by hand (docs/publishing-a-new-pack.md)` };
   if (next === undefined) return { kind: "skip", reason: `no pending changeset bumps ${name}` };
   if (event === "push" && changed !== null && changed.length === 0) return { kind: "skip", reason: `nothing ${name} publishes changed since its newest published version` };
-  const version = canaryVersion(next, runNumber);
-  const refusal = publishRefusal(version, CANARY_TAG, distTags);
+  return null;
+}
+
+/**
+ * What a run does with one published pack: `{ id, name, distTags, next, changed, canaryNumber }`, where `distTags`
+ * are its npm dist-tags (`{}` when npm never had it), `next` the version its pending changesets give it (undefined for
+ * none), `changed` the paths it publishes that changed since its newest published version (null when nothing tells,
+ * or on `workflow_dispatch`), and `canaryNumber` the number of its build of `next` (nextCanaryNumber; read only for a
+ * pack packLeftOut keeps). Returns `{ kind, version?, reason }`, `kind` one of `publish`, `first` (never published),
+ * `skip` and `refused`.
+ */
+export function planCanaryPack(pack, { event }) {
+  const leftOut = packLeftOut(pack, event);
+  if (leftOut !== null) return leftOut;
+  const version = canaryVersion(pack.next, pack.canaryNumber);
+  const refusal = publishRefusal(version, CANARY_TAG, pack.distTags);
   if (refusal !== null) return { kind: "refused", version, reason: refusal };
-  if (alreadyPublished) return { kind: "skip", version, reason: `${releaseTag(name, version)} is already published on npm` };
-  return { kind: "publish", version, reason: `publishing ${releaseTag(name, version)} to ${CANARY_TAG}` };
+  return { kind: "publish", version, reason: `publishing ${releaseTag(pack.name, version)} to ${CANARY_TAG}` };
 }
 
 /**
@@ -138,7 +156,7 @@ export function readNextVersions(root) {
 }
 
 const USAGE = [
-  "usage: node scripts/release/candidates/canary-packs.mjs plan --event <push|workflow_dispatch> [--after <sha>] --run-number <N> [--core <version>]",
+  "usage: node scripts/release/candidates/canary-packs.mjs plan --event <push|workflow_dispatch> [--after <sha>] [--core <version>]",
   "       node scripts/release/candidates/canary-packs.mjs check <folder> --core <version>",
 ].join("\n");
 
@@ -175,10 +193,9 @@ function writePlan(env, plan, core) {
 }
 
 async function planCommand(argv, io) {
-  const { values } = parseOptions(argv, { event: { type: "string" }, after: { type: "string" }, "run-number": { type: "string" }, core: { type: "string" } });
+  const { values } = parseOptions(argv, { event: { type: "string" }, after: { type: "string" }, core: { type: "string" } });
   if (values.event !== "push" && values.event !== "workflow_dispatch") throw new UsageError("--event must be push or workflow_dispatch");
-  if (values["run-number"] === undefined || !POSITIVE_INT.test(values["run-number"])) throw new UsageError("--run-number must be a positive integer");
-  const context = { event: values.event, runNumber: values["run-number"] };
+  const context = { event: values.event };
   const after = values.after || "HEAD";
 
   const core = values.core || shippedCore(await io.readDistTags(CORE_NAME));
@@ -203,8 +220,7 @@ async function planCommand(argv, io) {
       io.print(`${pack.name}: ${base === null ? "no commit to diff from" : `${changed.length} published file(s) changed since ${base.slice(0, 12)}`}`);
     }
     const entry = { ...pack, distTags, next, changed };
-    const decision = planCanaryPack(entry, context);
-    entry.alreadyPublished = decision.kind === "publish" && (await io.readPublishedManifest(pack.name, decision.version)) !== null;
+    if (packLeftOut(entry, context.event) === null) entry.canaryNumber = await nextCanaryNumber(next, [pack.name], io);
     packs.push(entry);
   }
   const plan = planCanaryPacks(packs, context);
@@ -256,6 +272,7 @@ export async function main(
     print: (line) => console.log(line),
     readDistTags: readDistTagsOrNone,
     readPublishedManifest: readPublishedManifestOrNone,
+    readPublishedVersions: readPublishedVersionsOrNone,
     readNextVersions,
     packedCoreRefusals,
     sleep,

@@ -685,7 +685,6 @@ describe("release-canary.yml", () => {
       EVENT: "${{ github.event_name }}",
       BEFORE: "${{ github.event.before }}",
       AFTER: "${{ github.sha }}",
-      RUN_NUMBER: "${{ github.run_number }}",
     });
     expect(planStep.run).toContain("node scripts/release/candidates/canary-build.mjs plan");
     expect(planStep.run).not.toContain("${{");
@@ -770,7 +769,9 @@ describe("release-canary.yml", () => {
       expect(packPlan.if).toBeUndefined();
       const step = packPlan.steps.find((one) => one.id === "packs");
       expect(step.if).toBeUndefined();
-      expect(step.env).toMatchObject({ CORE_PUBLISH: "${{ needs.plan.outputs.publish }}", CORE_VERSION: "${{ needs.plan.outputs.version }}", RUN_NUMBER: "${{ github.run_number }}" });
+      expect(step.env).toEqual({ EVENT: "${{ github.event_name }}", AFTER: "${{ github.sha }}", CORE_PUBLISH: "${{ needs.plan.outputs.publish }}", CORE_VERSION: "${{ needs.plan.outputs.version }}" });
+      // A build's number counts its version's builds on npm (nextCanaryNumber), never the workflow's run number.
+      expect(code).not.toContain("run_number");
       expect(step.run).toContain("node scripts/release/candidates/canary-packs.mjs plan");
       expect(step.run).not.toContain("${{");
       expect(packPlan.outputs).toEqual({
