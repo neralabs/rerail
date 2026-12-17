@@ -354,19 +354,18 @@ fn launches_planned_on_a_lane_behind_its_plan_are_claimed_by_the_others() {
     eprintln!("{}", ex.score());
 }
 
-/// A "device" that runs the reference: at once, or begun and finished after `delay` (`start`), logging when each
-/// submission began and ended.
+/// A "device" that runs the reference: at once, or begun and finished later (`start`), logging when each submission
+/// began and ended. `hold`: its first submission does not begin until the test sends on (or drops) its other end.
 struct Fake {
-    delay: std::time::Duration,
+    hold: std::sync::Mutex<Option<std::sync::mpsc::Receiver<()>>>,
     log: Arc<std::sync::Mutex<Vec<(&'static str, std::time::Instant)>>>,
 }
 
-struct FakePending(Vec<rerail_accel::kernel::Output>, std::time::Duration, Arc<std::sync::Mutex<Vec<(&'static str, std::time::Instant)>>>);
+struct FakePending(Vec<rerail_accel::kernel::Output>, Arc<std::sync::Mutex<Vec<(&'static str, std::time::Instant)>>>);
 
 impl rerail_accel::exec::Pending for FakePending {
     fn finish(self: Box<Self>) -> Result<Vec<rerail_accel::kernel::Output>, String> {
-        std::thread::sleep(self.1);
-        self.2.lock().unwrap().push(("end", std::time::Instant::now()));
+        self.1.lock().unwrap().push(("end", std::time::Instant::now()));
         Ok(self.0)
     }
 }
@@ -382,8 +381,12 @@ impl rerail_accel::exec::Backend for Fake {
         Ok(ks.iter().map(|k| cpu::run(k)).collect())
     }
     fn start<'a>(&'a self, ks: &[&Kernel]) -> Result<Box<dyn rerail_accel::exec::Pending + 'a>, String> {
+        let hold = self.hold.lock().unwrap().take();
+        if let Some(hold) = hold {
+            let _ = hold.recv();
+        }
         self.log.lock().unwrap().push(("start", std::time::Instant::now()));
-        Ok(Box::new(FakePending(self.submit(ks)?, self.delay, Arc::clone(&self.log))))
+        Ok(Box::new(FakePending(self.submit(ks)?, Arc::clone(&self.log))))
     }
 }
 
@@ -399,7 +402,7 @@ fn probe(rng: &mut Rng, n: usize) -> Kernel {
 fn a_device_with_nothing_planned_takes_the_cores_late_launches() {
     use rerail_accel::exec::CpuBackend;
     let log = Arc::new(std::sync::Mutex::new(Vec::new()));
-    let mut ex = Executor::with(vec![Arc::new(CpuBackend::default()), Arc::new(Fake { delay: std::time::Duration::ZERO, log })]);
+    let mut ex = Executor::with(vec![Arc::new(CpuBackend::default()), Arc::new(Fake { hold: Default::default(), log })]);
     // The device fast, but dear in host CPU, so the plan puts every launch on the cores.
     ex.prices.set(rerail_accel::kernel::Form::Probe, Lane::Gpu, Some(1e-9));
     ex.prices.latency = [0.0; Lane::COUNT];
@@ -428,17 +431,22 @@ fn a_device_with_nothing_planned_takes_the_cores_late_launches() {
     }
 }
 
-/// Two batches on a device two submissions deep: the second begins before the first is read.
+/// Two batches on a device two submissions deep: the second, queued when the worker looks for its next submission,
+/// begins before the first is read. The first is held in its `start` until the second is queued: the worker waits
+/// for the one in flight when nothing is queued yet (`exec::worker`), so a second `begin` that came late, on a busy
+/// machine, was read after the first ended.
 #[test]
 fn a_device_begins_its_next_submission_before_it_reads_the_last() {
     use rerail_accel::exec::CpuBackend;
     let log = Arc::new(std::sync::Mutex::new(Vec::new()));
-    let ex = Executor::with(vec![Arc::new(CpuBackend::default()), Arc::new(Fake { delay: std::time::Duration::from_millis(100), log: Arc::clone(&log) })]);
+    let (queued, hold) = std::sync::mpsc::channel();
+    let ex = Executor::with(vec![Arc::new(CpuBackend::default()), Arc::new(Fake { hold: std::sync::Mutex::new(Some(hold)), log: Arc::clone(&log) })]);
     let mut rng = Rng(0xd2);
     let (a, b) = (probe(&mut rng, 100), probe(&mut rng, 120));
     let want = [cpu::run(&a), cpu::run(&b)];
     let ra = ex.begin(Batch(vec![Launch::on(a, Lane::Gpu)])).unwrap();
     let rb = ex.begin(Batch(vec![Launch::on(b, Lane::Gpu)])).unwrap();
+    queued.send(()).unwrap();
     let (da, _) = ra.wait().unwrap();
     let (db, _) = rb.wait().unwrap();
     assert_eq!((&da[0].out, &db[0].out), (&want[0], &want[1]));

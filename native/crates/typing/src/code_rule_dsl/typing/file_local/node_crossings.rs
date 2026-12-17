@@ -45,15 +45,16 @@ impl<'v> NodeColumns<'v> {
             }
         }
         let mut nodes = NodeColumns { columns };
+        let mut slots = Vec::new();
         let mut changed = true;
         while changed {
             changed = false;
             for r in v.rules() {
-                let flows = nodes.flowing(v, r, &|_| false);
+                nodes.flowing_slots(v, r, &mut slots);
                 let head = r.head();
                 let rel = v.rel_name(head.rel());
                 for (i, t) in head.args().enumerate() {
-                    if term_flows(v, t, &flows.slots) && !nodes.holds(rel, i) {
+                    if term_flows(v, t, &slots) && !nodes.holds(rel, i) {
                         let cols = nodes.columns.entry(rel).or_insert_with(|| vec![false; head.arity()]);
                         if cols.len() <= i {
                             cols.resize(i + 1, false);
@@ -65,6 +66,68 @@ impl<'v> NodeColumns<'v> {
             }
         }
         nodes
+    }
+
+    /// Allocation-free slot-only flow computation used inside the fixpoint of [`NodeColumns::of`].
+    fn flowing_slots(&self, v: &Version, r: RuleRef<'_>, slots: &mut Vec<bool>) {
+        slots.clear();
+        slots.resize(r.var_count(), false);
+        for l in r.body() {
+            match l.view() {
+                Lit::Atom(a) | Lit::Agg { atom: a, .. } => {
+                    let rel = v.rel_name(a.rel());
+                    if let Some(cols) = self.columns.get(rel) {
+                        for (i, t) in a.args().enumerate() {
+                            if let TermRef::Var(s) = t
+                                && cols.get(i).copied().unwrap_or(false)
+                                && let Some(slot) = slots.get_mut(s.index())
+                            {
+                                *slot = true;
+                            }
+                        }
+                    }
+                }
+                Lit::Nearest { n, a, .. } => {
+                    if let Some(slot) = slots.get_mut(n.index()) { *slot = true; }
+                    if let Some(slot) = slots.get_mut(a.index()) { *slot = true; }
+                }
+                Lit::Ast { node, matcher, captures, .. } => {
+                    if let Some(slot) = slots.get_mut(node.index()) { *slot = true; }
+                    let m = v.text(matcher);
+                    for (name, s) in captures {
+                        if !regex_group_only(m, v.text(name))
+                            && let Some(slot) = slots.get_mut(s.index())
+                        {
+                            *slot = true;
+                        }
+                    }
+                }
+                Lit::Cmp { .. } => {}
+            }
+        }
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for l in r.body() {
+                match l.view() {
+                    Lit::Cmp { l, op: CmpOp::Eq, r } => {
+                        for (from, to) in [(l, r), (r, l)] {
+                            if let TermRef::Var(s) = to && !slots[s.index()] && term_flows(v, from, slots) {
+                                slots[s.index()] = true;
+                                changed = true;
+                            }
+                        }
+                    }
+                    Lit::Agg { var, op, over, .. }
+                        if !matches!(op, AggRef::Count) && !slots[var.index()] && over.is_some_and(|o| slots[o.index()]) =>
+                    {
+                        slots[var.index()] = true;
+                        changed = true;
+                    }
+                    _ => {}
+                }
+            }
+        }
     }
 
     /// Whether column `c` of `rel` holds a node id.
@@ -400,19 +463,13 @@ fn entered(nodes: &NodeColumns, f: &Fields<'_>, cross: &Version, local: &BTreeSe
     }
 }
 
-/// `run_constant` without options. Use the split's index: collecting the whole program's qualifiers and
-/// input names for each atom makes this check quadratic in a pack's size.
-fn setting_or_export(f: &Fields<'_>, rel: &str) -> bool {
-    !super::option_input(rel) && (super::setting_of_fields(f, rel).is_some()
-        || (crate::code_rule_dsl::logic::plan::phased::is_phased(rel) && f.is_input(rel)))
-}
-
-/// The rules of `program` reading a node column of a setting or earlier phase's export, which every file reads.
+/// The rules of `program` reading a node column of a setting or earlier phase's export (`run_constant`),
+/// which every file reads.
 fn setting_reads(nodes: &NodeColumns, f: &Fields<'_>, program: &Version, found: &mut BTreeMap<String, String>) {
+    let settings = |rel: &str| super::run_constant_fields(f, rel) && !super::option_input(rel);
     let node_read = |a: &crate::code_rule_dsl::logic::program_image::AtomRef<'_>| {
         let rel = program.rel_name(a.rel());
-        let reads_node = a.args().enumerate().any(|(i, t)| matches!(t, TermRef::Var(_)) && nodes.holds(rel, i));
-        (reads_node && setting_or_export(f, rel)).then_some(rel)
+        (settings(rel) && a.args().enumerate().any(|(i, t)| matches!(t, TermRef::Var(_)) && nodes.holds(rel, i))).then_some(rel)
     };
     for r in program.rules() {
         let head = program.rel_name(r.head().rel());

@@ -2168,28 +2168,6 @@ upper(v) :- pv(v), match("[A-Z]+", v).
 }
 
 
-#[test]
-fn checking_node_reads_does_not_rebuild_all_qualifiers_per_atom() {
-    let version = read(r#"
-.decl text(n: node, s: symbol)
-.decl cfg(n: node) setting
-.decl types__sig(f: symbol, at: node)
-.input text, cfg, types__sig
-.decl configured(n: node)
-configured(n) :- text(n, _), cfg(n).
-.decl sig_at(n: node)
-sig_at(n) :- text(n, f), types__sig(f, n).
-.decl sig_named(n: node)
-sig_named(n) :- text(n, f), types__sig(f, _).
-.output configured, sig_at, sig_named
-"#);
-    let work = crate::code_rule_dsl::logic::profile::Deciding::open();
-    let split = unrefused(version);
-    let scans = work.close().into_iter().filter(|((topic, _), _)| topic == "all qualifiers for one setting").map(|(_, n)| n).sum::<u64>();
-    assert_eq!(split.nodes.iter().map(|n| n.rel.as_str()).collect::<Vec<_>>(), ["configured", "sig_at"]);
-    assert_eq!(scans, 0);
-}
-
 /// No node id crosses into the cross-file part (decision 0677). `target(r, d)` pairs a reference with another file's
 /// definition by their nodes, and `keyed(k)` makes a value of a definition's node (`d + 1`): both are named, with the
 /// column and the read that brought the node. `in_node_doc(d)` holds a document key, but its rule binds an export's

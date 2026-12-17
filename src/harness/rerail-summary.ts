@@ -115,6 +115,7 @@ function headline(input: RerailSummaryInput): readonly string[] {
       const { rules, steered } = presentation.counts ?? { rules: null, steered: null };
       const coverage = rules === null ? "rules unavailable" : plural(rules, "rule");
       const lines = [onLine(input), `  ${coverage} · ${steeringText(steered)}`];
+      for (const item of presentation.health ?? []) lines.push(`  ! ${item}`);
       if (presentation.url !== null) lines.push(`  See what it logged → ${presentation.url}`);
       return lines;
     }

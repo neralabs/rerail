@@ -180,6 +180,7 @@ impl Drop for ContentStore {
             // none pending, then some, wrote them where it was dropped: a kept gather's job inside another run's waves,
             // which `RERAIL_SQL_STRICT` refused.
             self.end_writer();
+            self.atoms.yield_if_wanted();
         } else if self.atoms.flush_wanted()
             && let Err(error) = self.immediate_transaction(|_| Ok(()))
         {

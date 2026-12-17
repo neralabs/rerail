@@ -82,7 +82,7 @@ export {
   setRuleSetting,
   setUpRepository,
 } from "./catalog/rule-configuration.js";
-export { getLibraryRule, listLibraryRules, storeLibraryRule, upsertLibraryRule, writeLibraryRule } from "./catalog/rule-library.js";
+export { getLibraryRule, getQuarantinedLibraryRule, listLibraryRules, quarantinedLibraryRules, storeLibraryRule, upsertLibraryRule, writeLibraryRule } from "./catalog/rule-library.js";
 export { createdRulesDirectory, readCreatedRerailRule } from "./catalog/rerail-rules/created-rerail-rule.js";
 export { BLOCK_STEERS_NOTE, RULE_MODES, type RuleMode } from "./catalog/rule-mode.js";
 export {
@@ -144,7 +144,7 @@ export {
 export { CLAUSE_KINDS, CODE_RULE_FORMAT, type CodeRule, codeRuleSchema, type CodeRuleScope } from "./code-rule/code-rule-schema.js";
 export { type CodeRuleAuditor, type CodeRuleSourceLanguage, type CodeRuleViolation, renderSteer, type RuleSteerDelivery, SECRET_FILE_FINDING_MESSAGE } from "./code-rule/code-rule.js";
 export {
-  asLateSteer, headlineText, messageSteer, SESSION_NOTE_MESSAGE_TYPE, sessionStartNote, steerBlock, steerHeadlines,
+  asLateSteer, headlineText, messageSteer, quarantinedRulesNote, SESSION_NOTE_MESSAGE_TYPE, sessionStartNote, steerBlock, steerHeadlines,
   steerRules, type SteerFinding, type SteerTrigger,
 } from "./code-rule/rerail-steer.js";
 export { steerOrigin, steerTitle, type SteerRuleSource } from "./code-rule/steer-origin.js";
@@ -163,7 +163,7 @@ export {
   resolveNativeBindingPath,
 } from "./native/native.js";
 export { LOCKS_DIR, withHomeLock } from "./native/file-lock.js";
-export { installedKernelsDirectories, installedKernelsPrefix } from "./native/gpu-kernels.js";
+export { installedKernelsDirectories, installedKernelsPrefix, KERNELS_STAGING_DIR } from "./native/gpu-kernels.js";
 export { mainContentStoreDirectory } from "./native/rerail-build.js";
 export {
   acquireDirectoryAnalysisGeneration, acquireNamedAnalysisRun, analysisScopeHome, collectAnalysisCaches,

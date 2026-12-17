@@ -1,20 +1,23 @@
 #!/usr/bin/env node
 // Plans automatic `canary` builds published from `main` (release-canary.yml).
 //
-//   plan --event <push|workflow_dispatch> [--before <sha>] [--after <sha>] --run-number <N>
+//   plan --event <push|workflow_dispatch> [--before <sha>] [--after <sha>]
 //     Decides whether the run should build and publish `<next>-canary.<N>` to npm under the `canary` dist-tag, where
-//     `<next>` is core's next release version (`nextCoreVersion` in ../core.mjs) and `<N>` is the workflow's strictly
-//     increasing `github.run_number`. Writes `publish=true|false`, `version=<version>`, and `reason=<reason>` to
-//     `$GITHUB_OUTPUT`, and appends a short summary line to `$GITHUB_STEP_SUMMARY`.
+//     `<next>` is core's next release version (`nextCoreVersion` in ../core.mjs) and `<N>` counts that version's
+//     builds: 1 for its first, one past the highest npm has of it for the next (nextCanaryNumber). Writes
+//     `publish=true|false`, `version=<version>`, and `reason=<reason>` to `$GITHUB_OUTPUT`, and appends a short summary
+//     line to `$GITHUB_STEP_SUMMARY`.
 //
-//     Skips (`publish=false`, exit 0) when:
-//       - on `push` with a valid non-zero `--before`, `package.json`'s version changed (Release PR merge: release.yml
-//         handles `v<version>` on `next`) or nothing core ships changed (`coreChanges` in ../core-paths.mjs);
-//       - the planned version is already published on npm (`readPublishedManifestOrNone`).
+//     Skips (`publish=false`, exit 0) when the `canary` build is of a later commit than `--after`, one that has it in its
+//     history (a re-run of an older run: canaryAheadReason), and on `push` with a valid non-zero `--before` when
+//     `package.json`'s version changed (Release PR merge: release.yml handles `v<version>` on `next`) or nothing core
+//     ships changed (`coreChanges` in ../core-paths.mjs).
 //     Refuses (`publish=false`, exit 1) when `publishRefusal` rejects the planned version (older than `latest`, or
 //     older than `canary`). Does not inspect or block on `next`, so in-flight curated `vX.Y.Z` releases on `next` never
 //     collide with automatic `canary` builds. On `workflow_dispatch`, the `before..after` diff check is skipped so
-//     maintainers can trigger a publish on demand, while `publishRefusal` and already-published checks still apply.
+//     maintainers can trigger a publish on demand, while `publishRefusal` still applies and the build still takes the
+//     next number. A re-run of a push whose build is the `canary` build is skipped as unchanged since its own commit
+//     (resolveCanaryDiffBase); a re-run of one a later build has passed is skipped as behind it (canaryAheadReason).
 import { execFileSync } from "node:child_process";
 import { appendFileSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -22,7 +25,8 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { CORE_NAME, nextCoreVersion } from "../core.mjs";
 import { coreChanges } from "../core-paths.mjs";
-import { CANARY_TAG, publishRefusal, readPublicDistTags, readPublishedManifestOrNone } from "../dist-tags.mjs";
+import { CANARY_TAG, publishRefusal, readPublicDistTags, readPublishedManifestOrNone, readPublishedVersionsOrNone } from "../dist-tags.mjs";
+import { ENGINE_PACKAGES } from "../engine/packages.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 
@@ -35,22 +39,57 @@ const FULL_SHA = /^[0-9a-f]{40}$/u;
 const PLAIN_VERSION = /^\d+\.\d+\.\d+$/u;
 
 /**
- * The version of a `canary` build of a package whose next release is `next`, for workflow run `runNumber`:
- * `<next>-canary.<N>`, strictly older than `next` and newer with each run. Throws on a non-positive-integer `runNumber`
- * or a non-plain `next`.
+ * What a core `canary` build publishes, each at the build's version: the six engine packages first, then the GPU kernels
+ * packages and core (release-canary.yml's publish job). A run that fails partway can leave some of them on npm at a
+ * version core never reached, so a build's number is read from all of these. The kernels packages are left out: a run
+ * publishes them only once all six engine packages are on npm, so their versions never run ahead of the engines'.
  */
-export function canaryVersion(next, runNumber) {
-  const number = typeof runNumber === "number" ? (Number.isSafeInteger(runNumber) && runNumber > 0 ? String(runNumber) : "") : String(runNumber ?? "");
-  if (!POSITIVE_INT.test(number)) throw new Error(`${runNumber} is not a positive integer run number`);
+export const CANARY_BUILD_PACKAGES = Object.freeze([...ENGINE_PACKAGES.map(({ name }) => name), CORE_NAME]);
+
+/**
+ * The version of `canary` build `number` of a package whose next release is `next`: `<next>-canary.<N>`, strictly
+ * older than `next` and newer with each number. Throws on a non-positive-integer `number` or a non-plain `next`.
+ */
+export function canaryVersion(next, number) {
+  const text = typeof number === "number" ? (Number.isSafeInteger(number) && number > 0 ? String(number) : "") : String(number ?? "");
+  if (!POSITIVE_INT.test(text)) throw new Error(`${number} is not a positive integer canary number`);
   if (!PLAIN_VERSION.test(next)) throw new Error(`next release version ${next} is not a plain X.Y.Z version`);
-  return `${next}-${CANARY_BUILD}.${number}`;
+  return `${next}-${CANARY_BUILD}.${text}`;
 }
 
 /**
- * The version of core's `canary` build from `main` for workflow run `runNumber`: `<nextCoreVersion>-canary.<N>`
- * (canaryVersion), strictly newer than `current`. Matches `nextCoreVersion(current, changelog)`.
+ * The version of core's `canary` build `number` from `main`: `<nextCoreVersion>-canary.<N>` (canaryVersion), strictly
+ * newer than `current`. Matches `nextCoreVersion(current, changelog)`.
  */
-export const canaryBuildVersion = (current, changelog, runNumber) => canaryVersion(nextCoreVersion(current, changelog), runNumber);
+export const canaryBuildVersion = (current, changelog, number) => canaryVersion(nextCoreVersion(current, changelog), number);
+
+/** The highest `N` of a `<next>-canary.<N>` among `versions` (undefined entries ignored), 0 when there is none. */
+export function highestCanaryNumber(next, versions) {
+  const prefix = `${next}-${CANARY_BUILD}.`;
+  let highest = 0;
+  for (const version of versions) {
+    if (typeof version !== "string" || !version.startsWith(prefix)) continue;
+    const number = version.slice(prefix.length);
+    if (POSITIVE_INT.test(number)) highest = Math.max(highest, Number(number));
+  }
+  return highest;
+}
+
+/**
+ * The number of the next `canary` build of `<next>` for the packages `names` publish together: 1 for the version's
+ * first build, else one past the highest `<next>-canary.<N>` npm has for any of them, in its version list or as its
+ * `canary` dist-tag, which npm moves as soon as a publish lands. The list and a version's own page can trail a publish
+ * by minutes, so the version that number gives is then read for each name too, and the number moves past one npm
+ * already serves for any. `npm` reads npm: `readPublishedVersions(name)`, `readDistTags(name)` and
+ * `readPublishedManifest(name, version)` (null when npm has none).
+ */
+export async function nextCanaryNumber(next, names, npm) {
+  const read = async (name) => [...(await npm.readPublishedVersions(name)), (await npm.readDistTags(name))[CANARY_TAG]];
+  let number = highestCanaryNumber(next, (await Promise.all(names.map(read))).flat()) + 1;
+  const taken = async () => (await Promise.all(names.map((name) => npm.readPublishedManifest(name, canaryVersion(next, number))))).some((manifest) => manifest !== null);
+  while (await taken()) number += 1;
+  return number;
+}
 
 /**
  * Why a `push` to `main` needs no `canary` build based on its commit diff alone, or null when it should be considered:
@@ -67,40 +106,65 @@ export function pushSkipReason({ currentVersion, beforeVersion = null, changedPa
   return null;
 }
 
+/** The commit `ref` names in `root`, or null when it names none there. */
+export function commitOf(root, ref) {
+  try {
+    return execFileSync("git", ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+  } catch {
+    return null;
+  }
+}
+
 /**
- * Decides whether a run of `release-canary.yml` should build and publish a `canary` build:
- * `{ publish: true, refused: false, version, reason }`, `{ publish: false, refused: false, version?, reason }` (skip),
- * or `{ publish: false, refused: true, version, reason }` (refusal).
+ * Why a run building `after` publishes nothing because the `canary` build is newer, or null: when `canaryCommit` (that
+ * build's `gitHead`, core's or a pack's) is another commit that has `after` in its history. A re-run of an older run
+ * would otherwise take the next number and move `canary` back to older code under a higher version.
+ */
+export function canaryAheadReason(root, canaryCommit, after = "HEAD") {
+  if (typeof canaryCommit !== "string" || !FULL_SHA.test(canaryCommit)) return null;
+  const commit = commitOf(root, after);
+  if (commit === null || commit === canaryCommit || !isGitAncestor(root, commit, canaryCommit)) return null;
+  return `the ${CANARY_TAG} build is of ${canaryCommit.slice(0, 12)}, a later commit than ${commit.slice(0, 12)}: a re-run of an older run publishes nothing`;
+}
+
+/**
+ * Why a run publishes no build, or null when it builds one: `canaryAhead` (canaryAheadReason's) on any event, else on
+ * a push pushSkipReason's.
+ */
+export function planSkipReason({ event, canaryAhead = null, ...push }) {
+  if (canaryAhead !== null) return canaryAhead;
+  return event === "push" ? pushSkipReason(push) : null;
+}
+
+/**
+ * Decides whether a run of `release-canary.yml` should build and publish a `canary` build, numbered `canaryNumber`
+ * (nextCanaryNumber; read only when the push is not skipped): `{ publish: true, refused: false, version, reason }`,
+ * `{ publish: false, refused: false, reason }` (skip), or `{ publish: false, refused: true, version, reason }` (refusal).
  */
 export function planCanaryBuild({
   event,
   currentVersion,
   beforeVersion = null,
   changelog = "",
-  runNumber,
+  canaryNumber,
   distTags,
   changedPaths = null,
   readLock = () => "",
-  alreadyPublished = false,
+  canaryAhead = null,
 }) {
   if (event !== "push" && event !== "workflow_dispatch") {
     throw new Error(`unsupported event ${event}: expected push or workflow_dispatch`);
   }
-  if (event === "push") {
-    const skip = pushSkipReason({ currentVersion, beforeVersion, changedPaths, readLock });
-    if (skip !== null) return { publish: false, refused: false, reason: skip };
-  }
-  const version = canaryBuildVersion(currentVersion, changelog, runNumber);
+  const skip = planSkipReason({ event, canaryAhead, currentVersion, beforeVersion, changedPaths, readLock });
+  if (skip !== null) return { publish: false, refused: false, reason: skip };
+  const version = canaryBuildVersion(currentVersion, changelog, canaryNumber);
   const refusal = publishRefusal(version, CANARY_TAG, distTags);
   if (refusal !== null) return { publish: false, refused: true, version, reason: refusal };
-  if (alreadyPublished) {
-    return { publish: false, refused: false, version, reason: `${CORE_NAME}@${version} is already published on npm` };
-  }
   return { publish: true, refused: false, version, reason: `publishing ${version} to ${CANARY_TAG}` };
 }
 
 const USAGE = [
-  "usage: node scripts/release/candidates/canary-build.mjs plan --event <push|workflow_dispatch> [--before <sha>] [--after <sha>] --run-number <N>",
+  "usage: node scripts/release/candidates/canary-build.mjs plan --event <push|workflow_dispatch> [--before <sha>] [--after <sha>]",
 ].join("\n");
 
 class UsageError extends Error {}
@@ -114,7 +178,6 @@ function parsePlanArgs(argv) {
         event: { type: "string" },
         before: { type: "string" },
         after: { type: "string" },
-        "run-number": { type: "string" },
       },
     }));
   } catch (error) {
@@ -123,15 +186,10 @@ function parsePlanArgs(argv) {
   if (values.event !== "push" && values.event !== "workflow_dispatch") {
     throw new UsageError("--event must be push or workflow_dispatch");
   }
-  const runNumber = values["run-number"];
-  if (runNumber === undefined || !POSITIVE_INT.test(runNumber)) {
-    throw new UsageError("--run-number must be a positive integer");
-  }
   return {
     event: values.event,
     before: values.before ?? "",
     after: values.after ?? "HEAD",
-    runNumber,
   };
 }
 
@@ -209,7 +267,7 @@ function writeOutputs(env, decision) {
 }
 
 async function planCommand(argv, io) {
-  const { event, before, after, runNumber } = parsePlanArgs(argv);
+  const { event, before, after } = parsePlanArgs(argv);
   const afterRef = after || "HEAD";
   const read = (file) => readFileSync(join(io.root, file), "utf8");
   const currentVersion = JSON.parse(read("package.json")).version;
@@ -232,38 +290,26 @@ async function planCommand(argv, io) {
   const readPublishedManifest = io.readPublishedManifest ?? io.readManifest ?? readPublishedManifestOrNone;
   const distTags = await readDistTags(CORE_NAME);
 
+  let canaryCommit = null;
+  const currentCanary = distTags[CANARY_TAG];
+  if (typeof currentCanary === "string" && currentCanary !== "") {
+    canaryCommit = (await readPublishedManifest(CORE_NAME, currentCanary))?.gitHead ?? null;
+  }
+  const canaryAhead = canaryAheadReason(io.root, canaryCommit, afterRef);
+
   let changedPaths = null;
   let readLock = () => "";
-  if (event === "push") {
-    let canaryCommit = null;
-    const currentCanary = distTags[CANARY_TAG];
-    if (typeof currentCanary === "string" && currentCanary !== "") {
-      const canaryManifest = await readPublishedManifest(CORE_NAME, currentCanary);
-      canaryCommit = canaryManifest?.gitHead ?? null;
-    }
+  if (event === "push" && canaryAhead === null) {
     const diffBase = resolveCanaryDiffBase(io.root, { canaryCommit, before, after: afterRef, currentVersion });
     if (diffBase !== null) {
       ({ changedPaths, readLock } = readGitDiff(io.root, diffBase, afterRef));
     }
   }
 
-  let decision = planCanaryBuild({ event, currentVersion, beforeVersion, changelog, runNumber, distTags, changedPaths, readLock });
-  if (decision.publish) {
-    const manifest = await readPublishedManifest(CORE_NAME, decision.version);
-    if (manifest !== null) {
-      decision = planCanaryBuild({
-        event,
-        currentVersion,
-        beforeVersion,
-        changelog,
-        runNumber,
-        distTags,
-        changedPaths,
-        readLock,
-        alreadyPublished: true,
-      });
-    }
-  }
+  const skip = planSkipReason({ event, canaryAhead, currentVersion, beforeVersion, changedPaths, readLock });
+  const npm = { readPublishedVersions: io.readPublishedVersions ?? readPublishedVersionsOrNone, readDistTags, readPublishedManifest };
+  const canaryNumber = skip === null ? await nextCanaryNumber(nextCoreVersion(currentVersion, changelog), CANARY_BUILD_PACKAGES, npm) : undefined;
+  const decision = planCanaryBuild({ event, currentVersion, beforeVersion, changelog, canaryNumber, distTags, changedPaths, readLock, canaryAhead });
   writeOutputs(io.env, decision);
   if (decision.refused) {
     io.print(`::error::${decision.reason}`);
@@ -284,6 +330,7 @@ export async function main(
     print: (line) => console.log(line),
     readDistTags: readPublicDistTags,
     readPublishedManifest: readPublishedManifestOrNone,
+    readPublishedVersions: readPublishedVersionsOrNone,
   },
 ) {
   const [command, ...rest] = argv;

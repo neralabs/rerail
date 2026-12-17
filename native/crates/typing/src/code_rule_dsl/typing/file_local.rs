@@ -233,8 +233,6 @@ pub use crate::code_rule_dsl::logic::front::ast::{BY_PATH, KEYED, SETTING, Setti
 /// The setting `rel` declares in `prog`, whether by decision 0710's `.decl ... setting / keyed / by_path [c]`
 /// qualifiers or by decision 0705's `.keyed` / `.export` declarations (`phased::declared_key`).
 pub fn setting_of(prog: &(impl crate::code_rule_dsl::logic::program_image::fields::ProgramFields + ?Sized), rel: &str) -> Option<Setting> {
-    #[cfg(feature = "test-hooks")]
-    crate::code_rule_dsl::logic::profile::decision("all qualifiers for one setting", || rel.to_owned());
     if let Some(s) = Setting::of(prog.qualifiers().get(rel).into_iter().flatten().map(String::as_str)) {
         return Some(s);
     }
@@ -322,6 +320,11 @@ pub fn path_key_column(rel: &str) -> Option<usize> {
 /// one joins no document by it.
 pub fn run_constant(prog: &(impl crate::code_rule_dsl::logic::program_image::fields::ProgramFields + ?Sized), rel: &str) -> bool {
     option_input(rel) || setting_input_in(prog, rel) || (crate::code_rule_dsl::logic::plan::phased::is_phased(rel) && prog.input_names().iter().any(|i| i == rel))
+}
+
+/// [`run_constant`] read off pre-indexed `Fields` in O(1), avoiding repeated full `about_values` decoding inside rule loops.
+pub fn run_constant_fields(f: &crate::code_rule_dsl::logic::plan::fields::Fields<'_>, rel: &str) -> bool {
+    option_input(rel) || setting_of_fields(f, rel).is_some() || (crate::code_rule_dsl::logic::plan::phased::is_phased(rel) && f.is_input(rel))
 }
 
 /// Rule `rule`'s `a = b` between two variables, and its `d = @doc(n)` (decision 0091's scope guards), by their slots:

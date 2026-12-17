@@ -31,6 +31,8 @@ pub struct Tape<'a> {
 /// the tape (`Stmt`), read in place.
 pub struct RrFile {
     doc: DocTape,
+    /// Display name for diagnostics when this file came from an `#include` (e.g. `tsx/eslint-a-common.rerail`).
+    name: Option<String>,
 }
 
 impl std::fmt::Debug for RrFile {
@@ -42,7 +44,17 @@ impl std::fmt::Debug for RrFile {
 impl RrFile {
     /// `src` and its tape. A tape with an ERROR gives the error running the file gives (`syntax_error`).
     pub fn read(src: impl Into<String>) -> Result<std::sync::Arc<RrFile>, Error> {
-        let file = RrFile::parsed(src)?;
+        Self::read_with_name(src, None)
+    }
+
+    /// `src` and its tape, labelled with `name` (e.g. a library-relative `#include` path) for diagnostics.
+    pub fn read_named(src: impl Into<String>, name: impl Into<String>) -> Result<std::sync::Arc<RrFile>, Error> {
+        Self::read_with_name(src, Some(name.into()))
+    }
+
+    fn read_with_name(src: impl Into<String>, name: Option<String>) -> Result<std::sync::Arc<RrFile>, Error> {
+        let mut file = RrFile::parsed(src)?;
+        file.name = name;
         if file.tape().has_error(file.doc.image_arc().faults()) {
             let (_, message) = syntax_error(file.src()).unwrap_or((0, "a statement that does not parse".to_owned()));
             return Err(Error::Syntax(message));
@@ -58,7 +70,12 @@ impl RrFile {
         let image = TapeImage::encode_rr(&grammar, &src, &|| false).map_err(|e| Error::Syntax(format!("tape: {e}")))?;
         // Its own batch's cache: the file is read alone (`TapeDoc::alone`'s).
         let cache = image.own_cache().map(std::sync::Arc::new);
-        Ok(RrFile { doc: DocTape::in_batch(std::sync::Arc::new(image), src, cache) })
+        Ok(RrFile { doc: DocTape::in_batch(std::sync::Arc::new(image), src, cache), name: None })
+    }
+
+    /// Its display name for diagnostics, when read from an included file.
+    pub fn name(&self) -> Option<&str> {
+        self.name.as_deref()
     }
 
     /// Its text.
@@ -253,6 +270,14 @@ impl Stmt {
     /// Its line, from 1.
     pub fn line(&self) -> usize {
         self.file.tape().line(self.node)
+    }
+
+    /// Its diagnostic location: `line N` in the main file, or `<included>: line N` in an `#include`d file.
+    pub fn where_line(&self) -> String {
+        match self.file.name() {
+            Some(name) => format!("{name}: line {}", self.line()),
+            None => format!("line {}", self.line()),
+        }
     }
 
     /// Its first byte in its file's text.

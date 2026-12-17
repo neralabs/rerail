@@ -4711,6 +4711,7 @@ Needle(n) :- kind(n, "identifier"), text(n, "NEEDLE").
 
     const report = await scan(root);
 
+    expect(report.status, JSON.stringify(report.failures)).toBe("completed");
     expect(report.rules).toEqual([expect.objectContaining({ ruleId: "needle", mode: "steer" })]);
     expect(report.violations).toEqual([expect.objectContaining({ ruleId: "needle", mode: "log", path: "a.py" })]);
     expect(routed.audits).toEqual([{ origin: "scan", mode: "log" }]);
