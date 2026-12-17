@@ -1,0 +1,439 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Pull request 1715 report</title>
+<style>
+/* Base: the team page's tokens, type, layout, figures and tables. */
+/* Layout: a contents rail beside one reading column; every idea is a figure with a caption that says what to notice. */
+:root { --bg: #f7f7f5; --surface: #ffffff; --surface2: #f0f0ec; --text: #1c1c1a; --muted: #5d5d57; --border: #dcdcd5; --line: #b9b9b0; --accent: #3f4fd8; --accentsoft: #e6e8fb; --good: #1e7a46; --goodsoft: #e1f2e8; --warn: #9a5b00; --warnsoft: #fbf0dc; --bad: #b3261e; --badsoft: #fbe4e2; --info: #20639b; --infosoft: #e1eef8; --before: #a9a9a1; --shadow: 0 1px 2px rgba(0,0,0,.05), 0 2px 8px rgba(0,0,0,.04); }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --bg: #141413; --surface: #1d1d1b; --surface2: #262623; --text: #ecece8; --muted: #a6a69e; --border: #3a3a36; --line: #5a5a54; --accent: #9aa6ff; --accentsoft: #252a4d; --good: #6fcf97; --goodsoft: #17301f; --warn: #f0b45a; --warnsoft: #36290f; --bad: #f28b82; --badsoft: #3a1a18; --info: #7cb8e8; --infosoft: #14283a; --before: #6f6f68; --shadow: none; color-scheme: dark; } }
+:root[data-theme="dark"] { --bg: #141413; --surface: #1d1d1b; --surface2: #262623; --text: #ecece8; --muted: #a6a69e; --border: #3a3a36; --line: #5a5a54; --accent: #9aa6ff; --accentsoft: #252a4d; --good: #6fcf97; --goodsoft: #17301f; --warn: #f0b45a; --warnsoft: #36290f; --bad: #f28b82; --badsoft: #3a1a18; --info: #7cb8e8; --infosoft: #14283a; --before: #6f6f68; --shadow: none; color-scheme: dark; }
+@media print { :root, :root[data-theme="dark"], :root:not([data-theme="light"]) { --bg: #f7f7f5; --surface: #ffffff; --surface2: #f0f0ec; --text: #1c1c1a; --muted: #5d5d57; --border: #dcdcd5; --line: #b9b9b0; --accent: #3f4fd8; --accentsoft: #e6e8fb; --good: #1e7a46; --goodsoft: #e1f2e8; --warn: #9a5b00; --warnsoft: #fbf0dc; --bad: #b3261e; --badsoft: #fbe4e2; --info: #20639b; --infosoft: #e1eef8; --before: #a9a9a1; --shadow: none; color-scheme: light; } }
+
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body { margin: 0; background: var(--bg); color: var(--text);
+  font: 16px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, Helvetica, Arial, sans-serif; }
+a { color: var(--accent); }
+a:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.layout { display: grid; grid-template-columns: 236px minmax(0, 1fr); gap: 40px; max-width: 1200px; margin: 0 auto;
+  padding-block: 32px 80px; padding-left: max(24px, env(safe-area-inset-left, 0px)); padding-right: max(24px, env(safe-area-inset-right, 0px)); }
+nav.toc { position: sticky; top: 24px; align-self: start; font-size: 14px; max-height: calc(100vh - 48px); overflow-y: auto; }
+nav.toc .brand { font-weight: 700; font-size: 15px; margin-bottom: 12px; }
+nav.toc ol { list-style: none; margin: 0; padding: 0; counter-reset: s; }
+nav.toc li { counter-increment: s; }
+nav.toc a { display: block; padding: 5px 10px; border-radius: 6px; color: var(--muted); text-decoration: none; }
+nav.toc a::before { content: counter(s) ". "; opacity: .7; }
+nav.toc a:hover { background: var(--surface2); color: var(--text); }
+nav.toc .theme { margin-top: 16px; }
+nav.toc button { font: inherit; font-size: 13px; padding: 6px 10px; border-radius: 6px; border: 1px solid var(--border); background: var(--surface); color: var(--text); cursor: pointer; }
+main { min-width: 0; }
+header.hero { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 28px 32px; box-shadow: var(--shadow); }
+.eyebrow { font-size: 13px; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); font-weight: 600; }
+h1 { font-size: 34px; line-height: 1.2; margin: 6px 0 10px; text-wrap: balance; }
+h2 { font-size: 26px; line-height: 1.25; margin: 0 0 6px; text-wrap: balance; }
+h3 { font-size: 19px; margin: 34px 0 8px; text-wrap: balance; }
+h4 { font-size: 17px; margin: 0 0 6px; line-height: 1.35; text-wrap: balance; }
+.lede { font-size: 18px; color: var(--muted); margin: 0; max-width: 64ch; }
+section { margin-top: 52px; scroll-margin-top: 20px; }
+.sub { color: var(--muted); margin: 0 0 18px; max-width: 72ch; }
+p { max-width: 72ch; margin: 10px 0; }
+.muted { color: var(--muted); } .small { font-size: 14px; }
+.state { font-size: 14px; color: var(--muted); margin: 10px 0 0; max-width: none; }
+.callout { border-left: 4px solid var(--accent); background: var(--accentsoft); padding: 14px 18px; border-radius: 0 10px 10px 0; margin: 16px 0; max-width: 78ch; }
+.callout strong:first-child { display: block; margin-bottom: 2px; }
+table { width: 100%; border-collapse: collapse; font-size: 15px; }
+th, td { text-align: left; vertical-align: top; padding: 9px 12px; border-bottom: 1px solid var(--border); }
+th { font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); font-weight: 600; background: var(--surface2); }
+.table-wrap { overflow-x: auto; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; box-shadow: var(--shadow); margin: 14px 0; }
+.table-wrap table tr:last-child td { border-bottom: 0; }
+.numc { font-variant-numeric: tabular-nums; white-space: nowrap; }
+td.k { font-weight: 700; min-width: 8.5em; }
+td.n { white-space: nowrap; }
+.tag { margin-left: 6px; font-weight: 600; font-size: 12px; padding: 1px 7px; border-radius: 6px; background: var(--surface2); border: 1px solid var(--border); white-space: nowrap; vertical-align: 1px; }
+.tag.new { background: var(--accentsoft); border-color: var(--accent); color: var(--accent); }
+
+/* The words a section needs, defined once */
+.words { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin: 16px 0; }
+.word { border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; background: var(--surface); }
+.word b { display: block; } .word span { font-size: 14.5px; color: var(--muted); }
+
+/* Figures */
+figure.fg { margin: 16px 0 0; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 14px; }
+figure.fg figcaption { font-size: 14px; color: var(--muted); margin-top: 10px; max-width: 86ch; }
+.pns { display: grid; gap: 12px; } .pns.c2 { grid-template-columns: repeat(2, minmax(0, 1fr)); } .pns.c3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.pn { border: 1px solid var(--border); border-radius: 10px; padding: 10px; background: var(--bg); min-width: 0; }
+.pt { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; font-weight: 700; color: var(--muted); margin-bottom: 6px; }
+.pn.before .pt { color: var(--bad); } .pn.after .pt { color: var(--good); } .pn.mid .pt { color: var(--accent); }
+svg.dg { display: block; width: 100%; height: auto; max-width: 440px; margin: 0 auto; }
+svg.dg.wide { max-width: 840px; }
+svg.dg.narrow { display: none; max-width: 380px; }
+svg.dg.mock { max-width: 420px; margin: 0; }
+svg.defs { position: absolute; }
+.t { font: 12px -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, Helvetica, Arial, sans-serif; fill: var(--text); }
+.t.b { font-weight: 700; } .t.s { font-size: 11px; fill: var(--muted); }
+.t.inv { fill: var(--surface); } .t.acc { fill: var(--accent); }
+.bx { fill: var(--surface); stroke: var(--line); stroke-width: 1.2; }
+.bx.good { fill: var(--goodsoft); stroke: var(--good); } .bx.warn { fill: var(--warnsoft); stroke: var(--warn); }
+.bx.acc { fill: var(--accentsoft); stroke: var(--accent); } .bx.info { fill: var(--infosoft); stroke: var(--info); }
+.bx.ghost { fill: none; stroke: var(--muted); stroke-dasharray: 5 4; } .bx.mono { fill: var(--surface2); }
+.bx.accf { fill: var(--accent); stroke: none; }
+.bx.zone { fill: var(--surface2); stroke: none; } .bx.zoneacc { fill: var(--accentsoft); stroke: none; }
+.sq { fill: var(--surface2); stroke: var(--line); stroke-width: .8; }
+.sq.acc { fill: var(--accent); stroke: var(--accent); } .sq.good { fill: var(--good); stroke: var(--good); }
+.sq.draft { fill: none; stroke: var(--muted); stroke-dasharray: 3 2; } .sq.hollow { fill: var(--surface); stroke: var(--line); stroke-width: 1; }
+.ar { stroke: var(--muted); stroke-width: 1.5; fill: none; }
+.ar.good { stroke: var(--good); } .ar.acc { stroke: var(--accent); }
+.ar.thin { stroke-width: .7; } .ar.dash { stroke-dasharray: 5 4; }
+line.ar.thin:not(.acc) { stroke: var(--border); stroke-width: 1; }
+.mk { fill: var(--muted); } .mk.bad { fill: var(--bad); } .mk.good { fill: var(--good); } .mk.acc { fill: var(--accent); }
+.nc { fill: var(--accent); }
+.cm { stroke: var(--muted); stroke-width: 1.5; fill: var(--surface); }
+.cm.on { fill: var(--accent); stroke: var(--accent); } .cm.off { stroke-dasharray: 3 2; }
+.bar { fill: var(--accent); } .barrm { fill: var(--before); }
+.legend { display: flex; flex-wrap: wrap; gap: 8px 16px; font-size: 13.5px; color: var(--muted); margin: 10px 0 0; align-items: center; }
+.legend .key { display: inline-flex; align-items: center; gap: 6px; }
+.legend .sw { width: 16px; height: 10px; border-radius: 3px; display: inline-block; border: 1px solid var(--line); background: var(--surface); }
+.legend .sw.f { background: var(--good); border-color: var(--good); } .legend .sw.a { background: var(--accent); border-color: var(--accent); }
+.legend .sw.r { background: var(--before); border-color: var(--before); } .legend .sw.d { border: 1px dashed var(--muted); background: none; }
+.legend .sw.l { width: 0; height: 12px; border: 0; border-left: 1.5px dashed var(--accent); border-radius: 0; background: none; }
+
+/* Numbers, lists, rules, questions */
+.big { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; margin: 18px 0 0; }
+.big div { border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; background: var(--bg); }
+.big b { display: block; font-size: 28px; line-height: 1.15; font-variant-numeric: tabular-nums; } .big span { font-size: 14px; color: var(--muted); }
+.three { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin: 14px 0; }
+.lesson { border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; background: var(--surface); }
+.lesson b { display: block; margin-bottom: 4px; } .lesson span { font-size: 14.5px; color: var(--muted); }
+.facts { margin: 12px 0; padding-left: 20px; } .facts li { margin: 5px 0; max-width: 76ch; }
+.rules { counter-reset: r; list-style: none; padding: 0; margin: 12px 0; display: grid; gap: 8px; }
+.rules li { counter-increment: r; display: grid; grid-template-columns: 30px minmax(0, 1fr); gap: 10px; align-items: start; max-width: 80ch; }
+.rules li::before { content: counter(r); width: 26px; height: 26px; border-radius: 50%; background: var(--accent); color: var(--surface); font-weight: 700; font-size: 13px; display: grid; place-items: center; margin-top: 1px; }
+.rl { list-style: none; padding: 0; margin: 16px 0; display: grid; gap: 8px; }
+.rl li { display: grid; grid-template-columns: 62px minmax(0, 1fr); gap: 12px; align-items: start; background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 11px 14px; }
+.rl .rn { font-size: 12px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; color: var(--accent); padding-top: 4px; white-space: nowrap; }
+.rl .x { display: block; color: var(--muted); font-size: 15px; max-width: 78ch; }
+.asks { list-style: none; padding: 0; margin: 16px 0; display: grid; gap: 12px; counter-reset: q; }
+.asks li { counter-increment: q; display: grid; grid-template-columns: 30px minmax(0, 1fr); gap: 12px; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 16px 18px; box-shadow: var(--shadow); }
+.asks li::before { content: counter(q); width: 28px; height: 28px; border-radius: 50%; background: var(--accent); color: var(--surface); font-weight: 700; font-size: 14px; display: grid; place-items: center; }
+.asks h4 { margin: 2px 0 4px; } .asks p { margin: 4px 0; }
+.asks .now { font-size: 14.5px; color: var(--muted); }
+.anat { display: grid; grid-template-columns: minmax(0, 420px) minmax(0, 1fr); gap: 22px; align-items: start; }
+.anat .rules { margin: 0; font-size: 15px; }
+.dec { display: grid; gap: 18px; }
+.dp { display: grid; grid-template-columns: 30px minmax(0, 1fr); gap: 10px; align-items: start; }
+.dp > .dn { width: 26px; height: 26px; border-radius: 50%; background: var(--accent); color: var(--surface); font-size: 13px; display: grid; place-items: center; margin-top: 1px; }
+.dp h4 { margin: 2px 0 4px; } .dp p { margin: 4px 0; }
+.dp ul { margin: 4px 0; padding-left: 20px; } .dp li { margin: 5px 0; max-width: 76ch; }
+.dp .table-wrap { margin: 8px 0 2px; box-shadow: none; }
+.t.n { font-size: 11px; font-weight: 600; }
+.opn { fill: none; stroke: var(--accent); stroke-width: 2; }
+.legend .sw.gs { background: var(--goodsoft); border-color: var(--good); } .legend .sw.ws { background: var(--warnsoft); border-color: var(--warn); }
+.legend .sw.o { border: 2px solid var(--accent); }
+.legend .sw.as { background: var(--accentsoft); border-color: var(--accent); }
+/* The mock-up is drawn narrow, so its small lines are one unit larger than elsewhere. */
+svg.dg.anat .t.s { font-size: 12px; }
+.big a { color: inherit; }
+.ord { display: inline-block; min-width: 26px; padding: 0 6px; margin-right: 7px; border-radius: 6px; background: var(--surface2); border: 1px solid var(--border); font-size: 13px; font-variant-numeric: tabular-nums; text-align: center; }
+.sm { display: block; font-size: 13px; color: var(--muted); font-weight: 400; overflow-wrap: anywhere; }
+table.tight { font-size: 14px; } table.tight th, table.tight td { padding: 8px 10px; } table.tight td.k { min-width: 0; }
+dl.gloss { display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 8px 16px; margin: 0; }
+dl.gloss dt { font-weight: 600; } dl.gloss dd { margin: 0; color: var(--muted); }
+footer { margin-top: 56px; font-size: 14px; color: var(--muted); }
+footer p { max-width: 86ch; }
+
+@media (max-width: 980px) {
+  .layout { grid-template-columns: 1fr; gap: 16px; padding-block: 16px 60px; padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
+  nav.toc { position: static; max-height: none; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 14px; }
+  nav.toc ol { columns: 2; }
+  .layout { display: flex; flex-direction: column; } main { display: contents; }
+  main > header.hero { order: 0; } nav.toc { order: 1; } main > section, main > footer { order: 2; }
+  .pns.c3 { grid-template-columns: 1fr; }
+  .anat { grid-template-columns: 1fr; } svg.dg.mock { margin: 0 auto; }
+}
+@media (max-width: 760px) {
+  svg.dg.wide { display: none; }
+  svg.dg.narrow { display: block; }
+}
+@media (max-width: 680px) {
+  h1 { font-size: 27px; } h2 { font-size: 22px; }
+  header.hero { padding: 20px; }
+  nav.toc ol { columns: 1; }
+  .pns.c2, .three, .words { grid-template-columns: 1fr; }
+  dl.gloss { grid-template-columns: 1fr; gap: 2px; } dl.gloss dd { margin-bottom: 8px; }
+  .rl li { grid-template-columns: 1fr; gap: 2px; }
+  .dp { grid-template-columns: 1fr; gap: 4px; }
+  figure.fg { padding: 10px; }
+  /* Tables become one card per row, each cell named by its column */
+  table.tc, table.tc tbody, table.tc tr, table.tc td { display: block; }
+  table.tc thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  table.tc tr { padding: 10px 12px; border-bottom: 1px solid var(--border); }
+  table.tc tr:last-child { border-bottom: 0; }
+  table.tc td { padding: 2px 0; border-bottom: 0; white-space: normal; }
+  table.tc td[data-l]::before { content: attr(data-l) ": "; font-size: 13px; font-weight: 600; color: var(--muted); }
+  table.tc td:first-child { font-weight: 700; font-size: 16px; }
+  table.tc td:first-child::before { content: none; }
+}
+@media print {
+  * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  nav.toc { display: none; } .layout { grid-template-columns: 1fr; max-width: none; padding: 0; }
+  @page { size: Letter; margin: 12mm; }
+  /* A drawing, a card or a table row never splits across two pages; a long table may, between rows. */
+  figure.fg, .lesson, .callout, .rl li, .asks li, svg, .pn, .dp, .word, .big > div, tr, .rules li, .facts li { break-inside: avoid; }
+  .table-wrap { overflow: visible; } thead { display: table-header-group; }
+  /* Print keeps the wide drawings, and the mock-up at a width whose height fits one page. */
+  svg.dg.wide { display: block; } svg.dg.narrow { display: none; }
+  .anat { grid-template-columns: 1fr; } svg.dg.anat { max-width: 400px; margin: 0 auto; }
+  /* Print is denser than the screen: the whole page at 82%, full-width text, no page tint. */
+  body { zoom: 0.82; background: #fff; }
+  p, .sub, .lede, figure.fg figcaption, .facts li, .rules li, .callout, footer p, .rl .x { max-width: none; }
+  .big { grid-template-columns: repeat(4, minmax(0, 1fr)); } .pns.c3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  h2, h3, h4, .sub { break-after: avoid; } .sub { break-inside: avoid; }
+  section { margin-top: 26px; }
+  header.hero, .asks li { box-shadow: none; }
+  a { color: inherit; text-decoration: none; }
+}
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+
+/* The report's own parts. Risk is an ordered scale, so it is one hue from light to dark, and every use carries its word. */
+:root { --r-low: #f6d5d1; --r-med: #d9695f; --r-high: #8a1c16; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --r-low: #55302d; --r-med: #c45a51; --r-high: #ffb9b1; } }
+:root[data-theme="dark"] { --r-low: #55302d; --r-med: #c45a51; --r-high: #ffb9b1; }
+@media print { :root, :root[data-theme="dark"], :root:not([data-theme="light"]) { --r-low: #f6d5d1; --r-med: #d9695f; --r-high: #8a1c16; } }
+.rk { stroke: none; } .rk.high { fill: var(--r-high); } .rk.med { fill: var(--r-med); }
+.rk.low { fill: var(--r-low); stroke: var(--r-med); stroke-width: 1; } .rk.skim, .rk.was { fill: var(--before); } .rk.now { fill: var(--accent); } .rk.tick { fill: var(--text); }
+.bx.hib { fill: var(--surface2); stroke: var(--r-high); stroke-width: 1.5; }
+.lt { fill: var(--surface); stroke: var(--text); stroke-width: 1.3; }
+.mh { fill: var(--good); } .mt { fill: none; stroke: var(--surface); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.ml { fill: var(--surface); stroke: var(--warn); stroke-width: 1.6; } .mlf { fill: var(--warn); }
+/* A check that does not hold yet: an empty dashed ring. */
+.mo { fill: var(--surface); stroke: var(--muted); stroke-width: 1.6; stroke-dasharray: 3 2; }
+.rule { stroke: var(--line); stroke-width: 1; }
+svg.dg.grid { max-width: 470px; } svg.dg.pic { max-width: 380px; margin: 0; }
+/* The flag of an answer changed on purpose: filled for the change of intent, hollow for the others. */
+svg.fl { width: 13px; height: 15px; flex: none; vertical-align: -2px; margin-right: 5px; fill: var(--surface); stroke: var(--warn); stroke-width: 1.7; stroke-linejoin: round; }
+svg.fl.full { fill: var(--warn); }
+.q { border-left: 4px solid var(--accent); background: var(--accentsoft); padding: 12px 18px; border-radius: 0 10px 10px 0; margin: 12px 0 10px; }
+.q .ql { font-size: 13px; letter-spacing: .06em; text-transform: uppercase; font-weight: 700; color: var(--accent); }
+.q p { font-size: 18px; line-height: 1.4; margin: 3px 0 6px; max-width: 80ch; }
+.q ol { margin: 0; padding-left: 22px; font-size: 15px; } .q li { margin: 1px 0; }
+.rec { margin: 10px 0 0; max-width: 100ch; font-size: 16px; }
+.hero .big { margin-top: 12px; } .hero .big div { padding: 10px 14px; }
+.big b.w { font-size: 21px; } .hero .big span { font-size: 13.5px; }
+.chip { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; font-weight: 600; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--border); background: var(--surface2); white-space: nowrap; }
+.chip i { width: 13px; height: 9px; border-radius: 2px; display: inline-block; }
+.chip svg.fl { margin-right: 0; }
+.chip.high i { background: var(--r-high); } .chip.medium i { background: var(--r-med); } .chip.low i { background: var(--r-low); outline: 1px solid var(--r-med); }
+.chip.intent { border-color: var(--warn); background: var(--warnsoft); } .chip.answer { border-color: var(--warn); }
+.lb { display: inline-grid; place-items: center; width: 24px; height: 24px; border-radius: 6px; border: 1.5px solid var(--text); font-weight: 700; font-size: 13.5px; background: var(--surface); flex: none; }
+/* Part 2: a row per change, three cells joined by arrows. A table, so a screen reader reads it by row and a phone stacks it. */
+table.it { border-collapse: separate; border-spacing: 14px 9px; font-size: 14.5px; line-height: 1.45; }
+table.it th { background: none; padding: 0 2px; border: 0; }
+table.it td { border: 1.2px solid var(--line); border-radius: 9px; padding: 9px 11px; position: relative; }
+table.it td.k { border: 0; padding: 9px 0 0; min-width: 0; font-weight: 400; }
+table.it td.k b { display: block; margin: 5px 0 4px; }
+table.it td.in { background: var(--surface2); }
+table.it td.now { background: var(--goodsoft); border-color: var(--good); }
+table.it tr.intent td.now { background: var(--warnsoft); border-color: var(--warn); }
+table.it tr.intent td:not(.k) { border-width: 2.4px; border-color: var(--warn); }
+table.it td.fo::after, table.it td.now::after { content: ""; position: absolute; left: -12px; top: 50%; margin-top: -5px; border: 5px solid transparent; border-left: 7px solid var(--muted); border-right: 0; }
+.tagx { display: inline-block; font-size: 12px; color: var(--muted); border: 1px solid var(--border); border-radius: 6px; padding: 0 6px; background: var(--surface); white-space: nowrap; }
+figure.fg.flat { padding: 4px; } figure.fg.flat figcaption { margin: 6px 12px 10px; }
+/* A drawing beside its text: side by side on a desktop and on paper, stacked on a phone. */
+.duo { display: grid; grid-template-columns: minmax(0, 430px) minmax(0, 1fr); gap: 22px; align-items: start; margin-top: 14px; }
+.duo figure.fg { margin: 0; } .duo > div > :first-child { margin-top: 0; }
+.steps { counter-reset: st; list-style: none; padding: 0; margin: 0 0 8px; display: grid; gap: 7px; }
+.steps li, .skim { display: grid; grid-template-columns: 26px minmax(0, 1fr); gap: 10px; align-items: start; background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 8px 12px; font-size: 14.5px; line-height: 1.45; }
+.steps li { counter-increment: st; }
+.steps li::before { content: counter(st); width: 24px; height: 24px; border-radius: 50%; background: var(--surface2); border: 1px solid var(--line); font-weight: 700; font-size: 13px; display: grid; place-items: center; }
+.steps li.first::before { background: var(--accent); border-color: var(--accent); color: var(--surface); }
+.steps .min, .skim .min { font-variant-numeric: tabular-nums; font-size: 13px; color: var(--muted); white-space: nowrap; margin-left: 6px; }
+.steps .x, .skim .x { display: block; color: var(--muted); } .steps b { overflow-wrap: anywhere; } .steps b code { white-space: normal; }
+#grid figure.fg { max-width: 560px; }
+.steps .rf, .skim .rf { font-size: 11.5px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; color: var(--accent); margin-right: 6px; }
+/* What can be skimmed is set apart from the steps: a dashed frame, a grey bar where a step has its number. */
+.skim { border-style: dashed; background: var(--surface2); } .skim .rf { color: var(--muted); }
+.skim i { width: 22px; height: 10px; border-radius: 3px; background: var(--before); margin-top: 7px; }
+.dblock { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 14px 18px; box-shadow: var(--shadow); margin: 12px 0; }
+.dblock h3 { margin: 0 0 4px; font-size: 17.5px; } .dblock p { margin: 4px 0; max-width: none; }
+.dblock .table-wrap { box-shadow: none; } .dblock .pns { margin: 12px 0; }
+.lines { list-style: none; padding: 0; margin: 12px 0; display: grid; gap: 7px; }
+.lines > li { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 8px 14px; }
+ol.lines { counter-reset: q; } ol.lines > li { counter-increment: q; display: grid; grid-template-columns: 26px minmax(0, 1fr); gap: 10px; }
+ol.lines > li::before { content: counter(q); width: 24px; height: 24px; border-radius: 50%; background: var(--accent); color: var(--surface); font-weight: 700; font-size: 13px; display: grid; place-items: center; margin-top: 1px; }
+/* Folded parts. A card's summary is its one line in view. */
+details.ev, details.card { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; margin: 8px 0; }
+details.ev { padding: 2px 14px; } details.ev > summary { cursor: pointer; font-weight: 600; font-size: 14.5px; padding: 7px 0; color: var(--muted); }
+details.ev[open] > summary { border-bottom: 1px solid var(--border); margin-bottom: 8px; color: var(--text); }
+details.ev .table-wrap { box-shadow: none; }
+details.card > summary { list-style: none; cursor: pointer; display: flex; flex-wrap: wrap; gap: 5px 9px; align-items: center; padding: 9px 14px; }
+details.card > summary::-webkit-details-marker { display: none; }
+details.card > summary .sx { flex: 1 1 320px; font-size: 15px; }
+details.card > summary::after { content: "+"; font-weight: 700; font-size: 18px; line-height: 1; color: var(--accent); }
+details.card[open] > summary { border-bottom: 1px solid var(--border); } details.card[open] > summary::after { content: "\2212"; }
+.card .two { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 360px); gap: 20px; align-items: start; padding: 12px 14px 14px; }
+.kv { display: grid; grid-template-columns: 104px minmax(0, 1fr); gap: 6px 12px; margin: 0; }
+.kv dt { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); font-weight: 600; padding-top: 3px; }
+.kv dd { margin: 0; font-size: 14.5px; }
+.card figure { margin: 0; } .card figcaption { font-size: 13px; color: var(--muted); margin-top: 6px; }
+code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: .9em; background: var(--surface2); padding: 1px 4px; border-radius: 4px; overflow-wrap: anywhere; }
+td .src { display: block; font-size: 13px; color: var(--muted); margin-top: 3px; overflow-wrap: anywhere; }
+@media (max-width: 840px) { .duo { grid-template-columns: 1fr; } .card .two { grid-template-columns: 1fr; } }
+@media (max-width: 680px) {
+  .kv { grid-template-columns: 1fr; gap: 2px; } .kv dd { margin-bottom: 8px; }
+  .dblock { padding: 12px 14px; } .q p { font-size: 17px; }
+  figure.fg.flat { padding: 0; }
+  table.it { border-spacing: 0; } table.it tr { padding: 12px; }
+  table.it td:not(.k) { padding: 8px 10px; margin-top: 6px; }
+  table.it td.k { padding: 0; } table.it td.k b { display: inline; margin: 0 6px; }
+  table.it td.fo::after, table.it td.now::after { content: none; }
+}
+
+/* At phone width nothing may force a sideways scroll: the cells and tags kept on one line elsewhere may wrap. */
+@media (max-width: 480px) {
+  td.n, .numc, .tag, .tagx, .chip, .rl .rn, .steps .min, .skim .min { white-space: normal; overflow-wrap: anywhere; }
+  pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+  /* A token longer than the line (a commit id, a path, an address) breaks where it must, in any prose. */
+  p, li, dd, summary { overflow-wrap: anywhere; }
+}
+</style>
+</head>
+<body>
+<svg width="0" height="0" class="defs" aria-hidden="true"><defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="mk "/></marker><marker id="ah-bad" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="mk bad"/></marker><marker id="ah-good" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="mk good"/></marker><marker id="ah-acc" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="mk acc"/></marker></defs></svg>
+<div class="layout">
+<nav class="toc" aria-label="Contents">
+  <div class="brand">Decision report</div>
+  <ol><li><a href="#decision">The decision</a></li>
+<li><a href="#intent">Intent and the gap</a></li>
+<li><a href="#look">Where to look</a></li>
+<li><a href="#grid">Risk and verification</a></li>
+<li><a href="#changes">The changes</a></li>
+<li><a href="#decisions">The decisions</a></li>
+<li><a href="#fits">How it fits</a></li>
+<li><a href="#gaps">Not covered</a></li>
+<li><a href="#asks">Our asks</a></li>
+<li><a href="#evidence">Evidence</a></li>
+</ol>
+  <div class="theme"><button type="button" id="theme-toggle">Light or dark</button></div>
+</nav>
+<main>
+<header class="hero" id="decision">
+  <div class="eyebrow">Decision report &middot; Rerail pull request #1715</div>
+  <h1>Hooks and sessions read only what changed, and drop removed worktrees</h1>
+  <div class="q"><div class="ql">1. The one question</div>
+  <p>May hooks reuse rule-file reads until the file watch reports a change, when Windows and macOS report one check late?</p>
+  <ol><li><svg class="fl" viewBox="0 0 14 16" aria-hidden="true"><path d="M2 1v14M2 1h10l-3 4l3 4h-10"/></svg>On Windows and macOS, one check after an edit may run on older rules.</li><li><svg class="fl" viewBox="0 0 14 16" aria-hidden="true"><path d="M2 1v14M2 1h10l-3 4l3 4h-10"/></svg>A turn end during a running scan waits for one more whole read.</li></ol></div>
+  <p class="rec"><b>We recommend:</b> merge once a maintainer accepts the one late check on Windows and macOS and the longer turn end, about 16 ms on Linux and 38 ms on Windows.</p>
+  <div class="big">
+    <div><b class="w">3,754 lines</b><span>in 64 files. 1,890 ship, 334 run in every test run, 1,530 are tests and text.</span></div><div><b class="w">Code owners review</b><span>High-risk storage path and two timing rulings.</span></div><div><b class="w">Waits on Two rulings</b><span>The late check and the turn-end wait.</span></div><div><b class="w">4 not verified</b><span><a href="#gaps">Part 8</a> lists each.</span></div>
+  </div>
+  <p class="state">Read from <a href="https://github.com/neralabs/rerail/pull/1715">GitHub</a> on 17 December 2026, at head a57a8106f992.</p>
+</header>
+<section id="intent"><h2>2. Intent, and the gap</h2>
+<figure class="fg flat"><table class="tc it"><colgroup><col style="width:15%"><col style="width:25%"><col style="width:29%"><col style="width:31%"></colgroup><thead><tr><th>Change</th><th>Intended</th><th>Found</th><th>Now</th></tr></thead><tbody><tr><td class="k"><span class="lb">A</span><b>Rule file freshness</b></td><td class="in" data-l="Intended">A hook checks the rules as they are on disk; a catalog is kept while its files stay the same. <span class="tagx">our reading</span></td><td class="fo" data-l="Found">Freshness checks took 47.69% of busy time with four sessions. <span class="tagx">load runs, #1684</span></td><td class="now" data-l="Now"><svg class="fl" viewBox="0 0 14 16" aria-hidden="true"><path d="M2 1v14M2 1h10l-3 4l3 4h-10"/></svg><b>Closes the gap, changes answer 1.</b> and keeps each read until the watch reports a change; Windows and macOS may run one check late.</td></tr><tr><td class="k"><span class="lb">B</span><b>Removed worktrees</b></td><td class="in" data-l="Intended">A session lets go of a worktree that is gone. <span class="tagx">our reading</span></td><td class="fo" data-l="Found">After 99 of 100 worktrees were removed, 101 rule workspaces stayed. <span class="tagx">one reading</span></td><td class="now" data-l="Now"><b>Closes the gap</b> and every cache kept by checkout drops a removed worktree&#x27;s paths.</td></tr><tr><td class="k"><span class="lb">C</span><b>Caches by checkout</b></td><td class="in" data-l="Intended">A cache keyed by checkout path holds live checkouts. <span class="tagx">our reading</span></td><td class="fo" data-l="Found">A removed worktree&#x27;s entries stayed until the daemon ended. <span class="tagx">one reading</span></td><td class="now" data-l="Now"><b>Closes the gap</b> and a check refuses a new cache that neither joins the release nor names its keys.</td></tr><tr><td class="k"><span class="lb">D</span><b>First shell result</b></td><td class="in" data-l="Intended">The first shell result checks the files its command changed. <span class="tagx">our reading</span></td><td class="fo" data-l="Found">10 of 10 sessions listed all five folders again at the first shell result. <span class="tagx">#1665, a maintainer&#x27;s repeat</span></td><td class="now" data-l="Now"><svg class="fl" viewBox="0 0 14 16" aria-hidden="true"><path d="M2 1v14M2 1h10l-3 4l3 4h-10"/></svg><b>Closes the gap, changes answer 2.</b> by starting the watch before the first walk; a turn end during a scan waits for one more read.</td></tr></tbody></table>
+<figcaption>Found in December 2026 on a 16-core Linux x64 machine and a Windows 11 laptop, in load runs of several sessions.</figcaption></figure>
+<details class="ev"><summary>Sources at main, and causes</summary><div class="table-wrap"><table class="tc tight"><colgroup><col style="width:16%"><col style="width:42%"><col style="width:42%"></colgroup><thead><tr><th>Change</th><th>Where main states the intent</th><th>The cause, and what was measured</th></tr></thead><tbody><tr><td class="k">A. Rule file freshness</td><td data-l="Where main states the intent">At <code>main</code>, <code>loadRuleCatalog</code> and the session catalog compare the stamps of every rule file, manifest and include at each hook, and the edit check hashes every <code>.rerail</code> rule file, so each hook reads them all to learn that nothing changed.</td><td data-l="The cause, and what was measured">Each hook ran every freshness check against the disk: a stat per rule file, manifest and include, and a SHA-256 per <code>.rerail</code> rule file and include, though the daemon&#x27;s file watch already reports each change to those folders.</td></tr><tr><td class="k">B. Removed worktrees</td><td data-l="Where main states the intent">At <code>main</code> a session releases what it kept about a checkout only when the session ends; nothing tells the caches kept by checkout that a linked worktree&#x27;s folder is gone.</td><td data-l="The cause, and what was measured">A session that reached a linked worktree kept its rules, Git answers, catalogs and watches until the session ended, and kept looking for the folder at each walk.</td></tr><tr><td class="k">C. Caches by checkout</td><td data-l="Where main states the intent">At <code>main</code> the recorded rules, the rule configuration and the repository registry keep entries by checkout path, and only Git pruning clears some of them.</td><td data-l="The cause, and what was measured">No release reached those caches when a worktree&#x27;s folder went away; only a session&#x27;s end or Git pruning cleared parts of them.</td></tr><tr><td class="k">D. First shell result</td><td data-l="Where main states the intent"><code>docs/attribution-registry.md</code> at <code>main</code> says a session&#x27;s walk reads the paths its watch reports; the runtime handed the session its watch only once it joined the shared walk of other worktrees.</td><td data-l="The cause, and what was measured">The watch started after the initial walk, so the first shell result had no notices and listed the whole folder again. A turn end trusted a running scan that may have passed a folder that became unreadable since.</td></tr></tbody></table></div></details>
+</section><section id="look"><h2>3. Where to look</h2>
+<p class="sub">Minutes are our estimate.</p>
+<div class="duo"><figure class="fg"><svg viewBox="0 0 340 445" role="img" aria-label="The changed files as bars sized by changed lines, grouped by change and coloured by risk. Code to read: A, Rule files read after a change, high risk, 1,021 lines; B, Removed worktrees leave the session, high risk, 691 lines; C, Caches drop a removed checkout, medium risk, 415 lines; D, A session&#x27;s watch starts first, medium risk, 97 lines. Read first: rule-file-reads.ts, checkout-removal.ts, worktree-walks.ts. To skim: 1,521 lines of tests and 9 lines of release notes and the attribution registry page." class="dg map"><text x="4" y="14" class="t b">Code to read</text><text x="336" y="14" text-anchor="end" class="t s">bar: changed lines</text><rect x="4.5" y="24.5" width="19" height="19" rx="5" class="lt"/><text x="14" y="38" text-anchor="middle" class="t b">A</text><rect x="30" y="29" width="14" height="10" rx="2" class="rk high"/><text x="49" y="38" class="t s">High risk, 1,021 lines</text><text x="128" y="59" text-anchor="end" class="t s">rule-file-reads.ts</text><g><title>rule-file-reads.ts: 428 changed lines, high risk</title><path d="M134 50h81a4 4 0 0 1 4 4v3a4 4 0 0 1 -4 4h-81z" class="rk high"/></g><text x="224" y="59" class="t n">428</text><text x="336" y="59" text-anchor="end" class="t b acc">read first</text><circle cx="254" cy="55" r="8.5" class="nc"/><text x="254" y="59" text-anchor="middle" class="t b inv">1</text><text x="128" y="76" text-anchor="end" class="t s">catalog and edit check</text><g><title>catalog and edit check: 520 changed lines, high risk</title><path d="M134 67h99.271a4 4 0 0 1 4 4v3a4 4 0 0 1 -4 4h-99.271z" class="rk high"/></g><text x="242.271" y="76" class="t n">520</text><text x="128" y="93" text-anchor="end" class="t s">stamp check</text><g><title>stamp check: 73 changed lines, high risk</title><path d="M134 84h10.4977a4 4 0 0 1 4 4v3a4 4 0 0 1 -4 4h-10.4977z" class="rk high"/></g><text x="153.498" y="93" class="t n">73</text><rect x="4.5" y="107.5" width="19" height="19" rx="5" class="lt"/><text x="14" y="121" text-anchor="middle" class="t b">B</text><rect x="30" y="112" width="14" height="10" rx="2" class="rk high"/><text x="49" y="121" class="t s">High risk, 691 lines</text><text x="128" y="142" text-anchor="end" class="t s">checkout-removal.ts</text><g><title>checkout-removal.ts: 43 changed lines, high risk</title><path d="M134 133h4.53972a4 4 0 0 1 4 4v3a4 4 0 0 1 -4 4h-4.53972z" class="rk high"/></g><text x="147.54" y="142" class="t n">43</text><text x="336" y="142" text-anchor="end" class="t b acc">read first</text><circle cx="254" cy="138" r="8.5" class="nc"/><text x="254" y="142" text-anchor="middle" class="t b inv">2</text><text x="128" y="159" text-anchor="end" class="t s">code-rule-bridge.ts</text><g><title>code-rule-bridge.ts: 371 changed lines, high risk</title><path d="M134 150h69.6799a4 4 0 0 1 4 4v3a4 4 0 0 1 -4 4h-69.6799z" class="rk high"/></g><text x="212.68" y="159" class="t n">371</text><text x="128" y="176" text-anchor="end" class="t s">walks and Git answers</text><g><title>walks and Git answers: 277 changed lines, high risk</title><path d="M134 167h51.0117a4 4 0 0 1 4 4v3a4 4 0 0 1 -4 4h-51.0117z" class="rk high"/></g><text x="194.012" y="176" class="t n">277</text><rect x="4.5" y="190.5" width="19" height="19" rx="5" class="lt"/><text x="14" y="204" text-anchor="middle" class="t b">C</text><rect x="30" y="195" width="14" height="10" rx="2" class="rk med"/><text x="49" y="204" class="t s">Medium risk, 415 lines</text><text x="128" y="225" text-anchor="end" class="t s">22 files</text><g><title>22 files: 415 changed lines, medium risk</title><path d="M134 216h78.4182a4 4 0 0 1 4 4v3a4 4 0 0 1 -4 4h-78.4182z" class="rk med"/></g><text x="221.418" y="225" class="t n">415</text><rect x="4.5" y="239.5" width="19" height="19" rx="5" class="lt"/><text x="14" y="253" text-anchor="middle" class="t b">D</text><rect x="30" y="244" width="14" height="10" rx="2" class="rk med"/><text x="49" y="253" class="t s">Medium risk, 97 lines</text><text x="128" y="274" text-anchor="end" class="t s">worktree-walks.ts</text><g><title>worktree-walks.ts: 91 changed lines, medium risk</title><path d="M134 265h14.0724a4 4 0 0 1 4 4v3a4 4 0 0 1 -4 4h-14.0724z" class="rk med"/></g><text x="157.072" y="274" class="t n">91</text><text x="336" y="274" text-anchor="end" class="t b acc">read first</text><circle cx="254" cy="270" r="8.5" class="nc"/><text x="254" y="274" text-anchor="middle" class="t b inv">3</text><text x="128" y="291" text-anchor="end" class="t s">2 other files</text><g><title>2 other files: 6 changed lines, medium risk</title><path d="M134 282h0a2 2 0 0 1 2 2v7a2 2 0 0 1 -2 2h0z" class="rk med"/></g><text x="140.192" y="291" class="t n">6</text><line x1="4" y1="305" x2="336" y2="305" class="ar thin"/><text x="4" y="325" class="t b">Skim: tests and text</text><text x="128" y="345" text-anchor="end" class="t s">tests of A</text><g><title>Tests of change A: 692 changed lines, skim</title><path d="M134 336h133.43a4 4 0 0 1 4 4v3a4 4 0 0 1 -4 4h-133.43z" class="rk skim"/></g><text x="276.43" y="345" class="t n">692</text><text x="128" y="362" text-anchor="end" class="t s">tests of B</text><g><title>Tests of change B: 487 changed lines, skim</title><path d="M134 353h92.7173a4 4 0 0 1 4 4v3a4 4 0 0 1 -4 4h-92.7173z" class="rk skim"/></g><text x="235.717" y="362" class="t n">487</text><text x="128" y="379" text-anchor="end" class="t s">tests of C</text><g><title>Tests of change C: 160 changed lines, skim</title><path d="M134 370h27.7757a4 4 0 0 1 4 4v3a4 4 0 0 1 -4 4h-27.7757z" class="rk skim"/></g><text x="170.776" y="379" class="t n">160</text><text x="128" y="396" text-anchor="end" class="t s">tests of D</text><g><title>Tests of change D: 182 changed lines, skim</title><path d="M134 387h32.1449a4 4 0 0 1 4 4v3a4 4 0 0 1 -4 4h-32.1449z" class="rk skim"/></g><text x="175.145" y="396" class="t n">182</text><text x="128" y="413" text-anchor="end" class="t s">Docs and notes</text><g><title>Release notes and the attribution registry page: 9 lines</title><path d="M134 404h0a2 2 0 0 1 2 2v7a2 2 0 0 1 -2 2h0z" class="rk skim"/></g><text x="140.787" y="413" class="t n">9</text><rect x="4" y="429" width="14" height="10" rx="2" class="rk high"/><text x="22" y="438" class="t s">High</text><rect x="62.8" y="429" width="14" height="10" rx="2" class="rk med"/><text x="80.8" y="438" class="t s">Medium</text><rect x="133" y="429" width="14" height="10" rx="2" class="rk low"/><text x="151" y="438" class="t s">Low risk</text><rect x="214.6" y="429" width="14" height="10" rx="2" class="rk skim"/><text x="232.6" y="438" class="t s">Skim</text></svg>
+<figcaption>The rule-file module and the session bridge hold most lines; each file counts once.</figcaption></figure>
+<div><ol class="steps"><li class="first"><div><span class="rf">Read first</span><b><code>rule-file-reads.ts</code>: <code>#read</code>, <code>canKeep</code>, <code>#noticed</code></b><span class="min">15 min</span><span class="x">Can a change go unseen while its read stays kept?</span></div></li><li class="first"><div><span class="rf">Read first</span><b><code>checkout-removal.ts</code>: <code>onCheckoutRemoval</code>, <code>checkoutRecords</code></b><span class="min">6 min</span><span class="x">Does every cache by checkout drop a removed path?</span></div></li><li class="first"><div><span class="rf">Read first</span><b><code>worktree-walks.ts</code>: <code>#walkOnce</code>, <code>preparation</code>, <code>#start</code></b><span class="min">8 min</span><span class="x">Does one session&#x27;s failure stay its own?</span></div></li><li><div><b><code>rule-catalog.ts</code>, <code>checkout-packs.ts</code>, <code>packs-file.ts</code>, <code>tree-configuration.ts</code>, <code>worktree-pack.ts</code>, <code>rule-documents.ts</code>, <code>rr-rule-reads.ts</code>, <code>rr-rule-files.ts</code>, <code>rule-packs.ts</code>, <code>repository-manifest.ts</code>, <code>engine-service.ts</code>, <code>index.ts</code> and <code>check-owned-builtins.mjs</code></b><span class="min">15 min</span></div></li><li><div><b><code>code-rule-bridge.ts</code>, <code>checkout-code-rule-router.ts</code>, <code>registrations.ts</code>, <code>git.ts</code>, <code>ignore-rule-files.ts</code>, <code>worktree-look.ts</code>, <code>rule-configuration.ts</code>, <code>recorded-rules.ts</code>, <code>repository-registry.ts</code> and <code>change-stream.ts</code></b><span class="min">15 min</span></div></li><li><div><b><code>mcp.ts</code>, <code>checkout-control.ts</code>, <code>checkout-owner.ts</code>, <code>declared-submodules.ts</code>, <code>rule-migration.ts</code>, <code>repository-identity.ts</code>, <code>created-rerail-rule.ts</code>, <code>checkout-reader.ts</code>, <code>folder-auditor.ts</code>, <code>code-rule-dsl-catalog.ts</code>, <code>code-rule.ts</code>, <code>rr-over-budget.ts</code>, <code>rr-run-queue.ts</code>, <code>ledger-paths.ts</code> and <code>kept-runtimes.ts</code></b><span class="min">6 min</span></div></li><li><div><b><code>runtime.ts</code>, <code>worktree-notices.ts</code>, <code>check_no_new_caches.py</code>, <code>checkout-records.mjs</code>, <code>attribution-scene.ts</code>, <code>pre-commit.sh</code> and <code>package.json</code></b><span class="min">6 min</span></div></li></ol>
+<div class="skim"><i></i><div><span class="rf">Then skim</span><b>Tests and text</b><span class="min">20 min</span><span class="x">Read the second-writer cases in <code>watched-catalogs.test.ts</code> and the removal cases in <code>removed-worktrees.test.ts</code>: each compares what a session gets with a fresh read.</span></div></div>
+</div></div>
+</section><section id="grid"><h2>4. Risk against verification</h2>
+<figure class="fg"><svg viewBox="0 0 340 278" role="img" aria-label="The changes by risk, high on top, against six checks. A, Rule files, high risk: independent review holds with a limit, users lose nothing holds with a limit, Windows 11: no new failure does not hold yet. B, Removed trees, high risk: independent review holds with a limit, Windows 11: no new failure holds with a limit. C, Cache release, medium risk: independent review holds with a limit, Windows 11: no new failure does not hold yet. D, Session watch, medium risk: independent review holds with a limit, users lose nothing holds with a limit. CI at this head does not hold yet for every change." class="dg grid"><text x="150" y="13" text-anchor="middle" class="t b">1</text><text x="184" y="13" text-anchor="middle" class="t b">2</text><text x="218" y="13" text-anchor="middle" class="t b">3</text><text x="252" y="13" text-anchor="middle" class="t b">4</text><text x="286" y="13" text-anchor="middle" class="t b">5</text><text x="320" y="13" text-anchor="middle" class="t b">6</text><rect x="1" y="20" width="338" height="82" rx="8" class="bx hib"/><rect x="9" y="25" width="14" height="10" rx="2" class="rk high"/><text x="28" y="34" class="t s b">High risk</text><rect x="8.5" y="42.5" width="19" height="19" rx="5" class="lt"/><text x="18" y="56" text-anchor="middle" class="t b">A</text><text x="34" y="56" class="t b">Rule files</text><g><title>Rule files, fails without the fix: Four second-writer cases match a full scan. At the head, a case fails when a missing entry&#x27;s read is not kept and when the referenced folder&#x27;s last rule is not seen.</title><circle cx="150" cy="52" r="8" class="mh"/><path d="M146 52l3 3l5 -6" class="mt"/></g><g><title>Rule files, independent review: The repository reviewer found no blocker at 2e7701a33a. Its follow-ups are answered at the head, which it has not read yet.</title><circle cx="184" cy="52" r="7.4" class="ml"/><path d="M184 44.6A7.4 7.4 0 0 0 184 59.4Z" class="mlf"/></g><g><title>Rule files, users lose nothing: On Windows and macOS one check after an edit may run on rules read before it; the edit check still reads the disk there.</title><circle cx="218" cy="52" r="7.4" class="ml"/><path d="M218 44.6A7.4 7.4 0 0 0 218 59.4Z" class="mlf"/></g><g><title>Rule files, rules scan: nothing new: Both scans ran 91 rules at `a57a8106f9` and found nothing new. The cache check&#x27;s functions each count 6 or less, its entry point 4 where `main` has 34.</title><circle cx="252" cy="52" r="8" class="mh"/><path d="M248 52l3 3l5 -6" class="mt"/></g><g><title>Rule files, Windows 11: no new failure: No Windows 11 run of this part at the head.</title><circle cx="286" cy="52" r="7.4" class="mo"/></g><g><title>Rule files, CI at this head: No CI result at the head yet. At `660eac56cd` every job of the repository&#x27;s own passed.</title><circle cx="320" cy="52" r="7.4" class="mo"/></g><line x1="8" y1="68" x2="332" y2="68" class="ar thin"/><rect x="8.5" y="74.5" width="19" height="19" rx="5" class="lt"/><text x="18" y="88" text-anchor="middle" class="t b">B</text><text x="34" y="88" class="t b">Removed trees</text><g><title>Removed trees, fails without the fix: 19 cases fail on `main` and pass at `08d7e02b3a` on Linux x64. The cache check&#x27;s two cases fail at 2e7701a33a and pass at the head.</title><circle cx="150" cy="84" r="8" class="mh"/><path d="M146 84l3 3l5 -6" class="mt"/></g><g><title>Removed trees, independent review: The repository reviewer found no blocker; its follow-ups on the cache check are answered at the head, which it has not read yet.</title><circle cx="184" cy="84" r="7.4" class="ml"/><path d="M184 76.6A7.4 7.4 0 0 0 184 91.4Z" class="mlf"/></g><g><title>Removed trees, users lose nothing: A permission error does not count as gone, and a folder that comes back before Git prunes it is found again.</title><circle cx="218" cy="84" r="8" class="mh"/><path d="M214 84l3 3l5 -6" class="mt"/></g><g><title>Removed trees, rules scan: nothing new: Both scans ran 91 rules at `a57a8106f9` and found nothing new. The cache check&#x27;s functions each count 6 or less, its entry point 4 where `main` has 34.</title><circle cx="252" cy="84" r="8" class="mh"/><path d="M248 84l3 3l5 -6" class="mt"/></g><g><title>Removed trees, Windows 11: no new failure: On Windows 11 one run of the six changed test files beside twelve CI neighbours passed 304 and skipped 4 at `08d7e02b3a`.</title><circle cx="286" cy="84" r="7.4" class="ml"/><path d="M286 76.6A7.4 7.4 0 0 0 286 91.4Z" class="mlf"/></g><g><title>Removed trees, CI at this head: No CI result at the head yet. At `660eac56cd` every job of the repository&#x27;s own passed.</title><circle cx="320" cy="84" r="7.4" class="mo"/></g><rect x="1" y="107" width="338" height="82" rx="8" class="bx zone"/><rect x="9" y="112" width="14" height="10" rx="2" class="rk med"/><text x="28" y="121" class="t s b">Medium risk</text><rect x="8.5" y="129.5" width="19" height="19" rx="5" class="lt"/><text x="18" y="143" text-anchor="middle" class="t b">C</text><text x="34" y="143" class="t b">Cache release</text><g><title>Cache release, fails without the fix: Cases fail on `main` and pass at `08d7e02b3a` for the registry, the recorded rules and the edit check&#x27;s queue. The cache check&#x27;s two cases fail at 2e7701a33a and pass at the head.</title><circle cx="150" cy="139" r="8" class="mh"/><path d="M146 139l3 3l5 -6" class="mt"/></g><g><title>Cache release, independent review: The repository reviewer&#x27;s follow-ups on the cache check are answered at the head, which it has not read yet.</title><circle cx="184" cy="139" r="7.4" class="ml"/><path d="M184 131.6A7.4 7.4 0 0 0 184 146.4Z" class="mlf"/></g><g><title>Cache release, users lose nothing: A cache drops only the paths under a checkout found gone; every other entry stays.</title><circle cx="218" cy="139" r="8" class="mh"/><path d="M214 139l3 3l5 -6" class="mt"/></g><g><title>Cache release, rules scan: nothing new: Both scans ran 91 rules at `a57a8106f9` and found nothing new. The cache check&#x27;s functions each count 6 or less, its entry point 4 where `main` has 34.</title><circle cx="252" cy="139" r="8" class="mh"/><path d="M248 139l3 3l5 -6" class="mt"/></g><g><title>Cache release, Windows 11: no new failure: No Windows 11 run of the cache check&#x27;s tests; CI runs them on Linux.</title><circle cx="286" cy="139" r="7.4" class="mo"/></g><g><title>Cache release, CI at this head: No CI result at the head yet. At `660eac56cd` every job of the repository&#x27;s own passed.</title><circle cx="320" cy="139" r="7.4" class="mo"/></g><line x1="8" y1="155" x2="332" y2="155" class="ar thin"/><rect x="8.5" y="161.5" width="19" height="19" rx="5" class="lt"/><text x="18" y="175" text-anchor="middle" class="t b">D</text><text x="34" y="175" class="t b">Session watch</text><g><title>Session watch, fails without the fix: Four cases fail on `main` and pass on Linux x64 and Windows 11. At the head, a case fails at 2e7701a33a when one session&#x27;s preparation throws or rejects.</title><circle cx="150" cy="171" r="8" class="mh"/><path d="M146 171l3 3l5 -6" class="mt"/></g><g><title>Session watch, independent review: The repository reviewer escalated the failed preparation at 2e7701a33a; the head answers it and has not been read yet.</title><circle cx="184" cy="171" r="7.4" class="ml"/><path d="M184 163.6A7.4 7.4 0 0 0 184 178.4Z" class="mlf"/></g><g><title>Session watch, users lose nothing: A turn end that arrives during a running scan waits for one more whole read: about 16 ms on Linux and 38 ms on Windows.</title><circle cx="218" cy="171" r="7.4" class="ml"/><path d="M218 163.6A7.4 7.4 0 0 0 218 178.4Z" class="mlf"/></g><g><title>Session watch, rules scan: nothing new: Both scans ran 91 rules at `a57a8106f9` and found nothing new. The cache check&#x27;s functions each count 6 or less, its entry point 4 where `main` has 34.</title><circle cx="252" cy="171" r="8" class="mh"/><path d="M248 171l3 3l5 -6" class="mt"/></g><g><title>Session watch, Windows 11: no new failure: At `e2aa627c9a` each changed test file passed 30 of 30 runs beside its CI neighbours on Windows 11 and on Linux x64.</title><circle cx="286" cy="171" r="8" class="mh"/><path d="M282 171l3 3l5 -6" class="mt"/></g><g><title>Session watch, CI at this head: No CI result at the head yet. At `660eac56cd` every job of the repository&#x27;s own passed.</title><circle cx="320" cy="171" r="7.4" class="mo"/></g><text x="8" y="208" class="t s">1  fails without the fix</text><text x="168" y="208" class="t s">2  independent review</text><text x="8" y="224" class="t s">3  users lose nothing</text><text x="168" y="224" class="t s">4  rules scan: nothing new</text><text x="8" y="240" class="t s">5  Windows 11: no new failure</text><text x="168" y="240" class="t s">6  CI at this head</text><g><title>holds</title><circle cx="14" cy="264" r="8" class="mh"/><path d="M10 264l3 3l5 -6" class="mt"/></g><text x="28" y="268" class="t s">holds</text><g><title>holds with a limit</title><circle cx="92" cy="264" r="7.4" class="ml"/><path d="M92 256.6A7.4 7.4 0 0 0 92 271.4Z" class="mlf"/></g><text x="106" y="268" class="t s">holds with a limit</text><g><title>does not hold yet</title><circle cx="244.1" cy="264" r="7.4" class="mo"/></g><text x="258.1" y="268" class="t s">not yet</text></svg>
+<figcaption>Start at the kept reads of change A: a stale read there checks an edit against old rules.</figcaption></figure>
+<details class="ev"><summary>Each limit, and each check that does not hold yet</summary><div class="table-wrap"><table class="tc tight"><colgroup><col style="width:18%"><col style="width:22%"><col style="width:60%"></colgroup><thead><tr><th>Change</th><th>Check</th><th>Its limit, or why it does not hold yet</th></tr></thead><tbody><tr><td class="k">A. Rule files</td><td data-l="Check">independent review</td><td data-l="Its limit, or why it does not hold yet">The repository reviewer found no blocker at 2e7701a33a. Its follow-ups are answered at the head, which it has not read yet.</td></tr><tr><td class="k">A. Rule files</td><td data-l="Check">users lose nothing</td><td data-l="Its limit, or why it does not hold yet">On Windows and macOS one check after an edit may run on rules read before it; the edit check still reads the disk there.</td></tr><tr><td class="k">A. Rule files</td><td data-l="Check">Windows 11: no new failure</td><td data-l="Its limit, or why it does not hold yet">No Windows 11 run of this part at the head.</td></tr><tr><td class="k">B. Removed trees</td><td data-l="Check">independent review</td><td data-l="Its limit, or why it does not hold yet">The repository reviewer found no blocker; its follow-ups on the cache check are answered at the head, which it has not read yet.</td></tr><tr><td class="k">B. Removed trees</td><td data-l="Check">Windows 11: no new failure</td><td data-l="Its limit, or why it does not hold yet">On Windows 11 one run of the six changed test files beside twelve CI neighbours passed 304 and skipped 4 at <code>08d7e02b3a</code>.</td></tr><tr><td class="k">C. Cache release</td><td data-l="Check">independent review</td><td data-l="Its limit, or why it does not hold yet">The repository reviewer&#x27;s follow-ups on the cache check are answered at the head, which it has not read yet.</td></tr><tr><td class="k">C. Cache release</td><td data-l="Check">Windows 11: no new failure</td><td data-l="Its limit, or why it does not hold yet">No Windows 11 run of the cache check&#x27;s tests; CI runs them on Linux.</td></tr><tr><td class="k">D. Session watch</td><td data-l="Check">independent review</td><td data-l="Its limit, or why it does not hold yet">The repository reviewer escalated the failed preparation at 2e7701a33a; the head answers it and has not been read yet.</td></tr><tr><td class="k">D. Session watch</td><td data-l="Check">users lose nothing</td><td data-l="Its limit, or why it does not hold yet">A turn end that arrives during a running scan waits for one more whole read: about 16 ms on Linux and 38 ms on Windows.</td></tr><tr><td class="k">A to D</td><td data-l="Check">CI at this head</td><td data-l="Its limit, or why it does not hold yet">No CI result at the head yet. At <code>660eac56cd</code> every job of the repository&#x27;s own passed.</td></tr></tbody></table></div></details>
+</section><section id="changes"><h2>5. The changes</h2>
+<p class="sub">Each line opens its card.</p>
+<details class="card"><summary><span class="lb">A</span><b>Rule files read after a change</b><span class="chip high"><i></i>High risk</span><span class="sx">The catalog&#x27;s share of the daemon&#x27;s busy time fell from 47.69% to 5.31% with four sessions.</span></summary>
+<div class="two"><dl class="kv">
+<dt>Problem</dt><dd>At every hook the daemon reads every installed rule file, pack manifest and include again, and hashes every <code>.rerail</code> rule file, to learn that nothing changed.</dd>
+<dt>Who meets it</dt><dd>Everyone with packs installed, at every hook, more with more packs and sessions: 47.69% of the daemon&#x27;s busy time with four sessions on a 16-core Linux x64 machine (#1684).</dd>
+<dt>What it does</dt><dd><code>rule-file-reads.ts</code> keeps each stat, listing, text and digest while the file watch reports nothing about the file, its folder or a link on its path. A failed read, an empty digest or a place no watch covers reads the disk at the next check. <code>rule-file-stamps</code> refuses a catalog module that reads past it.</dd>
+<dt>Risk</dt><dd>High. A kept read the watch failed to drop would check an edit against old rules or miss a new rule.</dd>
+<dt>Check</dt><dd>Check that every read the session path stamps goes through <code>ruleFileReads()</code>, that only a missing entry is kept after an error, and that a notice drops every read of its folder and the folders&#x27; lookups.</dd>
+</dl><figure><svg viewBox="0 0 340 128" role="img" aria-label="The catalog&#x27;s share of the daemon&#x27;s busy time fell from 47.69% to 5.31% with four sessions, and from 52.48% to 5.98% with eight." class="dg pic"><text x="4" y="17" class="t b">Catalog share, 4 sessions</text><text x="74" y="34" text-anchor="end" class="t s">main</text><g><title>Catalog share, 4 sessions, main: 47.69%</title><path d="M80 24h147.018a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4h-147.018z" class="rk was"/></g><text x="237.018" y="34" class="t n">47.69%</text><text x="74" y="51" text-anchor="end" class="t s">this change</text><g><title>Catalog share, 4 sessions, this change: 5.31%</title><path d="M80 41h12.815a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4h-12.815z" class="rk now"/></g><text x="102.815" y="51" class="t n">5.31%</text><text x="4" y="75" class="t b">Catalog share, 8 sessions</text><text x="74" y="92" text-anchor="end" class="t s">main</text><g><title>Catalog share, 8 sessions, main: 52.48%</title><path d="M80 82h162.187a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4h-162.187z" class="rk was"/></g><text x="252.187" y="92" class="t n">52.48%</text><text x="74" y="109" text-anchor="end" class="t s">this change</text><g><title>Catalog share, 8 sessions, this change: 5.98%</title><path d="M80 99h14.9367a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4h-14.9367z" class="rk now"/></g><text x="104.937" y="109" class="t n">5.98%</text></svg><figcaption>Method: Hooks from four and eight sessions with seven packs on a 16-core Linux x64 machine shared with other work, <code>5dd4d7a88f</code> against <code>main</code> <code>4a842f1afd</code>, one run each; the share is read from the daemon&#x27;s CPU profile.</figcaption></figure></div></details><details class="card"><summary><span class="lb">B</span><b>Removed worktrees leave the session</b><span class="chip high"><i></i>High risk</span><span class="sx">Rule workspaces kept after 99 of 100 worktrees were removed fell from 101 to 2.</span></summary>
+<div class="two"><dl class="kv">
+<dt>Problem</dt><dd>After a linked worktree is removed, a session that reached it from another checkout keeps refreshing its rules and holding its Git answers, catalogs and watches.</dd>
+<dt>Who meets it</dt><dd>People who make and remove linked worktrees while a session runs, such as agents working in parallel: 101 rule workspaces kept after 99 of 100 were removed, on Linux x64.</dd>
+<dt>What it does</dt><dd>When a walk finds a linked worktree&#x27;s folder gone, or a file in its place, <code>checkout-removal.ts</code> tells every cache kept by checkout to drop its paths, across database connections. Git pruning does the same. <code>check_no_new_caches.py</code> refuses a new TypeScript <code>Map</code> or <code>Set</code> that neither joins this release nor says what its keys are.</dd>
+<dt>Risk</dt><dd>High. A path dropped while its folder still exists would lose that worktree&#x27;s rules until the next walk finds it again.</dd>
+<dt>Check</dt><dd>Check that only a missing folder or a file in its place counts as gone, that each cache joined to <code>checkoutRecords</code> drops every path under the removed one, and that a returned folder is registered again.</dd>
+</dl><figure><svg viewBox="0 0 340 70" role="img" aria-label="Rule workspaces kept after 99 of 100 worktrees were removed: 101 on main, 2 with this change, on Linux x64." class="dg pic"><text x="4" y="17" class="t b">Rule workspaces kept</text><text x="74" y="34" text-anchor="end" class="t s">main</text><g><title>Rule workspaces kept, main: 101</title><path d="M80 24h186a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4h-186z" class="rk was"/></g><text x="276" y="34" class="t n">101</text><text x="74" y="51" text-anchor="end" class="t s">this change</text><g><title>Rule workspaces kept, this change: 2</title><path d="M80 41h0a3.76238 3.76238 0 0 1 3.76238 3.76238v4.47525a3.76238 3.76238 0 0 1 -3.76238 3.76238h-0z" class="rk now"/></g><text x="89.7624" y="51" class="t n">2</text></svg><figcaption>Method: One session in a repository of 100 linked worktrees on Linux x64 removed 99 of them and counted the rule workspaces the daemon kept, at <code>65ebda99d2</code> against <code>main</code>, one run each.</figcaption></figure></div></details><details class="card"><summary><span class="lb">C</span><b>Caches drop a removed checkout</b><span class="chip medium"><i></i>Medium risk</span><span class="sx">Each cache kept by checkout path drops a removed worktree&#x27;s entries, across database connections.</span></summary>
+<div class="two"><dl class="kv">
+<dt>Problem</dt><dd>The caches the daemon keeps by checkout path, such as the recorded rules, the rule configuration and the repository registry, held a removed worktree&#x27;s entries until the daemon ended.</dd>
+<dt>Who meets it</dt><dd>People who remove linked worktrees while the daemon runs; each removed worktree left its entries in every such cache.</dd>
+<dt>What it does</dt><dd>Each cache keyed by a checkout joins <code>checkoutRecords</code> and drops a removed path&#x27;s entries. <code>check_no_new_caches.py</code> refuses a new TypeScript <code>Map</code> or <code>Set</code> that neither joins it nor says what its keys are, runs its Rust checks beside that check, and compares a moved file with its old path.</dd>
+<dt>Risk</dt><dd>Medium. A cache that forgets a live checkout reads it again at the next call, which costs time, not a wrong answer.</dd>
+<dt>Check</dt><dd>Check that each cache that joins drops every path under the removed one and nothing else, and that the cache check refuses a new <code>Map</code> with neither a release nor a reason.</dd>
+</dl><figure><svg viewBox="0 0 340 70" role="img" aria-label="The cache check&#x27;s cases at 2e7701a33a and at the head: of two cases, none passed before and both pass now." class="dg pic"><text x="4" y="17" class="t b">Cache check cases passing</text><text x="74" y="34" text-anchor="end" class="t s">main</text><g><title>Cache check cases passing, main: 0 of 2</title><path d="M80 24h0a2 2 0 0 1 2 2v8a2 2 0 0 1 -2 2h0z" class="rk was"/></g><text x="88" y="34" class="t n">0 of 2</text><text x="74" y="51" text-anchor="end" class="t s">this change</text><g><title>Cache check cases passing, this change: 2 of 2</title><path d="M80 41h186a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4h-186z" class="rk now"/></g><text x="276" y="51" class="t n">2 of 2</text></svg><figcaption>Method: The check&#x27;s own two cases, each in a repository of its own: a moved file with an existing <code>Map</code>, and a TypeScript <code>Map</code> refused beside a new Rust static map, at 2e7701a33a and at the head on Linux x64.</figcaption></figure></div></details><details class="card"><summary><span class="lb">D</span><b>A session&#x27;s watch starts first</b><span class="chip medium"><i></i>Medium risk</span><span class="sx">Sessions that listed all five folders again at the first shell result fell from 10 of 10 to 0.</span></summary>
+<div class="two"><dl class="kv">
+<dt>Problem</dt><dd>At a session&#x27;s first shell result, Rerail lists every folder of the checkout again to find the one file the command changed.</dd>
+<dt>Who meets it</dt><dd>Every session, at its first shell command: 10 of 10 sessions on Linux x64 and on Windows 11, and a maintainer saw the same on 0.2.7 (#1665).</dd>
+<dt>What it does</dt><dd>The runtime hands each session its file watch before its first walk, so the first shell result checks only the paths the watch reports. A turn end during a running scan asks for a fresh read. A session whose preparation for a walk fails walks with the checkouts it holds.</dd>
+<dt>Risk</dt><dd>Medium. A notice missed between the watch&#x27;s start and the first walk would leave a change unseen until the next whole read.</dd>
+<dt>Check</dt><dd>Check that the watch starts before the walk&#x27;s first listing, that a turn end during a scan waits for a read that began after it, and that one session&#x27;s failed preparation leaves the shared walk to the others.</dd>
+</dl><figure><svg viewBox="0 0 340 70" role="img" aria-label="Sessions that listed all five folders again at the first shell result: 10 of 10 on main, 0 of 10 with this change, on Linux x64 and Windows 11." class="dg pic"><text x="4" y="17" class="t b">Sessions listing again</text><text x="74" y="34" text-anchor="end" class="t s">main</text><g><title>Sessions listing again, main: 10 of 10</title><path d="M80 24h186a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4h-186z" class="rk was"/></g><text x="276" y="34" class="t n">10 of 10</text><text x="74" y="51" text-anchor="end" class="t s">this change</text><g><title>Sessions listing again, this change: 0 of 10</title><path d="M80 41h0a2 2 0 0 1 2 2v8a2 2 0 0 1 -2 2h0z" class="rk now"/></g><text x="88" y="51" class="t n">0 of 10</text></svg><figcaption>Method: Ten sessions, each running one shell command after its initial walk of a checkout of five folders, counted the folders listed again, at <code>e2aa627c9a</code> on Linux x64 and <code>f2a2a8dd51</code> on Windows 11, against <code>main</code>.</figcaption></figure></div></details>
+</section><section id="decisions"><h2>6. The decisions</h2>
+<div class="dblock"><h3>Should a check on Windows and macOS wait for the engine&#x27;s report thread? <span class="chip answer"><svg class="fl" viewBox="0 0 14 16" aria-hidden="true"><path d="M2 1v14M2 1h10l-3 4l3 4h-10"/></svg>ask 1</span></h3>
+<p><b>We chose</b> not to wait: one check may run on older rules, and the next reads again.</p>
+<p><b>Would change our mind:</b> A Windows or macOS run where the late check costs a finding.</p>
+<details class="ev"><summary>Options and evidence</summary><div class="table-wrap"><table class="tc tight"><colgroup><col style="width:28%"><col style="width:22%"><col style="width:22%"><col style="width:28%"></colgroup><thead><tr><th>Option</th><th>What a user gets</th><th>Cost</th><th>What it breaks</th></tr></thead><tbody><tr><td class="k">Keep reads; one check may be late <span class='tag new'>chosen</span></td><td data-l="What a user gets">Every system gets the kept reads at every hook.</td><td data-l="Cost">On Windows and macOS one check after an edit may run on the rules read before it.</td><td data-l="What it breaks">Nothing on Linux, whose watch hands over every change before the check.</td></tr><tr><td class="k">Wait for the engine&#x27;s thread before each check</td><td data-l="What a user gets">No late check on any system.</td><td data-l="Cost">A change to the rule engine and a wait at every hook.</td><td data-l="What it breaks">The rule engine stays closed to this change.</td></tr><tr><td class="k">Keep reads on Linux only</td><td data-l="What a user gets">No late check anywhere.</td><td data-l="Cost">Windows and macOS keep main&#x27;s cost at every hook.</td><td data-l="What it breaks">Nothing, but most of the gain on those systems is lost.</td></tr></tbody></table></div><p><b>Evidence.</b> Linux&#x27;s watch holds every change the kernel reported before its take, so a check there never runs on an older read. Windows and macOS hand a change over on the engine&#x27;s thread; <code>rule-file-reads.ts</code> states the limit in its header, and the edit check&#x27;s digests read the disk there.</p></details></div>
+<div class="dblock"><h3>Should a turn end during a running scan wait for a fresh read? <span class="chip answer"><svg class="fl" viewBox="0 0 14 16" aria-hidden="true"><path d="M2 1v14M2 1h10l-3 4l3 4h-10"/></svg>ask 2</span></h3>
+<p><b>We chose</b> one more read: the running scan may have passed a folder that became unreadable.</p>
+<p><b>Would change our mind:</b> A turn end that misses the agent&#x27;s deadline because of the wait.</p>
+<details class="ev"><summary>Options and evidence</summary><div class="table-wrap"><table class="tc tight"><colgroup><col style="width:28%"><col style="width:22%"><col style="width:22%"><col style="width:28%"></colgroup><thead><tr><th>Option</th><th>What a user gets</th><th>Cost</th><th>What it breaks</th></tr></thead><tbody><tr><td class="k">Wait for one more whole read <span class='tag new'>chosen</span></td><td data-l="What a user gets">A turn end sees every folder as it is after the last tool call.</td><td data-l="Cost">About 16 ms more on Linux and 38 ms on Windows in a 2,000-file checkout.</td><td data-l="What it breaks">Nothing a person sees, but a longer turn end.</td></tr><tr><td class="k">Trust the running scan</td><td data-l="What a user gets">No extra wait.</td><td data-l="Cost">A folder that became unreadable after the scan passed it goes unreported.</td><td data-l="What it breaks">The report of an unreadable folder.</td></tr></tbody></table></div><p><b>Evidence.</b> Median turn-end wait in a 2,000-file checkout, this change against <code>main</code>, on Linux x64 and Windows 11 at <code>e2aa627c9a</code>.</p></details></div>
+<div class="dblock"><h3>What should a walk do when one session&#x27;s preparation fails?</h3>
+<p><b>We chose</b> that session walks with the checkouts it holds; no other session&#x27;s walk fails.</p>
+<p><b>Would change our mind:</b> A failure that leaves that session&#x27;s checkouts wrong for the walk.</p>
+<details class="ev"><summary>Options and evidence</summary><div class="table-wrap"><table class="tc tight"><colgroup><col style="width:28%"><col style="width:22%"><col style="width:22%"><col style="width:28%"></colgroup><thead><tr><th>Option</th><th>What a user gets</th><th>Cost</th><th>What it breaks</th></tr></thead><tbody><tr><td class="k">Walk with the checkouts it holds <span class='tag new'>chosen</span></td><td data-l="What a user gets">Every session gets the walk&#x27;s findings.</td><td data-l="Cost">A worktree that came back stays released until a later preparation succeeds.</td><td data-l="What it breaks">Nothing more than before the preparation existed.</td></tr><tr><td class="k">Leave that session out, as a failed start is</td><td data-l="What a user gets">No walk from a session in doubt.</td><td data-l="Cost">That session loses the walk&#x27;s findings until its next walk.</td><td data-l="What it breaks">Findings for that session in that walk.</td></tr><tr><td class="k">Fail the walk for every session</td><td data-l="What a user gets">Nothing.</td><td data-l="Cost">Every session&#x27;s walk fails, and the walk is tried again at once.</td><td data-l="What it breaks">Every session&#x27;s findings while the failure lasts.</td></tr></tbody></table></div><p><b>Evidence.</b> At 2e7701a33a a case with one session&#x27;s first preparation throwing or rejecting walked twice and prepared twice; at the head it walks once and both sessions take the walk.</p></details></div>
+</section><section id="fits"><h2>7. How it fits</h2>
+<div class="duo"><figure class="fg"><svg viewBox="0 0 340 216" role="img" aria-label="The change builds on main and merges with it cleanly. #1626 meets it in the ignore rules and the worktree look, #1713 and #1717 in the session bridge and the rule catalog, and #1673 in package.json." class="dg fit"><rect x="4" y="4" width="332" height="50" rx="8" class="bx "/><text x="14" y="23" class="t b">main 7f2494162d</text><text x="14" y="38" class="t s">merges cleanly</text><line x1="170" y1="55" x2="170" y2="79" class="ar " marker-end="url(#ah)"/><text x="176" y="71" class="t s">builds on</text><rect x="4" y="80" width="332" height="46" rx="8" class="bx acc"/><text x="170" y="100" text-anchor="middle" class="t b">Catalog and sessions</text><text x="170" y="116" text-anchor="middle" class="t s">Read only what changed</text><text x="4" y="146" class="t b">Trial merges with open work</text><rect x="4" y="154" width="108" height="58" rx="8" class="bx warn"/><text x="12" y="171" class="t b">#1626</text><text x="12" y="187" class="t s">ignore rules</text><text x="12" y="201" class="t s">worktree look</text><rect x="116" y="154" width="108" height="58" rx="8" class="bx warn"/><text x="124" y="171" class="t b">#1713, #1717</text><text x="124" y="187" class="t s">session bridge</text><text x="124" y="201" class="t s">rule catalog</text><rect x="228" y="154" width="108" height="58" rx="8" class="bx warn"/><text x="236" y="171" class="t b">#1673</text><text x="236" y="187" class="t s">package.json</text></svg></figure>
+<div><p>It merges cleanly with <code>main</code>. #1626, #1713 and #1717 edit the same lines in places; whichever lands second takes the other.</p>
+<p>#1673 drops a script line beside the one this adds to <code>package.json</code>; the second to land keeps both.</p>
+<details class="ev"><summary>Trial merges with open pull requests</summary><p>Trial merges at the head with <code>git merge-tree</code>: <code>main</code>, #1628, #1710, #1714, #1716, #1718, #1736 and #1739 merge cleanly. #1626 meets it in <code>ignore-rule-files.ts</code>, <code>worktree-look.ts</code> and two test files; #1713 in <code>code-rule-bridge.ts</code> and <code>rr-over-budget.ts</code>; #1717 in <code>repository-registry.ts</code>, <code>recorded-rules.ts</code> and <code>rule-catalog.ts</code>; #1673 in <code>package.json</code>.</p></details>
+</div></div>
+</section><section id="gaps"><h2>8. What is not covered</h2>
+<ul class="lines">
+<li><b>Windows 11</b> No Windows 11 run at the head; each part ran there at its own earlier commit.</li>
+<li><b>macOS</b> No run on macOS; its Unicode file-name forms and late reports are untested.</li>
+<li><b>Repeats</b> No 30-run repeats of the changed test files at the head on either system.</li>
+<li><b>Whole suite</b> The whole <code>npm test</code> did not run at the head; two test files fail at the head and at 2e7701a33a alike.</li>
+</ul>
+<details class="ev"><summary>Three limits that stay</summary>
+<p><b>Limits that stay.</b></p>
+<ul class="facts">
+<li>On Windows and macOS one check after an edit may run on rules read before it, and the next check reads again.</li>
+<li>On macOS a notice that spells a name in another Unicode form does not drop the kept read.</li>
+<li><code>rule-file-stamps</code> lets <code>readFileSync</code>, <code>openSync</code>, <code>fstatSync</code>, <code>realpathSync</code> and <code>node:fs/promises</code> through, and leaves <code>rule-documents.ts</code> and <code>rule-packs.ts</code> out whole.</li>
+</ul></details>
+</section><section id="asks"><h2>9. What we ask of you</h2>
+<p class="sub">Asks 1 and 2 rule on answers 1 and 2.</p>
+<ol class="lines">
+<li><div><svg class="fl" viewBox="0 0 14 16" aria-hidden="true"><path d="M2 1v14M2 1h10l-3 4l3 4h-10"/></svg><b>Code owners: may one check after an edit on Windows and macOS run on the rules read before it?</b> We recommend accepting it, as the next check reads again.</div></li>
+<li><div><svg class="fl" viewBox="0 0 14 16" aria-hidden="true"><path d="M2 1v14M2 1h10l-3 4l3 4h-10"/></svg><b>Code owners: may a turn end during a running scan wait for one more whole read?</b> We recommend accepting about 16 ms on Linux and 38 ms on Windows.</div></li>
+</ol>
+</section><section id="evidence"><h2>10. Evidence</h2>
+<p>The description&#x27;s sections Before and after, How it works and How you tested it hold every figure here, each with its commit.</p>
+<details class="ev"><summary>Runs at this head</summary><div class="table-wrap"><table class="tc tight"><colgroup><col style="width:16%"><col style="width:40%"><col style="width:44%"></colgroup><thead><tr><th>Where</th><th>What ran</th><th>Result</th></tr></thead><tbody><tr><td class="k">Linux x64</td><td data-l="What ran">The changed test files, the cache check&#x27;s tests and faults made on purpose, at the head</td><td data-l="Result">260 of 260 tests in the four changed test files, 2 of 2 in the cache check&#x27;s. The walk case fails at 2e7701a33a for a throw and a rejection; the cache check&#x27;s two cases fail over its logic there. Six faults each failed its own case; the last-rule case fails only with both of its guards broken.</td></tr><tr><td class="k">Linux x64</td><td data-l="What ran">The 490 unit test files that reach a changed module, at the head</td><td data-l="Result">482 passed, 5 skipped, 3 failed. Two fail the same way over the source of 2e7701a33a: a resident session test where the checkout&#x27;s folder was replaced, and a Git message-search case. The third passed when run again.</td></tr><tr><td class="k">Linux x64</td><td data-l="What ran">Rules review at the head</td><td data-l="Result">Rerail 0.3.1 and Rerail built from <code>main</code> <code>7f2494162d</code> each ran 91 rules over the 64 changed files: no new finding, two existing ones in edited lines.</td></tr><tr><td class="k">Linux x64</td><td data-l="What ran">Each part&#x27;s own cases at its own commit</td><td data-l="Result">The rule-file change at <code>a3fa00b302</code>: 18 of 18 watched-catalog cases and 172 of 172 owned-builtins cases. The session-watch change at <code>e2aa627c9a</code>: four cases red on <code>main</code>; 15,312 tests passed in the whole suite. The removed-worktree change at <code>08d7e02b3a</code>: 19 cases red on <code>main</code>.</td></tr><tr><td class="k">Windows 11</td><td data-l="What ran">The session-watch change at <code>e2aa627c9a</code></td><td data-l="Result">Four cases red on <code>main</code> and green; each changed test file passed 30 of 30 runs beside its CI neighbours.</td></tr></tbody></table></div></details>
+<details class="ev"><summary>Sources</summary><p>The diff against <code>main</code> <code>7f2494162d</code>, issues #1665 and #1684, the repository reviewer&#x27;s reviews of 16 and 17 December, and our runs on a 16-core Linux x64 machine and a Windows 11 laptop.</p></details>
+</section>
+<footer><p>A figure we could not source is left out.</p></footer>
+</main>
+</div>
+<script>
+(function () {
+  var root = document.documentElement, key = "pr-report-theme";
+  try { var saved = localStorage.getItem(key); if (saved) root.setAttribute("data-theme", saved); } catch (e) {}
+  document.getElementById("theme-toggle").addEventListener("click", function () {
+    var dark = root.getAttribute("data-theme") === "dark" || (!root.getAttribute("data-theme") && window.matchMedia("(prefers-color-scheme: dark)").matches);
+    var next = dark ? "light" : "dark"; root.setAttribute("data-theme", next);
+    try { localStorage.setItem(key, next); } catch (e) {}
+  });
+})();
+</script>
+</body>
+</html>
