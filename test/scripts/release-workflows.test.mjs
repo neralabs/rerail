@@ -3,13 +3,14 @@
 // `latest` (docs/release.md, "Promoting"), and where the release-prep agent's token, model and tools end
 // (docs/release.md, "Release pull request").
 
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { RECORDING_WORKFLOWS } from "../../scripts/release/candidates/journeys-record.mjs";
 import { TRACK_JOB } from "../../scripts/release/candidates/nightly-issue.mjs";
+import { NPM_SERVE_WAIT_MS } from "../../scripts/release/dist-tags.mjs";
 
 const WORKFLOWS = join(dirname(fileURLToPath(import.meta.url)), "..", "..", ".github", "workflows");
 const workflow = (name) => parse(readFileSync(join(WORKFLOWS, name), "utf8"));
@@ -52,14 +53,47 @@ describe("package.yml", () => {
     expect(on.workflow_call.outputs.tarball.value).toBe("${{ jobs.package.outputs.tarball }}");
   });
 
-  it("packs a build of main at the version its caller gives, set before anything is built or packed", () => {
+  it("packs a build of main at the version its caller gives, set with gitHead before anything is built or packed", () => {
     expect(on.workflow_call.inputs.version).toMatchObject({ required: false, default: "", type: "string" });
     const stamp = runs(steps, "main-build.mjs stamp");
     expect(steps[stamp].if).toBe("inputs.version != ''");
     expect(steps[stamp].env.VERSION).toBe("${{ inputs.version }}");
-    expect(steps[stamp].run).toBe('node scripts/release/candidates/main-build.mjs stamp --version "$VERSION"');
+    expect(steps[stamp].env.COMMIT).toBe("${{ github.sha }}");
+    expect(steps[stamp].run).toBe('node scripts/release/candidates/main-build.mjs stamp --version "$VERSION" --commit "$COMMIT"');
     expect(stamp).toBeGreaterThan(runs(steps, "npm ci"));
     expect(stamp).toBeLessThan(runs(steps, "npm run build:clean"));
+  });
+
+  it("builds the debug kernels tool once per OS in kernels-tool and never runs cargo build inside kernels", () => {
+    const { "kernels-tool": tool, kernels } = jobs;
+    expect(tool.permissions).toEqual({ contents: "read", actions: "read" });
+    expect(tool.strategy.matrix.include).toHaveLength(3);
+    for (const entry of tool.strategy.matrix.include) {
+      expect(entry.package).toBeUndefined();
+    }
+    expect(runs(tool.steps, "cargo build --bin rerail-engine")).toBeGreaterThan(-1);
+
+    expect(kernels.needs).toEqual(["kernels-tool"]);
+    expect(kernels.permissions).toEqual({ contents: "read", actions: "read" });
+    expect(runs(kernels.steps, "cargo build")).toBe(-1);
+    expect(kernels.steps.filter((step) => String(step.uses ?? "").startsWith("dtolnay/rust-toolchain@"))).toEqual([]);
+    expect(kernels.steps.filter((step) => step.uses === "./.github/actions/lfs")).toEqual([]);
+    const kernelReuse = kernels.steps.filter((step) => step.uses === "./.github/actions/kernels-artifact");
+    expect(kernelReuse.map((step) => step.with.mode).sort()).toEqual(["find", "upload"]);
+    for (const step of kernelReuse) {
+      expect(String(step.if ?? ""), step.name ?? step.id).toMatch(/^inputs\.reuse-engines(\s*&&\s|$)/u);
+      expect(String(step.if ?? ""), step.name ?? step.id).not.toContain("||");
+    }
+  });
+
+  it("skips Rust toolchain setup in native when both engine and tray hit, and gates tray build on tray miss", () => {
+    const nativeSteps = jobs.native.steps;
+    const readToolchain = nativeSteps.find((step) => step.id === "rust-toolchain");
+    const installToolchain = nativeSteps.find((step) => String(step.uses ?? "").startsWith("dtolnay/rust-toolchain@"));
+    const buildTray = nativeSteps[runs(nativeSteps, "scripts/build/release-tray.mjs")];
+    expect(readToolchain.if).toBe("steps.engine.outputs.hit != 'true' || steps.tray.outputs.hit != 'true'");
+    expect(installToolchain.if).toBe("steps.engine.outputs.hit != 'true' || steps.tray.outputs.hit != 'true'");
+    expect(buildTray.if).toBe("steps.tray.outputs.hit != 'true'");
   });
 });
 
@@ -113,11 +147,16 @@ describe("release.yml", () => {
     expect(publish.needs).toContain("shrinkwrap");
   });
 
-  it("reads back the dist-tag of core and of each engine package published with it", () => {
+  it("reads back the dist-tag of core and of each engine and GPU kernels package published with it", () => {
+    const { publish } = jobs;
+    expect(publish.outputs.kernels).toBe("${{ steps.kernels-specs.outputs.specs }}");
+    const specs = publish.steps.find((step) => step.id === "kernels-specs");
+    expect(specs.run).toContain('node scripts/release/kernels/packages.mjs specs release "$RELEASE_CHANNEL"');
+    expect(specs.env).toEqual({ RELEASE_CHANNEL: "${{ needs.metadata.outputs.channel }}" });
     const check = jobs["dist-tags"].steps[runs(jobs["dist-tags"].steps, "dist-tags-check.mjs")];
     expect(check.run).toContain('node scripts/release/engine/release.mjs specs "$VERSION" "$CHANNEL"');
-    expect(check.run).toContain('RELEASED="@neralabs/rerail@${VERSION}:${CHANNEL} ${engines}" node scripts/release/dist-tags-check.mjs');
-    expect(check.env).toEqual({ VERSION: "${{ needs.metadata.outputs.version }}", CHANNEL: "${{ needs.metadata.outputs.channel }}" });
+    expect(check.run).toContain('RELEASED="@neralabs/rerail@${VERSION}:${CHANNEL} ${engines} ${KERNELS}" node scripts/release/dist-tags-check.mjs');
+    expect(check.env).toEqual({ VERSION: "${{ needs.metadata.outputs.version }}", CHANNEL: "${{ needs.metadata.outputs.channel }}", KERNELS: "${{ needs.publish.outputs.kernels }}" });
   });
 
   it("moves latest for core and then each engine package of the version, raises next for all of them and reads all of them back", () => {
@@ -218,18 +257,29 @@ describe("release.yml", () => {
     expect(guard).toBeLessThan(runs(steps, "npm dist-tag add"));
   });
 
-  it("builds every engine fresh: package.yml reuses and uploads engines only when its caller asks, and release.yml never does", () => {
+  it("builds every artifact fresh: package.yml reuses and uploads engines, trays, tools, and kernels only when its caller asks, and release.yml never does", () => {
     const pkg = workflow("package.yml");
     const input = pkg.on.workflow_call.inputs["reuse-engines"];
     expect(input).toMatchObject({ type: "boolean", default: false });
-    // The steps that download an engine and upload one built on a miss are what reuse it: each one runs only when the
-    // caller asked.
-    const steps = Object.values(pkg.jobs).flatMap((job) => job.steps ?? []).filter((step) => step.uses === "./.github/actions/engine-artifact");
-    expect(steps.map((step) => step.with.mode).sort()).toEqual(["find", "upload"]);
+    expect(pkg.on.workflow_call.inputs["trusted-workflow"]).toMatchObject({ type: "string", default: "" });
+    // Every artifact-reuse action step in package.yml must run only when the caller asked (never `||`) and forward trusted-workflow.
+    const reuseActions = new Set([
+      "./.github/actions/engine-artifact",
+      "./.github/actions/kernels-artifact",
+      "./.github/actions/tray-artifact",
+    ]);
+    const steps = Object.values(pkg.jobs)
+      .flatMap((job) => job.steps ?? [])
+      .filter((step) => reuseActions.has(step.uses));
+    const modesFor = (action) => steps.filter((step) => step.uses === action).map((step) => step.with.mode).sort();
+    expect(modesFor("./.github/actions/engine-artifact")).toEqual(["find", "find", "upload", "upload"]);
+    expect(modesFor("./.github/actions/kernels-artifact")).toEqual(["find", "upload"]);
+    expect(modesFor("./.github/actions/tray-artifact")).toEqual(["find", "upload"]);
     // Exactly the input, or the input and more: `||` would run the step for a caller that did not ask.
     for (const step of steps) {
       expect(String(step.if ?? ""), step.name ?? step.id).toMatch(/^inputs\.reuse-engines(\s*&&\s|$)/u);
       expect(String(step.if ?? ""), step.name ?? step.id).not.toContain("||");
+      expect(step.with?.["trusted-workflow"], step.name ?? step.id).toBe("${{ inputs.trusted-workflow }}");
     }
     const calls = Object.entries(jobs).filter(([, job]) => job.uses === "./.github/workflows/package.yml");
     expect(calls.length).toBeGreaterThan(0);
@@ -240,22 +290,35 @@ describe("release.yml", () => {
   it("never saves a compile cache store: package.yml saves only on a main push with reuse-engines after a miss", () => {
     const pkg = workflow("package.yml");
     const nativeSteps = pkg.jobs.native.steps;
+    const toolSteps = pkg.jobs["kernels-tool"].steps;
     const saves = Object.values(pkg.jobs)
       .flatMap((job) => job.steps ?? [])
       .filter((step) => step.uses === "./.github/actions/rust-compile-cache/save");
-    expect(saves).toHaveLength(1);
-    const [save] = saves;
+    expect(saves).toHaveLength(2);
+
+    const nativeSave = nativeSteps.find((step) => step.uses === "./.github/actions/rust-compile-cache/save");
     const buildEngine = runs(nativeSteps, "scripts/build/release-engine.mjs");
     const buildTray = runs(nativeSteps, "scripts/build/release-tray.mjs");
-    const saveIndex = nativeSteps.indexOf(save);
-    expect(saveIndex).toBeGreaterThan(buildEngine);
-    expect(saveIndex).toBeLessThan(buildTray);
-    expect(save.with).toEqual({
+    expect(nativeSteps.indexOf(nativeSave)).toBeGreaterThan(buildEngine);
+    expect(nativeSteps.indexOf(nativeSave)).toBeLessThan(buildTray);
+    expect(nativeSave.with).toEqual({
       artifact: "${{ steps.cc.outputs.artifact }}",
       dir: "${{ steps.cc.outputs.dir }}",
     });
-    expect(save.if).toBe("inputs.reuse-engines && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.engine.outputs.hit != 'true'");
-    expect(save.if).not.toContain("||");
+    expect(nativeSave.if).toBe("inputs.reuse-engines && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.engine.outputs.hit != 'true'");
+    expect(nativeSave.if).not.toContain("||");
+
+    const toolSave = toolSteps.find((step) => step.uses === "./.github/actions/rust-compile-cache/save");
+    const buildTool = runs(toolSteps, "cargo build --bin rerail-engine");
+    const uploadTool = toolSteps.findIndex((step) => step.uses === "./.github/actions/engine-artifact" && step.with?.mode === "upload");
+    expect(toolSteps.indexOf(toolSave)).toBeGreaterThan(buildTool);
+    expect(toolSteps.indexOf(toolSave)).toBeLessThan(uploadTool);
+    expect(toolSave.with).toEqual({
+      artifact: "${{ steps.cc.outputs.artifact }}",
+      dir: "${{ steps.cc.outputs.dir }}",
+    });
+    expect(toolSave.if).toBe("inputs.reuse-engines && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.tool.outputs.hit != 'true'");
+    expect(toolSave.if).not.toContain("||");
   });
 });
 
@@ -322,6 +385,19 @@ describe("release-packs.yml", () => {
     expect(cores.if).toBe("needs.plan.outputs.publish != '' && (github.event_name == 'push' || github.head_ref == 'changeset-release/main')");
     expect(tag.needs).toContain("cores");
     expect(publish.needs).toContain("cores");
+  });
+
+  // packs-publish.mjs goes on past a pack whose publish fails and names in `released` only what did publish, then fails:
+  // what acts after it acts on those alone, even though the publish job failed.
+  it("reads back and requests the promotion of exactly the packs a publish job published, though it failed part way", () => {
+    const after = Object.entries(jobs).filter(([, job]) => [job.needs ?? []].flat().includes("publish"));
+    expect(after.map(([id]) => id)).toEqual(["dist-tags", "first-publish", "request-promotion"]);
+    for (const id of ["dist-tags", "request-promotion"]) {
+      expect(jobs[id].if, id).toMatch(/^\$\{\{ !cancelled\(\) && .*needs\.publish\.outputs\.released != '' \}\}$/u);
+      expect(JSON.stringify(jobs[id].steps), id).toContain("${{ needs.publish.outputs.released }}");
+    }
+    // first-publish reads only the plan, and moves nothing.
+    expect(JSON.stringify(jobs["first-publish"])).not.toContain("needs.publish.outputs");
   });
 
   it("starts, after a release run's publish, a promotion of exactly what it published", () => {
@@ -587,24 +663,396 @@ describe("journeys-nightly.yml", () => {
   });
 });
 
+describe("release-canary.yml", () => {
+  const wf = workflow("release-canary.yml");
+  const { jobs, on, concurrency, permissions } = wf;
+
+  it("triggers on pushes to main and workflow_dispatch, with read-only default permissions and non-cancelling concurrency", () => {
+    expect(wf.name).toBe("Release canary");
+    expect(Object.keys(on).sort()).toEqual(["push", "workflow_dispatch"]);
+    expect(on.push).toEqual({ branches: ["main"] });
+    expect(permissions).toEqual({ contents: "read" });
+    expect(concurrency).toEqual({ group: "release-canary", "cancel-in-progress": false });
+  });
+
+  it("plans only on neralabs main with full history, passes GitHub context through env, and restricts reuse to release-canary.yml", () => {
+    const { plan, package: pkg } = jobs;
+    expect(plan.if).toBe("github.repository == 'neralabs/rerail' && github.ref == 'refs/heads/main'");
+    const checkout = plan.steps.find((step) => String(step.uses ?? "").startsWith("actions/checkout@"));
+    expect(checkout.with["fetch-depth"]).toBe(0);
+    const planStep = plan.steps.find((step) => step.id === "plan");
+    expect(planStep.env).toEqual({
+      EVENT: "${{ github.event_name }}",
+      BEFORE: "${{ github.event.before }}",
+      AFTER: "${{ github.sha }}",
+      RUN_NUMBER: "${{ github.run_number }}",
+    });
+    expect(planStep.run).toContain("node scripts/release/candidates/canary-build.mjs plan");
+    expect(planStep.run).not.toContain("${{");
+    expect(pkg.uses).toBe("./.github/workflows/package.yml");
+    expect(pkg.needs).toBe("plan");
+    expect(pkg.if).toBe("needs.plan.outputs.publish == 'true'");
+    expect(pkg.with).toEqual({
+      version: "${{ needs.plan.outputs.version }}",
+      "reuse-engines": true,
+      "trusted-workflow": ".github/workflows/release-canary.yml",
+    });
+  });
+
+  it("stamps the planned canary version before checking the packed shrinkwrap against the artifact", () => {
+    const { shrinkwrap, publish } = jobs;
+    const steps = shrinkwrap.steps;
+    const stamp = runs(steps, "main-build.mjs stamp");
+    const download = steps.findIndex((step) => String(step.uses ?? "").startsWith("actions/download-artifact@"));
+    const check = runs(steps, "shrinkwrap-pack.mjs check");
+    expect(stamp).toBeGreaterThan(runs(steps, "npm ci --ignore-scripts"));
+    expect(steps[stamp].env.VERSION).toBe("${{ needs.plan.outputs.version }}");
+    expect(steps[download].with).toEqual({ name: "rerail-package", path: "release" });
+    expect(check).toBeGreaterThan(stamp);
+    expect(check).toBeGreaterThan(download);
+    expect(steps[check].env.RERAIL_ENGINE_PACKAGES).toBe("release");
+    expect(publish.needs).toContain("shrinkwrap");
+  });
+
+  it("publishes in the publish-only release-canary environment: re-checks publishRefusal for canary, orders engines -> kernels -> core, and never touches next or latest", () => {
+    const { publish } = jobs;
+    const steps = publish.steps;
+    expect(publish.environment).toBe("release-canary");
+    expect(publish.permissions).toEqual({ contents: "read", "id-token": "write" });
+    expect(publish["timeout-minutes"]).toBeGreaterThanOrEqual(30);
+    // No node_modules installed in the id-token: write job.
+    expect(runs(steps, "npm ci")).toBe(-1);
+    const guard = runs(steps, "publishRefusal(");
+    const engines = runs(steps, "engine/release.mjs publish");
+    const kernels = runs(steps, "kernels/packages.mjs publish");
+    const core = runs(steps, "npm publish");
+    expect(guard).toBeGreaterThan(-1);
+    expect(steps[guard].run).toContain("CANARY_TAG");
+    expect(steps[guard].run).not.toMatch(/nextInFlightRefusal|nextPublishRefusal/u);
+    expect(engines).toBeGreaterThan(guard);
+    expect(kernels).toBeGreaterThan(engines);
+    expect(core).toBeGreaterThan(kernels);
+    expect(steps[engines].env).toEqual({ RELEASE_CHANNEL: "canary", RELEASE_VERSION: "${{ needs.plan.outputs.version }}" });
+    expect(steps[kernels].env).toEqual({ RELEASE_CHANNEL: "canary", RELEASE_VERSION: "${{ needs.plan.outputs.version }}" });
+    expect(steps[core].env.PACKAGE_TARBALL).toBe("release/${{ needs.package.outputs.tarball }}");
+    expect(steps[core].env.RELEASE_CHANNEL).toBe("canary");
+    expect(steps[core].run).toContain("--tag canary --provenance");
+    for (const step of steps.slice(engines)) {
+      expect(step.if, step.name).toBeUndefined();
+      expect(step["continue-on-error"], step.name).toBeUndefined();
+    }
+    const text = readFileSync(join(WORKFLOWS, "release-canary.yml"), "utf8");
+    const code = text.split("\n").filter((line) => !/^\s*#/u.test(line)).join("\n");
+    expect(code).not.toMatch(/npm dist-tag|raise-next\.mjs|github-release\.mjs|secrets: inherit|actions\/cache/u);
+  });
+
+  it("verifies published dist-tags for core, all six engine packages, and all GPU kernels packages under canary", () => {
+    const { publish, "dist-tags": distTags } = jobs;
+    expect(publish.outputs.kernels).toBe("${{ steps.kernels-specs.outputs.specs }}");
+    const specsStep = publish.steps.find((step) => step.id === "kernels-specs");
+    expect(specsStep.run).toContain("node scripts/release/kernels/packages.mjs specs release canary");
+    expect(distTags.needs).toEqual(["plan", "publish"]);
+    const check = distTags.steps[runs(distTags.steps, "dist-tags-check.mjs")];
+    expect(check.env).toEqual({
+      VERSION: "${{ needs.plan.outputs.version }}",
+      KERNELS: "${{ needs.publish.outputs.kernels }}",
+    });
+    expect(check.run).toContain('node scripts/release/engine/release.mjs specs "$VERSION" canary');
+    expect(check.run).toContain('RELEASED="@neralabs/rerail@${VERSION}:canary ${engines} ${KERNELS}" node scripts/release/dist-tags-check.mjs');
+  });
+
+  describe("rule packs", () => {
+    const code = readFileSync(join(WORKFLOWS, "release-canary.yml"), "utf8").split("\n").filter((line) => !/^\s*#/u.test(line)).join("\n");
+
+    it("plans the packs in a job of their own beside core's plan, whatever it decided, handing it the core it publishes", () => {
+      const packPlan = jobs["pack-plan"];
+      expect(packPlan.needs).toBe("plan");
+      expect(packPlan.if).toBeUndefined();
+      const step = packPlan.steps.find((one) => one.id === "packs");
+      expect(step.if).toBeUndefined();
+      expect(step.env).toMatchObject({ CORE_PUBLISH: "${{ needs.plan.outputs.publish }}", CORE_VERSION: "${{ needs.plan.outputs.version }}", RUN_NUMBER: "${{ github.run_number }}" });
+      expect(step.run).toContain("node scripts/release/candidates/canary-packs.mjs plan");
+      expect(step.run).not.toContain("${{");
+      expect(packPlan.outputs).toEqual({
+        packs: "${{ steps.packs.outputs.packs }}",
+        stamps: "${{ steps.packs.outputs.stamps }}",
+        core: "${{ steps.packs.outputs.core }}",
+        refused: "${{ steps.packs.outputs.refused }}",
+      });
+    });
+
+    // An npm, git or changesets error in the pack plan, or any later pack job, fails only the pack path.
+    it("never makes core's canary, its read-back or its notice wait on a pack job", () => {
+      const packJobs = new Set(["pack-plan", "refused-packs", "pack-canaries", "pack-cores", "pack-publish", "pack-dist-tags", "prove"]);
+      const needs = (id) => [jobs[id].needs ?? []].flat();
+      // Every job core's publish and read-back reach through needs.
+      const reached = new Set();
+      const reach = (id) => {
+        for (const need of needs(id)) if (!reached.has(need)) (reached.add(need), reach(need));
+      };
+      for (const id of ["package", "shrinkwrap", "publish", "dist-tags"]) (reached.add(id), reach(id));
+      expect([...reached].filter((id) => packJobs.has(id))).toEqual([]);
+      expect(Object.keys(jobs.plan.outputs)).toEqual(["publish", "version", "reason"]);
+      expect(jobs.plan.steps.some((step) => String(step.run ?? "").includes("canary-packs.mjs"))).toBe(false);
+      // The notice for a published core waits on the packs' jobs to finish, never on their passing.
+      const notify = jobs["notify-downstream"];
+      expect(notify.if).toBe("${{ !cancelled() && (needs.dist-tags.result == 'success' || needs.prove.result == 'success') }}");
+    });
+
+    it("runs the pack jobs only when the plan names packs, and fails the run for a pack it refused", () => {
+      expect(jobs["pack-canaries"].needs).toBe("pack-plan");
+      expect(jobs["pack-canaries"].if).toBe("needs.pack-plan.outputs.packs != ''");
+      expect(jobs["pack-cores"].needs).toContain("pack-canaries");
+      expect(jobs["pack-cores"].if).toContain("needs.pack-canaries.result == 'success'");
+      expect(jobs["pack-publish"].if).toBe("${{ !cancelled() && needs.pack-cores.result == 'success' }}");
+      expect(jobs["refused-packs"].needs).toBe("pack-plan");
+      expect(jobs["refused-packs"].if).toBe("needs.pack-plan.outputs.refused != ''");
+      expect(jobs["refused-packs"].steps.at(-1).run).toContain("exit 1");
+    });
+
+    // A publish job that failed part way still names what it published, which is read back and proved.
+    it("reads back and proves every pack the publish job published, though that job failed", () => {
+      const packDistTags = jobs["pack-dist-tags"];
+      expect(packDistTags.needs).toBe("pack-publish");
+      expect(packDistTags.if).toBe("${{ !cancelled() && needs.pack-publish.outputs.released != '' }}");
+      const check = packDistTags.steps[runs(packDistTags.steps, "dist-tags-check.mjs")];
+      expect(check.env).toEqual({ RELEASED: "${{ needs.pack-publish.outputs.released }}" });
+      expect(check.run).toBe("node scripts/release/dist-tags-check.mjs");
+      expect(jobs.prove.needs).toEqual(["pack-plan", "pack-publish", "pack-dist-tags"]);
+      expect(jobs.prove.if).toBe("${{ !cancelled() && needs.pack-dist-tags.result == 'success' }}");
+    });
+
+    it("packs without the gate at the planned versions and this commit, beside the core they ship with, leaving the checkout clean, and pins the tarballs to every job that reads them", () => {
+      const steps = jobs["pack-canaries"].steps;
+      const packStep = steps[runs(steps, "packs-pack.ts")];
+      expect(packStep.run).toContain('packs-pack.ts --out "$RUNNER_TEMP/rule-packs" --no-gate --git-head "$COMMIT" --core "$CORE" "${stamps[@]}" "${packs[@]}"');
+      expect(packStep.run).toContain("git diff --exit-code -- packs/");
+      expect(packStep.env).toEqual({ PACKS: "${{ needs.pack-plan.outputs.packs }}", STAMPS: "${{ needs.pack-plan.outputs.stamps }}", COMMIT: "${{ github.sha }}", CORE: "${{ needs.pack-plan.outputs.core }}" });
+      expect(jobs["pack-canaries"].permissions).toEqual({ contents: "read" });
+      for (const job of ["pack-cores", "pack-publish"]) {
+        const check = jobs[job].steps[runs(jobs[job].steps, "checkDigests(")];
+        expect(check.env.PACK_DIGESTS, job).toBe("${{ needs.pack-canaries.outputs.digests }}");
+        expect(runs(jobs[job].steps, "checkDigests("), job).toBeLessThan(jobs[job].steps.length - 1);
+      }
+    });
+
+    it("loads each pack with the core it ships beside, after core's publish, in a job with no write token, before any pack is published", () => {
+      const cores = jobs["pack-cores"];
+      expect(cores.needs).toEqual(["plan", "publish", "pack-plan", "pack-canaries"]);
+      expect(cores.if).toContain("(needs.plan.outputs.publish != 'true' || needs.publish.result == 'success')");
+      expect(cores.permissions).toEqual({ contents: "read" });
+      expect(cores.environment).toBeUndefined();
+      expect(cores.steps.at(-1).run).toBe('node scripts/release/candidates/canary-packs.mjs check "$RUNNER_TEMP/rule-packs" --core "$CORE"');
+      expect(cores.steps.at(-1).env.CORE).toBe("${{ needs.pack-plan.outputs.core }}");
+      expect(jobs["pack-publish"].needs).toEqual(["plan", "publish", "pack-canaries", "pack-cores"]);
+    });
+
+    it("publishes the packs under canary only in the publish-only release-canary environment, installing nothing beside id-token write", () => {
+      const publishPacks = jobs["pack-publish"];
+      expect(publishPacks.environment).toBe("release-canary");
+      expect(publishPacks.permissions).toEqual({ contents: "read", "id-token": "write" });
+      expect(runs(publishPacks.steps, "npm ci")).toBe(-1);
+      expect(publishPacks.steps.some((step) => String(step.uses ?? "").includes("node-deps"))).toBe(false);
+      const step = publishPacks.steps.at(-1);
+      expect(step.run).toBe('node scripts/release/packs-publish.mjs "$RUNNER_TEMP/rule-packs"');
+      expect(step.env).toEqual({ RELEASE_CHANNEL: "canary" });
+      expect(publishPacks.outputs.released).toBe("${{ steps.publish.outputs.released }}");
+      // Only the publish jobs hold id-token: write, and only they run in release-canary besides the notification.
+      for (const [id, job] of Object.entries(jobs)) {
+        if (job.permissions?.["id-token"] === "write") expect(["publish", "pack-publish"], id).toContain(id);
+        if (job.environment !== undefined) expect(["publish", "pack-publish", "notify-downstream"], id).toContain(id);
+      }
+    });
+
+    it("never tags a pack, writes its GitHub Release, moves a dist-tag or starts a promotion", () => {
+      expect(code).not.toMatch(/packs-tag\.mjs|packs-promote|createReleaseTag|git tag|git push|gh release|gh workflow run|npm dist-tag|NEXT_TAG|--tag next/u);
+    });
+
+    it("proves the pair from npm after the packs' dist-tag check", () => {
+      const { prove } = jobs;
+      expect(prove.permissions).toEqual({ contents: "read" });
+      const install = prove.steps[runs(prove.steps, "npm install --prefix")];
+      // Core and the packs in one install, as a project depending on both has them, failing at once when npm refuses the pair.
+      expect(install.run.match(/npm install/gu)).toHaveLength(1);
+      expect(install.run).toContain('npm install --prefix "$RUNNER_TEMP/canary-pair" --no-audit --no-fund --no-package-lock "@neralabs/rerail@${CORE}" "${packs[@]}"');
+      expect(install.run).not.toMatch(/--force|--legacy-peer-deps/u);
+      expect(install.run).toMatch(/grep -q ERESOLVE "\$errors"; then[\s\S]*?exit 1/u);
+      expect(install.run).toContain('import { NPM_SERVE_WAIT_MS } from "./scripts/release/dist-tags.mjs"');
+      expect(install.run).toMatch(/deadline=\$\(\(SECONDS \+ wait_seconds\)\)[\s\S]*if \[ \$\(\(SECONDS \+ 30\)\) -gt "\$deadline" \]; then[\s\S]*?exit 1[\s\S]*sleep 30/u);
+      // The wait is read from the checkout, so it comes first.
+      const checkout = prove.steps.findIndex((step) => String(step.uses ?? "").startsWith("actions/checkout@"));
+      expect(checkout).toBeGreaterThan(-1);
+      expect(runs(prove.steps, "npm install --prefix")).toBeGreaterThan(checkout);
+      expect(install.env.CORE).toBe("${{ needs.pack-plan.outputs.core }}");
+      expect(runs(prove.steps, "canary-proof.mjs")).toBeGreaterThan(runs(prove.steps, "npm install --prefix"));
+    });
+  });
+
+  it("notifies downstream consumers after dist-tags using CANARY_DISPATCH_TARGETS, derived repo list, and a downscoped actions:write app token, and parses (and so warns of no targets) on every publish", () => {
+    const notify = jobs["notify-downstream"];
+    expect(notify.needs).toEqual(["plan", "pack-plan", "dist-tags", "prove"]);
+    expect(notify.if).toContain("needs.dist-tags.result == 'success'");
+    expect(notify.environment).toBe("release-canary");
+    expect(notify.permissions).toEqual({ contents: "read" });
+
+    const checkoutStep = notify.steps.find((step) => String(step.uses ?? "").startsWith("actions/checkout@"));
+    expect(checkoutStep.uses).toMatch(/^actions\/checkout@[0-9a-f]{40}$/u);
+    expect(checkoutStep.if).toBeUndefined();
+    expect(checkoutStep.with).toEqual({ "fetch-depth": 1, "persist-credentials": false });
+
+    const nodeStep = notify.steps.find((step) => String(step.uses ?? "").startsWith("actions/setup-node@"));
+    expect(nodeStep.uses).toMatch(/^actions\/setup-node@[0-9a-f]{40}$/u);
+    expect(nodeStep.if).toBeUndefined();
+    expect(nodeStep.with).toEqual({ "node-version": "24" });
+
+    const parseStep = notify.steps.find((step) => step.id === "parse");
+    expect(parseStep.if).toBeUndefined();
+    expect(parseStep.env).toEqual({
+      CANARY_DISPATCH_TARGETS: "${{ vars.CANARY_DISPATCH_TARGETS }}",
+    });
+    expect(parseStep.run).toBe("node scripts/release/candidates/canary-dispatch.mjs parse");
+
+    const tokenStep = notify.steps.find((step) => step.id === "dispatch-token");
+    expect(tokenStep.uses).toMatch(/^actions\/create-github-app-token@[0-9a-f]{40}$/u);
+    expect(tokenStep.if).toBe("steps.parse.outputs.count != '0'");
+    expect(tokenStep.with).toEqual({
+      "client-id": "${{ vars.RELEASE_APP_CLIENT_ID }}",
+      "private-key": "${{ secrets.RELEASE_APP_PRIVATE_KEY }}",
+      owner: "${{ github.repository_owner }}",
+      repositories: "${{ steps.parse.outputs.repos }}",
+      "permission-actions": "write",
+    });
+    const permissionKeys = Object.keys(tokenStep.with).filter((key) => key.startsWith("permission-"));
+    expect(permissionKeys).toEqual(["permission-actions"]);
+
+    const dispatchStep = notify.steps.find((step) => String(step.run ?? "").includes("canary-dispatch.mjs dispatch"));
+    expect(dispatchStep.if).toBe("steps.parse.outputs.count != '0'");
+    expect(dispatchStep.env).toEqual({
+      GH_TOKEN: "${{ steps.dispatch-token.outputs.token }}",
+      GITHUB_REPOSITORY_OWNER: "${{ github.repository_owner }}",
+      CANARY_DISPATCH_TARGETS: "${{ vars.CANARY_DISPATCH_TARGETS }}",
+      VERSION: "${{ needs.dist-tags.result == 'success' && needs.plan.outputs.version || needs.pack-plan.outputs.core }}",
+    });
+    expect(dispatchStep.run).toBe("node scripts/release/candidates/canary-dispatch.mjs dispatch");
+
+    for (const step of notify.steps) {
+      if (step.run !== undefined) expect(String(step.run), step.name ?? step.id).not.toContain("${{");
+    }
+
+    const text = readFileSync(join(WORKFLOWS, "release-canary.yml"), "utf8");
+    expect(text).not.toMatch(/CANARY_DISPATCH_REPO|CANARY_DISPATCH_WORKFLOWS/u);
+  });
+
+  // A job that waits for npm to serve a version this run or an earlier one just published waits as long as the release's
+  // read-backs (NPM_SERVE_WAIT_MS); one that ends first fails with nothing said.
+  it("gives every job that waits for npm to serve a pack canary or its core that wait and 10 minutes more", () => {
+    const waiting = [];
+    for (const [id, job] of Object.entries(jobs)) {
+      const steps = job.steps ?? [];
+      if (runs(steps, "canary-packs.mjs check") === -1 && runs(steps, "NPM_SERVE_WAIT_MS") === -1) continue;
+      waiting.push(id);
+      expect(job["timeout-minutes"], id).toBeGreaterThanOrEqual(NPM_SERVE_WAIT_MS / 60_000 + 10);
+    }
+    expect(waiting).toEqual(["pack-cores", "prove"]);
+  });
+
+  // Core's version when its read-back passed, whatever the packs did; else the core the proven packs ship beside, which
+  // the pack plan takes as this run's core when core publishes, else the newest core npm has (shippedCore).
+  it("dispatches the core the run published, else the one its packs ship beside, which a run publishing only packs names too", () => {
+    const notify = jobs["notify-downstream"];
+    expect(notify.needs).toEqual(expect.arrayContaining(["plan", "pack-plan", "dist-tags", "prove"]));
+    // canary-dispatch.mjs sends $VERSION as each workflow's rerail_version input.
+    const dispatchStep = notify.steps.find((step) => String(step.run ?? "").includes("canary-dispatch.mjs dispatch"));
+    expect(dispatchStep.env.VERSION).toBe("${{ needs.dist-tags.result == 'success' && needs.plan.outputs.version || needs.pack-plan.outputs.core }}");
+    const packsStep = jobs["pack-plan"].steps.find((step) => step.id === "packs");
+    expect(packsStep.run).toMatch(/if \[ "\$CORE_PUBLISH" = true \]; then core="\$CORE_VERSION"; fi[\s\S]*--core "\$core"/u);
+  });
+});
+
+describe("release-packs.yml beside the pack canary builds", () => {
+  const { jobs } = workflow("release-packs.yml");
+
+  it("still validates every release with the whole gate and publishes it under next", () => {
+    const validate = jobs.validate.steps[runs(jobs.validate.steps, "packs-pack.ts")];
+    expect(validate.run).toBe('node --import tsx scripts/release/packs-pack.ts --out "$RUNNER_TEMP/rule-packs" "$PACK"');
+    const publish = jobs.publish.steps.at(-1);
+    expect(publish.run).toBe('node scripts/release/packs-publish.mjs "$RUNNER_TEMP/rule-packs"');
+    expect(publish.env?.RELEASE_CHANNEL).toBeUndefined();
+    expect(jobs.publish.environment).toBe("release");
+    const text = readFileSync(join(WORKFLOWS, "release-packs.yml"), "utf8");
+    expect(text).not.toMatch(/--no-gate|--git-head|RELEASE_CHANNEL|canary/u);
+  });
+});
+
+describe("next-loads.yml", () => {
+  it("runs only after Release and Release packs (checking next, not canary)", () => {
+    const { on } = workflow("next-loads.yml");
+    expect(on.workflow_run.workflows).toEqual(["Release", "Release packs"]);
+  });
+});
+
 describe("every release workflow", () => {
   // One table names the engine packages (ENGINE_PACKAGES in scripts/release/engine/packages.mjs), and a name is
   // permanent once published: a workflow or a host script asks the scripts for the names.
   it("spells no engine package's name", () => {
     const root = join(WORKFLOWS, "..", "..");
     const scripts = ["scripts/host/azure/guest.sh", "scripts/host/azure/guest.ps1", "scripts/host/azure/matrix.mjs", "scripts/host/windows-host.ps1", "scripts/host/windows-install-smoke.ps1"];
-    const workflows = ["package.yml", "release.yml", "env-matrix.yml", "release-pr.yml"].map((name) => `.github/workflows/${name}`);
+    const workflows = ["package.yml", "release.yml", "release-canary.yml", "env-matrix.yml", "release-pr.yml"].map((name) => `.github/workflows/${name}`);
     for (const path of [...workflows, ...scripts]) expect(readFileSync(join(root, path), "utf8").includes("@neralabs/rerail-engine-"), path).toBe(false);
   });
 
-  it("reads only the outputs of the jobs each job needs, which are all GitHub gives it", () => {
-    for (const name of ["release.yml", "release-packs.yml", "journeys.yml", "journeys-nightly.yml", "release-prep.yml"]) {
+  // dist-tags-check.mjs reads again for up to 20 minutes while npm does not show a publish yet; a job that ends first
+  // fails with no summary.
+  it("gives every job that reads dist-tags back more time than dist-tags-check.mjs waits", () => {
+    const checking = [];
+    for (const name of ["release.yml", "release-canary.yml", "release-packs.yml"]) {
       for (const [id, job] of Object.entries(workflow(name).jobs)) {
+        if (runs(job.steps ?? [], "dist-tags-check.mjs") === -1) continue;
+        checking.push(`${name} ${id}`);
+        expect(job["timeout-minutes"], `${name} ${id}`).toBeGreaterThanOrEqual(25);
+      }
+    }
+    expect(checking).toEqual(["release.yml dist-tags", "release.yml promote", "release-canary.yml dist-tags", "release-canary.yml pack-dist-tags", "release-packs.yml dist-tags", "release-packs.yml promote"]);
+  });
+
+  it("reads only the outputs of the jobs each job needs, which are all GitHub gives it", () => {
+    for (const name of ["release.yml", "release-canary.yml", "release-packs.yml", "journeys.yml", "journeys-nightly.yml", "release-prep.yml"]) {
+      const { jobs } = workflow(name);
+      for (const [id, job] of Object.entries(jobs)) {
         const needs = [job.needs ?? []].flat();
         const read = [...JSON.stringify(job).matchAll(/needs\.([a-z0-9-]+)\./gu)].map((match) => match[1]);
         for (const job_ of new Set(read)) expect(needs, `${name} ${id} reads needs.${job_}`).toContain(job_);
+        // An output the needed job does not declare reads as empty, with no error. A reusable workflow's are its own.
+        for (const [, job_, output] of JSON.stringify(job).matchAll(/needs\.([a-z0-9-]+)\.outputs\.([A-Za-z0-9_-]+)/gu)) {
+          if (jobs[job_]?.uses === undefined) expect(Object.keys(jobs[job_]?.outputs ?? {}), `${name} ${id} reads needs.${job_}.outputs.${output}`).toContain(output);
+        }
       }
     }
+  });
+
+  // dtolnay/rust-toolchain installs with `--profile minimal`: omitting any component rust-toolchain.toml lists leaves
+  // the first `cargo` call to auto-install it via the rustup proxy, which intermittently fails on Ubuntu runners with
+  // `detected conflict: 'bin/cargo-fmt'`.
+  it("installs every component rust-toolchain.toml lists in every workflow step that uses dtolnay/rust-toolchain", () => {
+    const toolchain = readFileSync(join(WORKFLOWS, "..", "..", "rust-toolchain.toml"), "utf8");
+    const match = /^components\s*=\s*\[([^\]]*)\]/mu.exec(toolchain);
+    const required = match === null ? [] : [...match[1].matchAll(/"([^"]+)"/gu)].map(([, name]) => name);
+    expect(required.length).toBeGreaterThan(0);
+
+    let checked = 0;
+    for (const name of readdirSync(WORKFLOWS).filter((file) => file.endsWith(".yml")).sort()) {
+      for (const [id, job] of Object.entries(workflow(name).jobs ?? {})) {
+        for (const step of job.steps ?? []) {
+          if (!String(step.uses ?? "").startsWith("dtolnay/rust-toolchain@")) continue;
+          checked += 1;
+          const components = String(step.with?.components ?? "").split(/[,\s]+/u).filter(Boolean);
+          for (const component of required) {
+            expect(components, `${name} ${id} (${step.name ?? "dtolnay/rust-toolchain"})`).toContain(component);
+          }
+        }
+      }
+    }
+    expect(checked).toBeGreaterThan(0);
   });
 });
 

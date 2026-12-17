@@ -74,15 +74,18 @@ without `CONCURRENTLY` is the same hazard in a Prisma `migration.sql`, an Alembi
 
 ## Where they show
 
-- **Dashboard.** A pack's page offers each risk its rules have under Risk in the Filter, with how many rules have it,
-  and each row shows the rule's risk and severity; its layer and hazard show on hover. Search finds a rule by its risk
+- **Dashboard.** A pack's page, a language's page and Search rules offer each risk their rules have in the Risk filter, with how many
+  rules have it; several can be ticked at once. Each row shows the rule's risk as a label; what the risk means and
+  the rule's severity, layer and hazard show on hover. A rule's details show the same label first under Source. Add rule packs shows which risks each pack's rules have, published packs too (`risks` on each pack of `GET /api/rule-packs/published`). The
+  search box finds a rule by its risk
   (its name or its value: `data safety` or `data-safety`), severity, layer or hazard.
 - **API.** `GET /api/rule-packs` (`rule_packs_list`) returns each rule's `dimensions` where its pack gives them.
-- **Packs.** Rerail's own rules give them: the `django`, `rerail`, `next`, `prisma`, `tanstack-query`,
-  `postgres-migrations`, `alembic`, `celery`, `fastapi`, `pydantic`, `pytest` and `sqlalchemy` packs, and the Python
-  pack's own practice and security rules. The React pack's practice rules do not give them yet. A port
-  may give them too; its upstream's own categories (Clippy's groups, Ruff's prefixes, ESLint's rule types) are too
-  coarse or disagree on what they sort by, so ports are tagged by hand when they are.
+- **Packs.** Every rule a pack in this repository publishes gives them, Rerail's own rules and ports alike: a test
+  (`test/engine/catalog/packs.test.ts`, "gives every rule a pack ships a risk") fails a `pack.json` that lists a rule
+  without a risk, so a rule gets its dimensions when it is promoted from a candidate or added. A port's upstream
+  categories (Clippy's groups, Ruff's prefixes, ESLint's rule types) are too coarse or disagree on what they sort by,
+  so a port's are assigned by hand from what the rule catches. A third party's pack may leave them out: the field
+  stays optional in the pack format.
 
 ## Side packs
 
@@ -101,5 +104,70 @@ What building it takes:
   start. `repository_rules_get` names the side pack as what decided a field.
 - Set-up offers side packs after the stack packs it matched, with the rules each would turn on in this repository.
 - Enough tagged rules for each side pack to be worth adding. Today: Data safety has 5 Django rules, 2 Celery and 1
-  each from FastAPI, Pydantic, SQLAlchemy and Prisma; Security 3 Django (all DRF), 2 Python, 2 `rerail` and 1 each
-  from Celery, FastAPI, Pydantic and Prisma; Zero-downtime Postgres 4 Postgres migrations, 3 Alembic and 1 Django.
+  each from FastAPI, Pydantic, SQLAlchemy and Prisma; Security 49 Python (47 of them Bandit's), 4 JavaScript, 4 React,
+  4 `rerail`, 3 Django (all DRF), 3 PHP, 2 Blade and 1 each from Vue, Next.js, Celery, FastAPI, Pydantic and Prisma;
+  Zero-downtime Postgres 4 Postgres migrations, 3 Alembic, 2 SQL (SQLFluff) and 1 Django.
+
+## Tags
+
+Dimensions sort a rule by what it guards against; tags name what it is about, the topics a person searches for across
+packs and languages. A rule's `tags` are some of this fixed list, each once, so one topic is one tag in every pack and
+every repository (`RULE_TAGS` in `src/engine/catalog/rule-schema.ts`). Each tag is one topic, broad enough to span packs.
+A tag never repeats what a rule states elsewhere: its risk, its layer, its language or its pack. The one overlap is
+`testing`, since most rules state no layer:
+
+| Tag | A rule about |
+|---|---|
+| `accessibility` | markup that assistive technology can read |
+| `architecture` | which module or layer owns what |
+| `async` | `async` and `await`, promises, and blocking calls in async code |
+| `authentication` | who a caller is: logins, sessions, tokens |
+| `authorization` | what a caller may do: permissions and access checks |
+| `caching` | caches, memoization and revalidation |
+| `collections` | lists, maps and sets, iteration and comprehensions |
+| `comparisons` | equality, identity, `typeof` and checks that are always true |
+| `compatibility` | the language and runtime versions a project supports |
+| `complexity` | size, nesting, branching and parameter count |
+| `component-state` | props, local state and stores |
+| `concurrency` | threads, locks, races and shared state |
+| `control-flow` | branches, loops, returns and `finally` |
+| `cryptography` | hashing, randomness, TLS and ciphers |
+| `database-queries` | SQL and ORM queries: N+1, filters, loading |
+| `datetime` | dates, times and time zones |
+| `dead-code` | unused, unreachable or redundant code |
+| `debug-code` | prints, `console` calls and `debugger` statements left in |
+| `dependencies` | third-party packages and their versions |
+| `deprecation` | deprecated or legacy APIs and syntax |
+| `documentation` | docstrings, doc comments, comments and TODOs |
+| `encapsulation` | what a module, class or struct exposes: public and private members |
+| `error-handling` | raising, catching and propagating errors |
+| `filesystem` | paths, files, directories and temporary files |
+| `formatting` | whitespace, layout, quotes, braces and ordering |
+| `http` | requests, responses, clients, CORS and timeouts |
+| `idioms` | the simpler or idiomatic form of the same code |
+| `imports` | import, require and export statements |
+| `injection` | untrusted input reaching SQL, a shell, HTML or `eval` |
+| `logging` | log calls, their levels and what they record |
+| `mutability` | mutable defaults, mutated arguments and props, `const` |
+| `naming` | names of identifiers and files |
+| `null-handling` | `null`, `None`, `undefined` and optional values |
+| `numbers` | numeric literals, parsing and precision |
+| `processes` | subprocesses and shell commands |
+| `rendering` | what a component renders and when it renders again |
+| `resource-management` | files, connections and handles opened and closed |
+| `scope` | where a name is declared and seen: shadowing, redeclaring, use before definition |
+| `secrets` | credentials and keys in code, logs or settings |
+| `serialization` | JSON, YAML, XML and pickle, and parsing them |
+| `side-effects` | effects, and side effects in render or computed values |
+| `strings` | building, formatting and encoding text, and regular expressions |
+| `suppressions` | comments and attributes that silence a linter or type checker: `noqa`, `@ts-ignore`, `#[allow]` |
+| `templates` | markup syntax: Blade, Vue templates, JSX |
+| `testing` | assertions, fixtures, mocks and test structure |
+| `transactions` | database transactions, commits, and the work done around them |
+| `types` | type annotations, casts, `any` and type definitions |
+| `validation` | checking input before it is used |
+
+A pack gives them in `pack.json` ([pack format](pack-format.md#packjson)); a rule of a repository's own gives them in
+its document, a `.tags "logging", "error-handling"` line in `.rerail` or `"tags"` in JSON. Rerail refuses a rule
+naming a tag outside the list, with the list. `GET /api/rule-packs` returns each rule's tags, and the dashboard's
+search finds a rule by them.

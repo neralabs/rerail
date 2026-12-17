@@ -1,11 +1,12 @@
 // scripts/check/ci/download-artifact.mjs: bounded, retried artifact download, auth-safe redirects, staged `--only`
 // extraction, `--require-kind` checks, and `--touch` mtime refresh.
 
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { downloadArtifact, parseArgs, verifyKind } from "../../../scripts/check/ci/download-artifact.mjs";
+import { downloadArtifact, MANIFEST_FILE, parseArgs, verifyKind, verifyManifest, writeManifest } from "../../../scripts/check/ci/download-artifact.mjs";
 import { removeFolderSync } from "../../support/platform/remove-folder.ts";
 
 const roots = [];
@@ -55,6 +56,18 @@ describe("parseArgs", () => {
       touch: ".",
       cleanDest: true,
     });
+    const digest = `sha256:${"a".repeat(64)}`;
+    expect(parseArgs(["--id", "7", "--dest", "native", "--expected-digest", digest, "--require-manifest"])).toMatchObject({
+      id: "7",
+      dest: "native",
+      expectedDigest: digest,
+      requireManifest: true,
+    });
+    expect(parseArgs(["--write-manifest", "kernels-package", "kernels-package/package.json", "kernels-package/gpu"])).toMatchObject({
+      writeManifest: "kernels-package",
+      manifestFiles: ["kernels-package/package.json", "kernels-package/gpu"],
+    });
+    expect(() => parseArgs(["--id", "7", "--expected-digest", "sha256:bad"])).toThrow(/invalid --expected-digest/);
     expect(() => parseArgs(["--dest", "native"])).toThrow(/--id/);
     expect(() => parseArgs(["--id", "1", "--unknown"])).toThrow(/unknown argument/);
   });
@@ -154,5 +167,175 @@ describe("downloadArtifact", () => {
     expect(() => verifyKind(dir, "binary")).toThrow(/lacks rerail-engine/);
     writeFileSync(join(dir, "rerail-engine.exe"), "mz");
     expect(() => verifyKind(dir, "binary")).not.toThrow();
+  });
+
+  it("verifyKind validates debug-binary archives require a non-empty binary on Unix or Windows", () => {
+    const unixDir = tempDir();
+    expect(() => verifyKind(unixDir, "debug-binary")).toThrow(/debug-binary archive lacks non-empty rerail-engine/);
+    writeFileSync(join(unixDir, "rerail-engine"), "");
+    expect(() => verifyKind(unixDir, "debug-binary")).toThrow(/debug-binary archive lacks non-empty rerail-engine/);
+    writeFileSync(join(unixDir, "rerail-engine"), "elf");
+    expect(() => verifyKind(unixDir, "debug-binary")).not.toThrow();
+
+    const winDir = tempDir();
+    writeFileSync(join(winDir, "rerail-engine.exe"), "");
+    expect(() => verifyKind(winDir, "debug-binary")).toThrow(/debug-binary archive lacks non-empty rerail-engine/);
+    writeFileSync(join(winDir, "rerail-engine.exe"), "mz");
+    expect(() => verifyKind(winDir, "debug-binary")).not.toThrow();
+  });
+
+  it("verifyKind validates tray archives require a non-empty rerail-tray.* file", () => {
+    const dir = tempDir();
+    expect(() => verifyKind(dir, "tray")).toThrow(/tray archive lacks non-empty rerail-tray\.\*/);
+    writeFileSync(join(dir, "rerail-tray.darwin-arm64"), "");
+    expect(() => verifyKind(dir, "tray")).toThrow(/tray archive lacks non-empty rerail-tray\.\*/);
+    writeFileSync(join(dir, "rerail-tray.darwin-arm64"), "mach-o");
+    expect(() => verifyKind(dir, "tray")).not.toThrow();
+
+    const winDir = tempDir();
+    writeFileSync(join(winDir, "rerail-tray.win32-x64-msvc.exe"), "mz");
+    expect(() => verifyKind(winDir, "tray")).not.toThrow();
+  });
+
+  it("verifyKind validates kernels archives require valid package.json and non-empty gpu/", () => {
+    const dir = tempDir();
+    expect(() => verifyKind(dir, "kernels")).toThrow(/lacks package\.json/);
+
+    writeFileSync(join(dir, "package.json"), "{bad json");
+    expect(() => verifyKind(dir, "kernels")).toThrow(/invalid package\.json/);
+
+    writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "@neralabs/other", files: ["gpu"] }));
+    expect(() => verifyKind(dir, "kernels")).toThrow(/unexpected name/);
+
+    writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "@neralabs/rerail-kernels-metal", files: ["lib"] }));
+    expect(() => verifyKind(dir, "kernels")).toThrow(/lacks "gpu" in files/);
+
+    writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "@neralabs/rerail-kernels-metal", files: ["gpu"] }));
+    expect(() => verifyKind(dir, "kernels")).toThrow(/lacks non-empty gpu\/ directory/);
+
+    mkdirSync(join(dir, "gpu"), { recursive: true });
+    expect(() => verifyKind(dir, "kernels")).toThrow(/lacks non-empty gpu\/ directory/);
+
+    writeFileSync(join(dir, "gpu", "apple7.metallib"), "mtlb");
+    expect(() => verifyKind(dir, "kernels")).not.toThrow();
+  });
+
+  it("verifies zip --expected-digest before extraction and rejects mismatches without touching dest", async () => {
+    const dest = join(tempDir(), "native");
+    const zipBytes = "verified-zip-payload";
+    const goodDigest = `sha256:${createHash("sha256").update(zipBytes).digest("hex")}`;
+    const badDigest = `sha256:${"0".repeat(64)}`;
+    let extracted = false;
+
+    await expect(
+      downloadArtifact(parseArgs(["--id", "10", "--dest", dest, "--expected-digest", badDigest]), {
+        repo: "neralabs/rerail",
+        token: "tok",
+        fetchImpl: async () => new Response(streamBody(zipBytes), { status: 200 }),
+        extractImpl: () => {
+          extracted = true;
+        },
+        retryDelayMs: 1,
+      }),
+    ).rejects.toThrow(/zip digest mismatch/);
+    expect(extracted).toBe(false);
+    expect(existsSync(dest)).toBe(false);
+
+    await downloadArtifact(parseArgs(["--id", "10", "--dest", dest, "--expected-digest", goodDigest, "--require-kind", "tray"]), {
+      repo: "neralabs/rerail",
+      token: "tok",
+      fetchImpl: async () => new Response(streamBody(zipBytes), { status: 200 }),
+      extractImpl: fakeExtract({ "rerail-tray.linux-x64-gnu": "elf", [MANIFEST_FILE]: "stale-manifest\n" }),
+      retryDelayMs: 1,
+    });
+    expect(existsSync(join(dest, "rerail-tray.linux-x64-gnu"))).toBe(true);
+    // SHA256SUMS is always stripped before copying to dest, even without --require-manifest.
+    expect(existsSync(join(dest, MANIFEST_FILE))).toBe(false);
+  });
+
+  it("verifies per-file SHA256SUMS when --require-manifest is set and strips SHA256SUMS before copying to dest", async () => {
+    const src = tempDir();
+    mkdirSync(join(src, "gpu"), { recursive: true });
+    writeFileSync(join(src, "package.json"), JSON.stringify({ name: "@neralabs/rerail-kernels-metal", files: ["gpu"] }));
+    writeFileSync(join(src, "gpu", "apple7.metallib"), "mtlb-v1");
+    writeManifest(src);
+    const manifestText = readFileSync(join(src, MANIFEST_FILE), "utf8");
+
+    const zipBytes = "kernels-zip";
+    const goodDigest = `sha256:${createHash("sha256").update(zipBytes).digest("hex")}`;
+    const dest = join(tempDir(), "kernels-package");
+
+    await downloadArtifact(
+      parseArgs(["--id", "22", "--dest", dest, "--require-kind", "kernels", "--expected-digest", goodDigest, "--require-manifest"]),
+      {
+        repo: "neralabs/rerail",
+        token: "tok",
+        fetchImpl: async () => new Response(streamBody(zipBytes), { status: 200 }),
+        extractImpl: fakeExtract({
+          "package.json": readFileSync(join(src, "package.json"), "utf8"),
+          "gpu/apple7.metallib": "mtlb-v1",
+          [MANIFEST_FILE]: manifestText,
+        }),
+        retryDelayMs: 1,
+      },
+    );
+    expect(readFileSync(join(dest, "gpu", "apple7.metallib"), "utf8")).toBe("mtlb-v1");
+    expect(existsSync(join(dest, MANIFEST_FILE))).toBe(false);
+
+    // Tampered file content is rejected before dest is created.
+    const badDest = join(tempDir(), "kernels-bad");
+    await expect(
+      downloadArtifact(
+        parseArgs(["--id", "23", "--dest", badDest, "--require-kind", "kernels", "--require-manifest"]),
+        {
+          repo: "neralabs/rerail",
+          token: "tok",
+          fetchImpl: async () => new Response(streamBody(zipBytes), { status: 200 }),
+          extractImpl: fakeExtract({
+            "package.json": readFileSync(join(src, "package.json"), "utf8"),
+            "gpu/apple7.metallib": "tampered",
+            [MANIFEST_FILE]: manifestText,
+          }),
+          retryDelayMs: 1,
+        },
+      ),
+    ).rejects.toThrow(/SHA-256 mismatch for gpu\/apple7\.metallib/);
+    expect(existsSync(badDest)).toBe(false);
+  });
+});
+
+describe("writeManifest and verifyManifest", () => {
+  it("hashes only requested files/dirs and rejects missing, extra, malformed, duplicate, or escaping paths", () => {
+    const dir = tempDir();
+    writeFileSync(join(dir, "index.js"), "// js");
+    writeFileSync(join(dir, "index.d.ts"), "// dts");
+    writeFileSync(join(dir, "unlisted.txt"), "ignore-me");
+    const { count } = writeManifest(dir, [join(dir, "index.js"), join(dir, "index.d.ts")]);
+    expect(count).toBe(2);
+    // Unlisted file present in dir fails exact set equality in verifyManifest.
+    expect(() => verifyManifest(dir)).toThrow(/unexpected file not listed in SHA256SUMS: unlisted\.txt/);
+
+    const clean = tempDir();
+    writeFileSync(join(clean, "a.bin"), "alpha");
+    writeManifest(clean);
+    expect(() => verifyManifest(clean)).not.toThrow();
+
+    const noManifest = tempDir();
+    writeFileSync(join(noManifest, "a.bin"), "alpha");
+    expect(() => verifyManifest(noManifest)).toThrow(/lacks SHA256SUMS/);
+
+    const badHash = "a".repeat(64);
+    for (const [label, content, pattern] of [
+      ["malformed line", "not-a-valid-line\n", /malformed SHA256SUMS line/],
+      ["parent traversal", `${badHash}  ../escape\n`, /invalid path/],
+      ["absolute path", `${badHash}  /etc/passwd\n`, /invalid path/],
+      ["duplicate path", `${badHash}  a.bin\n${badHash}  a.bin\n`, /duplicate path/],
+      ["missing listed file", `${badHash}  a.bin\n${badHash}  missing.bin\n`, /lists missing file missing\.bin/],
+    ]) {
+      const checkDir = tempDir();
+      writeFileSync(join(checkDir, "a.bin"), "alpha");
+      writeFileSync(join(checkDir, MANIFEST_FILE), content);
+      expect(() => verifyManifest(checkDir), label).toThrow(pattern);
+    }
   });
 });

@@ -793,7 +793,7 @@ function hudRules(source: EventSource, sessionId: string): { owners: readonly st
   const installed = loadRuleCatalog();
   const catalog = owners?.[0] === undefined || repositoryKey == null
     ? installed
-    : sessionRuleCatalog(installed, owners[0], recordedRuleFiles(source.database, installed, { repositoryKey }));
+    : sessionRuleCatalog(installed, owners[0], recordedRuleFiles(source.database, installed, { repositoryKey, checkoutPath: owners[0] }));
   return { owners, catalog, current: currentCoverage(source.database, catalog, coverage) };
 }
 
@@ -829,13 +829,18 @@ function sessionConflictFooter(database: RerailDatabase, sessionId: string, owne
   return mergeAssist === undefined ? {} : { mergeAssist };
 }
 
-/** Canonical checkout root holding `cwd` (deepest recorded checkout through symlinks, else `physicalPath(cwd)`). */
-function resolveSessionCheckoutPath(database: RerailDatabase, cwd: string): string {
-  const real = physicalPath(cwd);
-  return database.select({ path: checkouts.checkoutPath }).from(checkouts).all()
+/**
+ * Resolves the canonical `physicalPath(cwd)` and the deepest recorded checkout containing it (`null` when no recorded
+ * checkout contains `cwd` yet, so `sessionInCheckout`'s `checkout_path IS NULL` fallback matches canonical-to-canonical
+ * via `canonical_cwd` once the checkout is recorded while keeping recorded checkout roots equality-matched).
+ */
+function resolveSessionLocation(database: RerailDatabase, cwd: string): { readonly checkoutPath: string | null; readonly canonicalCwd: string } {
+  const canonicalCwd = physicalPath(cwd);
+  const checkoutPath = database.select({ path: checkouts.checkoutPath }).from(checkouts).all()
     .map(row => row.path)
-    .filter(path => withinCheckout(path, real))
-    .sort((left, right) => right.length - left.length)[0] ?? real;
+    .filter(path => withinCheckout(path, canonicalCwd))
+    .sort((left, right) => right.length - left.length)[0] ?? null;
+  return { checkoutPath, canonicalCwd };
 }
 
 /** The deepest recorded checkout holding the session's working folder, read through symlinks. */
@@ -930,16 +935,17 @@ export class SqliteSessionStore {
     this.#opened = true;
     this.#sessionRepositories.set(session.sessionId, repositoryKey);
     this.#records.write(database => {
-      const checkoutPath = resolveSessionCheckoutPath(database, session.cwd);
+      const { checkoutPath, canonicalCwd } = resolveSessionLocation(database, session.cwd);
       database
         .insert(sessions)
-        .values({ ...session, checkoutPath, repositoryId: repositoryKey, startedAt, endedAt: null, ...dispatchedColumns(session) })
+        .values({ ...session, checkoutPath, canonicalCwd, repositoryId: repositoryKey, startedAt, endedAt: null, ...dispatchedColumns(session) })
         .onConflictDoUpdate({
           target: sessions.sessionId,
           set: {
             host: session.host,
             cwd: session.cwd,
             checkoutPath,
+            canonicalCwd,
             endedAt: null,
             ...(repositoryKey === null ? {} : { repositoryId: repositoryKey }),
             ...dispatchedColumns(session),
@@ -1326,8 +1332,10 @@ function insertEvent(database: RerailDatabase, row: EventRow, restore: typeof se
     return false;
   } catch (error) {
     if (restore === undefined || !isForeignKeyFailure(error)) throw error;
-    const checkoutPath = restore.checkoutPath ?? resolveSessionCheckoutPath(database, restore.cwd);
-    database.insert(sessions).values({ ...restore, checkoutPath }).onConflictDoNothing().run();
+    const resolved = resolveSessionLocation(database, restore.cwd);
+    const checkoutPath = restore.checkoutPath ?? resolved.checkoutPath;
+    const canonicalCwd = restore.canonicalCwd ?? resolved.canonicalCwd;
+    database.insert(sessions).values({ ...restore, checkoutPath, canonicalCwd }).onConflictDoNothing().run();
     database.insert(events).values(row).onConflictDoNothing().run();
     return true;
   }

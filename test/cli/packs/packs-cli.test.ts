@@ -988,4 +988,42 @@ describe("rerail packs list", () => {
     database.$client.close();
     expect(await list()).not.toContain("Not running");
   });
+
+  it("reports an unsatisfied .rerail/rerail.json in the checkout and propagated from its main checkout", async () => {
+    const home = temporaryHome();
+    const base = realpathSync(mkdtempSync(join(tmpdir(), "rerail-packs-cli-manifest-")));
+    homes.push(base);
+    const main = join(base, "main");
+    mkdirSync(main);
+    execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@local", "init", "-q", "-b", "main"], { cwd: main });
+    writeFileSync(join(main, "README.md"), "# repo\n");
+    execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@local", "add", "."], { cwd: main });
+    execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@local", "commit", "-q", "-m", "init"], { cwd: main });
+    const linked = join(base, "linked");
+    execFileSync("git", ["worktree", "add", "-q", "-b", "older", linked], { cwd: main });
+
+    mkdirSync(join(main, ".rerail", "rules"), { recursive: true });
+    writeFileSync(join(main, ".rerail", "rules", "no-todo.json"), JSON.stringify({
+      format: "rerail.policy/v1", id: "local:no-todo", revision: 1, mode: "steer",
+      clauses: [{ id: "todo", violation: { code: "TODO", anchor: "witness.span", message: "Resolve it." }, forbid: { regex: { pattern: "TODO", source: "file.content" } } }],
+    }));
+    writeFileSync(join(main, ".rerail", "rerail.json"), JSON.stringify({ core: ">=99.0.0" }));
+
+    const database = openRerailDatabase(join(home, "rerail.sqlite"));
+    const { repositoryKey } = recordCheckout(database, main, "person");
+    recordCheckout(database, linked, "person");
+    setUpRepository(database, repositoryKey, { packs: [] });
+    database.$client.close();
+
+    vi.spyOn(process, "cwd").mockReturnValue(main);
+    const mainText = await packsOutput(["list"], linkingPackStore(home, {}));
+    expect(mainText).toMatch(/left out: \.rerail\/rerail\.json: This repository needs Rerail >=99\.0\.0 \(you have .+\)\. Run rerail update\./u);
+    expect(mainText).not.toContain("local:no-todo");
+
+    vi.spyOn(process, "cwd").mockReturnValue(linked);
+    const linkedText = await packsOutput(["list"], linkingPackStore(home, {}));
+    expect(linkedText).toContain("This repository needs Rerail >=99.0.0");
+    expect(linkedText).toContain("Run rerail update.");
+    expect(linkedText).not.toContain("local:no-todo");
+  });
 });

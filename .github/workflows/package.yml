@@ -3,36 +3,50 @@ name: Package
 # Builds the @neralabs/rerail package: native rules engines for every supported target, the TypeScript runtime,
 # and the bundled UI. Each engine is packed into an npm package of its own, with the tray icon program built for the
 # same system, and core (the runtime and the UI) into a tarball that pins those six by version and integrity
-# (scripts/release/engine/packages.mjs): npm's registry refuses one tarball holding every engine. The seven tarballs
-# and the engine packages' manifest (engine-packages.json) are uploaded as the `rerail-package` artifact of the calling
-# run. release.yml publishes what this builds; env-matrix.yml installs it on Azure VMs. One build, so the environment
+# (scripts/release/engine/packages.mjs): npm's registry refuses one tarball holding every engine. The fixed GPU kernels
+# are packed apart too, one package per generation of GPUs and system, which core does not name: set-up installs the
+# one a GPU needs (scripts/release/kernels/packages.mjs, decision 0651). The tarballs and their manifests
+# (engine-packages.json, kernels-packages.json) are uploaded as the `rerail-package` artifact of the calling run. release.yml publishes what this builds; env-matrix.yml installs it on Azure VMs. One build, so the environment
 # matrix tests exactly what a release would ship.
 #
 # The packages take package.json's version, unless the caller gives `version`: journeys-nightly.yml packs a build of
 # main at a version no registry holds (scripts/release/candidates/main-build.mjs), which the release journeys install
 # and nothing publishes. The engines are compiled the same either way: no engine holds the version.
 #
-# Each native build compiles through the Rust compile cache (.github/actions/rust-compile-cache): it starts from the
-# newest store saved on main as an artifact for that target (by release-cache.yml, or by an earlier main push here with
-# `reuse-engines`), and compiles cold without one. When called with `reuse-engines` on a push to main and the engine
-# missed its artifact lookup, it saves the updated store right after the engine build, before building the tray program,
-# so the store holds the engine's objects alone; release.yml never passes `reuse-engines`, so it never saves a store.
-# The Actions cache is not used.
+# Each native build and each `kernels-tool` build compiles through the Rust compile cache
+# (.github/actions/rust-compile-cache): it starts from the newest store saved on main as an artifact for that target
+# (by release-cache.yml, or by an earlier main push here with `reuse-engines`), and compiles cold without one. When
+# called with `reuse-engines` on a push to main and the artifact lookup missed, `native` saves the updated store right
+# after the engine build (before building the tray program, so the store holds the engine's objects alone) and
+# `kernels-tool` saves its store right after building the debug `rerail-engine` binary; release.yml never passes
+# `reuse-engines`, so it never saves a store. The Actions cache is not used.
 #
-# With `reuse-engines` (env-matrix.yml), every target first looks for an engine an earlier run on main (or on the
-# dispatching branch) built from the same inputs (.github/actions/engine-artifact): this workflow's, called so, for all
-# six targets, or ci.yml's build jobs' for the Apple Silicon, Linux x64 and Windows x64 ones. Each ran the same command
-# (scripts/build/release-engine.mjs <target>) on the same runner image. The inputs' hash covers the sources, the
-# lockfiles, the pinned toolchain, the cargo configuration, the release script and the napi CLI and cross toolchain;
-# it does not cover what either workflow sets around the build. Today that differs in how compiles are reused (sccache
-# here, main's restored cargo target in ci.yml) and, on Windows, in this workflow's `LINK=-Brepro`, which leaves the
-# link's time out of the files and nothing else. A change to a workflow's build settings must change the inputs too
-# (scripts/check/ci/engine-inputs.mjs), or the other workflow keeps reusing engines built without it. On a hit the
-# job downloads that engine, builds the tray program and runs every check and smoke below on it; on a miss it builds as
-# without the input and, once every check passed, uploads the engine under the same name, so each engine is built once
-# per set of inputs.
-# release.yml passes nothing, so builds every engine fresh and uploads none: what it publishes comes from its own run,
-# never from an artifact another workflow uploaded.
+# `kernels-tool` builds the debug `rerail-engine` binary once per host OS (macOS, Linux, Windows) and uploads it as a
+# short-lived within-run artifact (`rerail-kernels-tool-<os>`) for the 11 `kernels` jobs to download on a miss, so
+# `kernels` never installs Rust, never pulls LFS, and never runs `cargo build`.
+#
+# With `reuse-engines` (release-canary.yml, env-matrix.yml):
+#   - `native` looks for both an engine (.github/actions/engine-artifact) and a tray binary
+#     (.github/actions/tray-artifact) built from the same inputs on main or the dispatching branch; when both hit, it
+#     skips installing Rust and building either binary, still running every check and smoke below on them. On a miss it
+#     builds as without the input and, once every check passed, uploads the built engine and/or tray binary for later
+#     runs. Engine inputs (scripts/check/ci/engine-inputs.mjs) cover the sources, lockfiles, pinned toolchain, cargo
+#     configuration, release script and napi CLI/cross toolchain; tray inputs (scripts/check/ci/tray-inputs.mjs) cover
+#     `tray/`, workspace manifests/config and `scripts/build/release-tray.mjs`. A change to a workflow's build settings
+#     must change the inputs too, or another workflow keeps reusing binaries built without it.
+#   - `kernels-tool` looks for a debug `rerail-engine` binary (.github/actions/engine-artifact, kind: debug-binary) and
+#     uploads one on a miss.
+#   - `kernels` looks for each GPU kernels package (.github/actions/kernels-artifact, scripts/check/ci/kernels-inputs.mjs)
+#     keyed by engine inputs, the kernels job definition and packaging scripts, package name, runner image and GPU
+#     compiler toolchain; on a hit it skips downloading the tool and installing GPU compilers, and on a miss it ships and
+#     uploads the package for later runs.
+#   - When `trusted-workflow` is also set (release-canary.yml passes `.github/workflows/release-canary.yml`), every
+#     artifact lookup namespaces its artifact name to that workflow, accepts only runs of that workflow on `main`
+#     (never `ci.yml`, `env-matrix.yml`, or any PR branch), and verifies both the GitHub artifact zip SHA-256 digest and
+#     the per-file `SHA256SUMS` manifest before using the downloaded files.
+# release.yml passes nothing (`reuse-engines: false`, `trusted-workflow: ""`), so builds every engine, tray binary,
+# tool and kernels package fresh and uploads or saves none for reuse: what it publishes comes from its own run, never
+# from an artifact another workflow uploaded.
 
 on:
   workflow_call:
@@ -46,6 +60,11 @@ on:
         description: Download each target's engine an earlier run built from the same engine inputs instead of building it again, and upload each engine built on a miss for later runs
         type: boolean
         default: false
+      trusted-workflow:
+        description: Optional workflow path (e.g. .github/workflows/release-canary.yml) whose runs alone may supply reused artifacts, verified by zip digest and per-file SHA256SUMS
+        required: false
+        default: ""
+        type: string
     outputs:
       tarball:
         description: File name of core's tarball inside the rerail-package artifact, which holds the engine packages' tarballs and their manifest beside it
@@ -105,13 +124,23 @@ jobs:
 
       - uses: ./.github/actions/lfs
 
-      # When the caller asks (`reuse-engines`), an engine an earlier run built from the same inputs: no engine build.
+      # When the caller asks (`reuse-engines`), reuse an engine and/or tray binary an earlier run built from the same
+      # inputs so unchanged Rust targets skip compiling.
       - id: engine
         if: inputs.reuse-engines
         uses: ./.github/actions/engine-artifact
         with:
           target: ${{ matrix.target }}
           mode: find
+          trusted-workflow: ${{ inputs.trusted-workflow }}
+
+      - id: tray
+        if: inputs.reuse-engines
+        uses: ./.github/actions/tray-artifact
+        with:
+          target: ${{ matrix.target }}
+          mode: find
+          trusted-workflow: ${{ inputs.trusted-workflow }}
 
       # No npm cache: on a tag, setup-node's cache misses on every runner but macOS arm64, and it saves on a miss.
       - name: Set up Node.js v24
@@ -119,18 +148,22 @@ jobs:
         with:
           node-version: "24"
 
-      # rust-toolchain.toml is the single pin: rustup reads it whenever cargo runs in this repository,
-      # so the toolchain installed here must be the same channel. The tray program needs it when the engine is
-      # downloaded too.
+      # rust-toolchain.toml is the single pin: rustup reads it whenever cargo runs in this repository, so the
+      # toolchain installed here must carry the same channel and components (otherwise the first cargo call
+      # triggers an on-the-fly component add, which intermittently fails on Ubuntu runners with a bin/cargo-fmt
+      # conflict). Skipped when both engine and tray binaries hit.
       - id: rust-toolchain
+        if: steps.engine.outputs.hit != 'true' || steps.tray.outputs.hit != 'true'
         name: Read pinned Rust toolchain
         shell: bash
         run: echo "channel=$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
 
       - name: Install pinned Rust toolchain
+        if: steps.engine.outputs.hit != 'true' || steps.tray.outputs.hit != 'true'
         uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
           toolchain: ${{ steps.rust-toolchain.outputs.channel }}
+          components: rustfmt, clippy
           targets: ${{ matrix.target }}
 
       # Compiles through sccache, starting from the store release-cache.yml saved on main for this target. The store
@@ -166,6 +199,7 @@ jobs:
       # pure Rust, so the runner's own linker links it with the C runtime the musl target ships, and no musl C
       # toolchain (musl-tools) is installed, as in ci.yml's rust-tray job.
       - name: Build tray program
+        if: steps.tray.outputs.hit != 'true'
         shell: bash
         env:
           TARGET: ${{ matrix.target }}
@@ -208,9 +242,9 @@ jobs:
           sudo apt-get update
           sudo apt-get install --yes dbus-x11 gnome-keyring libsecret-tools
 
-      - name: Smoke macOS Keychain device storage
+      - name: Smoke macOS Keychain device storage and native engine
         if: startsWith(matrix.runner, 'macos')
-        run: ./node_modules/.bin/vitest run integration/signed-profile-cli.test.ts
+        run: ./node_modules/.bin/vitest run integration/signed-profile-cli.test.ts test/engine/native/native-health.test.ts
 
       - name: Smoke Linux Secret Service device storage
         if: startsWith(matrix.runner, 'ubuntu')
@@ -231,30 +265,32 @@ jobs:
           ./node_modules/.bin/vitest run integration/signed-profile-cli.test.ts
           EOF
 
-      - name: Smoke Windows Credential Manager device storage
-        if: matrix.windows_runtime_smoke
-        run: ./node_modules/.bin/vitest run integration/signed-profile-cli.test.ts
-
-      - name: Smoke native engine
-        if: matrix.target != 'aarch64-pc-windows-msvc'
+      - name: Smoke native engine on Linux
+        if: runner.os == 'Linux'
         run: ./node_modules/.bin/vitest run test/engine/native/native-health.test.ts
 
+      - name: Smoke Windows Credential Manager, native engine, and daemon launch
+        if: matrix.windows_runtime_smoke
+        run: ./node_modules/.bin/vitest run integration/signed-profile-cli.test.ts test/engine/native/native-health.test.ts test/runtime/windows-daemon-launch.test.ts
+
       - name: Compare native message selectors with Git
-        if: matrix.target != 'aarch64-pc-windows-msvc'
+        if: runner.os != 'Windows'
         run: |
           git version --build-options
           node -p "process.platform + ' ' + process.arch + ' ' + process.version"
           ./node_modules/.bin/vitest run test/cli/headless-scan.test.ts -t "compares Git message selectors" --reporter=verbose
 
-      - name: Check Git object invalidation, source reads, and path spelling on Windows
+      - name: Check Git message selectors, object invalidation, source reads, and path spelling on Windows
         if: matrix.windows_runtime_smoke
         shell: pwsh
         run: |
+          git version --build-options
+          node -p "process.platform + ' ' + process.arch + ' ' + process.version"
           $drive = [System.IO.Path]::GetPathRoot([System.IO.Path]::GetTempPath())
           $format = [System.IO.DriveInfo]::new($drive).DriveFormat
           Write-Output "Temporary directory filesystem: $format"
           if ($format -ne 'NTFS') { throw "This object-invalidation check requires NTFS." }
-          ./node_modules/.bin/vitest run test/cli/headless-scan.test.ts -t "same-size rewrite|distinguishes a missing source path|uses the filesystem spelling" --reporter=verbose
+          ./node_modules/.bin/vitest run test/cli/headless-scan.test.ts -t "compares Git message selectors|same-size rewrite|distinguishes a missing source path|uses the filesystem spelling" --reporter=verbose
 
       - name: Check directory scope identity and concurrent Git evaluations on Linux
         if: runner.os == 'Linux'
@@ -266,19 +302,23 @@ jobs:
         if: matrix.windows_runtime_smoke
         run: ./node_modules/.bin/vitest run test/setup/updater.test.ts test/setup/harness-registration.test.ts -t "Windows.*junction"
 
-      - name: Smoke Windows daemon launch handle isolation
-        if: matrix.windows_runtime_smoke
-        run: ./node_modules/.bin/vitest run test/runtime/windows-daemon-launch.test.ts
-
-      # On a miss, when the caller asks, the engine just built, under the name the lookup above reads: the files it
-      # downloads (the target's native/*.node, and the loader and types napi writes beside it). After every check and
-      # smoke above passed, so an engine that fails one is never reused: a re-run builds it again.
+      # On a miss, when the caller asks, upload the engine and/or tray binary just built under the names the lookups
+      # above read. After every check and smoke above passed, so a binary that fails one is never reused.
       - name: Upload the engine for later runs
         if: inputs.reuse-engines && steps.engine.outputs.hit != 'true'
         uses: ./.github/actions/engine-artifact
         with:
           target: ${{ matrix.target }}
           mode: upload
+          trusted-workflow: ${{ inputs.trusted-workflow }}
+
+      - name: Upload the tray program for later runs
+        if: inputs.reuse-engines && steps.tray.outputs.hit != 'true'
+        uses: ./.github/actions/tray-artifact
+        with:
+          target: ${{ matrix.target }}
+          mode: upload
+          trusted-workflow: ${{ inputs.trusted-workflow }}
 
       # An artifact keeps no file mode: packing the engine package makes the tray program executable again.
       - name: Upload native engine and tray program
@@ -290,30 +330,132 @@ jobs:
             native/rerail-tray.*
           if-no-files-found: error
 
-  # The fixed GPU kernels compiled ahead of time for each target a release ships (decision 0645): Metal's tiers on
-  # macOS (Xcode 26's Metal 4 compiler), CUDA's from the V100 on and AMD's on Linux, CUDA's on Windows, whose text
-  # differs (LLP64). The compilers run without a GPU: the engine runs on its CPU device, and the text a kernel is
-  # prepared from is the device's (measured on a GB10: every program a CUDA device asked for loaded from kernels a
-  # CPU device shipped). NVRTC from NVIDIA's wheels (13 and 12: CUDA 13 compiles no sm_70), hiprtc from ROCm's
-  # packages. The user installs their own compiler to run generated kernels (0645 §6); these only spare the fixed
-  # kernels' first compile. AMD's kernels on Windows are compiled where they run (the HIP SDK's installer is not
-  # automated here).
-  kernels:
-    name: GPU kernels ${{ matrix.name }}
+  # The engine's debug tool (`rerail-engine kernels ship`), built once per host OS (macOS, Linux, Windows) and shared
+  # with the 11 `kernels` jobs via a within-run artifact, so `kernels` never installs Rust or runs `cargo build`.
+  kernels-tool:
+    name: GPU kernels tool ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - runner: macos-15
-            name: Metal
-            targets: metal
+            target: aarch64-apple-darwin
+            os: macos
           - runner: ubuntu-24.04
-            name: CUDA and AMD on Linux
-            targets: cuda,amd
+            target: x86_64-unknown-linux-gnu
+            os: linux
           - runner: windows-2025
-            name: CUDA on Windows
-            targets: cuda
+            target: x86_64-pc-windows-msvc
+            os: windows
     runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      actions: read
+    timeout-minutes: 120
+    steps:
+      - name: Allow long paths in Git on Windows
+        if: runner.os == 'Windows'
+        run: git config --system core.longpaths true
+
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - id: tool
+        if: inputs.reuse-engines
+        uses: ./.github/actions/engine-artifact
+        with:
+          target: ${{ matrix.target }}
+          kind: debug-binary
+          mode: find
+          trusted-workflow: ${{ inputs.trusted-workflow }}
+
+      - if: steps.tool.outputs.hit != 'true'
+        uses: ./.github/actions/lfs
+
+      - id: rust-toolchain
+        if: steps.tool.outputs.hit != 'true'
+        name: Read pinned Rust toolchain
+        shell: bash
+        run: echo "channel=$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
+
+      - name: Install pinned Rust toolchain
+        if: steps.tool.outputs.hit != 'true'
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: ${{ steps.rust-toolchain.outputs.channel }}
+          components: rustfmt, clippy
+
+      - id: cc
+        if: steps.tool.outputs.hit != 'true'
+        uses: ./.github/actions/rust-compile-cache
+        with:
+          name: kernels-tool-${{ matrix.target }}
+
+      # The engine's tool (`rerail-engine kernels ship`), a debug build: the kernels' text does not depend on it.
+      - name: Build the engine's tool
+        if: steps.tool.outputs.hit != 'true'
+        working-directory: native
+        run: cargo build --bin rerail-engine
+
+      - name: Save the compile cache for later runs
+        if: inputs.reuse-engines && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.tool.outputs.hit != 'true'
+        uses: ./.github/actions/rust-compile-cache/save
+        with:
+          artifact: ${{ steps.cc.outputs.artifact }}
+          dir: ${{ steps.cc.outputs.dir }}
+
+      - name: Upload the engine's tool for later runs
+        if: inputs.reuse-engines && steps.tool.outputs.hit != 'true'
+        uses: ./.github/actions/engine-artifact
+        with:
+          target: ${{ matrix.target }}
+          kind: debug-binary
+          mode: upload
+          trusted-workflow: ${{ inputs.trusted-workflow }}
+
+      - name: Upload the engine's tool
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rerail-kernels-tool-${{ matrix.os }}
+          path: ${{ matrix.os == 'windows' && 'target/debug/rerail-engine.exe' || 'target/debug/rerail-engine' }}
+          retention-days: 1
+          if-no-files-found: error
+
+  # The fixed GPU kernels compiled ahead of time for each target a release ships (decision 0645), one npm package per
+  # generation of GPUs and system (decision 0651): `@neralabs/rerail-kernels-<package>`, each entry here a row of the
+  # engine's table (`rerail_ukl::target::PACKAGES`; a test in native/crates/ukl checks the two agree). Each ships on the
+  # system whose text it holds: Metal's tiers on macOS (Xcode 26's Metal 4 compiler), CUDA's and AMD's on Linux,
+  # CUDA's on Windows, whose text differs (LLP64), so a family's job compiles its own targets alone. The compilers run
+  # without a GPU: the engine runs on its CPU device, and the text a kernel is prepared from is the device's (measured
+  # on a GB10: every program a CUDA device asked for loaded from kernels a CPU device shipped). NVRTC from NVIDIA's
+  # wheels (13 and 12: CUDA 13 compiles no sm_70), hiprtc from ROCm's packages. The user installs their own compiler to
+  # run generated kernels (0645 §6); these only spare the fixed kernels' first compile. AMD's kernels on Windows are
+  # compiled where they run (the HIP SDK has no runner image, and its installer is not automated here: 0651 §7).
+  kernels:
+    name: GPU kernels ${{ matrix.package }}
+    needs: [kernels-tool]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: macos-15, package: metal }
+          - { runner: ubuntu-24.04, package: cuda-sm7-linux }
+          - { runner: ubuntu-24.04, package: cuda-sm8-linux }
+          - { runner: ubuntu-24.04, package: cuda-sm9-12-linux }
+          - { runner: windows-2025, package: cuda-sm7-windows }
+          - { runner: windows-2025, package: cuda-sm8-windows }
+          - { runner: windows-2025, package: cuda-sm12-windows }
+          - { runner: ubuntu-24.04, package: amd-rdna2-linux }
+          - { runner: ubuntu-24.04, package: amd-rdna3-linux }
+          - { runner: ubuntu-24.04, package: amd-rdna4-linux }
+          - { runner: ubuntu-24.04, package: amd-cdna-linux }
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      actions: read
     timeout-minutes: 120
     env:
       ROCM_VERSION: "7.2"
@@ -328,21 +470,52 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
-      - uses: ./.github/actions/lfs
-
-      - id: rust-toolchain
-        name: Read pinned Rust toolchain
+      - id: meta
+        name: Resolve host OS and compiler toolchain
         shell: bash
-        run: echo "channel=$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
+        env:
+          PKG: ${{ matrix.package }}
+        run: |
+          set -euo pipefail
+          case "$RUNNER_OS" in
+            macOS) os=macos ;;
+            Linux) os=linux ;;
+            Windows) os=windows ;;
+            *) echo "::error::unsupported RUNNER_OS: $RUNNER_OS"; exit 1 ;;
+          esac
+          case "$PKG" in
+            metal) toolchain="metal:xcode26" ;;
+            cuda-*) toolchain="cuda:nvrtc13+12.9" ;;
+            amd-*) toolchain="amd:rocm${ROCM_VERSION}" ;;
+            *) echo "::error::unsupported kernels package: $PKG"; exit 1 ;;
+          esac
+          echo "os=$os" >> "$GITHUB_OUTPUT"
+          echo "toolchain=$toolchain" >> "$GITHUB_OUTPUT"
 
-      - name: Install pinned Rust toolchain
-        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+      - id: kernels
+        if: inputs.reuse-engines
+        uses: ./.github/actions/kernels-artifact
         with:
-          toolchain: ${{ steps.rust-toolchain.outputs.channel }}
+          package: ${{ matrix.package }}
+          runner: ${{ matrix.runner }}
+          toolchain: ${{ steps.meta.outputs.toolchain }}
+          mode: find
+          trusted-workflow: ${{ inputs.trusted-workflow }}
+
+      - name: Download the engine's tool
+        if: steps.kernels.outputs.hit != 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OS: ${{ steps.meta.outputs.os }}
+        run: |
+          set -euo pipefail
+          node scripts/check/ci/download-artifact.mjs --run "$GITHUB_RUN_ID" --name "rerail-kernels-tool-$OS" --dest target/debug --require-kind debug-binary
+          if [ "$RUNNER_OS" != Windows ]; then chmod +x target/debug/rerail-engine; fi
 
       # Metal 4 (`apple10`, the M5's matrix unit) needs Xcode 26's compiler, and Xcode 26 ships it as a component.
       - name: Select Xcode 26 and its Metal Toolchain
-        if: runner.os == 'macOS'
+        if: runner.os == 'macOS' && steps.kernels.outputs.hit != 'true'
         run: |
           set -euo pipefail
           sudo xcode-select -s "$(printf '%s\n' /Applications/Xcode_26*.app | sort -V | tail -1)"
@@ -352,7 +525,7 @@ jobs:
       # NVRTC alone, from NVIDIA's wheels: 13 for sm_75 on, 12 for sm_70 (the V100). Each directory holding a
       # library is a toolkit for the build (RERAIL_SHIP_CUDA_HOMES); each target takes the newest that compiles for it.
       - name: Install NVRTC 13 and 12
-        if: runner.os != 'macOS'
+        if: startsWith(matrix.package, 'cuda-') && steps.kernels.outputs.hit != 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -366,7 +539,7 @@ jobs:
 
       # hiprtc and what it compiles with (comgr, the device libraries), from ROCm's packages.
       - name: Install ROCm's hiprtc
-        if: runner.os == 'Linux'
+        if: startsWith(matrix.package, 'amd-') && steps.kernels.outputs.hit != 'true'
         run: |
           set -euo pipefail
           sudo mkdir -p /etc/apt/keyrings
@@ -376,25 +549,34 @@ jobs:
           sudo apt-get install -y -q --no-install-recommends hip-runtime-amd comgr rocm-device-libs
           ls /opt/rocm/lib/libhiprtc.so*
 
-      # The engine's tool (`rerail-engine kernels ship`), a debug build: the kernels' text does not depend on it.
-      - name: Build the engine's tool
-        working-directory: native
-        run: cargo build --bin rerail-engine
-
-      - name: Ship the kernels
+      # The package's kernels (`gpu/`) and its package.json of the table's name, os, cpu and files; refused past 50 MB.
+      - name: Ship the kernels package
+        if: steps.kernels.outputs.hit != 'true'
         working-directory: native
         shell: bash
         env:
           RERAIL_GPU: cpu
           RERAIL_GPU_KERNELS: ${{ runner.temp }}/gpu-kernels-store
           RERAIL_SHIPPED_KERNELS: "off"
-        run: ../target/debug/rerail-engine kernels ship ../rerail-kernels --targets ${{ matrix.targets }}
+        run: ../target/debug/rerail-engine kernels ship ../kernels-package --package "@neralabs/rerail-kernels-${{ matrix.package }}"
 
-      - name: Upload the kernels
+      - name: Upload the kernels package for later runs
+        if: inputs.reuse-engines && steps.kernels.outputs.hit != 'true'
+        uses: ./.github/actions/kernels-artifact
+        with:
+          package: ${{ matrix.package }}
+          runner: ${{ matrix.runner }}
+          toolchain: ${{ steps.meta.outputs.toolchain }}
+          mode: upload
+          trusted-workflow: ${{ inputs.trusted-workflow }}
+
+      - name: Upload the kernels package
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: rerail-kernels-${{ runner.os }}
-          path: rerail-kernels/gpu
+          name: rerail-kernels-${{ matrix.package }}
+          path: |
+            kernels-package/package.json
+            kernels-package/gpu
           if-no-files-found: error
 
   package:
@@ -428,7 +610,8 @@ jobs:
         if: inputs.version != ''
         env:
           VERSION: ${{ inputs.version }}
-        run: node scripts/release/candidates/main-build.mjs stamp --version "$VERSION"
+          COMMIT: ${{ github.sha }}
+        run: node scripts/release/candidates/main-build.mjs stamp --version "$VERSION" --commit "$COMMIT"
 
       - name: Assemble release package
         run: |
@@ -448,21 +631,12 @@ jobs:
           path: native
           merge-multiple: true
 
-      # Beside the engines, where the engine looks for them (`rerail-kernels/` beside the library it was loaded from).
-      - name: Download GPU kernels
+      # Each kernels package in a folder of its own, as `kernels ship --package` left it.
+      - name: Download the GPU kernels packages
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: rerail-kernels-*
-          path: native/rerail-kernels/gpu
-          merge-multiple: true
-
-      - name: Verify every shipped GPU target is present
-        run: |
-          set -euo pipefail
-          for target in apple7 apple10 sm_70 sm_80 sm_121 compute_70 compute_80 gfx1030 gfx1100 gfx942; do
-            ls native/rerail-kernels/gpu/${target}/* >/dev/null 2>&1 || { echo "no kernels for ${target}" >&2; exit 1; }
-          done
-          du -sh native/rerail-kernels
+          path: ${{ runner.temp }}/kernels-packages
 
       - name: Verify every supported native target is present
         run: |
@@ -479,6 +653,12 @@ jobs:
       # no engine on the platforms left out.
       - name: Pack the engine packages
         run: node scripts/release/engine/packages.mjs pack --all --out "$RUNNER_TEMP/rerail-package"
+
+      # Each kernels package at core's version, beside the engine packages, and their manifest. Core names none of them.
+      - name: Pack the GPU kernels packages
+        run: |
+          node scripts/release/kernels/packages.mjs pack --from "$RUNNER_TEMP/kernels-packages" --out "$RUNNER_TEMP/rerail-package"
+          du -sh "$RUNNER_TEMP"/kernels-packages/*
 
       # prepack reads RERAIL_ENGINE_PACKAGES and pins the six engine packages in core's package.json and
       # npm-shrinkwrap.json, each at the integrity of the tarball just packed (scripts/release/shrinkwrap-pack.mjs).
@@ -516,8 +696,10 @@ jobs:
           engine_tarball="$(node --input-type=module -e 'import { readEngineManifest } from "./scripts/release/engine/packages.mjs"; import { enginePackageFor } from "./scripts/release/engine/release.mjs"; console.log(readEngineManifest(process.argv[1]).packages.find(({ name }) => name === enginePackageFor().name).file);' "$RERAIL_ENGINE_PACKAGES")"
           npm install --prefix "$smoke_directory" "$RERAIL_ENGINE_PACKAGES/$PACKAGE_TARBALL" "$RERAIL_ENGINE_PACKAGES/$engine_tarball"
           "$smoke_directory/node_modules/.bin/rerail" --help
-          # Core ships no engine of its own, so the health check below loads the engine package's.
+          # Core ships no engine of its own, so the health check below loads the engine package's; nor GPU kernels, which
+          # are packages of their own.
           if compgen -G "$installed/native/*.node" > /dev/null; then echo "core's tarball ships a native engine" >&2; exit 1; fi
+          if [ -e "$installed/native/rerail-kernels" ]; then echo "core's tarball ships GPU kernels" >&2; exit 1; fi
           # Every file the package runs by path (src/engine/package-root.ts ENTRY_POINTS: CLI, daemon, hooks, status
           # line, event stream), read from the installed package itself so a layout change cannot leave this stale.
           # shellcheck disable=SC2016 # the script is JavaScript; its template literals are not the shell's.
@@ -562,8 +744,8 @@ jobs:
           # and the .rerail rule library.
           node scripts/check/ci/installed-rr-tests.mjs "$installed"
 
-      # Core's tarball, the six engine packages' and engine-packages.json, side by side: what the install gates
-      # serve from a registry and release.yml publishes.
+      # Core's tarball, the six engine packages' and the GPU kernels packages', and their manifests, side by side: what
+      # the install gates serve from a registry and release.yml publishes.
       - name: Upload release tarballs
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

@@ -150,10 +150,11 @@ describe("changesetSummary and changesetNotes", () => {
 describe("the rule summary of a released pack version", () => {
   const rule = (id, start, description = `${id} wants this.`) => ({ id, start, description });
 
-  it("reads how each rule starts, off, else pack.json's mode, else its document's, and its description from its document", () => {
-    const pack = { rules: [{ id: "a", on: false, mode: "log" }, { id: "b", mode: "log" }, { id: "c" }] };
-    expect(packRules(pack, (entry) => ({ mode: "steer", description: `${entry.id} wants this.` }))).toEqual([rule("a", "off"), rule("b", "log"), rule("c", "steer")]);
-    expect(packRules({ rules: [{ id: "a", on: false }] }, () => undefined)).toEqual([{ id: "a", start: "off", description: undefined }]);
+  it("reads how each rule starts, off, else pack.json's mode, else its document's, its title from pack.json and its description from its document", () => {
+    const pack = { rules: [{ id: "a", on: false, mode: "log", title: "A" }, { id: "b", mode: "log", title: "B" }, { id: "c", title: "C" }] };
+    const titled = (id, start) => ({ ...rule(id, start), title: id.toUpperCase() });
+    expect(packRules(pack, (entry) => ({ mode: "steer", description: `${entry.id} wants this.` }))).toEqual([titled("a", "off"), titled("b", "log"), titled("c", "steer")]);
+    expect(packRules({ rules: [{ id: "a", on: false, title: "A" }] }, () => undefined)).toEqual([{ id: "a", start: "off", title: "A", description: undefined }]);
   });
 
   it("gives each new, dropped and restarted rule an entry of its own against the last release, whatever changesets said on the way", () => {
@@ -181,8 +182,13 @@ describe("the rule summary of a released pack version", () => {
     expect(entries[15].entry).toBe("- `r00` (starts off): r00 wants this.");
   });
 
-  it("refuses a new rule with no description, which pack validation requires", () => {
-    expect(() => packRuleNotes(packRuleChanges([], [{ id: "a", start: "off" }]))).toThrow("a's document gives it no description");
+  it("says what a new conversation rule wants in its title, as it has no description", () => {
+    const conversation = { id: "a", start: "steer", title: "Publish pack data through the publish workflow", description: undefined };
+    expect(packRuleNotes(packRuleChanges([], [conversation])).entries).toEqual([{ type: "Added", entry: "- `a` (starts in Steer): Publish pack data through the publish workflow." }]);
+  });
+
+  it("refuses a new rule with neither a description nor a title, which pack validation requires", () => {
+    expect(() => packRuleNotes(packRuleChanges([], [{ id: "a", start: "off" }]))).toThrow("a has no description in its document and no title in pack.json");
   });
 
   it("leads with the rule count, all on, all off or none", () => {
@@ -774,10 +780,57 @@ describe("releasePacks", () => {
     expect(released.map(({ name }) => name)).toEqual(["@neralabs/rerail-pack-a", "@neralabs/rerail-pack-b"]);
   });
 
-  it("stops at any other publish failure", async () => {
-    const { calls, steps } = recording({ "a-0.2.0.tgz": { ok: false, output: "npm error code ENEEDAUTH" } });
-    await expect(releasePacks([entry("a", "0.2.0"), entry("b", "0.2.0")], steps)).rejects.toThrow("npm publish @neralabs/rerail-pack-a@0.2.0 failed");
-    expect(calls).toEqual(["publish a-0.2.0.tgz next"]);
+  // What published before or after a failure is still named, so the run reads it back and proves it.
+  it("names any other publish failure as failed and goes on, still naming what did publish", async () => {
+    const { calls, steps } = recording({ "b-0.2.0.tgz": { ok: false, output: "npm error code ENEEDAUTH" } });
+    const { released, failed } = await releasePacks([entry("a", "0.2.0"), entry("b", "0.2.0"), entry("c", "0.2.0")], steps);
+    expect(calls).toEqual(["publish a-0.2.0.tgz next", "publish b-0.2.0.tgz next", "publish c-0.2.0.tgz next"]);
+    expect(released.map(({ name }) => name)).toEqual(["@neralabs/rerail-pack-a", "@neralabs/rerail-pack-c"]);
+    expect(failed).toEqual([{ name: "@neralabs/rerail-pack-b", version: "0.2.0" }]);
+  });
+
+  describe("under canary", () => {
+    /** Steps whose packs have `distTags` by name, `{ latest: "0.2.0", next: "0.2.0" }` for the rest. */
+    function canarySteps(distTags = {}) {
+      const calls = [];
+      return {
+        calls,
+        steps: {
+          publish: (file, distTag) => (calls.push(`publish ${file} ${distTag}`), { ok: true, output: "" }),
+          readDistTags: async (name) => distTags[name] ?? { latest: "0.2.0", next: "0.2.0" },
+          log: () => {},
+        },
+      };
+    }
+
+    it("publishes each canary build under canary alone, never under next", async () => {
+      const { calls, steps } = canarySteps();
+      const { released, superseded } = await releasePacks([entry("a", "0.2.1-canary.7"), entry("b", "0.3.0-canary.7")], steps, "canary");
+      expect(calls).toEqual(["publish a-0.2.1-canary.7.tgz canary", "publish b-0.3.0-canary.7.tgz canary"]);
+      expect(released).toEqual([
+        { name: "@neralabs/rerail-pack-a", version: "0.2.1-canary.7", distTag: "canary" },
+        { name: "@neralabs/rerail-pack-b", version: "0.3.0-canary.7", distTag: "canary" },
+      ]);
+      expect(superseded).toEqual([]);
+    });
+
+    it.each([
+      ["older than the pack's canary, which it would move back", "0.2.1-canary.6", "0.2.1-canary.6 is older than canary 0.2.1-canary.7: publishing it under canary would move canary back"],
+      ["older than its latest", "0.1.9-canary.9", "0.1.9-canary.9 is older than latest 0.2.0: a release on canary must not trail latest"],
+      ["a release's version, which only release-packs.yml publishes", "0.2.1", "0.2.1 is not a canary build's version (<version>-canary.<N>), so it is never published under canary"],
+    ])("leaves out a version %s, and publishes the rest", async (_, version, why) => {
+      const { calls, steps } = canarySteps({ "@neralabs/rerail-pack-a": { latest: "0.2.0", next: "0.2.0", canary: "0.2.1-canary.7" } });
+      const { released, superseded } = await releasePacks([entry("a", version), entry("b", "0.2.1-canary.8")], steps, "canary");
+      expect(calls).toEqual(["publish b-0.2.1-canary.8.tgz canary"]);
+      expect(superseded).toEqual([{ name: "@neralabs/rerail-pack-a", version, why }]);
+      expect(released.map(({ name }) => name)).toEqual(["@neralabs/rerail-pack-b"]);
+    });
+
+    it("refuses any channel but next and canary, before publishing anything", async () => {
+      const { calls, steps } = canarySteps();
+      await expect(releasePacks([entry("a", "0.2.1")], steps, "latest")).rejects.toThrow("packs are published under next or canary, not latest");
+      expect(calls).toEqual([]);
+    });
   });
 });
 

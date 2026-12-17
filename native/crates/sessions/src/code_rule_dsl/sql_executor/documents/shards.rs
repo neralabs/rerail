@@ -1,4 +1,5 @@
 //! Per-family document indexes with cached subtree estimates and dense native row ids.
+use rerail_blocks::located::Located;
 use rerail_blocks::vector::Vector;
 use super::{
     tree::{Link, Measure, Node},
@@ -99,7 +100,7 @@ impl Locate {
     /// Document `key`'s, of `source`'s cells or else `cells`.
     pub(super) fn new(key: u32, source: &dyn Source, cells: Option<Arc<dyn crate::code_rule_dsl::facts::vtab::Cells>>) -> Self {
         let cells = source.cells().or(cells);
-        let own = cells.as_ref().and_then(|c| c.range(i64::from(key))).map(|[first, past]| (rerail_blocks::located::Located::new(key, 0).0, first, past));
+        let own = cells.as_ref().and_then(|c| c.range(i64::from(key))).map(|[first, past]| (Located::new(key, 0).0, first, past));
         Self { cells, own }
     }
     /// Node `v` as it leaves the part: located.
@@ -114,7 +115,7 @@ impl Locate {
     #[inline]
     fn cell(&self, v: i64) -> i64 {
         match self.own {
-            Some((high, first, past)) if v >> 32 == high >> 32 && first + (v & 0xffff_ffff) < past => first + (v & 0xffff_ffff),
+            Some((high, first, past)) if Located::key_wide(v) == Located::key_wide(high) && first + i64::from(Located(v).low()) < past => first + i64::from(Located(v).low()),
             _ => self.cells.as_ref().map_or(v, |cells| cells.cell_of(v)),
         }
     }

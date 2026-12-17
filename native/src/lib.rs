@@ -218,6 +218,34 @@ pub fn set_package_root(root: String) {
     source_tree::name_package(std::path::PathBuf::from(root));
 }
 
+/// Names the directories of the GPU kernels shipped apart from the engine (decision 0651): the kernels package this
+/// machine's GPU needs, installed in the Rerail home. The loader calls it as it loads the addon, before any kernel is
+/// looked up (`rerail_gpu::store::name_shipped`).
+#[napi]
+pub fn set_shipped_kernels(dirs: Vec<String>) {
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+    rerail_gpu::store::name_shipped(dirs.into_iter().map(std::path::PathBuf::from).collect());
+    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+    let _ = dirs;
+}
+
+/// The npm package of the GPU kernels this machine's GPU needs (decision 0651, `rerail_ukl::target::package_for`): of
+/// this system's kernels packages, the one holding the first target its device runs. None without a GPU of a shipped
+/// target: no device, OpenCL, the CPU (`RERAIL_GPU=cpu`). It opens the device.
+#[napi(catch_unwind)]
+pub fn kernels_package() -> Option<String> {
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+    {
+        use rerail_gpu::Preprocessing as _;
+        let shared = rerail_gpu::shared::get()?;
+        let (os, cpu) = rerail_gpu::ukl::target::npm_system();
+        rerail_gpu::ukl::target::package_for(&shared.device.target(), os, cpu)
+            .map(|p| p.name.to_owned())
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+    None
+}
+
 /// What `verify_model` found: `problem` and `file` are absent where the model matches its manifest.
 #[napi(object)]
 pub struct ModelCheck {

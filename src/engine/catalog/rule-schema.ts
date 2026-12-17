@@ -26,6 +26,83 @@ const nonEmptyString = (maxLength: number) =>
  */
 export const ruleTitleSchema = nonEmptyString(MAX_TITLE_LENGTH);
 
+/**
+ * The tags a rule may carry: the topics a person looks for rules by across packs and languages (`error-handling`,
+ * `secrets`), finer than the risk a rule guards against (docs/rule-dimensions.md#tags). The list is fixed, so one topic
+ * is one tag in every pack and every repository: a rule that names another is refused. A pack gives a rule's tags in
+ * `pack.json`; a rule of a repository's own gives them in its document (`"tags"` in JSON, `.tags` in `.rerail`).
+ */
+export const RULE_TAGS = [
+  "accessibility",
+  "architecture",
+  "async",
+  "authentication",
+  "authorization",
+  "caching",
+  "collections",
+  "comparisons",
+  "compatibility",
+  "complexity",
+  "component-state",
+  "concurrency",
+  "control-flow",
+  "cryptography",
+  "database-queries",
+  "datetime",
+  "dead-code",
+  "debug-code",
+  "dependencies",
+  "deprecation",
+  "documentation",
+  "encapsulation",
+  "error-handling",
+  "filesystem",
+  "formatting",
+  "http",
+  "idioms",
+  "imports",
+  "injection",
+  "logging",
+  "mutability",
+  "naming",
+  "null-handling",
+  "numbers",
+  "processes",
+  "rendering",
+  "resource-management",
+  "scope",
+  "secrets",
+  "serialization",
+  "side-effects",
+  "strings",
+  "suppressions",
+  "templates",
+  "testing",
+  "transactions",
+  "types",
+  "validation",
+] as const;
+export type RuleTag = (typeof RULE_TAGS)[number];
+
+const TAGS: ReadonlySet<string> = new Set(RULE_TAGS);
+
+/** A rule's `tags`: one or more of {@link RULE_TAGS}, each once. */
+export const ruleTagsSchema = z
+  .array(z.enum(RULE_TAGS))
+  .min(1)
+  .refine(tags => new Set(tags).size === tags.length, "names a tag twice");
+
+/** Why a rule file's `.tags` lines, `tags` as the engine reads them, are refused, or undefined. */
+export function ruleTagsRefusal(tags: readonly string[]): string | undefined {
+  const unknown = [...new Set(tags.filter(tag => !TAGS.has(tag)))];
+  if (unknown.length > 0) return `.tags names ${unknown.join(", ")}, which Rerail does not know; a rule's tags are some of: ${RULE_TAGS.join(", ")}`;
+  if (new Set(tags).size !== tags.length) return ".tags names a tag twice";
+  return undefined;
+}
+
+/** Whether `tag` is one of {@link RULE_TAGS}. */
+export const isRuleTag = (tag: string): tag is RuleTag => TAGS.has(tag);
+
 /** Why writing `rule` is refused for want of a title; undefined when it has one. */
 export function untitledRuleRefusal(rule: { readonly title?: string | undefined }): string | undefined {
   if (rule.title !== undefined) return undefined;
@@ -123,6 +200,8 @@ export const conversationRuleSchema = z
     id: nonEmptyString(MAX_ID_LENGTH),
     mode: z.enum(RULE_MODES),
     title: ruleTitleSchema.optional(),
+    /** The topics a person looks for the rule by, from the fixed list (`RULE_TAGS`). */
+    tags: ruleTagsSchema.optional(),
     /** Required by a similarity match and rejected by a structural one. */
     reference: nonEmptyString(MAX_REFERENCE_LENGTH).optional(),
     match: z.union([similarityMatchSchema, matchConditionSchema]),

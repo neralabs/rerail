@@ -1,6 +1,6 @@
 # 0797. Repository rules precedence, version manifest, upgrade path and personal rules
 
-Status: decided (2026-12-11). §1, §4 (experimental gate `RERAIL_EXPERIMENTAL_PERSONAL_RULES=1`), and §5 built in PR #1575; §2 (#1607), §3, and non-experimental personal-rules UX (#1608) planned as follow-up issues. Complements decision 0798 (per-file `.engine "<semver>"` in `.rerail` rules).
+Status: decided (2026-12-11). §1, §4 (experimental gate `RERAIL_EXPERIMENTAL_PERSONAL_RULES=1`), and §5 built in PR #1575; §2 built in #1607; §3 (`rerail rules migrate`) and non-experimental personal-rules UX (#1608) planned as follow-up issues. Complements decision 0798 (per-file `.engine "<semver>"` in `.rerail` rules). §2 is extended by 0800: the manifest also lists the packs (`packs`).
 
 ## Intro
 
@@ -23,16 +23,16 @@ The guiding rule for all three: easiest to maintain, least UX friction, and zero
    - `checkout_rule_files`, `checkouts.main`, and `sessions.checkout_path` are purely additive (`CREATE TABLE IF NOT EXISTS` / `ALTER TABLE ADD COLUMN`, `PRAGMA user_version` unchanged), so older Rerails can open, read, write, and delete checkouts from the same database safely.
    - Recorded rows are **never** deleted on a Rerail version change: stored copies are recompiled against the running engine on every catalog build (`worktree-pack.ts` `readDocuments`), and a file the running Rerail cannot load keeps its row and is reported as skipped under the main checkout's file path. `rerail rules export` writes dump v2 when repository rules are present (v1 otherwise), names every omitted linked/losing rule, and `rerail rules import [--replace]` preserves conflicting local `.rerail/rules/` files by default while exiting non-zero on hard refusals.
 
-2. **Optional repository version manifest: `.rerail/rerail.json` (planned).**
-   - A repository may declare its minimum Rerail version in `.rerail/rerail.json` at the repository root (outside `.rerail/rules/`, beside `.rerail/packs.json`):
+2. **Optional repository version manifest: `.rerail/rerail.json` (built, #1607).**
+   - A repository may declare the semver range of Rerail core versions its `.rerail/` folder needs in `.rerail/rerail.json` at the repository root (outside `.rerail/rules/`, beside `.rerail/packs.json`):
      ```json
      { "core": ">=0.4.0" }
      ```
    - Putting the manifest outside `.rerail/rules/` ensures older Rerails (which scan every `*.json` directly inside `.rerail/rules/` as a rule document) ignore it completely, and leaves `.rerail/packs.json`'s strict `rerail.packs/1` schema untouched.
-   - Range checking reuses the exact semver range logic installed packs already use (`src/engine/catalog/rule-catalog.ts`). This complements decision 0798 (per-file `.engine "<semver>"` in `.rerail` rules) by covering the whole `.rerail/` directory (JSON rules, `.rerail` rules, `.rerail/packs.json`, and future repo-level settings) in one check.
+   - Range checking reuses the exact semver range logic installed packs already use (`satisfiesCoreRange` / `isOlderThanCoreRange` in `src/engine/catalog/rule-catalog.ts`, called from `src/engine/catalog/repository-rules/repository-manifest.ts`). This complements decision 0798 (per-file `.engine "<semver>"` in `.rerail` rules) by covering the whole `.rerail/` directory (JSON rules, `.rerail` rules, `.rerail/packs.json`, and future repo-level settings) in one check.
    - The file is optional: absent means no version floor. It is created or bumped only when a repository explicitly adopts a newer format or feature (such as via `rerail rules migrate` or hand-edit), never written automatically on `rerail update`.
-   - **One behavior everywhere (hard gate, matching packs):** when the running Rerail is outside `core`, sessions skip `.rerail/` and `rerail scan` fails with one clear message: `"This repository needs Rerail ≥ X (you have Y). Run rerail update."`
-   - Recorded copies from a main checkout carry or check that main checkout's `.rerail/rerail.json` range, so linked worktrees on older branches get the same upgrade message instead of a raw schema refusal.
+   - **One behavior everywhere (hard gate, matching packs):** when the running Rerail is outside `core` (or `.rerail/rerail.json` is invalid/unreadable), sessions skip `.rerail/` (`.rerail/rules/` and `.rerail/packs.json` repository packs), `rerail scan` fails, and `rerail packs list` and the dashboard Overview surface one clear message: `"This repository needs Rerail <range> (you have <current>)."` (plus `Run rerail update.` when the running version is older than `<range>`), or the manifest validation/read error when invalid. Live change detection tracks edits to `.rerail/rerail.json` so running sessions and the dashboard update immediately.
+   - Main checkouts' `.rerail/rerail.json` requirements are checked on disk and recorded in the purely additive `checkout_manifests` table (`PRAGMA user_version` unchanged, cascading with `checkouts`) without ever deleting `checkout_rule_files` rows on version changes, so linked worktrees on older branches get the same upgrade message instead of raw schema refusals.
 
 3. **Upgrade and format-change path (planned when a breaking format change lands).**
    - `rerail update` never writes or rewrites files in any repository or worktree.
@@ -63,6 +63,8 @@ The guiding rule for all three: easiest to maintain, least UX friction, and zero
 
 ## Checked
 
-- `test/engine/storage/database-baseline.test.ts`: an older Rerail (pre-`checkout_rule_files` schema) opens a database holding populated `checkout_rule_files` rows writable and read-only, reads and writes its own tables, cascades `checkout_rule_files` cleanly when deleting a checkout, and preserves remaining rows.
-- `test/engine/catalog/repository-rules/recorded-rules.test.ts`: a future-format rule file (`rerail.policy/v2`) with the same top-level `"id"` preserves the previously recorded row and leaves working-tree files untouched; a stored copy from a newer Rerail (`rerail.policy/v2`) is skipped under the main checkout's path while other recorded rules keep running and the row stays intact.
+- `test/engine/storage/database-baseline.test.ts`: an older Rerail (pre-`checkout_rule_files`/`checkout_manifests` schema) opens a database holding populated `checkout_rule_files` and `checkout_manifests` rows writable and read-only, reads and writes its own tables, cascades both tables cleanly when deleting a checkout, and preserves remaining rows.
+- `test/engine/catalog/repository-rules/repository-manifest.test.ts`, `test/engine/catalog/worktree-pack.test.ts`, `test/engine/catalog/packs-file/checkout-packs.test.ts`: `.rerail/rerail.json` validation, symlink/non-regular/size refusals, semver range checks, hard gating of `.rerail/rules/` and `.rerail/packs.json` repository packs, and `worktreeRulesStamp` reactivity.
+- `test/engine/catalog/repository-rules/recorded-rules.test.ts`: a future-format rule file (`rerail.policy/v2`) with the same top-level `"id"` preserves the previously recorded row and leaves working-tree files untouched; a stored copy from a newer Rerail (`rerail.policy/v2`) is skipped under the main checkout's path while other recorded rules keep running and the row stays intact; a main checkout's unsatisfied `.rerail/rerail.json` propagates the upgrade message to linked worktrees on older branches via `checkout_manifests` while preserving `checkout_rule_files` rows.
+- `test/cli/headless-scan-packs.test.ts`, `test/cli/packs/packs-cli.test.ts`, `test/api/api-changes.test.ts`, `test/ui/ui-packs.test.ts`: `rerail scan` (working tree and `--rules-ref`), `rerail packs list`, `GET /api/rule-packs`, `GET /api/changes`, and dashboard Overview `worktreeLeftOut` all enforce and surface `.rerail/rerail.json` cleanly.
 - `journeys/support.test.ts` and `journeys/flows/update-and-leave.journey.ts`: `resolveRollingUpgradeCores` selects the rolling window of published releases (`latest`, prior two releases, and the `0.2.1` floor), and `update-and-leave` verifies zero repo-file writes during `rerail update` plus uncommitted main-checkout `.rerail/rules/` steering linked worktrees after upgrade.

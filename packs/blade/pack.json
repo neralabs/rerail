@@ -3,6 +3,7 @@
   "id": "blade",
   "name": "Blade",
   "category": "language",
+  "languages": ["php", "blade"],
   "covers": "Linter-equivalent to Bladestan 0.11.7, tlint 9.7.0 and blade-parser 2.1.0, for clean, correct Blade templates.",
   "reason": "matches Blade templates",
   "match": {
@@ -21,6 +22,8 @@
       "document": "rules/bladestan-if-always-true.rerail",
       "title": "Bladestan if.alwaysTrue: If condition always true",
       "group": "Bladestan",
+      "tags": ["comparisons", "dead-code"],
+      "dimensions": { "risk": "correctness", "layer": "ui", "severity": "medium" },
       "on": false
     },
     {
@@ -28,25 +31,33 @@
       "document": "rules/bladestan-identical-always-true.rerail",
       "title": "Bladestan identical.alwaysTrue: Strict comparison always true",
       "group": "Bladestan",
+      "tags": ["comparisons", "dead-code"],
+      "dimensions": { "risk": "correctness", "layer": "ui", "severity": "medium" },
       "on": false
     },
     {
       "id": "tlint-no-dump-directives",
       "document": "rules/tlint-no-dump-directives.rerail",
       "title": "tlint NoDumpDirectives: No @dd or @dump directive",
-      "group": "tlint"
+      "group": "tlint",
+      "tags": ["debug-code", "templates"],
+      "dimensions": { "risk": "security", "layer": "ui", "severity": "medium" }
     },
     {
       "id": "tlint-no-ray-directive",
       "document": "rules/tlint-no-ray-directive.rerail",
       "title": "tlint NoRayDirective: No @ray directive",
-      "group": "tlint"
+      "group": "tlint",
+      "tags": ["debug-code", "templates"],
+      "dimensions": { "risk": "maintainability", "layer": "ui", "severity": "low" }
     },
     {
       "id": "tlint-space-after-blade-directives",
       "document": "rules/tlint-space-after-blade-directives.rerail",
       "title": "tlint SpaceAfterBladeDirectives: Space after control structure directives",
       "group": "tlint",
+      "tags": ["formatting", "templates"],
+      "dimensions": { "risk": "maintainability", "layer": "ui", "severity": "low" },
       "examples": {
         "caught": {
           "path": "resources/views/profile.blade.php",
@@ -62,31 +73,41 @@
       "id": "tlint-spaces-around-blade-render-content",
       "document": "rules/tlint-spaces-around-blade-render-content.rerail",
       "title": "tlint SpacesAroundBladeRenderContent: One space inside echo delimiters",
-      "group": "tlint"
+      "group": "tlint",
+      "tags": ["formatting", "templates"],
+      "dimensions": { "risk": "maintainability", "layer": "ui", "severity": "low" }
     },
     {
       "id": "blade-parser-debug-directive",
       "document": "rules/blade-parser-debug-directive.rerail",
       "title": "blade-parser DebugDirectiveValidator: No debug directive",
-      "group": "blade-parser"
+      "group": "blade-parser",
+      "tags": ["debug-code", "templates"],
+      "dimensions": { "risk": "security", "layer": "ui", "severity": "medium" }
     },
     {
       "id": "blade-parser-for-else-structure",
       "document": "rules/blade-parser-for-else-structure.rerail",
       "title": "blade-parser ForElseStructureValidator: @forelse with one @empty",
-      "group": "blade-parser"
+      "group": "blade-parser",
+      "tags": ["templates", "control-flow"],
+      "dimensions": { "risk": "correctness", "layer": "ui", "severity": "medium" }
     },
     {
       "id": "blade-parser-component-shorthand-variable-parameter",
       "document": "rules/blade-parser-component-shorthand-variable-parameter.rerail",
       "title": "blade-parser ComponentShorthandVariableParameterValidator: Malformed component shorthand attribute",
-      "group": "blade-parser"
+      "group": "blade-parser",
+      "tags": ["templates"],
+      "dimensions": { "risk": "correctness", "layer": "ui", "severity": "high" }
     },
     {
       "id": "blade-parser-duplicate-condition-expressions",
       "document": "rules/blade-parser-duplicate-condition-expressions.rerail",
       "title": "blade-parser DuplicateConditionExpressionsValidator: Duplicate @elseif condition",
-      "group": "blade-parser"
+      "group": "blade-parser",
+      "tags": ["dead-code", "control-flow"],
+      "dimensions": { "risk": "correctness", "layer": "ui", "severity": "medium" }
     }
   ]
 }

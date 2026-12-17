@@ -20,6 +20,8 @@ export interface RrRun {
   policies: string[];
   /** Root-relative files the run reads alone; omitted: the whole checkout. */
   inputFiles?: string[];
+  /** Root-relative files and folders: the run reads the checkout's files under one of them alone (`RrRunRequest.sourcePaths`). */
+  sourcePaths?: string[];
   /** Option values by policy (as in `policies`); a policy not named runs with no option set. */
   options?: Readonly<Record<string, Readonly<Record<string, unknown>>>>;
   /** The tool calls a `.scope tool_calls` policy reads; omitted: none. */
@@ -139,6 +141,7 @@ function runRequest(run: RrRun): (out: string) => { kind: "run"; run: RrRunReque
   const request = {
     root: resolve(run.root), policies: run.policies.map(path => resolve(path)),
     ...(run.inputFiles === undefined ? {} : { inputFiles: run.inputFiles }),
+    ...(run.sourcePaths === undefined ? {} : { sourcePaths: run.sourcePaths }),
     ...(run.toolCalls === undefined ? {} : { toolCalls: [...run.toolCalls] }),
     ...(options.length === 0 ? {} : { options: Object.fromEntries(options) }),
   };

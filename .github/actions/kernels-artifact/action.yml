@@ -1,0 +1,141 @@
+name: Kernels artifact
+description: >-
+  Lets a GPU kernels job skip compiling kernels when an earlier run built the same kernels package. `find` hashes the
+  kernels inputs (scripts/check/ci/kernels-inputs.mjs: the engine inputs, the package name, runner image, and GPU
+  compiler toolchain) and looks for an unexpired artifact of that hash from a run on `ref` (main, unless a manual run
+  names another branch) or on this run's own branch, of this repository; on a hit it downloads the kernels package into
+  `kernels-package/` and sets `hit`. A lookup, download or unzip that fails or takes longer is a miss: the job ships
+  the package fresh. `upload`, after shipping, uploads the kernels package under that name for later runs. The job
+  needs `actions: read`.
+
+inputs:
+  package:
+    description: The kernels package suffix (e.g. metal, cuda-sm7-linux, amd-rdna2-linux).
+    required: true
+  runner:
+    description: The runner image label that compiles the kernels (e.g. macos-15, ubuntu-24.04, windows-2025).
+    required: true
+  toolchain:
+    description: The GPU compiler toolchain spec (e.g. metal:xcode26, cuda:nvrtc13+12.9, amd:rocm7.2).
+    required: true
+  mode:
+    description: '"find" before shipping, "upload" after shipping.'
+    required: true
+  ref:
+    description: The branch whose runs' kernels `find` reads besides this run's own branch.
+    default: main
+  trusted-workflow:
+    description: Optional workflow path (e.g. .github/workflows/release-canary.yml) whose runs alone may supply reused artifacts, verified by zip digest and per-file SHA256SUMS.
+    default: ""
+
+outputs:
+  hit:
+    description: '"true" when `find` downloaded a kernels package built from these inputs.'
+    value: ${{ steps.download.outputs.ok == 'true' }}
+  name:
+    description: The artifact's name, `kernels-v1-<package>-<hash>`.
+    value: ${{ steps.hash.outputs.name }}
+
+runs:
+  using: composite
+  steps:
+    - id: hash
+      name: Hash the kernels inputs
+      shell: bash
+      env:
+        PKG: ${{ inputs.package }}
+        RUNNER: ${{ inputs.runner }}
+        TOOLCHAIN: ${{ inputs.toolchain }}
+        TRUSTED_WORKFLOW: ${{ inputs.trusted-workflow }}
+      run: |
+        prefix=""
+        if [ -n "$TRUSTED_WORKFLOW" ]; then
+          wf_base="$(basename "$TRUSTED_WORKFLOW")"
+          wf_base="${wf_base%.*}"
+          wf_slug="$(printf '%s' "$wf_base" | tr -cs 'A-Za-z0-9._-' '-' | sed 's/^-//; s/-$//')"
+          if [ -z "$wf_slug" ]; then
+            echo "::error::kernels-artifact: invalid trusted-workflow $TRUSTED_WORKFLOW"
+            exit 1
+          fi
+          prefix="${wf_slug}-"
+        fi
+        hash="$(node scripts/check/ci/kernels-inputs.mjs --package "$PKG" --runner "$RUNNER" --toolchain "$TOOLCHAIN")"
+        echo "name=${prefix}kernels-v1-$PKG-$hash" >> "$GITHUB_OUTPUT"
+
+    - id: find
+      name: Find a kernels package built from these inputs
+      if: inputs.mode == 'find'
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        NAME: ${{ steps.hash.outputs.name }}
+        REF: ${{ inputs.ref }}
+        OWN: ${{ github.head_ref || github.ref_name }}
+        TRUSTED_WORKFLOW: ${{ inputs.trusted-workflow }}
+      run: |
+        id=""
+        run_id=""
+        digest=""
+        if [ -n "$TRUSTED_WORKFLOW" ]; then
+          read -r id run_id digest <<< "$(node scripts/check/ci/trusted-artifact.mjs "$NAME" "$REF" --workflow "$TRUSTED_WORKFLOW" --with-digest)" || true
+          if [ -n "$id" ] && [ -n "$digest" ]; then
+            echo "$NAME from artifact $id (run $run_id, workflow $TRUSTED_WORKFLOW, $digest)"
+          else
+            id=""
+            run_id=""
+            digest=""
+            echo "No $NAME from $TRUSTED_WORKFLOW on $REF: shipping"
+          fi
+        else
+          read -r id run_id <<< "$(node scripts/check/ci/trusted-artifact.mjs "$NAME" "$REF" "$OWN")" || true
+          if [ -n "$id" ]; then echo "$NAME from artifact $id (run $run_id)"; else echo "No $NAME on $REF or $OWN: shipping"; fi
+        fi
+        echo "id=$id" >> "$GITHUB_OUTPUT"
+        echo "run-id=$run_id" >> "$GITHUB_OUTPUT"
+        echo "digest=$digest" >> "$GITHUB_OUTPUT"
+
+    - id: download
+      name: Download the kernels package
+      if: inputs.mode == 'find' && steps.find.outputs.id != ''
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        NAME: ${{ steps.hash.outputs.name }}
+        ID: ${{ steps.find.outputs.id }}
+        RUN_ID: ${{ steps.find.outputs.run-id }}
+        DIGEST: ${{ steps.find.outputs.digest }}
+        TRUSTED_WORKFLOW: ${{ inputs.trusted-workflow }}
+      run: |
+        extra_args=()
+        if [ -n "$TRUSTED_WORKFLOW" ]; then
+          extra_args=(--expected-digest "$DIGEST" --require-manifest)
+        fi
+        if node scripts/check/ci/download-artifact.mjs --id "$ID" --dest kernels-package --require-kind kernels "${extra_args[@]}"; then
+          echo "ok=true" >> "$GITHUB_OUTPUT"
+        else
+          echo "::warning::kernels-artifact: $NAME (artifact $ID, run $RUN_ID) did not download or failed verification; shipping."
+        fi
+
+    - name: Write SHA256SUMS manifest
+      if: inputs.mode == 'upload'
+      shell: bash
+      run: node scripts/check/ci/download-artifact.mjs --write-manifest kernels-package kernels-package/package.json kernels-package/gpu
+
+    # A week on main, where later runs read it; three days elsewhere, for the branch's next pushes.
+    - name: Upload the kernels package for later runs
+      if: inputs.mode == 'upload'
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: ${{ steps.hash.outputs.name }}
+        path: |
+          kernels-package/package.json
+          kernels-package/gpu
+          kernels-package/SHA256SUMS
+        if-no-files-found: error
+        overwrite: true
+        retention-days: ${{ github.ref == 'refs/heads/main' && 7 || 3 }}
+
+    - name: Remove temporary SHA256SUMS manifest
+      if: inputs.mode == 'upload' && always()
+      shell: bash
+      run: rm -f kernels-package/SHA256SUMS

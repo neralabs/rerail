@@ -1,6 +1,6 @@
 /**
- * The packs a headless `rerail scan` runs when the repository declares them in `.rerail/packs.json`
- * (docs/repository-packs.md). The file, and every pack it keeps in the repository, come from the tree the scan's rules
+ * The packs a headless `rerail scan` runs when the repository declares them, in `.rerail/rerail.json` or the earlier
+ * `.rerail/packs.json` (`treeConfiguration`, docs/repository-packs.md). The file, and every pack it keeps in the repository, come from the tree the scan's rules
  * come from: the working tree, or the `--rules-ref` commit, and so do the option values it sets for a pack's rules.
  * A published pack is installed at its exact version into the scan's own folder, never the Rerail home's, so what the
  * home has installed changes nothing. A listed pack that does not run, or an option its rules refuse, fails the scan.
@@ -11,15 +11,23 @@ import { declaredPackRuleConfigs, type DeclaredRuleConfig } from "../engine/cata
 import type { RuleCatalog, RuleConfig } from "../engine/catalog/repository-model.js";
 import { activeCoreVersion, installedPacksPrefix } from "../engine/catalog/rule-catalog.js";
 import {
+  checkPackFoldersAtCommit,
+  isFolderAt,
+  isRegularMode,
+  labelOf,
+  identifiedFromFiles,
+  PackConflictError,
+  packConflicts,
+  topLevelRuleIds,
+  type DeclaredPacks,
+  type RulesRefTree,
+} from "../engine/catalog/repository-rules/tree-configuration.js";
+import {
   checkPackFolders,
   declaredPackCatalog,
   declaredPackLabel,
-  MAX_PACKS_FILE_BYTES,
   packAttachmentFolders,
-  PACKS_FILE,
   PacksFileError,
-  parsePacksFile,
-  readPacksFile,
   repositoryPackDirectory,
   repositoryPackLayout,
   type DeclaredPack,
@@ -36,14 +44,19 @@ export interface ScanPack {
   readonly packageName: string | null;
   readonly version: string | null;
   /**
-   * `npm`: a published pack `.rerail/packs.json` lists, fetched for the scan. `repository`: a pack it keeps in the
+   * `npm`: a published pack the repository lists, fetched for the scan. `repository`: a pack it keeps in the
    * repository, at `path`. `home`: installed in the Rerail home, from its configuration or `--pack`.
    */
   readonly from: "npm" | "repository" | "home";
+  /**
+   * For `npm` and `repository`: the configuration file that lists it, relative to the top level, so a pack two files
+   * list (Decision 0800 §9) is told apart.
+   */
+  readonly file?: string;
   readonly path?: string;
-  /** The folders `.rerail/packs.json` gives it; absent when it judges the whole repository. */
+  /** The folders the repository's file gives it; absent when it judges the whole repository. */
   readonly folders?: readonly string[];
-  /** The option values `.rerail/packs.json` sets for its rules; absent when they run at their defaults. */
+  /** The option values the repository's file sets for its rules; absent when they run at their defaults. */
   readonly config?: RuleConfig;
 }
 
@@ -51,15 +64,6 @@ export interface ScanPack {
 export interface ScanPackAttachment {
   readonly packId: string;
   readonly folder: string;
-}
-
-/** The packs a tree declares, and how messages name the file they came from. */
-export interface DeclaredPacks {
-  readonly packs: readonly DeclaredPack[];
-  /** `.rerail/packs.json`, or `<ref>:.rerail/packs.json`. */
-  readonly label: string;
-  /** The tree at `--rules-ref` the file was read from, or undefined for the working tree. */
-  readonly at?: RulesRefTree;
 }
 
 /**
@@ -76,43 +80,8 @@ export interface DeclaredScanPacks {
 /** A file of a pack at a ref larger than this is left out, and the pack then fails to load with why. */
 const MAX_REF_PACK_FILE_BYTES = 16 * 1024 * 1024;
 
-/** The commit `--rules-ref` names, and its tree as the scan reads it: one resolution, which every read at the ref takes. */
-export interface RulesRefTree {
-  readonly ref: string;
-  readonly commit: string;
-  readonly source: NativeGitRevisionSource;
-}
-
-/** Git's modes of a tree entry: a folder, and the two of a regular file (not a symbolic link or a submodule). */
+/** Git's mode of a tree entry that is a folder. */
 const TREE_MODE = 0o040000;
-const isRegularMode = (mode: number): boolean => mode === 0o100644 || mode === 0o100755;
-
-/** Whether `path` is a folder in `source`'s tree: each part of it a tree, so a symbolic link on the way is none. */
-const isFolderAt = (source: NativeGitRevisionSource, path: string): boolean => source.pathStatus(`${path}/`).status === "selected";
-
-/**
- * The packs the scan's tree declares: the working tree's `.rerail/packs.json`, or the file in the tree `at` names
- * (`--rules-ref`, resolved once by the scan). Undefined when that tree has none. Throws when the file cannot be read
- * or parsed.
- */
-export async function declaredPacksOf(root: string, at: RulesRefTree | undefined): Promise<DeclaredPacks | undefined> {
-  if (at === undefined) {
-    const packs = readPacksFile(root);
-    return packs === undefined ? undefined : { packs, label: PACKS_FILE };
-  }
-  const label = `${at.ref}:${PACKS_FILE}`;
-  // Each part of the path is looked up in its own tree, so a symbolic link `.rerail` lists nothing, as it would be
-  // left unread in a checkout.
-  const [folder, name] = [PACKS_FILE.slice(0, PACKS_FILE.lastIndexOf("/")), PACKS_FILE.slice(PACKS_FILE.lastIndexOf("/") + 1)];
-  if (!isFolderAt(at.source, folder)) return undefined;
-  const entry = (at.source.readDirectory(folder) ?? []).find(found => found.name === name);
-  if (entry === undefined) return undefined;
-  if (!isRegularMode(entry.mode)) throw new PacksFileError(`${label} is not a regular file`);
-  const read = at.source.readSourceChecked(PACKS_FILE, MAX_PACKS_FILE_BYTES);
-  if (read.status === "too-large") throw new PacksFileError(`${label} is larger than 1 MiB`);
-  if (read.status === "absent") return undefined;
-  return { packs: parsePacksFile(read.bytes.toString("utf8"), label), label, at };
-}
 
 /**
  * Whether `inside`, a path inside a repository pack's folder, is one a pack is read from: `pack.json`, `package.json`,
@@ -163,21 +132,23 @@ function repositoryPackAtCommit(at: RulesRefTree, label: string, pack: Repositor
  * Installs `published` at their exact versions into a Rerail home of the scan's own under `scratch`, with npm's cache
  * (`npmPackStore`: no install script runs). Throws, naming each pack and npm's reason, when npm cannot give them.
  */
-async function installPublished(published: readonly PublishedPack[], scratch: string, label: string, storeOf: (home: string) => PackStore): Promise<Map<PublishedPack, string>> {
+async function installPublished(published: readonly PublishedPack[], scratch: string, declared: DeclaredPacks, storeOf: (home: string) => PackStore): Promise<Map<PublishedPack, string>> {
   if (published.length === 0) return new Map();
   const home = join(scratch, "declared-packs");
-  const specs = published.map(declaredPackLabel);
+  // A pack two files list, at the one version they must agree on, is installed once.
+  const specs = [...new Set(published.map(declaredPackLabel))];
   try {
     await storeOf(home).install(specs, { preferOffline: true });
   } catch (error) {
-    throw new Error(`${label} lists ${specs.join(", ")}, which npm could not install: ${fetchProblemReason(specs.join(", "), error)}`);
+    const labels = [...new Set(published.map(pack => labelOf(declared, pack)))];
+    throw new Error(`${labels.join(" and ")} ${labels.length === 1 ? "lists" : "list"} ${specs.join(", ")}, which npm could not install: ${fetchProblemReason(specs.join(", "), error)}`);
   }
   const modules = join(installedPacksPrefix(home), "node_modules");
   return new Map(published.map(pack => [pack, join(modules, ...pack.packageName.split("/"))]));
 }
 
-/** The pack of `catalog` a declared pack loaded as; undefined when it did not load. */
-function loadedPack(catalog: RuleCatalog, entry: DeclaredPackDirectory): ScanPack | undefined {
+/** The pack of `catalog` a declared pack loaded as, listed in the file `file`; undefined when it did not load. */
+function loadedPack(catalog: RuleCatalog, entry: DeclaredPackDirectory, file: string): ScanPack | undefined {
   const { pack, checkoutPath } = entry;
   const found = [...catalog.packs.values()].find(candidate => pack.kind === "published"
     ? candidate.packageName === pack.packageName && candidate.localSource === undefined
@@ -187,27 +158,17 @@ function loadedPack(catalog: RuleCatalog, entry: DeclaredPackDirectory): ScanPac
     id: found.id,
     packageName: found.packageName,
     version: found.version,
-    ...(pack.kind === "published" ? { from: "npm" as const } : { from: "repository" as const, path: pack.path }),
+    ...(pack.kind === "published" ? { from: "npm" as const, file } : { from: "repository" as const, file, path: pack.path }),
     ...(pack.folders === undefined ? {} : { folders: pack.folders }),
     ...(pack.config === undefined ? {} : { config: pack.config }),
   };
 }
 
-/**
- * Checks that every folder `pack` names is a folder at the tree `at` names: each part of its path a tree, so a symbolic link on
- * the way (a blob) or a missing folder is refused, as in a working tree.
- */
-function checkPackFoldersAtCommit(at: RulesRefTree, label: string, pack: DeclaredPack): void {
-  for (const folder of pack.folders ?? []) {
-    if (!isFolderAt(at.source, folder)) throw new PacksFileError(`${label} lists the folder ${folder} for ${declaredPackLabel(pack)}, which is not a folder at that commit`);
-  }
-}
-
 /** Checks every folder the declared packs name: in the working tree, or at `declared.at`. */
 function checkDeclaredFolders(root: string, declared: DeclaredPacks): void {
   for (const pack of declared.packs) {
-    if (declared.at === undefined) checkPackFolders(root, pack);
-    else checkPackFoldersAtCommit(declared.at, declared.label, pack);
+    if (declared.at === undefined) checkPackFolders(root, pack, labelOf(declared, pack));
+    else checkPackFoldersAtCommit(declared.at, labelOf(declared, pack), pack);
   }
 }
 
@@ -218,7 +179,7 @@ function checkDeclaredFolders(root: string, declared: DeclaredPacks): void {
 async function declaredPackDirectories(
   root: string, declared: DeclaredPacks, scratch: string, storeOf: (home: string) => PackStore,
 ): Promise<DeclaredPackDirectory[]> {
-  const published = await installPublished(declared.packs.filter((pack): pack is PublishedPack => pack.kind === "published"), scratch, declared.label, storeOf);
+  const published = await installPublished(declared.packs.filter((pack): pack is PublishedPack => pack.kind === "published"), scratch, declared, storeOf);
   const directories: DeclaredPackDirectory[] = [];
   for (const [index, pack] of declared.packs.entries()) {
     if (pack.kind === "published") {
@@ -227,8 +188,8 @@ async function declaredPackDirectories(
     }
     const checkoutPath = join(root, ...pack.path.split("/"));
     const directory = declared.at === undefined
-      ? repositoryPackDirectory(root, pack)
-      : repositoryPackAtCommit(declared.at, declared.label, pack, join(scratch, "repository-packs", String(index)));
+      ? repositoryPackDirectory(root, pack, labelOf(declared, pack))
+      : repositoryPackAtCommit(declared.at, labelOf(declared, pack), pack, join(scratch, "repository-packs", String(index)));
     directories.push({ pack, directory, checkoutPath });
   }
   return directories;
@@ -247,21 +208,25 @@ function leftOut(catalog: RuleCatalog, entry: DeclaredPackDirectory): string[] {
 }
 
 /**
- * Each declared pack as `catalog` loaded it, beside its declaration. Throws, naming `label` and each pack, when one did
- * not load, left a rule document out, or npm installed another version than the one listed.
+ * Each declared pack as `catalog` loaded it, beside its declaration. Throws, naming the file that lists each pack and
+ * the pack, when one did not load, left a rule document out, or npm installed another version than the one listed.
  */
-function loadedDeclaredPacks(catalog: RuleCatalog, directories: readonly DeclaredPackDirectory[], label: string): Array<{ pack: DeclaredPack; loaded: ScanPack }> {
-  const problems: string[] = [];
+function loadedDeclaredPacks(catalog: RuleCatalog, directories: readonly DeclaredPackDirectory[], declared: DeclaredPacks): Array<{ pack: DeclaredPack; loaded: ScanPack }> {
+  const problems = new Map<string, string[]>();
+  const fail = (pack: DeclaredPack, problem: string): void => {
+    const label = labelOf(declared, pack);
+    problems.set(label, [...problems.get(label) ?? [], `${declaredPackLabel(pack)}: ${problem}`]);
+  };
   const loaded: Array<{ pack: DeclaredPack; loaded: ScanPack }> = [];
   for (const entry of directories) {
-    const found = loadedPack(catalog, entry);
+    const found = loadedPack(catalog, entry, declared.fileOf.get(entry.pack) ?? declared.file);
     const left = leftOut(catalog, entry);
-    if (found === undefined) problems.push(`${declaredPackLabel(entry.pack)}: ${left[0] ?? "it did not load"}`);
-    else if (left.length > 0) problems.push(`${declaredPackLabel(entry.pack)}: ${left.join("; ")}`);
-    else if (entry.pack.kind === "published" && found.version !== entry.pack.version) problems.push(`${declaredPackLabel(entry.pack)}: npm installed ${found.version ?? "no version"}`);
+    if (found === undefined) fail(entry.pack, left[0] ?? "it did not load");
+    else if (left.length > 0) fail(entry.pack, left.join("; "));
+    else if (entry.pack.kind === "published" && found.version !== entry.pack.version) fail(entry.pack, `npm installed ${found.version ?? "no version"}`);
     else loaded.push({ pack: entry.pack, loaded: found });
   }
-  if (problems.length > 0) throw new Error(`${label} lists packs that do not run: ${problems.join("; ")}`);
+  if (problems.size > 0) throw new Error([...problems].map(([label, list]) => `${label} lists packs that do not run: ${list.join("; ")}`).join(". "));
   return loaded;
 }
 
@@ -269,19 +234,25 @@ function loadedDeclaredPacks(catalog: RuleCatalog, directories: readonly Declare
  * The catalog of the packs `declared` lists, for a scan of the checkout at `root`: its repository packs read from the
  * working tree, or from `declared.at`; its published packs installed under `scratch`. Every listed pack must
  * load, at the version listed: one that does not fails the scan, naming it and why. So does a `config` its rules do
- * not declare or allow (`declaredPackRuleConfigs`).
+ * not declare or allow (`declaredPackRuleConfigs`), and a pack that cannot run beside what the top level holds
+ * (`packConflicts`, against the top level's `.rerail/rules/` in the same tree): a `PackConflictError`.
  */
 export async function declaredScanPacks(
   root: string, declared: DeclaredPacks, scratch: string, storeOf: (home: string) => PackStore = npmPackStore,
 ): Promise<DeclaredScanPacks> {
   checkDeclaredFolders(root, declared);
   const directories = await declaredPackDirectories(root, declared, scratch, storeOf);
-  const catalog = declaredPackCatalog(directories, { coreVersion: activeCoreVersion(), compile: true });
-  const loaded = loadedDeclaredPacks(catalog, directories, declared.label);
+  const conflicts = packConflicts(declared, identifiedFromFiles(declared, directories), declared.fileOf.size === 0 ? new Map() : topLevelRuleIds(root, declared.at));
+  if (conflicts.length > 0) throw new PackConflictError(conflicts.map(conflict => conflict.problem));
+  const catalog = declaredPackCatalog(directories, pack => labelOf(declared, pack), { coreVersion: activeCoreVersion(), compile: true });
+  const loaded = loadedDeclaredPacks(catalog, directories, declared);
+  // A pack two files list runs once, at each one's folders, with the one `config` they agree on (`treeConfiguration`).
+  const attachments = new Map(loaded.flatMap(({ pack, loaded: { id } }) => packAttachmentFolders(pack).map(folder => [`${id}\0${folder}`, { packId: id, folder }] as const)));
+  const ruleConfigs = new Map(loaded.flatMap(({ pack, loaded: { id } }) => declaredPackRuleConfigs(catalog, pack, id, labelOf(declared, pack))).map(config => [config.ruleId, config] as const));
   return {
     catalog,
     packs: loaded.map(({ loaded: pack }) => pack),
-    attachments: loaded.flatMap(({ pack, loaded: { id } }) => packAttachmentFolders(pack).map(folder => ({ packId: id, folder }))),
-    ruleConfigs: loaded.flatMap(({ pack, loaded: { id } }) => declaredPackRuleConfigs(catalog, pack, id, declared.label)),
+    attachments: [...attachments.values()],
+    ruleConfigs: [...ruleConfigs.values()],
   };
 }

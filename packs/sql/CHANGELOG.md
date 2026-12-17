@@ -4,6 +4,22 @@ Every notable change to this rule pack, latest first. Each release says how many
 
 Versions are numbered as in [Semantic Versioning](https://semver.org/spec/v2.0.0.html), which promises nothing about compatibility below 1.0.0. Below 1.0.0 a version's minor follows the Rerail line it needs (0.2.x needs Rerail 0.2 or newer), and a patch can add, change or remove rules, so read the notes before you update.
 
+## 0.3.1 (2026-12-16)
+
+21 rules, 19 of them on by default.
+
+### Changed
+
+- The pack now says which languages it is for, which the dashboard's Add rule packs files it under, and each of its rules carries tags the dashboard's search and Tag filter find it by. The pack needs Rerail 0.3.1 or newer.
+
+## 0.3.0 (2026-12-15)
+
+21 rules, 19 of them on by default.
+
+### Changed
+
+- Updated rules for Rerail 0.3.0's declared cross-file placement, typed document and place columns, and explicit guest relations; this release requires Rerail 0.3.0 or newer.
+
 ## 0.2.0 (2026-12-02)
 
 21 rules, 19 of them on by default.

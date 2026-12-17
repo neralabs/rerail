@@ -17,7 +17,7 @@ use crate::code_rule_dsl::workspace::secret_names::SecretNamePatterns;
 
 /// The run's own settings in the options a run is given (`corpus`, `tools`): no policy option takes one's name
 /// (`describe::options`).
-pub(super) const RUN_SETTINGS: [&str; 10] = ["inputFiles", "dialect", "toolCalls", "reuse", "memo", "env", "factorize", "phase_dir", "phase_no_loads", "secretNames"];
+pub(super) const RUN_SETTINGS: [&str; 11] = ["inputFiles", "sourcePaths", "dialect", "toolCalls", "reuse", "memo", "env", "factorize", "phase_dir", "phase_no_loads", "secretNames"];
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -29,6 +29,12 @@ struct Request {
     /// Root-relative paths: the run reads these files alone (`run_policies`' `inputFiles`).
     #[serde(default)]
     input_files: Option<Vec<String>>,
+    /// Root-relative files and folders: the run reads the files of the corpus's own listing under one of them alone
+    /// (the `sourcePaths` setting, as `rerail scan` gives its `.rerail/rules/` runs). Unlike `inputFiles`, a file the
+    /// listing leaves out (an ignored folder's, a deleted one) stays out, so a file-local policy's findings in these
+    /// files are those of a run over the whole corpus.
+    #[serde(default)]
+    source_paths: Option<Vec<String>>,
     /// The tool calls the run is given (`[{"id", "tool", "input"}]`, the `toolCalls` setting: `corpus::added`).
     #[serde(default)]
     tool_calls: Option<Value>,
@@ -166,6 +172,9 @@ fn unreadable_pattern(policy: &Path, values: &Map<String, Value>) -> Option<Stri
 fn run_options(request: &Request, mut options: Map<String, Value>) -> Value {
     if let Some(files) = &request.input_files {
         options.insert("inputFiles".to_owned(), json!(files));
+    }
+    if let Some(paths) = &request.source_paths {
+        options.insert("sourcePaths".to_owned(), json!(paths));
     }
     if let Some(calls) = &request.tool_calls {
         options.insert("toolCalls".to_owned(), calls.clone());

@@ -60,7 +60,8 @@ import { untitledRuleRefusal } from "../engine/catalog/rule-schema.js";
 import { blockModeEnabled, conversationRulesEnabled, experimentOffMessage, personalRulesEnabled, type ExperimentalFeature } from "../engine/experimental-features.js";
 import { cachedRecommendRulePacks, recentScan, rulePacksThatFit } from "../engine/catalog/rule-packs.js";
 import { sessionRuleCatalog } from "../engine/catalog/packs-file/checkout-packs.js";
-import { checkoutRecordedRules, checkoutsOnDisk, recordCheckoutRules, recordedRepositoryRules, recordedRuleFiles, teamRuleIdConflict } from "../engine/catalog/repository-rules/recorded-rules.js";
+import { cachedIsDirectory, checkoutRecordedRules, checkoutsOnDisk, recordCheckoutRules, recordedRepositoryRules, recordedRuleFiles, teamRuleIdConflict } from "../engine/catalog/repository-rules/recorded-rules.js";
+import { ruleLanguages } from "../engine/rr/rr-rule-scope.js";
 import {
   checkoutBranchName,
   cleanMigratedLibraryRules,
@@ -236,7 +237,7 @@ function guardAgentRepository(stores: RerailApiStores, caller: ApiCaller, target
 }
 
 /**
- * The catalog an operation reads. On `checkout`: the installed packs, the packs its `.rerail/packs.json` keeps in the
+ * The catalog an operation reads. On `checkout`: the installed packs, the packs its `.rerail` configuration keeps in the
  * repository and its own rules, with those its repository's main checkouts hold (`sessionRuleCatalog`). On the
  * repository `repositoryKey` alone: the installed packs and the rules its main checkouts hold, as pack `worktree`
  * (`recordedRuleCatalog`). Either records what the main checkouts hold first, so the dashboard's repository view shows a
@@ -328,7 +329,9 @@ export function repositorySummary(
     state: stateOf({ started: repository.started, setUp: repository.configuredAt !== null, startedBy: "repository" }),
     followGitignore: repository.followGitignore,
     checkoutCount: repository.checkouts.length,
-    ...(db === undefined ? {} : { activeCheckoutCount: checkoutsOnDisk(db, repository.repositoryKey).length }),
+    ...(db === undefined ? {} : {
+      activeCheckoutCount: repository.checkouts.filter(checkout => checkout.accepted && cachedIsDirectory(checkout.checkoutPath)).length,
+    }),
   };
 }
 
@@ -590,6 +593,7 @@ function effectiveRuleRecord(
     ...(hasLocalFallback ? { hasLocalFallback: true } : {}),
     ...(ruleOrigin === undefined ? {} : { ruleOrigin }),
     source: { ...rule.source },
+    languages: [...ruleLanguages(rule.document)],
     folder: rule.attachmentFolder,
     on: rule.on,
     mode: rule.mode,
@@ -844,8 +848,13 @@ export async function checkoutOnDisk(target: Target): Promise<string> {
   return chosen.checkoutPath;
 }
 
-/** The first of `present` that Git reads as a main checkout, not a linked worktree, asking about one at a time. */
-async function mainCheckout<C extends { readonly checkoutPath: string }>(present: readonly C[]): Promise<C | undefined> {
+/**
+ * The first of `present` recorded as a main/primary checkout (including bare-clone primaries), else the first Git
+ * reads as a main checkout, asking about one at a time.
+ */
+async function mainCheckout<C extends { readonly checkoutPath: string; readonly main?: boolean }>(present: readonly C[]): Promise<C | undefined> {
+  const recordedMain = present.find(checkout => checkout.main === true);
+  if (recordedMain !== undefined) return recordedMain;
   for (const checkout of present) if ((await repositoryIdentityLocationAsync(checkout.checkoutPath)).main) return checkout;
   return undefined;
 }
@@ -1214,11 +1223,12 @@ export const repositoryOperations: readonly Operation[] = [
       return {
         ...head,
         readAt: published.readAt,
-        packs: published.packs.map(({ pack, packageName, version, ruleCount }) => {
+        packs: published.packs.map(({ pack, packageName, version, ruleCount, risks }) => {
           const fit = fits.get(pack.id);
           const installed = loaded.get(pack.id);
           return {
-            id: pack.id, name: pack.name, category: pack.category, covers: pack.covers, publisher: pack.publisher, packageName, version, ruleCount,
+            id: pack.id, name: pack.name, category: pack.category, languages: [...pack.languages], covers: pack.covers, publisher: pack.publisher,
+            packageName, version, ruleCount, risks: { ...risks },
             installedVersion: installed?.packageName === packageName ? installed.version : null,
             ...(fit === undefined ? {} : { reason: fit.reason, folder: fit.folder }),
           };
@@ -1319,14 +1329,9 @@ export const repositoryOperations: readonly Operation[] = [
         );
       }
       if (existing === undefined) {
-        const collisionTarget = target !== undefined
-          ? { repositoryKey: target.repository.repositoryKey, ...(target.checkout === undefined ? {} : { checkoutPath: target.checkout.checkoutPath }) }
-          : (input.repository !== undefined || input.checkout !== undefined)
-            ? (() => {
-              const resolved = resolveTarget(stores, input, caller, false);
-              return { repositoryKey: resolved.repository.repositoryKey, ...(resolved.checkout === undefined ? {} : { checkoutPath: resolved.checkout.checkoutPath }) };
-            })()
-            : undefined;
+        const collisionTarget = target === undefined
+          ? undefined
+          : { repositoryKey: target.repository.repositoryKey, ...(target.checkout === undefined ? {} : { checkoutPath: target.checkout.checkoutPath }) };
         if (teamRuleIdConflict(db, ruleCatalog, input.id, collisionTarget)) {
           throw new ApiError(
             409,

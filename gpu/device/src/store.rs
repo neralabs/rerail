@@ -62,23 +62,50 @@ pub fn key(parts: &[&[u8]]) -> String {
     format!("{:016x}{:016x}", h[0], h[1])
 }
 
-/// The kernels shipped with the engine (`rerail-engine kernels ship`): read-only. Each kernel compiled ahead of time
-/// for a target under `<dir>/gpu/<target>/` (decision 0645, `rerail_gpu::kernels::shipped_path`); Metal's AIR and
-/// archives (`rerail_accel_gpu::gpu::kernels`); and decision 0395's forms by the store's own keys under
-/// `<dir>/<backend>/`, used only where every part of the key is this machine's. `RERAIL_SHIPPED_KERNELS=<dir>|off`,
-/// else `rerail-kernels/` beside the program, or beside the library the engine was loaded from (the Node addon in
-/// the package's `native/`: `os::own_image`).
-pub fn shipped_dir() -> Option<&'static Path> {
-    static DIR: OnceLock<Option<PathBuf>> = OnceLock::new();
-    DIR.get_or_init(|| match std::env::var_os("RERAIL_SHIPPED_KERNELS") {
-        Some(v) if v == "off" => None,
-        Some(v) if !v.is_empty() => Some(PathBuf::from(v)),
-        _ => {
-            let beside = |p: PathBuf| Some(p.parent()?.join("rerail-kernels")).filter(|d| d.is_dir());
-            std::env::current_exe().ok().and_then(beside).or_else(|| crate::os::own_image().and_then(beside))
-        }
+/// The directories of the kernels shipped with the engine (`rerail-engine kernels ship`), first first: read-only.
+/// Each kernel compiled ahead of time for a target under `<dir>/gpu/<target>/` (decision 0645,
+/// `rerail_gpu::kernels::shipped_path`); Metal's AIR and archives (`rerail_accel_gpu::gpu::kernels`); and decision
+/// 0395's forms by the store's own keys under `<dir>/<backend>/`, used only where every part of the key is this
+/// machine's.
+///
+/// `rerail-kernels/` beside the program, or beside the library the engine was loaded from (the Node addon in its
+/// package's `native/`: `os::own_image`), where it is there: a build that ships its kernels inside. Then each
+/// directory `RERAIL_SHIPPED_KERNELS` lists, in the system's path separator (`:`, `;` on Windows). Then those the host
+/// names (`name_shipped`): the kernels package this machine's GPU needs (decision 0651), which the Node side installs
+/// in the Rerail home. `RERAIL_SHIPPED_KERNELS=off`: none.
+pub fn shipped_dirs() -> &'static [PathBuf] {
+    static DIRS: OnceLock<Vec<PathBuf>> = OnceLock::new();
+    DIRS.get_or_init(|| {
+        let beside = |p: PathBuf| Some(p.parent()?.join("rerail-kernels")).filter(|d| d.is_dir());
+        let built_in = || std::env::current_exe().ok().and_then(beside).or_else(|| crate::os::own_image().and_then(beside));
+        shipped_dirs_of(std::env::var_os("RERAIL_SHIPPED_KERNELS").as_deref(), built_in, NAMED.get().map_or(&[], Vec::as_slice))
     })
-    .as_deref()
+}
+
+/// The shipped directories the host named (`name_shipped`).
+static NAMED: OnceLock<Vec<PathBuf>> = OnceLock::new();
+
+/// Names directories of kernels shipped apart from the engine, after those `shipped_dirs` finds itself: the kernels
+/// package the Node side installed (decision 0651). The Node addon's loader names them as it loads the engine, before
+/// any kernel is looked up: a worker thread's environment never reaches `RERAIL_SHIPPED_KERNELS`. The first naming
+/// holds; a later one, and one after the first lookup, changes nothing.
+pub fn name_shipped(dirs: Vec<PathBuf>) {
+    let _ = NAMED.set(dirs);
+}
+
+/// `shipped_dirs` of the value `RERAIL_SHIPPED_KERNELS` has (`var`), the directory beside the engine (`beside`, not
+/// looked for under `off`) and the host's (`named`), each once.
+fn shipped_dirs_of(var: Option<&std::ffi::OsStr>, beside: impl FnOnce() -> Option<PathBuf>, named: &[PathBuf]) -> Vec<PathBuf> {
+    if var.is_some_and(|v| v == "off") {
+        return Vec::new();
+    }
+    let mut dirs: Vec<PathBuf> = beside().into_iter().collect();
+    for d in var.into_iter().flat_map(std::env::split_paths).chain(named.iter().cloned()) {
+        if !d.as_os_str().is_empty() && !dirs.contains(&d) {
+            dirs.push(d);
+        }
+    }
+    dirs
 }
 
 /// Verifies that a cached kernel binary (`.cubin`, `.bin`, `.so`/`.dylib`) and its parent directory are owned by the
@@ -138,12 +165,9 @@ pub fn ensure_private_dir(d: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// The shipped form of `backend`'s `key`, when there is one.
+/// The shipped form of `backend`'s `key`, when there is one: the first shipped directory's (`shipped_dirs`).
 pub fn shipped(backend: &str, key: &str, ext: &str) -> Option<PathBuf> {
-    let p = shipped_dir()?.join(backend).join(format!("{key}.{ext}"));
-    if !is_safe_shipped_file(&p) {
-        return None;
-    }
+    let p = shipped_dirs().iter().map(|d| d.join(backend).join(format!("{key}.{ext}"))).find(|p| is_safe_shipped_file(p))?;
     touch(&p);
     Some(p)
 }
@@ -308,6 +332,32 @@ pub fn count(from_store: bool) {
 /// on other threads do not move.
 pub fn here() -> (u64, u64) {
     HERE.with(Cell::get)
+}
+
+#[cfg(test)]
+mod shipped_dirs_tests {
+    use super::shipped_dirs_of;
+    use std::ffi::OsString;
+    use std::path::PathBuf;
+
+    /// Decision 0651 §4: the directory beside the engine first, then each one `RERAIL_SHIPPED_KERNELS` lists, then the
+    /// host's, once each; `off` none, without looking beside the engine.
+    #[test]
+    fn the_engines_own_kernels_come_before_the_listed_ones() {
+        let beside = || Some(PathBuf::from("engine/rerail-kernels"));
+        let none = || None;
+        let list = |dirs: &[&str]| -> OsString { std::env::join_paths(dirs).unwrap() };
+        let home = [PathBuf::from("home/kernels/a")];
+        assert_eq!(shipped_dirs_of(None, beside, &[]), [PathBuf::from("engine/rerail-kernels")]);
+        assert_eq!(shipped_dirs_of(None, none, &[]), Vec::<PathBuf>::new());
+        assert_eq!(shipped_dirs_of(None, beside, &home), ["engine/rerail-kernels", "home/kernels/a"].map(PathBuf::from));
+        assert_eq!(
+            shipped_dirs_of(Some(&list(&["home/kernels/b", "", "home/kernels/a", "engine/rerail-kernels"])), beside, &home),
+            ["engine/rerail-kernels", "home/kernels/b", "home/kernels/a"].map(PathBuf::from)
+        );
+        assert_eq!(shipped_dirs_of(Some(&list(&["home/kernels/b"])), none, &[]), [PathBuf::from("home/kernels/b")]);
+        assert_eq!(shipped_dirs_of(Some("off".as_ref()), || panic!("looked beside the engine under off"), &home), Vec::<PathBuf>::new());
+    }
 }
 
 #[cfg(all(test, unix))]

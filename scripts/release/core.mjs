@@ -313,6 +313,71 @@ export function dimensionedRules(packJson) {
   return (packJson?.rules ?? []).filter((rule) => rule.dimensions !== undefined).map((rule) => rule.id);
 }
 
+/**
+ * The first core release that reads each field of `pack.json` added after `dimensions`, a pack's or a rule's: an older
+ * core refuses a `pack.json` naming one. 0.3.0 is released and reads neither a pack's `languages` nor a rule's `tags`,
+ * so the first is 0.3.1, the next core release.
+ */
+export const PACK_FIELD_SINCE = new Map([
+  ["languages", "0.3.1"],
+  ["tags", "0.3.1"],
+]);
+
+/**
+ * The first core release that reads each rule tag added to `RULE_TAGS` (src/engine/catalog/rule-schema.ts) after the
+ * tags 0.3.1 first reads: an older core refuses a `pack.json`, a JSON rule or a `.rerail` rule naming it, so check 5
+ * holds a pack's core range to the release that first reads each tag it ships. None is added yet; a tag added to
+ * `RULE_TAGS` fails test/engine/catalog/rule-schema.test.ts until this names its release.
+ */
+export const TAG_SINCE = new Map([]);
+
+/**
+ * Every tag of `since` (TAG_SINCE) the rules of the pack in `directory` name, sorted: in `pack.json`'s rules, a JSON
+ * rule document's `tags`, or a `.rerail` rule's `.tags` lines.
+ */
+export function shippedTags(directory, since = TAG_SINCE) {
+  const named = new Set();
+  const packJson = existsSync(join(directory, "pack.json")) ? JSON.parse(readFileSync(join(directory, "pack.json"), "utf8")) : undefined;
+  for (const rule of packJson?.rules ?? []) for (const tag of rule.tags ?? []) named.add(tag);
+  for (const document of ruleDocuments(directory)) for (const tag of Array.isArray(document.tags) ? document.tags : []) named.add(tag);
+  const rules = join(directory, "rules");
+  const rerail = existsSync(rules) ? readdirSync(rules, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile() && entry.name.endsWith(".rerail")) : [];
+  for (const entry of rerail) {
+    const lines = readFileSync(join(entry.parentPath, entry.name), "utf8").split("\n");
+    lines.forEach((line, index) => {
+      if (/^\.tags\s/u.test(line)) settingWords(lines, index).forEach((word) => named.add(word));
+    });
+  }
+  return [...named].filter((tag) => since.has(tag)).sort();
+}
+
+/**
+ * The words and quoted texts of the `.rerail` setting on `lines[index]` after its name, as the engine reads them
+ * (`words` in native/crates/boot/src/code_rule_dsl/rr_host/describe.rs, over rr_syntax's lexer): a word is letters, digits and
+ * `_`, a comment is no word, and a line that ends in `,` goes on to the next.
+ */
+function settingWords(lines, index) {
+  const token = /\/\/[^\n]*|\/\*[\s\S]*?\*\/|"((?:[^"\\]|\\.)*)"|([A-Za-z_]\w*)|(\S)/gu;
+  const words = [];
+  let last;
+  for (let at = index; at < lines.length; at += 1) {
+    const text = at === index ? lines[at].replace(/^\.\w+/u, "") : lines[at];
+    for (const [match, quoted, word, other] of text.matchAll(token)) {
+      if (quoted !== undefined) words.push(quoted.replace(/\\(.)/gu, "$1"));
+      else if (word !== undefined) words.push(word);
+      if (!match.startsWith("//") && !match.startsWith("/*")) last = other ?? match;
+    }
+    if (last !== ",") break;
+  }
+  return words;
+}
+
+/** The fields of PACK_FIELD_SINCE that a parsed `pack.json` names, on the pack or on one of its rules, sorted. */
+export function packFieldsUsed(packJson) {
+  const rules = packJson?.rules ?? [];
+  return [...PACK_FIELD_SINCE.keys()].filter((field) => packJson?.[field] !== undefined || rules.some((rule) => rule[field] !== undefined)).sort();
+}
+
 /** Every rule document under `<directory>/rules`, parsed. A document that is not JSON is left out: check 1 reports it. */
 function ruleDocuments(directory) {
   const rules = join(directory, "rules");
@@ -422,18 +487,20 @@ export function shippedRuleKeys(directory) {
 
 /**
  * The oldest core release that loads a pack holding the rules `heldOff` off, shipping rules in `languages` whose ast
- * rules use `ruleKeys`, shipping the rules `rerail` written in `.rerail`, giving the rules `dimensioned` dimensions
- * and stating the core `stated` (`statedCore`): the newest of the releases that first read each. Undefined when every
- * core loads it.
+ * rules use `ruleKeys`, shipping the rules `rerail` written in `.rerail`, giving the rules `dimensioned` dimensions,
+ * naming the `pack.json` fields `fields` (`packFieldsUsed`), naming the tags `tags` (`shippedTags`) and stating the core
+ * `stated` (`statedCore`): the newest of the releases that first read each. Undefined when every core loads it.
  */
-export function coreFloor(heldOff, languages, ruleKeys, rerail, dimensioned, stated) {
+export function coreFloor(heldOff, languages, ruleKeys, rerail, dimensioned, fields, tags = [], stated = undefined) {
   const since = [
     ...(heldOff.length > 0 ? [HELD_OFF_SINCE] : []),
     ...(rerail.length > 0 ? [RERAIL_DOCUMENTS_SINCE] : []),
     ...(dimensioned.length > 0 ? [DIMENSIONS_SINCE] : []),
+    ...fields.flatMap((field) => PACK_FIELD_SINCE.get(field) ?? []),
     ...(stated === undefined ? [] : [stated]),
     ...languages.flatMap((language) => LANGUAGE_SINCE.get(language) ?? []),
     ...ruleKeys.flatMap((key) => RULE_KEY_SINCE.get(key) ?? []),
+    ...tags.flatMap((tag) => TAG_SINCE.get(tag) ?? []),
   ];
   return since.sort(semver.rcompare)[0];
 }
@@ -685,17 +752,42 @@ export function packedPackRefusals(folder, { commit, coreVersion, published = pu
   return entries.flatMap((entry) => packedRefusals(folder, entry, { published, commit, coreVersion, tagCommitOf }));
 }
 
-/** Why the tarball of manifest entry `entry` in `folder` can't be published (packedPackRefusals), each naming the pack. */
-function packedRefusals(folder, entry, context) {
+/** `refusalsOf(directory)` for the tarball of manifest entry `entry` in `folder`, unpacked at `directory` meanwhile. */
+function inUnpacked(folder, entry, refusalsOf) {
   const unpacked = mkdtempSync(join(tmpdir(), `rerail-packed-${entry.id}-`));
   try {
     // The archive on standard input, unpacked in the working folder: GNU tar on Windows reads a drive letter's colon
     // as a remote host, and fails on an absolute path given to -C.
     execFileSync("tar", ["-xzf", "-"], { cwd: unpacked, input: readFileSync(join(folder, entry.file)) });
-    return unpackedRefusals(join(unpacked, "package"), entry, context);
+    return refusalsOf(join(unpacked, "package"));
   } finally {
     rmSync(unpacked, { recursive: true, force: true });
   }
+}
+
+/** Why the tarball of manifest entry `entry` in `folder` can't be published (packedPackRefusals), each naming the pack. */
+const packedRefusals = (folder, entry, context) => inUnpacked(folder, entry, (directory) => unpackedRefusals(directory, entry, context));
+
+/**
+ * Why the one core `coreVersion` refuses the pack tarballs in `folder` (packs-pack.ts's, with their manifest.json): a
+ * core range that does not admit it, or what it refuses of the pack as packed (coreRefusals). release-canary.yml
+ * checks each pack `canary` build so against the core `canary` build it ships beside, before publishing it. Installs
+ * and runs that core, so it belongs in a job holding no write token. Returns the failures, each naming its pack; none
+ * when the core loads every pack.
+ */
+export function packedCoreRefusals(folder, coreVersion) {
+  const entries = JSON.parse(readFileSync(join(folder, "manifest.json"), "utf8"));
+  return entries.flatMap((entry) =>
+    inUnpacked(folder, entry, (directory) => {
+      const pack = `${entry.name}@${entry.version}`;
+      const range = JSON.parse(readFileSync(join(directory, "package.json"), "utf8")).peerDependencies?.[CORE_NAME];
+      if (range === undefined) return [`${pack}: its package.json has no core range`];
+      if (!semver.satisfies(coreVersion, range, { includePrerelease: true })) return [`${pack}: its core range ${range} does not admit core ${coreVersion}`];
+      const refusals = coreRefusals(coreVersion, { [entry.id]: packToCheck(directory) })[entry.id] ?? [];
+      if (refusals.length === 0) console.log(`${pack}: core ${coreVersion} loads it`);
+      return refusals.length === 0 ? [] : [`${pack}: core ${coreVersion} refuses ${refusals.join("; ")}`];
+    }),
+  );
 }
 
 /** Why the pack unpacked at `directory` from manifest entry `entry` can't be published (packedRefusals). */
@@ -714,3 +806,21 @@ function unpackedRefusals(directory, { id, name, version }, context) {
 
 /** The core range that leaves out every core older than `floor`: what the Release pull request writes. */
 export const raisedCoreRange = (floor) => `>=${floor}-0`;
+
+/**
+ * The core range a pack `canary` build ships with beside core `canary` build `core` (packs-pack.ts --core), given its
+ * own `range`. Rerail reads a range with prereleases included, npm without them past the comparator's own release, so
+ * `>=0.3.0-0` admits `0.3.1-canary.2` in Rerail and refuses it in npm, which then refuses to install the two in one
+ * project. Where Rerail admits `core` and npm does not, the range gains `|| >=<core's release>-0`, which admits that
+ * core in npm's reading too and no core older than `range`'s floor in Rerail's: npm and Rerail read a prerelease of
+ * the floor's own release alike, so the two differ only for a core on a later release, which the added bound starts
+ * at. Otherwise it is left as it is: npm admits `core` already, or Rerail refuses it, which the canary run's check
+ * (packedCoreRefusals) then reports. Throws for a range other than one open lower bound (isOpenRange), whose upper
+ * bound the added alternative would lift.
+ */
+export function canaryCoreRange(range, core) {
+  if (semver.satisfies(core, range) || !semver.satisfies(core, range, { includePrerelease: true })) return range;
+  if (!isOpenRange(range)) throw new Error(`core range ${range} is not one open lower bound, so it can't be widened to admit core ${core} in npm's reading`);
+  const { major, minor, patch } = semver.parse(core);
+  return `${range} || >=${major}.${minor}.${patch}-0`;
+}

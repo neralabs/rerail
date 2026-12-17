@@ -360,7 +360,9 @@ Set-up and `rerail update` use your npm configuration, so a mirror or proxy in `
 `.npmrc` does not apply to updates. [Updates](how-setup-works.md#updates) covers expired tokens and signature checks.
 
 A private registry, mirror or allowlist must serve seven packages, each at the version you install: `@neralabs/rerail`
-and its six engine packages. Rule packs are packages too, `@neralabs/rerail-pack-<id>`.
+and its six engine packages. Rule packs are packages too, `@neralabs/rerail-pack-<id>`, and so are the GPU kernels,
+`@neralabs/rerail-kernels-<family>`: set-up installs the one a GPU Rerail ships kernels for needs, and goes on without
+it where the registry lacks it ([GPU kernels](how-setup-works.md#gpu-kernels)).
 
 <details>
 <summary>The engine packages, and what happens when one is missing</summary>

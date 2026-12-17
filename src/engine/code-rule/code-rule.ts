@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import type { SteerRule } from "../adapter-contract.js";
 import type { AuditAttributed, AuditFailure, AuditMode, AuditScope } from "../audit/audit.js";
 import type { RuleMode } from "../catalog/rule-mode.js";
+import type { RuleTag } from "../catalog/rule-schema.js";
 import { sensitiveByName } from "../path-boundary.js";
 import type { CodeRuleDialectLabel, CodeRuleLanguageId } from "./code-rule-languages.js";
 import type { CodeRuleDslSemanticAstRuleFields, CodeRuleDslSemanticCompareText, CodeRuleDslSuppress } from "./code-rule-semantic.js";
@@ -19,6 +20,8 @@ export interface CodeRuleDslDocument {
   /** The rule in a person's own words, which the dashboard shows; the agent never reads it. */
   title?: string;
   description?: string;
+  /** The topics a person looks for the rule by, from the fixed list (`RULE_TAGS`). */
+  tags?: RuleTag[];
   scope?: CodeRuleDslScope;
   clauses: CodeRuleDslClause[];
 }

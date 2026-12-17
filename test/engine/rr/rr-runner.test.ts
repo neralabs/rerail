@@ -132,6 +132,7 @@ describe("describeRerailPolicies", () => {
       engine: null,
       engineWarning: null,
       description: "Calls of shout().",
+      tags: [],
       mode: "log",
       language: "python",
       fileLocal: true,
@@ -195,7 +196,9 @@ describe("describeRerailPolicies", () => {
   });
 });
 
-describe("runRerailPolicies", () => {
+// Each run starts a node child that loads the engine, and the store test runs two of them one after the other: on a
+// loaded runner that passes vitest's default 5 s while the runs are still on their way to completing.
+describe("runRerailPolicies", { timeout: 60_000 }, () => {
   it("gives each finding the byte, line and column span of its node, multi-byte text and multi-line nodes included", async () => {
     const { root, rule } = checkout({ "app/text.py": MULTI_BYTE, "app/call.py": MULTI_LINE });
     const outcome = await runRerailPolicies({ root, policies: [rule] });

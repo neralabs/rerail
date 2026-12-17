@@ -62,6 +62,7 @@ npm runs for the daily update check, updates, set-up, recommending and adding pa
 | `rerail update`, `rerail update check` | The `@neralabs/rerail` version under `latest` (or the `--channel` dist-tag, or a signed customer profile's), then that version and this computer's engine package, `@neralabs/rerail-engine-<suffix>`, at the same version |
 | `rerail update`, `rerail packs update` | The newest version of each rule pack you installed, asked by its package name on your channel (on `next` for a pack the channel has no version of), then the newest of those that fits the active core |
 | `rerail setup` from a non-managed copy (e.g. `npx`) | The managed `@neralabs/rerail` install, with this computer's engine package, `@neralabs/rerail-engine-<suffix>` |
+| Set-up and `rerail update`, on a computer with a GPU Rerail ships kernels for, unless `RERAIL_GPU_KERNELS_PACKAGE=0` | The GPU kernels package for that GPU's generation, `@neralabs/rerail-kernels-<family>`, at the installed version; its name tells the registry which generation of GPU the computer has |
 | Set-up, `rerail start`, `rerail packs recommend` | Every rule pack, matched to your repository **locally**; nothing about it is sent |
 | Opening Add rule packs in the dashboard of an installed Rerail, when the daemon has read no list yet or the one it read is a day old | Every rule pack, as `rerail packs recommend` fetches them, matched to your repository **locally**; nothing about it is sent |
 | `rerail packs add`, packs confirmed in set-up | The chosen packs |
@@ -179,7 +180,7 @@ Secret-like file names match `SENSITIVE_FILE_NAMES` in `src/engine/path-boundary
   resumed from the ledger cannot rewind it.
 - **Rules** written in `.rerail` never read such a file, wherever their findings point, nor one reached through a link
   (judged where the link leads) or one outside the checkout. JSON rules a coding agent last wrote, through its tools or
-  `rerail rules add` in its session, and a checkout's own rules (`.rerail/rules/`, and packs its `.rerail/packs.json`
+  `rerail rules add` in its session, and a checkout's own rules (`.rerail/rules/`, and packs its `.rerail/rerail.json` or `.rerail/packs.json`
   lists), skip them too.
 - **Findings** in such a file reach your coding agent, and its provider, as the rule and the file only: no message,
   fix, line or matched code. You see them whole in the dashboard.
