@@ -1,6 +1,6 @@
 # Storage: scrub damaged records, preserve later writes and report lost history
 
-For [pull request #1714](https://github.com/neralabs/rerail/pull/1714), head e251b2950888. [report.html](report.html) is the same report as one page: download it and open it.
+For [pull request #1714](https://github.com/neralabs/rerail/pull/1714), head 2138f9e9f8d8. [report.html](report.html) is the same report as one page: download it and open it.
 
 ## 1. The decision
 
@@ -13,7 +13,7 @@ For [pull request #1714](https://github.com/neralabs/rerail/pull/1714), head e25
 
 | Size | Risk and review | Waits on | Not verified |
 |---|---|---|---|
-| 2,321 lines in 69 files: 1,163 ship, 1,158 are tests and text | Code owners. Storage and CLI changes require review. | Two decisions. Code owners decide #1271 and #1407. | 3 |
+| 2,676 lines in 69 files: 1,376 ship, 1,300 are tests and text | Code owners. Storage and CLI changes require review. | Two decisions. Code owners decide #1271 and #1407. | 3 |
 
 ## 2. Intent, and the gap
 
@@ -47,7 +47,7 @@ The eight issues describe failures when reading, cleaning and replacing records.
 
 ## 3. Where to look
 
-<img src="map.png" width="544" alt="The changed files as bars sized by changed lines, grouped by change and coloured by risk. Code to read: A, Clean damaged records and hook logs, high risk, 487 lines; B, Protect session writes, high risk, 156 lines; C, Report database damage, including remote status, medium risk, 434 lines; D, Remember what an upgrade omitted, medium risk, 86 lines. Read first: scrub-cli.ts, session-records.ts, observed-sqlite.ts. To skim: 1,063 lines of tests and 95 lines of storage, commands, troubleshooting and release notes.">
+<img src="map.png" width="544" alt="The changed files as bars sized by changed lines, grouped by change and coloured by risk. Code to read: A, Clean damaged records and hook logs, high risk, 637 lines; B, Protect session writes, high risk, 167 lines; C, Report database damage, including remote status, medium risk, 486 lines; D, Remember what an upgrade omitted, medium risk, 86 lines. Read first: scrub-cli.ts, session-records.ts, observed-sqlite.ts. To skim: 1,204 lines of tests and 96 lines of storage, commands, troubleshooting and release notes.">
 
 1. **Read first**, 4 min: `scrub-cli.ts`: event recovery. When does cleanup lose the only copy?
 2. **Read first**, 4 min: `session-records.ts`: retry after a partial write. Can a retry cut a completed rewrite?
@@ -86,11 +86,11 @@ The two choices that need approval are data loss and waiting for disk.
 
 <details><summary><b>5. The changes</b></summary>
 
-**A. Clean damaged records and hook logs**, high risk. Scrub recovers events from JSON and checks each session copy, even in a renamed folder.
+**A. Clean damaged records and hook logs**, high risk. Scrub recovers events from JSON and checks copies anywhere under `.rerail/sessions/`.
 
 - **Problem:** One unreadable event stops cleanup. A copy can keep a secret through every retry.
 - **Who meets it:** People cleaning stored sessions before sharing diagnostic data.
-- **What it does:** Rebuild from clean JSON. Check detached records through their last byte. Preserve live appends. Redact new failures and scrub both log parts.
+- **What it does:** Rebuild from clean JSON. Name each copy cleaned through its last byte. Skip links and leave live appends intact. Redact failures and scrub both log parts.
 - **Risk:** High. When the JSON holds only a placeholder, removing the binary copy loses the payload.
 - **Check:** Compare parsed copies and check for the original token. A stray file without JSON or a newline must still give exit 1 on the second run.
 - **Picture:** Of four copies, none passed before the folder fix. All four pass now.
@@ -110,7 +110,7 @@ The two choices that need approval are data loss and waiting for disk.
 
 - **Problem:** One checkout can lose events while another still works and status reports success.
 - **Who meets it:** People whose checkout reads a damaged page. #1210 shows a second checkout still working. It does not measure how often damage occurs.
-- **What it does:** The outbox reads local history through the same observer as other readers. Status names the file even if the daemon has seen no damage. A restart checks reported files.
+- **What it does:** Status reports damage even on a local outbox read. Scrub and reset give the same recovery steps instead of suggesting a retry. A restart checks reported files.
 - **Risk:** Medium: scripts can see exit 5 instead of 0. Checking a large reported file can delay daemon startup.
 - **Check:** Damage the events page with a remote configured. Check exit 5 with a running daemon and 3 when stopped. Install counters after opening the connection.
 - **Picture:** In the earlier Linux comparison all three hooks gave recovery advice after the fix, none before.
@@ -187,7 +187,7 @@ Conflicts involve the CLI, home paths, engine tests, hook replies and session re
 
 **Limits that stay**
 
-- A later runtime might decode a discarded payload. An unfinished live line can still contain a secret.
+- A later runtime might decode a discarded payload. An unfinished live line can still contain a secret, and scrub then exits 1.
 - No database repair or replay. A read-only directory can prevent recording damage. Past upgrades cannot supply notices.
 - A file sync does not sync its directory. Concurrent writers can interleave.
 
@@ -207,12 +207,12 @@ These Linux x64 results distinguish the individual fixes from the combined chang
 
 | Where | What ran | Result |
 |---|---|---|
-| Linux x64 | e251b2950888 | Three failed at 5a9fd744f460. All 10 focused tests now pass. In 19 changed files, 526 passed and four skipped. Tests caught 12 faults, including a 5,000 ms timeout. Across 583 unit files, 13,844 passed, 178 skipped and two failed: Git message selection and process reuse after folder replacement. A separate complexity count peaked at 6. |
+| Linux x64 | 2138f9e9f8d8 | Six cases red at cd775345270f pass here: the moved hook log's cut line, exit 0 with unfinished lines, retry advice for an unknown writer, one copy count, /rerail with a stopped daemon, the append's error. Ten isolated changes each failed a case. 19 files: 534 passed. 583 importers: 13,851 passed, three failed; two fail at main too, one hit a 60 s limit under load. |
+| Linux x64 | cd775345270f | Five cases failed at e251b2950888. Here 10 focused cases passed. Each of 13 isolated changes failed its intended test. Scrub cleaned both copies and kept a readable undefined. Three damage cases gave the status advice. In 19 files, 531 passed and four skipped. No lost redactions across 1,464 texts. The wider 583-file run did not finish. |
+| Linux x64 | e251b2950888 | Three failed at 5a9fd744f460. All 10 focused tests passed at e251b2950888. In 19 changed files, 526 passed and four skipped. Tests caught 12 faults, including a 5,000 ms timeout. Across 583 unit files, 13,844 passed, 178 skipped and two failed: Git message selection and process reuse after folder replacement. A separate complexity count peaked at 6. |
 | Linux x64 | Scrub at 6fd218191473 | 329 passed, one skipped. All 19 focused cases passed. Tests caught 39 earlier faults and 16 here. No lost redactions across 1,435 texts. |
 | Linux x64 | Ledger at ffa332d77629 | 232 passed and four skipped in seven files. Five compiled replays kept both good records. Five isolated retry faults failed the intended assertions. |
 | Linux x64 | Database at eaa5c1bc42f8 | 50 tests in five files and the daemon timer integration passed. Nine SQL executions, no new prepares. Tests caught ten earlier faults and the frozen method lookup. |
-| Linux x64 | Earlier drafts | At 68d981fa08 six of seven OMP cases failed to start. The package check found better-sqlite3. Storage had 26 direct files. Both SQL counts passed but gave zero at fcb8b32a05. At dcfafd923b44 storage had 24 files. The 15 changed unit files had 471 passes and four skips. Both counters, six bundle checks, seven OMP cases and the timer test passed. |
-| Linux x64 | Isolated faults | The native import broke the OMP startup check. Freezing get exposed three of nine catalog calls and no checkout read. Freezing only all exposed six of nine. Each case ran alone. |
 | Linux x64 | 101d363f96b9 | Five audit cases failed at dcfafd923b44 before the wider run stopped. The wrapper now preserves methods on individual statements. All 72 audit tests, both SQL counts, seven OMP cases, six bundle checks, the timer test and the structure check passed. That run stopped short of 581 files. |
 | Linux x64 | 6a5d4d4f41df | 665 passed, four skipped in 28 files. All six built starts gave advice after the reader and hook shared the file path. Restoring separate maps failed the new test. No npm packages at command hook or OMP startup. That revision lacked a full build and a result for all 611 files. |
 
