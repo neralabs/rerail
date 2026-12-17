@@ -76,7 +76,8 @@ slow-timeout = { period = "60s", terminate-after = 8 }
 
 # Known flakes, retried once until their fixes land (docs/testing.md, "Known flakes: one retry, until the fix"). CI runs
 # the tests with libtest, not nextest: its legs (scripts/check/ci/native-test-legs.mjs) read the `test(=...)` names of
-# every override here that sets `retries`, and run a failed one again once. Name each test whole, with `test(=...)`.
+# every override here that sets `retries` above 0, and run a failed one again once. Name each test whole, with
+# `test(=...)`.
 # Issue #1745 (the asked phases' memo counts): remove these with the pull request that fixes it.
 [[profile.default.overrides]]
 filter = """
