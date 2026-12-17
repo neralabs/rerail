@@ -378,13 +378,13 @@ const PACK_CHECK_TIMEOUT_MS = 60_000;
 const PACK_FETCH_TIMEOUT = "--fetch-timeout=30000";
 
 /** A pack version npm has, with the core range it names; undefined when it names none. */
-interface ViewedPack {
+export interface ViewedPack {
   readonly version: string;
   readonly coreRange: string | undefined;
 }
 
 /** What npm lists of a package: its dist-tags, and every version it has. */
-interface PackListing {
+export interface PackListing {
   readonly distTags: ReadonlyMap<string, string>;
   readonly versions: readonly string[];
 }
@@ -458,7 +458,7 @@ function candidateVersions(listing: PackListing, tagged: string, installed: stri
 }
 
 /** Whether core `coreVersion` loads `pack` by its core range; one that names none fits any core. */
-const fitsCore = (pack: ViewedPack, coreVersion: string, packageName: string): boolean => {
+export const fitsCore = (pack: ViewedPack, coreVersion: string, packageName: string): boolean => {
   if (pack.coreRange === undefined) return true;
   if (!semver.satisfies(coreVersion, pack.coreRange, { includePrerelease: true })) return false;
   // Rerail's own packs ship `.rerail` rules: from 0.3.0 on, pre-0.3.0 packs published with open ranges (`>=0.2.3-0`)
@@ -488,6 +488,33 @@ async function newestFittingVersion(npm: NpmRunner, cwd: string, pack: Installed
   const viewed = new Map(viewedPacks(answers).map(found => [found.version, found]));
   const available = candidates.find(version => viewed.has(version) && fitsCore(viewed.get(version)!, coreVersion, pack.packageName));
   return available === undefined ? undefined : { packageName: pack.packageName, installed: pack.version, available, tag: tagged.tag };
+}
+
+/**
+ * What resolving a repository's channel (Decision 0807, `resolveConfiguration`) asks a registry: npm's in production
+ * (`npmResolutionRegistry`), a fake one in tests. Each throws, with npm's reason, when the registry cannot answer.
+ */
+export interface ResolutionRegistry {
+  /** The dist-tags and versions of `packageName`. */
+  listing(packageName: string): Promise<PackListing>;
+  /** Each of `versions` of `packageName` the registry has, with the core range it names. */
+  viewed(packageName: string, versions: readonly string[]): Promise<ReadonlyMap<string, ViewedPack>>;
+}
+
+/**
+ * npm as a {@link ResolutionRegistry}: `npm view`, run outside any project so a repository's `.npmrc` does not choose
+ * the registry, each request held to `PACK_FETCH_TIMEOUT`.
+ */
+export function npmResolutionRegistry(npm: NpmRunner = runNpm): ResolutionRegistry {
+  const view = async (args: readonly string[]): Promise<string> => await outsideAnyProject(async cwd => (await npm(["view", ...args, "--json", PACK_FETCH_TIMEOUT], { cwd, timeoutMs: PACK_CHECK_TIMEOUT_MS })).stdout);
+  return {
+    listing: async packageName => packListing(await view([packageName, "dist-tags", "versions"])),
+    async viewed(packageName, versions) {
+      if (versions.length === 0) return new Map();
+      // `name`, which every version has, keeps each answer whole (`newestFittingVersion`).
+      return new Map(viewedPacks(await view([`${packageName}@${versions.join(" || ")}`, "name", "version", "peerDependencies"])).map(found => [found.version, found]));
+    },
+  };
 }
 
 /** The installed packs in `home` that npm has versions of: none from a folder or tarball, and none of a version semver cannot read. */

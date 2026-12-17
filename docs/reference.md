@@ -50,6 +50,8 @@ A **rule pack** (`packs/<id>/`, [pack format](pack-format.md)) holds rule docume
 
 A repository can list the packs it runs in `.rerail/rerail.json` (or the earlier `.rerail/packs.json`; [rule packs declared in the repository](repository-packs.md)). `rerail config check [--json] [--rules-ref <ref>] [--no-rules]` says whether that configuration is valid, as a scan reads it: both files, the folders they name, and the repository's own rule files (`.rerail/rules/` and every `path` pack) loaded with the engine; `--no-rules` checks the files alone. It exits 0 when valid and 1 when not, installs nothing, and opens neither the database nor the daemon, so it runs before Rerail is set up; `--json` prints a `rerail.config/1` document ([checking the configuration](repository-packs.md#checking-the-configuration)). `rerail config migrate` moves `.rerail/packs.json`'s entries into `.rerail/rerail.json` and removes it, writing nothing unless the result is valid.
 
+The file can name a release `channel` (`latest`, `next` or `canary`), and list packs without a `version` that follow it. `rerail config resolve [--json] [--rules-ref <ref>] [--repo <dir>] [--default-channel <channel>]` prints the exact core and pack versions the configuration resolves to (`rerail.resolve/1`). `rerail config install [--prefix <dir>] [--json]`, with the same options, installs them into `<dir>` (default: the Rerail home's `versions/<version>`) and prints the installed `rerail`. A machine without Rerail starts with `npx -y @neralabs/rerail@canary config install` ([resolving and installing](repository-packs.md#resolving-and-installing)).
+
 <details>
 <summary>How matching works, and your own packs</summary>
 

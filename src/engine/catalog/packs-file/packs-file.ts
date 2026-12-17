@@ -38,12 +38,16 @@ interface DeclaredPackFields {
   readonly config?: RuleConfig;
 }
 
-/** A pack published to npm, at one exact version. */
+/**
+ * A pack published to npm, at one exact version, or following the repository's channel: `version` undefined, the
+ * version `resolveConfiguration` picks for the core that runs (Decision 0807). Only `.rerail/rerail.json` and the files
+ * it references list a pack without a version.
+ */
 export interface PublishedPack extends DeclaredPackFields {
   readonly kind: "published";
   readonly packageName: string;
   readonly id: string;
-  readonly version: string;
+  readonly version?: string;
 }
 
 /**
@@ -79,9 +83,10 @@ export class PacksFileError extends Error {
   override readonly name = "PacksFileError";
 }
 
-/** `<id|package>@<version>` or the folder: how messages name a declared pack. */
+/** `<id|package>@<version>`, the package of a pack that follows the channel, or the folder: how messages name a declared pack. */
 export function declaredPackLabel(pack: DeclaredPack): string {
-  return pack.kind === "published" ? `${pack.packageName}@${pack.version}` : pack.path;
+  if (pack.kind === "repository") return pack.path;
+  return pack.version === undefined ? pack.packageName : `${pack.packageName}@${pack.version}`;
 }
 
 /**
@@ -139,27 +144,39 @@ function repositoryPackPath(path: unknown, at: string): string {
   return path;
 }
 
-/** A published pack's `id` and `version`: a pack id or package name, at one exact version. */
-function publishedPackName(id: unknown, version: unknown, at: string): { packageName: string; id: string; version: string } {
+/** A published pack's `id`: a pack id or package name. */
+function publishedPackName(id: unknown, at: string): { packageName: string; id: string } {
   if (typeof id !== "string") throw new PacksFileError(`${at}.id is not a string`);
   const packageName = rulePackPackageOf(id);
   if (packageName === undefined) throw new PacksFileError(`${at}.id ${JSON.stringify(id)} is neither a pack id (complexity) nor a rule pack's package name (@acme/rerail-pack-sql)`);
+  return { packageName, id: packIdOfPackage(packageName)! };
+}
+
+/** A published pack's `version`: one exact version. */
+function exactVersion(version: unknown, at: string): string {
   // One exact version: npm resolves it to the same content forever, unlike a range or a dist-tag.
   if (typeof version !== "string" || !/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/u.test(version) || semver.valid(version) !== version) {
     throw new PacksFileError(`${at}.version must be one exact version, such as 1.4.0, not ${JSON.stringify(version)}: a range or a tag runs other content as new versions publish`);
   }
-  return { packageName, id: packIdOfPackage(packageName)!, version };
+  return version;
 }
 
-function declaredPack(entry: Readonly<Record<string, unknown>>, at: string): DeclaredPack {
+/** How `parseDeclaredPacks` reads a list: `following` takes a published pack without `version` (Decision 0807). */
+export interface DeclaredPacksOptions {
+  readonly following?: boolean;
+}
+
+function declaredPack(entry: Readonly<Record<string, unknown>>, at: string, following: boolean): DeclaredPack {
   const { folders: listed, config: set, ...rest } = entry;
   const folders = declaredFolders(listed, at);
   const config = declaredConfig(set, at);
   const where = { ...(folders === undefined ? {} : { folders }), ...(config === undefined ? {} : { config }) };
   const keys = Object.keys(rest).sort().join(",");
   if (keys === "path") return { kind: "repository", path: repositoryPackPath(rest.path, at), ...where };
-  if (keys === "id,version") return { kind: "published", ...publishedPackName(rest.id, rest.version, at), ...where };
-  throw new PacksFileError(`${at} must have "id" and "version" for a published pack, or "path" for a pack in the repository, and optionally "folders" and "config", not ${keys === "" ? "no keys" : keys.split(",").map(key => JSON.stringify(key)).join(", ")}`);
+  if (keys === "id,version") return { kind: "published", ...publishedPackName(rest.id, at), version: exactVersion(rest.version, at), ...where };
+  if (keys === "id" && following) return { kind: "published", ...publishedPackName(rest.id, at), ...where };
+  const published = following ? `"id", and optionally "version",` : `"id" and "version"`;
+  throw new PacksFileError(`${at} must have ${published} for a published pack, or "path" for a pack in the repository, and optionally "folders" and "config", not ${keys === "" ? "no keys" : keys.split(",").map(key => JSON.stringify(key)).join(", ")}`);
 }
 
 /**
@@ -167,11 +184,12 @@ function declaredPack(entry: Readonly<Record<string, unknown>>, at: string): Dec
  * alike. Throws `PacksFileError`, naming `label` and the entry, for an entry that is neither a published pack at an
  * exact version nor a folder inside the repository, `folders` that are not distinct folders inside the repository, a
  * `config` that is not an object of options, or a pack listed twice. Whether the pack's rules declare those options,
- * and allow those values, is `pack-config.ts`'s to check.
+ * and allow those values, is `pack-config.ts`'s to check. A published pack without `version` is taken only with
+ * `following` (`.rerail/rerail.json`'s lists): `.rerail/packs.json` is read by releases that need one.
  */
-export function parseDeclaredPacks(entries: ReadonlyArray<Readonly<Record<string, unknown>>>, label: string): DeclaredPack[] {
+export function parseDeclaredPacks(entries: ReadonlyArray<Readonly<Record<string, unknown>>>, label: string, { following = false }: DeclaredPacksOptions = {}): DeclaredPack[] {
   try {
-    const packs = entries.map((entry, index) => declaredPack(entry, `packs[${index}]`));
+    const packs = entries.map((entry, index) => declaredPack(entry, `packs[${index}]`, following));
     const seen = new Set<string>();
     for (const pack of packs) {
       const key = pack.kind === "published" ? pack.packageName : `path:${pack.path}`;

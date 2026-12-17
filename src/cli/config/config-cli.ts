@@ -5,22 +5,37 @@
  * `declaredScanPacks`), and moving its packs from the earlier `.rerail/packs.json` into `.rerail/rerail.json`. Neither
  * installs a pack, uses the network, or opens the Rerail database or the daemon, so both run on a fresh checkout
  * before anything is set up.
+ *
+ * `rerail config resolve` and `rerail config install` (Decision 0807): the exact core and packs the configuration's
+ * channel gives, read from npm, and those installed into one folder. Neither opens the database or the daemon, and
+ * neither needs the running Rerail to be the one the configuration admits: they are how a machine gets that one.
  */
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative, resolve, sep } from "node:path";
 import { parseArguments } from "../../daemon/daemon.js";
+import { RERAIL_PACKAGE_NAME } from "../../engine/package-root.js";
+import { defaultRerailHome } from "../../engine/storage/rerail-home.js";
+import { runNpm, type NpmRunner } from "../../runtime/npm.js";
+import { streamProgress } from "../../runtime/progress.js";
+import { defaultInstallPrefix, installResolution, type InstallDocument } from "../../setup/configuration-install.js";
+import { resolveConfiguration, RESOLVE_SCHEMA, type Resolution } from "../../setup/configuration-resolution.js";
+import { npmPackStore, npmResolutionRegistry } from "../../setup/rule-pack-store.js";
+import { NpmPackageRegistry } from "../../setup/updater.js";
 import { textRealPath } from "../../engine/catalog/checkout-control.js";
 import { type DeclaredPack, PACKS_FILE, readPacksFileText } from "../../engine/catalog/packs-file/packs-file.js";
 import {
   admitsCoreBeforePacksFloor,
   checkRepositoryManifest,
   checkRepositoryManifestText,
+  isRerailChannel,
   MAX_REPOSITORY_MANIFEST_BYTES,
+  RERAIL_CHANNELS,
   REPOSITORY_MANIFEST_FILE,
   REPOSITORY_MANIFEST_PACKS_CORE,
   REPOSITORY_MANIFEST_PACKS_FLOOR,
   REPOSITORY_MANIFEST_SIZE_LABEL,
+  type RerailChannel,
 } from "../../engine/catalog/repository-rules/repository-manifest.js";
 import {
   declaredFolderProblems,
@@ -48,10 +63,11 @@ export const CONFIG_SCHEMA = "rerail.config/1";
 
 /**
  * A declared pack as `rerail config check --json` lists it: the fields of a scan report's `packs` (`rerail.scan/1`) the
- * file gives, its paths relative to the top level, and the configuration file that lists it (`file`).
+ * file gives, its paths relative to the top level, and the configuration file that lists it (`file`). A published
+ * pack that follows the channel has no `version`: `rerail config resolve` gives it.
  */
 export type ConfigPack = (
-  | { readonly from: "npm"; readonly id: string; readonly packageName: string; readonly version: string; readonly folders?: readonly string[]; readonly config?: RuleConfig }
+  | { readonly from: "npm"; readonly id: string; readonly packageName: string; readonly version?: string; readonly folders?: readonly string[]; readonly config?: RuleConfig }
   | { readonly from: "repository"; readonly path: string; readonly folders?: readonly string[]; readonly config?: RuleConfig }
 ) & { readonly file: string };
 
@@ -63,6 +79,8 @@ export interface ConfigDocument {
   readonly ref: string | null;
   /** `.rerail/rerail.json`'s `core`; null without a manifest, or when its `core` cannot be read. */
   readonly core: TreeCore | null;
+  /** The `channel` `.rerail/rerail.json` names (Decision 0807); null when it names none. */
+  readonly channel: RerailChannel | null;
   /**
    * The declared packs: the top level's file that lists them, every configuration file read (a folder's own files
    * after the top level's, Decision 0800 §9), and the packs. Null when the tree declares none, or they cannot be read.
@@ -80,9 +98,18 @@ export interface ConfigDocument {
 export interface ConfigPlace {
   readonly cwd: string;
   readonly out: { write(text: string): unknown };
+  /** The npm `resolve` and `install` run; `runNpm` when undefined. */
+  readonly npm?: NpmRunner;
+  /** The Rerail home `install` puts core in without `--prefix`; `defaultRerailHome()` when undefined. */
+  readonly home?: string;
 }
 
-const CONFIG_USAGE = "Usage: rerail config check [--json] [--rules-ref <ref>] [--no-rules] | rerail config migrate";
+const CONFIG_USAGE = [
+  "Usage: rerail config check [--json] [--rules-ref <ref>] [--no-rules] [--repo <dir>]",
+  "       rerail config resolve [--json] [--rules-ref <ref>] [--repo <dir>] [--default-channel <latest|next|canary>]",
+  "       rerail config install [--prefix <dir>] [--json] [--rules-ref <ref>] [--repo <dir>] [--default-channel <latest|next|canary>]",
+  "       rerail config migrate [--repo <dir>]",
+].join("\n");
 
 /**
  * What a release before 0.3.0 does with a migrated repository (Decision 0800 §7), said before `rerail config migrate`
@@ -102,7 +129,7 @@ function configPack(declared: DeclaredPacks, pack: DeclaredPack): ConfigPack {
     file: declared.fileOf.get(pack) ?? declared.file,
   };
   return pack.kind === "published"
-    ? { from: "npm", id: pack.id, packageName: pack.packageName, version: pack.version, ...where }
+    ? { from: "npm", id: pack.id, packageName: pack.packageName, ...(pack.version === undefined ? {} : { version: pack.version }), ...where }
     : { from: "repository", path: pack.path, ...where };
 }
 
@@ -205,6 +232,7 @@ export async function checkConfiguration(root: string, at: RulesRefTree | undefi
     valid: problems.length === 0,
     ref: at?.ref ?? null,
     core: configuration.core ?? null,
+    channel: configuration.channel ?? null,
     packs: declared === undefined ? null : { file: declared.file, files: declared.files, list: declared.packs.map(pack => configPack(declared, pack)) },
     rules: checked,
     problems,
@@ -222,7 +250,7 @@ async function checkedDocument(root: string, ref: string | undefined, cwd: strin
     at = ref === undefined ? undefined : resolveRulesRef(root, ref, cwd);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    return { schema: CONFIG_SCHEMA, valid: false, ref: ref ?? null, core: null, packs: null, rules: { checked: false }, problems: [{ file: "", message }] };
+    return { schema: CONFIG_SCHEMA, valid: false, ref: ref ?? null, core: null, channel: null, packs: null, rules: { checked: false }, problems: [{ file: "", message }] };
   }
   try {
     return await checkConfiguration(root, at, activeCoreVersion(), rules);
@@ -245,8 +273,8 @@ const packCount = (count: number): string => count === 1 ? "1 pack" : `${count} 
  * is not.
  */
 async function runCheck(args: readonly string[], usage: () => string, place: ConfigPlace): Promise<number> {
-  const { flags, options } = parseArguments(args, { flags: ["--json", "--no-rules"], options: ["--rules-ref"] }, argument => `Unknown config check option: ${argument}\n\n${usage()}`);
-  const root = topLevel(place.cwd);
+  const { flags, options } = parseArguments(args, { flags: ["--json", "--no-rules"], options: ["--rules-ref", "--repo"] }, argument => `Unknown config check option: ${argument}\n\n${usage()}`);
+  const root = topLevel(resolve(place.cwd, options.get("--repo") ?? "."));
   const ref = options.get("--rules-ref");
   const document = await checkedDocument(root, ref, place.cwd, !flags.has("--no-rules"));
   if (flags.has("--json")) {
@@ -277,8 +305,8 @@ function say(out: ConfigPlace["out"], lines: readonly string[]): void {
  * removed after the manifest was written, says to remove it by hand, and exits 1.
  */
 function runMigrate(args: readonly string[], usage: () => string, place: ConfigPlace): number {
-  parseArguments(args, { flags: [], options: [] }, argument => `Unknown config migrate option: ${argument}\n\n${usage()}`);
-  const root = topLevel(place.cwd);
+  const { options } = parseArguments(args, { flags: [], options: ["--repo"] }, argument => `Unknown config migrate option: ${argument}\n\n${usage()}`);
+  const root = topLevel(resolve(place.cwd, options.get("--repo") ?? "."));
   const coreVersion = activeCoreVersion();
   const configuration = treeConfiguration(root, undefined, coreVersion);
   if (configuration.problem !== undefined) {
@@ -300,10 +328,12 @@ function runMigrate(args: readonly string[], usage: () => string, place: ConfigP
   }
   // The entries as written, in their order: the file parsed already, so its text is JSON with a `packs` list.
   const { packs: entries } = parseJsonWithoutDuplicateKeys(readPacksFileText(root)!, PACKS_FILE) as { packs: unknown[] };
-  // The folders whose own configuration the manifest references stay as they are (Decision 0800 §9).
-  const configs = checkRepositoryManifest(root, coreVersion);
-  const references = configs.ok && configs.manifest?.configs !== undefined ? { configs: configs.manifest.configs } : {};
-  const text = `${JSON.stringify({ core: kept ?? REPOSITORY_MANIFEST_PACKS_CORE, packs: entries, ...references }, null, 2)}\n`;
+  // The channel it names and the folders whose own configuration it references stay as they are (Decisions 0807 and
+  // 0800 §9).
+  const manifest = checkRepositoryManifest(root, coreVersion);
+  const channel = manifest.ok && manifest.manifest?.channel !== undefined ? { channel: manifest.manifest.channel } : {};
+  const references = manifest.ok && manifest.manifest?.configs !== undefined ? { configs: manifest.manifest.configs } : {};
+  const text = `${JSON.stringify({ core: kept ?? REPOSITORY_MANIFEST_PACKS_CORE, ...channel, packs: entries, ...references }, null, 2)}\n`;
   const path = join(root, REPOSITORY_MANIFEST_FILE);
   const problems: string[] = [];
   if (Buffer.byteLength(text, "utf8") > MAX_REPOSITORY_MANIFEST_BYTES) {
@@ -335,10 +365,80 @@ function runMigrate(args: readonly string[], usage: () => string, place: ConfigP
   return 0;
 }
 
-/** `rerail config check` or `rerail config migrate`. */
+/**
+ * What `config resolve` and `config install` resolve, by `options` (`--repo`, `--rules-ref`, `--default-channel`):
+ * the configuration read whichever Rerail runs (`anyCore`), resolved against npm. A ref that names no commit is a
+ * problem, as for `config check`.
+ */
+async function resolvedFor(options: ReadonlyMap<string, string>, usage: () => string, place: ConfigPlace): Promise<Resolution> {
+  const named = options.get("--default-channel");
+  if (named !== undefined && !isRerailChannel(named)) throw new Error(`--default-channel takes ${RERAIL_CHANNELS.join(", ")}, not ${named}\n\n${usage()}`);
+  const defaultChannel: RerailChannel | undefined = named;
+  const root = topLevel(resolve(place.cwd, options.get("--repo") ?? "."));
+  const ref = options.get("--rules-ref");
+  let at: RulesRefTree | undefined;
+  try {
+    at = ref === undefined ? undefined : resolveRulesRef(root, ref, place.cwd);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    return { schema: RESOLVE_SCHEMA, channel: defaultChannel ?? "latest", core: { range: null, version: null }, packs: [], problems: [{ file: "", message }] };
+  }
+  try {
+    return await resolveConfiguration(treeConfiguration(root, at, undefined, { anyCore: true }), npmResolutionRegistry(place.npm ?? runNpm), defaultChannel);
+  } finally {
+    at?.source.close?.();
+  }
+}
+
+/** Each problem of a resolution or an install, one line each, naming its file. */
+function sayProblems(out: ConfigPlace["out"], problems: readonly ConfigurationProblem[]): void {
+  say(out, problems.map(problem => problem.file === "" || problem.message.includes(problem.file) ? problem.message : `${problem.file}: ${problem.message}`));
+}
+
+/**
+ * `rerail config resolve [--json] [--rules-ref <ref>] [--repo <dir>] [--default-channel <channel>]`: the exact core
+ * and packs the configuration's channel gives (`rerail.resolve/1`). Exit 0 when every version resolved, 1 otherwise.
+ */
+async function runResolve(args: readonly string[], usage: () => string, place: ConfigPlace): Promise<number> {
+  const { flags, options } = parseArguments(args, { flags: ["--json"], options: ["--rules-ref", "--repo", "--default-channel"] }, argument => `Unknown config resolve option: ${argument}\n\n${usage()}`);
+  const resolution = await resolvedFor(options, usage, place);
+  if (flags.has("--json")) place.out.write(`${JSON.stringify(resolution, null, 2)}\n`);
+  else if (resolution.problems.length > 0) sayProblems(place.out, resolution.problems);
+  else {
+    say(place.out, [
+      `${RERAIL_PACKAGE_NAME}@${resolution.core.version} (${resolution.channel})`,
+      ...resolution.packs.map(pack => `${pack.packageName}@${pack.version}${pack.pinned ? " (pinned)" : ""}`),
+    ]);
+  }
+  return resolution.problems.length === 0 ? 0 : 1;
+}
+
+/**
+ * `rerail config install [--prefix <dir>] [--json] [--rules-ref <ref>] [--repo <dir>] [--default-channel <channel>]`:
+ * what `config resolve` gives, installed into `--prefix` (default: the Rerail home's folder for that core version, as
+ * `rerail update` installs it), the packs into its `packs/`. Prints the installed `rerail`, or `rerail.install/1`.
+ * Progress goes to stderr. Exit 0 when everything was installed, 1 otherwise.
+ */
+async function runInstall(args: readonly string[], usage: () => string, place: ConfigPlace): Promise<number> {
+  const { flags, options } = parseArguments(args, { flags: ["--json"], options: ["--prefix", "--rules-ref", "--repo", "--default-channel"] }, argument => `Unknown config install option: ${argument}\n\n${usage()}`);
+  const resolution = await resolvedFor(options, usage, place);
+  const named = options.get("--prefix");
+  const version = resolution.core.version;
+  const prefix = named !== undefined ? resolve(place.cwd, named) : defaultInstallPrefix(place.home ?? defaultRerailHome(), version ?? "");
+  const npm = place.npm ?? runNpm;
+  const installed: InstallDocument = await installResolution(resolution, prefix, new NpmPackageRegistry(npm), home => npmPackStore(home, npm), streamProgress(process.stderr));
+  if (flags.has("--json")) place.out.write(`${JSON.stringify(installed, null, 2)}\n`);
+  else if (installed.problems.length > 0) sayProblems(place.out, installed.problems);
+  else place.out.write(`${installed.bin}\n`);
+  return installed.problems.length === 0 ? 0 : 1;
+}
+
+/** `rerail config check`, `resolve`, `install` or `migrate`. */
 export async function runConfigCommand(args: readonly string[], usage: () => string, place: ConfigPlace = { cwd: process.cwd(), out: process.stdout }): Promise<number> {
   const [subcommand, ...rest] = args;
   if (subcommand === "check") return await runCheck(rest, usage, place);
+  if (subcommand === "resolve") return await runResolve(rest, usage, place);
+  if (subcommand === "install") return await runInstall(rest, usage, place);
   if (subcommand === "migrate") return runMigrate(rest, usage, place);
   throw new Error(`${CONFIG_USAGE}\n\n${usage()}`);
 }

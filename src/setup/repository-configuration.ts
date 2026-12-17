@@ -15,7 +15,7 @@ import {
   type RepositoryPack,
 } from "../engine/catalog/packs-file/packs-file.js";
 import { activeCoreVersion } from "../engine/catalog/rule-catalog.js";
-import { repositoryManifestStamp } from "../engine/catalog/repository-rules/repository-manifest.js";
+import { DEFAULT_RERAIL_CHANNEL, repositoryManifestStamp, type RerailChannel } from "../engine/catalog/repository-rules/repository-manifest.js";
 import { labelOf, treeConfiguration } from "../engine/catalog/repository-rules/tree-configuration.js";
 import { ruleFilesIn, worktreeRulesDirectory } from "../engine/catalog/worktree-pack.js";
 
@@ -30,6 +30,8 @@ export interface RepositoryConfiguration {
   /** The rule documents in `.rerail/rules/`, read or not. */
   readonly ownRules: number;
   readonly packs: readonly ConfiguredPack[];
+  /** The channel a published pack without a version follows: the one `.rerail/rerail.json` names, else `latest` (Decision 0807). */
+  readonly channel: RerailChannel;
   /** Why `.rerail/rerail.json` or the pack list could not be used: the repository's configuration is then not offered to use as-is. */
   readonly problem?: string;
 }
@@ -71,11 +73,11 @@ export function repositoryConfiguration(
 ): RepositoryConfiguration | undefined {
   const ownRules = ruleFilesIn(worktreeRulesDirectory(root))?.length ?? 0;
   const coreVersion = repositoryManifestStamp(root) === "-" ? undefined : options?.coreVersion ?? activeCoreVersion(options?.home);
-  const { packs: declared, problem } = treeConfiguration(root, undefined, coreVersion);
-  if (problem?.kind === "manifest") return { ownRules, packs: [], problem: problem.message };
+  const { packs: declared, problem, channel = DEFAULT_RERAIL_CHANNEL } = treeConfiguration(root, undefined, coreVersion);
+  if (problem?.kind === "manifest") return { ownRules, packs: [], channel, problem: problem.message };
   if (ownRules === 0 && declared === undefined && problem === undefined) return undefined;
   const packs = declared === undefined ? [] : declared.packs.map((pack): ConfiguredPack => pack.kind === "published" ? { kind: "published", pack, file: labelOf(declared, pack) } : repositoryPackSummary(root, pack, labelOf(declared, pack)));
-  return { ownRules, packs, ...(problem === undefined ? {} : { problem: problem.message }) };
+  return { ownRules, packs, channel, ...(problem === undefined ? {} : { problem: problem.message }) };
 }
 
 /** Why the configuration cannot be used as it is: the file, or a listed folder, cannot be read. */

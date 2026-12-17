@@ -52,7 +52,10 @@ export {
   repositoryManifestStampAsync,
   type RepositoryManifest,
   type RepositoryManifestCheck,
+  type RerailChannel,
 } from "./catalog/repository-rules/repository-manifest.js";
+export type { PublishedPack } from "./catalog/packs-file/packs-file.js";
+export type { TreeConfiguration } from "./catalog/repository-rules/tree-configuration.js";
 export { WORKTREE_PACK_ID, WORKTREE_PUBLISHER, WORKTREE_RULES_FOLDER, worktreeRuleCatalog } from "./catalog/worktree-pack.js";
 export { RULE_PACK_LIST } from "./catalog/pack-list.generated.js";
 export { ConversationRuleRegistry } from "./catalog/registry.js";

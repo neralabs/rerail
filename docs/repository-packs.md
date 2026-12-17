@@ -44,6 +44,13 @@ its packs (decision 0800):
   the key refuses the file for a key it does not know.
 - **`packs`**: optional. `"packs": []` declares that the repository runs no packs; a file without the key says nothing
   about packs, and `.rerail/packs.json` is read instead (below). The file stays at most 16 KiB.
+- **`channel`**: optional, `latest`, `next` or `canary` (decision 0807). It says which release channel the repository
+  runs: `rerail config resolve` and `rerail config install` take core and every following pack from that channel,
+  inside `core` ([resolving and installing](#resolving-and-installing)). A file that names none follows `latest`, or
+  the default a deployment passes (`--default-channel`). The default never overrides a channel the file names. A
+  file that names a channel, or lists a published pack without `version`, must admit no Rerail release before 0.3.3,
+  the first that reads them (`>=0.3.3-0`). A file whose `core` admits an earlier release is refused, naming the
+  `core` to write. Only the top level's file has a `channel`, as only it has a `core`.
 
 **`.rerail/packs.json`** is the earlier file, and is still read the same way: a repository whose `.rerail/rerail.json`
 has no `packs` key, or which has no `.rerail/rerail.json`, lists its packs there, with the same entries under a
@@ -55,7 +62,10 @@ entry in either file; "the file" is the one that lists the packs.
 - **`id` and `version`**: a published pack. `id` takes what `rerail packs add` and `--pack` take: a Rerail pack's id
   (`complexity` is `@neralabs/rerail-pack-complexity`) or any pack's package name. `version` is one exact version
   (`0.1.8`, `1.0.0-next.2`): no range, no dist-tag, since either resolves to different content as new versions
-  publish.
+  publish. In `.rerail/rerail.json`, and in a folder's own file it references, `version` can be left out: the pack
+  then follows the repository's channel. A scan, set-up and `rerail config install` run it at the version the
+  channel gives for the core that runs: the channel's version when the pack's core range admits that core, otherwise
+  the newest version on the channel whose range does. `.rerail/packs.json` always needs `version`.
 - **`path`**: a pack kept in the repository: any folder in it, relative to the repository's root, such as a nested
   `.rerail` (`platform-clients-react/.rerail`). A folder holding `pack.json` (and optionally `package.json`) is the pack
   that file says. A folder without `pack.json` is its rule documents (`.json` and `.rerail`, as in `.rerail/rules/`): those
@@ -299,7 +309,7 @@ and whose message names the ref, and exits 1. A tool outside Rerail calls this c
 `rerail config migrate` moves the entries of `.rerail/packs.json`, as written and in order, into `packs` of
 `.rerail/rerail.json`, and removes `.rerail/packs.json`. Without a manifest it writes one with `"core": ">=0.3.2-0"`;
 a `core` that already admits no release before 0.3.2 is kept, and any other stops the command, naming the `core` to
-write. It writes nothing unless the result is valid as `rerail config check --no-rules` judges it (it loads no rule
+write. A `channel` the manifest names is kept. It writes nothing unless the result is valid as `rerail config check --no-rules` judges it (it loads no rule
 file) and fits in 16 KiB, and says when there is nothing to move. If `.rerail/packs.json` cannot be removed once
 `.rerail/rerail.json` is written, it says so and to remove the file by hand, and exits 1.
 `rerail update` never runs it: a person runs it in one checkout and commits the change through review.
@@ -307,6 +317,41 @@ file) and fits in 16 KiB, and says when there is nothing to move. If `.rerail/pa
 A Rerail release before 0.3.0 reads neither `.rerail/rerail.json` nor its packs: it scans a migrated repository with
 `.rerail/rules/` alone and can pass without the packs. Migrate a repository once every machine that scans it runs
 0.3.2 or later; this repository's own `.rerail/packs.json` stays until the hosted check that scans it does.
+
+`rerail config check --json` also reports `channel`: the one the file names, or `null`. A pack that follows the
+channel is listed without `version`.
+
+## Resolving and installing
+
+`rerail config resolve [--json] [--rules-ref <ref>] [--repo <dir>] [--default-channel <channel>]` gives the exact
+Rerail the configuration runs (decision 0807). The channel is the one the file names, else `--default-channel`, else
+`latest`. Core is the channel's dist-tag version when `core` admits it, otherwise the newest version `core` admits
+that the channel carries: `canary` carries prereleases, while `next` and `latest` carry releases only. A pinned pack
+stays at its version. A following pack is at the version the channel gives for that core. The file is read whatever
+Rerail runs the command: it is how a machine gets the Rerail `core` admits. `--json` prints `rerail.resolve/1`:
+
+```json
+{
+  "schema": "rerail.resolve/1",
+  "channel": "canary",
+  "core": { "range": "^0.3.3-0", "version": "0.3.3-canary.4" },
+  "packs": [{ "id": "react", "packageName": "@neralabs/rerail-pack-react", "version": "0.3.3-canary.2", "pinned": false }],
+  "problems": []
+}
+```
+
+`core.range` is `null` without a manifest. `packs` lists every published pack the configuration files list, once
+each. A version nothing satisfies, a package npm does not have, or a file that is not valid is a problem
+(`{ "file", "message" }`). Its version is then `null`, and the command exits `1`.
+
+`rerail config install [--prefix <dir>] [--json]`, with the same options, installs what `config resolve` gives. Core
+and this machine's engine package go into `<dir>`, through the install `rerail update` runs, and the published packs
+go into `<dir>/packs`. No install script runs. Without `--prefix`, `<dir>` is the Rerail home's `versions/<version>`.
+What is already there at its version is kept, so a second run installs nothing. The command prints the installed
+`rerail`, `<dir>/node_modules/.bin/rerail`, or `rerail.install/1` with `--json` (`prefix`, `bin`, `packsPrefix`, the
+`resolve` document, `problems`). A machine without Rerail runs `npx -y @neralabs/rerail@canary config install`
+(`@latest` once 0.3.3 or later is there). The installed core then scans, and a scan takes each following pack at
+the version this resolution gives for the core that runs.
 
 ## What it changes for existing installations
 

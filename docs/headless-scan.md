@@ -26,7 +26,7 @@ The scan can retain analysis results in the content cache beside the Rerail home
 
 ```sh
 rerail scan [--repo <dir>] [--scope repository|git-diff] [--base <ref>] [--revision <commit-or-tree> --analysis-scope <name>] [--rules-ref <ref>] [--pack <id>]... [--rr <file>]...
-            [--path <p>]... [--paths-from <file>] [--json] [--fail-on-violations] [--no-send]
+            [--default-channel <latest|next|canary>] [--path <p>]... [--paths-from <file>] [--json] [--fail-on-violations] [--no-send]
 ```
 
 | Option | Does |
@@ -37,6 +37,7 @@ rerail scan [--repo <dir>] [--scope repository|git-diff] [--base <ref>] [--revis
 | `--revision <commit-or-tree>` | Read one Git snapshot in repository scope. Accepts a hash or a single revision expression. |
 | `--analysis-scope <name>` | Retain cache entries for revision scans under this name. Required with `--revision`. |
 | `--rules-ref <ref>` | Run `.rerail/rules/` and the packs `.rerail/rerail.json` (or `.rerail/packs.json`) lists **at that Git ref**, so a change cannot edit the rules judging it. |
+| `--default-channel <channel>` | The release channel for a pack the repository lists without a `version` when `.rerail/rerail.json` names no `channel` (default `latest`). It never overrides a channel the file names ([resolving and installing](repository-packs.md#resolving-and-installing)). |
 | `--pack <id>` | Run an installed pack. Repeatable. Replaces the packs the repository [lists](#packs-the-repository-lists). |
 | `--rr <file>` | Run this local `.rerail` policy. Repeatable. |
 | `--path <path>` | Select a repository-relative path. Repeat for multiple paths. Use `--path=--alpha.py` for a name that starts with two dashes. |
