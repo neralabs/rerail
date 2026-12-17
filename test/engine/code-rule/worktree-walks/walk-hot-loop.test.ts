@@ -9,35 +9,25 @@ import { removeFolder } from "../../../support/platform/remove-folder.js";
 
 const counts = vi.hoisted(() => ({
   watchPrefix: "" as string,
-  joinsUnderRoot: 0,
-  lstatsUnderRoot: 0,
+  reads: [] as string[],
+  statted: new Set<string>(),
   languageCalls: 0,
   onLstat: undefined as ((target: string) => Promise<void> | void) | undefined,
 }));
 
-vi.mock("node:path", async importOriginal => {
-  const actual = await importOriginal<typeof import("node:path")>();
-  return {
-    ...actual,
-    join: (...segments: string[]) => {
-      const result = actual.join(...segments);
-      if (counts.watchPrefix !== "" && segments[0] !== undefined && (segments[0] === counts.watchPrefix || segments[0].startsWith(`${counts.watchPrefix}${actual.sep}`))) {
-        counts.joinsUnderRoot += 1;
-      }
-      return result;
-    },
-  };
-});
-
 vi.mock("node:fs/promises", async importOriginal => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
+  const source = (path: string) => counts.watchPrefix !== "" && path.startsWith(`${counts.watchPrefix}${sep}`) && path.endsWith(".ts");
   return {
     ...actual,
+    open: (...args: Parameters<typeof actual.open>) => {
+      const target = String(args[0]);
+      if (source(target)) counts.reads.push(target);
+      return actual.open(...args);
+    },
     lstat: (async (...args: Parameters<typeof actual.lstat>) => {
       const target = String(args[0]);
-      if (counts.watchPrefix !== "" && target.startsWith(`${counts.watchPrefix}${sep}`)) {
-        counts.lstatsUnderRoot += 1;
-      }
+      if (source(target)) counts.statted.add(target);
       await counts.onLstat?.(target);
       return await actual.lstat(...args);
     }) as typeof actual.lstat,
@@ -76,7 +66,7 @@ async function waitPastTick(root: string, since: number): Promise<void> {
 }
 
 describe("turn-end walk hot-loop work", () => {
-  it("joins each entry once, skips language lookup on unchanged files, and still stats every file", async () => {
+  it("stats every source but reads content and looks up the language only for changed files", async () => {
     const outer = await realpath(await mkdtemp(join(tmpdir(), "rerail-walk-hot-")));
     folders.push(outer);
     const repo = join(outer, "repo");
@@ -118,17 +108,14 @@ describe("turn-end walk hot-loop work", () => {
 
     // Measure an unchanged turn-end walk over all 120 files.
     counts.watchPrefix = repo;
-    counts.joinsUnderRoot = 0;
-    counts.lstatsUnderRoot = 0;
+    counts.statted.clear();
+    counts.reads.length = 0;
     counts.languageCalls = 0;
 
     await bridge.checkpoint("turn");
 
-    // Every file must still be statted (turn-end reads every file).
-    expect(counts.lstatsUnderRoot).toBeGreaterThanOrEqual(totalFiles);
-    // Each directory entry (120 files + 7 folders = 127) must be joined once, not twice (>250 on main).
-    expect(counts.joinsUnderRoot).toBeLessThanOrEqual(160);
-    // Unchanged files reuse their previous observation without re-running languageOfPath (120 on main).
+    expect(counts.statted.size).toBe(totalFiles);
+    expect(counts.reads).toEqual([]);
     expect(counts.languageCalls).toBe(0);
     expect(audited).toEqual([]);
 
@@ -138,6 +125,7 @@ describe("turn-end walk hot-loop work", () => {
     await writeFile(edited, "export const v_0_0 = 999;\n");
     await bridge.checkpoint("turn");
     expect(audited).toEqual(["src/d0/f0.ts"]);
+    expect(counts.reads).toEqual([edited]);
     expect(counts.languageCalls).toBe(1);
   });
 

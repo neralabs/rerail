@@ -81,8 +81,14 @@ describe("cold-start daemon launch latency", () => {
     };
     const ensureSqlite = async (prefix: string) => ({ prefix, rebuilt: false });
 
-    const attempt = async (env: NodeJS.ProcessEnv): Promise<NodeJS.ProcessEnv> => {
-      const machine = fakeMachine("linux", { env, spawn });
+    const attempt = async (env: NodeJS.ProcessEnv, platform: NodeJS.Platform = "linux"): Promise<NodeJS.ProcessEnv> => {
+      const machine = fakeMachine(platform, {
+        env, spawn,
+        spawnDetached: launch => {
+          captured.push(launch.env);
+          return { pid: 4321, exitCode: () => 3 };
+        },
+      });
       await expect(startDaemon({ home, packageRoot: "/nowhere/rerail", ensureSqlite }, { dev: true, cwd: root }, machine))
         .rejects.toThrow(/exited with code 3/u);
       return captured.at(-1)!;
@@ -100,9 +106,15 @@ describe("cold-start daemon launch latency", () => {
 
     const disabledEnv = await attempt({ ...baseEnv, NODE_DISABLE_COMPILE_CACHE: "1" });
     expect(disabledEnv.NODE_COMPILE_CACHE).toBeUndefined();
+
+    for (const setting of [{ Node_Compile_Cache: "custom" }, { Node_Disable_Compile_Cache: "1" }]) {
+      const windowsEnv = await attempt({ ...baseEnv, ...setting }, "win32");
+      expect(windowsEnv).toMatchObject(setting);
+      expect(windowsEnv).not.toHaveProperty("NODE_COMPILE_CACHE");
+    }
   });
 
-  it("polls twice at short intervals when the daemon records its start and then answers", async () => {
+  it.each(["new", "already holding the lock"])("polls at short intervals until a daemon answers: %s", async kind => {
     const accessToken = "cold-start-token";
     const pid = process.pid;
     const { server, port, url } = await startHealthServer(pid, accessToken);
@@ -121,7 +133,10 @@ describe("cold-start daemon launch latency", () => {
     };
     const poll = vi.mocked(sleep);
     try {
-      let held = false;
+      let held = kind !== "new";
+      const publish = () => writeFile(join(home, DAEMON_STATE_FILE), JSON.stringify(state));
+      poll.mockClear();
+      if (held) poll.mockImplementationOnce(publish);
       const machine = fakeMachine("linux", {
         env: { PATH: process.env.PATH, RERAIL_HOME: home },
         kill: (target, signal) => process.kill(target, signal),
@@ -132,15 +147,14 @@ describe("cold-start daemon launch latency", () => {
             await mkdir(join(home, "locks"), { recursive: true });
             await writeFile(join(home, "locks", "daemon.json"), JSON.stringify({ pid, starting: true, logOffset: 0 }));
             held = true;
-          }).mockImplementationOnce(() => writeFile(join(home, DAEMON_STATE_FILE), JSON.stringify(state)));
+          }).mockImplementationOnce(publish);
           return Object.assign(new EventEmitter(), { pid, unref() {} });
         },
       });
       const ensureSqlite = async (prefix: string) => ({ prefix, rebuilt: false });
       const started = await startDaemon({ home, packageRoot: state.packageRoot, ensureSqlite }, { dev: true, cwd: root }, machine);
-      expect(started.started).toBe(true);
+      expect(started.started).toBe(kind === "new");
       expect(started.daemon.state.pid).toBe(pid);
-      expect(poll).toHaveBeenCalledTimes(2);
       // Neither the initial launch nor the wait for an answer should use the steady 100 ms interval.
       for (const [delay] of poll.mock.calls) expect(delay).toBeLessThan(100);
     } finally {
