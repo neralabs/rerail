@@ -194,22 +194,15 @@ describe("RrLocalPool", () => {
     }
   });
 
-  it("hands the first matching edit to the worker opening the prepared program instead of opening it twice", async () => {
-    const opened = Promise.withResolvers<RrRunOutcome>();
-    const workers: FakeWorker[] = [];
-    const pool = new RrLocalPool(() => {
-      const worker = makeWorker(() => opened.promise);
-      workers.push(worker);
-      return worker.session;
-    }, new PoolMemory(), () => 2);
+  it("opens a prepared program on the first edit without running it over empty input", async () => {
+    const worker = makeWorker(async () => OK);
+    const pool = new RrLocalPool(() => worker.session, new PoolMemory(), () => 1);
     const request = { root: "/repo", policies: ["/a.rerail"], options: {} };
-    const warming = pool.warm({ ...request, prepared: true });
-    const edit = pool.run({ ...request, inputFiles: ["a.py"] });
     try {
-      opened.resolve(OK);
-      await warming;
-      expect(await edit).toEqual(OK);
-      expect(workers.map(worker => worker.calls.map(call => call.inputFiles))).toEqual([[[], ["a.py"]]]);
+      await pool.warm({ ...request, prepared: true });
+      expect(await pool.run({ ...request, inputFiles: ["a.py"] })).toEqual(OK);
+      expect(worker.calls.map(call => call.inputFiles)).toEqual([["a.py"]]);
+      expect(pool.measuredWallMs(request.policies, request.options)).toBe(OK.wallMs);
     } finally {
       await pool.closeAll();
     }
