@@ -388,7 +388,7 @@ describe.runIf(nativeTreeWatch() !== undefined)("the daemon's catalogs, kept whi
     expect(switched).toEqual(view(freshSession(at.checkout)));
   });
 
-  it("pick up the first rule in a referenced folder without an edit to either configuration file", async () => {
+  it("pick up the first rule in a referenced folder, and drop its pack with the last, without an edit to either configuration file", async () => {
     const checkout = folder("rerail-watched-config-");
     const rules = join(checkout, "web", ".rerail", "rules");
     mkdirSync(join(checkout, ".rerail"));
@@ -403,6 +403,8 @@ describe.runIf(nativeTreeWatch() !== undefined)("the daemon's catalogs, kept whi
     expect(catalog()).toBe(empty);
     writeRule(rules, "web-rule", "WEB");
     await afterTheWatchHasIt(() => expect(catalog().documents.has("web-rule")).toBe(true));
+    unlinkSync(join(rules, "web-rule.json"));
+    await afterTheWatchHasIt(() => expect(view(catalog())).toEqual(view(empty)));
   });
 
   it("check .rerail/rerail.json's range again for another core version, with nothing changed on disk", async () => {

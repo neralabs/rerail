@@ -987,6 +987,27 @@ describe("the sessions taking one walk", () => {
     expect(takes).toEqual(["a reads", "b reads", "b read"]);
     await Promise.all([a.close(), b.close()]);
   });
+
+  // The first walk fails `a`'s preparation; a walk failed whole would be walked again, preparing again.
+  it.each([
+    ["throws", (): Promise<void> => { throw new Error("the preparation failed"); }],
+    ["rejects", (): Promise<void> => Promise.reject(new Error("the preparation failed"))],
+  ])("walks once for every session when one session's preparation %s", async (_how, fail) => {
+    const { worktrees } = await repository(["w1"]);
+    const walks = new WorktreeWalks({ gapMs: 0 });
+    const took: string[] = [];
+    let tries = 0;
+    const a = walks.watch({
+      ...taken(watcherOf([worktrees[0]!], []), async () => { took.push("a"); }),
+      prepare: () => (tries++ === 0 ? fail() : undefined),
+    });
+    const b = walks.watch(taken(watcherOf([worktrees[0]!], []), async () => { took.push("b"); }));
+    a.request();
+    await a.settled();
+    await b.settled();
+    expect({ tries, took: took.toSorted() }).toEqual({ tries: 1, took: ["a", "b"] });
+    await Promise.all([a.close(), b.close()]);
+  });
 });
 
 

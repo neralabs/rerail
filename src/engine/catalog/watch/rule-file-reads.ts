@@ -57,7 +57,10 @@ export interface RuleFileReads {
   stat(path: string): Stats;
   /** The first `limit` entries of the folder at `path`, unsorted, and whether it holds more. */
   list(path: string, limit: number): FolderEntries;
-  /** `read(path)`, a pure read of the file at `path` (a digest), kept as the file's other reads are. */
+  /**
+   * `read(path)`, a pure read of the file at `path` (a digest). Its value is kept as the file's other reads are; an
+   * undefined value, or a throw other than a missing entry's, is not, and the next check reads again.
+   */
   derived<T>(kind: string, path: string, read: (path: string) => T): T;
 }
 

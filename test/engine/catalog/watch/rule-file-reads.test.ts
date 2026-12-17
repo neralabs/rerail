@@ -167,11 +167,13 @@ describe("the rule file reads every catalog's freshness check takes", () => {
     expect(text(reads.check(), join(rules, "a.rerail"))).toBe("second-target-folder");
   });
 
-  it("watches a folder not there yet in the nearest one above it, and reads it once it is made", () => {
+  it("keeps a missing entry's read, watched in the nearest folder above it, and reads it once it is made", () => {
     const { root } = rulesFolder();
     const missing = join(root, "lib", "b.rerail");
     const reads = new WatchedRuleFiles(new StampTreeWatch({ byFolder: true }));
-    expect(() => text(reads.check(), missing)).toThrow(/ENOENT/u);
+    const first = reads.check();
+    expect(() => text(first, missing)).toThrow(/ENOENT/u);
+    expect(reads.check().seen).toBe(first.seen);
     mkdirSync(join(root, "lib"));
     writeFileSync(missing, "made");
     expect(text(reads.check(), missing)).toBe("made");

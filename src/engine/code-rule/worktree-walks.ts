@@ -49,6 +49,18 @@ function pacingNow(): number {
 }
 
 /**
+ * `watcher`'s preparation for a walk, when it has one to make. A failure stays that session's: the walk every session
+ * shares goes on, and the session walks with the checkouts it holds, as when its take fails.
+ */
+function preparation(watcher: WorktreeWatcher): Promise<void> | undefined {
+  try {
+    return watcher.prepare?.()?.catch(() => undefined);
+  } catch {
+    return undefined;
+  }
+}
+
+/**
  * How long walks trust change notices for a worktree: a walk reads one whose last read began this long ago, and one is
  * timed for it though every session watching it is idle. A write no notice tells of (through a hard link, a memory
  * map, on Linux only one its program still holds, a file another program holds open on Windows, or one the system
@@ -253,7 +265,10 @@ export type ReadTurn = <T>(read: () => Promise<T>) => Promise<T>;
 export interface WorktreeWatcher {
   /** The filesystem's clock (`filesystemClock`). */
   clock(): Promise<number>;
-  /** Looks for released checkouts before taking the walk's starting state. */
+  /**
+   * Looks for released checkouts before taking the walk's starting state. One that throws or rejects fails no walk: the
+   * session walks with the checkouts it holds (`preparation`).
+   */
   prepare?(): Promise<void> | undefined;
   /** Called as each walk begins, before it reads anything; undefined once the session has closed or cannot say. */
   start(): WatcherWalk | undefined;
@@ -824,7 +839,7 @@ export class WorktreeWalks {
     // A request during checkout lookup belongs to the next walk, as one during a scan does.
     const requested = new Set(this.#watching.filter(watching => watching.requested));
     const answers = new Map(this.#watching.map(watching => [watching, watching.asked]));
-    const preparing = [...answers.keys()].map(watching => watching.watcher.prepare?.()).filter(work => work !== undefined);
+    const preparing = [...answers.keys()].map(watching => preparation(watching.watcher)).filter(work => work !== undefined);
     if (preparing.length > 0) await Promise.all(preparing);
     const starts = this.#start(answers);
     this.#forget([...starts.values()].map(walk => walk.worktrees));

@@ -104,11 +104,12 @@ export interface TreeCore {
   readonly satisfied: boolean;
 }
 
-/** A path to stamp, or a folder whose first or last rule changes which packs the configuration lists. */
+/** A referenced folder whose first or last rule changes which packs the configuration lists, and whether it held one. */
 interface ReferencedRules {
   readonly rulesIn: string;
   readonly present: boolean;
 }
+/** What a configuration was read from: a path to stamp, or a referenced folder's rules. */
 type ConfigurationInput = string | ReferencedRules;
 
 export interface TreeConfiguration {

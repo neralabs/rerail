@@ -41,12 +41,11 @@
 //                   in every module of the catalog's code that the modules deciding whether a kept catalog is served
 //                   (KEPT_CATALOG_BUILDERS) reach by value imports, but those READ_ONLY_FOR_A_BUILD names with why. The
 //                   daemon gives the installed and session catalogs back unstamped while its file watch reports no
-//                   change to what src/engine/catalog/watch/rule-file-reads.ts read for them, so a read past it is
-//                   skipped too and goes stale with no sign: the repository manifest's stamp did, until its edit
-//                   reached a check only once another watched file changed, and so did packs-file.ts's look at the
-//                   folders `.rerail/packs.json` lists, until a listed folder made later was loaded only once another
-//                   watched file changed. A read that must go to the disk (a miss, a command) takes
-//                   diskRuleFileReads() from the same module.
+//                   change to what src/engine/catalog/watch/rule-file-reads.ts read for them, so a stamp read past that
+//                   module would go stale with no sign. A read that must go to the disk (a miss, a command) takes
+//                   diskRuleFileReads() from the same module. The rule lets through readFileSync, openSync, fstatSync,
+//                   realpathSync and node:fs/promises, and any read in a READ_ONLY_FOR_A_BUILD module, which it leaves
+//                   out whole.
 //   held-files      A `JSON.parse` of a file's text in the code a hook runs (src/hosts/, src/harness/), the text read
 //                   by node:fs's readFile or readFileSync, a FileHandle's readFile or readLedgerFile, and followed
 //                   through variables, `??`, `||`, `+`, templates, trims and slices, and the parameters of the file's
