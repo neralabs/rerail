@@ -25,6 +25,7 @@
       "title": "No img element",
       "group": "Next.js",
       "tags": ["rendering", "templates"],
+      "dimensions": { "risk": "performance", "layer": "ui", "severity": "medium" },
       "mode": "log",
       "examples": {
         "caught": {
@@ -43,6 +44,7 @@
       "title": "No head element",
       "group": "Next.js",
       "tags": ["templates"],
+      "dimensions": { "risk": "correctness", "layer": "ui", "severity": "medium" },
       "mode": "log"
     },
     {
@@ -51,6 +53,7 @@
       "title": "No sync scripts",
       "group": "Next.js",
       "tags": ["rendering"],
+      "dimensions": { "risk": "performance", "layer": "ui", "severity": "medium" },
       "mode": "log",
       "examples": {
         "caught": {
@@ -69,6 +72,7 @@
       "title": "No css tags",
       "group": "Next.js",
       "tags": ["imports"],
+      "dimensions": { "risk": "performance", "layer": "ui", "severity": "low" },
       "mode": "log"
     },
     {
@@ -77,6 +81,7 @@
       "title": "Google font display",
       "group": "Next.js",
       "tags": ["rendering"],
+      "dimensions": { "risk": "performance", "layer": "ui", "severity": "low" },
       "mode": "log"
     },
     {
@@ -85,6 +90,7 @@
       "title": "Google font preconnect",
       "group": "Next.js",
       "tags": ["rendering"],
+      "dimensions": { "risk": "performance", "layer": "ui", "severity": "low" },
       "mode": "log"
     },
     {
@@ -93,6 +99,7 @@
       "title": "Next script for ga",
       "group": "Next.js",
       "tags": ["templates"],
+      "dimensions": { "risk": "performance", "layer": "ui", "severity": "low" },
       "mode": "log"
     },
     {
@@ -101,6 +108,7 @@
       "title": "No unwanted polyfillio",
       "group": "Next.js",
       "tags": ["dependencies"],
+      "dimensions": { "risk": "security", "layer": "ui", "severity": "high" },
       "mode": "log"
     },
     {
@@ -109,6 +117,7 @@
       "title": "No assign module variable",
       "group": "Next.js",
       "tags": ["scope", "naming"],
+      "dimensions": { "risk": "correctness", "layer": "code", "severity": "medium" },
       "examples": {
         "caught": {
           "path": "pages/index.tsx",
@@ -125,14 +134,16 @@
       "document": "rules/next-no-document-import-in-page.rerail",
       "title": "No document import in page",
       "group": "Next.js",
-      "tags": ["imports"]
+      "tags": ["imports"],
+      "dimensions": { "risk": "correctness", "layer": "ui", "severity": "high" }
     },
     {
       "id": "next-no-head-import-in-document",
       "document": "rules/next-no-head-import-in-document.rerail",
       "title": "No head import in document",
       "group": "Next.js",
-      "tags": ["imports"]
+      "tags": ["imports"],
+      "dimensions": { "risk": "correctness", "layer": "ui", "severity": "medium" }
     },
     {
       "id": "next-no-styled-jsx-in-document",
@@ -140,6 +151,7 @@
       "title": "No styled jsx in document",
       "group": "Next.js",
       "tags": ["templates"],
+      "dimensions": { "risk": "correctness", "layer": "ui", "severity": "medium" },
       "mode": "log",
       "examples": {
         "caught": {
@@ -158,6 +170,7 @@
       "title": "No title in document head",
       "group": "Next.js",
       "tags": ["templates"],
+      "dimensions": { "risk": "correctness", "layer": "ui", "severity": "medium" },
       "mode": "log",
       "examples": {
         "caught": {
@@ -176,6 +189,7 @@
       "title": "No script component in head",
       "group": "Next.js",
       "tags": ["templates"],
+      "dimensions": { "risk": "correctness", "layer": "ui", "severity": "medium" },
       "examples": {
         "caught": {
           "path": "pages/index.tsx",
@@ -192,7 +206,8 @@
       "document": "rules/next-inline-script-id.rerail",
       "title": "Inline script id",
       "group": "Next.js",
-      "tags": ["templates"]
+      "tags": ["templates"],
+      "dimensions": { "risk": "correctness", "layer": "ui", "severity": "medium" }
     },
     {
       "id": "next-no-async-client-component",
@@ -200,6 +215,7 @@
       "title": "No async client component",
       "group": "Next.js",
       "tags": ["async"],
+      "dimensions": { "risk": "correctness", "layer": "ui", "severity": "high" },
       "mode": "log"
     },
     {
@@ -208,6 +224,7 @@
       "title": "No before interactive script outside document",
       "group": "Next.js",
       "tags": ["templates"],
+      "dimensions": { "risk": "correctness", "layer": "ui", "severity": "medium" },
       "mode": "log"
     },
     {
@@ -215,7 +232,8 @@
       "document": "rules/next-no-duplicate-head.rerail",
       "title": "No duplicate head",
       "group": "Next.js",
-      "tags": ["templates"]
+      "tags": ["templates"],
+      "dimensions": { "risk": "correctness", "layer": "ui", "severity": "medium" }
     },
     {
       "id": "next-no-typos",
@@ -223,6 +241,7 @@
       "title": "No typos",
       "group": "Next.js",
       "tags": ["naming"],
+      "dimensions": { "risk": "correctness", "layer": "server", "severity": "high" },
       "mode": "log"
     },
     {
@@ -231,6 +250,7 @@
       "title": "No page custom font",
       "group": "Next.js",
       "tags": ["templates"],
+      "dimensions": { "risk": "performance", "layer": "ui", "severity": "low" },
       "mode": "log"
     },
     {
@@ -239,6 +259,7 @@
       "title": "No location assign relative destination",
       "group": "Next.js",
       "tags": ["idioms"],
+      "dimensions": { "risk": "performance", "layer": "ui", "severity": "low" },
       "mode": "log"
     },
     {

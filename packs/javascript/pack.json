@@ -69,6 +69,7 @@
       "title": "ESLint accessor-pairs: Enforce getter and setter pairs in objects and classes",
       "group": "ESLint",
       "tags": ["idioms"],
+      "dimensions": { "risk": "maintainability", "layer": "code", "severity": "low" },
       "on": false
     },
     {
@@ -77,6 +78,7 @@
       "title": "ESLint arrow-body-style: Require braces around arrow function bodies",
       "group": "ESLint",
       "tags": ["idioms"],
+      "dimensions": { "risk": "maintainability", "layer": "code", "severity": "low" },
       "on": false
     },
     {
@@ -85,6 +87,7 @@
       "title": "ESLint capitalized-comments: Enforce or disallow capitalization of the first letter of a comment",
       "group": "ESLint",
       "tags": ["documentation"],
+      "dimensions": { "risk": "maintainability", "layer": "code", "severity": "low" },
       "on": false
     },
     {
@@ -93,6 +96,7 @@
       "title": "ESLint class-methods-use-this: Enforce that class methods utilize `this`",
       "group": "ESLint",
       "tags": ["idioms"],
+      "dimensions": { "risk": "maintainability", "layer": "code", "severity": "low" },
       "on": false
     },
     {
@@ -101,6 +105,7 @@
       "title": "ESLint curly: Enforce consistent brace style for all control statements",
       "group": "ESLint",
       "tags": ["formatting", "control-flow"],
+      "dimensions": { "risk": "maintainability", "layer": "code", "severity": "low" },
       "on": false
     },
     {
@@ -109,6 +114,7 @@
       "title": "ESLint default-case: Require default cases in switch statements",
       "group": "ESLint",
       "tags": ["control-flow"],
+      "dimensions": { "risk": "maintainability", "layer": "code", "severity": "low" },
       "on": false
     },
     {
@@ -117,6 +123,7 @@
       "title": "ESLint default-case-last: Enforce default clauses in switch statements to be last",
       "group": "ESLint",
       "tags": ["control-flow"],
+      "dimensions": { "risk": "maintainability", "layer": "code", "severity": "low" },
       "on": false
     },
     {
@@ -125,6 +132,7 @@
       "title": "ESLint default-param-last: Enforce default parameters to be last",
       "group": "ESLint",
       "tags": ["idioms"],
+      "dimensions": { "risk": "maintainability", "layer": "code", "severity": "low" },
       "on": false
     },
     {
@@ -133,6 +141,7 @@
       "title": "ESLint dot-notation: Enforce dot notation whenever possible",
       "group": "ESLint",
       "tags": ["idioms"],
+      "dimensions": { "risk": "maintainability", "layer": "code", "severity": "low" },
       "on": false
     },
     {
@@ -141,6 +150,7 @@
       "title": "ESLint eqeqeq: Require the use of === and !==",
       "group": "ESLint",
       "tags": ["comparisons"],
+      "dimensions": { "risk": "correctness", "layer": "code", "severity": "low" },
       "on": false
     },
     {
@@ -149,6 +159,7 @@
       "title": "ESLint func-name-matching: Require function names to match the name of the variable or property to which they are assigned",
       "group": "ESLint",
       "tags": ["naming"],
+      "dimensions": { "risk": "maintainability", "layer": "code", "severity": "low" },
       "on": false
     },
     {
@@ -157,6 +168,7 @@
       "title": "ESLint func-style: Enforce the consistent use of either function declarations or expressions assigned to variables",
       "group": "ESLint",
       "tags": ["idioms"],
+      "dimensions": { "risk": "maintainability", "layer": "code", "severity": "low" },
       "on": false
     },
     {
@@ -165,6 +177,7 @@
       "title": "ESLint grouped-accessor-pairs: Require grouped accessor pairs in object literals and classes",
       "group": "ESLint",
       "tags": ["formatting"],
+      "dimensions": { "risk": "maintainability", "layer": "code", "severity": "low" },
       "on": false
     },
     {
@@ -173,6 +186,7 @@
       "title": "ESLint guard-for-in: Require for-in loops to include an if statement",
       "group": "ESLint",
       "tags": ["control-flow", "collections"],
+      "dimensions": { "risk": "correctness", "layer": "code", "severity": "low" },
       "on": false
     },
     {
@@ -181,6 +195,7 @@
       "title": "ESLint id-length: Enforce minimum and maximum identifier lengths",
       "group": "ESLint",
       "tags": ["naming"],
+      "dimensions": { "risk": "maintainability", "layer": "code", "severity": "low" },
       "on": false
     },
     {
@@ -189,6 +204,7 @@
       "title": "ESLint max-classes-per-file: Enforce a maximum number of classes per file",
       "group": "ESLint",
       "tags": ["complexity"],
+      "dimensions": { "risk": "maintainability", "layer": "code", "severity": "low" },
       "on": false
     },
     {
@@ -197,6 +213,7 @@
       "title": "ESLint max-depth: Enforce a maximum depth that blocks can be nested",
       "group": "ESLint",
       "tags": ["complexity"],
+      "dimensions": { "risk": "maintainability", "layer": "code", "severity": "low" },
       "on": false
     },
     {
@@ -205,6 +222,7 @@
       "title": "ESLint max-nested-callbacks: Enforce a maximum depth that callbacks can be nested",
       "group": "ESLint",
       "tags": ["complexity"],
+      "dimensions": { "risk": "maintainability", "layer": "code", "severity": "low" },
       "on": false
     },
     {
@@ -213,6 +231,7 @@
       "title": "ESLint max-params: Enforce a maximum number of parameters in function definitions",
       "group": "ESLint",
       "tags": ["complexity"],
+      "dimensions": { "risk": "maintainability", "layer": "code", "severity": "low" },
       "on": false
     },
     {
@@ -221,6 +240,7 @@
       "title": "ESLint max-statements: Enforce a maximum number of statements allowed in function blocks",
       "group": "ESLint",
       "tags": ["complexity"],
+      "dimensions": { "risk": "maintainability", "layer": "code", "severity": "low" },
       "on": false
     },
     {
@@ -229,6 +249,7 @@
       "title": "ESLint no-alert: Disallow the use of `alert`, `confirm`, and `prompt`",
       "group": "ESLint",
       "tags": ["debug-code"],
+      "dimensions": { "risk": "maintainability", "layer": "code", "severity": "low" },
       "on": false
     },
     {
@@ -237,6 +258,7 @@
       "title": "ESLint no-array-constructor: Disallow Array constructors",
       "group": "ESLint",
       "tags": ["idioms", "collections"],
+      "dimensions": { "risk": "maintainability", "layer": "code", "severity": "low" },
       "on": false
     },
     {
@@ -245,6 +267,7 @@
       "title": "ESLint no-await-in-loop: Disallow `await` inside of loops",
       "group": "ESLint",
       "tags": ["async"],
+      "dimensions": { "risk": "performance", "layer": "code", "severity": "medium" },
       "on": false
     },
     {
@@ -253,6 +276,7 @@
       "title": "ESLint no-bitwise: Disallow bitwise operators",
       "group": "ESLint",
       "tags": ["numbers"],
+      "dimensions": { "risk": "correctness", "layer": "code", "severity": "low" },
       "on": false
     },
     {
@@ -261,6 +285,7 @@
       "title": "ESLint no-caller: Disallow the use of arguments.caller or arguments.callee",
       "group": "ESLint",
       "tags": ["deprecation"],
+      "dimensions": { "risk": "maintainability", "layer": "code", "severity": "medium", "hazard": "deps.deprecated-api" },
       "on": false
     },
     {
@@ -268,21 +293,24 @@
       "document": "rules/eslint-no-case-declarations.rerail",
       "title": "ESLint no-case-declarations: Disallow lexical declarations in case clauses",
       "group": "ESLint",
-      "tags": ["control-flow"]
+      "tags": ["control-flow"],
+      "dimensions": { "risk": "correctness", "layer": "code", "severity": "medium" }
     },
     {
       "id": "eslint-no-compare-neg-zero",
       "document": "rules/eslint-no-compare-neg-zero.rerail",
       "title": "ESLint no-compare-neg-zero: Disallow comparing against -0",
       "group": "ESLint",
-      "tags": ["comparisons", "numbers"]
+      "tags": ["comparisons", "numbers"],
+      "dimensions": { "risk": "correctness", "layer": "code", "severity": "medium" }
     },
     {
       "id": "eslint-no-cond-assign",
       "document": "rules/eslint-no-cond-assign.rerail",
       "title": "ESLint no-cond-assign: Disallow assignment operators in conditional expressions",
       "group": "ESLint",
-      "tags": ["control-flow", "comparisons"]
+      "tags": ["control-flow", "comparisons"],
+      "dimensions": { "risk": "correctness", "layer": "code", "severity": "medium" }
     },
     {
       "id": "eslint-no-console",
@@ -290,6 +318,7 @@
       "title": "ESLint no-console: Disallow the use of console",
       "group": "ESLint",
       "tags": ["debug-code", "logging"],
+      "dimensions": { "risk": "maintainability", "layer": "code", "severity": "low" },
       "on": false
     },
     {
@@ -298,6 +327,7 @@
       "title": "ESLint no-continue: Disallow continue statements",
       "group": "ESLint",
       "tags": ["control-flow"],
+      "dimensions": { "risk": "maintainability", "layer": "code", "severity": "low" },
       "on": false
     },
     {
@@ -305,14 +335,16 @@
       "document": "rules/eslint-no-debugger.rerail",
       "title": "ESLint no-debugger: Disallow the use of debugger",
       "group": "ESLint",
-      "tags": ["debug-code"]
+      "tags": ["debug-code"],
+      "dimensions": { "risk": "maintainability", "layer": "code", "severity": "low" }
     },
     {
       "id": "eslint-no-delete-var",
       "document": "rules/eslint-no-delete-var.rerail",
       "title": "ESLint no-delete-var: Disallow deleting variables",
       "group": "ESLint",
-      "tags": ["scope"]
+      "tags": ["scope"],
+      "dimensions": { "risk": "correctness", "layer": "code", "severity": "medium" }
     },
     {
       "id": "eslint-no-div-regex",
@@ -320,6 +352,7 @@
       "title": "ESLint no-div-regex: Disallow equal signs explicitly at the beginning of regular expressions",
       "group": "ESLint",
       "tags": ["strings"],
+      "dimensions": { "risk": "maintainability", "layer": "code", "severity": "low" },
       "on": false
     },
     {
@@ -327,28 +360,32 @@
       "document": "rules/eslint-no-dupe-class-members.rerail",
       "title": "ESLint no-dupe-class-members: Disallow duplicate class members",
       "group": "ESLint",
-      "tags": ["dead-code"]
+      "tags": ["dead-code"],
+      "dimensions": { "risk": "correctness", "layer": "code", "severity": "medium" }
     },
     {
       "id": "eslint-no-dupe-else-if",
       "document": "rules/eslint-no-dupe-else-if.rerail",
       "title": "ESLint no-dupe-else-if: Disallow duplicate conditions in if-else-if chains",
       "group": "ESLint",
-      "tags": ["dead-code", "control-flow"]
+      "tags": ["dead-code", "control-flow"],
+      "dimensions": { "risk": "correctness", "layer": "code", "severity": "medium" }
     },
     {
       "id": "eslint-no-dupe-keys",
       "document": "rules/eslint-no-dupe-keys.rerail",
       "title": "ESLint no-dupe-keys: Disallow duplicate keys in object literals",
       "group": "ESLint",
-      "tags": ["collections"]
+      "tags": ["collections"],
+      "dimensions": { "risk": "correctness", "layer": "code", "severity": "medium" }
     },
     {
       "id": "eslint-no-duplicate-case",
       "document": "rules/eslint-no-duplicate-case.rerail",
       "title": "ESLint no-duplicate-case: Disallow duplicate case labels",
       "group": "ESLint",
-      "tags": ["dead-code", "control-flow"]
+      "tags": ["dead-code", "control-flow"],
+      "dimensions": { "risk": "correctness", "layer": "code", "severity": "medium" }
     },
     {
       "id": "eslint-no-duplicate-imports",
@@ -356,6 +393,7 @@
       "title": "ESLint no-duplicate-imports: Disallow duplicate module imports",
       "group": "ESLint",
       "tags": ["imports"],
+      "dimensions": { "risk": "maintainability", "layer": "code", "severity": "low" },
       "on": false
     },
     {
@@ -363,7 +401,8 @@
       "document": "rules/eslint-no-empty.rerail",
       "title": "ESLint no-empty: Disallow empty block statements",
       "group": "ESLint",
-      "tags": ["dead-code"]
+      "tags": ["dead-code"],
+      "dimensions": { "risk": "correctness", "layer": "code", "severity": "medium" }
     },
     {
       "id": "eslint-no-empty-function",
@@ -371,6 +410,7 @@
       "title": "ESLint no-empty-function: Disallow empty functions",
       "group": "ESLint",
       "tags": ["dead-code"],
+      "dimensions": { "risk": "maintainability", "layer": "code", "severity": "low" },
       "on": false
     },
     {
@@ -378,14 +418,16 @@
       "document": "rules/eslint-no-empty-pattern.rerail",
       "title": "ESLint no-empty-pattern: Disallow empty destructuring patterns",
       "group": "ESLint",
-      "tags": ["dead-code"]
+      "tags": ["dead-code"],
+      "dimensions": { "risk": "correctness", "layer": "code", "severity": "low" }
     },
     {
       "id": "eslint-no-empty-static-block",
       "document": "rules/eslint-no-empty-static-block.rerail",
       "title": "ESLint no-empty-static-block: Disallow empty static blocks",
       "group": "ESLint",
-      "tags": ["dead-code"]
+      "tags": ["dead-code"],
+      "dimensions": { "risk": "maintainability", "layer": "code", "severity": "low" }
     },
     {
       "id": "eslint-no-eq-null",
@@ -393,6 +435,7 @@
       "title": "ESLint no-eq-null: Disallow null comparisons without type-checking operators",
       "group": "ESLint",
       "tags": ["null-handling", "comparisons"],
+      "dimensions": { "risk": "correctness", "layer": "code", "severity": "low" },
       "on": false
     },
     {
@@ -401,6 +444,7 @@
       "title": "ESLint no-eval: Disallow the use of `eval()`",
       "group": "ESLint",
       "tags": ["injection"],
+      "dimensions": { "risk": "security", "layer": "code", "severity": "high", "hazard": "input.code-injection" },
       "on": false
     },
     {
@@ -409,6 +453,7 @@
       "title": "ESLint no-extend-native: Disallow extending native types",
       "group": "ESLint",
       "tags": ["mutability"],
+      "dimensions": { "risk": "maintainability", "layer": "code", "severity": "medium" },
       "on": false
     },
     {
@@ -417,6 +462,7 @@
       "title": "ESLint no-extra-bind: Disallow unnecessary calls to `.bind()`",
       "group": "ESLint",
       "tags": ["dead-code"],
+      "dimensions": { "risk": "maintainability", "layer": "code", "severity": "low" },
       "on": false
     },
     {
@@ -425,6 +471,7 @@
       "title": "ESLint no-extra-label: Disallow unnecessary labels",
       "group": "ESLint",
       "tags": ["dead-code"],
+      "dimensions": { "risk": "maintainability", "layer": "code", "severity": "low" },
       "on": false
     },
     {
@@ -433,6 +480,7 @@
       "title": "ESLint no-implied-eval: Disallow the use of `eval()`-like methods",
       "group": "ESLint",
       "tags": ["injection"],
+      "dimensions": { "risk": "security", "layer": "code", "severity": "high", "hazard": "input.code-injection" },
       "on": false
     },
     {
@@ -441,6 +489,7 @@
       "title": "ESLint no-inline-comments: Disallow inline comments after code",
       "group": "ESLint",
       "tags": ["documentation", "formatting"],
+      "dimensions": { "risk": "maintainability", "layer": "code", "severity": "low" },
       "on": false
     },
     {
@@ -448,7 +497,8 @@
       "document": "rules/eslint-no-irregular-whitespace.rerail",
       "title": "ESLint no-irregular-whitespace: Disallow irregular whitespace",
       "group": "ESLint",
-      "tags": ["formatting"]
+      "tags": ["formatting"],
+      "dimensions": { "risk": "correctness", "layer": "code", "severity": "low" }
     },
     {
       "id": "eslint-no-iterator",
@@ -456,6 +506,7 @@
       "title": "ESLint no-iterator: Disallow the use of the __iterator__ property",
       "group": "ESLint",
       "tags": ["deprecation"],
+      "dimensions": { "risk": "maintainability", "layer": "code", "severity": "low" },
       "on": false
     },
     {
@@ -464,6 +515,7 @@
       "title": "ESLint no-labels: Disallow labeled statements",
       "group": "ESLint",
       "tags": ["control-flow"],
+      "dimensions": { "risk": "maintainability", "layer": "code", "severity": "low" },
       "on": false
     },
     {
@@ -472,6 +524,7 @@
       "title": "ESLint no-lonely-if: Disallow `if` statements as the only statement in `else` blocks",
       "group": "ESLint",
       "tags": ["idioms", "control-flow"],
+      "dimensions": { "risk": "maintainability", "layer": "code", "severity": "low" },
       "on": false
     },
     {
@@ -479,7 +532,8 @@
       "document": "rules/eslint-no-loss-of-precision.rerail",
       "title": "ESLint no-loss-of-precision: Disallow literal numbers that lose precision",
       "group": "ESLint",
-      "tags": ["numbers"]
+      "tags": ["numbers"],
+      "dimensions": { "risk": "correctness", "layer": "code", "severity": "medium" }
     },
     {
       "id": "eslint-no-magic-numbers",
@@ -487,6 +541,7 @@
       "title": "ESLint no-magic-numbers: Disallow magic numbers",
       "group": "ESLint",
       "tags": ["numbers"],
+      "dimensions": { "risk": "maintainability", "layer": "code", "severity": "low" },
       "on": false
     },
     {
@@ -495,6 +550,7 @@
       "title": "ESLint no-multi-assign: Disallow use of chained assignment expressions",
       "group": "ESLint",
       "tags": ["idioms"],
+      "dimensions": { "risk": "maintainability", "layer": "code", "severity": "low" },
       "on": false
     },
     {
@@ -503,6 +559,7 @@
       "title": "ESLint no-multi-str: Disallow multiline strings",
       "group": "ESLint",
       "tags": ["strings", "deprecation"],
+      "dimensions": { "risk": "maintainability", "layer": "code", "severity": "low" },
       "on": false
     },
     {
@@ -511,6 +568,7 @@
       "title": "ESLint no-negated-condition: Disallow negated conditions",
       "group": "ESLint",
       "tags": ["control-flow", "idioms"],
+      "dimensions": { "risk": "maintainability", "layer": "code", "severity": "low" },
       "on": false
     },
     {
@@ -519,6 +577,7 @@
       "title": "ESLint no-nested-ternary: Disallow nested ternary expressions",
       "group": "ESLint",
       "tags": ["control-flow", "complexity"],
+      "dimensions": { "risk": "maintainability", "layer": "code", "severity": "low" },
       "on": false
     },
     {
@@ -527,6 +586,7 @@
       "title": "ESLint no-new: Disallow new operators outside of assignments or comparisons",
       "group": "ESLint",
       "tags": ["side-effects"],
+      "dimensions": { "risk": "maintainability", "layer": "code", "severity": "low" },
       "on": false
     },
     {
@@ -535,6 +595,7 @@
       "title": "ESLint no-new-func: Disallow `new` operators with the `Function` object",
       "group": "ESLint",
       "tags": ["injection"],
+      "dimensions": { "risk": "security", "layer": "code", "severity": "high", "hazard": "input.code-injection" },
       "on": false
     },
     {
@@ -543,6 +604,7 @@
       "title": "ESLint no-new-wrappers: Disallow new operators with the String, Number, and Boolean objects",
       "group": "ESLint",
       "tags": ["idioms", "types"],
+      "dimensions": { "risk": "correctness", "layer": "code", "severity": "low" },
       "on": false
     },
     {
@@ -550,14 +612,16 @@
       "document": "rules/eslint-no-nonoctal-decimal-escape.rerail",
       "title": "ESLint no-nonoctal-decimal-escape: Disallow \\8 and \\9 escape sequences in string literals",
       "group": "ESLint",
-      "tags": ["strings"]
+      "tags": ["strings"],
+      "dimensions": { "risk": "maintainability", "layer": "code", "severity": "low" }
     },
     {
       "id": "eslint-no-obj-calls",
       "document": "rules/eslint-no-obj-calls.rerail",
       "title": "ESLint no-obj-calls: Disallow calling global object properties as functions",
       "group": "ESLint",
-      "tags": ["idioms"]
+      "tags": ["idioms"],
+      "dimensions": { "risk": "correctness", "layer": "code", "severity": "high" }
     },
     {
       "id": "eslint-no-object-constructor",
@@ -565,6 +629,7 @@
       "title": "ESLint no-object-constructor: Disallow calls to the Object constructor without an argument",
       "group": "ESLint",
       "tags": ["idioms"],
+      "dimensions": { "risk": "maintainability", "layer": "code", "severity": "low" },
       "on": false
     },
     {
@@ -572,7 +637,8 @@
       "document": "rules/eslint-no-octal.rerail",
       "title": "ESLint no-octal: Disallow octal literals",
       "group": "ESLint",
-      "tags": ["numbers", "deprecation"]
+      "tags": ["numbers", "deprecation"],
+      "dimensions": { "risk": "correctness", "layer": "code", "severity": "low" }
     },
     {
       "id": "eslint-no-octal-escape",
@@ -580,6 +646,7 @@
       "title": "ESLint no-octal-escape: Disallow octal escape sequences in string literals",
       "group": "ESLint",
       "tags": ["strings", "deprecation"],
+      "dimensions": { "risk": "maintainability", "layer": "code", "severity": "low" },
       "on": false
     },
     {
@@ -588,6 +655,7 @@
       "title": "ESLint no-plusplus: Disallow the unary operators ++ and --",
       "group": "ESLint",
       "tags": ["idioms", "numbers"],
+      "dimensions": { "risk": "maintainability", "layer": "code", "severity": "low" },
       "on": false
     },
     {
@@ -596,6 +664,7 @@
       "title": "ESLint no-proto: Disallow the use of the __proto__ property",
       "group": "ESLint",
       "tags": ["deprecation", "idioms"],
+      "dimensions": { "risk": "maintainability", "layer": "code", "severity": "low" },
       "on": false
     },
     {
@@ -603,14 +672,16 @@
       "document": "rules/eslint-no-prototype-builtins.rerail",
       "title": "ESLint no-prototype-builtins: Disallow calling some `Object.prototype` methods directly on objects",
       "group": "ESLint",
-      "tags": ["idioms"]
+      "tags": ["idioms"],
+      "dimensions": { "risk": "correctness", "layer": "code", "severity": "medium" }
     },
     {
       "id": "eslint-no-redeclare",
       "document": "rules/eslint-no-redeclare.rerail",
       "title": "ESLint no-redeclare: Disallow variable redeclaration",
       "group": "ESLint",
-      "tags": ["scope"]
+      "tags": ["scope"],
+      "dimensions": { "risk": "correctness", "layer": "code", "severity": "medium" }
     },
     {
       "id": "eslint-no-return-assign",
@@ -618,6 +689,7 @@
       "title": "ESLint no-return-assign: Disallow assignment operators in return statements",
       "group": "ESLint",
       "tags": ["control-flow"],
+      "dimensions": { "risk": "correctness", "layer": "code", "severity": "low" },
       "on": false
     },
     {
@@ -626,6 +698,7 @@
       "title": "ESLint no-script-url: Disallow javascript: URLs",
       "group": "ESLint",
       "tags": ["injection"],
+      "dimensions": { "risk": "security", "layer": "code", "severity": "medium" },
       "on": false
     },
     {
@@ -633,7 +706,8 @@
       "document": "rules/eslint-no-self-assign.rerail",
       "title": "ESLint no-self-assign: Disallow assignments where both sides are exactly the same",
       "group": "ESLint",
-      "tags": ["dead-code"]
+      "tags": ["dead-code"],
+      "dimensions": { "risk": "correctness", "layer": "code", "severity": "medium" }
     },
     {
       "id": "eslint-no-self-compare",
@@ -641,6 +715,7 @@
       "title": "ESLint no-self-compare: Disallow comparisons where both sides are exactly the same",
       "group": "ESLint",
       "tags": ["comparisons"],
+      "dimensions": { "risk": "correctness", "layer": "code", "severity": "medium" },
       "on": false
     },
     {
@@ -649,6 +724,7 @@
       "title": "ESLint no-sequences: Disallow comma operators",
       "group": "ESLint",
       "tags": ["idioms"],
+      "dimensions": { "risk": "correctness", "layer": "code", "severity": "low" },
       "on": false
     },
     {
@@ -657,6 +733,7 @@
       "title": "ESLint no-setter-return: Disallow returning values from setters",
       "group": "ESLint",
       "tags": ["control-flow"],
+      "dimensions": { "risk": "correctness", "layer": "code", "severity": "low" },
       "examples": {
         "caught": {
           "path": "src/point.js",
@@ -673,7 +750,8 @@
       "document": "rules/eslint-no-sparse-arrays.rerail",
       "title": "ESLint no-sparse-arrays: Disallow sparse arrays",
       "group": "ESLint",
-      "tags": ["collections"]
+      "tags": ["collections"],
+      "dimensions": { "risk": "correctness", "layer": "code", "severity": "low" }
     },
     {
       "id": "eslint-no-template-curly-in-string",
@@ -681,6 +759,7 @@
       "title": "ESLint no-template-curly-in-string: Disallow template literal placeholder syntax in regular strings",
       "group": "ESLint",
       "tags": ["strings"],
+      "dimensions": { "risk": "correctness", "layer": "code", "severity": "medium" },
       "on": false
     },
     {
@@ -689,6 +768,7 @@
       "title": "ESLint no-ternary: Disallow ternary operators",
       "group": "ESLint",
       "tags": ["control-flow"],
+      "dimensions": { "risk": "maintainability", "layer": "code", "severity": "low" },
       "on": false
     },
     {
@@ -696,7 +776,8 @@
       "document": "rules/eslint-no-unexpected-multiline.rerail",
       "title": "ESLint no-unexpected-multiline: Disallow confusing multiline expressions",
       "group": "ESLint",
-      "tags": ["formatting"]
+      "tags": ["formatting"],
+      "dimensions": { "risk": "correctness", "layer": "code", "severity": "medium" }
     },
     {
       "id": "eslint-no-unneeded-ternary",
@@ -704,6 +785,7 @@
       "title": "ESLint no-unneeded-ternary: Disallow ternary operators when simpler alternatives exist",
       "group": "ESLint",
       "tags": ["idioms", "dead-code"],
+      "dimensions": { "risk": "maintainability", "layer": "code", "severity": "low" },
       "on": false
     },
     {
@@ -711,21 +793,24 @@
       "document": "rules/eslint-no-unsafe-finally.rerail",
       "title": "ESLint no-unsafe-finally: Disallow control flow statements in finally blocks",
       "group": "ESLint",
-      "tags": ["control-flow"]
+      "tags": ["control-flow"],
+      "dimensions": { "risk": "correctness", "layer": "code", "severity": "medium" }
     },
     {
       "id": "eslint-no-unsafe-negation",
       "document": "rules/eslint-no-unsafe-negation.rerail",
       "title": "ESLint no-unsafe-negation: Disallow negating the left operand of relational operators",
       "group": "ESLint",
-      "tags": ["comparisons"]
+      "tags": ["comparisons"],
+      "dimensions": { "risk": "correctness", "layer": "code", "severity": "medium" }
     },
     {
       "id": "eslint-no-unsafe-optional-chaining",
       "document": "rules/eslint-no-unsafe-optional-chaining.rerail",
       "title": "ESLint no-unsafe-optional-chaining: Disallow use of optional chaining in contexts where the `undefined` value is not allowed",
       "group": "ESLint",
-      "tags": ["null-handling"]
+      "tags": ["null-handling"],
+      "dimensions": { "risk": "correctness", "layer": "code", "severity": "high" }
     },
     {
       "id": "eslint-no-unused-expressions",
@@ -733,6 +818,7 @@
       "title": "ESLint no-unused-expressions: Disallow unused expressions",
       "group": "ESLint",
       "tags": ["dead-code"],
+      "dimensions": { "risk": "correctness", "layer": "code", "severity": "medium" },
       "on": false
     },
     {
@@ -740,14 +826,16 @@
       "document": "rules/eslint-no-unused-labels.rerail",
       "title": "ESLint no-unused-labels: Disallow unused labels",
       "group": "ESLint",
-      "tags": ["dead-code"]
+      "tags": ["dead-code"],
+      "dimensions": { "risk": "maintainability", "layer": "code", "severity": "low" }
     },
     {
       "id": "eslint-no-unused-private-class-members",
       "document": "rules/eslint-no-unused-private-class-members.rerail",
       "title": "ESLint no-unused-private-class-members: Disallow unused private class members",
       "group": "ESLint",
-      "tags": ["dead-code"]
+      "tags": ["dead-code"],
+      "dimensions": { "risk": "maintainability", "layer": "code", "severity": "low" }
     },
     {
       "id": "eslint-no-useless-call",
@@ -755,6 +843,7 @@
       "title": "ESLint no-useless-call: Disallow unnecessary calls to .call() and .apply()",
       "group": "ESLint",
       "tags": ["dead-code", "idioms"],
+      "dimensions": { "risk": "maintainability", "layer": "code", "severity": "low" },
       "on": false
     },
     {
@@ -762,7 +851,8 @@
       "document": "rules/eslint-no-useless-catch.rerail",
       "title": "ESLint no-useless-catch: Disallow unnecessary catch clauses",
       "group": "ESLint",
-      "tags": ["error-handling", "dead-code"]
+      "tags": ["error-handling", "dead-code"],
+      "dimensions": { "risk": "maintainability", "layer": "code", "severity": "low" }
     },
     {
       "id": "eslint-no-useless-computed-key",
@@ -770,6 +860,7 @@
       "title": "ESLint no-useless-computed-key: Disallow unnecessary computed property keys in objects and classes",
       "group": "ESLint",
       "tags": ["idioms"],
+      "dimensions": { "risk": "maintainability", "layer": "code", "severity": "low" },
       "on": false
     },
     {
@@ -778,6 +869,7 @@
       "title": "ESLint no-useless-concat: Disallow unnecessary concatenation of literals or template literals",
       "group": "ESLint",
       "tags": ["strings", "idioms"],
+      "dimensions": { "risk": "maintainability", "layer": "code", "severity": "low" },
       "on": false
     },
     {
@@ -786,6 +878,7 @@
       "title": "ESLint no-useless-constructor: Disallow unnecessary constructors",
       "group": "ESLint",
       "tags": ["dead-code"],
+      "dimensions": { "risk": "maintainability", "layer": "code", "severity": "low" },
       "on": false
     },
     {
@@ -794,6 +887,7 @@
       "title": "ESLint no-useless-rename: Disallow renaming import, export, and destructured assignments to the same name",
       "group": "ESLint",
       "tags": ["dead-code"],
+      "dimensions": { "risk": "maintainability", "layer": "code", "severity": "low" },
       "on": false
     },
     {
@@ -802,6 +896,7 @@
       "title": "ESLint no-var: Require `let` or `const` instead of `var`",
       "group": "ESLint",
       "tags": ["scope", "mutability"],
+      "dimensions": { "risk": "maintainability", "layer": "code", "severity": "low" },
       "on": false
     },
     {
@@ -810,6 +905,7 @@
       "title": "ESLint no-void: Disallow void operators",
       "group": "ESLint",
       "tags": ["idioms"],
+      "dimensions": { "risk": "maintainability", "layer": "code", "severity": "low" },
       "on": false
     },
     {
@@ -818,6 +914,7 @@
       "title": "ESLint no-warning-comments: Disallow specified warning terms in comments",
       "group": "ESLint",
       "tags": ["documentation"],
+      "dimensions": { "risk": "maintainability", "layer": "code", "severity": "low" },
       "on": false
     },
     {
@@ -825,7 +922,8 @@
       "document": "rules/eslint-no-with.rerail",
       "title": "ESLint no-with: Disallow with statements",
       "group": "ESLint",
-      "tags": ["deprecation"]
+      "tags": ["deprecation"],
+      "dimensions": { "risk": "correctness", "layer": "code", "severity": "medium" }
     },
     {
       "id": "eslint-one-var",
@@ -833,6 +931,7 @@
       "title": "ESLint one-var: Enforce variables to be declared either together or separately in functions",
       "group": "ESLint",
       "tags": ["formatting"],
+      "dimensions": { "risk": "maintainability", "layer": "code", "severity": "low" },
       "on": false
     },
     {
@@ -841,6 +940,7 @@
       "title": "ESLint operator-assignment: Require or disallow assignment operator shorthand where possible",
       "group": "ESLint",
       "tags": ["idioms"],
+      "dimensions": { "risk": "maintainability", "layer": "code", "severity": "low" },
       "on": false
     },
     {
@@ -849,6 +949,7 @@
       "title": "ESLint prefer-destructuring: Require destructuring from arrays and/or objects",
       "group": "ESLint",
       "tags": ["idioms"],
+      "dimensions": { "risk": "maintainability", "layer": "code", "severity": "low" },
       "on": false
     },
     {
@@ -857,6 +958,7 @@
       "title": "ESLint prefer-exponentiation-operator: Disallow the use of `Math.pow` in favor of the `**` operator",
       "group": "ESLint",
       "tags": ["idioms", "numbers"],
+      "dimensions": { "risk": "maintainability", "layer": "code", "severity": "low" },
       "on": false
     },
     {
@@ -865,6 +967,7 @@
       "title": "ESLint prefer-numeric-literals: Disallow parseInt() and Number.parseInt() in favor of binary, octal, and hexadecimal literals",
       "group": "ESLint",
       "tags": ["numbers", "idioms"],
+      "dimensions": { "risk": "maintainability", "layer": "code", "severity": "low" },
       "on": false
     },
     {
@@ -873,6 +976,7 @@
       "title": "ESLint prefer-object-has-own: Disallow use of `Object.prototype.hasOwnProperty.call()` and prefer use of `Object.hasOwn()`",
       "group": "ESLint",
       "tags": ["idioms"],
+      "dimensions": { "risk": "maintainability", "layer": "code", "severity": "low" },
       "on": false
     },
     {
@@ -881,6 +985,7 @@
       "title": "ESLint prefer-spread: Require spread operators instead of .apply()",
       "group": "ESLint",
       "tags": ["idioms"],
+      "dimensions": { "risk": "maintainability", "layer": "code", "severity": "low" },
       "on": false
     },
     {
@@ -889,6 +994,7 @@
       "title": "ESLint prefer-template: Require template literals instead of string concatenation",
       "group": "ESLint",
       "tags": ["strings", "idioms"],
+      "dimensions": { "risk": "maintainability", "layer": "code", "severity": "low" },
       "on": false
     },
     {
@@ -897,6 +1003,7 @@
       "title": "ESLint radix: Enforce the consistent use of the radix argument when using parseInt()",
       "group": "ESLint",
       "tags": ["numbers"],
+      "dimensions": { "risk": "correctness", "layer": "code", "severity": "low" },
       "on": false
     },
     {
@@ -905,6 +1012,7 @@
       "title": "ESLint require-await: Disallow async functions which have no `await` expression",
       "group": "ESLint",
       "tags": ["async"],
+      "dimensions": { "risk": "correctness", "layer": "code", "severity": "low" },
       "on": false
     },
     {
@@ -912,7 +1020,8 @@
       "document": "rules/eslint-require-yield.rerail",
       "title": "ESLint require-yield: Require generator functions to contain `yield`",
       "group": "ESLint",
-      "tags": ["control-flow"]
+      "tags": ["control-flow"],
+      "dimensions": { "risk": "correctness", "layer": "code", "severity": "low" }
     },
     {
       "id": "eslint-sort-imports",
@@ -920,6 +1029,7 @@
       "title": "ESLint sort-imports: Enforce sorted import declarations within modules",
       "group": "ESLint",
       "tags": ["imports", "formatting"],
+      "dimensions": { "risk": "maintainability", "layer": "code", "severity": "low" },
       "on": false
     },
     {
@@ -928,6 +1038,7 @@
       "title": "ESLint sort-keys: Require object keys to be sorted",
       "group": "ESLint",
       "tags": ["formatting"],
+      "dimensions": { "risk": "maintainability", "layer": "code", "severity": "low" },
       "on": false
     },
     {
@@ -936,6 +1047,7 @@
       "title": "ESLint sort-vars: Require variables within the same declaration block to be sorted",
       "group": "ESLint",
       "tags": ["formatting"],
+      "dimensions": { "risk": "maintainability", "layer": "code", "severity": "low" },
       "on": false
     },
     {
@@ -944,6 +1056,7 @@
       "title": "ESLint strict: Require or disallow strict mode directives",
       "group": "ESLint",
       "tags": ["idioms"],
+      "dimensions": { "risk": "maintainability", "layer": "code", "severity": "low" },
       "on": false
     },
     {
@@ -952,6 +1065,7 @@
       "title": "ESLint symbol-description: Require symbol descriptions",
       "group": "ESLint",
       "tags": ["documentation"],
+      "dimensions": { "risk": "maintainability", "layer": "code", "severity": "low" },
       "on": false
     },
     {
@@ -959,14 +1073,16 @@
       "document": "rules/eslint-use-isnan.rerail",
       "title": "ESLint use-isnan: Require calls to isNaN() when checking for NaN",
       "group": "ESLint",
-      "tags": ["comparisons", "numbers"]
+      "tags": ["comparisons", "numbers"],
+      "dimensions": { "risk": "correctness", "layer": "code", "severity": "medium" }
     },
     {
       "id": "eslint-valid-typeof",
       "document": "rules/eslint-valid-typeof.rerail",
       "title": "ESLint valid-typeof: Enforce comparing typeof expressions against valid strings",
       "group": "ESLint",
-      "tags": ["comparisons"]
+      "tags": ["comparisons"],
+      "dimensions": { "risk": "correctness", "layer": "code", "severity": "medium" }
     },
     {
       "id": "eslint-vars-on-top",
@@ -974,6 +1090,7 @@
       "title": "ESLint vars-on-top: Require `var` declarations be placed at the top of their containing scope",
       "group": "ESLint",
       "tags": ["scope"],
+      "dimensions": { "risk": "maintainability", "layer": "code", "severity": "low" },
       "on": false
     },
     {
@@ -982,6 +1099,7 @@
       "title": "ESLint yoda: Require or disallow \"Yoda\" conditions",
       "group": "ESLint",
       "tags": ["comparisons", "formatting"],
+      "dimensions": { "risk": "maintainability", "layer": "code", "severity": "low" },
       "on": false
     },
     {
@@ -989,21 +1107,24 @@
       "document": "rules/unicorn-filename-case.rerail",
       "title": "eslint-plugin-unicorn filename-case: Enforce a case style for filenames and directory names.",
       "group": "eslint-plugin-unicorn",
-      "tags": ["naming"]
+      "tags": ["naming"],
+      "dimensions": { "risk": "maintainability", "layer": "code", "severity": "low" }
     },
     {
       "id": "unicorn-no-null",
       "document": "rules/unicorn-no-null.rerail",
       "title": "eslint-plugin-unicorn no-null: Disallow the use of the `null` literal.",
       "group": "eslint-plugin-unicorn",
-      "tags": ["null-handling"]
+      "tags": ["null-handling"],
+      "dimensions": { "risk": "maintainability", "layer": "code", "severity": "low" }
     },
     {
       "id": "unicorn-prefer-node-protocol",
       "document": "rules/unicorn-prefer-node-protocol.rerail",
       "title": "eslint-plugin-unicorn prefer-node-protocol: Prefer using the `node:` protocol when importing Node.js builtin modules.",
       "group": "eslint-plugin-unicorn",
-      "tags": ["imports"]
+      "tags": ["imports"],
+      "dimensions": { "risk": "maintainability", "layer": "code", "severity": "low" }
     }
   ]
 }
