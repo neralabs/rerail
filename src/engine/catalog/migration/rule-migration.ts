@@ -86,7 +86,8 @@ export type InProgressGitOp = "rebase" | "merge" | "cherry-pick";
 /** A recorded checkout that currently exists on disk and can receive migrated `.rerail/rules/` files. */
 export interface MigrationCheckout {
   readonly checkoutPath: string;
-  readonly main: boolean;
+  /** Undefined when Git gave no answer where the checkout is: it may be the main checkout or a linked worktree. */
+  readonly main: boolean | undefined;
   readonly branch: string | null;
   readonly lastSeenAt: number;
   readonly accepted: boolean;
@@ -355,31 +356,38 @@ async function existingRepositoryCheckouts(db: RerailDatabase, repositoryKey: Re
   const present: MigrationCheckout[] = [];
   for (const row of rows) {
     if (!(await directoryExists(row.checkoutPath))) continue;
-    const location = await repositoryIdentityLocationAsync(row.checkoutPath);
-    // An unanswered lookup would offer a linked checkout as both main and clean.
-    if (location.unanswered !== undefined) continue;
-    const [branch, dirty, inProgressGitOp] = await Promise.all([
-      checkoutBranch(row.checkoutPath, location.git),
-      checkoutDirty(row.checkoutPath, location.git),
-      location.git ? checkoutInProgressGitOp(row.checkoutPath) : null,
-    ]);
-    present.push({
-      checkoutPath: row.checkoutPath,
-      main: location.main,
-      branch,
-      lastSeenAt: row.lastSeenAt,
-      accepted: row.accepted,
-      dirty,
-      inProgressGitOp,
-    });
+    present.push({ ...row, ...(await checkoutGitState(row.checkoutPath)) });
   }
   present.sort(
     (left, right) =>
-      Number(right.main) - Number(left.main)
+      mainRank(right) - mainRank(left)
       || right.lastSeenAt - left.lastSeenAt
       || compareDeterministicStrings(left.checkoutPath, right.checkoutPath),
   );
   return present;
+}
+
+/**
+ * What Git says of a recorded checkout. Where Git gave no answer where it is, all of it is unknown: it is offered neither
+ * as the main checkout nor as clean, so Enter does not write to it.
+ */
+async function checkoutGitState(checkoutPath: string): Promise<Pick<MigrationCheckout, "main" | "branch" | "dirty" | "inProgressGitOp">> {
+  const location = await repositoryIdentityLocationAsync(checkoutPath);
+  if (location.unanswered !== undefined) return { main: undefined, branch: null, dirty: undefined, inProgressGitOp: undefined };
+  const [branch, dirty, inProgressGitOp] = await Promise.all([
+    checkoutBranch(checkoutPath, location.git),
+    checkoutDirty(checkoutPath, location.git),
+    location.git ? checkoutInProgressGitOp(checkoutPath) : null,
+  ]);
+  return { main: location.main, branch, dirty, inProgressGitOp };
+}
+
+/**
+ * The main checkout first, then one Git gave no answer for, which may be the main checkout, then linked worktrees: a
+ * linked worktree is never offered first while the main checkout may be one Git did not answer for.
+ */
+function mainRank({ main }: MigrationCheckout): number {
+  return main === undefined ? 1 : main ? 2 : 0;
 }
 
 /** Attached library rule folders for one repository, grouped by rule id with sorted unique folders. */

@@ -506,6 +506,32 @@ describe("rerail rules move CLI", () => {
     expect(prompts).toEqual(["Choose [1/2/3] (Enter to skip): "]);
   });
 
+  it("offers the checkout Git gives no answer for, where Enter skips the write, before a clean linked worktree", async () => {
+    const home = await makeTempDir("rerail-mig-cli-home-");
+    const repo = await initGitRepo();
+    const linked = join(await makeTempDir("rerail-mig-cli-linked-"), "linked");
+    git(repo, "worktree", "add", "--quiet", "--detach", linked);
+    const db = openHomeDb(home);
+    try {
+      const { repositoryKey } = recordCheckout(db, repo, "person", 1);
+      recordCheckout(db, linked, "person", 2);
+      setUpRepository(db, repositoryKey, { packs: [], rules: [], settings: [] });
+      storeJsonLibraryRule(db, home, "local:pending");
+      addAttachment(db, { repositoryKey, folder: "", sourceKind: "library_rule", sourceId: "local:pending" });
+    } finally {
+      db.$client.close();
+    }
+    const engine = await vi.importActual<typeof import("../../../src/engine/git.js")>("../../../src/engine/git.js");
+    const { runGitAsync } = engine;
+    vi.spyOn(engine, "runGitAsync").mockImplementation(async (cwd, args, options) => cwd === repo && args.includes("--show-toplevel")
+      ? { status: 127, stdout: "", stderr: "loader failed" } : runGitAsync(cwd, args, options));
+    const { io, prompts, lines } = createMemoryIo({ interactive: true, answers: [""] });
+    expect(await runRuleMigrationCommand(["--all"], usage, io, humanEnv(home))).toBe(0);
+    expect([repo, linked].map(checkout => existsSync(join(checkout, WORKTREE_RULES_FOLDER, "pending.json")))).toEqual([false, false]);
+    expect(lines).toContain(`  1. Write to ${repo} (Git operation unknown, Git status unknown)`);
+    expect(prompts).toEqual(["Choose [1/2/3] (Enter to skip): "]);
+  });
+
   it("shows dirty and in-progress git state in interactive prompts and defaults Enter to skip unless 1 is entered", async () => {
     const home = await makeTempDir("rerail-mig-cli-home-");
     const dirtyRepo = await initGitRepo({ remoteUrl: "https://github.com/acme/alpha-dirty.git" });
