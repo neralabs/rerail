@@ -33,7 +33,9 @@ publish however many merges had landed behind it.
    GitHub API the workflow's runs on `main` (nightly or manual, of this repository) that have not completed and are
    ahead of it: whose `supersede` job started before its own, the lower run id first in the same second. Runs are so
    taken in the order they reach the gate, not by run number: a re-run of an older run keeps its number, and queues
-   behind a newer run already past the gate. Two gates never wait for each other.
+   behind a newer run already past the gate. Two gates never wait for each other: a run ahead that is re-run while
+   a gate waits for it keeps its id with a new attempt, whose own gate queues behind this one, so this one stops
+   waiting for it.
    - It cancels each run ahead that has started neither publish job (`publish`, `pack-publish`), when this run may
      supersede it: a manual run supersedes any run, a nightly one only a nightly one. A nightly plan may find nothing
      to publish, where a manual run publishes regardless (to exercise a new trusted publisher, say), so a nightly run

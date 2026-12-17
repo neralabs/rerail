@@ -286,8 +286,8 @@ async function planCommand(argv, io) {
     const released = commitOf(io.root, `refs/tags/${tag}`);
     const diffBase = resolveCanaryDiffBase(io.root, { canaryCommit, released, after: afterRef, currentVersion });
     if (diffBase === null) {
-      // A canary build from before this version and no release tag: the tag a Release pull request's merge pushes is missing.
-      if (canaryCommit !== null) io.print(`::warning::No release tag ${tag} to diff from, and the ${CANARY_TAG} build is not of ${currentVersion}: planning a build`);
+      // The canary build's commit gives no diff base (another version's, or not in this history), and no release tag does.
+      if (canaryCommit !== null) io.print(`::warning::No release tag ${tag} to diff from, and the ${CANARY_TAG} build's commit gives no diff base: planning a build`);
       else io.print("No commit to diff from: planning a build");
     } else {
       ({ changedPaths, readLock } = readGitDiff(io.root, diffBase, afterRef));

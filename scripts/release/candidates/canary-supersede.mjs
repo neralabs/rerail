@@ -11,7 +11,8 @@
 //     and this run may supersede it, and then waits until it has completed; a run it may not cancel it waits for. A
 //     manual run (`workflow_dispatch`) supersedes any run, a nightly one (`schedule`) only a nightly one: its plan may
 //     find nothing to publish, and a manual run publishes regardless, so a nightly run never cancels one. So a run's
-//     plan reads npm only after every run ahead has published or stopped: no two runs plan the same canary number
+//     plan reads npm only after every run ahead has published or stopped (a run ahead re-run meanwhile has a gate of its
+//     own, behind this one, so it waits no longer for that run): no two runs plan the same canary number
 //     (nextCanaryNumber), and an earlier run's downstream notice never follows a later one's. Reads and cancels through
 //     `gh api` (GH_TOKEN, with `actions: write`), every 30 s while it waits.
 import { execFileSync } from "node:child_process";
@@ -65,7 +66,7 @@ export async function gate({ repository, runId, event }, io) {
     const jobs = await jobsOf(other.id);
     const start = gateStart(jobs);
     if (start === undefined || start > own || (start === own && other.id > run.id)) continue;
-    ahead.push({ other, jobs });
+    ahead.push({ other, jobs, attempt: other.run_attempt });
   }
   const label = (other) => `run ${other.run_number} (${other.event}, ${other.html_url})`;
   for (const { other, jobs } of ahead) {
@@ -81,8 +82,14 @@ export async function gate({ repository, runId, event }, io) {
       io.print(`Waiting for ${label(other)}: ${publishing(jobs) ? "it has started publishing" : "a nightly run never cancels a manual one"}`);
     }
   }
-  for (const { other } of ahead) {
-    while ((await io.gh(`repos/${repository}/actions/runs/${other.id}`)).status !== "completed") await io.sleep(POLL_MS);
+  // A run re-run since keeps its id with a new attempt, which runs a gate of its own, behind this one: so this one
+  // stops waiting for it, or both would wait for each other.
+  for (const { other, attempt } of ahead) {
+    for (;;) {
+      const now = await io.gh(`repos/${repository}/actions/runs/${other.id}`);
+      if (now.status === "completed" || now.run_attempt !== attempt) break;
+      await io.sleep(POLL_MS);
+    }
     io.print(`${label(other)} has completed`);
   }
   if (ahead.length === 0) io.print("No run ahead of this one is in progress");

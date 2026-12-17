@@ -115,6 +115,25 @@ describe("canary-supersede.mjs gate", () => {
     expect((await gate("schedule", [sameSecond(110)])).cancelled).toEqual([]);
   });
 
+  // Re-run in full between two readings: its new attempt keeps the run's id, and runs a gate of its own behind this one.
+  it("stops waiting for a run ahead once it is re-run as a new attempt, without its completing", async () => {
+    const { gh, runs } = fakeGitHub([
+      { ...SELF, event: "workflow_dispatch" },
+      { id: 91, run_number: 47, run_attempt: 1, event: "schedule", status: "in_progress", jobs: [gateJob(3), job(PUBLISH, "in_progress")] },
+    ]);
+    let naps = 0;
+    const code = await main(["gate"], {
+      env: env("workflow_dispatch"),
+      gh,
+      sleep: async () => {
+        naps += 1;
+        if (naps === 2) Object.assign(runs.get(91), { run_attempt: 2, status: "queued" });
+      },
+      print: () => {},
+    });
+    expect({ code, naps, status: runs.get(91).status }).toEqual({ code: 0, naps: 2, status: "queued" });
+  });
+
   it("passes when a run completes between its listing and its cancel, and fails when GitHub refuses a run still going", async () => {
     const { calls, gh, runs } = fakeGitHub([
       { ...SELF, event: "workflow_dispatch" },
