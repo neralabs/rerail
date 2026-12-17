@@ -1,6 +1,6 @@
 # 0801. Steering covers agents' changes; history is a diff-aware scan of the working tree
 
-Status: proposed (2026-12-17), for maintainers to decide. Issue #1617; written after PR #1628's review. Items 4 and 5
+Status: decided (2026-12-17) by a maintainer (Tim); built in PR #1744. Issue #1617; written after PR #1628's review. Items 4 and 5
 touch decision 0793, which only a person may change: each is put to a maintainer as a question, not decided here.
 
 ## Glossary
