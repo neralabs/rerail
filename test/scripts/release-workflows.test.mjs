@@ -272,9 +272,9 @@ describe("release.yml", () => {
       .flatMap((job) => job.steps ?? [])
       .filter((step) => reuseActions.has(step.uses));
     const modesFor = (action) => steps.filter((step) => step.uses === action).map((step) => step.with.mode).sort();
-    expect(modesFor("./.github/actions/engine-artifact")).toEqual(["find", "find", "upload", "upload"]);
+    expect(modesFor("./.github/actions/engine-artifact")).toEqual(["find", "find", "find", "upload", "upload", "upload"]);
     expect(modesFor("./.github/actions/kernels-artifact")).toEqual(["find", "upload"]);
-    expect(modesFor("./.github/actions/tray-artifact")).toEqual(["find", "upload"]);
+    expect(modesFor("./.github/actions/tray-artifact")).toEqual(["find", "find", "upload", "upload"]);
     // Exactly the input, or the input and more: `||` would run the step for a caller that did not ask.
     for (const step of steps) {
       expect(String(step.if ?? ""), step.name ?? step.id).toMatch(/^inputs\.reuse-engines(\s*&&\s|$)/u);
@@ -1015,21 +1015,37 @@ describe("ci.yml's engines", () => {
     }
     expect(pkg.jobs.native.permissions).toEqual({ contents: "read", actions: "read", "pull-requests": "read" });
   });
+});
 
-  // The Intel Mac engine is cross-compiled on Apple silicon; its smokes run it under Rosetta in an x64 Node.js, so they
-  // load the x86_64 engine, and a check holds both Mac engines' architecture and minimum macOS.
-  it("leave the Intel Mac engine cross-compiled on Apple silicon and smoked under Rosetta", () => {
-    const intel = pkg.jobs.native.strategy.matrix.include.find((leg) => leg.target === "x86_64-apple-darwin");
-    expect(intel).toEqual({ runner: "macos-15", target: "x86_64-apple-darwin", "node-arch": "x64" });
+// The Intel Mac engine is cross-compiled on Apple silicon, and smoked on an Intel Mac: every smoke the Apple silicon
+// engine gets runs there, before its reuse uploads and before anything packs it.
+describe("package.yml's Intel Mac engine", () => {
+  const pkg = workflow("package.yml");
+  const smokes = ["Smoke macOS Keychain device storage and native engine", "Compare native message selectors with Git"];
+
+  it("is smoked on an Intel Mac with the Apple silicon engine's smokes, before its reuse uploads and the packing", () => {
+    const legs = pkg.jobs.native.strategy.matrix.include;
+    const intel = legs.find((leg) => leg.target === "x86_64-apple-darwin");
+    expect(intel).toEqual({ runner: "macos-15", target: "x86_64-apple-darwin", "smoke-runner": "macos-15-intel" });
+    expect(legs.filter((leg) => leg["smoke-runner"] !== undefined)).toEqual([intel]);
+    const smoke = pkg.jobs["native-smoke"];
+    expect(smoke["runs-on"]).toBe(intel["smoke-runner"]);
+    expect(smoke.needs).toBe("native");
+    expect(pkg.jobs.package.needs).toContain("native-smoke");
+    const named = (steps, name) => steps.find((step) => step.name === name);
+    for (const name of smokes) expect(named(smoke.steps, name).run, name).toBe(named(pkg.jobs.native.steps, name).run);
+    const lastSmoke = Math.max(...smokes.map((name) => smoke.steps.findIndex((step) => step.name === name)));
+    const uploads = smoke.steps.filter((step) => step.with?.mode === "upload");
+    expect(uploads).toHaveLength(2);
+    for (const upload of uploads) expect(smoke.steps.indexOf(upload)).toBeGreaterThan(lastSmoke);
+    expect(smoke.steps.some((step) => String(step.run ?? "").includes("cargo") || String(step.run ?? "").includes("release-engine"))).toBe(false);
+  });
+
+  it("keeps its minimum macOS, checked after the build, and shares the release cache's runner", () => {
     const steps = pkg.jobs.native.steps;
-    const rosetta = steps.findIndex((step) => step.name === "Install Rosetta 2");
-    const node = steps.findIndex((step) => step.uses?.startsWith("actions/setup-node@"));
-    expect(rosetta).toBeGreaterThan(-1);
-    expect(rosetta).toBeLessThan(node);
-    expect(steps[node].with.architecture).toBe("${{ matrix.node-arch }}");
     const check = runs(steps, "want_min=10.12");
     expect(check).toBeGreaterThan(runs(steps, "scripts/build/release-engine.mjs"));
-    expect(check).toBeLessThan(steps.findIndex((step) => step.name === "Smoke macOS Keychain device storage and native engine"));
+    const intel = pkg.jobs.native.strategy.matrix.include.find((leg) => leg.target === "x86_64-apple-darwin");
     const cache = workflow("release-cache.yml").jobs.cargo.strategy.matrix.include.find((leg) => leg.target === "x86_64-apple-darwin");
     expect(cache.runner).toBe(intel.runner);
   });

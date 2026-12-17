@@ -92,13 +92,13 @@ jobs:
           - runner: macos-15
             target: aarch64-apple-darwin
           # Cross-compiled on Apple silicon: the Intel runner took 73 minutes for a build the Apple silicon one made in 35
-          # (both recompiling the same 100 crates, release-canary.yml's run 50114878994).
-          # The target sets the minimum macOS (10.12, rustc's default for it), not the runner, and the check below
-          # holds it. Node.js runs as x64 under Rosetta for the whole job, so `npm ci` installs x64 modules and the
-          # smokes below load the x86_64 engine as an Intel Mac does.
+          # (both recompiling the same 100 crates, release-canary.yml's run 50114878994). The target sets the minimum
+          # macOS (10.12, rustc's default for it), not the runner, and the check below holds it. The engine's runtime
+          # smokes run on an Intel Mac (`smoke-runner`, the `native-smoke` job), as users run it: under Rosetta 2 on
+          # this runner, the message selectors' smoke crashed its test worker (SIGSEGV).
           - runner: macos-15
             target: x86_64-apple-darwin
-            node-arch: x64
+            smoke-runner: macos-15-intel
           # Linux engines link against the glibc 2.17 sysroot of napi-rs's cross toolchain: built on the runner's
           # own glibc (2.39 on Ubuntu 24.04), they failed to load on every older distribution. The toolchain's
           # linker also drops the symbol tables (`--strip`), which nothing loads at runtime
@@ -160,17 +160,11 @@ jobs:
           mode: find
           trusted-workflow: ${{ inputs.trusted-workflow }}
 
-      # An x64 Node.js (`node-arch`) on Apple silicon runs under Rosetta 2, installed here when the image lacks it.
-      - name: Install Rosetta 2
-        if: matrix.node-arch == 'x64' && runner.os == 'macOS'
-        run: arch -x86_64 /usr/bin/true 2> /dev/null || sudo softwareupdate --install-rosetta --agree-to-license
-
       # No npm cache: on a tag, setup-node's cache misses on every runner but macOS arm64, and it saves on a miss.
       - name: Set up Node.js v24
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
-          architecture: ${{ matrix.node-arch }}
 
       # rust-toolchain.toml is the single pin: rustup reads it whenever cargo runs in this repository, so the
       # toolchain installed here must carry the same channel and components (otherwise the first cargo call
@@ -290,8 +284,9 @@ jobs:
             fi
           done
 
+      # A leg with a `smoke-runner` runs its macOS smokes there (`native-smoke`), on the target's own CPU.
       - name: Smoke macOS Keychain device storage and native engine
-        if: startsWith(matrix.runner, 'macos')
+        if: startsWith(matrix.runner, 'macos') && !matrix.smoke-runner
         run: ./node_modules/.bin/vitest run integration/signed-profile-cli.test.ts test/engine/native/native-health.test.ts
 
       - name: Smoke Linux Secret Service device storage
@@ -322,7 +317,7 @@ jobs:
         run: ./node_modules/.bin/vitest run integration/signed-profile-cli.test.ts test/engine/native/native-health.test.ts test/runtime/windows-daemon-launch.test.ts
 
       - name: Compare native message selectors with Git
-        if: runner.os != 'Windows'
+        if: runner.os != 'Windows' && !matrix.smoke-runner
         run: |
           git version --build-options
           node -p "process.platform + ' ' + process.arch + ' ' + process.version"
@@ -351,9 +346,10 @@ jobs:
         run: ./node_modules/.bin/vitest run test/setup/updater.test.ts test/setup/harness-registration.test.ts -t "Windows.*junction"
 
       # On a miss, when the caller asks, upload the engine and/or tray binary just built under the names the lookups
-      # above read. After every check and smoke above passed, so a binary that fails one is never reused.
+      # above read. After every check and smoke above passed, so a binary that fails one is never reused: a leg whose
+      # smokes run on a `smoke-runner` uploads there, after them (`native-smoke`).
       - name: Upload the engine for later runs
-        if: inputs.reuse-engines && steps.engine.outputs.hit != 'true'
+        if: inputs.reuse-engines && steps.engine.outputs.hit != 'true' && !matrix.smoke-runner
         uses: ./.github/actions/engine-artifact
         with:
           target: ${{ matrix.target }}
@@ -361,12 +357,26 @@ jobs:
           trusted-workflow: ${{ inputs.trusted-workflow }}
 
       - name: Upload the tray program for later runs
-        if: inputs.reuse-engines && steps.tray.outputs.hit != 'true'
+        if: inputs.reuse-engines && steps.tray.outputs.hit != 'true' && !matrix.smoke-runner
         uses: ./.github/actions/tray-artifact
         with:
           target: ${{ matrix.target }}
           mode: upload
           trusted-workflow: ${{ inputs.trusted-workflow }}
+
+      # What `native-smoke` loads: the engine, napi's loader beside it, and the tray program.
+      - name: Upload the engine for its smokes
+        if: matrix.smoke-runner
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rerail-native-smoke-${{ matrix.target }}
+          path: |
+            native/*.node
+            native/index.js
+            native/index.d.ts
+            native/rerail-tray.*
+          retention-days: 1
+          if-no-files-found: error
 
       # An artifact keeps no file mode: packing the engine package makes the tray program executable again.
       - name: Upload native engine and tray program
@@ -377,6 +387,89 @@ jobs:
             native/*.node
             native/rerail-tray.*
           if-no-files-found: error
+
+  # The runtime smokes of the Intel Mac engine `native` cross-compiles on Apple silicon (its `smoke-runner`), on an Intel
+  # Mac, with no compile: the engine `native` built or reused, loaded by the same smokes as the Apple silicon engine's.
+  # The reuse uploads follow them, as in `native`, so an engine that fails one is never reused. Packing waits for it.
+  native-smoke:
+    name: Smoke native x86_64-apple-darwin
+    needs: native
+    runs-on: macos-15-intel
+    permissions:
+      contents: read
+      actions: read
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - uses: ./.github/actions/lfs
+
+      # Whether `native`'s lookups hit (the same inputs, so the same answer): a hit is uploaded by no one again.
+      - id: engine
+        if: inputs.reuse-engines
+        uses: ./.github/actions/engine-artifact
+        with:
+          target: x86_64-apple-darwin
+          mode: find
+          trusted-workflow: ${{ inputs.trusted-workflow }}
+
+      - id: tray
+        if: inputs.reuse-engines
+        uses: ./.github/actions/tray-artifact
+        with:
+          target: x86_64-apple-darwin
+          mode: find
+          trusted-workflow: ${{ inputs.trusted-workflow }}
+
+      - name: Set up Node.js v24
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+
+      - name: Install dependencies
+        run: npm ci # NOSONAR githubactions:S6505 -- trusted native dependency lifecycle scripts are required
+
+      - name: Build TypeScript
+        run: npm run build:ts
+
+      # This run's engine, whatever the lookups above downloaded.
+      - name: Download the engine
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: rerail-native-smoke-x86_64-apple-darwin
+          path: native
+
+      - name: Make the tray program executable
+        run: chmod +x native/rerail-tray.*
+
+      - name: Smoke macOS Keychain device storage and native engine
+        run: ./node_modules/.bin/vitest run integration/signed-profile-cli.test.ts test/engine/native/native-health.test.ts
+
+      - name: Compare native message selectors with Git
+        run: |
+          git version --build-options
+          node -p "process.platform + ' ' + process.arch + ' ' + process.version"
+          ./node_modules/.bin/vitest run test/cli/headless-scan.test.ts -t "compares Git message selectors" --reporter=verbose
+
+      - name: Upload the engine for later runs
+        if: inputs.reuse-engines && steps.engine.outputs.hit != 'true'
+        uses: ./.github/actions/engine-artifact
+        with:
+          target: x86_64-apple-darwin
+          mode: upload
+          trusted-workflow: ${{ inputs.trusted-workflow }}
+
+      - name: Upload the tray program for later runs
+        if: inputs.reuse-engines && steps.tray.outputs.hit != 'true'
+        uses: ./.github/actions/tray-artifact
+        with:
+          target: x86_64-apple-darwin
+          mode: upload
+          trusted-workflow: ${{ inputs.trusted-workflow }}
 
   # The engine's debug tool (`rerail-engine kernels ship`), built once per host OS (macOS, Linux, Windows) and shared
   # with the 11 `kernels` jobs via a within-run artifact, so `kernels` never installs Rust or runs `cargo build`.
@@ -629,7 +722,7 @@ jobs:
 
   package:
     name: Package
-    needs: [native, kernels]
+    needs: [native, native-smoke, kernels]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     outputs:

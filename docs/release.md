@@ -580,7 +580,8 @@ on release journeys and human approval to promote to `latest`.
 
   The other three engines (macOS x64, Linux arm64, Windows arm64), which `ci.yml` doesn't build, the canary builds
   itself, from the compile cache ([Build cache](#build-cache)). The macOS x64 engine is cross-compiled on an Apple
-  silicon runner, for the same minimum macOS (10.12, which the job checks), and its smokes run it under Rosetta 2.
+  silicon runner, for the same minimum macOS (10.12, which the job checks), and its runtime smokes run on an Intel Mac
+  runner (`package.yml`'s `native-smoke`), which compiles nothing; packing waits for them.
 - **Guards.** On a push, `plan` skips when `package.json`'s version moved (a Release pull request merge, handled by
   `release-pr.yml` and `release.yml`), when nothing core ships changed since the commit recorded in the current
   `canary` build's `gitHead` (falling back to the push's `before` commit when `canary` has no qualifying `gitHead` at
