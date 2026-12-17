@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { mkdtemp, symlink, writeFile } from "node:fs/promises";
-import { readFileSync } from "node:fs";
+import { staticImports } from "../../runtime/support/static-imports.js";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -23,19 +23,6 @@ async function makeTempDir(prefix: string): Promise<string> {
 }
 
 describe("Claude Code hook lazy handler loading and compile cache", () => {
-  it("does not statically import claude-hook-adapter in claude-hook.ts or claude-hook-runner.ts", () => {
-    for (const file of ["src/hosts/claude/claude-hook.ts", "src/hosts/claude/claude-hook-runner.ts"]) {
-      const source = readFileSync(file, "utf8");
-      const staticImports = source.match(/^(?:import|export)\s+(?!type\b)[^;\n]*from\s+"\.\/claude-hook-adapter\.js"/gmu) ?? [];
-      expect(staticImports, file).toEqual([]);
-    }
-  });
-
-  it("enables Node compile cache in claude-hook.ts before loading the hook body", () => {
-    const source = readFileSync("src/hosts/claude/claude-hook.ts", "utf8");
-    expect(source).toMatch(/enableCompileCache\s*\(/u);
-  });
-
   it("skips loading claude-hook-adapter for unsupported and stopped hooks, and enables compile cache on direct launch", async () => {
     const work = await makeTempDir("rerail-claude-lazy-");
     const distDir = join(work, "dist", "hosts", "claude");
@@ -159,18 +146,11 @@ describe("Claude Code hook lazy handler loading and compile cache", () => {
     expect(JSON.parse(direct.stdout)).toEqual({ status: 0, stdout: "{}" });
   }, 30_000);
 
-  it("defers heavy node built-in ESM facades in warm hook transitive dependencies", () => {
-    const checks: Array<{ file: string; forbidden: string[] }> = [
-      { file: "src/engine/storage/windows-acl.ts", forbidden: ["node:crypto"] },
-      { file: "src/engine/secret-scrub.ts", forbidden: ["node:crypto"] },
-      { file: "src/engine/code-rule/tool-result/ledger-preimage.ts", forbidden: ["node:crypto"] },
-      { file: "src/runtime/daemon-control.ts", forbidden: ["node:net"] },
-      { file: "src/runtime/daemon/engine-proof.ts", forbidden: ["node:net"] },
-    ];
-    for (const { file, forbidden } of checks) {
-      const source = readFileSync(resolve(file), "utf8");
-      const pattern = new RegExp(`^import\\s+(?!type\\b)[^;\\n]*from\\s+"(?:${forbidden.join("|")})"`, "gmu");
-      expect(source.match(pattern) ?? [], file).toEqual([]);
-    }
+  it.each([
+    { builtin: "crypto", files: ["src/engine/storage/windows-acl.ts", "src/engine/secret-scrub.ts", "src/engine/code-rule/tool-result/ledger-preimage.ts"] },
+    { builtin: "net", files: ["src/runtime/daemon-control.ts", "src/runtime/daemon/engine-proof.ts"] },
+  ])("defers $builtin in warm hook dependencies", async ({ builtin, files }) => {
+    const imports = await staticImports(...files);
+    expect(imports.filter(path => path === builtin || path === `node:${builtin}`)).toEqual([]);
   });
 });

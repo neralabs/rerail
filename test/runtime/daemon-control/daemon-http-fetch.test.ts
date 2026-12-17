@@ -3,6 +3,7 @@ import { createRequire } from "node:module";
 import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { daemonFetch } from "../../../src/runtime/daemon-control.js";
+import { staticImports } from "../support/static-imports.js";
 
 const servers: Server[] = [];
 
@@ -126,17 +127,10 @@ describe("daemonFetch over node:http", () => {
   });
 
   it("avoids top-level ESM imports of node:http, node:https and node:tls in daemon-control and engine-proof", async () => {
-    const { readFileSync } = await import("node:fs");
-    for (const file of [
-      "src/runtime/daemon-control.ts",
-      "src/runtime/daemon/engine-proof.ts",
-      "src/runtime/daemon/engine-link.ts",
-      "src/runtime/engine-service.ts",
-    ]) {
-      const source = readFileSync(file, "utf8");
-      // Only `import type` may reference node:http/https/tls at top level; runtime loads go through createRequire.
-      const runtimeImports = source.match(/^import\s+(?!type\b)[^;\n]*from\s+"node:(?:http|https|tls)"/gmu) ?? [];
-      expect(runtimeImports, file).toEqual([]);
-    }
+    const imports = await staticImports(
+      "src/runtime/daemon-control.ts", "src/runtime/daemon/engine-proof.ts",
+      "src/runtime/daemon/engine-link.ts", "src/runtime/engine-service.ts",
+    );
+    expect(imports.filter(path => ["http", "https", "tls"].includes(path.replace(/^node:/u, "")))).toEqual([]);
   });
 });

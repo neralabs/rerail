@@ -1,6 +1,7 @@
 import { createServer, type Server } from "node:http";
 import { EventEmitter } from "node:events";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
+import { staticImports } from "../support/static-imports.js";
 import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -148,10 +149,9 @@ describe("cold-start daemon launch latency", () => {
     }
   });
 
-  it("defers node:https and node:tls out of daemon top-level ESM imports", () => {
-    const source = readFileSync(join(REPO_ROOT, "src/daemon/daemon.ts"), "utf8");
-    expect(source).not.toMatch(/^import\s+(?!type\b)[^\n]*from\s+["']node:https["']/mu);
-    expect(source).not.toMatch(/^import\s+(?!type\b)[^\n]*from\s+["']node:tls["']/mu);
+  it("starts the daemon without loading HTTPS or TLS", async () => {
+    const imports = await staticImports("src/daemon/daemon.ts");
+    expect(imports.filter(path => ["https", "tls"].includes(path.replace(/^node:/u, "")))).toEqual([]);
   });
 
   it("keeps fallback start-state and steer-receipt helpers free of zod, semver, and rule-catalog", async () => {

@@ -1,5 +1,6 @@
 import { once } from "node:events";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
+import { createRequire } from "node:module";
 import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -7,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { build } from "esbuild";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { routeWarmClaudeHook, tryWarmClaudeHook } from "../../../src/hosts/claude/index.js";
+import { handleClaudeEvent, routeWarmClaudeHook, tryWarmClaudeHook } from "../../../src/hosts/claude/index.js";
 import { PACKAGE_ROOT, RERAIL_DATABASE_FILE } from "../../../src/engine/index.js";
 import { DAEMON_STATE_FILE } from "../../../src/runtime/daemon-control.js";
 import { testEngineEndpoint } from "../../support/platform/engine-endpoint.js";
@@ -61,15 +62,26 @@ describe("warm hook fast path and lazy session crypto", () => {
           || f === "src/engine/storage/windows-acl.ts",
       );
       expect(forbidden, entry).toEqual([]);
-      const code = result.outputFiles[0]!.text;
-      const badBuiltins = code.match(/^import\s+[^;\n]*from\s+"node:(?:http|https|tls|crypto|net|worker_threads|child_process|stream)"/gmu) ?? [];
-      expect(badBuiltins, entry).toEqual([]);
+      const heavy = new Set(["http", "https", "tls", "crypto", "net", "worker_threads", "child_process", "stream"]);
+      expect(out.imports.filter(edge => edge.kind === "import-statement" && heavy.has(edge.path.replace(/^node:/u, ""))), entry).toEqual([]);
     }
   }, 30_000);
 
-  it("defers backgroundPath SHA-256 computation in claude-hook-adapter when no background event is present", () => {
-    const source = readFileSync("src/hosts/claude/claude-hook-adapter.ts", "utf8");
-    expect(source).not.toMatch(/withBackgroundKnown\([^,\n]+,\s*backgroundPath\(/u);
+  it("forwards a foreground call without hashing a session path for a background mark", async () => {
+    const root = await makeTempDir("rerail-foreground-");
+    const crypto: typeof import("node:crypto") = createRequire(import.meta.url)("node:crypto");
+    const hash = vi.spyOn(crypto, "createHash");
+    const ingest = vi.fn(async () => []);
+    try {
+      await handleClaudeEvent({
+        hook_event_name: "PreToolUse", session_id: "foreground", cwd: root,
+        tool_name: "Read", tool_use_id: "tu-1", tool_input: { file_path: join(root, "a.ts") },
+      }, { ingest, untaken: true }, root);
+      expect(ingest).toHaveBeenCalledOnce();
+      expect(hash).not.toHaveBeenCalled();
+    } finally {
+      hash.mockRestore();
+    }
   });
 
   it("posts warm POSIX events only for a running checkout and hands steers to routing", async () => {

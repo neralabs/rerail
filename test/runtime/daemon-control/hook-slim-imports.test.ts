@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { staticImports } from "../support/static-imports.js";
 import { build } from "esbuild";
 import { describe, expect, it } from "vitest";
 import { predatesProof } from "../../../src/runtime/daemon-control.js";
@@ -45,19 +45,12 @@ describe("warm hook dependency hygiene", () => {
       );
       expect(forbidden, entry).toEqual([]);
     }
-    const sessionRecords = readFileSync("src/runtime/session-records.ts", "utf8");
-    expect(sessionRecords).not.toMatch(/from\s+"zod/u);
-    const claudeAdapter = readFileSync("src/hosts/claude/claude-hook-adapter.ts", "utf8");
-    expect(claudeAdapter).not.toMatch(/from\s+"\.\.\/\.\.\/presentation\/session-presentation\.js"/u);
+    const imports = await staticImports("src/runtime/session-records.ts", "src/hosts/claude/claude-hook-adapter.ts", "src/harness/hook-host.ts");
+    expect(imports.filter(path => path.split("/")[0] === "zod" || path === "src/presentation/session-presentation.ts")).toEqual([]);
   }, 30_000);
 
-  it("keeps hook-host free of session-presentation so it does not drag zod into warm hooks", () => {
-    const source = readFileSync("src/harness/hook-host.ts", "utf8");
-    expect(source).not.toMatch(/from\s+"\.\.\/presentation\/session-presentation\.js"/u);
-  });
-
-  it("avoids top-level ESM node:crypto imports in warm hook modules", () => {
-    for (const file of [
+  it("avoids top-level ESM node:crypto imports in warm hook modules", async () => {
+    const imports = await staticImports(
       "src/runtime/daemon-control.ts",
       "src/runtime/daemon/engine-proof.ts",
       "src/runtime/daemon/engine-pipe.ts",
@@ -66,11 +59,8 @@ describe("warm hook dependency hygiene", () => {
       "src/engine/adapter-contract.ts",
       "src/engine/file-replace/async.ts",
       "src/engine/storage/hook-records/untaken-events.ts",
-    ]) {
-      const source = readFileSync(file, "utf8");
-      const runtimeImports = source.match(/^import\s+(?!type\b)[^;\n]*from\s+"node:crypto"/gmu) ?? [];
-      expect(runtimeImports, file).toEqual([]);
-    }
+    );
+    expect(imports.filter(path => path === "node:crypto" || path === "crypto")).toEqual([]);
   });
 
   it("keeps Cursor session record schemas strict without zod", () => {
