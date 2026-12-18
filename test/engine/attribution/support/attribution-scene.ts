@@ -10,6 +10,7 @@
  * registry that replaces `RepositoryWorktreeWalks` changes `start` and `settle`, and nothing a case calls.
  */
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdir, realpath, stat, writeFile } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { dirname, join, relative, sep } from "node:path";
@@ -192,6 +193,11 @@ export interface Scene {
   declare(claim: { sessionId: string; agentId?: string; paths: readonly string[] }): Promise<void>;
   /** Waits for every walk the sessions asked for, and its taking. */
   settle(): Promise<void>;
+  /**
+   * Waits until `session`'s walks have read `path` (absolute) holding `text`. A change no call made is audited by no
+   * one, so only what the session observed shows a walk read it; the walk of other checkouts reads on its own timer.
+   */
+  readBy(session: SceneSession, path: string, text: string): Promise<void>;
   /** The daemon stops and starts again: the store and the sessions' ledgers stay, nothing held in memory does. */
   restart(): Promise<void>;
   /** Every recorded audit that checked `path` (absolute), oldest first. */
@@ -470,6 +476,14 @@ export async function scene({ recordsIn, servicePerFolder = false }: SceneOption
       await tick(root);
     },
     settle,
+    async readBy(session, path, text) {
+      const digest = createHash("sha256").update(text).digest("hex");
+      const named = relative(session.folder, path).split(sep).join("/");
+      await vi.waitFor(() => {
+        const bridge = opening.mock.contexts[opening.mock.calls.findLastIndex(([id]) => id === session.id)] as CodeRuleBridge | undefined;
+        if (bridge?.observedDigest(named) !== digest) throw new Error(`${session.id} has not read ${path} yet`);
+      }, { timeout: 30_000, interval: 20 });
+    },
     async restart() {
       for (const runtime of runtimes.values()) await runtime.dispose();
       runtimes.clear();

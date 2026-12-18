@@ -345,7 +345,7 @@ describe("a walk of the other worktrees, about the files a session saw there", (
     }
   });
 
-  it("records the deletion of a source the session wrote in a folder no walk enters", { timeout: 120_000 }, async () => {
+  it("forgets a source the session wrote in a folder no walk enters once it is deleted", { timeout: 120_000 }, async () => {
     const session = await sessionBesideWorktree();
     try {
       const built = join(session.w1, "build", "gen.py");
@@ -356,8 +356,9 @@ describe("a walk of the other worktrees, about the files a session saw there", (
 
       await turn(session);
 
-      // The walk records the deletion, as of any source the session saw that is gone, and forgets what it saw of it.
-      expect(recorded()).toEqual([`deleted ${named(session, built)}`]);
+      // The walk finds it gone, as any source the session saw, and forgets what it saw of it. The deletion is no agent's
+      // (decision 0801): no audit checks it.
+      expect(recorded()).toEqual([]);
       expect(session.bridge.observedDigest(named(session, built))).toBeUndefined();
     } finally {
       await session.runtime.dispose();
@@ -365,7 +366,7 @@ describe("a walk of the other worktrees, about the files a session saw there", (
   });
 
   // A link to a file needs a right Windows grants only some accounts.
-  it.skipIf(process.platform === "win32")("records as deleted a source the session wrote in a folder no walk enters once a link takes its place, as a read finds", { timeout: 120_000 }, async () => {
+  it.skipIf(process.platform === "win32")("forgets a source the session wrote in a folder no walk enters once a link takes its place, as a read finds", { timeout: 120_000 }, async () => {
     const session = await sessionBesideWorktree();
     try {
       const built = join(session.w1, "build", "gen.py");
@@ -378,8 +379,10 @@ describe("a walk of the other worktrees, about the files a session saw there", (
 
       await turn(session);
 
-      // An `lstat` finds a link, which a read does not follow: the read decides, and finds no source there.
-      expect(recorded()).toEqual([`deleted ${named(session, built)}`]);
+      // An `lstat` finds a link, which a read does not follow: the read decides, and finds no source there. No agent
+      // deleted it: no audit checks it.
+      expect(recorded()).toEqual([]);
+      expect(session.bridge.observedDigest(named(session, built))).toBeUndefined();
     } finally {
       await session.runtime.dispose();
     }

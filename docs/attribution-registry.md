@@ -49,7 +49,7 @@ The open pull requests:
 | C11 | An orchestrator, a session another agent's command started (its lineage), or the main agent of a subagent, is steered only for changes its own calls claim. | "an orchestrator…" (2 cases) |
 | C12 | Two or more claimants left is a tie. One audit steers each of them and records the tie with its claimants. | "…is a tie…" (2 cases) |
 | C13 | Each change is read, attributed, audited and recorded once. | "is audited once…", the tie cases |
-| C14 | A change with no claim, in a registered checkout, is audited once and recorded as unattributed. It steers no one. | unattributed: first two cases |
+| C14 | A change with no claim is not audited and steers no one: it reaches the history through the working tree's scan at a session's end (decision 0801). Changes recorded as unattributed before then keep their rows. | unattributed: first two cases |
 | C15 | Unattributed findings stay out of the rule's Steer and Log-only figures. They are listed apart. | "stays out of the rule's figures…" |
 | C16 | A violation steered anywhere counts as steered, though another audit logged the same line (#1031). | "count a violation the agent was steered for…" |
 | C17 | Git's writes (checkout, merge, rebase), whether a session or a person ran Git, are never changes. A checkout's first sight is a baseline (#533). | the Git cases, "is never what a checkout held…" |
@@ -75,7 +75,7 @@ flowchart LR
   G -- "a change" --> T{attribute once}
   T -- "one agent" --> S1[audit, steer that agent]
   T -- "tie" --> S2[one audit, steer each, record tie]
-  T -- "no claim" --> S3[unattributed;<br/>note to holders once quiet]
+  T -- "no claim" --> S3[no audit;<br/>note to holders once quiet]
 ```
 
 ### Attribution order
@@ -90,14 +90,14 @@ is tried in turn, and the first that leaves any claimant decides:
 3. **Running in the checkout** (C9, C10): calls whose effective folder is in the change's checkout, background tasks
    still running there, and registered claims. Within this rank, agents homed in the checkout outrank agents that
    reached in.
-4. **Nothing** is unattributed (C14).
+4. **Nothing**: the change is no agent's, and is not audited (C14).
 
 Two or more claimants left at the deciding rank is a tie (C12). A dispatch call (Claude Code's `Agent` tool, OMP's
 `task`) is never a claimant: the dispatched agent's own calls are.
 
 This drops the rule in the first draft that let a running call claim a change in any checkout. That rule existed only
 for `cd ../wt && …`, which the effective folder now covers, and it let a long `npm test` in one checkout take a
-person's edit in another. With it gone, a change in a checkout where no claimant ran is unattributed and steers no
+person's edit in another. With it gone, a change in a checkout where no claimant ran is no agent's and steers no
 one, which is the outcome C11 asks for.
 
 ## Agents and provenance
@@ -368,11 +368,12 @@ that reads other files reads it; the file's next edit measures what it generated
 tie's lines again where a newer revision dropped the tie's steer before the agent heard it, as for the session's own
 edit. The tie's steer reaches it through its own runtime at that revision (`steerTied`). Sessions reading the folder
 that did not make a claimed change keep its text as another writer's, with no audit. Attribution and claimants travel
-with the edit to the audit's start (`CodeRuleEditBatch.attributed`). A change no agent claims goes to the evaluator of
-the first session
-reading the folder (the reader's earliest still open), in Log with `log_reason` `unattributed`, recorded `unattributed`
-and owned by the repository, its running session in `recorded_by`; so does a change found in another checkout the
-reader's sessions work in. A change claimed only by agents whose sessions no reader holds (suspended, ended, or still
+with the edit to the audit's start (`CodeRuleEditBatch.attributed`). A change no agent claims is audited by no one
+(decision 0801): each session reading the folder or holding the file's text keeps it as another writer's, and the
+working tree's scan at a session's end records its findings, owned by the repository and attributed to no one. So is
+Git's write over a file a session holds the text of, which a Log audit of that session checked before. Where that
+session's evaluator holds the file, the new text goes into its workspace with no audit, so a rule that reads other
+files reads it, and the session's next edit of the file is measured from it. A change claimed only by agents whose sessions no reader holds (suspended, ended, or still
 opening) is audited once by that same evaluator, in its session's mode, and recorded for its claimants (`writer`, owned
 by the claimant's session though it is closed, or `tie`). It steers none of the sessions reading the folder: its steer
 goes to whoever holds each claimant's session in the daemon (`CheckoutReaders.own`, as the readers are the daemon's,

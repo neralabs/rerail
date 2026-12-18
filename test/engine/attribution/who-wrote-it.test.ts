@@ -310,9 +310,9 @@ describe("a change made by a command", () => {
     await s.settle();
     const told = await b.run("python3 gen.py", () => appendFile(file, "y = 2\n"), { touches: file });
     expect([...told.steers, ...(await b.next()).steers]).toEqual([]);
+    // The other writer's change is audited by no one, and the command's is measured from what it left: no finding.
     expect(s.auditsOf(file).map(audit => [audit.sessionId, audit.attribution, audit.ruleIds])).toEqual([
       ["b", "writer", []],
-      [null, "unattributed", [RULE]],
       ["b", "writer", []],
     ]);
   });

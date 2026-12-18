@@ -263,6 +263,9 @@ describe("CodeRuleBridge", () => {
     discovery.opens.set(path, Array.from({ length: times }, () => busy));
   }
   /** Each audit's mode and, per edit, its text and read error. */
+  function digestOf(text: string): string {
+    return createHash("sha256").update(text).digest("hex");
+  }
   function audited(auditGeneratedEdits: { readonly mock: { readonly calls: ReadonlyArray<readonly [string, CodeRuleEditBatch]> } }) {
     return auditGeneratedEdits.mock.calls.map(([, batch]) => ({
       mode: batch.mode, edits: batch.edits.map(({ path, generatedText, readError }) => ({ path, generatedText, readError })),
@@ -377,7 +380,7 @@ describe("CodeRuleBridge", () => {
   });
 
   // A program writes the file after the command whose result's walk could not read it, while no call of the session
-  // runs: its stamp says so, and the walk that reads it takes the write for no agent's, as for any file: audited in Log.
+  // runs: its stamp says so, and the walk that reads it takes the write for no agent's, as for any file: no audit.
   it("takes a write made after the command whose result's walk could not read the file for no agent's", async () => {
     const root = await workspace();
     const path = join(root, "src", "a.py");
@@ -399,8 +402,8 @@ describe("CodeRuleBridge", () => {
     await bridge.finish("shell-2");
     expect(audited(auditGeneratedEdits)).toEqual([
       { mode: undefined, edits: [{ path: "src/a.py", generatedText: undefined, readError: expect.stringContaining("EBUSY") }] },
-      { mode: "log", edits: [{ path: "src/a.py", generatedText: "x = 2\n", readError: undefined }] },
     ]);
+    expect(bridge.observedDigest("src/a.py")).toBe(digestOf("x = 2\n"));
   });
 
   // A file no walk can read, as a database another program keeps open, is attributed only once a walk reads it, by its
@@ -699,10 +702,10 @@ describe("CodeRuleBridge", () => {
     expect(audited(auditGeneratedEdits).at(-1)).toEqual({ mode: undefined, edits: [{ path: "src/a.py", generatedText: "x = 1\n", readError: undefined }] });
   });
 
-  // Another program rewrites a file the session edited, and holds it as the next walk opens it. The evaluator keeps
-  // the session's text through the read error, so the walk that reads the file records that program's write in Log,
-  // as it does when nothing held the file.
-  it("records another program's write to a file the session edited in Log, though a walk could not read it first", async () => {
+  // Another program rewrites a file the session edited, and holds it as the next walk opens it. The session keeps its
+  // text through the read error, so the walk that reads the file takes that program's write as another writer's, with no
+  // audit, as it does when nothing held the file: the session's next shell edit is measured from it.
+  it("takes another program's write to a file the session edited as another writer's, though a walk could not read it first", async () => {
     const root = await workspace();
     const path = join(root, "src", "a.py");
     const auditGeneratedEdits = vi.fn(async (_sessionId: string, batch: CodeRuleEditBatch) => response(batch));
@@ -722,9 +725,12 @@ describe("CodeRuleBridge", () => {
     await bridge.checkpoint("turn");
     expect(audited(auditGeneratedEdits)).toEqual([
       { mode: undefined, edits: [{ path: "src/a.py", generatedText: "x = 1\n", readError: undefined }] },
-      { mode: "log", edits: [{ path: "src/a.py", generatedText: undefined, readError: expect.stringContaining("EBUSY") }] },
-      { mode: "log", edits: [{ path: "src/a.py", generatedText: "x = 2\n", readError: undefined }] },
     ]);
+    expect(bridge.observedDigest("src/a.py")).toBe(digestOf("x = 2\n"));
+    await bridge.begin("shell-1", effectOf("Bash", { command: "python3 gen.py" }), { command: "python3 gen.py" });
+    await writeFile(path, "x = 2\ny = 3\n");
+    await bridge.finish("shell-1");
+    expect(auditGeneratedEdits.mock.calls.at(-1)?.[1]).toMatchObject({ edits: [{ path: "src/a.py", previousText: "x = 2\n", generatedText: "x = 2\ny = 3\n" }] });
   });
 
   // A walk looked at a file one command had written, and read it only after a second command, begun meanwhile, emptied
@@ -1033,8 +1039,8 @@ describe("CodeRuleBridge", () => {
   });
 
   // Only a file the times do not date waits for the command: another program's change, made while the session was
-  // quiet, is recorded by the reopened session's first walk, though a command of the agent runs: no agent's, in Log.
-  it("records another program's change made while the session was quiet at the reopened session's first walk, while a command runs", async () => {
+  // quiet, is taken by the reopened session's first walk, though a command of the agent runs: no agent's, no audit.
+  it("takes another program's change made while the session was quiet at the reopened session's first walk, while a command runs", async () => {
     const { root, path, resume } = await quietAfterEdit();
     await writeFile(path, "x = 3\n");
     await awaitClockAfter(path);
@@ -1046,11 +1052,10 @@ describe("CodeRuleBridge", () => {
     await second.begin("shell-2", effectOf("Bash", { command: "ls" }), { command: "ls" });
     firstWalk.release();
     await second.finish("shell-2");
-    expect(auditGeneratedEdits.mock.calls.map(([, batch]) => ({ mode: batch.mode, attribution: batch.attributed?.attribution, edits: batch.edits.map(({ generatedText }) => generatedText) }))).toEqual([
-      { mode: "log", attribution: "unattributed", edits: ["x = 3\n"] },
-    ]);
+    expect(second.observedDigest("src/a.py")).toBe(digestOf("x = 3\n"));
+    // Left to the command, the change would be its own at its result.
     await second.finish("shell-1");
-    expect(auditGeneratedEdits).toHaveBeenCalledTimes(1);
+    expect(auditGeneratedEdits).not.toHaveBeenCalled();
   });
 
   // A session opened fresh holds no sight of its own, and the folder's shared observations date its first walk's read
@@ -1091,7 +1096,7 @@ describe("CodeRuleBridge", () => {
   // Another program that rewrote a file within the clock tick of an earlier session's sight of it, before a fresh
   // session, left times that do not date its bytes either: that first walk keeps the earlier sight, and the walk at the
   // command's result, with no command running, dates the change by its times, before the session: never the agent's,
-  // it is no agent's, audited in Log.
+  // it is no agent's, audited by no one.
   it("never takes another program's change from before a fresh session as the agent's, though its first walk reads it while a command runs with the times the shared observations saw", async () => {
     const observations: SourceObservationCache = new Map();
     const { root, path, written } = await quietAfterEdit(observations);
@@ -1107,8 +1112,8 @@ describe("CodeRuleBridge", () => {
     firstWalk.release();
     await fresh.finish("shell-2");
     await fresh.finish("shell-1");
-    expect(auditGeneratedEdits.mock.calls.map(([, batch]) => [batch.mode, batch.attributed?.attribution])).toEqual([["log", "unattributed"]]);
-    expect(fresh.observedDigest("src/a.py")).toBe(createHash("sha256").update("x = 22\n").digest("hex"));
+    expect(auditGeneratedEdits).not.toHaveBeenCalled();
+    expect(fresh.observedDigest("src/a.py")).toBe(digestOf("x = 22\n"));
   });
 
   // A file whose times moved past the shared observations' sight of it is a fresh session's baseline at its first walk,

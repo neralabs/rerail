@@ -231,16 +231,9 @@ describe("CodeRuleBridge", () => {
         edits: [{ path: "src/a.py", language: "python", previousText: "before\n", generatedText: "tool edit\n" }],
         attributed: writtenBy("session-1", "tool-call", "edit-1"),
       }],
-      // Made while no call of the session ran, the external edit is no agent's: audited once in Log, as unattributed,
-      // from the text the tool edit left.
-      ["session-1", {
-        revision: 2,
-        checkpoints: ["final"],
-        mode: "log",
-        edits: [{ path: "src/a.py", language: "python", previousText: "tool edit\n", generatedText: "external edit\n" }],
-        attributed: { attribution: "unattributed", logReason: "unattributed" },
-      }],
     ]);
+    // Made while no call of the session ran, the external edit is no agent's: the walk read it, and no audit checks it.
+    expect(bridge.observedDigest("src/a.py")).toBe(createHash("sha256").update("external edit\n").digest("hex"));
   });
 
   it("reconciles shell writes at a command tool boundary before its result returns", async () => {

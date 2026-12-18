@@ -270,12 +270,9 @@ describe("a worktree's first read", () => {
 });
 
 describe("a later read of a worktree", () => {
-  /** The one audit a change no agent claims at `file` has: unattributed, by `session`. */
-  const unattributed = (root: string, session: string, file: string) => [{ session, path: relative(root, file).split(sep).join("/"), attribution: "unattributed" }];
-
-  // A command run in the session's own folder claims no write in another checkout (C9): no agent's change, it is audited
-  // once as unattributed (docs/attribution-registry.md, C14), and a later read marks nothing.
-  it("records as unattributed, and marks nothing, what the session's command wrote there from its own folder after the first read", async () => {
+  // A command run in the session's own folder claims no write in another checkout (C9): no agent's change, no audit
+  // checks it (docs/attribution-registry.md, C14), and a later read marks nothing.
+  it("audits nothing, and marks nothing, of what the session's command wrote there from its own folder after the first read", async () => {
     const root = await repository();
     const { open, add, registrations, seen } = await sessions(root);
     const worktree = await add();
@@ -285,7 +282,7 @@ describe("a later read of a worktree", () => {
     const file = join(worktree, "src", "steer_bad.py");
     await command(bridge, async () => { await writeFile(file, "violation\n"); }, root);
     await settle(bridge);
-    expect({ audited: seen.audited, told: places(seen, "session-1") }).toEqual({ audited: unattributed(root, "session-1", file), told: [] });
+    expect({ audited: seen.audited, told: places(seen, "session-1") }).toEqual({ audited: [], told: [] });
   });
 
   it("marks neither of two sessions that read the worktree before a write made there while the second's call ran in its own folder", async () => {
@@ -298,12 +295,12 @@ describe("a later read of a worktree", () => {
     const file = join(worktree, "src", "editor.py");
     await command(second, async () => { await writeFile(file, "violation\n"); }, root, "long-2");
     await settle(first, second);
-    // The two read their folder through one reader: its first session audits the change, once.
+    // No agent's change: neither audits it.
     expect({ first: places(seen, "session-1"), second: places(seen, "session-2"), audited: seen.audited })
-      .toEqual({ first: [], second: [], audited: unattributed(root, "session-1", file) });
+      .toEqual({ first: [], second: [], audited: [] });
   });
 
-  it("after a suspension marks nothing, and records no second time, what the session's command wrote there before it", async () => {
+  it("after a suspension marks nothing, and audits nothing, of what the session's command wrote there before it", async () => {
     const root = await repository();
     const { open, add, registrations, seen } = await sessions(root);
     const worktree = await add();
@@ -322,7 +319,7 @@ describe("a later read of a worktree", () => {
     await command(reopened, async () => undefined, root, "shell-2");
     await settle(reopened);
     // Read before the suspension, the change is no first sight of the reopened session's first read of the worktree.
-    expect({ audited: seen.audited, told: places(seen, "session-1") }).toEqual({ audited: unattributed(root, "session-1", file), told: [] });
+    expect({ audited: seen.audited, told: places(seen, "session-1") }).toEqual({ audited: [], told: [] });
   });
 });
 
