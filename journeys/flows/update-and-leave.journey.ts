@@ -670,6 +670,7 @@ const INSTALLATION: ReadonlyArray<readonly [string, string]> = [
   ["versions", "the installed versions"],
   ["update-state.json", "the record of the installed versions"],
   ["packs", "the installed rule packs"],
+  ["kernels", "the installed GPU kernels"],
   ["claude-status-lines", "the Claude Code status lines"],
 ];
 

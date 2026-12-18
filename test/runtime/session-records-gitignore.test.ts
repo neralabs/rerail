@@ -1,8 +1,9 @@
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { createHash } from "node:crypto";
-import { chmod, lstat, mkdir, readdir, readFile, realpath, stat, symlink, writeFile } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
+import { chmod, lstat, mkdir, readdir, readFile, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
 import type * as FsPromises from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { RerailRuntime } from "../../src/runtime/index.js";
@@ -96,13 +97,20 @@ async function openToOtherAccounts(folder: string): Promise<void> {
 /**
  * Whether accounts beyond the owner may read `path`, or list it when it is a folder: elsewhere than Windows, the group's
  * or others' read bit; on Windows, an entry of its ACL, read in SDDL, that lets Users (BU), Authenticated Users (AU) or
- * Everyone (WD) read it itself.
+ * Everyone (WD) read it itself. `icacls /save` writes the SDDL, in UTF-16, as Rerail reads it (`windows-acl.ts`): it
+ * starts in milliseconds, where Windows PowerShell's `Get-Acl` took tens of seconds a start on a loaded runner, and its
+ * five reads here held the case past its time limit.
  */
 async function readableByOthers(path: string): Promise<boolean> {
   if (process.platform !== "win32") return ((await stat(path)).mode & 0o044) !== 0;
-  const sddl = execFileSync("powershell.exe", ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", "(Get-Acl -LiteralPath $env:ACL_PATH).Sddl"], {
-    encoding: "utf8", env: { ...process.env, ACL_PATH: path },
-  });
+  const saved = join(tmpdir(), `rerail-test-acl-${randomUUID()}.txt`);
+  let sddl: string;
+  try {
+    execFileSync("icacls.exe", [path, "/save", saved, "/q"]);
+    sddl = (await readFile(saved)).toString("utf16le");
+  } finally {
+    await rm(saved, { force: true });
+  }
   return [...sddl.matchAll(/\(A;([^;]*);([^;]*);;;(?:BU|AU|WD)\)/gu)].some(([, flags = "", rights = ""]) => !flags.includes("IO") && readsData(rights));
 }
 
@@ -249,7 +257,6 @@ describe("session records in a checkout", () => {
       expect(await readableByOthers(earlier)).toBe(false);
       expect(await readableByOthers(join(storageRoot, ".gitignore"))).toBe(false);
     }
-    // Windows PowerShell's Get-Acl, which reads each ACL, can take seconds to start on a cold machine.
   }, 60_000);
 
   it("leave a .gitignore another account owns and this one may not read in place where that account owns the records folder too, so that account's Git still reads it", async ({ skip }) => {

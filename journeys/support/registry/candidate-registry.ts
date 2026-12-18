@@ -47,10 +47,22 @@ export interface CandidateRegistry {
    * stays unanswered until the registry closes.
    */
   fault(kind: RegistryFault | undefined, options?: { delayMs?: number }): void;
-  /** Every request received so far, in the order they came (`Date.now()` times). */
+  /** Every request received so far, in the order they came (times of the registry's {@link RegistryClock}). */
   requests(): readonly RegistryRequest[];
   close(): Promise<void>;
 }
+
+/** Where the registry reads the time, and how it holds a `slow` answer back: the system's, unless a test gives its own. */
+export interface RegistryClock {
+  now(): number;
+  /** Runs `run` once `ms` have passed. */
+  after(ms: number, run: () => void): void;
+}
+
+const SYSTEM_CLOCK: RegistryClock = {
+  now: () => Date.now(),
+  after: (ms, run) => void setTimeout(run, ms),
+};
 
 /** How late a `slow` registry answers, unless the fault says. */
 const SLOW_DELAY_MS = 2_000;
@@ -162,10 +174,11 @@ function rewrittenAnswer(answer: IncomingMessage, raw: Buffer, rewrite: Rewrite)
 
 /**
  * Starts the registry on a free local port. `upstream` is the registry it forwards to (default npmjs), and `build` a
- * local build whose packages it serves too.
+ * local build whose packages it serves too. `clock` times the requests and holds `slow` answers (the system's by default).
  */
-export async function startCandidateRegistry(options: { upstream?: string; build?: LocalBuild | undefined } = {}): Promise<CandidateRegistry> {
+export async function startCandidateRegistry(options: { upstream?: string; build?: LocalBuild | undefined; clock?: RegistryClock | undefined } = {}): Promise<CandidateRegistry> {
   const upstream = new URL(options.upstream ?? NPMJS);
+  const clock = options.clock ?? SYSTEM_CLOCK;
   const build = options.build;
   const built = new Map<string, BuildPackage>((build?.packages ?? []).map((each) => [each.name, each]));
   const tarballs = new Map<string, BuildPackage>((build?.packages ?? []).map((each) => [tarballPath(each), each]));
@@ -262,15 +275,15 @@ export async function startCandidateRegistry(options: { upstream?: string; build
   }
 
   const server: Server = createServer((incoming, response) => {
-    const request: RegistryRequest = { method: incoming.method ?? "GET", path: incoming.url ?? "/", receivedAt: Date.now() };
+    const request: RegistryRequest = { method: incoming.method ?? "GET", path: incoming.url ?? "/", receivedAt: clock.now() };
     received.push(request);
     response.on("finish", () => {
-      request.answeredAt = Date.now();
+      request.answeredAt = clock.now();
     });
     const now = fault;
     if (now?.kind === "offline") return;
     if (now?.kind === "error") return void incoming.socket.destroy();
-    if (now?.kind === "slow") return void setTimeout(() => answer(incoming, response), now.delayMs);
+    if (now?.kind === "slow") return clock.after(now.delayMs, () => answer(incoming, response));
     answer(incoming, response);
   });
   server.on("connection", (socket) => {

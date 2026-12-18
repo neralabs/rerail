@@ -204,6 +204,8 @@ export interface Scene {
   activity(): (RuleActivityTotals & Record<string, unknown>) | undefined;
   /** The rule's violations in the history, newest first, as the dashboard lists them. */
   history(): Array<ViolationHistoryEntry & Record<string, unknown>>;
+  /** The checkouts sessions hold, even when the operating system has ended their watches. */
+  registered(): ReadonlySet<string>;
   /** Which of the scene's checkouts the engine's watch holds now. */
   watched(): string[];
   /** The session that started `sessionId`, as the store records it (`sessions.dispatched_by_*`); undefined for none. */
@@ -502,6 +504,7 @@ export async function scene({ recordsIn, servicePerFolder = false }: SceneOption
     },
     activity: () => store.ruleActivity(0).get(RULE) as (RuleActivityTotals & Record<string, unknown>) | undefined,
     history: () => store.listViolationHistory({ since: 0, ruleId: RULE, limit: 100 }).violations as Array<ViolationHistoryEntry & Record<string, unknown>>,
+    registered: () => walks.registrations.registered(),
     watched: () => checkouts.filter(checkout => watch.folders.has(checkout)),
     lineage(sessionId) {
       const database = new Database(databasePath, { readonly: true });

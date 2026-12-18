@@ -19,6 +19,8 @@ import type { RerailDatabase } from "./database.js";
 import { DROPPED_HISTORY_TRIGGERS } from "./audit-history.js";
 import { schemaMigrations } from "./schema.js";
 
+type Say = (message: string, source: { requestId: string } | { auditId: string }) => void;
+
 /** One change to the shape of an existing table. Ids and order never change once released. */
 export interface Migration {
   /** Unique and stable: `schema_migrations` records it once the step has run. */
@@ -34,10 +36,10 @@ export interface Migration {
    * table others reference keeps them valid (or sets `PRAGMA defer_foreign_keys`); `rebuildTable` is only for a
    * table nothing references. It must tolerate a table this step changes not existing yet: the generated DDL that
    * runs after the steps creates it in its current shape. `addColumn` and `rebuildTable` do both. A line for the
-   * person, naming a damaged row the step left out, goes to `say`: the open writes it on its error output once its
-   * transaction has committed, so a row is named once, and only by a step the file records as run.
+   * person, naming a damaged row the step left out, goes to `say` without the filename or newline. The open saves
+   * it with the step and prints it on its error output once the transaction commits.
    */
-  up(database: RerailDatabase, say: (line: string) => void): void;
+  up(database: RerailDatabase, say: Say): void;
 }
 
 /** The step that keeps each rule provenance once; `rule-provenance-move.ts` moves what audits held before it. */
@@ -525,7 +527,7 @@ export const RERAIL_MIGRATIONS: readonly Migration[] = [
  * interrupted or failed first repository audit, replaced it, and the first audit it named stays `ongoing`. Nothing
  * else tells such an audit apart: an ongoing audit of the repository scope looks the same.
  */
-function markRecordedScans(database: RerailDatabase, say: (line: string) => void): void {
+function markRecordedScans(database: RerailDatabase, say: Say): void {
   const tables = new Set(database.all<{ name: string }>(sql`SELECT name FROM sqlite_master WHERE type = 'table'`).map(row => row.name));
   if (!tables.has("audits")) return;
   if (tables.has("audit_requests")) markRequestedScans(database, say);
@@ -539,13 +541,12 @@ function markRecordedScans(database: RerailDatabase, say: (line: string) => void
  * step: `daemon.log` in the daemon. The audits it ran stay in the session's history, as before the step, and stay there
  * once the row is mended, since the step runs once.
  */
-function markRequestedScans(database: RerailDatabase, say: (line: string) => void): void {
+function markRequestedScans(database: RerailDatabase, say: Say): void {
   database.run(sql.raw(MARK_REQUESTED_SCANS));
-  const file = database.$client.name;
-  for (const request of unreadRows(database, "audit_requests", "audit_ids_json", "id || ' of session ' || session_id")) {
-    say(`rerail: ${file}: marking the scans recorded before this Rerail's upgrade leaves out scan request ${request}: `
+  for (const { id, sessionId } of unreadRows(database, "audit_requests", "audit_ids_json", "id")) {
+    say(`marking the scans recorded before this Rerail's upgrade leaves out scan request ${id} of session ${sessionId}: `
       + "the audit_ids_json of its audit_requests row is not a JSON array, which only a damaged file or a hand edit leaves, so "
-      + "the audits it ran stay in the session's history, even once the row is mended.\n");
+      + "the audits it ran stay in the session's history, even once the row is mended.", { requestId: id });
   }
 }
 
@@ -558,13 +559,12 @@ const MARK_REQUESTED_SCANS = `UPDATE audits SET origin = 'scan' WHERE audit_id I
  * JSON array, `isJsonArray`), as `markRequestedScans` names a request. The history then holds none of its violations,
  * or none of the rules it ran; its own row is left as it is.
  */
-function sayHistoryLeftOut(database: RerailDatabase, say: (line: string) => void): void {
-  const file = database.$client.name;
+function sayHistoryLeftOut(database: RerailDatabase, say: Say): void {
   const lists = [["violations_json", "the violations of audit"], ["rule_revisions_json", "the rules run by audit"]] as const;
   for (const [column, what] of lists) {
-    for (const auditId of unreadRows(database, "audits", column, "audit_id")) {
-      say(`rerail: ${file}: filling the violation history from the audits recorded before this Rerail's upgrade leaves `
-        + `out ${what} ${auditId}: the ${column} of its audits row is not a JSON array, which only a damaged file or a hand edit leaves.\n`);
+    for (const { id: auditId } of unreadRows(database, "audits", column, "audit_id")) {
+      say(`filling the violation history from the audits recorded before this Rerail's upgrade leaves `
+        + `out ${what} ${auditId}: the ${column} of its audits row is not a JSON array, which only a damaged file or a hand edit leaves.`, { auditId });
     }
   }
 }
@@ -586,14 +586,10 @@ function listOrNone(value: string): string {
   return `CASE WHEN ${isJsonArray(value)} THEN ${value} END`;
 }
 
-/**
- * What `nameSql` gives for each row of `table` whose `column` holds no JSON array (`isJsonArray`). `table` and `column`
- * are checked as identifiers; `nameSql` is a trusted SQL expression over the row, which each caller writes as a literal,
- * and goes into the statement as it is.
- */
-function unreadRows(database: RerailDatabase, table: string, column: string, nameSql: string): string[] {
-  return database.all<{ name: string }>(sql.raw(`SELECT ${nameSql} AS name FROM ${identifier(table)} WHERE NOT ${isJsonArray(identifier(column))}`))
-    .map(row => row.name);
+/** Keep each omitted row's key with the notice so the notice goes with its history on reset. */
+function unreadRows(database: RerailDatabase, table: string, column: string, key: string): { id: string; sessionId: string | null }[] {
+  return database.all(sql.raw(`SELECT ${identifier(key)} AS id, session_id AS sessionId FROM ${identifier(table)}
+    WHERE NOT ${isJsonArray(identifier(column))}`));
 }
 
 /** `audits-origin`: the first repository audit each checkout's row still names is a scan. */
@@ -941,7 +937,7 @@ function replaceInDefinition(database: RerailDatabase, table: string, from: stri
  */
 export function migrate(
   database: RerailDatabase,
-  { fresh, floor, say }: { fresh: boolean; floor: number; say: (line: string) => void },
+  { fresh, floor, say }: { fresh: boolean; floor: number; say: Say },
   statements: readonly string[],
   migrations: readonly Migration[],
 ): number {

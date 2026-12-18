@@ -79,6 +79,8 @@ export const data = {
   packs: [],
   /** The installed packs left out, and the scoped checkout's `.rerail/rules` files left out, with why (`GET /api/rule-packs` `skipped`). */
   packsSkipped: [],
+  /** Quarantined custom library rules attached to the scoped repository that failed validation (`GET /api/library-rules` `quarantined`). */
+  quarantinedRules: [],
   /** `/healthz`: version, database path; `null` until the daemon answers once. */
   health: null,
   /** Coding agents found and connected (`GET /api/coding-agents`); loaded for Settings. */

@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { parsePacksFile } from "../../../../src/engine/catalog/packs-file/packs-file.js";
 import {
+  checkReferencedConfigurationText,
   checkRepositoryManifest,
   checkRepositoryManifestRange,
   checkRepositoryManifestText,
@@ -196,7 +197,7 @@ describe(".rerail/rerail.json repository version manifest", () => {
 
     it.each([
       { label: "a version that is not exact", packs: [{ id: "complexity", version: "^0.1.9" }], reason: /^\.rerail\/rerail\.json packs\[0\]\.version must be one exact version/u },
-      { label: "a key the format does not define", packs: [{ path: "packs/rerail", mode: "steer" }], reason: /^\.rerail\/rerail\.json packs\[0\] must have "id" and "version"/u },
+      { label: "a key the format does not define", packs: [{ path: "packs/rerail", mode: "steer" }], reason: /^\.rerail\/rerail\.json packs\[0\] must have "id", and optionally "version", for a published pack/u },
       { label: "a pack named twice", packs: [{ id: "complexity", version: "0.1.9" }, { id: "complexity", version: "0.1.8" }], reason: /^\.rerail\/rerail\.json lists @neralabs\/rerail-pack-complexity twice$/u },
       { label: "a path outside the repository", packs: [{ path: "../elsewhere" }], reason: /^\.rerail\/rerail\.json packs\[0\]\.path "\.\.\/elsewhere" must name a folder inside the repository/u },
       { label: "a list that is not one", packs: { path: "packs/rerail" }, reason: /^\.rerail\/rerail\.json is invalid: packs: /u },
@@ -228,11 +229,62 @@ describe(".rerail/rerail.json repository version manifest", () => {
       expect(checkRepositoryManifestText(text, PATH, current)).toEqual({ ok: false, path: PATH, reason, unsatisfiedCore: { range: core, current } });
     });
 
+    it("refuses a pack without a version in .rerail/packs.json, which releases that need one read", () => {
+      expect(() => parsePacksFile(JSON.stringify({ schema: "rerail.packs/1", packs: [{ id: "react" }] }))).toThrow(/^\.rerail\/packs\.json packs\[0\] must have "id" and "version" for a published pack/u);
+    });
+
     it("refuses a file that lists packs past 16 KiB unread", async () => {
       const root = await tempCheckout();
       const packs = Array.from({ length: 1000 }, (_, index) => ({ path: `packs/pack-${index}` }));
       const path = writeManifest(root, { core: ">=0.3.2-0", packs });
       expect(checkRepositoryManifest(root, "0.3.2")).toEqual({ ok: false, path, reason: ".rerail/rerail.json is larger than 16 KiB" });
+    });
+  });
+
+  describe("channel (Decision 0807)", () => {
+    const PATH = "/repo/.rerail/rerail.json";
+
+    it("reads a channel, and a published pack without a version as one that follows it, under a core that admits no release before 0.3.3", () => {
+      expect(checkRepositoryManifestText(JSON.stringify({ core: ">=0.3.3-0", channel: "canary", packs: [{ id: "react" }, { id: "complexity", version: "0.1.9" }] }), PATH, "0.3.3")).toEqual({
+        ok: true,
+        manifest: {
+          core: ">=0.3.3-0",
+          channel: "canary",
+          packs: [
+            { kind: "published", id: "react", packageName: "@neralabs/rerail-pack-react" },
+            { kind: "published", id: "complexity", packageName: "@neralabs/rerail-pack-complexity", version: "0.1.9" },
+          ],
+        },
+      });
+    });
+
+    it.each([
+      { what: "a channel", file: { core: "^0.3.2-0", channel: "next" }, uses: "names a channel" },
+      { what: "a pack without a version", file: { core: ">=0.3.2-0", packs: [{ id: "react" }] }, uses: "lists @neralabs/rerail-pack-react without a version" },
+    ])("refuses $what under a core that admits a release before 0.3.3, naming the core to write", ({ file, uses }) => {
+      expect(checkRepositoryManifestText(JSON.stringify(file), PATH, "0.3.2")).toEqual({
+        ok: false,
+        path: PATH,
+        reason: `.rerail/rerail.json ${uses}, which Rerail reads from 0.3.3, but its core ${file.core} admits earlier releases, which would refuse it. Write "core": ">=0.3.3-0" in .rerail/rerail.json.`,
+        core: file.core,
+        floored: expect.objectContaining({ core: file.core }),
+      });
+    });
+
+    it("answers 0.3.2 with the upgrade message for a file whose core excludes it, before reading the channel", () => {
+      expect(checkRepositoryManifestText(JSON.stringify({ core: ">=0.3.3-0", channel: "canary" }), PATH, "0.3.2")).toMatchObject({ ok: false, reason: "This repository needs Rerail >=0.3.3-0 (you have 0.3.2). Run rerail update." });
+    });
+
+    it("reads the file whichever Rerail runs when asked to (null), as config resolve does", () => {
+      expect(checkRepositoryManifestText(JSON.stringify({ core: ">=9.0.0-0", channel: "next" }), PATH, null)).toEqual({ ok: true, manifest: { core: ">=9.0.0-0", channel: "next" } });
+    });
+
+    it("refuses a channel that is not one, and a channel in a folder's own file", () => {
+      expect(checkRepositoryManifestText(JSON.stringify({ core: ">=0.3.3-0", channel: "beta" }), PATH, "0.3.3")).toMatchObject({ ok: false, reason: expect.stringMatching(/^\.rerail\/rerail\.json is invalid: channel: /u) });
+      expect(checkReferencedConfigurationText(JSON.stringify({ channel: "next", packs: [] }), "web/.rerail/rerail.json")).toEqual({
+        ok: false,
+        reason: "web/.rerail/rerail.json has a channel, which only the repository's top-level .rerail/rerail.json has: one Rerail runs the whole tree. Remove it.",
+      });
     });
   });
 

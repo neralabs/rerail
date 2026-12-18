@@ -73,6 +73,7 @@ export const RERAIL_SCHEMA_STATEMENTS: readonly string[] = [
   "CREATE TABLE IF NOT EXISTS `rule_approvals` (\n\t`subject_kind` text NOT NULL,\n\t`subject_id` text NOT NULL,\n\t`digest` text NOT NULL,\n\t`approved_at` integer NOT NULL,\n\tPRIMARY KEY(`subject_kind`, `subject_id`, `digest`),\n\tCONSTRAINT \"rule_approvals_subject_kind\" CHECK(\"rule_approvals\".\"subject_kind\" IN ('rule', 'pack'))\n)",
   "CREATE TABLE IF NOT EXISTS `merge_assist_state` (\n\t`key` text PRIMARY KEY NOT NULL,\n\t`value_json` text NOT NULL,\n\t`updated_at` integer\n)",
   "CREATE TABLE IF NOT EXISTS `schema_migrations` (\n\t`id` text PRIMARY KEY NOT NULL,\n\t`applied_at` integer NOT NULL\n)",
+  "CREATE TABLE IF NOT EXISTS `upgrade_notices` (\n\t`id` integer PRIMARY KEY NOT NULL,\n\t`message` text NOT NULL,\n\t`request_id` text,\n\t`audit_id` text,\n\tFOREIGN KEY (`request_id`) REFERENCES `audit_requests`(`id`) ON UPDATE no action ON DELETE cascade,\n\tFOREIGN KEY (`audit_id`) REFERENCES `audits`(`audit_id`) ON UPDATE no action ON DELETE cascade\n)",
   "CREATE TRIGGER IF NOT EXISTS `audits_rule_provenance_delete` AFTER DELETE ON `audits`\n  WHEN OLD.rule_provenance_id IS NOT NULL\n  BEGIN\n  DELETE FROM audit_rule_provenances WHERE provenance_id = OLD.rule_provenance_id\n    AND NOT EXISTS (SELECT 1 FROM audits WHERE rule_provenance_id = OLD.rule_provenance_id);\n  END",
 ];
 

@@ -11,7 +11,7 @@
  *
  * Each helper that puts a file in place syncs it to the disk first: a rename or link can reach the disk before the
  * file's text, so a power cut or an operating system crash just after it could leave the file empty or cut short. Only
- * the separate session-record writer skips it while a coding agent waits for a hook. `placeFileSync` goes on without
+ * an empty session marker skips the sync. `placeFileSync` goes on without
  * it when the sync fails, rather than lose a file another writer made. To
  * make text the whole of a file, use `replaceFile` or `replaceFileSync`; to make a file only where no file is there, so
  * that two processes making it at once agree on one text, `linkNewFileSync`; to put in place a file another writer

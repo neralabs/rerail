@@ -218,7 +218,7 @@ describe("a session record of any size", () => {
     const { preimages: _closed, ...closed } = closedCall;
     const { preimages: _first, ...first } = firstTaken;
     expect(await readSessionLedger(at.record, { sampleText: true })).toEqual({
-      entries: [closed, result, open, first, secondTaken], lines: 5, appendState: { prefix: "", truncateTo: null },
+      entries: [closed, result, open, first, secondTaken], lines: 5, appendState: { cut: null },
     });
   });
 

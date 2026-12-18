@@ -1,1 +1,0 @@
-`rerail scan --scope git-diff`, and a scan given `--path` or `--paths-from`, now run each rule pack's rules that judge a file on its own over the selected files alone, not over the whole repository; rules that read across files still read every file. A pull request's scan of an 850-file repository took about a minute instead of over ten.

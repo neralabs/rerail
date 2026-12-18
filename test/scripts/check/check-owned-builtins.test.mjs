@@ -4,7 +4,7 @@ import { existsSync } from "node:fs";
 import { join, posix } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { LEFT_OUT, ownedBuiltinProblems, RULES } from "../../../scripts/check/check-owned-builtins.mjs";
+import { LEFT_OUT, ownedBuiltinProblems, READ_ONLY_FOR_A_BUILD, RULES } from "../../../scripts/check/check-owned-builtins.mjs";
 import { printedPlaces, runCheck } from "../support/run-check.mjs";
 
 const rules = (problems) => problems.map(({ path, line, rule }) => `${path}:${line}:${rule}`);
@@ -55,6 +55,7 @@ const FORMS = {
 /** A file each named rule covers, the owner aside. */
 const COVERED = {
   "file-replace": "src/a.ts", "file-link": "src/a.ts", "file-place": "src/a.ts", "checkout-paths": "src/engine/catalog/a.ts", "no-follow": "src/a.ts",
+  "rule-file-stamps": "src/engine/catalog/worktree-pack.ts",
 };
 
 /** A repository whose src/ loads node:child_process only in its owner, and whose test/ loads it too. */
@@ -189,6 +190,26 @@ describe("check-owned-builtins", () => {
     }
   });
 
+  it("covers rule-file-stamps in each module of the catalog's code a kept catalog's builder reaches by a value import, but those read only for a build", () => {
+    const stamps = 'import { lstatSync } from "node:fs";\nexport const at = path => lstatSync(path);\n';
+    const problems = ownedBuiltinProblems([
+      { path: "src/engine/catalog/packs-file/checkout-packs.ts", text: 'import { a } from "./packs-file.js";\nimport { b } from "../rule-packs.js";\nimport type { C } from "../c.js";\nimport { d } from "../../git.js";\n' },
+      { path: "src/engine/catalog/packs-file/packs-file.ts", text: stamps },
+      { path: "src/engine/catalog/rule-packs.ts", text: stamps },
+      { path: "src/engine/catalog/c.ts", text: stamps },
+      { path: "src/engine/git.ts", text: stamps },
+      { path: "src/engine/catalog/worktree-pack.ts", text: 'import { ruleKindOf } from "./rule-store.js";\n' },
+      { path: "src/engine/catalog/rule-store.ts", text: 'import { readStoredCodeRule } from "./rule-quarantine.js";\n' },
+      { path: "src/engine/catalog/rule-quarantine.ts", text: stamps },
+    ]);
+    expect(rules(problems)).toEqual([
+      "src/engine/catalog/packs-file/packs-file.ts:1:rule-file-stamps",
+      "src/engine/catalog/rule-quarantine.ts:1:rule-file-stamps",
+    ]);
+    const root = fileURLToPath(new URL("../../../", import.meta.url));
+    for (const [path, reason] of Object.entries(READ_ONLY_FOR_A_BUILD)) expect([existsSync(join(root, path)), reason !== ""], path).toEqual([true, true]);
+  });
+
   it("covers every module of the API, where a caller's folder is resolved and looked for in its checkout", () => {
     const problems = ownedBuiltinProblems([
       { path: "src/api/mcp.ts", text: 'import { realpathSync } from "node:fs";\n' },
@@ -317,12 +338,44 @@ describe("check-owned-builtins", () => {
     ])).toEqual([]);
   });
 
+  it("refuses raw Rerail database opens even beside the outbox's own file", () => {
+    const path = "src/runtime/remote-outbox.ts";
+    const problems = ownedBuiltinProblems([{ path, text: [
+      'import Sqlite from "better-sqlite3";',
+      'import { DatabaseSync as Builtin } from "node:sqlite";',
+      'function openState(home) { return new Sqlite(join(home, REMOTE_OUTBOX_FILE)); }',
+      'const open = Sqlite;',
+      'new Sqlite(path, { readonly: true });',
+      'open(join(home, RERAIL_DATABASE_FILE));',
+      'new Builtin("rerail.sqlite");',
+    ].join("\n") }]);
+    expect(rules(problems)).toEqual([5, 6, 7].map(line => `${path}:${line}:sqlite-open`));
+  });
+
+  it("refuses an unlisted home log beside the list or in another writer", () => {
+    const problems = ownedBuiltinProblems([
+      { path: "src/engine/storage/rerail-home.ts", text: 'const HOME_LOGS = { daemon: { format: "text", files: ["daemon.log"] } };\nconst extra = "extra.log";' },
+      { path: "src/hosts/a.ts", text: 'appendFileSync(join(home, "notes.jsonl"), line);\nconst more = `${kind}.log`;\nconst pattern = String.raw`console\\.log`;' },
+    ]);
+    expect(rules(problems)).toEqual(["src/engine/storage/rerail-home.ts:2:home-logs", "src/hosts/a.ts:1:home-logs", "src/hosts/a.ts:2:home-logs"]);
+  });
+
+  it("refuses a home log even when the local has a session reader's name", () => {
+    const problems = ownedBuiltinProblems([{ path: "src/hosts/a.ts", text: [
+      'const directory = home;',
+      'join(directory, "events.jsonl");',
+      'join(ledger.directory, "watermarks.jsonl");',
+      'join(renamed, SESSION_LEDGER.file);',
+    ].join("\n") }]);
+    expect(rules(problems)).toEqual(["src/hosts/a.ts:2:home-logs", "src/hosts/a.ts:3:home-logs"]);
+  });
+
   // Before the stores were listed, the session wrote its watermarks with openLedgerFile and each host's hooks wrote
   // the files beside their held steers with writeLedgerFile, each raw: a writer of each folder of a session's records,
   // planted again, however it reaches the two. A write through replaceFile or node:fs is not one the row sees.
   it("flags a call of writeLedgerFile or openLedgerFile outside session-records.ts, however it reaches the two", () => {
     const problems = ownedBuiltinProblems([
-      { path: "src/runtime/a.ts", text: 'import * as ledger from "../engine/storage/ledger-paths.js";\nconst file = join(sessionDirectory(root, id), "watermarks.jsonl");\nawait ledger.openLedgerFile(file, O_APPEND);\n' },
+      { path: "src/runtime/a.ts", text: 'import * as ledger from "../engine/storage/ledger-paths.js";\nconst file = join(sessionDirectory(root, id), WATERMARKS.file);\nawait ledger.openLedgerFile(file, O_APPEND);\n' },
       { path: "src/hosts/codex/b.ts", text: 'import { writeLedgerFile } from "../../engine/storage/ledger-paths.js";\nawait writeLedgerFile(`${pendingPath(root, "codex", id)}.notes`, folder, text);\n' },
       { path: "src/hosts/cursor/c.ts", text: 'const { writeLedgerFile: write } = await import("../../engine/storage/ledger-paths.js");\nawait write(path, folder, text);\n' },
       { path: "src/harness/d.ts", text: 'export { openLedgerFile } from "../engine/storage/ledger-paths.js";\n' },

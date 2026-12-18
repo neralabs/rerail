@@ -12,7 +12,7 @@ use std::cmp::Ordering;
 use std::fmt;
 
 /// The `.rerail` engine version implemented by this build.
-pub const CURRENT: &str = "0.3.1";
+pub const CURRENT: &str = "0.3.3";
 
 /// A parsed SemVer 2.0 version (`MAJOR.MINOR.PATCH[-PRERELEASE]`).
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -13,6 +13,10 @@ export const GPU_KERNELS_PREFIX = "rerail-kernels-";
 
 /** In the Rerail home: the npm prefix the GPU kernels package is installed into. */
 export const INSTALLED_KERNELS_DIR = "kernels";
+/** Beside the prefix in the Rerail home: the prefix an install builds before it takes the prefix's place. */
+export const KERNELS_STAGING_DIR = `${INSTALLED_KERNELS_DIR}.staging`;
+/** Beside the prefix in the Rerail home: the prefix an install moved aside while it puts the new one in place. */
+export const KERNELS_ASIDE_DIR = `${INSTALLED_KERNELS_DIR}.old`;
 
 /** The npm prefix the GPU kernels package is installed into: `$RERAIL_HOME/kernels`. */
 export function installedKernelsPrefix(home: string = defaultRerailHome()): string {

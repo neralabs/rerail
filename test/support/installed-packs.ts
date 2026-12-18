@@ -5,7 +5,7 @@
  */
 import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
-import { defaultRerailHome, installedPacksPrefix, rulePackPackageOf, type ConversationRule } from "../../src/engine/index.js";
+import { defaultRerailHome, describeDeadlineMs, installedPacksPrefix, rulePackPackageOf, type ConversationRule } from "../../src/engine/index.js";
 import type { PackStore } from "../../src/setup/index.js";
 import { fixturesPath, repositoryPath } from "./oracles.js";
 import { removeFolderSync } from "./platform/remove-folder.js";
@@ -57,6 +57,14 @@ export function installPackDirectory(directory: string, name: string, home: stri
   record(home, packageName, spec);
   return installed;
 }
+
+/**
+ * A test's own limit for reading the shipped or installed packs cold, the python pack's rules among them: the
+ * product's limit for that read (`describeDeadlineMs`, 5 minutes, decision 0771 §8) and a margin, 3 minutes on
+ * Windows, whose runners read two to three times slower than Linux, 1 elsewhere. The test's limit sits above the
+ * product's, so a read that runs out ends with the product's message rather than the test's timeout.
+ */
+export const COLD_PACK_READ_MS = describeDeadlineMs() + (process.platform === "win32" ? 180_000 : 60_000);
 
 /** The version in the `package.json` of the pack in `directory`. */
 export const versionOf = (directory: string): string => (JSON.parse(readFileSync(join(directory, "package.json"), "utf8")) as { version: string }).version;

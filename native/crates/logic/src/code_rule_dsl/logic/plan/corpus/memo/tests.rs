@@ -36,6 +36,10 @@
     #[test]
     fn a_queued_entry_is_read_from_the_segment_the_run_wrote() {
         use super::super::super::lower::Domain;
+        // This thread is a run's, before its waves: its lookups read the store even while another test's run is in its
+        // waves (a thread of no run goes by the process's count, `profile::inside_waves`, and then misses the entry
+        // just written).
+        let _run = crate::code_rule_dsl::logic::profile::run_begins();
         let dir = tempfile::tempdir().unwrap();
         let store = ContentStore::open(&dir.path().join("store.sqlite")).unwrap();
         let domains: BTreeMap<String, Vec<Domain>> = [("r".to_owned(), vec![Domain::Int, Domain::Int])].into();
