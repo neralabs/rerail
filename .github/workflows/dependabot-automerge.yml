@@ -8,7 +8,9 @@ name: Dependabot auto-merge
 #    or patch one and not the reviewer's own pin, then dispatches CI on the branch as the neralabs-ci app. That run is
 #    not Dependabot's, so it runs everything.
 # 2. `arm`, when that dispatched CI run passes: if the pull request's head is still the commit the reviewer approved,
-#    it enables auto-merge (squash) pinned to that commit with --match-head-commit, so a later push merges nothing.
+#    it adds the `merge-queue` label so Mergify queues and squash-merges it through the same queue gate as every other
+#    PR. With `dismiss_stale_reviews_on_push: true` on `Main Branch Rules`, any later Dependabot rebase dismisses the
+#    approval and dequeues the PR until the reviewer approves the new head.
 #
 # A major update, the reviewer's own pin (`reviewer` group), or an update fetch-metadata cannot read goes to a person.
 # fetch-metadata reads the head commit, so a pull request that dependabot-pins.yml pushed to (the OMP SDK and ast-grep
@@ -17,8 +19,7 @@ name: Dependabot auto-merge
 # Neither job checks out or runs anything from the branch; the dispatched CI run does, on the commit the reviewer read.
 # Both jobs mint the neralabs-ci app's token from RELEASE_APP_CLIENT_ID and the Actions secret RELEASE_APP_PRIVATE_KEY,
 # as release-pr.yml does. Neither event's actor is Dependabot (the reviewer app approves; the neralabs-ci app
-# dispatches), so GitHub hands them Actions secrets, not Dependabot secrets. Auto-merge needs the repository's
-# "Allow auto-merge" setting.
+# dispatches), so GitHub hands them Actions secrets, not Dependabot secrets.
 
 on:
   pull_request_review:
@@ -98,7 +99,7 @@ jobs:
         run: gh workflow run ci.yml --repo "$GITHUB_REPOSITORY" --ref "$BRANCH"
 
   arm:
-    name: Enable auto-merge on the approved commit
+    name: Queue the approved Dependabot pull request
     # A CI run the neralabs-ci app dispatched on a Dependabot branch, that passed. A person dispatching CI arms nothing.
     if: >-
       ${{
@@ -150,15 +151,13 @@ jobs:
         with:
           client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
           private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
-          permission-contents: write
           permission-pull-requests: write
 
-      # --match-head-commit: GitHub refuses the merge if the head is no longer the commit the reviewer approved and CI
-      # just passed on.
-      - name: Enable auto-merge
+      # Adds the `merge-queue` label so Mergify queues and squash-merges the PR through the same queue gate as every
+      # other PR. REST `issues/<pr>/labels` creates the label if absent and needs only pull-requests:write.
+      - name: Add merge-queue label
         if: steps.pr.outputs.number != ''
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           PR: ${{ steps.pr.outputs.number }}
-          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
-        run: gh pr merge "$PR" --repo "$GITHUB_REPOSITORY" --auto --squash --match-head-commit "$HEAD_SHA"
+        run: gh api -X POST "repos/$GITHUB_REPOSITORY/issues/$PR/labels" -f 'labels[]=merge-queue' --silent

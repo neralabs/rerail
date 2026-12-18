@@ -50,6 +50,7 @@ scopes:
 merge_queue:
   mode: parallel
   max_parallel_checks: 4
+  queue_controls_comment: false
 
 priority_rules:
   - name: Release pull request priority
@@ -59,8 +60,10 @@ priority_rules:
 
 merge_protections_settings:
   # Native zero-click flow for human PRs: non-draft, approved, all review threads resolved, and Tier-1 green ->
-  # auto-queue. Release PRs opt in via `merge-queue`. Dependabot PRs stay on dependabot-automerge.yml so its
-  # approved-at-head (`--match-head-commit`) guard remains the sole merge path for dependency updates.
+  # auto-queue. Release PRs and Dependabot PRs (via dependabot-automerge.yml after full CI + approved-at-head check)
+  # opt in via `merge-queue`.
+  # Cutover prerequisite: enable `dismiss_stale_reviews_on_push: true` on `Main Branch Rules` (ruleset 24602409) before
+  # activating Merge Protections so post-approval pushes and Dependabot rebases cannot auto-queue without re-review.
   auto_merge_conditions:
     - or:
         - and:
@@ -72,7 +75,6 @@ merge_protections_settings:
             - -label = do-not-merge
         - and:
             - base = main
-            - author != dependabot[bot]
             - head-repo-full-name = neralabs/rerail
             - -draft
             - -label = do-not-merge
@@ -118,7 +120,9 @@ queue_rules:
     queue_conditions:
       - base = main
       - head != changeset-release/main
-      - author != dependabot[bot]
+      - or:
+          - author != dependabot[bot]
+          - label = merge-queue
       - head-repo-full-name = neralabs/rerail
       - -draft
       - -label = do-not-merge

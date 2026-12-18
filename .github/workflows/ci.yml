@@ -63,6 +63,9 @@ concurrency:
 # job skipped by its own condition (forks, Dependabot, the Release pull request, the path filters) does not fail it.
 #
 # Two-tier CI split (active once repository variable `MERGE_QUEUE_TIERED` is set to `on`):
+#   - Prerequisites before turning `MERGE_QUEUE_TIERED` on: enforce queue-only merges (require Mergify's queue check)
+#     and `dismiss_stale_reviews_on_push: true` on `Main Branch Rules` (ruleset 24602409) so direct merges cannot skip
+#     Tier 2 and post-approval pushes cannot auto-queue without re-review.
 #   - Ordinary `pull_request` pushes run Tier 1; Tier-2 jobs (gated on `needs.changes.outputs.tier2 == 'true'`) run on
 #     `push`, `workflow_dispatch`, genuine same-repository Mergify queue drafts (`mergify[bot]`, draft,
 #     `mergify/merge-queue/*`), and PRs labeled `ci:full` (`ci:full` takes effect on the next push because a re-run
@@ -278,9 +281,11 @@ jobs:
       rust-nextest-filter: ${{ steps.select.outputs.rust-nextest-filter || 'all()' }}
       rust-engine: ${{ steps.select.outputs.rust-engine || 'true' }}
     steps:
-      # Mergify names queue draft branches `mergify/merge-queue/<base>/pr-<N>-<hash>` where <N> is the first queued PR.
+      # Mergify names queue draft branches `mergify/merge-queue/<10 hex>` and titles active drafts
+      # `merge queue: checking #<N>[, #<M>...] on <base> (<sha>)[, stacked on #<K>...]`. Matching only a single `#<N>`
+      # immediately before ` on ` excludes multi-PR batches and ignores PRs this draft is stacked on. Because
       # `.mergify.yml` isolates `changeset-release/main` in `release` (`batch_size: 1`) and excludes it from `default`,
-      # so a genuine Mergify queue draft whose PR <N> has head ref `changeset-release/main` is always a solo Release PR.
+      # a genuine Mergify queue draft checking solo PR #<N> whose head ref is `changeset-release/main` is the Release PR.
       - id: release-queue
         name: Check whether this queue draft is the Release pull request
         if: >-
@@ -291,12 +296,12 @@ jobs:
           startsWith(github.head_ref, 'mergify/merge-queue/')
         env:
           GH_TOKEN: ${{ github.token }}
-          HEAD_REF: ${{ github.head_ref }}
+          TITLE: ${{ github.event.pull_request.title }}
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
           is_release=false
-          if [[ "$HEAD_REF" =~ /pr-([0-9]+)- ]]; then
+          if [[ "$TITLE" =~ ^merge\ queue:\ checking\ \#([0-9]+)\ on\  ]]; then
             pr_num="${BASH_REMATCH[1]}"
             head_ref="$(gh api "repos/${REPO}/pulls/${pr_num}" --jq '.head.ref')"
             if [ "$head_ref" = "changeset-release/main" ]; then
