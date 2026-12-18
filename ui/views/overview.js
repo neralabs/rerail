@@ -104,7 +104,7 @@ function welcomeBanner(repo) {
   const welcome = welcomeOf(), n = welcome.packs.length, customN = welcome.customPacks.length;
   const packs = `${n === 0 ? "" : `${fmt(n)} ${plural(n, "rule pack")}, `}${customN === 0 ? "" : `${fmt(customN)} custom ${plural(customN, "pack")}, `}`;
   return h("div.welcome", { role: "status" }, icon("wave", 22), h("div", null,
-    h("b", null, `Hi! Rerail is on in ${repo}: ${packs}${fmt(steer)} ${plural(steer, "rule")} steering${log ? `, ${fmt(log)} on Log` : ""}.`),
+    h("b", null, `Hi! Rerail is on in ${repo}: ${packs}${fmt(steer)} ${plural(steer, "rule")} steering${log ? `, ${fmt(log)} on Log only` : ""}.`),
     welcomeBody(welcome)),
   h("button.x", { "data-act": "dismisswelcome", "aria-label": "Dismiss" }, "✕"));
 }
@@ -152,14 +152,37 @@ function renderUpdate(root) {
   h("button.x", { "data-act": "dismissupdate", "aria-label": "Dismiss" }, "✕"))));
 }
 
-/** The repo's `.rerail/` files (`.rerail/rerail.json` or `.rerail/rules`) left out, each with why; they run nothing until fixed. Not dismissible. */
-function renderLeftOut(root) {
+/** Banner for quarantined custom library rules attached to this repo that failed validation and are skipped. */
+export function quarantinedRulesBanner(quarantined) {
+  if (!quarantined || quarantined.length === 0) return null;
+  const n = quarantined.length;
+  const heading = n === 1
+    ? "1 custom rule on this computer could not be loaded and is skipped."
+    : `${fmt(n)} custom rules on this computer could not be loaded and are skipped.`;
+  const firstId = quarantined[0].ruleId;
+  return h("div.welcome.warn", { role: "status" }, icon("steered", 22), h("div", null,
+    h("b", null, heading),
+    ...quarantined.map(({ ruleId, reason }) => h("p", null, h("span.mono", null, ruleId), `: ${reason}`)),
+    h("p", null, "Fix the rule and this updates on its own. ", h("span.mono", null, `rerail rules show ${firstId}`), " says the same.")));
+}
+
+/** The repo's `.rerail/` files (`.rerail/rerail.json` or `.rerail/rules`) left out, plus any quarantined custom library rules, each with why; they run nothing until fixed. Not dismissible. */
+export function renderLeftOut(root) {
   const leftOut = data.loaded ? worktreeLeftOut(data.packsSkipped, data.checkout?.checkoutPath) : [];
+  const quarantined = data.loaded ? data.quarantinedRules : [];
   const banner = leftOutBanner(leftOut);
-  setContent(root, JSON.stringify(leftOut), () => (banner === null ? null : h("div.welcome.warn", { role: "status" }, icon("steered", 22), h("div", null,
-    h("b", null, banner.heading),
-    ...leftOut.map(({ file, reason, manifest }) => h("p", null, ...(manifest === "main" ? ["From main · "] : []), h("span.mono", null, file), `: ${reason}`)),
-    h("p", null, ...(banner.fixHint ? ["Fix the file and this updates on its own. "] : []), h("span.mono", null, "rerail packs list"), " in the repo says the same.")))));
+  setContent(root, JSON.stringify([leftOut, quarantined]), () => {
+    const items = [];
+    if (banner !== null) {
+      items.push(h("div.welcome.warn", { role: "status" }, icon("steered", 22), h("div", null,
+        h("b", null, banner.heading),
+        ...leftOut.map(({ file, reason, manifest }) => h("p", null, ...(manifest === "main" ? ["From main · "] : []), h("span.mono", null, file), `: ${reason}`)),
+        h("p", null, ...(banner.fixHint ? ["Fix the file and this updates on its own. "] : []), h("span.mono", null, "rerail packs list"), " in the repo says the same."))));
+    }
+    const qBanner = quarantinedRulesBanner(quarantined);
+    if (qBanner !== null) items.push(qBanner);
+    return items.length === 0 ? null : items;
+  });
 }
 
 /**

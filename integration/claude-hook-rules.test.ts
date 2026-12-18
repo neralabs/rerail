@@ -223,14 +223,24 @@ async function writeTooComplex(session: Session, file: string, agent?: string): 
  * exceeds the 5s `OPEN_WAIT_MS` / `RULES_CHANGED_WAIT_MS` cap on a loaded runner.
  */
 async function awaitRerailWarm(session: Session, relPath: string): Promise<void> {
-  const answer = await writePyFile(session, join(session.projectDir, ...relPath.split("/")), "x = 1\n");
+  const file = join(session.projectDir, ...relPath.split("/"));
+  const answer = await writePyFile(session, file, "x = 1\n");
   expect(answer.stderr).toBe("");
+  await awaitChecked(session, file);
+}
+
+/**
+ * Waits until a finished audit of `session` that ran `RULE` names `file`: the session's check of its edit ended. What
+ * is left of it, the steer's placement, is no wait for a boundary's budget (`RUN_END_WAIT_MS`), which a check on a
+ * loaded runner can spend whole, so the steer then misses the stop that should carry it.
+ */
+async function awaitChecked(session: Session, file: string): Promise<void> {
   await vi.waitFor(() => {
     const reader = new SqliteAuditReader(defaultRerailDatabasePath());
     let found: AuditRecord | undefined;
     try {
       found = reader.list({ limit: 200 }).audits.find(
-        audit => audit.sessionId === session.id && audit.status !== "running" && audit.paths.includes(relPath)
+        audit => audit.sessionId === session.id && audit.status !== "running" && audit.paths.some(path => basename(path) === basename(file))
           && audit.ruleProvenance.some(entry => entry.ruleId === RULE),
       );
     } finally {
@@ -471,8 +481,12 @@ describe("the Claude Code hook against a daemon of this build", () => {
     await startSession(session);
     await awaitRerailWarm(session, "src/app/warm_probe.py");
     const edits = [await writeTooComplex(session, files[0]!), await writeTooComplex(session, files[1]!, "agent-1")];
+    // The subagent's steer rides its stop at the latest: its check ends first (`awaitChecked`), as do the others'
+    // before the turn's.
+    await awaitChecked(session, files[1]!);
     await endSubagent(session, "agent-1");
     edits.push(await writeTooComplex(session, files[2]!));
+    for (const file of [files[0]!, files[2]!]) await awaitChecked(session, file);
     expectSteeredByStop(session, [...edits, await endTurn(session)], files);
     await expectRulesFired(session, files);
   }, 120_000);

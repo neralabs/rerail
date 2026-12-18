@@ -1,5 +1,5 @@
 /**
- * The rule sheet's own state and clicks: the Steer · Log choice, the "Edit with coding agent" box, the "What the
+ * The rule sheet's own state and clicks: the Steer · Log only choice, the "Edit with coding agent" box, the "What the
  * agent sees" hand-off and the two-step Delete. At most one of the three boxes is open; opening one closes the others.
  */
 import { data, ui, panelRuleId, titleOf } from "../state.js";

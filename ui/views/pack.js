@@ -30,6 +30,7 @@ import { removePackControl } from "../render/pack-panel.js";
 import { dismissPackEdits, packEditsKey, packEditsNotice } from "../render/rule-changes.js";
 import { moveAllRules } from "../render/rule-migrate.js";
 import { canMoveToRepo, checkoutTargetLabel } from "../render/rule-sheet-model.js";
+import { quarantinedRulesBanner } from "./overview.js";
 
 export const needs = ["rules", "packs", "activity"];
 
@@ -115,21 +116,25 @@ function renderNotice(root) {
   const created = onCustomRules(), searching = onSearch(), language = languageHere(), pack = pagePack(), repo = repoName() || "this repo";
   const ready = pageReady();
   const added = pack ? isAttached(pack) : false;
-  setContent(notice, JSON.stringify([ready, ui.view, ui.pack, language, pack?.name, added, ui.removeAsk, repo]), () => h("div.list", null, h("div.empty", null,
-    !ready ? h("h3", null, "Loading…")
-      : created ? [h("h3", null, "No custom rules yet."),
-        h("p", null, "Write one with your coding agent: run ", h("span.mono", null, CREATE_COMMAND), " in a session and it lands here."),
-        h("p.acts", null, h("button.btn.sm.solid", { "data-act": "nav", "data-i": "create" }, icon("plus"), "Create a rule"))]
-      : searching ? [h("h3", null, `No rules in ${repo} yet.`), h("p", null, "Search rules finds a rule in the custom rules or in any rule pack added here."),
-        h("p.acts", null, h("button.btn.sm.solid", { "data-act": "nav", "data-i": "packs" }, icon("plus"), "Add rule packs"))]
-      : language !== null && languageName(language) === undefined ? [h("h3", null, "No language by that name."), h("p", null, h("span.mono", null, language))]
-      : language !== null ? [h("h3", null, `No ${languageName(language)} rules in ${repo} yet.`),
-        h("p", null, "A language’s page lists every rule that runs on its code, from any rule pack added here."),
-        h("p.acts", null, h("button.btn.sm.solid", { "data-act": "nav", "data-i": "packs" }, icon("plus"), "Add rule packs"))]
-      : pack === undefined ? [h("h3", null, "No rule pack by that name."), h("p", null, h("span.mono", null, ui.pack))]
-        : added ? [h("h3", null, `No ${pack.name} rules in ${repo} yet.`), h("p", null, pack.covers), h("p.acts", null, removePackControl(pack))]
-        : [h("h3", null, `${pack.name} isn’t added to ${repo}.`), h("p", null, pack.covers),
-          h("p.acts", null, h("button.btn.sm.solid", { "data-act": "addpack", "data-i": pack.id }, icon("plus"), "Add pack"))])));
+  const quarantined = created ? data.quarantinedRules : [];
+  setContent(notice, JSON.stringify([ready, ui.view, ui.pack, language, pack?.name, added, ui.removeAsk, repo, quarantined]), () => [
+    quarantinedRulesBanner(quarantined),
+    h("div.list", null, h("div.empty", null,
+      !ready ? h("h3", null, "Loading…")
+        : created ? [h("h3", null, "No custom rules yet."),
+          h("p", null, "Write one with your coding agent: run ", h("span.mono", null, CREATE_COMMAND), " in a session and it lands here."),
+          h("p.acts", null, h("button.btn.sm.solid", { "data-act": "nav", "data-i": "create" }, icon("plus"), "Create a rule"))]
+        : searching ? [h("h3", null, `No rules in ${repo} yet.`), h("p", null, "Search rules finds a rule in the custom rules or in any rule pack added here."),
+          h("p.acts", null, h("button.btn.sm.solid", { "data-act": "nav", "data-i": "packs" }, icon("plus"), "Add rule packs"))]
+        : language !== null && languageName(language) === undefined ? [h("h3", null, "No language by that name."), h("p", null, h("span.mono", null, language))]
+        : language !== null ? [h("h3", null, `No ${languageName(language)} rules in ${repo} yet.`),
+          h("p", null, "A language’s page lists every rule that runs on its code, from any rule pack added here."),
+          h("p.acts", null, h("button.btn.sm.solid", { "data-act": "nav", "data-i": "packs" }, icon("plus"), "Add rule packs"))]
+        : pack === undefined ? [h("h3", null, "No rule pack by that name."), h("p", null, h("span.mono", null, ui.pack))]
+          : added ? [h("h3", null, `No ${pack.name} rules in ${repo} yet.`), h("p", null, pack.covers), h("p.acts", null, removePackControl(pack))]
+          : [h("h3", null, `${pack.name} isn’t added to ${repo}.`), h("p", null, pack.covers),
+            h("p.acts", null, h("button.btn.sm.solid", { "data-act": "addpack", "data-i": pack.id }, icon("plus"), "Add pack"))])),
+  ]);
 }
 
 function renderHead(all, pack) {
@@ -192,10 +197,12 @@ export function render(root) {
   // Search rules and a language's page have neither: they are no pack's page.
   const editsOf = acrossPacks() ? null : pack ?? data.packs.find(isWorktreePack) ?? null;
   const movable = movableCustomRules(all);
+  const quarantined = onCustomRules() ? data.quarantinedRules : [];
   const moveKey = movable.length >= 2
     ? [movable.length, ui.scope?.checkout ?? null, data.checkoutBranch ?? null, movingAll]
     : null;
-  setContent(page.edits, JSON.stringify([packEditsKey(editsOf), moveKey]), () => [
+  setContent(page.edits, JSON.stringify([packEditsKey(editsOf), moveKey, quarantined]), () => [
+    quarantinedRulesBanner(quarantined),
     packEditsNotice(editsOf),
     moveAllBanner(movable),
   ]);

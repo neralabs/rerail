@@ -122,7 +122,14 @@ jobs:
     name: Package
     needs: metadata
     uses: ./.github/workflows/package.yml
-    # package.yml's native builds read main's compile cache store from its runs' artifacts.
+    # Reuses what main's runs built from the tag's inputs (docs/release.md, "Build"): release-canary.yml's artifacts and
+    # ci.yml's engines from pushes to main alone (no pull request's run), each verified by zip digest and SHA256SUMS;
+    # every check and smoke still runs on them, and what misses is built here from main's compile cache store.
+    with:
+      reuse-engines: true
+      trusted-workflow: .github/workflows/release-canary.yml
+      reuse-ci-engines: true
+    # package.yml's native builds read main's compile cache store and main's runs' artifacts.
     permissions:
       contents: read
       actions: read

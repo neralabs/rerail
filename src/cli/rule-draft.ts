@@ -58,6 +58,7 @@ import { ruleFilenameSlug } from "../engine/catalog/migration/rule-migration.js"
 import {
   copyRerailRuleToLibrary,
   getLibraryRule,
+  getQuarantinedLibraryRule,
   libraryHoldsId,
   libraryRuleFolders,
   libraryRuleRepositories,
@@ -1571,7 +1572,14 @@ export function showRule(
     const readable = session === undefined || agentReadsLibraryRule(database, id, cwd);
     const own = readable ? getLibraryRule(database, id) : undefined;
     if (own !== undefined) return ownRuleShown(database, own, repo);
-    if (readable && libraryHoldsId(database, id)) throw new RuleDraftError(`your rule ${id} could not be read; the dashboard shows why`);
+    if (readable && libraryHoldsId(database, id)) {
+      const quarantined = getQuarantinedLibraryRule(database, id);
+      throw new RuleDraftError(
+        quarantined === undefined
+          ? `your rule ${id} could not be read`
+          : `your rule ${id} could not be read: ${quarantined.reason}`,
+      );
+    }
     const ruleCatalog = loadRuleCatalog();
     const worktree = worktreeRuleShown(ruleCatalog, repo, id);
     if (worktree !== undefined) return worktree;

@@ -1,5 +1,6 @@
 import { readFile, stat } from "node:fs/promises";
 import { basename, isAbsolute, relative, resolve, sep } from "node:path";
+import { onCheckoutRemoval } from "../catalog/checkouts/checkout-removal.js";
 import { gitConfigFiles, gitExcludeFiles, GitReads, type GitReadOptions } from "../git.js";
 
 /**
@@ -36,22 +37,43 @@ type Patterns = readonly string[];
  */
 export class IgnoreRuleFiles {
   readonly #root: string;
-  /** The checkouts whose exclude files are watched, physical. */
-  readonly #checkouts = new Set<string>();
+  /** Files named by each checkout. Several checkouts can use the same file. */
+  // checkout removal: #forget
+  readonly #checkouts = new Map<string, { excludes: Set<string>; configs: readonly string[] }>();
   /** The watched exclude files, absolute: compared at every look. */
+  // checkout removal: #forget
   readonly #excludeFiles = new Set<string>();
   /** Each watched Git configuration file, absolute, with its stamp at the last look (`null`: absent). */
+  // checkout removal: #forget
   readonly #configStamps = new Map<string, string | null>();
   /** Each ignore file known, absolute, with its patterns when last read (none for a file absent or unreadable). */
+  // checkout removal: #forget
   readonly #patterns = new Map<string, Patterns>();
   /** The look in progress, or the last one: looks run one at a time, so two never report one change twice. */
   #looking: Promise<unknown> = Promise.resolve();
   /** What Git is asked through, so the session's close can stop it and wait for it. */
   readonly #git: GitReads;
 
+  /** Stop following removals when the session leaves its reader. */
+  readonly close: () => void;
+
   private constructor(root: string, git: GitReads) {
     this.#root = root;
     this.#git = git;
+    this.close = onCheckoutRemoval(removed => {
+      // Queue after an unfinished look so its last read cannot put the file back.
+      if (!removed(root)) this.#looking = this.#looking.then(() => this.#forget(removed));
+    });
+  }
+
+  #forget(removed: (path: string) => boolean): void {
+    for (const root of this.#checkouts.keys()) if (removed(root)) this.#checkouts.delete(root);
+    const kept = [...this.#checkouts.values()];
+    const excludes = new Set(kept.flatMap(files => [...files.excludes]));
+    const configs = new Set(kept.flatMap(files => files.configs));
+    dropFiles(this.#patterns, file => !excludes.has(file) && (this.#excludeFiles.has(file) || removed(file)));
+    dropFiles(this.#excludeFiles, file => !excludes.has(file));
+    dropFiles(this.#configStamps, file => !configs.has(file));
   }
 
   /**
@@ -60,8 +82,13 @@ export class IgnoreRuleFiles {
    */
   static async open(root: string, checkouts: readonly string[], git: GitReads = new GitReads()): Promise<IgnoreRuleFiles> {
     const files = new IgnoreRuleFiles(root, git);
-    await files.#watch([root, ...checkouts]);
-    return files;
+    try {
+      await files.#serially(() => files.#watch([root, ...checkouts]));
+      return files;
+    } catch (error) {
+      files.close();
+      throw error;
+    }
   }
 
   /**
@@ -123,8 +150,11 @@ export class IgnoreRuleFiles {
    */
   async #followConfiguration(): Promise<void> {
     if (!(await this.#configurationChanged())) return;
-    for (const checkout of this.#checkouts) {
-      for (const file of await this.#named(gitExcludeFiles, checkout)) this.#excludeFiles.add(file);
+    for (const [checkout, { excludes }] of this.#checkouts) {
+      for (const file of await this.#named(gitExcludeFiles, checkout)) {
+        excludes.add(file);
+        this.#excludeFiles.add(file);
+      }
     }
   }
 
@@ -144,9 +174,11 @@ export class IgnoreRuleFiles {
   async #watch(checkouts: readonly string[]): Promise<void> {
     for (const checkout of checkouts) {
       if (this.#checkouts.has(checkout)) continue;
-      this.#checkouts.add(checkout);
-      for (const file of await this.#named(gitExcludeFiles, checkout)) await this.#watchExcludeFile(file);
-      for (const file of await this.#named(gitConfigFiles, checkout)) {
+      const excludes = new Set(await this.#named(gitExcludeFiles, checkout));
+      for (const file of excludes) await this.#watchExcludeFile(file);
+      const configs = await this.#named(gitConfigFiles, checkout);
+      this.#checkouts.set(checkout, { excludes, configs });
+      for (const file of configs) {
         if (!this.#configStamps.has(file)) this.#configStamps.set(file, await stampOf(file));
       }
     }
@@ -181,6 +213,10 @@ export function widening(before: Patterns, after: Patterns): { ignoresMore: stri
   const negated = [...before, ...after].some(pattern => pattern.startsWith("!"));
   const reordered = negated && ignoresMore.length === 0 && before.join("\n") !== after.join("\n");
   return { ignoresMore, reordered };
+}
+
+function dropFiles(files: Set<string> | Map<string, unknown>, drop: (file: string) => boolean): void {
+  for (const file of files.keys()) if (drop(file)) files.delete(file);
 }
 
 /** An ignore file as a session sees it: relative to its folder `root` where it lies within it, else absolute. */

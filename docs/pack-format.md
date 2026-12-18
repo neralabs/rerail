@@ -246,7 +246,8 @@ packs/<id>/
   - `dimensions` is `{ "risk", "layer", "severity", "hazard"? }`: what goes wrong when the rule is broken, where the
     code it reads lives, the worst realistic outcome, and the hazard id packs share when they catch the same thing in
     different stacks ([rule dimensions](rule-dimensions.md), which lists the values). The dashboard filters a pack's
-    rules by risk, and the rule packs API returns them. Rerail's own rules give it; a port may. Cores before 0.2.2
+    rules by risk, and the rule packs API returns them. Optional in the format; every rule a pack in this repository
+    publishes gives it, ports included (their values assigned by hand), and a test fails one that does not. Cores before 0.2.2
     refuse the field, so once core is at 0.2.2 the pack validation fails a pack using it whose core range admits an
     older core, and the Release pull request raises the range of each such pack it releases to `>=0.2.2-0`.
   - `tags` is a list of topics a person looks for the rule by, from Rerail's fixed list
@@ -1190,9 +1191,10 @@ The scripts are in `scripts/release/`. To check a pack's tarball locally:
 
 ### Canary builds
 
-Between releases, a merge to `main` that changes what a published pack publishes, and whose changeset is still
-pending, also publishes the pack under `canary`, as `<next pack version>-canary.<N>`, `<N>` being the
-`release-canary.yml` run number. Which packs, their core range, and the checks before and after the publish:
+Between releases, the nightly `release-canary.yml` run publishes under `canary` each published pack whose published
+files changed on `main` since its newest published version, and whose changeset is still pending, as
+`<next pack version>-canary.<N>`, `<N>` counting the pack's builds of that version from 1. Which packs, their core
+range, and the checks before and after the publish:
 [release.md](release.md#automatic-canary-builds), **Rule packs**.
 
 - `canary` never moves `latest` or `next`, and a canary build gets no tag, GitHub Release or promotion: the next

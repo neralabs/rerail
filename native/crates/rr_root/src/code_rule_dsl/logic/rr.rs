@@ -3653,13 +3653,38 @@ impl LibraryFile {
 }
 
 pub fn read(path: &Path) -> Result<(Statements, LibraryFile), Error> {
-    read_shared(path).map(|(rr_file, file)| (rr_file.statements(), file))
+    read_shared_for(path, false).map(|(rr_file, file)| (rr_file.statements(), file))
+}
+
+/// Diagnostic label for an included file: library-relative path (e.g. `tsx/eslint-a-common.rerail`) for bundled
+/// libraries, or the file's basename (e.g. `helper.rerail`) for local `#include`s; `None` for the root rule file so
+/// the outer error wrapper does not repeat the rule file's own path.
+fn shared_file_label(path: &Path, included: bool) -> Option<String> {
+    let lib = library();
+    if let Ok(rel) = path.strip_prefix(&lib) {
+        return Some(rel.to_string_lossy().replace('\\', "/"));
+    }
+    if let (Ok(canon_lib), Ok(canon_path)) = (lib.canonicalize(), path.canonicalize())
+        && let Ok(rel) = canon_path.strip_prefix(&canon_lib)
+    {
+        return Some(rel.to_string_lossy().replace('\\', "/"));
+    }
+    included.then(|| path.file_name().map(|n| n.to_string_lossy().into_owned())).flatten()
 }
 
 /// A library file as kept for the process (its text and tape), and the file as read.
 fn read_shared(path: &Path) -> Result<(std::sync::Arc<RrFile>, LibraryFile), Error> {
+    read_shared_for(path, true)
+}
+
+fn read_shared_for(path: &Path, included: bool) -> Result<(std::sync::Arc<RrFile>, LibraryFile), Error> {
     use std::collections::HashMap;
     use std::sync::{Arc, Mutex};
+    let label = shared_file_label(path, included);
+    let read_rr = |src: String| match label.clone() {
+        Some(label) => RrFile::read_named(src, label),
+        None => RrFile::read(src),
+    };
     // A file of a Git revision is read from its tree (bounded), not the checkout.
     if crate::git_workspace::snapshot::contains(path) {
         use sha2::Digest as _;
@@ -3668,17 +3693,18 @@ fn read_shared(path: &Path) -> Result<(std::sync::Arc<RrFile>, LibraryFile), Err
         let file = LibraryFile { path: path.to_owned(), sha256: Some(sha2::Sha256::digest(&bytes).into()) };
         noted(&file);
         let src = String::from_utf8(bytes).map_err(|error| Error::Syntax(format!("{}: {error}", path.display())))?;
-        return Ok((RrFile::read(src).map_err(|e| Error::Syntax(format!("{}: {e}", path.display())))?, file));
+        return Ok((read_rr(src).map_err(|e| Error::Syntax(format!("{}: {e}", path.display())))?, file));
     }
     // Each file's statements, kept for the process by its path and bytes' digest: programs that include one library
     // (the Python pack's files) parse it once, not once per program. Phase 0's observer gives the digest by a `stat`
     // while the file is unchanged, so a kept file is not read again. Held shared: a reader copies what it keeps.
     #[derive(Default)]
-    struct ParsedFiles(Mutex<HashMap<PathBuf, ([u8; 32], Arc<RrFile>)>>);
+    struct ParsedFiles(Mutex<HashMap<(PathBuf, Option<String>), ([u8; 32], Arc<RrFile>)>>);
     let cache_held = crate::code_rule_dsl::logic::profile::shared::<ParsedFiles>();
     let cache = &cache_held.0;
+    let key = (path.to_owned(), label.clone());
     if let Some(digest) = super::plan::corpus::observe(|o| o.digest(path))
-        && let Some((kept, statements)) = cache.lock().expect("the parsed files").get(path)
+        && let Some((kept, statements)) = cache.lock().expect("the parsed files").get(&key)
         && *kept == digest
     {
         crate::code_rule_dsl::prof::count("rr.file_reused", 1);
@@ -3690,8 +3716,8 @@ fn read_shared(path: &Path) -> Result<(std::sync::Arc<RrFile>, LibraryFile), Err
     let file = LibraryFile { path: path.to_owned(), sha256: Some(digest) };
     noted(&file);
     let src = String::from_utf8(bytes).map_err(|e| Error::Syntax(format!("{}: {e}", path.display())))?;
-    let statements = RrFile::read(src).map_err(|e| Error::Syntax(format!("{}: {e}", path.display())))?;
-    cache.lock().expect("the parsed files").insert(path.to_owned(), (digest, Arc::clone(&statements)));
+    let statements = read_rr(src).map_err(|e| Error::Syntax(format!("{}: {e}", path.display())))?;
+    cache.lock().expect("the parsed files").insert(key, (digest, Arc::clone(&statements)));
     Ok((statements, file))
 }
 
@@ -3757,7 +3783,8 @@ fn visit(requested: &Path, out: &mut Files, read_files: &mut Vec<LibraryFile>, s
         return Ok(());
     }
     seen.push(path.clone());
-    let (statements, file) = read(&path)?;
+    let (rr_file, file) = read_shared_for(&path, included)?;
+    let statements = rr_file.statements();
     read_files.push(file);
     let (includes, mut rest): (Statements, Statements) = statements.into_iter().partition(is_include);
     if included {
@@ -3908,7 +3935,14 @@ fn program_shared(path: &Path) -> Result<(Shared, Vec<LibraryFile>), Error> {
         return json_program_shared(path);
     }
     let (order, files) = program_order(path)?;
-    let modules = order.into_iter().map(|p| Ok((p.clone(), read_shared(&p)?.0.statements()))).collect::<Result<Vec<_>, Error>>()?;
+    let root = order.last().cloned();
+    let modules = order
+        .into_iter()
+        .map(|p| {
+            let included = Some(&p) != root.as_ref();
+            Ok((p.clone(), read_shared_for(&p, included)?.0.statements()))
+        })
+        .collect::<Result<Vec<_>, Error>>()?;
     Ok((Shared(modules), files))
 }
 

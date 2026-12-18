@@ -95,7 +95,7 @@ A rule with no upstream needs no test data; its examples are the proof.
    [Rules written in .rerail](pack-format.md#rules-written-in-rerail), [text criteria](pack-format.md#description),
    check 8).
 2. List it in `pack.json` with a caught and a passing example in the rule's scope (check 3), its `dimensions`
-   ([rule dimensions](rule-dimensions.md)) where the pack's rules give them, and the `tags` that fit it from the fixed
+   ([rule dimensions](rule-dimensions.md): at least its risk, layer and severity), and the `tags` that fit it from the fixed
    list ([tags](rule-dimensions.md#tags)), as every rule Rerail ships has.
 3. In a pack with a `conformance.json`, add its id to `own` there, so the gates know it has no upstream and judge it on `loads` and `compact` alone
    ([conformance.json](pack-format.md#conformancejson)). Where a generator writes `conformance.json`, add it to the
@@ -337,7 +337,9 @@ Promote from the judged commit's promotable list, after confirming `main` has no
    move the candidate's document to `docs/rule-syntax/packs/<id>/originals/`, and point the port entry at the
    `.rerail` file. The translation suite must find the two equivalent, or the pack's
    `docs/rule-syntax/packs/<id>/equivalence.json` say why not (`npm run translations:check -- --pack <id> --rules <rule>`).
-2. List it in `pack.json`: off if the comment's **Starts** column says off, with its example pair if any.
+2. List it in `pack.json`: off if the comment's **Starts** column says off, with its example pair if any, and its
+   `dimensions`, assigned by hand from what the rule catches ([rule dimensions](rule-dimensions.md)). A published rule
+   without a risk fails `test/engine/catalog/packs.test.ts`.
 3. Move its README section; add a changeset, `added-…` (its summary may be empty: the Release pull request lists new rules).
 4. Grep for the old path: `git grep -F candidates/rules/<rule>.`.
 5. Re-pin the native anchors test, last: `cargo test --manifest-path Cargo.toml -p rerail-engine anchors::tests`.
