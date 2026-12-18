@@ -98,10 +98,14 @@ neither, and the pack gate in (1) is recorded in no decision.
    - Idempotent and resumable, as item 4 checks after every step.
    - No repository file written by `rerail update`, a session, or anything but `rerail migrate --repository-files`
      and the commands it is made of (`rerail config migrate`).
-   - Downgrade: mechanically ported personal rules retain their original legacy-readable row payload, with a separate
-     target runtime projection; `PRAGMA user_version` is not raised. Authored personal edits, including JSON edits,
-     are conservatively flagged when legacy compatibility is not established; managed activation of a core before
-     0.3.0 names and refuses flagged rules. Arbitrary older binaries cannot be gated.
+   - Downgrade: mechanically ported personal rules retain their original 0.2.7-readable row payload and a separate
+     target projection; `PRAGMA user_version` is not raised. Staged core metadata declares
+     `rerailCapabilities.personalRuleFiles: 1` when it implements this reader. A version floor is insufficient:
+     unmarked 0.3 readers can reject the retained 0.2 syntax or read stale pre-edit data. Only validated 0.2.7 rollback
+     may use unchanged mechanical originals; authored/new/unsynchronized rules and unmarked, unvalidated readers are
+     named and refused under the same native home lock before activation. A declared capable reader needs no inventory
+     check, so first install/repair still works without a source engine; an unmarked target fails closed until safe
+     native locking is available. Arbitrary older binaries cannot be gated.
    - Repository downgrade has a hard limit: after the consented configuration migration, 0.2.7 ignores
      `rerail.json` and may silently scan without packs. Consent is a rollout prerequisite, not a guarantee against
      later arbitrary downgrades or pulling migrated files into an old checkout.

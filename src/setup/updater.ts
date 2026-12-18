@@ -22,7 +22,7 @@ import { promisify } from "node:util";
 import { endProcessTree, execFile, spawn } from "../engine/child-process.js";
 import { removeScratch, removeWithRetry, renameWithRetry, replaceFile } from "../engine/file-replace.js";
 import { withHomeLock, type LockEngine } from "../engine/native/file-lock.js";
-import { nativeEnginePackageName, noEngineForSystem } from "../engine/native/native.js";
+import { loadNativeBinding, nativeEnginePackageName, noEngineForSystem } from "../engine/native/native.js";
 import { processState } from "../engine/process-liveness.js";
 import { makeRerailHome } from "../engine/storage/private-files.js";
 import { daemonUsesPackageRoot, lookupDaemon, stopFoundDaemon } from "../runtime/daemon-control.js";
@@ -30,10 +30,10 @@ import { RERAIL_EVENT_PROTOCOL_PREFACE } from "../runtime/event-protocol.js";
 import { auditSignatures, checkRegistry, NPM_QUERY_TIMEOUT_MS, npmPackageRefusal, outsideAnyProject, prefixInstallNpm, runNpm, type NpmPackageRefusal, type NpmRunner } from "../runtime/npm.js";
 import { formatDuration, NO_PROGRESS, type Progress, type StallWarning } from "../runtime/progress.js";
 import { ensureSqlite, type SqliteRepairResult } from "../runtime/sqlite-repair.js";
-import { CURRENT_LINK, defaultRerailHome, LAUNCHER_DIR, RERAIL_DATABASE_FILE, UPDATE_STATE_FILE, VERSIONS_DIR } from "../engine/storage/rerail-home.js";
+import { CURRENT_LINK, defaultRerailHome, LAUNCHER_DIR, UPDATE_STATE_FILE, VERSIONS_DIR } from "../engine/storage/rerail-home.js";
 import { ENTRY_POINTS, RERAIL_PACKAGE_NAME } from "../engine/package-root.js";
 import { pinnedNodePath } from "../engine/node/node-path.js";
-import { personalRulesRequiringNewCore, withHomeRulesLock } from "../engine/catalog/home-rules/home-rule-sync.js";
+import { personalRulesIncompatibleWithReader, withHomeRulesLock } from "../engine/catalog/home-rules/home-rule-sync.js";
 
 export const DEFAULT_UPDATE_CHANNEL = "latest";
 
@@ -129,7 +129,7 @@ export interface ManagedUpdaterOptions {
   repairInstallation?: (packageRoot: string) => Promise<SqliteRepairResult>;
   /** Stops a daemon running from a package root before its SQLite binding is rebuilt in place; tests substitute it. */
   stopDaemonUsing?: (packageRoot: string) => Promise<void>;
-  /** Loads the engine for the update lock; tests make it fail, as it does where the engine does not load. */
+  /** Loads the engine for update and personal-rule compatibility locks; tests can model an unavailable source engine. */
   lockEngine?: () => LockEngine;
 }
 
@@ -850,18 +850,32 @@ export class ManagedUpdater {
   }
 
   /**
-   * Personal edits that require the new rule language must not be silently skipped by an older managed core.
-   * Hold the reconciler's lock across the read and activation; original mechanically ported rows remain readable.
+   * Reader support is a staged-package capability, not a language-version floor: early 0.3 readers cannot read the
+   * preserved 0.2 payload, and pre-feature main builds share a release family with capable builds. Do not execute
+   * target code to discover it. A capable target needs no inventory check or native lock during first install/repair.
+   * Only the validated 0.2.7 baseline may use legacy rollback; all other unmarked readers are refused for canonical
+   * rules. Hold the reconciler's lock across that compatibility query and activation.
    */
   private async withCompatiblePersonalRules<T>(installation: Installation, action: () => Promise<T>): Promise<T> {
-    if (compareSemver(installation.version, "0.3.0") >= 0 || !existsSync(join(this.home, RERAIL_DATABASE_FILE))) return await action();
+    const manifest = JSON.parse(await readFile(join(installation.packageRoot, "package.json"), "utf8")) as {
+      rerailCapabilities?: { personalRuleFiles?: unknown };
+    };
+    if (manifest.rerailCapabilities?.personalRuleFiles === 1) return await action();
+    const reader = installation.version === "0.2.7" ? "legacy-database" : "modern-database";
+    const engine = (): LockEngine => {
+      try {
+        return (this.lockEngine ?? loadNativeBinding)();
+      } catch (error) {
+        throw new Error(`Cannot activate Rerail ${installation.version} safely: checking personal-rule compatibility needs a working native engine. Run this command from a working file-aware Rerail, then retry this activation.`, { cause: error });
+      }
+    };
     return await withHomeRulesLock(this.home, async () => {
-      const rules = personalRulesRequiringNewCore(this.home);
+      const rules = personalRulesIncompatibleWithReader(this.home, reader);
       if (rules.length > 0) {
-        throw new Error(`Cannot activate Rerail ${installation.version}: these personal rules require Rerail 0.3.0 or later: ${rules.join(", ")}. Keep a newer Rerail, or back up and port these rules before downgrading; rerail migrate shows their current state.`);
+        throw new Error(`Cannot activate Rerail ${installation.version}: these personal rules need a Rerail with personal-rule file support: ${rules.join(", ")}. Keep your current Rerail, or back up and port these rules before downgrading; rerail migrate shows their current state.`);
       }
       return await action();
-    });
+    }, engine);
   }
 
   private async writeState(state: UpdateState): Promise<void> {

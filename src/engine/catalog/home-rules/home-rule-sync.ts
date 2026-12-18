@@ -7,8 +7,8 @@
  * to the other (file → row: an import, one transaction; row → file: an export), both changed to the same content is
  * recorded, both changed differently is a conflict that keeps both and says so, and nothing is ever taken from a side
  * that cannot be read (an unlistable folder, a broken file, a damaged row). The first sync of a home is the migration
- * of every database rule into files. Rows are never deleted by a migration or a version change: only a person removing
- * a rule's file removes its row.
+ * of every database rule into files. Rows are never deleted by a migration or a version change: a file must be absent
+ * on consecutive daemon checks before its row is removed. Attachments, settings and its home entry survive recreation.
  *
  * Crash safety. An import is one transaction. An export first records, in one transaction, the state it is about to
  * write (`pending_*`), then writes `rules.json`, each rule file and its included files (each a temporary file renamed
@@ -16,15 +16,18 @@
  * was going to be, and finishes the export; a file found in any other state was edited by a person since, and is
  * judged as such. So a rerun converges, with no rule written twice and none lost.
  *
- * Every write goes through a {@link HomeRulesWriter}, which a test makes fail before any chosen write.
+ * Every write goes through a {@link HomeRulesWriter}. Boundary-injection tests exercise interrupted synchronous calls,
+ * not power-loss durability, SQLite WAL/fsync ordering or native writes. External writers do not take this lock:
+ * applying filesystem changes assumes they are quiescent; the pre-write checks are not a filesystem compare-and-swap.
  */
 import { existsSync, lstatSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { and, eq, sql } from "drizzle-orm";
-import { withHomeLock } from "../../native/file-lock.js";
+import { withHomeLock, type LockEngine } from "../../native/file-lock.js";
 import { RERAIL_DATABASE_FILE, type RerailDatabase } from "../../storage/database.js";
 import { openObservedSqlite } from "../../storage/damage/observed-sqlite.js";
-import { homeRuleRecords, libraryRules, repositories, ruleAttachments, ruleCatalogIdentities, ruleSettings, checkoutRuleFiles, checkouts } from "../../storage/schema.js";
+import { holdsTable, tableColumns } from "../../storage/table-probe.js";
+import { homeRuleRecords, libraryRules, repositories, ruleAttachments, ruleSettings, checkoutRuleFiles, checkouts } from "../../storage/schema.js";
 import { compareDeterministicStrings } from "../../stable-json.js";
 import { storedRerailRuleOf, storedRerailRuleSchema, type StoredRerailRule } from "../rerail-rules/created-rerail-rule.js";
 import { RERAIL_DOCUMENT_EXTENSION } from "../rerail-rules/rerail-rule.js";
@@ -81,7 +84,8 @@ const HOME_IDENTITY: FolderPackIdentity = {
 };
 
 // ---------------------------------------------------------------------------------------------------------------------
-// The decision, on digests alone: what TLA+ (UpgradeTLA) and Lean (UpgradeLean) model.
+// Digest-only models: formal/upgrade/tla/README.md and formal/upgrade/lean/README.md.
+// Their IO is abstract: neither is a TypeScript/filesystem refinement or a durability proof.
 
 /** One side's state as files: the rule file's text with its included files, and its `rules.json` entry. */
 export interface FileDigests {
@@ -124,9 +128,10 @@ export type Decision =
   | "conflict" // both changed, differently: keep both, report
   | "duplicate" // two files name the id: nothing until one goes
   | "unrenderable" // the row cannot be written as a file: it stays a row
+  | "missing" // first observation of a missing file: wait for another daemon check
   | "unlisted"; // `rules/` cannot be listed: nothing is judged
 
-/** What to do for one rule id. Pure: the sync's whole judgement, for the tests and the models. */
+/** What to do for one rule id from its digests. Absence confirmation and filesystem validation happen separately. */
 export function decideHomeRule(input: DecisionInput): Decision {
   const { record, file, fileAsRendered, row, rendered } = input;
   if (input.duplicate) return "duplicate";
@@ -259,6 +264,8 @@ export interface HomeRuleSyncOptions {
    * already activated home. A pre-existing nonempty rules folder requires `home-rules=adopt` consent.
    */
   readonly start?: boolean | undefined;
+  /** Rule files absent on the preceding daemon check; a one-shot migration never infers deletion from one absence. */
+  readonly confirmedMissing?: ReadonlySet<string> | undefined;
   readonly now?: (() => number) | undefined;
 }
 
@@ -398,9 +405,8 @@ function helperTexts(folder: string, paths: readonly string[]): Record<string, s
  * Every `home_rule_records` row; none in a database this Rerail has not opened for writing yet (a plan opens an earlier
  * Rerail's database read-only, before the table is made).
  */
-function recordRows(db: Pick<RerailDatabase, "all" | "select">): RecordRow[] {
-  const [table] = db.all<{ name: string }>(sql`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'home_rule_records'`);
-  return table === undefined ? [] : db.select().from(homeRuleRecords).all();
+function recordRows(db: Pick<RerailDatabase, "select">): RecordRow[] {
+  return holdsTable(db, "home_rule_records") ? db.select().from(homeRuleRecords).all() : [];
 }
 
 function recordDigests(record: RecordRow | undefined): RecordDigests | undefined {
@@ -453,6 +459,8 @@ export function planHomeRuleSync(db: RerailDatabase, options: HomeRuleSyncOption
   const folder = homeRulesFolder(home);
   const listing = readFolder(folder);
   const records = new Map(recordRows(db).map(record => [record.ruleId, record]));
+  // A first export can resume before rules/ exists; a previously synced folder disappearing is not every rule's deletion.
+  const folderListed = listing.listed && (existsSync(folder) || ![...records.values()].some(record => record.fileName !== null));
   if (rulesFile.state === "absent" && records.size === 0 && existsSync(folder) && options.answers?.get("home-rules") !== "adopt") {
     try {
       if (readdirSync(folder).length > 0) return none(false, `${folder} already holds files but has no rules.json ownership marker; nothing was imported or replaced. To adopt those files as personal rules, run rerail migrate --apply --choose home-rules=adopt, or move them aside first.`);
@@ -505,7 +513,7 @@ export function planHomeRuleSync(db: RerailDatabase, options: HomeRuleSyncOption
       fileAsRendered,
       row: row?.digest ?? ABSENT,
       rendered: renderedDigests,
-      folderListed: listing.listed,
+      folderListed,
       duplicate: named.length > 1,
       authoredProjectionInvalidated: record?.requiresNewCore === true && record.runtimeDocument != null && row?.runtimeDocument === undefined,
       ...(record?.pendingFiles == null ? {} : {
@@ -516,6 +524,7 @@ export function planHomeRuleSync(db: RerailDatabase, options: HomeRuleSyncOption
       }),
     };
     let decision = decideHomeRule(decisionInput);
+    if (decision === "import" && file === undefined && options.confirmedMissing?.has(id) !== true) decision = "missing";
     const answer = keepAnswer(id);
     if (decision === "conflict" && answer === "database" && renderedFiles !== undefined) decision = "export";
     if (decision === "conflict" && answer === "file" && file !== undefined) decision = "import";
@@ -526,7 +535,17 @@ export function planHomeRuleSync(db: RerailDatabase, options: HomeRuleSyncOption
     }
     states.push({ id, decision, file, row, record, rendered: renderedFiles, renderProblem: typeof rendered === "string" ? rendered : undefined, loadProblem, decisionInput });
   }
-  // A helper shared by rules may be reused byte-for-byte, never replaced with a different rule's bytes.
+  protectSharedHelpers(states, folder);
+  const shadowed = shadows(db, states.filter(state => state.row !== undefined).map(state => state.id));
+  const items = states.flatMap(state => itemsOf(state, folder, shadowed.get(state.id)));
+  items.push(...originItems(db, states, options));
+  const files = plannedFiles(home, folder, states, entries, rulesFile.state === "ok" ? rulesFile.text : undefined);
+  const database = states.some(state => writesDatabase(state)) || originAnswers(db, states, options).length > 0;
+  return { home, started: rulesFile.state === "ok", blocked: undefined, states, items, files, database, pending: files.length > 0 || database };
+}
+
+/** A helper shared by rules may be reused byte-for-byte, never replaced with a different rule's bytes. */
+function protectSharedHelpers(states: HomeRuleState[], folder: string): void {
   const helpers = new Map<string, { text: string; owners: Set<string> }>();
   for (const state of states) {
     for (const [path, text] of Object.entries(state.rendered?.helpers ?? {})) {
@@ -549,12 +568,6 @@ export function planHomeRuleSync(db: RerailDatabase, options: HomeRuleSyncOption
     });
     if (conflict !== undefined) states[index] = { ...state, decision: "unrenderable", renderProblem: `included file ${conflict[0]} holds other text or is needed with other text by another rule; no file was replaced` };
   }
-  const shadowed = shadows(db, states.filter(state => state.row !== undefined).map(state => state.id));
-  const items = states.flatMap(state => itemsOf(state, folder, shadowed.get(state.id)));
-  items.push(...originItems(db, states, options));
-  const files = plannedFiles(home, folder, states, entries, rulesFile.state === "ok" ? rulesFile.text : undefined);
-  const database = states.some(state => writesDatabase(state)) || originAnswers(db, states, options).length > 0;
-  return { home, started: rulesFile.state === "ok", blocked: undefined, states, items, files, database, pending: files.length > 0 || database };
 }
 
 /** The `kind` a stored document's JSON text names, or undefined where it names none. */
@@ -606,8 +619,6 @@ function plannedFiles(
         files.push({ path: join(home, HOME_RULES_REMOVED_FOLDER, state.file.name), action: "write", text: state.file.text });
         files.push({ path: state.file.path, action: "remove" });
       }
-    } else if (state.decision === "import" && state.file === undefined) {
-      delete next[state.id];
     } else if (state.decision === "conflict" && state.rendered !== undefined) {
       const path = join(home, HOME_RULES_CONFLICTS_FOLDER, state.rendered.fileName);
       if (textOrNull(path) !== state.rendered.text) files.push({ path, action: "write", text: state.rendered.text });
@@ -668,6 +679,8 @@ function itemsOf(state: HomeRuleState, folder: string, shadowedIn: readonly stri
       return [{ ...base, outcome: "refuse", reason: `Two files in ${folder} name the rule ${id}; the database's copy keeps running.`, fix: "Remove or rename the id in one of them." }];
     case "unrenderable":
       return [{ ...base, outcome: "refuse", reason: `It stays in the database only: ${state.renderProblem ?? "it cannot be written as a file"}.`, fix: `Inspect it with rerail rules show ${id}; remove and add it again to mend it.` }];
+    case "missing":
+      return [{ ...base, outcome: "keep", reason: "Its file is missing; the last rule and its settings stay until absence is confirmed on the next daemon check." }];
     case "unlisted":
       return [{ ...base, outcome: "keep", reason: `${folder} cannot be read; nothing of it is changed until it can.` }];
   }
@@ -913,14 +926,18 @@ function importRules(
   for (const state of imports) {
     if (state.file === undefined) {
       writer.database(`home rules: remove ${state.id}, whose file was removed`, () => db.transaction(tx => {
+        const current = readFolder(folder);
+        if (!existsSync(folder) || !current.listed || current.byId.has(state.id)
+          || (state.record?.fileName != null && existsSync(join(folder, state.record.fileName)))) {
+          refused.set(state.id, "its file or folder changed after the sync was planned; the rule and its settings were preserved");
+          return;
+        }
         if ((rowStates(tx, state.id).get(state.id)?.digest ?? ABSENT) !== (state.row?.digest ?? ABSENT)) {
           refused.set(state.id, "its database row changed after the sync was planned; both sides were preserved");
           return;
         }
         tx.delete(libraryRules).where(eq(libraryRules.ruleId, state.id)).run();
-        tx.delete(ruleAttachments).where(and(eq(ruleAttachments.sourceKind, "library_rule"), eq(ruleAttachments.sourceId, state.id))).run();
-        tx.delete(ruleSettings).where(and(eq(ruleSettings.targetKind, "rule"), eq(ruleSettings.targetId, state.id))).run();
-        tx.delete(ruleCatalogIdentities).where(eq(ruleCatalogIdentities.ruleId, state.id)).run();
+        // Absence is not consent to discard membership or settings: recreation of this id restores them.
         tx.delete(homeRuleRecords).where(eq(homeRuleRecords.ruleId, state.id)).run();
       }, { behavior: "immediate" }));
       continue;
@@ -1036,19 +1053,66 @@ export function libraryStamp(db: RerailDatabase): string {
   return row?.stamp ?? "";
 }
 
-/** Read-only managed-downgrade guard: authored target-only rules, absent before this home's additive migration. */
-export function personalRulesRequiringNewCore(home: string): string[] {
+/** Caller-validated reader classes: known 0.2.7 rollback, otherwise unvalidated database readers, or home files v1. */
+export type PersonalRuleReader = "legacy-database" | "modern-database" | "home-files-v1";
+
+/**
+ * Rules an unaware core would silently change or strand. Called under {@link withHomeRulesLock}; reads without
+ * upgrading the database or compiling rules. A validated 0.2.7 reader may use the preserved payload of a mechanically
+ * ported rule; unaware 0.3 readers may not mistake that compatibility payload for the canonical, ported rule.
+ */
+export function personalRulesIncompatibleWithReader(home: string, reader: PersonalRuleReader): string[] {
+  if (reader === "home-files-v1") return [];
+  const incompatible = new Set<string>();
+  const records = new Map<string, { text: string; entry: string; helpers: string; name: string | null; source: string | null }>();
+  const known = new Set<string>();
+  const legacyRows = new Map<string, string>();
   const path = join(home, RERAIL_DATABASE_FILE);
-  if (!existsSync(path)) return [];
-  const db = openObservedSqlite(path, { readonly: true, fileMustExist: true });
-  try {
-    const columns = db.prepare("PRAGMA table_info(home_rule_records)").all() as Array<{ name: string }>;
-    if (!columns.some(column => column.name === "requires_new_core")) return [];
-    const rows = db.prepare("SELECT rule_id FROM home_rule_records WHERE requires_new_core = 1 ORDER BY rule_id").all() as Array<{ rule_id: string }>;
-    return rows.map(row => row.rule_id);
-  } finally {
-    db.close();
+  if (existsSync(path)) {
+    const db = openObservedSqlite(path, { readonly: true, fileMustExist: true });
+    try {
+      const columns = tableColumns(db, "home_rule_records");
+      if (reader === "modern-database" && columns.includes("rule_id")) {
+        const rows = db.prepare("SELECT rule_id FROM home_rule_records").all() as Array<{ rule_id: string }>;
+        for (const row of rows) incompatible.add(row.rule_id);
+      } else if (columns.includes("requires_new_core")) {
+        const rows = db.prepare("SELECT rule_id, file_name, text_digest, entry_digest, helpers_json, runtime_source_document_json, requires_new_core FROM home_rule_records")
+          .all() as Array<{ rule_id: string; file_name: string | null; text_digest: string; entry_digest: string; helpers_json: string; runtime_source_document_json: string | null; requires_new_core: number }>;
+        for (const row of rows) {
+          records.set(row.rule_id, { text: row.text_digest, entry: row.entry_digest, helpers: row.helpers_json, name: row.file_name, source: row.runtime_source_document_json });
+          if (row.requires_new_core === 1) incompatible.add(row.rule_id);
+        }
+        if (records.size > 0) {
+          const repositories = db.prepare("SELECT repository_key FROM repositories").all() as Array<{ repository_key: string }>;
+          for (const repository of repositories) known.add(repository.repository_key);
+          const rules = db.prepare("SELECT rule_id, document_json FROM library_rules").all() as Array<{ rule_id: string; document_json: string }>;
+          for (const rule of rules) legacyRows.set(rule.rule_id, rule.document_json);
+        }
+      }
+    } finally {
+      db.close();
+    }
   }
+  const config = readHomeRulesFile(home);
+  const entries = config.state === "ok" ? config.file.rules : {};
+  const folder = homeRulesFolder(home);
+  const listing = readFolder(folder);
+  for (const [id, record] of records) if (record.name !== null && listing.unnamed.has(record.name)) incompatible.add(id);
+  for (const [id, files] of listing.byId) {
+    if (reader === "modern-database") {
+      incompatible.add(id);
+      continue;
+    }
+    const record = records.get(id);
+    // A new or unsynchronized file has no validated inverse to the legacy database representation.
+    if (record === undefined || record.source !== legacyRows.get(id) || files.length !== 1 || config.state !== "ok") {
+      incompatible.add(id);
+      continue;
+    }
+    const helpers = JSON.parse(record.helpers) as string[];
+    if (textDigest(files[0]!.text, helperTexts(folder, helpers)) !== record.text || entryDigest(entries[id], known) !== record.entry) incompatible.add(id);
+  }
+  return [...incompatible].sort(compareDeterministicStrings);
 }
 
 /** How long a sync waits for another process's sync of the same home (the daemon's, or another `rerail migrate`). */
@@ -1059,9 +1123,10 @@ const HOME_RULES_LOCK_WAIT_MS = 30_000;
  * holder ends): one sync of a home at a time, whichever process runs it. `rerail migrate` takes it inside its own
  * `migrate` lock and the daemon takes it alone, so the two are always taken in that order.
  */
-export async function withHomeRulesLock<T>(home: string, action: () => Promise<T>): Promise<T> {
+export async function withHomeRulesLock<T>(home: string, action: () => Promise<T>, engine?: () => LockEngine): Promise<T> {
   return await withHomeLock(home, {
     name: "home-rules",
+    engine,
     waitMs: HOME_RULES_LOCK_WAIT_MS,
     busy: holder => new Error(`Another Rerail process (${holder === undefined ? "starting" : `pid ${holder.pid}`}) has been syncing the personal rules of ${home} for ${HOME_RULES_LOCK_WAIT_MS / 1000} s; try again once it is done.`),
   }, action);

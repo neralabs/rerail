@@ -46,22 +46,21 @@ disk now:
   excludes this global installed-pack refresh.
 - `--apply` applies the steps of your computer. The steps of the repository write files every teammate's Rerail reads,
   so they wait until you add `--repository-files`: that says everyone who scans the repository runs this release.
-  The configuration step is last, since a release before 0.3.0 reads no packs from `.rerail/rerail.json` and would
-  then scan the repository without them. It also waits for earlier unresolved repository reports: a late configuration
-  repair must not enable an earlier skipped step only on rerun. If the existing manifest is itself their blocker,
+  Configuration waits for unresolved repository steps. If the existing manifest blocks those steps,
   review `rerail migrate --only configuration`, repair it with
   `rerail migrate --apply --repository-files --only configuration`, then rerun the complete plan.
 - Before a step writes, `rerail migrate` copies each file it changes, and the database when the step changes it, into
-  `~/.rerail/backups/migrate-<time>-<pid>/`, listed in its `backup.json`. To undo, copy them back.
-- Run again, it finds nothing left to do and writes nothing. A run stopped part way (a crash, Ctrl-C, a full disk) is
+  `~/.rerail/backups/migrate-*/`, listed in its `backup.json`. To undo, copy them back.
+- Close editors, agents and older daemons before `--apply`: the lock cannot stop other programs writing files.
+  Run again, it finds nothing left to do and writes nothing. A run stopped part way (a crash, Ctrl-C, a full disk) is
   finished by the next one. Configuration uses two file operations: a stop after writing `rerail.json` but before
   removing `packs.json` leaves a tree newer readers refuse loudly until the rerun completes it. This is resumable,
   not a multi-file atomic transaction. Two runs on one computer at once: the second stops at once and says so.
 - A step that needs your choice (whether a rule is the team's or yours alone) asks at a terminal; elsewhere it waits
   and prints the `--choose <question>=<answer>` that answers it. Nothing is guessed.
-- It exits 1 when it refused something (each says why and what to do), when a step failed, or with `--check` when a
-  step `--apply` would run has something to do. A step waiting for `--repository-files` or for an answer is not a
-  failure.
+- It exits 1 when an applicable step refused something or failed, or with `--check` when a step `--apply` would run
+  has something to do. Repository problems remain visible without `--repository-files`, but do not fail a
+  machine-only run. A step waiting for repository consent or an answer is not a failure.
 
 ## Teams on two releases at once
 
@@ -82,16 +81,18 @@ to run it updates them to 0.3.4.
 
 ## Going back to an earlier release
 
-The database schema remains additive. Mechanical personal-rule ports preserve the original legacy-readable row
-payload while the target reads its converted projection. Authored personal edits, including JSON edits, are
-conservatively flagged when legacy compatibility is not established. Managed activation of a core before 0.3.0
-refuses those flagged rules by id. An arbitrary older binary cannot be made to understand a newer rule by a file it
-ignores.
+Mechanical personal-rule ports keep originals for supported 0.2.7 rollback. Older 0.3 releases and pre-feature main
+builds do not read the converted home files: managed activation refuses them once personal rules are ported, even
+without authored edits. Authored or new personal rules need a file-aware release. An arbitrary older binary can
+bypass these managed checks.
 
-Repository migration is not reversible merely by downgrading the core. In particular, 0.2.7 ignores
-`.rerail/rerail.json`; after `configuration` removed `.rerail/packs.json`, it can silently scan without those packs.
-Do not pull a migrated repository into an older scanner. Restore the repository files too when reverting the team's
-migration. `rerail.sqlite.pre-update` and `rerail migrate`'s backups hold the files as they were before.
+A file-aware release can repair an installation even when the running engine is unavailable. Activating an
+unmarked older core still needs a working engine for its compatibility lock; run that command from a working Rerail.
+
+Restore repository files as well as the core when reverting a team migration: 0.2.7 ignores `.rerail/rerail.json`
+and can scan without its packs. Use Git, `rerail.sqlite.pre-update` and the migration backups. See
+[decision 0809](final-shape/decisions/0809-an-upgrade-runs-repositories-unchanged-and-one-command-moves-what-the-new-release-reads-differently.md)
+for the compatibility contract.
 
 Older `content-v*.sqlite` caches are retained: an older runtime may still use them, including during a downgrade.
 They are caches, not missing migrations. Nested packs still need explicit `path` entries in the repository's

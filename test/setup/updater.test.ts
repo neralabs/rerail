@@ -19,7 +19,9 @@ import {
   type Installation,
   type PackageRegistry,
 } from "../../src/setup/updater.js";
-import { ENTRY_POINTS, nativePlatformSuffix, openSqliteDatabase, pinnedNodePath, RERAIL_DATABASE_FILE, resolveNativeBindingPath } from "../../src/engine/index.js";
+import { ENTRY_POINTS, nativePlatformSuffix, pinnedNodePath, RERAIL_DATABASE_FILE, resolveNativeBindingPath } from "../../src/engine/index.js";
+import { personalRuleHome } from "../engine/support/personal-rule-home.js";
+import { codeRule } from "../support/rule-configuration-builders.js";
 import type { NpmRunner, Progress } from "../../src/runtime/index.js";
 import { removeFolder } from "../support/platform/remove-folder.js";
 import { linkFolder } from "../support/platform/links.js";
@@ -40,6 +42,7 @@ function exitedPid(): number {
 class FakeRegistry implements PackageRegistry {
   readonly resolvedChannels: string[] = [];
   readonly installedVersions: string[] = [];
+  readonly packageCapabilities = new Map<string, unknown>();
 
   constructor(public availableVersion: string) {}
 
@@ -52,7 +55,10 @@ class FakeRegistry implements PackageRegistry {
     this.installedVersions.push(version);
     const packageRoot = join(prefix, "node_modules", "@neralabs", "rerail");
     await mkdir(packageRoot, { recursive: true });
-    await writeFile(join(packageRoot, "package.json"), JSON.stringify({ name: "@neralabs/rerail", version }));
+    await writeFile(join(packageRoot, "package.json"), JSON.stringify({
+      name: "@neralabs/rerail", version,
+      ...this.packageCapabilities.has(version) ? { rerailCapabilities: this.packageCapabilities.get(version) } : {},
+    }));
   }
 }
 
@@ -61,7 +67,7 @@ async function fixture(): Promise<{ home: string; packageRoot: string }> {
   temporaryDirectories.push(root);
   const packageRoot = join(root, "bundled");
   await mkdir(packageRoot);
-  await writeFile(join(packageRoot, "package.json"), JSON.stringify({ name: "@neralabs/rerail", version: "1.0.0" }));
+  await writeFile(join(packageRoot, "package.json"), JSON.stringify({ name: "@neralabs/rerail", version: "1.0.0", rerailCapabilities: { personalRuleFiles: 1 } }));
   return { home: join(root, "home"), packageRoot };
 }
 
@@ -161,29 +167,112 @@ describe("ManagedUpdater", () => {
     await expect(readFile(join(updated.current.packageRoot, "package.json"), "utf8")).resolves.toContain('"1.1.0"');
   });
 
-  it.each(["install", "activateRoot"] as const)("refuses %s of a legacy core before state or current changes when personal rules need the new language", async operation => {
+  it.each(["install", "activateRoot"] as const)("gates %s on staged reader capability, preserving validated 027 rollback but not unmarked readers", async operation => {
     const { home, packageRoot } = await fixture();
-    const updater = new ManagedUpdater({ home, packageRoot, packageVersion: "0.3.4", registry: new FakeRegistry("0.3.4"), validateInstallation: assertPackageIdentity });
+    const registry = new FakeRegistry("0.3.4");
+    registry.packageCapabilities.set("0.3.4", { personalRuleFiles: 1 });
+    const updater = new ManagedUpdater({ home, packageRoot, packageVersion: "0.3.4", registry, validateInstallation: assertPackageIdentity });
     await updater.install();
+
+    const activate = async (version: string, capable = false): Promise<unknown> => {
+      if (capable) registry.packageCapabilities.set(version, { personalRuleFiles: 1 });
+      if (operation === "install") return await updater.install(version);
+      const target = join(dirname(packageRoot), `${version}-${capable ? "reader" : "unaware"}`);
+      await mkdir(target, { recursive: true });
+      await writeFile(join(target, "package.json"), JSON.stringify({
+        name: "@neralabs/rerail", version, ...capable ? { rerailCapabilities: { personalRuleFiles: 1 } } : {},
+      }));
+      return await updater.activateRoot(target);
+    };
+
+    const personal = await personalRuleHome(home);
+    const { id } = personal;
+    try {
+      await expect(activate("0.2.7")).resolves.toMatchObject({ current: { version: "0.2.7" } });
+      await expect(activate("0.3.4", true)).resolves.toMatchObject({ current: { version: "0.3.4" } });
+
+      for (const authored of [false, true]) {
+        if (authored) await personal.author();
+        const state = await readFile(updater.statePath, "utf8");
+        const current = await readlink(updater.currentLink);
+        const unaware = ["0.2.6", "0.2.8", "0.3.0-0", "0.3.0-canary.1", "0.3.0", "0.3.3", "0.3.4-main.before-home-files", ...authored ? ["0.2.7"] : []];
+        for (const version of unaware) {
+          await expect(activate(version)).rejects.toThrow(`Cannot activate Rerail ${version}: these personal rules need a Rerail with personal-rule file support: ${id}.`);
+          expect(await readFile(updater.statePath, "utf8")).toBe(state);
+          expect(await readlink(updater.currentLink)).toBe(current);
+        }
+      }
+      for (const version of ["0.3.3-reader.1", "0.3.4-0", "0.3.4-canary.1", "0.3.4"]) {
+        await expect(activate(version, true)).resolves.toMatchObject({ current: { version } });
+        const active = (await updater.status()).current;
+        const manifest = JSON.parse(await readFile(join(active.packageRoot, "package.json"), "utf8")) as { rerailCapabilities: { personalRuleFiles: number } };
+        expect(manifest.rerailCapabilities.personalRuleFiles).toBe(1);
+      }
+    } finally {
+      personal.close();
+    }
+  });
+
+  it.each(["install", "activateRoot"] as const)("guards %s against an unsynchronized new personal file even before SQLite exists", async operation => {
+    const { home, packageRoot } = await fixture();
+    const registry = new FakeRegistry("0.3.4");
+    registry.packageCapabilities.set("0.3.4", { personalRuleFiles: 1 });
+    const updater = new ManagedUpdater({ home, packageRoot, packageVersion: "0.3.4", registry, validateInstallation: assertPackageIdentity });
+    await updater.install();
+    const folder = join(home, "rules");
+    await mkdir(folder);
+    const file = join(folder, "no-print.json");
+    const original = JSON.stringify(codeRule("local:no-print"));
+    await writeFile(file, original);
     const state = await readFile(updater.statePath, "utf8");
     const current = await readlink(updater.currentLink);
-    const database = openSqliteDatabase(join(home, RERAIL_DATABASE_FILE));
-    database.$client.exec("CREATE TABLE home_rule_records (rule_id TEXT PRIMARY KEY, requires_new_core INTEGER NOT NULL DEFAULT 0)");
-    database.$client.prepare("INSERT INTO home_rule_records VALUES (?, ?)").run("personal:new-syntax", 1);
-    database.$client.close();
-    await writeFile(join(packageRoot, "package.json"), JSON.stringify({ name: "@neralabs/rerail", version: "0.2.7" }));
+    for (const version of ["0.2.7", "0.3.3"]) {
+      await writeFile(join(packageRoot, "package.json"), JSON.stringify({ name: "@neralabs/rerail", version }));
+      const activation = operation === "install" ? updater.install(version) : updater.activateRoot(packageRoot);
+      await expect(activation).rejects.toThrow(`Cannot activate Rerail ${version}: these personal rules need a Rerail with personal-rule file support: local:no-print.`);
+      expect(await readFile(updater.statePath, "utf8")).toBe(state);
+      expect(await readlink(updater.currentLink)).toBe(current);
+      expect(await readFile(file, "utf8")).toBe(original);
+      expect(existsSync(join(home, RERAIL_DATABASE_FILE))).toBe(false);
+    }
+    const version = "0.3.4-canary.1";
+    registry.packageCapabilities.set(version, { personalRuleFiles: 1 });
+    await writeFile(join(packageRoot, "package.json"), JSON.stringify({ name: "@neralabs/rerail", version, rerailCapabilities: { personalRuleFiles: 1 } }));
+    const activation = operation === "install" ? updater.install(version) : updater.activateRoot(packageRoot);
+    await expect(activation).resolves.toMatchObject({ current: { version } });
+    expect(await readFile(file, "utf8")).toBe(original);
+    expect(existsSync(join(home, RERAIL_DATABASE_FILE))).toBe(false);
+  });
 
-    const activate = (): Promise<unknown> => operation === "install" ? updater.install("0.2.7") : updater.activateRoot(packageRoot);
-    await expect(activate()).rejects.toThrow("Cannot activate Rerail 0.2.7: these personal rules require Rerail 0.3.0 or later: personal:new-syntax.");
-    expect(await readFile(updater.statePath, "utf8")).toBe(state);
-    expect(await readlink(updater.currentLink)).toBe(current);
-    await expect(updater.install("0.3.0")).resolves.toMatchObject({ current: { version: "0.3.0" } });
-    // A mechanical port preserves the original row and has no non-backportable edit: managed downgrade is supported.
-    const cleared = openSqliteDatabase(join(home, RERAIL_DATABASE_FILE));
-    cleared.$client.exec("UPDATE home_rule_records SET requires_new_core = 0");
-    cleared.$client.close();
-    await expect(activate()).resolves.toMatchObject({ current: { version: "0.2.7" } });
-    expect((await updater.status()).current.version).toBe("0.2.7");
+  it("installs and repairs a marked reader without the source engine, but fails closed for unknown reader markers", async () => {
+    const { home, packageRoot } = await fixture();
+    const registry = new FakeRegistry("0.3.4");
+    registry.packageCapabilities.set("0.3.4", { personalRuleFiles: 1 });
+    const updater = new ManagedUpdater({
+      home, packageRoot, packageVersion: "0.3.4", registry, lockEngine: noEngine, validateInstallation: assertPackageIdentity,
+    });
+    await expect(updater.install()).resolves.toMatchObject({ current: { version: "0.3.4" } });
+    const launcher = await readFile(updater.launcherPath, "utf8");
+    await writeFile(updater.launcherPath, "broken launcher\n");
+    await expect(updater.refreshLauncher()).resolves.toBe(true);
+    expect(await readFile(updater.launcherPath, "utf8")).toBe(launcher);
+
+    const state = await readFile(updater.statePath, "utf8");
+    const current = await readlink(updater.currentLink);
+    for (const [label, marker] of [
+      ["missing", undefined],
+      ["malformed-namespace", "broken"],
+      ["malformed-value", { personalRuleFiles: "1" }],
+      ["unsupported", { personalRuleFiles: 2 }],
+    ] as const) {
+      const version = `0.3.4-${label}`;
+      registry.packageCapabilities.set(version, marker);
+      await expect(updater.install(version)).rejects.toThrow("checking personal-rule compatibility needs a working native engine");
+      expect(await readFile(updater.statePath, "utf8")).toBe(state);
+      expect(await readlink(updater.currentLink)).toBe(current);
+      expect(await readFile(updater.launcherPath, "utf8")).toBe(launcher);
+    }
+    expect(existsSync(join(home, RERAIL_DATABASE_FILE))).toBe(false);
   });
 
   it("does not reinstall or downgrade when the selected channel is not newer", async () => {
@@ -514,6 +603,7 @@ describe("ManagedUpdater", () => {
   ])("says another update is running while one holds %s, and runs once it lets go", async (_lock, engine) => {
     const { home, packageRoot } = await fixture();
     const registry = new FakeRegistry("1.1.0");
+    registry.packageCapabilities.set("1.1.0", { personalRuleFiles: 1 });
     const updater = new ManagedUpdater({ home, packageRoot, packageVersion: "1.0.0", registry, validateInstallation: assertPackageIdentity, ...engine });
     const holding = Promise.withResolvers<void>();
     const mayEnd = Promise.withResolvers<void>();
@@ -538,6 +628,7 @@ describe("ManagedUpdater", () => {
   it("where its engine does not load, holds the folder lock while it runs and leaves none behind", async () => {
     const { home, packageRoot } = await fixture();
     const registry = new FakeRegistry("1.1.0");
+    registry.packageCapabilities.set("1.1.0", { personalRuleFiles: 1 });
     const held: string[][] = [];
     const updater = new ManagedUpdater({
       home,

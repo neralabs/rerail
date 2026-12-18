@@ -605,10 +605,10 @@ as before with no working-tree changes.
   repository runs the new release, preserving rule IDs, and merges it through normal Git review; teammates and other
   checkouts pick up the change via `git pull`, never through an automatic rewrite across checkouts. `rerail update` and
   `rerail status` say when a migration is pending.
-- **Personal rules on this computer (`$RERAIL_HOME`, planned):** Unlike team repositories (which `rerail update` never
-  writes), machine-local personal rules are planned to live under `$RERAIL_HOME` using the same `.rerail` folder layout
-  and loader (#1608), with upgrades/migrations running automatically on them once on first run if they have not already
-  been migrated. Until then, personal library rules remain experimental behind `RERAIL_EXPERIMENTAL_PERSONAL_RULES=1`.
+- **Personal rules on this computer (`$RERAIL_HOME`):** Personal rules live in files in the Rerail home. Existing
+  database-stored rules move there on first use after an upgrade, or with `rerail migrate --apply`, with a backup
+  first; repositories are untouched ([upgrading](upgrading.md)). Personal-rule authoring remains experimental behind
+  `RERAIL_EXPERIMENTAL_PERSONAL_RULES=1`.
 - **Verification across releases:** Release journeys (`journeys/flows/update-and-leave.journey.ts`) verify `rerail update`
   across a rolling window of recent published stable releases plus the oldest supported updater release (`0.2.1`),
   checking that updates never touch repository files and keep rules, history, and worktree steering working.
