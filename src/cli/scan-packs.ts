@@ -6,7 +6,7 @@
  * home has installed changes nothing. A listed pack that does not run, or an option its rules refuse, fails the scan.
  */
 import { mkdirSync, writeFileSync } from "node:fs";
-import { basename, dirname, isAbsolute, join, relative } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
 import { declaredPackRuleConfigs, type DeclaredRuleConfig } from "../engine/catalog/packs-file/pack-config.js";
 import type { RuleCatalog, RuleConfig } from "../engine/catalog/repository-model.js";
 import { runningCoreVersion, installedPacksPrefix } from "../engine/catalog/rule-catalog.js";
@@ -230,12 +230,18 @@ async function declaredPackDirectories(
 }
 
 /**
- * Why `catalog` left out the declared pack `entry`, or a rule document of it when it is a folder of rules without
- * `pack.json` (`repositoryPackLayout`): one line per entry left out, naming the document.
+ * Why `catalog` left out the declared pack `entry`, or a rule document of it: of a folder of rules without
+ * `pack.json` (`repositoryPackLayout`), or of a repository pack with one, whose rules are judged one by one. One line
+ * per entry left out, naming the document.
  */
 function leftOut(catalog: RuleCatalog, entry: DeclaredPackDirectory): string[] {
   const layout = entry.pack.kind === "repository" ? repositoryPackLayout(entry.directory) : { kind: "pack" as const };
-  if (layout.kind === "pack") return catalog.skipped.filter(left => left.path === entry.directory).map(left => left.reason);
+  if (layout.kind === "pack") {
+    const inside = `${entry.directory}${sep}`;
+    return catalog.skipped
+      .filter(left => left.path === entry.directory || (entry.pack.kind === "repository" && left.path.startsWith(inside)))
+      .map(left => left.path === entry.directory ? left.reason : `${relative(entry.directory, left.path).split(sep).join("/")}: ${left.reason}`);
+  }
   return catalog.skipped
     .filter(left => left.path === layout.rules || dirname(left.path) === layout.rules)
     .map(left => left.path === layout.rules ? left.reason : `${basename(left.path)}: ${left.reason}`);

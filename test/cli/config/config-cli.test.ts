@@ -252,6 +252,30 @@ describe("rerail config check", () => {
       const { status, document } = await checkJson(repository({ ".rerail/rules/mine.rerail": rerailRule("mine") }));
       expect({ status, rules: document.rules, problems: document.problems }).toEqual({ status: 0, rules: { checked: true, files: 1 }, problems: [] });
     });
+
+    it("is valid for packs a team on 0.2 keeps in nested folders, with core >=0.2.1, on each release from 0.3.0 on", async () => {
+      const keptPack = (folder: string, id: string, rules: readonly string[]): Record<string, string> => ({
+        [`${folder}/.rerail/pack.json`]: JSON.stringify({
+          format: "rerail.rule-pack/v1", id, name: id, category: "repository", covers: "The team's rules.", reason: "kept in the repository",
+          match: { any: [{ files: ["**/*.ts"], label: "*.ts files" }] },
+          rules: rules.map(rule => ({ id: rule, document: `rules/${rule}.rerail`, title: rule, group: id, on: rule !== rules[0] })),
+        }),
+        [`${folder}/.rerail/package.json`]: JSON.stringify({ name: `@acme/rerail-pack-${id}`, version: "1.0.0", private: true, files: ["pack.json", "rules"], peerDependencies: { "@neralabs/rerail": ">=0.2.1" } }),
+        ...Object.fromEntries(rules.map(rule => [`${folder}/.rerail/rules/${rule}.rerail`, rerailRule(rule, "0.2.4").replace(`.engine "0.2.4"\n`, "")])),
+        [`${folder}/.rerail/cases/${rules[0]}.ts`]: "const a = b ? 1 : 2;\n",
+      });
+      const root = repository({
+        ".rerail/packs.json": packsFile([{ path: "web/.rerail" }, { path: "kit/.rerail", folders: ["kit"] }]),
+        "kit/index.ts": "export const kit = 1;\n",
+        ...keptPack("web", "web-rules", ["web-one", "web-two"]),
+        ...keptPack("kit", "kit-rules", ["kit-one"]),
+      });
+      for (const version of ["0.3.0", "0.3.3", "0.3.4-canary.1", "0.3.4"]) {
+        runningRerail(version);
+        const { status, document } = await checkJson(root);
+        expect({ version, status, rules: document.rules, problems: document.problems }).toEqual({ version, status: 0, rules: { checked: true, files: 3 }, problems: [] });
+      }
+    });
   });
 
   describe("a folder's own configuration, which the file above it references", { timeout: 60_000 }, () => {
