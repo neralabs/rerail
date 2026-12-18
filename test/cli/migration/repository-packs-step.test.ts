@@ -7,7 +7,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { repositoryPacksStep } from "../../../src/cli/migration/steps/repository-packs-step.js";
-import { applyMigration, pendingMigrations, planMigration } from "../../../src/cli/migration/upgrade-migration.js";
+import { pendingMigrations } from "../../../src/engine/migration/pending-migrations.js";
+import { applyMigration, planMigration } from "../../../src/engine/migration/upgrade-migration.js";
 import { removeFolderSync } from "../../support/platform/remove-folder.js";
 
 const roots: string[] = [];
@@ -43,12 +44,16 @@ function repository(): string {
 
 const read = (root: string, path: string): string => readFileSync(join(root, ...path.split("/")), "utf8");
 
+/** What `rerail update` and `rerail status` say of this step for the repository at `repository`. */
+const packsPending = (place: { home: string; repository: string; coreVersion: string }): string[] =>
+  pendingMigrations(place).filter(pending => pending.step === "repository-packs").map(pending => pending.summary);
+
 describe("rerail migrate's repository-packs step", () => {
   it("keeps a >=0.2.1 range, widens a range that leaves the release out from above, and reports one that needs a newer Rerail", async () => {
     const root = repository();
     const home = folder();
     const before = Object.fromEntries(["app/.rerail/package.json", "app/.rerail/pack.json", "design/.rerail/package.json", "design/.rerail/pack.json", "next/.rerail/package.json"].map(path => [path, read(root, path)]));
-    const options = { home, repository: root, coreVersion: "0.3.4", steps: [repositoryPacksStep] };
+    const options = { home, repository: root, coreVersion: "0.3.4", steps: [repositoryPacksStep], repositoryFiles: true };
 
     const plan = await planMigration(options);
     expect(plan.steps[0]!.items.map(item => ({ id: item.id, outcome: item.outcome, to: item.to }))).toEqual([
@@ -58,7 +63,7 @@ describe("rerail migrate's repository-packs step", () => {
     ]);
     expect(plan.steps[0]!.files.map(file => file.path)).toEqual([join(root, "design", ".rerail", "package.json")]);
     expect(plan.refused.map(item => item.fix)).toEqual(["Run `rerail update`: this Rerail is older than the pack needs."]);
-    expect(pendingMigrations(options).map(pending => pending.summary)).toEqual(["1 repository pack's core range leaves this Rerail out; 1 repository pack needs attention"]);
+    expect(packsPending(options)).toEqual(["1 pack in the repository names a core range that leaves this Rerail out; 1 pack in the repository needs a fix by hand or a newer Rerail"]);
 
     const applied = await applyMigration(options, { backup: false });
     expect(applied.steps[0]).toMatchObject({ applied: true, converged: true });
@@ -78,7 +83,7 @@ describe("rerail migrate's repository-packs step", () => {
       const options = { home: folder(), repository: root, coreVersion, steps: [repositoryPacksStep] };
       const plan = await planMigration(options);
       expect({ coreVersion, pending: plan.pending, outcomes: plan.steps[0]!.items.map(item => item.outcome) }).toEqual({ coreVersion, pending: false, outcomes: ["keep", "keep"] });
-      expect(pendingMigrations(options)).toEqual([]);
+      expect(packsPending(options)).toEqual([]);
     }
   });
 });

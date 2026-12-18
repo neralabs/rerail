@@ -4,7 +4,7 @@
  * with whether it loads and, where it does not, why.
  */
 import { checkConfiguration } from "../../config/config-cli.js";
-import type { MigrationItem, StepPlan, UpgradeStep } from "../upgrade-migration.js";
+import type { MigrationItem, StepPlan, UpgradeStep } from "../../../engine/migration/upgrade-migration.js";
 
 const NOTHING: StepPlan = { pending: false, lines: [], files: [], database: false, items: [], questions: [] };
 
@@ -19,10 +19,6 @@ export const ruleSyntaxStep: UpgradeStep = {
   id: "rule-syntax",
   title: "Rule files in the repository",
   scope: "repository",
-  detect() {
-    // Telling a rule file this Rerail does not load needs the engine; `rerail migrate` reports them.
-    return undefined;
-  },
   async plan(context) {
     if (context.repository === undefined) return NOTHING;
     return { ...NOTHING, items: await ruleProblems(context.repository, context.coreVersion) };
