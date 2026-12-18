@@ -245,6 +245,36 @@ describe("canary-dispatch.mjs CLI", () => {
     expect(calls).toHaveLength(2);
   });
 
+  // decision 0808: a canary whose journeys did not pass stays on npm's canary tag and reaches no one downstream.
+  it.each([
+    ["failure", "failed"],
+    ["cancelled", "were cancelled"],
+    ["skipped", "did not run"],
+  ])("withhold, after journeys that came to %s, fails saying the canary is published but not sent downstream, linking the run", (result, said) => {
+    const summaryFile = join(scratch, `summary-withheld-${result}.md`);
+    writeFileSync(summaryFile, "");
+    const printed = [];
+    const calls = [];
+    const code = main(["withhold"], {
+      env: {
+        CANARY_DISPATCH_TARGETS: "consumer-a/deploy.yml",
+        VERSION: "0.3.3-canary.4",
+        JOURNEYS: result,
+        RUN_URL: "https://github.test/neralabs/rerail/actions/runs/7",
+        REVIEW_URL: result === "failure" ? "https://github.test/neralabs/rerail/actions/runs/7/artifacts/9" : "",
+        GITHUB_STEP_SUMMARY: summaryFile,
+      },
+      print: (line) => printed.push(line),
+      error: () => {},
+      run: (command, args) => calls.push({ command, args }),
+    });
+    const review = result === "failure" ? " [Journey review](https://github.test/neralabs/rerail/actions/runs/7/artifacts/9)." : "";
+    const summary = `Canary \`0.3.3-canary.4\` is published on npm under \`canary\`, but not sent downstream: the release journeys on it ${said}. [Journeys run](https://github.test/neralabs/rerail/actions/runs/7).${review}`;
+    expect(code).toBe(1);
+    expect(calls).toEqual([]);
+    expect({ printed, summary: readFileSync(summaryFile, "utf8") }).toEqual({ printed: [`::error::${summary}`], summary: `${summary}\n` });
+  });
+
   it("returns exit code 2 for an unknown command", () => {
     const errors = [];
     const code = main(["bogus"], {
