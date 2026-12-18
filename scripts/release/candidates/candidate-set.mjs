@@ -60,29 +60,47 @@ const runGit = async (cwd, args) => (await run("git", args, { cwd, encoding: "ut
 
 /** A slow fetch may hold a shallow clone's metadata for this long before another worker gives up waiting. */
 const FETCH_LOCK_WAIT_MS = 300_000;
+const FETCH_ATTEMPTS = 3;
+
+// Plain Node cannot import file-replace.ts's .js imports from source. These mirror its nameTaken/heldOnWindows.
+const heldOnWindows = error => process.platform === "win32" && ["EPERM", "EACCES", "EBUSY"].includes(error?.code);
+const nameTaken = error => ["EEXIST", "ENOTEMPTY"].includes(error?.code) || heldOnWindows(error);
 
 /** Removes only this owner's marker; a new holder's nonempty folder is never removed. */
-function releaseFetchLock(folder, owner) {
-  rmSync(join(folder, owner), { force: true });
+async function releaseFetchLock(folder, owner) {
+  const deadline = Date.now() + FETCH_LOCK_WAIT_MS;
+  for (;;) {
+    try {
+      rmSync(join(folder, owner), { force: true });
+      break;
+    } catch (error) {
+      if (!heldOnWindows(error) || Date.now() >= deadline) throw error;
+      await wait(25);
+    }
+  }
   try {
     rmdirSync(folder);
   } catch (error) {
-    if (!["ENOENT", "ENOTEMPTY", "EEXIST", "EPERM"].includes(error?.code)) throw error;
+    if (error?.code !== "ENOENT" && !nameTaken(error)) throw error;
   }
 }
 
-/** Reclaims an empty lock or the uniquely named marker of a dead holder, following the home folder-lock convention. */
-function clearDeadFetchLock(folder) {
+/**
+ * The owner-folder protocol of takeFolderLock in src/engine/native/file-lock.ts.
+ * A dead holder whose PID was reused looks live: the lock remains until someone verifies no fetch owns it and
+ * removes <git-common-dir>/rerail-candidate-fetch.lock; waiting alone times out without removing it.
+ */
+async function clearDeadFetchLock(folder) {
   let files;
   try {
     files = readdirSync(folder);
   } catch (error) {
-    if (error?.code === "ENOENT") return;
+    if (error?.code === "ENOENT" || heldOnWindows(error)) return;
     throw error;
   }
   if (files.length === 0) {
     try { rmdirSync(folder); } catch (error) {
-      if (!["ENOENT", "ENOTEMPTY", "EEXIST", "EPERM"].includes(error?.code)) throw error;
+      if (error?.code !== "ENOENT" && !nameTaken(error)) throw error;
     }
     return;
   }
@@ -91,7 +109,7 @@ function clearDeadFetchLock(folder) {
   try {
     text = readFileSync(join(folder, files[0]), "utf8").trim();
   } catch (error) {
-    if (error?.code === "ENOENT") return;
+    if (error?.code === "ENOENT" || heldOnWindows(error)) return;
     throw error;
   }
   const pid = Number(text);
@@ -102,7 +120,7 @@ function clearDeadFetchLock(folder) {
   } catch (error) {
     if (error?.code !== "ESRCH") return;
   }
-  releaseFetchLock(folder, files[0]);
+  await releaseFetchLock(folder, files[0]);
 }
 
 /** Fetches one commit holding the clone's lock: different refs share shallow metadata, even without FETCH_HEAD. */
@@ -121,8 +139,8 @@ async function fetchCommit(root, commit, git) {
         renameSync(staged, folder);
         held = true;
       } catch (error) {
-        if (!["EEXIST", "ENOTEMPTY", "EPERM"].includes(error?.code)) throw error;
-        clearDeadFetchLock(folder);
+        if (!nameTaken(error)) throw error;
+        await clearDeadFetchLock(folder);
         if (Date.now() >= deadline) throw new Error(`Timed out waiting for the candidate fetch lock ${folder}`);
         await wait(25);
       }
@@ -131,10 +149,20 @@ async function fetchCommit(root, commit, git) {
     if (await git(root, ["cat-file", "-e", commit]).then(() => true, () => false)) return;
     // A shallow checkout (CI's) stays shallow; a full one is never made shallow.
     const depth = (await git(root, ["rev-parse", "--is-shallow-repository"])).trim() === "true" ? ["--depth=1"] : [];
-    await git(root, ["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", ...depth, "origin", commit]);
+    let failure;
+    for (let attempt = 1; attempt <= FETCH_ATTEMPTS; attempt++) {
+      try {
+        await git(root, ["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", ...depth, "origin", commit]);
+        return;
+      } catch (error) {
+        failure = error;
+        if (attempt < FETCH_ATTEMPTS) await wait(1000 * attempt);
+      }
+    }
+    throw new Error(`Fetching ${commit} failed after ${FETCH_ATTEMPTS} attempts: ${String(failure)}`, { cause: failure });
   } finally {
-    if (held) releaseFetchLock(folder, owner);
-    else rmSync(staged, { recursive: true, force: true });
+    if (held) await releaseFetchLock(folder, owner);
+    else rmSync(staged, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 }
 
