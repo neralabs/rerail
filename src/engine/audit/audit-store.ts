@@ -429,7 +429,7 @@ export interface AuditReader {
   /** The distinct paths of a repository audit's violations, as it records them; none for an unknown or unreadable one. */
   repositoryAuditViolationPaths(auditId: string): string[];
   /** The agents each audit of `auditIds` steered, in the order recorded; an id with none is absent. */
-  claimants(auditIds: readonly string[]): Map<string, Claimant[]>;
+  claimants(auditIds: readonly string[]): Map<string, AgentRef[]>;
   /** Distinct sessions with a violation from an audit started at or after `since`. */
   sessionsWithViolations(since: number, repositoryIds?: readonly string[], checkout?: string): number;
 }
@@ -505,15 +505,22 @@ function record(source: AuditSource, row: AuditReadRow, claimants: Claimant[]): 
 
 /** The records of `rows`, each with its claimants and their evidence, read for all of them in one statement. */
 function records(source: AuditSource, rows: readonly AuditReadRow[]): AuditRecord[] {
-  const claimants = readClaimants(source.database, rows.map(row => row.auditId), true);
+  const claimants = readClaimantsWithEvidence(source.database, rows.map(row => row.auditId));
   return rows.map(row => record(source, row, claimants.get(row.auditId) ?? []));
 }
 
+/** `AuditReader.claimants`: the agents of each audit, as {@link readClaimantsWithEvidence} reads them, without their evidence. */
+function readClaimants(database: RerailDatabase, auditIds: readonly string[]): Map<string, AgentRef[]> {
+  return new Map([...readClaimantsWithEvidence(database, auditIds)].map(([auditId, claimants]) =>
+    [auditId, claimants.map(({ sessionId, agentId }): AgentRef => ({ sessionId, ...(agentId === undefined ? {} : { agentId }) }))]));
+}
+
 /**
- * `AuditReader.claimants`: an `agent_id` of `''` is the session's own agent, which an `AgentRef` names with none. With
- * `evidence`, each claimant with what Rerail kept of why it claims the change (`Claimant`); none for one recorded before.
+ * The claimants of each audit of `auditIds`, in the order recorded, each with what Rerail kept of why it claims the
+ * change (`Claimant`); none for one recorded before. An `agent_id` of `''` is the session's own agent, which an
+ * `AgentRef` names with none.
  */
-function readClaimants(database: RerailDatabase, auditIds: readonly string[], evidence = false): Map<string, Claimant[]> {
+function readClaimantsWithEvidence(database: RerailDatabase, auditIds: readonly string[]): Map<string, Claimant[]> {
   const claimants = new Map<string, Claimant[]>();
   if (auditIds.length === 0) return claimants;
   // The ids go in as one JSON array, as `workspaceRoots` passes them.
@@ -529,8 +536,8 @@ function readClaimants(database: RerailDatabase, auditIds: readonly string[], ev
     const claimant: Claimant = {
       sessionId,
       ...(agentId === "" ? {} : { agentId }),
-      ...(evidence && basis !== null ? { basis } : {}),
-      ...(evidence && toolCallId !== null ? { toolCallId } : {}),
+      ...(basis === null ? {} : { basis }),
+      ...(toolCallId === null ? {} : { toolCallId }),
     };
     const known = claimants.get(auditId);
     if (known === undefined) claimants.set(auditId, [claimant]);
@@ -1114,9 +1121,6 @@ function historyMatching(query: NormalizedHistoryQuery, repositoryId: Repository
 const samePlace = (other: string, row: string) =>
   sql.raw(`${other}.rule_id IS ${row}.rule_id AND ${other}.workspace_root IS ${row}.workspace_root AND ${other}.violation_key = ${row}.violation_key`);
 
-/** Whether `finding` counts in the rule's figures (`countsForRulesText`): an agent's or a scan's introduced, not an unattributed one's. */
-const byAgent = (finding: string) => countsForRulesText(finding);
-
 /**
  * `newer` comes after `row` in the order findings are listed in, newest first: started later, then by audit and place.
  * Its first term bounds the `audit_violations_place` probe at `row`'s time.
@@ -1132,11 +1136,11 @@ const newerThan = (newer: string, row: string) => sql.raw(`(${newer}.started_at 
  */
 const shownFinding = (query: NormalizedHistoryQuery, repositoryId: Repository) => sql`NOT EXISTS (
   SELECT 1 FROM ${auditViolations} better INDEXED BY audit_violations_place
-  WHERE ${samePlace("better", "shown")} AND ${newerThan("better", "shown")} AND ${sql.raw(`${byAgent("better")} >= ${byAgent("shown")}`)}
+  WHERE ${samePlace("better", "shown")} AND ${newerThan("better", "shown")} AND ${sql.raw(`${countsForRulesText("better")} >= ${countsForRulesText("shown")}`)}
     AND ${historyMatching(query, repositoryId, "better", false)})
-  AND (${sql.raw(byAgent("shown"))} OR NOT EXISTS (
+  AND (${sql.raw(countsForRulesText("shown"))} OR NOT EXISTS (
   SELECT 1 FROM ${auditViolations} better INDEXED BY audit_violations_place
-  WHERE ${samePlace("better", "shown")} AND ${sql.raw(byAgent("better"))} AND ${historyMatching(query, repositoryId, "better")}))`;
+  WHERE ${samePlace("better", "shown")} AND ${sql.raw(countsForRulesText("better"))} AND ${historyMatching(query, repositoryId, "better")}))`;
 
 /** Whether any in-range finding of the shown violation meets `condition`. */
 const historyOutcomeHas = (query: NormalizedHistoryQuery, repositoryId: Repository, condition: SQL) => sql`EXISTS (
@@ -1148,7 +1152,7 @@ const historyOutcomeHas = (query: NormalizedHistoryQuery, repositoryId: Reposito
 function historyOutcomeMatching(query: NormalizedHistoryQuery, repositoryId: Repository): SQL {
   const filter = query.outcomeFilter?.(repositoryId, query);
   if (filter === undefined) return sql`1 = 1`;
-  const attributed = sql.raw(byAgent("shown"));
+  const attributed = sql.raw(countsForRulesText("shown"));
   if (filter.kind === "logged") return sql`${attributed} AND NOT ${historyOutcomeHas(query, repositoryId, sql`1 = 1`)}`;
   const pair = sql`(outcome_member.audit_id, outcome_member.rule_id)`;
   const declined = historyOutcomeHas(query, repositoryId, sql`${pair} IN (${filter.declined})`);
@@ -1172,7 +1176,7 @@ function historyTotal(query: NormalizedHistoryQuery, repositoryId: Repository): 
   // A violation is shown by an unattributed finding exactly when no agent's audit found it.
   if (query.attribution === "unattributed") {
     return sql`SELECT count(*) AS total FROM (SELECT 1 FROM ${auditViolations} shown ${walk} WHERE ${matching}
-      GROUP BY shown.rule_id, shown.workspace_root, shown.violation_key HAVING max(${sql.raw(byAgent("shown"))}) = 0)`;
+      GROUP BY shown.rule_id, shown.workspace_root, shown.violation_key HAVING max(${sql.raw(countsForRulesText("shown"))}) = 0)`;
   }
   return sql`SELECT count(*) AS total FROM ${auditViolations} shown
     WHERE ${matching} AND shown.attribution = ${query.attribution} AND ${shownFinding(query, repositoryId)}`;
@@ -1456,7 +1460,7 @@ export class SqliteAuditStore implements AuditRecorder, AuditReader {
   workspaceRoots(auditIds: readonly string[]): Map<string, string> {
     return workspaceRoots(this.#recorded(), auditIds);
   }
-  claimants(auditIds: readonly string[]): Map<string, Claimant[]> {
+  claimants(auditIds: readonly string[]): Map<string, AgentRef[]> {
     return readClaimants(this.#recorded(), auditIds);
   }
   sessionsWithViolations(since: number, repositoryIds?: readonly string[], checkout?: string): number {
@@ -1558,7 +1562,7 @@ export class SqliteAuditReader implements AuditReader {
     const database = this.#database.open();
     return database === undefined ? new Map() : workspaceRoots(database, auditIds);
   }
-  claimants(auditIds: readonly string[]): Map<string, Claimant[]> {
+  claimants(auditIds: readonly string[]): Map<string, AgentRef[]> {
     const database = this.#database.open();
     return database === undefined ? new Map() : readClaimants(database, auditIds);
   }

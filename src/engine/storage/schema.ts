@@ -53,7 +53,8 @@ export type RuleKind = (typeof RULE_KINDS)[number];
 export const RULE_SCOPES = ["repository", "global"] as const;
 export type RuleScope = (typeof RULE_SCOPES)[number];
 
-const inList = (values: readonly string[]): string => values.map(value => `'${value}'`).join(", ");
+/** `values` as an SQL list of string literals, for an `IN` of a CHECK or a query: names the code owns, never input. */
+export const inList = (values: readonly string[]): string => values.map(value => `'${value}'`).join(", ");
 
 export const PRESENTATION_HOSTS = ["", ...Object.keys(ADAPTER_CAPABILITIES) as RerailHost[]] as const;
 export { PRESENTATION_PRESENCES };

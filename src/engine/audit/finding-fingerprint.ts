@@ -25,6 +25,9 @@ export interface FingerprintParts {
 
 /** The fingerprint of the finding `parts` describe: 32 hex characters. */
 export function findingFingerprint({ ruleId, path, clauseId, code, matched }: FingerprintParts): string {
+  // A digest and a text are prefixed apart, so one match fingerprinted from each gives two fingerprints. A scan takes the
+  // engine's digest for a JSON rule's finding and the text for a `.rerail` policy's, at both ends of its comparison; any
+  // other code that fingerprints a finding (a daemon's own audit, say) must take the same form for the same rule.
   const text = matched === undefined ? "" : "digest" in matched ? `digest:${matched.digest}` : `text:${matched.text.replace(/\s+/gu, " ").trim()}`;
   return hash([ruleId, path, clauseId, code, text]);
 }

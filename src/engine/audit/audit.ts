@@ -36,7 +36,9 @@ export const SCAN_ORIGINS = ["state", "scan"] as const satisfies readonly AuditO
  * Who an ongoing audit's change is attributed to (docs/attribution-registry.md). `writer`: one agent's change, its
  * claimant. `tie`: two or more agents claimed it; the audit is owned by no session and steers each claimant.
  * `unattributed`: no agent claimed it; the audit is the repository's, steers no one, and stays out of the rule's
- * figures. Audits recorded before attribution have none (null), and count as before.
+ * figures. Only audits recorded before decision 0801 have it: since then a change no agent made gets no audit, and
+ * reaches the history through the working tree's scan. Audits recorded before attribution have none (null), and count
+ * as before.
  */
 export const AUDIT_ATTRIBUTIONS = ["writer", "tie", "unattributed"] as const;
 export type AuditAttribution = (typeof AUDIT_ATTRIBUTIONS)[number];

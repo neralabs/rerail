@@ -42,6 +42,7 @@ import { listGitWorktreeFiles } from "../engine/catalog/rule-pack-matcher.js";
 import { rulePackPackageOf } from "../engine/catalog/rule-packs.js";
 import { resolveRrModes, setRuleSetting, setUpRepository } from "../engine/catalog/rule-configuration.js";
 import { storeLibraryRule, upsertLibraryRule } from "../engine/catalog/rule-library.js";
+import type { RuleMode } from "../engine/catalog/rule-mode.js";
 import type { RuleDocument } from "../engine/catalog/rule-store.js";
 import { isWorktreePack, MAX_RULE_DOCUMENT_BYTES, rrPayloadHash, WORKTREE_PACK_ID, WORKTREE_RULES_FOLDER, worktreeRuleCatalog, worktreeScanCatalog } from "../engine/catalog/worktree-pack.js";
 import { CheckoutCodeRuleRouter } from "../engine/code-rule/checkout-code-rule-router.js";
@@ -878,7 +879,7 @@ async function scanRrRules(
       : { ...refPolicy.provenance, id: policyPath, packId: null };
     const hashFor = (id: string): string =>
       (refPolicy?.rr === undefined ? undefined : rerailRefPayloadHash(id, policyPath, report.programInputs, refPolicy.rr.source)) ?? inputsHash;
-    const modeFor = (id: string, path: string): string | null => {
+    const modeFor = (id: string, path: string): RuleMode | null => {
       if (configured === undefined) return "log";
       const policy = configured.policies.get(id);
       if (policy === undefined || policy.payloadHash !== inputsHash) throw new Error(`${policyPath} changed during the scan`);
@@ -922,7 +923,7 @@ async function scanRrRules(
  * Remembers each `.rerail` finding of a scan of the working tree at `root` as the daemon's run of the policy gives it,
  * its span's bytes read from the file, for the scan's history: those of one scan as one audit.
  */
-function rrFindingSources(root: string, paths: readonly string[] | null, sources: FindingSources): (finding: ScanViolation, diagnostic: RrReport["diagnostics"][number], mode: string) => void {
+function rrFindingSources(root: string, paths: readonly string[] | null, sources: FindingSources): (finding: ScanViolation, diagnostic: RrReport["diagnostics"][number], mode: RuleMode) => void {
   const audit = { workspaceRoot: root, scope: paths === null ? "repository" as const : "touched-files" as const, mode: "log" as const, revision: 0, catalogRevision: null, ruleRevisions: [], paths: [...paths ?? []] };
   const read = fileReader(root);
   return (finding, diagnostic, mode) => {
@@ -934,7 +935,7 @@ function rrFindingSources(root: string, paths: readonly string[] | null, sources
     if (span === undefined || (span === null && diagnostic.span !== undefined)) return;
     const id = rrFindingId({ policy: diagnostic.policy, clause: diagnostic.clause, code: diagnostic.code, path, span });
     const violation: CodeRuleViolation = {
-      id, ruleId: diagnostic.policy, clauseId: diagnostic.clause, code: diagnostic.code, mode: mode as CodeRuleViolation["mode"],
+      id, ruleId: diagnostic.policy, clauseId: diagnostic.clause, code: diagnostic.code, mode,
       message: diagnostic.message, path, ...(span === null ? {} : { span }), captures: {}, variables: {},
     };
     sources.remember(finding, { audit, violation });
@@ -1080,12 +1081,20 @@ async function withDeclaredPacks<T>(
  * Run with a private in-memory copy of the configuration and the selected content store, on the packs the tree
  * declares (`declaredPacks`) when it lists them, else the installed packs.
  */
+/** What a scan of a checkout and the scan of its merge base share: the checkout, the packs and rules, the scan's id and start. */
+interface ScanRunContext {
+  readonly root: string;
+  readonly packs: readonly string[];
+  readonly declaredPacks: DeclaredScanPacks | undefined;
+  readonly refTree: RulesRefTree | undefined;
+  readonly scanId: string;
+  readonly startedAt: number;
+}
+
 async function scanReport(
   database: RerailDatabase, options: HeadlessScanOptions,
-  { root, home, packs, declaredPacks, refTree, scanId, startedAt, source, analysisStore, analysisRun }: {
-    root: string; home: RerailDatabase | undefined; packs: readonly string[]; declaredPacks: DeclaredScanPacks | undefined;
-    refTree: RulesRefTree | undefined;
-    scanId: string; startedAt: number; source: NativeGitRevisionSource | undefined;
+  { root, home, packs, declaredPacks, refTree, scanId, startedAt, source, analysisStore, analysisRun }: ScanRunContext & {
+    home: RerailDatabase | undefined; source: NativeGitRevisionSource | undefined;
     analysisStore: string;
     analysisRun: NativeAnalysisScopeRun | undefined;
   },
@@ -1229,10 +1238,7 @@ type Findings = Omit<ScanReport, "analysisScope" | "cache">;
  */
 async function scanAtMergeBase(
   options: HeadlessScanOptions,
-  { root, requested, homeDatabase, packs, declaredPacks, refTree, scanId, startedAt }: {
-    root: string; requested: string; homeDatabase: string; packs: readonly string[]; declaredPacks: DeclaredScanPacks | undefined;
-    refTree: RulesRefTree | undefined; scanId: string; startedAt: number;
-  },
+  { root, requested, homeDatabase, packs, declaredPacks, refTree, scanId, startedAt }: ScanRunContext & { requested: string; homeDatabase: string },
   commit: string, paths: string[],
 ): Promise<Findings> {
   const binding = loadNativeBinding();

@@ -205,7 +205,7 @@ const auditFailureSchema: z.ZodType<AuditFailure> = z.object({
 }).strict();
 
 const attributionField = z.enum(AUDIT_ATTRIBUTIONS).nullable()
-  .describe("Whose change the audit read: writer (one agent's, in claimants), tie (several agents claimed it; each was steered, all in claimants), unattributed (no agent claimed it; it steered no one and stays out of the rules' figures). Null for an audit recorded before Rerail attributed changes.");
+  .describe("Whose change the audit read: writer (one agent's, in claimants), tie (several agents claimed it; each was steered, all in claimants), unattributed (no agent claimed it; it steered no one and stays out of the rules' figures), which only an audit recorded before Rerail stopped auditing changes no agent made has. Null for an audit recorded before Rerail attributed changes.");
 const logReasonField = z.enum(LOG_REASONS).nullable()
   .describe("Why an audit in Log mode told no one: rule (its rules were on Log), approval (its rules await approval, so they only log), unattributed (no agent to steer), rewind (the change was rolled back). Null for a steer, or an audit recorded before Rerail kept the reason.");
 const claimantsField = z.array(agentRefSchema.extend({
@@ -241,7 +241,7 @@ export const auditQuerySchema = z.object({
   status: z.enum(AUDIT_STATUSES).optional(),
   scope: z.enum(AUDIT_SCOPES).optional(),
   mode: z.enum(AUDIT_MODES).optional().describe("Audit mode (steer, log), not the mode of the rules it ran."),
-  origin: z.enum(AUDIT_ORIGINS).optional().describe("ongoing: a session's own edits; scan: one someone asked for, which the dashboard leaves out."),
+  origin: z.enum(AUDIT_ORIGINS).optional().describe("What the audit checked: agent, an agent's change; rerail, Rerail's rollback of one; scan, a scan someone asked for (rerail scan); state, the daemon's scan of a working tree at a session's end; none, nothing, a failure of Rerail's own; ongoing, recorded before Rerail kept origins."),
   limit: countParameter.min(1).max(200).optional().describe("Maximum records to return; defaults to 50 and is capped at 200."),
   offset: countParameter.optional().describe("Number of matching records to skip; defaults to 0."),
 }).strict();

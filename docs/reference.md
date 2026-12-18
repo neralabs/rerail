@@ -800,7 +800,7 @@ An audit runs code rules at one of three scopes, in one of two independent run m
 
 Nothing is acknowledged, baselined or suppressed as already seen: changing relevant source can raise the same violation again.
 
-An audit someone asked for (`rerail scan --session`, an audit request, the first repository audit) is recorded with `origin: "scan"`; the audits of a session's own edits are `ongoing`. A scan finds what the checkout already holds, so the dashboard, `violations_list`, `rules_activity` and the sessions' counts leave it out: its violations are not the session's (no violation card, not counted as logged or steered) and it is no run of its rules. `rerail scan --wait` prints its run ids; read its findings with `GET /api/audits?auditId=<run id>`, or every scan with `?origin=scan`.
+An audit someone asked for (`rerail scan --session`, an audit request, the first repository audit) is recorded with `origin: "scan"`; the audits of an agent's changes are `agent` (`ongoing` before Rerail kept origins). A scan finds what the checkout already holds, and nothing compares it with the default branch, so the dashboard, `violations_list`, `rules_activity` and the sessions' counts leave it out: its violations are not the session's (no violation card, not counted as logged or steered) and it is no run of its rules. `rerail scan --wait` prints its run ids; read its findings with `GET /api/audits?auditId=<run id>`, or every scan with `?origin=scan`.
 
 #### Steer strategies (experimental)
 
