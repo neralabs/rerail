@@ -126,6 +126,18 @@ export class RerailEditChecks {
   }
 
   /**
+   * Another writer's change of files this session's checks read, taken without a check (`CodeRuleAuditor.adoptEdits`):
+   * a file it changed or deleted drops its oldest unreported edit, so its lines are never reported as the session's.
+   * A check of the file going on is not superseded, and reports the session's edit (#1724). The trade-off: the
+   * session's lines a waited or superseded check left unreported before the write are not reported either.
+   */
+  adopt(edits: readonly CodeRuleEdit[]): void {
+    for (const edit of edits) {
+      if (edit.deleted === true || edit.generatedText !== edit.previousText) this.#bases.delete(edit.path);
+    }
+  }
+
+  /**
    * Runs the rules a check carries now in the session, in the background, so the next check finds them warm; resolves
    * once that run, and the check that measures it (`CheckoutRrSession.warm`), have ended.
    */

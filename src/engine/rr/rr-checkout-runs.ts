@@ -190,6 +190,11 @@ export class CheckoutRerailRuns {
     return Promise.all(waited).then(() => undefined);
   }
 
+  /** Another writer's change of files the cross-file rules take, taken without a check (`RerailEditChecks.adopt`). */
+  adopt(edits: readonly CodeRuleEdit[]): void {
+    this.#checks.adopt(edits.filter(edit => this.#edits.takes(edit.path)));
+  }
+
   /** `check`, which no boundary waits for, left to end; one a turn's end waits for (`settled`) is kept until it does. */
   #leaveUnwaited(check: Promise<void>, settled: boolean): void {
     const ended = check.catch((error: unknown) => {

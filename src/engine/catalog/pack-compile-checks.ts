@@ -15,6 +15,8 @@ import { bundledCodeRuleDslDirectory } from "../code-rule/code-rule-compile.js";
 import { replaceFileSync } from "../file-replace.js";
 import { loadedEngineFile } from "../native/native.js";
 import { keptDescriptionSchema, keptRerailDescriber } from "./rerail-rules/kept-rerail-descriptions.js";
+import { lstatOrMissing } from "./rule-documents.js";
+import { diskRuleFileReads } from "./watch/rule-file-reads.js";
 import { describeRerailRules, type RerailDescriber, type RerailDescription } from "./rerail-rules/rerail-rule.js";
 
 /** In the Rerail home: the verdicts of the last catalog read, per engine build. */
@@ -52,8 +54,12 @@ export interface PackCompileChecks {
   record(packKey: string, verdict: PackVerdict): void;
   /** Reads `.rerail` rules as `describeRerailRules` does, from the readings kept under this build where their files are unchanged. */
   readonly describe: RerailDescriber;
-  /** Writes back the verdicts and readings this read used or made, dropping this build's others, when they differ from the file's. */
-  save(): void;
+  /**
+   * Writes back the verdicts and readings this read used or made, dropping this build's others when they differ from
+   * the file's. With `merge: true`, keeps this build's other verdicts and readings, dropping any kept reading whose
+   * rule id was re-read at another path and whose file is gone; the next `save()` without `merge` prunes the rest.
+   */
+  save(options?: { readonly merge?: boolean }): void;
 }
 
 /**
@@ -119,12 +125,28 @@ export function packCompileChecks(home: string): PackCompileChecks {
       recorded = true;
     },
     describe: build === undefined ? describeRerailRules : keptRerailDescriber(keptDescriptions, keep),
-    save() {
-      if (build === undefined || (!recorded && used.size === kept.size && usedDescriptions.size === keptDescriptions.size)) return;
+    save(options?: { readonly merge?: boolean }) {
+      if (build === undefined) return;
+      const merge = options?.merge === true;
+      if (!merge && !recorded && used.size === kept.size && usedDescriptions.size === keptDescriptions.size) return;
+      if (merge && !recorded) return;
+      const mergedVerdicts = merge ? new Map([...kept, ...used]) : used;
+      let mergedDescriptions = usedDescriptions;
+      if (merge) {
+        const usedIds = new Set([...usedDescriptions.values()].map(description => description.id));
+        const disk = diskRuleFileReads();
+        mergedDescriptions = new Map<string, RerailDescription>();
+        for (const [rulePath, description] of keptDescriptions) {
+          if (usedDescriptions.has(rulePath)) continue;
+          if (usedIds.has(description.id) && lstatOrMissing(rulePath, disk) === undefined) continue;
+          mergedDescriptions.set(rulePath, description);
+        }
+        for (const [rulePath, description] of usedDescriptions) mergedDescriptions.set(rulePath, description);
+      }
       const others = all.filter(checks => checks.build !== build).slice(0, KEPT_BUILDS - 1);
-      const verdicts = Object.fromEntries([...used].map(([packKey, verdict]) => [packKey, verdict.problem]));
-      const notRun = Object.fromEntries([...used].map(([packKey, verdict]) => [packKey, [...verdict.notRun]]));
-      writeKept(path, [{ build, verdicts, notRun, descriptions: Object.fromEntries(usedDescriptions) }, ...others]);
+      const verdicts = Object.fromEntries([...mergedVerdicts].map(([packKey, verdict]) => [packKey, verdict.problem]));
+      const notRun = Object.fromEntries([...mergedVerdicts].map(([packKey, verdict]) => [packKey, [...verdict.notRun]]));
+      writeKept(path, [{ build, verdicts, notRun, descriptions: Object.fromEntries(mergedDescriptions) }, ...others]);
     },
   };
 }

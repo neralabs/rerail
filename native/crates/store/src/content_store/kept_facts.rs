@@ -1270,7 +1270,7 @@ fn write_chain(store: &Path, t: &Connection, space: &[u8; 32], puts: Vec<KeptPut
     w.finish(flush).map_err(io)?;
     let dest = dir.join(&name);
     clear_readonly(&dest);
-    std::fs::rename(&making, &dest).map_err(io)?;
+    rerail_store_base::content_store::private_files::retry_held_file_io(|| std::fs::rename(&making, &dest)).map_err(io)?;
     sync_dir(&dir, flush).map_err(io)?;
     drop(finishing);
     if from < rows.len() {

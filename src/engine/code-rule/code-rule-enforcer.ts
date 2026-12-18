@@ -1150,7 +1150,9 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
    */
   async adoptEdits(sessionId: string, batch: Pick<CodeRuleEditBatch, "revision" | "edits">): Promise<void> {
     this.#enterRevision(sessionId, batch.revision);
-    for (const edit of batch.edits.filter(edit => this.#ownsEdit(edit.path))) {
+    const own = batch.edits.filter(edit => this.#ownsEdit(edit.path));
+    this.#rerail?.adopt(own);
+    for (const edit of own) {
       this.#versions.set(edit.path, batch.revision);
       this.#sourceFindings.delete(edit.path);
       this.#auditFindings.delete(edit.path);

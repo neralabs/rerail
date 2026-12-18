@@ -407,6 +407,74 @@ describe("a session's edits checked by its .rerail rules in the checkout's sessi
     expect(fake.finished).toEqual([{ status: "interrupted" }]);
   });
 
+  // #1724, ported to decision 0801: another writer's change reaches the checks only as one taken without a check.
+  it("does not let another writer's change taken without a check supersede an in-flight session check", async () => {
+    const assert = rule("assert");
+    const fake = checks([assert]);
+    await warmed(fake);
+    onDisk("a.py", "assert x\n");
+    const sessionCheck = fake.check(1, written("a.py", "assert x\n", ""));
+    await vi.waitFor(() => expect(fake.runs).toHaveLength(2));
+    fake.edits.adopt([written("a.py", "assert x\n", "")]);
+    fake.runs[1]!(completed([finding("assert", "a.py", 0, 0, 8)]));
+    await sessionCheck;
+    expect(fake.finished[0]).toMatchObject({ status: "completed" });
+    expect(fake.finished[0]!.violations?.map(violation => violation.path)).toEqual(["a.py"]);
+    expect(fake.steers).toHaveLength(1);
+  });
+
+  it("drops a waited session preimage when another writer changes the file, so its lines are not the session's", async () => {
+    const assert = rule("assert");
+    const slots = new RrRunSlots();
+    const fake = checks([assert], "ai-output", root, slots);
+    await warmed(fake);
+    vi.stubEnv("RERAIL_RR_DEADLINE_MS", "50");
+    const { promise: otherRun, resolve: endOtherRun } = Promise.withResolvers<void>();
+    void slots.take(() => otherRun);
+    try {
+      onDisk("a.py", "x = 1\n");
+      await fake.check(1, written("a.py", "x = 1\n", ""));
+      expect(fake.finished[0]).toMatchObject({ status: "completed", violations: [] });
+      endOtherRun();
+      // Another writer adds a violating line after the session's check ended `waited`.
+      onDisk("a.py", "x = 1\nassert external\n");
+      fake.edits.adopt([written("a.py", "x = 1\nassert external\n", "x = 1\n")]);
+      // The session's next edit appends a clean line: the other writer's line is not reported as the session's.
+      onDisk("a.py", "x = 1\nassert external\ny = 2\n");
+      const next = fake.check(3, written("a.py", "x = 1\nassert external\ny = 2\n", "x = 1\nassert external\n"));
+      await vi.waitFor(() => expect(fake.runs).toHaveLength(2));
+      fake.runs[1]!(completed([finding("assert", "a.py", 1, 6, 21)]));
+      await next;
+      expect(fake.finished[1]).toMatchObject({ status: "completed", violations: [] });
+      expect(fake.steers).toEqual([]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("drops a session preimage on another writer's change even when a later session edit supersedes the first", async () => {
+    const assert = rule("assert");
+    const fake = checks([assert], "ai-output");
+    await warmed(fake);
+    onDisk("a.py", "assert s1\n");
+    const first = fake.check(1, written("a.py", "assert s1\n", ""));
+    await vi.waitFor(() => expect(fake.runs).toHaveLength(2));
+    // Another writer changes a.py while the first check runs; the change drops that edit's base.
+    onDisk("a.py", "assert s1\nassert ext\n");
+    fake.edits.adopt([written("a.py", "assert s1\nassert ext\n", "assert s1\n")]);
+    // A third edit supersedes the first, and starts from its own preimage: no line before it is the session's.
+    onDisk("a.py", "assert s1\nassert ext\ny = 2\n");
+    const third = fake.check(3, written("a.py", "assert s1\nassert ext\ny = 2\n", "assert s1\nassert ext\n"));
+    fake.runs[1]!(completed([finding("assert", "a.py", 0, 0, 9)]));
+    await first;
+    await vi.waitFor(() => expect(fake.runs).toHaveLength(3));
+    fake.runs[2]!(completed([finding("assert", "a.py", 0, 0, 9), finding("assert", "a.py", 1, 10, 20)]));
+    await third;
+    expect(fake.finished[0]).toMatchObject({ status: "superseded", violations: [] });
+    expect(fake.finished[1]).toMatchObject({ status: "completed", violations: [] });
+    expect(fake.steers).toEqual([]);
+  });
+
   it("reports nothing once the session's checks end", async () => {
     const assert = rule("assert");
     const fake = checks([assert]);

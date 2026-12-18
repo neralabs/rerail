@@ -62,17 +62,27 @@ concurrency:
 # one required check is ci-result ("CI result"), which needs every job and fails when any failed or was cancelled; a
 # job skipped by its own condition (forks, Dependabot, the Release pull request, the path filters) does not fail it.
 #
-# On a pull request, the jobs that cost the most run only when it changes what they read: the Rust jobs, the
-# conformance shards with the tools job's conformance steps and the comment, the dashboard browser tests, the
-# integration tests with the rule packs from npm, and the real sessions (hosted models, paid per run). The changes job
-# decides, from the pull request's whole diff against its base, so a pull request that ever touched an input runs the
-# job on every later push; a push to main, and any other event, runs everything. A job may be skipped only when nothing
-# it reads changed: each filter is derived from its jobs' imports and runtime reads, and
+# Two-tier CI split (active once repository variable `MERGE_QUEUE_TIERED` is set to `on`):
+#   - Prerequisite before turning `MERGE_QUEUE_TIERED` on: enforce queue-only merges (require Mergify's queue check)
+#     on `Main Branch Rules` (ruleset 24602409) so direct merges cannot skip Tier 2.
+#   - Ordinary `pull_request` pushes run Tier 1; Tier-2 jobs (gated on `needs.changes.outputs.tier2 == 'true'`) run on
+#     `push`, `workflow_dispatch`, genuine same-repository Mergify queue drafts (`mergify[bot]`, draft,
+#     `mergify/merge-queue/*`), and PRs labeled `ci:full` (`ci:full` takes effect on the next push because a re-run
+#     reuses the old event payload).
+#   - `pack-publish` overrides Tier-1 skipping for conformance jobs so pack-data upload approvers and rule reviews
+#     keep conformance evidence on the PR before merging.
+#
+# On a pull request (including Mergify queue PRs), the jobs that cost the most run only when it changes what they read:
+# the Rust jobs, the conformance shards with the tools job's conformance steps and the comment, the dashboard browser
+# tests, the integration tests with the rule packs from npm, and the real sessions (hosted models, paid per run). The
+# changes job decides, from the pull request's whole diff against its base, so a pull request that ever touched an
+# input runs the job on every later push; a push to main, and any other event, runs everything. A job may be skipped
+# only when nothing it reads changed: each filter is derived from its jobs' imports and runtime reads, and
 # scripts/check/check-ci-paths.mjs keeps the imports inside it (the changes job). The licence, lint, audit, test data
-# and build jobs, and the tools job's script tests and reference examples, run on every pull request. The unit jobs (on
-# Linux and on Windows) run the test files the change can affect (the select-tests job), and Windows' none for a change
-# of prose alone (scripts/check/ci/prose.mjs: changesets, changelog entries, the root's and docs/'s Markdown), which
-# changes no code and reads the same on Windows.
+# and build jobs, and the scripts job, run on every pull request. The unit jobs (on Linux and on Windows) run the test
+# files the change can affect (the select-tests job), and Windows' none for a change of prose alone
+# (scripts/check/ci/prose.mjs: changesets, changelog entries, the root's and docs/'s Markdown), which changes no code
+# and reads the same on Windows.
 #
 # The Release pull request (changeset-release/main, from release-pr.yml) changes versions (the packs', and core's in
 # package.json), changelogs and package-lock.json, and is rewritten on every push to main. CI skips ordinary test
@@ -152,6 +162,8 @@ jobs:
       # request"); this fails `CI result` until it is, so the pull request cannot merge without the agent's notes.
       # Only while the repository variable RELEASE_PREP_GUARD is `on`: it is turned on after the first green
       # release-prep run, and off again when the agent cannot run (Bedrock down), since the ruleset has no bypass.
+      # Stays scoped to `changeset-release/main` (not Mergify's queue draft, whose head is a merge commit authored by
+      # `mergify[bot]`): it gates queue entry and re-runs whenever `release-pr.yml` rebuilds the branch.
       - name: Check the Release pull request carries the release-prep commit
         if: vars.RELEASE_PREP_GUARD == 'on' && github.event_name == 'pull_request' && github.event.pull_request.head.ref == 'changeset-release/main' && github.event.pull_request.head.repo.full_name == github.repository
         env:
@@ -202,7 +214,8 @@ jobs:
         with:
           tool: cargo-audit
 
-      # A pull request's base is its merge commit's first parent. A Dependabot branch's dispatched run
+      # A pull request's base is its merge commit's first parent (including Mergify queue PRs, so a pre-existing
+      # advisory on main warns rather than freezing the merge queue). A Dependabot branch's dispatched run
       # (dependabot-automerge.yml) is its pull request's too, so it is compared with main; any other run, a push to main
       # or a manual one, fails on every finding.
       - name: npm audit and cargo audit
@@ -246,10 +259,13 @@ jobs:
       contents: read
       pull-requests: read
     outputs:
-      release-pr: ${{ github.head_ref == 'changeset-release/main' }}
-      rust: ${{ github.event_name == 'pull_request' && steps.filter.outputs.rust || 'true' }}
+      mergify-queue: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'mergify[bot]' && github.event.pull_request.draft == true && startsWith(github.head_ref, 'mergify/merge-queue/') }}
+      tier2: ${{ github.event_name != 'pull_request' || vars.MERGE_QUEUE_TIERED != 'on' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'mergify[bot]' && github.event.pull_request.draft == true && startsWith(github.head_ref, 'mergify/merge-queue/')) || contains(github.event.pull_request.labels.*.name, 'ci:full') }}
+      release-pr: ${{ github.head_ref == 'changeset-release/main' || steps.release-queue.outputs.is-release == 'true' }}
+      rust: ${{ github.event_name == 'pull_request' && github.event.pull_request.changed_files < 3000 && steps.filter.outputs.rust || 'true' }}
       fuzz: ${{ github.event_name == 'pull_request' && github.event.pull_request.changed_files < 3000 && steps.filter.outputs.fuzz || 'true' }}
       conformance: ${{ github.event_name == 'pull_request' && github.event.pull_request.changed_files < 3000 && steps.filter.outputs.conformance || 'true' }}
+      pack-publish: ${{ github.event_name == 'pull_request' && github.event.pull_request.changed_files < 3000 && steps.filter.outputs.pack-publish || 'true' }}
       e2e: ${{ github.event_name == 'pull_request' && github.event.pull_request.changed_files < 3000 && steps.filter.outputs.e2e || 'true' }}
       integration: ${{ github.event_name == 'pull_request' && github.event.pull_request.changed_files < 3000 && steps.filter.outputs.integration || 'true' }}
       sessions: ${{ github.event_name == 'pull_request' && github.event.pull_request.changed_files < 3000 && steps.filter.outputs.sessions || 'true' }}
@@ -264,6 +280,35 @@ jobs:
       rust-nextest-filter: ${{ steps.select.outputs.rust-nextest-filter || 'all()' }}
       rust-engine: ${{ steps.select.outputs.rust-engine || 'true' }}
     steps:
+      # Mergify names queue draft branches `mergify/merge-queue/<10 hex>` and titles active drafts
+      # `merge queue: checking #<N>[, #<M>...] on <base> (<sha>)[, stacked on #<K>...]`. Matching only a single `#<N>`
+      # immediately before ` on ` excludes multi-PR batches and ignores PRs this draft is stacked on. Because
+      # `.mergify.yml` isolates `changeset-release/main` in `release` (`batch_size: 1`) and excludes it from `default`,
+      # a genuine Mergify queue draft checking solo PR #<N> whose head ref is `changeset-release/main` is the Release PR.
+      - id: release-queue
+        name: Check whether this queue draft is the Release pull request
+        if: >-
+          github.event_name == 'pull_request' &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          github.event.pull_request.user.login == 'mergify[bot]' &&
+          github.event.pull_request.draft == true &&
+          startsWith(github.head_ref, 'mergify/merge-queue/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TITLE: ${{ github.event.pull_request.title }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          is_release=false
+          if [[ "$TITLE" =~ ^merge\ queue:\ checking\ \#([0-9]+)\ on\  ]]; then
+            pr_num="${BASH_REMATCH[1]}"
+            head_ref="$(gh api "repos/${REPO}/pulls/${pr_num}" --jq '.head.ref')"
+            if [ "$head_ref" = "changeset-release/main" ]; then
+              is_release=true
+            fi
+          fi
+          echo "is-release=${is_release}" >> "$GITHUB_OUTPUT"
+
       # paths-filter lists a pull request's files through the API; the Rust selection reads the crates' manifests and
       # module trees from a checkout.
       # `common`, `engine` and `package` are only shared by the filters below (YAML anchors); nothing reads their outputs.
@@ -410,6 +455,19 @@ jobs:
               - 'scripts/release/release-notes.mjs'
               - 'scripts/check/check-internal-refs.mjs'
               - 'tsconfig.json'
+            # Pack data staging, authored-row removals (`UPSTREAM.md`), and rule changes that need conformance evidence
+            # on the PR before a code owner approves S3 publication (REVIEW.md, "Approving a pack data upload") or
+            # evaluates a rule promotion.
+            pack-publish:
+              - 'packs/*/upstream/*/publish/**'
+              - 'packs/*/upstream/*/UPSTREAM.md'
+              - 'packs/*/upstream/*/test-data.lock'
+              - 'packs/*/upstream/*/samples.lock'
+              - 'packs/*/upstream/*/gates.yaml'
+              - 'packs/*/divergences.json'
+              - 'packs/*/pack.json'
+              - 'packs/*/rules/**'
+              - 'packs/*/candidates/**'
             # The dashboard browser tests: the specs and their scenario seeding, the daemon from source, the packs the
             # scenarios install from this checkout (INSTALLED_PACKS in e2e/support/scenarios.ts), and the JSON originals
             # of the pack rules some scenarios install in that form (PACK_COPIES there).
@@ -474,8 +532,8 @@ jobs:
           persist-credentials: false
 
       # The pull request's files (a rename lists both names) against the crates; any other event, or a pull request the
-      # API cannot list whole, selects everything (Cargo.lock reaches every package). The runner's stable cargo reads the
-      # manifests (`cargo metadata --no-deps`); rust-toolchain.toml's channel would be a download for nothing.
+      # API cannot list whole, selects everything (Cargo.lock reaches every package). The runner's stable cargo reads
+      # the manifests (`cargo metadata --no-deps`); rust-toolchain.toml's channel would be a download for nothing.
       - id: select
         name: Select the Rust packages to test
         continue-on-error: true
@@ -839,7 +897,7 @@ jobs:
     if: >-
       ${{
         needs.changes.outputs.rust != 'false' && needs.changes.outputs.rust-engine != 'false' &&
-        needs.changes.outputs.release-pr != 'true' &&
+        needs.changes.outputs.release-pr != 'true' && needs.changes.outputs.tier2 == 'true' &&
         (
           github.event_name != 'pull_request' ||
           (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')
@@ -1180,6 +1238,7 @@ jobs:
     if: >-
       ${{
         needs.changes.outputs.rust != 'false' && needs.changes.outputs.release-pr != 'true' &&
+        needs.changes.outputs.tier2 == 'true' &&
         (
           github.event_name != 'pull_request' ||
           (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')
@@ -1312,6 +1371,7 @@ jobs:
     if: >-
       ${{
         needs.changes.outputs.fuzz != 'false' && needs.changes.outputs.release-pr != 'true' &&
+        needs.changes.outputs.tier2 == 'true' &&
         (
           github.event_name == 'workflow_dispatch' ||
           (github.event_name == 'pull_request' && github.actor != 'dependabot[bot]')
@@ -1358,6 +1418,7 @@ jobs:
       ${{
         (needs.changes.outputs.rust-all != 'false' || contains(fromJSON(needs.changes.outputs.rust-packages), 'rerail-tree-watch')) &&
         needs.changes.outputs.rust != 'false' && needs.changes.outputs.release-pr != 'true' &&
+        needs.changes.outputs.tier2 == 'true' &&
         (
           github.event_name != 'pull_request' ||
           (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')
@@ -1421,6 +1482,7 @@ jobs:
       ${{
         (needs.changes.outputs.rust-all != 'false' || contains(fromJSON(needs.changes.outputs.rust-packages), 'rerail-tray')) &&
         needs.changes.outputs.rust != 'false' && needs.changes.outputs.release-pr != 'true' &&
+        needs.changes.outputs.tier2 == 'true' &&
         (
           github.event_name != 'pull_request' ||
           (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')
@@ -1671,9 +1733,10 @@ jobs:
   # Windows shards. The count is the matrix's alone: the name and `--shard` read it as `strategy.job-total`.
   unit:
     name: Unit tests (${{ matrix.shard }}/${{ strategy.job-total }})
-    needs: [build, test-data, select-tests]
+    needs: [changes, build, test-data, select-tests]
     if: >-
       ${{
+        needs.changes.outputs.release-pr != 'true' &&
         needs.select-tests.outputs.unit != 'none' &&
         (
           github.event_name != 'pull_request' ||
@@ -1734,10 +1797,11 @@ jobs:
   # Gated as the shards are.
   build-windows:
     name: Build (Windows)
-    needs: [select-tests]
+    needs: [changes, select-tests]
     if: >-
       ${{
-        github.head_ref != 'changeset-release/main' && needs.select-tests.outputs.windows-shards != '[]' &&
+        needs.changes.outputs.release-pr != 'true' && needs.changes.outputs.tier2 == 'true' &&
+        needs.select-tests.outputs.windows-shards != '[]' &&
         (
           github.event_name != 'pull_request' ||
           (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')
@@ -1835,7 +1899,8 @@ jobs:
   # Windows-neutral tests beside them: the process, path owner and pipe lookup tests are the engine's, the tree watch's
   # rerail-tree-watch's, the import roots' rerail-lang-ecma's, which mounts `import_target`. The restore's
   # (`git_workspace::`) are rerail-store's, the walk's (`code_rule_dsl::module_graph::`) the engine's and, for its
-  # folder listing, rerail-lang-ecma's, and the warm index's four the engine's.
+  # folder listing, rerail-lang-ecma's, and the warm index's four the engine's. The observer's store-key case is
+  # rerail-observe's: its row for a drive letter in lower case runs only on Windows.
   # `discovers_current_repository_without_a_git_process` stays out: it fails on Windows on `main` as well. So does
   # `a_folder_git_does_not_ignore_that_this_account_may_not_list_still_stops_discovery`: it denies a folder's listing,
   # which a token with the Backup privilege on, as this runner's administrator holds it, lists all the same (run on
@@ -1851,7 +1916,7 @@ jobs:
     if: >-
       ${{
         needs.changes.outputs.rust != 'false' && needs.changes.outputs.rust-engine != 'false' &&
-        needs.changes.outputs.release-pr != 'true' &&
+        needs.changes.outputs.release-pr != 'true' && needs.changes.outputs.tier2 == 'true' &&
         (
           github.event_name != 'pull_request' ||
           (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')
@@ -1922,6 +1987,8 @@ jobs:
           code_rule_dsl::workspace::context_tests::a_warm_index_restores_a_clean_file_whose_read_is_denied
           code_rule_dsl::workspace::context_tests::a_warm_index_reads_a_file_whose_change_time_moved_at_every_index
           code_rule_dsl::workspace::context_tests::a_warm_index_restores_a_file_whose_data_is_offline_with_no_read
+          content_store::observe::tests::rechecking_another_spelling_replaces_the_answer_the_next_run_trusts
+          content_store::observe::tests::a_change_logged_under_another_spelling_does_not_hide_a_later_one
           --skip git_workspace_tests::discovers_current_repository_without_a_git_process
           --skip git_workspace_tests::a_folder_git_does_not_ignore_that_this_account_may_not_list_still_stops_discovery
 
@@ -1953,9 +2020,10 @@ jobs:
   # on any OS, from sources checked out with LF line ends (.gitattributes), and dist/ names no build machine's path.
   unit-windows:
     name: Unit tests (Windows, ${{ matrix.shard }}/${{ strategy.job-total }})
-    needs: [test-data, build, build-windows, select-tests]
+    needs: [changes, test-data, build, build-windows, select-tests]
     if: >-
       ${{
+        needs.changes.outputs.release-pr != 'true' && needs.changes.outputs.tier2 == 'true' &&
         needs.select-tests.outputs.windows-shards != '[]' &&
         (
           github.event_name != 'pull_request' ||
@@ -2052,7 +2120,12 @@ jobs:
   ui-e2e:
     name: Dashboard browser tests
     needs: [build, changes]
-    if: needs.changes.outputs.e2e != 'false'
+    if: >-
+      ${{
+        needs.changes.outputs.e2e != 'false' &&
+        needs.changes.outputs.release-pr != 'true' &&
+        needs.changes.outputs.tier2 == 'true'
+      }}
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     permissions:
@@ -2091,7 +2164,12 @@ jobs:
   integration:
     name: Integration tests
     needs: [build, changes]
-    if: needs.changes.outputs.integration != 'false'
+    if: >-
+      ${{
+        needs.changes.outputs.integration != 'false' &&
+        needs.changes.outputs.release-pr != 'true' &&
+        needs.changes.outputs.tier2 == 'true'
+      }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -2128,13 +2206,11 @@ jobs:
     if: >-
       ${{
         needs.changes.outputs.integration != 'false' &&
+        needs.changes.outputs.release-pr != 'true' &&
+        needs.changes.outputs.tier2 == 'true' &&
         (
           github.event_name != 'pull_request' ||
-          (
-            github.event.pull_request.head.repo.full_name == github.repository &&
-            github.actor != 'dependabot[bot]' &&
-            needs.changes.outputs.release-pr != 'true'
-          )
+          (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')
         )
       }}
     runs-on: ubuntu-24.04
@@ -2172,6 +2248,8 @@ jobs:
     if: >-
       ${{
         needs.changes.outputs.conformance != 'false' &&
+        needs.changes.outputs.release-pr != 'true' &&
+        (needs.changes.outputs.tier2 == 'true' || needs.changes.outputs.pack-publish != 'false') &&
         (
           github.event_name != 'pull_request' ||
           (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')
@@ -2226,8 +2304,8 @@ jobs:
   # package, not pack test data or conformance shards.
   scripts:
     name: Scripts and reference examples
-    needs: [build]
-    if: github.head_ref != 'changeset-release/main'
+    needs: [changes, build]
+    if: needs.changes.outputs.release-pr != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -2260,7 +2338,9 @@ jobs:
     if: >-
       ${{
         !cancelled() && needs.changes.outputs.conformance != 'false' &&
+        needs.changes.outputs.release-pr != 'true' &&
         needs.build.result == 'success' && needs.test-data.result == 'success' &&
+        (needs.changes.outputs.tier2 == 'true' || needs.changes.outputs.pack-publish != 'false') &&
         (
           github.event_name != 'pull_request' ||
           (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')
@@ -2343,7 +2423,9 @@ jobs:
     if: >-
       ${{
         always() && needs.changes.outputs.conformance != 'false' &&
+        needs.changes.outputs.release-pr != 'true' &&
         needs.tools.result != 'skipped' && needs.tools.result != 'cancelled' && github.event_name == 'pull_request' &&
+        needs.changes.outputs.mergify-queue != 'true' &&
         github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]'
       }}
     runs-on: ubuntu-24.04
@@ -2391,7 +2473,12 @@ jobs:
   translations:
     name: Rule translations against their originals
     needs: [changes, build]
-    if: needs.changes.outputs.translations != 'false'
+    if: >-
+      ${{
+        needs.changes.outputs.translations != 'false' &&
+        needs.changes.outputs.release-pr != 'true' &&
+        needs.changes.outputs.tier2 == 'true'
+      }}
     runs-on: ubuntu-24.04-8-cores
     timeout-minutes: 60
     # actions: main's compile cache and an earlier run's binary, artifacts of other runs.
@@ -2492,13 +2579,11 @@ jobs:
     if: >-
       ${{
         needs.changes.outputs.sessions != 'false' &&
+        needs.changes.outputs.release-pr != 'true' &&
+        needs.changes.outputs.tier2 == 'true' &&
         (
           github.event_name != 'pull_request' ||
-          (
-            github.event.pull_request.head.repo.full_name == github.repository &&
-            github.actor != 'dependabot[bot]' &&
-            needs.changes.outputs.release-pr != 'true'
-          )
+          (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')
         )
       }}
     runs-on: ubuntu-24.04
@@ -2571,13 +2656,11 @@ jobs:
     if: >-
       ${{
         needs.changes.outputs.sessions != 'false' &&
+        needs.changes.outputs.release-pr != 'true' &&
+        needs.changes.outputs.tier2 == 'true' &&
         (
           github.event_name != 'pull_request' ||
-          (
-            github.event.pull_request.head.repo.full_name == github.repository &&
-            github.actor != 'dependabot[bot]' &&
-            needs.changes.outputs.release-pr != 'true'
-          )
+          (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')
         )
       }}
     runs-on: macos-15
@@ -2665,13 +2748,11 @@ jobs:
     if: >-
       ${{
         needs.changes.outputs.sessions != 'false' &&
+        needs.changes.outputs.release-pr != 'true' &&
+        needs.changes.outputs.tier2 == 'true' &&
         (
           github.event_name != 'pull_request' ||
-          (
-            github.event.pull_request.head.repo.full_name == github.repository &&
-            github.actor != 'dependabot[bot]' &&
-            needs.changes.outputs.release-pr != 'true'
-          )
+          (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')
         )
       }}
     runs-on: macos-15
