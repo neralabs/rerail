@@ -154,8 +154,13 @@ practice each deployment chose differently for the same repository, so a scan's 
      npm has inside `core`, so before the first 0.3.3 canary it would find none.
 
    The order is: this change merges, and canaries `0.3.3-canary.N` carry the installer. The consumers move to
-   `npx -y @neralabs/rerail@canary config install`. 0.3.3 is released to `next`. Then this repository's file names
-   `"core": "^0.3.3-0", "channel": "next"`.
+   `npx -y @neralabs/rerail@canary config install`. 0.3.3 is released to `next`. Then this repository cuts over in
+   one change:
+   - Its file names `"core": "^0.3.3-0", "channel": "next"` and lists the packs `.rerail/packs.json` listed, which is
+     removed (`rerail config migrate`). The complexity pack loses its pin and follows `next`; `packs/rerail` stays a
+     path.
+   - `reviewer.yml` and `reviewer-check.yml` move to the review action that installs through `rerail config install`,
+     and lose `rerail_pack_tag`: the file's channel is the packs' channel.
 
 ## Rejected
 
