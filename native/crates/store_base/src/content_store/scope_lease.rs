@@ -154,7 +154,9 @@ fn directory(store: &Path) -> StoreResult<PathBuf> {
 
 #[cfg(not(target_family = "wasm"))]
 fn gate(dir: &Path) -> StoreResult<std::fs::File> {
-    Ok(std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(dir.join(".gate"))?)
+    Ok(super::private_files::retry_held_file_io(|| {
+        std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(dir.join(".gate"))
+    })?)
 }
 
 /// The leases in `dir`: each live one (its run holds it), and its number. A lease whose lock is free is removed.
@@ -238,11 +240,12 @@ pub fn take(
             loop {
                 let generation = shared.unwrap_or(n);
                 let held = Held { acquisition: n, scope: scope.to_owned(), acquired_at, create, generation };
-                std::fs::write(&temp, held.text())?;
-                let file = std::fs::File::open(&temp)?;
+                let text = held.text();
+                super::private_files::retry_held_file_io(|| std::fs::write(&temp, &text))?;
+                let file = super::private_files::retry_held_file_io(|| std::fs::File::open(&temp))?;
                 hold(&file)?;
                 let path = dir.join(n.to_string());
-                match std::fs::hard_link(&temp, &path) {
+                match super::private_files::retry_held_file_io(|| std::fs::hard_link(&temp, &path)) {
                     Ok(()) => {
                         let _ = std::fs::remove_file(&temp);
                         return Ok((ScopeLease { file: Some(file), path, acquisition: n }, create.then_some(generation)));
