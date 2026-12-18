@@ -196,7 +196,7 @@ export function renderMigrations(root) {
     if (pending.length === 0) return null;
     const machine = pending.filter(entry => entry.scope === "machine");
     const team = pending.filter(entry => entry.scope === "repository");
-    return h("div.welcome", { role: "status" }, icon("steered", 22), h("div", null,
+    return h("div.welcome.migrations", { role: "status" }, icon("steered", 22), h("div", null,
       h("b", null, machine.length > 0 ? "A migration of this computer's Rerail is pending." : "This repository can move to this Rerail's formats."),
       ...pending.map(({ summary }) => h("p", null, summary)),
       h("p", null, "Run ", h("span.mono", null, machine.length > 0 ? "rerail migrate --apply" : "rerail migrate"), " in the repo to see the plan",

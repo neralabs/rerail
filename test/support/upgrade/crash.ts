@@ -57,11 +57,28 @@ export interface CrashRecord {
   readonly died: boolean;
 }
 
+/** Normalized POSIX-style path without trailing slash, for cross-platform root checks. */
+const normalizedPath = (path: string): string => path.replaceAll("\\", "/").replace(/\/+$/u, "");
+
+/** Whether `target` is inside one of `roots` and outside any `.git/` folder. */
+function inRoots(target: unknown, roots: readonly string[]): boolean {
+  if (typeof target !== "string") return false;
+  const path = normalizedPath(target);
+  return roots.some(root => {
+    const base = normalizedPath(root);
+    return (path === base || path.startsWith(`${base}/`)) && !path.includes("/.git/");
+  });
+}
+
+const TWO_PATH_CHANGES = new Set<Change>(["copyFileSync", "cpSync", "linkSync", "renameSync", "symlinkSync"]);
+const FD_CHANGES = new Set<Change>(["appendFileSync", "fchmodSync", "writeFileSync", "writeSync"]);
+
 /**
  * Runs `run` with the file system changes of `fs` (the spied `node:fs`) counted, dying at point `at` (0-based) when
- * it is given; a read of a file under one of `reads` is a point too. A write that dies with `partial` puts the first
- * half of its text down first. Returns what `run`
- * returned (undefined when it died) and the points it passed.
+ * it is given; a read of a file under one of `reads` is a point too. When `reads` is non-empty, calls touching only
+ * paths outside `reads` (such as the test runner's own ambient temp home) are passed through uncounted so cold-vs-warm
+ * runner caches do not shift crash indices. A write that dies with `partial` puts the first half of its text down
+ * first. Returns what `run` returned (undefined when it died) and the points it passed.
  */
 export async function crashes<T>(
   fs: typeof Fs,
@@ -71,15 +88,31 @@ export async function crashes<T>(
   const actual = await vi.importActual<typeof Fs>("node:fs");
   const points: string[] = [];
   let died = false;
+  const untrackedFds = new Set<number>();
   const spies: MockInstance[] = [];
   for (const name of CHANGES) {
     // The spied module's calls, typed loosely: each spy stands for one of `CHANGES`, whose arguments are passed through.
     const spy = vi.mocked(fs[name]) as unknown as MockInstance<(...args: unknown[]) => unknown>;
     const original = actual[name] as (...args: unknown[]) => unknown;
     spy.mockImplementation((...args: unknown[]) => {
+      if (reads.length > 0) {
+        if (FD_CHANGES.has(name) && typeof args[0] === "number" && untrackedFds.has(args[0])) {
+          return original(...args);
+        }
+        const outside = typeof args[0] === "string" && !inRoots(args[0], reads) && !(TWO_PATH_CHANGES.has(name) && inRoots(args[1], reads));
+        if (outside) {
+          const result = original(...args);
+          if (name === "openSync" && typeof result === "number") untrackedFds.add(result);
+          return result;
+        }
+      }
       // A read changes nothing, so dying at it is dying at the next change; yet a read of the state's own files (not its
       // Git folder) is a moment between two changes no `node:fs` call marks (a database transaction), so it counts.
-      if (name === "openSync" && opensToRead(args, actual.constants) && !reads.some(folder => String(args[0]).startsWith(`${folder}/`) && !String(args[0]).includes("/.git/"))) return original(...args);
+      if (name === "openSync" && opensToRead(args, actual.constants) && !inRoots(args[0], reads)) {
+        const result = original(...args);
+        if (typeof result === "number") untrackedFds.add(result);
+        return result;
+      }
       if (died) throw new Crash(`after the crash: ${name}`);
       const index = points.length;
       points.push(`${name}(${String(args[0])})`);
@@ -88,7 +121,9 @@ export async function crashes<T>(
         if (partial) writePart(name, args, original);
         throw new Crash(`crash at point ${index}: ${name}(${String(args[0])})`);
       }
-      return original(...args);
+      const result = original(...args);
+      if (name === "openSync" && typeof result === "number") untrackedFds.delete(result);
+      return result;
     });
     spies.push(spy);
   }

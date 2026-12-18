@@ -93,10 +93,10 @@ function expectConfigurationUnchanged(before: Tree, after: Tree): void {
   }
 }
 
-/** The state of `seed`, planted in new folders: a Git repository with its files committed, and a home beside it. */
-async function planted(seed: number, layout: "normal" | "linked" | "bare" = "normal"): Promise<State> {
-  const base = realpathSync(mkdtempSync(join(tmpdir(), "rerail-upgrade-path-")));
-  folders.push(base);
+/** The state of `seed`, planted in new folders (or in `sandbox`, when reusing one path across crash comparisons). */
+async function planted(seed: number, layout: "normal" | "linked" | "bare" = "normal", sandbox?: string): Promise<State> {
+  const base = sandbox ?? realpathSync(mkdtempSync(join(tmpdir(), "rerail-upgrade-path-")));
+  if (sandbox === undefined) folders.push(base);
   const draw = random(seed);
   const world = repositoryWorld(draw, seed);
   const blocked = blockedInput(world);
@@ -476,18 +476,28 @@ describe("rerail migrate over drawn 0.2.x repositories and homes", () => {
   });
 
   it.each(upgradeSeeds(4))("leaves, after a crash at any change and a run, what a run without the crash leaves (seed %i)", { timeout: RUN_TIMEOUT * 4 }, async seed => {
-    const clean = await planted(seed);
+    // Reuse one sandbox path across clean and crash runs so checkout-scoped settings hash to the exact same `row_digest`.
+    // Run one uninstrumented pass first so content-keyed rule caches are warm before recording crash points.
+    const sandbox = realpathSync(mkdtempSync(join(tmpdir(), "rerail-upgrade-path-")));
+    folders.push(sandbox);
+    const warm = await planted(seed, "normal", sandbox);
+    await migrated(warm);
+    const expected = snapshot(warm, true);
+    removeFolderSync(sandbox);
+    mkdirSync(sandbox, { recursive: true });
+    const clean = await planted(seed, "normal", sandbox);
     const { record } = await crashes(fs, () => migrated(clean), { reads: [clean.root, clean.home] });
-    const expected = snapshot(clean, true);
     // The fast tier tries a few points of each seed; the fuzz workflow every point (RERAIL_UPGRADE_CRASH_POINTS=all).
     const every = process.env.RERAIL_UPGRADE_CRASH_POINTS === "all";
     const draw = random(seed * 7_919);
     const points = every ? record.points.map((_, at) => at) : [...new Set(Array.from({ length: Math.min(4, record.points.length) }, () => draw.int(0, record.points.length - 1)))];
     const differing: string[] = [];
     for (const at of points) {
-      const state = await planted(seed);
+      removeFolderSync(sandbox);
+      mkdirSync(sandbox, { recursive: true });
+      const state = await planted(seed, "normal", sandbox);
       const crashed = await crashes(fs, () => migrated(state), { at, partial: draw.chance(0.5), reads: [state.root, state.home] });
-      expect(crashed.record.died).toBe(true);
+      expect(crashed.record.died, `seed ${seed} at=${at}/${record.points.length} (${record.points[at]}), state points=${crashed.record.points.length}`).toBe(true);
       let rerun: MigrationDocument;
       try {
         rerun = await migrated(state);

@@ -26,6 +26,7 @@ import {
   listRepositoryRules,
   loadRuleCatalog,
   openRerailDatabase,
+  PACK_REFRESH_FOLDER,
   type RerailDatabase,
   type RerailHost,
   type RuleCatalog,
@@ -34,6 +35,7 @@ import {
   type RerailRule,
   ruleKindOf,
   rulePackPackageName,
+  runningCoreVersion,
   setRuleSetting,
   setUpRepository,
   SqliteAuditStore,
@@ -138,6 +140,11 @@ function installPacks(home: string, packIds: readonly string[], packCopy?: PackC
     dependencies[rulePackPackageName(id)] = (JSON.parse(readFileSync(join(folder, "package.json"), "utf8")) as { version: string }).version;
   }
   writeFileSync(join(prefix, "package.json"), `${JSON.stringify({ dependencies }, null, 2)}\n`);
+  // Scenarios seed this repository's current packs for the running core, so first-use pack refresh is already satisfied.
+  const coreVersion = runningCoreVersion();
+  const refreshFolder = join(home, PACK_REFRESH_FOLDER);
+  mkdirSync(refreshFolder, { recursive: true });
+  writeFileSync(join(refreshFolder, `${encodeURIComponent(coreVersion)}.json`), `${JSON.stringify({ coreVersion, refreshedAt: SEED_NOW }, null, 2)}\n`);
 }
 
 /**
