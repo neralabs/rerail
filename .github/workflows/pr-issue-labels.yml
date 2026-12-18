@@ -45,7 +45,7 @@ jobs:
           PR: ${{ github.event.pull_request.number }}
           SKIP_LABELS: >-
             ["needs-triage", "needs-info", "stale", "duplicate", "invalid", "wontfix", "question", "good first issue",
-            "help wanted", "known-issue", "trust-request", "ci:full", "merge-queue"]
+            "help wanted", "known-issue", "trust-request", "ci:full", "merge-queue", "do-not-merge"]
         run: |
           set -euo pipefail
           # shellcheck disable=SC2016 # literal $variables: GraphQL's, not the shell's

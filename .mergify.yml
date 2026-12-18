@@ -114,7 +114,7 @@ priority_rules:
     priority: high
 
 queue_rules:
-  # Release PRs merge solo at high priority so no co-batched PR slips into a release push under a stale changelog.
+  # Release PRs merge solo at high priority and opt in explicitly via `merge-queue`.
   - name: release
     merge_method: squash
     batch_size: 1
@@ -124,8 +124,10 @@ queue_rules:
       - head = changeset-release/main
       - head-repo-full-name = neralabs/rerail
       - -draft
+      - label = merge-queue
       - "#approved-reviews-by >= 1"
       - "#changes-requested-reviews-by = 0"
+      - "#review-threads-unresolved = 0"
       - check-success = CI result
     merge_conditions:
       - check-success = CI result
@@ -140,8 +142,10 @@ queue_rules:
       - head != changeset-release/main
       - head-repo-full-name = neralabs/rerail
       - -draft
+      - -label = do-not-merge
       - "#approved-reviews-by >= 1"
       - "#changes-requested-reviews-by = 0"
+      - "#review-threads-unresolved = 0"
       - check-success = CI result
     merge_conditions:
       - check-success = CI result
@@ -158,13 +162,31 @@ pull_request_rules:
       queue:
         name: release
 
-  - name: Queue pull request when labeled merge-queue
+  # Dependabot PRs stay opt-in via `merge-queue` so dependabot-automerge.yml's semver/reviewer-pin policy stays in charge.
+  - name: Queue Dependabot pull request when labeled merge-queue
     conditions:
       - base = main
-      - head != changeset-release/main
+      - author = dependabot[bot]
       - head-repo-full-name = neralabs/rerail
       - -draft
       - label = merge-queue
+    actions:
+      queue:
+        name: default
+
+  # Native zero-click flow: non-draft, approved, all review threads resolved, and Tier-1 green -> auto-queue.
+  - name: Auto-queue approved pull requests
+    conditions:
+      - base = main
+      - head != changeset-release/main
+      - author != dependabot[bot]
+      - head-repo-full-name = neralabs/rerail
+      - -draft
+      - -label = do-not-merge
+      - "#approved-reviews-by >= 1"
+      - "#changes-requested-reviews-by = 0"
+      - "#review-threads-unresolved = 0"
+      - check-success = CI result
     actions:
       queue:
         name: default
