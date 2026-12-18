@@ -40,6 +40,7 @@ import { checkouts, mergeAssistState, repositories, ruleSettings } from "../stor
 import { nameOnce, storedArray, storedItems, type StoredListLog } from "../storage/stored-list.js";
 import { openRecordWriter, type RecordWriter } from "../storage/record-writes.js";
 import { clearRecordedMemo, notifyCheckoutForgotten } from "./checkouts/checkout-catalog-eviction.js";
+import { checkoutRecords, releaseCheckouts } from "./checkouts/checkout-removal.js";
 
 type Reader = Pick<RerailDatabase, "select">;
 type Writer = Pick<RerailDatabase, "select" | "insert" | "update" | "delete">;
@@ -1589,6 +1590,8 @@ export interface RecordedCheckoutStatus {
  * changes whenever a row is written or removed; the state of each row is read again at every read.
  */
 export interface RecordedCheckouts {
+  /** A long-lived catalog follows removals until it calls the returned function on close. */
+  followRemovals(): () => void;
   /** Each of `checkoutPaths` that has a row, with its state and parents, in one statement; a path with no row is left out. */
   read(checkoutPaths: readonly string[]): Map<string, RecordedCheckoutStatus>;
   /**
@@ -1711,6 +1714,16 @@ class CheckoutsReader implements RecordedCheckouts {
     this.#version = recordedCheckoutsVersionReader(db);
     this.#paths = pathsStatement(db);
     this.#rowsAt = rowsStatement(db);
+  }
+
+  /** Only these keys outlive a database version. A missing folder need not mean its row has gone. */
+  followRemovals(): () => void {
+    const stopFolders = checkoutRecords(this.#folderKeys);
+    const stopAncestors = checkoutRecords(this.#keysAbove);
+    return () => {
+      stopFolders();
+      stopAncestors();
+    };
   }
 
   read(checkoutPaths: readonly string[]): Map<string, RecordedCheckoutStatus> {
@@ -2138,6 +2151,7 @@ export async function pruneCheckouts(
   const looked = await unlessAborted(looking, signal);
   if (looked === undefined || looked.gone.length === 0 || !await seenTimesMade(db.$client.name, signal)) return [];
   const forgotten = db.transaction(tx => forgetCheckouts(tx, looked, now), { behavior: "immediate" });
+  releaseCheckouts(forgotten, "pruned");
   for (const path of forgotten) {
     notifyCheckoutForgotten(path);
     clearRecordedMemo(db.$client.name, path);

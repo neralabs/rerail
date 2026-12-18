@@ -1114,6 +1114,7 @@ export class RerailDaemon {
       database: {
         path: this.#databasePath,
         exists: existsSync(this.#databasePath),
+        ...(this.#engineService.databaseDamageObserved() ? { damageObserved: true } : {}),
       },
       native: this.#native,
       model,

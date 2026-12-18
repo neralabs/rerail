@@ -11,6 +11,7 @@
  */
 import { dirname, join, relative, resolve, sep } from "node:path";
 import type { CheckoutOwner, CheckoutOwners } from "../catalog/checkout-owner.js";
+import { forgetPathsUnder, withinCheckout } from "../catalog/checkout-control.js";
 import { FolderPlaces } from "../catalog/checkouts/folder-places.js";
 import { WalkFolderOwners } from "../catalog/checkouts/walk-folder-owners.js";
 import { GIT_OPEN_AGAIN_MS, gitReadTimedOut, nativeGitAccess } from "../native/git-access.js";
@@ -100,7 +101,7 @@ export class CheckoutCodeRuleRouter implements CodeRuleAuditor {
   readonly #sessionRoot: string;
   readonly #places: FolderPlaces;
   readonly #lanes = new Map<string, Lane>();
-  readonly #eligibility = new Map<string, CheckoutEligibility>();
+  #eligibility = new Map<string, CheckoutEligibility>();
   /** The daemon's Git ignore matchers (`gitIgnoreMatchers`), or the router's own. */
   readonly #gitIgnoreMatchers: GitIgnoreMatchers;
   /** Git's exclude stack of each checkout a path was asked of, and of each lane's checkout; null outside Git. */
@@ -248,8 +249,8 @@ export class CheckoutCodeRuleRouter implements CodeRuleAuditor {
   }
 
   /**
-   * Re-read every known checkout's eligibility, in one statement however many the session knows: its walks come to
-   * know every worktree of its repository. A lane whose checkout may no longer run rules (stopped, not set up, or the
+   * Re-read eligibility in one statement for the checkouts the reader still holds. A lookup alone, such as checking
+   * whether a stopped checkout has returned, holds nothing. A lane whose checkout may no longer run rules (stopped, not set up, or the
    * session's own checkout stopped) is closed, so its last result stops reaching later responses; it opens again if
    * the checkout becomes eligible. The session's own checkout reads its rules again now, since the session's rule
    * coverage reports its catalog after every event. Every other lane reads them at its next use (`#lane`), before it
@@ -263,11 +264,12 @@ export class CheckoutCodeRuleRouter implements CodeRuleAuditor {
    * or when the session ends (`interrupt`): reading every lane's rules folder at each refresh would cost a few
    * milliseconds per refresh at a few hundred lanes on Windows.
    */
-  refreshCodeRules(): void {
+  refreshCodeRules(registered?: ReadonlySet<string>): void {
     if (this.#closing) return;
+    if (registered !== undefined) this.#retainRegistered(registered);
     const ran = new Map([...this.#gitIgnore.keys()].map(root => [root, this.#mayRun(root)]));
     this.#placeStartingAgain();
-    for (const [root, eligibility] of this.#options.catalogs.refreshAll([...this.#eligibility.keys()])) this.#eligibility.set(root, eligibility);
+    this.#eligibility = this.#options.catalogs.refreshAll(this.#eligibility.keys());
     this.#refreshes += 1;
     this.#forgetGitIgnoreOfChanged(ran);
     this.#closeLanesThatMayNotRun();
@@ -276,6 +278,24 @@ export class CheckoutCodeRuleRouter implements CodeRuleAuditor {
     if (!this.#rulesChanged(own)) return;
     this.#refreshAnsweredCatalogs();
     for (const lane of [...this.#lanes.values()]) this.#lane(lane.root);
+  }
+
+  /** A walk also answers for nested checkouts, even when no call names them and registers them separately. */
+  #retainRegistered(registered: ReadonlySet<string>): void {
+    const held = (root: string): boolean => {
+      for (let path = root; ; path = dirname(path)) {
+        if (path === this.#options.startingCheckout || registered.has(path)) return true;
+        if (dirname(path) === path) return false;
+      }
+    };
+    for (const root of this.#gitIgnore.keys()) if (!held(root)) this.#forgetGitIgnore(root);
+    for (const root of this.#eligibility.keys()) {
+      if (held(root)) continue;
+      this.#eligibility.delete(root);
+      this.#answeredByOthers.delete(root);
+      const lane = this.#lanes.get(root);
+      if (lane !== undefined) this.#closeLane(lane);
+    }
   }
 
   /**
@@ -308,15 +328,36 @@ export class CheckoutCodeRuleRouter implements CodeRuleAuditor {
     this.#gitIgnoreMatchers.releaseRoot(this, root);
   }
 
+  /** Forgets a removed checkout without refreshing its eligibility or reading its rules. */
+  forgetCheckout(root: string): void {
+    for (const [path, lane] of this.#lanes) if (withinCheckout(root, path)) this.#closeLane(lane);
+    for (const kept of [this.#eligibility, this.#answeredByOthers]) forgetPathsUnder(kept, root);
+    this.#forgetGitIgnoresUnder(root);
+    this.#options.owners.forgetCheckout(root);
+  }
+
+  #forgetGitIgnoresUnder(root: string): void {
+    for (const path of this.#gitIgnore.keys()) if (withinCheckout(root, path)) this.#forgetGitIgnore(path);
+    forgetPathsUnder(this.#gitIgnoreOpenAgainAt, root);
+    for (const key of this.#gitIgnoreReported) {
+      if (withinCheckout(root, key.slice(0, key.indexOf("\0")))) this.#gitIgnoreReported.delete(key);
+    }
+  }
+
+  #closeLane(lane: Lane): void {
+    this.#lanes.delete(lane.root);
+    // Other lanes share the session id. Only session shutdown may interrupt their audits.
+    lane.enforcer.interrupt({ interruptAudits: false });
+    void lane.opening.catch(() => undefined).then(async () => {
+      await lane.enforcer.close({ interruptAudits: false });
+    }).catch(error => process.stderr.write(`rerail: cannot close the workspace: ${error instanceof Error ? error.message : String(error)}\n`));
+  }
+
   /** Closes each lane whose checkout may no longer run rules, so its last result stops reaching later responses. */
   #closeLanesThatMayNotRun(): void {
     for (const lane of [...this.#lanes.values()]) {
       if (this.#mayRun(lane.root)) continue;
-      this.#lanes.delete(lane.root);
-      lane.enforcer.interrupt();
-      void lane.opening.catch(() => undefined).then(async () => {
-        await lane.enforcer.close();
-      }).catch(error => process.stderr.write(`rerail: cannot close the workspace: ${error instanceof Error ? error.message : String(error)}\n`));
+      this.#closeLane(lane);
     }
   }
 

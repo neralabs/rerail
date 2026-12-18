@@ -23,10 +23,9 @@
 //                   files LEFT_OUT names. A writer that opens its own new file and hands it to them puts it in place
 //                   unsynced, as session records were: writeLedgerFile kept its own copy of replaceFile's write, and
 //                   the copy missed the sync replaceFile gained. Each helper of the owner that puts a file in place
-//                   syncs it first, except for the separate session-record writer.
+//                   syncs it first, except for an empty session marker.
 //   unsynced-replace  Only file-replace.ts and ledger-paths.ts may load the private async writer. One exports the
-//                   replacement that always syncs; the other takes the unsynced entry for session records a hook
-//                   rewrites while its coding agent waits.
+//                   replacement that always syncs; the other skips the sync only when there are no bytes to lose.
 //   checkout-paths  realpath and realpathSync of node:fs, in the modules that key records by a checkout path or look
 //                   a caller's folder up in its checkout (KEYED). On Windows the JS realpath keeps the caller's
 //                   spelling (`c:\work\app`, VS Code's, or 8.3 short names, `C:\Users\RUNNER~1`) while Git prints
@@ -37,6 +36,15 @@
 //                   (a spread, a variable), anywhere in src/; any other rm is free. That rm repeats the retries at every
 //                   level of the folder, each try at a folder removing its contents with a full set again: a file
 //                   Windows held one folder down kept a removal trying for minutes rather than 5.5 s.
+//   rule-file-stamps  lstatSync, statSync, readdirSync, opendirSync, existsSync, accessSync and readlinkSync of node:fs,
+//                   in every module of the catalog's code that the modules deciding whether a kept catalog is served
+//                   (KEPT_CATALOG_BUILDERS) reach by value imports, but those READ_ONLY_FOR_A_BUILD names with why. The
+//                   daemon gives the installed and session catalogs back unstamped while its file watch reports no
+//                   change to what src/engine/catalog/watch/rule-file-reads.ts read for them, so a stamp read past that
+//                   module would go stale with no sign. A read that must go to the disk (a miss, a command) takes
+//                   diskRuleFileReads() from the same module. The rule lets through readFileSync, openSync, fstatSync,
+//                   realpathSync and node:fs/promises, and any read in a READ_ONLY_FOR_A_BUILD module, which it leaves
+//                   out whole.
 //   held-files      A `JSON.parse` of a file's text in the code a hook runs (src/hosts/, src/harness/), the text read
 //                   by node:fs's readFile or readFileSync, a FileHandle's readFile or readLedgerFile, and followed
 //                   through variables, `??`, `||`, `+`, templates, trims and slices, and the parameters of the file's
@@ -55,6 +63,12 @@
 //                   scrub, which kept its own list of files, never read them. In session-records.ts itself, each
 //                   store made through `listed()`, which every writer takes, must be named in SESSION_RECORD_STORES,
 //                   the list the scrub reads (`unlistedStoreProblems`).
+//   home-logs       Literal .log and .jsonl filenames apart from the session stores belong in HOME_LOGS. A filename
+//                   beside the list, even in the owner, gives a writer a log that `rerail scrub` never reads.
+//   sqlite-open     A better-sqlite3 connection, with or without `new`, anywhere in src/ but the opens SQLITE_OPENS
+//                   names (src/engine/storage/damage/observed-sqlite.ts and the stores other than rerail.sqlite). A
+//                   connection opened elsewhere reports no damaged page: status, hooks and the daemon then say nothing
+//                   of a damaged database, and a caller that passes just `path` may still open rerail.sqlite.
 //
 // One walk of each file finds every way to reach a name: an `import` (named, default or namespace), `import x =
 // require(...)`, the module's name as an argument of any call (`require`, `import()`, a `createRequire` result,
@@ -88,7 +102,83 @@ export const KEYED = [
 ];
 
 const inSrc = path => path.startsWith("src/");
+
+// A raw handle may point at rerail.sqlite even when its caller passes just `path`. Allow only the factory and the
+// known other stores. Uninstall reads checkouts with Node before removing the native driver and reports its own error.
+const SQLITE_OPENS = new Map([
+  ["src/engine/storage/damage/observed-sqlite.ts#openObservedSqlite", "path"],
+  ["src/runtime/remote-outbox.ts#openState", "REMOTE_OUTBOX_FILE"],
+  ["src/runtime/remote-cursors.ts#takenByRemotes", "outboxPath"],
+  ["src/setup/claude-status-store.ts#openStatusDatabase", "path"],
+  ["src/setup/settings-entries-store.ts#openDatabase", "path"],
+  ["src/cli/setup-cli.ts#recordedCheckouts", "path"],
+]);
+
+function allowedSqliteOpen(path, call) {
+  const file = call.arguments?.[0];
+  if (!file || file.text === ":memory:") return true;
+  const target = ts.isCallExpression(file) ? file.arguments.at(-1) ?? file : file;
+  return SQLITE_OPENS.get(`${path}#${functionName(call)}`) === target.getText();
+}
+
+function sqliteConstructor({ module, path }) {
+  const name = canonical(module, path).join(".");
+  if (module === "node:sqlite") return name === "DatabaseSync";
+  return module === "better-sqlite3" && name === "";
+}
+
 const inHookCode = path => path.startsWith("src/hosts/") || path.startsWith("src/harness/");
+
+/**
+ * The modules that decide whether the daemon serves a kept catalog: the installed packs (`loadRuleCatalog`), a
+ * checkout's session catalog (`sessionRuleCatalog`: the packs its `.rerail/packs.json` lists, its own rules, its
+ * `.rerail/rerail.json`), and the `.rerail` files' digests an edit's check compares (`unchangedRules`).
+ */
+export const KEPT_CATALOG_BUILDERS = [
+  "src/engine/catalog/rule-catalog.ts",
+  "src/engine/catalog/packs-file/checkout-packs.ts",
+  "src/engine/catalog/worktree-pack.ts",
+  "src/engine/rr/rr-rule-files.ts",
+];
+
+/** The catalog's own code: the reach from {@link KEPT_CATALOG_BUILDERS} follows imports only into modules under these. */
+const CATALOG_CODE = ["src/engine/catalog/", "src/engine/rr/rr-rule-"];
+
+/**
+ * The modules a builder reaches that read the disk only where no kept catalog is checked, each with why: rule-file-stamps
+ * leaves them out. Each of them is a whole file, so a stamp read added to one passes the check; each function of theirs
+ * that a freshness check calls takes the check's reads instead.
+ */
+export const READ_ONLY_FOR_A_BUILD = {
+  "src/engine/catalog/checkout-control.ts": "resolves a path's physical folder, which the owner itself asks to place its watches",
+  "src/engine/catalog/rule-documents.ts": "reads a rule document's text and lists a folder of documents for a build, which runs once a stamp"
+    + " moved; unreadableEntryAt and listRulesFolderThrough, which a freshness check calls, take its reads",
+  "src/engine/catalog/rule-packs.ts": "checks a pack's documents while it reads the pack for a build, which runs once a stamp moved;"
+    + " unreadablePackEntry, which a freshness check calls, takes its reads",
+  "src/engine/catalog/rule-pack-matcher.ts": "lists a repository's folders and manifests to suggest packs, which no catalog reads",
+};
+
+/** The value imports of the module `source`, each relative one by its TypeScript source path. */
+function valueImports(source) {
+  return source.statements
+    .filter(node => (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) && node.moduleSpecifier !== undefined && loadsValues(node))
+    .map(node => specifierModule(node.moduleSpecifier.text, source.fileName));
+}
+
+/** Each module of `files` that `roots` reach by value imports through modules whose paths start with one of `within`. */
+export function reachedModules(files, roots, within) {
+  const texts = new Map(files.map(file => [file.path, file.text]));
+  const reached = new Set();
+  const next = roots.filter(path => texts.has(path));
+  while (next.length > 0) {
+    const path = next.pop();
+    if (reached.has(path)) continue;
+    reached.add(path);
+    const imported = valueImports(parseSource(path, texts.get(path)));
+    next.push(...imported.filter(module => texts.has(module) && within.some(prefix => module.startsWith(prefix))));
+  }
+  return reached;
+}
 
 /** The module of src/ that reads and writes session record files, by its repository path. */
 const LEDGER_PATHS = "src/engine/storage/ledger-paths.ts";
@@ -126,6 +216,8 @@ export const LEFT_OUT = {
       + " the owner file in it: a folder, which no helper of the owner places",
     "src/setup/gpu-kernels.ts": "moves the GPU kernels package's staging prefix into place once its signature is"
       + " checked: a folder npm wrote, which no helper of the owner places",
+    "src/setup/configuration-install.ts": "moves core's staging prefix into an install's core folder once its signatures"
+      + " are checked: a folder npm wrote, which no helper of the owner places",
     "src/setup/updater.ts": "moves an installed version's folder and the current link into place: npm wrote that"
       + " version's files and nothing syncs them, so a crash just after the move can leave one empty; no helper of the"
       + " owner places a folder",
@@ -212,6 +304,15 @@ export const RULES = [
     names: ["writeLedgerFile", "openLedgerFile"],
     covers: inSrc,
     message: "writes a session record file itself; write it through its store in src/runtime/session-records.ts, whose disk form rerail scrub writes back from the same list of stores, adding the store there if it is new",
+  },
+  {
+    id: "rule-file-stamps",
+    owner: "src/engine/catalog/watch/rule-file-reads.ts",
+    modules: FS,
+    names: ["lstatSync", "statSync", "readdirSync", "opendirSync", "existsSync", "accessSync", "readlinkSync"],
+    reach: { from: KEPT_CATALOG_BUILDERS, within: CATALOG_CODE },
+    covers: (path, reached) => reached.has(path) && !Object.hasOwn(READ_ONLY_FOR_A_BUILD, path),
+    message: "reads a file's or folder's stamp from the disk where a kept catalog is checked by its stamps, so the daemon, which skips its stamps while its watch reports nothing, would serve it stale; read it through src/engine/catalog/watch/rule-file-reads.ts: ruleFileReads() for a stamp, which the watch keeps, or diskRuleFileReads() for a read that must go to the disk",
   },
   {
     id: "held-files",
@@ -532,20 +633,36 @@ class FileTexts {
   }
 }
 
+/** The ledger and watermark belong to a session directory, never the home itself. */
+function sessionLogName(node) {
+  if (node.text !== "events.jsonl" && node.text !== "watermarks.jsonl") return false;
+  return node.getSourceFile().fileName === RECORDS_OWNER;
+}
+
+/** Only a log's `files` array is read by scrub, not other constants in the module. */
+function listedHomeLog(node) {
+  if (node.getSourceFile().fileName !== "src/engine/storage/rerail-home.ts") return false;
+  const files = node.parent.parent;
+  if (!ts.isArrayLiteralExpression(node.parent) || !ts.isPropertyAssignment(files) || files.name.getText() !== "files") return false;
+  return ts.findAncestor(files, ts.isVariableDeclaration)?.name.getText() === "HOME_LOGS";
+}
+
 /** The checks {@link Walk#check} runs at a node of each kind, by method name, in this order. */
 const CHECKS = new Map([
   [ts.SyntaxKind.ImportDeclaration, ["checkBindings", "checkLoad"]],
   [ts.SyntaxKind.ImportEqualsDeclaration, ["checkBindings", "checkLoad"]],
   [ts.SyntaxKind.VariableDeclaration, ["checkBindings"]],
   [ts.SyntaxKind.ExportDeclaration, ["checkLoad"]],
-  [ts.SyntaxKind.StringLiteral, ["checkLoadingArgument"]],
-  [ts.SyntaxKind.NoSubstitutionTemplateLiteral, ["checkLoadingArgument"]],
+  [ts.SyntaxKind.StringLiteral, ["checkLoadingArgument", "checkHomeLog"]],
+  [ts.SyntaxKind.NoSubstitutionTemplateLiteral, ["checkLoadingArgument", "checkHomeLog"]],
+  [ts.SyntaxKind.TemplateTail, ["checkHomeLog"]],
   [ts.SyntaxKind.PropertyAccessExpression, ["checkMember"]],
   [ts.SyntaxKind.ElementAccessExpression, ["checkMember"]],
   [ts.SyntaxKind.ExportSpecifier, ["checkLocalExport"]],
   [ts.SyntaxKind.ExportAssignment, ["checkExportAssignment"]],
   [ts.SyntaxKind.VariableStatement, ["checkExportedVariables"]],
-  [ts.SyntaxKind.CallExpression, ["checkProgram", "checkCall", "checkDecode"]],
+  [ts.SyntaxKind.CallExpression, ["checkProgram", "checkCall", "checkDecode", "checkSqlite"]],
+  [ts.SyntaxKind.NewExpression, ["checkSqlite"]],
 ]);
 
 /** A file's walk: what each local name reaches inside a watched module, and every finding. */
@@ -558,7 +675,7 @@ class Walk {
     /** The rules on decoding a file's text ({@link FileTexts}). */
     this.decodeRules = rules.filter(rule => rule.decodes === true);
     this.texts = new FileTexts(this, this.decodeRules);
-    this.modules = new Set(rules.flatMap(rule => rule.modules));
+    this.modules = new Set(["better-sqlite3", "node:sqlite", ...rules.flatMap(rule => rule.modules)]);
     /** @type {Map<string, { module: string, path: string[] }>} */
     this.bindings = new Map();
     /** @type {Map<string, { line: number, rule: string, message: string }>} */
@@ -619,7 +736,10 @@ class Walk {
 
   /** What a variable's value reaches inside a watched module, if it has one the walk can tell. */
   valueOf(declaration) {
-    return declaration.initializer === undefined ? undefined : this.resolve(declaration.initializer);
+    const value = declaration.initializer;
+    if (value === undefined) return undefined;
+    // Setup loads node:sqlite once with `const module = sqlite ??= require(...)`.
+    return this.resolve(value.operatorToken?.kind === ts.SyntaxKind.QuestionQuestionEqualsToken ? value.right : value);
   }
 
   /**
@@ -709,6 +829,16 @@ class Walk {
     this.reportLoad(ts.findAncestor(node, ts.isStatement) ?? node, this.watched(node.text));
   }
 
+  /** Check filenames, not prose that mentions a log. Session files have their own registry. */
+  checkHomeLog(node) {
+    // Rerail's own logs are written from src/; another check that walks tests with these rules names no log.
+    if (!inSrc(this.source.fileName)) return;
+    // The cooked text of a raw regex template drops the backslash before a literal dot.
+    if (!/^[\w. /-]*\.(?:log|jsonl)(?:\.\d+)?$/u.test(node.rawText ?? node.text)) return;
+    if (sessionLogName(node) || listedHomeLog(node)) return;
+    this.report(node, { id: "home-logs", message: "names a log outside HOME_LOGS in src/engine/storage/rerail-home.ts; use that list so rerail scrub reads the log" });
+  }
+
   /** A member read of an owned name: `fs.rename`, `fs["rename"]`, `fs.promises.rename`. */
   checkMember(node) {
     this.reportNamed(reaches, this.resolve(node), node);
@@ -731,6 +861,14 @@ class Walk {
     for (const declaration of node.declarationList.declarations) {
       this.reportNamed(exposes, this.valueOf(declaration), declaration);
     }
+  }
+
+  /** better-sqlite3 also opens a connection when called without `new`. */
+  checkSqlite(call) {
+    const reach = this.resolve(call.expression);
+    if (reach === undefined || !sqliteConstructor(reach)) return;
+    if (!inSrc(this.source.fileName) || allowedSqliteOpen(this.source.fileName, call)) return;
+    this.report(call, { id: "sqlite-open", message: "opens SQLite directly; use openObservedSqlite so Rerail reports database damage" });
   }
 
   /** A call the owner alone may make, such as `rm(path, { maxRetries: 10 })`. */
@@ -770,9 +908,11 @@ class Walk {
  */
 export function ownedBuiltinProblems(files, rules = RULES) {
   const problems = [];
+  // A rule with `reach` covers modules by what reaches them: its `covers` is given the modules its roots reach.
+  const reached = new Map(rules.map(rule => [rule.id, rule.reach === undefined ? undefined : reachedModules(files, rule.reach.from, rule.reach.within)]));
   for (const { path, text } of files) {
     if (!CODE.test(path)) continue;
-    const applying = rules.filter(rule => rule.owner !== path && rule.covers(path));
+    const applying = rules.filter(rule => rule.owner !== path && rule.covers(path, reached.get(rule.id)));
     if (applying.length === 0) continue;
     const walk = new Walk(parseSource(path, text), applying);
     walk.bind();

@@ -29,7 +29,7 @@ import {
 } from "../runtime/repository-start.js";
 import { recordSetUp } from "../engine/catalog/rule-configuration.js";
 import { loadRulePacks, packIdOfPackage, recommendRulePacks, RERAIL_PUBLISHER, rulePackShortName, rulesStartingOn, type NoFitExplanation, type RulePack, type RulePackRecommendation } from "../engine/catalog/rule-packs.js";
-import { activeCoreVersion, loadRuleCatalog } from "../engine/catalog/rule-catalog.js";
+import { managedCoreVersion, loadRuleCatalog } from "../engine/catalog/rule-catalog.js";
 import type { RuleCatalog } from "../engine/catalog/repository-model.js";
 import { readRepositoryLintConfig } from "../engine/catalog/lint-config/repository-lint-config.js";
 import {
@@ -37,10 +37,13 @@ import {
   installedPackVersion,
   installPackVersions,
   parsePackVersions,
+  npmResolutionRegistry,
   type PackDiscovery,
   type PackStore,
   type PackVersion,
+  type ResolutionRegistry,
 } from "../setup/rule-pack-store.js";
+import { resolvePackVersion } from "../setup/configuration-resolution.js";
 import semver from "semver";
 import { ruleAttachments, ruleSettings } from "../engine/storage/schema.js";
 import { setupReviewOffered } from "../engine/catalog/setup-review.js";
@@ -191,6 +194,8 @@ export interface SetupEnvironment {
   dashboard(scope: RulesDashboardScope, page: DashboardPage, open: DashboardOpen, daemon: DashboardDaemon): Promise<DashboardLink>;
   /** Where rule packs are fetched from and installed to: npm, into the Rerail home. */
   readonly packs: PackStore;
+  /** Where the version of a pack that follows the repository's channel is read (Decision 0807); npm when absent. */
+  readonly resolutionRegistry?: ResolutionRegistry;
   /** Progress for steps that wait on npm (pack discovery); silent when absent. */
   readonly progress?: Progress;
 }
@@ -663,7 +668,7 @@ function lintConfigSettings(database: RerailDatabase, home: string, root: string
 
 /** The packs the configuration at `root` keeps in the repository, as its sessions run them. */
 function listedPacks(home: string, root: string): RulePack[] {
-  return [...listedPackCatalog(loadRuleCatalog(home), root, activeCoreVersion(home)).packs.values()].filter(pack => pack.checkoutFolders !== undefined);
+  return [...listedPackCatalog(loadRuleCatalog(home), root, managedCoreVersion(home)).packs.values()].filter(pack => pack.checkoutFolders !== undefined);
 }
 
 /**
@@ -1155,12 +1160,14 @@ async function setUpOneRepository(run: Run, repository: Repository, chosen: bool
  */
 const namedByAnswer = (answer: string | undefined): boolean => answer !== "allow" && answer !== "scan";
 
-/** How the question shows a pack the configuration lists. */
-function configuredPackLine(configured: ConfiguredPack): ConfiguredPackLine {
+/** How the question shows a pack the configuration lists, which follows `channel` when it names no version. */
+function configuredPackLine(configured: ConfiguredPack, channel: string): ConfiguredPackLine {
   const folders = configured.pack.folders === undefined ? {} : { folders: configured.pack.folders };
   if (configured.kind === "published") {
     const options = configured.pack.config === undefined ? "" : ` · ${Object.entries(configured.pack.config).map(([option, value]) => `${option} ${JSON.stringify(value)}`).join(", ")}`;
-    return { label: `${rulePackShortName(configured.pack.packageName)}@${configured.pack.version}`, detail: `from npm${options}`, ...folders };
+    const { packageName, version } = configured.pack;
+    const label = version === undefined ? rulePackShortName(packageName) : `${rulePackShortName(packageName)}@${version}`;
+    return { label, detail: `from npm${version === undefined ? `, ${channel}` : ""}${options}`, ...folders };
   }
   const rules = configured.ruleCount === undefined ? "can’t be read" : configured.ruleCount === 1 ? "1 rule" : `${configured.ruleCount} rules`;
   return { label: configured.pack.path, detail: `${configured.id === undefined ? "" : `pack ${configured.id} · `}${rules}`, ...folders };
@@ -1174,7 +1181,7 @@ async function askToUseConfiguration(run: Run, repository: Repository, chosen: b
     repoName: repository.name,
     repoPath: repository.root,
     ownRules: configuration.ownRules,
-    packs: configuration.packs.map(configuredPackLine),
+    packs: configuration.packs.map(configured => configuredPackLine(configured, configuration.channel)),
     problems,
     ...(run.request.setupCommand === undefined ? {} : { setupCommand: run.request.setupCommand }),
   }), problems.length === 0 ? REPO_CONFIG_ANSWERS : (["scan"] as const), repository);
@@ -1199,9 +1206,16 @@ async function useConfiguration(run: Run, repository: Repository, chosen: boolea
   if (configurationProblems(configuration).length > 0) return askToUseConfiguration(run, repository, chosen, configuration);
   const listed = configuration.packs.flatMap(configured => configured.kind === "published" ? [configured] : []);
   const published = listed.map(({ pack }) => pack);
-  // A pack two files list is one install, at the one version they agree on (`treeConfiguration`).
-  const installs = [...new Map(published.map(({ packageName, id, version }) => [packageName, { packageName, id, version }] as const)).values()];
-  const problem = published.length === 0 ? undefined : await installAnswered(run, installs);
+  // A pack two files list is one install, at the one version they agree on (`treeConfiguration`); one that follows the
+  // channel at the version it gives for this core, as a scan resolves it.
+  const core = managedCoreVersion(packsHome(run));
+  const registry = run.request.environment.resolutionRegistry ?? npmResolutionRegistry();
+  const unique = [...new Map(listed.map(entry => [entry.pack.packageName, entry] as const)).values()];
+  const resolved = await Promise.all(unique.map(async ({ pack, file }) =>
+    pack.version === undefined ? { pack, found: await resolvePackVersion(pack, configuration.channel, core, registry, file) } : { pack, found: { version: pack.version } }));
+  const unresolved = resolved.flatMap(({ found }) => "problem" in found ? [found.problem.message] : []);
+  const installs = resolved.flatMap(({ pack: { packageName, id }, found }) => "version" in found ? [{ packageName, id, version: found.version }] : []);
+  const problem = unresolved.length > 0 ? unresolved.join("; ") : published.length === 0 ? undefined : await installAnswered(run, installs);
   if (problem !== undefined) return askToUseConfiguration(run, repository, chosen, configuration, problem);
   const catalog = loadRuleCatalog(packsHome(run));
   let configs: DeclaredRuleConfig[];

@@ -42,23 +42,14 @@ vi.mock("node:fs/promises", async importOriginal => {
     opendir: async (...args: Parameters<typeof actual.opendir>) => {
       const folder = String(args[0]);
       listed.folders.push(folder);
-      if (listed.denied.has(folder)) throw Object.assign(new Error("EACCES: permission denied, opendir"), { code: "EACCES" });
+      if (listed.denied.has(folder)) throw Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" });
       const listing = await actual.opendir(...args);
       const after = listed.after.get(folder);
       if (after === undefined) return listing;
       listed.after.delete(folder);
+      // Pause the walk only after it has read the last entry, even for an empty folder.
       const iterate = listing[Symbol.asyncIterator].bind(listing);
-      const read = listing.read.bind(listing);
-      let drained: Promise<void> | undefined;
-      const atEnd = () => drained ??= after();
-      return Object.assign(listing, {
-        async *[Symbol.asyncIterator]() { yield* iterate(); await atEnd(); },
-        async read() {
-          const entry = await read();
-          if (entry === null) await atEnd();
-          return entry;
-        },
-      });
+      return Object.assign(listing, { async *[Symbol.asyncIterator]() { yield* iterate(); await after(); } });
     },
     lstat: async (...args: Parameters<typeof actual.lstat>) => {
       if (!looked.on) return await actual.lstat(...args);
@@ -116,10 +107,19 @@ async function linkedOutside(root: string, files: readonly string[]): Promise<st
   return outside;
 }
 
-type WatchSource = "constructed walk" | "lazy walk" | "session only";
+type SessionCase = "warm" | "lazy walk" | "session only" | "tool-free Stop";
 
-/** Opens the session, leaving its baseline in flight. */
-async function startSession(root: string, watch: StampTreeWatch, source: WatchSource = "constructed walk"): Promise<{ bridge: CodeRuleBridge; audits: CodeRuleEditBatch[] }> {
+function sessionOptions(shared: SharedTreeWatch, source: SessionCase) {
+  if (source === "session only") return { sessionWatch: () => shared.user() };
+  const worktreeWalks = new WorktreeWalks({ gapMs: 0, notices: new WorktreeNotices({ treeWatch: shared.user() }), sessionWatch: () => shared.user() });
+  if (source === "lazy walk") return { worktreeWalks: () => worktreeWalks };
+  // The late Stop has its event time already, so it asks for its scan before the held listing resumes.
+  if (source === "tool-free Stop") return { worktreeWalks, eventTime: () => 0 };
+  return { worktreeWalks };
+}
+
+/** Wait for watch coverage, except when checking the first command before any turn ends. */
+async function opened(root: string, watch: StampTreeWatch, source: SessionCase = "warm"): Promise<{ bridge: CodeRuleBridge; audits: CodeRuleEditBatch[] }> {
   const audits: CodeRuleEditBatch[] = [];
   const auditor: CodeRuleAuditor = {
     openWorkspace: async () => undefined,
@@ -133,19 +133,10 @@ async function startSession(root: string, watch: StampTreeWatch, source: WatchSo
   };
   const shared = new SharedTreeWatch(watch);
   watches.push(shared);
-  const worktreeWalks = new WorktreeWalks({ gapMs: 0, notices: new WorktreeNotices({ treeWatch: shared.user() }), sessionWatch: () => shared.user() });
-  const bridge = new CodeRuleBridge(root, auditor, source === "constructed walk"
-    ? { worktreeWalks }
-    : { worktreeWalks: () => worktreeWalks, ...(source === "session only" ? { sessionWatch: () => shared.user() } : {}) });
+  const bridge = new CodeRuleBridge(root, auditor, sessionOptions(shared, source));
   bridges.push(bridge);
   await bridge.openWorkspace("session-1");
-  return { bridge, audits };
-}
-
-/** Waits for the startup walks. Skip the turn checkpoints to test the first turn. */
-async function opened(root: string, watch: StampTreeWatch, warm = true, source?: WatchSource): Promise<{ bridge: CodeRuleBridge; audits: CodeRuleEditBatch[] }> {
-  const { bridge, audits } = await startSession(root, watch, source);
-  if (warm) {
+  if (source === "warm" || source === "tool-free Stop") {
     for (let pass = 0; pass < 3; pass += 1) await bridge.checkpoint("turn");
   } else {
     await bridge.settleWalk();
@@ -226,7 +217,7 @@ describe("a shell command's result reads the session folder by its change notice
 
   it.each(["lazy walk", "session only"] as const)("reads by notices at the first command result after the baseline: %s", async source => {
     const root = await workspace();
-    const { bridge, audits } = await opened(root, platformWatch(), false, source);
+    const { bridge, audits } = await opened(root, platformWatch(), source);
     const edited = join(root, "src", "pkg_0", "m.py");
     looked.on = true;
 
@@ -243,24 +234,29 @@ describe("a shell command's result reads the session folder by its change notice
     const root = await workspace();
     const locked = join(root, "src", "pkg_0");
     await unlink(join(locked, "m.py"));
-    const { bridge } = await opened(root, platformWatch(), false);
+    const { bridge } = await opened(root, platformWatch(), "tool-free Stop");
+    // Stops that arrive together share one whole read. A Stop after the listing needs a fresh one.
+    await Promise.all([bridge.awaitWalks(), bridge.awaitWalks()]);
+    const together = listed.folders.filter(folder => folder === root).length;
+    // An ignore file asks for one whole pass without losing watch coverage or making a tool call.
+    await writeFile(join(root, ".gitignore"), "build/\n");
     const drained = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
     listed.after.set(locked, async () => {
       drained.resolve();
       await release.promise;
     });
-    const stopping = bridge.checkpoint("turn");
+    const stopping = bridge.awaitWalks();
     try {
       expect(await Promise.race([drained.promise.then(() => "listed"), stopping.then(() => "answered")])).toBe("listed");
       listed.denied.add(locked);
-      // A subagent's Stop asks for both walks before waiting for them.
-      const alsoStopping = bridge.awaitWalks();
+      const late = bridge.checkpoint("turn");
       release.resolve();
-      const [answer] = await Promise.all([stopping, alsoStopping]);
+      const answer = await late;
       expect(answer.failures).toEqual([{
-        clauseId: "source-discovery", code: "source-incomplete", message: "src/pkg_0: EACCES: permission denied, opendir", stage: "scan",
+        clauseId: "source-discovery", code: "source-incomplete", message: "src/pkg_0: EACCES: permission denied", stage: "scan",
       }]);
+      expect(together).toBe(1);
     } finally {
       release.resolve();
       await stopping;

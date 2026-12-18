@@ -125,6 +125,29 @@ describe("what rerail status says of hook failures", () => {
 });
 
 describe("the hook failure log", () => {
+  it("redacts a new hook failure's reason, agent and added fields before writing it", async () => {
+    const dir = await home();
+    const key = "AKIA" + "Z3MPLE7Q2XK4RT6W";
+    const marker = "[redacted:aws-access-key:2e9119]";
+    const event = { host: "claude-code", event: "Stop", session: key };
+    const failure = { ...event, reason: `read ${key} failed`, detail: { note: key } };
+    recordHookFailure(failure, { home: dir, now: 42, env: { AI_AGENT: `agent ${key}` } });
+
+    expect(JSON.parse(readFileSync(join(dir, HOOK_FAILURES_FILE), "utf8"))).toEqual({
+      ...event, at: 42, reason: `read ${marker} failed`, detail: { note: marker }, agent: `agent ${marker}`, rerail: expect.any(String),
+    });
+    expect(readHookFailures(dir, 0).failures).toEqual([
+      { ...event, at: 42, reason: `read ${marker} failed`, agent: `agent ${marker}`, rerail: expect.any(String) },
+    ]);
+  });
+
+  it("keeps the failures on either side of a cut log entry", async () => {
+    const root = await home();
+    writeFileSync(join(root, HOOK_FAILURES_FILE), `${JSON.stringify(failure(1_000))}\n{"at":`);
+    recordHookFailure({ host: "claude-code", event: "Stop", reason: "new" }, { home: root, now: 3_000 });
+    expect(readHookFailures(root, 0).failures.map(item => item.at)).toEqual([1_000, 3_000]);
+  });
+
   it("keeps each failure with the agent's own name and version, and reads back only those since the given time", async () => {
     const rerailHome = await home();
     recordHookFailure({ host: "claude-code", event: "Stop", reason: "old" }, { home: rerailHome, now: 1_000, env: {} });
@@ -313,7 +336,7 @@ describe("the hook failure log", () => {
   const MOVED_PAST = 256 * 1024;
   const CAP = 1024 * 1024;
   const slack = (processes: number): number => processes * 2 * 1024;
-  const sizeOfLog = (rerailHome: string, name = HOOK_FAILURES_FILE): number => statSync(join(rerailHome, name)).size;
+  const sizeOfLog = (rerailHome: string, name: string = HOOK_FAILURES_FILE): number => statSync(join(rerailHome, name)).size;
 
   it("keeps both parts of the log within their size when the engine does not load and hooks move it unlocked", async () => {
     const processes = 8;

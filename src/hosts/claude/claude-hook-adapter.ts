@@ -1,9 +1,10 @@
-import { appendFile, rm } from "node:fs/promises";
+import { open, rm } from "node:fs/promises";
 import { dirname } from "node:path";
 import {
   answeredFacts, hookText, type AdapterDelivery, type AdapterEvent, type AdapterSession, type EventAnswerFacts,
 } from "../../engine/adapter-contract.js";
 import { shellWord } from "../../engine/command-line.js";
+import { linePrefix } from "../../engine/storage/file-lines.js";
 import { readLedgerFile } from "../../engine/storage/ledger-paths.js";
 import { CLAUDE_BACKGROUND_MARK, writeFixedRecord } from "../../runtime/session-records.js";
 import { claudeHookEvents, claudeWorkspace, supportsClaudeHook } from "./claude-event-adapter.js";
@@ -170,7 +171,18 @@ async function takeBackgroundMark(path: string, lock: SessionLock | undefined): 
 async function passLineage(env: NodeJS.ProcessEnv, sessionId: string): Promise<void> {
   const file = env.CLAUDE_ENV_FILE;
   if (file === undefined || file.trim() === "") return;
-  await appendFile(file, `export RERAIL_SESSION_ID=${shellWord("posix", sessionId)}\n`).catch(() => undefined);
+  try {
+    const handle = await open(file, "a+");
+    try {
+      const { size } = await handle.stat();
+      const prefix = linePrefix(handle.fd, size);
+      await handle.appendFile(`${prefix}export RERAIL_SESSION_ID=${shellWord("posix", sessionId)}\n`);
+    } finally {
+      await handle.close();
+    }
+  } catch {
+    // A missing or unreadable hook file must not stop the session.
+  }
 }
 
 /** What a hook's answer is made for: its event, its session, where its steers wait, and what the daemon's answers told. */

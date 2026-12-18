@@ -5,6 +5,7 @@ import {
 import type { ReportedPreimage } from "../engine/code-rule/tool-result/reported-preimage.js";
 import { RULE_MODES } from "../engine/catalog/rule-mode.js";
 import {
+  DATABASE_CORRUPT,
   decodeEngineRefusal,
   decodeRerailEventResult,
   encodeEngineRefusal,
@@ -28,6 +29,7 @@ import {
 } from "./daemon/event-wire.js";
 
 export {
+  DATABASE_CORRUPT,
   decodeEngineRefusal,
   decodeRerailEventResult,
   encodeEngineRefusal,

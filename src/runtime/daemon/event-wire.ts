@@ -8,15 +8,18 @@ import {
   type SteerRule,
 } from "../../engine/adapter-contract.js";
 import { RULE_MODES } from "../../engine/catalog/rule-mode.js";
+import { databaseFailure } from "../../engine/storage/damage/database-damage.js";
 
 export const RERAIL_EVENT_PROTOCOL_PREFACE = "RERAIL-EVENTS/1";
 export const INACTIVE_SESSION = "inactive-session";
+export const DATABASE_CORRUPT = "database-corrupt";
 export const RERAIL_EVENT_MAX_FRAME_BYTES = 1024 * 1024;
 
 /** The codes an error frame of the event stream may carry. */
 export const RERAIL_EVENT_ERROR_CODES = [
   "invalid-event",
   INACTIVE_SESSION,
+  DATABASE_CORRUPT,
   "unsupported-version",
   "internal-error",
   "overloaded",
@@ -242,6 +245,8 @@ export function decodeRerailEventResult(text: string): RerailEventSuccessFrame {
 }
 
 export function encodeEngineRefusal(error: unknown): string {
+  const damage = databaseFailure(error);
+  if (damage !== undefined) return JSON.stringify({ error: damage, code: DATABASE_CORRUPT });
   const code = eventErrorCode(error);
   return JSON.stringify({ error: error instanceof Error ? error.message : String(error), ...(code === undefined ? {} : { code }) });
 }

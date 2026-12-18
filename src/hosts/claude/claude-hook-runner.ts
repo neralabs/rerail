@@ -65,24 +65,25 @@ export async function runClaudeHook(input: HookInput, options: HookOptions = {})
   const workspace = claudeWorkspace(input.cwd);
   const event = requiredText(input, "hook_event_name");
   const startsSession = event === "SessionStart";
-  if (!await hookRerailStarted("claude-code", workspace, options.databasePath)) {
-    return await hookOffHereOutput("claude-code", workspace, options.databasePath,
-      () => startsSession && NEW_CONVERSATION_SOURCES.has(optionalText(input, "source")));
-  }
-  // Start loading the adapter concurrently with daemon lookup/startup; suppress unhandled rejection if startup fails.
-  const adapterPromise = loadClaudeHookAdapter();
-  void adapterPromise.catch(() => undefined);
-  const handed = { left: false };
   const embedded = options.embedder !== undefined;
   const handsOver = event === "SessionEnd" && !embedded;
   // An embedded session must not pass its own ID to commands in the caller's shell.
   const env = embedded ? { ...process.env, CLAUDE_ENV_FILE: undefined } : process.env;
-  const output = await runHostHook("claude-code", workspace, requiredText(input, "session_id"), startsSession, waiting, async (runtime, storageRoot) => {
-    const { handleClaudeEvent } = await adapterPromise;
-    return await handleClaudeEvent(input, handsOver ? handingOver(runtime, handed) : runtime, storageRoot, env);
-  }, event)
-    .catch((error: unknown) => answerAutostartOff(error, startsSession, line => ({ systemMessage: line })));
-  return handed.left ? endsOnceWritten(output) : output;
+  return await hookRerailStarted("claude-code", workspace, options.databasePath).then(async started => {
+    if (!started) {
+      return await hookOffHereOutput("claude-code", workspace, options.databasePath,
+        () => startsSession && NEW_CONVERSATION_SOURCES.has(optionalText(input, "source")));
+    }
+    // Start loading the adapter concurrently with daemon lookup/startup; suppress unhandled rejection if startup fails.
+    const adapterPromise = loadClaudeHookAdapter();
+    void adapterPromise.catch(() => undefined);
+    const handed = { left: false };
+    const output = await runHostHook("claude-code", workspace, requiredText(input, "session_id"), startsSession, waiting, async (runtime, storageRoot) => {
+      const { handleClaudeEvent } = await adapterPromise;
+      return await handleClaudeEvent(input, handsOver ? handingOver(runtime, handed) : runtime, storageRoot, env);
+    }, event);
+    return handed.left ? endsOnceWritten(output) : output;
+  }).catch((error: unknown) => answerAutostartOff(error, startsSession, line => ({ systemMessage: line })));
 }
 
 /** Routes deliveries already returned by the warm fast path without re-posting `/events`. */

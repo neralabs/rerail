@@ -13,7 +13,7 @@ import { unchangedRules } from "../../../src/engine/rr/rr-rule-files.js";
 import { ruleFileSha256 } from "../../../src/engine/rr/rr-rule-reads.js";
 import { removeFolderSync } from "../../support/platform/remove-folder.js";
 
-type StatOverride = Partial<Pick<FileSystem.BigIntStats, "dev" | "ino" | "size" | "mtimeNs" | "ctimeNs">>;
+type StatOverride = Partial<Pick<FileSystem.Stats, "dev" | "ino" | "size" | "mtimeMs" | "ctimeMs">>;
 
 const probe = vi.hoisted(() => ({
   opens: 0,
@@ -41,9 +41,9 @@ vi.mock("node:fs", async importOriginal => {
         probe.overrideStat !== undefined &&
         args[0] === probe.overridePath &&
         result !== undefined &&
-        typeof result.size === "bigint"
+        typeof result.size === "number"
       ) {
-        const overridden = Object.create(Object.getPrototypeOf(result) as object) as FileSystem.BigIntStats;
+        const overridden = Object.create(Object.getPrototypeOf(result) as object) as FileSystem.Stats;
         Object.assign(overridden, result, probe.overrideStat);
         return overridden;
       }
@@ -119,18 +119,18 @@ describe("ruleFileSha256 stamp cache", () => {
   it("re-hashes a file modified within the racy-timestamp window even when stat stays identical", () => {
     const file = join(folder, "racy.rerail");
     writeFileSync(file, "aaaa");
-    const firstStat = statSync(file, { bigint: true });
+    const firstStat = statSync(file);
     expect(ruleFileSha256(file)).toBe(sha256("aaaa"));
 
-    // Simulate a same-tick overwrite whose stat fields (including mtimeNs and ctimeNs) remain identical.
+    // Simulate a same-tick overwrite whose stat fields (including mtimeMs and ctimeMs) remain identical.
     writeFileSync(file, "bbbb");
     probe.overridePath = file;
     probe.overrideStat = {
       dev: firstStat.dev,
       ino: firstStat.ino,
       size: firstStat.size,
-      mtimeNs: firstStat.mtimeNs,
-      ctimeNs: firstStat.ctimeNs,
+      mtimeMs: firstStat.mtimeMs,
+      ctimeMs: firstStat.ctimeMs,
     };
     expect(ruleFileSha256(file)).toBe(sha256("bbbb"));
   });
@@ -156,7 +156,7 @@ describe("ruleFileSha256 stamp cache", () => {
     expect(ruleFileSha256(file)).toBe(sha256("bbbbbb"));
   });
 
-  it.each(["dev", "ino", "size", "mtimeNs", "ctimeNs"] as const)(
+  it.each(["dev", "ino", "size", "mtimeMs", "ctimeMs"] as const)(
     "invalidates the cached digest when only %s changes in stat",
     field => {
       const file = join(folder, `field-${field}.rerail`);
@@ -165,7 +165,7 @@ describe("ruleFileSha256 stamp cache", () => {
       vi.setSystemTime(Date.now() + 10_000);
 
       expect(ruleFileSha256(file)).toBe(sha256("rule-body"));
-      const before = statSync(file, { bigint: true });
+      const before = statSync(file);
       probe.opens = 0;
       probe.reads = 0;
 
@@ -175,7 +175,7 @@ describe("ruleFileSha256 stamp cache", () => {
 
       // Mutate only the single field under test: cache must miss and re-read.
       probe.overridePath = file;
-      probe.overrideStat = { [field]: before[field] + 1n };
+      probe.overrideStat = { [field]: before[field] + 1 };
       expect(ruleFileSha256(file)).toBe(sha256("rule-body"));
       expect([probe.opens, probe.reads]).toEqual([1, 1]);
     },

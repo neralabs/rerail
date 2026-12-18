@@ -2,7 +2,7 @@
 // Plans and checks the `canary` builds of the published rule packs, which release-canary.yml publishes beside core's
 // (docs/release.md, "Automatic canary builds"; docs/pack-format.md, "Versioning and release").
 //
-//   plan --event <push|workflow_dispatch> [--after <sha>] [--core <version>]
+//   plan --event <schedule|workflow_dispatch> [--after <sha>] [--core <version>]
 //     Which published packs the run packs and publishes under `canary`, each at `<next>-canary.<N>` (canaryVersion in
 //     canary-build.mjs): `<next>` is the version the pending changesets give the pack (`changeset status --output`),
 //     `<N>` counts the pack's builds of that version, as core's count its own: 1 for the first, one past the highest
@@ -12,8 +12,8 @@
 //       - no pending changeset bumps it: the Release pull request's merge, which release-packs.yml publishes;
 //       - its `canary` build is of a later commit than `--after`, one that has it in its history: a re-run of an
 //         older run, which would move `canary` back to older files (canaryAheadReason in canary-build.mjs);
-//       - on a push, nothing it publishes (publishedChanges in ../packs.mjs, as the changeset check reads it) changed
-//         since its newest published version: the commit its `canary` build names (`gitHead`) when that commit is an
+//       - on a scheduled run, nothing it publishes (publishedChanges in ../packs.mjs, as the changeset check reads it)
+//         changed since its newest published version: the commit its `canary` build names (`gitHead`) when that commit is an
 //         ancestor at the pack's current version, else the commit of its release tag `<name>@<version>`
 //         (resolveCanaryDiffBase in canary-build.mjs, core's rule). A run that failed to publish is so picked up by
 //         the next; with neither commit to diff from, the pack is planned.
@@ -66,7 +66,7 @@ export function packLeftOut({ name, distTags, next, changed = null, canaryAhead 
   if (Object.keys(distTags).length === 0) return { kind: "first", reason: `${name} has never been published, so it has no trusted publisher yet: its first publish is made by hand (docs/publishing-a-new-pack.md)` };
   if (next === undefined) return { kind: "skip", reason: `no pending changeset bumps ${name}` };
   if (canaryAhead !== null) return { kind: "skip", reason: `${name}: ${canaryAhead}` };
-  if (event === "push" && changed !== null && changed.length === 0) return { kind: "skip", reason: `nothing ${name} publishes changed since its newest published version` };
+  if (event === "schedule" && changed !== null && changed.length === 0) return { kind: "skip", reason: `nothing ${name} publishes changed since its newest published version` };
   return null;
 }
 
@@ -114,8 +114,8 @@ export function planCanaryPacks(packs, context) {
  * tag `<name>@<version>`, else null (resolveCanaryDiffBase).
  */
 export function packDiffBase(root, { id, name, version }, { canaryCommit = null, after = "HEAD" }) {
-  const released = commitOf(root, `refs/tags/${releaseTag(name, version)}`) ?? "";
-  return resolveCanaryDiffBase(root, { canaryCommit, before: released, after, currentVersion: version, file: `packs/${id}/package.json` });
+  const released = commitOf(root, `refs/tags/${releaseTag(name, version)}`);
+  return resolveCanaryDiffBase(root, { canaryCommit, released, after, currentVersion: version, file: `packs/${id}/package.json` });
 }
 
 /** `file` at `rev`, or undefined where `rev` has none. */
@@ -151,7 +151,7 @@ export function readNextVersions(root) {
 }
 
 const USAGE = [
-  "usage: node scripts/release/candidates/canary-packs.mjs plan --event <push|workflow_dispatch> [--after <sha>] [--core <version>]",
+  "usage: node scripts/release/candidates/canary-packs.mjs plan --event <schedule|workflow_dispatch> [--after <sha>] [--core <version>]",
   "       node scripts/release/candidates/canary-packs.mjs check <folder> --core <version>",
 ].join("\n");
 
@@ -189,7 +189,7 @@ function writePlan(env, plan, core) {
 
 async function planCommand(argv, io) {
   const { values } = parseOptions(argv, { event: { type: "string" }, after: { type: "string" }, core: { type: "string" } });
-  if (values.event !== "push" && values.event !== "workflow_dispatch") throw new UsageError("--event must be push or workflow_dispatch");
+  if (values.event !== "schedule" && values.event !== "workflow_dispatch") throw new UsageError("--event must be schedule or workflow_dispatch");
   const context = { event: values.event };
   const after = values.after || "HEAD";
 
@@ -211,7 +211,7 @@ async function planCommand(argv, io) {
       const canary = distTags[CANARY_TAG];
       const canaryCommit = canary === undefined ? null : ((await io.readPublishedManifest(pack.name, canary))?.gitHead ?? null);
       canaryAhead = canaryAheadReason(io.root, canaryCommit, after);
-      if (context.event === "push" && canaryAhead === null) {
+      if (context.event === "schedule" && canaryAhead === null) {
         const base = packDiffBase(io.root, pack, { canaryCommit, after });
         const files = JSON.parse(readFileSync(join(io.root, "packs", pack.id, "package.json"), "utf8")).files ?? [];
         changed = packChanges(io.root, { id: pack.id, files }, base, after);

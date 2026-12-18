@@ -1,7 +1,7 @@
 #!/usr/bin/env node
-// Plans automatic `canary` builds published from `main` (release-canary.yml).
+// Plans automatic `canary` builds published from `main` (release-canary.yml), nightly and on demand.
 //
-//   plan --event <push|workflow_dispatch> [--before <sha>] [--after <sha>]
+//   plan --event <schedule|workflow_dispatch> [--after <sha>]
 //     Decides whether the run should build and publish `<next>-canary.<N>` to npm under the `canary` dist-tag, where
 //     `<next>` is core's next release version (`nextCoreVersion` in ../core.mjs) and `<N>` counts that version's
 //     builds: 1 for its first, one past the highest npm has of it for the next (nextCanaryNumber). Writes
@@ -9,14 +9,16 @@
 //     line to `$GITHUB_STEP_SUMMARY`.
 //
 //     Skips (`publish=false`, exit 0) when the `canary` build is of a later commit than `--after`, one that has it in its
-//     history (a re-run of an older run: canaryAheadReason), and on `push` with a valid non-zero `--before` when
-//     `package.json`'s version changed (Release PR merge: release.yml handles `v<version>` on `next`) or nothing core
-//     ships changed (`coreChanges` in ../core-paths.mjs).
+//     history (a re-run of an older run: canaryAheadReason), and on `schedule` when nothing core ships
+//     (`coreChanges` in ../core-paths.mjs) changed since the newest published build: the commit the `canary` build
+//     names (`gitHead`) when that commit is an ancestor at core's current version, else the commit of the release tag
+//     `v<version>` (resolveCanaryDiffBase), so a night after a Release pull request merge with nothing else core ships
+//     publishes nothing. With neither commit to diff from, the run publishes.
 //     Refuses (`publish=false`, exit 1) when `publishRefusal` rejects the planned version (older than `latest`, or
 //     older than `canary`). Does not inspect or block on `next`, so in-flight curated `vX.Y.Z` releases on `next` never
-//     collide with automatic `canary` builds. On `workflow_dispatch`, the `before..after` diff check is skipped so
-//     maintainers can trigger a publish on demand, while `publishRefusal` still applies and the build still takes the
-//     next number. A re-run of a push whose build is the `canary` build is skipped as unchanged since its own commit
+//     collide with automatic `canary` builds. On `workflow_dispatch`, the diff check is skipped so maintainers can
+//     trigger a publish on demand, while `publishRefusal` still applies and the build still takes the next number. A
+//     re-run of a scheduled run whose build is the `canary` build is skipped as unchanged since its own commit
 //     (resolveCanaryDiffBase); a re-run of one a later build has passed is skipped as behind it (canaryAheadReason).
 import { execFileSync } from "node:child_process";
 import { appendFileSync, readFileSync, realpathSync } from "node:fs";
@@ -34,7 +36,6 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 export const CANARY_BUILD = CANARY_TAG;
 
 const POSITIVE_INT = /^[1-9]\d*$/u;
-const ZERO_SHA = /^0+$/u;
 const FULL_SHA = /^[0-9a-f]{40}$/u;
 const PLAIN_VERSION = /^\d+\.\d+\.\d+$/u;
 
@@ -92,18 +93,13 @@ export async function nextCanaryNumber(next, names, npm) {
 }
 
 /**
- * Why a `push` to `main` needs no `canary` build based on its commit diff alone, or null when it should be considered:
- * skips a Release pull request merge (package.json's version moved) and any push that changes nothing core ships.
+ * Why a scheduled run needs no `canary` build, or null when it should be considered: nothing core ships changed in
+ * `changedPaths` (null when there is no commit to diff from) since `since`, what the diff started from.
  */
-export function pushSkipReason({ currentVersion, beforeVersion = null, changedPaths = null, readLock = () => "" }) {
-  if (beforeVersion !== null && beforeVersion !== currentVersion) {
-    return `package.json version changed (${beforeVersion} -> ${currentVersion}): Release pull request merge is handled by release.yml`;
-  }
-  if (changedPaths !== null) {
-    const shipped = coreChanges(changedPaths, readLock);
-    if (shipped.length === 0) return `nothing core ships changed (${changedPaths.length} file(s) changed)`;
-  }
-  return null;
+export function scheduleSkipReason({ changedPaths = null, readLock = () => "", since = `the last ${CANARY_TAG} build` }) {
+  if (changedPaths === null) return null;
+  const shipped = coreChanges(changedPaths, readLock);
+  return shipped.length === 0 ? `nothing core ships changed since ${since} (${changedPaths.length} file(s) changed)` : null;
 }
 
 /** The commit `ref` names in `root`, or null when it names none there. */
@@ -129,33 +125,33 @@ export function canaryAheadReason(root, canaryCommit, after = "HEAD") {
 
 /**
  * Why a run publishes no build, or null when it builds one: `canaryAhead` (canaryAheadReason's) on any event, else on
- * a push pushSkipReason's.
+ * a scheduled run scheduleSkipReason's.
  */
-export function planSkipReason({ event, canaryAhead = null, ...push }) {
+export function planSkipReason({ event, canaryAhead = null, ...diff }) {
   if (canaryAhead !== null) return canaryAhead;
-  return event === "push" ? pushSkipReason(push) : null;
+  return event === "schedule" ? scheduleSkipReason(diff) : null;
 }
 
 /**
  * Decides whether a run of `release-canary.yml` should build and publish a `canary` build, numbered `canaryNumber`
- * (nextCanaryNumber; read only when the push is not skipped): `{ publish: true, refused: false, version, reason }`,
+ * (nextCanaryNumber; read only when the run is not skipped): `{ publish: true, refused: false, version, reason }`,
  * `{ publish: false, refused: false, reason }` (skip), or `{ publish: false, refused: true, version, reason }` (refusal).
  */
 export function planCanaryBuild({
   event,
   currentVersion,
-  beforeVersion = null,
   changelog = "",
   canaryNumber,
   distTags,
   changedPaths = null,
   readLock = () => "",
+  since,
   canaryAhead = null,
 }) {
-  if (event !== "push" && event !== "workflow_dispatch") {
-    throw new Error(`unsupported event ${event}: expected push or workflow_dispatch`);
+  if (event !== "schedule" && event !== "workflow_dispatch") {
+    throw new Error(`unsupported event ${event}: expected schedule or workflow_dispatch`);
   }
-  const skip = planSkipReason({ event, canaryAhead, currentVersion, beforeVersion, changedPaths, readLock });
+  const skip = planSkipReason({ event, canaryAhead, changedPaths, readLock, since });
   if (skip !== null) return { publish: false, refused: false, reason: skip };
   const version = canaryBuildVersion(currentVersion, changelog, canaryNumber);
   const refusal = publishRefusal(version, CANARY_TAG, distTags);
@@ -164,7 +160,7 @@ export function planCanaryBuild({
 }
 
 const USAGE = [
-  "usage: node scripts/release/candidates/canary-build.mjs plan --event <push|workflow_dispatch> [--before <sha>] [--after <sha>]",
+  "usage: node scripts/release/candidates/canary-build.mjs plan --event <schedule|workflow_dispatch> [--after <sha>]",
 ].join("\n");
 
 class UsageError extends Error {}
@@ -176,19 +172,17 @@ function parsePlanArgs(argv) {
       args: argv,
       options: {
         event: { type: "string" },
-        before: { type: "string" },
         after: { type: "string" },
       },
     }));
   } catch (error) {
     throw new UsageError(error instanceof Error ? error.message : String(error));
   }
-  if (values.event !== "push" && values.event !== "workflow_dispatch") {
-    throw new UsageError("--event must be push or workflow_dispatch");
+  if (values.event !== "schedule" && values.event !== "workflow_dispatch") {
+    throw new UsageError("--event must be schedule or workflow_dispatch");
   }
   return {
     event: values.event,
-    before: values.before ?? "",
     after: values.after ?? "HEAD",
   };
 }
@@ -213,21 +207,21 @@ function isGitAncestor(root, ancestor, descendant) {
 }
 
 /**
- * Resolves the git diff base for a `push`: uses `canaryCommit` (from the published `canary` build's `gitHead`) when it
- * is a valid 40-hex commit SHA, an ancestor of `after`, and the version its `file` (`package.json`: core's; a pack's,
- * canary-packs.mjs) names equals `currentVersion` (never walking back across a Release PR version bump). Otherwise falls
- * back to `before` when non-empty and non-zero (core: the push's; a pack: its last release's tag), or null.
+ * Resolves the git diff base of a scheduled run: `canaryCommit` (from the published `canary` build's `gitHead`) when
+ * it is a valid 40-hex commit SHA, an ancestor of `after`, and the version its `file` (`package.json`: core's; a pack's,
+ * canary-packs.mjs) names equals `currentVersion` (never walking back across a Release PR version bump). Otherwise
+ * `released`, the commit of the current version's release tag (core: `v<version>`; a pack: `<name>@<version>`), or null.
  */
-export function resolveCanaryDiffBase(root, { canaryCommit = null, before = "", after = "HEAD", currentVersion, file = "package.json" }) {
+export function resolveCanaryDiffBase(root, { canaryCommit = null, released = null, after = "HEAD", currentVersion, file = "package.json" }) {
   if (typeof canaryCommit === "string" && FULL_SHA.test(canaryCommit) && isGitAncestor(root, canaryCommit, after)) {
     try {
       const canaryVersion = JSON.parse(gitShow(root, canaryCommit, file)).version;
       if (canaryVersion === currentVersion) return canaryCommit;
     } catch {
-      // Fall back to `before` if package.json at canaryCommit cannot be read.
+      // Fall back to the release tag if `file` at canaryCommit cannot be read.
     }
   }
-  return before !== "" && !ZERO_SHA.test(before) ? before : null;
+  return released;
 }
 
 function readGitDiff(root, base, after) {
@@ -267,24 +261,11 @@ function writeOutputs(env, decision) {
 }
 
 async function planCommand(argv, io) {
-  const { event, before, after } = parsePlanArgs(argv);
+  const { event, after } = parsePlanArgs(argv);
   const afterRef = after || "HEAD";
   const read = (file) => readFileSync(join(io.root, file), "utf8");
   const currentVersion = JSON.parse(read("package.json")).version;
   const changelog = read("CHANGELOG.md");
-
-  let beforeVersion = null;
-  if (event === "push" && before !== "" && !ZERO_SHA.test(before)) {
-    beforeVersion = JSON.parse(gitShow(io.root, before, "package.json")).version;
-    // Skip a Release PR version bump on the triggering push without contacting npm.
-    if (beforeVersion !== currentVersion) {
-      const skip = pushSkipReason({ currentVersion, beforeVersion });
-      const decision = { publish: false, refused: false, reason: skip };
-      writeOutputs(io.env, decision);
-      io.print(`Skipping ${CANARY_TAG} publish: ${decision.reason}`);
-      return 0;
-    }
-  }
 
   const readDistTags = io.readDistTags ?? readPublicDistTags;
   const readPublishedManifest = io.readPublishedManifest ?? io.readManifest ?? readPublishedManifestOrNone;
@@ -299,17 +280,26 @@ async function planCommand(argv, io) {
 
   let changedPaths = null;
   let readLock = () => "";
-  if (event === "push" && canaryAhead === null) {
-    const diffBase = resolveCanaryDiffBase(io.root, { canaryCommit, before, after: afterRef, currentVersion });
-    if (diffBase !== null) {
+  let since;
+  if (event === "schedule" && canaryAhead === null) {
+    const tag = `v${currentVersion}`;
+    const released = commitOf(io.root, `refs/tags/${tag}`);
+    const diffBase = resolveCanaryDiffBase(io.root, { canaryCommit, released, after: afterRef, currentVersion });
+    if (diffBase === null) {
+      // The canary build's commit gives no diff base (another version's, or not in this history), and no release tag does.
+      if (canaryCommit !== null) io.print(`::warning::No release tag ${tag} to diff from, and the ${CANARY_TAG} build's commit gives no diff base: planning a build`);
+      else io.print("No commit to diff from: planning a build");
+    } else {
       ({ changedPaths, readLock } = readGitDiff(io.root, diffBase, afterRef));
+      since = diffBase === canaryCommit ? `the last ${CANARY_TAG} build (${diffBase.slice(0, 12)})` : `${tag} (${diffBase.slice(0, 12)})`;
+      io.print(`${changedPaths.length} file(s) changed since ${since}`);
     }
   }
 
-  const skip = planSkipReason({ event, canaryAhead, currentVersion, beforeVersion, changedPaths, readLock });
+  const skip = planSkipReason({ event, canaryAhead, changedPaths, readLock, since });
   const npm = { readPublishedVersions: io.readPublishedVersions ?? readPublishedVersionsOrNone, readDistTags, readPublishedManifest };
   const canaryNumber = skip === null ? await nextCanaryNumber(nextCoreVersion(currentVersion, changelog), CANARY_BUILD_PACKAGES, npm) : undefined;
-  const decision = planCanaryBuild({ event, currentVersion, beforeVersion, changelog, canaryNumber, distTags, changedPaths, readLock, canaryAhead });
+  const decision = planCanaryBuild({ event, currentVersion, changelog, canaryNumber, distTags, changedPaths, readLock, since, canaryAhead });
   writeOutputs(io.env, decision);
   if (decision.refused) {
     io.print(`::error::${decision.reason}`);
