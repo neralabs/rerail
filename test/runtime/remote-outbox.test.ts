@@ -543,6 +543,25 @@ describe("remote sink outbox", () => {
     expect(again.some(item => item.id === sessions)).toBe(false);
   });
 
+  // Decision 0801: `rerail scan` queues its report as a scan; the history's record of a working tree's scan is not sent
+  // again as audits, while a scan a session ran still is.
+  it.each(["scan", "state"] as const)("sends no working tree's scan the history recorded with origin %s, and still a session's scan", async (origin) => {
+    const { sessionId } = seed();
+    const database = new Database(databasePath());
+    database.prepare("INSERT INTO checkouts (checkout_path, repository_key, clone_id, created_at, last_seen_at, accepted) VALUES ('/work/w', ?, 'c', 1, 1, 1)").run(REPOSITORY);
+    database.close();
+    const audits = new SqliteAuditStore(databasePath());
+    const input = { workspaceRoot: "/work/w", scope: "touched-files" as const, mode: "log" as const, revision: 1, catalogRevision: "c1", ruleRevisions: [], paths: ["a.ts"] };
+    const recorded = audits.start({ ...input, sessionId: "scan-1", owner: "repository", origin });
+    const sessions = audits.start({ ...input, sessionId, origin: "scan" });
+    for (const auditId of [recorded, sessions]) audits.finish(auditId, { status: "completed", violations: [] });
+    audits.close();
+    addRemote({ url: sink.url, token: "test-token", content: true }, home);
+    await outbox().sync({ force: true });
+    const sent = storedRecords(sink).filter(item => item.type === "audit").map(item => item.id);
+    expect([sent.includes(recorded), sent.includes(sessions)]).toEqual([false, true]);
+  });
+
   it("holds back an audit the repository owns while that repository is excluded", async () => {
     const { sessionId } = seed();
     const owned = seedRepositoryAudit(sessionId);
