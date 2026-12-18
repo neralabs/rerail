@@ -1,0 +1,1 @@
+After an interrupted write, Rerail starts the next event, watermark or hook failure on its own line and keeps entries `rerail scrub` moved before the retry. Rerail also separates its Claude Code export from the previous hook's line and waits for disk before replacing held steers and other nonempty session records.

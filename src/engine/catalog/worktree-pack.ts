@@ -6,10 +6,11 @@
  * The folder is read again whenever a file in it is added, removed or changed, so an edit applies on the next event.
  */
 import { createHash } from "node:crypto";
-import { lstatSync, type Dirent, type Stats } from "node:fs";
+import type { Dirent, Stats } from "node:fs";
 import { lstat, opendir } from "node:fs/promises";
 import { join } from "node:path";
 import { ZodError } from "zod";
+import { checkoutRecords } from "./checkouts/checkout-removal.js";
 import { CodeRuleCompileError, EngineUnavailableError, storableCodeRule } from "../code-rule/code-rule-compile.js";
 import { compareDeterministicStrings, stableJsonText } from "../stable-json.js";
 import type { RrDescription } from "../rr/rr-runner.js";
@@ -24,6 +25,7 @@ import {
 import {
   entryBudget,
   listRulesFolder,
+  listRulesFolderThrough,
   MAX_RULE_FILE_BYTES,
   parseRuleDocument,
   readJsonDocument,
@@ -35,6 +37,7 @@ import { compareRulePacks, documentTags, withTags, type LoadedRulePack, type Rul
 import { createdRerailRuleOf, describeKept, policyIdOf } from "./rerail-rules/created-rerail-rule.js";
 import { RERAIL_DOCUMENT_EXTENSION, type RerailDescriber } from "./rerail-rules/rerail-rule.js";
 import { ruleKindOf, type RuleDocument } from "./rule-store.js";
+import { diskRuleFileReads, ruleFileReads, type RuleFileReads } from "./watch/rule-file-reads.js";
 
 /** Where a checkout keeps its own rules, relative to its top level. */
 export const WORKTREE_RULES_FOLDER = ".rerail/rules";
@@ -112,12 +115,13 @@ const ruleNames = (names: readonly string[]): string[] =>
 
 /**
  * The checkout's rules folder, or undefined when there is none. A symbolic link is never followed, for `.rerail` or the
- * folder, so the rules a checkout runs are files inside it.
+ * folder, so the rules a checkout runs are files inside it. Read through the rule file reads (`ruleFileReads`).
  */
 function rulesFolder(checkoutRoot: string): string | undefined {
   const directory = worktreeRulesDirectory(checkoutRoot);
+  const reads = ruleFileReads();
   try {
-    return lstatSync(join(checkoutRoot, ".rerail")).isDirectory() && lstatSync(directory).isDirectory() ? directory : undefined;
+    return reads.lstat(join(checkoutRoot, ".rerail")).isDirectory() && reads.lstat(directory).isDirectory() ? directory : undefined;
   } catch {
     return undefined;
   }
@@ -126,15 +130,17 @@ function rulesFolder(checkoutRoot: string): string | undefined {
 /**
  * The `.json` and `.rerail` entries directly in `directory`, by name, bounded by `entryBudget()` (5,000 entries);
  * undefined when it is not a folder, cannot be listed, or exceeds the entry budget. A symbolic link is never followed.
+ * Read from the disk (`diskRuleFileReads`): the files a catalog is built from, after its stamps moved.
  */
 export function ruleFilesIn(directory: string): readonly RuleFile[] | undefined {
+  const disk = diskRuleFileReads();
   try {
-    if (!lstatSync(directory).isDirectory()) return undefined;
+    if (!disk.lstat(directory).isDirectory()) return undefined;
     const entries = listRulesFolder(directory, entryBudget());
     if (entries === undefined) return undefined;
     return ruleNames(entries.map(entry => entry.name)).map(name => {
       const path = join(directory, name);
-      const info = lstatSync(path);
+      const info = disk.lstat(path);
       return { name, path, regular: info.isFile(), size: info.size };
     });
   } catch {
@@ -148,14 +154,14 @@ export function ruleFilesIn(directory: string): readonly RuleFile[] | undefined 
  * that is missing leaves it out without naming the file, so every entry is stamped, not only the rule files: adding,
  * changing or removing any of them reads the rules again. A symbolic link is stamped, never followed. The walk lists at
  * most `budget`'s entries and throws {@link TooManyRuleEntriesError} past them, so it costs at most that on the daemon's
- * thread however large the folder is.
+ * thread however large the folder is. Each listing and stamp is read through `reads` (`ruleFileReads`).
  */
-export function folderStamps(directory: string, folder = "", budget: EntryBudget = entryBudget()): string[] {
-  return (listRulesFolder(join(directory, folder), budget) ?? []).flatMap(entry => {
+export function folderStamps(directory: string, folder = "", budget: EntryBudget = entryBudget(), reads: RuleFileReads = ruleFileReads()): string[] {
+  return (listRulesFolderThrough(reads, join(directory, folder), budget) ?? []).flatMap(entry => {
     const path = folder === "" ? entry.name : `${folder}/${entry.name}`;
-    if (entry.isDirectory()) return folderStamps(directory, path, budget);
+    if (entry.isDirectory()) return folderStamps(directory, path, budget, reads);
     try {
-      return [`${path}\0${fileStamp(lstatSync(join(directory, path)))}`];
+      return [`${path}\0${fileStamp(reads.lstat(join(directory, path)))}`];
     } catch {
       return [];
     }
@@ -497,7 +503,7 @@ function readFolderPack(
 export const MAX_CACHED_CATALOGS = 64;
 
 /** Touch `key` in an LRU `Map` (moving it to most-recently-used) and return its value. */
-function lruGet<K, V>(map: Map<K, V>, key: K): V | undefined {
+export function lruGet<K, V>(map: Map<K, V>, key: K): V | undefined {
   const value = map.get(key);
   if (value !== undefined) {
     map.delete(key);
@@ -507,7 +513,7 @@ function lruGet<K, V>(map: Map<K, V>, key: K): V | undefined {
 }
 
 /** Store `key` in a bounded LRU `Map`, evicting the least-recently-used entry past `MAX_CACHED_CATALOGS`. */
-function lruSet<K, V>(map: Map<K, V>, key: K, value: V): void {
+export function lruSet<K, V>(map: Map<K, V>, key: K, value: V): void {
   map.delete(key);
   map.set(key, value);
   while (map.size > MAX_CACHED_CATALOGS) {
@@ -637,6 +643,7 @@ const worktreeCatalogs = new Map<string, {
   readonly catalog: RuleCatalog;
   readonly snapshot: CheckoutRuleSnapshot;
 }>();
+checkoutRecords(worktreeCatalogs, key => key.split("\0", 1)[0]!);
 
 /** Origin of every `worktree`-pack rule in a catalog built by {@link worktreeRuleCatalog} or {@link recordedRuleCatalog}. */
 const catalogRuleOrigins = new WeakMap<RuleCatalog, ReadonlyMap<string, WorktreeRuleOrigin>>();
@@ -647,24 +654,36 @@ export function worktreeRuleOrigin(catalog: RuleCatalog, ruleId: string): Worktr
 }
 
 /** Cheap stamp of recorded files: uses stored `payloadHash` when available instead of joining full rule texts. */
-function recordedFilesStamp(recorded: readonly RuleFile[]): string {
+export function recordedFilesStamp(recorded: readonly RuleFile[]): string {
   return recorded.map(file => `${file.name}\0${file.recorded?.checkoutPath ?? ""}\0${file.recorded?.payloadHash ?? file.path}\0${file.problem ?? ""}\0${file.recorded?.payloadHash === undefined ? (file.text ?? "") : ""}`).join("\n");
 }
 
-/** Whether `directory` exists on disk as a directory (even if unreadable/unlistable). */
+/**
+ * Whether `directory` exists on disk as a directory (even if unreadable/unlistable). Read from the disk
+ * (`diskRuleFileReads`): only a snapshot no catalog is kept for asks it.
+ */
 function directoryExists(directory: string): boolean {
   try {
-    return lstatSync(directory).isDirectory();
+    return diskRuleFileReads().lstat(directory).isDirectory();
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
     return code === "EACCES" || code === "EPERM";
   }
 }
 
+function recordedCatalogKey(checkoutRoot: string): string {
+  return `${checkoutRoot}\0recorded`;
+}
+
+/** Which views of this checkout's rules the cache holds, without reading or refreshing either one. */
+export function heldWorktreeCatalogs(checkoutRoot: string): { own: boolean; recorded: boolean } {
+  return { own: worktreeCatalogs.has(checkoutRoot), recorded: worktreeCatalogs.has(recordedCatalogKey(checkoutRoot)) };
+}
+
 /** Drops cached worktree catalog entries for `checkoutRoot` (e.g. when a removed worktree is pruned). */
 export function forgetCheckoutCatalog(checkoutRoot: string): void {
   worktreeCatalogs.delete(checkoutRoot);
-  worktreeCatalogs.delete(`${checkoutRoot}\0recorded`);
+  worktreeCatalogs.delete(recordedCatalogKey(checkoutRoot));
 }
 
 /** Number of checkout entries currently held in `worktreeCatalogs` (exposed for cache-bound testing). */
@@ -701,12 +720,13 @@ export function readCheckoutRuleSnapshot(
 function includesStamp(catalog: RuleCatalog): string {
   const pack = catalog.packs.get(WORKTREE_PACK_ID);
   if (!isWorktreePack(pack)) return "";
+  const reads = ruleFileReads();
   return pack!.rules.flatMap(rule => {
     const document = catalog.documents.get(rule.id);
     return document?.kind === "rerail" ? document.rule.includes.map(file => file.path) : [];
   }).map(path => {
     try {
-      return `${path}\0${fileStamp(lstatSync(path))}`;
+      return `${path}\0${fileStamp(reads.lstat(path))}`;
     } catch {
       return `${path}\0`;
     }

@@ -21,6 +21,7 @@ import {
   type CodeRuleViolation,
   type EffectiveRule,
   installedPacksPrefix,
+  libraryRules,
   listRepositories,
   listRepositoryRules,
   loadRuleCatalog,
@@ -37,6 +38,7 @@ import {
   setUpRepository,
   SqliteAuditStore,
   steerFeedback,
+  type StoredLibraryDocument,
   upsertLibraryRule,
 } from "../../src/engine/index.js";
 import { createMergeAssistService, type GithubClient, setRepositoryStarted, SqliteSessionStore, type StoredConflict, writeConflicts } from "../../src/runtime/index.js";
@@ -517,6 +519,14 @@ interface RepositoryPlan {
   readonly mergeAssist?: MergeAssistPlan;
   /** Violations found in a change that held edits from more than one session's agent; none when absent. */
   readonly sharedViolations?: readonly SharedViolation[];
+  /** A session whose latest audit failed (e.g. a quarantined custom rule); none when absent. */
+  readonly failedAudit?: {
+    readonly sessionId: string;
+    readonly host: RerailHost;
+    readonly at: number;
+    readonly ruleId: string;
+    readonly message: string;
+  };
 }
 
 /**
@@ -706,6 +716,37 @@ function addLibraryRule(rule: CodeRule, catalog: () => RuleCatalog): Change["app
   };
 }
 
+/** A custom `.rerail` rule in the library that fails validation under the current engine (RR324). */
+function addQuarantinedLibraryRule(ruleId: string, source: string): Change["apply"] {
+  return (db, repositoryKey, at) => {
+    db.insert(libraryRules).values({
+      ruleId,
+      kind: "code",
+      document: { kind: "rerail", rule: { id: ruleId, source, files: {} } } as unknown as StoredLibraryDocument,
+      revision: 1,
+      payloadHash: createHash("sha256").update(source).digest("hex"),
+      createdAt: at,
+      updatedAt: at,
+    }).run();
+    addAttachment(db, { repositoryKey, folder: "", sourceKind: "library_rule", sourceId: ruleId }, at);
+  };
+}
+
+const QUARANTINED_RR324_SOURCE = [
+  '.policy "storefront:broken-custom" revision 1',
+  '.description "Cross-file negation rule valid in 0.2.6, refused by 0.3.0 RR324."',
+  ".language python",
+  ".mode steer",
+  '.scope include "**/*.py"',
+  ".decl seen(x: symbol)",
+  'seen(x) :- kind(n, "identifier"), text(n, x).',
+  ".decl missing(x: symbol)",
+  'missing("flag") :- !seen("flag").',
+  '.violation Missing(at: node) code "M1" "flag missing"',
+  'Missing(n) :- kind(n, "module"), missing("flag").',
+  "",
+].join("\n");
+
 function plansFor(scenario: ScenarioName, catalog: () => RuleCatalog, now: number): RepositoryPlan[] {
   const dayAt = dayClock(now);
   const noSessions = { sessions: [], schedules: [] };
@@ -715,8 +756,24 @@ function plansFor(scenario: ScenarioName, catalog: () => RuleCatalog, now: numbe
     case "packs-no-session":
       return [{ checkout: STOREFRONT, recordedAt: now - HOUR, changes: [{ at: now - HOUR, apply: setUpAndStart(["typescript", "javascript"]) }], ...noSessions }];
     case "pack-rule-not-running":
-      // The installed complexity pack is one published for an earlier Rerail (PACK_COPIES).
-      return [{ checkout: STOREFRONT, recordedAt: now - HOUR, changes: [{ at: now - HOUR, apply: setUpAndStart(["complexity"]) }], ...noSessions }];
+      // The installed complexity pack is one published for an earlier Rerail (PACK_COPIES), plus a quarantined custom
+      // library rule (RR324) and a session whose latest audit failed because of it.
+      return [{
+        checkout: STOREFRONT,
+        recordedAt: now - HOUR,
+        changes: [
+          { at: now - HOUR, apply: setUpAndStart(["complexity"]) },
+          { at: now - 55 * MINUTE, apply: addQuarantinedLibraryRule("storefront:broken-custom", QUARANTINED_RR324_SOURCE) },
+        ],
+        ...noSessions,
+        failedAudit: {
+          sessionId: "session-audit-failed",
+          host: "claude-code",
+          at: now - 15 * MINUTE,
+          ruleId: "storefront:broken-custom",
+          message: "policy rule storefront:broken-custom (library) is skipped: line 9: RR324: `missing` negates `seen` without binding a document.",
+        },
+      }];
     case "not-set-up":
       // `rerail start` before set-up: started, but nothing runs until the repository is set up.
       return [{
@@ -878,6 +935,32 @@ export async function seedScenario(scenario: ScenarioName, folder: string, now: 
         ...plan.sessions.map(session => ({ at: session.startedAt, run: () => recordSession(context, session, plan.schedules, plan.declines ?? [], violating) })),
         ...walkGapSteps(scenario, context, plan.sessions),
         ...sharedViolationSteps(context, plan.sessions, plan.sharedViolations ?? []),
+        ...(plan.failedAudit === undefined ? [] : [{
+          at: plan.failedAudit.at,
+          run: () => {
+            const failed = plan.failedAudit!;
+            const session = { host: failed.host, sessionId: failed.sessionId, cwd: recorded.checkoutPath };
+            sessions.openSession(session, failed.at, recorded.repositoryKey);
+            sessions.append({ sessionId: failed.sessionId, eventId: `${failed.sessionId}-start`, kind: "session-lifecycle", observedAt: failed.at, payload: { type: "session-initialize" } });
+            sessions.append({ sessionId: failed.sessionId, eventId: `${failed.sessionId}-prompt`, kind: "user-prompt", observedAt: failed.at + MINUTE, payload: { text: "Check custom rules." } });
+            const auditId = atTime(failed.at + 2 * MINUTE, () => audits.start({
+              sessionId: failed.sessionId,
+              workspaceRoot: recorded.checkoutPath,
+              scope: "touched-files",
+              mode: "steer",
+              revision: 1,
+              catalogRevision: context.catalog.digest,
+              ruleRevisions: [],
+              paths: [],
+            }));
+            atTime(failed.at + 2 * MINUTE + 1_000, () => audits.finish(auditId, {
+              status: "failed",
+              violations: [],
+              failures: [{ ruleId: failed.ruleId, clauseId: "catalog", code: "adapter-error", stage: "parse", message: failed.message }],
+            }));
+            sessions.closeSession(failed.sessionId, failed.at + 5 * MINUTE);
+          },
+        }]),
       ].sort((left, right) => left.at - right.at);
       for (const step of steps) step.run();
       const listing = listRepositories(db).find(repository => repository.repositoryKey === recorded.repositoryKey)!;
@@ -891,7 +974,10 @@ export async function seedScenario(scenario: ScenarioName, folder: string, now: 
         libraryRuleIds: rules.filter(rule => rule.source.kind === "library_rule").map(rule => rule.source.id).sort(),
         violatingRuleIds: [...violating].sort(),
         // By start: two sessions of one day are not always planned in start order.
-        sessionIds: [...plan.sessions].sort((left, right) => left.startedAt - right.startedAt).map(session => session.sessionId),
+        sessionIds: [
+          ...[...plan.sessions].sort((left, right) => left.startedAt - right.startedAt).map(session => session.sessionId),
+          ...(plan.failedAudit === undefined ? [] : [plan.failedAudit.sessionId]),
+        ],
         openSessionIds: plan.sessions.filter(session => session.endedAt === null).map(session => session.sessionId),
       };
     });

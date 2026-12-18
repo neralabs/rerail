@@ -388,6 +388,7 @@ impl Atoms {
             if !self.forked() {
                 return Ok(ProcessIds(values));
             }
+            self.release_lease_if_forked();
         }
         let missing: Vec<Sym> = {
             let state = self.state.read();

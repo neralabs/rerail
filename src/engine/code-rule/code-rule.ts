@@ -1633,8 +1633,8 @@ export function appendToGroup<K, V>(groups: Map<K, V[]>, key: K, item: V): void 
 
 export interface CodeRuleAuditor {
   openWorkspace(sessionId: string): Promise<void>;
-  /** Refresh live rules before filtering paths for a tool's preimages; `acceptsPath` reflects them on return. */
-  refreshCodeRules?(): void;
+  /** Refresh live rules before filtering paths. A shared reader supplies the checkouts its sessions still hold. */
+  refreshCodeRules?(registered?: ReadonlySet<string>): void;
   /**
    * Before a tool call's files are filtered, at its start and at its result: with `paths` (as for `acceptsPath`), those
    * paths are found again in the checkout that owns them now; without `paths`, the point after which every kept folder's
@@ -1642,6 +1642,8 @@ export interface CodeRuleAuditor {
    * gitlink staged). Absent: a file's checkout does not change while a session runs.
    */
   refreshOwners?(paths?: readonly string[]): void;
+  /** A walk found that the reached checkout at `root` (absolute) is gone. Drop its rules and ownership answers. */
+  forgetCheckout?(root: string): void;
   /**
    * Before a tool call's files are filtered at its start: builds the rules of the checkouts that own `paths` (as for
    * `acceptsPath`), compiling them off the daemon's thread, and settles once they are built, so `acceptsPath`

@@ -126,6 +126,18 @@ export async function readPublishedManifestOrNone(name, version) {
 }
 
 /**
+ * Why npm's refusal of a publish as already done means this run published nothing, or null when the build npm has is
+ * this run's: npm has `<name>@<version>` (`manifest`, as readPublishedManifest reads it) from another commit than
+ * `commit`, this run's. A `canary` number goes to the run that publishes it first, so a re-run of a run's failed jobs
+ * can find a later run's build at the number it planned.
+ */
+export function publishedFromOtherCommit(name, version, manifest, commit) {
+  const gitHead = manifest?.gitHead;
+  if (gitHead === commit) return null;
+  return `npm has ${name}@${version} built from ${gitHead ?? "a commit it does not record"}, not from this run's ${commit}: a later run published this number first, so this run published nothing`;
+}
+
+/**
  * `name`'s dist-tags, as readPublicDistTags reads them, or none (`{}`) when the package was never published. For a
  * scoped name it has never had, npm answers 401 here, not the 404 an unscoped name gets (a pack's first publish met it
  * on 2026-11-24, as the engine packages' had on 2026-11-23: engine/release.mjs), so both mean none. Any other answer
@@ -136,6 +148,18 @@ export async function readDistTagsOrNone(name) {
   if (response.status === 401 || response.status === 404) return {};
   if (!response.ok) throw new Error(`${name}'s dist-tags answer an anonymous request with ${response.status}`);
   return await response.json();
+}
+
+/**
+ * Every version npm lists for `name`, read anonymously from its abbreviated packument, or none (`[]`) when npm never
+ * had the package (401 or 404, as readDistTagsOrNone reads them). The list can trail a publish by minutes, where
+ * readPublishedManifestOrNone for that version sees it sooner. Any other answer throws.
+ */
+export async function readPublishedVersionsOrNone(name) {
+  const response = await fetch(`${REGISTRY}/${name.replace("/", "%2f")}`, { headers: { accept: "application/vnd.npm.install-v1+json" } });
+  if (response.status === 401 || response.status === 404) return [];
+  if (!response.ok) throw new Error(`${name}'s versions answer an anonymous request with ${response.status}`);
+  return Object.keys((await response.json()).versions ?? {});
 }
 
 /** Points `name`'s dist-tag `tag` at `version`, with npm's output on the terminal; throws when npm fails. */

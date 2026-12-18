@@ -9,6 +9,8 @@
 set -eu
 root="$(git rev-parse --show-toplevel)"
 cd "$root"
+# Compare the staged checkout records with their parents before switching to the merged checkout.
+python3 scripts/check/check_no_new_caches.py --checkouts-only
 
 # The throwaway worktree's folder is made here, so a Ctrl-C at any point leaves the clean-up something to remove.
 scratch=""

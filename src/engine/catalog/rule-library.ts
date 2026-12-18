@@ -290,6 +290,14 @@ export function getLibraryRule(db: RerailDatabase, id: string): LibraryRule | un
   return read.ok ? read.rule : undefined;
 }
 
+/** The quarantine record for library rule `id`, when its row exists in `db` but fails to read; undefined otherwise. */
+export function getQuarantinedLibraryRule(db: RerailDatabase, id: string): QuarantinedRule | undefined {
+  const [row] = storedLibraryRows(db, eq(libraryRules.ruleId, id));
+  if (row === undefined) return undefined;
+  const read = readLibraryRow(row, db.$client.name, stderrRowLog(db));
+  return read.ok ? undefined : read.quarantined;
+}
+
 /** Readable library rules, by id; quarantined rows are left out (see {@link quarantinedLibraryRules}). */
 export function listLibraryRules(db: RerailDatabase, query: LibraryRuleQuery = {}): LibraryRule[] {
   const named = stderrRowLog(db);

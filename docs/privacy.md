@@ -123,6 +123,7 @@ repository's `.rerail/sessions/`.
 | Where | What |
 | --- | --- |
 | `~/.rerail/` (or `$RERAIL_HOME`) | `rerail.sqlite`: rules, repositories, sessions, audits, findings, steer feedback, and all agent events (prompts, replies, tool inputs and outputs). With Merge Assist on, also its in-flight conflicts (both sides' summaries and contested hunks; a dismissed one keeps everything but its hunks and evidence: its title, files, each side's branch or pull request, commit, author, link, summary and location, who dismissed it, and the hook command's last answer: its note (up to 600 characters), status line and any error (up to 300 characters of the command's output)), its last scan, your `gh` sign-in state and login, which notes each session was handed, and your Merge Assist settings; turning Merge Assist off clears the conflicts, scans and `gh` sign-in state, and `rerail reset` clears the notes of the sessions it removes. Also daemon state and log, consent answer, rule packs, managed installs |
+| `~/.rerail/rerail.sqlite.damage-reported` | When SQLite reports damage, the device number, file number and creation time of the database. No session data. A replacement database does not inherit the warning. |
 | `~/.rerail/claude-status-lines/` | One file per Claude Code session, named by its session id: the status line the daemon last drew for it. That is its rule and steer counts, any problem state, the newest open Merge Assist conflict's line, and dashboard links naming the repository's key and the checkout's path. No prompts, replies or code |
 | `~/.rerail/untaken-events/` | One file per agent event a hook left while the daemon ran but did not read, or while no daemon ran and the hook started one: the event as the database keeps it (a prompt, a reply, a tool's input), its recognized secrets redacted and a tool's output left out. At most 256 events and 16 MiB. Each file goes once the daemon reads again and takes it, or gives it up after three passes over a minute could not read it. A file a hook left part written as it ended goes at a later pass of the daemon. A file the daemon cannot remove stays until it can, and `daemon.log` names it once; on Windows, a file the daemon may not remove, or one another program holds open, stays without a line in `daemon.log`. Also two marks: the newest event taken and the folder's id |
 | `~/.rerail/hook-failures.jsonl` | One line per hook event Rerail could not record, with one older part beside it (`hook-failures.jsonl.1`) past 256 KB: when, the session it belongs to, the coding agent and its version, the Rerail version, the event's name and why. A file Rerail keeps for a session between its hooks that does not parse is named by its path and fixed words, and a `SyntaxError` a hook throws, as `JSON.parse` does, by its kind: neither quotes the text. Any other reason is Rerail's own words or an error's message, which can name a path or a field |
@@ -148,8 +149,9 @@ file.
 <details>
 <summary>How redaction works</summary>
 
-Redaction covers stored events, session ledgers, findings, work-link URLs, steer feedback reasons and `daemon.log`, but
-not a rule's own text, which is stored as written and which `rerail scrub` leaves. Rules and steers still see the
+Redaction covers stored events, session ledgers, findings, work-link URLs, steer feedback reasons, hook failures
+and `daemon.log`. Hook failures keep the event, host, session, version and time. Rerail checks every other field
+for secrets. Rerail stores a rule's own text as written and `rerail scrub` leaves it. Rules and steers still see the
 original text in memory (`src/engine/secret-scrub.ts`).
 
 - **Known formats** (cloud, Git host, chat, payment and AI keys and tokens; Slack webhook URLs; PEM and PGP private
@@ -162,9 +164,12 @@ original text in memory (`src/engine/secret-scrub.ts`).
 
 Hashes, UUIDs, lockfile integrity strings and code are kept, except as an `Authorization` credential. Secrets in
 unknown formats can still be stored. `rerail scrub` covers the database, its pre-update copy, recorded checkouts'
-ledgers and held steers, `daemon.log`, and the rule child folders in `~/.rerail/rr/` a stopped process left.
-In a records folder it may not list, it covers only the sessions the database records, and its summary names that
-folder.
+ledgers and held steers, `daemon.log`, `hook-failures.jsonl` and its previous part `.1`, and the rule child folders
+in `~/.rerail/rr/` a stopped process left.
+Scrub checks each file at any depth under `.rerail/sessions/`, even if you copied or renamed its folder. If it
+cannot list a folder, it names the folder and checks the paths it knows from the database. Copies can remain there.
+Scrub also names any ledger or live hook failure log whose unfinished last line may still hold a secret, and exits 1.
+It scrubs the last line of `hook-failures.jsonl.1` even when cut short, since no hook appends to that part.
 
 </details>
 
@@ -278,7 +283,7 @@ It leaves out prompts, replies, tool data, source code and rule text. Read it be
 <summary>What the bundle holds</summary>
 
 - **Included (an allowlist):** versions, Rerail state, rule ids and modes, session timeline by event kind and tool,
-  delivered steers, violations by rule and line, the daemon log's tail.
+  delivered steers, violations by rule and line, notices naming scan requests or audits an upgrade left out, the daemon log's tail.
 - **Never read:** prompts, replies, tool input and output, source code, rule text.
 - **Replaced:** capabilities, home folders, recorded repositories' paths and names, user and computer names. Apparent
   secrets and emails are removed.

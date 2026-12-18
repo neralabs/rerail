@@ -40,7 +40,7 @@ import {
   type AuditorCloseOptions,
   type SteerSourceOf,
 } from "./code-rule.js";
-import type { SteerShell, SteerTrigger } from "./rerail-steer.js";
+import { quarantinedRulesNote, type SteerShell, type SteerTrigger } from "./rerail-steer.js";
 import {
   AUDIT_BLIND_REASONS,
   AUDIT_FAILURE_CODES,
@@ -1507,7 +1507,12 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
       this.#readFailures.set(`quarantined:${owner}:${ruleId}`, problem);
       failures.push(problem);
     }
-    if (failures.length > 0) this.#recordImmediate(this.#scope, this.#mode, this.#revision, [], failures);
+    if (failures.length > 0) {
+      this.#recordImmediate(this.#scope, this.#mode, this.#revision, [], failures);
+      if (this.#sessionId !== undefined) {
+        this.#steerDelivery.requestNote?.(this.#sessionId, quarantinedRulesNote(quarantined));
+      }
+    }
   }
 
   /**

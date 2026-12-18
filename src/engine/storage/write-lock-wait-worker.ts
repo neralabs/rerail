@@ -7,7 +7,8 @@
  * handler's 100 ms pauses. The starting thread's stop (or the process's exit) wakes it at once.
  */
 import { type FSWatcher, watch } from "node:fs";
-import Database from "better-sqlite3";
+import type Database from "better-sqlite3";
+import { openObservedSqlite } from "./damage/observed-sqlite.js";
 import { parentPort, workerData } from "node:worker_threads";
 import { isBusy } from "./sqlite-wal.js";
 import {
@@ -110,7 +111,7 @@ function watchLog(): FSWatcher | undefined {
   }
 }
 
-const database = new Database(path, { fileMustExist: true, timeout: 0 });
+const database = openObservedSqlite(path, { fileMustExist: true, timeout: 0 });
 const watcher = watchLog();
 const stopping = Atomics.waitAsync(stop, 0, 0);
 if (stopping.async) void stopping.value.then(() => pauseAgain(true));
