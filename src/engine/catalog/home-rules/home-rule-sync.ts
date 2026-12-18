@@ -20,7 +20,7 @@
  */
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { withHomeLock } from "../../native/file-lock.js";
 import type { RerailDatabase } from "../../storage/database.js";
 import { homeRuleRecords, libraryRules, repositories, ruleAttachments, ruleCatalogIdentities, ruleSettings, checkoutRuleFiles, checkouts } from "../../storage/schema.js";
@@ -147,7 +147,11 @@ export function decideHomeRule(input: DecisionInput): Decision {
     return same ? "adopt" : "conflict";
   }
   if (file.text === ABSENT && row === ABSENT) return "none";
-  if (file.text === ABSENT) return rendered === undefined ? "unrenderable" : "export";
+  if (file.text === ABSENT) {
+    if (rendered === undefined) return "unrenderable";
+    // An entry a person left without its file says where the rule runs; a row that says otherwise does not replace it.
+    return file.entry === ABSENT || file.entry === rendered.entry ? "export" : "conflict";
+  }
   if (row === ABSENT) return "import";
   if (same) return "adopt";
   if (rendered !== undefined && fileAsRendered !== undefined && rendered.text === fileAsRendered.text && file.entry === ABSENT) return "export";
@@ -382,10 +386,11 @@ function recordDigests(record: RecordRow | undefined): RecordDigests | undefined
 function shadows(db: RerailDatabase, ids: readonly string[]): Map<string, string[]> {
   const shadowed = new Map<string, string[]>();
   if (ids.length === 0) return shadowed;
+  const wanted = new Set(ids);
+  // Every recorded file, filtered here: a list of every personal rule id could pass SQLite's limit on bound values.
   for (const row of db.selectDistinct({ id: checkoutRuleFiles.ruleId, repository: checkouts.repositoryKey, file: checkoutRuleFiles.fileName })
-    .from(checkoutRuleFiles).innerJoin(checkouts, eq(checkouts.checkoutPath, checkoutRuleFiles.checkoutPath))
-    .where(inArray(checkoutRuleFiles.ruleId, [...ids])).all()) {
-    shadowed.set(row.id, [...shadowed.get(row.id) ?? [], `${row.repository} (.rerail/rules/${row.file})`]);
+    .from(checkoutRuleFiles).innerJoin(checkouts, eq(checkouts.checkoutPath, checkoutRuleFiles.checkoutPath)).all()) {
+    if (wanted.has(row.id)) shadowed.set(row.id, [...shadowed.get(row.id) ?? [], `${row.repository} (.rerail/rules/${row.file})`]);
   }
   return shadowed;
 }
@@ -679,10 +684,13 @@ export function applyHomeRulePlan(db: RerailDatabase, options: HomeRuleSyncOptio
   if (targets.size > 0) {
     writer.database("home rules: record the exports about to be written", () => db.transaction(tx => {
       for (const [id, target] of targets) {
-        const record = plan.states.find(state => state.id === id)!.record;
+        const state = plan.states.find(candidate => candidate.id === id)!;
+        const record = state.record;
         const pending = { pendingTextDigest: target.text, pendingEntryDigest: target.entry, pendingRowDigest: target.row, pendingFileName: target.fileName };
         if (record === undefined) {
-          tx.insert(homeRuleRecords).values({ ruleId: id, fileName: null, helpers: [], textDigest: ABSENT, entryDigest: ABSENT, rowDigest: ABSENT, ...pending, syncedAt: now() }).run();
+          // The files as they are now are the base: a run cut short finds each either so or as it was going to be.
+          const base = state.decisionInput.fileAsRendered ?? state.decisionInput.file;
+          tx.insert(homeRuleRecords).values({ ruleId: id, fileName: null, helpers: [], textDigest: base.text, entryDigest: base.entry, rowDigest: ABSENT, ...pending, syncedAt: now() }).run();
         } else {
           tx.update(homeRuleRecords).set(pending).where(eq(homeRuleRecords.ruleId, id)).run();
         }

@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { eq } from "drizzle-orm";
@@ -548,6 +548,38 @@ describe("migrateLibraryRulesToCheckout", () => {
       { ruleId: "local:no-print-scoped", relativePath: ".rerail/rules/no-print-scoped.json" },
       { ruleId: "local:no-print-unscoped", relativePath: ".rerail/rules/no-print-unscoped.json" },
     ]);
+  });
+
+  it("never writes a second file under an id the checkout's .rerail/rules holds: identical, different, or broken", async () => {
+    const db = await temporaryDatabase();
+    const installed = testBundle();
+    const repoDir = await initGitRepo({ remoteUrl: "https://github.com/acme/same-id.git" });
+    const ctx = recordCheckout(db, repoDir, "person");
+    const rules = join(repoDir, ".rerail", "rules");
+    mkdirSync(rules, { recursive: true });
+    for (const id of ["local:same", "local:differs", "local:broken"]) {
+      upsertLibraryRule(db, installed, codeRule(id, { mode: "steer" }), "code");
+      addAttachment(db, { repositoryKey: ctx.repositoryKey, folder: "", sourceKind: "library_rule", sourceId: id });
+    }
+    // Identical: what a move wrote before (a run cut short after its write, or one run twice).
+    await migrateLibraryRulesToCheckout(db, installed, { repositoryKey: ctx.repositoryKey, checkoutPath: repoDir, ruleIds: ["local:same"] });
+    writeFileSync(join(rules, "team-differs.json"), `${JSON.stringify(codeRule("local:differs", { mode: "steer", message: "The team's" }), null, 2)}\n`);
+    // Names the id, does not load (a clause with no form).
+    writeFileSync(join(rules, "broken.json"), JSON.stringify({ ...codeRule("local:broken"), clauses: [{ id: "x" }] }));
+
+    // A dry run writes nothing and plans exactly what a run writes.
+    const planned = await migrateLibraryRulesToCheckout(db, installed, { repositoryKey: ctx.repositoryKey, checkoutPath: repoDir, dryRun: true });
+    const result = await migrateLibraryRulesToCheckout(db, installed, { repositoryKey: ctx.repositoryKey, checkoutPath: repoDir });
+    expect(planned.alreadyInRepo).toEqual(result.alreadyInRepo);
+    expect(planned.failed).toEqual(result.failed);
+
+    expect(result.written).toEqual([]);
+    expect(result.alreadyInRepo).toEqual([
+      { ruleId: "local:differs", relativePath: ".rerail/rules/team-differs.json", differs: true },
+      { ruleId: "local:same", relativePath: ".rerail/rules/same.json" },
+    ]);
+    expect(result.failed).toEqual([{ ruleId: "local:broken", reason: expect.stringMatching(/^\.rerail\/rules\/broken\.json names this rule and does not load/u) }]);
+    expect(readdirSync(rules).sort()).toEqual(["broken.json", "same.json", "team-differs.json"]);
   });
 
   it("handles filename collisions with -2/-3 suffixes and respects options.ruleIds filtering", async () => {
