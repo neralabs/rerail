@@ -92,6 +92,8 @@ export const MIGRATIONS_0_2_7: readonly string[] = [
   "repositories-follow-gitignore",
   "rule-approvals",
   "audit-violations-logged-by-audit-mode",
+  // `RULE_PROVENANCE_STEP`, named by a constant there.
+  "audit-rule-provenance-once",
   "repositories-merge-assist",
   "rule-settings-origin",
   "audits-origin",
