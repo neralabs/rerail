@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { UPGRADE_STEP_ORDER } from "../engine/migration/upgrade-migration.js";
 import { RULE_MODES } from "../engine/catalog/rule-mode.js";
 import { RULE_PACK_CATEGORIES, RULE_RISKS, ruleDimensionsSchema } from "../engine/catalog/rule-packs.js";
 import { RULE_TAGS } from "../engine/catalog/rule-schema.js";
@@ -86,6 +87,17 @@ export const publishedRulePacksSchema = z.object({
     folder: z.string().optional().describe("Folder to add the pack in, as for the recommendations; absent when it does not fit."),
   }).strict()),
 });
+
+export const pendingMigrationsSchema = z.object({
+  repositoryKey: z.string(),
+  checkoutPath: z.string().describe("The checkout looked at: the target's, else the main checkout on disk, else the most recently seen."),
+  pending: z.array(z.object({
+    step: z.enum(UPGRADE_STEP_ORDER),
+    scope: z.enum(["machine", "repository"]).describe("machine: this computer's Rerail home and database, applied by rerail migrate --apply; repository: the checkout's files the team commits, applied with --repository-files once everyone who scans the repository runs this Rerail."),
+    summary: z.string().describe("What the step has to do, in one line."),
+  }).strict()),
+  command: z.string().describe("The command that shows the plan, run in the checkout: rerail migrate."),
+}).strict();
 
 export const rulePackRecommendationsSchema = z.object({
   repositoryKey: z.string(),
