@@ -32,6 +32,7 @@ import { declaredSubmodulePaths, keptSubmoduleCount } from "../../../src/engine/
 import { keptAnswerCounts, outsideGit, repositoryIdentityLocation, worktreeRegistry } from "../../../src/engine/catalog/repository-identity.js";
 import { setUpRepository } from "../../../src/engine/catalog/rule-configuration.js";
 import { holdsRecordedCatalog, recordCheckoutRules } from "../../../src/engine/catalog/repository-rules/recorded-rules.js";
+import { heldWorktreeCatalogs } from "../../../src/engine/catalog/worktree-pack.js";
 import { CheckoutCatalogs } from "../../../src/engine/code-rule/code-rule-dsl-catalog.js";
 import { IgnoreRuleFiles } from "../../../src/engine/code-rule/ignore-rule-files.js";
 import { codeRule, testBundle } from "../../support/rule-configuration-builders.js";
@@ -1001,6 +1002,7 @@ describe("the repository registry", () => {
       const live = catalogs.catalog(main);
       catalogs.catalog(worktree);
       expect(catalogs.holdsCatalog(worktree)).toBe(true);
+      expect(Object.values(heldWorktreeCatalogs(worktree))).toContain(true);
       const before = keptSubmoduleCount();
       writeFileSync(join(worktree, ".gitmodules"), '[submodule "lib"]\n\tpath = lib\n\turl = ../lib\n');
       declaredSubmodulePaths(worktree);
@@ -1018,6 +1020,7 @@ describe("the repository registry", () => {
       expect(catalogs.holdsCatalog(worktree)).toBe(false);
       expect(catalogs.catalog(main)).toBe(live);
       expect(holdsRecordedCatalog(database.$client.name, worktree)).toBe(false);
+      expect(heldWorktreeCatalogs(worktree)).toEqual({ own: false, recorded: false });
     } finally {
       catalogs.close();
     }

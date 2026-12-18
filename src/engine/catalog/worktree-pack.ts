@@ -36,7 +36,6 @@ import {
 import { compareRulePacks, documentTags, withTags, type LoadedRulePack, type RulePack, type RulePackLocalSource, type RulePackRule } from "./rule-packs.js";
 import { createdRerailRuleOf, describeKept, policyIdOf } from "./rerail-rules/created-rerail-rule.js";
 import { RERAIL_DOCUMENT_EXTENSION, type RerailDescriber } from "./rerail-rules/rerail-rule.js";
-import { onForgetCheckoutCatalog } from "./checkouts/checkout-catalog-eviction.js";
 import { ruleKindOf, type RuleDocument } from "./rule-store.js";
 import { diskRuleFileReads, ruleFileReads, type RuleFileReads } from "./watch/rule-file-reads.js";
 
@@ -686,8 +685,6 @@ export function forgetCheckoutCatalog(checkoutRoot: string): void {
   worktreeCatalogs.delete(checkoutRoot);
   worktreeCatalogs.delete(recordedCatalogKey(checkoutRoot));
 }
-
-onForgetCheckoutCatalog(forgetCheckoutCatalog);
 
 /** Number of checkout entries currently held in `worktreeCatalogs` (exposed for cache-bound testing). */
 export function worktreeCatalogCacheSize(): number {
