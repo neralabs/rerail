@@ -218,6 +218,18 @@ changes what decision 0793 §4 says; only a person may edit 0793, so its text is
 - **A person's edits.** "Not an agent's" is enough: a working-tree scan's findings (`state`) are attributed to no one.
   Rerail cannot tell a person's save from an editor's or a script's without an editor integration.
 
+On 2026-12-18 the maintainer answered how the working-tree scans run, after the measurements put a scan of this
+repository at 2.5 to 4 minutes and one file at 99 seconds:
+
+- **When.** The daemon scans a checkout's working tree when a session there ends, and `rerail scan` scans it when a
+  person runs it. Nothing scans on a timer or after each quiet moment: that waits until a one-file scan takes seconds.
+- **The engine.** Reusing each file's results for `.rerail` rules that read one file at a time is its own change, in
+  its own pull request.
+
+The session-end scan reads only what changed since the merge base (`--scope git-diff`), since a finding in an
+unchanged file is the merge base's and never counts. Where a checkout has no default branch it scans nothing: none of
+its findings could count. `rerail scan` still records them there, none introduced, as answered above.
+
 The maintainer put "introduced" as a violation that exists in the checkout and not on the default branch. This record
 compares with the merge base, as decided: the two differ only for a violation fixed on the base branch after the
 branch was made, which the merge base still holds.
