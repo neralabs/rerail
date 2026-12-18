@@ -272,9 +272,7 @@ async function answerOrWait(answered: Promise<string>, waits: HeldWaits): Promis
  * alone, so the case's wait for `listening` waits on no module.
  */
 async function holderThatNeverReads(name: string, answer?: string): Promise<{ answer: () => Promise<void> }> {
-  // Post `BeginWaitForConnection` before reporting `listening` so the pipe instance is already accepting when the
-  // prober connects: with synchronous `WaitForConnection` printed before, a prober that connected before
-  // `WaitForConnection` ran saw ENOENT and `pipeBusy`'s `openSync` could steal and close the single instance.
+  // Post `BeginWaitForConnection` before reporting `listening` so the single pipe instance is accepting when the prober connects.
   const script = [
     ...oneInstancePipeLines(name, { options: "Asynchronous", outBufferSize: 4096 }),
     "$connect = $pipe.BeginWaitForConnection($null, $null)",

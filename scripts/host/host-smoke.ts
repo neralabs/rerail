@@ -312,10 +312,6 @@ const AFTER_VIOLATION: Record<string, true> = {
   "executable policy delivered": true,
   "final file corrected": true,
   "real final assistant output": true,
-  // In Codex's apply_patch case, if the model patched api/route.py with non-violating code (e.g.
-  // `transaction.cursor().execute(...)`), the hooks still run (`apply_patch hooks recorded` must pass) but there is no
-  // violation to steer at the patch's result.
-  "steered at the patch's own result": true,
 };
 
 /** Failures that follow from Codex never writing the violation with `apply_patch`, in its apply_patch case. */

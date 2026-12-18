@@ -149,14 +149,8 @@ describe("live harness evidence", () => {
     const notPatched = [assertion("violation reached the file", true), assertion("Codex patched api/route.py", false),
       assertion("apply_patch hooks recorded", false), assertion("steered at the patch's own result", false)];
     expect(isInconclusive(notPatched, 0)).toBe(true);
-    const patchedWithoutViolation = [assertion("violation reached the file", false), assertion("Codex patched api/route.py", true),
-      assertion("apply_patch hooks recorded", true), assertion("steered at the patch's own result", false)];
-    expect(isInconclusive(patchedWithoutViolation, 0)).toBe(true);
-    const patchedWithoutHooks = [assertion("violation reached the file", false), assertion("Codex patched api/route.py", true),
-      assertion("apply_patch hooks recorded", false), assertion("steered at the patch's own result", false)];
-    expect(isInconclusive(patchedWithoutHooks, 0)).toBe(false);
-    const patched = [assertion("violation reached the file", true), assertion("Codex patched api/route.py", true),
-      assertion("apply_patch hooks recorded", true), assertion("steered at the patch's own result", false)];
+    const patched = [assertion("Codex patched api/route.py", true), assertion("apply_patch hooks recorded", true),
+      assertion("steered at the patch's own result", false)];
     expect(isInconclusive(patched, 0)).toBe(false);
   });
 });

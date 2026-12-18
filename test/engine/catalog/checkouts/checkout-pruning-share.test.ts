@@ -20,9 +20,8 @@ import { removeFolder } from "../../../support/platform/remove-folder.js";
 
 const HANG_MS = 1_000;
 /**
- * How long a stopped pass may take to end once aborted. Blocking calls are already proven absent by `share.holds === 0`,
- * and an uncancelled async call on the share never resolves, so 2 s catches any leaked wait without flaking when a busy
- * Windows runner pauses the event loop for 300–900 ms.
+ * How long a stopped or short-circuited pass may take to settle. Blocking calls are counted by `share.holds`, and an
+ * uncancelled async call on the share never resolves, so this bound catches any leaked wait without flaking under load.
  */
 const HELD_BOUND_MS = 2_000;
 
@@ -171,22 +170,31 @@ function nextListing(): Promise<void> {
 }
 
 /**
- * `count` passes over `database`, as the daemon runs them, each given up once `giveUp` of it resolves; what they
- * forgot.
+ * `count` passes over `database`, as the daemon runs them: pass 0 aborts once `firstGiveUp` resolves (holding
+ * `unanswered.looking`), and each later pass must settle on its own within {@link HELD_BOUND_MS} without being aborted
+ * first, proving the `unanswered.looking` guard returns at once rather than reaching the share or Git again.
  */
 async function passesGivingUp(
   database: RerailDatabase,
   count: number,
-  giveUp: (pass: number) => Promise<unknown>,
-): Promise<string[][]> {
+  firstGiveUp: Promise<unknown>,
+): Promise<Array<string[] | "still waiting">> {
   const unanswered: UnansweredLooks = { looking: undefined };
-  const forgotten: string[][] = [];
+  const forgotten: Array<string[] | "still waiting"> = [];
   for (let pass = 0; pass < count; pass += 1) {
     const abort = new AbortController();
     const pruning = pruneCheckouts(database, { signal: abort.signal, unanswered });
-    await giveUp(pass);
-    abort.abort();
-    forgotten.push(await pruning);
+    if (pass === 0) {
+      await firstGiveUp;
+      abort.abort();
+      forgotten.push(await pruning);
+    } else {
+      try {
+        forgotten.push(await settledWithin(pruning, HELD_BOUND_MS));
+      } finally {
+        abort.abort();
+      }
+    }
   }
   return forgotten;
 }
@@ -256,10 +264,8 @@ describe("a pruning pass over a share that does not answer", () => {
     share.root = join(root, "share");
     const looked = nextLook();
 
-    // Pass 0 aborts once it reaches the share (however long earlier local stats took); later passes return at once
-    // while `unanswered.looking` is held.
-    const giveUp = (pass: number): Promise<unknown> => (pass === 0 ? looked : Promise.resolve());
-    expect(await passesGivingUp(database, 4, giveUp)).toEqual([[], [], [], []]);
+    // Pass 0 aborts once it reaches the share; later passes must return `[]` on their own while `unanswered.looking` is held.
+    expect(await passesGivingUp(database, 4, looked)).toEqual([[], [], [], []]);
     expect(share.waiting).toBe(1);
     expect(recorded()).toEqual(before);
   }, 10_000);
@@ -274,11 +280,8 @@ describe("a pruning pass over a share that does not answer", () => {
     share.root = join(root, "share");
     const looked = nextLook();
 
-    // The first pass is given up once Git has answered and the pass waits on the worktree Git names on the share,
-    // however long Git took. A pass given up before Git answered ends its Git, and the next pass rightly runs Git
-    // again: with a fixed wait of Git's 1 s and 300 ms more, a loaded Windows runner gave up the first pass that early.
-    const giveUp = (pass: number): Promise<unknown> => (pass === 0 ? looked : Promise.resolve());
-    expect(await passesGivingUp(database, 3, giveUp)).toEqual([[], [], []]);
+    // Pass 0 aborts once Git has answered and the pass waits on the worktree on the share; later passes must return `[]` on their own.
+    expect(await passesGivingUp(database, 3, looked)).toEqual([[], [], []]);
     expect(share.listings).toBe(1);
     expect(share.waiting).toBe(1);
     expect(recorded()).toEqual(before);
@@ -291,9 +294,8 @@ describe("a pruning pass over a share that does not answer", () => {
     share.gitHangs = true;
     const listed = nextListing();
 
-    // Pass 0 aborts once Git's worktree listing has started waiting; later passes return at once while it waits.
-    const giveUp = (pass: number): Promise<unknown> => (pass === 0 ? listed : Promise.resolve());
-    expect(await passesGivingUp(database, 4, giveUp)).toEqual([[], [], [], []]);
+    // Pass 0 aborts once Git's worktree listing has started waiting; later passes must return `[]` on their own.
+    expect(await passesGivingUp(database, 4, listed)).toEqual([[], [], [], []]);
     expect(share.listings).toBe(1);
     expect(recorded()).toEqual(before);
   }, 10_000);
