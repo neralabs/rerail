@@ -882,7 +882,7 @@ describe("rerail config migrate", () => {
     }
 
     function machine(root: string): string {
-      const home = runningRerail();
+      const home = runningRerail("0.3.3");
       for (const [id, version] of [["node", "0.3.4"], ["react", "0.3.1"], ["complexity", "0.3.0"]] as const) installed(home, id, version);
       installed(home, "team", "1.0.0", true);
       attach(home, root, { node: [""], react: ["web", "admin"], complexity: [""], team: [""], gone: [""] });
@@ -904,18 +904,22 @@ describe("rerail config migrate", () => {
       expect(out).toContain("This machine's Rerail also runs 4 packs in this repository that no file lists: gone, node 0.3.4, react 0.3.1 (admin, web), team.\n");
       expect(out).toContain("gone stays this machine's own: it is not installed in this machine's Rerail.\n");
       expect(out).toContain("team stays this machine's own: it is installed from a folder or tarball on this machine.\n");
-      expect(out).toContain("To run them for everyone, rerail config migrate --add-home-packs lists them in .rerail/rerail.json, at the versions installed here.\n");
+      expect(out).toContain("To run them for everyone, rerail config migrate --add-home-packs lists them in .rerail/rerail.json, following the channel; the installed versions above are not pins.\n");
       expect(JSON.parse(snapshot(root).manifest!)).toEqual({ core: ">=0.3.2-0", packs: [{ id: "complexity", version: "0.3.0" }] });
     });
 
-    it("lists them, pinned at the versions installed here and at their folders, with --add-home-packs, and a second run changes no byte", async () => {
-      const root = repository({ ".rerail/packs.json": packsFile([{ id: "complexity", version: "0.3.0" }]), "web/a.py": "", "admin/a.py": "" });
+    it.each([undefined, "canary"])("lists them following channel %s and at their folders, preserves existing pins, and a second run changes no byte", async channel => {
+      const root = repository({
+        ".rerail/packs.json": packsFile([{ id: "complexity", version: "0.3.0", config: { ceiling: 50 } }]),
+        ...(channel === undefined ? {} : { ".rerail/rerail.json": manifest({ core: ">=0.3.3-0", channel }) }),
+        "web/a.py": "", "admin/a.py": "",
+      });
       machine(root);
       const { status, out } = await config(root, "migrate", CONFIRM, "--add-home-packs");
       expect(status).toBe(0);
-      expect(out).toContain("Listed 2 packs this machine runs here in .rerail/rerail.json, each at the version installed here: node 0.3.4, react 0.3.1 (admin, web).\n");
-      const packs = [{ id: "complexity", version: "0.3.0" }, { id: "node", version: "0.3.4" }, { id: "react", version: "0.3.1", folders: ["admin", "web"] }];
-      expect(JSON.parse(snapshot(root).manifest!)).toEqual({ core: ">=0.3.2-0", packs });
+      expect(out).toContain("Listed 2 packs this machine runs here in .rerail/rerail.json, following the channel (installed here: node 0.3.4, react 0.3.1 (admin, web)). Existing version pins are unchanged.\n");
+      const packs = [{ id: "complexity", version: "0.3.0", config: { ceiling: 50 } }, { id: "node" }, { id: "react", folders: ["admin", "web"] }];
+      expect(JSON.parse(snapshot(root).manifest!)).toEqual({ core: ">=0.3.3-0", ...(channel === undefined ? {} : { channel }), packs });
       const after = snapshot(root);
       const again = await config(root, "migrate", CONFIRM, "--add-home-packs");
       expect(again.status).toBe(0);
@@ -924,7 +928,7 @@ describe("rerail config migrate", () => {
       expect(snapshot(root)).toEqual(after);
     });
 
-    it("writes a manifest for a repository with only its own rules when asked, which no Rerail before 0.3.2 reads packs from", async () => {
+    it("writes following packs for a rules-only repository when asked, requiring Rerail 0.3.3", async () => {
       const root = repository({ ".rerail/rules/own-rule.json": needle("own-rule", "OWN"), "web/a.py": "", "admin/a.py": "" });
       machine(root);
       const named = await config(root, "migrate");
@@ -933,7 +937,7 @@ describe("rerail config migrate", () => {
       expect(snapshot(root).manifest).toBeUndefined();
       const listed = await config(root, "migrate", "--add-home-packs");
       expect(listed.status).toBe(0);
-      expect(JSON.parse(snapshot(root).manifest!)).toMatchObject({ core: ">=0.3.2-0", packs: [{ id: "complexity", version: "0.3.0" }, { id: "node", version: "0.3.4" }, { id: "react", version: "0.3.1", folders: ["admin", "web"] }] });
+      expect(JSON.parse(snapshot(root).manifest!)).toEqual({ core: ">=0.3.3-0", packs: [{ id: "complexity" }, { id: "node" }, { id: "react", folders: ["admin", "web"] }] });
     });
   });
 

@@ -32,8 +32,9 @@ neither, and the pack gate in (1) is recorded in no decision.
 
 ## Decision
 
-1. **A repository runs unchanged across the upgrade.** No file in a repository has to change for its rules to keep
-   running on the new release, so teammates on 0.2.7 and on the new release run the same rules from the same commit.
+1. **An open core range does not force a repository rewrite.** A compatible repository pack needs no range edit
+   merely because the range also admits 0.2.7. Its rules are read individually on the new release; rules that cannot
+   load are named. This does not promise unchanged findings for every rule-language construct across 0.3.0.
    - **A pack kept in the repository is judged by its rules, not by a range.** The pre-0.3.0 gate of item (1) applies
      to published packs alone, whose remedy (`rerail packs update`) exists. A pack a repository lists by `path` runs on
      a core its range admits by semver, prereleases included (`>=0.2.1` admits 0.3.4), and each of its rules loads, or
@@ -66,14 +67,24 @@ neither, and the pack gate in (1) is recorded in no decision.
      replaced whole (a temporary file renamed over it) and left alone when it already holds the text; a database
      change is one transaction.
    - After a step applies, it is planned again; a plan with something still pending is reported as a step that did not
-     finish, a bug. So a second run writes nothing, and a run stopped between any two writes is finished by the next.
+     finish, a bug. So a second run writes nothing, and a run stopped between writes is finished by the next.
+     Configuration is resumable, not multi-file atomic: after writing the new manifest and before removing the old
+     packs file, newer readers refuse both lists until a rerun removes the matching old list. Differing lists stay
+     refused for the person to reconcile.
+     Configuration also waits when an earlier repository step refused, failed, did not converge or is waiting for an
+     answer. Otherwise a late gate repair can enable that skipped step only on rerun, breaking whole-command
+     idempotence. An invalid manifest can be repaired first by explicitly selecting `--only configuration`.
    - One run at a time per home (`locks/migrate.lock`): a second is refused at once.
    - A choice the data cannot make (whether a rule is the team's or a person's) is a question: asked at a terminal,
      else answered with `--choose <question>=<answer>`; unanswered, the step waits, and nothing is guessed.
    - It exits 1 when an item is refused, a step fails or does not finish, or, with `--check`, when a step `--apply`
      would run has something to do; a step waiting for `--repository-files` or for an answer is no failure. `--json`
      prints `rerail.migrate/1`.
-   - It runs on the active Rerail, the newest installed, like every command that is not version-independent.
+   - It runs on the invoked Rerail, like configuration checking and scanning, rather than forwarding a new npm/npx
+     installation's migration command into an older managed CLI that does not know it.
+   - Without `--only`, installed-pack refresh pending for this core is included in the plan and `--check`; the
+     existing pack updater is called only after explicit or interactive apply consent. A failed refresh remains
+     pending and exits 1. `--only` excludes that global refresh and limits the named source-migration steps.
 5. **Pending is said where the person looks.** Each step has a detector that compiles no rule and uses no network
    (`src/engine/migration/pending-migrations.ts`). `rerail update` and `rerail status` print one line for this
    computer's steps (`run rerail migrate --apply`) and one for the repository's (`rerail migrate shows the plan … with
@@ -87,11 +98,26 @@ neither, and the pack gate in (1) is recorded in no decision.
    - Idempotent and resumable, as item 4 checks after every step.
    - No repository file written by `rerail update`, a session, or anything but `rerail migrate --repository-files`
      and the commands it is made of (`rerail config migrate`).
-   - Downgrade: no row an earlier release reads is deleted, and `PRAGMA user_version` is not raised.
+   - Downgrade: mechanically ported personal rules retain their original 0.2.7-readable row payload and a separate
+     target projection; `PRAGMA user_version` is not raised. Staged core metadata declares
+     `rerailCapabilities.personalRuleFiles: 1` when it implements this reader. A version floor is insufficient:
+     unmarked 0.3 readers can reject the retained 0.2 syntax or read stale pre-edit data. Only validated 0.2.7 rollback
+     may use unchanged mechanical originals; authored/new/unsynchronized rules and unmarked, unvalidated readers are
+     named and refused under the same native home lock before activation. A declared capable reader needs no inventory
+     check, so first install/repair still works without a source engine; an unmarked target fails closed until safe
+     native locking is available. Arbitrary older binaries cannot be gated.
+   - Repository downgrade has a hard limit: after the consented configuration migration, 0.2.7 ignores
+     `rerail.json` and may silently scan without packs. Consent is a rollout prerequisite, not a guarantee against
+     later arbitrary downgrades or pulling migrated files into an old checkout.
    - No key an older reader's strict schema refuses (`tags`, `languages` in a repository's `pack.json` or JSON rules)
      is added by a migration while such readers may scan the repository.
 7. **Per-rule `on` and `mode` in the repository** (0800 §8's next step) is a prerequisite of moving a rule that is off
    into `.rerail/rules/`: until it exists, such a rule stays on this computer and is reported, not moved.
+8. **Installed-version reports are not new pins.** Adding this computer's selected packs to the repository writes
+   versionless entries following the channel, retaining attachment folders and existing explicit pins/configuration.
+   Installed versions appear only in the report.
+9. **Old content caches are retained.** An active older runtime can still use `content-v*.sqlite`; deleting those
+   caches is not a prerequisite of migration. Nested repository packs still require explicit configuration paths.
 
 ## Rejected
 

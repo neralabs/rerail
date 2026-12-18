@@ -365,6 +365,9 @@ This fix leaves how rule settings are read as it was.
 <summary>Other places that compare Windows paths</summary>
 
 - `physicalPath` and `storedPath` resolve through the same realpath; macOS and Linux keep the JavaScript one.
+- The file observer keeps one record for spellings of a path that differ only in the drive letter's case, a `.` part,
+  a doubled separator or the separator used: `c:\out\1`, `C:/out/./1` and `C:\out\\1` are one. Names in another case,
+  8.3 names and links stay apart. Verbatim drive paths such as `\\?\C:\out` are not covered.
 - The support bundle replaces recorded Windows paths in any case.
 - Set-up's folder prompt reads `~\` and the double quotes Explorer's "Copy as path" adds.
 

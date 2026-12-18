@@ -3,13 +3,14 @@
  * is read as semver reads it, with no floor of its own, and its rules are judged one by one, so a team whose members
  * run different releases keeps one range that every one of them loads (docs/repository-packs.md, "A pack's core range").
  */
-import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import semver from "semver";
 import { afterEach, describe, expect, it } from "vitest";
 import { describeRerailRules, type RerailDescriber } from "../../../../src/engine/catalog/rerail-rules/rerail-rule.js";
-import { readRuleCatalog, repositoryPackCoreProblem, widenedRepositoryPackRange } from "../../../../src/engine/catalog/rule-catalog.js";
+import { localSources, readRuleCatalog, repositoryPackCoreProblem, widenedRepositoryPackRange } from "../../../../src/engine/catalog/rule-catalog.js";
+import { installPackDirectory, thirdPartyPack } from "../../../support/installed-packs.js";
 import type { RrDescription } from "../../../../src/engine/rr/rr-runner.js";
 import { removeFolderSync } from "../../../support/platform/remove-folder.js";
 
@@ -148,6 +149,42 @@ describe("a repository pack in the catalog", { timeout: 120_000 }, () => {
       .toEqual({ packs: ["app-rules"], rules: ["app-no-print"], skipped: [] });
     expect(readRuleCatalog([directory], { coreVersion: "0.3.4", compile: true }).skipped.map(entry => entry.reason))
       .toEqual([expect.stringContaining("`rerail packs update` installs a 0.3.0+ pack")]);
+  });
+
+  it.each(["folder", "tarball"] as const)("keeps installed %s provenance across the pre-0.3 range gate, without admitting published packages", kind => {
+    const source = repositoryPack(">=0.2.1", { "app-no-print": ruleText("app-no-print"), "app-future": ruleText("app-future", `.engine "99.0.0"`), "app-old": "this is no rule\n" });
+    const home = join(source, "test-home");
+    const origin = kind === "folder" ? source : join(source, "pack.tgz");
+    const directory = installPackDirectory(source, "@acme/rerail-pack-app-rules", home, `file:${origin}`);
+    const catalog = readRuleCatalog([directory], { coreVersion: "0.3.4", compile: true, localSources: localSources(home, [directory]) });
+    expect(catalog.packs.get("app-rules")?.localSource?.kind).toBe(kind);
+    expect(catalog.packs.get("app-rules")?.rules.map(rule => rule.id)).toEqual(["app-no-print"]);
+    expect(catalog.skipped.map(entry => entry.path)).toEqual([join(directory, "rules", "app-future.rerail"), join(directory, "rules", "app-old.rerail")]);
+    for (const skipped of catalog.skipped) {
+      expect(skipped.reason).toContain(origin);
+      expect(skipped.reason).toContain("rerail packs add");
+      expect(skipped.reason).not.toContain("rerail migrate");
+    }
+    expect(readRuleCatalog([directory], { coreVersion: "0.3.4", compile: true }).packs.has("app-rules")).toBe(false);
+    const older = readRuleCatalog([directory], { coreVersion: "0.2.0", localSources: localSources(home, [directory]) });
+    expect(older.packs.has("app-rules")).toBe(false);
+    expect(older.skipped.some(entry => entry.reason.includes("newer Rerail"))).toBe(true);
+  });
+
+  it.each(["folder", "tarball"] as const)("points an unreadable local %s pack to its source, not the invoking repository", kind => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "rerail-local-pack-advice-")));
+    roots.push(root);
+    const source = thirdPartyPack(join(root, "authored source"), "@acme/rerail-pack-local", "local", "1.0.0", "^0.2.1");
+    const manifest = JSON.parse(readFileSync(join(source, "pack.json"), "utf8")) as Record<string, unknown>;
+    writeFileSync(join(source, "pack.json"), JSON.stringify({ ...manifest, category: "invalid" }));
+    const home = join(root, "home");
+    const origin = kind === "folder" ? source : join(root, "authored source", "pack.tgz");
+    const directory = installPackDirectory(source, "@acme/rerail-pack-local", home, `file:${origin}`);
+    const catalog = readRuleCatalog([directory], { coreVersion: "0.3.4", localSources: localSources(home, [directory]) });
+    expect(catalog.packs.has("local")).toBe(false);
+    expect(catalog.skipped[0]?.reason).toContain(origin);
+    expect(catalog.skipped[0]?.reason).toContain("rerail packs add");
+    expect(catalog.skipped[0]?.reason).not.toContain("rerail migrate");
   });
 
   it("leaves out only a rule whose .engine is newer than this engine, naming its file and rerail update, and runs the rest", () => {

@@ -35,6 +35,9 @@ export async function candidateCoreVersion(sandbox: Pick<Sandbox, "rerail">): Pr
  */
 export const FIRST_CORE_WITH_ENGINE_PACKAGES = "0.2.1";
 
+/** The first core with the consented 0.2.7 upgrade migrations (upgrade-path change, not yet tagged). */
+export const FIRST_CORE_WITH_UPGRADE_MIGRATIONS = "0.3.4";
+
 /**
  * The first core release with `GET /api/rule-packs/published`, the packs Add rule packs offers; an older core answers
  * 404 (PR #1045, 31b8c5d4e5, first tagged in v0.2.3).

@@ -92,6 +92,7 @@ import { terminalUninstallQuestion, type UninstallData, type UninstallQuestion }
 import { KEEP_DATA, REMOVE_EVERYTHING, UNINSTALL_ANSWERS } from "../harness/rerail-commands.js";
 import { checkSetupAnswer, parseCodingAgents, runSetup, runSetupStep, setupAgents, setupPacks, startRerailStep, type DashboardDaemon, type DashboardPage, type SetupEnvironment, type SetupRequest } from "./repository-setup.js";
 import { npmPackStore, packsLeftOutByCore, type PackStore, type PackVersion } from "../setup/rule-pack-store.js";
+import { PACK_REFRESH_FOLDER } from "../engine/catalog/migration/installed-pack-refresh-state.js";
 import { setUpGpuKernels } from "../setup/gpu-kernels.js";
 import { startedRepositories, workspaceStartState, type RepositorySetupIo } from "../runtime/repository-start.js";
 import { NO_AGENTS, notRunLine, renderBanner, renderInstalled, renderOnPath, SETUP_FLAGS, type DashboardLink, type SetupCommand, type SetupLane } from "../harness/setup-screens.js";
@@ -541,6 +542,7 @@ const RERAIL_HOME_ENTRIES: readonly string[] = [
   KERNELS_STAGING_DIR,
   KERNELS_ASIDE_DIR,
   PACK_COMPILE_CHECKS_FILE,
+  PACK_REFRESH_FOLDER,
   REMOTE_CONFIG_FILE,
   REMOTE_TOKENS_FOLDER,
   MACHINE_ID_FILE,

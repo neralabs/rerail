@@ -10,9 +10,9 @@ How to move from one Rerail release to a later one, and what `rerail migrate` do
 2. Run `rerail migrate` in a repository you work in. It shows what your computer's Rerail and that repository need,
    writing nothing. Then run `rerail migrate --apply`: it applies your computer's part, copying everything it changes
    first.
-3. Keep working. Your repositories run as they are: their `.rerail/rules/`, the rule packs they keep in their own
-   folders and their `.rerail/packs.json` keep their meaning, so teammates still on an earlier release and you run
-   the same rules from the same commit.
+3. Keep working without rewriting the repository just to satisfy a pack's open core range. Repository packs are
+   checked rule by rule; a rule this engine cannot read is named, not silently dropped. Rule-language changes can
+   still change findings: inspect the migration plan and run the rules' tests before choosing a syntax port.
 4. Later, once every teammate, CI job and scanner of a repository runs the new release, one person runs
    `rerail migrate --apply --repository-files` in one checkout of it and commits what it wrote, through review like any
    change. Teammates get it with `git pull`.
@@ -40,19 +40,27 @@ disk now:
 - Without `--apply` it shows the plan: for each step what it would write, the diff of each file, and each rule, setting
   and pack it would move, keep or refuse, with why. At a terminal, it then asks whether to apply your computer's part.
   `--dry-run` shows the plan and never asks; `--json` prints it as a `rerail.migrate/1` document.
+- Without `--only`, the plan also reports an installed-pack refresh pending for the running core. `--apply`, or
+  confirming the interactive plan, runs the existing pack updater; planning and `--check` use only filesystem state.
+  A failed refresh exits 1, remains pending and can be retried. `--only` limits the named source-migration steps and
+  excludes this global installed-pack refresh.
 - `--apply` applies the steps of your computer. The steps of the repository write files every teammate's Rerail reads,
   so they wait until you add `--repository-files`: that says everyone who scans the repository runs this release.
-  The configuration step is last, since a release before 0.3.0 reads no packs from `.rerail/rerail.json` and would
-  then scan the repository without them.
+  Configuration waits for unresolved repository steps. If the existing manifest blocks those steps,
+  review `rerail migrate --only configuration`, repair it with
+  `rerail migrate --apply --repository-files --only configuration`, then rerun the complete plan.
 - Before a step writes, `rerail migrate` copies each file it changes, and the database when the step changes it, into
-  `~/.rerail/backups/migrate-<time>-<pid>/`, listed in its `backup.json`. To undo, copy them back.
-- Run again, it finds nothing left to do and writes nothing. A run stopped part way (a crash, Ctrl-C, a full disk) is
-  finished by the next one. Two runs on one computer at once: the second stops at once and says so.
+  `~/.rerail/backups/migrate-*/`, listed in its `backup.json`. To undo, copy them back.
+- Close editors, agents and older daemons before `--apply`: the lock cannot stop other programs writing files.
+  Run again, it finds nothing left to do and writes nothing. A run stopped part way (a crash, Ctrl-C, a full disk) is
+  finished by the next one. Configuration uses two file operations: a stop after writing `rerail.json` but before
+  removing `packs.json` leaves a tree newer readers refuse loudly until the rerun completes it. This is resumable,
+  not a multi-file atomic transaction. Two runs on one computer at once: the second stops at once and says so.
 - A step that needs your choice (whether a rule is the team's or yours alone) asks at a terminal; elsewhere it waits
   and prints the `--choose <question>=<answer>` that answers it. Nothing is guessed.
-- It exits 1 when it refused something (each says why and what to do), when a step failed, or with `--check` when a
-  step `--apply` would run has something to do. A step waiting for `--repository-files` or for an answer is not a
-  failure.
+- It exits 1 when an applicable step refused something or failed, or with `--check` when a step `--apply` would run
+  has something to do. Repository problems remain visible without `--repository-files`, but do not fail a
+  machine-only run. A step waiting for repository consent or an answer is not a failure.
 
 ## Teams on two releases at once
 
@@ -73,6 +81,19 @@ to run it updates them to 0.3.4.
 
 ## Going back to an earlier release
 
-The database keeps every table an earlier release reads; no step deletes a row an earlier release needs. An earlier
-release opens it, and runs the rules it can read. `rerail.sqlite.pre-update` and the `rerail migrate` backups hold
-the files as they were before.
+Mechanical personal-rule ports keep originals for supported 0.2.7 rollback. Older 0.3 releases and pre-feature main
+builds do not read the converted home files: managed activation refuses them once personal rules are ported, even
+without authored edits. Authored or new personal rules need a file-aware release. An arbitrary older binary can
+bypass these managed checks.
+
+A file-aware release can repair an installation even when the running engine is unavailable. Activating an
+unmarked older core still needs a working engine for its compatibility lock; run that command from a working Rerail.
+
+Restore repository files as well as the core when reverting a team migration: 0.2.7 ignores `.rerail/rerail.json`
+and can scan without its packs. Use Git, `rerail.sqlite.pre-update` and the migration backups. See
+[decision 0809](final-shape/decisions/0809-an-upgrade-runs-repositories-unchanged-and-one-command-moves-what-the-new-release-reads-differently.md)
+for the compatibility contract.
+
+Older `content-v*.sqlite` caches are retained: an older runtime may still use them, including during a downgrade.
+They are caches, not missing migrations. Nested packs still need explicit `path` entries in the repository's
+configuration; this upgrade does not discover and add them automatically.

@@ -1,0 +1,250 @@
+import { existsSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { startHomeRulesSync } from "../../src/daemon/home-rules-sync.js";
+import { loadRuleCatalog, getLibraryRule, upsertLibraryRule, openRerailDatabase } from "../../src/engine/index.js";
+import { codeRule, temporaryDirectory } from "../support/rule-configuration-builders.js";
+
+interface SyncHooks {
+  inSync: boolean;
+  plan?: () => void;
+  backup?: (kind: string, label?: string) => void;
+  write?: (label: string) => void;
+  completed?: () => void;
+}
+const hooks = vi.hoisted((): SyncHooks => ({ inSync: false }));
+
+vi.mock("../../src/engine/catalog/home-rules/home-rule-sync.js", async () => {
+  const actual = await vi.importActual<typeof import("../../src/engine/catalog/home-rules/home-rule-sync.js")>("../../src/engine/catalog/home-rules/home-rule-sync.js");
+  return {
+    ...actual,
+    syncHomeRules(...args: Parameters<typeof actual.syncHomeRules>) {
+      hooks.inSync = true;
+      try {
+        return actual.syncHomeRules(...args);
+      } finally {
+        hooks.inSync = false;
+      }
+    },
+    async withHomeRulesLock(...args: Parameters<typeof actual.withHomeRulesLock>) {
+      try {
+        return await actual.withHomeRulesLock(...args);
+      } finally {
+        const completed = hooks.completed;
+        if (completed !== undefined) setImmediate(completed);
+      }
+    },
+  };
+});
+vi.mock("../../src/engine/catalog/worktree-pack.js", async () => {
+  const actual = await vi.importActual<typeof import("../../src/engine/catalog/worktree-pack.js")>("../../src/engine/catalog/worktree-pack.js");
+  return {
+    ...actual,
+    folderPackCatalog(...args: Parameters<typeof actual.folderPackCatalog>) {
+      const result = actual.folderPackCatalog(...args);
+      if (hooks.inSync) hooks.plan?.();
+      return result;
+    },
+  };
+});
+vi.mock("../../src/engine/migration/upgrade-migration.js", async () => {
+  const actual = await vi.importActual<typeof import("../../src/engine/migration/upgrade-migration.js")>("../../src/engine/migration/upgrade-migration.js");
+  return {
+    ...actual,
+    migrationWriter(before?: Parameters<typeof actual.migrationWriter>[0], owner?: string) {
+      const writer = actual.migrationWriter((write, index) => {
+        before?.(write, index);
+        hooks.backup?.(write.kind, write.kind === "database" ? write.label : undefined);
+      }, owner);
+      return {
+        ...writer,
+        database<T>(label: string, action: () => T): T {
+          const result = writer.database(label, action);
+          hooks.write?.(label);
+          return result;
+        },
+      };
+    },
+  };
+});
+
+afterEach(() => {
+  delete hooks.plan;
+  delete hooks.backup;
+  delete hooks.write;
+  delete hooks.completed;
+  vi.useRealTimers();
+});
+
+describe("the daemon's personal rules", () => {
+  it.each([
+    ["file", "plan"], ["file", "backup"], ["file", "write"],
+    ["database", "plan"], ["database", "backup"], ["database", "write"],
+  ] as const)("picks up a %s edit during %s on the next check, without another edit", async (source, phase) => {
+    const home = await temporaryDirectory();
+    const path = join(home, "rerail.sqlite");
+    const db = openRerailDatabase(path);
+    const log = vi.fn();
+    try {
+      upsertLibraryRule(db, loadRuleCatalog(home), codeRule("local:daemon"), "code");
+      await startHomeRulesSync(path, { log }).stop();
+      const file = join(home, "rules", "daemon.json");
+      const legacy = db.$client.prepare("SELECT document_json FROM library_rules WHERE rule_id = ?").get("local:daemon");
+      const save = (message: string): void => {
+        const rule = codeRule("local:daemon", { message });
+        if (source === "file") writeFileSync(file, JSON.stringify(rule));
+        else upsertLibraryRule(db, loadRuleCatalog(home), rule, "code");
+      };
+      const saves = phase === "plan" ? ["Saved while planning"] : ["First concurrent save", "Second concurrent save", "Last concurrent save"];
+      const expected = saves.at(-1)!;
+      const nextSave = (): void => {
+        const message = saves.shift();
+        if (message !== undefined) save(message);
+      };
+      if (phase === "plan") hooks.plan = nextSave;
+      if (phase === "backup") hooks.backup = (kind, label) => {
+        if (kind === "database" && (source === "file" || label === "home rules: record the exports written")) nextSave();
+      };
+      if (phase === "write") hooks.write = label => {
+        if (source === "file" || label === "home rules: record the exports written") nextSave();
+      };
+      const { promise: firstPass, resolve: completed } = Promise.withResolvers<void>();
+      hooks.completed = completed;
+      if (phase !== "plan") save("Starts this pass");
+      vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+      const sync = startHomeRulesSync(path, { intervalMs: 10, log });
+      try {
+        await firstPass;
+        await vi.advanceTimersByTimeAsync(10);
+      } finally {
+        await sync.stop();
+      }
+      expect(JSON.stringify(getLibraryRule(db, "local:daemon")?.document)).toContain(expected);
+      expect(readFileSync(file, "utf8")).toContain(expected);
+      if (source === "file") expect(db.$client.prepare("SELECT document_json FROM library_rules WHERE rule_id = ?").get("local:daemon")).toEqual(legacy);
+      expect(readdirSync(join(home, "backups"))).toHaveLength(2);
+      expect(log).not.toHaveBeenCalled();
+    } finally {
+      db.$client.close();
+    }
+  });
+
+  it("does not retry or back up an unchanged failing input, but recovers when that input changes", async () => {
+    const home = await temporaryDirectory();
+    const path = join(home, "rerail.sqlite");
+    const db = openRerailDatabase(path);
+    const messages: string[] = [];
+    let fail = true;
+    let attempts = 0;
+    const first = Promise.withResolvers<void>();
+    hooks.completed = first.resolve;
+    hooks.backup = kind => {
+      if (kind === "write") {
+        attempts += 1;
+        if (fail) throw new Error("The test disk is full");
+      }
+    };
+    try {
+      upsertLibraryRule(db, loadRuleCatalog(home), codeRule("local:daemon"), "code");
+      vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+      const sync = startHomeRulesSync(path, { intervalMs: 10, log: line => messages.push(line) });
+      try {
+        await first.promise;
+        const unchanged = Promise.withResolvers<void>();
+        hooks.completed = unchanged.resolve;
+        await vi.advanceTimersByTimeAsync(10);
+        await unchanged.promise;
+        expect(attempts).toBe(1);
+        fail = false;
+        const changed = Promise.withResolvers<void>();
+        hooks.completed = changed.resolve;
+        upsertLibraryRule(db, loadRuleCatalog(home), codeRule("local:daemon", { message: "Changed after failure" }), "code");
+        await vi.advanceTimersByTimeAsync(10);
+        await changed.promise;
+      } finally {
+        await sync.stop();
+      }
+      expect(attempts).toBe(3); // One failed write, then rules.json and the changed rule file.
+      expect(messages.filter(line => line.includes("The test disk is full"))).toHaveLength(1);
+      expect(readdirSync(join(home, "backups"))).toHaveLength(1);
+      expect(readFileSync(join(home, "rules", "daemon.json"), "utf8")).toContain("Changed after failure");
+    } finally {
+      db.$client.close();
+    }
+  });
+
+  it("confirms deletion on a separate check even when the missing-file stamp is unchanged, then imports recreation", async () => {
+    const home = await temporaryDirectory();
+    const path = join(home, "rerail.sqlite");
+    const db = openRerailDatabase(path);
+    const log = vi.fn();
+    try {
+      upsertLibraryRule(db, loadRuleCatalog(home), codeRule("local:daemon"), "code");
+      await startHomeRulesSync(path, { log }).stop();
+      const file = join(home, "rules", "daemon.json");
+      const first = Promise.withResolvers<void>();
+      hooks.completed = first.resolve;
+      vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+      const sync = startHomeRulesSync(path, { intervalMs: 10, log });
+      try {
+        await first.promise;
+        rmSync(file);
+        const missing = Promise.withResolvers<void>();
+        hooks.completed = missing.resolve;
+        await vi.advanceTimersByTimeAsync(10);
+        await missing.promise;
+        expect(getLibraryRule(db, "local:daemon")).toBeDefined();
+
+        const confirmed = Promise.withResolvers<void>();
+        hooks.completed = confirmed.resolve;
+        await vi.advanceTimersByTimeAsync(10);
+        await confirmed.promise;
+        expect(getLibraryRule(db, "local:daemon")).toBeUndefined();
+
+        writeFileSync(file, JSON.stringify(codeRule("local:daemon", { message: "Recreated" })));
+        const recreated = Promise.withResolvers<void>();
+        hooks.completed = recreated.resolve;
+        await vi.advanceTimersByTimeAsync(10);
+        await recreated.promise;
+      } finally {
+        await sync.stop();
+      }
+      expect(JSON.stringify(getLibraryRule(db, "local:daemon")?.document)).toContain("Recreated");
+      expect(log).not.toHaveBeenCalled();
+    } finally {
+      db.$client.close();
+    }
+  });
+
+  it("migrates once with a full backup, then preserves prior rule rows without copying session history on each save", async () => {
+    const home = await temporaryDirectory();
+    const path = join(home, "rerail.sqlite");
+    const db = openRerailDatabase(path);
+    const logs: string[] = [];
+    try {
+      upsertLibraryRule(db, loadRuleCatalog(home), codeRule("local:daemon"), "code");
+      // stop joins the real first pass; no polling or real-clock interval wait.
+      await startHomeRulesSync(path, { log: line => logs.push(line) }).stop();
+      expect(logs).toEqual([]);
+      const file = join(home, "rules", "daemon.json");
+      expect(JSON.parse(readFileSync(file, "utf8")).id).toBe("local:daemon");
+      if (process.platform !== "win32") {
+        expect(statSync(file).mode & 0o777).toBe(0o600);
+        expect(statSync(join(home, "rules.json")).mode & 0o777).toBe(0o600);
+      }
+      for (const message of ["First save", "Second save", "Third save"]) {
+        writeFileSync(file, JSON.stringify(codeRule("local:daemon", { message })));
+        await startHomeRulesSync(path, { log: line => logs.push(line) }).stop();
+        expect(JSON.stringify(getLibraryRule(db, "local:daemon")?.document)).toContain(message);
+      }
+      const backups = readdirSync(join(home, "backups")).map(name => join(home, "backups", name));
+      expect(backups.filter(folder => existsSync(join(folder, "rerail.sqlite")))).toHaveLength(1);
+      const rowBackups = backups.filter(folder => existsSync(join(folder, "personal-rules.json")));
+      expect(rowBackups).toHaveLength(3);
+      expect(rowBackups.map(folder => readFileSync(join(folder, "personal-rules.json"), "utf8")).join("\n")).toContain("First save");
+      expect(logs).toEqual([]);
+    } finally {
+      db.$client.close();
+    }
+  });
+});

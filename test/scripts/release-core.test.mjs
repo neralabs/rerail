@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 import semver from "semver";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { changesPackage, coreChanges, lockChangesCore, matrixChanges, publishRetryRefusal, retrySummary, shipsWithCore } from "../../scripts/release/core-paths.mjs";
-import { admitsRefusingCore, canaryCoreRange, CHANGE_TYPES, changelogEntries, changelogEntryFileRefusal, changelogEntryType, changelogEntryTypeRefusal, changelogLead, changelogLeadRefusal, changelogSection, coreBeforeFloor, coreFloor, coreTagRefusal, DIMENSIONS_SINCE, firstChangelogSection, handWrittenChangelogEntries, HELD_OFF_SINCE, heldOffRules, isOpenRange, LANGUAGE_SINCE, newChangelogEntries, nextCoreVersion, NO_CHANGELOG_ENTRIES, PACK_FIELD_SINCE, packFieldsUsed, PLUGIN_PINS, raisedCoreRange, readChangelogEntries, releaseChangelog, RERAIL_DOCUMENTS_SINCE, rerailRules, RULE_KEY_SINCE, RUST_ENGINE_VERSION_FILE, setLockVersion, setPackageVersion, setPluginVersion, setRustEngineVersion, shippedLanguages, shippedRuleKeys, statedCore, unreleasedChangelogEntries } from "../../scripts/release/core.mjs";
+import { admitsRefusingCore, canaryCoreRange, CHANGE_TYPES, coreChangesBesideVersion, changelogEntries, changelogEntryFileRefusal, changelogEntryType, changelogEntryTypeRefusal, changelogLead, changelogLeadRefusal, changelogSection, coreBeforeFloor, coreFloor, coreTagRefusal, DIMENSIONS_SINCE, firstChangelogSection, handWrittenChangelogEntries, HELD_OFF_SINCE, heldOffRules, isOpenRange, LANGUAGE_SINCE, newChangelogEntries, nextCoreVersion, NO_CHANGELOG_ENTRIES, PACK_FIELD_SINCE, packFieldsUsed, PLUGIN_PINS, raisedCoreRange, readChangelogEntries, releaseChangelog, RERAIL_DOCUMENTS_SINCE, rerailRules, RULE_KEY_SINCE, RUST_ENGINE_VERSION_FILE, setLockVersion, setPackageVersion, setPluginVersion, setRustEngineVersion, shippedLanguages, shippedRuleKeys, statedCore, unreleasedChangelogEntries } from "../../scripts/release/core.mjs";
 import { RELEASE_NOTE_WORDS, releaseNoteRefusal } from "../../scripts/release/release-notes.mjs";
 import { CANARY_TAG, compareVersions, distTagReport, nextTrails, parseDistTagList, parseExpectation, publishRefusal, raiseNext, readDistTagsOrNone, releaseChannel } from "../../scripts/release/dist-tags.mjs";
 import { admitsPreBreakingCore, isOlderThanCoreRange, satisfiesCoreRange } from "../../src/engine/index.ts";
@@ -438,6 +438,30 @@ describe("setPackageVersion and setLockVersion", () => {
     expect(setPackageVersion(text, "0.1.0")).toBe(text.replace('"0.1.0-next.4"', '"0.1.0"'));
     const lock = { name: "@neralabs/rerail", version: "0.1.0-next.4", packages: { "": { name: "@neralabs/rerail", version: "0.1.0-next.4" }, "packs/python": { version: "0.1.4" } } };
     expect(setLockVersion(lock, "0.1.0")).toEqual({ ...lock, version: "0.1.0", packages: { ...lock.packages, "": { name: "@neralabs/rerail", version: "0.1.0" } } });
+  });
+});
+
+// release.yml's gate on next (decision 0808): a canary of the commit before a Release pull request's merge carried the
+// core the release ships, though the merge wrote the new version into three files core ships.
+describe("coreChangesBesideVersion", () => {
+  const manifest = (version, extra = "") => `{\n  "name": "@neralabs/rerail",\n  "version": "${version}",\n  "dependencies": {\n    "x": "^1.0.0"${extra}\n  }\n}\n`;
+  const lock = (version, x = "1.0.0", pack = "0.1.4") => `${JSON.stringify({ name: "@neralabs/rerail", version, packages: { "": { name: "@neralabs/rerail", version }, "node_modules/x": { version: x }, "packs/python": { version: pack } } }, null, 2)}\n`;
+  const engine = (triple) => `pub const CURRENT: &str = "${triple}";\n`;
+  const files = (version, { x, extra, triple = version } = {}) => ({ "package.json": manifest(version, extra), "package-lock.json": lock(version, x, version === "0.3.3" ? "0.1.5" : "0.1.4"), [RUST_ENGINE_VERSION_FILE]: engine(triple) });
+  const diff = (base, head, changed) => coreChangesBesideVersion(changed, (side, path) => (side === "base" ? base : head)[path], "0.3.3");
+
+  it("counts nothing for the Release pull request's own writes: the version, the packs' lock entries, and what core does not ship", () => {
+    const changed = ["package.json", "package-lock.json", RUST_ENGINE_VERSION_FILE, "CHANGELOG.md", ".changeset/a.md", "packs/python/package.json", "docs/installation.md"];
+    expect(diff(files("0.3.2"), files("0.3.3"), changed)).toEqual([]);
+  });
+
+  it("counts any other change to a file the version is written into, and every other path core ships", () => {
+    const base = files("0.3.2");
+    expect(diff(base, files("0.3.3", { extra: ',\n    "y": "^2.0.0"' }), ["package.json"])).toEqual(["package.json"]);
+    expect(diff(base, files("0.3.3", { x: "1.0.1" }), ["package-lock.json"])).toEqual(["package-lock.json"]);
+    // The engine's version is the release's triple; another one is a change.
+    expect(diff(base, files("0.3.3", { triple: "0.3.4" }), [RUST_ENGINE_VERSION_FILE])).toEqual([RUST_ENGINE_VERSION_FILE]);
+    expect(diff(base, files("0.3.3"), ["src/cli/cli.ts", "docs/rule-syntax/lib/x.rerail", "docs/x.md"])).toEqual(["src/cli/cli.ts", "docs/rule-syntax/lib/x.rerail"]);
   });
 });
 
