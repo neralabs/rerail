@@ -23,3 +23,6 @@ renamed-id violate:IdStable team proposed --scenario identity --rename IdStable
 home-guarded pass home guarded
 home-stale violate:NoSilentOverwrite home stale
 home-stale-row violate:NoSilentOverwrite home stale-row
+reader-capability pass home reader-capability
+reader-version-only violate:MeaningPreserved home reader-version-only
+reader-deny-all violate:SupportedCaseNotRefused home reader-deny-all
