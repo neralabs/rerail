@@ -44,7 +44,7 @@ import {
   type RuleRisk,
 } from "../engine/catalog/rule-packs.js";
 import { RERAIL_PACKAGE_NAME } from "../engine/package-root.js";
-import { prepareInstalledPacks } from "../engine/rr/rr-pack-program.js";
+import { prepareInstalledPacks } from "../engine/rr/programs/rr-pack-program.js";
 import { compareDeterministicStrings } from "../engine/stable-json.js";
 import { defaultRerailHome, UPDATE_STATE_FILE } from "../engine/storage/rerail-home.js";
 import { checkRegistry, CommandTimeoutError, isRegistryUnusable, outsideAnyProject, prefixInstallNpm, runNpm, unreachableRegistryReason, type NpmRunner } from "../runtime/npm.js";

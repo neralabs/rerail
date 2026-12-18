@@ -10,7 +10,7 @@ import { CheckoutCatalogs } from "../../../src/engine/code-rule/code-rule-dsl-ca
 import { localWorkerBudgets } from "../../../src/engine/rr/rr-budgets.js";
 import { CheckoutRerailRuns } from "../../../src/engine/rr/rr-checkout-runs.js";
 import { RrLocalPool } from "../../../src/engine/rr/rr-local-pool.js";
-import { prepareInstalledPacks } from "../../../src/engine/rr/rr-pack-program.js";
+import { prepareInstalledPacks } from "../../../src/engine/rr/programs/rr-pack-program.js";
 import { RrSession } from "../../../src/engine/rr/rr-session.js";
 import { addPackSpecs } from "../../../src/setup/index.js";
 import { PACK_RULE_TIMEOUT } from "../../support/engine/pack-rerail-rule.js";

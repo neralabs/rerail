@@ -12,7 +12,7 @@
 import { localWorkerBudgets, localWorkerCount } from "./rr-budgets.js";
 import type { ResidentRrSession, StartResidentSession } from "./rr-checkout-session.js";
 import { defaultRerailHome } from "../storage/rerail-home.js";
-import { type LocalProgram, publishedKey } from "./rr-pack-program.js";
+import { type LocalProgram, publishedKey } from "./programs/rr-pack-program.js";
 import { mib, told } from "./rr-repository-session.js";
 import type { RrRunOutcome } from "./rr-runner.js";
 import { LEFT_RUN, type LeftRunEnd, type PoolMember, type PoolMemory, type PoolPressure, PROCESS_SLOTS, type RrWaited } from "./rr-run-slots.js";

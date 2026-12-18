@@ -15,7 +15,7 @@ import { Worker } from "node:worker_threads";
 import { loadNativeBinding, type NativeRrSession, type RrRunRequest, type RrRunResult } from "../native/native.js";
 import { SENSITIVE_FILE_NAMES, SENSITIVE_FOLDER_NAMES } from "../path-boundary.js";
 import { defaultRerailHome } from "../storage/rerail-home.js";
-import { restoreImage } from "./rr-program-image.js";
+import { restoreImage } from "./programs/rr-program-image.js";
 import type { RrChildRequest, RrChildResult, RrMemoryReport, RrSessionAnswer, RrSessionRequest } from "./rr-messages.js";
 
 /** How often the child reports its resident memory: often enough that a run growing by gigabytes a second is caught. */

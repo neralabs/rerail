@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { constants, createReadStream, existsSync } from "node:fs";
 import { copyFile, lstat, mkdir, readdir, readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { removeScratch, renameWithRetry, replaceFile } from "../file-replace.js";
+import { removeScratch, renameWithRetry, replaceFile } from "../../file-replace.js";
 
 const KEY = /^[0-9a-f]{64}$/u;
 // Leave room for a second selection across an update. Bound a store's logical bytes, including sparse files a copy

@@ -2,9 +2,9 @@ import { mkdirSync, mkdtempSync, readFileSync, truncateSync, writeFileSync } fro
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
-import { programKey } from "../../../src/engine/rr/rr-pack-program.js";
-import { publishImage, restoreImage } from "../../../src/engine/rr/rr-program-image.js";
-import { removeFolder } from "../../support/platform/remove-folder.js";
+import { programKey } from "../../../../src/engine/rr/programs/rr-pack-program.js";
+import { publishImage, restoreImage } from "../../../../src/engine/rr/programs/rr-program-image.js";
+import { removeFolder } from "../../../support/platform/remove-folder.js";
 
 const rule = { path: "a.rerail", sha256: "first" };
 const library = { path: "shared.rr", sha256: "imported" };

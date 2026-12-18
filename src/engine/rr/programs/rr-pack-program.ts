@@ -1,17 +1,17 @@
 /** Prepare a pack's combined file-local program without opening a checkout or running an edit. */
 import { createHash } from "node:crypto";
 import { join } from "node:path";
-import { engineBuild } from "../catalog/pack-compile-checks.js";
-import type { RuleCatalog } from "../catalog/repository-model.js";
-import { rerailRuleDocuments, rerailRuleFiles, type RerailRuleFile } from "../catalog/rerail-rules/rerail-rule.js";
-import type { RerailRuleEntry } from "../code-rule/code-rule-dsl-catalog.js";
-import { withHomeLock } from "../native/file-lock.js";
-import { compareDeterministicStrings } from "../stable-json.js";
-import { preparationBudgets } from "./rr-budgets.js";
-import { runChild } from "./rr-child-process.js";
+import { engineBuild } from "../../catalog/pack-compile-checks.js";
+import type { RuleCatalog } from "../../catalog/repository-model.js";
+import { rerailRuleDocuments, rerailRuleFiles, type RerailRuleFile } from "../../catalog/rerail-rules/rerail-rule.js";
+import type { RerailRuleEntry } from "../../code-rule/code-rule-dsl-catalog.js";
+import { withHomeLock } from "../../native/file-lock.js";
+import { compareDeterministicStrings } from "../../stable-json.js";
+import { preparationBudgets } from "../rr-budgets.js";
+import { runChild } from "../rr-child-process.js";
 import { hasImage, publishImage } from "./rr-program-image.js";
-import { unchangedRules } from "./rr-rule-files.js";
-import { rrRunOptions, rrRunPolicies } from "./rr-runner.js";
+import { unchangedRules } from "../rr-rule-files.js";
+import { rrRunOptions, rrRunPolicies } from "../rr-runner.js";
 
 // Reserve disk and a preparer for large groups. A single installed pack can otherwise evict a larger program.
 const LARGE_GROUP = 128;
