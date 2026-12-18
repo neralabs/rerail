@@ -801,7 +801,7 @@ describe("rerail config migrate", () => {
     const before = snapshot(root);
     const refused = await config(root, "migrate");
     expect(refused.status).toBe(1);
-    expect(refused.out).toContain(`Rerail 0.3.0 up to ${floor} stop instead, asking for an update. So commit this only once every machine and CI job that scans this repository runs Rerail ${floor} or later; until then .rerail/packs.json is read by every release.`);
+    expect(refused.out).toContain(`Releases from 0.3.0 and before ${floor} stop instead, asking for an update. So commit this only once every machine and CI job that scans this repository runs Rerail ${floor} or later; until then .rerail/packs.json is read by every release.`);
     expect(refused.out).toContain(`.github/workflows/scan.yml installs @neralabs/rerail@0.2.7: move it to ${floor} or later first.`);
     expect(refused.out).toContain(`Nothing was written. Run rerail config migrate --every-scanner-updated once every machine and CI job that scans this repository runs Rerail ${floor} or later.`);
     expect(snapshot(root)).toEqual(before);

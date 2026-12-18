@@ -4,8 +4,8 @@
  * in the Rerail home. A repository that lists its packs in a file (`.rerail/rerail.json` or `.rerail/packs.json`) never
  * lists these: a session runs them beside the file's packs, and a scan with the file does not run them. `rerail config
  * migrate` names them, so a move to `.rerail/rerail.json` drops none silently, and lists them in the file only when the
- * person asks (`--add-home-packs`). Read-only: the database is opened as it is and never changed, and no pack is
- * compiled.
+ * person asks (`--add-home-packs`). Read-only: the database is opened as it is, an earlier release's included, and
+ * never changed, and no pack is compiled.
  */
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -13,7 +13,7 @@ import { localSources, installedPackDirectories, installedPackageName } from "..
 import { rulePackShortName } from "../../engine/catalog/rule-packs.js";
 import { lookupCheckout } from "../../engine/catalog/repository-registry.js";
 import { WORKTREE_PACK_ID } from "../../engine/catalog/worktree-pack.js";
-import { openRerailDatabaseAsIs } from "../../engine/storage/database.js";
+import { openSqliteDatabase } from "../../engine/storage/database.js";
 import { RERAIL_DATABASE_FILE } from "../../engine/storage/rerail-home.js";
 
 /** A pack this machine attaches to the repository. */
@@ -62,7 +62,9 @@ export function homePackSelection(home: string, root: string): HomePackSelection
   if (!existsSync(path)) return { packs: [] };
   let rows: { folder: string; id: string }[];
   try {
-    const database = openRerailDatabaseAsIs(path);
+    // Read-only and without this build's schema steps: the tables read here have the shape 0.2.7 gave them, and a
+    // database the daemon has not upgraded since `rerail update` is read as it is, never changed.
+    const database = openSqliteDatabase(path, { readonly: true });
     try {
       const checkout = lookupCheckout(database, root);
       if (checkout === undefined) return { packs: [] };
