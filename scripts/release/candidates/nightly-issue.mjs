@@ -1,11 +1,11 @@
 #!/usr/bin/env node
-// The tracking issue of the nightly release journeys (journeys-nightly.yml), which test a build of main so that a
-// journey main has broken is found before a release candidate is cut. One issue tracks a failure for as long as it
-// lasts:
+// The tracking issue of the nightly release journeys, which release-canary.yml's nightly run runs on the canary build of
+// main it published (or the newest core on canary, next or latest on a quiet night), so that a journey main has broken
+// is found before a release candidate is cut (decision 0808). One issue tracks a failure for as long as it lasts:
 //   - the first night that fails opens it, with the failures, the passed count and the run;
 //   - each later night that fails comments on it with the same and, when the journeys ran, rewrites its description
 //     with that night's failures and journey review, so the description is never older than the latest night that
-//     tested the journeys (a night whose build failed tested none, and only comments);
+//     tested the journeys (a night whose canary failed to publish tested none, and only comments);
 //   - the first night that passes comments so and closes it, and the next night that fails opens a new one.
 // The issue is the open one this workflow's token opened (github-actions[bot]) whose body holds MARKER. It gets no
 // assignee and no label: triage decides who takes it.
@@ -17,8 +17,9 @@
 //
 //   track --build <version> --commit <sha> --run-url <url> --package <result> --journeys <result>
 //         --results <folder> --jobs <job,...> [--review-url <url>] [--review-headline <text>]
-//     <result> is the result of the run's build (package.yml) and of its journeys (journeys.yml): anything but
-//     `success` is a failure, a build's before the journeys'. The workflow does not call this for a run someone
+//     <result> is the result of the run's canary build and publish (its read-back, or the plan on a night that
+//     published nothing) and of its journeys (journeys.yml): anything but `success` is a failure, the canary's before
+//     the journeys'. <version> is the canary the journeys tested. The workflow does not call this for a run someone
 //     cancelled. <folder> holds each job's `journeys-results-<job>` folder, read as the run summary reads them
 //     (summarizeRun in journeys-record.mjs). --review-url is the run's journey review (journeys/review/README.md),
 //     the artifact journeys.yml uploads, and --review-headline its one line: each text links it when given, and an
@@ -36,7 +37,7 @@ import { countsLine, summarizeRun } from "./journeys-record.mjs";
 
 export const TITLE = "Nightly release journeys fail on main";
 
-/** The name of journeys-nightly.yml's job that runs this script; a run whose job of that name succeeded has reported. */
+/** The name of release-canary.yml's job that runs this script; a run whose job of that name succeeded has reported. */
 export const TRACK_JOB = "Tracking issue";
 
 /** What marks the tracking issue's body, so the next night finds it whatever its title was edited to. */
@@ -81,7 +82,7 @@ function failureList(run) {
 const counts = (run) => countsLine(run.passed, run.failures.length, run.unreported.length);
 
 function buildFailed(night) {
-  return [`The nightly build of main at ${night.commit} failed, so no journey ran. [Run](${night.runUrl})`];
+  return [`The nightly canary build of main at ${night.commit} failed, so no journey ran. [Run](${night.runUrl})`];
 }
 
 function journeysFailed(night) {
@@ -109,7 +110,7 @@ export function journeyReview(url = "", headline = "") {
 
 /** The issue's description: the first failed night's when it opens it, then each later night's whose journeys failed. */
 export function issueBody(night) {
-  const what = night.outcome === "build-failed" ? buildFailed(night) : [`The release journeys failed on the latest nightly build of main, \`${night.build}\` (${night.commit}).`, ...journeysFailed(night)];
+  const what = night.outcome === "build-failed" ? buildFailed(night) : [`The release journeys failed on the latest nightly canary of main, \`${night.build}\` (${night.commit}).`, ...journeysFailed(night)];
   return [...what, "", "Each night that fails, the nightly run comments here and brings this description up to that night; the first night that passes closes this issue.", "", MARKER].join("\n");
 }
 

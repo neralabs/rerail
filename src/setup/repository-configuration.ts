@@ -14,8 +14,9 @@ import {
   type PublishedPack,
   type RepositoryPack,
 } from "../engine/catalog/packs-file/packs-file.js";
-import { activeCoreVersion } from "../engine/catalog/rule-catalog.js";
-import { repositoryManifestStamp } from "../engine/catalog/repository-rules/repository-manifest.js";
+import { managedCoreVersion } from "../engine/catalog/rule-catalog.js";
+import { repositoryManifestStamp, type RerailChannel } from "../engine/catalog/repository-rules/repository-manifest.js";
+import { callerChannel, channelSlot } from "./configuration-resolution.js";
 import { labelOf, treeConfiguration } from "../engine/catalog/repository-rules/tree-configuration.js";
 import { ruleFilesIn, worktreeRulesDirectory } from "../engine/catalog/worktree-pack.js";
 
@@ -30,13 +31,18 @@ export interface RepositoryConfiguration {
   /** The rule documents in `.rerail/rules/`, read or not. */
   readonly ownRules: number;
   readonly packs: readonly ConfiguredPack[];
+  /**
+   * The channel a published pack without a version follows (Decision 0807): the one `.rerail/rerail.json` names, else
+   * `RERAIL_CHANNEL`, else `latest`.
+   */
+  readonly channel: RerailChannel;
   /** Why `.rerail/rerail.json` or the pack list could not be used: the repository's configuration is then not offered to use as-is. */
   readonly problem?: string;
 }
 
 /** Options controlling which Rerail core version `.rerail/rerail.json` is checked against during set-up. */
 export interface RepositoryConfigurationOptions {
-  /** The Rerail home set-up is configuring; used to resolve `activeCoreVersion(home)` when `coreVersion` is omitted. */
+  /** The Rerail home set-up is configuring; used to resolve `managedCoreVersion(home)` when `coreVersion` is omitted. */
   readonly home?: string;
   /** Explicit core version override (primarily for tests). */
   readonly coreVersion?: string;
@@ -63,19 +69,28 @@ function repositoryPackSummary(root: string, pack: RepositoryPack, label: string
 /**
  * The configuration in `.rerail` at the top level `root`; undefined when it has no `.rerail/rules/` documents, declares
  * no packs, and has no failing `.rerail/rerail.json` or pack list. Checks `.rerail/rerail.json` against
- * `options.coreVersion` or `activeCoreVersion(options.home)` (the home set-up is configuring).
+ * `options.coreVersion` or `managedCoreVersion(options.home)` (the home set-up is configuring).
  */
 export function repositoryConfiguration(
   root: string,
   options?: RepositoryConfigurationOptions,
 ): RepositoryConfiguration | undefined {
   const ownRules = ruleFilesIn(worktreeRulesDirectory(root))?.length ?? 0;
-  const coreVersion = repositoryManifestStamp(root) === "-" ? undefined : options?.coreVersion ?? activeCoreVersion(options?.home);
-  const { packs: declared, problem } = treeConfiguration(root, undefined, coreVersion);
-  if (problem?.kind === "manifest") return { ownRules, packs: [], problem: problem.message };
+  const coreVersion = repositoryManifestStamp(root) === "-" ? undefined : options?.coreVersion ?? managedCoreVersion(options?.home);
+  const { packs: declared, problem, channel: named } = treeConfiguration(root, undefined, coreVersion);
+  if (problem?.kind === "manifest") return { ownRules, packs: [], channel: channelSlot(named, undefined), problem: problem.message };
   if (ownRules === 0 && declared === undefined && problem === undefined) return undefined;
+  // `RERAIL_CHANNEL` is read only for a file that names no channel; a value that is no channel is the configuration's problem.
+  let caller: RerailChannel | undefined;
+  let callerProblem: string | undefined;
+  try {
+    caller = named === undefined ? callerChannel(undefined) : undefined;
+  } catch (error) {
+    callerProblem = error instanceof Error ? error.message : String(error);
+  }
   const packs = declared === undefined ? [] : declared.packs.map((pack): ConfiguredPack => pack.kind === "published" ? { kind: "published", pack, file: labelOf(declared, pack) } : repositoryPackSummary(root, pack, labelOf(declared, pack)));
-  return { ownRules, packs, ...(problem === undefined ? {} : { problem: problem.message }) };
+  const why = problem?.message ?? callerProblem;
+  return { ownRules, packs, channel: channelSlot(named, caller), ...(why === undefined ? {} : { problem: why }) };
 }
 
 /** Why the configuration cannot be used as it is: the file, or a listed folder, cannot be read. */

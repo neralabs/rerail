@@ -1228,6 +1228,68 @@ describe("Claude Code status-line ownership", () => {
     expect(await readFile(path, "utf8")).toBe(installed);
   });
 
+  it.skipIf(WINDOWS).each(["rev-parse --show-toplevel", "worktree list --porcelain -z"])("stops before writing local settings when git %s gives no answer", async call => {
+    const { options, cwdPath, rootPath, sharedPath } = await worktreeFixture();
+    await seed(sharedPath, { statusLine: { type: "command", command: "printf shared" } });
+    const engine = await vi.importActual<typeof import("../../src/engine/git.js")>("../../src/engine/git.js");
+    const { runGit } = engine;
+    vi.spyOn(engine, "runGit").mockImplementation((cwd, args) => args.join(" ") === call
+      ? { status: 127, stdout: "", stderr: "loader failed" } : runGit(cwd, args));
+    await expect(registerHarnesses(options)).rejects.toThrow(new Error(`git ${call}: exit status 127 (0x0000007F), signal none, stderr: loader failed`));
+    await expect(lstat(cwdPath)).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(lstat(rootPath)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it.skipIf(WINDOWS)("installs the local status line in the workspace when no Git program is found", async () => {
+    const { options, cwdPath, rootPath, sharedPath } = await worktreeFixture();
+    const shared = { type: "command", command: "printf shared" };
+    await seed(sharedPath, { statusLine: shared });
+    const engine = await vi.importActual<typeof import("../../src/engine/git.js")>("../../src/engine/git.js");
+    vi.spyOn(engine, "runGit").mockImplementation(() => {
+      throw new engine.GitUnavailableError(["/usr/bin/git"]);
+    });
+    await registerHarnesses(options);
+    expect(readClaudeStatusCommand(options.home, cwdPath, options.workspaceDir)).toEqual(shared);
+    await expect(lstat(rootPath)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it.skipIf(WINDOWS)("installs the local status line in the workspace when Git is too old to list worktrees with -z", async () => {
+    const { options, cwdPath, rootPath, sharedPath } = await worktreeFixture();
+    const shared = { type: "command", command: "printf shared" };
+    await seed(sharedPath, { statusLine: shared });
+    const engine = await vi.importActual<typeof import("../../src/engine/git.js")>("../../src/engine/git.js");
+    const { runGit } = engine;
+    // Git 2.31 to 2.35 exit 129 for an unknown switch.
+    vi.spyOn(engine, "runGit").mockImplementation((cwd, args) => args.join(" ") === "worktree list --porcelain -z"
+      ? { status: 129, stdout: "", stderr: "error: unknown switch `z'" } : runGit(cwd, args));
+    await registerHarnesses(options);
+    expect(readClaudeStatusCommand(options.home, cwdPath, options.workspaceDir)).toEqual(shared);
+    await expect(lstat(rootPath)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it.skipIf(WINDOWS).each(["alone", "alongside other settings", "after the shared command goes"])("moves a generated local status line to the main checkout %s", async kind => {
+    const { options, cwdPath, rootPath, sharedPath } = await worktreeFixture();
+    const shared = { type: "command", command: "printf shared", padding: 2 };
+    const other = { permissions: { allow: ["Read"] } };
+    const mixed = kind === "alongside other settings";
+    const removed = kind === "after the shared command goes";
+    if (mixed) await seed(cwdPath, other);
+    await seed(sharedPath, { statusLine: shared });
+    // An earlier install used the workspace as if it were outside Git.
+    const engine = await vi.importActual<typeof import("../../src/engine/git.js")>("../../src/engine/git.js");
+    vi.spyOn(engine, "runGit").mockReturnValueOnce({ status: 128, stdout: "", stderr: "" });
+    await registerHarnesses(options);
+    expect(readClaudeStatusCommand(options.home, cwdPath, options.workspaceDir)).toEqual(shared);
+    if (removed) await seed(sharedPath, {});
+    await registerHarnesses(options);
+    if (mixed) expect(await readJson(cwdPath)).toEqual(other);
+    else await expect(lstat(cwdPath)).rejects.toMatchObject({ code: "ENOENT" });
+    const statusLine = removed ? { type: "command", command: statusCommand(options.root) }
+      : { ...shared, command: composedStatusCommand(options.nodePath, options.root, rootPath) };
+    await expect(readJson(rootPath)).resolves.toEqual({ statusLine });
+    expect(readClaudeStatusRegistration(options.home, cwdPath)).toBeUndefined();
+  });
+
   it("uses the main checkout local command above worktree-local and shared commands", async ({ skip }) => {
     skip(WINDOWS, POSIX_SETUP);
     const { options, globalPath, rootPath, cwdPath, sharedPath } = await worktreeFixture();

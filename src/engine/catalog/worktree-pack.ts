@@ -16,7 +16,7 @@ import { compareDeterministicStrings, stableJsonText } from "../stable-json.js";
 import type { RrDescription } from "../rr/rr-runner.js";
 import type { RrPolicySource, RuleCatalog, SkippedRulePack } from "./repository-model.js";
 import { loadNativeBinding } from "../native/native.js";
-import { activeCoreVersion, catalogDigest } from "./rule-catalog.js";
+import { runningCoreVersion, catalogDigest } from "./rule-catalog.js";
 import {
   checkRepositoryManifest,
   repositoryManifestStamp,
@@ -755,7 +755,7 @@ export function worktreeRuleCatalog(
     worktreeCatalogs.delete(key);
     return installed;
   }
-  const resolvedCore = manifestStamp === "-" ? "" : (coreVersion ?? activeCoreVersion());
+  const resolvedCore = manifestStamp === "-" ? "" : (coreVersion ?? runningCoreVersion());
   let folderStamp = "";
   let tooMany: string | undefined;
   if (directory !== undefined) {

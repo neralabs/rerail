@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { loadNativeBinding } from "../../src/engine/index.js";
-import { withPacksLock } from "../../src/setup/packs-lock.js";
+import { packsLockWaitMs, withPacksLock } from "../../src/setup/packs-lock.js";
 import { boundWaitedWith, watchLockWaits } from "../support/processes/lock-waits.js";
 import { removeFolderSync } from "../support/platform/remove-folder.js";
 import { raceForLock, raceSize, sourceModule } from "../support/processes/lock-race.js";
@@ -42,8 +42,8 @@ describe("withPacksLock", () => {
     firstMayEnd.resolve();
 
     await Promise.all([first, second]);
-    expect(waited).toBe(5 * 60_000);
-    expect(takes.asked).toEqual([5 * 60_000, 5 * 60_000]);
+    expect(waited).toBe(packsLockWaitMs());
+    expect(takes.asked).toEqual([packsLockWaitMs(), packsLockWaitMs()]);
 
     expect(events).toEqual(["first starts", "first ends", "second runs"]);
   });

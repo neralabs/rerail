@@ -8,11 +8,11 @@ build's store), 0275 (a rule file's program, rederived until a key hits) and 010
 ## Intro
 
 The catalog reads every rule file of a pack with one `describeRr` call, in a child process with a 30 s deadline
-(`describeBudgets`; 60 s since (7)); the daemon answers nothing while it waits, and a pack not read by then is left
-out. The shipped packs are moving to `.rerail` translations (977 files). On a 4-core machine, with no image kept (a
-fresh temporary directory), most packs took longer than that: javascript's 121 files 51 to 95 s, python's 538 files
-237 to 456 s, node's 37 files 18 to 31 s. One report had javascript's describe end in a `SIGSEGV` after 159 s on a
-loaded machine.
+(`describeBudgets`; 60 s since (7), 5 minutes since (8)); the daemon answers nothing while it waits, and a pack not
+read by then is left out. The shipped packs are moving to `.rerail` translations (977 files). On a 4-core machine,
+with no image kept (a fresh temporary directory), most packs took longer than that: javascript's 121 files 51 to 95 s,
+python's 538 files 237 to 456 s, node's 37 files 18 to 31 s. One report had javascript's describe end in a `SIGSEGV`
+after 159 s on a loaded machine.
 
 Where the time went: `describe` read the files one after another, and `rr::read_file` derived each file's include graph
 by a run of `bootstrap.rerail` of its own (phase 0), about 0.4 s a file, each run writing a store of its own. With the
@@ -54,9 +54,10 @@ on the calling thread, 12 s of CPU. Each file was also read and typed through `c
 7. **A describe takes every core, and 60 s** (`describeBudgets`, amended after (6)). Its child took half the cores and
    30 s, as a run's budgets are made. A describe is a burst the daemon waits for, once per pack version and engine
    build on a machine (warm, any shipped pack reads in under 0.2 s), not a run beside the person's work: every core
-   (`availableParallelism`) by default, `RERAIL_RR_THREADS` still replacing it. On a 4-core Linux machine with nothing
-   beside it, Python's cold describe took 7.7 s on 2 threads and 5.0 s on 4 (its files' descriptions 17.0
-   thread-seconds on 4, against 13.9 on 2). Three cold describes beside each other took about 13 s each on 2 threads
+   (`engineCores`: `availableParallelism`, a CPU quota counted rounded up) by default, `RERAIL_RR_THREADS` still
+   replacing it. On a 4-core Linux machine with nothing beside it, Python's cold describe took 7.7 s on 2 threads and
+   5.0 s on 4 (its files' descriptions 17.0 thread-seconds on 4, against 13.9 on 2). Three cold describes beside each
+   other took about 13 s each on 2 threads
    or 4 alike: on a busy machine the threads help little, and the deadline is what keeps the pack. CI's Windows runners
    read it two to three times slower than Linux, and runners vary: one whole run's unrelated test files took about 1.5
    times as long as the run before it (an audit CLI file 21 to 33 s, a feedback CLI file 5.7 to 8.2 s, the Python pack's
@@ -72,6 +73,22 @@ on the calling thread, 12 s of CPU. Each file was also read and typed through `c
    for a daemon too busy to answer after 30 s, and a daemon that stops reading costs only the hooks that start in its
    first 12 s their wait (`in-session-surfaces.md`): a 60 s hold costs those hooks their wait, not the session. A
    `rerail scan` or other CLI command that loads the catalog in its own process waits for its own read the same way.
+8. **The deadline is 5 minutes** (`DESCRIBE_DEADLINE_MS`, amended after 0.3.0). The 0.3.0 engine reads and types each
+   file about 4.3 times as slowly as 0.2.7's, whichever pack version it reads (Measured, 0.3.0), so Python's cold read
+   went past 60 s on small machines: 57 s on the one thread a 1.5-CPU container gets (an EPYC 9R45), 71.5 s on one
+   thread of an EPYC 9R14, and `rerail packs add python` failed at the deadline. A read stopped at its deadline keeps
+   nothing (the waves of (6) are sealed only at the end): the same home read again starts cold, so a machine slower
+   than the deadline never reads the pack. 0.3.0's CI had already raised it to 180 s on Linux and 300 s on Windows, the
+   test-only override (7) argues against; both are gone, and the product's deadline is the Windows one. The daemon no
+   longer waits on its thread for a describe (`readRuleFilesInBackground`, `rr-rule-reads.ts`). A longer deadline
+   holds what waits for that read: a command, a session building its own rules (the native session client's operation
+   budget is the deadline and two minutes more), an install holding the packs lock (another process waits for its npm
+   calls and two such reads), and one of the daemon's `READS_AT_ONCE` slots, a stop there tried again twice
+   (`DEADLINE_RETRY_PAUSES_MS`) before it is kept.
+
+   The way to a faster cold read is still the one under Consequences: each file's read lowers the library it reaches
+   again (`lower_files_dropping`, one module of all its statements), which decision 0639 would link from module
+   images instead.
 
 ## Measured
 
@@ -95,6 +112,29 @@ on 4 cores). Cold: a fresh temporary directory. Warm: the same directory again, 
 | vue | 23 | 18.9 s | 2.2 s | 0.06 s |
 | django | 27 | 24.9 s | 2.4 s | 0.07 s |
 | python | 538 | 455.9 s | 21.1 s | 0.20 s |
+
+**0.3.0.** Cold reads of the Python pack's 541 rules with a fresh `RERAIL_HOME`, each the describe child's wall time
+(in `rerail packs add python@<pack>`, or the child run alone for a core and pack the command does not pair), two runs
+each (they agreed within 2%). A 1.5-CPU container (AMD EPYC 9R45, 1 thread, `availableParallelism`) and a 3.5-CPU one
+(EPYC 9R14, 3 threads), nothing beside either (load under 1.5):
+
+| core | python pack | 1.5 CPUs | 3.5 CPUs |
+|---|---|---:|---:|
+| 0.2.7 | 0.2.3 | 13.0 to 13.4 s | 5.9 s |
+| 0.2.7 | 0.3.0 | 12.1 to 12.3 s | |
+| 0.3.0 | 0.2.3 | 54.9 s | |
+| 0.3.0 | 0.3.0 | 56.3 to 57.0 s | 25.6 to 26.0 s |
+| 0.3.1 | 0.3.0 | 56.5 to 56.8 s | |
+| 0.3.2-canary.10 | 0.3.0 | 56.3 to 57.0 s | |
+| 0.3.2-canary.18 | 0.3.0 | 57.2 to 57.3 s | |
+| 0.3.2-canary.18 | 0.3.2 | 56.9 to 57.0 s | 25.9 to 26.0 s |
+
+The core sets the time, not the pack: every 0.3 core takes 54 to 55 s of CPU on either pack on the 9R45, 0.2.7 12 s.
+The 9R14 is slower a thread: canary.18 took 71.3 to 71.7 s there on 1 thread (`RERAIL_RR_THREADS=1`), and 22.1 s on
+4. On 2 threads in the 1.5-CPU container the read took 37.7 to 37.9 s. A profile of the 0.3 read (macOS, 1 thread)
+spends 65% of it in `rr::read_file`, lowering each file with the library it reaches (`lower_module_seeded_written`
+35%, `link_library_versions` and the tail 23%), and 30% in `tools::types_checked`; each step is 3 to 8 times its
+0.2.7 counterpart, with no one step to take back.
 
 Python's 21 s cold is its phase-0 run (6.3 s) and 12.5 s of CPU to read and type its files (read 6.5 s, combine 5.5 s,
 the rest under 0.6 s) on 2 threads, which the other work left about one core for: with its graphs kept, the files alone

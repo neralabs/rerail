@@ -30,7 +30,9 @@ describe("CodeRuleBridge", () => {
     await writeFile(path, "before\n");
     await awaitClockAfter(path);
     const auditGeneratedEdits = vi.fn(async (_sessionId: string, batch: CodeRuleEditBatch) => response(batch));
-    const bridge = createBridge(root, auditor(auditGeneratedEdits));
+    // The command's result waits for its walk however long it takes: the case is the race with the startup read, not
+    // the boundary's 10 s budget, which the walk outlasted on a loaded Windows runner.
+    const bridge = createBridge(root, auditor(auditGeneratedEdits), { discoveryWaitMs: Number.POSITIVE_INFINITY });
     const reading = holdDiscovery("reads", path);
     await bridge.openWorkspace("session-1");
     await reading.entered;

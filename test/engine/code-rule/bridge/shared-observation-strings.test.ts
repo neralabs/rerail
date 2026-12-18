@@ -327,7 +327,8 @@ it("looks up the common Git folder once when a scanned checkout contains a linke
   const { linked } = await seedCheckouts(root, false);
   git(root, "worktree", "add", "--quiet", "--detach", join(linked, "nested"));
   const common = join(root, ".git", "worktrees", basename(linked), "commondir");
-  using readFile = vi.spyOn(fs, "readFile");
+  // Each read of a Git file starts with one `stat` of it, which tells a regular file from a pipe.
+  using stat = vi.spyOn(fs, "stat");
   await walkLinked(root, linked);
-  expect(readFile.mock.calls.filter(([file]) => file === common)).toHaveLength(1);
+  expect(stat.mock.calls.filter(([file]) => file === common)).toHaveLength(1);
 });

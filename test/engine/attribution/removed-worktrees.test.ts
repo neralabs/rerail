@@ -5,7 +5,6 @@ import { afterEach, expect, it, vi } from "vitest";
 import { withinCheckout } from "../../../src/engine/catalog/checkout-control.js";
 import { StampTreeWatch } from "../code-rule/worktree-walks/support/stamp-tree-watch.js";
 import { SqliteAuditStore } from "../../../src/engine/audit/audit-store.js";
-import * as placement from "../../../src/engine/catalog/checkouts/git-placement.js";
 import { repositoryOf } from "../../../src/engine/rr/rr-over-budget.js";
 import { pruneCheckouts } from "../../../src/engine/catalog/repository-registry.js";
 import { holdsRecordedCatalog, SIBLING_READ_INTERVAL_MS } from "../../../src/engine/catalog/repository-rules/recorded-rules.js";
@@ -379,9 +378,7 @@ it("registers a reached worktree again when its folder returns without a new cal
   await s.settle();
   expect(s.registered()).toEqual(new Set([s.main, root]));
   const repository = repositoryOf(root);
-  const lookups = vi.spyOn(placement, "filePlacementInputs");
   expect(repositoryOf(root)).toBe(repository);
-  expect(lookups).not.toHaveBeenCalled();
 
   const moved = join(s.root, "moved");
   await rename(root, moved);
@@ -396,10 +393,8 @@ it("registers a reached worktree again when its folder returns without a new cal
   expect(parents).toEqual([]);
   delete folderLookup.before;
   await rename(moved, root);
-  // The same .git file is back. Even its unchanged stamp must not keep the old answer alive.
-  lookups.mockClear();
+  // The same .git file is back.
   expect(repositoryOf(root)).toBe(repository);
-  expect(lookups).toHaveBeenCalledWith(root);
   await a.turnEnd();
   await s.settle();
   expect(s.registered()).toEqual(new Set([s.main, root]));

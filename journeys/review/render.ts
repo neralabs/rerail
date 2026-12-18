@@ -59,12 +59,13 @@ const STATUS_WORDS: Record<BudgetStatus, string> = {
 };
 
 /**
- * The release a candidate's core version is: its version tag (`v<core>`), which published it; or, for a nightly build of
- * main (`<next>-main.g<commit>`, `scripts/release/candidates/main-build.mjs`), which is never published, the tag of the
- * release expected to publish what main holds (`v<next>`), with the build's version.
+ * The release a candidate's core version is: its version tag (`v<core>`), which published it; or, for a build of main
+ * no tag published, a canary build (`<next>-canary.<N>`, which the nightly journeys test, release-canary.yml) or a
+ * local build (`<next>-main.g<commit>`, `scripts/release/candidates/main-build.mjs`), the tag of the release expected
+ * to publish what main holds (`v<next>`), with the build's version.
  */
 export function releaseCandidate(core: string): { tag: string; build?: string } {
-  const main = /^(\d+\.\d+\.\d+)-main\.g[0-9a-f]+$/u.exec(core);
+  const main = /^(\d+\.\d+\.\d+)-(?:main\.g[0-9a-f]+|canary\.\d+)$/u.exec(core);
   return main === null ? { tag: `v${core}` } : { tag: `v${main[1]}`, build: core };
 }
 

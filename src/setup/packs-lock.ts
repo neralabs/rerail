@@ -6,12 +6,22 @@
 import { mkdirSync } from "node:fs";
 import { installedPacksPrefix } from "../engine/catalog/rule-catalog.js";
 import { withHomeLock } from "../engine/native/file-lock.js";
+import { describeDeadlineMs } from "../engine/rr/rr-budgets.js";
 
-/** How long to wait for another change to the packs to end: several npm installs, each fetching from the registry. */
-export const PACKS_LOCK_WAIT_MS = 5 * 60_000;
+/** The npm calls of one change to the packs at most: several npm installs, each fetching from the registry. */
+export const PACKS_NPM_WAIT_MS = 5 * 60_000;
+
+/**
+ * How long to wait for another change to the packs to end: its npm calls (`PACKS_NPM_WAIT_MS`), and the two reads of
+ * the catalog a checked install makes while it holds the lock (`installChecked`), each of which may read a pack cold,
+ * within the describe's deadline (`describeDeadlineMs`).
+ */
+export function packsLockWaitMs(environment: NodeJS.ProcessEnv = process.env): number {
+  return PACKS_NPM_WAIT_MS + 2 * describeDeadlineMs(environment);
+}
 
 export interface PacksLockOptions {
-  /** How long to wait for another holder: `PACKS_LOCK_WAIT_MS` unless given. */
+  /** How long to wait for another holder: `packsLockWaitMs` unless given. */
   readonly waitMs?: number;
 }
 
@@ -24,7 +34,7 @@ export async function withPacksLock<T>(home: string, action: () => Promise<T>, o
   mkdirSync(prefix, { recursive: true });
   return await withHomeLock(home, {
     name: "packs",
-    waitMs: options.waitMs ?? PACKS_LOCK_WAIT_MS,
+    waitMs: options.waitMs ?? packsLockWaitMs(),
     busy: holder => new Error(
       `Another Rerail process (${holder === undefined ? "starting" : `pid ${holder.pid}`}) is changing the rule packs in ${prefix}; try again once it is done.`,
     ),

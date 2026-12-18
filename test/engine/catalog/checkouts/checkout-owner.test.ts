@@ -8,6 +8,7 @@ import { CheckoutOwners } from "../../../../src/engine/catalog/checkout-owner.js
 import { physicalPath } from "../../../../src/engine/catalog/checkout-control.js";
 import { CheckoutCatalogs } from "../../../../src/engine/code-rule/code-rule-dsl-catalog.js";
 import { recordCheckout } from "../../../../src/engine/catalog/repository-registry.js";
+import { linkFolder } from "../../../support/platform/links.js";
 import { removeFolder } from "../../../support/platform/remove-folder.js";
 
 const cleanups: Array<() => Promise<void>> = [];
@@ -190,15 +191,27 @@ describe("CheckoutOwners", () => {
     expect(owners.lookAgain()).toBe(false);
   });
 
-  it("owns a worktree's files once Git finishes it, after a lookup landed between its .git file and its HEAD", async () => {
+  // Git for Windows does not take a .git junction for a linked checkout.
+  const layouts = process.platform === "win32" ? ["file"] : ["file", "directory link", "file naming a link"];
+  it.each(layouts)("owns a worktree's files once Git finishes its HEAD behind a .git %s", async layout => {
     const root = await realpath(await mkdtemp(join(tmpdir(), "rerail-checkout-owner-")));
     cleanups.push(() => removeFolder(root));
     const main = await repository(join(root, "main"));
     git(main, "worktree", "add", "--quiet", "-b", "made", join(root, "made"));
     const made = await realpath(join(root, "made"));
     const file = join(made, "README.md");
-    // `git worktree add` writes the worktree's `.git` file before the HEAD in the Git folder it names.
-    const head = join(main, ".git", "worktrees", "made", "HEAD");
+    const own = join(main, ".git", "worktrees", "made");
+    const entry = join(made, ".git");
+    if (layout === "directory link") {
+      await rm(entry);
+      linkFolder(own, entry);
+    } else if (layout === "file naming a link") {
+      linkFolder(join(main, ".git", "objects"), join(made, "hop"));
+      linkFolder(own, join(main, ".git", "alias"));
+      await writeFile(entry, "gitdir: hop/../alias\n");
+    }
+    // Git writes the entry before the HEAD that makes it a checkout.
+    const head = join(own, "HEAD");
     const contents = await readFile(head, "utf8");
     await rm(head);
     const owners = new CheckoutOwners();
@@ -214,5 +227,24 @@ describe("CheckoutOwners", () => {
     expect(owners.lookAgain()).toBe(true);
     expect(owners.ownerOf(file)).toEqual({ checkoutRoot: made, path: "README.md" });
     expect(owners.lookAgain()).toBe(false);
+
+    await rename(own, join(root, "pruned"));
+    expect(owners.lookAgain()).toBe(true);
+    expect(owners.ownerOf(file)).toBeUndefined();
+  });
+
+  it.skipIf(process.platform === "win32")("notices a new gitlink in the index behind a .git link", async () => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), "rerail-checkout-owner-")));
+    cleanups.push(() => removeFolder(root));
+    const outer = await repository(join(root, "outer"));
+    const sub = await repository(join(outer, "sub"));
+    await rename(join(outer, ".git"), join(root, "metadata"));
+    linkFolder(join(root, "metadata"), join(outer, ".git"));
+    await writeFile(join(outer, ".gitmodules"), '[submodule "sub"]\n\tpath = sub\n');
+    const owners = new CheckoutOwners();
+    expect(owners.isDeclaredSubmodule(sub)).toBe(false);
+    git(outer, "add", "--", "sub");
+    owners.lookAgainAt(sub);
+    expect(owners.isDeclaredSubmodule(sub)).toBe(true);
   });
 });
