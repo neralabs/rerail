@@ -17,7 +17,7 @@ rerail-rir = { path = "../rir" }
 rerail-clif = { path = "../clif" }
 cranelift-codegen = "=0.125.4"
 cranelift-frontend = "=0.125.4"
-cranelift-module = "=0.125.4"
+cranelift-module = "=0.138.1"
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 cranelift-jit = { version = "=0.125.4", features = ["selinux-fix"] }

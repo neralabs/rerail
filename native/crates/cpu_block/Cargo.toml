@@ -19,7 +19,7 @@ rerail-context = { path = "../context" }
 rerail-tape-format = { path = "../tape_format" }
 cranelift-codegen = "=0.125.4"
 cranelift-frontend = "=0.125.4"
-cranelift-module = "=0.125.4"
+cranelift-module = "=0.138.1"
 libc = "0.2.189"
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]

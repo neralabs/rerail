@@ -46,7 +46,7 @@ rerail-ukl = { path = "../ukl", optional = true }
 rerail-ukl-vec = { path = "../ukl_vec", optional = true }
 cranelift-codegen = "=0.125.4"
 cranelift-frontend = "=0.125.4"
-cranelift-module = "=0.125.4"
+cranelift-module = "=0.138.1"
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 cranelift-jit = "=0.125.4"

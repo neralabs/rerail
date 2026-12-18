@@ -737,14 +737,32 @@ version = "0.125.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c088d3406f0c0252efa7445adfd2d05736bfb5218838f64eaf79d567077aed14"
 dependencies = [
- "cranelift-assembler-x64-meta",
+ "cranelift-assembler-x64-meta 0.125.4",
+]
+
+[[package]]
+name = "cranelift-assembler-x64"
+version = "0.138.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1e3f0670397b48cb1ac491069afd5229a7bac64eb6102c285f1185d56a2d1982"
+dependencies = [
+ "cranelift-assembler-x64-meta 0.138.1",
 ]
 
 [[package]]
 name = "cranelift-assembler-x64-meta"
 version = "0.125.4"
 dependencies = [
- "cranelift-srcgen",
+ "cranelift-srcgen 0.125.4",
+]
+
+[[package]]
+name = "cranelift-assembler-x64-meta"
+version = "0.138.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fb3c47010315916ed3cb3ad200a2f6762e653c9efb295e756732890ee5c3a772"
+dependencies = [
+ "cranelift-srcgen 0.138.1",
 ]
 
 [[package]]
@@ -753,7 +771,17 @@ version = "0.125.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0206887a11a43f507fee320a218dc365980bfc42ec2696792079a9f8c9369e90"
 dependencies = [
- "cranelift-entity",
+ "cranelift-entity 0.125.4",
+]
+
+[[package]]
+name = "cranelift-bforest"
+version = "0.138.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "31966de669d154078a789193b7be55db68e767f302119aa6d5f6c9eb307351ea"
+dependencies = [
+ "cranelift-entity 0.138.1",
+ "wasmtime-internal-core",
 ]
 
 [[package]]
@@ -763,22 +791,31 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ac0790c83cfdab95709c5d0105fd888221e3af9049a7d7ec376ec901ab4e4dba"
 
 [[package]]
+name = "cranelift-bitset"
+version = "0.138.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f7fb2cb0d1e8551fa2cc98dd1b4c34c33f0a9c62170fcf2321a81d4b3ce1122f"
+dependencies = [
+ "wasmtime-internal-core",
+]
+
+[[package]]
 name = "cranelift-codegen"
 version = "0.125.4"
 dependencies = [
  "bumpalo",
- "cranelift-assembler-x64",
- "cranelift-bforest",
- "cranelift-bitset",
- "cranelift-codegen-meta",
- "cranelift-codegen-shared",
- "cranelift-control",
- "cranelift-entity",
- "cranelift-isle",
- "gimli",
+ "cranelift-assembler-x64 0.125.4",
+ "cranelift-bforest 0.125.4",
+ "cranelift-bitset 0.125.4",
+ "cranelift-codegen-meta 0.125.4",
+ "cranelift-codegen-shared 0.125.4",
+ "cranelift-control 0.125.4",
+ "cranelift-entity 0.125.4",
+ "cranelift-isle 0.125.4",
+ "gimli 0.32.3",
  "hashbrown 0.15.5",
  "log",
- "regalloc2",
+ "regalloc2 0.13.5",
  "rustc-hash 2.1.3",
  "serde",
  "smallvec",
@@ -787,12 +824,51 @@ dependencies = [
 ]
 
 [[package]]
+name = "cranelift-codegen"
+version = "0.138.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "380a92c92c3532dccdc76d6aaede0d1e44bfd7e564b57ba7c594769138d4a7cd"
+dependencies = [
+ "bumpalo",
+ "cranelift-assembler-x64 0.138.1",
+ "cranelift-bforest 0.138.1",
+ "cranelift-bitset 0.138.1",
+ "cranelift-codegen-meta 0.138.1",
+ "cranelift-codegen-shared 0.138.1",
+ "cranelift-control 0.138.1",
+ "cranelift-entity 0.138.1",
+ "cranelift-isle 0.138.1",
+ "gimli 0.33.0",
+ "hashbrown 0.17.1",
+ "libm",
+ "log",
+ "regalloc2 0.15.4",
+ "rustc-hash 2.1.3",
+ "serde",
+ "smallvec",
+ "target-lexicon",
+ "wasmtime-internal-core",
+]
+
+[[package]]
 name = "cranelift-codegen-meta"
 version = "0.125.4"
 dependencies = [
- "cranelift-assembler-x64-meta",
- "cranelift-codegen-shared",
- "cranelift-srcgen",
+ "cranelift-assembler-x64-meta 0.125.4",
+ "cranelift-codegen-shared 0.125.4",
+ "cranelift-srcgen 0.125.4",
+ "heck",
+]
+
+[[package]]
+name = "cranelift-codegen-meta"
+version = "0.138.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2f516745d087302bc038d41ee3e6a440270ec499b99aff997de08c980077c3be"
+dependencies = [
+ "cranelift-assembler-x64-meta 0.138.1",
+ "cranelift-codegen-shared 0.138.1",
+ "cranelift-srcgen 0.138.1",
  "heck",
 ]
 
@@ -801,6 +877,12 @@ name = "cranelift-codegen-shared"
 version = "0.125.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3a50105aab667b5cc845f2be37c78475d7cc127cd8ec0a31f7b2b71d526099a7"
+
+[[package]]
+name = "cranelift-codegen-shared"
+version = "0.138.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3cc33acbe213c870f12a8533f063e00bce075155492506f342ac0105603acbee"
 
 [[package]]
 name = "cranelift-control"
@@ -812,12 +894,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "cranelift-control"
+version = "0.138.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c1c425eefbef5e5c94464f827cbe44db138f372b25d8613df829002226a1f540"
+dependencies = [
+ "arbitrary",
+]
+
+[[package]]
 name = "cranelift-entity"
 version = "0.125.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "981b56af777f9a34ea6dcce93255125776d391410c2a68b75bed5941b714fa15"
 dependencies = [
- "cranelift-bitset",
+ "cranelift-bitset 0.125.4",
+]
+
+[[package]]
+name = "cranelift-entity"
+version = "0.138.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3329ddee61c0af3e8c040b68e336a85d1c48eafb05461318359823366a231a9c"
+dependencies = [
+ "cranelift-bitset 0.138.1",
+ "wasmtime-internal-core",
 ]
 
 [[package]]
@@ -826,7 +927,7 @@ version = "0.125.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dea982589684dfb71afecb9fc09555c3a266300a1162a60d7fa39d41a5705b1c"
 dependencies = [
- "cranelift-codegen",
+ "cranelift-codegen 0.125.4",
  "log",
  "smallvec",
  "target-lexicon",
@@ -839,16 +940,22 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a0422686b22ed6a1f33cc40e3c43eb84b67155788568d1a5cac8439d3dca1783"
 
 [[package]]
+name = "cranelift-isle"
+version = "0.138.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "def117e190cbbfcdc21b6f6bf16a9e72e1c4161d3e24bf0325162e005342e6ef"
+
+[[package]]
 name = "cranelift-jit"
 version = "0.125.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ed75b45f61f344d9b5d844637ae59a3c0062b837c718571c9beb5a4a81c56dd9"
 dependencies = [
  "anyhow",
- "cranelift-codegen",
- "cranelift-control",
- "cranelift-entity",
- "cranelift-module",
+ "cranelift-codegen 0.125.4",
+ "cranelift-control 0.125.4",
+ "cranelift-entity 0.125.4",
+ "cranelift-module 0.125.4",
  "cranelift-native",
  "libc",
  "log",
@@ -864,9 +971,9 @@ name = "cranelift-jit-wasm"
 version = "0.125.4"
 dependencies = [
  "anyhow",
- "cranelift-codegen",
- "cranelift-control",
- "cranelift-module",
+ "cranelift-codegen 0.125.4",
+ "cranelift-control 0.125.4",
+ "cranelift-module 0.125.4",
 ]
 
 [[package]]
@@ -876,15 +983,27 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "36ffd7454a844814b2a49632a5d74a006ad1b01d9983a9697ae070dea4b878a5"
 dependencies = [
  "anyhow",
- "cranelift-codegen",
- "cranelift-control",
+ "cranelift-codegen 0.125.4",
+ "cranelift-control 0.125.4",
+]
+
+[[package]]
+name = "cranelift-module"
+version = "0.138.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d3f5e66aed4ff50e3ef5ab0fe573645d77bf6b8b4dd45c008707f9d51218b7fa"
+dependencies = [
+ "anyhow",
+ "cranelift-codegen 0.138.1",
+ "cranelift-control 0.138.1",
+ "hashbrown 0.17.1",
 ]
 
 [[package]]
 name = "cranelift-native"
 version = "0.125.4"
 dependencies = [
- "cranelift-codegen",
+ "cranelift-codegen 0.125.4",
  "libc",
  "target-lexicon",
 ]
@@ -894,6 +1013,12 @@ name = "cranelift-srcgen"
 version = "0.125.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "718efe674f3df645462677e22a3128e890d88ba55821bb091083d257707be76c"
+
+[[package]]
+name = "cranelift-srcgen"
+version = "0.138.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "edc821d1689091a9277e0638a6463d8a013cb1f5cae5d5e68b8582feef7b2e3a"
 
 [[package]]
 name = "crc32fast"
@@ -1767,6 +1892,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e629b9b98ef3dd8afe6ca2bd0f89306cec16d43d907889945bc5d6687f2f13c7"
 dependencies = [
  "fallible-iterator",
+ "indexmap",
+ "stable_deref_trait",
+]
+
+[[package]]
+name = "gimli"
+version = "0.33.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0bf7f043f89559805f8c7cacc432749b2fa0d0a0a9ee46ce47164ed5ba7f126c"
+dependencies = [
+ "fnv",
+ "hashbrown 0.16.1",
  "indexmap",
  "stable_deref_trait",
 ]
@@ -4346,6 +4483,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "regalloc2"
+version = "0.15.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f96f9aafc8017a29aac9910047746450f7379d9e9bb9c7dae1cf6ff925aac4e0"
+dependencies = [
+ "allocator-api2",
+ "bumpalo",
+ "hashbrown 0.17.1",
+ "log",
+ "rustc-hash 2.1.3",
+ "smallvec",
+]
+
+[[package]]
 name = "regex"
 version = "1.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4527,11 +4678,11 @@ dependencies = [
  "base64 0.22.1",
  "bitlex",
  "block",
- "cranelift-codegen",
+ "cranelift-codegen 0.125.4",
  "cranelift-frontend",
  "cranelift-jit",
  "cranelift-jit-wasm",
- "cranelift-module",
+ "cranelift-module 0.138.1",
  "dunce",
  "ed25519-dalek",
  "fallible-iterator",
@@ -4662,10 +4813,10 @@ name = "rerail-class-exec"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "cranelift-codegen",
+ "cranelift-codegen 0.125.4",
  "cranelift-frontend",
  "cranelift-jit",
- "cranelift-module",
+ "cranelift-module 0.138.1",
  "rerail-accel-gpu",
  "rerail-blocks",
  "rerail-class-exec",
@@ -4703,11 +4854,11 @@ dependencies = [
 name = "rerail-clif"
 version = "0.1.0"
 dependencies = [
- "cranelift-codegen",
+ "cranelift-codegen 0.125.4",
  "cranelift-frontend",
  "cranelift-jit",
  "cranelift-jit-wasm",
- "cranelift-module",
+ "cranelift-module 0.138.1",
  "rerail-blocks",
  "rerail-clif",
  "rerail-reads",
@@ -4718,11 +4869,11 @@ name = "rerail-compiler"
 version = "0.1.0"
 dependencies = [
  "bitlex",
- "cranelift-codegen",
+ "cranelift-codegen 0.125.4",
  "cranelift-frontend",
  "cranelift-jit",
  "cranelift-jit-wasm",
- "cranelift-module",
+ "cranelift-module 0.138.1",
  "cranelift-native",
  "libc",
  "rayon",
@@ -4760,11 +4911,11 @@ dependencies = [
  "base64 0.22.1",
  "bitlex",
  "block",
- "cranelift-codegen",
+ "cranelift-codegen 0.125.4",
  "cranelift-frontend",
  "cranelift-jit",
  "cranelift-jit-wasm",
- "cranelift-module",
+ "cranelift-module 0.138.1",
  "dunce",
  "ed25519-dalek",
  "fallible-iterator",
@@ -4840,11 +4991,11 @@ dependencies = [
  "base64 0.22.1",
  "bitlex",
  "block",
- "cranelift-codegen",
+ "cranelift-codegen 0.125.4",
  "cranelift-frontend",
  "cranelift-jit",
  "cranelift-jit-wasm",
- "cranelift-module",
+ "cranelift-module 0.138.1",
  "dunce",
  "ed25519-dalek",
  "fallible-iterator",
@@ -4934,11 +5085,11 @@ dependencies = [
 name = "rerail-cpu-block"
 version = "0.1.0"
 dependencies = [
- "cranelift-codegen",
+ "cranelift-codegen 0.125.4",
  "cranelift-frontend",
  "cranelift-jit",
  "cranelift-jit-wasm",
- "cranelift-module",
+ "cranelift-module 0.138.1",
  "libc",
  "rerail-blocks",
  "rerail-compiler",
@@ -4951,11 +5102,11 @@ dependencies = [
 name = "rerail-cpu-pp"
 version = "0.1.0"
 dependencies = [
- "cranelift-codegen",
+ "cranelift-codegen 0.125.4",
  "cranelift-frontend",
  "cranelift-jit",
  "cranelift-jit-wasm",
- "cranelift-module",
+ "cranelift-module 0.138.1",
  "rerail-clif",
  "rerail-compiler",
  "rerail-cpu-pp",
@@ -4967,11 +5118,11 @@ name = "rerail-cpu-stream"
 version = "0.1.0"
 dependencies = [
  "bitlex",
- "cranelift-codegen",
+ "cranelift-codegen 0.125.4",
  "cranelift-frontend",
  "cranelift-jit",
  "cranelift-jit-wasm",
- "cranelift-module",
+ "cranelift-module 0.138.1",
  "cranelift-native",
  "rerail-bitlex",
  "rerail-blocks",
@@ -5135,11 +5286,11 @@ dependencies = [
  "base64 0.22.1",
  "bitlex",
  "block",
- "cranelift-codegen",
+ "cranelift-codegen 0.125.4",
  "cranelift-frontend",
  "cranelift-jit",
  "cranelift-jit-wasm",
- "cranelift-module",
+ "cranelift-module 0.138.1",
  "dunce",
  "ed25519-dalek",
  "fallible-iterator",
@@ -5240,11 +5391,11 @@ dependencies = [
  "base64 0.22.1",
  "bitlex",
  "block",
- "cranelift-codegen",
+ "cranelift-codegen 0.125.4",
  "cranelift-frontend",
  "cranelift-jit",
  "cranelift-jit-wasm",
- "cranelift-module",
+ "cranelift-module 0.138.1",
  "ed25519-dalek",
  "fallible-iterator",
  "fancy-regex 0.17.0",
@@ -5340,11 +5491,11 @@ dependencies = [
  "bitlex",
  "block",
  "cc",
- "cranelift-codegen",
+ "cranelift-codegen 0.125.4",
  "cranelift-frontend",
  "cranelift-jit",
  "cranelift-jit-wasm",
- "cranelift-module",
+ "cranelift-module 0.138.1",
  "dunce",
  "ed25519-dalek",
  "fallible-iterator",
@@ -5476,11 +5627,11 @@ dependencies = [
  "base64 0.22.1",
  "bitlex",
  "block",
- "cranelift-codegen",
+ "cranelift-codegen 0.125.4",
  "cranelift-frontend",
  "cranelift-jit",
  "cranelift-jit-wasm",
- "cranelift-module",
+ "cranelift-module 0.138.1",
  "dunce",
  "ed25519-dalek",
  "fallible-iterator",
@@ -5553,11 +5704,11 @@ dependencies = [
  "base64 0.22.1",
  "bitlex",
  "block",
- "cranelift-codegen",
+ "cranelift-codegen 0.125.4",
  "cranelift-frontend",
  "cranelift-jit",
  "cranelift-jit-wasm",
- "cranelift-module",
+ "cranelift-module 0.138.1",
  "dunce",
  "ed25519-dalek",
  "fallible-iterator",
@@ -6284,11 +6435,11 @@ dependencies = [
  "bitlex",
  "block",
  "cc",
- "cranelift-codegen",
+ "cranelift-codegen 0.125.4",
  "cranelift-frontend",
  "cranelift-jit",
  "cranelift-jit-wasm",
- "cranelift-module",
+ "cranelift-module 0.138.1",
  "ed25519-dalek",
  "fallible-iterator",
  "fancy-regex 0.17.0",
@@ -6358,11 +6509,11 @@ dependencies = [
  "base64 0.22.1",
  "bitlex",
  "block",
- "cranelift-codegen",
+ "cranelift-codegen 0.125.4",
  "cranelift-frontend",
  "cranelift-jit",
  "cranelift-jit-wasm",
- "cranelift-module",
+ "cranelift-module 0.138.1",
  "dunce",
  "ed25519-dalek",
  "fallible-iterator",
@@ -6430,11 +6581,11 @@ dependencies = [
  "base64 0.22.1",
  "bitlex",
  "block",
- "cranelift-codegen",
+ "cranelift-codegen 0.125.4",
  "cranelift-frontend",
  "cranelift-jit",
  "cranelift-jit-wasm",
- "cranelift-module",
+ "cranelift-module 0.138.1",
  "ed25519-dalek",
  "fallible-iterator",
  "fancy-regex 0.17.0",
@@ -6509,11 +6660,11 @@ dependencies = [
  "base64 0.22.1",
  "bitlex",
  "block",
- "cranelift-codegen",
+ "cranelift-codegen 0.125.4",
  "cranelift-frontend",
  "cranelift-jit",
  "cranelift-jit-wasm",
- "cranelift-module",
+ "cranelift-module 0.138.1",
  "ed25519-dalek",
  "fallible-iterator",
  "fancy-regex 0.17.0",
@@ -6580,11 +6731,11 @@ dependencies = [
  "base64 0.22.1",
  "bitlex",
  "block",
- "cranelift-codegen",
+ "cranelift-codegen 0.125.4",
  "cranelift-frontend",
  "cranelift-jit",
  "cranelift-jit-wasm",
- "cranelift-module",
+ "cranelift-module 0.138.1",
  "ed25519-dalek",
  "fallible-iterator",
  "fancy-regex 0.17.0",
@@ -6652,11 +6803,11 @@ dependencies = [
  "base64 0.22.1",
  "bitlex",
  "block",
- "cranelift-codegen",
+ "cranelift-codegen 0.125.4",
  "cranelift-frontend",
  "cranelift-jit",
  "cranelift-jit-wasm",
- "cranelift-module",
+ "cranelift-module 0.138.1",
  "ed25519-dalek",
  "fallible-iterator",
  "fancy-regex 0.17.0",
@@ -6722,11 +6873,11 @@ dependencies = [
  "base64 0.22.1",
  "bitlex",
  "block",
- "cranelift-codegen",
+ "cranelift-codegen 0.125.4",
  "cranelift-frontend",
  "cranelift-jit",
  "cranelift-jit-wasm",
- "cranelift-module",
+ "cranelift-module 0.138.1",
  "ed25519-dalek",
  "fallible-iterator",
  "fancy-regex 0.17.0",
@@ -6822,11 +6973,11 @@ dependencies = [
  "base64 0.22.1",
  "bitlex",
  "block",
- "cranelift-codegen",
+ "cranelift-codegen 0.125.4",
  "cranelift-frontend",
  "cranelift-jit",
  "cranelift-jit-wasm",
- "cranelift-module",
+ "cranelift-module 0.138.1",
  "dunce",
  "ed25519-dalek",
  "fallible-iterator",
@@ -6907,11 +7058,11 @@ dependencies = [
  "base64 0.22.1",
  "bitlex",
  "block",
- "cranelift-codegen",
+ "cranelift-codegen 0.125.4",
  "cranelift-frontend",
  "cranelift-jit",
  "cranelift-jit-wasm",
- "cranelift-module",
+ "cranelift-module 0.138.1",
  "dunce",
  "ed25519-dalek",
  "fallible-iterator",
@@ -7181,11 +7332,11 @@ dependencies = [
  "base64 0.22.1",
  "bitlex",
  "block",
- "cranelift-codegen",
+ "cranelift-codegen 0.125.4",
  "cranelift-frontend",
  "cranelift-jit",
  "cranelift-jit-wasm",
- "cranelift-module",
+ "cranelift-module 0.138.1",
  "dunce",
  "ed25519-dalek",
  "fallible-iterator",
@@ -7260,11 +7411,11 @@ dependencies = [
  "base64 0.22.1",
  "bitlex",
  "block",
- "cranelift-codegen",
+ "cranelift-codegen 0.125.4",
  "cranelift-frontend",
  "cranelift-jit",
  "cranelift-jit-wasm",
- "cranelift-module",
+ "cranelift-module 0.138.1",
  "dunce",
  "ed25519-dalek",
  "fallible-iterator",
@@ -7340,11 +7491,11 @@ dependencies = [
  "base64 0.22.1",
  "bitlex",
  "block",
- "cranelift-codegen",
+ "cranelift-codegen 0.125.4",
  "cranelift-frontend",
  "cranelift-jit",
  "cranelift-jit-wasm",
- "cranelift-module",
+ "cranelift-module 0.138.1",
  "dunce",
  "ed25519-dalek",
  "fallible-iterator",
@@ -7421,11 +7572,11 @@ dependencies = [
  "base64 0.22.1",
  "bitlex",
  "block",
- "cranelift-codegen",
+ "cranelift-codegen 0.125.4",
  "cranelift-frontend",
  "cranelift-jit",
  "cranelift-jit-wasm",
- "cranelift-module",
+ "cranelift-module 0.138.1",
  "dunce",
  "ed25519-dalek",
  "fallible-iterator",
@@ -7491,11 +7642,11 @@ dependencies = [
  "base64 0.22.1",
  "bitlex",
  "block",
- "cranelift-codegen",
+ "cranelift-codegen 0.125.4",
  "cranelift-frontend",
  "cranelift-jit",
  "cranelift-jit-wasm",
- "cranelift-module",
+ "cranelift-module 0.138.1",
  "ed25519-dalek",
  "fallible-iterator",
  "fancy-regex 0.17.0",
@@ -7638,11 +7789,11 @@ dependencies = [
  "base64 0.22.1",
  "bitlex",
  "block",
- "cranelift-codegen",
+ "cranelift-codegen 0.125.4",
  "cranelift-frontend",
  "cranelift-jit",
  "cranelift-jit-wasm",
- "cranelift-module",
+ "cranelift-module 0.138.1",
  "ed25519-dalek",
  "fallible-iterator",
  "fancy-regex 0.17.0",
@@ -7713,7 +7864,7 @@ name = "rerail-rr-parser"
 version = "0.1.0"
 dependencies = [
  "bitlex",
- "cranelift-codegen",
+ "cranelift-codegen 0.125.4",
  "rerail-bitlex",
  "rerail-blocks",
  "rerail-compiler",
@@ -7743,11 +7894,11 @@ dependencies = [
  "base64 0.22.1",
  "bitlex",
  "block",
- "cranelift-codegen",
+ "cranelift-codegen 0.125.4",
  "cranelift-frontend",
  "cranelift-jit",
  "cranelift-jit-wasm",
- "cranelift-module",
+ "cranelift-module 0.138.1",
  "dunce",
  "ed25519-dalek",
  "fallible-iterator",
@@ -7824,11 +7975,11 @@ dependencies = [
  "base64 0.22.1",
  "bitlex",
  "block",
- "cranelift-codegen",
+ "cranelift-codegen 0.125.4",
  "cranelift-frontend",
  "cranelift-jit",
  "cranelift-jit-wasm",
- "cranelift-module",
+ "cranelift-module 0.138.1",
  "ed25519-dalek",
  "fallible-iterator",
  "fancy-regex 0.17.0",
@@ -7967,11 +8118,11 @@ dependencies = [
  "base64 0.22.1",
  "bitlex",
  "block",
- "cranelift-codegen",
+ "cranelift-codegen 0.125.4",
  "cranelift-frontend",
  "cranelift-jit",
  "cranelift-jit-wasm",
- "cranelift-module",
+ "cranelift-module 0.138.1",
  "dunce",
  "ed25519-dalek",
  "fallible-iterator",
@@ -8078,11 +8229,11 @@ dependencies = [
  "base64 0.22.1",
  "bitlex",
  "block",
- "cranelift-codegen",
+ "cranelift-codegen 0.125.4",
  "cranelift-frontend",
  "cranelift-jit",
  "cranelift-jit-wasm",
- "cranelift-module",
+ "cranelift-module 0.138.1",
  "dunce",
  "ed25519-dalek",
  "fallible-iterator",
@@ -8152,11 +8303,11 @@ dependencies = [
  "base64 0.22.1",
  "bitlex",
  "block",
- "cranelift-codegen",
+ "cranelift-codegen 0.125.4",
  "cranelift-frontend",
  "cranelift-jit",
  "cranelift-jit-wasm",
- "cranelift-module",
+ "cranelift-module 0.138.1",
  "dunce",
  "ed25519-dalek",
  "fallible-iterator",
@@ -8226,11 +8377,11 @@ dependencies = [
  "base64 0.22.1",
  "bitlex",
  "block",
- "cranelift-codegen",
+ "cranelift-codegen 0.125.4",
  "cranelift-frontend",
  "cranelift-jit",
  "cranelift-jit-wasm",
- "cranelift-module",
+ "cranelift-module 0.138.1",
  "dunce",
  "ed25519-dalek",
  "fallible-iterator",
@@ -8494,11 +8645,11 @@ dependencies = [
  "base64 0.22.1",
  "bitlex",
  "block",
- "cranelift-codegen",
+ "cranelift-codegen 0.125.4",
  "cranelift-frontend",
  "cranelift-jit",
  "cranelift-jit-wasm",
- "cranelift-module",
+ "cranelift-module 0.138.1",
  "dunce",
  "ed25519-dalek",
  "fallible-iterator",
@@ -8587,11 +8738,11 @@ dependencies = [
  "base64 0.22.1",
  "bitlex",
  "block",
- "cranelift-codegen",
+ "cranelift-codegen 0.125.4",
  "cranelift-frontend",
  "cranelift-jit",
  "cranelift-jit-wasm",
- "cranelift-module",
+ "cranelift-module 0.138.1",
  "dunce",
  "ed25519-dalek",
  "fallible-iterator",
@@ -8675,11 +8826,11 @@ dependencies = [
  "base64 0.22.1",
  "bitlex",
  "block",
- "cranelift-codegen",
+ "cranelift-codegen 0.125.4",
  "cranelift-frontend",
  "cranelift-jit",
  "cranelift-jit-wasm",
- "cranelift-module",
+ "cranelift-module 0.138.1",
  "dunce",
  "ed25519-dalek",
  "fallible-iterator",
@@ -8763,11 +8914,11 @@ dependencies = [
  "base64 0.22.1",
  "bitlex",
  "block",
- "cranelift-codegen",
+ "cranelift-codegen 0.125.4",
  "cranelift-frontend",
  "cranelift-jit",
  "cranelift-jit-wasm",
- "cranelift-module",
+ "cranelift-module 0.138.1",
  "dunce",
  "ed25519-dalek",
  "fallible-iterator",
@@ -8853,11 +9004,11 @@ dependencies = [
  "base64 0.22.1",
  "bitlex",
  "block",
- "cranelift-codegen",
+ "cranelift-codegen 0.125.4",
  "cranelift-frontend",
  "cranelift-jit",
  "cranelift-jit-wasm",
- "cranelift-module",
+ "cranelift-module 0.138.1",
  "dunce",
  "ed25519-dalek",
  "fallible-iterator",
@@ -8947,11 +9098,11 @@ dependencies = [
  "base64 0.22.1",
  "bitlex",
  "block",
- "cranelift-codegen",
+ "cranelift-codegen 0.125.4",
  "cranelift-frontend",
  "cranelift-jit",
  "cranelift-jit-wasm",
- "cranelift-module",
+ "cranelift-module 0.138.1",
  "dunce",
  "ed25519-dalek",
  "fallible-iterator",
@@ -9038,11 +9189,11 @@ dependencies = [
  "base64 0.22.1",
  "bitlex",
  "block",
- "cranelift-codegen",
+ "cranelift-codegen 0.125.4",
  "cranelift-frontend",
  "cranelift-jit",
  "cranelift-jit-wasm",
- "cranelift-module",
+ "cranelift-module 0.138.1",
  "dunce",
  "ed25519-dalek",
  "fallible-iterator",
@@ -9132,11 +9283,11 @@ dependencies = [
  "base64 0.22.1",
  "bitlex",
  "block",
- "cranelift-codegen",
+ "cranelift-codegen 0.125.4",
  "cranelift-frontend",
  "cranelift-jit",
  "cranelift-jit-wasm",
- "cranelift-module",
+ "cranelift-module 0.138.1",
  "dunce",
  "ed25519-dalek",
  "fallible-iterator",
@@ -9223,11 +9374,11 @@ dependencies = [
  "base64 0.22.1",
  "bitlex",
  "block",
- "cranelift-codegen",
+ "cranelift-codegen 0.125.4",
  "cranelift-frontend",
  "cranelift-jit",
  "cranelift-jit-wasm",
- "cranelift-module",
+ "cranelift-module 0.138.1",
  "dunce",
  "ed25519-dalek",
  "fallible-iterator",
@@ -9312,11 +9463,11 @@ dependencies = [
  "base64 0.22.1",
  "bitlex",
  "block",
- "cranelift-codegen",
+ "cranelift-codegen 0.125.4",
  "cranelift-frontend",
  "cranelift-jit",
  "cranelift-jit-wasm",
- "cranelift-module",
+ "cranelift-module 0.138.1",
  "dunce",
  "ed25519-dalek",
  "fallible-iterator",
@@ -9421,11 +9572,11 @@ dependencies = [
  "base64 0.22.1",
  "bitlex",
  "block",
- "cranelift-codegen",
+ "cranelift-codegen 0.125.4",
  "cranelift-frontend",
  "cranelift-jit",
  "cranelift-jit-wasm",
- "cranelift-module",
+ "cranelift-module 0.138.1",
  "dunce",
  "ed25519-dalek",
  "fallible-iterator",
@@ -9512,11 +9663,11 @@ dependencies = [
  "base64 0.22.1",
  "bitlex",
  "block",
- "cranelift-codegen",
+ "cranelift-codegen 0.125.4",
  "cranelift-frontend",
  "cranelift-jit",
  "cranelift-jit-wasm",
- "cranelift-module",
+ "cranelift-module 0.138.1",
  "dunce",
  "ed25519-dalek",
  "fallible-iterator",
@@ -9602,11 +9753,11 @@ dependencies = [
  "base64 0.22.1",
  "bitlex",
  "block",
- "cranelift-codegen",
+ "cranelift-codegen 0.125.4",
  "cranelift-frontend",
  "cranelift-jit",
  "cranelift-jit-wasm",
- "cranelift-module",
+ "cranelift-module 0.138.1",
  "dunce",
  "ed25519-dalek",
  "fallible-iterator",
@@ -9690,11 +9841,11 @@ dependencies = [
  "base64 0.22.1",
  "bitlex",
  "block",
- "cranelift-codegen",
+ "cranelift-codegen 0.125.4",
  "cranelift-frontend",
  "cranelift-jit",
  "cranelift-jit-wasm",
- "cranelift-module",
+ "cranelift-module 0.138.1",
  "dunce",
  "ed25519-dalek",
  "fallible-iterator",
@@ -9781,11 +9932,11 @@ dependencies = [
  "base64 0.22.1",
  "bitlex",
  "block",
- "cranelift-codegen",
+ "cranelift-codegen 0.125.4",
  "cranelift-frontend",
  "cranelift-jit",
  "cranelift-jit-wasm",
- "cranelift-module",
+ "cranelift-module 0.138.1",
  "dunce",
  "ed25519-dalek",
  "fallible-iterator",
@@ -9869,11 +10020,11 @@ dependencies = [
  "base64 0.22.1",
  "bitlex",
  "block",
- "cranelift-codegen",
+ "cranelift-codegen 0.125.4",
  "cranelift-frontend",
  "cranelift-jit",
  "cranelift-jit-wasm",
- "cranelift-module",
+ "cranelift-module 0.138.1",
  "dunce",
  "ed25519-dalek",
  "fallible-iterator",
@@ -9960,11 +10111,11 @@ dependencies = [
  "base64 0.22.1",
  "bitlex",
  "block",
- "cranelift-codegen",
+ "cranelift-codegen 0.125.4",
  "cranelift-frontend",
  "cranelift-jit",
  "cranelift-jit-wasm",
- "cranelift-module",
+ "cranelift-module 0.138.1",
  "dunce",
  "ed25519-dalek",
  "fallible-iterator",
@@ -10074,11 +10225,11 @@ dependencies = [
  "base64 0.22.1",
  "bitlex",
  "block",
- "cranelift-codegen",
+ "cranelift-codegen 0.125.4",
  "cranelift-frontend",
  "cranelift-jit",
  "cranelift-jit-wasm",
- "cranelift-module",
+ "cranelift-module 0.138.1",
  "dunce",
  "ed25519-dalek",
  "fallible-iterator",
@@ -10168,11 +10319,11 @@ dependencies = [
  "base64 0.22.1",
  "bitlex",
  "block",
- "cranelift-codegen",
+ "cranelift-codegen 0.125.4",
  "cranelift-frontend",
  "cranelift-jit",
  "cranelift-jit-wasm",
- "cranelift-module",
+ "cranelift-module 0.138.1",
  "dunce",
  "ed25519-dalek",
  "fallible-iterator",
@@ -10256,11 +10407,11 @@ dependencies = [
  "base64 0.22.1",
  "bitlex",
  "block",
- "cranelift-codegen",
+ "cranelift-codegen 0.125.4",
  "cranelift-frontend",
  "cranelift-jit",
  "cranelift-jit-wasm",
- "cranelift-module",
+ "cranelift-module 0.138.1",
  "dunce",
  "ed25519-dalek",
  "fallible-iterator",
@@ -10344,11 +10495,11 @@ dependencies = [
  "base64 0.22.1",
  "bitlex",
  "block",
- "cranelift-codegen",
+ "cranelift-codegen 0.125.4",
  "cranelift-frontend",
  "cranelift-jit",
  "cranelift-jit-wasm",
- "cranelift-module",
+ "cranelift-module 0.138.1",
  "dunce",
  "ed25519-dalek",
  "fallible-iterator",
@@ -10420,11 +10571,11 @@ dependencies = [
  "base64 0.22.1",
  "bitlex",
  "block",
- "cranelift-codegen",
+ "cranelift-codegen 0.125.4",
  "cranelift-frontend",
  "cranelift-jit",
  "cranelift-jit-wasm",
- "cranelift-module",
+ "cranelift-module 0.138.1",
  "dunce",
  "ed25519-dalek",
  "fallible-iterator",
@@ -10496,11 +10647,11 @@ dependencies = [
  "base64 0.22.1",
  "bitlex",
  "block",
- "cranelift-codegen",
+ "cranelift-codegen 0.125.4",
  "cranelift-frontend",
  "cranelift-jit",
  "cranelift-jit-wasm",
- "cranelift-module",
+ "cranelift-module 0.138.1",
  "dunce",
  "ed25519-dalek",
  "fallible-iterator",
@@ -10598,11 +10749,11 @@ dependencies = [
  "base64 0.22.1",
  "bitlex",
  "block",
- "cranelift-codegen",
+ "cranelift-codegen 0.125.4",
  "cranelift-frontend",
  "cranelift-jit",
  "cranelift-jit-wasm",
- "cranelift-module",
+ "cranelift-module 0.138.1",
  "dunce",
  "ed25519-dalek",
  "fallible-iterator",
@@ -10747,11 +10898,11 @@ dependencies = [
 name = "rerail-ukl-vec"
 version = "0.1.0"
 dependencies = [
- "cranelift-codegen",
+ "cranelift-codegen 0.125.4",
  "cranelift-frontend",
  "cranelift-jit",
  "cranelift-jit-wasm",
- "cranelift-module",
+ "cranelift-module 0.138.1",
  "cranelift-native",
  "naga",
  "rerail-c-lean",
@@ -10794,11 +10945,11 @@ dependencies = [
  "base64 0.22.1",
  "bitlex",
  "block",
- "cranelift-codegen",
+ "cranelift-codegen 0.125.4",
  "cranelift-frontend",
  "cranelift-jit",
  "cranelift-jit-wasm",
- "cranelift-module",
+ "cranelift-module 0.138.1",
  "dunce",
  "ed25519-dalek",
  "fallible-iterator",
@@ -12100,6 +12251,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "23f0c9c52aa7cd7d77769a4cfe2a9adb1b331f489a41d912ce14513d5ab995c6"
 dependencies = [
  "unicode-ident",
+]
+
+[[package]]
+name = "wasmtime-internal-core"
+version = "51.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "07cb09d8608a4343c2f039f4ed8ef734c08733887e5e50a19711668c324a1efd"
+dependencies = [
+ "hashbrown 0.17.1",
+ "libm",
 ]
 
 [[package]]

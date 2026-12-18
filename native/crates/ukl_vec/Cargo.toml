@@ -25,7 +25,7 @@ rerail-reads = { path = "../reads" }
 # The code tape compiled (`jit`, decision 0567 step 3), as the engine's other JIT modules are (`rerail-clif`).
 cranelift-codegen = "=0.125.4"
 cranelift-frontend = "=0.125.4"
-cranelift-module = "=0.125.4"
+cranelift-module = "=0.138.1"
 cranelift-native = "=0.125.4"
 # The WGSL census's validation (`wgsl::census`, a development hook of the tests' builds).
 naga = { version = "=30.0.2", features = ["wgsl-in"], optional = true }
