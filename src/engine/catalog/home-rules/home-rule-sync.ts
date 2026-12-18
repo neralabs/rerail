@@ -111,6 +111,8 @@ export interface DecisionInput {
   readonly duplicate: boolean;
   /** Each pending file still holds its own before or after bytes, including a partly written set of helpers. */
   readonly pendingFilesMatch?: boolean;
+  /** A writer edited the older compatibility payload after the canonical file gained authored target-only changes. */
+  readonly authoredProjectionInvalidated?: boolean;
 }
 
 export type Decision =
@@ -136,6 +138,8 @@ export function decideHomeRule(input: DecisionInput): Decision {
     const entryOurs = file.entry === record.entry || file.entry === pending.entry;
     if (textOurs && entryOurs) return "export";
   }
+  // The old writer never saw the authored canonical version: this is a three-version conflict, not a row-only edit.
+  if (input.authoredProjectionInvalidated === true) return "conflict";
   const same = rendered !== undefined && fileAsRendered !== undefined
     && rendered.text === fileAsRendered.text && rendered.entry === fileAsRendered.entry;
   if (record !== undefined) {
@@ -503,6 +507,7 @@ export function planHomeRuleSync(db: RerailDatabase, options: HomeRuleSyncOption
       rendered: renderedDigests,
       folderListed: listing.listed,
       duplicate: named.length > 1,
+      authoredProjectionInvalidated: record?.requiresNewCore === true && record.runtimeDocument != null && row?.runtimeDocument === undefined,
       ...(record?.pendingFiles == null ? {} : {
         pendingFilesMatch: Object.entries(record.pendingFiles).every(([path, bytes]) => {
           const current = textOrNull(path);
@@ -654,7 +659,9 @@ function itemsOf(state: HomeRuleState, folder: string, shadowedIn: readonly stri
       return [{
         ...base,
         outcome: "refuse",
-        reason: `Its file and its database row both changed since they were last in step, differently; the database's copy keeps running${state.rendered === undefined ? "" : ` and is written to ${join(HOME_RULES_CONFLICTS_FOLDER, state.rendered.fileName)} to compare`}.`,
+        reason: state.decisionInput.authoredProjectionInvalidated === true
+          ? `The older compatibility payload was edited or removed after this file gained authored target-only changes. That writer never saw this file's version; both are preserved until you choose.`
+          : `Its file and its database row both changed since they were last in step, differently; the database's copy keeps running${state.rendered === undefined ? "" : ` and is written to ${join(HOME_RULES_CONFLICTS_FOLDER, state.rendered.fileName)} to compare`}.`,
         fix: `rerail migrate --choose keep:${id}=file (the file wins) or --choose keep:${id}=database (the database's copy wins).`,
       }];
     case "duplicate":
@@ -804,6 +811,8 @@ export function applyHomeRulePlan(db: RerailDatabase, options: HomeRuleSyncOptio
           tx.delete(homeRuleRecords).where(eq(homeRuleRecords.ruleId, id)).run();
           continue;
         }
+        const state = plan.states.find(state => state.id === id)!;
+        const keepsProjection = !target.converted && state.row?.runtimeDocument !== undefined;
         tx.update(homeRuleRecords).set({
           fileName: target.fileName,
           helpers: target.helpers,
@@ -816,11 +825,11 @@ export function applyHomeRulePlan(db: RerailDatabase, options: HomeRuleSyncOptio
           pendingRowDigest: null,
           pendingFileName: null,
           pendingFiles: null,
-          runtimeDocument: target.converted ? null : plan.states.find(state => state.id === id)?.record?.runtimeDocument ?? null,
-          runtimeSourceDocument: target.converted ? null : plan.states.find(state => state.id === id)?.record?.runtimeSourceDocument ?? plan.states.find(state => state.id === id)?.row?.document ?? null,
-          runtimeSourceHash: target.converted ? null : plan.states.find(state => state.id === id)?.record?.runtimeSourceHash ?? null,
+          runtimeDocument: keepsProjection ? state.record?.runtimeDocument ?? null : null,
+          runtimeSourceDocument: target.converted ? null : state.row?.document ?? null,
+          runtimeSourceHash: keepsProjection ? state.record?.runtimeSourceHash ?? null : null,
+          runtimeRevision: keepsProjection ? state.record?.runtimeRevision ?? null : null,
           requiresNewCore: !target.converted && (() => {
-            const state = plan.states.find(state => state.id === id)!;
             if ((state.rendered?.gaps.length ?? 0) > 0) return state.record?.requiresNewCore ?? false;
             return state.record?.requiresNewCore === true || storedKind(state.row!.document) === "rerail"
               || (state.record?.runtimeSourceDocument != null && state.record.runtimeSourceDocument !== state.row!.document)

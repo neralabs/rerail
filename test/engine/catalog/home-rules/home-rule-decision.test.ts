@@ -40,6 +40,8 @@ describe("decideHomeRule", () => {
     ["the file was removed", input({ record: synced, fileEntry: "e1", row: "r1", rendered: R1 }), "import"],
     ["the row changed (an earlier Rerail edited it)", input({ record: synced, fileText: "t1", fileEntry: "e1", row: "r2", rendered: { text: "t2", entry: "e1" } }), "export"],
     ["the row was removed (an earlier Rerail removed it)", input({ record: synced, fileText: "t1", fileEntry: "e1" }), "export"],
+    ["an old edit invalidates an authored projection even though its canonical file is unchanged", input({ record: synced, fileText: "t1", fileEntry: "e1", row: "r2", rendered: { text: "t2", entry: "e1" }, authoredProjectionInvalidated: true }), "conflict"],
+    ["an old removal cannot erase an authored projection", input({ record: synced, fileText: "t1", fileEntry: "e1", authoredProjectionInvalidated: true }), "conflict"],
     ["the row changed to one that cannot be written", input({ record: synced, fileText: "t1", fileEntry: "e1", row: "r2" }), "unrenderable"],
     ["both changed, to the same", input({ record: synced, fileText: "t2", fileEntry: "e1", row: "r2", rendered: { text: "t2", entry: "e1" } }), "adopt"],
     ["both changed, differently", input({ record: synced, fileText: "t2", fileEntry: "e1", row: "r2", rendered: { text: "t3", entry: "e1" } }), "conflict"],
@@ -62,6 +64,10 @@ describe("decideHomeRule", () => {
       ["the file edited by a person since", "t9", "e2", "conflict"],
     ])("%s", (_name, fileText, fileEntry, expected) => {
       expect(decideHomeRule(input({ record: pending, fileText, fileEntry, row: "r2", rendered }))).toBe(expected);
+    });
+
+    it("resumes an explicit database choice after an authored-projection conflict", () => {
+      expect(decideHomeRule(input({ record: pending, fileText: "t1", fileEntry: "e1", row: "r2", rendered, authoredProjectionInvalidated: true }))).toBe("export");
     });
 
     it("a first export cut short (no file before it) finishes", () => {

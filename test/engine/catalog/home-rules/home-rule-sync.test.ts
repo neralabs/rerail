@@ -109,7 +109,7 @@ function snapshot({ home, db }: Machine): Record<string, unknown> {
     files,
     rows: db.all(sql`SELECT rule_id, kind, document_json, copied_from_rule_id FROM library_rules ORDER BY rule_id`),
     attachments: db.all(sql`SELECT repository_key, folder, source_id FROM rule_attachments WHERE source_kind = 'library_rule' ORDER BY 1, 2, 3`),
-    records: db.all(sql`SELECT rule_id, file_name, helpers_json, text_digest, entry_digest, row_digest, pending_text_digest FROM home_rule_records ORDER BY rule_id`),
+    records: db.all(sql`SELECT rule_id, file_name, helpers_json, text_digest, entry_digest, row_digest, pending_text_digest, runtime_document_json, runtime_source_document_json, runtime_source_hash, runtime_revision, requires_new_core FROM home_rule_records ORDER BY rule_id`),
   };
 }
 
@@ -387,6 +387,19 @@ describe("syncHomeRules: .rerail rules", () => {
     expect(getLibraryRule(m.db, "local:rr-print")!.document).toMatchObject({ kind: "rerail", rule: { source: expect.stringContaining('"use logging()"') } });
     expect(m.db.all<{ document_json: string }>(sql`SELECT document_json FROM library_rules WHERE rule_id = 'local:rr-print'`)[0]!.document_json).toBe(legacy);
     expect(m.db.all<{ requires_new_core: number }>(sql`SELECT requires_new_core FROM home_rule_records WHERE rule_id = 'local:rr-print'`)[0]!.requires_new_core).toBe(1);
+
+    // An arbitrary old binary can still edit its stale legacy A after the person authored canonical B.
+    const oldEdit = JSON.parse(legacy);
+    oldEdit.rule.source = oldEdit.rule.source.replace('"no print"', '"legacy edit"');
+    const oldBytes = JSON.stringify(oldEdit);
+    m.db.run(sql`UPDATE library_rules SET document_json = ${oldBytes}, payload_hash = 'sha256:old-edit' WHERE rule_id = 'local:rr-print'`);
+    const conflicted = runToEnd(m, { ...m.options, convert });
+    expect(conflicted.items.find(item => item.id === "local:rr-print")).toMatchObject({ outcome: "refuse", reason: expect.stringContaining("never saw this file") });
+    expect(readFileSync(path, "utf8")).toContain('"use logging()"');
+    expect(m.db.all<{ document_json: string }>(sql`SELECT document_json FROM library_rules WHERE rule_id = 'local:rr-print'`)[0]!.document_json).toBe(oldBytes);
+    runToEnd(m, { ...m.options, convert, answers: new Map([["keep:local:rr-print", "file"]]) });
+    expect(getLibraryRule(m.db, "local:rr-print")!.document).toMatchObject({ kind: "rerail", rule: { source: expect.stringContaining('"use logging()"') } });
+    expect(m.db.all<{ document_json: string }>(sql`SELECT document_json FROM library_rules WHERE rule_id = 'local:rr-print'`)[0]!.document_json).toBe(oldBytes);
   }, CHILD_TIMEOUT);
 
   it("resumes each partial multi-helper export without losing bytes or duplicating ids", async () => {
@@ -497,6 +510,35 @@ describe("an edited copy of a By Rerail rule that does not run (spec B9.2)", () 
 });
 
 describe("syncHomeRules: preserving concurrent and pre-existing work", () => {
+  it("resumes an explicit database choice after stale legacy edits conflict with an authored canonical projection", async () => {
+    const setup = async () => {
+      const m = await machine();
+      seed(m);
+      runToEnd(m);
+      writeFileSync(join(m.home, "rules", "no-print.json"), JSON.stringify(codeRule("local:no-print", { message: "Authored canonical B" })));
+      runToEnd(m);
+      upsertLibraryRule(m.db, m.options.installed, codeRule("local:no-print", { message: "Legacy A2 never saw B" }), "code");
+      expect(runToEnd(m).items.find(item => item.id === "local:no-print")?.outcome).toBe("refuse");
+      return m;
+    };
+    const clean = await setup();
+    const options = { ...clean.options, answers: new Map([["keep:local:no-print", "database"]]) };
+    const writes = stoppingWriter();
+    expect(syncHomeRules(clean.db, options, writes).items.every(item => item.outcome !== "refuse")).toBe(true);
+    expect(readFileSync(join(clean.home, "rules", "no-print.json"), "utf8")).toContain("Legacy A2 never saw B");
+    const expected = snapshot(clean);
+    for (let stop = 0; stop < writes.count(); stop += 1) {
+      const m = await setup();
+      const choice = { ...m.options, answers: options.answers };
+      expect(() => syncHomeRules(m.db, choice, stoppingWriter(stop))).toThrow(Stopped);
+      // Before the first journal write the choice was not recorded; after it pending recovery carries it.
+      const resumed = runToEnd(m, stop === 0 ? choice : m.options);
+      expect(resumed.items.every(item => item.outcome !== "refuse")).toBe(true);
+      expect(snapshot(m)).toEqual(expected);
+      expect(getLibraryRule(m.db, "local:no-print")!.document).toMatchObject({ kind: "code", rule: { clauses: expect.arrayContaining([expect.objectContaining({ violation: expect.objectContaining({ message: "Legacy A2 never saw B" }) })]) } });
+    }
+  });
+
   it("does not adopt an unrelated rules folder on first activation without explicit consent", async () => {
     const m = await machine();
     seed(m);
