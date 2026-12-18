@@ -242,10 +242,13 @@ export class RerailLocalChecks {
     return { ...outcome, failures: outcome.failures.filter(failure => failure.policy === null || !outside.has(failure.policy)) };
   }
 
-  /** The measured time of the one group `matching` runs in; Infinity when its rules run in several groups. */
+  /**
+   * The measured times of the groups `matching` runs in, added up as if they ran one after another, as one run of
+   * them did before groups; unknown while a group has none.
+   */
   #groupWallMs(active: readonly RerailRuleEntry[], matching: readonly RerailRuleEntry[]): number | undefined {
-    const groups = localGroups(active, matching);
-    return groups.length === 1 ? this.#host.pool.measuredWallMs?.(rrRunPolicies(groups[0]!), rrRunOptions(groups[0]!)) : Infinity;
+    const times = localGroups(active, matching).map(group => this.#host.pool.measuredWallMs?.(rrRunPolicies(group), rrRunOptions(group)));
+    return times.every((time): time is number => time !== undefined) ? times.reduce((sum, time) => sum + time, 0) : undefined;
   }
 
   #estimatedWallMs(edits?: readonly CodeRuleEdit[]): number {

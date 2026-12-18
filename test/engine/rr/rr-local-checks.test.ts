@@ -231,6 +231,45 @@ describe("RerailLocalChecks", () => {
     }
   });
 
+  it("waits for an edit whose rules run in two groups once both were measured, by their sum", async () => {
+    const root = tempDir("rr-local-groups-");
+    const ruleDir = tempDir("rr-local-groups-rules-");
+    writeFileSync(join(root, "a.ts"), "const x = 1;\n");
+    // A pack of 128 rules is a group of its own; a smaller pack's rule runs in another.
+    const pack = Array.from({ length: 128 }, (_, index) => makeRule(ruleDir, `pack-${index}`, ["**/*.ts"], "typescript"));
+    const own = makeRule(ruleDir, "small-ts", ["**/*.ts"], "typescript");
+    const small: RerailRuleEntry = { ...own, provenance: { ...own.provenance, source: { kind: "pack", id: "small", packId: "small" } } };
+    const worker: ResidentRrSession = {
+      lost: undefined,
+      async run(_root, run) {
+        const wallMs = run.policies.length === 1 ? 400 : 300;
+        return { status: "completed", files: 1, wallMs, peakRssBytes: 1024, failures: [], findings: [] };
+      },
+      forget: () => undefined,
+      async close() { return undefined; },
+    };
+    const pool = new RrLocalPool(() => worker, new PoolMemory(), () => 1, () => 5_000);
+    pool.hold();
+    try {
+      const checks = new RerailLocalChecks({
+        sessionId: "s1",
+        workspaceRoot: root,
+        rules: () => [...pack, small],
+        catalogRevision: () => "v1",
+        audits: { start: () => "audit", finish: () => undefined, progress: () => undefined, interrupt: () => undefined },
+        steerTarget: { sessionId: "s1", delivery: { requestSteer: async () => undefined }, workspaceRoot: root, presentPath: path => path, steerShell: undefined },
+        nestedCheckouts: () => [],
+        pool,
+      });
+      const edit: CodeRuleEdit = { path: "a.ts", language: "typescript", generatedText: "const x = 1;\n", previousText: "" };
+      await checks.check([edit], 1, "ai-output", "steer", "session");
+      // 300 and 400 ms, and the 150 ms margin: 850 ms.
+      expect([checks.quickWithin(1_000, [edit]), checks.quickWithin(800, [edit])]).toEqual([true, false]);
+    } finally {
+      await pool.release();
+    }
+  });
+
   it("isolates session preimages from repository edits and retries deferred !asWritten session edits at turn end", async () => {
     const root = tempDir("rr-local-owner-");
     const ruleDir = tempDir("rr-local-owner-rules-");
