@@ -767,8 +767,8 @@ function mergedPackLines(merged: readonly MergedPack[]): string[] {
 
 /**
  * `rerail packs update`: moves each installed pack to the newest version on the update channel that the active core
- * loads, one at a time, each step on stderr as it starts. A pack npm could not be asked about is a warning; one that
- * could not be installed, or does not load, is put back and fails the command, naming why.
+ * loads, one at a time, each step on stderr as it starts. A registry check that failed fails the explicit command too,
+ * so it stays pending for retry. A pack that could not be installed or does not load is put back, with why.
  */
 async function update(args: readonly string[], usage: () => string, store: PackStore, restricted: boolean, force = true): Promise<number> {
   parseArguments(args, { flags: [], options: [] }, argument => `Unknown packs update option: ${argument}\n\n${usage()}`);
