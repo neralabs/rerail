@@ -72,6 +72,8 @@ export const COMMAND_CASES: Record<string, CommandCase> = {
   update: { coveredBy: "update-and-leave" },
   "update status": { coveredBy: "update-and-leave" },
   "update check": { coveredBy: "first-day" },
+  migrate: { coveredBy: "update-and-leave" },
+  "rules migrate": { coveredBy: "update-and-leave" },
   packs: { coveredBy: "published-packs" },
   "packs add": { coveredBy: "published-packs" },
   start: { coveredBy: "first-day" },
