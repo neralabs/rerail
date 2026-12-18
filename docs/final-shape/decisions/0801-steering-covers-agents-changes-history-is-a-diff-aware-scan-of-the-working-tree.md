@@ -102,7 +102,9 @@ cost.
 
 5. **Stored rows are facts, and what counts is decided by queries.**
    - The audit recorder writes each finding as a row of `audit_violations` in the same transaction as its audit, in
-     application code, in one place. The history triggers are removed; nothing derives rows behind the recorder.
+     application code, in one place. The history triggers are removed; nothing derives rows behind the recorder. One
+     trigger stays, `audits_facts_delete`, which deletes an audit's rows with the audit, whoever deletes it, and derives
+     none (review of PR 1744).
    - A row holds the finding's facts: rule and revision, checkout, 0793's identity, the fingerprint, whether it is at
      the merge base, the audit's origin, mode, attribution and claimants, and when it was seen. Scans' findings get
      rows too, marked as a scan's.
