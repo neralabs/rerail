@@ -3410,7 +3410,7 @@ impl Drop for PendingWriteGuard {
     }
 }
 
-static PENDING_WRITES: PendingWrites = PendingWrites::new();
+static PENDING_WRITES: std::sync::LazyLock<PendingWrites> = std::sync::LazyLock::new(PendingWrites::new);
 
 /// Persists an updated `CorpusMemoLayer` snapshot on a background thread (always joined by [`wait_pending`] before
 /// the store drains write-back).
