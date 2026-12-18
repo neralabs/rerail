@@ -6,7 +6,7 @@ Versions are numbered as in [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
-0.3.3 lets a repository choose its release channel. `.rerail/rerail.json` can name `"channel": "latest"`, `"next"` or `"canary"`, and a pack listed there without a version follows that channel. `rerail config install` installs exactly the Rerail and packs the file resolves to, so your machine, your pull request reviews and a hosted scanner all run the same versions, and `rerail config resolve --json` shows what they are. A file that names a channel needs `"core": "^0.3.3-0"`, which `rerail config migrate` writes for you. Hooks also wait less with many packs installed, a large pack such as Python's now loads on a small or busy machine, and damaged session records and databases are repaired or explained. Nothing needs changing when you update.
+0.3.3 lets a repository choose its release channel. `.rerail/rerail.json` can name `"channel": "latest"`, `"next"` or `"canary"`, and a pack listed there without a version follows that channel. `rerail config install` installs exactly the Rerail and packs the file resolves to, so your machine, your pull request reviews and a hosted scanner all run the same versions, and `rerail config resolve --json` shows what they are. A file that names a channel, or lists a pack without a version, needs a `core` that excludes Rerail before 0.3.3, such as `"core": ">=0.3.3-0"`; Rerail's message names the line to write. Hooks also wait less with many packs installed, a large pack such as Python's now loads on a small or busy machine, and damaged session records and databases are repaired or explained. Nothing needs changing when you update.
 
 ## 0.3.2 (2026-12-17)
 
