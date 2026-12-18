@@ -1,19 +1,21 @@
 /**
  * The personal-rules sync on a real database and Rerail home: the first migration of every 0.2.x database rule into
  * files, each side's change carried to the other, conflicts kept, and a run stopped before any one of its writes
- * finishing on the next run with nothing written twice and nothing lost. The writer here throws before its Nth write,
- * which is where a crash between two writes leaves the files and the database (each write itself is atomic).
+ * finishing on the next run with nothing written twice and nothing lost. The writer throws between synchronous calls.
+ * These are model-level interruption boundaries, not process or power failures: they do not cover SQLite WAL/fsync
+ * ordering, native-addon writes or concurrent writers that ignore the home lock. Atomic-writer races are tested separately.
  */
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { sql } from "drizzle-orm";
 import { describe, expect, it } from "vitest";
-import { applyHomeRulePlan, planHomeRuleSync, personalRulesRequiringNewCore, syncHomeRules, withHomeRulesLock, type HomeRulesWriter, type HomeRuleSyncOptions } from "../../../../src/engine/catalog/home-rules/home-rule-sync.js";
+import { applyHomeRulePlan, planHomeRuleSync, personalRulesIncompatibleWithReader, syncHomeRules, withHomeRulesLock, type HomeRulesWriter, type HomeRuleSyncOptions } from "../../../../src/engine/catalog/home-rules/home-rule-sync.js";
 import { HOME_RULES_SCHEMA } from "../../../../src/engine/catalog/home-rules/home-rules-file.js";
 import { createdRulesDirectory, readCreatedRerailRule, type StoredRerailRule } from "../../../../src/engine/catalog/rerail-rules/created-rerail-rule.js";
 import { addAttachment } from "../../../../src/engine/catalog/rule-configuration.js";
 import { getLibraryRule, storeLibraryRule, upsertLibraryRule } from "../../../../src/engine/catalog/rule-library.js";
-import type { RerailDatabase } from "../../../../src/engine/storage/database.js";
+import { openSqliteDatabase, type RerailDatabase } from "../../../../src/engine/storage/database.js";
+import { pendingMigrations } from "../../../../src/engine/migration/pending-migrations.js";
 import { migrateRerailSource } from "../../../../src/engine/catalog/migration/rerail-source-migration.js";
 import { libraryRules, ruleSettings } from "../../../../src/engine/storage/schema.js";
 import { migrationWriter } from "../../../../src/engine/migration/upgrade-migration.js";
@@ -230,6 +232,8 @@ describe("syncHomeRules: after the migration", () => {
 
     rmSync(path);
     runToEnd(m);
+    expect(getLibraryRule(m.db, "local:no-print")).toBeDefined();
+    runToEnd(m, { ...m.options, confirmedMissing: new Set(["local:no-print"]) });
     expect(getLibraryRule(m.db, "local:no-print")).toBeUndefined();
     expect(runToEnd(m).plan.pending).toBe(false);
   });
@@ -404,6 +408,14 @@ describe("syncHomeRules: .rerail rules", () => {
     expect(rule.document.kind === "rerail" && rule.document.rule.source).toContain('"no print()"');
     expect(m.db.all<{ document_json: string }>(sql`SELECT document_json FROM library_rules WHERE rule_id = 'local:rr-print'`)[0]!.document_json).toBe(legacy);
     expect(m.db.all<{ requires_new_core: number }>(sql`SELECT requires_new_core FROM home_rule_records WHERE rule_id = 'local:rr-print'`)[0]!.requires_new_core).toBe(0);
+    expect(personalRulesIncompatibleWithReader(m.home, "legacy-database")).toEqual([]);
+    expect(personalRulesIncompatibleWithReader(m.home, "modern-database")).toEqual(["local:rr-print"]);
+    const helper = join(m.home, "rules", "lib", "calls.rerail");
+    const helperText = readFileSync(helper, "utf8");
+    writeFileSync(helper, `${helperText}// Not yet synced\n`);
+    expect(personalRulesIncompatibleWithReader(m.home, "legacy-database")).toEqual(["local:rr-print"]);
+    writeFileSync(helper, helperText);
+    expect(personalRulesIncompatibleWithReader(m.home, "legacy-database")).toEqual([]);
     // A later target-only file edit updates the runtime projection, not the downgrade-readable payload.
     const path = join(m.home, "rules", "rr-print.rerail");
     writeFileSync(path, readFileSync(path, "utf8").replace('"no print()"', '"use logging()"'));
@@ -501,7 +513,7 @@ describe("an edited copy of a By Rerail rule that does not run (spec B9.2)", () 
     seed(m);
     runToEnd(m);
     rmSync(join(m.home, "rules", "no-print.json"));
-    const plan = planHomeRuleSync(m.db, m.options);
+    const plan = planHomeRuleSync(m.db, { ...m.options, confirmedMissing: new Set(["local:no-print"]) });
     const direct = stoppingWriter();
     const items = applyHomeRulePlan(m.db, m.options, plan, {
       ...direct,
@@ -579,7 +591,7 @@ describe("syncHomeRules: preserving concurrent and pre-existing work", () => {
     expect(getLibraryRule(m.db, "local:other")).toBeDefined();
   });
 
-  it("keeps a stray entry that disagrees with the row (Lean F2), including every crash point", async () => {
+  it("keeps a stray entry that disagrees with the row through every interrupted write", async () => {
     const clean = await machine();
     seed(clean);
     const config = JSON.stringify({ schema: HOME_RULES_SCHEMA, rules: { "local:no-print": { repositories: { [OTHER_REPOSITORY]: ["private"] } } } });
@@ -606,7 +618,7 @@ describe("syncHomeRules: preserving concurrent and pre-existing work", () => {
     const path = join(m.home, "rules", "no-print.json");
     if (action === "delete") rmSync(path);
     else writeFileSync(path, JSON.stringify(codeRule("local:no-print", { message: "File edit" })));
-    const plan = planHomeRuleSync(m.db, m.options);
+    const plan = planHomeRuleSync(m.db, { ...m.options, confirmedMissing: new Set(["local:no-print"]) });
     let raced = false;
     const direct = stoppingWriter();
     const items = applyHomeRulePlan(m.db, m.options, plan, {
@@ -625,6 +637,84 @@ describe("syncHomeRules: preserving concurrent and pre-existing work", () => {
     expect(JSON.stringify(getLibraryRule(m.db, "local:no-print")?.document)).toContain("Concurrent 0.2.7 edit");
     expect(m.db.all(sql`SELECT repository_key FROM rule_attachments WHERE source_id = 'local:no-print' ORDER BY repository_key`)).toHaveLength(2);
     expect(existsSync(path)).toBe(action !== "delete");
+  });
+
+  it.each(["file", "folder"] as const)("preserves attachments and settings while a %s is moved aside and recreated", async what => {
+    const m = await machine();
+    seed(m);
+    m.db.insert(ruleSettings).values({
+      ownerKind: "repository", ownerId: REPOSITORY, folder: "web", targetKind: "rule", targetId: "local:no-print", mode: "log", updatedAt: 1,
+    }).run();
+    runToEnd(m);
+    const before = snapshot(m);
+    const settings = m.db.select().from(ruleSettings).all();
+    const path = join(m.home, "rules", ...(what === "file" ? ["no-print.json"] : []));
+    const aside = join(m.home, `aside-${what}`);
+    renameSync(path, aside);
+
+    runToEnd(m);
+    expect(m.db.all(sql`SELECT rule_id FROM library_rules`)).toHaveLength(4);
+    expect(m.db.select().from(ruleSettings).all()).toEqual(settings);
+    renameSync(aside, path);
+    runToEnd(m);
+
+    expect(snapshot(m)).toEqual(before);
+    expect(m.db.select().from(ruleSettings).all()).toEqual(settings);
+  });
+
+  it("rechecks an absent rule after backup and preserves its metadata when the file reappears", async () => {
+    const m = await machine();
+    seed(m);
+    runToEnd(m);
+    const before = snapshot(m);
+    const path = join(m.home, "rules", "no-print.json");
+    const text = readFileSync(path, "utf8");
+    rmSync(path);
+    const plan = planHomeRuleSync(m.db, { ...m.options, confirmedMissing: new Set(["local:no-print"]) });
+    const direct = stoppingWriter();
+    let recreated = false;
+    applyHomeRulePlan(m.db, m.options, plan, {
+      ...direct,
+      database(label, action) {
+        if (label.includes("whose file was removed")) {
+          writeFileSync(path, text);
+          recreated = true;
+        }
+        return direct.database(label, action);
+      },
+    });
+    expect(recreated).toBe(true);
+    expect(snapshot(m)).toEqual(before);
+  });
+
+  it("removes a persistently absent rule only after confirmation, retaining its settings on recreation", async () => {
+    const m = await machine();
+    seed(m);
+    m.db.insert(ruleSettings).values({
+      ownerKind: "repository", ownerId: REPOSITORY, folder: "web", targetKind: "rule", targetId: "local:no-print", mode: "log", updatedAt: 1,
+    }).run();
+    runToEnd(m);
+    const settings = m.db.select().from(ruleSettings).all();
+    const attachments = m.db.all(sql`SELECT * FROM rule_attachments WHERE source_id = 'local:no-print'`);
+    const config = readFileSync(join(m.home, "rules.json"), "utf8");
+    const path = join(m.home, "rules", "no-print.json");
+    const text = readFileSync(path, "utf8");
+    rmSync(path);
+    const first = runToEnd(m);
+    expect(first.plan.states.find(state => state.id === "local:no-print")?.decision).toBe("missing");
+    expect(getLibraryRule(m.db, "local:no-print")).toBeDefined();
+
+    runToEnd(m, { ...m.options, confirmedMissing: new Set(["local:no-print"]) });
+    expect(getLibraryRule(m.db, "local:no-print")).toBeUndefined();
+    expect(m.db.select().from(ruleSettings).all()).toEqual(settings);
+    expect(m.db.all(sql`SELECT * FROM rule_attachments WHERE source_id = 'local:no-print'`)).toEqual(attachments);
+    expect(readFileSync(join(m.home, "rules.json"), "utf8")).toBe(config);
+
+    writeFileSync(path, text);
+    runToEnd(m);
+    expect(getLibraryRule(m.db, "local:no-print")).toBeDefined();
+    expect(m.db.select().from(ruleSettings).all()).toEqual(settings);
+    expect(m.db.all(sql`SELECT * FROM rule_attachments WHERE source_id = 'local:no-print'`)).toEqual(attachments);
   });
 
   it("preserves rows when the rules folder cannot be listed", async () => {
@@ -655,22 +745,94 @@ describe("syncHomeRules: preserving concurrent and pre-existing work", () => {
   });
 });
 
-describe("personalRulesRequiringNewCore", () => {
-  it("reads absent and unmigrated homes without upgrading, then names authored edits including JSON", async () => {
-    const home = await temporaryDirectory();
-    expect(personalRulesRequiringNewCore(home)).toEqual([]);
+describe("personalRulesIncompatibleWithReader", () => {
+  it("allows mechanical rollback only for legacy readers and protects edits before the next sync", async () => {
     const m = await machine();
     seed(m);
     runToEnd(m);
-    expect(personalRulesRequiringNewCore(m.home)).toEqual([]);
+    const ids = ["local:lonely", "local:no-print", "local:schema-talk", "loose-copy"];
+    expect(personalRulesIncompatibleWithReader(m.home, "home-files-v1")).toEqual([]);
+    expect(personalRulesIncompatibleWithReader(m.home, "legacy-database")).toEqual([]);
+    expect(personalRulesIncompatibleWithReader(m.home, "modern-database")).toEqual(ids);
+
+    writeFileSync(join(m.home, "rules", "no-print.json"), JSON.stringify(codeRule("local:no-print", { message: "Not synced yet" })));
+    expect(personalRulesIncompatibleWithReader(m.home, "legacy-database")).toEqual(["local:no-print"]);
+    const path = join(m.home, "rules.json");
+    const config = JSON.parse(readFileSync(path, "utf8"));
+    config.rules["local:lonely"].repositories = { [REPOSITORY]: ["api"] };
+    writeFileSync(path, JSON.stringify(config));
+    expect(personalRulesIncompatibleWithReader(m.home, "legacy-database")).toEqual(["local:lonely", "local:no-print"]);
+    m.db.run(sql`DELETE FROM library_rules WHERE rule_id = 'local:schema-talk'`);
+    expect(personalRulesIncompatibleWithReader(m.home, "legacy-database")).toEqual(["local:lonely", "local:no-print", "local:schema-talk"]);
+    m.db.run(sql`UPDATE library_rules SET document_json = json_set(document_json, '$.rule.revision', 2) WHERE rule_id = 'loose-copy'`);
+    expect(personalRulesIncompatibleWithReader(m.home, "legacy-database")).toEqual(ids);
+  });
+
+  it("names unsynchronized files even when no database or ownership marker exists", async () => {
+    const home = await temporaryDirectory();
+    mkdirSync(join(home, "rules"));
+    writeFileSync(join(home, "rules", "new.json"), JSON.stringify(codeRule("local:new")));
+    expect(personalRulesIncompatibleWithReader(home, "legacy-database")).toEqual(["local:new"]);
+    expect(personalRulesIncompatibleWithReader(home, "modern-database")).toEqual(["local:new"]);
+    expect(personalRulesIncompatibleWithReader(home, "home-files-v1")).toEqual([]);
+    expect(existsSync(join(home, "rerail.sqlite"))).toBe(false);
+  });
+
+  it("reads a legacy schema while another connection's additive table is uncommitted, without upgrading it", async () => {
+    const m = await machine();
+    seed(m);
+    m.db.run(sql`DROP TABLE home_rule_records`);
+    m.db.$client.exec("BEGIN; CREATE TABLE home_rule_records (uncommitted TEXT)");
+    try {
+      expect(personalRulesIncompatibleWithReader(m.home, "legacy-database")).toEqual([]);
+      const reader = openSqliteDatabase(m.db.$client.name, { readonly: true });
+      try {
+        expect(getLibraryRule(reader, "local:no-print")).toBeDefined();
+        expect(planHomeRuleSync(reader, m.options).states).toHaveLength(4);
+        expect(reader.all(sql`SELECT name FROM sqlite_master WHERE name = 'home_rule_records'`)).toEqual([]);
+      } finally {
+        reader.$client.close();
+      }
+    } finally {
+      m.db.$client.exec("ROLLBACK");
+    }
+    expect(m.db.all(sql`SELECT name FROM sqlite_master WHERE name = 'home_rule_records'`)).toEqual([]);
+  });
+
+  it("does not upgrade or write a database whose creator has not committed any table", async () => {
+    const home = await temporaryDirectory();
+    const path = join(home, "rerail.sqlite");
+    const creator = openSqliteDatabase(path);
+    creator.$client.exec("BEGIN; CREATE TABLE library_rules (rule_id TEXT)");
+    try {
+      expect(pendingMigrations({ home, repository: undefined, coreVersion: "0.3.0" })).toEqual([]);
+      expect(personalRulesIncompatibleWithReader(home, "legacy-database")).toEqual([]);
+      expect(personalRulesIncompatibleWithReader(home, "modern-database")).toEqual([]);
+      const observer = openSqliteDatabase(path, { readonly: true });
+      try {
+        expect(observer.all(sql`SELECT name FROM sqlite_master`)).toEqual([]);
+      } finally {
+        observer.$client.close();
+      }
+      expect(creator.$client.inTransaction).toBe(true);
+    } finally {
+      creator.$client.exec("ROLLBACK");
+      creator.$client.close();
+    }
+  });
+
+  it("reads absent and unmigrated homes without upgrading, then names authored edits including JSON", async () => {
+    const home = await temporaryDirectory();
+    expect(personalRulesIncompatibleWithReader(home, "legacy-database")).toEqual([]);
+    const m = await machine();
+    seed(m);
+    runToEnd(m);
+    expect(personalRulesIncompatibleWithReader(m.home, "legacy-database")).toEqual([]);
     const path = join(m.home, "rules", "no-print.json");
     writeFileSync(path, JSON.stringify(codeRule("local:no-print", { message: "Authored edit" })));
     runToEnd(m);
-    expect(personalRulesRequiringNewCore(m.home)).toEqual(["local:no-print"]);
+    expect(personalRulesIncompatibleWithReader(m.home, "legacy-database")).toEqual(["local:no-print"]);
     expect(m.db.all<{ document_json: string }>(sql`SELECT document_json FROM library_rules WHERE rule_id = 'local:no-print'`)[0]!.document_json).not.toContain("Authored edit");
-    m.db.run(sql`DROP TABLE home_rule_records`);
-    expect(personalRulesRequiringNewCore(m.home)).toEqual([]);
-    expect(m.db.all(sql`SELECT name FROM sqlite_master WHERE name = 'home_rule_records'`)).toEqual([]);
   });
 });
 

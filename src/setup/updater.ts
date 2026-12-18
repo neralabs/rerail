@@ -33,7 +33,7 @@ import { ensureSqlite, type SqliteRepairResult } from "../runtime/sqlite-repair.
 import { CURRENT_LINK, defaultRerailHome, LAUNCHER_DIR, RERAIL_DATABASE_FILE, UPDATE_STATE_FILE, VERSIONS_DIR } from "../engine/storage/rerail-home.js";
 import { ENTRY_POINTS, RERAIL_PACKAGE_NAME } from "../engine/package-root.js";
 import { pinnedNodePath } from "../engine/node/node-path.js";
-import { personalRulesRequiringNewCore, withHomeRulesLock } from "../engine/catalog/home-rules/home-rule-sync.js";
+import { personalRulesIncompatibleWithReader, withHomeRulesLock } from "../engine/catalog/home-rules/home-rule-sync.js";
 
 export const DEFAULT_UPDATE_CHANNEL = "latest";
 
@@ -856,7 +856,7 @@ export class ManagedUpdater {
   private async withCompatiblePersonalRules<T>(installation: Installation, action: () => Promise<T>): Promise<T> {
     if (compareSemver(installation.version, "0.3.0") >= 0 || !existsSync(join(this.home, RERAIL_DATABASE_FILE))) return await action();
     return await withHomeRulesLock(this.home, async () => {
-      const rules = personalRulesRequiringNewCore(this.home);
+      const rules = personalRulesIncompatibleWithReader(this.home, "legacy-database");
       if (rules.length > 0) {
         throw new Error(`Cannot activate Rerail ${installation.version}: these personal rules require Rerail 0.3.0 or later: ${rules.join(", ")}. Keep a newer Rerail, or back up and port these rules before downgrading; rerail migrate shows their current state.`);
       }

@@ -2,8 +2,8 @@
  * The daemon's half of personal rules (decision 0797 §4, `home-rule-sync.ts`): once a home's rules are files
  * (`rules.json`, written automatically on first run or by `rerail migrate`), every few seconds it checks whether the files or the database's
  * rows moved since it last looked, and if so syncs them under the home's `home-rules` lock, so an edit of a rule's file
- * runs at the next look and a rule an earlier Rerail changed in the database reaches its file. Every pass backs up
- * its changed files and database before writing; the first pass also migrates database-only rules.
+ * runs at the next look and a rule an earlier Rerail changed in the database reaches its file. One backup scope per
+ * daemon run preserves each file and rule's first prior state; the first pass also migrates database-only rules.
  */
 import { existsSync } from "node:fs";
 import { dirname } from "node:path";
@@ -26,8 +26,7 @@ export interface HomeRulesSyncOptions {
 }
 
 /** The shared migration backup and atomic writer, also for changes an older Rerail leaves in the database. */
-function backedWriter(home: string, db: RerailDatabase, plan: HomeRulePlan): HomeRulesWriter {
-  const backup = new MigrationBackup(home, true);
+function backedWriter(home: string, db: RerailDatabase, plan: HomeRulePlan, backup: MigrationBackup): HomeRulesWriter {
   const ids = plan.states.filter(state => state.decision !== "none" && state.decision !== "unlisted").map(state => state.id);
   return migrationWriter(write => {
     backup.save({ files: write.kind === "database" ? [] : [{ path: write.path }], database: write.kind === "database" && !plan.started });
@@ -43,19 +42,25 @@ export function startHomeRulesSync(databasePath: string, options: HomeRulesSyncO
   let last: string | undefined;
   let lastReport = "";
   let running: Promise<void> | undefined;
+  const backup = new MigrationBackup(home, true);
+  let missing = new Set<string>();
   // One connection for the sync's life: a look every few seconds would otherwise open the file each time.
   let db: RerailDatabase | undefined;
   const pass = (): void => {
     if (stopped || running !== undefined || !existsSync(databasePath)) return;
     running = (async () => {
       const open = (db ??= openRerailDatabase(databasePath));
-      const stamp = `${homeRulesStamp(home)}\n#\n${libraryStamp(open)}`;
-      if (stamp === last) return;
       await withHomeRulesLock(home, async () => {
-        const syncOptions = { home, installed: loadRuleCatalog(home), convert: migrateRerailSource, start: true };
+        const stamp = `${homeRulesStamp(home)}\n#\n${libraryStamp(open)}`;
+        if (stamp === last && missing.size === 0) return;
+        const confirmedMissing = missing;
+        missing = new Set();
+        // Remember what this pass read, even on failure. Mid-pass edits remain different on the next check.
+        last = stamp;
+        const syncOptions = { home, installed: loadRuleCatalog(home), convert: migrateRerailSource, start: true, confirmedMissing };
         const before = planHomeRuleSync(open, syncOptions);
-        const { plan, items } = syncHomeRules(open, syncOptions, backedWriter(home, open, before));
-        last = `${homeRulesStamp(home)}\n#\n${libraryStamp(open)}`;
+        const { plan, items } = syncHomeRules(open, syncOptions, backedWriter(home, open, before, backup));
+        missing = new Set(plan.states.filter(state => state.decision === "missing").map(state => state.id));
         // Each refusal (a conflict, a file that does not load) once per change, not every look.
         const report = (plan.blocked === undefined ? "" : `rerail daemon: personal rules: ${plan.blocked}\n`) + items.filter(item => item.outcome === "refuse").map(item => `rerail daemon: personal rule ${item.id}: ${item.reason ?? "refused"}${item.fix === undefined ? "" : ` ${item.fix}`}\n`).join("");
         if (report !== lastReport) log(report);

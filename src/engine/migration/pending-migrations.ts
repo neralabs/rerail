@@ -17,6 +17,7 @@ import { WORKTREE_RULES_FOLDER } from "../catalog/worktree-pack.js";
 import { runGit } from "../git.js";
 import { openRerailDatabase, RERAIL_DATABASE_FILE } from "../storage/database.js";
 import { libraryRules, ruleAttachments } from "../storage/schema.js";
+import { holdsTable } from "../storage/table-probe.js";
 import { installedPackRefreshPending } from "../catalog/migration/installed-pack-refresh-state.js";
 import { repositoryPackPlans, repositoryPacksSummary } from "./repository-packs.js";
 import { UPGRADE_STEP_ORDER, UPGRADE_STEP_SCOPES, type UpgradeStepScope } from "./upgrade-migration.js";
@@ -76,8 +77,7 @@ function unsyncedPersonalRules(home: string): number {
   try {
     const [rows] = db.all<{ count: number }>(sql`SELECT count(*) AS count FROM library_rules`);
     if (rows === undefined || rows.count === 0) return 0;
-    const [table] = db.all<{ name: string }>(sql`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'home_rule_records'`);
-    if (table === undefined || !existsSync(homeRulesFilePath(home))) return rows.count;
+    if (!holdsTable(db, "home_rule_records") || !existsSync(homeRulesFilePath(home))) return rows.count;
     const [open] = db.all<{ count: number }>(sql`SELECT count(*) AS count FROM library_rules
       WHERE rule_id NOT IN (SELECT rule_id FROM home_rule_records WHERE pending_row_digest IS NULL)`);
     return open?.count ?? 0;

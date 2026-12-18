@@ -260,7 +260,7 @@ export {
   steerFeedback,
   workLinks,
 } from "./storage/schema.js";
-export { personalRulesRequiringNewCore, withHomeRulesLock } from "./catalog/home-rules/home-rule-sync.js";
+export { personalRulesIncompatibleWithReader, withHomeRulesLock, type PersonalRuleReader } from "./catalog/home-rules/home-rule-sync.js";
 export { physicalPath } from "./catalog/checkout-control.js";
 export { bundledModelPath, ENTRY_POINTS, PACKAGE_ROOT, REQUIRED_NODE_MAJOR } from "./package-root.js";
 export { RERAIL_HOSTS, type CodingAgentState } from "./adapter-contract.js";

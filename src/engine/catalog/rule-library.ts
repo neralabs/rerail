@@ -6,6 +6,7 @@ import { createHash } from "node:crypto";
 import { and, asc, eq, getTableColumns, notInArray, or, sql, type SQL } from "drizzle-orm";
 import type { RerailDatabase } from "../storage/database.js";
 import { nameOnce } from "../storage/stored-list.js";
+import { holdsTable } from "../storage/table-probe.js";
 import {
   readStoredCodeRule, stderrRowLog, storedObject, unknownRuleKind, type QuarantinedRule, type StoredRowLog,
 } from "./rule-quarantine.js";
@@ -51,8 +52,7 @@ export type StoredLibraryRow = Omit<LibraryRow, "document"> & { readonly documen
 export function storedLibraryRows(db: Pick<Queries, "select">, where?: SQL): StoredLibraryRow[] {
   const rows = db.select({ ...STORED_COLUMNS, rawDocument: sql<string>`${libraryRules.document}` }).from(libraryRules).where(where).orderBy(asc(libraryRules.ruleId)).all();
   // A read-only migration plan can open a 0.2.x database before this additive table exists.
-  const table = rows.length === 0 ? undefined : db.select({ name: sql<string>`name` }).from(sql`sqlite_master`).where(sql`type = 'table' AND name = 'home_rule_records'`).get();
-  const projections = new Map(table === undefined ? [] : db.select().from(homeRuleRecords).all().map(record => [record.ruleId, record]));
+  const projections = new Map(rows.length === 0 || !holdsTable(db, "home_rule_records") ? [] : db.select().from(homeRuleRecords).all().map(record => [record.ruleId, record]));
   return rows.map(({ rawDocument, ...row }) => {
     const projected = projections.get(row.ruleId);
     if (projected?.runtimeDocument == null || projected.runtimeSourceDocument !== rawDocument || projected.runtimeSourceHash !== row.payloadHash) return row;
