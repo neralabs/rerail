@@ -121,9 +121,11 @@ agent reads a login or configuration of your own home, and each gets only the pr
 agents run with full permissions (Claude Code's `bypassPermissions`, Codex's full access, Cursor's `--force`): the
 sandbox keeps them from your configuration, but not a command they run from the rest of the machine. So the tier
 starts only on a disposable machine: CI's runner (`CI=true`), or a VM or container you name as disposable with
-`RERAIL_JOURNEY_AGENT_LOCAL=1`. A1 reads the Claude Code plugin from the candidate's own tag (`v<version>`), so the
-checkout needs the release tags (`git fetch --tags`). A build has no tag: with `--build`, A1 reads the checkout's
-plugin and pins it to the build's version, so the checkout must be the commit the build was made from.
+`RERAIL_JOURNEY_AGENT_LOCAL=1`. A1 reads a release's Claude Code plugin from its own tag (`v<version>`), so the
+checkout needs the release tags (`git fetch --tags`). A canary has no tag: A1 reads its exact public npm manifest,
+requires the recorded `gitHead` commit in the checkout, and extracts that commit's plugin, pinning its install skill
+to the canary version. Missing or invalid provenance fails; the current checkout is never a fallback. With `--build`,
+A1 reads the checkout's plugin and pins it to the build's version, so the checkout must be the commit the build was made from.
 
 ## In CI
 

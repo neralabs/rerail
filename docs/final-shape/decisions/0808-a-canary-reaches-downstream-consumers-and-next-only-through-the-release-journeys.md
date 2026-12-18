@@ -58,7 +58,7 @@ the gate before `latest`.
    `release-canary.yml`'s runs. A local run can still test a build of `main` (`npm run journeys -- --build`).
 
 6. **Their pass is recorded.** A canary's journeys record a pass like any run's: `journeys-pass-<hash>`, and, new for a
-   run on the canary channel, `journeys-pass-canary-<core version>`; a run with `next`'s packs records none, so it never
+   run on the canary channel, `journeys-pass-canary-<hash>`; a run with `next`'s packs records none, so it never
    stands for a canary's pass. `release-canary.yml` joins the workflows whose runs count
    (`RECORDING_WORKFLOWS`), on `schedule` as well as `workflow_dispatch`. Its run counts by its journeys' record job
    (`<caller> / Record the pass`) having succeeded, not by the run's conclusion: a pack job or the notice can fail the
@@ -72,7 +72,8 @@ the gate before `latest`.
      and the release's, and changes what core ships (`shipsWithCore`), is one the Release pull request writes the
      version into (`package.json`, `package-lock.json` beside the packs' entries, the engine's `.rerail` version file)
      and differs by that write alone (`coreChangesBesideVersion` in `scripts/release/core.mjs`); and
-   - has a recorded pass, `journeys-pass-canary-<canary>`, from a run that counts as for a promotion.
+   - has a recorded pass, `journeys-pass-canary-<hash>`, on that core and every pack version the current canary set
+     installs, from a run that counts as for a promotion. A pack-only canary changes the hash even when core is unchanged.
 
    Same contents, not the same commit: a Release pull request's merge changes only the version among what core ships,
    so it never gets a canary of its own (a nightly run after it publishes nothing), and the canary of the commit before
@@ -81,6 +82,18 @@ the gate before `latest`.
    each canary and why, and the two ways to get a pass: a manual canary run on `main` while it ships the release's
    core, or `journeys.yml` run by hand on a matching canary with `channel=canary`; then the release's failed jobs are
    re-run. A `beta` release needs no canary.
+
+8. **Packs reach `next` through the same boundary.** `release-packs.yml`'s `canary-journeys` job requires each released
+   pack's published canary to record the source commit (`gitHead`). The published source files at that commit must
+   match the release's; only the package version may differ. A changed rule, peer range, file list or other package
+   metadata needs a fresh canary. The exact full canary set must have a recorded pass, then the publish job still
+   needs the protected `release` approval. An unpublished stable pack version can receive canary builds after its
+   changesets were consumed, so a Release merge that raises its peer floor can get that fresh pass.
+
+9. **A retried downstream notice checks the full set again.** Before minting its dispatch token, the notice resolves
+   the canary set and requires both its recorded canary-channel pass and the hash the journeys tested. A pack-only
+   publish invalidates the older notice even if core's version stayed unchanged. These checks govern the workflows,
+   not direct npm installs or other deployment paths.
 
 ## Consequences
 

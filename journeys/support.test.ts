@@ -335,10 +335,10 @@ describe("the candidate registry", () => {
   it("rewrites a channel's tag beside latest, and refuses one naming a version the package does not have", async () => {
     const registry = await startCandidateRegistry({ upstream: upstreamUrl });
     try {
-      registry.setLatest({ [CORE]: "0.2.0" });
-      registry.setTag("canary", { [CORE]: "0.3.0" });
+      registry.setLatest({ [CORE]: "0.3.0" });
+      registry.setTag("canary", { [CORE]: "0.2.0" });
       const tagged = await fetch(`${registry.url}/@neralabs%2frerail`);
-      expect(JSON.parse(await tagged.text())["dist-tags"]).toEqual({ latest: "0.2.0", next: "0.3.0", canary: "0.3.0" });
+      expect(JSON.parse(await tagged.text())["dist-tags"]).toEqual({ latest: "0.3.0", next: "0.3.0", canary: "0.2.0" });
       registry.setTag("canary", { [CORE]: "9.9.9" });
       const refused = await fetch(`${registry.url}/@neralabs%2frerail`);
       expect(refused.status).toBe(502);

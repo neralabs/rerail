@@ -27,8 +27,8 @@ name: Release journeys
 # Jobs: `plan` resolves the set once, so every job tests the same core version. The scripted tier runs on Linux x64,
 # macOS arm64 and Windows x64. The agent tier runs real coding agents on Linux x64, with Claude Code's real-session
 # journey on macOS arm64 and Windows x64 too. Only when every job passed does `record` upload the set as the artifact
-# `journeys-pass-<hash>`, and, on the canary channel, as `journeys-pass-canary-<core version>`, which release.yml's gate
-# on `next` looks a canary's pass up by, both kept 90 days, after checking that npm still holds that set, so a pass
+# `journeys-pass-<hash>`, and, on the canary channel, as `journeys-pass-canary-<hash>`, which the core and pack gates
+# on `next` read, both kept 90 days, after checking that npm still holds that set, so a pass
 # never names a set that moved during the run. `summary` writes the run summary: failures only (a journey whose set-up
 # failed among them), the
 # passed count, the agent journeys that passed on their retry, and the packs the set left out. It also builds the
@@ -70,6 +70,9 @@ on:
       core:
         description: Core's version in the candidate set the journeys tested
         value: ${{ jobs.plan.outputs.core }}
+      hash:
+        description: Hash of the complete core and pack set the journeys tested
+        value: ${{ jobs.plan.outputs.hash }}
       review-url:
         description: The address of the run's journeys-review artifact
         value: ${{ jobs.summary.outputs.review-url }}
@@ -531,7 +534,7 @@ jobs:
   # The pass record: only after every job passed, and only for the set npm still holds. A set that moved during the run
   # (a pack published to `next` meanwhile) was not the one every job installed, so the run records nothing; run it again.
   # It uploads the set under its hash, which a promotion's check names, and, for a canary's set (channel canary), under
-  # its core version, which release.yml's gate on `next` names a canary build by (journeys-record.mjs canary): a pass with
+  # its full set's hash on the canary channel, which the gates on `next` read: a pass with
   # next's packs never stands for one. Its name is RECORD_JOB in journeys-record.mjs, which reads a release-canary.yml
   # run's pass from this job's result.
   record:
@@ -600,7 +603,7 @@ jobs:
         if: inputs.channel == 'canary'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: journeys-pass-canary-${{ needs.plan.outputs.core }}
+          name: journeys-pass-canary-${{ needs.plan.outputs.hash }}
           path: ${{ runner.temp }}/tested/candidate-set.json
           if-no-files-found: error
           retention-days: 90

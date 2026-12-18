@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { buildEnvironment, journeyRun } from "./run.js";
 import { startCandidateRegistry } from "./support/registry/candidate-registry.js";
-import { builtPlugin, CLAUDE_PLUGIN_PATH, coreReferences } from "./support/claude-code.js";
+import { builtPlugin, publishedPlugin, CLAUDE_PLUGIN_PATH, coreReferences } from "./support/claude-code.js";
 import { indexBuild, readBuild, tarballPath, withBuildKey, withBuildVersion, type LocalBuild } from "./support/registry/local-build.js";
 
 const CORE = "@neralabs/rerail";
@@ -215,6 +215,49 @@ describe("the candidate registry, given a local build", () => {
     await withRegistry(async (url) => {
       expect((await fetch(`${url}/left-pad`)).status).toBe(404);
     });
+  });
+});
+
+describe("the Claude Code plugin of a published candidate", () => {
+  const repository = join(scratch, "plugin-history");
+  const plugin = join(repository, CLAUDE_PLUGIN_PATH);
+  let source: string;
+  const git = (...args: string[]): string => execFileSync("git", args, { cwd: repository, encoding: "utf8" }).trim();
+
+  beforeAll(() => {
+    mkdirSync(join(plugin, ".claude-plugin"), { recursive: true });
+    mkdirSync(join(plugin, "skills", "install"), { recursive: true });
+    writeFileSync(join(plugin, ".claude-plugin", "plugin.json"), `${JSON.stringify({ name: "rerail", version: "0.3.2" }, null, 2)}\n`);
+    writeFileSync(join(plugin, "skills", "install", "SKILL.md"), "From the candidate's commit: npx @neralabs/rerail@0.3.2 setup --relay\n");
+    writeFileSync(join(plugin, "README.md"), "Install with npx @neralabs/rerail@0.3.2 setup\n");
+    git("init", "--quiet");
+    git("add", ".");
+    git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "core.hooksPath=/dev/null", "commit", "--quiet", "-m", "Candidate plugin");
+    source = git("rev-parse", "HEAD");
+    git("tag", "v0.3.2");
+    writeFileSync(join(plugin, "skills", "install", "SKILL.md"), "Uncommitted checkout content must never be used.\n");
+  });
+
+  it.each(["0.3.2", "0.3.3-canary.4"])("reads %s from its published source, not the checkout, pinning only canaries", async (core) => {
+    const selected = await publishedPlugin(repository, core, async () => ({ name: CORE, version: core, gitHead: source }));
+    try {
+      const skill = readFileSync(join(selected.plugin, "skills", "install", "SKILL.md"), "utf8");
+      expect(skill).toBe(`From the candidate's commit: npx @neralabs/rerail@${core} setup --relay\n`);
+      expect(JSON.parse(readFileSync(join(selected.plugin, ".claude-plugin", "plugin.json"), "utf8")).version).toBe(core);
+      expect(readFileSync(join(plugin, "skills", "install", "SKILL.md"), "utf8")).toBe("Uncommitted checkout content must never be used.\n");
+    } finally {
+      rmSync(selected.extracted, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    { manifest: { gitHead: undefined }, reason: /gitHead/u },
+    { manifest: { gitHead: "main" }, reason: /gitHead/u },
+    { manifest: { gitHead: "a".repeat(40), version: "0.3.3-canary.5" }, reason: /version/u },
+    { manifest: { gitHead: "a".repeat(40), name: "@other/core" }, reason: /name/u },
+    { manifest: { gitHead: "a".repeat(40) }, reason: /source a{40}.*fetch its recorded commit/u },
+  ])("refuses missing, invalid, mismatched or unavailable canary provenance: $manifest", async ({ manifest, reason }) => {
+    await expect(publishedPlugin(repository, "0.3.3-canary.4", async () => ({ name: CORE, version: "0.3.3-canary.4", ...manifest }))).rejects.toThrow(reason);
   });
 });
 

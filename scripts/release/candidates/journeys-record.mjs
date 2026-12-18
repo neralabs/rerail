@@ -10,7 +10,9 @@
 //     the same set for the same npm; a pack not on npm yet is left out, with that reason. Each pack is taken from
 //     `--channel`: `next` (the default) as `rerail update --channel next` installs it, or `canary`, the first of its
 //     `canary`, `next` and `latest` tags (decision 0807's ladder), as a consumer on `canary` installs it.
-//   check --core <version|next|latest>
+//   check --core <version|next|latest> [--channel <next|canary>] [--hash <tested hash>]
+//     On canary, requires `journeys-pass-canary-<hash>`; with --hash, refuses a set that moved since that tested hash,
+//     including pack-only canaries under an unchanged core. notify-downstream uses both before dispatching.
 //     Resolves the set now and looks up `journeys-pass-<hash>` (GET /repos/{owner}/{repo}/actions/artifacts), then
 //     each record's run (GET .../actions/runs/{id}). Exits 0 when a record has not expired and its run is a push or
 //     dispatch run of this repository's code, of journeys.yml, release.yml or release-packs.yml, that succeeded (or is
@@ -30,8 +32,13 @@
 //     request merged takes the version after it) is read, newest first: it counts when the commit npm says it was built
 //     from (its `gitHead`) ships the same core as <commit>, the Release pull request's write of <version> aside
 //     (coreChangesBesideVersion in ../core.mjs; the checkout needs both commits), and a run that counts, as for
-//     `check`, recorded a pass on its set (the artifact `journeys-pass-canary-<canary>`). Exits 1 otherwise, naming each
+//     `check`, recorded a pass on its full current canary set (the artifact `journeys-pass-canary-<hash>`). Exits 1 otherwise, naming each
 //     canary and why it does not count, and the commands that make one; 2 when the GitHub API cannot be read.
+//   packs-canary --packs <id,...> [--commit <sha>]
+//     Refuses a rule-pack release to next unless every named pack's source contents match its canary's recorded
+//     gitHead (only package version may differ), and a trusted run passed the exact full current canary set. The set's
+//     core is shippedCore's newest of canary, next and latest, as pack-only canary runs choose it. Exits 1 on refusal,
+//     2 when pass records cannot be read. The publish job still needs the protected release approval.
 //   summary --results <folder> --jobs <job,...> [--set <candidate-set.json>] [--run-url <url>] [--recorded <result>]
 //     The run summary, in Markdown: the failures of each job (one folder `journeys-results-<job>` holding vitest's
 //     JSON report `results.json` and the run's log `journeys.log`), among them a journey whose set-up (`beforeAll`)
@@ -58,6 +65,9 @@ import { appendFileSync, existsSync, readdirSync, readFileSync, writeFileSync } 
 import { dirname, join, resolve as resolvePath } from "node:path";
 import { fileURLToPath } from "node:url";
 import semver from "semver";
+import { isDeepStrictEqual } from "node:util";
+import { packIds, publishedChanges, publishedPacks } from "../packs.mjs";
+import { shippedCore } from "./canary-packs.mjs";
 import { CANDIDATE_CHANNELS, CORE_PACKAGE, candidateSetHash, npmView, resolveCandidateSet } from "./candidate-set.mjs";
 import { coreChangesBesideVersion } from "../core.mjs";
 import { CANARY_TAG, compareVersions, readPublishedManifestOrNone, readPublishedVersionsOrNone } from "../dist-tags.mjs";
@@ -67,9 +77,9 @@ export function passArtifactName(hash) {
   return `journeys-pass-${hash}`;
 }
 
-/** The artifact a passing run uploads beside `journeys-pass-<hash>`, by the core it tested: `canary` looks a canary's pass up by it. */
-export function canaryPassArtifactName(core) {
-  return `journeys-pass-canary-${core}`;
+/** A pass on the canary channel, keyed by the entire tested set, including every pack version. */
+export function canaryPassArtifactName(hash) {
+  return `journeys-pass-canary-${hash}`;
 }
 
 /** The command that runs the journeys on the set of canary build `core` as it stands, from main. */
@@ -84,8 +94,9 @@ export function rerunCommand(core) {
 
 const USAGE = [
   "usage: node scripts/release/candidates/journeys-record.mjs resolve --core <version|next|latest|canary> [--channel <next|canary>] [--out <file>]",
-  "       node scripts/release/candidates/journeys-record.mjs check --core <version|next|latest> [--promote <plan JSON>]",
+  "       node scripts/release/candidates/journeys-record.mjs check --core <version|next|latest> [--promote <plan JSON>] [--channel <next|canary>] [--hash <tested hash>]",
   "       node scripts/release/candidates/journeys-record.mjs canary --version <version> [--commit <sha>]",
+  "       node scripts/release/candidates/journeys-record.mjs packs-canary --packs <id,...> [--commit <sha>]",
   "       node scripts/release/candidates/journeys-record.mjs summary --results <folder> --jobs <job,...> [--set <candidate-set.json>] [--run-url <url>] [--recorded <result>]",
   "       node scripts/release/candidates/journeys-record.mjs redact --folder <folder> --variables <NAME,...>",
   "       node scripts/release/candidates/journeys-record.mjs ran --report <results.json>",
@@ -226,9 +237,11 @@ function workflowRefusal(run, io) {
  */
 async function recordRefusal(run, io) {
   if (run.path !== CANARY_WORKFLOW) return undefined;
-  const { jobs = [] } = await getJson(`actions/runs/${run.id}/jobs?per_page=100`, io);
-  const recorded = jobs.some((job) => String(job.name ?? "").endsWith(` / ${RECORD_JOB}`) && job.conclusion === "success");
-  return recorded ? undefined : "a canary run whose release journeys recorded no pass";
+  for (let page = 1; ; page++) {
+    const { jobs = [] } = await getJson(`actions/runs/${run.id}/jobs?per_page=100&filter=latest${page === 1 ? "" : `&page=${page}`}`, io);
+    if (jobs.some((job) => String(job.name ?? "").endsWith(` / ${RECORD_JOB}`) && job.conclusion === "success")) return undefined;
+    if (jobs.length < 100) return "a canary run whose release journeys recorded no pass";
+  }
 }
 
 /**
@@ -316,9 +329,15 @@ const readPass = (hash, io) => readNamedPass(passArtifactName(hash), io);
 /** The pass record named `name`, and why each other record of that name does not count; undefined, once said, when the API cannot be read. */
 async function readNamedPass(name, io) {
   try {
-    const listed = await getJson(`actions/artifacts?name=${encodeURIComponent(name)}&per_page=100`, io);
-    // Only the first 100 records are read; a pass beyond them fails closed, as a missing one.
-    return await findPass((listed.artifacts ?? []).filter((artifact) => artifact.name === name), io);
+    const refusals = [];
+    for (let page = 1; ; page++) {
+      const listed = await getJson(`actions/artifacts?name=${encodeURIComponent(name)}&per_page=100${page === 1 ? "" : `&page=${page}`}`, io);
+      const artifacts = listed.artifacts ?? [];
+      const found = await findPass(artifacts.filter((artifact) => artifact.name === name), io);
+      refusals.push(...found.refusals);
+      if (found.pass !== undefined) return { pass: found.pass, refusals };
+      if (artifacts.length < 100) return { refusals };
+    }
   } catch (error) {
     if (!(error instanceof ApiError)) throw error;
     io.print(`::error::Reading the journeys' pass records failed: ${error.message}`);
@@ -348,15 +367,21 @@ function passMessage(hash, set, pass, env) {
 }
 
 async function checkCommand(argv, io) {
-  const found = options(argv, ["core", "promote"]);
+  const found = options(argv, ["core", "promote", "channel", "hash"]);
   const core = required(found, "core");
   const promotions = promotionsOption(found.promote);
   const forward = await forwardPromotions(promotions, io);
   if (onlyPutBacks(promotions, forward, io)) return 0;
-  const set = await resolveCandidateSet({ core }, io.view, io.packNames);
+  const channel = found.channel ?? "next";
+  if (!CANDIDATE_CHANNELS.includes(channel)) throw new UsageError(`--channel takes ${CANDIDATE_CHANNELS.join(" or ")}, not ${channel}`);
+  const set = await resolveCandidateSet({ core, channel }, io.view, io.packNames);
   const hash = candidateSetHash(set);
+  if (found.hash !== undefined && found.hash !== hash) {
+    io.print(`::error::The candidate set moved since the journeys passed (${found.hash} tested, ${hash} now), so nothing is dispatched.`);
+    return 1;
+  }
   if (refusedUntested(forward, set, hash, io)) return 1;
-  const pass = await readPass(hash, io);
+  const pass = await (channel === "canary" ? readNamedPass(canaryPassArtifactName(hash), io) : readPass(hash, io));
   if (pass === undefined) return 2;
   if (pass.pass === undefined) {
     io.print(noPassMessage(hash, set, core, pass.refusals));
@@ -422,7 +447,8 @@ async function canaryCommand(argv, io) {
       refusals.push(`${canary}: ${differs}`);
       continue;
     }
-    const pass = await readNamedPass(canaryPassArtifactName(canary), io);
+    const set = await resolveCandidateSet({ core: canary, channel: "canary" }, io.view, io.packNames);
+    const pass = await readNamedPass(canaryPassArtifactName(candidateSetHash(set)), io);
     if (pass === undefined) return 2;
     if (pass.pass === undefined) {
       const why = pass.refusals.length === 0 ? "no run of the release journeys recorded a pass on it" : `no record of a pass on it counts (${pass.refusals.join("; ")})`;
@@ -435,6 +461,68 @@ async function canaryCommand(argv, io) {
   }
   io.print(noCanaryMessage(version, commit, refusals));
   return 1;
+}
+
+/**
+ * Why a pack's tested canary does not ship this release's contents. Only the package version may differ between the
+ * two source commits: a changed peer range, rule, published file list or other metadata needs another canary.
+ */
+function samePackRefusal(pack, canary, manifest, commit, git) {
+  if (semver.prerelease(canary)?.[0] !== CANARY_TAG) return `${canary} is not a canary build`;
+  if (manifest?.name !== pack.name || manifest?.version !== canary) return "npm does not identify the selected canary manifest";
+  const source = manifest.gitHead;
+  if (typeof source !== "string" || !/^[0-9a-f]{40}$/u.test(source)) return "npm names no commit it was built from (gitHead)";
+  try {
+    const prefix = `packs/${pack.id}/`;
+    const base = JSON.parse(git(["show", `${source}:${prefix}package.json`]));
+    const head = JSON.parse(git(["show", `${commit}:${prefix}package.json`]));
+    if (base.name !== pack.name || head.name !== pack.name || head.version !== pack.version) return "the source manifests do not identify this pack release";
+    if (!Array.isArray(head.files) || head.files.some((file) => typeof file !== "string")) return "the release names no published file list";
+    const { version: _baseVersion, ...before } = base;
+    const { version: _headVersion, ...after } = head;
+    const changed = git(["diff", "--name-only", "--no-renames", source, commit, "--", prefix]).split("\n").filter(Boolean);
+    const differing = publishedChanges(changed, { id: pack.id, files: head.files })
+      .filter((path) => path !== "package.json" || !isDeepStrictEqual(before, after));
+    return differing.length === 0 ? undefined : `published contents differ from ${source} beyond the version: ${differing.join(", ")}`;
+  } catch (error) {
+    return `cannot compare its recorded source ${source}: ${firstLine(error instanceof Error ? error.message : String(error))}`;
+  }
+}
+
+/** The pack gate before protected `next` publishing: matching canary source contents and a pass on the exact full set. */
+async function packsCanaryCommand(argv, io) {
+  const found = options(argv, ["packs", "commit"]);
+  const root = io.root ?? REPOSITORY_ROOT;
+  const packs = publishedPacks(join(root, "packs"));
+  const ids = packIds(required(found, "packs").split(/[,\s]+/u).filter(Boolean), packs);
+  if (ids.length === 0) throw new UsageError("--packs must name at least one pack");
+  const core = shippedCore((await io.view(CORE_PACKAGE))?.["dist-tags"] ?? {});
+  if (core === undefined) {
+    io.print("::error::npm names no core for the canary set, so no pack goes to next.");
+    return 1;
+  }
+  const set = await resolveCandidateSet({ core, channel: "canary" }, io.view, io.packNames);
+  const refusals = [];
+  for (const pack of packs.filter(({ id }) => ids.includes(id))) {
+    const canary = set.packs[pack.name];
+    const refusal = canary === undefined
+      ? `the canary set holds no version: ${set.leftOut[pack.name] ?? "not listed"}`
+      : samePackRefusal(pack, canary, await io.npm.readPublishedManifest(pack.name, canary), found.commit ?? "HEAD", io.git);
+    if (refusal !== undefined) refusals.push(`${pack.name}: ${refusal}`);
+  }
+  if (refusals.length > 0) {
+    io.print(`::error::No pack goes to next: its contents have not passed on a matching canary.\n${refusals.map((line) => `  ${line}`).join("\n")}\nPublish a matching canary with gh workflow run release-canary.yml --ref main, then re-run this release's failed jobs.`);
+    return 1;
+  }
+  const hash = candidateSetHash(set);
+  const pass = await readNamedPass(canaryPassArtifactName(hash), io);
+  if (pass === undefined) return 2;
+  if (pass.pass === undefined) {
+    io.print(noPassMessage(hash, set, core, pass.refusals).replace(rerunCommand(core), canaryRerunCommand(core)));
+    return 1;
+  }
+  io.print(passMessage(hash, set, pass.pass, io.env));
+  return 0;
 }
 
 /** `ran --report <file>`: fails unless vitest's JSON report exists and says at least one test ran (passed or failed). */
@@ -706,7 +794,7 @@ function redactCommand(argv, io) {
   return 0;
 }
 
-const COMMANDS = { resolve: resolveCommand, check: checkCommand, canary: canaryCommand, summary: summaryCommand, redact: redactCommand, ran: ranCommand };
+const COMMANDS = { resolve: resolveCommand, check: checkCommand, canary: canaryCommand, "packs-canary": packsCanaryCommand, summary: summaryCommand, redact: redactCommand, ran: ranCommand };
 
 /**
  * Runs `argv` (the command and its options) and answers the exit code. `io` stands in for npm (`view`), main's list of

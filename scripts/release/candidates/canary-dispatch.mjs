@@ -35,7 +35,7 @@ const USAGE = [
 
 /**
  * Why a notice of `version` is no longer sent, or null when it is: core's `canary` dist-tag, `canary` (empty when npm
- * has none), names a newer version, so a later run has published, and notified of, a newer canary since.
+ * has none), names a newer version, so a later run has published a newer canary since.
  */
 export function overtakenNotice(version, canary) {
   if (!canary || compareVersions(version, canary) >= 0) return null;

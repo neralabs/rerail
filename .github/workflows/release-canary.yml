@@ -32,7 +32,7 @@ name: Release canary
 # core at this run's canary version. A run that published nothing (a quiet night) runs them on npm's `canary`, so they
 # still run every night. Only when they pass does `notify-downstream` dispatch the consumers CANARY_DISPATCH_TARGETS
 # lists; a failed or cancelled journeys run leaves the canary on npm's `canary` tag, deploys nothing, and fails the run
-# in `withhold-downstream`, whose summary says so. Their pass is recorded (`journeys-pass-canary-<version>`), which a
+# in `withhold-downstream`, whose summary says so. Their pass is recorded (`journeys-pass-canary-<hash>`), which a
 # release of the same core needs before it goes to `next` (release.yml). On the nightly run, `track` keeps the issue of
 # a failing night (scripts/release/candidates/nightly-issue.mjs).
 
@@ -664,15 +664,17 @@ jobs:
   # Notifies the downstream consumers CANARY_DISPATCH_TARGETS lists once a canary publish is verified on npm and the
   # release journeys passed on it: core's, whatever the packs did, else the pack canaries' once their proof passed,
   # naming the core they ship beside, the core the journeys tested (docs/release.md, "Downstream notifications").
+  # The full set and its pass are checked again before dispatch: a pack-only publish invalidates an older notice too.
   notify-downstream:
     name: Notify downstream consumers
     needs: [plan, pack-plan, dist-tags, prove, journeys]
     if: ${{ !cancelled() && (needs.dist-tags.result == 'success' || needs.prove.result == 'success') && needs.journeys.result == 'success' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 10
     environment: release-canary
     permissions:
       contents: read
+      actions: read
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -701,6 +703,19 @@ jobs:
           set -euo pipefail
           canary="$(npm view @neralabs/rerail dist-tags.canary --registry https://registry.npmjs.org)"
           echo "version=${canary}" >> "$GITHUB_OUTPUT"
+
+      - name: Install the release scripts' dependencies
+        if: steps.parse.outputs.count != '0'
+        run: npm ci --ignore-scripts
+
+      # A failed notice retried after a pack-only publish must not dispatch the unchanged core with untested new packs.
+      - name: Require the exact canary set that passed the journeys
+        if: steps.parse.outputs.count != '0'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.journeys.outputs.core }}
+          HASH: ${{ needs.journeys.outputs.hash }}
+        run: node scripts/release/candidates/journeys-record.mjs check --core "$VERSION" --channel canary --hash "$HASH"
 
       - id: dispatch-token
         name: Mint downscoped dispatch token

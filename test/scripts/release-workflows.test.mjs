@@ -558,7 +558,7 @@ describe("journeys.yml", () => {
     }
   });
 
-  it("records a pass only when every job passed, under the hash of the set the plan resolved and under its core version, for 90 days", () => {
+  it("records a pass only when every job passed, under the complete set's hash with a separate canary-channel record, for 90 days", () => {
     const { record } = jobs;
     // journeys-record.mjs reads a canary run's pass from this job's result, by its name.
     expect(record.name).toBe(RECORD_JOB);
@@ -576,12 +576,12 @@ describe("journeys.yml", () => {
     expect(record.steps[upload].with).toMatchObject({ name: "journeys-pass-${{ needs.plan.outputs.hash }}", "retention-days": 90, overwrite: true, "if-no-files-found": "error" });
     expect(record.steps[moved].env.CHANNEL).toBe("${{ inputs.channel }}");
     expect(record.steps[moved].run).toContain('--channel "$CHANNEL"');
-    // release.yml's gate on next finds a canary's pass by its core version (journeys-record.mjs canary), recorded only
+    // The gates on next find a canary's pass by the full set's hash, recorded only
     // on the canary channel: a pass with next's packs is no canary's.
     const byCore = record.steps.findIndex((step) => step.name === "Upload the canary pass record");
     expect(byCore).toBeGreaterThan(moved);
     expect(record.steps[byCore].if).toBe("inputs.channel == 'canary'");
-    expect(record.steps[byCore].with).toMatchObject({ name: "journeys-pass-canary-${{ needs.plan.outputs.core }}", path: "${{ runner.temp }}/tested/candidate-set.json", "retention-days": 90, overwrite: true, "if-no-files-found": "error" });
+    expect(record.steps[byCore].with).toMatchObject({ name: "journeys-pass-canary-${{ needs.plan.outputs.hash }}", path: "${{ runner.temp }}/tested/candidate-set.json", "retention-days": 90, overwrite: true, "if-no-files-found": "error" });
   });
 
   it("writes the run summary whatever the jobs' outcome, from every job, saying when no pass was recorded", () => {
@@ -908,7 +908,7 @@ describe("release-canary.yml", () => {
     expect(notify.if).toContain("needs.dist-tags.result == 'success'");
     expect(notify.if).toContain("needs.journeys.result == 'success'");
     expect(notify.environment).toBe("release-canary");
-    expect(notify.permissions).toEqual({ contents: "read" });
+    expect(notify.permissions).toEqual({ contents: "read", actions: "read" });
 
     const checkoutStep = notify.steps.find((step) => String(step.uses ?? "").startsWith("actions/checkout@"));
     expect(checkoutStep.uses).toMatch(/^actions\/checkout@[0-9a-f]{40}$/u);
@@ -998,6 +998,10 @@ describe("release-canary.yml", () => {
     const notify = jobs["notify-downstream"];
     const dispatchStep = notify.steps.find((step) => String(step.run ?? "").includes("canary-dispatch.mjs dispatch"));
     expect(dispatchStep.env.VERSION).toBe("${{ needs.journeys.outputs.core }}");
+    const exact = jobs["notify-downstream"].steps.find((step) => step.name === "Require the exact canary set that passed the journeys");
+    expect(exact.run).toBe('node scripts/release/candidates/journeys-record.mjs check --core "$VERSION" --channel canary --hash "$HASH"');
+    expect(exact.env.HASH).toBe("${{ needs.journeys.outputs.hash }}");
+    expect(jobs["notify-downstream"].permissions.actions).toBe("read");
     const packsStep = jobs["pack-plan"].steps.find((step) => step.id === "packs");
     expect(packsStep.run).toMatch(/if \[ "\$CORE_PUBLISH" = true \]; then core="\$CORE_VERSION"; fi[\s\S]*--core "\$core"/u);
   });
@@ -1079,7 +1083,15 @@ describe("release-packs.yml beside the pack canary builds", () => {
     expect(publish.env?.RELEASE_CHANNEL).toBeUndefined();
     expect(jobs.publish.environment).toBe("release");
     const text = readFileSync(join(WORKFLOWS, "release-packs.yml"), "utf8");
-    expect(text).not.toMatch(/--no-gate|--git-head|RELEASE_CHANNEL|canary/u);
+    expect(text).not.toMatch(/--no-gate|--git-head|RELEASE_CHANNEL/u);
+    expect(jobs.publish.needs).toContain("canary-journeys");
+    const gate = jobs["canary-journeys"];
+    expect(gate.needs).toEqual(["plan", "pack", "cores"]);
+    expect(gate.if).toBe("github.event_name == 'push' && needs.plan.outputs.publish != ''");
+    expect(gate.environment).toBeUndefined();
+    expect(gate.permissions).toEqual({ contents: "read", actions: "read" });
+    expect(gate.steps.find((step) => String(step.uses ?? "").startsWith("actions/checkout@")).with["fetch-depth"]).toBe(0);
+    expect(gate.steps.at(-1).run).toBe('node scripts/release/candidates/journeys-record.mjs packs-canary --packs "$PACKS" --commit "$GITHUB_SHA"');
   });
 });
 

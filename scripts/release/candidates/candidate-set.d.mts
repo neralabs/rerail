@@ -1,6 +1,9 @@
 // Types for candidate-set.mjs, which is plain JavaScript so release workflows run it without tsx.
 export const CORE_PACKAGE: "@neralabs/rerail";
 
+/** Exact published metadata from the public registry, including canary build provenance. */
+export function readPublishedManifest(name: string, version: string): Promise<unknown>;
+
 /** What `npm view <name>` gives, narrowed to what a candidate set reads. */
 export interface Packument {
   "dist-tags": Record<string, string>;
