@@ -855,9 +855,16 @@ describe("rerail config migrate", () => {
       return home;
     }
 
-    it("names them and leaves them this machine's, unless the person asks to list them", async () => {
+    it.each([
+      { name: "an upgraded database", pending: [] },
+      // Right after `rerail update`, before the daemon ran this release's schema steps: what 0.2.7 left.
+      { name: "a database this release's schema steps have not run on yet", pending: ["sessions-canonical-cwd", "checkouts-bare-main"] },
+    ])("names them and leaves them this machine's, unless the person asks to list them, from $name", async ({ pending }) => {
       const root = repository({ ".rerail/packs.json": packsFile([{ id: "complexity", version: "0.3.0" }]), "web/a.py": "", "admin/a.py": "" });
-      machine(root);
+      const home = machine(root);
+      const database = openRerailDatabase(join(home, "rerail.sqlite"));
+      for (const id of pending) database.$client.prepare("DELETE FROM schema_migrations WHERE id = ?").run(id);
+      database.$client.close();
       const { status, out } = await config(root, "migrate", CONFIRM);
       expect(status).toBe(0);
       expect(out).toContain("This machine's Rerail also runs 4 packs in this repository that no file lists: gone, node 0.3.4, react 0.3.1 (admin, web), team.\n");
