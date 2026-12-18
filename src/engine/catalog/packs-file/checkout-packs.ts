@@ -256,7 +256,8 @@ export function listedPackCatalog(installed: RuleCatalog, checkoutRoot: string, 
     checkoutCatalogs.delete(checkoutRoot);
     return installed;
   }
-  // With no manifest, no core range is checked, so the cache keys on no core version.
+  // With no manifest and no given core, the cache keys on none: the running core a declared pack is checked against
+  // can't change within a process.
   const cacheCore = manifestStamp === "-" ? (coreVersion ?? "") : (coreVersion ?? runningCoreVersion());
   const cached = checkoutCatalogs.get(checkoutRoot);
   // An edit to either file, or to a folder's own file it references, is seen at the next read: the configuration is
