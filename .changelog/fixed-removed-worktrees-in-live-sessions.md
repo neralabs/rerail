@@ -1,1 +1,0 @@
-When you remove a linked worktree, Rerail stops watching it for sessions that worked there from another checkout. Checks in other folders keep running. If you add the worktree back at the same path, Rerail checks new edits there again.

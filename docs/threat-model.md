@@ -1351,7 +1351,7 @@ request's code holds a secret: the Rerail check (below) hands the app key only t
 - `release.yml` runs on any `v*` tag; the `release` environment approval is the only gate.
 - The core that the review (`reviewer.yml`) and the Rerail check (`reviewer-check.yml`) run is the newest release npm
   has in the `core` range of the base branch's `.rerail/rerail.json`. While that range admits the 0.3.2 canaries and
-  0.3.2 is unreleased, that is a `release-canary.yml` publish: every core-changing merge to main publishes one, through
+  0.3.2 is unreleased, that is a `release-canary.yml` publish: the nightly run after a core-changing merge to main, or a manual run, publishes one, through
   an environment with no required reviewer, so it is as trusted as main itself, not as a `release` approval. The
   scan holds no key and reads the pull request as data; what such a core gets wrong is the check's verdict and the
   findings the review is shown. The range's upper bound keeps a new core line behind an edit to that file.

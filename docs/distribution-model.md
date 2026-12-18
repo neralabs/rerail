@@ -80,7 +80,7 @@ Each version is built once and published under one npm dist-tag, its channel; a 
 same dist-tag as its core:
 
 ```text
-canary  automatic build from main on every core-changing merge
+canary  nightly or on-demand build from main, when core changed
 next    staging / promotable release candidate, opt-in
 beta    designated customer preview
 latest  stable customer release

@@ -1,1 +1,0 @@
-In a Linux container with a fractional CPU limit, Rerail now counts the limit rounded up (1.5 CPUs as 2) for the threads its `.rerail` engine uses by default, so reading a rule pack's rules no longer leaves the part of a CPU left over idle; runs and file-local checks gain at larger limits. `RERAIL_RR_THREADS` still sets the threads.
