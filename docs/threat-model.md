@@ -1337,11 +1337,12 @@ request's code holds a secret: the Rerail check (below) hands the app key only t
   reviewer module's own folder, never the pull request's checkout, so a `.npmrc` in the pull request can't choose the
   registry. The installer is npm's `@neralabs/rerail@latest`, or `@canary` while `latest` has no `config install`. It
   reads the base branch's `.rerail/rerail.json` (no symlink followed) and installs the exact core and packs its channel
-  resolves to, the core checked against the registry signatures. The `check` job, with no `GITHUB_TOKEN` scopes, is the only one that
-  names `REVIEWER_APP_PRIVATE_KEY`. It mints a neralabs-reviewer token with `checks: write` only, runs the reviewer
-  source the scan uploaded before checkout, and posts the check from the scan's results, which it validates first. No
-  job asks for more than the caller's `contents: read`. No model runs, and nothing goes to the Rerail remote. Moving
-  the pin means reading `check.yml` again. The check is report-only: main's ruleset does not require it.
+  resolves to, the core checked against the registry signatures. The `check` job, with no `GITHUB_TOKEN` scopes, is
+  the only one that names `REVIEWER_APP_PRIVATE_KEY`. It mints a neralabs-reviewer token with `checks: write` only,
+  runs the reviewer source the scan uploaded before checkout, and posts the check from the scan's results, which it
+  validates first. No job asks for more than the caller's `contents: read`. No model runs, and nothing goes to the
+  Rerail remote. Moving the pin means reading `check.yml` again. The check is report-only: main's ruleset does not
+  require it.
 - **No branch code beside the write token.** `dependabot-pins.yml` runs branch code in a read-only job that uploads a
   patch; a second job applies only pin-file changes, then mints the write token and pushes.
 
