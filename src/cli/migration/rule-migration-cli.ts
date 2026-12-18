@@ -833,26 +833,11 @@ export async function migrateLibraryRulesOnRefresh(
       }
     }
 
+    // Which rules still wait to move, and the command, is `rerail migrate`'s to say (`pendingMigrationLines`).
     reportBrokenCustomRulesOnRefresh(collectBrokenCustomRulesOnRefresh(db, installedCatalog, plans), activeIo);
-
-    const pendingPlans = plans.filter(plan => plan.movable.some(rule => !rule.alreadyInRecommendedCheckout));
-    if (pendingPlans.length === 0) return;
-
-    const totalRules = pendingPlans.reduce(
-      (sum, plan) => sum + plan.movable.filter(rule => !rule.alreadyInRecommendedCheckout).length,
-      0,
-    );
-    const repoNames = formatRuleList(pendingPlans.map(plan => plan.displayName));
-    activeIo.say(
-      `Note: ${plural(totalRules, "custom rule")} across ${plural(pendingPlans.length, "repository", "repositories")} `
-      + `(${repoNames}) ${totalRules === 1 ? "is" : "are"} still kept on this computer instead of ${WORKTREE_RULES_FOLDER}/. `
-      + "Run `rerail rules move` to move them into your repository.",
-    );
   } catch {
     // Refresh must never fail because the database is busy, unreadable, or migration could not run.
-    (activeIo.warn ?? activeIo.say)(
-      `Note: could not check custom rules kept on this computer; run \`rerail rules move\` to move any into ${WORKTREE_RULES_FOLDER}/.`,
-    );
+    (activeIo.warn ?? activeIo.say)("Note: could not check custom rules kept on this computer; `rerail migrate` shows what is left to move.");
   } finally {
     db?.$client.close();
     if (ownsIo) activeIo.close?.();
@@ -957,7 +942,7 @@ export function libraryRuleMigrationStatusLines(
 
     if (notInCheckout > 0) {
       lines.push(
-        `Custom rules on this computer: ${plural(notInCheckout, "rule")} in ${repoName} not yet in ${WORKTREE_RULES_FOLDER}/ — run rerail rules move`,
+        `Custom rules on this computer: ${plural(notInCheckout, "rule")} in ${repoName} not yet in ${WORKTREE_RULES_FOLDER}/ — run rerail migrate`,
       );
     } else if (inBoth > 0) {
       lines.push(

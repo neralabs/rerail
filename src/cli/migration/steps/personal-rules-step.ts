@@ -8,7 +8,6 @@
  */
 import { existsSync } from "node:fs";
 import { join, relative } from "node:path";
-import { sql } from "drizzle-orm";
 import {
   planHomeRuleSync,
   syncHomeRules,
@@ -20,7 +19,7 @@ import { HOME_RULES_FILE, homeRulesFilePath } from "../../../engine/catalog/home
 import { migrateRerailSource } from "../../../engine/catalog/migration/rerail-source-migration.js";
 import { loadRuleCatalog } from "../../../engine/catalog/rule-catalog.js";
 import { openRerailDatabase, RERAIL_DATABASE_FILE, type RerailDatabase } from "../../../engine/storage/database.js";
-import { plannedRemove, plannedWrite, type PlannedFile, type StepPlan, type UpgradeContext, type UpgradeStep } from "../upgrade-migration.js";
+import { plannedRemove, plannedWrite, type PlannedFile, type StepPlan, type UpgradeContext, type UpgradeStep } from "../../../engine/migration/upgrade-migration.js";
 
 const NOTHING: StepPlan = { pending: false, lines: [], files: [], database: false, items: [], questions: [] };
 
@@ -62,26 +61,6 @@ export const personalRulesStep: UpgradeStep = {
   id: "personal-rules",
   title: `Custom rules kept in this computer's database, into the Rerail home's rules/ (personal rules)`,
   scope: "machine",
-  detect(context) {
-    const db = database(context.home, true);
-    if (db === undefined) return undefined;
-    try {
-      const [counts] = db.all<{ rows: number; records: number; pending: number }>(sql`SELECT
-        (SELECT count(*) FROM library_rules) AS rows,
-        (SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'home_rule_records') AS records,
-        0 AS pending`);
-      if (counts === undefined || counts.rows === 0) return undefined;
-      if (counts.records === 0 || !existsSync(homeRulesFilePath(context.home))) {
-        return `${counts.rows === 1 ? "1 custom rule is" : `${counts.rows} custom rules are`} kept only in this computer's database, not as files in ${join(context.home, "rules")}/`;
-      }
-      const [open] = db.all<{ unsynced: number }>(sql`SELECT count(*) AS unsynced FROM library_rules
-        WHERE rule_id NOT IN (SELECT rule_id FROM home_rule_records WHERE pending_row_digest IS NULL)`);
-      const unsynced = open?.unsynced ?? 0;
-      return unsynced === 0 ? undefined : `${unsynced === 1 ? "1 custom rule is" : `${unsynced} custom rules are`} in this computer's database without a file in ${join(context.home, "rules")}/`;
-    } finally {
-      db.$client.close();
-    }
-  },
   async plan(context) {
     const db = database(context.home, true);
     if (db === undefined) return NOTHING;

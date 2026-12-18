@@ -4,7 +4,8 @@
  */
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { and, eq, isNull } from "drizzle-orm";
+import { and, eq, isNull, sql } from "drizzle-orm";
+import { homeRulesFilePath, readHomeRulesFile } from "../catalog/home-rules/home-rules-file.js";
 import { textRealPath } from "../catalog/checkout-control.js";
 import { ruleFilenameSlug } from "../catalog/migration/rule-migration.js";
 import { PACKS_FILE } from "../catalog/packs-file/packs-file.js";
@@ -75,7 +76,11 @@ function unmovedCustomRules(home: string, root: string): number {
       .where(and(eq(ruleAttachments.sourceKind, "library_rule"), eq(ruleAttachments.repositoryKey, checkout.repositoryKey), isNull(libraryRules.copiedFromRuleId)))
       .all();
     const rules = join(root, WORKTREE_RULES_FOLDER);
+    const homeRules = readHomeRulesFile(home);
+    // A rule the person chose to keep personal is not asked about again.
+    const personal = new Set(homeRules.state === "ok" ? Object.entries(homeRules.file.rules).filter(([, entry]) => entry.personal === true).map(([id]) => id) : []);
     return ids.filter(({ ruleId }) => {
+      if (personal.has(ruleId)) return false;
       const slug = ruleFilenameSlug(ruleId);
       return !existsSync(join(rules, `${slug}.rerail`)) && !existsSync(join(rules, `${slug}.json`));
     }).length;
@@ -84,8 +89,34 @@ function unmovedCustomRules(home: string, root: string): number {
   }
 }
 
+/**
+ * How many custom rules this machine's database holds without a file in the Rerail home's `rules/` in step with them:
+ * every one before the first sync (no `rules.json`), and after it those with no record, or an export under way. Edits on
+ * either side since are the sync's (the daemon's, or the next `rerail migrate`), not a pending migration.
+ */
+function unsyncedPersonalRules(home: string): number {
+  const path = join(home, RERAIL_DATABASE_FILE);
+  if (!existsSync(path)) return 0;
+  const db = openRerailDatabase(path, { readonly: true });
+  try {
+    const [rows] = db.all<{ count: number }>(sql`SELECT count(*) AS count FROM library_rules`);
+    if (rows === undefined || rows.count === 0) return 0;
+    const [table] = db.all<{ name: string }>(sql`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'home_rule_records'`);
+    if (table === undefined || !existsSync(homeRulesFilePath(home))) return rows.count;
+    const [open] = db.all<{ count: number }>(sql`SELECT count(*) AS count FROM library_rules
+      WHERE rule_id NOT IN (SELECT rule_id FROM home_rule_records WHERE pending_row_digest IS NULL)`);
+    return open?.count ?? 0;
+  } finally {
+    db.$client.close();
+  }
+}
+
 /** Each step's detector; a step whose pending state needs a rule compiled (`rule-syntax`) has none: `rerail migrate` reports it. */
 const DETECTORS: Partial<Record<UpgradeStepId, (place: DetectionPlace & { readonly repository: string }) => string | undefined>> = {
+  "personal-rules": place => {
+    const unsynced = unsyncedPersonalRules(place.home);
+    return unsynced === 0 ? undefined : `${unsynced === 1 ? "1 custom rule is" : `${unsynced} custom rules are`} kept only in this computer's database, not as a file in ${join(place.home, "rules")}/`;
+  },
   "custom-rules": place => {
     const unmoved = unmovedCustomRules(place.home, place.repository);
     return unmoved === 0 ? undefined : `${unmoved === 1 ? "1 custom rule is" : `${unmoved} custom rules are`} kept in this computer's database, not in ${WORKTREE_RULES_FOLDER}/`;
