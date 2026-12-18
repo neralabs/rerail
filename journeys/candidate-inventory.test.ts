@@ -69,16 +69,22 @@ describe("a ref's commit on origin", () => {
   it("follows an annotated tag to its commit, and fetches it when the repository lacks it", async () => {
     const calls: string[][] = [];
     const commit = "c".repeat(40);
+    const commonDir = mkdtempSync(join(tmpdir(), "journeys-tag-fetch-"));
     const git = async (_cwd: string, args: string[]): Promise<string> => {
       calls.push(args);
       if (args[0] === "ls-remote") return `${"t".repeat(40).replaceAll("t", "a")}\trefs/tags/v0.2.1\n${commit}\trefs/tags/v0.2.1^{}\n`;
       if (args[0] === "cat-file") throw new Error("fatal: Not a valid object name");
       if (args[0] === "rev-parse" && args[1] === "--is-shallow-repository") return "true\n";
+      if (args[0] === "rev-parse" && args[1] === "--git-common-dir") return commonDir;
       if (args[0] === "rev-parse") return `${commit}\n`;
       return "";
     };
-    expect(await remoteCommit("/nowhere", "refs/tags/v0.2.1", git)).toBe(commit);
-    expect(calls.find((args) => args[0] === "fetch")).toEqual(["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--depth=1", "origin", commit]);
+    try {
+      expect(await remoteCommit(commonDir, "refs/tags/v0.2.1", git)).toBe(commit);
+      expect(calls.find((args) => args[0] === "fetch")).toEqual(["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--depth=1", "origin", commit]);
+    } finally {
+      rmSync(commonDir, { recursive: true, force: true });
+    }
   });
 
   it("fails when origin has no such ref", async () => {

@@ -61,6 +61,7 @@ import {
   worktreeRuleCatalog,
   worktreeRulesDirectory,
 } from "../worktree-pack.js";
+import { currentRuleFileReads } from "../watch/rule-file-reads.js";
 
 /** Windows reserved device names that cannot be used as a file stem on NTFS. */
 const WINDOWS_RESERVED_STEM = /^(?:con|prn|aux|nul|com[0-9]|lpt[0-9])$/iu;
@@ -1074,7 +1075,7 @@ export async function migrateLibraryRulesToCheckout(
       continue;
     }
 
-    const verifiedCatalog = worktreeRuleCatalog(installedCatalog, checkoutRoot);
+    const verifiedCatalog = worktreeRuleCatalog(installedCatalog, checkoutRoot, undefined, [], undefined, currentRuleFileReads());
     if (verifiedCatalog.packOf.get(ruleId) !== WORKTREE_PACK_ID) {
       const reason = worktreeLoadError(verifiedCatalog, fullPath);
       rollbackWrittenFiles(createdFiles, createdDirs);

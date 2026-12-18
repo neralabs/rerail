@@ -37,6 +37,8 @@ import {
   ruleFilenameSlug,
 } from "../../../../src/engine/catalog/migration/rule-migration.js";
 import { WORKTREE_PACK_ID, worktreeRuleCatalog } from "../../../../src/engine/catalog/worktree-pack.js";
+import { watchRuleFiles } from "../../../../src/engine/catalog/watch/rule-file-reads.js";
+import { StampTreeWatch } from "../../code-rule/worktree-walks/support/stamp-tree-watch.js";
 import type { RerailDatabase } from "../../../../src/engine/storage/database.js";
 import {
   checkouts,
@@ -395,6 +397,29 @@ describe("findMovableLibraryRules", () => {
 });
 
 describe("migrateLibraryRulesToCheckout", () => {
+  it("verifies a newly written rule before macOS watch notices arrive", async () => {
+    const db = await temporaryDatabase();
+    const installed = testBundle();
+    const repoDir = await initGitRepo();
+    const { repositoryKey } = recordCheckout(db, repoDir, "person");
+    const rule = codeRule("local:read-your-write", { mode: "log" });
+    upsertLibraryRule(db, installed, rule, "code");
+    addAttachment(db, { repositoryKey, folder: "", sourceKind: "library_rule", sourceId: rule.id });
+    const watch = new StampTreeWatch();
+    const release = watchRuleFiles(watch, "darwin");
+    try {
+      worktreeRuleCatalog(installed, repoDir);
+      await watch.unnoticed(repoDir, async () => {
+        const result = await migrateLibraryRulesToCheckout(db, installed, { repositoryKey, checkoutPath: repoDir });
+        expect(result.failed).toEqual([]);
+        expect(result.written.map(entry => entry.ruleId)).toEqual([rule.id]);
+        expect(JSON.parse(readFileSync(join(repoDir, ".rerail", "rules", "read-your-write.json"), "utf8"))).toMatchObject({ id: rule.id, mode: "log" });
+      });
+    } finally {
+      release();
+    }
+  });
+
   it("validates checkoutPath ownership and accepts unrecorded clones and linked worktrees of the same repository", async () => {
     const db = await temporaryDatabase();
     const installed = testBundle();
