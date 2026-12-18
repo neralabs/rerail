@@ -5,7 +5,6 @@ import { afterEach, describe, expect, it } from "vitest";
 import { checkPackFolders, folderPackId, parsePacksFile, readPacksFile, repositoryPackDirectory, repositoryPackLayout } from "../../../../src/engine/catalog/packs-file/packs-file.js";
 import { linkFolder, symlinkOrSkip } from "../../../support/platform/links.js";
 import { removeFolderSync } from "../../../support/platform/remove-folder.js";
-import { repositoryPath } from "../../../support/oracles.js";
 
 /** The file the packs in these tests are listed in, which every message about one names. */
 const LISTED_IN = ".rerail/rerail.json";
@@ -31,9 +30,9 @@ describe(".rerail/packs.json", () => {
     ]);
   });
 
-  it("reads this repository's own .rerail/packs.json, as main commits it, as packs for the whole repository", () => {
-    // The file already in use in this and other repositories; a change that refuses it breaks them.
-    expect(readPacksFile(repositoryPath())).toEqual([
+  it("reads the .rerail/packs.json this repository committed before it moved to .rerail/rerail.json, as packs for the whole repository", () => {
+    // The file still in use in other repositories; a change that refuses it breaks them.
+    expect(parsePacksFile(file([{ id: "complexity", version: "0.1.9", config: { ceiling: 50 } }, { path: "packs/rerail" }]))).toEqual([
       { kind: "published", packageName: "@neralabs/rerail-pack-complexity", id: "complexity", version: "0.1.9", config: { ceiling: 50 } },
       { kind: "repository", path: "packs/rerail" },
     ]);
