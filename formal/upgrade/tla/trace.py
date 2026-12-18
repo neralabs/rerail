@@ -36,7 +36,7 @@ def main() -> None:
         print(f"{index + 1:>2}. {info['name']}")
         for key in changed:
             print(f"      {key}: {before.get(key)} -> {after[key]}")
-    if len(states) > len(actions) + 1:
+    if len(actions) >= len(states):
         print("(the trace ends in a loop back to an earlier state)")
     if final:
         last = flatten(states[-1])

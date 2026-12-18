@@ -191,12 +191,12 @@ describe("configuration-install transactional core replacement (S4)", () => {
     const corePath = join(prefix, "core");
     const failed = await installResolution(resolution("0.3.3-canary.2"), prefix, harness.core, harness.storeOf, NO_PROGRESS, {
       rename: async (from, to) => {
-        if (from === corePath && to.endsWith(".previous")) throw Object.assign(new Error("EBUSY: busy"), { code: "EBUSY" });
+        if (from === corePath && to.endsWith(".previous")) throw Object.assign(new Error("EIO: move aside failed"), { code: "EIO" });
         await fsRename(from, to);
       },
     });
     expect(failed.bin).toBeNull();
-    expect(failed.problems).toEqual([{ file: "", message: expect.stringContaining("EBUSY: busy") }]);
+    expect(failed.problems).toEqual([{ file: "", message: expect.stringContaining("EIO: move aside failed") }]);
     expect(coreInstallProblem(corePath, "0.3.2")).toBeUndefined();
     expect(readdirSync(prefix).filter(name => name.includes("core"))).toEqual(["core"]);
   });
@@ -209,12 +209,12 @@ describe("configuration-install transactional core replacement (S4)", () => {
     const corePath = join(prefix, "core");
     const failed = await installResolution(resolution("0.3.3-canary.2"), prefix, harness.core, harness.storeOf, NO_PROGRESS, {
       rename: async (from, to) => {
-        if (from.endsWith(".staging") && to === corePath) throw Object.assign(new Error("EACCES: activation denied"), { code: "EACCES" });
+        if (from.endsWith(".staging") && to === corePath) throw Object.assign(new Error("EIO: activation failed"), { code: "EIO" });
         await fsRename(from, to);
       },
     });
     expect(failed.bin).toBeNull();
-    expect(failed.problems).toEqual([{ file: "", message: expect.stringContaining("EACCES: activation denied") }]);
+    expect(failed.problems).toEqual([{ file: "", message: expect.stringContaining("EIO: activation failed") }]);
     expect(coreInstallProblem(corePath, "0.3.2")).toBeUndefined();
     expect(readdirSync(prefix).filter(name => name.includes("core"))).toEqual(["core"]);
   });
@@ -265,6 +265,19 @@ describe("configuration-install transactional core replacement (S4)", () => {
     expect(harness.coreInstalls).toEqual([]);
     expect(coreInstallProblem(join(prefix, "core"), target)).toBeUndefined();
     expect(readdirSync(prefix).filter(name => name.includes("core"))).toEqual(["core"]);
+  });
+
+  it("ignores a damaged swap record whose entries are not core staging/backup names", async () => {
+    const prefix = join(tempDir("rerail-n6-"), "prefix");
+    const harness = fakeHarness();
+    expect((await installResolution(resolution("0.3.2"), prefix, harness.core, harness.storeOf, NO_PROGRESS)).problems).toEqual([]);
+    const packsDir = join(prefix, "packs");
+    mkdirSync(packsDir, { recursive: true });
+    writeFileSync(join(packsDir, "sentinel.txt"), "keep");
+    writeFileSync(join(prefix, CORE_SWAP_FILE), JSON.stringify({ version: "0.3.2", staging: "packs", backup: "packs" }));
+
+    expect((await installResolution(resolution("0.3.2"), prefix, harness.core, harness.storeOf, NO_PROGRESS)).problems).toEqual([]);
+    expect(existsSync(join(packsDir, "sentinel.txt"))).toBe(true);
   });
 });
 

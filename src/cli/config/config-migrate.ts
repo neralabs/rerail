@@ -335,6 +335,63 @@ function completedConfigurationLines(finishing: boolean, fileEntries: readonly u
   return [...raised, ...added, ...moved];
 }
 
+/** Reads `.rerail/packs.json`'s entries as written, or returns the refusal message lines if invalid. */
+function readLegacyPacksFile(root: string): { ok: true; entries: unknown[] | undefined } | { ok: false; lines: readonly string[] } {
+  let fileText: string | undefined;
+  try {
+    fileText = readPacksFileText(root);
+    if (fileText === undefined) return { ok: true, entries: undefined };
+    parsePacksFile(fileText);
+    // Parsed already, so a `packs` list: the entries as written, which the reader's `DeclaredPack`s are not.
+    return { ok: true, entries: field(parseJsonWithoutDuplicateKeys(fileText, PACKS_FILE), "packs") as unknown[] };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    const bom = fileText?.startsWith("\uFEFF") === true
+      ? [`${PACKS_FILE} starts with a byte order mark (U+FEFF), which no Rerail reads: save it as UTF-8 without one, then run rerail config migrate again.`]
+      : [];
+    return { ok: false, lines: [NOT_VALID, message, ...bom] };
+  }
+}
+
+/** Reconciles packs listed in `.rerail/packs.json` and `.rerail/rerail.json`, refusing differing dual lists. */
+function resolvePackEntries(
+  fileEntries: unknown[] | undefined,
+  manifestEntries: unknown[] | undefined,
+): { ok: true; entries: unknown[] | undefined; finishing: boolean } | { ok: false; lines: readonly string[]; packs: readonly ConfigMigrationPack[] } {
+  if (fileEntries === undefined) return { ok: true, entries: manifestEntries, finishing: false };
+  if (manifestEntries === undefined) return { ok: true, entries: fileEntries, finishing: false };
+  if (stableJsonText(fileEntries) !== stableJsonText(manifestEntries)) {
+    return {
+      ok: false,
+      lines: [
+        `Nothing was moved: ${REPOSITORY_MANIFEST_FILE} and ${PACKS_FILE} both list packs, and the lists differ. A repository lists its packs in one file, so every Rerail from ${REPOSITORY_MANIFEST_PACKS_FLOOR} refuses this tree.`,
+        ...differences(manifestEntries, fileEntries),
+        `Make ${REPOSITORY_MANIFEST_FILE}'s "packs" the list the repository runs, remove ${PACKS_FILE}, and commit both.`,
+      ],
+      packs: [...manifestEntries, ...fileEntries].map(entry => ({ id: entryId(entry), outcome: "keep" as const, from: REPOSITORY_MANIFEST_FILE, reason: "the two files list different packs" })),
+    };
+  }
+  // The move stopped after writing the manifest, or a merge brought the earlier file back unchanged: removing it finishes.
+  return { ok: true, entries: manifestEntries, finishing: true };
+}
+
+/** Builds the target manifest object in canonical key order while preserving any unrecognized keys for validation. */
+function buildTargetManifest(
+  raw: Record<string, unknown> | undefined,
+  core: string | undefined,
+  channel: unknown,
+  entries: readonly unknown[] | undefined,
+  configs: readonly string[] | undefined,
+): Record<string, unknown> {
+  return {
+    ...core === undefined ? {} : { core },
+    ...channel === undefined ? {} : { channel },
+    ...entries === undefined ? {} : { packs: entries },
+    ...configs === undefined ? {} : { configs },
+    ...Object.fromEntries(Object.entries(raw ?? {}).filter(([key]) => !(MANIFEST_KEYS as readonly string[]).includes(key))),
+  };
+}
+
 /** The plan for the working tree at `root` under core `coreVersion`, with what the person chose (`options`). Writes nothing. */
 export function planConfigMigration(root: string, coreVersion: string, options: ConfigMigrationOptions = {}): ConfigMigrationPlan {
   const refuse = (lines: readonly string[], packs: readonly ConfigMigrationPack[] = []): ConfigMigrationPlan => ({ lines, refused: true, writes: [], done: [], packs });
@@ -354,45 +411,18 @@ export function planConfigMigration(root: string, coreVersion: string, options: 
     ? undefined
     : parseJsonWithoutDuplicateKeys(readRuleFileText(manifestPath, MAX_REPOSITORY_MANIFEST_BYTES), REPOSITORY_MANIFEST_FILE) as Record<string, unknown>;
 
-  // The earlier file's entries as written, in their order.
-  let fileText: string | undefined;
-  let fileEntries: unknown[] | undefined;
-  try {
-    fileText = readPacksFileText(root);
-    if (fileText !== undefined) {
-      parsePacksFile(fileText);
-      // Parsed already, so a `packs` list: the entries as written, which the reader's `DeclaredPack`s are not.
-      fileEntries = field(parseJsonWithoutDuplicateKeys(fileText, PACKS_FILE), "packs") as unknown[];
-    }
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    const bom = fileText?.startsWith("\uFEFF") === true
-      ? [`${PACKS_FILE} starts with a byte order mark (U+FEFF), which no Rerail reads: save it as UTF-8 without one, then run rerail config migrate again.`]
-      : [];
-    return refuse([NOT_VALID, message, ...bom]);
-  }
+  const legacy = readLegacyPacksFile(root);
+  if (!legacy.ok) return refuse(legacy.lines);
+  const fileEntries = legacy.entries;
 
-  // The pack list the file ends with.
   const manifestEntries: unknown[] | undefined = Array.isArray(raw?.packs) ? raw.packs : undefined;
-  let entries = manifestEntries;
-  let finishing = false;
-  if (fileEntries !== undefined && manifestEntries !== undefined) {
-    if (stableJsonText(fileEntries) !== stableJsonText(manifestEntries)) {
-      return refuse([
-        `Nothing was moved: ${REPOSITORY_MANIFEST_FILE} and ${PACKS_FILE} both list packs, and the lists differ. A repository lists its packs in one file, so every Rerail from ${REPOSITORY_MANIFEST_PACKS_FLOOR} refuses this tree.`,
-        ...differences(manifestEntries, fileEntries),
-        `Make ${REPOSITORY_MANIFEST_FILE}'s "packs" the list the repository runs, remove ${PACKS_FILE}, and commit both.`,
-      ], [...manifestEntries, ...fileEntries].map(entry => ({ id: entryId(entry), outcome: "keep" as const, from: REPOSITORY_MANIFEST_FILE, reason: "the two files list different packs" })));
-    }
-    // The move stopped after writing the manifest, or a merge brought the earlier file back unchanged: removing it finishes.
-    finishing = true;
-  } else if (fileEntries !== undefined) {
-    entries = fileEntries;
-  }
+  const resolved = resolvePackEntries(fileEntries, manifestEntries);
+  if (!resolved.ok) return refuse(resolved.lines, resolved.packs);
+  const { finishing } = resolved;
   const removesPacksFile = fileEntries !== undefined;
 
-  const home = homePackMigration(root, entries, options);
-  entries = home.entries;
+  const home = homePackMigration(root, resolved.entries, options);
+  const entries = home.entries;
   const homeLines = home.lines;
 
   // `core`: the one written, raised to the floor the file needs (Decision 0807 §3: `core` is the oldest Rerail that
@@ -415,14 +445,7 @@ export function planConfigMigration(root: string, coreVersion: string, options: 
   if (raw === undefined && entries === undefined) {
     return { lines: [`There is nothing to move: this repository has no ${PACKS_FILE}.`, ...homeLines], refused: false, writes: [], done: [], packs: items };
   }
-  // The file's values in the order the command writes them, any other key it holds kept, so the check below names it.
-  const target: Record<string, unknown> = {
-    ...core === undefined ? {} : { core },
-    ...channel === undefined ? {} : { channel },
-    ...entries === undefined ? {} : { packs: entries },
-    ...configs === undefined ? {} : { configs },
-    ...Object.fromEntries(Object.entries(raw ?? {}).filter(([key]) => !(MANIFEST_KEYS as readonly string[]).includes(key))),
-  };
+  const target = buildTargetManifest(raw, core, channel, entries, configs);
   const rewrites = raw === undefined || stableJsonText(target) !== stableJsonText(raw);
   if (!rewrites && !removesPacksFile) {
     const why = manifestEntries !== undefined ? `${REPOSITORY_MANIFEST_FILE} already lists this repository's packs` : `this repository has no ${PACKS_FILE}`;

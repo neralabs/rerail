@@ -12,7 +12,7 @@
  * a step makes goes through the context's {@link MigrationWriter}, one file or one database transaction at a time, so a
  * test can stop the run between any two writes and run it again.
  */
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { chmodSync, closeSync, copyFileSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
 import { createTwoFilesPatch } from "diff";
@@ -466,14 +466,14 @@ export function plannedRemove(path: string, label: string): PlannedFile | undefi
  */
 export class MigrationBackup {
   folder: string | undefined;
-  private readonly saved = new Set<string>();
+  private readonly saved = new Map<string, string>();
   private readonly entries: { original: string; copy: string | null }[] = [];
   private databaseSaved = false;
   private databaseCopy: string | null = null;
   // not checkout-keyed: rule ids whose previous rows this backup has saved
-  private readonly ruleRows = new Map<string, unknown>();
+  private readonly ruleRows = new Map<string, { digest: string; snapshots: unknown[] }>();
 
-  constructor(private readonly home: string, private readonly enabled: boolean) {}
+  constructor(private readonly home: string, private readonly enabled: boolean, private readonly trackChanges = false) {}
 
   save(plan: { readonly files: readonly { readonly path: string }[]; readonly database: boolean }): void {
     if (!this.enabled) return;
@@ -504,33 +504,48 @@ export class MigrationBackup {
   }
 
   private saveFile(path: string): void {
-    if (this.saved.has(path)) return;
+    const previous = this.saved.get(path);
+    if (previous !== undefined && !this.trackChanges) return;
+    const present = existsSync(path);
+    const digest = this.trackChanges ? (present ? createHash("sha256").update(readFileSync(path)).digest("hex") : "absent") : "saved";
+    if (previous !== undefined && previous === digest) return;
     const folder = this.ensureFolder();
-    const copy = existsSync(path) ? join("files", `${this.entries.length}-${basename(path)}`) : null;
+    const copy = present ? join("files", `${this.entries.length}-${basename(path)}`) : null;
     if (copy !== null) {
       const target = join(folder, copy);
       copyFileSync(path, target);
       chmodSync(target, 0o600);
     }
-    this.saved.add(path);
+    this.saved.set(path, digest);
     this.entries.push({ original: path, copy });
   }
 
   /** Ordinary personal-rule saves back up only those rules, never the unrelated session/history database. */
   saveRuleRows(db: RerailDatabase, ids: readonly string[]): void {
     if (!this.enabled) return;
+    let changed = false;
     for (const id of ids) {
-      if (this.ruleRows.has(id)) continue;
-      this.ruleRows.set(id, {
+      const existing = this.ruleRows.get(id);
+      if (existing !== undefined && !this.trackChanges) continue;
+      const snapshot = {
         rule: db.$client.prepare("SELECT * FROM library_rules WHERE rule_id = ?").get(id) ?? null,
         attachments: db.$client.prepare("SELECT * FROM rule_attachments WHERE source_kind = 'library_rule' AND source_id = ?").all(id),
         settings: db.$client.prepare("SELECT * FROM rule_settings WHERE target_kind = 'rule' AND target_id = ?").all(id),
         identity: db.$client.prepare("SELECT * FROM rule_catalog_identities WHERE rule_id = ?").get(id) ?? null,
         record: db.$client.prepare("SELECT * FROM home_rule_records WHERE rule_id = ?").get(id) ?? null,
-      });
+      };
+      const digest = createHash("sha256").update(JSON.stringify(snapshot)).digest("hex");
+      if (existing !== undefined && existing.digest === digest) continue;
+      if (existing === undefined) this.ruleRows.set(id, { digest, snapshots: [snapshot] });
+      else {
+        existing.digest = digest;
+        existing.snapshots.push(snapshot);
+      }
+      changed = true;
     }
-    if (this.ruleRows.size === 0) return;
-    writeFileSync(join(this.ensureFolder(), "personal-rules.json"), `${JSON.stringify(Object.fromEntries(this.ruleRows), null, 2)}\n`, { mode: 0o600 });
+    if (!changed) return;
+    const output = Object.fromEntries([...this.ruleRows].map(([id, entry]) => [id, entry.snapshots.length === 1 ? entry.snapshots[0] : entry.snapshots]));
+    writeFileSync(join(this.ensureFolder(), "personal-rules.json"), `${JSON.stringify(output, null, 2)}\n`, { mode: 0o600 });
   }
 
   private ensureFolder(): string {

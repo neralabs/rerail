@@ -27,7 +27,7 @@ import { withHomeLock, type LockEngine } from "../../native/file-lock.js";
 import { RERAIL_DATABASE_FILE, type RerailDatabase } from "../../storage/database.js";
 import { openObservedSqlite } from "../../storage/damage/observed-sqlite.js";
 import { holdsTable, tableColumns } from "../../storage/table-probe.js";
-import { homeRuleRecords, libraryRules, repositories, ruleAttachments, ruleSettings, checkoutRuleFiles, checkouts } from "../../storage/schema.js";
+import { homeRuleRecords, libraryRules, repositories, ruleAttachments, ruleCatalogIdentities, ruleSettings, checkoutRuleFiles, checkouts } from "../../storage/schema.js";
 import { compareDeterministicStrings } from "../../stable-json.js";
 import { storedRerailRuleOf, storedRerailRuleSchema, type StoredRerailRule } from "../rerail-rules/created-rerail-rule.js";
 import { RERAIL_DOCUMENT_EXTENSION } from "../rerail-rules/rerail-rule.js";
@@ -970,7 +970,9 @@ function importRules(
           return;
         }
         tx.delete(libraryRules).where(eq(libraryRules.ruleId, state.id)).run();
-        // Absence is not consent to discard membership or settings: recreation of this id restores them.
+        // Absence is not consent to discard membership or settings: recreation of this id restores them,
+        // while clearing the identity lock lets the person recreate the same id as another rule kind.
+        tx.delete(ruleCatalogIdentities).where(eq(ruleCatalogIdentities.ruleId, state.id)).run();
         tx.delete(homeRuleRecords).where(eq(homeRuleRecords.ruleId, state.id)).run();
       }, { behavior: "immediate" }));
       continue;

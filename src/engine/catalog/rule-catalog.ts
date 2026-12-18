@@ -7,7 +7,7 @@
  */
 import { createHash } from "node:crypto";
 import { readFileSync, type Dirent } from "node:fs";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, extname, join, resolve } from "node:path";
 import semver from "semver";
 import { shellWord } from "../command-line.js";
 import { sentence } from "../diagnostics/sentence.js";
@@ -689,7 +689,7 @@ function leftOutRuleReason(left: LeftOutPackRule, pack: LoadedRulePack, coreVers
   if (pack.pack.localSource !== undefined) return localSourceProblem(reason, pack.pack.localSource);
   if (needsNewerEngine) return reason;
   const range = pack.packageJson?.peerDependencies[RERAIL_PACKAGE_NAME];
-  if (left.path.endsWith(".rerail") && range !== undefined && coreVersion !== undefined && atOrPastBreakingCore(coreVersion) && admitsPreBreakingCore(range)) {
+  if (extname(left.path) === ".rerail" && range !== undefined && coreVersion !== undefined && atOrPastBreakingCore(coreVersion) && admitsPreBreakingCore(range)) {
     return `${left.reason}. The pack's package.json says it is for Rerail ${range}, from before ${RERAIL_PACK_CORE_FLOOR}'s rule-language changes: run \`${MIGRATE_COMMAND}\` in this repository to port its .rerail rules to this Rerail`;
   }
   return left.reason;

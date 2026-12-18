@@ -136,7 +136,7 @@ describe("rerail migrate", () => {
           const status = await runMigrateCommand([mode, "--json", ...consent ? ["--repository-files"] : []], {
             cwd: root, env: { RERAIL_HOME: home }, steps: [step], out: { write: text => { output += text; } },
           });
-          expect(status, `${scope}, ${failure}, repository consent ${consent}`).toBe(scope === "machine" || consent ? 1 : 0);
+          expect(status, `${scope}, ${failure}, repository consent ${consent}`).toBe(failure === "plan" || scope === "machine" || consent ? 1 : 0);
           const report = JSON.parse(output) as MigrationDocument;
           if (failure === "refuse") expect(report.refused).toEqual(items);
           else expect(report.steps[0]!.stopped).toBe("cannot read the rule");

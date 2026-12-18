@@ -212,7 +212,9 @@ export function packInstallProblem(
 function readSwapRecord(prefix: string): CoreSwapRecord | undefined {
   const raw = readJsonObject(join(prefix, CORE_SWAP_FILE));
   if (raw === undefined) return undefined;
-  if (typeof raw.version !== "string" || !isSafeEntryName(raw.staging) || !isSafeEntryName(raw.backup)) return undefined;
+  if (typeof raw.version !== "string"
+    || !isSafeEntryName(raw.staging) || !isCoreStaging(raw.staging)
+    || !isSafeEntryName(raw.backup) || !isCoreBackup(raw.backup)) return undefined;
   return { version: raw.version, staging: raw.staging, backup: raw.backup };
 }
 

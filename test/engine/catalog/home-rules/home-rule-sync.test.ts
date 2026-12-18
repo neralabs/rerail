@@ -1028,6 +1028,25 @@ describe("personalRulesIncompatibleWithReader", () => {
     expect(personalRulesIncompatibleWithReader(m.home, "legacy-database")).toEqual(["local:no-print"]);
     expect(m.db.all<{ document_json: string }>(sql`SELECT document_json FROM library_rules WHERE rule_id = 'local:no-print'`)[0]!.document_json).not.toContain("Authored edit");
   });
+
+  it("clears the kind lock on confirmed file removal so the same id can be recreated as another kind", async () => {
+    const m = await machine();
+    upsertLibraryRule(m.db, m.options.installed, conversation("local:reuse-kind"), "conversation");
+    runToEnd(m);
+    const jsonFile = join(m.home, "rules", "reuse-kind.json");
+    expect(existsSync(jsonFile)).toBe(true);
+    rmSync(jsonFile);
+    const first = syncHomeRules(m.db, m.options, migrationWriter(undefined, m.home));
+    expect(first.plan.states.find(state => state.id === "local:reuse-kind")?.decision).toBe("missing");
+    const confirmed = syncHomeRules(m.db, { ...m.options, confirmedMissing: new Set(["local:reuse-kind"]) }, migrationWriter(undefined, m.home));
+    expect(confirmed.items.filter(item => item.outcome === "refuse")).toEqual([]);
+    expect(getLibraryRule(m.db, "local:reuse-kind")).toBeUndefined();
+
+    writeFileSync(join(m.home, "rules", "reuse-kind.json"), JSON.stringify(codeRule("local:reuse-kind", { message: "Now a code rule" })));
+    const recreated = syncHomeRules(m.db, m.options, migrationWriter(undefined, m.home));
+    expect(recreated.items.filter(item => item.outcome === "refuse")).toEqual([]);
+    expect(getLibraryRule(m.db, "local:reuse-kind")?.document.kind).toBe("code");
+  });
 });
 
 describe("withHomeRulesLock", () => {

@@ -247,4 +247,114 @@ describe("the daemon's personal rules", () => {
       db.$client.close();
     }
   });
+
+  it("retries a thrown pass after bounded backoff, preserves pending missing-file confirmation, and deduplicates error logs", async () => {
+    const home = await temporaryDirectory();
+    const path = join(home, "rerail.sqlite");
+    const db = openRerailDatabase(path);
+    const messages: string[] = [];
+    let fail = false;
+    try {
+      upsertLibraryRule(db, loadRuleCatalog(home), codeRule("local:daemon"), "code");
+      await startHomeRulesSync(path, { log: line => messages.push(line) }).stop();
+      const file = join(home, "rules", "daemon.json");
+      vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] });
+      const first = Promise.withResolvers<void>();
+      hooks.completed = first.resolve;
+      const sync = startHomeRulesSync(path, { intervalMs: 10, log: line => messages.push(line) });
+      try {
+        await first.promise;
+        rmSync(file);
+        const missing = Promise.withResolvers<void>();
+        hooks.completed = missing.resolve;
+        await vi.advanceTimersByTimeAsync(10);
+        await missing.promise;
+        expect(getLibraryRule(db, "local:daemon")).toBeDefined();
+
+        // Fail the confirmation pass; confirmedMissing must survive and retry after backoff without another edit.
+        fail = true;
+        hooks.backup = kind => {
+          if (kind === "database" && fail) throw new Error("Transient busy database");
+        };
+        const failed = Promise.withResolvers<void>();
+        hooks.completed = failed.resolve;
+        await vi.advanceTimersByTimeAsync(10);
+        await failed.promise;
+        expect(getLibraryRule(db, "local:daemon")).toBeDefined();
+
+        // Next tick (10ms < 20ms backoff) does not retry yet; at 20ms backoff it retries and completes removal.
+        fail = false;
+        const backedOff = Promise.withResolvers<void>();
+        hooks.completed = backedOff.resolve;
+        await vi.advanceTimersByTimeAsync(10);
+        await backedOff.promise;
+        expect(getLibraryRule(db, "local:daemon")).toBeDefined();
+
+        const retried = Promise.withResolvers<void>();
+        hooks.completed = retried.resolve;
+        await vi.advanceTimersByTimeAsync(10);
+        await retried.promise;
+        expect(getLibraryRule(db, "local:daemon")).toBeUndefined();
+      } finally {
+        await sync.stop();
+      }
+      expect(messages.filter(line => line.includes("Transient busy database"))).toHaveLength(1);
+    } finally {
+      db.$client.close();
+    }
+  });
+
+  it("backs up each distinct overwritten file and rule-row state across multiple saves in one daemon run", async () => {
+    const home = await temporaryDirectory();
+    const path = join(home, "rerail.sqlite");
+    const db = openRerailDatabase(path);
+    const log = vi.fn();
+    try {
+      upsertLibraryRule(db, loadRuleCatalog(home), codeRule("local:daemon", { message: "Version A" }), "code");
+      await startHomeRulesSync(path, { log }).stop();
+      const file = join(home, "rules", "daemon.json");
+      vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+      const first = Promise.withResolvers<void>();
+      hooks.completed = first.resolve;
+      const sync = startHomeRulesSync(path, { intervalMs: 10, log });
+      try {
+        await first.promise;
+        // First DB update exports Version B over Version A; second DB update exports Version C over Version B.
+        upsertLibraryRule(db, loadRuleCatalog(home), codeRule("local:daemon", { message: "Version B" }), "code");
+        const exportedB = Promise.withResolvers<void>();
+        hooks.completed = exportedB.resolve;
+        await vi.advanceTimersByTimeAsync(10);
+        await exportedB.promise;
+
+        upsertLibraryRule(db, loadRuleCatalog(home), codeRule("local:daemon", { message: "Version C" }), "code");
+        const exportedC = Promise.withResolvers<void>();
+        hooks.completed = exportedC.resolve;
+        await vi.advanceTimersByTimeAsync(10);
+        await exportedC.promise;
+
+        // File edit imports Version D over Version C's row in the same daemon run.
+        writeFileSync(file, JSON.stringify(codeRule("local:daemon", { message: "Version D" })));
+        const importedD = Promise.withResolvers<void>();
+        hooks.completed = importedD.resolve;
+        await vi.advanceTimersByTimeAsync(10);
+        await importedD.promise;
+      } finally {
+        await sync.stop();
+      }
+      expect(readFileSync(file, "utf8")).toContain("Version D");
+      expect(JSON.stringify(getLibraryRule(db, "local:daemon")?.document)).toContain("Version D");
+      const folders = readdirSync(join(home, "backups")).map(name => join(home, "backups", name));
+      expect(folders).toHaveLength(2);
+      const runBackup = folders.find(folder => existsSync(join(folder, "personal-rules.json")))!;
+      const savedFiles = readdirSync(join(runBackup, "files")).map(name => readFileSync(join(runBackup, "files", name), "utf8")).join("\n");
+      expect(savedFiles).toContain("Version A");
+      expect(savedFiles).toContain("Version B");
+      const savedRows = readFileSync(join(runBackup, "personal-rules.json"), "utf8");
+      expect(savedRows).toContain("Version B");
+      expect(savedRows).toContain("Version C");
+      expect(log).not.toHaveBeenCalled();
+    } finally {
+      db.$client.close();
+    }
+  });
 });

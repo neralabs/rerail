@@ -127,8 +127,9 @@ function report(document: MigrationReport, check: boolean): string[] {
  */
 function exitCode(document: MigrationReport, check: boolean): number {
   const failed = document.installedPacks?.failed === true || document.steps.some(step =>
-    (step.scope === "machine" || document.repositoryFiles)
-    && (step.stopped !== null || step.converged === false || step.items.some(item => item.outcome === "refuse")));
+    step.stopped !== null
+    || ((step.scope === "machine" || document.repositoryFiles)
+      && (step.converged === false || step.items.some(item => item.outcome === "refuse"))));
   return failed || (check && document.pending) ? 1 : 0;
 }
 

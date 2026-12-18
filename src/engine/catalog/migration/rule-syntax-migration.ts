@@ -12,7 +12,7 @@
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve, sep } from "node:path";
-import { removeWithRetry } from "../../file-replace.js";
+import { removeScratch } from "../../file-replace.js";
 import { loadNativeBinding, type NativeRrTestResult } from "../../native/native.js";
 import { describeRerailPolicies, type RrDescription } from "../../rr/rr-runner.js";
 import { checkoutRealpath, physicalPath } from "../checkout-control.js";
@@ -351,7 +351,7 @@ export async function planRuleSyntaxPorts(root: string, coreVersion: string): Pr
       const checked = await check(touched.map(path => join(tree, relative(root, path))));
       afterPort = new Map(touched.map(path => [path, checked.get(join(tree, relative(root, path)))!] as const));
     } finally {
-      if (scratch !== undefined) await removeWithRetry(scratch);
+      if (scratch !== undefined) await removeScratch(scratch);
     }
   }
 
