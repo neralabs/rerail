@@ -27,6 +27,7 @@ vi.mock("../../../src/engine/storage/write-lock-wait.js", async importOriginal =
 
 const roots: string[] = [];
 afterEach(() => {
+  lockWaits.splice(0);
   vi.unstubAllEnvs();
   for (const root of roots.splice(0)) removeFolderSync(root);
 });
@@ -103,6 +104,8 @@ describe("rerail scan's history", () => {
     try {
       expect(await runSessionEndScan({ checkout: root, databasePath }, "test")).toBe(1);
     } finally {
+      // A scan that failed before its record waited must not leave the holder waiting until the test's timeout.
+      waiting.resolve();
       await released;
       holder.close();
     }

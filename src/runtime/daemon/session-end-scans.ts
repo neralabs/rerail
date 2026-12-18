@@ -102,14 +102,16 @@ export function homeScans(databasePath: string, entry = join(PACKAGE_ROOT, ENTRY
 
 /**
  * Runs `entry`, the child that scans `payload.checkout` (`cli/session-end-scan/`), and resolves once it exits 0; rejects with
- * what it said last otherwise. The child leads a process group of its own, so an abort or the deadline ends it with
- * what it started ({@link endProcessTree}), and the promise settles only when it has exited: the daemon's stop goes on
+ * what it said last otherwise. The child leads a process group of its own (on Windows, a tree taskkill ends), so an
+ * abort or the deadline ends it with what it started ({@link endProcessTree}), and the promise settles only when it has exited: the daemon's stop goes on
  * to close its stores once no scan holds them.
  */
 async function scanInChild(entry: string, payload: SessionEndScanPayload, signal: AbortSignal): Promise<void> {
   if (signal.aborted) return;
   const child = spawn(nodeExecutable(), [entry, JSON.stringify(payload)], {
-    stdio: ["ignore", "pipe", "pipe"], detached: true, env: { ...process.env, RERAIL_HOME: dirname(payload.databasePath) },
+    // On Windows `detached` would leave it without a console, so each Git run it starts would open a window; there
+    // `endProcessTree` ends the tree with taskkill, no group needed.
+    stdio: ["ignore", "pipe", "pipe"], detached: process.platform !== "win32", env: { ...process.env, RERAIL_HOME: dirname(payload.databasePath) },
   });
   // What the child says last tells why it failed.
   let said = "";
