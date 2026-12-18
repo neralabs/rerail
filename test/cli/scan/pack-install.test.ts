@@ -1,6 +1,6 @@
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { installScanPacks } from "../../../src/cli/scan/pack-install.js";
 import { installedPacksPrefix } from "../../../src/engine/index.js";
@@ -9,6 +9,7 @@ import { removeFolderSync } from "../../support/platform/remove-folder.js";
 
 const roots: string[] = [];
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.unstubAllEnvs();
   for (const root of roots.splice(0)) removeFolderSync(root);
 });
@@ -160,6 +161,31 @@ describe("exact published packs retained for scans", () => {
     await expect(installScanPacks([ONE], f.scratch("scan"), f.storeOf)).rejects.toThrow("regular scan-pack cache directory");
     expect(readdirSync(outside)).toEqual(["mine.txt"]);
     expect(readFileSync(join(outside, "mine.txt"), "utf8")).toBe("not a scan pack");
+  });
+
+  it("names a damaged completed installation without mutating an active reader's files", async () => {
+    const f = fixture();
+    const home = await installScanPacks([ONE], f.scratch("one"), f.storeOf);
+    unlinkSync(join(installedPacksPrefix(home), "node_modules", NAME, "package.json"));
+    f.state.offline = true;
+    await expect(installScanPacks([ONE], f.scratch("two"), f.storeOf)).rejects.toThrow(`remove ${home} and retry`);
+    expect(f.value(home)).toBe("ALPHA");
+  });
+
+  it.skipIf(process.platform === "win32").each(["cache", "entry"] as const)("refuses an existing %s directory accessible by other users", async target => {
+    const f = fixture();
+    const home = await installScanPacks([ONE], f.scratch("one"), f.storeOf);
+    chmodSync(target === "cache" ? dirname(home) : home, 0o777);
+    await expect(installScanPacks([ONE], f.scratch("two"), f.storeOf)).rejects.toThrow("private to the current user");
+    expect(f.value(home)).toBe("ALPHA");
+  });
+
+  it.skipIf(process.platform === "win32")("refuses a cache another account owns", async () => {
+    const f = fixture();
+    const home = await installScanPacks([ONE], f.scratch("one"), f.storeOf);
+    vi.spyOn(process, "geteuid").mockReturnValue(process.geteuid!() + 1);
+    await expect(installScanPacks([ONE], f.scratch("two"), f.storeOf)).rejects.toThrow("private to the current user");
+    expect(f.value(home)).toBe("ALPHA");
   });
 
   it("reads mutable stores anew for each scan", async () => {

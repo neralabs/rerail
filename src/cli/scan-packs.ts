@@ -39,7 +39,7 @@ import {
 import type { NativeGitRevisionSource } from "../engine/native/native.js";
 import { DEFAULT_RERAIL_CHANNEL, type RerailChannel } from "../engine/catalog/repository-rules/repository-manifest.js";
 import { resolvePackVersion, type ResolvedVersion } from "../setup/configuration-resolution.js";
-import { fetchProblemReason, npmPackStore, npmResolutionRegistry, type PackStore, type ResolutionRegistry } from "../setup/rule-pack-store.js";
+import { npmPackStore, npmResolutionRegistry, type PackStore, type ResolutionRegistry } from "../setup/rule-pack-store.js";
 import { installScanPacks } from "./scan/pack-install.js";
 
 /** One pack a scan ran, as its report names it. */
@@ -177,7 +177,8 @@ async function installPublished(
     home = await installScanPacks(specs, scratch, storeOf);
   } catch (error) {
     const labels = [...new Set(published.map(pack => labelOf(declared, pack)))];
-    throw new Error(`${labels.join(" and ")} ${labels.length === 1 ? "lists" : "list"} ${specs.join(", ")}, which npm could not install: ${fetchProblemReason(specs.join(", "), error)}`);
+    const detail = error instanceof Error ? error.message : String(error);
+    throw new Error(`${labels.join(" and ")} could not prepare ${specs.join(", ")} for the scan: ${detail}`, { cause: error });
   }
   const modules = join(installedPacksPrefix(home), "node_modules");
   return new Map(published.map(pack => [pack, join(modules, ...pack.packageName.split("/"))]));
@@ -209,8 +210,8 @@ function checkDeclaredFolders(root: string, declared: DeclaredPacks): void {
 }
 
 /**
- * The folder each declared pack is read from: a published pack installed under `scratch`; a repository pack in the
- * working tree, or written under `scratch` from `declared.at`.
+ * The folder each declared pack is read from: a published pack installed separately from the home's packs; a
+ * repository pack in the working tree, or written under `scratch` from `declared.at`.
  */
 async function declaredPackDirectories(
   root: string, declared: DeclaredPacks, scratch: string, storeOf: (home: string) => PackStore, versions: ReadonlyMap<PublishedPack, string>,

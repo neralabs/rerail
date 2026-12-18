@@ -201,6 +201,12 @@ versions, so repeated scans reuse the engine's descriptions of their rules inste
 Changing a version or its registry selects a different installation. Incomplete installs are never reused; packs
 are still validated on every scan. Uninstall removes these retained installations.
 
+There is no automatic eviction: each different registry or exact version set retains another installation and its
+lock files until uninstall or manual clearing. To reclaim space, wait until no scans are using this Rerail home,
+then remove its `rerail-scan-packs` directory. A damaged completed installation is not rewritten while another scan
+might be reading it: the error names its exact folder to remove after scans finish. The next scan reinstalls the
+requested versions.
+
 The scan never installs into, or reads a pack from, the home's `packs` folder: that folder holds one version of each
 pack for every repository on the machine, and a pack linked there from a folder can be edited in place. A session's
 packs are untouched. Packs kept in the scanned repository are read from that scan's working tree or `--rules-ref`,
