@@ -1,0 +1,1 @@
+In a Linux container with a fractional CPU limit, such as 1.5 CPUs, Rerail now reads a rule pack's `.rerail` rules on 2 threads instead of 1, using the whole limit: the Python pack's first read took a third less time there. `RERAIL_RR_THREADS` still sets the thread count.

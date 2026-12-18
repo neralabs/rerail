@@ -54,9 +54,10 @@ on the calling thread, 12 s of CPU. Each file was also read and typed through `c
 7. **A describe takes every core, and 60 s** (`describeBudgets`, amended after (6)). Its child took half the cores and
    30 s, as a run's budgets are made. A describe is a burst the daemon waits for, once per pack version and engine
    build on a machine (warm, any shipped pack reads in under 0.2 s), not a run beside the person's work: every core
-   (`availableParallelism`) by default, `RERAIL_RR_THREADS` still replacing it. On a 4-core Linux machine with nothing
-   beside it, Python's cold describe took 7.7 s on 2 threads and 5.0 s on 4 (its files' descriptions 17.0
-   thread-seconds on 4, against 13.9 on 2). Three cold describes beside each other took about 13 s each on 2 threads
+   (`engineCores`: `availableParallelism`, a CPU quota counted rounded up) by default, `RERAIL_RR_THREADS` still
+   replacing it. On a 4-core Linux machine with nothing beside it, Python's cold describe took 7.7 s on 2 threads and
+   5.0 s on 4 (its files' descriptions 17.0 thread-seconds on 4, against 13.9 on 2). Three cold describes beside each
+   other took about 13 s each on 2 threads
    or 4 alike: on a busy machine the threads help little, and the deadline is what keeps the pack. CI's Windows runners
    read it two to three times slower than Linux, and runners vary: one whole run's unrelated test files took about 1.5
    times as long as the run before it (an audit CLI file 21 to 33 s, a feedback CLI file 5.7 to 8.2 s, the Python pack's
