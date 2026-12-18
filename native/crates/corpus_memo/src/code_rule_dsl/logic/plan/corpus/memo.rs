@@ -2922,9 +2922,19 @@ pub(super) fn found_all(store: &ContentStore, program: &Program, docs: &[(Source
         let _s = crate::code_rule_dsl::logic::profile::span(|| "memo lookup: the contents' digests".into());
         store.source_digests(&asked.iter().map(|i| docs[*i].0).collect::<Vec<_>>())?
     };
-    let wanted: Vec<(usize, [u8; 32])> = asked.iter().zip(&digests).filter_map(|(i, d)| d.map(|d| (*i, d))).collect();
-    let paths: Vec<&str> = docs.iter().map(|(_, p)| *p).collect();
     let mut out: Vec<Option<Found>> = held;
+    // An entry queued while its content was not stored yet is queued under its digest (`queued_unstored`): a reader
+    // that knows the content as stored since (the keeper's file, `Keeper::resolve`) reads it there until it is
+    // written. The store's row of it, read without waiting, lags its queued write (decision 0102).
+    let mut wanted: Vec<(usize, [u8; 32])> = Vec::new();
+    for (i, d) in asked.iter().zip(&digests) {
+        let Some(d) = *d else { continue };
+        match pending(store, &queued_unstored(&d, docs[*i].1, program), &atoms) {
+            Some(found) => out[*i] = Some(found),
+            None => wanted.push((*i, d)),
+        }
+    }
+    let paths: Vec<&str> = docs.iter().map(|(_, p)| *p).collect();
     for (i, f) in by_digest(store, program, &paths, wanted)? {
         out[i] = Some(f);
     }
