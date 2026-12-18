@@ -107,16 +107,25 @@ export function packRuleNotes(changes) {
 /** The rule an entry opens with (`` - `rule-id` … ``), or null. */
 const ruleOf = (entry) => /^- `([^`]+)`/u.exec(entry)?.[1] ?? null;
 
-/** The generated entry types a written one of the same type replaces when it opens with the same rule. */
-const EXPLAINED = new Set(["Removed", "Changed"]);
+/**
+ * The rule a written entry explains in place of its generated entry, keyed by type, or null: a Removed entry opening
+ * with the rule (`` - `rule-id`: why it left. ``), or a Changed one opening with the rule's new start, in the form
+ * packRuleNotes writes (`` - `rule-id` now starts off, so … ``). A Changed entry about something else keeps the
+ * generated one, so the notes still say how the rule now starts.
+ */
+function explains({ type, entry }) {
+  const rule = ruleOf(entry);
+  if (rule === null) return null;
+  if (type === "Removed") return `Removed ${rule}`;
+  return type === "Changed" && entry.startsWith(`- ${code(rule)} now starts `) ? `Changed ${rule}` : null;
+}
 
 /**
  * The entries of a released section: `generated` (packRuleNotes), then `written` (the changesets'), less each generated
- * Removed or Changed entry whose rule a written one of its type opens with, since that one also says why the rule left
- * or starts differently.
+ * entry a written one explains (explains), since that one also says why the rule left or starts differently.
  */
 function mergedEntries(generated, written) {
-  const explained = new Set(written.filter(({ type }) => EXPLAINED.has(type)).map(({ type, entry }) => `${type} ${ruleOf(entry)}`));
+  const explained = new Set(written.map(explains).filter((key) => key !== null));
   return [...generated.filter(({ type, entry }) => !explained.has(`${type} ${ruleOf(entry)}`)), ...written];
 }
 

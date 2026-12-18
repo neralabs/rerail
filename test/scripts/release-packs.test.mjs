@@ -270,6 +270,12 @@ describe("the rule summary of a released pack version", () => {
     expect(text).toContain("### Changed\n\n- `y` now starts in Log (was in Steer).\n- `quiet` now starts off, so it does not duplicate `loud`.\n\n### Fixed");
   });
 
+  it("keeps a restarted rule's generated entry beside a changeset about something else it does", () => {
+    const notes = { lead, entries: [{ type: "Changed", entry: "- `quiet` now starts off (was in Steer)." }] };
+    const text = released("", notes, [{ type: "Changed", entry: "- `quiet` now also reports `0x1_0000`." }]);
+    expect(text).toContain("### Changed\n\n- `quiet` now starts off (was in Steer).\n- `quiet` now also reports `0x1_0000`.");
+  });
+
   it("refuses a changeset entry with no type, which no heading could hold", () => {
     expect(() => released("", { lead, entries: [] }, [{ type: null, entry: "- Lost." }])).toThrow("a changeset has no change type: - Lost.");
   });
