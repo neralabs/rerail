@@ -6,11 +6,11 @@ Versions are numbered as in [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
-0.3.4 makes rules easier to find and choose, in a reworked dashboard. Rule packs are grouped by language, each shows the risks its rules guard against before you add it, and Search rules finds any rule in the repository by word, risk, state or topic tag, such as `error-handling` or `secrets`: every rule in Rerail's packs now carries tags, and your own rules can too. It comes with a breaking update to `.rerail`, the language rules are written in, and every pack is rewritten for it. Before you update: run `rerail packs update` right after, and port your own `.rerail` rules with docs/writing-rules.md.
+0.3.4 makes rules easier to find and Rerail much faster. The dashboard groups rule packs by language, shows the risks each guards against before you add it, and Search rules finds any rule in the repository by word, risk, state or topic tag, which every pack rule now carries. Checks use this machine's GPU where Rerail ships kernels for it and reread only what changed, so hooks and pull request scans answer sooner. It comes with a breaking update to `.rerail`, the language rules are written in. Before you update: run `rerail packs update` right after, and port your own `.rerail` rules with docs/writing-rules.md.
 
 ## 0.3.3 (2026-12-18)
 
-0.3.3 makes rules easier to find and choose, in a reworked dashboard. Rule packs are grouped by language, each shows the risks its rules guard against before you add it, and Search rules finds any rule in the repository by word, risk, state or topic tag, such as `error-handling` or `secrets`: every rule in Rerail's packs now carries tags, and your own rules can too. It comes with a breaking update to `.rerail`, the language rules are written in, and every pack is rewritten for it. Before you update: run `rerail packs update` right after, and port your own `.rerail` rules with docs/writing-rules.md.
+0.3.3 makes rules easier to find and Rerail much faster. The dashboard groups rule packs by language, shows the risks each guards against before you add it, and Search rules finds any rule in the repository by word, risk, state or topic tag, which every pack rule now carries. Checks use this machine's GPU where Rerail ships kernels for it and reread only what changed, so hooks and pull request scans answer sooner. It comes with a breaking update to `.rerail`, the language rules are written in. Before you update: run `rerail packs update` right after, and port your own `.rerail` rules with docs/writing-rules.md.
 
 ### Added
 
