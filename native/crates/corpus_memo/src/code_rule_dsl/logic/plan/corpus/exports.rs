@@ -668,6 +668,8 @@ impl Exports {
     pub fn clear_bases(&mut self) {
         for held in self.rels.values_mut() {
             held.base = None;
+            // Only a base's rows are checked against the unchecked rows (`holds`): their index goes with the bases.
+            held.unset_index.take();
         }
     }
 
