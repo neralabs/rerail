@@ -36,10 +36,10 @@ struct Held {
     /// Rows appended unchecked (`append_own`), not in `set`: each a document's own, which no other file's entry
     /// holds. Their ids, the location column that names their document, and the documents.
     unset: Vector<[u32; 2]>,
-    /// The rows of `unset` by their values' hashes, made when `holds` first reads them and kept up as rows are appended
-    /// unchecked, until `unset` is cleared or `rows` replaced: a run that reads kept rows beside this run's (`Base`)
-    /// checks each kept row of an owner it has rows of, and a scan of every unchecked row for each was quadratic (a
-    /// store run over this repository after one edit, over 19 min).
+    /// The rows of `unset` by their values' hashes, built when `holds` first needs them and kept up as rows are
+    /// appended unchecked, until `unset` is cleared or `rows` replaced: a run that reads kept rows beside this run's
+    /// (`Base`) checks each kept row of an owner it has rows of, and a scan of every unchecked row for each is
+    /// quadratic.
     unset_index: std::sync::OnceLock<HashTable<u32>>,
     at: Option<usize>,
     unset_docs: rerail_blocks::maps::BlockHash<i64, ()>,
