@@ -1,0 +1,581 @@
+/**
+ * Porting a `.rerail` file written for Rerail 0.2.x to the 0.3 language (Decisions 0797 §3, 0798).
+ *
+ * The rewrite is text-level and exact: the file is read with the rule language's own lexer rules (comments, strings,
+ * backtick literals and fixtures are opaque), and only the spans of the constructs ported change. Every other byte,
+ * line endings, comments and fixture text included, stays as it is, so the diff a team reviews is the port alone.
+ *
+ * What it ports, each a construct the 0.3 engine refuses with no meaning lost:
+ * - `.guests on` and `.scope embedded true` become `.embedded on`; `.guests off` and `.scope embedded false` go, as 0.3
+ *   reads another language's code only under `.embedded on` (decision 0523).
+ * - `tape_line(d, k, l)` becomes `src_line(d, k, l)`, which 0.3 numbers as 0.2's `tape_line` did.
+ * - `text(l, s)` of a line (a `source`, `src_line` or `tape_line` span) becomes `line_text(l, s)`: 0.3 types a line apart
+ *   from a node (decision 0724).
+ * - A policy file gains `.engine "0.3.0"` below `.policy` (an older `.engine` is raised to it): the engine it is
+ *   written for, which a 0.2 engine ignores and an older 0.3 one checks.
+ *
+ * What it cannot port is a gap, with the reason and the 0.3 replacement: the 0.2 guest-document model (`guest`,
+ * `doc_role`, `doc_root`, `embed`, `embed_value`) and line splits 0.3 has no relation for (`src_line_lf`, `split_line`,
+ * `lf_line`). What still loads on 0.3 but may find other things is a difference, named per relation: a line count
+ * over `src_line`, and a placeless relation read per document (decision 0729).
+ */
+
+/** The `.engine` a ported policy declares: the first engine with the language it is now written in (Decision 0798). */
+export const PORTED_ENGINE_VERSION = "0.3.0";
+
+/** A change the port made, at the line it starts on (from 1) in the file as it was. */
+export interface RerailSourceChange {
+  readonly line: number;
+  readonly code: string;
+  readonly description: string;
+}
+
+/** A construct the port leaves, with why: 0.3 refuses it (`gap`) or reads it differently (`difference`). */
+export interface RerailSourceGap {
+  readonly line: number;
+  readonly code: string;
+  readonly reason: string;
+}
+
+export interface RerailSourceMigration {
+  /** The ported text; the input itself when nothing changed. */
+  readonly source: string;
+  readonly changes: readonly RerailSourceChange[];
+  /** Constructs 0.3 refuses that have no automatic port: a file with any is not ported (`source` is the input). */
+  readonly gaps: readonly RerailSourceGap[];
+  /** Constructs 0.3 loads that may give other findings than 0.2.x did. The file is ported regardless. */
+  readonly differences: readonly RerailSourceGap[];
+}
+
+export interface RerailSourceOptions {
+  /** Relations the files this one includes declare: never taken for the engine's own. */
+  readonly declaredElsewhere?: ReadonlySet<string>;
+  /** Whether a policy file gains `.engine` (default true). */
+  readonly stampEngine?: boolean;
+}
+
+type TokenKind = "id" | "str" | "tick" | "num" | "hash" | "p" | "bad";
+
+interface Token {
+  readonly kind: TokenKind;
+  readonly text: string;
+  readonly start: number;
+  readonly end: number;
+}
+
+/** The rule language's punctuation, two-character first (`rr_syntax::syntax::PUNCT`). */
+const PUNCT_TWO = new Set([":-", "=>", "!=", "<=", ">=", "<:", "->"]);
+const PUNCT_ONE = new Set(["(", ")", ",", ".", ";", ":", "=", "<", ">", "!", "{", "}", "|", "@", "*", "[", "]", "-", "+", "/", "%", "~", "^", "&"]);
+
+const isSpace = (c: string): boolean => c === " " || c === "\t" || c === "\n" || c === "\r" || c === "\f" || c === "\v";
+const isDigit = (c: string): boolean => c >= "0" && c <= "9";
+const isIdentStart = (c: string): boolean => (c >= "a" && c <= "z") || (c >= "A" && c <= "Z") || c === "_";
+const isIdent = (c: string): boolean => isIdentStart(c) || isDigit(c);
+
+/**
+ * The tokens of `src` as the engine's lexer reads them (`rr_syntax::syntax::lex`), comments left out. Positions are
+ * string indices. An unterminated string, literal or comment ends the tokens with one `bad`.
+ */
+export function rerailTokens(src: string): Token[] {
+  const out: Token[] = [];
+  let pos = 0;
+  while (pos < src.length) {
+    while (pos < src.length && isSpace(src[pos]!)) pos += 1;
+    if (pos >= src.length) break;
+    const start = pos;
+    const c = src[pos]!;
+    const d = src[pos + 1] ?? "";
+    if (c === "/" && d === "/") {
+      const end = src.indexOf("\n", pos);
+      pos = end === -1 ? src.length : end;
+      continue;
+    }
+    if (c === "/" && d === "*") {
+      const end = src.indexOf("*/", pos + 2);
+      if (end === -1) {
+        out.push({ kind: "bad", text: src.slice(start), start, end: src.length });
+        break;
+      }
+      pos = end + 2;
+      continue;
+    }
+    if (c === '"') {
+      let end = pos + 1;
+      while (end < src.length && src[end] !== '"') end += src[end] === "\\" ? 2 : 1;
+      if (end >= src.length) {
+        out.push({ kind: "bad", text: src.slice(start), start, end: src.length });
+        break;
+      }
+      out.push({ kind: "str", text: src.slice(start, end + 1), start, end: end + 1 });
+      pos = end + 1;
+      continue;
+    }
+    if (c === "`") {
+      let n = 0;
+      while (src[pos + n] === "`") n += 1;
+      const fence = "`".repeat(n);
+      const close = src.indexOf(fence, pos + n);
+      if (close === -1) {
+        if (n === 2) {
+          out.push({ kind: "tick", text: "``", start, end: pos + 2 });
+          pos += 2;
+          continue;
+        }
+        out.push({ kind: "bad", text: src.slice(start), start, end: src.length });
+        break;
+      }
+      out.push({ kind: "tick", text: src.slice(start, close + n), start, end: close + n });
+      pos = close + n;
+      continue;
+    }
+    if (isDigit(c)) {
+      let end = pos;
+      while (end < src.length && isDigit(src[end]!)) end += 1;
+      if (src[end] === "." && isDigit(src[end + 1] ?? "")) {
+        end += 1;
+        while (end < src.length && isDigit(src[end]!)) end += 1;
+      }
+      out.push({ kind: "num", text: src.slice(start, end), start, end });
+      pos = end;
+      continue;
+    }
+    if (c === "#") {
+      let end = pos + 1;
+      while (end < src.length && isIdent(src[end]!)) end += 1;
+      out.push({ kind: "hash", text: src.slice(start, end), start, end });
+      pos = end;
+      continue;
+    }
+    if (PUNCT_TWO.has(c + d)) {
+      out.push({ kind: "p", text: c + d, start, end: pos + 2 });
+      pos += 2;
+      continue;
+    }
+    if (PUNCT_ONE.has(c)) {
+      out.push({ kind: "p", text: c, start, end: pos + 1 });
+      pos += 1;
+      continue;
+    }
+    if (isIdentStart(c)) {
+      let end = pos;
+      while (end < src.length && isIdent(src[end]!)) end += 1;
+      out.push({ kind: "id", text: src.slice(start, end), start, end });
+      pos = end;
+      continue;
+    }
+    const width = (src.codePointAt(pos) ?? 0) > 0xffff ? 2 : 1;
+    out.push({ kind: "bad", text: src.slice(start, pos + width), start, end: pos + width });
+    pos += width;
+  }
+  return out;
+}
+
+/** A directive (`.word …`) of the file: its word, its tokens, and whether it is inside a `.test` or `.fixtures` block. */
+interface Directive {
+  readonly key: string;
+  readonly first: number;
+  readonly last: number;
+  readonly inTest: boolean;
+}
+
+/** A clause: its tokens, the index of its `:-` (or -1 for a fact), and the index where its edits (`=>`) begin, or `last + 1`. */
+interface Clause {
+  readonly first: number;
+  readonly last: number;
+  readonly neck: number;
+  readonly edits: number;
+}
+
+/** An atom of a clause: its relation's token, its arguments' token ranges, and whether it is under `!` or an aggregate. */
+interface Atom {
+  readonly name: Token;
+  readonly nameIndex: number;
+  readonly close: number;
+  readonly args: readonly (readonly [number, number])[];
+  readonly negated: boolean;
+  readonly nested: boolean;
+  readonly inBody: boolean;
+}
+
+/** The words that continue a `.violation` on the lines after its first. */
+const VIOLATION_TAIL: Record<string, true> = { code: true, fix: true, suppress: true, code_in: true, tag: true, cross_file: true, options: true, over: true };
+
+class RerailFile {
+  readonly tokens: Token[];
+  readonly directives: Directive[] = [];
+  readonly clauses: Clause[] = [];
+  readonly includes: { readonly path: string; readonly token: Token }[] = [];
+  private readonly lineStarts: number[] = [0];
+
+  constructor(readonly src: string) {
+    for (let i = 0; i < src.length; i += 1) if (src[i] === "\n") this.lineStarts.push(i + 1);
+    this.tokens = rerailTokens(src);
+    this.read();
+  }
+
+  /** The line (from 1) of string index `at`. */
+  lineOf(at: number): number {
+    let low = 0;
+    let high = this.lineStarts.length - 1;
+    while (low < high) {
+      const mid = (low + high + 1) >> 1;
+      if (this.lineStarts[mid]! <= at) low = mid;
+      else high = mid - 1;
+    }
+    return low + 1;
+  }
+
+  /** Whether only spaces stand before token `i` on its line. */
+  private lineStart(i: number): boolean {
+    const at = this.tokens[i]!.start;
+    for (let k = at - 1; k >= 0 && this.src[k] !== "\n"; k -= 1) if (!isSpace(this.src[k]!)) return false;
+    return true;
+  }
+
+  private isDirectiveStart(i: number): boolean {
+    const t = this.tokens[i];
+    return t !== undefined && t.kind === "p" && t.text === "." && this.tokens[i + 1]?.kind === "id" && this.lineStart(i);
+  }
+
+  /** The index after the bracket group opened at `i`, or the end. */
+  private skipGroup(i: number): number {
+    const open = this.tokens[i]!.text;
+    const close = open === "(" ? ")" : open === "{" ? "}" : "]";
+    let depth = 0;
+    for (let k = i; k < this.tokens.length; k += 1) {
+      const t = this.tokens[k]!;
+      if (t.kind !== "p") continue;
+      if (t.text === open) depth += 1;
+      else if (t.text === close) {
+        depth -= 1;
+        if (depth === 0) return k + 1;
+      }
+    }
+    return this.tokens.length;
+  }
+
+  /** The index after the tokens left on the line of token `from` (bracket groups whole). */
+  private restOfLine(from: number, line: number): number {
+    let k = from;
+    while (k < this.tokens.length && this.lineOf(this.tokens[k]!.start) === line) {
+      const t = this.tokens[k]!;
+      k = t.kind === "p" && (t.text === "(" || t.text === "{" || t.text === "[") ? this.skipGroup(k) : k + 1;
+    }
+    return k;
+  }
+
+  /** The index after the directive starting at `i` (its `.`), as the engine's parser reads its extent. */
+  private directiveEnd(i: number, key: string): number {
+    const line = this.lineOf(this.tokens[i]!.start);
+    if (key === "test" || key === "fixtures" || key === "end") return this.restOfLine(i, line);
+    if (key === "violation") {
+      let k = this.restOfLine(i, line);
+      while (k < this.tokens.length && !this.isDirectiveStart(k) && this.lineStart(k)) {
+        const t = this.tokens[k]!;
+        const tail = t.kind === "str" || (t.kind === "id" && VIOLATION_TAIL[t.text] === true && this.tokens[k + 1]?.text !== "(" && this.tokens[k + 1]?.text !== ":-");
+        if (!tail) break;
+        k = this.restOfLine(k, this.lineOf(t.start));
+      }
+      return k;
+    }
+    // A setting's text runs to the end of its line, and on to the next while a line ends in `,`.
+    let k = this.restOfLine(i, line);
+    while (k < this.tokens.length && this.tokens[k - 1]?.text === "," && this.tokens[k - 1]?.kind === "p" && !this.isDirectiveStart(k)) {
+      k = this.restOfLine(k, this.lineOf(this.tokens[k]!.start));
+    }
+    return k;
+  }
+
+  private read(): void {
+    let inTest = false;
+    let i = 0;
+    while (i < this.tokens.length) {
+      const t = this.tokens[i]!;
+      if (t.kind === "hash") {
+        const path = this.tokens[i + 1];
+        if (t.text === "#include" && path?.kind === "str") this.includes.push({ path: JSON.parse(path.text) as string, token: path });
+        i += path?.kind === "str" ? 2 : 1;
+        continue;
+      }
+      if (this.isDirectiveStart(i)) {
+        const key = this.tokens[i + 1]!.text;
+        const end = this.directiveEnd(i, key);
+        if (key === "test" || key === "fixtures") inTest = true;
+        this.directives.push({ key, first: i, last: end - 1, inTest });
+        if (key === "end") inTest = false;
+        i = end;
+        continue;
+      }
+      // A clause, to the `.` that ends it.
+      let k = i;
+      let neck = -1;
+      let edits = -1;
+      while (k < this.tokens.length) {
+        const u = this.tokens[k]!;
+        if (u.kind === "p" && u.text === ":-" && neck === -1) neck = k;
+        if (u.kind === "p" && u.text === "=>" && edits === -1) edits = k;
+        if (u.kind === "p" && (u.text === "(" || u.text === "{" || u.text === "[")) {
+          k = this.skipGroup(k);
+          continue;
+        }
+        if (k > i && this.isDirectiveStart(k)) {
+          k -= 1;
+          break;
+        }
+        if (u.kind === "p" && u.text === ".") break;
+        k += 1;
+      }
+      const last = Math.min(k, this.tokens.length - 1);
+      this.clauses.push({ first: i, last, neck, edits: edits === -1 ? last + 1 : edits });
+      i = last + 1;
+    }
+  }
+
+  /** The atoms of `clause`: each name followed by `(`, but a functor (`@f(`) and what its edits (`=>`) write. */
+  atoms(clause: Clause): Atom[] {
+    const out: Atom[] = [];
+    const braces: number[] = [];
+    for (let k = clause.first; k < clause.edits && k <= clause.last; k += 1) {
+      const t = this.tokens[k]!;
+      if (t.kind === "p" && t.text === "{") braces.push(this.skipGroup(k) - 1);
+      while (braces.length > 0 && k > braces[braces.length - 1]!) braces.pop();
+      if (t.kind !== "id" || this.tokens[k + 1]?.text !== "(" || this.tokens[k + 1]?.kind !== "p") continue;
+      if (this.tokens[k - 1]?.kind === "p" && this.tokens[k - 1]?.text === "@") continue;
+      const close = this.skipGroup(k + 1) - 1;
+      const args: [number, number][] = [];
+      let from = k + 2;
+      for (let a = k + 2; a <= close; a += 1) {
+        const u = this.tokens[a]!;
+        if (u.kind === "p" && (u.text === "(" || u.text === "{" || u.text === "[")) {
+          a = this.skipGroup(a) - 1;
+          continue;
+        }
+        if ((u.kind === "p" && u.text === ",") || a === close) {
+          if (a > from) args.push([from, a - 1]);
+          from = a + 1;
+        }
+      }
+      out.push({
+        name: t,
+        nameIndex: k,
+        close,
+        args,
+        negated: this.tokens[k - 1]?.kind === "p" && this.tokens[k - 1]?.text === "!",
+        nested: braces.length > 0,
+        inBody: clause.neck !== -1 && k > clause.neck,
+      });
+    }
+    return out;
+  }
+
+  /** The variable an argument is, or undefined (a constant, a wildcard, an expression). */
+  variable(arg: readonly [number, number]): string | undefined {
+    if (arg[0] !== arg[1]) return undefined;
+    const t = this.tokens[arg[0]]!;
+    return t.kind === "id" && t.text !== "_" ? t.text : undefined;
+  }
+
+  /** The relations the file declares (`.decl name(…)`), with their columns' types. */
+  declarations(): Map<string, string[]> {
+    const out = new Map<string, string[]>();
+    for (const directive of this.directives) {
+      if (directive.key !== "decl") continue;
+      const name = this.tokens[directive.first + 2];
+      if (name?.kind !== "id" || this.tokens[directive.first + 3]?.text !== "(") continue;
+      const close = this.skipGroup(directive.first + 3) - 1;
+      const types: string[] = [];
+      for (let k = directive.first + 4; k < close; k += 1) {
+        if (this.tokens[k]!.text === ":" && this.tokens[k + 1]?.kind === "id") types.push(this.tokens[k + 1]!.text);
+      }
+      out.set(name.text, types);
+    }
+    return out;
+  }
+
+  /** The words of a setting directive after its key, as written. */
+  settingWords(directive: Directive): Token[] {
+    return this.tokens.slice(directive.first + 2, directive.last + 1);
+  }
+
+  /** The string index where line `at`'s line starts, and where its terminator ends (or the end). */
+  lineBounds(at: number): { start: number; end: number; lineEnd: number } {
+    let start = at;
+    while (start > 0 && this.src[start - 1] !== "\n") start -= 1;
+    let lineEnd = at;
+    while (lineEnd < this.src.length && this.src[lineEnd] !== "\n" && this.src[lineEnd] !== "\r") lineEnd += 1;
+    let end = lineEnd;
+    if (this.src[end] === "\r" && this.src[end + 1] === "\n") end += 2;
+    else if (end < this.src.length) end += 1;
+    return { start, end, lineEnd };
+  }
+
+  /** The line terminator the file writes after line `at`: its own, else the file's first, else `\n`. */
+  newline(at: number): string {
+    const { lineEnd, end } = this.lineBounds(at);
+    if (end > lineEnd) return this.src.slice(lineEnd, end);
+    const first = this.src.search(/\r\n|\n|\r/u);
+    return first === -1 ? "\n" : this.src.startsWith("\r\n", first) ? "\r\n" : this.src[first]!;
+  }
+}
+
+interface Edit {
+  readonly start: number;
+  readonly end: number;
+  readonly text: string;
+}
+
+/** The 0.2 relations whose `l` column (index) is a line in 0.3: a variable there is read with `line_text`, not `text`. */
+const LINE_COLUMN: Record<string, number> = { source: 1, src_line: 2, tape_line: 2, document_source: 1, document_line: 1, document_line_by_number: 2 };
+
+/** 0.2 relations 0.3 removed with no exact replacement, each with what 0.3 offers. */
+const REMOVED: Record<string, { code: string; reason: string }> = Object.fromEntries([
+  ["guest", { code: "RR401", reason: "`guest` was removed in Rerail 0.3.0 (decision 0431): read embedded code with `parsed(at, grammar, root)` and `guest_of(n, s)`, or `guest_place(n, s, l, c)` for a string's code" }],
+  ["doc_role", { code: "RR401", reason: "`doc_role` was removed in Rerail 0.3.0 (decision 0431): `doc_grammar(d, g)` gives a file's grammar, and embedded code has no document of its own" }],
+  ["doc_root", { code: "RR401", reason: "`doc_root` was removed in Rerail 0.3.0 (decision 0431): a document's root is `kind(r, \"program\")` (its grammar's root kind), an embed's `parsed(at, grammar, root)`" }],
+  ["embed", { code: "RR401", reason: "`embed` was removed in Rerail 0.3.0 (decision 0431): code embedded in a string is read with `parsed(s, grammar, root)` under `.embedded on`" }],
+  ["embed_value", { code: "RR401", reason: "`embed_value` was removed in Rerail 0.3.0 (decision 0431): code embedded in a computed text is read with `parsed(s, grammar, root)` under `.embedded on`" }],
+  ["src_line_lf", { code: "RR403", reason: "`src_line_lf` (lines split at \\n alone) was removed in Rerail 0.3.0: `src_line(d, k, l)` splits at the language's own line ends, so a `\\r` alone ends a line there; match `\\n` in `document_source(d, s)`'s `line_text` to keep \\n alone" }],
+  ["split_line", { code: "RR403", reason: "`split_line` (Python's str.splitlines()) was removed in Rerail 0.3.0: `py_line(d, k, s)` of `#include \"data-layer/pub-lines.rerail\"` splits as Python does" }],
+  ["lf_line", { code: "RR403", reason: "`lf_line` (str.split('\\n')) was removed in Rerail 0.3.0: no 0.3 relation splits at \\n alone; read `document_source(d, s)`'s `line_text` and split it with a regex" }],
+] as const);
+
+/** Column types that hold a place in 0.2 (and 0.3): a relation with none of them is placeless. */
+const PLACE_TYPES: Record<string, true> = { node: true, loc: true, span: true, place: true, line: true, token: true, match: true };
+
+/**
+ * `source` ported to Rerail 0.3's `.rerail` language, byte for byte outside the spans it changes, with what it
+ * changed, what it cannot port (then `source` is the input) and what may read differently. Running it again on its
+ * output changes nothing.
+ */
+export function migrateRerailSource(source: string, options: RerailSourceOptions = {}): RerailSourceMigration {
+  const file = new RerailFile(source);
+  const changes: RerailSourceChange[] = [];
+  const gaps: RerailSourceGap[] = [];
+  const differences: RerailSourceGap[] = [];
+  const edits: Edit[] = [];
+  const declared = file.declarations();
+  const own = (name: string): boolean => declared.has(name) || options.declaredElsewhere?.has(name) === true;
+  const at = (index: number): number => file.lineOf(file.tokens[index]!.start);
+  if (file.tokens.some(token => token.kind === "bad")) {
+    const bad = file.tokens.find(token => token.kind === "bad")!;
+    return { source, changes: [], differences: [], gaps: [{ line: file.lineOf(bad.start), code: "syntax", reason: "the file does not read as .rerail here, so nothing is ported" }] };
+  }
+
+  // Settings: `.guests`, `.scope embedded`, `.engine`.
+  let policy: Directive | undefined;
+  let engine: Directive | undefined;
+  for (const directive of file.directives) {
+    if (directive.inTest) continue;
+    const words = file.settingWords(directive).map(token => token.text);
+    const span = { start: file.tokens[directive.first]!.start, end: file.tokens[directive.last]!.end };
+    const line = at(directive.first);
+    if (directive.key === "policy" && policy === undefined) policy = directive;
+    if (directive.key === "engine" && engine === undefined) engine = directive;
+    const guests = directive.key === "guests" && words.length === 1 ? words[0] : directive.key === "scope" && words.length === 2 && words[0] === "embedded" ? (words[1] === "true" ? "on" : words[1] === "false" ? "off" : undefined) : undefined;
+    if (guests === "on") {
+      edits.push({ ...span, text: ".embedded on" });
+      changes.push({ line, code: "RR402", description: `\`${source.slice(span.start, span.end)}\` is \`.embedded on\` in Rerail 0.3 (decision 0523)` });
+    } else if (guests === "off") {
+      const bounds = file.lineBounds(span.start);
+      const alone = source.slice(bounds.start, span.start).trim() === "" && source.slice(span.end, bounds.lineEnd).trim() === "";
+      edits.push(alone ? { start: bounds.start, end: bounds.end, text: "" } : { ...span, text: "" });
+      changes.push({ line, code: "RR402", description: `\`${source.slice(span.start, span.end)}\` removed: Rerail 0.3 reads another language's code only under \`.embedded on\` (decision 0523)` });
+    }
+  }
+
+  // Clauses: removed relations, lines read as text, and the differences 0.3 reads.
+  for (const clause of file.clauses) {
+    const atoms = file.atoms(clause);
+    const lineVariables = new Set<string>();
+    for (const atom of atoms) {
+      const column = LINE_COLUMN[atom.name.text];
+      if (column === undefined || own(atom.name.text)) continue;
+      const variable = atom.args[column] === undefined ? undefined : file.variable(atom.args[column]!);
+      if (variable !== undefined) lineVariables.add(variable);
+    }
+    for (const atom of atoms) {
+      const name = atom.name.text;
+      if (own(name)) continue;
+      const line = file.lineOf(atom.name.start);
+      const removed = Object.hasOwn(REMOVED, name) ? REMOVED[name] : undefined;
+      if (removed !== undefined) {
+        gaps.push({ line, code: removed.code, reason: removed.reason });
+      } else if (name === "tape_line") {
+        edits.push({ start: atom.name.start, end: atom.name.end, text: "src_line" });
+        changes.push({ line, code: "RR403", description: "`tape_line` is `src_line` in Rerail 0.3, which numbers lines as `tape_line` did" });
+      } else if (name === "text" && atom.args.length === 2 && lineVariables.has(file.variable(atom.args[0]!) ?? "")) {
+        edits.push({ start: atom.name.start, end: atom.name.end, text: "line_text" });
+        changes.push({ line, code: "RR404", description: `\`text\` of the line \`${file.variable(atom.args[0]!)}\` is \`line_text\` in Rerail 0.3 (decision 0724)` });
+      } else if ((name === "src_line" || name === "tape_line" || name === "line_count") && atom.inBody) {
+        differences.push({
+          line,
+          code: "lines",
+          reason: `\`${name}\`: in Rerail 0.3 a file that ends with a line terminator has one more line, empty, after it (0.2's \`src_line\` and \`line_count\` did not count it), so a count of lines or a read of the last line can differ`,
+        });
+      }
+    }
+    placelessReads(file, clause, atoms, declared).forEach(difference => differences.push(difference));
+  }
+
+  // The engine the policy is written for.
+  if (options.stampEngine !== false && policy !== undefined) {
+    if (engine === undefined) {
+      const end = file.tokens[policy.last]!.end;
+      const bounds = file.lineBounds(end);
+      const newline = file.newline(end);
+      // After the `.policy` statement's line, keeping whatever follows it on that line (a comment).
+      const insertAt = bounds.end > bounds.lineEnd ? bounds.end : bounds.lineEnd;
+      edits.push({ start: insertAt, end: insertAt, text: bounds.end > bounds.lineEnd ? `.engine "${PORTED_ENGINE_VERSION}"${newline}` : `${newline}.engine "${PORTED_ENGINE_VERSION}"` });
+      changes.push({ line: at(policy.first), code: "RR408", description: `\`.engine "${PORTED_ENGINE_VERSION}"\` added below \`.policy\` (decision 0798)` });
+    } else {
+      const version = file.tokens[engine.first + 2];
+      // A 0.0.x, 0.1.x or 0.2.x engine: the language before 0.3.0's.
+      if (version?.kind === "str" && /^"0\.[012]\.\d/u.test(version.text)) {
+        edits.push({ start: version.start, end: version.end, text: `"${PORTED_ENGINE_VERSION}"` });
+        changes.push({ line: at(engine.first), code: "RR407", description: `\`.engine ${version.text}\` raised to \`"${PORTED_ENGINE_VERSION}"\` (decision 0798)` });
+      }
+    }
+  }
+
+  if (gaps.length > 0) return { source, changes: [], gaps, differences };
+  if (edits.length === 0) return { source, changes, gaps, differences };
+  edits.sort((a, b) => b.start - a.start || b.end - a.end);
+  let out = source;
+  for (const edit of edits) out = out.slice(0, edit.start) + edit.text + out.slice(edit.end);
+  return { source: out, changes: changes.sort((a, b) => a.line - b.line), gaps, differences };
+}
+
+/**
+ * The reads of `clause` Rerail 0.3 keys to one document where 0.2 read every file (decision 0729, as amended by #1736):
+ * a rule that binds a document (`doc`, `docof`) and reads a placeless relation sharing no variable with what binds it.
+ */
+function placelessReads(file: RerailFile, clause: Clause, atoms: readonly Atom[], declared: ReadonlyMap<string, string[]>): RerailSourceGap[] {
+  const body = atoms.filter(atom => atom.inBody && !atom.negated && !atom.nested);
+  const binders = body.filter(atom => atom.name.text === "doc" || atom.name.text === "docof");
+  if (binders.length === 0) return [];
+  const bound = new Set(binders.flatMap(atom => atom.args.map(arg => file.variable(arg)).filter((v): v is string => v !== undefined)));
+  const out: RerailSourceGap[] = [];
+  for (const atom of body) {
+    const types = declared.get(atom.name.text);
+    if (types === undefined || types.some(type => PLACE_TYPES[type] === true)) continue;
+    const variables = atom.args.map(arg => file.variable(arg)).filter((v): v is string => v !== undefined);
+    if (variables.some(variable => bound.has(variable))) continue;
+    const head = file.tokens[clause.first]!.text;
+    out.push({
+      line: file.lineOf(atom.name.start),
+      code: "per-document",
+      reason: `\`${head}\` binds a document and reads \`${atom.name.text}\`, which holds no place and shares no variable with that document: Rerail 0.3 reads \`${atom.name.text}\` from that document's own file (decision 0729), where 0.2 read it from every file read with it`,
+    });
+  }
+  return out;
+}
+
+/** The files `source` includes by a path beside it (`#include "lib/x.rerail"`), not Rerail's own libraries. */
+export function rerailIncludes(source: string): string[] {
+  return new RerailFile(source).includes.map(include => include.path);
+}
+
+/** The relations `source` declares. */
+export function rerailDeclarations(source: string): Set<string> {
+  return new Set(new RerailFile(source).declarations().keys());
+}
