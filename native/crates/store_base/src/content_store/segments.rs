@@ -490,7 +490,7 @@ impl SealedSegments {
         for (file, seg) in self.files().iter().zip(numbers) {
             let dest = segment_path(dir, *seg);
             clear_readonly(&dest);
-            std::fs::rename(file, dest)?;
+            super::private_files::retry_held_file_io(|| std::fs::rename(file, &dest))?;
         }
         Ok(())
     }

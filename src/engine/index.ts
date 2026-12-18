@@ -169,6 +169,7 @@ export {
   nativeTrayFileName,
   resolveNativeBindingPath,
 } from "./native/native.js";
+export { ENGINE_CALL_DEADLINE_MS } from "./native/engine-call-deadline.js";
 export { LOCKS_DIR, withHomeLock } from "./native/file-lock.js";
 export { pendingMigrationLines, pendingMigrations, type PendingMigration } from "./migration/pending-migrations.js";
 export { applyMigration, planMigration, migrationWriter, type MigrationDocument, type MigrationOptions, type MigrationWrite } from "./migration/upgrade-migration.js";
@@ -201,6 +202,7 @@ export {
 export { compareDeterministicStrings, ruleDocumentDigest, stableJsonText } from "./stable-json.js";
 export { commandLine, shellWord, type Shell } from "./command-line.js";
 export {
+  BUSY_TIMEOUT_MS,
   databaseInstalledAt,
   defaultRerailDatabasePath,
   openRerailDatabase,

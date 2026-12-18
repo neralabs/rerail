@@ -89,13 +89,21 @@ function formatCheckoutMeta(checkout: MigrationCheckout): string {
   const parts: string[] = [];
   if (checkout.main) parts.push("main checkout");
   if (checkout.branch !== null) parts.push(`branch ${checkout.branch}`);
-  if (checkout.inProgressGitOp !== null) parts.push(`${checkout.inProgressGitOp} in progress`);
-  if (checkout.dirty) parts.push("uncommitted changes");
+  parts.push(...checkoutWarnings(checkout));
   return parts.length === 0 ? "checkout" : parts.join(", ");
 }
 
+function checkoutWarnings({ inProgressGitOp, dirty }: MigrationCheckout): string[] {
+  const warnings: string[] = [];
+  if (inProgressGitOp === undefined) warnings.push("Git operation unknown");
+  else if (inProgressGitOp !== null) warnings.push(`${inProgressGitOp} in progress`);
+  if (dirty === undefined) warnings.push("Git status unknown");
+  else if (dirty) warnings.push("uncommitted changes");
+  return warnings;
+}
+
 function isRecommendedCheckoutSafe(checkout: MigrationCheckout | undefined): checkout is MigrationCheckout {
-  return checkout !== undefined && !checkout.dirty && checkout.inProgressGitOp === null;
+  return checkout !== undefined && checkout.dirty === false && checkout.inProgressGitOp === null;
 }
 
 function formatPathArg(path: string): string {

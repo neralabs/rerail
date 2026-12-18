@@ -2,7 +2,8 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { eq } from "drizzle-orm";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import * as engine from "../../../../src/engine/git.js";
 import { physicalPath } from "../../../../src/engine/catalog/checkout-control.js";
 import { recordCheckout } from "../../../../src/engine/catalog/repository-registry.js";
 import {
@@ -206,6 +207,24 @@ describe("findMovableLibraryRules", () => {
     const filtered = await findMovableLibraryRules(db, installed, { repositoryKey: ctxMain.repositoryKey });
     expect(filtered).toHaveLength(1);
     expect(filtered[0]!.repositoryKey).toBe(ctxMain.repositoryKey);
+  });
+
+  it("does not recommend an unplaced worktree as the main checkout for migration", async ({ onTestFinished }) => {
+    const db = await temporaryDatabase();
+    const installed = testBundle();
+    const main = await initGitRepo();
+    const linked = join(physicalPath(await temporaryDirectory()), "linked");
+    git(main, "worktree", "add", "--quiet", "--detach", linked);
+    const { repositoryKey } = recordCheckout(db, main, "person", 1);
+    recordCheckout(db, linked, "person", 2);
+    upsertLibraryRule(db, installed, conversation("local:conv"), "conversation");
+    addAttachment(db, { repositoryKey, folder: "", sourceKind: "library_rule", sourceId: "local:conv" });
+    const { runGitAsync } = engine;
+    const ask = vi.spyOn(engine, "runGitAsync").mockImplementation(async (cwd, args, options) => cwd === linked && args.includes("--show-toplevel")
+      ? { status: 127, stdout: "", stderr: "loader failed" } : runGitAsync(cwd, args, options));
+    onTestFinished(() => ask.mockRestore());
+    const [plan] = await findMovableLibraryRules(db, installed);
+    expect(plan?.recommendedCheckout?.checkoutPath).toBe(main);
   });
 
   it("detects dirty working trees and in-progress merge, rebase, and cherry-pick operations on checkouts", async () => {
