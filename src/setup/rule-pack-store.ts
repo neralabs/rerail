@@ -13,7 +13,7 @@ import semver from "semver";
 import { RULE_PACK_LIST } from "../engine/catalog/pack-list.generated.js";
 import { removeScratch } from "../engine/file-replace.js";
 import {
-  activeCoreVersion,
+  managedCoreVersion,
   admitsPreBreakingCore,
   atOrPastBreakingCore,
   installedPackageName,
@@ -59,8 +59,8 @@ const STALE_STAGING_MS = 60 * 60 * 1000;
  * checked install then puts the prefix back. A pack is a few MB (the largest of Rerail's, python, is about 6 MB
  * unpacked): seconds on most lines, and still finishes when every pack downloads in parallel over a slow link. The
  * packs lock is held through a stopped install and its put-back, which can be an install and a removal: three npm
- * calls, each stopped at this plus `KILL_GRACE_MS`, about 4 min 15 s in all, under the `PACKS_LOCK_WAIT_MS` another
- * process waits.
+ * calls, each stopped at this plus `KILL_GRACE_MS`, about 4 min 15 s in all, under the share of another process's wait
+ * kept for npm (`PACKS_NPM_WAIT_MS`, in `packsLockWaitMs`).
  */
 export const PACK_INSTALL_TIMEOUT_MS = 80_000;
 /**
@@ -378,13 +378,13 @@ const PACK_CHECK_TIMEOUT_MS = 60_000;
 const PACK_FETCH_TIMEOUT = "--fetch-timeout=30000";
 
 /** A pack version npm has, with the core range it names; undefined when it names none. */
-interface ViewedPack {
+export interface ViewedPack {
   readonly version: string;
   readonly coreRange: string | undefined;
 }
 
 /** What npm lists of a package: its dist-tags, and every version it has. */
-interface PackListing {
+export interface PackListing {
   readonly distTags: ReadonlyMap<string, string>;
   readonly versions: readonly string[];
 }
@@ -458,7 +458,7 @@ function candidateVersions(listing: PackListing, tagged: string, installed: stri
 }
 
 /** Whether core `coreVersion` loads `pack` by its core range; one that names none fits any core. */
-const fitsCore = (pack: ViewedPack, coreVersion: string, packageName: string): boolean => {
+export const fitsCore = (pack: ViewedPack, coreVersion: string, packageName: string): boolean => {
   if (pack.coreRange === undefined) return true;
   if (!semver.satisfies(coreVersion, pack.coreRange, { includePrerelease: true })) return false;
   // Rerail's own packs ship `.rerail` rules: from 0.3.0 on, pre-0.3.0 packs published with open ranges (`>=0.2.3-0`)
@@ -488,6 +488,33 @@ async function newestFittingVersion(npm: NpmRunner, cwd: string, pack: Installed
   const viewed = new Map(viewedPacks(answers).map(found => [found.version, found]));
   const available = candidates.find(version => viewed.has(version) && fitsCore(viewed.get(version)!, coreVersion, pack.packageName));
   return available === undefined ? undefined : { packageName: pack.packageName, installed: pack.version, available, tag: tagged.tag };
+}
+
+/**
+ * What resolving a repository's channel (Decision 0807, `resolveConfiguration`) asks a registry: npm's in production
+ * (`npmResolutionRegistry`), a fake one in tests. Each throws, with npm's reason, when the registry cannot answer.
+ */
+export interface ResolutionRegistry {
+  /** The dist-tags and versions of `packageName`. */
+  listing(packageName: string): Promise<PackListing>;
+  /** Each of `versions` of `packageName` the registry has, with the core range it names. */
+  viewed(packageName: string, versions: readonly string[]): Promise<ReadonlyMap<string, ViewedPack>>;
+}
+
+/**
+ * npm as a {@link ResolutionRegistry}: `npm view`, run outside any project so a repository's `.npmrc` does not choose
+ * the registry, each request held to `PACK_FETCH_TIMEOUT`.
+ */
+export function npmResolutionRegistry(npm: NpmRunner = runNpm): ResolutionRegistry {
+  const view = async (args: readonly string[]): Promise<string> => await outsideAnyProject(async cwd => (await npm(["view", ...args, "--json", PACK_FETCH_TIMEOUT], { cwd, timeoutMs: PACK_CHECK_TIMEOUT_MS })).stdout);
+  return {
+    listing: async packageName => packListing(await view([packageName, "dist-tags", "versions"])),
+    async viewed(packageName, versions) {
+      if (versions.length === 0) return new Map();
+      // `name`, which every version has, keeps each answer whole (`newestFittingVersion`).
+      return new Map(viewedPacks(await view([`${packageName}@${versions.join(" || ")}`, "name", "version", "peerDependencies"])).map(found => [found.version, found]));
+    },
+  };
 }
 
 /** The installed packs in `home` that npm has versions of: none from a folder or tarball, and none of a version semver cannot read. */
@@ -593,7 +620,7 @@ function nothingFits(scan: RepositoryScan | undefined, discovered: readonly Disc
 
 /** The catalog of the fetched packs in `fetched` and the installed ones in `standIns`, checked against the active core and the engine. */
 function checkedCatalog(home: string, fetched: readonly FetchedPack[], standIns: readonly string[]): RuleCatalog {
-  return readRuleCatalog([...fetched.map(pack => pack.directory), ...standIns], { coreVersion: activeCoreVersion(home), compile: true, localSources: localSources(home, standIns) });
+  return readRuleCatalog([...fetched.map(pack => pack.directory), ...standIns], { coreVersion: managedCoreVersion(home), compile: true, localSources: localSources(home, standIns) });
 }
 
 /**
@@ -900,11 +927,11 @@ export interface PackUpdateRun {
  * An error that is no one pack's own (the packs lock held past its wait) ends the run there, reporting what moved first.
  * Then each retired pack of Rerail's own still installed moves to the pack its rules went into (`moveMergedPacks`).
  */
-export async function updatePacks(store: PackStore, progress: Progress = NO_PROGRESS, npm: NpmRunner = runNpm): Promise<PackUpdateRun> {
+export async function updatePacks(store: PackStore, progress: Progress = NO_PROGRESS, npm: NpmRunner = runNpm, channel: string = updateChannel(store.home)): Promise<PackUpdateRun> {
   const { home } = store;
   const check = await progress.step(
     "Checking your rule packs for newer versions",
-    async () => await newerPackVersions(home, updateChannel(home), activeCoreVersion(home), npm),
+    async () => await newerPackVersions(home, channel, managedCoreVersion(home), npm),
     { afterMs: 30_000, hint: "npm may be slow or stuck; each npm request about a pack stops at 1 min." },
   );
   const updated: PackUpdate[] = [];
@@ -1001,7 +1028,7 @@ async function installSuccessor(store: PackStore, progress: Progress, npm: NpmRu
   try {
     // Asked as an update from no version: every version up to the channel's is a candidate.
     update = await outsideAnyProject(async cwd =>
-      await newestFittingVersion(npm, cwd, { packageName: into, version: "0.0.0" }, updateChannel(home), activeCoreVersion(home)));
+      await newestFittingVersion(npm, cwd, { packageName: into, version: "0.0.0" }, updateChannel(home), managedCoreVersion(home)));
   } catch (error) {
     return { ...NOTHING_MOVED, problems: [`${into}: ${fetchProblemReason(into, error)}`] };
   }

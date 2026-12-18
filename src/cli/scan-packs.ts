@@ -9,7 +9,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative } from "node:path";
 import { declaredPackRuleConfigs, type DeclaredRuleConfig } from "../engine/catalog/packs-file/pack-config.js";
 import type { RuleCatalog, RuleConfig } from "../engine/catalog/repository-model.js";
-import { activeCoreVersion, installedPacksPrefix } from "../engine/catalog/rule-catalog.js";
+import { runningCoreVersion, installedPacksPrefix } from "../engine/catalog/rule-catalog.js";
 import {
   checkPackFoldersAtCommit,
   isFolderAt,
@@ -36,7 +36,9 @@ import {
   type RepositoryPack,
 } from "../engine/catalog/packs-file/packs-file.js";
 import type { NativeGitRevisionSource } from "../engine/native/native.js";
-import { fetchProblemReason, npmPackStore, type PackStore } from "../setup/rule-pack-store.js";
+import { DEFAULT_RERAIL_CHANNEL, type RerailChannel } from "../engine/catalog/repository-rules/repository-manifest.js";
+import { resolvePackVersion, type ResolvedVersion } from "../setup/configuration-resolution.js";
+import { fetchProblemReason, npmPackStore, npmResolutionRegistry, type PackStore, type ResolutionRegistry } from "../setup/rule-pack-store.js";
 
 /** One pack a scan ran, as its report names it. */
 export interface ScanPack {
@@ -128,15 +130,47 @@ function repositoryPackAtCommit(at: RulesRefTree, label: string, pack: Repositor
   return directory;
 }
 
+/** How a scan gets the version of a published pack that follows the channel (Decision 0807). */
+export interface ScanChannel {
+  /** The channel slot: the one the configuration names, else the scan's `--channel` or `RERAIL_CHANNEL`, else `latest`. */
+  readonly channel: RerailChannel;
+  /** Where its versions are read: npm (`npmResolutionRegistry`) by default. */
+  readonly registry: ResolutionRegistry;
+}
+
 /**
- * Installs `published` at their exact versions into a Rerail home of the scan's own under `scratch`, with npm's cache
- * (`npmPackStore`: no install script runs). Throws, naming each pack and npm's reason, when npm cannot give them.
+ * The exact version each of `published` runs at: the one its file pins, or, for a pack that follows the channel, the
+ * one `resolvePackVersion` gives on `channel` for the core that runs, as `rerail config install` resolved it. Throws,
+ * naming the file that lists it, when there is none.
  */
-async function installPublished(published: readonly PublishedPack[], scratch: string, declared: DeclaredPacks, storeOf: (home: string) => PackStore): Promise<Map<PublishedPack, string>> {
+async function publishedVersions(published: readonly PublishedPack[], declared: DeclaredPacks, { channel, registry }: ScanChannel): Promise<Map<PublishedPack, string>> {
+  const core = runningCoreVersion();
+  // Every lookup at once; a pack two files list follows the channel in both (`treeConfiguration`): one lookup.
+  const following = new Map<string, Promise<ResolvedVersion>>();
+  for (const pack of published) {
+    if (pack.version === undefined && !following.has(pack.packageName)) following.set(pack.packageName, resolvePackVersion(pack, channel, core, registry, labelOf(declared, pack)));
+  }
+  const versions = new Map<PublishedPack, string>();
+  for (const pack of published) {
+    const found = pack.version === undefined ? await following.get(pack.packageName)! : { version: pack.version, from: null };
+    if ("problem" in found) throw new Error(found.problem.message);
+    versions.set(pack, found.version);
+  }
+  return versions;
+}
+
+/**
+ * Installs `published` at their exact versions, `versions`, into a Rerail home of the scan's own under `scratch`, with
+ * npm's cache (`npmPackStore`: no install script runs). Throws, naming each pack and npm's reason, when npm cannot give
+ * them.
+ */
+async function installPublished(
+  published: readonly PublishedPack[], versions: ReadonlyMap<PublishedPack, string>, scratch: string, declared: DeclaredPacks, storeOf: (home: string) => PackStore,
+): Promise<Map<PublishedPack, string>> {
   if (published.length === 0) return new Map();
   const home = join(scratch, "declared-packs");
   // A pack two files list, at the one version they must agree on, is installed once.
-  const specs = [...new Set(published.map(declaredPackLabel))];
+  const specs = [...new Set(published.map(pack => `${pack.packageName}@${versions.get(pack)!}`))];
   try {
     await storeOf(home).install(specs, { preferOffline: true });
   } catch (error) {
@@ -177,9 +211,9 @@ function checkDeclaredFolders(root: string, declared: DeclaredPacks): void {
  * working tree, or written under `scratch` from `declared.at`.
  */
 async function declaredPackDirectories(
-  root: string, declared: DeclaredPacks, scratch: string, storeOf: (home: string) => PackStore,
+  root: string, declared: DeclaredPacks, scratch: string, storeOf: (home: string) => PackStore, versions: ReadonlyMap<PublishedPack, string>,
 ): Promise<DeclaredPackDirectory[]> {
-  const published = await installPublished(declared.packs.filter((pack): pack is PublishedPack => pack.kind === "published"), scratch, declared, storeOf);
+  const published = await installPublished(declared.packs.filter((pack): pack is PublishedPack => pack.kind === "published"), versions, scratch, declared, storeOf);
   const directories: DeclaredPackDirectory[] = [];
   for (const [index, pack] of declared.packs.entries()) {
     if (pack.kind === "published") {
@@ -209,9 +243,12 @@ function leftOut(catalog: RuleCatalog, entry: DeclaredPackDirectory): string[] {
 
 /**
  * Each declared pack as `catalog` loaded it, beside its declaration. Throws, naming the file that lists each pack and
- * the pack, when one did not load, left a rule document out, or npm installed another version than the one listed.
+ * the pack, when one did not load, left a rule document out, or npm installed another version than the one listed or
+ * resolved (`versions`).
  */
-function loadedDeclaredPacks(catalog: RuleCatalog, directories: readonly DeclaredPackDirectory[], declared: DeclaredPacks): Array<{ pack: DeclaredPack; loaded: ScanPack }> {
+function loadedDeclaredPacks(
+  catalog: RuleCatalog, directories: readonly DeclaredPackDirectory[], declared: DeclaredPacks, versions: ReadonlyMap<PublishedPack, string>,
+): Array<{ pack: DeclaredPack; loaded: ScanPack }> {
   const problems = new Map<string, string[]>();
   const fail = (pack: DeclaredPack, problem: string): void => {
     const label = labelOf(declared, pack);
@@ -223,7 +260,7 @@ function loadedDeclaredPacks(catalog: RuleCatalog, directories: readonly Declare
     const left = leftOut(catalog, entry);
     if (found === undefined) fail(entry.pack, left[0] ?? "it did not load");
     else if (left.length > 0) fail(entry.pack, left.join("; "));
-    else if (entry.pack.kind === "published" && found.version !== entry.pack.version) fail(entry.pack, `npm installed ${found.version ?? "no version"}`);
+    else if (entry.pack.kind === "published" && found.version !== versions.get(entry.pack)) fail(entry.pack, `npm installed ${found.version ?? "no version"}`);
     else loaded.push({ pack: entry.pack, loaded: found });
   }
   if (problems.size > 0) throw new Error([...problems].map(([label, list]) => `${label} lists packs that do not run: ${list.join("; ")}`).join(". "));
@@ -232,20 +269,23 @@ function loadedDeclaredPacks(catalog: RuleCatalog, directories: readonly Declare
 
 /**
  * The catalog of the packs `declared` lists, for a scan of the checkout at `root`: its repository packs read from the
- * working tree, or from `declared.at`; its published packs installed under `scratch`. Every listed pack must
- * load, at the version listed: one that does not fails the scan, naming it and why. So does a `config` its rules do
- * not declare or allow (`declaredPackRuleConfigs`), and a pack that cannot run beside what the top level holds
- * (`packConflicts`, against the top level's `.rerail/rules/` in the same tree): a `PackConflictError`.
+ * working tree, or from `declared.at`; its published packs installed under `scratch`, a pack that follows the channel
+ * at the version `following` gives for the core that runs. Every listed pack must load, at the version listed or
+ * resolved: one that does not fails the scan, naming it and why. So does a `config` its rules do not declare or allow
+ * (`declaredPackRuleConfigs`), and a pack that cannot run beside what the top level holds (`packConflicts`, against
+ * the top level's `.rerail/rules/` in the same tree): a `PackConflictError`.
  */
 export async function declaredScanPacks(
   root: string, declared: DeclaredPacks, scratch: string, storeOf: (home: string) => PackStore = npmPackStore,
+  following: ScanChannel = { channel: DEFAULT_RERAIL_CHANNEL, registry: npmResolutionRegistry() },
 ): Promise<DeclaredScanPacks> {
   checkDeclaredFolders(root, declared);
-  const directories = await declaredPackDirectories(root, declared, scratch, storeOf);
+  const versions = await publishedVersions(declared.packs.filter((pack): pack is PublishedPack => pack.kind === "published"), declared, following);
+  const directories = await declaredPackDirectories(root, declared, scratch, storeOf, versions);
   const conflicts = packConflicts(declared, identifiedFromFiles(declared, directories), declared.fileOf.size === 0 ? new Map() : topLevelRuleIds(root, declared.at));
   if (conflicts.length > 0) throw new PackConflictError(conflicts.map(conflict => conflict.problem));
-  const catalog = declaredPackCatalog(directories, pack => labelOf(declared, pack), { coreVersion: activeCoreVersion(), compile: true });
-  const loaded = loadedDeclaredPacks(catalog, directories, declared);
+  const catalog = declaredPackCatalog(directories, pack => labelOf(declared, pack), { coreVersion: runningCoreVersion(), compile: true });
+  const loaded = loadedDeclaredPacks(catalog, directories, declared, versions);
   // A pack two files list runs once, at each one's folders, with the one `config` they agree on (`treeConfiguration`).
   const attachments = new Map(loaded.flatMap(({ pack, loaded: { id } }) => packAttachmentFolders(pack).map(folder => [`${id}\0${folder}`, { packId: id, folder }] as const)));
   const ruleConfigs = new Map(loaded.flatMap(({ pack, loaded: { id } }) => declaredPackRuleConfigs(catalog, pack, id, labelOf(declared, pack))).map(config => [config.ruleId, config] as const));

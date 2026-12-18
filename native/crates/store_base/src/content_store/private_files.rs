@@ -5,6 +5,31 @@ use std::fs;
 use std::io;
 use std::path::Path;
 
+/// Retries a file mutation while Windows briefly refuses a handle held by an indexer, virus scanner, or a pending
+/// deletion. Other errors and other platforms fail immediately. Two seconds, like the TS store's rename helper;
+/// a permanently held file still fails with its original OS error rather than hiding a failed publication.
+pub fn retry_held_file_io<T>(operation: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    retry_held_file_io_with(operation, cfg!(windows), std::thread::sleep)
+}
+
+fn retry_held_file_io_with<T>(
+    mut operation: impl FnMut() -> io::Result<T>,
+    windows: bool,
+    mut pause: impl FnMut(std::time::Duration),
+) -> io::Result<T> {
+    for attempt in 0..=40 {
+        match operation() {
+            Err(error)
+                if windows && matches!(error.raw_os_error(), Some(5 | 32 | 33)) && attempt < 40 =>
+            {
+                pause(std::time::Duration::from_millis(50));
+            }
+            outcome => return outcome,
+        }
+    }
+    unreachable!("the last attempt always returns")
+}
+
 /// The files SQLite keeps beside a database, by the suffix it appends to the database's name.
 #[cfg(unix)]
 const JOURNAL_SUFFIXES: [&str; 3] = ["-wal", "-shm", "-journal"];
@@ -111,4 +136,63 @@ fn keep_private(path: &Path, directory: bool) -> io::Result<()> {
         return Ok(());
     };
     fs::set_permissions(path, fs::Permissions::from_mode(mode))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn publication_waits_out_windows_handles_without_losing_the_file() {
+        for code in [5, 32, 33] {
+            let dir = tempfile::tempdir().unwrap();
+            let from = dir.path().join("writing");
+            let to = dir.path().join("published");
+            fs::write(&from, b"new").unwrap();
+            fs::write(&to, b"old").unwrap();
+            let mut tries = 0;
+            retry_held_file_io_with(
+                || {
+                    tries += 1;
+                    if tries <= 2 {
+                        return Err(io::Error::from_raw_os_error(code));
+                    }
+                    fs::rename(&from, &to)
+                },
+                true,
+                |_| {},
+            )
+            .unwrap();
+            assert_eq!(fs::read(&to).unwrap(), b"new");
+            assert!(!from.exists());
+        }
+    }
+
+    #[test]
+    fn permanent_and_non_windows_errors_keep_their_os_error_and_bound() {
+        for (windows, code, expected_tries) in [
+            (true, 5, 41),
+            (true, 32, 41),
+            (true, 33, 41),
+            (true, 2, 1),
+            (false, 5, 1),
+        ] {
+            let mut tries = 0;
+            let mut waited = std::time::Duration::ZERO;
+            let result: io::Result<()> = retry_held_file_io_with(
+                || {
+                    tries += 1;
+                    Err(io::Error::from_raw_os_error(code))
+                },
+                windows,
+                |pause| waited += pause,
+            );
+            assert_eq!(result.unwrap_err().raw_os_error(), Some(code));
+            assert_eq!(tries, expected_tries);
+            assert_eq!(
+                waited,
+                std::time::Duration::from_millis((expected_tries - 1) * 50)
+            );
+        }
+    }
 }

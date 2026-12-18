@@ -9,7 +9,9 @@
 //     npm has for the next (nextCanaryNumber). A pack is left out when:
 //       - npm has never had it: its first publish is made by hand, as a release's is, and gives it the trusted
 //         publisher a canary needs (a notice, not a failure);
-//       - no pending changeset bumps it: the Release pull request's merge, which release-packs.yml publishes;
+//       - no pending changeset bumps it and its current stable version is already published (or superseded). An
+//         unpublished release version still gets canaries after the Release merge, so a changed peer floor can pass
+//         the matching-content journeys gate before release-packs.yml publishes it under next;
 //       - its `canary` build is of a later commit than `--after`, one that has it in its history: a re-run of an
 //         older run, which would move `canary` back to older files (canaryAheadReason in canary-build.mjs);
 //       - on a scheduled run, nothing it publishes (publishedChanges in ../packs.mjs, as the changeset check reads it)
@@ -204,7 +206,14 @@ async function planCommand(argv, io) {
   const packs = [];
   for (const pack of publishedPacks(join(io.root, "packs"))) {
     const distTags = await io.readDistTags(pack.name);
-    const next = nextVersions.get(pack.name);
+    let next = nextVersions.get(pack.name);
+    // A Release merge can change the peer floor beside its version. If its stable version is not on npm yet, it
+    // still needs a matching canary before the new pack gate lets it reach next, even with no pending changeset.
+    if (next === undefined && Object.keys(distTags).length > 0 &&
+      Object.values(distTags).every((version) => compareVersions(version, pack.version) < 0) &&
+      (await io.readPublishedManifest(pack.name, pack.version)) === null) {
+      next = pack.version;
+    }
     let changed = null;
     let canaryAhead = null;
     if (next !== undefined && Object.keys(distTags).length > 0) {

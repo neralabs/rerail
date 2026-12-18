@@ -8,8 +8,8 @@ name: Docs site
 # agents it also writes each page's Markdown twin, llms.txt and llms-full.txt. The repository's Pages source must be set to GitHub Actions (Settings, Pages); until it
 # is, configure-pages fails the build job. Run it by hand to publish again without a change.
 #
-# It also serves the journey review (journeys/review/README.md) of main's latest nightly run (journeys-nightly.yml) at
-# https://neralabs.github.io/rerail/journeys/, so the team can read it without downloading an artifact. Each nightly run
+# It also serves the journey review (journeys/review/README.md) of main's latest canary run (release-canary.yml) at
+# https://neralabs.github.io/rerail/journeys/, so the team can read it without downloading an artifact. Each canary run
 # on main that ends builds the site again: the released docs, unchanged, and the newest review. Nothing links to the
 # review, its pages ask search engines not to index them, and it is as public as the rest of the site. A Pages
 # deployment replaces the whole site, so every build adds the newest review there is. Its artifact is kept 30 days; a
@@ -20,12 +20,12 @@ name: Docs site
 
 on:
   # Release: a promotion or a put-back moves `latest`, so the released docs change. Its runs are on tags as well as main,
-  # so there is no branch filter here; the build job's condition leaves out a nightly run on another branch.
-  # Nightly release journeys: a new journey review.
+  # so there is no branch filter here; the build job's condition leaves out a canary run on another branch.
+  # Release canary: the release journeys on a canary build, a new journey review.
   workflow_run:
     workflows:
       - Release
-      - Nightly release journeys
+      - Release canary
     types:
       - completed
   workflow_dispatch:
@@ -48,7 +48,7 @@ jobs:
     permissions:
       contents: read
       pages: read
-      # Lists main's nightly runs and downloads the latest one's journey review.
+      # Lists main's canary runs and downloads the latest one's journey review.
       actions: read
     steps:
       # Read from npm whichever event started the build, never from the event, so every build publishes the same docs
@@ -85,7 +85,7 @@ jobs:
       - name: Build the site
         run: npm run build:docs-site
 
-      # The newest of main's last ten nightly runs that has a journey review: one cancelled before its summary has none.
+      # The newest of main's last ten canary runs that has a journey review: one cancelled before its summary has none.
       # The review is found the same way whichever event started the build, never from the event's own run. Only this
       # repository's own scheduled or dispatched runs count: a fork's pull request can run its copy of the workflow on a
       # branch it names main, and its artifact must never reach the site. Each event is listed apart, filtered by the API,
@@ -99,7 +99,7 @@ jobs:
           review="$RUNNER_TEMP/journeys-review"
           runs=""
           for event in schedule workflow_dispatch; do
-            runs+="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/journeys-nightly.yml/runs?branch=main&status=completed&event=$event&per_page=10" \
+            runs+="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/release-canary.yml/runs?branch=main&status=completed&event=$event&per_page=10" \
               --jq ".workflow_runs[] | select(.head_repository.full_name == \"$GITHUB_REPOSITORY\") | \"\(.created_at) \(.id)\"")"$'\n'
           done
           ids="$(printf '%s' "$runs" | sort -r | awk 'NF && n++ < 10 { print $2 }')"
@@ -125,7 +125,7 @@ jobs:
             fi
             rm -rf "$review"
           done
-          echo "::warning::No journey review in main's last ten nightly runs; the site is published without /journeys/."
+          echo "::warning::No journey review in main's last ten canary runs; the site is published without /journeys/."
 
       - name: Configure Pages
         uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0

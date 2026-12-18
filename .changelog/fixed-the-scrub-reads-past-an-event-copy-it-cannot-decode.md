@@ -1,1 +1,0 @@
-`rerail scrub` cleans damaged ledger lines, old hook failures and copies of ledgers, watermarks and held steers anywhere under `.rerail/sessions/`, and Rerail redacts new failures on write. Scrub continues past failed rows and replaces unreadable binary event copies from cleaned JSON when possible, but removing the only copy loses that payload.

@@ -1,1 +1,0 @@
-With many rule packs installed, hooks wait less: the daemon reads an installed rule file, pack or include again only when the system's file watch reports a change to it. Where the watch cannot follow a file (a network drive, for one), the daemon reads it at each hook as before.

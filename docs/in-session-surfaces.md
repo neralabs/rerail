@@ -53,7 +53,8 @@ Rerail appends to your status-line command instead of replacing it; `rerail inst
 
 - This includes a command a Git worktree inherits from its main checkout; later edits to it apply without reinstalling.
 - Rerail sets no refresh interval: Claude Code runs the status line on its own events, so an idle session starts nothing ([how it is drawn](#how-claude-code-draws-it)). An interval you set stays. The 5-second interval an earlier version of Rerail set is removed the next time set-up or `rerail update` runs.
-- Re-running setup changes nothing. `rerail install --remove` restores your previous status line and interval and leaves other settings alone.
+- If Git fails while set-up looks for the main checkout, set-up stops and names the Git command that failed. Once Git works, run `rerail install` again in the linked worktree. This also moves a status line Rerail put in the wrong checkout on an earlier run. Your own local command stays where you put it.
+- `rerail install --remove` restores your previous status line and interval and leaves other settings alone.
 - What Rerail replaced is recorded in `~/.rerail/harness.sqlite`.
 
 </details>

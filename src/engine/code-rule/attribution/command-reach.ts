@@ -1,6 +1,7 @@
-import { lstatSync, readFileSync, statSync } from "node:fs";
+import { statSync } from "node:fs";
 import { basename, isAbsolute, join, resolve, sep } from "node:path";
 import type { Shell } from "../../command-line.js";
+import { worktreeCommonFolder } from "../../git-guard/submodule-state.js";
 
 /**
  * Where a command runs and which files it writes by name, read from its text (docs/attribution-registry.md,
@@ -91,26 +92,11 @@ const MAX_STASH_DEPTH = 64;
 
 /**
  * Whose stash list a Git run in `folder` reads, as a key: the repository's common Git folder, which its worktrees share,
- * found from the nearest `.git` above the folder (a folder, or a file naming a worktree's Git folder under the common
- * one's `worktrees`). The folder itself where none is found or it cannot be read; Git's own lookup is not asked.
+ * found as Git finds it from the folder ({@link worktreeCommonFolder}). The folder itself where none is found or it
+ * cannot be read; Git's own lookup is not asked.
  */
 function stashListOf(folder: string): string {
-  for (let at = resolve(folder); ; at = resolve(at, "..")) {
-    const dotGit = join(at, ".git");
-    try {
-      const entry = lstatSync(dotGit, { throwIfNoEntry: false });
-      if (entry?.isDirectory() === true) return dotGit;
-      if (entry?.isFile() === true) {
-        const named = /^gitdir: (.+?)\s*$/mu.exec(readFileSync(dotGit, "utf8"))?.[1];
-        if (named === undefined) return folder;
-        const gitFolder = resolve(at, named);
-        return basename(resolve(gitFolder, "..")) === "worktrees" ? resolve(gitFolder, "..", "..") : gitFolder;
-      }
-    } catch {
-      return folder;
-    }
-    if (resolve(at, "..") === at) return folder;
-  }
+  return worktreeCommonFolder(folder) ?? folder;
 }
 
 /** `git`'s words after its own options (`-C <folder>`, `-c <key=value>`, `--no-pager`): the subcommand and its words. */

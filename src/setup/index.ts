@@ -29,6 +29,7 @@ export {
   installPackVersions,
   newerPackVersions,
   npmPackStore,
+  npmResolutionRegistry,
   PACK_DISCOVERY_FETCH_TIMEOUT_MS,
   PACK_DISCOVERY_PROBE_TIMEOUT_MS,
   PACK_FALLBACK_TAG,
@@ -39,6 +40,8 @@ export {
   type PackDiscovery,
   type PackStore,
   type PackVersion,
+  type ResolutionRegistry,
+  type ViewedPack,
 } from "./rule-pack-store.js";
 export {
   repositoryConfiguration,

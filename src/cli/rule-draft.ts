@@ -10,7 +10,7 @@ import { languageNotSupportedOf, type CodeRuleLanguageNotSupported } from "../en
 import { parseArguments } from "../daemon/daemon.js";
 import { defaultRerailDatabasePath, openRerailDatabase, type RerailDatabase } from "../engine/storage/database.js";
 import { defaultRerailHome } from "../engine/storage/rerail-home.js";
-import { activeCoreVersion, installedPackDirectories, loadRuleCatalog, readRuleCatalog } from "../engine/catalog/rule-catalog.js";
+import { managedCoreVersion, installedPackDirectories, loadRuleCatalog, readRuleCatalog } from "../engine/catalog/rule-catalog.js";
 import { packCompileChecks } from "../engine/catalog/pack-compile-checks.js";
 import { RULE_PACK_RULE_ID } from "../engine/catalog/rule-packs.js";
 import {
@@ -550,7 +550,7 @@ function repositoryFollowsGitignore(root: string): boolean {
  */
 function listedRuleCatalog(): RuleCatalog {
   const home = defaultRerailHome();
-  return readRuleCatalog(installedPackDirectories(home), { coreVersion: activeCoreVersion(home), compileChecks: packCompileChecks(home) });
+  return readRuleCatalog(installedPackDirectories(home), { coreVersion: managedCoreVersion(home), compileChecks: packCompileChecks(home) });
 }
 
 /** What `rules add` would do with a draft in a repository, as far as `rules test` reads it. */

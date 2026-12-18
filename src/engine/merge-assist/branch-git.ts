@@ -9,6 +9,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { readFile, stat } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { type GitReads, runGitAsync, type GitResult, type RunGitOptions } from "../git.js";
+import { checkoutGitFolders } from "../git-guard/git-folder.js";
 
 /** The owner of the Git reads of the work a read runs in, as {@link readsStoppedBy} set it; none outside such work. */
 const readOwner = new AsyncLocalStorage<GitReads | undefined>();
@@ -78,18 +79,6 @@ export async function baseBranchAsync(root: string): Promise<{ ref: string; name
 /** A file's text, or empty when it cannot be read. */
 const textOr = (path: string): Promise<string> => readFile(path, "utf8").catch(() => "");
 
-/** The checkout's own Git folder (a linked worktree's `.git` file names it) and the common one; undefined when unreadable. */
-async function gitFolders(root: string): Promise<{ own: string; common: string } | undefined> {
-  const dotGit = join(root, ".git");
-  const folder = await stat(dotGit).then(info => info.isDirectory(), () => undefined);
-  if (folder === undefined) return undefined;
-  // A `.git` file holds `gitdir: <path>`, relative to the checkout or absolute.
-  const named = folder ? dotGit : /^gitdir: (.+)/u.exec(await textOr(dotGit))?.[1]?.trim();
-  if (named === undefined) return undefined;
-  const own = resolve(root, named);
-  return { own, common: resolve(own, (await textOr(join(own, "commondir"))).trim() || ".") };
-}
-
 /**
  * What {@link currentBranchAsync} and {@link baseBranchAsync} answer from, as Git's files say it, read without blocking
  * and with no Git process: `HEAD`'s text, `origin/HEAD`'s, whether the ref it names and each of the candidates exist as
@@ -98,8 +87,8 @@ async function gitFolders(root: string): Promise<{ own: string; common: string }
  * Git folder cannot be read.
  */
 export async function branchFilesStamp(root: string): Promise<string> {
-  const folders = await gitFolders(root);
-  if (folders === undefined) return "";
+  const folders = await checkoutGitFolders(root);
+  if (typeof folders !== "object") return "";
   const { own, common } = folders;
   const originHead = await textOr(join(common, "refs", "remotes", "origin", "HEAD"));
   const target = /^ref: (refs\/remotes\/\S+)/u.exec(originHead)?.[1];

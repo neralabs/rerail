@@ -80,13 +80,28 @@ Each version is built once and published under one npm dist-tag, its channel; a 
 same dist-tag as its core:
 
 ```text
-canary  automatic build from main on every core-changing merge
+canary  nightly or on-demand build from main, when core changed
 next    staging / promotable release candidate, opt-in
 beta    designated customer preview
 latest  stable customer release
 ```
 
 Channels progress `canary` → `next` → `latest` without colliding. Each night that what core ships changed on `main`, and whenever a maintainer asks, `.github/workflows/release-canary.yml` publishes a `<next>-canary.<N>` build of core, its six engine packages, and its eleven GPU kernels packages to `canary`, and a published rule pack whose contents changed and has a pending changeset gets a `<next pack version>-canary.<N>` build there too (publish-only `release-canary` environment; [release](release.md#automatic-canary-builds)). Merging the **Release** pull request publishes a plain version of core and rule packs to `next`. That plain version is the promotable release candidate: once it is tested, a person approves its promotion to `latest` in the protected `release` environment, which `release.yml` waits for ([release](release.md#promoting)). Manual previews come from a hand-pushed `v<version>-next.N` or `-beta.N` tag.
+
+**A repository picks its channel** in `.rerail/rerail.json` (`"channel": "latest" | "next" | "canary"`; decision
+0807). A file that names none takes the caller's channel (`--channel`, or `RERAIL_CHANNEL`), else `latest`; a
+caller's channel never overrides the file's. Core is the version on the channel, which the file's `core` must admit,
+and a pack listed without a `version` is at its version on the channel. `rerail config resolve` prints those exact
+versions, and `rerail config install` installs them. Every machine that scans a repository installs through it: a
+developer's machine, the review action and a hosted scanner. `rerail update` and `rerail packs update` in the
+repository follow the file's channel too. Moving a repository between channels is a one-line change to its file. To
+install what a repository's file names:
+
+```sh
+npx -y @neralabs/rerail@canary config install
+```
+
+It becomes `@latest` once Rerail 0.3.3 is on `latest` ([resolving and installing](repository-packs.md#resolving-and-installing)).
 
 <details>
 <summary>How a release runs</summary>

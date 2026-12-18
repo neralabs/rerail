@@ -16,7 +16,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import Database from "better-sqlite3";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { ENTRY_POINTS } from "../../src/engine/index.js";
+import { BUSY_TIMEOUT_MS, ENTRY_POINTS } from "../../src/engine/index.js";
 import { DAEMON_STATE_FILE } from "../../src/runtime/index.js";
 import { removeFolder } from "../../test/support/platform/remove-folder.js";
 import { setUpTestRepository } from "../../test/support/repository-rules.js";
@@ -96,30 +96,36 @@ function simple(name: string): string {
   return `def ${name}(a):\n    return a + 1\n`;
 }
 
-/** PreToolUse, the write of `content`, PostToolUse and Stop of one edit, each hook's answer kept. */
+/** A prompt, PreToolUse, the write of `content`, PostToolUse and Stop of one edit, each tool hook's answer kept. */
 async function editTurn(
-  sessionId: string, file: string, content: (name: string) => string = tooComplex, afterPost?: () => void,
+  sessionId: string, file: string, content: (name: string) => string = tooComplex, afterPost?: (answer: HookAnswer) => void | Promise<void>,
 ): Promise<{ pre: HookAnswer; post: HookAnswer; stop: HookAnswer }> {
   const name = basename(file, ".py");
+  const promptId = `prompt-${name}`;
+  await hook({ session_id: sessionId, cwd: repo, hook_event_name: "UserPromptSubmit", prompt_id: promptId, prompt: "Add it." }, repo);
   const text = content(name);
   const common = { session_id: sessionId, cwd: repo, tool_name: "Write", tool_use_id: `toolu_${name}`, tool_input: { file_path: file, content: text } };
   const pre = await hook({ ...common, hook_event_name: "PreToolUse" }, repo);
   await mkdir(dirname(file), { recursive: true });
   await writeFile(file, text);
   const post = await hook({ ...common, hook_event_name: "PostToolUse", tool_response: { type: "create", filePath: file, content: text } }, repo);
-  afterPost?.();
-  const stop = await hook({ session_id: sessionId, cwd: repo, hook_event_name: "Stop", prompt_id: "prompt-1", last_assistant_message: "Done." }, repo);
+  await afterPost?.(post);
+  // Each simulated turn has its own prompt: reusing one makes later Stops duplicate events, so they never wait for
+  // checks that outlast PostToolUse's 1 s wait.
+  const stop = await hook({ session_id: sessionId, cwd: repo, hook_event_name: "Stop", prompt_id: promptId, last_assistant_message: "Done." }, repo);
   return { pre, post, stop };
 }
 
 /**
  * Edit turns that break the rule until one is steered, at most five: a session's first boundaries are answered while
- * its rules still compile (by design), so the timed turns start only once the session checks edits.
+ * its rules still compile (by design), so the timed turns start only once the session checks edits. Returns how many
+ * answers steered: all their receipts must commit before the next turn takes its baseline.
  */
-async function untilRulesCheck(sessionId: string): Promise<void> {
+async function untilRulesCheck(sessionId: string): Promise<number> {
   for (let turn = 0; turn < 5; turn += 1) {
     const answers = await editTurn(sessionId, join(repo, "src", "app", `warm_${String(turn)}.py`));
-    if (Object.values(answers).some(answer => contextOf(answer).includes(`[${RULE}]`))) return;
+    const receipts = Object.values(answers).reduce((count, answer) => count + Number(contextOf(answer).includes(`[${RULE}]`)), 0);
+    if (receipts > 0) return receipts;
   }
   throw new Error("no edit was steered in five turns");
 }
@@ -208,14 +214,23 @@ describe("the Claude Code hook while another process holds the database's write 
     const sessionId = "write-lock-session";
     const start = await hook({ session_id: sessionId, cwd: repo, hook_event_name: "SessionStart", source: "startup" }, repo);
     expect(contextOf(start)).toMatch(/Rerail is on in this repo/u);
-    await hook({ session_id: sessionId, cwd: repo, hook_event_name: "UserPromptSubmit", prompt_id: "prompt-1", prompt: "Add it." }, repo);
-    await untilRulesCheck(sessionId);
+    const warmReceipts = await untilRulesCheck(sessionId);
+    await vi.waitFor(() => expect(steerReceipts(sessionId)).toHaveLength(warmReceipts), { timeout: BUSY_TIMEOUT_MS * 2, interval: 20 });
     const previous = new Set(steerReceipts(sessionId).map(({ eventId }) => eventId));
-    const free = await editTurn(sessionId, join(repo, "src", "app", "free_edit.py"), tooComplex, () => {
-      // The hook that printed the steer must leave its receipt even if Claude Code never sends Stop.
-      const receipts = steerReceipts(sessionId).filter(({ eventId }) => !previous.has(eventId));
-      expect(receipts.map(({ payload }): unknown => JSON.parse(payload))).toStrictEqual([{ ruleIds: [RULE] }]);
+    const freeReceipt = async (): Promise<void> => {
+      // A transient lock can hand the receipt to the daemon even in the otherwise lock-free turn. Its durable
+      // handoff answers before the queued write commits.
+      await vi.waitFor(() => {
+        const receipts = steerReceipts(sessionId).filter(({ eventId }) => !previous.has(eventId));
+        expect(receipts.map(({ payload }): unknown => JSON.parse(payload))).toStrictEqual([{ ruleIds: [RULE] }]);
+      }, { timeout: BUSY_TIMEOUT_MS * 2, interval: 20 });
+    };
+    const free = await editTurn(sessionId, join(repo, "src", "app", "free_edit.py"), tooComplex, async post => {
+      // test/harness/hook-steer-receipt.test.ts pins receipt persistence without a later hook deterministically.
+      // Here the pre-Stop check applies only when PostToolUse printed guidance within its 1 s check window.
+      if (contextOf(post).includes(`[${RULE}]`)) await freeReceipt();
     });
+    await freeReceipt();
     // The holder gives the lock back only once the clean turn's Stop has answered, so every hook of both turns answers
     // while it is held. A hook whose daemon waited for the lock on its thread would wait out SQLite's busy timeout and
     // fail with the lock's error on stderr; one that waited until the lock is free would never answer.
@@ -233,18 +248,20 @@ describe("the Claude Code hook while another process holds the database's write 
     const said = (answer: HookAnswer): string => `${String(answer.ms)} ms${answer.stderr === "" ? "" : ` (stderr: ${answer.stderr.trim()})`}`;
     const times = (turn: typeof free): string => `PreToolUse ${said(turn.pre)}, PostToolUse ${said(turn.post)}, Stop ${said(turn.stop)}`;
     const report = `lock free: ${times(free)}; lock held, rule broken: ${times(held)}; lock held, clean edit: ${times(clean)}`;
-    expect(contextOf(free.post), report).toContain(`[${RULE}]`);
-    // The steer reaches the agent while the lock is held, and its hook hands the steer's receipt to the daemon, which
-    // records it once the lock is given back; a receipt neither taken nor recorded fails the hook, which says so on stderr.
-    expect(contextOf(held.post), report).toContain(`[${RULE}]`);
-    expect(contextOf(clean.post), report).not.toContain(`[${RULE}]`);
+    // PostToolUse waits only HOOK_EDIT_CHECK_MS (1 s) for checks. A slower check is delivered at Stop by design,
+    // still while the write lock is held; requiring it in PostToolUse alone makes runner load change the verdict.
+    expect([free.post, free.stop].map(contextOf).join("\n"), report).toContain(`[${RULE}]`);
+    // The hook hands its receipt to the daemon, which records it once the lock is given back; a receipt neither taken
+    // nor recorded fails the hook, which says so on stderr.
+    expect([held.post, held.stop].map(contextOf).join("\n"), report).toContain(`[${RULE}]`);
+    expect([clean.post, clean.stop].map(contextOf).join("\n"), report).not.toContain(`[${RULE}]`);
     for (const answer of [held.pre, held.post, held.stop, clean.pre, clean.post, clean.stop]) expect(answer.stderr, report).toBe("");
     // The held edit's audit waits in the daemon's record writer while the lock is held.
     expect(auditedWhileHeld, report).not.toContain("held_edit.py");
     // The records the daemon took while the lock was held: the session's events and the edit's audit with its violation.
     // The daemon makes them once its lock wait finds the lock given back, which another process learns only from the
     // database: the bundle is read once the held edit's audit is there, within twice the waiting write's own 5 s bound.
-    await vi.waitFor(() => expect(auditedFiles(sessionId)).toContain("held_edit.py"), { timeout: 10_000, interval: 20 });
+    await vi.waitFor(() => expect(auditedFiles(sessionId)).toContain("held_edit.py"), { timeout: BUSY_TIMEOUT_MS * 2, interval: 20 });
     const bundleFile = join(root, "bundle.json");
     await rerail(["support-bundle", "--session", sessionId, "--output", bundleFile]);
     const bundle = JSON.parse(await readFile(bundleFile, "utf8")) as { session: { audits: Array<{ violations: Array<{ ruleId: string; path: string }> }> } };
