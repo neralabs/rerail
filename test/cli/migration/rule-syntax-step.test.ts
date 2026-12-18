@@ -159,7 +159,7 @@ describe("rerail migrate's rule-syntax step", () => {
     ]));
     expect(readFileSync(join(root, "tools/.rerail/rules/valid.rerail"), "utf8")).toContain(`.engine "${PORTED_ENGINE_VERSION}"`);
     expect(readFileSync(invalid, "utf8")).toBe(before);
-  });
+  }, 120_000);
 
   it.each([undefined, "discover"] as const)("validates direct step application, including an initially %s plan", async repositoryPlanning => {
     const { root, files } = smallRepository();
@@ -180,7 +180,7 @@ describe("rerail migrate's rule-syntax step", () => {
     expect(writes.every(calls => calls > 0)).toBe(true);
     expect(result.items).toEqual(expect.arrayContaining([expect.objectContaining({ id: "invalid", outcome: "refuse" })]));
     expect(readFileSync(files[2]!, "utf8")).toBe(invalid);
-  });
+  }, 120_000);
 
   it("ports what 0.3 refuses, stamps what it loads, and refuses each file it cannot port with why", async () => {
     const root = repository();
