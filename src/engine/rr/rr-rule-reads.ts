@@ -106,8 +106,13 @@ const MAX_CACHED_DIGESTS = 4096;
 /** Margin beyond coarse filesystem timestamp ticks before trusting a file's stat stamp. */
 const RACY_STAMP_MS = 2_000;
 
-/** Cached digests keyed by rule file path, in LRU order. */
+/**
+ * Cached digests keyed by rule file path, in LRU order. This module is their one owner: `ruleFileSha256` ends an entry
+ * when its file's stat stamp changes or the file cannot be read, and a removed checkout ends the entries of the rule
+ * files inside it.
+ */
 const cachedDigests = new Map<string, CachedRuleDigest>();
+checkoutRecords(cachedDigests);
 
 function stampMatches(cached: CachedRuleDigest, info: Stats): boolean {
   return (

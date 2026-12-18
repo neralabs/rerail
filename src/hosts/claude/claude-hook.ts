@@ -13,7 +13,8 @@ export const SESSION_END_ANSWER_MS = 500;
 /**
  * Turns on Node's compile cache before loading the hook body, on every platform: direct `node claude-hook.js`
  * launches on Linux and macOS benefit alongside Windows' `hook-launcher.js`. Node respects
- * `NODE_DISABLE_COMPILE_CACHE` on its own and throws on Node versions before 22.8.
+ * `NODE_DISABLE_COMPILE_CACHE` on its own and throws on Node versions before 22.8. Node owns what it keeps: it checks
+ * each entry against the module's source and Node's version, so an update is compiled afresh.
  */
 function turnOnCompileCache(): void {
   try {

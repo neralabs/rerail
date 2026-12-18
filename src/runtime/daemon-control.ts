@@ -414,6 +414,7 @@ function pinnedDaemonAgent(fingerprint256: string): HttpsAgent {
 /** Statuses whose response has no body. */
 const NULL_BODY_STATUSES: ReadonlySet<number> = new Set([101, 103, 204, 205, 304]);
 /** Statuses that represent an HTTP redirect under Fetch rules. */
+// not checkout-keyed: HTTP status codes, fixed.
 const REDIRECT_STATUSES: ReadonlySet<number> = new Set([301, 302, 303, 307, 308]);
 
 function requestBody(body: RequestInit["body"]): string | Uint8Array | undefined {
@@ -459,6 +460,7 @@ function sentHeaders(given: RequestInit["headers"], body: string | Uint8Array | 
 
 /** Lightweight case-insensitive headers view over Node's `IncomingMessage.headers`, avoiding `undici`'s `Headers`. */
 class DaemonResponseHeaders {
+  // not checkout-keyed: the header names of one response, which goes with it.
   readonly #map = new Map<string, string[]>();
 
   constructor(incoming: Readonly<Record<string, string | string[] | undefined>>) {
@@ -891,7 +893,10 @@ function hasEnvValue(env: NodeJS.ProcessEnv, name: string, platform: NodeJS.Plat
   return Object.entries(env).some(([key, value]) => key.toUpperCase() === upper && (value ?? "") !== "");
 }
 
-/** Enables Node's compile cache for launched daemons unless already configured or explicitly disabled. */
+/**
+ * Enables Node's compile cache for launched daemons unless already configured or explicitly disabled. Node owns what it
+ * keeps there: it checks each entry against the module's source and Node's version, so an update is compiled afresh.
+ */
 function withDaemonCompileCache(env: NodeJS.ProcessEnv, platform: NodeJS.Platform): NodeJS.ProcessEnv {
   if (hasEnvValue(env, "NODE_COMPILE_CACHE", platform) || hasEnvValue(env, "NODE_DISABLE_COMPILE_CACHE", platform)) return env;
   return { ...env, NODE_COMPILE_CACHE: join(tmpdir(), "node-compile-cache") };

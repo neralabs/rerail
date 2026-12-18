@@ -40,7 +40,7 @@ class LocalWorker implements PoolMember {
   busy = false;
   /** The last policy key this worker ran, so matching checks prefer it for warm program caches. */
   lastPolicies = "";
-  /** A child opens exactly one private program store for its lifetime. */
+  /** The stored program its child opened, kept for its life: a check of another program retires it (`#idleFor`). */
   storeKey: string | undefined;
 
   constructor(
@@ -109,6 +109,7 @@ export class RrLocalPool {
   readonly #deadlineMs: () => number;
   readonly #workers: LocalWorker[] = [];
   /** A worker frees its slot immediately, but shutdown owns it until its child and folder are gone. */
+  // not checkout-keyed: the closes of retired workers, each removed once it ends.
   readonly #retiring = new Set<Promise<void>>();
   readonly #queue: QueuedLocal[] = [];
   /** Last warm wall time (ms) measured per policy set, shared across all sessions and checkouts in this pool. */
