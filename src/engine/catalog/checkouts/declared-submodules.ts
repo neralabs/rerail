@@ -9,6 +9,7 @@
  */
 import { existsSync, lstatSync } from "node:fs";
 import { join } from "node:path";
+import { checkoutRecords } from "./checkout-removal.js";
 import { fileText, placementInputs, type PlacementInputs } from "./git-placement.js";
 import { GitReads, runGit, runGitAsync, type GitReadOptions, type GitResult } from "../../git.js";
 
@@ -37,6 +38,7 @@ interface PastLimit {
  * ({@link forgetGoneSubmodules}).
  */
 const kept = new Map<string, Answered | PastLimit>();
+checkoutRecords(kept);
 
 /** The owner of the asks off the thread: {@link stopAskingSubmodules} stops it and puts a new one in its place. */
 let asks = new GitReads();

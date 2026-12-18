@@ -1,1 +1,0 @@
-Custom rules that fail to load after an upgrade are no longer skipped silently: rerail update and rerail status warn with each one's error, rerail rules show gives a library rule's error, coding agents are told when a session starts (Pi agents with their first prompt), and the dashboard lists skipped library rules on Overview and Custom rules.

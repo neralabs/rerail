@@ -8,6 +8,7 @@ import { closeSync, constants, existsSync, fstatSync, lstatSync, opendirSync, re
 import { join } from "node:path";
 import { openNoFollowSync } from "../no-follow.js";
 import { compareDeterministicStrings } from "../stable-json.js";
+import { diskRuleFileReads, type FolderEntries, type RuleFileReads } from "./watch/rule-file-reads.js";
 import { parseJsonWithoutDuplicateKeys } from "../json-duplicate-keys.js";
 import { codeRuleSchema, CODE_RULE_FORMAT } from "../code-rule/code-rule-schema.js";
 import { conversationRuleSchema, reportedIssue } from "./rule-schema.js";
@@ -157,10 +158,26 @@ export function listRulesFolder(path: string, budget: EntryBudget): Dirent[] | u
   return entries.sort((left, right) => compareDeterministicStrings(left.name, right.name));
 }
 
-/** The lstat of `path`, or undefined when nothing is there. */
-function lstatOrMissing(path: string): Stats | undefined {
+/**
+ * {@link listRulesFolder} through a freshness check's `reads`: the listing is kept while the daemon's watch reports no
+ * change in the folder. It lists one budget's worth and more, and counts what it lists against `budget`.
+ */
+export function listRulesFolderThrough(reads: RuleFileReads, path: string, budget: EntryBudget): Dirent[] | undefined {
+  let listed: FolderEntries;
   try {
-    return lstatSync(path);
+    listed = reads.list(path, MAX_RULES_FOLDER_ENTRIES + 1);
+  } catch {
+    return undefined;
+  }
+  budget.left -= listed.entries.length;
+  if (budget.left < 0 || listed.more) throw new TooManyRuleEntriesError();
+  return [...listed.entries].sort((left, right) => compareDeterministicStrings(left.name, right.name));
+}
+
+/** The lstat of `path` through `reads`, or undefined when nothing is there. */
+export function lstatOrMissing(path: string, reads: RuleFileReads): Stats | undefined {
+  try {
+    return reads.lstat(path);
   } catch (error) {
     if (error instanceof Error && "code" in error && (error.code === "ENOENT" || error.code === "ENOTDIR")) return undefined;
     throw error;
@@ -177,16 +194,17 @@ export interface UnreadableEntry {
  * The first entry at or under `inside` (a `/`-separated path relative to the pack folder `directory`) that a pack is
  * never read from: a symbolic link, which could reach a file outside the pack, or what is neither a folder nor a regular
  * file (a pipe, a device), whose open could wait forever. Undefined when there is none, or nothing at `inside`. The
- * entries walked count against `budget` ({@link listRulesFolder}).
+ * entries walked count against `budget` ({@link listRulesFolder}). Each entry is read through `reads`: the disk, unless
+ * a freshness check passes its own, whose watch then covers every entry this looked at.
  */
-export function unreadableEntryAt(directory: string, inside: string, budget: EntryBudget): UnreadableEntry | undefined {
+export function unreadableEntryAt(directory: string, inside: string, budget: EntryBudget, reads: RuleFileReads = diskRuleFileReads()): UnreadableEntry | undefined {
   const path = join(directory, ...inside.split("/"));
-  const info = lstatOrMissing(path);
+  const info = lstatOrMissing(path, reads);
   if (info === undefined || info.isFile()) return undefined;
   if (info.isSymbolicLink()) return { entry: inside, problem: "is a symbolic link" };
   if (!info.isDirectory()) return { entry: inside, problem: "is not a regular file" };
-  for (const entry of listRulesFolder(path, budget) ?? []) {
-    const found = unreadableEntryAt(directory, `${inside}/${entry.name}`, budget);
+  for (const entry of listRulesFolderThrough(reads, path, budget) ?? []) {
+    const found = unreadableEntryAt(directory, `${inside}/${entry.name}`, budget, reads);
     if (found !== undefined) return found;
   }
   return undefined;

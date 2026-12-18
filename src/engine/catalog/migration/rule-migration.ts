@@ -31,6 +31,7 @@ import {
   type RuleKind,
 } from "../../storage/schema.js";
 import { physicalPath } from "../checkout-control.js";
+import { checkoutRecords } from "../checkouts/checkout-removal.js";
 import {
   folderContains,
   type LibraryRule,
@@ -1625,6 +1626,7 @@ const MAX_RETIRE_MERGED_CACHE_ENTRIES = 256;
  * `(db, checkoutRoot, repositoryKey)` where nothing further can be retired, avoiding repeated git tree extraction.
  */
 const retireMergedCache = new Map<string, string>();
+checkoutRecords(retireMergedCache, key => key.split("\0")[1]);
 
 function setRetireMergedCache(key: string, value: string): void {
   if (retireMergedCache.has(key)) {

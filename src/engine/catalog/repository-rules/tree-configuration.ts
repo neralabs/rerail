@@ -5,7 +5,6 @@
  * one definition. The working tree's configuration, or the one at a commit (`--rules-ref`). `rerail scan`, sessions,
  * set-up and `rerail config` read the pack list through here and nowhere else, so none can disagree about a commit.
  */
-import { lstatSync } from "node:fs";
 import { join } from "node:path";
 import { loadNativeBinding, type NativeGitRevisionSource } from "../../native/native.js";
 import { activeCoreVersion } from "../rule-catalog.js";
@@ -23,7 +22,8 @@ import {
   type DeclaredPackDirectory,
   type DeclaredPackIdentity,
 } from "../packs-file/packs-file.js";
-import { entryBudget, listRulesFolder, readRuleFileText, TooManyRuleEntriesError } from "../rule-documents.js";
+import { entryBudget, listRulesFolderThrough, lstatOrMissing, readRuleFileText, TooManyRuleEntriesError } from "../rule-documents.js";
+import { diskRuleFileReads, ruleFileReads } from "../watch/rule-file-reads.js";
 import { compareDeterministicStrings, stableJsonText } from "../../stable-json.js";
 import { MAX_RULE_DOCUMENT_BYTES, ruleFilesIn, ruleIdOfText, WORKTREE_RULES_FOLDER, worktreeRulesDirectory } from "../worktree-pack.js";
 import {
@@ -104,6 +104,14 @@ export interface TreeCore {
   readonly satisfied: boolean;
 }
 
+/** A referenced folder whose first or last rule changes which packs the configuration lists, and whether it held one. */
+interface ReferencedRules {
+  readonly rulesIn: string;
+  readonly present: boolean;
+}
+/** What a configuration was read from: a path to stamp, or a referenced folder's rules. */
+type ConfigurationInput = string | ReferencedRules;
+
 export interface TreeConfiguration {
   /** The manifest's valid `core`; undefined without a manifest, or when its `core` cannot be read. */
   readonly core: TreeCore | undefined;
@@ -115,11 +123,10 @@ export interface TreeConfiguration {
    */
   readonly problem?: ConfigurationProblem & { readonly kind: "manifest" | "packs" };
   /**
-   * The paths, relative to the top level, of what a folder's configuration was read from or looked for (each referenced
-   * folder, its `.rerail`, its `.rerail/rerail.json` and its `.rerail/rules`): a session reads the configuration again
-   * when one of them changes, as it does for the top level's two files.
+   * Each referenced folder, its `.rerail`, the configuration file and whether its rules folder held a rule.
+   * A session reads the configuration again when one changes, as it does for the top level's two files.
    */
-  readonly watched: readonly string[];
+  readonly watched: readonly ConfigurationInput[];
 }
 
 /** The entry for `file` (`.rerail/<name>`) in the tree `at` names; undefined when `.rerail` is no folder there or has no such entry. */
@@ -157,8 +164,9 @@ function packsFileAtCommit(at: RulesRefTree): DeclaredPack[] | undefined {
 
 /** Whether the working tree at `root` has anything at `.rerail/packs.json`, inside a `.rerail` that is a folder. */
 function packsFileInWorkingTree(root: string): boolean {
-  return lstatSync(join(root, ".rerail"), { throwIfNoEntry: false })?.isDirectory() === true
-    && lstatSync(join(root, PACKS_FILE), { throwIfNoEntry: false }) !== undefined;
+  const reads = ruleFileReads();
+  return lstatOrMissing(join(root, ".rerail"), reads)?.isDirectory() === true
+    && lstatOrMissing(join(root, PACKS_FILE), reads) !== undefined;
 }
 
 /** What a referenced folder holds where its configuration should be. */
@@ -183,17 +191,18 @@ const messageOf = (error: unknown): string => error instanceof Error ? error.mes
 
 /** `<folder>/.rerail/rerail.json` in the working tree at `root`, every part of its path reached through no symbolic link. */
 function referencedInWorkingTree(root: string, folder: string, label: string): ReferencedRead {
+  const reads = ruleFileReads();
   let at = root;
   for (const segment of [...folder.split("/"), ".rerail"]) {
     at = join(at, segment);
-    const info = lstatSync(at, { throwIfNoEntry: false });
+    const info = lstatOrMissing(at, reads);
     if (info === undefined) return { status: "absent", packsFile: false };
     if (info.isSymbolicLink()) return { status: "link" };
     if (!info.isDirectory()) return { status: "absent", packsFile: false };
   }
   const path = join(at, "rerail.json");
-  const file = lstatSync(path, { throwIfNoEntry: false });
-  if (file === undefined) return { status: "absent", packsFile: lstatSync(join(at, "packs.json"), { throwIfNoEntry: false }) !== undefined };
+  const file = lstatOrMissing(path, reads);
+  if (file === undefined) return { status: "absent", packsFile: lstatOrMissing(join(at, "packs.json"), reads) !== undefined };
   if (file.isSymbolicLink()) return { status: "link" };
   if (!file.isFile()) return { status: "refused", reason: `${label} is not a regular file` };
   if (file.size > MAX_REPOSITORY_MANIFEST_BYTES) return { status: "refused", reason: `${label} is larger than ${REPOSITORY_MANIFEST_SIZE_LABEL}` };
@@ -210,12 +219,27 @@ function holdsOwnRules(root: string, at: RulesRefTree | undefined, folder: strin
   const rules = `${folder}/.rerail/rules`;
   if (at !== undefined) return isFolderAt(at.source, rules) && (at.source.readDirectory(rules) ?? []).some(entry => isRuleDocumentName(entry.name));
   const directory = join(root, ...rules.split("/"));
-  if (lstatSync(directory, { throwIfNoEntry: false })?.isDirectory() !== true) return false;
+  const reads = ruleFileReads();
+  if (lstatOrMissing(directory, reads)?.isDirectory() !== true) return false;
   try {
-    return (listRulesFolder(directory, entryBudget()) ?? []).some(entry => isRuleDocumentName(entry.name));
+    return (listRulesFolderThrough(reads, directory, entryBudget()) ?? []).some(entry => isRuleDocumentName(entry.name));
   } catch (error) {
     if (error instanceof TooManyRuleEntriesError) return true;
     throw error;
+  }
+}
+
+/**
+ * The watch reports an edit inside `rules` on its listing, not on the directory entry in `.rerail`. Keep the answer
+ * the configuration used and check the listing on reuse, even when the folder had no rules to stamp as a pack.
+ */
+export function referencedRulesStamp(root: string, input: ReferencedRules, recheck: boolean): string {
+  try {
+    const present = recheck ? holdsOwnRules(root, undefined, input.rulesIn) : input.present;
+    return present ? "rules" : "empty";
+  } catch {
+    // Let the configuration reader report the error rather than reuse the last answer.
+    return "unreadable";
   }
 }
 
@@ -255,7 +279,7 @@ interface ReferencedConfigurations {
   /** The packs that are a folder's own `.rerail/rules/`, which no entry lists. */
   readonly own: Set<DeclaredPack>;
   readonly files: string[];
-  readonly watched: string[];
+  readonly watched: ConfigurationInput[];
   readonly problem?: ConfigurationProblem;
 }
 
@@ -312,6 +336,7 @@ function referencedConfigurations(root: string, at: RulesRefTree | undefined, co
     let ownRules: boolean;
     try {
       ownRules = holdsOwnRules(root, at, folder);
+      found.watched.push({ rulesIn: folder, present: ownRules });
     } catch (error) {
       return stop({ file, message: `${named(`${folder}/.rerail/rules`)} cannot be read: ${messageOf(error)}` });
     }
@@ -420,7 +445,7 @@ export function treeConfiguration(root: string, at?: RulesRefTree, coreVersion?:
     }
   } else {
     try {
-      packs = at === undefined ? readPacksFile(root) : packsFileAtCommit(at);
+      packs = at === undefined ? readPacksFile(root, ruleFileReads()) : packsFileAtCommit(at);
     } catch (error) {
       // Any failure to read the file, the file system's too, leaves its packs out, with why.
       return { core, packs: undefined, problem: { kind: "packs", file: PACKS_FILE, message: messageOf(error) }, watched: [] };
@@ -468,7 +493,7 @@ export function topLevelRuleIds(root: string, at?: RulesRefTree): ReadonlyMap<st
     }
     return ids;
   }
-  if (lstatSync(join(root, ".rerail"), { throwIfNoEntry: false })?.isDirectory() !== true) return ids;
+  if (lstatOrMissing(join(root, ".rerail"), diskRuleFileReads())?.isDirectory() !== true) return ids;
   for (const file of ruleFilesIn(worktreeRulesDirectory(root)) ?? []) {
     if (file.regular) add(file.name, () => readRuleFileText(file.path));
   }

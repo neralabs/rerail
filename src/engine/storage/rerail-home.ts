@@ -15,9 +15,15 @@ export function defaultRerailDatabasePath(environment: NodeJS.ProcessEnv = proce
 }
 /** Beside the database: the files of each rule created by you written in `.rerail`, one folder per content. */
 export const CREATED_RULES_FOLDER = "created-rules";
+/** Writers take their filenames here. Scrub reads every part, live first so a rotation cannot hide the old live file. */
+export const HOME_LOGS = {
+  daemon: { format: "text", name: "the daemon log", files: ["daemon.log"] },
+  hookFailures: { format: "hook", name: "the hook failure log", files: ["hook-failures.jsonl", "hook-failures.jsonl.1"] },
+} as const satisfies Record<string, { format: "text" | "hook"; name: string; files: readonly [string, ...string[]] }>;
+
 /** The daemon's files in the Rerail home: its state, its log, and the capability a loopback daemon keeps across restarts. */
 export const DAEMON_STATE_FILE = "daemon.json";
-export const DAEMON_LOG_FILE = "daemon.log";
+export const DAEMON_LOG_FILE = HOME_LOGS.daemon.files[0];
 export const DAEMON_ACCESS_TOKEN_FILE = "access-token";
 /** The public keys of the browsers a person connected to the daemon, which get each start's capability without a link. */
 export const DAEMON_BROWSER_KEYS_FILE = "browser-keys.json";

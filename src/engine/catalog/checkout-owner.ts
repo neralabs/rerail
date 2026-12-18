@@ -161,6 +161,11 @@ export class CheckoutOwners {
     this.#unconfirmedGitEntries.clear();
   }
 
+  /** Forgets cached ownership answers in a checkout whose folder is gone. */
+  forgetCheckout(root: string): void {
+    this.#forgetWithin(root);
+  }
+
   /**
    * The point after which every answer is the file system's as it is now, and until the next one no change is taken.
    * Drops the answers kept at and below each folder that changed since a lookup asked: one found with no `.git` entry
