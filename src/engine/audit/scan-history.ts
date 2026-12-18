@@ -1,0 +1,114 @@
+/**
+ * A working-tree scan's findings in Rerail's history (decision 0801, item 3): `rerail scan` records them with origin
+ * `scan`, the daemon's scan at a session's end with origin `state`. Each audit the scan ran becomes one audit the
+ * repository owns, each of its findings with its fingerprint and whether the merge base with the default branch holds
+ * it (`atMergeBase`): only the findings the branch introduced count in rule and repository figures, and never in a
+ * session's.
+ *
+ * A finding merges with an agent's finding of the same place by decision 0793's identity: the rule, the checkout and
+ * the clause, path, span and code. So each finding is recorded as the daemon records it, the engine's span with its
+ * bytes: a `.rerail` policy's span, which the scan reports by line and column alone, is read back from the file.
+ */
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import type { AuditInput, AuditOrigin } from "./audit.js";
+import { SqliteAuditStore } from "./audit-store.js";
+import type { CodeRuleSourceSpan, CodeRuleViolation } from "../code-rule/code-rule.js";
+import { openRerailDatabaseAsIs } from "../storage/database.js";
+import { flushRecordWrites } from "../storage/record-writes.js";
+import { tableColumns } from "../storage/table-probe.js";
+
+/** Where one finding of a scan's report came from: the audit that found it, and the violation as that audit has it. */
+interface FindingSource {
+  /** The audit, shared by all its findings: one recorded audit each. */
+  readonly audit: Omit<AuditInput, "sessionId">;
+  readonly violation: CodeRuleViolation;
+}
+
+const sources = new WeakMap<object, FindingSource>();
+
+/** Remembers where `finding`, one violation of a scan's report, came from, for {@link recordScanFindings}. */
+export function rememberFindingSource(finding: object, source: FindingSource): void {
+  sources.set(finding, source);
+}
+
+/** A 1-based line and column, the column counted in bytes, as a scan reports a position. */
+interface Position { readonly line: number; readonly column: number }
+
+/**
+ * The engine's span (0-based lines and byte columns, byte offsets, ends exclusive) of `start` to `end` in `text`;
+ * undefined where a position is not in it.
+ */
+export function sourceSpanOf(text: Buffer, start: Position, end: Position): CodeRuleSourceSpan | undefined {
+  const lineStarts = [0];
+  for (let index = text.indexOf(10); index !== -1; index = text.indexOf(10, index + 1)) lineStarts.push(index + 1);
+  const byteAt = ({ line, column }: Position): number | undefined => {
+    const lineStart = lineStarts[line - 1];
+    const byte = lineStart === undefined ? undefined : lineStart + column - 1;
+    return byte === undefined || column < 1 || byte > text.length ? undefined : byte;
+  };
+  const startByte = byteAt(start), endByte = byteAt(end);
+  if (startByte === undefined || endByte === undefined || endByte < startByte) return undefined;
+  // In the order of the native run's findings, which name their keys alphabetically: a violation's identity holds its
+  // span as JSON text.
+  return { endByte, endColumn: end.column - 1, endLine: end.line - 1, startByte, startColumn: start.column - 1, startLine: start.line - 1 };
+}
+
+/** Each file of a checkout, read once. */
+export function fileReader(root: string): (path: string) => Buffer | undefined {
+  const read = new Map<string, Buffer | undefined>();
+  return path => {
+    if (!read.has(path)) {
+      try { read.set(path, readFileSync(join(root, path))); } catch { read.set(path, undefined); }
+    }
+    return read.get(path);
+  };
+}
+
+/** What a scan's report says of its findings, as {@link recordScanFindings} reads it. */
+interface ScannedFindings {
+  readonly status: string;
+  readonly mergeBase?: { readonly status: string } | null;
+  readonly violations: readonly { readonly fingerprint: string; readonly introduced?: boolean }[];
+}
+
+/**
+ * Records the findings of `report`, a completed scan of a working tree, in the database at `databasePath` with
+ * `origin`, one audit for each audit of the scan with findings, under `sessionId`, the session that ran it (none
+ * owns them). Records nothing when the file is not at this build's history schema, which this never changes, or when
+ * the scan, or its comparison with the merge base, failed. A finding with no `introduced`, as where there is no default
+ * branch, is the merge base's: nothing is introduced. Returns how many audits it recorded.
+ */
+export function recordScanFindings(report: ScannedFindings, databasePath: string, origin: Extract<AuditOrigin, "scan" | "state">, sessionId: string): number {
+  const byAudit = report.status === "completed" && report.mergeBase?.status !== "failed" ? findingsByAudit(report) : new Map();
+  if (byAudit.size === 0) return 0;
+  const database = openRerailDatabaseAsIs(databasePath);
+  const store = new SqliteAuditStore(databasePath, database, "owned");
+  try {
+    if (!tableColumns(database.$client, "audit_violations").includes("at_merge_base")) return 0;
+    // The repository a checkout is recorded under owns its audits: one Rerail has no record of has no history.
+    const recorded = new Set(database.$client.prepare("SELECT checkout_path FROM checkouts").pluck().all() as string[]);
+    const kept = [...byAudit].filter(([audit]) => recorded.has(audit.workspaceRoot));
+    for (const [audit, violations] of kept) {
+      const auditId = store.start({ ...audit, sessionId, owner: "repository", mode: "log", origin });
+      store.finish(auditId, { status: "completed", violations });
+    }
+    flushRecordWrites(databasePath);
+    return kept.length;
+  } finally {
+    store.close();
+  }
+}
+
+/** The violations of `report`'s findings by the audit that found them, each with its fingerprint and `atMergeBase`. */
+function findingsByAudit(report: ScannedFindings): Map<FindingSource["audit"], CodeRuleViolation[]> {
+  const byAudit = new Map<FindingSource["audit"], CodeRuleViolation[]>();
+  for (const finding of report.violations) {
+    const source = sources.get(finding);
+    if (source === undefined) continue;
+    const violations = byAudit.get(source.audit) ?? [];
+    violations.push({ ...source.violation, fingerprint: finding.fingerprint, atMergeBase: finding.introduced !== true });
+    byAudit.set(source.audit, violations);
+  }
+  return byAudit;
+}

@@ -1,0 +1,1 @@
+`rerail scan` of a working tree records what it finds in Rerail's history, so violations your branch introduced count in the dashboard's rule and repository figures; those already on the default branch never count ([headless scan](docs/headless-scan.md#comparing-with-the-merge-base)).

@@ -26,6 +26,9 @@ import { basename, dirname, isAbsolute, join, parse, posix, relative, resolve, s
 import { eq } from "drizzle-orm";
 import type { AuditInput, AuditRecorder, AuditResult, AuditRuleProvenance } from "../engine/audit/audit.js";
 import { distinctFingerprints, findingFingerprint } from "../engine/audit/finding-fingerprint.js";
+import type { CodeRuleViolation } from "../engine/code-rule/code-rule.js";
+import { rrFindingId } from "../engine/rr/rr-violations.js";
+import { fileReader, rememberFindingSource, sourceSpanOf } from "../engine/audit/scan-history.js";
 import { CheckoutOwners } from "../engine/catalog/checkout-owner.js";
 import { textRealPath } from "../engine/catalog/checkout-control.js";
 import {
@@ -779,7 +782,16 @@ function scanRules(audits: readonly ScanAudit[], refRuleIds: ReadonlySet<string>
 }
 
 function scanViolations(audits: readonly ScanAudit[], rules: ReadonlyMap<string, ScanRule>): ScanViolation[] {
-  const violations = audits.flatMap(audit => audit.result?.violations ?? []).map((violation): ScanViolation => ({
+  const violations = audits.flatMap(audit => (audit.result?.violations ?? []).map(violation => {
+    const finding = scanViolation(violation, rules);
+    rememberFindingSource(finding, { audit, violation });
+    return finding;
+  }));
+  return distinctFingerprints(violations);
+}
+
+function scanViolation(violation: CodeRuleViolation, rules: ReadonlyMap<string, ScanRule>): ScanViolation {
+  return {
     ruleId: violation.ruleId,
     payloadHash: rules.get(violation.ruleId)?.payloadHash ?? null,
     mode: "log",
@@ -794,8 +806,7 @@ function scanViolations(audits: readonly ScanAudit[], rules: ReadonlyMap<string,
       ruleId: violation.ruleId, path: violation.path ?? "", clauseId: violation.clauseId, code: violation.code,
       ...(violation.fingerprint === undefined ? {} : { matched: { digest: violation.fingerprint } }),
     }),
-  }));
-  return distinctFingerprints(violations);
+  };
 }
 
 interface RrReport {
@@ -843,6 +854,8 @@ async function scanRrRules(
   const rules: ScanRule[] = [];
   const violations: ScanViolation[] = [];
   const failures: ScanFailure[] = [];
+  // A working tree's findings, as the daemon records them (`scan-history.ts`).
+  const remember = source === undefined ? rrFindingSources(root, paths) : undefined;
   for (const [index, report] of reports.entries()) {
     const policyPath = inputs[index]!;
     if ("error" in report) {
@@ -883,13 +896,35 @@ async function scanRrRules(
         })
         : createHash("sha256").update(JSON.stringify([location.kind, finding.policy, finding.clause, finding.code,
           location.repository, location.commit, location.field])).digest("hex").slice(0, 32);
-      violations.push({
+      const violation: ScanViolation = {
         ruleId: finding.policy, payloadHash, mode: "log", code: finding.code, clauseId: finding.clause,
         path, start, end, message: finding.message, fingerprint, ...(location && { location }),
-      });
+      };
+      remember?.(violation, finding, mode);
+      violations.push(violation);
     }
   }
   return { rules, violations: distinctFingerprints(violations), failures };
+}
+
+/**
+ * Remembers each `.rerail` finding of a scan of the working tree at `root` as the daemon's run of the policy gives it,
+ * its span's bytes read from the file, for the scan's history: those of one scan as one audit.
+ */
+function rrFindingSources(root: string, paths: readonly string[] | null): (finding: ScanViolation, diagnostic: RrReport["diagnostics"][number], mode: string) => void {
+  const audit = { workspaceRoot: root, scope: paths === null ? "repository" as const : "touched-files" as const, mode: "log" as const, revision: 0, catalogRevision: null, ruleRevisions: [], paths: [...paths ?? []] };
+  const read = fileReader(root);
+  return (finding, diagnostic, mode) => {
+    const text = diagnostic.path === null || diagnostic.span === undefined ? undefined : read(diagnostic.path);
+    const span = text === undefined ? undefined : sourceSpanOf(text, diagnostic.span!.start, diagnostic.span!.end);
+    if (span === undefined) return;
+    const id = rrFindingId({ policy: diagnostic.policy, clause: diagnostic.clause, code: diagnostic.code, path: diagnostic.path!, span });
+    const violation: CodeRuleViolation = {
+      id, ruleId: diagnostic.policy, clauseId: diagnostic.clause, code: diagnostic.code, mode: mode as CodeRuleViolation["mode"],
+      message: diagnostic.message, path: diagnostic.path!, span, captures: {}, variables: {},
+    };
+    rememberFindingSource(finding, { audit, violation });
+  };
 }
 
 /** Normalized POSIX directory path (`.` for root, no leading `./` or trailing `/`), or undefined if empty. */
