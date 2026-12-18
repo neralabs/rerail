@@ -79,6 +79,8 @@ export const data = {
   packs: [],
   /** The installed packs left out, and the scoped checkout's `.rerail/rules` files left out, with why (`GET /api/rule-packs` `skipped`). */
   packsSkipped: [],
+  /** What `rerail migrate` has pending for this computer and the scoped checkout (`/api/migrations`): `{ step, scope, summary }`. */
+  migrations: [],
   /** Quarantined custom library rules attached to the scoped repository that failed validation (`GET /api/library-rules` `quarantined`). */
   quarantinedRules: [],
   /** `/healthz`: version, database path; `null` until the daemon answers once. */

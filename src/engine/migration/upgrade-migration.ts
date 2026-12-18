@@ -9,28 +9,54 @@
  * test can stop the run between any two writes and run it again.
  */
 import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { basename, dirname, join, relative } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { createTwoFilesPatch } from "diff";
-import { replaceFileSync } from "../../engine/file-replace.js";
-import { withHomeLock } from "../../engine/native/file-lock.js";
-import { runningCoreVersion } from "../../engine/catalog/rule-catalog.js";
-import { openObservedSqlite } from "../../engine/storage/damage/observed-sqlite.js";
-import { RERAIL_DATABASE_FILE } from "../../engine/storage/database.js";
+import { replaceFileSync } from "../file-replace.js";
+import { withHomeLock } from "../native/file-lock.js";
+import { runningCoreVersion } from "../catalog/rule-catalog.js";
+import { openObservedSqlite } from "../storage/damage/observed-sqlite.js";
+import { RERAIL_DATABASE_FILE } from "../storage/database.js";
 
 /** The schema id of `rerail migrate --json`'s document. */
 export const MIGRATE_SCHEMA = "rerail.migrate/1";
 
 /**
- * The steps, in the order they run: rules kept in the database move to files first, so the steps after them see every
- * rule as a file; the configuration names the repository's packs before the packs are migrated; rule files are
- * rewritten last, the moved ones and the packs' among them.
+ * The steps, in the order they run. This machine's own first: the rules an earlier Rerail kept in its database become
+ * files in the Rerail home (`personal-rules`), which Rerail also does on its own at its first run after an update
+ * (Decision 0797 §3). Then the repository's, which write files the team commits and so run only when asked
+ * (`repositoryFiles`): rules a person chooses for the team move into `.rerail/rules/` (`custom-rules`), the
+ * repository's packs and rule files are brought to this Rerail's formats (`repository-packs`, `rule-syntax`), and the
+ * configuration moves into `.rerail/rerail.json` last (`configuration`): it is the one step a release before 0.3.0
+ * cannot follow, since it reads packs from `.rerail/packs.json` alone.
  */
-export const UPGRADE_STEP_ORDER = ["custom-rules", "configuration", "repository-packs", "rule-syntax"] as const;
+export const UPGRADE_STEP_ORDER = ["personal-rules", "custom-rules", "repository-packs", "rule-syntax", "configuration"] as const;
 
 export type UpgradeStepId = (typeof UPGRADE_STEP_ORDER)[number];
 
-/** A step migrates this machine's Rerail home (and the rules it held for repositories), or one repository's files. */
+/**
+ * A step migrates this machine's Rerail home and database, or the files of the repository it runs in, which the team
+ * commits and every teammate's Rerail then reads.
+ */
 export type UpgradeStepScope = "machine" | "repository";
+
+/** Each step's scope. */
+export const UPGRADE_STEP_SCOPES: Readonly<Record<UpgradeStepId, UpgradeStepScope>> = {
+  "personal-rules": "machine",
+  "custom-rules": "repository",
+  "repository-packs": "repository",
+  "rule-syntax": "repository",
+  configuration: "repository",
+};
+
+/**
+ * Why a step of the repository's waits for `--repository-files`: what it writes is read by every Rerail that scans the
+ * repository, the teammates', the CI's and a hosted scanner's, and an earlier release may not read it, or read it as
+ * something else (a release before 0.3.0 reads no packs from `.rerail/rerail.json` and passes without them). So it is
+ * for once they all run the release `coreVersion` that writes it, or a later one.
+ */
+export function repositoryFilesWait(coreVersion: string): string {
+  return `It writes this repository's files, which every Rerail that scans it reads: run rerail migrate --apply --repository-files once every teammate, CI job and scanner of this repository runs Rerail ${coreVersion} or later. Until then the repository runs as it is.`;
+}
 
 /** One write a migration makes: a file, a file removed, or one transaction on the Rerail database. */
 export type MigrationWrite =
@@ -161,16 +187,15 @@ export interface StepResult {
   readonly items: readonly MigrationItem[];
 }
 
-/** One migration. `plan` writes nothing; `apply` writes only through `context.writer`, and only what `plan` gave. */
+/**
+ * One migration. `plan` writes nothing; `apply` writes only through `context.writer`, and only what `plan` gave. Whether
+ * it has something to do, told cheaply for `rerail update`, status and the dashboard, is its detector's
+ * (`pending-migrations.ts`), and its scope is {@link UPGRADE_STEP_SCOPES}'s.
+ */
 export interface UpgradeStep {
   readonly id: UpgradeStepId;
   readonly title: string;
   readonly scope: UpgradeStepScope;
-  /**
-   * Whether it has something to do, in one line, cheaply: no engine, no network, the database read-only. `rerail
-   * update`, `rerail status` and the dashboard call it to say a migration is pending. Undefined when nothing is.
-   */
-  detect(context: Omit<UpgradeContext, "writer">): string | undefined;
   plan(context: UpgradeContext): Promise<StepPlan>;
   apply(context: UpgradeContext, plan: StepPlan): Promise<StepResult>;
 }
@@ -189,7 +214,12 @@ export interface StepDocument extends StepPlan {
   readonly converged: boolean | null;
   /** What applying it said; empty when it was not applied. */
   readonly result: readonly string[];
-  /** Why it was not applied though pending: an unanswered question, or an error. */
+  /**
+   * Why it was not applied though pending, and is not a failure: a step of the repository's without `--repository-files`
+   * ({@link repositoryFilesWait}), or a question no one answered, naming the `--choose` that answers it.
+   */
+  readonly waiting: string | null;
+  /** Why it failed: it threw while applying. */
   readonly stopped: string | null;
 }
 
@@ -198,13 +228,20 @@ export interface MigrationDocument {
   readonly schema: typeof MIGRATE_SCHEMA;
   /** Whether this run applied the plan (`--apply`), or only showed it. */
   readonly applied: boolean;
+  /** Whether the steps of the repository's were included (`--repository-files`). */
+  readonly repositoryFiles: boolean;
   readonly home: string;
   readonly repository: string | null;
   /** The folder the run copied what it changed into, before changing it; null when it changed nothing. */
   readonly backup: string | null;
   readonly steps: readonly StepDocument[];
-  /** Whether a step has something left to do. */
+  /**
+   * Whether a step `--apply` would run (with `--repository-files` when this run had it) has something left to do. A
+   * step waiting for an answer counts; a step of the repository's without `--repository-files` does not.
+   */
   readonly pending: boolean;
+  /** Whether a step of the repository's has something to do, applied only with `--repository-files`. */
+  readonly repositoryPending: boolean;
   /** The items refused, in every step. */
   readonly refused: readonly MigrationItem[];
 }
@@ -221,6 +258,8 @@ export interface MigrationOptions {
   readonly steps: readonly UpgradeStep[];
   /** Only these steps. */
   readonly only?: readonly UpgradeStepId[];
+  /** Apply the steps of the repository's too (`--repository-files`); without it they are planned and shown only. */
+  readonly repositoryFiles?: boolean;
 }
 
 /** How an applied migration writes. */
@@ -247,29 +286,49 @@ function contextOf(options: MigrationOptions, writer: MigrationWriter): UpgradeC
   };
 }
 
-function stepDocument(step: UpgradeStep, plan: StepPlan, applied: Partial<Pick<StepDocument, "applied" | "converged" | "result" | "stopped">> = {}): StepDocument {
-  return { step: step.id, title: step.title, scope: step.scope, ...plan, applied: false, converged: null, result: [], stopped: null, ...applied };
+type Outcome = Partial<Pick<StepDocument, "applied" | "converged" | "result" | "waiting" | "stopped">>;
+
+function stepDocument(step: UpgradeStep, plan: StepPlan, outcome: Outcome = {}): StepDocument {
+  return { step: step.id, title: step.title, scope: step.scope, ...plan, applied: false, converged: null, result: [], waiting: null, stopped: null, ...outcome };
+}
+
+/**
+ * Why `step`, whose plan is `plan`, is not applied though pending, or undefined when it is applied: a step of the
+ * repository's without `repositoryFiles`, or questions without answers.
+ */
+function waitingFor(step: UpgradeStep, plan: StepPlan, context: UpgradeContext, repositoryFiles: boolean): string | undefined {
+  if (step.scope === "repository" && !repositoryFiles) return repositoryFilesWait(context.coreVersion);
+  const open = plan.questions.filter(question => !context.answers.has(question.id));
+  if (open.length === 0) return undefined;
+  return `It needs ${open.length === 1 ? "an answer" : "answers"}: ${open.map(question => `--choose ${question.id}=<${question.choices.join("|")}>`).join(" ")}`;
 }
 
 function documentOf(options: MigrationOptions, applied: boolean, backup: string | null, steps: readonly StepDocument[]): MigrationDocument {
+  const left = (step: StepDocument): boolean => step.applied ? step.converged === false : step.pending;
+  const applicable = (step: StepDocument): boolean => step.scope === "machine" || options.repositoryFiles === true;
   return {
     schema: MIGRATE_SCHEMA,
     applied,
+    repositoryFiles: options.repositoryFiles === true,
     home: options.home,
     repository: options.repository ?? null,
     backup,
     steps,
-    pending: steps.some(step => step.applied ? step.converged === false : step.pending),
+    pending: steps.some(step => applicable(step) && left(step)),
+    repositoryPending: steps.some(step => step.scope === "repository" && left(step)),
     refused: steps.flatMap(step => step.items.filter(item => item.outcome === "refuse")),
   };
 }
 
-/** Every step's plan, from what is on disk now. Writes nothing. */
+/** Every step's plan, from what is on disk now, each pending one saying why it would wait. Writes nothing. */
 export async function planMigration(options: MigrationOptions): Promise<MigrationDocument> {
   const context = contextOf(options, PLANNING_WRITER);
   const steps: StepDocument[] = [];
   for (const step of options.steps) {
-    if (options.only === undefined || options.only.includes(step.id)) steps.push(stepDocument(step, await step.plan(context)));
+    if (options.only !== undefined && !options.only.includes(step.id)) continue;
+    const plan = await step.plan(context);
+    const waiting = plan.pending ? waitingFor(step, plan, context, options.repositoryFiles === true) : undefined;
+    steps.push(stepDocument(step, plan, waiting === undefined ? {} : { waiting }));
   }
   return documentOf(options, false, null, steps);
 }
@@ -277,8 +336,8 @@ export async function planMigration(options: MigrationOptions): Promise<Migratio
 /**
  * Applies every step in order under the home's `migrate` lock: each is planned again from what the steps before it left
  * on disk, its files and the database copied into the run's backup folder, applied, and planned once more to check
- * that nothing is left pending. A step with an unanswered question, or one that throws, is reported and the steps after
- * it still run: each plans from the disk, so what one leaves undone is theirs to see.
+ * that nothing is left pending. A step that waits (`waitingFor`) or throws is reported and the steps after it still
+ * run: each plans from the disk, so what one leaves undone is theirs to see.
  */
 export async function applyMigration(options: MigrationOptions, apply: ApplyOptions = {}): Promise<MigrationDocument> {
   return await withHomeLock(options.home, {
@@ -296,9 +355,9 @@ export async function applyMigration(options: MigrationOptions, apply: ApplyOpti
         steps.push(stepDocument(step, plan));
         continue;
       }
-      const open = plan.questions.filter(question => !context.answers.has(question.id));
-      if (open.length > 0) {
-        steps.push(stepDocument(step, plan, { stopped: `It needs an answer: ${open.map(question => `--choose ${question.id}=<${question.choices.join("|")}>`).join(", ")}.` }));
+      const waiting = waitingFor(step, plan, context, options.repositoryFiles === true);
+      if (waiting !== undefined) {
+        steps.push(stepDocument(step, plan, { waiting }));
         continue;
       }
       backup.save(plan);
@@ -315,33 +374,6 @@ export async function applyMigration(options: MigrationOptions, apply: ApplyOpti
     }
     return documentOf(options, true, backup.folder ?? null, steps);
   });
-}
-
-/** One line per step with something to do, cheaply (`UpgradeStep.detect`), for `rerail update`, status and the dashboard. */
-export interface PendingMigration {
-  readonly step: UpgradeStepId;
-  readonly scope: UpgradeStepScope;
-  readonly summary: string;
-}
-
-/** The steps with something to do for `home` and the repository at `repository`. Never throws: a step that fails to tell is skipped. */
-export function pendingMigrations(options: Omit<MigrationOptions, "answers" | "only">): PendingMigration[] {
-  const context = contextOf(options, PLANNING_WRITER);
-  return options.steps.flatMap(step => {
-    if (step.scope === "repository" && options.repository === undefined) return [];
-    try {
-      const summary = step.detect(context);
-      return summary === undefined ? [] : [{ step: step.id, scope: step.scope, summary }];
-    } catch {
-      return [];
-    }
-  });
-}
-
-/** The command that runs the pending migrations for the repository at `repository` (or this machine's alone). */
-export function migrateCommand(repository: string | undefined, cwd: string = process.cwd()): string {
-  if (repository === undefined || relative(cwd, repository) === "") return "rerail migrate";
-  return `rerail migrate --repo ${/[\s"'$`\\]/u.test(repository) ? JSON.stringify(repository) : repository}`;
 }
 
 /** A file's text, or undefined when there is no file there. */

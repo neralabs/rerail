@@ -8,8 +8,7 @@ import { relative, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { parseArguments } from "../../daemon/daemon.js";
 import { agentSession } from "../../engine/agent-session.js";
-import { textRealPath } from "../../engine/catalog/checkout-control.js";
-import { runGit } from "../../engine/git.js";
+import { repositoryAt } from "../../engine/migration/pending-migrations.js";
 import { defaultRerailHome } from "../../engine/storage/rerail-home.js";
 import { clean } from "../../harness/setup-screens.js";
 import {
@@ -21,7 +20,7 @@ import {
   type StepDocument,
   type UpgradeStep,
   type UpgradeStepId,
-} from "./upgrade-migration.js";
+} from "../../engine/migration/upgrade-migration.js";
 import { UPGRADE_STEPS } from "./upgrade-steps.js";
 
 /** Where `rerail migrate` runs, what it writes to, and how it asks. */
@@ -36,10 +35,12 @@ export interface MigratePlace {
 }
 
 const MIGRATE_USAGE = [
-  "Usage: rerail migrate [--apply | --dry-run | --check] [--json] [--repo <dir>] [--only <step>[,<step>]] [--choose <question>=<answer>] [--all-repositories]",
+  "Usage: rerail migrate [--apply | --dry-run | --check] [--repository-files] [--json] [--repo <dir>] [--only <step>[,<step>]] [--choose <question>=<answer>] [--all-repositories]",
   "",
-  "Shows the migrations this computer's Rerail and the repository need after an update, and applies them with --apply.",
-  "--dry-run shows the plan only, --check exits 1 when a migration is pending. Steps, in order: " + UPGRADE_STEP_ORDER.join(", ") + ".",
+  "Shows the migrations this computer's Rerail and the repository need after an update; --apply applies this computer's.",
+  "--repository-files also applies the repository's, which write files the team commits: run it once everyone who scans",
+  "the repository runs this Rerail. --dry-run shows the plan only; --check exits 1 when a migration --apply would run is",
+  `pending. Steps, in order: ${UPGRADE_STEP_ORDER.join(", ")}.`,
 ].join("\n");
 
 /** The `--choose <question>=<answer>` pairs of `args`, and the arguments left. */
@@ -60,12 +61,6 @@ function takeAnswers(args: readonly string[]): { answers: Map<string, string>; r
   return { answers, rest };
 }
 
-/** The top level of the Git checkout `folder` is in, or undefined outside Git. */
-function repositoryAt(folder: string): string | undefined {
-  const top = runGit(folder, ["rev-parse", "--show-toplevel"]);
-  return top.status === 0 ? textRealPath(top.stdout.replace(/\n$/u, "")) : undefined;
-}
-
 /** One item in a line: what happens to it, and where, and why. */
 function itemLine(item: MigrationItem): string {
   const where = item.to === undefined ? item.from ?? "" : `${item.from ?? ""} -> ${item.to}`;
@@ -73,18 +68,26 @@ function itemLine(item: MigrationItem): string {
   return `  ${item.outcome.padEnd(7)} ${item.kind} ${item.id}${where === "" ? "" : ` (${where})`}${why === "" ? "" : `: ${why}`}`;
 }
 
-/** What `step` will do or did, for a person. */
-function stepLines(step: StepDocument, root: string | undefined, diffs: boolean): string[] {
+/**
+ * What `step` will do or did, for a person. Its waiting for `--repository-files` is said once for every step, by
+ * {@link report}.
+ */
+function stepLines(step: StepDocument, document: MigrationDocument): string[] {
+  const root = document.repository ?? undefined;
   const shown = (path: string): string => root === undefined ? path : relative(root, path).split("\\").join("/") || path;
-  const state = step.stopped !== null ? "stopped" : step.applied ? step.converged ? "done" : "not finished" : step.pending ? "pending" : "nothing to do";
+  const forTeam = step.scope === "repository" && !document.repositoryFiles;
+  const state = step.stopped !== null ? "failed"
+    : step.applied ? step.converged ? "done" : "not finished"
+    : !step.pending ? "nothing to do" : forTeam ? "for the team, later" : step.waiting !== null ? "waiting" : "pending";
   const lines = [`${step.title}: ${state}`, ...step.lines.map(line => `  ${line}`)];
   if (step.stopped !== null) lines.push(`  ${step.stopped}`);
+  if (step.waiting !== null && !forTeam) lines.push(`  ${step.waiting}`);
   for (const question of step.questions) lines.push(`  Question ${question.id}: ${question.prompt} (${question.choices.join(", ")})`);
   if (!step.applied) for (const file of step.files) lines.push(`  ${file.action === "write" ? "writes " : "removes"} ${shown(file.path)}`);
   lines.push(...step.items.filter(item => item.outcome !== "keep" || step.applied).map(itemLine));
   lines.push(...step.result.map(line => `  ${line}`));
   if (step.applied && step.converged === false) lines.push("  This step left changes pending after it ran: please report this as a Rerail bug, with rerail migrate --json.");
-  if (diffs && !step.applied) for (const file of step.files) if (file.diff !== "") lines.push(...file.diff.trimEnd().split("\n"));
+  if (!step.applied) for (const file of step.files) if (file.diff !== "") lines.push(...file.diff.trimEnd().split("\n"));
   return lines;
 }
 
@@ -92,15 +95,20 @@ function stepLines(step: StepDocument, root: string | undefined, diffs: boolean)
 function report(document: MigrationDocument, check: boolean): string[] {
   const root = document.repository ?? undefined;
   const steps = document.steps.filter(step => step.pending || step.applied || step.stopped !== null || step.items.some(item => item.outcome !== "keep"));
-  const lines = steps.flatMap(step => stepLines(step, root, !document.applied));
+  const lines = steps.flatMap(step => stepLines(step, document));
   if (steps.length === 0) lines.push(root === undefined ? "No migration is pending for this computer's Rerail." : `No migration is pending for this computer's Rerail or ${root}.`);
   if (document.backup !== null) lines.push(`Copied what changed, as it was, into ${document.backup}.`);
-  if (!document.applied && document.pending && !check) lines.push("Run rerail migrate --apply to apply this.");
+  const waiting = document.steps.find(step => step.scope === "repository" && step.pending && !step.applied && !document.repositoryFiles)?.waiting;
+  if (waiting != null) lines.push(waiting);
+  if (!document.applied && document.pending && !check) lines.push(`Run rerail migrate --apply${document.repositoryFiles ? " --repository-files" : ""} to apply this.`);
   if (document.refused.length > 0) lines.push(`${document.refused.length === 1 ? "1 item was" : `${document.refused.length} items were`} not migrated; each says why above.`);
   return lines;
 }
 
-/** The exit code: 1 when something was refused, a step stopped or did not finish, or (`--check`) a migration is pending. */
+/**
+ * The exit code: 1 when something was refused, a step failed or did not finish, or (`--check`) a step `--apply` would
+ * run is pending. A step waiting for an answer or for `--repository-files` is no failure.
+ */
 function exitCode(document: MigrationDocument, check: boolean): number {
   const failed = document.refused.length > 0 || document.steps.some(step => step.stopped !== null || step.converged === false);
   return failed || (check && document.pending) ? 1 : 0;
@@ -112,7 +120,7 @@ const printable = (line: string): string => line.split("\t").map(clean).join("\t
 /** `rerail migrate`. */
 export async function runMigrateCommand(args: readonly string[], place: MigratePlace): Promise<number> {
   const { answers, rest } = takeAnswers(args);
-  const { flags, options } = parseArguments(rest, { flags: ["--apply", "--dry-run", "--check", "--json", "--all-repositories"], options: ["--repo", "--only"] }, argument => `Unknown migrate option: ${argument}\n\n${MIGRATE_USAGE}`);
+  const { flags, options } = parseArguments(rest, { flags: ["--apply", "--dry-run", "--check", "--json", "--repository-files", "--all-repositories"], options: ["--repo", "--only"] }, argument => `Unknown migrate option: ${argument}\n\n${MIGRATE_USAGE}`);
   const modes = ["--apply", "--dry-run", "--check"].filter(flag => flags.has(flag));
   if (modes.length > 1) throw new Error(`${modes.join(" and ")} cannot be used together.\n\n${MIGRATE_USAGE}`);
   const only = options.get("--only")?.split(",").map(step => step.trim()) as UpgradeStepId[] | undefined;
@@ -126,6 +134,7 @@ export async function runMigrateCommand(args: readonly string[], place: MigrateP
     env: place.env,
     answers,
     allRepositories: flags.has("--all-repositories"),
+    repositoryFiles: flags.has("--repository-files"),
     steps: place.steps ?? UPGRADE_STEPS,
     ...only === undefined ? {} : { only },
   };
