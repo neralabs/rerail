@@ -519,7 +519,7 @@ jobs:
       unit: ${{ steps.select.outputs.unit || 'all' }}
       unit-tests: ${{ steps.select.outputs.unit == 'some' && steps.select.outputs.unit-tests || '' }}
       unit-shards: ${{ steps.select.outputs.unit-shards || '[1, 2, 3, 4, 5, 6, 7, 8]' }}
-      windows-shards: ${{ steps.select.outputs.windows-shards || '[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]' }}
+      windows-shards: ${{ steps.select.outputs.windows-shards || '[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -845,7 +845,7 @@ jobs:
           (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')
         )
       }}
-    runs-on: ubuntu-24.04-8-cores
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     # actions: an earlier run's marker, an artifact of another run.
     permissions:
@@ -945,7 +945,11 @@ jobs:
       CARGO_INCREMENTAL: "0"
     steps:
       - name: Free runner disk space
-        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL && df -h /
+        run: |
+          if [ "$(df -BG --output=avail / | tail -1 | tr -dc '0-9')" -lt 50 ]; then
+            sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          fi
+          df -h /
 
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1052,7 +1056,11 @@ jobs:
         include: ${{ fromJSON(needs.rust-tests-build.outputs.legs) }}
     steps:
       - name: Free runner disk space
-        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL && df -h /
+        run: |
+          if [ "$(df -BG --output=avail / | tail -1 | tr -dc '0-9')" -lt 50 ]; then
+            sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          fi
+          df -h /
 
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1177,7 +1185,7 @@ jobs:
           (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')
         )
       }}
-    runs-on: ubuntu-24.04-8-cores
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
       contents: read
@@ -1309,7 +1317,7 @@ jobs:
           (github.event_name == 'pull_request' && github.actor != 'dependabot[bot]')
         )
       }}
-    runs-on: ubuntu-24.04-8-cores
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
       contents: read
@@ -1427,7 +1435,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, windows-2025-8-cores, ubuntu-24.04-8-cores]
+        os: [macos-15, windows-2025, ubuntu-24.04]
     defaults:
       run:
         shell: bash
@@ -1935,8 +1943,9 @@ jobs:
           dir: ${{ steps.compile-cache.outputs.dir }}
 
   # The unit suite on Windows, the one job that runs it there: paths, shells, process starts and file locks behave
-  # differently on Windows, and every other test job runs on Linux or macOS. Twelve shards where Linux has eight: the
-  # suite runs more than twice as slowly here. The shards split the files by how long each takes on Windows in CI, as
+  # differently on Windows, and every other test job runs on Linux or macOS. Sixteen shards on standard 4-core
+  # windows-2025 where Linux has eight: the suite runs more than twice as slowly here. The shards split the files by how
+  # long each takes on Windows in CI, as
   # the unit job's do; with vitest's split by a hash of each path the slowest of the five held nearly twice the
   # fastest's test time. The count is the matrix's alone: the name and `--shard` read it as `strategy.job-total`. Gated
   # as the unit job is, and reads the same test data: the test-data job's artifact, downloaded and verified against the
@@ -1954,7 +1963,7 @@ jobs:
           (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')
         )
       }}
-    runs-on: windows-2025-8-cores
+    runs-on: windows-2025
     # A shard took 4 to 9 minutes with the engine downloaded (44363497802). With the packs' rules in .rerail, each
     # pack rule's test case starts an engine child, and a shard took 7 to over 15 minutes (46580278473).
     timeout-minutes: 45
@@ -2024,9 +2033,9 @@ jobs:
         run: |
           read -ra tests <<< "$TESTS"
           some=(); if [ "$UNIT" = some ]; then some=(--passWithNoTests); fi
-          # Cap fork workers at 4 on 8-core Windows so concurrent tsx/git/python subprocesses do not starve past
-          # per-test timeouts under Windows Defender and NTFS lock contention.
-          node_modules/.bin/vitest run --dir test --maxWorkers=4 "${some[@]}" --shard=${{ matrix.shard }}/${{ strategy.job-total }} "${tests[@]}"
+          # Cap fork workers at 3 on 4-core windows-2025 (16 shards = 48 parallel workers total) so concurrent
+          # tsx/git/python subprocesses leave headroom for Windows Defender and NTFS lock contention.
+          node_modules/.bin/vitest run --dir test --maxWorkers=3 "${some[@]}" --shard=${{ matrix.shard }}/${{ strategy.job-total }} "${tests[@]}"
 
       # The integration job runs on Linux only. This file replays a Claude Code session through the built hook as
       # Claude Code runs it on Windows (dist/harness/hook-launcher.js), against a daemon of this build, including a
@@ -2046,7 +2055,7 @@ jobs:
     name: Dashboard browser tests
     needs: [build, changes]
     if: needs.changes.outputs.e2e != 'false'
-    runs-on: ubuntu-24.04-8-cores
+    runs-on: ubuntu-24.04
     timeout-minutes: 35
     permissions:
       contents: read
@@ -2085,7 +2094,7 @@ jobs:
     name: Integration tests
     needs: [build, changes]
     if: needs.changes.outputs.integration != 'false'
-    runs-on: ubuntu-24.04-8-cores
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
       contents: read
@@ -2130,7 +2139,7 @@ jobs:
           )
         )
       }}
-    runs-on: ubuntu-24.04-8-cores
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
       contents: read
@@ -2259,7 +2268,7 @@ jobs:
           (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')
         )
       }}
-    runs-on: ubuntu-24.04-8-cores
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
       contents: read
