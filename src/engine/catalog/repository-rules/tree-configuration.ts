@@ -462,8 +462,7 @@ export function treeConfiguration(root: string, at?: RulesRefTree, coreVersion?:
   let file = REPOSITORY_MANIFEST_FILE;
   if (listed !== undefined) {
     if (at === undefined ? packsFileInWorkingTree(root) : entryAt(at, PACKS_FILE) !== undefined) {
-      const message = `${manifestFile} lists packs, and so does ${packsFile}: a repository lists its packs in one file. Remove ${packsFile}, or "packs" from ${manifestFile}.`;
-      return withChannel({ core, packs: undefined, problem: { kind: "packs" as const, file: PACKS_FILE, message }, watched: [] });
+      return withChannel({ core, packs: undefined, problem: { kind: "packs" as const, file: PACKS_FILE, message: packsListedTwiceMessage(manifestFile, packsFile) }, watched: [] });
     }
   } else {
     try {
@@ -498,6 +497,11 @@ function withReferenced(
   const merged = withOwnRulesListed([...packs, ...referenced.packs], referenced, file, named);
   const problem = merged.problem ?? listedTwice(merged.packs, referenced.fileOf, file, named) ?? referencedBeforeChannelFloor(referenced, range, named);
   return { referenced, merged: merged.packs, ...(problem === undefined ? {} : { problem }) };
+}
+
+/** Why a tree whose `manifestFile` lists packs is refused while `packsFile` is there too. */
+export function packsListedTwiceMessage(manifestFile: string = REPOSITORY_MANIFEST_FILE, packsFile: string = PACKS_FILE): string {
+  return `${manifestFile} lists packs, and so does ${packsFile}: a repository lists its packs in one file. Remove ${packsFile}, or "packs" from ${manifestFile}.`;
 }
 
 /**

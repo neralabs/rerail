@@ -650,6 +650,40 @@ describe("rerail config migrate", () => {
     expect(await config(root, "migrate")).toEqual({ status: 0, out: says });
     expect(git(root, "status", "--porcelain")).toBe("");
   });
+
+  it.each([
+    { name: "names a channel", files: { ".rerail/rerail.json": manifest({ core: ">=0.3.2-0", channel: "next" }) } },
+    {
+      name: "lists a pack without version, beside a pinned one and a folder in the repository",
+      files: { ".rerail/rerail.json": manifest({ core: "^0.3.2-0", packs: [{ id: "react", folders: ["web"] }, { path: "packs/own" }, { id: "complexity", version: "0.1.9", config: { ceiling: 50 } }] }), ...OWN_PACK, "web/a.py": "" },
+    },
+    {
+      name: "references a folder whose own file lists a pack without version",
+      files: { ".rerail/rerail.json": manifest({ core: ">=0.3.2-0", configs: ["web"] }), "web/.rerail/rerail.json": manifest({ packs: [{ id: "react" }] }), "web/a.py": "" },
+    },
+  ])("with nothing to move, sets core alone to the channel's floor for a manifest already on .rerail/rerail.json that $name", async ({ files }) => {
+    runningRerail("0.3.3");
+    const root = repository(files);
+    const before = JSON.parse(files[".rerail/rerail.json"]) as Record<string, unknown>;
+    expect(await checkJson(root)).toMatchObject({ status: 1, document: { valid: false } });
+    expect(await config(root, "migrate")).toEqual({
+      status: 0,
+      out: 'Set "core" to ">=0.3.3-0": the oldest Rerail that reads "channel", or a pack without "version", is 0.3.3.\nChanged nothing else in .rerail/rerail.json. Commit the change.\n',
+    });
+    expect(readFileSync(join(root, ".rerail", "rerail.json"), "utf8")).toBe(`${JSON.stringify({ ...before, core: ">=0.3.3-0" }, null, 2)}\n`);
+    expect(git(root, "status", "--porcelain")).toBe("M .rerail/rerail.json");
+    expect(await checkJson(root)).toMatchObject({ status: 0, document: { valid: true } });
+  });
+
+  it("with nothing to move, changes no core when the result would still be refused", async () => {
+    runningRerail("0.3.3");
+    const root = repository({ ".rerail/rerail.json": manifest({ core: ">=0.3.2-0", channel: "next", packs: [{ id: "react" }] }), ".rerail/packs.json": packsFile([]) });
+    expect(await config(root, "migrate")).toEqual({
+      status: 1,
+      out: "Nothing was changed: the result would not be a valid configuration.\n.rerail/rerail.json lists packs, and so does .rerail/packs.json: a repository lists its packs in one file. Remove .rerail/packs.json, or \"packs\" from .rerail/rerail.json.\n",
+    });
+    expect(git(root, "status", "--porcelain")).toBe("");
+  });
 });
 
 /** A package on the fake registry: its dist-tags, and each version with the core range it names (none for core). */

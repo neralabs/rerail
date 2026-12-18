@@ -1,0 +1,1 @@
+`rerail config migrate` also fixes a repository already on `.rerail/rerail.json` that names a `channel` or lists a pack without `version` under a `core` older Rerail releases fit: it sets `core` to `>=0.3.3-0` and changes nothing else, where it used to say there was nothing to move and leave a file Rerail refuses.
