@@ -20,6 +20,7 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import Database from "better-sqlite3";
 import { afterEach, describe, expect, it, vi } from "vitest";
 vi.mock("node:fs", { spy: true });
 import { HOME_PACKS, migrateLibraryRulesOnRefresh, UPGRADE_STEPS } from "../../src/cli/index.js";
@@ -92,6 +93,10 @@ function planted(seed: number, layout: "normal" | "linked" | "bare" = "normal"):
   const homeWorld = filledDatabase027(draw, join(home, "rerail.sqlite"), [{ repositoryKey: REPOSITORY_KEY, checkouts, folders: projects, ruleIds: world.ruleIds }]);
   // Half the people list this machine's packs for the repository in its file; half keep them this machine's.
   const answers = new Map(draw.chance(0.5) ? [[HOME_PACKS, "add"]] : []);
+  for (const id of homeWorld.libraryRuleIds) {
+    const choice = draw.int(0, 4);
+    if (choice < 4) answers.set(`team:${id}`, choice < 2 ? "team" : "personal");
+  }
   return { root, home, world, homeWorld, answers };
 }
 
@@ -202,8 +207,20 @@ function comparable(document: MigrationDocument, state: State): string {
 }
 
 /** The state's repository, home and database rows, its folders written as `<root>` and `<home>` so states compare. */
-function snapshot(state: State): { tree: Tree; home: Tree; rows: Record<string, string[]> } {
-  const rows = rowsOf027(join(state.home, "rerail.sqlite"));
+function snapshot(state: State, normalizeSyncTime = false): { tree: Tree; home: Tree; rows: Record<string, string[]> } {
+  const path = join(state.home, "rerail.sqlite");
+  const rows = rowsOf027(path);
+  const database = new Database(path, { readonly: true });
+  try {
+    if (database.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'home_rule_records'").get() !== undefined) {
+      const records = database.prepare("SELECT * FROM home_rule_records").all() as Record<string, unknown>[];
+      // Independent crash runs complete at different times. Keep the clock in same-home idempotence checks, but not
+      // crash equivalence; every projection, fingerprint, pending write and downgrade marker still compares exactly.
+      rows.home_rule_records = records.map(row => JSON.stringify(normalizeSyncTime ? { ...row, synced_at: 0 } : row)).sort();
+    }
+  } finally {
+    database.close();
+  }
   const placed = (row: string): string => row.replaceAll(state.root, "<root>").replaceAll(state.home, "<home>");
   return { tree: readTree(state.root), home: homeTree(state.home), rows: Object.fromEntries(Object.entries(rows).map(([table, list]) => [table, list.map(placed).sort()])) };
 }
@@ -257,6 +274,15 @@ describe("the no-loss oracle rejects lying reports", () => {
 });
 
 describe("rerail migrate over drawn 0.2.x repositories and homes", () => {
+  it("keeps repository files untouched when team answers lack repository-file consent", { timeout: RUN_TIMEOUT }, async () => {
+    const state = planted(2);
+    const answers = new Map(state.answers);
+    for (const id of state.homeWorld.libraryRuleIds) answers.set(`team:${id}`, "team");
+    const before = readTree(state.root);
+    await applyMigration({ home: state.home, repository: state.root, steps: UPGRADE_STEPS, env: {}, repositoryFiles: false, answers }, { backup: true });
+    expect(treeChanges(before, readTree(state.root))).toEqual([]);
+  });
+
   it.each(["normal", "linked", "bare"] as const)("keeps settings and attachment owners resolvable from a real %s clone", { timeout: RUN_TIMEOUT }, async layout => {
     const state = planted(2, layout);
     const path = join(state.home, "rerail.sqlite");
@@ -292,13 +318,20 @@ describe("rerail migrate over drawn 0.2.x repositories and homes", () => {
     expect(document.steps.filter(step => step.converged === false).map(step => step.step), `seed ${seed}: steps that did not converge: ${JSON.stringify(document.steps.filter(step => step.converged === false))}`).toEqual([]);
 
     const again = await migrated(state);
-    expect(again.steps.filter(step => step.pending).map(step => `${step.step}: ${step.lines.join(" ")}`), `seed ${seed}: pending after a run`).toEqual([]);
+    expect(again.steps.filter(step => step.pending && step.waiting === null).map(step => `${step.step}: ${step.lines.join(" ")}`), `seed ${seed}: actionable changes after a run`).toEqual([]);
+    for (const step of again.steps) {
+      if (step.pending && step.waiting !== null) expect(step.waiting.trim(), `seed ${seed}: an unresolved choice must explain why it waits`).not.toBe("");
+    }
     const twice = snapshot(state);
     expect(treeChanges(after.tree, twice.tree), `seed ${seed}: a second run, the repository`).toEqual([]);
     expect(treeChanges(after.home, twice.home), `seed ${seed}: a second run, the home`).toEqual([]);
     expect(twice.rows, `seed ${seed}: a second run, the database`).toEqual(after.rows);
 
     const elsewhere = planted(seed);
+    // The update and plan can change machine-owned state; compare the same operation sequence in both homes.
+    pendingMigrations({ home: elsewhere.home, repository: elsewhere.root, coreVersion: runningCoreVersion() });
+    await migrateLibraryRulesOnRefresh(elsewhere.home, { io: { interactive: false, say: () => undefined, warn: () => undefined } });
+    await planMigration({ home: elsewhere.home, repository: elsewhere.root, steps: UPGRADE_STEPS, env: {}, repositoryFiles: true, answers: elsewhere.answers });
     const there = await migrated(elsewhere);
     expect(comparable(there, elsewhere), `seed ${seed}: the same state elsewhere`).toBe(comparable(document, state));
     expect(treeChanges(after.tree, readTree(elsewhere.root)), `seed ${seed}: the same state elsewhere`).toEqual([]);
@@ -307,7 +340,7 @@ describe("rerail migrate over drawn 0.2.x repositories and homes", () => {
   it.each(upgradeSeeds(4))("leaves, after a crash at any change and a run, what a run without the crash leaves (seed %i)", { timeout: RUN_TIMEOUT * 4 }, async seed => {
     const clean = planted(seed);
     const { record } = await crashes(fs, () => migrated(clean), { reads: [clean.root, clean.home] });
-    const expected = snapshot(clean);
+    const expected = snapshot(clean, true);
     // The fast tier tries a few points of each seed; the fuzz workflow every point (RERAIL_UPGRADE_CRASH_POINTS=all).
     const every = process.env.RERAIL_UPGRADE_CRASH_POINTS === "all";
     const draw = random(seed * 7_919);
@@ -324,7 +357,7 @@ describe("rerail migrate over drawn 0.2.x repositories and homes", () => {
         differing.push(`crash at ${record.points[at]}: the run after it threw ${error instanceof Error ? error.message : String(error)}`);
         continue;
       }
-      const after = snapshot(state);
+      const after = snapshot(state, true);
       const changes = [...treeChanges(expected.tree, after.tree), ...treeChanges(expected.home, after.home).map(line => `home: ${line}`)];
       for (const [table, rows] of Object.entries(after.rows)) {
         const was = new Set(expected.rows[table]);

@@ -129,7 +129,10 @@ jobs:
 
       - name: Compare findings and alternate real version readers
         if: matrix.mode == 'mixed-versions'
-        run: nice -n 19 node --import tsx scripts/dev/upgrade-fuzz/mixed-versions.ts --r027 "$RUNNER_TEMP/r027/node_modules/.bin/rerail" --first 1 --count 20 --semantic
+        run: |
+          nice -n 19 node --import tsx scripts/dev/upgrade-fuzz/mixed-versions.ts --r027 "$RUNNER_TEMP/r027/node_modules/.bin/rerail" --first 1 --count 20 --compatible
+          nice -n 19 node --import tsx scripts/dev/upgrade-fuzz/mixed-versions.ts --r027 "$RUNNER_TEMP/r027/node_modules/.bin/rerail" --first 1 --count 10 --compatible --repository-files --out tmp/upgrade-mixed-repository
+          nice -n 19 node --import tsx scripts/dev/upgrade-fuzz/personal-versions.ts --old-root "$RUNNER_TEMP/r027" --seed 1
 
       - name: Keep reproductions and coverage corpus
         if: always()
@@ -141,3 +144,4 @@ jobs:
             tmp/upgrade-fuzz/
             tmp/upgrade-coverage/
             tmp/upgrade-mixed/
+            tmp/upgrade-mixed-repository/
