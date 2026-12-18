@@ -150,7 +150,7 @@ for (const pack of allPacks) {
   const packageName = engine.rulePackPackageName(pack);
   const installed = join(prefix, "node_modules", packageName);
   mkdirSync(dirname(installed), { recursive: true });
-  if (!existsSync(installed)) symlinkSync(packFolder, installed, process.platform === "win32" ? "junction" : "dir");
+  if (!existsSync(installed)) symlinkSync(packFolder, installed, "dir");
   const { version } = JSON.parse(readFileSync(join(packFolder, "package.json"), "utf8"));
   dependencies[packageName] = version;
 }
@@ -212,16 +212,8 @@ function killGroup(pid: number, signal: NodeJS.Signals): void {
   }
 }
 
-/** End the daemon tree. On Unix also check for a daemon relaunched at its memory ceiling. */
+/** SIGKILL to the daemon's process group and to any daemon its state names (its memory ceiling's relaunch). Synchronous. */
 export function killNow(daemon: Daemon): void {
-  liveDaemons.delete(daemon);
-  if (process.platform === "win32") {
-    if (daemon.child.exitCode === null && daemon.child.signalCode === null) {
-      const result = spawnSync("taskkill.exe", ["/PID", String(daemon.pid), "/T", "/F"], { timeout: 5_000, windowsHide: true });
-      if (result.status !== 0) daemon.child.kill();
-    }
-    return;
-  }
   killGroup(daemon.pid, "SIGKILL");
   try {
     const recorded = DaemonStatePid.parse(JSON.parse(readFileSync(daemon.stateFile, "utf8"))).pid;
@@ -230,9 +222,10 @@ export function killNow(daemon: Daemon): void {
   } catch {
     // No state, or none naming a pid: nothing else to stop.
   }
+  liveDaemons.delete(daemon);
 }
 
-/** Ends every live daemon and background CPU burner before the harness exits. */
+/** Synchronously SIGKILLs every live daemon and background CPU burner. */
 export function killAllChildren(): void {
   for (const daemon of [...liveDaemons]) killNow(daemon);
   for (const burner of [...liveBurners]) {
@@ -245,26 +238,8 @@ export function killAllChildren(): void {
   }
 }
 
-async function stopWindowsDaemon(daemon: Daemon, env: Record<string, string>): Promise<void> {
-  try {
-    if (existsSync(daemon.stateFile)) {
-      await run(process.execPath, [join(ROOT, "dist", "cli", "cli.js"), "daemon", "stop"], {
-        env: { ...env, RERAIL_HOME: dirname(daemon.stateFile) },
-        timeout: 30_000,
-        windowsHide: true,
-      });
-    }
-  } finally {
-    killNow(daemon);
-    if (daemon.child.exitCode === null && daemon.child.signalCode === null) {
-      await once(daemon.child, "exit", { signal: AbortSignal.timeout(DAEMON_STOP_TIMEOUT_MS) });
-    }
-  }
-}
-
-/** Ask the daemon to shut down cleanly, then end the process tree if it is still running. */
-export async function stopDaemon(daemon: Daemon, env = inheritedEnv()): Promise<void> {
-  if (process.platform === "win32") return stopWindowsDaemon(daemon, env);
+/** SIGTERM to the daemon's process group (its clean shutdown), then SIGKILL to it and any daemon its state names. */
+export async function stopDaemon(daemon: Daemon): Promise<void> {
   if (daemon.child.exitCode === null && daemon.child.signalCode === null) {
     const exited = once(daemon.child, "exit");
     killGroup(daemon.pid, "SIGTERM");
@@ -273,56 +248,6 @@ export async function stopDaemon(daemon: Daemon, env = inheritedEnv()): Promise<
     clearTimeout(timer);
   }
   killNow(daemon);
-}
-
-/**
- * Stops a daemon recorded in `rerailHome/daemon.json` that another process (such as a cold-start hook) launched: asks
- * the CLI to stop it cleanly, then falls back to killing its process tree on Windows (`taskkill /T /F`) or its pid on
- * Unix (never a negative pid on Windows).
- */
-export async function stopRecordedDaemon(rerailHome: string, env = inheritedEnv()): Promise<void> {
-  const stateFile = join(rerailHome, "daemon.json");
-  let recordedPid: number | undefined;
-  try {
-    recordedPid = DaemonStatePid.parse(JSON.parse(readFileSync(stateFile, "utf8"))).pid;
-  } catch {
-    // No state file yet, or unreadable.
-  }
-  try {
-    if (existsSync(stateFile)) {
-      await run(process.execPath, [join(ROOT, "dist", "cli", "cli.js"), "daemon", "stop"], {
-        env: { ...env, RERAIL_HOME: rerailHome },
-        timeout: 30_000,
-        windowsHide: true,
-      });
-    }
-  } catch {
-    // Fall through to process-tree cleanup below.
-  }
-  if (recordedPid === undefined || recordedPid <= 0) return;
-  if (process.platform === "win32") {
-    spawnSync("taskkill.exe", ["/PID", String(recordedPid), "/T", "/F"], { timeout: 5_000, windowsHide: true });
-    return;
-  }
-  try {
-    process.kill(recordedPid, "SIGTERM");
-  } catch {
-    return;
-  }
-  const deadline = Date.now() + 3_000;
-  while (Date.now() < deadline) {
-    try {
-      process.kill(recordedPid, 0);
-    } catch {
-      return;
-    }
-    await delay(50);
-  }
-  try {
-    process.kill(recordedPid, "SIGKILL");
-  } catch {
-    // Already exited.
-  }
 }
 
 /**
@@ -343,8 +268,7 @@ export async function startDaemon(
   const child = spawn(process.execPath, [...launch.node, launch.daemonEntry, "--dev", "--port", "0", "--state-file", stateFile], {
     cwd,
     env,
-    detached: process.platform !== "win32",
-    windowsHide: true,
+    detached: true,
     stdio: ["ignore", log, log],
   });
   closeSync(log);
