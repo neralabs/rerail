@@ -883,11 +883,14 @@ Release notes pitch the release to people who opt into each update; the GitHub R
   [.changelog/README.md](../.changelog/README.md)): one or two plain sentences for the upgrader, at most 60 words.
   The upgrader comes from the stable release, npm's `latest`, not a release candidate or preview above it, so a fix
   for a bug that release did not have takes no entry.
-- **Lead.** A paragraph at the top of the release's section: what the release gives and why to take it. Release prep
-  writes it on the Release pull request when there is none ([Release pull request](#release-pull-request)), checks it
-  on every run that calls the model, and changes it only when an upgrader from the stable release needs to know
-  something it leaves out or says wrongly. To write it yourself, write it under `## Unreleased` at the top of
-  `CHANGELOG.md` on `main`; release prep keeps it by the same rule, in place of any lead it wrote before.
+- **Lead.** A paragraph at the top of the release's section: what the release gives and why to take it, around one
+  idea, never a list of its changes. Like an entry it speaks to the upgrader from the stable release, so its idea is
+  that of everything since `latest`, every release candidate above it included, never what this version adds over the
+  last candidate. Release prep writes it on the Release pull request when there is none ([Release pull
+  request](#release-pull-request)), checks it on every run that calls the model, and changes it only when an upgrader
+  from the stable release needs to know something it leaves out or says wrongly. To write it yourself, write it under
+  `## Unreleased` at the top of `CHANGELOG.md` on `main`; release prep keeps it by the same rule, in place of any lead
+  it wrote before.
 - **Format.** From 0.1.1 the notes follow [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/), with the two
   differences `CHANGELOG.md`'s header states: headings read `## <version> (<date>)`, and pending entries wait in
   `.changelog/` rather than under `## Unreleased`. A pack's notes take the same format and types, its lead and rule

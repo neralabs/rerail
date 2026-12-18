@@ -4,9 +4,13 @@ Every notable change to Rerail's core package, `@neralabs/rerail`, latest first.
 
 Versions are numbered as in [Semantic Versioning](https://semver.org/spec/v2.0.0.html), which promises nothing about compatibility below 1.0.0. A release is a patch unless it names a later version, and a patch can change or remove what you use, so read the notes before you update.
 
+## Unreleased
+
+0.3.4 makes rules easier to find and Rerail much faster. The dashboard groups rule packs by language, shows the risks each guards against before you add it, and Search rules finds any rule in the repository by word, risk, state or topic tag, which every pack rule now carries. Checks use this machine's GPU where Rerail ships kernels for it and reread only what changed, so hooks and pull request scans answer sooner. It comes with a breaking update to `.rerail`, the language rules are written in. Before you update: run `rerail packs update` right after, and port your own `.rerail` rules with docs/writing-rules.md.
+
 ## 0.3.3 (2026-12-18)
 
-0.3.3 lets a repository choose its release channel, in `.rerail/rerail.json`, the one configuration file that now lists its rule packs and the Rerail it needs. A pack listed without a version follows the channel, and `rerail config install` installs exactly the Rerail and packs the file resolves to, so your machine, your pull request reviews and a hosted scanner all run the same versions. `.rerail`, the language rules are written in, changes in ways that break older rules, and the dashboard now lists packs by language and searches every rule. Before you update: run `rerail packs update` right after, and port your own `.rerail` rules with docs/writing-rules.md.
+0.3.3 makes rules easier to find and Rerail much faster. The dashboard groups rule packs by language, shows the risks each guards against before you add it, and Search rules finds any rule in the repository by word, risk, state or topic tag, which every pack rule now carries. Checks use this machine's GPU where Rerail ships kernels for it and reread only what changed, so hooks and pull request scans answer sooner. It comes with a breaking update to `.rerail`, the language rules are written in. Before you update: run `rerail packs update` right after, and port your own `.rerail` rules with docs/writing-rules.md.
 
 ### Added
 
