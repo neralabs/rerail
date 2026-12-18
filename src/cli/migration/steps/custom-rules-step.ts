@@ -5,7 +5,6 @@
  */
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { and, eq, isNull } from "drizzle-orm";
 import {
   findMovableLibraryRules,
   migrateLibraryRulesToCheckout,
@@ -16,8 +15,7 @@ import { lookupCheckout } from "../../../engine/catalog/repository-registry.js";
 import { loadRuleCatalog } from "../../../engine/catalog/rule-catalog.js";
 import { WORKTREE_PACK_ID, WORKTREE_RULES_FOLDER, worktreeRuleCatalog } from "../../../engine/catalog/worktree-pack.js";
 import { openRerailDatabase, RERAIL_DATABASE_FILE } from "../../../engine/storage/database.js";
-import { libraryRules, ruleAttachments } from "../../../engine/storage/schema.js";
-import type { MigrationItem, StepPlan, UpgradeStep } from "../upgrade-migration.js";
+import type { MigrationItem, StepPlan, UpgradeStep } from "../../../engine/migration/upgrade-migration.js";
 
 const NOTHING: StepPlan = { pending: false, lines: [], files: [], database: false, items: [], questions: [] };
 
@@ -33,27 +31,6 @@ export const customRulesStep: UpgradeStep = {
   id: "custom-rules",
   title: `Custom rules kept in this computer's database, into ${WORKTREE_RULES_FOLDER}/`,
   scope: "repository",
-  detect(context) {
-    const path = join(context.home, RERAIL_DATABASE_FILE);
-    if (context.repository === undefined || !existsSync(path)) return undefined;
-    const db = openRerailDatabase(path, { readonly: true });
-    try {
-      const checkout = lookupCheckout(db, context.repository);
-      if (checkout === undefined) return undefined;
-      const ids = db.selectDistinct({ ruleId: libraryRules.ruleId }).from(ruleAttachments)
-        .innerJoin(libraryRules, eq(libraryRules.ruleId, ruleAttachments.sourceId))
-        .where(and(eq(ruleAttachments.sourceKind, "library_rule"), eq(ruleAttachments.repositoryKey, checkout.repositoryKey), isNull(libraryRules.copiedFromRuleId)))
-        .all();
-      const rules = join(context.repository, WORKTREE_RULES_FOLDER);
-      const unmoved = ids.filter(({ ruleId }) => {
-        const slug = ruleFilenameSlug(ruleId);
-        return !existsSync(join(rules, `${slug}.rerail`)) && !existsSync(join(rules, `${slug}.json`));
-      }).length;
-      return unmoved === 0 ? undefined : `${unmoved === 1 ? "1 custom rule is" : `${unmoved} custom rules are`} kept in this computer's database, not in ${WORKTREE_RULES_FOLDER}/`;
-    } finally {
-      db.$client.close();
-    }
-  },
   async plan(context) {
     const path = join(context.home, RERAIL_DATABASE_FILE);
     const root = context.repository;
