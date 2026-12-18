@@ -548,6 +548,8 @@ export interface RepoConfigInput {
   readonly packs: readonly ConfiguredPackLine[];
   /** Why the configuration cannot be used as it is; "use it" is then not offered. */
   readonly problems: readonly string[];
+  /** The rules of its packs this Rerail leaves out, each with why and what fixes it; the packs run without them. */
+  readonly leftOut?: readonly string[];
   /** Overrides `rerail setup` in the agent lane's answer commands. */
   readonly setupCommand?: SetupCommand;
 }
@@ -580,6 +582,9 @@ export function repoConfigQuestion(input: RepoConfigInput): QuestionForm {
       "  Found in .rerail:",
       ...configurationRows(input),
       "",
+      ...(input.leftOut === undefined || input.leftOut.length === 0
+        ? []
+        : ["  This Rerail leaves these rules out, and runs the rest:", ...input.leftOut.map(line => `    ${clean(line)}`), ""]),
       ...(usable
         ? [
           "  Using it runs these rules and packs only. Rerail suggests no others and",

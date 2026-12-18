@@ -9,15 +9,14 @@ import { textRealPath } from "../catalog/checkout-control.js";
 import { ruleFilenameSlug } from "../catalog/migration/rule-migration.js";
 import { PACKS_FILE } from "../catalog/packs-file/packs-file.js";
 import { REPOSITORY_MANIFEST_FILE } from "../catalog/repository-rules/repository-manifest.js";
-import { treeConfiguration } from "../catalog/repository-rules/tree-configuration.js";
 import { lookupCheckout } from "../catalog/repository-registry.js";
-import { admitsPreBreakingCore, RERAIL_PACK_CORE_FLOOR, runningCoreVersion } from "../catalog/rule-catalog.js";
+import { runningCoreVersion } from "../catalog/rule-catalog.js";
 import { WORKTREE_RULES_FOLDER } from "../catalog/worktree-pack.js";
 import { runGit } from "../git.js";
-import { RERAIL_PACKAGE_NAME } from "../package-root.js";
 import { openRerailDatabase, RERAIL_DATABASE_FILE } from "../storage/database.js";
 import { libraryRules, ruleAttachments } from "../storage/schema.js";
-import { readTextIfFile, UPGRADE_STEP_ORDER, UPGRADE_STEP_SCOPES, type MigrationItem, type UpgradeStepId, type UpgradeStepScope } from "./upgrade-migration.js";
+import { repositoryPackPlans, repositoryPacksSummary } from "./repository-packs.js";
+import { UPGRADE_STEP_ORDER, UPGRADE_STEP_SCOPES, type UpgradeStepId, type UpgradeStepScope } from "./upgrade-migration.js";
 
 /** Where a detector looks: the Rerail home, and the top level of the checkout it is asked about (none outside Git). */
 export interface DetectionPlace {
@@ -31,35 +30,6 @@ export interface PendingMigration {
   readonly step: UpgradeStepId;
   readonly scope: UpgradeStepScope;
   readonly summary: string;
-}
-
-/**
- * Each `path` pack the configuration of the working tree at `root` lists, as `rerail migrate` reports it: kept when its
- * `package.json` core range is one Rerail `coreVersion` runs, refused with why when the range admits a release before
- * the rule-language change.
- */
-export function repositoryPackRanges(root: string, coreVersion: string): MigrationItem[] {
-  const configuration = treeConfiguration(root, undefined, coreVersion, { anyCore: true });
-  return (configuration.packs?.packs ?? []).flatMap((pack): MigrationItem[] => {
-    if (pack.kind !== "repository") return [];
-    const manifest = join(pack.path, "package.json");
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(readTextIfFile(join(root, manifest)) ?? "{}");
-    } catch {
-      parsed = undefined;
-    }
-    const peers = typeof parsed === "object" && parsed !== null && "peerDependencies" in parsed ? parsed.peerDependencies : undefined;
-    const range = typeof peers === "object" && peers !== null && RERAIL_PACKAGE_NAME in peers ? (peers as Record<string, unknown>)[RERAIL_PACKAGE_NAME] : undefined;
-    if (typeof range !== "string" || !admitsPreBreakingCore(range)) return [{ kind: "pack", id: pack.path, outcome: "keep", from: manifest }];
-    return [{
-      kind: "pack",
-      id: pack.path,
-      outcome: "refuse",
-      from: manifest,
-      reason: `its core range ${range} admits Rerail releases before ${RERAIL_PACK_CORE_FLOOR}, whose rule language differs, and Rerail ${coreVersion} refuses such a pack.`,
-    }];
-  });
 }
 
 /** How many custom rules attached to the repository at `root` this machine's database holds and its `.rerail/rules/` does not. */
@@ -90,10 +60,7 @@ const DETECTORS: Partial<Record<UpgradeStepId, (place: DetectionPlace & { readon
     const unmoved = unmovedCustomRules(place.home, place.repository);
     return unmoved === 0 ? undefined : `${unmoved === 1 ? "1 custom rule is" : `${unmoved} custom rules are`} kept in this computer's database, not in ${WORKTREE_RULES_FOLDER}/`;
   },
-  "repository-packs": place => {
-    const refused = repositoryPackRanges(place.repository, place.coreVersion).filter(item => item.outcome === "refuse").length;
-    return refused === 0 ? undefined : `${refused === 1 ? "1 pack in the repository is" : `${refused} packs in the repository are`} refused by this Rerail`;
-  },
+  "repository-packs": place => repositoryPacksSummary(repositoryPackPlans(place.repository, place.coreVersion)),
   configuration: place => existsSync(join(place.repository, PACKS_FILE)) ? `${PACKS_FILE} can move into ${REPOSITORY_MANIFEST_FILE}` : undefined,
 };
 

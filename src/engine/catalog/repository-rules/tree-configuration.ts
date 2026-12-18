@@ -501,7 +501,7 @@ function withReferenced(
 
 /** Why a tree whose `manifestFile` lists packs is refused while `packsFile` is there too. */
 export function packsListedTwiceMessage(manifestFile: string = REPOSITORY_MANIFEST_FILE, packsFile: string = PACKS_FILE): string {
-  return `${manifestFile} lists packs, and so does ${packsFile}: a repository lists its packs in one file. Remove ${packsFile}, or "packs" from ${manifestFile}.`;
+  return `${manifestFile} lists packs, and so does ${packsFile}: a repository lists its packs in one file. Remove ${packsFile}, or "packs" from ${manifestFile}; when both list the same packs, rerail config migrate removes ${packsFile}.`;
 }
 
 /**

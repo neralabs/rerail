@@ -76,28 +76,22 @@ export interface MigrationWriter {
   database<T>(label: string, action: () => T): T;
 }
 
-/** Called before each write the migration makes, numbered from 0; a test throws here to stop the run before it. */
-export type BeforeWrite = (write: MigrationWrite, index: number) => void;
-
 /**
- * Removes the temporary replacements of `path` (`<name>.<pid>.<uuid>.tmp`, `replaceFileSync`'s) whose writer no longer
- * runs: a migration stopped between a replacement's open and its rename leaves one beside the file, in the repository
- * where `git add -A` would commit it. One whose writer runs may still be writing, and stays.
+ * Removes what an earlier write of `path` that was cut short left beside it: its new text, under the name
+ * `replaceFileSync` gives it (`<path>.<pid>.<uuid>.tmp`), written by a process that is gone, or by this one, which
+ * writes one file at a time and so has no write of `path` under way. In a repository, `git add -A` would commit it.
+ * `path`'s folder must exist.
  */
-function removeStaleReplacements(path: string): void {
-  const name = basename(path);
-  let names: string[];
-  try {
-    names = readdirSync(dirname(path));
-  } catch {
-    return;
-  }
-  for (const entry of names) {
-    if (!entry.startsWith(`${name}.`)) continue;
-    const writer = sidecarWriter(entry);
-    if (writer !== undefined && processState(writer) === "gone") rmSync(join(dirname(path), entry), { force: true });
+function removeCutShortWrites(path: string): void {
+  for (const name of readdirSync(dirname(path))) {
+    if (!name.startsWith(`${basename(path)}.`)) continue;
+    const pid = sidecarWriter(name);
+    if (pid !== undefined && (pid === process.pid || processState(pid) === "gone")) rmSync(join(dirname(path), name), { force: true });
   }
 }
+
+/** Called before each write the migration makes, numbered from 0; a test throws here to stop the run before it. */
+export type BeforeWrite = (write: MigrationWrite, index: number) => void;
 
 /**
  * The writer `rerail migrate` and `rerail config migrate` write through, calling `beforeWrite` before each write that
@@ -111,7 +105,8 @@ export function migrationWriter(beforeWrite?: BeforeWrite): MigrationWriter {
   };
   return {
     write(path, text) {
-      removeStaleReplacements(path);
+      // Before the check for the same text: a replacement left beside a file that holds the text by now goes too.
+      if (existsSync(dirname(path))) removeCutShortWrites(path);
       const current = readTextIfFile(path);
       if (current === text) return;
       before({ kind: "write", path, text });
