@@ -3329,14 +3329,98 @@ fn merge_sorted_rows(
     out
 }
 
-static PENDING_WRITES: Mutex<Vec<std::thread::JoinHandle<()>>> = Mutex::new(Vec::new());
+struct PendingState {
+    next_seq: u64,
+    running: std::collections::BTreeSet<u64>,
+    handles: Vec<(u64, std::thread::JoinHandle<()>)>,
+}
+
+/// Tracks in-flight background `CorpusMemoLayer` writes so concurrent `wait` callers never return early after another
+/// caller takes a handle to join.
+struct PendingWrites {
+    state: Mutex<PendingState>,
+    done: std::sync::Condvar,
+}
+
+impl PendingWrites {
+    const fn new() -> Self {
+        Self {
+            state: Mutex::new(PendingState {
+                next_seq: 0,
+                running: std::collections::BTreeSet::new(),
+                handles: Vec::new(),
+            }),
+            done: std::sync::Condvar::new(),
+        }
+    }
+
+    fn begin(&self) -> u64 {
+        let mut guard = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let seq = guard.next_seq;
+        guard.next_seq += 1;
+        guard.running.insert(seq);
+        seq
+    }
+
+    fn finish(&self, seq: u64) {
+        let mut guard = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.running.remove(&seq);
+        self.done.notify_all();
+    }
+
+    fn push(&self, seq: u64, handle: std::thread::JoinHandle<()>) {
+        self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner).handles.push((seq, handle));
+    }
+
+    fn wait(&self) {
+        let mut guard = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let target = guard.next_seq;
+        loop {
+            let mut due = Vec::new();
+            let mut later = Vec::new();
+            for (seq, handle) in std::mem::take(&mut guard.handles) {
+                if seq < target {
+                    due.push(handle);
+                } else {
+                    later.push((seq, handle));
+                }
+            }
+            guard.handles = later;
+            if !due.is_empty() {
+                drop(guard);
+                for h in due {
+                    let _ = h.join();
+                }
+                guard = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                continue;
+            }
+            if guard.running.first().is_none_or(|&oldest| oldest >= target) {
+                break;
+            }
+            guard = self.done.wait(guard).unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+    }
+}
+
+struct PendingWriteGuard(u64);
+
+impl Drop for PendingWriteGuard {
+    fn drop(&mut self) {
+        PENDING_WRITES.finish(self.0);
+    }
+}
+
+static PENDING_WRITES: PendingWrites = PendingWrites::new();
 
 /// Persists an updated `CorpusMemoLayer` snapshot on a background thread (always joined by [`wait_pending`] before
 /// the store drains write-back).
 pub fn persist_async(store: Arc<ContentStore>, args: PersistArgs) {
     let carry = crate::code_rule_dsl::logic::profile::carry();
+    let seq = PENDING_WRITES.begin();
     let builder = std::thread::Builder::new().name("rerail-memo-layer".into());
-    if let Ok(handle) = builder.spawn(move || {
+    match builder.spawn(move || {
+        // Declared first so it drops last, notifying waiters only after `persist_snapshot` and `Arc<ContentStore>` finish.
+        let _finish = PendingWriteGuard(seq);
         crate::code_rule_dsl::logic::profile::engine_thread();
         // Persistence runs behind the run (decision 0104) while `carry` still carries the parent wave's `Stage`.
         crate::code_rule_dsl::logic::profile::behind_the_run();
@@ -3347,19 +3431,15 @@ pub fn persist_async(store: Arc<ContentStore>, args: PersistArgs) {
             eprintln!("rerail: memo layer async persist failed: {e}");
         }
     }) {
-        PENDING_WRITES.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(handle);
+        Ok(handle) => PENDING_WRITES.push(seq, handle),
+        Err(_) => PENDING_WRITES.finish(seq),
     }
 }
 
-/// Joins all background `CorpusMemoLayer` writes so every `.blk` file and metadata write is queued before store drain.
+/// Waits for all background `CorpusMemoLayer` writes started before this call so every `.blk` file and metadata write
+/// is queued before store drain, even when another thread is concurrently calling `wait_pending`.
 pub fn wait_pending() {
-    let handles: Vec<_> = {
-        let mut guard = PENDING_WRITES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        std::mem::take(&mut *guard)
-    };
-    for h in handles {
-        let _ = h.join();
-    }
+    PENDING_WRITES.wait();
 }
 
 #[cfg(test)]
@@ -3804,5 +3884,53 @@ mod tests {
         assert_eq!(&flat[0..3], &[1, 1, 0]);
         assert_eq!(&flat[400 * 3..400 * 3 + 3], &[2, 2, 0]);
         assert_eq!(merged.probes["rr_probe_reads"].1.len(), 6);
+    }
+
+    #[test]
+    fn wait_pending_waits_when_another_waiter_took_the_handle() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let pending = Arc::new(PendingWrites::new());
+        let gate = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+        let finished = Arc::new(AtomicBool::new(false));
+
+        let seq = pending.begin();
+        let worker_pending = Arc::clone(&pending);
+        let worker_gate = Arc::clone(&gate);
+        let worker_finished = Arc::clone(&finished);
+        let handle = std::thread::spawn(move || {
+            let (lock, cv) = &*worker_gate;
+            let mut open = lock.lock().unwrap();
+            while !*open {
+                open = cv.wait(open).unwrap();
+            }
+            worker_finished.store(true, Ordering::Release);
+            worker_pending.finish(seq);
+        });
+        pending.push(seq, handle);
+
+        // Waiter 1 drains the JoinHandle and blocks in `join()`, leaving `handles` empty while `seq` is still running.
+        let w1_pending = Arc::clone(&pending);
+        let w1 = std::thread::spawn(move || w1_pending.wait());
+        // Wait until Waiter 1 has taken the handle so Waiter 2 hits the empty-handles, still-running path.
+        while !pending.state.lock().unwrap().handles.is_empty() {
+            std::thread::yield_now();
+        }
+
+        // Waiter 2 must not return until the worker has actually finished.
+        let w2_pending = Arc::clone(&pending);
+        let w2_finished = Arc::clone(&finished);
+        let w2 = std::thread::spawn(move || {
+            w2_pending.wait();
+            assert!(w2_finished.load(Ordering::Acquire), "wait returned before the in-flight write finished");
+        });
+
+        // Release the worker and confirm both waiters complete cleanly after `finished` is true.
+        {
+            let (lock, cv) = &*gate;
+            *lock.lock().unwrap() = true;
+            cv.notify_all();
+        }
+        w1.join().unwrap();
+        w2.join().unwrap();
     }
 }

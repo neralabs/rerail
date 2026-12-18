@@ -162,10 +162,80 @@ pub fn put(store: &ContentStore, key: &[u8; 32], frame: &Frame<'_>) {
     ENTRIES.put_with(store, Entries::part(key), holder, Some(plan()), &frame.facts(), &[(IMAGE, &words)]);
 }
 
-/// Background `put_async` handles, per shared caller object (decision 0442), so concurrent tests and callers never
-/// contend on or steal each other's pending frame writes.
 #[derive(Default)]
-struct PendingPuts(std::sync::Mutex<Vec<std::thread::JoinHandle<()>>>);
+struct PendingPutState {
+    next_seq: u64,
+    running: std::collections::BTreeSet<u64>,
+    handles: Vec<(u64, std::thread::JoinHandle<()>)>,
+}
+
+/// Background `put_async` handles, per shared caller object (decision 0442), tracked by sequence number so concurrent
+/// `wait_pending` callers never return early after another caller takes a handle to join.
+#[derive(Default)]
+struct PendingPuts {
+    state: std::sync::Mutex<PendingPutState>,
+    done: std::sync::Condvar,
+}
+
+impl PendingPuts {
+    fn begin(&self) -> u64 {
+        let mut guard = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let seq = guard.next_seq;
+        guard.next_seq += 1;
+        guard.running.insert(seq);
+        seq
+    }
+
+    fn finish(&self, seq: u64) {
+        let mut guard = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.running.remove(&seq);
+        self.done.notify_all();
+    }
+
+    fn push(&self, seq: u64, handle: std::thread::JoinHandle<()>) {
+        self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner).handles.push((seq, handle));
+    }
+
+    fn wait(&self) {
+        let mut guard = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let target = guard.next_seq;
+        loop {
+            let mut due = Vec::new();
+            let mut later = Vec::new();
+            for (seq, handle) in std::mem::take(&mut guard.handles) {
+                if seq < target {
+                    due.push(handle);
+                } else {
+                    later.push((seq, handle));
+                }
+            }
+            guard.handles = later;
+            if !due.is_empty() {
+                drop(guard);
+                for h in due {
+                    let _ = h.join();
+                }
+                guard = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                continue;
+            }
+            if guard.running.first().is_none_or(|&oldest| oldest >= target) {
+                break;
+            }
+            guard = self.done.wait(guard).unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+    }
+}
+
+struct PendingPutGuard {
+    pending: std::sync::Arc<PendingPuts>,
+    seq: u64,
+}
+
+impl Drop for PendingPutGuard {
+    fn drop(&mut self) {
+        self.pending.finish(self.seq);
+    }
+}
 
 /// Queues `frame::put` on a background thread so a nested phase can hand its exports to the main run immediately
 /// without blocking the main thread while encoding `frame_read` + `frame_image`. Always drained via [`wait_pending`]
@@ -191,8 +261,13 @@ pub fn put_async_with(
         crate::code_rule_dsl::logic::profile::carry(),
         crate::code_rule_dsl::logic::run_state::Carry::here(),
     );
+    let pending = crate::code_rule_dsl::logic::profile::shared::<PendingPuts>();
+    let seq = pending.begin();
+    let worker_pending = std::sync::Arc::clone(&pending);
     let builder = std::thread::Builder::new().name("rerail-frame-put".into());
     match builder.spawn(move || {
+        // Declared first so it drops last, notifying waiters only after `put` and `Arc<ContentStore>` finish.
+        let _finish = PendingPutGuard { pending: worker_pending, seq };
         crate::code_rule_dsl::logic::profile::engine_thread();
         // Frame persistence runs behind the run (decision 0104) while `carry` still carries the parent wave's `Stage`.
         crate::code_rule_dsl::logic::profile::behind_the_run();
@@ -204,31 +279,19 @@ pub fn put_async_with(
         let (image, layers) = make_payload();
         put(&store, &key, &Frame { reads, plans, summary, image: image.into(), layers, then: None });
     }) {
-        Ok(handle) => {
-            crate::code_rule_dsl::logic::profile::shared::<PendingPuts>()
-                .0
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .push(handle);
-        }
+        Ok(handle) => pending.push(seq, handle),
         Err(_) => {
+            pending.finish(seq);
             // Fallback only if OS refuses thread spawn (cannot recover moved `run`, so nothing queued).
         }
     }
 }
 
-/// Joins all background `put_async` threads (and any background `CorpusMemoLayer` writes) so every write is queued
-/// before the outermost run drains the store.
+/// Waits for all background `put_async` threads (and any background `CorpusMemoLayer` writes) started before this call
+/// so every write is queued before the outermost run drains the store.
 pub fn wait_pending() {
     crate::code_rule_dsl::logic::plan::corpus::memo_layer::wait_pending();
-    let pending = crate::code_rule_dsl::logic::profile::shared::<PendingPuts>();
-    let handles: Vec<_> = {
-        let mut guard = pending.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        std::mem::take(&mut *guard)
-    };
-    for h in handles {
-        let _ = h.join();
-    }
+    crate::code_rule_dsl::logic::profile::shared::<PendingPuts>().wait();
 }
 
 /// A run's frame without its output image: checked first (`get_meta`), so an edit that misses never reads the image
