@@ -6,7 +6,8 @@ import { z } from "zod";
 import { SECRET_FILE_FINDING_MESSAGE, withheldViolation, type CodeRuleViolation, type CodeRuleViolationFix, type CodeRuleSourceSpan } from "../engine/code-rule/code-rule.js";
 import { AUDIT_ATTRIBUTIONS, AUDIT_BLIND_REASONS, AUDIT_FAILURE_CODES, AUDIT_MODES, AUDIT_ORIGINS, AUDIT_SCOPES, AUDIT_STATUSES,
   CLAIM_BASES, LOG_REASONS, type AuditFailure } from "../engine/audit/audit.js";
-import type { AuditQuery, RepositoryAuditEntryQuery, RepositoryAuditQuery, ViolationFinding, ViolationHistoryEntry, ViolationHistoryQuery } from "../engine/audit/audit-store.js";
+import type { AuditQuery, RepositoryAuditEntryQuery, RepositoryAuditQuery } from "../engine/audit/audit-store.js";
+import type { ViolationFinding, ViolationHistoryEntry, ViolationHistoryQuery } from "../engine/audit/history-queries.js";
 import { checkoutRealpath, physicalPath, withinCheckout } from "../engine/catalog/checkout-control.js";
 import { checkoutAcceptance, placedCheckout } from "../engine/catalog/repository-registry.js";
 import { budgetStops } from "../engine/rr/rr-over-budget.js";
@@ -32,7 +33,7 @@ import { ApiError, defineOperation, experimentalSummary, writtenWhenFree, type O
 import { mergeAssistOperations } from "./merge-assist-operations.js";
 import { activityRules, callerRepositoryKey, checkoutRuleCatalog, historyCheckout, historyScope, repositoryOperations, resolveTarget, turnedOffRuleCount, within } from "./repository-operations.js";
 import { inactiveField, inactiveOf, targetShape } from "./repository-contracts.js";
-import { VIOLATION_OUTCOMES } from "../engine/audit/audit-store.js";
+import { VIOLATION_OUTCOMES } from "../engine/audit/history-queries.js";
 import { violationOutcomeQuery } from "../runtime/session-store.js";
 import { agentRefSchema, presentationDaemonSchema, presentationResponseSchema, sessionResponseSchema, sessionSummarySchema } from "./session-contracts.js";
 import { ruleLanguages } from "../engine/rr/rr-rule-scope.js";
