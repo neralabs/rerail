@@ -8,6 +8,7 @@ import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, statSync, uti
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { releaseCheckouts } from "../../../src/engine/catalog/checkouts/checkout-removal.js";
 import { MAX_RULE_FILE_BYTES } from "../../../src/engine/catalog/rule-documents.js";
 import { unchangedRules } from "../../../src/engine/rr/rr-rule-files.js";
 import { ruleFileSha256 } from "../../../src/engine/rr/rr-rule-reads.js";
@@ -211,5 +212,23 @@ describe("ruleFileSha256 stamp cache", () => {
     probe.opens = 0;
     expect(ruleFileSha256(file)).toBeUndefined();
     expect(probe.opens).toBe(0);
+  });
+
+  it("drops the digests of a removed checkout's rule files and keeps the others", () => {
+    const inside = join(folder, "checkout", "rule.rerail");
+    const outside = join(folder, "other.rerail");
+    mkdirSync(join(folder, "checkout"));
+    writeFileSync(inside, '.policy "a" revision 1\n');
+    writeFileSync(outside, '.policy "b" revision 1\n');
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(Date.now() + 10_000);
+    ruleFileSha256(inside);
+    ruleFileSha256(outside);
+    probe.opens = 0;
+    releaseCheckouts([join(folder, "checkout")], "missing");
+    ruleFileSha256(inside);
+    ruleFileSha256(outside);
+    // Only the removed checkout's file is opened again.
+    expect(probe.opens).toBe(1);
   });
 });
