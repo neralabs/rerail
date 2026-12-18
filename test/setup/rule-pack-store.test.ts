@@ -23,7 +23,7 @@ import {
   type PackStore,
   type PackVersion,
 } from "../../src/setup/index.js";
-import { PACKS_LOCK_WAIT_MS } from "../../src/setup/packs-lock.js";
+import { PACKS_NPM_WAIT_MS } from "../../src/setup/packs-lock.js";
 import { directoryPackStore } from "../support/directory-pack-store.js";
 import { installPackDirectory, linkingPackStore, thirdPartyPack, uninstallPack } from "../support/installed-packs.js";
 import { fixturesPath, repositoryPath } from "../support/oracles.js";
@@ -303,7 +303,7 @@ describe("npmPackStore", () => {
       return timeout! + KILL_GRACE_MS;
     });
     // The lock is held through a stopped install and its put-back: an install, then a removal.
-    expect(install! * 2 + remove!).toBeLessThan(PACKS_LOCK_WAIT_MS);
+    expect(install! * 2 + remove!).toBeLessThan(PACKS_NPM_WAIT_MS);
   });
 });
 

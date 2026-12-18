@@ -8,11 +8,11 @@ build's store), 0275 (a rule file's program, rederived until a key hits) and 010
 ## Intro
 
 The catalog reads every rule file of a pack with one `describeRr` call, in a child process with a 30 s deadline
-(`describeBudgets`; 60 s since (7)); the daemon answers nothing while it waits, and a pack not read by then is left
-out. The shipped packs are moving to `.rerail` translations (977 files). On a 4-core machine, with no image kept (a
-fresh temporary directory), most packs took longer than that: javascript's 121 files 51 to 95 s, python's 538 files
-237 to 456 s, node's 37 files 18 to 31 s. One report had javascript's describe end in a `SIGSEGV` after 159 s on a
-loaded machine.
+(`describeBudgets`; 60 s since (7), 5 minutes since (8)); the daemon answers nothing while it waits, and a pack not
+read by then is left out. The shipped packs are moving to `.rerail` translations (977 files). On a 4-core machine,
+with no image kept (a fresh temporary directory), most packs took longer than that: javascript's 121 files 51 to 95 s,
+python's 538 files 237 to 456 s, node's 37 files 18 to 31 s. One report had javascript's describe end in a `SIGSEGV`
+after 159 s on a loaded machine.
 
 Where the time went: `describe` read the files one after another, and `rr::read_file` derived each file's include graph
 by a run of `bootstrap.rerail` of its own (phase 0), about 0.4 s a file, each run writing a store of its own. With the
@@ -74,13 +74,16 @@ on the calling thread, 12 s of CPU. Each file was also read and typed through `c
    `rerail scan` or other CLI command that loads the catalog in its own process waits for its own read the same way.
 8. **The deadline is 5 minutes** (`DESCRIBE_DEADLINE_MS`, amended after 0.3.0). The 0.3.0 engine reads and types each
    file about 4.3 times as slowly as 0.2.7's, whichever pack version it reads (Measured, 0.3.0), so Python's cold read
-   went past 60 s on small machines: 57 to 72 s on the one thread a 1.5-CPU container gets, 74 to 82 s in a hosted
-   scanner's 2-CPU container, and `rerail packs add python` failed there. A read stopped at its deadline keeps nothing
-   (the waves of (6) are sealed only at the end): the same home read again starts cold, so a machine slower than the
-   deadline never reads the pack. 0.3.0's CI had already raised it to 180 s on Linux and 300 s on Windows, the
+   went past 60 s on small machines: 57 s on the one thread a 1.5-CPU container gets (an EPYC 9R45), 71.5 s on one
+   thread of an EPYC 9R14, and `rerail packs add python` failed at the deadline. A read stopped at its deadline keeps
+   nothing (the waves of (6) are sealed only at the end): the same home read again starts cold, so a machine slower
+   than the deadline never reads the pack. 0.3.0's CI had already raised it to 180 s on Linux and 300 s on Windows, the
    test-only override (7) argues against; both are gone, and the product's deadline is the Windows one. The daemon no
-   longer waits on its thread for a describe (`readRuleFilesInBackground`, `rr-rule-reads.ts`): a longer deadline holds
-   only what reads that pack, a command or a session waiting for its own rules.
+   longer waits on its thread for a describe (`readRuleFilesInBackground`, `rr-rule-reads.ts`). A longer deadline
+   holds what waits for that read: a command, a session building its own rules (the native session client's operation
+   budget is the deadline and two minutes more), an install holding the packs lock (another process waits for its npm
+   calls and two such reads), and one of the daemon's `READS_AT_ONCE` slots, a stop there tried again twice
+   (`DEADLINE_RETRY_PAUSES_MS`) before it is kept.
 
    The way to a faster cold read is still the one under Consequences: each file's read lowers the library it reaches
    again (`lower_files_dropping`, one module of all its statements), which decision 0639 would link from module
