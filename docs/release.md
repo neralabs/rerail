@@ -16,7 +16,11 @@ throughout.
 
 `.github/workflows/release.yml` builds the seven packages the updater installs from, core and one engine package per
 operating system and processor, via `.github/workflows/package.yml`, and test-installs them on each platform before
-publishing.
+publishing. An engine, tray program, engine tool or GPU kernels package that `main`'s runs already built from the
+tag's inputs is reused, not built again: `release-canary.yml`'s artifacts from its runs on `main`, and the engines
+`ci.yml` built on a push to `main` ([Automatic canary builds](#automatic-canary-builds), **Engines CI built**; never a
+pull request's run), each verified by its zip digest and `SHA256SUMS`. Every check and smoke below runs on a reused one
+as on a built one.
 
 <details>
 <summary>Build and check steps</summary>
@@ -561,14 +565,24 @@ on release journeys and human approval to promote to `latest`.
   that failed after publishing the engines leaves without core (`nextCanaryNumber`). A release starts its next
   version's count again: after 0.3.2, the first build is `0.3.3-canary.1`. Every `<next>-canary.<N>` sorts below
   `<next>`, and above every build of an earlier version.
-- **Packages.** Builds via `.github/workflows/package.yml` with `reuse-engines: true` and
-  `trusted-workflow: .github/workflows/release-canary.yml`: unlike `release.yml` (which builds every engine, tray
-  binary, tool, and GPU kernels package fresh in its own run), `release-canary.yml` may reuse unchanged artifacts only
-  from earlier `release-canary.yml` runs on `main` (never from `ci.yml`, `env-matrix.yml`, or any pull request),
-  verifying both the GitHub artifact zip SHA-256 digest and a per-file `SHA256SUMS` manifest before unpacking and
-  publishing. It checks the packed shrinkwrap at the planned version and publishes all 18 packages under `canary` with
-  provenance: the six engine packages (with integrity read-back), the eleven GPU kernels packages, and
-  `@neralabs/rerail` last. Its `dist-tags` job verifies all 18 packages under `canary`.
+- **Packages.** Builds via `.github/workflows/package.yml` with `reuse-engines: true`,
+  `trusted-workflow: .github/workflows/release-canary.yml` and `reuse-ci-engines: true`, as `release.yml` does: it
+  reuses unchanged artifacts from earlier `release-canary.yml` runs on `main` and the engines `ci.yml` built on a push to
+  `main` (**Engines CI built**), never a pull request's run, verifying both the GitHub artifact zip SHA-256 digest and a
+  per-file `SHA256SUMS` manifest before unpacking and publishing. Every check and smoke of `package.yml`'s native job
+  still runs on a reused engine. It checks the packed shrinkwrap at the planned version and publishes all 18 packages
+  under `canary` with provenance: the six engine packages (with integrity read-back), the eleven GPU kernels packages,
+  and `@neralabs/rerail` last. Its `dist-tags` job verifies all 18 packages under `canary`.
+- **Engines CI built.** `ci.yml`'s build jobs build the Linux x64, Windows x64 and macOS arm64 engines with the
+  command `package.yml` runs (`scripts/build/release-engine.mjs`), on the same runner images, and upload each as
+  `engine-<target>-<hash>`, the hash of the engine's inputs (`scripts/check/ci/engine-inputs.mjs`). When no earlier
+  canary has an engine of that hash, `package.yml` takes `ci.yml`'s (`.github/actions/engine-artifact` `ci-workflow`):
+  only from a push to `main`, in this repository, of a commit in `main`'s history, whose artifact has that exact name.
+
+  The other three engines (macOS x64, Linux arm64, Windows arm64), which `ci.yml` doesn't build, the canary builds
+  itself, from the compile cache ([Build cache](#build-cache)). The macOS x64 engine is cross-compiled on an Apple
+  silicon runner, for the same minimum macOS (10.12, which the job checks), and its runtime smokes run on an Intel Mac
+  runner (`package.yml`'s `native-smoke`), which compiles nothing; packing waits for them.
 - **Guards.** `plan` skips when the current `canary` build is of a later commit that has this run's commit in its
   history: a re-run of an older run, which would otherwise move `canary` back to older code under a higher number. On
   the nightly run, it also skips when nothing core ships changed since the commit recorded in the current `canary`
