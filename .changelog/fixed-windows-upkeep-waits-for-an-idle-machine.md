@@ -1,0 +1,1 @@
+On Windows, Rerail's background upkeep, such as building search indexes and compacting its store, now waits for an idle machine, as on macOS and Linux. Before, it never saw Windows as idle: it ran only once overdue, even in the middle of a scan, and work meant only for an idle machine never ran.

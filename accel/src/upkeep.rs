@@ -451,7 +451,24 @@ pub fn cpu_ticks() -> (u64, u64) {
         let total: u64 = t.iter().sum();
         (total - t[3] - t[4], total)
     }
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    // GetSystemTimes: every core's idle, kernel and user time since boot, in 100 ns units; kernel time counts the
+    // idle time too. Busy is kernel and user time less idle. Unread, Windows was never idle: its idle work ran only
+    // once starved, as urgent work, whatever the machine was doing (into a scan's index, between its batches).
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::FILETIME;
+        use windows_sys::Win32::System::Threading::GetSystemTimes;
+        let unread = || FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
+        let (mut idle, mut kernel, mut user) = (unread(), unread(), unread());
+        // SAFETY: three out-parameters, each written whole by the call.
+        if unsafe { GetSystemTimes(&mut idle, &mut kernel, &mut user) } == 0 {
+            return (0, 0);
+        }
+        let ticks = |t: FILETIME| (u64::from(t.dwHighDateTime) << 32) | u64::from(t.dwLowDateTime);
+        let total = ticks(kernel) + ticks(user);
+        (total.saturating_sub(ticks(idle)), total)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
     (0, 0)
 }
 
@@ -1067,8 +1084,14 @@ mod tests {
     #[test]
     fn power_heat_and_load_read() {
         let mut last = cpu_ticks();
+        let first = last;
         std::thread::sleep(Duration::from_millis(200));
         let c = read_conditions(&mut last);
+        // The load is read on every OS Rerail ships for: unread, a machine is never idle, and idle work runs only
+        // once starved, through whatever the machine is doing.
+        if cfg!(any(target_os = "macos", target_os = "linux", windows)) {
+            assert!(last.1 > first.1 && last.0 - first.0 <= last.1 - first.1, "{first:?} then {last:?}");
+        }
         assert!((0.0..=1.0).contains(&c.busy), "{c:?}");
         assert!(c.charge.is_none_or(|ch| (0.0..=100.5).contains(&ch)), "{c:?}");
         // The footprint is macOS's figure (`proc_pid_rusage`); elsewhere it is not read and is 0.
