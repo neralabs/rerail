@@ -10,7 +10,7 @@ import { withHomeLock } from "../../native/file-lock.js";
 import { compareDeterministicStrings } from "../../stable-json.js";
 import { preparationBudgets } from "../rr-budgets.js";
 import { runChild, type RrChildOutcome } from "../rr-child-process.js";
-import { hasImage, publishImage } from "./rr-program-image.js";
+import { endInstalledImages, hasImage, publishImage } from "./rr-program-image.js";
 import { unchangedRules } from "../rr-rule-files.js";
 import { rrRunOptions, rrRunPolicies } from "../rr-runner.js";
 
@@ -91,6 +91,7 @@ function notPrepared(outcome: RrChildOutcome): string {
 }
 
 /** Opening registers the work before yielding. An edit can join its own build without occupying a worker. */
+// not checkout-keyed: Rerail homes, then program keys; each build's own `finally` ends its entry.
 const preparing = new Map<string, Map<string, Promise<boolean>>>();
 
 export function pendingPreparation(home: string, program: LocalProgram): Promise<boolean> | undefined {
@@ -100,7 +101,8 @@ export function pendingPreparation(home: string, program: LocalProgram): Promise
   return key === undefined ? undefined : builds.get(key);
 }
 
-// not checkout-keyed: Rerail homes, then the program keys this process's open sessions use, each with its count of uses.
+// not checkout-keyed: Rerail homes, then the program keys this process's open sessions use, each with its count of uses;
+// the release `useProgram` returns ends a use, and a checkout's next warm-up or close calls it.
 const used = new Map<string, Map<string, number>>();
 
 export function usedPrograms(home: string): ReadonlySet<string> {
@@ -144,7 +146,7 @@ export async function prepareLocalProgram(home: string, program: LocalProgram, p
 class PreparingElsewhere extends Error {}
 
 // not checkout-keyed: Rerail homes, then program keys; a key names the engine and every rule file, so a change of either
-// is another key.
+// is another key, prepared again, and the old key is not asked for again in this process.
 const failures = new Map<string, Set<string>>();
 
 /** Stored, failed in this process, or neither. A failure is not tried again on an opening's or an edit's path. */
@@ -166,6 +168,19 @@ async function publish(home: string, key: string, program: LocalProgram, pack: s
   }
 }
 
+/** Under the lock a preparation holds; another process's preparation, or a failure here, leaves them to the next call. */
+async function endRemovedPacks(home: string, catalog: RuleCatalog): Promise<void> {
+  const kept = new Set(catalog.packs.keys());
+  try {
+    await withHomeLock(home, { name: "rr-programs", busy: () => new PreparingElsewhere("Another pack is being prepared") },
+      () => endInstalledImages(home, kept));
+  } catch (error) {
+    if (error instanceof PreparingElsewhere) return;
+    const why = error instanceof Error ? error.message : String(error);
+    process.stderr.write(`rerail: .rerail: could not remove the prepared programs of removed packs in ${join(home, "rr-programs")}: ${why}.\n`);
+  }
+}
+
 function failedOnce(home: string, key: string, program: LocalProgram, error: unknown): void {
   failures.set(home, (failures.get(home) ?? new Set<string>()).add(key));
   const why = error instanceof Error ? error.message : String(error);
@@ -181,8 +196,12 @@ function installedRule(catalog: RuleCatalog, id: string): LocalRule[] {
   return [{ documents, config: null, files: rerailRuleFiles(document.rule) }];
 }
 
-/** Match the catalog's deterministic order, not the pack manifest's display order. */
+/**
+ * Match the catalog's deterministic order, not the pack manifest's display order. `catalog` holds every pack installed
+ * now: the stored program of a pack it no longer holds goes first.
+ */
 export async function prepareInstalledPacks(home: string, catalog: RuleCatalog, installed: readonly { id: string }[]): Promise<void> {
+  await endRemovedPacks(home, catalog);
   for (const { id } of installed) {
     const pack = catalog.packs.get(id);
     if (!pack || pack.rules.length < LARGE_GROUP) continue;

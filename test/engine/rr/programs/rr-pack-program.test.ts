@@ -5,7 +5,8 @@ import { expect, it, vi } from "vitest";
 import * as checks from "../../../../src/engine/catalog/pack-compile-checks.js";
 import type { RerailRuleEntry } from "../../../../src/engine/code-rule/code-rule-dsl-catalog.js";
 import * as fileLock from "../../../../src/engine/native/file-lock.js";
-import { localGroups, localProgram, prepareLocalProgram, programKey, usedPrograms } from "../../../../src/engine/rr/programs/rr-pack-program.js";
+import * as childProcess from "../../../../src/engine/rr/rr-child-process.js";
+import { localGroups, localProgram, prepareLocalProgram, programKey, usedPrograms, useProgram } from "../../../../src/engine/rr/programs/rr-pack-program.js";
 import { publishImage, restoreImage, type ImageOwner } from "../../../../src/engine/rr/programs/rr-program-image.js";
 import { RerailLocalChecks, type RerailLocalChecksHost } from "../../../../src/engine/rr/rr-local-checks.js";
 import { removeFolder } from "../../../support/platform/remove-folder.js";
@@ -81,7 +82,7 @@ const preparedElsewhere = (request: fileLock.LockRequest) => request.busy(undefi
 it.each([
   { lock: "fails", error: () => new Error("no space left on device"), tries: 1, said: ["no space left on device"] },
   { lock: "is held by another process", error: preparedElsewhere, tries: 2, said: [] },
-])("prepares a program again at the next opening only when its lock $lock", async ({ error, tries, said }) => {
+])("prepares a program again at the next opening only when its lock $lock or its rules change", async ({ error, tries, said }) => {
   const home = mkdtempSync(join(tmpdir(), "rr-unprepared-"));
   vi.spyOn(checks, "engineBuild").mockReturnValue("engine");
   const lock = vi.spyOn(fileLock, "withHomeLock").mockImplementation(async (_home, request) => {
@@ -93,6 +94,9 @@ it.each([
     expect(lock).toHaveBeenCalledTimes(tries);
     expect(log.mock.calls).toEqual(said.map(why => [`rerail: .rerail: could not store the prepared program of 128 pack rules in ${
       join(home, "rr-programs")}: ${why}. Until the rules change or Rerail restarts, each check of them prepares it in its own worker.\n`]));
+    // A changed rule file is another program, which a failure of the old one does not stop.
+    await prepareLocalProgram(home, { ...large, files: [{ path: "0.rerail", sha256: "changed" }] });
+    expect(lock).toHaveBeenCalledTimes(tries + 1);
   } finally {
     vi.restoreAllMocks();
     await removeFolder(home);
@@ -120,6 +124,29 @@ it("holds the program a session's warm-up asks for until the session closes", as
   } finally {
     vi.restoreAllMocks();
     vi.unstubAllEnvs();
+    await removeFolder(home);
+  }
+});
+
+it("stores a program without removing the one an open session uses", async () => {
+  const home = mkdtempSync(join(tmpdir(), "rr-kept-"));
+  vi.spyOn(checks, "engineBuild").mockReturnValue("engine");
+  vi.spyOn(childProcess, "runChild").mockImplementation(async (_request, _options, afterExit) => {
+    const directory = mkdtempSync(join(home, "child-"));
+    mkdirSync(join(directory, "image", "store"), { recursive: true });
+    writeFileSync(join(directory, "image", "store", "session.sqlite"), "prepared");
+    const outcome = { status: "completed", value: true, wallMs: 1, peakRssBytes: 0 } as const;
+    await afterExit?.(directory, outcome);
+    return outcome;
+  });
+  const held = { ...large, policies: [...large.policies, "held.rerail"] };
+  const release = useProgram(home, held);
+  try {
+    expect([await prepareLocalProgram(home, held), await prepareLocalProgram(home, large)]).toEqual([true, true]);
+    expect(readdirSync(join(home, "rr-programs")).sort()).toEqual([programKey(held), programKey(large)].sort());
+  } finally {
+    release();
+    vi.restoreAllMocks();
     await removeFolder(home);
   }
 });

@@ -10,13 +10,16 @@ import { removeFolder } from "../../support/platform/remove-folder.js";
 const home = realpathSync(mkdtempSync(join(tmpdir(), "rr-packs-update-")));
 afterAll(() => removeFolder(home));
 
-it("prepares an installed pack with no program stored for this engine, as `rerail update` ends", { timeout: PACK_RULE_TIMEOUT }, async () => {
+it("prepares an installed pack with no program stored for this engine, as `rerail update` ends, and removes it with the pack", { timeout: PACK_RULE_TIMEOUT }, async () => {
   vi.stubEnv("RERAIL_HOME", home);
   // Linked as `rerail packs add <folder>` leaves it, with nothing prepared: npm has no newer version of it to offer.
   // At least 128 of the pack's first rules check one file at a time.
   installPackDirectory(pythonPackOf(join(home, "python"), [], 176), "python", home);
   const images = join(home, "rr-programs");
   expect(existsSync(images)).toBe(false);
-  expect(await runPacksCommand(["update"], () => "", linkingPackStore(home, {}))).toBe(0);
+  const store = linkingPackStore(home, {});
+  expect(await runPacksCommand(["update"], () => "", store)).toBe(0);
   expect(readdirSync(images)).toHaveLength(1);
+  expect(await runPacksCommand(["remove", "python"], () => "", store)).toBe(0);
+  expect(readdirSync(images)).toEqual([]);
 });

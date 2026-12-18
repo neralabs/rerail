@@ -712,6 +712,8 @@ async function remove(args: readonly string[], usage: () => string, store: PackS
     if (problem !== undefined) throw new Error(problem);
     await store.remove(removed);
   });
+  // A removed pack's stored program goes with it; nothing is prepared.
+  await prepareInstalledPacks(store.home, loadRuleCatalog(store.home), []);
   write(installedLines(store.home));
   return 0;
 }

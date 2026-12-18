@@ -1,4 +1,10 @@
-/** A closed, empty-input program store. Only the preparer writes one. Each worker writes to its own copy. */
+/**
+ * A closed, empty-input program store. Only the preparer writes one. Each worker writes to its own copy. This module
+ * is the one owner of the stored programs under `<home>/rr-programs`, and the only code that removes one: a key names
+ * every input of its program, so a changed rule file or engine is another key, and the old image goes when the same
+ * pack is prepared again (`makeRoom`), when its pack is removed (`endInstalledImages`), or when it is found damaged
+ * (`restoreImage`).
+ */
 import { createHash } from "node:crypto";
 import { constants, createReadStream, existsSync } from "node:fs";
 import { copyFile, lstat, mkdir, readdir, readFile } from "node:fs/promises";
@@ -93,6 +99,16 @@ export async function publishImage(home: string, key: string, stage: string, own
 async function makeRoom(folder: string, owner: ImageOwner): Promise<void> {
   for (const name of (await readdir(folder)).filter(name => KEY.test(name) && !owner.used.has(name))) {
     if (await installedFor(join(folder, name)) === owner.pack) await removeScratch(join(folder, name));
+  }
+}
+
+/** The images installations prepared for packs `kept` does not name. Only the preparer holding the home lock calls this. */
+export async function endInstalledImages(home: string, kept: ReadonlySet<string>): Promise<void> {
+  const folder = join(home, "rr-programs");
+  if (!existsSync(folder)) return;
+  for (const name of (await readdir(folder)).filter(name => KEY.test(name))) {
+    const pack = await installedFor(join(folder, name));
+    if (pack !== undefined && !kept.has(pack)) await removeScratch(join(folder, name));
   }
 }
 
