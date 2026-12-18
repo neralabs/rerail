@@ -55,7 +55,7 @@ describe("RepositoryClaims", () => {
     claims.begin(B, "redirect", 20, command([W1], [`${MAIN}/src/out.py`]));
     expect(claims.claimsOn({ path: `${MAIN}/src/out.py`, checkout: MAIN, stamp: 21 }).evidence).toEqual([{ agent: B, basis: "command-target", callId: "redirect" }]);
 
-    // A tie by presence: A works in the checkout, B reached in; A's later call is the one kept.
+    // Presence: A works in the checkout and outranks B, who reached in; A's later call is the one kept.
     claims.begin(A, "first", 30, command([]));
     claims.begin(A, "second", 31, command([]));
     claims.begin(B, "cd", 30, command([MAIN]));
@@ -68,6 +68,15 @@ describe("RepositoryClaims", () => {
     expect(claims.claimsOn({ path: `${MAIN}/src/c.py`, checkout: MAIN, stamp: 32 }, folder => folder, [C]).evidence).toEqual([
       { agent: A, basis: "in-checkout", callId: "second" },
       { agent: C, basis: "declared" },
+    ]);
+    // The call kept is the one that began last, not the one seen last: here the later call began first.
+    const started = new RepositoryClaims();
+    started.home(A, MAIN);
+    started.begin(A, "late", 31, command([]));
+    started.begin(A, "early", 30, command([]));
+    started.finish(A, "early", 33, "ok");
+    expect(started.claimsOn({ path: `${MAIN}/src/e.py`, checkout: MAIN, stamp: 32 }).evidence).toEqual([
+      { agent: A, basis: "in-checkout", callId: "late" },
     ]);
     // An agent that reached into the checkout from elsewhere, where none works in it.
     const reached = new RepositoryClaims();

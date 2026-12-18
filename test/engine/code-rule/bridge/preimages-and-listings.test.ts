@@ -284,6 +284,52 @@ describe("CodeRuleBridge", () => {
     }));
   });
 
+  // An audit records one set of claimants with their evidence: one walk's changes, each claimed by another call of one
+  // session, are audited apart, and changes one call made are audited together.
+  it("audits apart the changes of one walk each call of a session claims, and together those of one call", async () => {
+    const root = await workspace();
+    const [a, b, c] = ["a.py", "b.py", "c.py"].map(name => join(root, "src", name)) as [string, string, string];
+    for (const path of [a, b, c]) await writeFile(path, "one\n");
+    await awaitClockAfter(a, b, c);
+    const auditGeneratedEdits = vi.fn(async (_sessionId: string, batch: CodeRuleEditBatch) => response(batch));
+    const bridge = createBridge(root, auditor(auditGeneratedEdits));
+    const shell = (command: string) => [effectOf("shell", { command }), { command }] as const;
+    // The first walk is held until both commands wrote, so it is the one walk that sees both changes.
+    const baseline = holdDiscovery("directories", root);
+    await bridge.openWorkspace("session-1");
+    await baseline.entered;
+    // shell-1 writes a.py alone; shell-2 begins after that and writes b.py while both run. Each change is claimed by the
+    // call that began last before it was written.
+    await bridge.begin("shell-1", ...shell("python3 write_a.py"));
+    await writeFile(a, "two\n");
+    await awaitClockAfter(a);
+    await bridge.begin("shell-2", ...shell("python3 write_b.py"));
+    await writeFile(b, "two\n");
+    await awaitClockAfter(b);
+    const final = bridge.checkpoint("final");
+    passes.push(final.catch(() => undefined));
+    baseline.release();
+    await final;
+    const audited = () => auditGeneratedEdits.mock.calls.map(([, batch]) => ({
+      paths: batch.edits.map(edit => edit.path).sort(), attributed: batch.attributed,
+    }));
+    expect(audited()).toEqual([
+      { paths: ["src/a.py"], attributed: writtenBy("session-1", "in-checkout", "shell-1") },
+      { paths: ["src/b.py"], attributed: writtenBy("session-1", "in-checkout", "shell-2") },
+    ]);
+    await expect(bridge.finish("shell-1")).resolves.toEqual([]);
+    await expect(bridge.finish("shell-2")).resolves.toEqual([]);
+
+    // One call that writes two files: one audit of both.
+    auditGeneratedEdits.mockClear();
+    await bridge.begin("shell-3", ...shell("python3 write_both.py"));
+    await writeFile(a, "three\n");
+    await writeFile(c, "three\n");
+    await awaitClockAfter(a, c);
+    await bridge.finish("shell-3");
+    expect(audited()).toEqual([{ paths: ["src/a.py", "src/c.py"], attributed: writtenBy("session-1", "in-checkout", "shell-3") }]);
+  });
+
   it("gives a shell write the preimage the session or Git holds, including its first sight of a file Git does not hold", async () => {
     const root = await workspace();
     const clean = join(root, "src", "clean.py");

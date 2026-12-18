@@ -294,7 +294,7 @@ type RewriteRow<Row> = (row: Row, write: (...values: unknown[]) => void) => void
  */
 function rewriteRows<Row extends Record<string, unknown>>(
   { client, failedRows }: DatabaseScrub,
-  query: { columns: readonly [string, ...string[]]; select: string; update: string; start: readonly null[]; rewritten?: (row: Row) => void },
+  query: { columns: readonly [string, ...string[]]; select: string; update: string; start: readonly null[]; rewritten?: ((row: Row) => void) | undefined },
   key: (row: Row) => unknown[],
   rewrite: RewriteRow<Row>,
 ): { scrubbed: number; read: number } {
@@ -313,8 +313,11 @@ function rewriteRows<Row extends Record<string, unknown>>(
       for (const [index, row] of rows.entries()) {
         try {
           rewrite(row, (...values) => {
-            write.run(...values, ...key(row));
-            query.rewritten?.(row);
+            // One savepoint: a row whose follow-up write fails keeps its old text, and the next run tries it again.
+            client.transaction(() => {
+              write.run(...values, ...key(row));
+              query.rewritten?.(row);
+            })();
             scrubbed += 1;
           });
         } catch (error) {
@@ -439,11 +442,18 @@ function scrubAudits(run: DatabaseScrub): Pick<DatabaseReport, "audits" | "audit
   }
 }
 
+/** Whether the file has this build's history tables, which the audit recorder writes (decision 0801), not triggers. */
+function recordsFacts(client: RerailDatabase["$client"]): boolean {
+  return tableColumns(client, "audit_violations").includes("at_merge_base");
+}
+
 /**
  * Rewrites the findings of `audits` and `audit_result_pages` rows through `findings`, as `rewriteRows` does. Each list
  * `scrubbedList` may scrub is read as text, so one stored as a BLOB reaches `scrubbedUnreadList` as a string, never a
  * Buffer. An audit's own violations are read as stored (`AuditRow`): they are never scrubbed as text, and a BLOB written
- * back as text would set off the history trigger, whose `json_each` fails on a list that is no JSON.
+ * back as text would reach `recordFindings` as a list it cannot read. An audit's facts are recorded again from its
+ * rewritten findings only in a file at this build's history schema: in one an earlier build left (the copy `rerail update`
+ * keeps), that build's triggers derive them as the row is written, and this build's recorder would not fit its tables.
  */
 function rewriteFindings(
   run: DatabaseScrub,
@@ -456,7 +466,7 @@ function rewriteFindings(
     update: "UPDATE audits SET violations_json = ?, failures_json = ? WHERE audit_id = ?",
     start: [null],
     // The audit's findings are its facts' source: they are recorded again from what it holds now (`audit-history.ts`).
-    rewritten: row => recordFindings(run.database, row.auditId),
+    rewritten: recordsFacts(run.client) ? row => recordFindings(run.database, row.auditId) : undefined,
   }, row => [row.auditId], findings);
   const auditPages = rewriteRows<PageRow>(run, {
     columns: ["audit_result_pages", "audit_id", "page_index", "violations_json", "failures_json"],

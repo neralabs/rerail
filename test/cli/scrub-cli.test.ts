@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { deserialize, serialize } from "node:v8";
+import Database from "better-sqlite3";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { runResetCommand } from "../../src/cli/project-cli.js";
 import { rewriteAppendedFile, runScrubCommand, scrubHintOnce } from "../../src/cli/scrub-cli.js";
@@ -15,6 +16,7 @@ import {
 } from "../../src/engine/index.js";
 import { withPendingFileLock } from "../../src/harness/index.js";
 import { damageTable } from "../support/engine/damaged-page.js";
+import { createFileBeforeStateBasedHistory } from "../support/storage/schema-before-state-based-history.js";
 import { backupPrivilegeSwitch } from "../support/platform/backup-privileges.js";
 import { NO_POSIX_MODES, POSIX_MODES } from "../support/platform/file-mode.js";
 import { linkFolder } from "../support/platform/links.js";
@@ -170,6 +172,46 @@ describe("rerail scrub", () => {
     expect(readFileSync(path, "utf8")).toBe(cut);
     expect(readFileSync(`${path}.1`, "utf8")).toBe(`{"reason":"${marker}`);
     expect(output).toHaveBeenCalledWith(`Unfinished last line in ${path} may still hold a secret.\n`);
+  });
+
+  // The copy `rerail update` keeps is the earlier build's file: its own triggers derive its history as scrub writes it.
+  it("scrubs the findings of the copy an update from a build before decision 0801 kept, and exits 0", async () => {
+    const root = await temporaryRoot();
+    const home = join(root, "home");
+    mkdirSync(home);
+    vi.stubEnv("RERAIL_HOME", home);
+    vi.spyOn(process.stdout, "write").mockReturnValue(true);
+    openRerailDatabase(join(home, "rerail.sqlite")).$client.close();
+    const token = `ghp_${randomUUID().replaceAll("-", "")}abcd`;
+    const copy = join(home, "rerail.sqlite.pre-update");
+    const older = createFileBeforeStateBasedHistory(copy);
+    try {
+      older.prepare("INSERT INTO sessions (session_id, host, cwd, started_at) VALUES ('s1', 'omp', ?, 1)").run(root);
+      const violation = {
+        id: "v1", ruleId: "acme:no-token", clauseId: "token", code: "TOKEN", mode: "log", message: `Token ${token} is committed`,
+        path: "src/a.ts", captures: {}, variables: { value: token },
+      };
+      older.prepare(
+        "INSERT INTO audits (audit_id, session_id, workspace_root, scope, mode, revision, rule_provenance_json, paths_json, started_at, finished_at, status, violations_json, failures_json) "
+          + "VALUES ('a1', 's1', ?, 'repository', 'log', 1, '[]', '[]', 1, 2, 'completed', ?, '[]')",
+      ).run(root, JSON.stringify([violation]));
+      const history = older.prepare("SELECT rule_id, violation_key FROM audit_violations WHERE audit_id = 'a1'");
+      const before = history.all();
+      expect(before).toHaveLength(1);
+      older.close();
+
+      expect(await runScrubCommand([], () => "usage")).toBe(0);
+
+      expect(databaseBytes(copy)).not.toContain(token);
+      const after = new Database(copy, { readonly: true });
+      try {
+        expect(after.prepare("SELECT rule_id, violation_key FROM audit_violations WHERE audit_id = 'a1'").all()).toEqual(before);
+      } finally {
+        after.close();
+      }
+    } finally {
+      if (older.open) older.close();
+    }
   });
 
   // The daemon holds the database open across a scrub, so no closing connection checkpoints for it.
