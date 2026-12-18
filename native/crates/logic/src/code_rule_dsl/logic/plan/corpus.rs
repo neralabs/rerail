@@ -4676,8 +4676,8 @@ fn run_observed_within(
     drop(psec.take()); psec = Some(crate::code_rule_dsl::logic::profile::span(|| "the parse, before its waves: the keeper".into()));
     let mut keeper: Option<keptstats::Keeper> = match memo {
         _ if !keeping => None,
-        // Kept under the whole program, and valid while it is the last whose entries the memo's space holds: another
-        // program's run since rewrote them (decision 0225 §2).
+        // Kept under the whole program and the memo's space (`keptstats::keeper_part`), and valid while it is the last
+        // whose entries that space holds: another program's run since rewrote them (decision 0225 §2).
         Some(memo::Memo::Stored(store)) => {
             let _s = crate::code_rule_dsl::logic::profile::span(|| "read the kept statistics".into());
             let last = last_before;

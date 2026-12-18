@@ -374,7 +374,8 @@ impl Keeper {
 
 impl Keeper {
     /// The keeper as kept facts of the store's corpus statistics' space (t33 step 6; decision 0096 §2 kept it as one
-    /// blob): partition `plan_part(plan)` of its fixed relations, every one put, so a write is the partition whole:
+    /// blob): partition `keeper_part(plan, program)` of its fixed relations, every one put, so a write is the partition
+    /// whole:
     ///
     /// - `keeper_build(format, plan0..3, build0..3)`: what it was counted under. The engine build that counted them
     ///   (Q102): its memo entries are of the build (decision 0077 §4), so another build's statistics name rows its memo
