@@ -8,6 +8,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync }
 import { homedir, tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import semver from "semver";
+import { lockChangesCore, shipsWithCore } from "./core-paths.mjs";
 import { enginePackageFor, hasEnginePackages } from "./engine/release.mjs";
 import { CHANGE_TYPES, changeType, changeTypeRefusal, changeTypeSections, releaseNoteEntry } from "./release-notes.mjs";
 
@@ -249,6 +250,33 @@ export function setRustEngineVersion(text, version) {
     throw new Error(`${RUST_ENGINE_VERSION_FILE} has no CURRENT constant to set`);
   }
   return updated;
+}
+
+/**
+ * The files core ships that the Release pull request writes core's version into, each with whether its `head` text
+ * differs from its `base` text by more than that write of `version` (setPackageVersion, setLockVersion beside the pack
+ * workspace entries the packs' release moves, setRustEngineVersion).
+ */
+const VERSION_FILES = {
+  "package.json": (base, head, version) => setPackageVersion(base, version) !== head,
+  "package-lock.json": (base, head, version) => lockChangesCore(JSON.stringify(setLockVersion(JSON.parse(base), version)), head),
+  [RUST_ENGINE_VERSION_FILE]: (base, head, version) => setRustEngineVersion(base, version) !== head,
+};
+
+/**
+ * The paths among `changed` (repository paths that differ between a base commit and a head commit) that change what
+ * core ships (`shipsWithCore`), apart from the Release pull request's write of `version` (the head's core version):
+ * a file it writes the version into counts only when it differs by more than that. A Release pull request's merge
+ * changes nothing else core ships, so a canary build of a commit with the same answer here carried the core a release
+ * of the merge ships (release.yml's gate on `next`, decision 0808). `read(side, path)` reads `path` at the base
+ * (`"base"`) or the head (`"head"`), called only for the files the version is written into.
+ */
+export function coreChangesBesideVersion(changed, read, version) {
+  return changed.filter((path) => {
+    if (!shipsWithCore(path)) return false;
+    const differs = VERSION_FILES[path];
+    return differs === undefined || differs(read("base", path), read("head", path), version);
+  });
 }
 
 /**

@@ -9,9 +9,9 @@ name: Package
 # (engine-packages.json, kernels-packages.json) are uploaded as the `rerail-package` artifact of the calling run. release.yml publishes what this builds; env-matrix.yml installs it on Azure VMs. One build, so the environment
 # matrix tests exactly what a release would ship.
 #
-# The packages take package.json's version, unless the caller gives `version`: journeys-nightly.yml packs a build of
-# main at a version no registry holds (scripts/release/candidates/main-build.mjs), which the release journeys install
-# and nothing publishes. The engines are compiled the same either way: no engine holds the version.
+# The packages take package.json's version, unless the caller gives `version`: release-canary.yml packs a canary build
+# of main at its canary version (scripts/release/candidates/main-build.mjs stamp). The engines are compiled the same
+# either way: no engine holds the version.
 #
 # Each native build and each `kernels-tool` build compiles through the Rust compile cache
 # (.github/actions/rust-compile-cache): it starts from the newest store saved on main as an artifact for that target

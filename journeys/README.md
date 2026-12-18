@@ -126,40 +126,50 @@ agent reads a login or configuration of your own home, and each gets only the pr
 agents run with full permissions (Claude Code's `bypassPermissions`, Codex's full access, Cursor's `--force`): the
 sandbox keeps them from your configuration, but not a command they run from the rest of the machine. So the tier
 starts only on a disposable machine: CI's runner (`CI=true`), or a VM or container you name as disposable with
-`RERAIL_JOURNEY_AGENT_LOCAL=1`. A1 reads the Claude Code plugin from the candidate's own tag (`v<version>`), so the
-checkout needs the release tags (`git fetch --tags`). A build has no tag: with `--build`, A1 reads the checkout's
-plugin and pins it to the build's version, so the checkout must be the commit the build was made from.
+`RERAIL_JOURNEY_AGENT_LOCAL=1`. A1 reads a release's Claude Code plugin from its own tag (`v<version>`), so the
+checkout needs the release tags (`git fetch --tags`). A canary has no tag: A1 reads its exact public npm manifest,
+requires the recorded `gitHead` commit in the checkout, and extracts that commit's plugin, pinning its install skill
+to the canary version. Missing or invalid provenance fails; the current checkout is never a fallback. With `--build`,
+A1 reads the checkout's plugin and pins it to the build's version, so the checkout must be the commit the build was made from.
 
 ## In CI
 
-`.github/workflows/journeys.yml` runs the suite around a release, never on a pull request: after core's publish to
-`next` (`release.yml`), before the packs' promotion (`release-packs.yml`), and by hand:
+`.github/workflows/journeys.yml` runs the suite around a release, never on a pull request: on every canary build
+(`release-canary.yml`, nightly and on demand), after core's publish to `next` (`release.yml`), before the packs'
+promotion (`release-packs.yml`), and by hand:
 
 ```bash
 gh workflow run journeys.yml --ref main -f core=<version | next>
+gh workflow run journeys.yml --ref main -f core=<canary version> -f channel=canary
 ```
+
+`channel` names where each pack's version comes from: `next` (the default), as `rerail update --channel next` installs
+it, or `canary`, a canary build's set, as a consumer on `canary` installs it (its `canary`, else its `next`, else its
+`latest`). The jobs hand it to the journeys as `RERAIL_JOURNEY_CHANNEL` (`support/run-config.ts`), which a local run
+can set too; the updates from older releases then update on that channel.
 
 It resolves the candidate set once, runs the scripted tier on Linux x64, macOS arm64 and Windows x64 and the agent tier
 on Linux x64 (with S5's Claude Code session on macOS arm64 and Windows x64 too), and, when every job passes, records the
-set it tested as the artifact `journeys-pass-<hash>`. Each promotion refuses unless a pass names the set npm holds once
-it is approved (`scripts/release/candidates/journeys-record.mjs check`;
-[docs/release.md](../docs/release.md#before-promoting)).
+set it tested as the artifact `journeys-pass-<hash>`, and, on the canary channel, as `journeys-pass-canary-<hash>`.
+Each promotion refuses unless a pass names the set npm holds once it is approved
+(`scripts/release/candidates/journeys-record.mjs check`; [docs/release.md](../docs/release.md#before-promoting)).
+Core and pack releases reach `next` only after matching canary contents and an exact full-set journeys pass, then
+protected `release` approval (`journeys-record.mjs canary` / `packs-canary`;
+[docs/release.md](../docs/release.md#before-publishing-to-next)).
 The run summary lists only failures and the passed count, each agent journey that passed only on its retry, and the
 packs left out of the candidate set, so not tested, with why.
 
-`.github/workflows/journeys-nightly.yml` runs it every night on `main`. It names the build
-`<core's next version>-main.g<commit>` (`scripts/release/candidates/main-build.mjs`): a version npm does not hold, newer
-than every release, and a prerelease of the release that will first hold what `main` holds, which is the release a
-journey's `FIRST_CORE_<FEATURE>` gate names. It packs `main` at that version as a release is packed (`package.yml`),
-and runs both tiers on the build (`journeys.yml` with `build`, which gives each job `--build`). That run records no
-pass, so no promotion counts it. One issue tracks a failure for as long as it lasts
-(`scripts/release/candidates/nightly-issue.mjs`): the first night that fails opens it, each later one comments on it
-and brings its description up to that night's failures and journey review, and the first night that passes closes it;
-the next failure opens a new one. A re-run of an older night, once a newer one has reported, leaves the issue
-as it is. To test `main` again once a fix is merged:
+`.github/workflows/release-canary.yml` runs it every night on `main`, on the canary build it published, or on the newest
+core on `canary`, `next` or `latest` on a quiet night, with the canary pack set, and on every canary run by hand
+(docs/release.md, "Automatic canary builds"). A canary goes to the downstream consumers only once they pass on it.
+One issue tracks a nightly failure for as long as it lasts (`scripts/release/candidates/nightly-issue.mjs`): the first
+night that fails opens it, each later one comments on it and brings its description up to that night's failures and
+journey review, and the first night that
+passes closes it; the next failure opens a new one. A re-run of an older night, once a newer one has reported, leaves
+the issue as it is. To test `main` again once a fix is merged, publish a canary of it, whose run runs the journeys:
 
 ```bash
-gh workflow run journeys-nightly.yml --ref main
+gh workflow run release-canary.yml --ref main
 ```
 
 `npm run test:journeys:unit` runs the unit tests in this folder, such as `inventories.test.ts`; CI's lint job runs them

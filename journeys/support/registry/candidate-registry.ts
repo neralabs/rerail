@@ -1,6 +1,6 @@
 /**
  * The candidate registry: an npm registry proxy that forwards every request to the real registry and rewrites one
- * thing, the `latest` dist-tag of the packages a journey names. Tarballs, signatures (`/-/npm/v1/keys`) and
+ * thing, the dist-tags (`latest`, or a channel's) of the packages a journey names. Tarballs, signatures (`/-/npm/v1/keys`) and
  * attestations are npmjs's own bytes, so `npm audit signatures` in a managed install still checks the real thing, and a
  * journey sees npm as it will be after a promotion (or as it is today) without publishing anything.
  *
@@ -42,6 +42,11 @@ export interface CandidateRegistry {
   url: string;
   /** Sets `dist-tags.latest` of each named package (by npm name, `@neralabs/rerail`), replacing any earlier setting. */
   setLatest(versions: Record<string, string>): void;
+  /**
+   * Sets `dist-tags[tag]` of each named package, replacing any earlier setting of that tag, as `setLatest` sets
+   * `latest`: a channel (`next`, `canary`) a journey updates on then names the candidate.
+   */
+  setTag(tag: string, versions: Record<string, string>): void;
   /**
    * Makes every later request meet `kind` ({@link RegistryFault}); `undefined` ends the fault. A request held `offline`
    * stays unanswered until the registry closes.
@@ -89,10 +94,10 @@ function packumentName(method: string | undefined, url: string): string | undefi
   return method === "GET" && PACKAGE_NAME.test(path) && !path.startsWith("-/") ? path : undefined;
 }
 
-/** `document` with `latest` naming `version`, which the packument must hold. */
-function withLatest(document: PackumentDocument, name: string, version: string): PackumentDocument {
-  if (document.versions?.[version] === undefined) throw new Error(`${name} has no version ${version} to make latest`);
-  return { ...document, "dist-tags": { ...document["dist-tags"], latest: version } };
+/** `document` with dist-tag `tag` naming `version`, which the packument must hold. */
+function withTag(document: PackumentDocument, name: string, tag: string, version: string): PackumentDocument {
+  if (document.versions?.[version] === undefined) throw new Error(`${name} has no version ${version} to make ${tag}`);
+  return { ...document, "dist-tags": { ...document["dist-tags"], [tag]: version } };
 }
 
 /**
@@ -184,7 +189,8 @@ export async function startCandidateRegistry(options: { upstream?: string; build
   const tarballs = new Map<string, BuildPackage>((build?.packages ?? []).map((each) => [tarballPath(each), each]));
   const builtAt = build?.indexedAt ?? "";
   const send = upstream.protocol === "https:" ? httpsRequest : httpRequest;
-  const latest = new Map<string, string>();
+  /** Each dist-tag set, with the version it names for each package. */
+  const tags = new Map<string, Map<string, string>>();
   const sockets = new Set<import("node:net").Socket>();
   const received: RegistryRequest[] = [];
   let fault: { kind: RegistryFault; delayMs: number } | undefined;
@@ -231,16 +237,19 @@ export async function startCandidateRegistry(options: { upstream?: string; build
     incoming.pipe(upstreamRequest);
   }
 
-  /** The change to the packument of `name`: the build's version of it added, then `latest` set, where either applies. */
+  /** The change to the packument of `name`: the build's version of it added, then each tag set, where either applies. */
   function packumentRewrite(name: string): Rewrite | undefined {
     const own = built.get(name);
-    const version = latest.get(name);
-    if (own === undefined && version === undefined) return undefined;
+    const moved = [...tags].flatMap(([tag, versions]) => {
+      const version = versions.get(name);
+      return version === undefined ? [] : [[tag, version] as const];
+    });
+    if (own === undefined && moved.length === 0) return undefined;
     return {
       absentOk: own !== undefined,
       change(document) {
         const held = own === undefined ? (document ?? {}) : withBuildVersion(document, own, builtAt);
-        return version === undefined ? held : withLatest(held, name, version);
+        return moved.reduce((changed, [tag, version]) => withTag(changed, name, tag, version), held);
       },
     };
   }
@@ -298,8 +307,10 @@ export async function startCandidateRegistry(options: { upstream?: string; build
   return {
     url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
     setLatest(versions) {
-      latest.clear();
-      for (const [name, version] of Object.entries(versions)) latest.set(name, version);
+      tags.set("latest", new Map(Object.entries(versions)));
+    },
+    setTag(tag, versions) {
+      tags.set(tag, new Map(Object.entries(versions)));
     },
     fault(kind, options = {}) {
       fault = kind === undefined ? undefined : { kind, delayMs: options.delayMs ?? SLOW_DELAY_MS };

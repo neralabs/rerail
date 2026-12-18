@@ -423,6 +423,8 @@ export interface LoadedRulePack {
   readonly sources: ReadonlyMap<string, unknown>;
   /** `pack.json` as read, for the catalog's digest. */
   readonly packJson: unknown;
+  /** The rules left out of a pack read with `leaveOutRefusedRules` (`readRulePack`), each with why. */
+  readonly leftOut?: readonly LeftOutPackRule[];
 }
 
 export interface RulePackRecommendation {
@@ -579,20 +581,34 @@ const withoutQuotedSource = (error: string): string => error.replace(/, got .*? 
  */
 export class RulePackBeingReadError extends Error {}
 
+/** The engine refused a `.rerail` document a pack's rule lists (at `path`), or it does what a pack's rule cannot do yet. */
+export class PackRuleRefusedError extends Error {
+  constructor(readonly ruleId: string, readonly path: string, message: string) {
+    super(message);
+  }
+}
+
+/** A rule a pack read with `leaveOutRefusedRules` (`readRulePack`) left out: its document's path and why. */
+export interface LeftOutPackRule {
+  readonly ruleId: string;
+  readonly path: string;
+  readonly reason: string;
+}
+
 /**
  * The engine's reading `described` of `document`, one of the `.rerail` documents `rule` lists: one the engine refuses,
  * or that does what a pack's `.rerail` rule cannot do yet (`unsupportedRerailRule`), fails the pack. One still being
  * read leaves the pack out for that read ({@link RulePackBeingReadError}).
  */
-function describedDocument(id: string, rule: RulePackFile["rules"][number], document: string, described: RrDescription | undefined): RerailDescription {
+function describedDocument(id: string, rule: RulePackFile["rules"][number], document: string, path: string, described: RrDescription | undefined): RerailDescription {
   if (described !== undefined && isBeingRead(described)) {
     throw new RulePackBeingReadError(`Rule pack ${id} lists ${rule.id}, whose document ${document} Rerail is still reading; the pack loads once that read is done`);
   }
   if (described === undefined || !described.ok) {
-    throw new Error(`Rule pack ${id} lists ${rule.id}, whose document ${document} the engine refuses: ${described === undefined ? "it was not read" : withoutQuotedSource(described.error)}`);
+    throw new PackRuleRefusedError(rule.id, path, `Rule pack ${id} lists ${rule.id}, whose document ${document} the engine refuses: ${described === undefined ? "it was not read" : withoutQuotedSource(described.error)}`);
   }
   const unsupported = unsupportedRerailRule(described, rule.mode);
-  if (unsupported !== undefined) throw new Error(`Rule pack ${id} lists ${rule.id}: ${unsupported}`);
+  if (unsupported !== undefined) throw new PackRuleRefusedError(rule.id, path, `Rule pack ${id} lists ${rule.id}: ${unsupported}`);
   return described;
 }
 
@@ -606,7 +622,7 @@ function readRerailPackDocument(id: string, directory: string, rule: RulePackFil
     const path = join(directory, document);
     // Read first: a document refused unread is refused for that, not as one the engine did not read.
     const source = readRuleFileText(path);
-    return { document, described: describedDocument(id, rule, document, described.get(path)), source };
+    return { document, described: describedDocument(id, rule, document, path, described.get(path)), source };
   };
   const first = read(rule.document);
   const parts = (rule.parts ?? []).map(read);
@@ -705,9 +721,11 @@ function checkPackEntries(directory: string): void {
  * most 1 MiB (`readRuleFileText`), `pack.json` parses, the npm package (when there is a `package.json`) is the
  * pack's, or else the directory is named for it, every rule's document is named for its id, exists and carries that
  * id, and its globs compile. The engine reads each `.rerail` document (`describe`), and the pack fails on one it
- * refuses. Throws an error naming the pack on the first problem.
+ * refuses, unless `leaveOutRefusedRules`: then that rule alone is left out, named in `leftOut` with its document's
+ * path, and the pack loads with the others (a pack a repository keeps, whose rules are judged one by one, as its
+ * `.rerail/rules/` are). Throws an error naming the pack on the first other problem.
  */
-export function readRulePack(directory: string, describe: RerailDescriber = describeRerailRules): LoadedRulePack {
+export function readRulePack(directory: string, describe: RerailDescriber = describeRerailRules, leaveOutRefusedRules = false): LoadedRulePack {
   checkPackEntries(directory);
   const path = join(directory, "pack.json");
   if (!existsSync(path)) throw new Error(`${directory} has no pack.json`);
@@ -718,7 +736,16 @@ export function readRulePack(directory: string, describe: RerailDescriber = desc
   const packageJson = readPackageJson(directory, file.id);
   const match = checkedMatch(file.id, file.match);
   const described = describeListed(directory, file, describe);
-  const rules = file.rules.map(rule => readPackRule(directory, file.id, rule, described));
+  const leftOut: LeftOutPackRule[] = [];
+  const rules = file.rules.flatMap(rule => {
+    try {
+      return [readPackRule(directory, file.id, rule, described)];
+    } catch (error) {
+      if (!leaveOutRefusedRules || !(error instanceof PackRuleRefusedError)) throw error;
+      leftOut.push({ ruleId: error.ruleId, path: error.path, reason: error.message });
+      return [];
+    }
+  });
   const pack: RulePack = {
     id: file.id,
     name: file.name,
@@ -735,7 +762,7 @@ export function readRulePack(directory: string, describe: RerailDescriber = desc
     rules: rules.map(({ rule }) => rule),
   };
   const sources = new Map(rules.flatMap(({ document, source }) => (document.kind === "code" ? [[document.rule.id, source] as const] : [])));
-  return { pack, packageJson, documents: rules.map(({ document }) => document), sources, packJson };
+  return { pack, packageJson, documents: rules.map(({ document }) => document), sources, packJson, ...(leftOut.length === 0 ? {} : { leftOut }) };
 }
 
 /**

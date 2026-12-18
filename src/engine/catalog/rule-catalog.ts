@@ -28,6 +28,7 @@ import {
   RULE_PACK_PACKAGE_NAME,
   rulePackPublisher,
   RulePackBeingReadError,
+  type LeftOutPackRule,
   type LoadedRulePack,
   type RulePack,
   type RulePackLocalSource,
@@ -265,6 +266,12 @@ export interface RuleCatalogOptions {
   readonly compileChecks?: PackCompileChecks;
   /** The folder or tarball a pack directory was installed from, where it was (`localSources`). */
   readonly localSources?: ReadonlyMap<string, RulePackLocalSource>;
+  /**
+   * The pack directories a repository keeps (a `path` entry of its configuration). Their core range is checked as
+   * semver reads it and nothing more ({@link repositoryPackCoreProblem}): no newer version of such a pack exists to
+   * update to, and the engine has read every one of its rules against this core by the time its range is checked.
+   */
+  readonly repositoryPacks?: ReadonlySet<string>;
 }
 
 /**
@@ -288,6 +295,60 @@ export function atOrPastBreakingCore(coreVersion: string): boolean {
 /** Why a `.rerail` pack carrying pre-0.3.0 `range` cannot load in this Rerail, in words for the person. */
 function preBreakingCoreProblem(range: string): string {
   return `it was written for an earlier Rerail (${range}) before ${RERAIL_PACK_CORE_FLOOR}'s rule-language changes; \`rerail packs update\` installs a ${RERAIL_PACK_CORE_FLOOR}+ pack`;
+}
+
+/**
+ * The command that migrates a repository to the running Rerail, run in one of its checkouts: it ports its `.rerail`
+ * rules, its repository packs' among them, and widens a repository pack's core range that leaves this Rerail out.
+ */
+export const MIGRATE_COMMAND = "rerail migrate";
+
+/**
+ * Why a repository pack's `.rerail` rule the engine refused (`engineSays`) cannot load, when its `range` admits a core
+ * before 0.3.0's rule-language changes: the rule was written for that language, and the repository ports it.
+ */
+function preBreakingRepositoryRuleProblem(range: string, engineSays: string): string {
+  return `its package.json says it is for Rerail ${range}, from before ${RERAIL_PACK_CORE_FLOOR}'s rule-language changes, and this Rerail cannot read one of its rules: ${engineSays}. Run \`${MIGRATE_COMMAND}\` in this repository to port its .rerail rules to this Rerail`;
+}
+
+/** `version`'s release, without a prerelease or build, as the lowest bound of a range admitting its prereleases: `0.3.4-0`. */
+const releaseFloor = (version: string): string => {
+  const parsed = semver.parse(version);
+  return parsed === null ? version : `${parsed.major}.${parsed.minor}.${parsed.patch}-0`;
+};
+
+/**
+ * Why core `coreVersion` cannot load a pack a repository keeps whose `package.json` names core `range`, or undefined
+ * when it can. The range alone decides, as semver reads it (prereleases included): a range that admits this core
+ * loads the pack, whichever releases before it the range admits too, since the engine has read each of its rules
+ * against this core; a pack with no `package.json` sets no bound. A range whose lowest version is past this core says
+ * the pack needs a newer Rerail, which `rerail update` installs; one that leaves this core out otherwise, or is no
+ * range, is widened by `rerail migrate` ({@link widenedRepositoryPackRange}).
+ */
+export function repositoryPackCoreProblem(range: string | undefined, coreVersion: string): string | undefined {
+  if (range === undefined) return undefined;
+  if (semver.validRange(range) === null) {
+    return `its package.json names Rerail ${JSON.stringify(range)}, which is no version range. Write the range of Rerail versions its rules run on there, or run \`${MIGRATE_COMMAND}\` in this repository, which writes "${widenedRepositoryPackRange(range, coreVersion)}"`;
+  }
+  if (satisfiesCoreRange(coreVersion, range)) return undefined;
+  if (isOlderThanCoreRange(coreVersion, range)) return `it needs a newer Rerail (${range}) than this one (${coreVersion}); \`rerail update\` installs the newest`;
+  return `its package.json says it is for Rerail ${range}, and this Rerail is ${coreVersion}. Run \`${MIGRATE_COMMAND}\` in this repository: it widens the range to "${widenedRepositoryPackRange(range, coreVersion)}", which keeps every release it admits now, and ports the pack's .rerail rules to this Rerail`;
+}
+
+/**
+ * The core range a repository pack's `package.json` should name so core `coreVersion` loads it, keeping every release
+ * `range` admits: undefined when `range` already admits `coreVersion`, names no bound, or needs a newer Rerail (a
+ * rewrite must never hide that). A range every version of which is older than `coreVersion` becomes `>=` its lowest
+ * version, admitting that one and every later one; a range with versions on both sides of `coreVersion` keeps them,
+ * with `|| >=` this release added. A range that is no range becomes `>=` this release.
+ */
+export function widenedRepositoryPackRange(range: string | undefined, coreVersion: string): string | undefined {
+  if (range === undefined) return undefined;
+  if (semver.validRange(range) === null) return `>=${releaseFloor(coreVersion)}`;
+  if (satisfiesCoreRange(coreVersion, range) || isOlderThanCoreRange(coreVersion, range)) return undefined;
+  const lowest = semver.minVersion(range);
+  if (lowest === null) return `>=${releaseFloor(coreVersion)}`;
+  return semver.gtr(coreVersion, range, { includePrerelease: true }) ? `>=${lowest.version}` : `${range} || >=${releaseFloor(coreVersion)}`;
 }
 
 /** Whether `loaded` ships at least one rule written in `.rerail`. */
@@ -336,11 +397,14 @@ function packProblem(
   // Repositories add packs by id: while Rerail's own pack for an id is installed, no other pack runs in its place.
   const keeper = reserved.get(pack.id);
   if (keeper !== undefined && pack.publisher !== RERAIL_PUBLISHER) return { reason: `pack id ${pack.id} is kept for ${keeper}, which is installed but left out` };
-  if (options.coreVersion !== undefined) {
+  if (options.coreVersion !== undefined && options.repositoryPacks?.has(directory) === true) {
+    const problem = repositoryPackCoreProblem(packageJson?.peerDependencies[RERAIL_PACKAGE_NAME], options.coreVersion);
+    if (problem !== undefined) return { reason: problem, coreRange: true };
+  } else if (options.coreVersion !== undefined) {
     if (packageJson === undefined) return { reason: `pack ${pack.id} has no package.json naming the core versions it fits` };
     const range = packageJson.peerDependencies[RERAIL_PACKAGE_NAME];
     if (range === undefined || !satisfiesCoreRange(options.coreVersion, range)) return { reason: coreRangeProblem(range, options.coreVersion), coreRange: true };
-    if (atOrPastBreakingCore(options.coreVersion) && shipsRerailRules(loaded) && admitsPreBreakingCore(range)) return { reason: preBreakingCoreProblem(range), coreRange: true };
+    if (pack.localSource === undefined && atOrPastBreakingCore(options.coreVersion) && shipsRerailRules(loaded) && admitsPreBreakingCore(range)) return { reason: preBreakingCoreProblem(range), coreRange: true };
   }
   const clash = ruleClash(pack, holders, owner);
   return clash === undefined ? undefined : { reason: clash };
@@ -469,7 +533,7 @@ export function packsWithRulesNotRun(catalog: RuleCatalog): { readonly name: str
  * rule documents this core cannot read: a pack made for a newer Rerail, which is then told so and not shown the
  * schema's refusal of what it does not know.
  */
-function unreadCoreRangeProblem(directory: string, coreVersion: string | undefined, errorMessage?: string): string | undefined {
+function unreadCoreRangeProblem(directory: string, coreVersion: string | undefined, errorMessage?: string, repository = false): string | undefined {
   if (coreVersion === undefined) return undefined;
   let range: unknown;
   try {
@@ -479,7 +543,7 @@ function unreadCoreRangeProblem(directory: string, coreVersion: string | undefin
     return undefined;
   }
   if (typeof range !== "string" || semver.validRange(range) === null) return undefined;
-  if (!satisfiesCoreRange(coreVersion, range)) return coreRangeProblem(range, coreVersion);
+  if (!satisfiesCoreRange(coreVersion, range)) return repository ? repositoryPackCoreProblem(range, coreVersion) : coreRangeProblem(range, coreVersion);
   // A 0.2.x pack published with an open range (`>=0.2.3-0`) whose `.rerail` rules this 0.3.0 engine refuses: tell the
   // person it predates 0.3.0's rule-language changes rather than showing raw compiler diagnostics. Never mislabel a
   // runner timeout, memory stop, or child-process failure as a pre-0.3.0 rule-language mismatch.
@@ -489,7 +553,7 @@ function unreadCoreRangeProblem(directory: string, coreVersion: string | undefin
     && !/(?:was stopped past its|did not finish reading it|it was not read|deadline|memory|child process)/iu.test(errorMessage)
     && admitsPreBreakingCore(range)
   ) {
-    return preBreakingCoreProblem(range);
+    return repository ? preBreakingRepositoryRuleProblem(range, errorMessage) : preBreakingCoreProblem(range);
   }
   return undefined;
 }
@@ -548,6 +612,77 @@ function engineVerdict(loaded: LoadedRulePack, options: RuleCatalogOptions, engi
   }
 }
 
+/** What the catalog makes of a repository pack's rules one by one ({@link repositoryRuleVerdict}). */
+interface RepositoryRuleVerdict {
+  /** The pack without the rules left out. */
+  readonly loaded: LoadedRulePack;
+  /** Each rule left out, with its document's path and why. */
+  readonly leftOut: readonly LeftOutPackRule[];
+  /** Never a problem: what the engine refuses is in `leftOut`. */
+  readonly verdict: PackVerdict;
+}
+
+/** The path of the document `pack.json` lists for rule `ruleId` of the pack in `directory`, else the directory. */
+function listedDocumentPath(loaded: LoadedRulePack, directory: string, ruleId: string): string {
+  const rules = (loaded.packJson as { rules?: unknown } | null)?.rules;
+  const listed = Array.isArray(rules) ? (rules as Array<{ id?: unknown; document?: unknown }>).find(rule => rule.id === ruleId)?.document : undefined;
+  return typeof listed === "string" ? join(directory, ...listed.split("/")) : directory;
+}
+
+/**
+ * The rules of `loaded`, a pack a repository keeps in `directory`, judged one by one, as its `.rerail/rules/` are: a
+ * rule the engine refuses (`engineRefusal`, while `engine.compile` holds) is left out beside those `readRulePack` left
+ * out, and the pack loads with the others. A rule the engine loads without running is in `notRun`, as in any pack.
+ */
+function repositoryRuleVerdict(loaded: LoadedRulePack, directory: string, options: RuleCatalogOptions, engine: { compile: boolean }): RepositoryRuleVerdict {
+  const leftOut: LeftOutPackRule[] = [...loaded.leftOut ?? []];
+  // Most local packs load whole. Reuse the persisted compile verdict instead of recompiling every JSON rule at
+  // every CLI/daemon start; only a refused pack needs the per-rule pass to keep its readable rules running.
+  const whole = engineVerdict(loaded, options, engine);
+  if (whole.problem === null) return { loaded, leftOut, verdict: whole };
+  const notRun: string[] = [];
+  const refused = new Set<string>();
+  const rerail = options.coreVersion === undefined ? "this Rerail" : `this Rerail (${options.coreVersion})`;
+  for (const document of engine.compile ? loaded.documents : []) {
+    let says: EngineRefusal | undefined;
+    try {
+      says = engineRefusal(document);
+    } catch (error) {
+      if (!(error instanceof EngineUnavailableError)) throw error;
+      engine.compile = false;
+      break;
+    }
+    if (says === undefined) continue;
+    if ("notRun" in says) {
+      notRun.push(document.rule.id);
+      continue;
+    }
+    refused.add(document.rule.id);
+    leftOut.push({ ruleId: document.rule.id, path: listedDocumentPath(loaded, directory, document.rule.id), reason: `${rerail} cannot run rule ${document.rule.id} of pack ${loaded.pack.id}. The engine says: ${says.leavesPackOut}` });
+  }
+  const kept = refused.size === 0 ? loaded : {
+    ...loaded,
+    pack: { ...loaded.pack, rules: loaded.pack.rules.filter(rule => !refused.has(rule.id)) },
+    documents: loaded.documents.filter(document => !refused.has(document.rule.id)),
+    sources: new Map([...loaded.sources].filter(([id]) => !refused.has(id))),
+  };
+  return { loaded: kept, leftOut, verdict: { problem: null, notRun } };
+}
+
+/**
+ * Why rule `left` of repository pack `pack` is left out, with what fixes it: a `.engine` newer than this engine is
+ * fixed by `rerail update`; a `.rerail` rule of a pack whose range admits a Rerail before 0.3.0's rule-language changes
+ * was written for that language, and `rerail migrate` ports it. Otherwise the engine's words say what to change.
+ */
+function leftOutRuleReason(left: LeftOutPackRule, pack: LoadedRulePack, coreVersion: string | undefined): string {
+  if (/\.engine "[^"]*" requires Rerail engine/u.test(left.reason)) return `${left.reason}. \`rerail update\` installs the newest Rerail`;
+  const range = pack.packageJson?.peerDependencies[RERAIL_PACKAGE_NAME];
+  if (left.path.endsWith(".rerail") && range !== undefined && coreVersion !== undefined && atOrPastBreakingCore(coreVersion) && admitsPreBreakingCore(range)) {
+    return `${left.reason}. The pack's package.json says it is for Rerail ${range}, from before ${RERAIL_PACK_CORE_FLOOR}'s rule-language changes: run \`${MIGRATE_COMMAND}\` in this repository to port its .rerail rules to this Rerail`;
+  }
+  return left.reason;
+}
+
 /**
  * The catalog of the packs in `packDirectories`, read from disk on every call. Each pack is read and checked on its
  * own (`readRulePack`, its package name against the one npm installed it under, then the core range and the engine
@@ -568,14 +703,16 @@ export function readRuleCatalog(packDirectories: readonly string[], options: Rul
     const id = trusted === null ? undefined : packIdOfPackage(trusted);
     if (trusted !== null && id !== undefined && rulePackPublisher(trusted) === RERAIL_PUBLISHER && !reserved.has(id)) reserved.set(id, trusted);
   };
+  // Retained file: provenance, not the installed copy's path, distinguishes local packs from published packages.
+  const isRepository = (directory: string): boolean => options.repositoryPacks?.has(directory) === true || options.localSources?.has(directory) === true;
   packDirectories.forEach((directory, at) => {
     try {
-      const loaded = readRulePack(directory, options.compileChecks?.describe ?? describeRerailRules);
+      const loaded = readRulePack(directory, options.compileChecks?.describe ?? describeRerailRules, isRepository(directory));
       const localSource = options.localSources?.get(directory);
       read.push({ at, directory, loaded: localSource === undefined ? loaded : { ...loaded, pack: { ...loaded.pack, localSource } } });
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : String(error);
-      const coreRange = unreadCoreRangeProblem(directory, options.coreVersion, errorMessage);
+      const coreRange = unreadCoreRangeProblem(directory, options.coreVersion, errorMessage, isRepository(directory));
       const reason = coreRange ?? errorMessage;
       const entry = coreRange === undefined && error instanceof RulePackBeingReadError ? { ...skippedPack(directory, reason), beingRead: true as const } : skippedPack(directory, reason);
       reserve(directory, entry.packageName);
@@ -587,14 +724,20 @@ export function readRuleCatalog(packDirectories: readonly string[], options: Rul
   const owner = new Map<string, string>();
   const notRun = new Map<string, string>();
   const engine = { compile: options.compile === true };
-  for (const { at, directory, loaded: pack } of read.sort((left, right) => comparePackPrecedence(left.loaded, right.loaded))) {
+  for (const { at, directory, loaded: asRead } of read.sort((left, right) => comparePackPrecedence(left.loaded, right.loaded))) {
+    // A repository pack's rules are judged one by one: a rule the engine refuses is left out, named, and the rest run.
+    const judged = isRepository(directory) ? repositoryRuleVerdict(asRead, directory, options, engine) : undefined;
+    const pack = judged?.loaded ?? asRead;
     const claimed = packProblem(pack, directory, { holders, owner, reserved }, options);
-    const verdict = claimed === undefined ? engineVerdict(pack, options, engine) : undefined;
+    const verdict = claimed === undefined ? judged?.verdict ?? engineVerdict(pack, options, engine) : undefined;
     const problem = claimed?.reason ?? verdict?.problem ?? undefined;
     if (problem !== undefined) {
       reserve(directory, pack.pack.packageName);
       skipped.push({ at, entry: { ...skippedPack(directory, problem), ...(claimed?.coreRange === true ? { [packCoreRange]: true as const } : {}) } });
       continue;
+    }
+    for (const left of judged?.leftOut ?? []) {
+      skipped.push({ at, entry: { path: left.path, packageName: pack.pack.packageName, version: pack.pack.version, reason: leftOutRuleReason(left, pack, options.coreVersion) } });
     }
     holders.set(pack.pack.id, pack.pack.packageName ?? directory);
     for (const rule of pack.pack.rules) owner.set(rule.id, pack.pack.id);
@@ -717,9 +860,8 @@ function readInstalled(home: string, stamp: string, coreVersion: string, reads: 
  * the home's top folder, where `current` is, is never watched), the last load's catalog is returned without stamping
  * a file.
  */
-export function loadRuleCatalog(home: string = defaultRerailHome()): RuleCatalog {
+export function loadRuleCatalog(home: string = defaultRerailHome(), coreVersion: string = managedCoreVersion(home)): RuleCatalog {
   const reads = ruleFileReads();
-  const coreVersion = managedCoreVersion(home);
   if (installed !== undefined && installedHolds(installed, home, coreVersion, reads)) return installed.catalog;
   const stamp = installedStamp(home, packDirectoriesOnDisk(home, reads), coreVersion, reads);
   // A reading the daemon took off its thread landed since (`ruleFilesGeneration`): a rule left out as being read loads

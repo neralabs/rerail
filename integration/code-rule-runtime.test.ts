@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   NativeCodeRuleEnforcer,
+  ENGINE_CALL_DEADLINE_MS,
   type AuditRecorder,
   type AuditInput,
   type AuditResult,
@@ -28,7 +29,7 @@ async function rootDirectory(): Promise<string> {
 }
 
 async function settled(enforcer: NativeCodeRuleEnforcer) {
-  await expect.poll(() => enforcer.snapshotStatus().pending, { timeout: 15_000, interval: 10 }).toBe(false);
+  await expect.poll(() => enforcer.snapshotStatus().pending, { timeout: ENGINE_CALL_DEADLINE_MS, interval: 10 }).toBe(false);
   return enforcer.snapshotStatus();
 }
 
@@ -146,7 +147,9 @@ async function fixture(
   });
   return { deliveries, enforcer };
 }
-describe("Rerail code rule runtime", () => {
+// Cold indexing and a check may each use the engine's call deadline. Vitest's 5 s default can interrupt valid work
+// on a loaded runner before the product's own timeout reports a failure; leave one more call's bound for cleanup.
+describe("Rerail code rule runtime", { timeout: ENGINE_CALL_DEADLINE_MS * 3 }, () => {
   it("starts generation without waiting for, or inheriting violations from, the initial repository audit", async () => {
     const root = await rootDirectory();
     await writeFile(join(root, "api", "existing.py"), "print('existing')\n");

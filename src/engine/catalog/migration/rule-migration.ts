@@ -17,12 +17,14 @@ import { and, asc, eq, inArray, isNull } from "drizzle-orm";
 import { compiledCodeRuleLanguageNotSupported } from "../../code-rule/code-rule-compile.js";
 import type { CodeRuleLanguageNotSupported } from "../../code-rule/code-rule-language-support.js";
 import { codeRuleSchema, type CodeRule } from "../../code-rule/code-rule-schema.js";
-import { removeScratch, replaceFileSync } from "../../file-replace.js";
+import { removeScratch } from "../../file-replace.js";
+import { migrationWriter } from "../../migration/upgrade-migration.js";
 import { GitUnavailableError, runGitAsync } from "../../git.js";
 import { compareDeterministicStrings, stableJsonText } from "../../stable-json.js";
 import type { RerailDatabase } from "../../storage/database.js";
 import {
   checkouts,
+  checkoutRuleFiles,
   libraryRules,
   repositories,
   ruleAttachments,
@@ -31,6 +33,7 @@ import {
   type RuleKind,
 } from "../../storage/schema.js";
 import { physicalPath } from "../checkout-control.js";
+import { recordRepositoryRules, recordedRepositoryRules } from "../repository-rules/recorded-rules.js";
 import { checkoutRecords } from "../checkouts/checkout-removal.js";
 import {
   folderContains,
@@ -55,12 +58,15 @@ import { stderrRowLog } from "../rule-quarantine.js";
 import { conversationRuleSchema, type ConversationRule } from "../rule-schema.js";
 import { ruleKindOf, type RuleDocument } from "../rule-store.js";
 import {
+  forgetCheckoutCatalog,
   ruleFilesIn,
+  ruleIdOfText,
   WORKTREE_PACK_ID,
   WORKTREE_RULES_FOLDER,
   worktreeRuleCatalog,
   worktreeRulesDirectory,
 } from "../worktree-pack.js";
+import { currentRuleFileReads } from "../watch/rule-file-reads.js";
 
 /** Windows reserved device names that cannot be used as a file stem on NTFS. */
 const WINDOWS_RESERVED_STEM = /^(?:con|prn|aux|nul|com[0-9]|lpt[0-9])$/iu;
@@ -87,12 +93,14 @@ export type InProgressGitOp = "rebase" | "merge" | "cherry-pick";
 /** A recorded checkout that currently exists on disk and can receive migrated `.rerail/rules/` files. */
 export interface MigrationCheckout {
   readonly checkoutPath: string;
-  readonly main: boolean;
+  /** Undefined when Git gave no answer where the checkout is: it may be the main checkout or a linked worktree. */
+  readonly main: boolean | undefined;
   readonly branch: string | null;
   readonly lastSeenAt: number;
   readonly accepted: boolean;
-  readonly dirty: boolean;
-  readonly inProgressGitOp: InProgressGitOp | null;
+  /** Undefined when Git could not report changes or locate the operation markers, respectively. */
+  readonly dirty: boolean | undefined;
+  readonly inProgressGitOp: InProgressGitOp | null | undefined;
 }
 
 /** A readable, non-copied library rule attached to a repository that can be migrated into `.rerail/rules/`. */
@@ -133,10 +141,23 @@ export interface FindMovableLibraryRulesOptions {
   readonly repositoryKey?: RepositoryKey;
 }
 
+/** Where a move's file writes go: one file replaced whole, or removed (`rerail migrate`'s writer, which a test stops). */
+export interface RuleFileWriter {
+  write(path: string, text: string): void;
+  remove(path: string): void;
+}
+
+/** Direct moves share the migration writer's atomic replacement and interrupted-write cleanup. */
+const DIRECT_WRITER: RuleFileWriter = migrationWriter();
+
 export interface MigrateLibraryRulesOptions {
   readonly repositoryKey: RepositoryKey;
   readonly checkoutPath: string;
   readonly ruleIds?: readonly string[];
+  /** Where the files go; written directly without it. */
+  readonly writer?: RuleFileWriter;
+  /** Work out each rule's files without writing them, or checking that they load (`written[].files`). */
+  readonly dryRun?: boolean;
 }
 
 /** A library rule written into `<checkout>/.rerail/rules/` and verified to load in the worktree pack. */
@@ -154,12 +175,16 @@ export interface WrittenMigratedRule {
   readonly warnings: readonly string[];
   /** Why the written JSON code rule does not run yet (unsupported language or capability), if any. */
   readonly inactive?: CodeRuleLanguageNotSupported;
+  /** Each file written (or, in a dry run, to write), included files first, with its text. */
+  readonly files: ReadonlyArray<{ readonly path: string; readonly text: string }>;
 }
 
 /** A requested rule that is already loaded from the checkout's `.rerail/rules/` directory. */
 export interface AlreadyInRepoRule {
   readonly ruleId: string;
   readonly relativePath?: string;
+  /** The repository's file holds other text than the move would write: the repository's rule runs there, not the database's. */
+  readonly differs?: boolean;
 }
 
 /** A rule that failed validation, ignore checks, helper-file conflict checks, or worktree catalog loading. */
@@ -197,6 +222,8 @@ export interface CleanMigratedLibraryRulesOptions {
   readonly checkoutPath: string;
   readonly ruleIds?: readonly string[];
   readonly force?: boolean;
+  /** Automatic retirement removes only attachments; older Rerail versions still need every library row. */
+  readonly preserveLibrary?: boolean;
 }
 
 export interface RetireMergedLibraryRulesOptions {
@@ -317,35 +344,27 @@ export async function checkoutBranchName(checkoutPath: string): Promise<string |
   }
 }
 
-/** Whether `checkoutPath` has uncommitted working-tree or index changes (`git status --porcelain`). */
-async function checkoutDirty(checkoutPath: string, git: boolean): Promise<boolean> {
+/** Only a successful status with empty output means the checkout is clean. */
+async function checkoutGitOutput(checkoutPath: string, args: readonly string[]): Promise<string | undefined> {
+  const result = await runGitAsync(checkoutPath, args).catch(() => undefined);
+  return result?.status === 0 ? result.stdout.trim() : undefined;
+}
+
+async function checkoutDirty(checkoutPath: string, git: boolean): Promise<boolean | undefined> {
   if (!git) return false;
-  try {
-    const status = await runGitAsync(checkoutPath, ["status", "--porcelain"]);
-    return status.status === 0 && status.stdout.trim().length > 0;
-  } catch (error) {
-    if (error instanceof GitUnavailableError) return false;
-    return false;
-  }
+  const status = await checkoutGitOutput(checkoutPath, ["status", "--porcelain"]);
+  return status === undefined ? undefined : status.length > 0;
 }
 
 /** Detect an in-progress rebase, merge, or cherry-pick in `checkoutPath`'s git directory. */
-async function checkoutInProgressGitOp(checkoutPath: string, git: boolean): Promise<InProgressGitOp | null> {
-  if (!git) return null;
-  try {
-    const gitDirResult = await runGitAsync(checkoutPath, ["rev-parse", "--git-dir"]);
-    if (gitDirResult.status !== 0) return null;
-    const rawGitDir = gitDirResult.stdout.trim();
-    if (rawGitDir.length === 0) return null;
-    const gitDir = resolve(checkoutPath, rawGitDir);
-    if (existsSync(join(gitDir, "rebase-merge")) || existsSync(join(gitDir, "rebase-apply"))) return "rebase";
-    if (existsSync(join(gitDir, "MERGE_HEAD"))) return "merge";
-    if (existsSync(join(gitDir, "CHERRY_PICK_HEAD"))) return "cherry-pick";
-    return null;
-  } catch (error) {
-    if (error instanceof GitUnavailableError) return null;
-    return null;
-  }
+async function checkoutInProgressGitOp(checkoutPath: string): Promise<InProgressGitOp | null | undefined> {
+  const rawGitDir = await checkoutGitOutput(checkoutPath, ["rev-parse", "--git-dir"]);
+  if (!rawGitDir) return undefined;
+  const gitDir = resolve(checkoutPath, rawGitDir);
+  if (existsSync(join(gitDir, "rebase-merge")) || existsSync(join(gitDir, "rebase-apply"))) return "rebase";
+  if (existsSync(join(gitDir, "MERGE_HEAD"))) return "merge";
+  if (existsSync(join(gitDir, "CHERRY_PICK_HEAD"))) return "cherry-pick";
+  return null;
 }
 
 /** Recorded checkouts of `repositoryKey` that currently exist on disk, main first then most recently seen. */
@@ -363,29 +382,38 @@ async function existingRepositoryCheckouts(db: RerailDatabase, repositoryKey: Re
   const present: MigrationCheckout[] = [];
   for (const row of rows) {
     if (!(await directoryExists(row.checkoutPath))) continue;
-    const location = await repositoryIdentityLocationAsync(row.checkoutPath);
-    const [branch, dirty, inProgressGitOp] = await Promise.all([
-      checkoutBranch(row.checkoutPath, location.git),
-      checkoutDirty(row.checkoutPath, location.git),
-      checkoutInProgressGitOp(row.checkoutPath, location.git),
-    ]);
-    present.push({
-      checkoutPath: row.checkoutPath,
-      main: location.main,
-      branch,
-      lastSeenAt: row.lastSeenAt,
-      accepted: row.accepted,
-      dirty,
-      inProgressGitOp,
-    });
+    present.push({ ...row, ...(await checkoutGitState(row.checkoutPath)) });
   }
   present.sort(
     (left, right) =>
-      Number(right.main) - Number(left.main)
+      mainRank(right) - mainRank(left)
       || right.lastSeenAt - left.lastSeenAt
       || compareDeterministicStrings(left.checkoutPath, right.checkoutPath),
   );
   return present;
+}
+
+/**
+ * What Git says of a recorded checkout. Where Git gave no answer where it is, all of it is unknown: it is offered neither
+ * as the main checkout nor as clean, so Enter does not write to it.
+ */
+async function checkoutGitState(checkoutPath: string): Promise<Pick<MigrationCheckout, "main" | "branch" | "dirty" | "inProgressGitOp">> {
+  const location = await repositoryIdentityLocationAsync(checkoutPath);
+  if (location.unanswered !== undefined) return { main: undefined, branch: null, dirty: undefined, inProgressGitOp: undefined };
+  const [branch, dirty, inProgressGitOp] = await Promise.all([
+    checkoutBranch(checkoutPath, location.git),
+    checkoutDirty(checkoutPath, location.git),
+    location.git ? checkoutInProgressGitOp(checkoutPath) : null,
+  ]);
+  return { main: location.main, branch, dirty, inProgressGitOp };
+}
+
+/**
+ * The main checkout first, then one Git gave no answer for, which may be the main checkout, then linked worktrees: a
+ * linked worktree is never offered first while the main checkout may be one Git did not answer for.
+ */
+function mainRank({ main }: MigrationCheckout): number {
+  return main === undefined ? 1 : main ? 2 : 0;
 }
 
 /** Attached library rule folders for one repository, grouped by rule id with sorted unique folders. */
@@ -657,6 +685,26 @@ function existingWorktreeRulePaths(checkoutRoot: string, catalog: RuleCatalog): 
   return paths;
 }
 
+/**
+ * The ids the files in `<checkoutRoot>/.rerail/rules/` name, loaded or not, by id: a file that names a rule and does not
+ * load still holds its id there (it wins over every other copy in that checkout), so nothing else is written under it.
+ */
+function namedWorktreeRuleFiles(checkoutRoot: string): Map<string, string> {
+  const named = new Map<string, string>();
+  for (const file of ruleFilesIn(worktreeRulesDirectory(checkoutRoot)) ?? []) {
+    if (!file.regular || file.size > MAX_RULE_FILE_BYTES) continue;
+    let text: string;
+    try {
+      text = readFileSync(file.path, "utf8");
+    } catch {
+      continue;
+    }
+    const id = ruleIdOfText(file.name, text);
+    if (typeof id === "string" && !named.has(id)) named.set(id, `${WORKTREE_RULES_FOLDER}/${file.name}`);
+  }
+  return named;
+}
+
 /** Choose a non-colliding file name in `rulesDir` (`<slug><ext>`, `<slug>-2<ext>`, `<slug>-3<ext>`, ...). */
 function chooseRuleFileName(rulesDir: string, ruleId: string, ext: ".rerail" | ".json"): string {
   const slug = ruleFilenameSlug(ruleId);
@@ -888,10 +936,10 @@ function ensureSubdirectories(rulesDir: string, targetDir: string): string[] {
 }
 
 /** Best-effort rollback of files and empty directories created for a single rule that failed worktree validation. */
-function rollbackWrittenFiles(files: readonly string[], dirs: readonly string[]): void {
+function rollbackWrittenFiles(files: readonly string[], dirs: readonly string[], writer: RuleFileWriter): void {
   for (const file of files) {
     try {
-      rmSync(file, { force: true });
+      writer.remove(file);
     } catch {
       // Best-effort rollback.
     }
@@ -929,8 +977,14 @@ export async function migrateLibraryRulesToCheckout(
   const branch = await checkoutBranch(checkoutRoot, location.git);
 
   const rulesDir = worktreeRulesDirectory(checkoutRoot);
+  // A previous attempt may have cached a partial catalog while a read failed. Re-read before treating an existing
+  // file as a name collision: otherwise its library rule can be written again as <slug>-2.
+  forgetCheckoutCatalog(checkoutRoot);
   const existingCatalog = worktreeRuleCatalog(installedCatalog, checkoutRoot);
   const existingPaths = existingWorktreeRulePaths(checkoutRoot, existingCatalog);
+  const namedFiles = namedWorktreeRuleFiles(checkoutRoot);
+  const writer = options.writer ?? DIRECT_WRITER;
+  const dryRun = options.dryRun === true;
 
   const attachmentsByRepo = attachedLibraryFolders(db, options.repositoryKey);
   const byRule = attachmentsByRepo.get(options.repositoryKey) ?? new Map<string, string[]>();
@@ -988,9 +1042,12 @@ export async function migrateLibraryRulesToCheckout(
       continue;
     }
 
-    if (existingCatalog.packOf.get(ruleId) === WORKTREE_PACK_ID) {
-      const existingPath = existingPaths.get(ruleId);
-      alreadyInRepo.push(existingPath === undefined ? { ruleId } : { ruleId, relativePath: existingPath });
+    const existingPath = existingPaths.get(ruleId);
+    if (existingCatalog.packOf.get(ruleId) !== WORKTREE_PACK_ID && namedFiles.has(ruleId)) {
+      // A broken file holding the id: a second file under it would make two rules of one id once the first is fixed.
+      const brokenPath = namedFiles.get(ruleId)!;
+      const loadReason = worktreeLoadError(existingCatalog, join(checkoutRoot, brokenPath));
+      failed.push({ ruleId, reason: `${brokenPath} names this rule and does not load (${loadReason}); fix or remove it, then move the rule again.` });
       continue;
     }
 
@@ -998,11 +1055,11 @@ export async function migrateLibraryRulesToCheckout(
     const format: "rerail" | "json" = rule.document.kind === "rerail" ? "rerail" : "json";
     const ext: ".rerail" | ".json" = format === "rerail" ? ".rerail" : ".json";
 
-    const fileName = chooseRuleFileName(rulesDir, ruleId, ext);
+    const fileName = existingCatalog.packOf.get(ruleId) === WORKTREE_PACK_ID ? "" : chooseRuleFileName(rulesDir, ruleId, ext);
     const relPath = `${WORKTREE_RULES_FOLDER}/${fileName}`;
     const fullPath = join(rulesDir, fileName);
 
-    if (await isGitIgnored(checkoutRoot, location.git, relPath)) {
+    if (fileName !== "" && await isGitIgnored(checkoutRoot, location.git, relPath)) {
       failed.push({
         ruleId,
         reason: `Git ignores "${relPath}" (matched by .gitignore or exclude rules); unignore ${WORKTREE_RULES_FOLDER}/ before migrating this rule.`,
@@ -1024,7 +1081,9 @@ export async function migrateLibraryRulesToCheckout(
         failed.push({ ruleId, reason: `Stored .rerail rule "${ruleId}" could not be read for migration.` });
         continue;
       }
-      const prepared = await prepareRerailHelperFiles(checkoutRoot, rulesDir, location.git, rawStored.files);
+      const prepared = fileName === ""
+        ? { ok: true as const, helpers: [] }
+        : await prepareRerailHelperFiles(checkoutRoot, rulesDir, location.git, rawStored.files);
       if (!prepared.ok) {
         failed.push({ ruleId, reason: prepared.reason });
         continue;
@@ -1047,6 +1106,23 @@ export async function migrateLibraryRulesToCheckout(
       content = `${JSON.stringify({ ...rule.document.rule, mode: effectiveMode }, null, 2)}\n`;
     }
 
+    if (fileName === "") {
+      // The repository's own file holds the id and loads: it runs here, whatever the database holds.
+      const current = existingPath === undefined ? undefined : textOrUndefined(join(checkoutRoot, existingPath));
+      const differs = current === undefined || normalizeRerailText(current) !== normalizeRerailText(content);
+      alreadyInRepo.push({ ruleId, ...(existingPath === undefined ? {} : { relativePath: existingPath }), ...(differs ? { differs: true } : {}) });
+      continue;
+    }
+
+    const planned = [
+      ...helpers.filter(helper => !helper.reuseExisting).map(helper => ({ path: helper.targetPath, text: helper.text })),
+      { path: fullPath, text: content },
+    ];
+    if (dryRun) {
+      written.push({ ruleId, kind, format, path: fullPath, relativePath: relPath, helperPaths: helpers.map(helper => helper.gitRelPath), mode: writtenMode, warnings, files: planned });
+      continue;
+    }
+
     assertSafeWorktreeRulesPath(checkoutRoot);
     const dotRerail = join(checkoutRoot, ".rerail");
     const dotRerailExisted = existsSync(dotRerail);
@@ -1060,21 +1136,23 @@ export async function migrateLibraryRulesToCheckout(
       for (const helper of helpers) {
         if (helper.reuseExisting) continue;
         createdDirs.push(...ensureSubdirectories(rulesDir, dirname(helper.targetPath)));
-        replaceFileSync(helper.targetPath, helper.text, { mode: 0o644 });
+        writer.write(helper.targetPath, helper.text);
         createdFiles.push(helper.targetPath);
       }
-      replaceFileSync(fullPath, content, { mode: 0o644 });
+      writer.write(fullPath, content);
       createdFiles.push(fullPath);
     } catch (error) {
-      rollbackWrittenFiles(createdFiles, createdDirs);
+      // A writer that stops the run (a test's crash) leaves what it wrote, as a crash would.
+      if (options.writer !== undefined) throw error;
+      rollbackWrittenFiles(createdFiles, createdDirs, writer);
       failed.push({ ruleId, reason: error instanceof Error ? error.message : String(error) });
       continue;
     }
 
-    const verifiedCatalog = worktreeRuleCatalog(installedCatalog, checkoutRoot);
+    const verifiedCatalog = worktreeRuleCatalog(installedCatalog, checkoutRoot, undefined, [], undefined, currentRuleFileReads());
     if (verifiedCatalog.packOf.get(ruleId) !== WORKTREE_PACK_ID) {
       const reason = worktreeLoadError(verifiedCatalog, fullPath);
-      rollbackWrittenFiles(createdFiles, createdDirs);
+      rollbackWrittenFiles(createdFiles, createdDirs, writer);
       failed.push({ ruleId, reason });
       continue;
     }
@@ -1091,6 +1169,7 @@ export async function migrateLibraryRulesToCheckout(
       mode: writtenMode,
       warnings,
       ...(inactive === undefined ? {} : { inactive }),
+      files: planned,
     });
   }
 
@@ -1366,6 +1445,15 @@ async function loadDefaultBranchRules(
   return { loaded, skippedReasons };
 }
 
+/** The text of the file at `path`, or undefined where it cannot be read. */
+function textOrUndefined(path: string): string | undefined {
+  try {
+    return readFileSync(path, "utf8");
+  } catch {
+    return undefined;
+  }
+}
+
 /** Normalize `.rerail` source / helper text for cross-platform comparison (CRLF -> LF, trimmed). */
 function normalizeRerailText(text: string): string {
   return text.replace(/\r\n/gu, "\n").trim();
@@ -1577,6 +1665,12 @@ export async function cleanMigratedLibraryRules(
             continue;
           }
 
+          if (options.preserveLibrary === true) {
+            const shared = tx.select({ id: checkoutRuleFiles.ruleId }).from(checkoutRuleFiles)
+              .innerJoin(checkouts, eq(checkouts.checkoutPath, checkoutRuleFiles.checkoutPath))
+              .where(and(eq(checkoutRuleFiles.ruleId, candidate.ruleId), eq(checkouts.repositoryKey, options.repositoryKey), eq(checkouts.main, true), eq(checkouts.accepted, true))).get();
+            if (shared === undefined) continue;
+          }
           tx.delete(ruleAttachments)
             .where(and(
               eq(ruleAttachments.repositoryKey, options.repositoryKey),
@@ -1592,7 +1686,7 @@ export async function cleanMigratedLibraryRules(
             .limit(1)
             .get();
 
-          if (remaining === undefined) {
+          if (remaining === undefined && options.preserveLibrary !== true) {
             tx.delete(libraryRules).where(eq(libraryRules.ruleId, candidate.ruleId)).run();
             tx.delete(ruleCatalogIdentities).where(eq(ruleCatalogIdentities.ruleId, candidate.ruleId)).run();
             result.push({ ruleId: candidate.ruleId, removedFromLibrary: true });
@@ -1702,11 +1796,17 @@ export async function retireMergedLibraryRules(
     return [];
   }
 
+  // A linked worktree may not have pulled the file: its durable main-checkout copy must exist first.
+  recordRepositoryRules(db, installedCatalog, options.repositoryKey);
+  const recorded = new Set(recordedRepositoryRules(db, options.repositoryKey).map(rule => rule.ruleId));
+  const shareable = overlapping.filter(candidate => recorded.has(candidate.ruleId));
+  if (shareable.length === 0) return [];
   const result = await cleanMigratedLibraryRules(db, installedCatalog, {
     repositoryKey: options.repositoryKey,
     checkoutPath: checkoutRoot,
-    ruleIds: overlapping.map(candidate => candidate.ruleId),
+    ruleIds: shareable.map(candidate => candidate.ruleId),
     force: false,
+    preserveLibrary: true,
   });
 
   const cleanedIds = new Set(result.cleaned.map(item => item.ruleId));
