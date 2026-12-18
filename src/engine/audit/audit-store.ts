@@ -1295,7 +1295,73 @@ function workspaceRoots(database: RerailDatabase, auditIds: readonly string[]): 
  * back, never waiting on the caller's thread; its times are taken when it is asked for. Every read here is of what this
  * process recorded, so it makes the waiting writes first (`#recorded`).
  */
-export class SqliteAuditStore implements AuditRecorder, AuditReader {
+/**
+ * The reads an audit store and a reader share, over `source()`'s connection: none (an empty answer) until a writer has
+ * created the database. Listings and aggregates cover the runs of `repositoryIds`, else of the repositories the
+ * instance was made for (`repositories`), else every run; a run or session addressed by its id is found whichever
+ * repository recorded it.
+ */
+abstract class AuditReads implements AuditReader {
+  readonly #repositories: Repository;
+
+  constructor(repositories: Repository) {
+    this.#repositories = repositories;
+  }
+
+  protected abstract source(): AuditSource | undefined;
+
+  get(auditId: string): AuditRecord | undefined {
+    const source = this.source();
+    const row = source?.database.select(auditColumns(source.database)).from(audits).where(eq(audits.auditId, auditId)).get();
+    return source === undefined || row === undefined ? undefined : records(source, [row])[0];
+  }
+  list(query: AuditQuery = {}, repositoryIds?: readonly string[]): AuditPage {
+    const source = this.source();
+    return source === undefined ? { audits: [], total: 0 } : listAudits(source, query, repositoryIds ?? this.#repositories);
+  }
+  listRepositoryAudits(query: RepositoryAuditQuery = {}, repositoryIds?: readonly string[]): RepositoryAuditPage {
+    const database = this.source()?.database;
+    return database === undefined ? { repositories: [], total: 0 } : listRepositoryAudits(database, query, repositoryIds ?? this.#repositories);
+  }
+  listRepositoryAuditEntries(query: RepositoryAuditEntryQuery): RepositoryAuditEntryPage | undefined {
+    const database = this.source()?.database;
+    return database === undefined ? undefined : listRepositoryAuditEntries(database, query);
+  }
+  repositoryAuditViolationPaths(auditId: string): string[] {
+    const database = this.source()?.database;
+    return database === undefined ? [] : repositoryAuditViolationPaths(database, auditId);
+  }
+  ruleActivity(since: number, repositoryIds?: readonly string[], checkout?: string): Map<string, RuleActivityTotals> {
+    const database = this.source()?.database;
+    return database === undefined ? new Map() : ruleActivity(database, since, repositoryIds ?? this.#repositories, checkout);
+  }
+  listViolationHistory(query: ViolationHistoryQuery, repositoryIds?: readonly string[]): ViolationHistoryPage {
+    // A malformed cursor is refused whether or not any history exists yet.
+    if (query.cursor !== undefined) decodeCursor(query.cursor, historyCursorSchema);
+    const source = this.source();
+    return source === undefined
+      ? { violations: [], total: 0, nextCursor: null }
+      : listViolationHistory(source, query, repositoryIds ?? this.#repositories);
+  }
+  workspaceRoots(auditIds: readonly string[]): Map<string, string> {
+    const database = this.source()?.database;
+    return database === undefined ? new Map() : workspaceRoots(database, auditIds);
+  }
+  claimants(auditIds: readonly string[]): Map<string, AgentRef[]> {
+    const database = this.source()?.database;
+    return database === undefined ? new Map() : readClaimants(database, auditIds);
+  }
+  sessionsWithViolations(since: number, repositoryIds?: readonly string[], checkout?: string): number {
+    const database = this.source()?.database;
+    return database === undefined ? 0 : sessionsWithViolations(database, since, repositoryIds ?? this.#repositories, checkout);
+  }
+  latestSummary(sessionId: string): AuditSummary | undefined {
+    const database = this.source()?.database;
+    return database === undefined ? undefined : latestAuditSummary(database, sessionId);
+  }
+}
+
+export class SqliteAuditStore extends AuditReads implements AuditRecorder {
   readonly supportsResultPages = true;
   readonly path: string;
   readonly #database: RerailDatabase;
@@ -1303,6 +1369,7 @@ export class SqliteAuditStore implements AuditRecorder, AuditReader {
   readonly #records: RecordWriter;
 
   constructor(path: string, database?: RerailDatabase, ownership: "owned" | "borrowed" = "owned") {
+    super(undefined);
     this.path = path;
     this.#ownsDatabase = database === undefined || ownership === "owned";
     this.#database = database ?? openRerailDatabase(path);
@@ -1354,28 +1421,29 @@ export class SqliteAuditStore implements AuditRecorder, AuditReader {
     pageIndex: number,
     result: Pick<AuditResult, "violations" | "failures">,
   ): void {
-    const violations = JSON.stringify(storedViolations(result.violations ?? []));
-    const failures = JSON.stringify(storedFailures(result.failures ?? []));
-    this.#records.write(database => database.$client
-      .prepare(
-        "INSERT INTO audit_result_pages(audit_id,page_index,violations_json,failures_json) " +
-          "SELECT ?,?,?,? WHERE EXISTS (SELECT 1 FROM audits WHERE audit_id=? AND status='running') " +
-          "ON CONFLICT(audit_id,page_index) DO UPDATE SET violations_json=excluded.violations_json,failures_json=excluded.failures_json",
-      )
-      .run(auditId, pageIndex, violations, failures, auditId), violations.length + failures.length);
+    const violations = storedViolations(result.violations ?? []);
+    const failures = storedFailures(result.failures ?? []);
+    // A page of an audit no longer running (finished or interrupted) is dropped: the write is one immediate
+    // transaction, so the audit cannot finish between the read and the insert.
+    this.#records.write(database => {
+      const running = database.select({ auditId: audits.auditId }).from(audits)
+        .where(and(eq(audits.auditId, auditId), eq(audits.status, "running"))).get();
+      if (running === undefined) return;
+      database.insert(auditResultPages).values({ auditId, pageIndex, violations, failures })
+        .onConflictDoUpdate({ target: [auditResultPages.auditId, auditResultPages.pageIndex], set: { violations, failures } }).run();
+    }, JSON.stringify(violations).length + JSON.stringify(failures).length);
   }
 
   finishResultPages(auditId: string, status: AuditStatus, unlistedFailureCount = 0): void {
     const finishedAt = Date.now();
     this.#records.write(database => {
-      const finished = database.$client
-        .prepare(
-          "UPDATE audits SET status=?, finished_at=?, " +
-            "violations_json=COALESCE((SELECT json_group_array(json(j.value)) FROM audit_result_pages p, json_each(p.violations_json) j WHERE p.audit_id=audits.audit_id ORDER BY p.page_index,j.key),'[]'), " +
-            "failures_json=COALESCE((SELECT json_group_array(json(j.value)) FROM audit_result_pages p, json_each(p.failures_json) j WHERE p.audit_id=audits.audit_id ORDER BY p.page_index,j.key),'[]') " +
-            "WHERE audit_id=? AND status='running'",
-        )
-        .run(status, finishedAt, auditId).changes > 0;
+      // The pages' lists joined in page order, as one list each (`json_each` keeps this in SQL).
+      const joined = (column: "violations_json" | "failures_json") => sql`coalesce((
+        SELECT json_group_array(json(entry.value)) FROM ${auditResultPages} page, json_each(page.${sql.raw(column)}) entry
+        WHERE page.audit_id = audits.audit_id ORDER BY page.page_index, entry.key), '[]')`;
+      const finished = database.update(audits)
+        .set({ status, finishedAt, violations: joined("violations_json"), failures: joined("failures_json") })
+        .where(and(eq(audits.auditId, auditId), eq(audits.status, "running"))).run().changes > 0;
       if (finished) {
         recordUnlisted(database, auditId, unlistedFailureCount);
         recordFindings(database, auditId);
@@ -1434,41 +1502,8 @@ export class SqliteAuditStore implements AuditRecorder, AuditReader {
     this.#records.writeUnless(idle, database => database.update(audits).set({ status: "interrupted", finishedAt }).where(running).run());
   }
 
-  get(auditId: string): AuditRecord | undefined {
-    const database = this.#recorded();
-    const row = database.select(auditColumns(database)).from(audits).where(eq(audits.auditId, auditId)).get();
-    return row === undefined ? undefined : records({ database, log: process.stderr }, [row])[0];
-  }
-  list(query: AuditQuery = {}, repositoryIds?: readonly string[]): AuditPage {
-    return listAudits({ database: this.#recorded(), log: process.stderr }, query, repositoryIds);
-  }
-  listRepositoryAudits(query: RepositoryAuditQuery = {}, repositoryIds?: readonly string[]): RepositoryAuditPage {
-    return listRepositoryAudits(this.#recorded(), query, repositoryIds);
-  }
-  listRepositoryAuditEntries(query: RepositoryAuditEntryQuery): RepositoryAuditEntryPage | undefined {
-    return listRepositoryAuditEntries(this.#recorded(), query);
-  }
-  repositoryAuditViolationPaths(auditId: string): string[] {
-    return repositoryAuditViolationPaths(this.#recorded(), auditId);
-  }
-  ruleActivity(since: number, repositoryIds?: readonly string[], checkout?: string): Map<string, RuleActivityTotals> {
-    return ruleActivity(this.#recorded(), since, repositoryIds, checkout);
-  }
-  listViolationHistory(query: ViolationHistoryQuery, repositoryIds?: readonly string[]): ViolationHistoryPage {
-    return listViolationHistory({ database: this.#recorded(), log: process.stderr }, query, repositoryIds);
-  }
-  workspaceRoots(auditIds: readonly string[]): Map<string, string> {
-    return workspaceRoots(this.#recorded(), auditIds);
-  }
-  claimants(auditIds: readonly string[]): Map<string, AgentRef[]> {
-    return readClaimants(this.#recorded(), auditIds);
-  }
-  sessionsWithViolations(since: number, repositoryIds?: readonly string[], checkout?: string): number {
-    return sessionsWithViolations(this.#recorded(), since, repositoryIds, checkout);
-  }
-
-  latestSummary(sessionId: string): AuditSummary | undefined {
-    return latestAuditSummary(this.#recorded(), sessionId);
+  protected source(): AuditSource {
+    return { database: this.#recorded(), log: process.stderr };
   }
 
   /**
@@ -1512,72 +1547,22 @@ function recordUnlisted(database: RerailDatabase, auditId: string, count: number
  * `repositoryId` (or several), listings and aggregates cover only runs of those sessions; a run or
  * session addressed by its id is found whichever repository recorded it.
  */
-export class SqliteAuditReader implements AuditReader {
+export class SqliteAuditReader extends AuditReads {
   readonly path: string;
   readonly #database: LazyReadonlyRerailDatabase;
-  readonly #repositoryId: Repository;
   readonly #log: AuditSource["log"];
 
   /** `log`: where the line that names an audit whose stored lists do not read goes (`sayUnreadable`). */
   constructor(path: string, { repositoryId, log = process.stderr }: { repositoryId?: string | readonly string[]; log?: AuditSource["log"] } = {}) {
+    super(repositoryId);
     this.path = path;
-    this.#repositoryId = repositoryId;
     this.#log = log;
     this.#database = new LazyReadonlyRerailDatabase(path);
   }
 
-  get(auditId: string): AuditRecord | undefined {
+  protected source(): AuditSource | undefined {
     const database = this.#database.open();
-    if (database === undefined) return undefined;
-    const row = database.select(auditColumns(database)).from(audits).where(eq(audits.auditId, auditId)).get();
-    return row === undefined ? undefined : records({ database, log: this.#log }, [row])[0];
-  }
-  list(query: AuditQuery = {}, repositoryIds?: readonly string[]): AuditPage {
-    const database = this.#database.open();
-    return database === undefined ? { audits: [], total: 0 } : listAudits({ database, log: this.#log }, query, repositoryIds ?? this.#repositoryId);
-  }
-  listRepositoryAudits(query: RepositoryAuditQuery = {}, repositoryIds?: readonly string[]): RepositoryAuditPage {
-    const database = this.#database.open();
-    return database === undefined
-      ? { repositories: [], total: 0 }
-      : listRepositoryAudits(database, query, repositoryIds ?? this.#repositoryId);
-  }
-  listRepositoryAuditEntries(query: RepositoryAuditEntryQuery): RepositoryAuditEntryPage | undefined {
-    const database = this.#database.open();
-    return database === undefined ? undefined : listRepositoryAuditEntries(database, query);
-  }
-  repositoryAuditViolationPaths(auditId: string): string[] {
-    const database = this.#database.open();
-    return database === undefined ? [] : repositoryAuditViolationPaths(database, auditId);
-  }
-  ruleActivity(since: number, repositoryIds?: readonly string[], checkout?: string): Map<string, RuleActivityTotals> {
-    const database = this.#database.open();
-    return database === undefined ? new Map() : ruleActivity(database, since, repositoryIds ?? this.#repositoryId, checkout);
-  }
-  listViolationHistory(query: ViolationHistoryQuery, repositoryIds?: readonly string[]): ViolationHistoryPage {
-    // A malformed cursor is refused whether or not any history exists yet.
-    if (query.cursor !== undefined) decodeCursor(query.cursor, historyCursorSchema);
-    const database = this.#database.open();
-    return database === undefined
-      ? { violations: [], total: 0, nextCursor: null }
-      : listViolationHistory({ database, log: this.#log }, query, repositoryIds ?? this.#repositoryId);
-  }
-  workspaceRoots(auditIds: readonly string[]): Map<string, string> {
-    const database = this.#database.open();
-    return database === undefined ? new Map() : workspaceRoots(database, auditIds);
-  }
-  claimants(auditIds: readonly string[]): Map<string, AgentRef[]> {
-    const database = this.#database.open();
-    return database === undefined ? new Map() : readClaimants(database, auditIds);
-  }
-  sessionsWithViolations(since: number, repositoryIds?: readonly string[], checkout?: string): number {
-    const database = this.#database.open();
-    return database === undefined ? 0 : sessionsWithViolations(database, since, repositoryIds ?? this.#repositoryId, checkout);
-  }
-
-  latestSummary(sessionId: string): AuditSummary | undefined {
-    const database = this.#database.open();
-    return database === undefined ? undefined : latestAuditSummary(database, sessionId);
+    return database === undefined ? undefined : { database, log: this.#log };
   }
 
   /**

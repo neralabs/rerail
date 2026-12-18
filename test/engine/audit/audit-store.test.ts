@@ -221,21 +221,27 @@ describe("SQLite audit persistence", () => {
       captures: {},
       variables: {},
     };
+    // Another audit's page, open at the same time, is neither its nor lost when it finishes.
+    const other = store.start(input);
+    store.appendResultPage(other, 0, { violations: [{ ...violation, id: "other" }], failures: [] });
     store.appendResultPage(auditId, 0, { violations: [violation], failures: [] });
     store.appendResultPage(auditId, 1, {
       violations: [{ ...violation, id: "violation-2", path: "src/b.ts" }],
       failures: [{ clauseId: "clause-b", code: "adapter-error", message: "failed", stage: "evaluate" }],
     });
     store.finishResultPages(auditId, "failed");
+    // A page of an audit no longer running is dropped.
+    store.appendResultPage(auditId, 2, { violations: [{ ...violation, id: "late" }], failures: [] });
 
     expect(store.get(auditId)).toMatchObject({
       status: "failed",
       violations: [{ id: "violation-1" }, { id: "violation-2" }],
       failures: [{ clauseId: "clause-b" }],
     });
+    expect(store.get(auditId)!.violations).toHaveLength(2);
     const pages = new Database(path);
     try {
-      expect(pages.prepare("SELECT count(*) AS count FROM audit_result_pages").get()).toEqual({ count: 0 });
+      expect(pages.prepare("SELECT audit_id AS auditId FROM audit_result_pages").all()).toEqual([{ auditId: other }]);
     } finally {
       // Left open, it holds the database until collected, and Windows then refuses to remove the test's folder.
       pages.close();
