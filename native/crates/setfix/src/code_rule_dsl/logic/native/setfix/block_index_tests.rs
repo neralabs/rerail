@@ -654,7 +654,7 @@ fn every_forms_make_and_probe_costs() {
         rows[n * w / waves..n * (w + 1) / waves].sort_unstable();
     }
     let flat: Vector<i64> = rows.iter().flatten().copied().collect();
-    let cpu = || { let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 }; unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut t) }; t.tv_sec as f64 * 1e9 + t.tv_nsec as f64 };
+    let cpu = || crate::code_rule_dsl::logic::native::setfix::thread_cpu() * 1e9;
     let fresh = || InRel::from_flat(flat.clone(), n, vec![b'i'; k]);
     for cols in [vec![0usize, 2, 3], vec![0, 1], vec![1]] {
         // Rows a key: its distinct keys over the rows.
@@ -803,7 +803,7 @@ pub(super) fn runs_shaped_rows(n: usize) -> (Vector<i64>, Vec<Vec<usize>>) {
 fn every_forms_walk_probe_at_the_runs_shapes() {
     use super::runs::Index;
     let _run = crate::code_rule_dsl::logic::profile::test_run();
-    let cpu = || { let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 }; unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut t) }; t.tv_sec as f64 * 1e9 + t.tv_nsec as f64 };
+    let cpu = || crate::code_rule_dsl::logic::native::setfix::thread_cpu() * 1e9;
     let k = 4usize;
     // Other memory a join reads between two probes of a step: 2 MB, a line at a time.
     let other: Vec<u64> = (0..(2 << 20) / 8).map(|i| i as u64).collect();
@@ -902,7 +902,7 @@ fn a_wide_keys_probe_taken_apart() {
         rows[n * w / 64..n * (w + 1) / 64].sort_unstable();
     }
     let flat: Vector<i64> = rows.iter().flatten().copied().collect();
-    let cpu = || { let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 }; unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut t) }; t.tv_sec as f64 * 1e9 + t.tv_nsec as f64 };
+    let cpu = || crate::code_rule_dsl::logic::native::setfix::thread_cpu() * 1e9;
     let rel = InRel::from_flat(flat, n, vec![b'i'; k]);
     let ordered = super::Csr { ordered: Some(true), ..super::Csr::bare(&[1]) };
     let order = ordered.runs(&rel).expect("its order");

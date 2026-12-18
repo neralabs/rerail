@@ -1,14 +1,14 @@
 import { constants } from "node:fs";
 import { type FileHandle } from "node:fs/promises";
-import { dirname } from "node:path";
+import { basename, dirname } from "node:path";
 import { z } from "zod/v4";
 import type { AdapterDelivery, CallEffect, ConflictNotice, SteerRule } from "../engine/adapter-contract.js";
 import { VIOLATION_IDENTITY } from "../engine/audit/audit.js";
 import { ledgerPreimage, type Preimage } from "../engine/code-rule/tool-result/ledger-preimage.js";
 import type { SteerRuleSource } from "../engine/code-rule/steer-origin.js";
-import { replaceFile } from "../engine/file-replace.js";
 import type { ContentItem, ContentMetadata, ContentRef, Watermark, WatermarkAssignment } from "../engine/native/semantic-types.js";
 import { scrubValue, scrubValueBut } from "../engine/secret-scrub.js";
+import { linePrefix, type LastLine } from "../engine/storage/file-lines.js";
 import { makeLedgerFolder, openLedgerFile, writeLedgerFile } from "../engine/storage/ledger-paths.js";
 import type { OwedEntry, OwedFinding, OwedSteer } from "./owed-ledger.js";
 import type { LedgerEntry } from "./runtime.js";
@@ -51,7 +51,6 @@ export interface LineStore extends StoreFile {
 export interface WholeStore extends StoreFile {
   readonly kind: "whole";
   readonly form: DiskForm;
-  readonly syncBeforeRename?: true;
 }
 
 /**
@@ -384,7 +383,6 @@ export const CURSOR_TOOL_CALLS: WholeStore = listed({
 export const CURSOR_TRANSCRIPT_MARK: WholeStore = listed({
   kind: "whole", folder: "held", file: ".json.transcript", noun: "Cursor transcript mark",
   form: (mark: unknown) => keptForDisk(mark, TRANSCRIPT_MARK_KEPT),
-  syncBeforeRename: true,
 });
 /** That a Claude Code session started a command in the background: the file's being there is the record. */
 export const CLAUDE_BACKGROUND_MARK: FixedStore = listed({
@@ -420,53 +418,68 @@ function assertListed(store: RecordStore): void {
   }
 }
 
-/** Where the next line of a JSON-lines record file goes: after a newline its last line lacks, or over a write cut short. */
+type Cut = Pick<LastLine, "start" | "end">;
+
+/** The unfinished bytes seen on open or after a failed append, if any. */
 export interface JsonlAppendState {
-  prefix: "" | "\n";
-  truncateTo: number | null;
+  cut: Cut | null;
 }
 
 /**
- * Appends `value` to the file of `store` at `path` as one line in the store's form, through a descriptor that follows
- * no symlink, in a folder checked as `makeLedgerFolder` checks it, first cutting off a last line a write left unfinished
- * (`truncateTo`) through a descriptor of its own: on Windows one opened to append may only append, and its truncate
- * fails with EPERM.
+ * Appends `value` as one line in the store's form, without following symlinks. Check any unfinished write against
+ * the live file before trimming it. The last byte on the append descriptor decides whether the new line needs a
+ * separator: scrub can leave a cut reserve after the session reads the file.
  */
 export async function appendRecordLine(store: LineStore, path: string, value: unknown, state: JsonlAppendState): Promise<void> {
   assertListed(store);
   await makeLedgerFolder(dirname(path));
-  if (state.truncateTo !== null) await truncateLedgerFile(path, state.truncateTo);
-  const handle = await openLedgerFile(path, constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT);
+  if (state.cut !== null) await trimUnfinishedLine(path, state.cut);
+  state.cut = null;
+  const handle = await openLedgerFile(path, constants.O_RDWR | constants.O_APPEND | constants.O_CREAT);
   try {
-    await handle.appendFile(`${state.prefix}${JSON.stringify(store.form(value))}\n`, "utf8");
-  } finally {
-    await handle.close();
-  }
-  state.prefix = "";
-  state.truncateTo = null;
-}
-
-/** Cuts the session record file at `path` to its first `bytes` bytes, through a descriptor that follows no symlink. */
-async function truncateLedgerFile(path: string, bytes: number): Promise<void> {
-  const handle = await openLedgerFile(path, constants.O_WRONLY | constants.O_CREAT);
-  try {
-    await handle.truncate(bytes);
+    const text = JSON.stringify(store.form(value));
+    const { size } = await handle.stat();
+    const prefix = linePrefix(handle.fd, size);
+    try {
+      await handle.appendFile(`${prefix}${text}\n`, "utf8");
+    } catch (error) {
+      await noteCut(handle, size, state);
+      throw error;
+    }
   } finally {
     await handle.close();
   }
 }
 
-/** Replaces the file at `path` with the store's disk form, syncing first if the store requires it. */
+/**
+ * Notes in `state` the unfinished bytes a failed append left past `size`. A write of just the separator leaves none. A
+ * read that fails here notes nothing, and the append's own error stays the one its caller gets.
+ */
+async function noteCut(handle: FileHandle, size: number, state: JsonlAppendState): Promise<void> {
+  try {
+    const { size: end } = await handle.stat();
+    if (end > size && linePrefix(handle.fd, end)) state.cut = { start: size, end };
+  } catch {
+    // The append's error says what failed; this read only looked for what it left.
+  }
+}
+
+/** Windows refuses truncation on an append descriptor. Check and trim on a separate descriptor to the same file. */
+async function trimUnfinishedLine(path: string, cut: Cut): Promise<void> {
+  const handle = await openLedgerFile(path, constants.O_RDWR | constants.O_CREAT);
+  try {
+    // Scrub can move good entries past the old offset. Truncating a shorter replacement would pad it with zeros.
+    const { size } = await handle.stat();
+    if (size === cut.end && linePrefix(handle.fd, size)) await handle.truncate(cut.start);
+  } finally {
+    await handle.close();
+  }
+}
+
+/** Replaces the file at `path` with the store's disk form, synced before the rename. */
 export async function writeRecord(store: WholeStore, path: string, value: unknown): Promise<void> {
   assertListed(store);
-  const text = JSON.stringify(store.form(value));
-  const directory = dirname(path);
-  if (store.syncBeforeRename) {
-    await makeLedgerFolder(directory);
-    await replaceFile(path, text, { mode: 0o600 });
-  } else {
-    await writeLedgerFile(path, directory, text);
-  }
+  await writeLedgerFile(path, dirname(path), JSON.stringify(store.form(value)));
 }
 
 /** Writes the file of `store` at `path` whole with the store's own text (`writeLedgerFile`). */
@@ -475,12 +488,30 @@ export async function writeFixedRecord(store: FixedStore, path: string): Promise
   await writeLedgerFile(path, dirname(path), store.text, store.mode);
 }
 
-/**
- * Opens the file of `store` at `path` with `flags` (`openLedgerFile`), for `rerail scrub`, which rewrites each of its
- * lines in place in the store's form (`scrubbedRecordLine`).
- */
-export async function openRecordLines(store: LineStore, path: string, flags: number): Promise<FileHandle> {
-  if (!path.endsWith(store.file)) throw new Error(`${path} is no ${store.noun}`);
+/** A single ledger entry or watermark can be a complete copy even without a final newline. */
+export function isRecordLine(value: unknown): boolean {
+  return isRecord(value) && (typeof value.type === "string" || Array.isArray(value.assignments));
+}
+
+/** A copy has no reliable suffix. Pick the writer's form from the fields its reader keeps. */
+export function heldCopyStore(value: unknown, path: string): WholeStore {
+  if (!Array.isArray(value)) return heldObjectStore(value);
+  if (value.some(item => isRecord(item) && "sessionId" in item)) return HELD_STEERS;
+  if (value.some(item => isRecord(item) && "toolUseId" in item)) return CURSOR_TOOL_CALLS;
+  // A copied patch list can keep its filename or sit beside the Codex original. Elsewhere a stray string is text.
+  if (patchListPath(path) && value.some(item => typeof item === "string")) return CODEX_PATCH_CALLS;
+  return HELD_STEERS;
+}
+
+const patchListPath = (path: string): boolean => basename(dirname(path)) === "codex-pending" || /^[0-9a-f]{64}\.patches$/iu.test(basename(path));
+
+function heldObjectStore(value: unknown): WholeStore {
+  return isRecord(value) && "path" in value && "latestAssistantText" in value ? CURSOR_TRANSCRIPT_MARK : CURSOR_CLOUD_START;
+}
+
+/** Scrub opens listed files without following links. A renamed copy has no store name to check. */
+export async function openRecordLines(store: LineStore | undefined, path: string, flags: number): Promise<FileHandle> {
+  if (store !== undefined) assertListed(store);
   return await openLedgerFile(path, flags);
 }
 
@@ -489,13 +520,15 @@ export async function openRecordLines(store: LineStore, path: string, flags: num
  * this build does not know, or one a damaged byte or a hand edit renamed or added, is scrubbed as any other is.
  * Undefined when the value stays as it is, or the line is no JSON.
  */
-export function scrubbedRecordLine(store: LineStore, line: string): string | undefined {
+export function scrubbedRecordLine(store: LineStore | undefined, line: string): string | undefined {
   let value: unknown;
   try {
     value = JSON.parse(line);
   } catch {
     return undefined;
   }
-  const stored = store.form(value);
+  // A watermark revision has assignments, while a ledger entry has a type. Trust the store for originals.
+  const source = store ?? (isRecord(value) && Array.isArray(value.assignments) ? WATERMARKS : SESSION_LEDGER);
+  const stored = source.form(value);
   return stored === value ? undefined : JSON.stringify(stored);
 }

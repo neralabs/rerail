@@ -2,7 +2,9 @@ name: Release journeys
 
 # The release journeys (journeys/README.md): what a person and a coding agent do with Rerail, run on a candidate set
 # installed from npm, never on the checkout's build. A candidate set is core at the version `core` names (a published
-# version, or `next`) and each pack main publishes at the version `rerail update --channel next` installs with it
+# version, or `next`) and each pack main publishes at its version on `channel`: on `next`, the version
+# `rerail update --channel next` installs with it; on `canary`, the first of its `canary`, `next` and `latest` tags, as a
+# consumer on `canary` installs it (decision 0807's ladder)
 # (scripts/release/candidates/candidate-set.mjs, which reads main's packs/ from origin, whatever the checkout, and leaves
 # out a pack not on npm yet). The checkout at `ref` (the caller's commit when empty) supplies only
 # the journeys and their expectations; a run given a `ref` other than its own commit runs the scripted tier of those
@@ -16,19 +18,19 @@ name: Release journeys
 # (`journeys-record.mjs check`). Run it by hand to pass the set as it stands after a failure is fixed or `next` moved:
 #
 #   gh workflow run journeys.yml --ref main -f core=<version|next|latest>
+#   gh workflow run journeys.yml --ref main -f core=<canary version> -f channel=canary
 #
-# A build of main is tested too, so that a journey main has broken is found before a release candidate is cut:
-# journeys-nightly.yml packs main (package.yml) at a version no registry holds and calls this with `build`. Each job
-# then downloads that run's `rerail-package` artifact, and every sandbox's registry serves its tarballs beside npm's
-# packages (`npm run journeys -- --build`, journeys/support/registry/local-build.ts), so the journeys install the build as they
-# install a release; the packs are still npm's. Such a run records no pass, whatever its outcome: a pass names a set
-# npm holds, and a promotion must never count a build nothing published.
+# Every canary build is tested too, nightly and on demand: release-canary.yml calls this with `channel: canary` on the
+# canary it published (or the newest core on canary, next or latest on a quiet night), and sends a canary downstream,
+# or lets a release of its core go to `next` (journeys-record.mjs canary), only once that run passed (decision 0808).
 #
 # Jobs: `plan` resolves the set once, so every job tests the same core version. The scripted tier runs on Linux x64,
 # macOS arm64 and Windows x64. The agent tier runs real coding agents on Linux x64, with Claude Code's real-session
 # journey on macOS arm64 and Windows x64 too. Only when every job passed does `record` upload the set as the artifact
-# `journeys-pass-<hash>`, kept 90 days, after checking that npm still holds that set, so a pass never names a set that
-# moved during the run. `summary` writes the run summary: failures only (a journey whose set-up failed among them), the
+# `journeys-pass-<hash>`, and, on the canary channel, as `journeys-pass-canary-<hash>`, which the core and pack gates
+# on `next` read, both kept 90 days, after checking that npm still holds that set, so a pass
+# never names a set that moved during the run. `summary` writes the run summary: failures only (a journey whose set-up
+# failed among them), the
 # passed count, the agent journeys that passed on their retry, and the packs the set left out. It also builds the
 # journey review, the artifact `journeys-review`: a page per reviewed journey with each step's response time and
 # interactions against its budget (journeys/review/README.md).
@@ -41,7 +43,7 @@ on:
   workflow_call:
     inputs:
       core:
-        description: Core's published version whose candidate set the journeys test, next for core's next, or latest for core's latest
+        description: Core's published version whose candidate set the journeys test, next for core's next, latest for core's latest, or canary for its canary
         required: false
         default: next
         type: string
@@ -50,11 +52,11 @@ on:
         required: false
         default: ""
         type: string
-      build:
-        description: Whether `core` is the version of a build the calling run packed (its rerail-package artifact), not one npm holds. Such a run records no pass
+      channel:
+        description: The channel each pack is taken from, next for a release's set, or canary for a canary build's
         required: false
-        default: false
-        type: boolean
+        default: next
+        type: string
     secrets:
       AZURE_OPENAI_API_KEY:
         description: The Azure AI key for Claude Code (Foundry), Codex, OMP and Pi
@@ -62,8 +64,15 @@ on:
       CURSOR_API_KEY:
         description: Cursor's CLI key
         required: false
-    # The journey review (journeys/review/README.md), for the nightly's tracking issue: empty when the run built none.
+    # The core version the set resolved to, and the journey review (journeys/review/README.md), for the nightly's
+    # tracking issue: empty when the run built none.
     outputs:
+      core:
+        description: Core's version in the candidate set the journeys tested
+        value: ${{ jobs.plan.outputs.core }}
+      hash:
+        description: Hash of the complete core and pack set the journeys tested
+        value: ${{ jobs.plan.outputs.hash }}
       review-url:
         description: The address of the run's journeys-review artifact
         value: ${{ jobs.summary.outputs.review-url }}
@@ -73,7 +82,7 @@ on:
   workflow_dispatch:
     inputs:
       core:
-        description: Core's published version whose candidate set the journeys test, next for core's next, or latest for core's latest
+        description: Core's published version whose candidate set the journeys test, next for core's next, latest for core's latest, or canary for its canary
         required: false
         default: next
         type: string
@@ -82,6 +91,14 @@ on:
         required: false
         default: ""
         type: string
+      channel:
+        description: The channel each pack is taken from, next for a release's set, or canary for a canary build's
+        required: false
+        default: next
+        type: choice
+        options:
+          - next
+          - canary
 
 permissions:
   contents: read
@@ -123,7 +140,8 @@ jobs:
         name: Resolve the candidate set
         env:
           CORE: ${{ inputs.core }}
-        run: node scripts/release/candidates/journeys-record.mjs resolve --core "$CORE" --out "$RUNNER_TEMP/candidate-set.json"
+          CHANNEL: ${{ inputs.channel }}
+        run: node scripts/release/candidates/journeys-record.mjs resolve --core "$CORE" --channel "$CHANNEL" --out "$RUNNER_TEMP/candidate-set.json"
 
       - name: Upload the candidate set
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -205,18 +223,11 @@ jobs:
         run: |
           node -e 'require("node:fs").mkdirSync(require("node:path").join(process.env.RUNNER_TEMP, "journeys", "sandboxes"), { recursive: true })'
 
-      # A build of main (journeys-nightly.yml): the tarballs the calling run packed, which each sandbox's registry serves.
-      - name: Download the build
-        if: inputs.build
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: rerail-package
-          path: ${{ runner.temp }}/rerail-package
-
       - name: Run the scripted journeys
         env:
           CORE: ${{ needs.plan.outputs.core }}
-          BUILD: ${{ inputs.build && format('{0}/rerail-package', runner.temp) || '' }}
+          # The channel the candidate set takes each pack from (journeys/support/run-config.ts), as the plan resolved it.
+          RERAIL_JOURNEY_CHANNEL: ${{ inputs.channel }}
           RESULTS: ${{ runner.temp }}/journeys
           TMPDIR: ${{ runner.temp }}/journeys/sandboxes
           TEMP: ${{ runner.temp }}/journeys/sandboxes
@@ -231,7 +242,7 @@ jobs:
           if [ "$PART" = packs ]; then files=("$packs"); else files=(--exclude 'journeys/agent/**' --exclude "$packs"); fi
           # Two journeys at a time: each runs npx installs and a daemon, and more at once starve the runner, so a daemon
           # comes up after set-up stopped waiting for it (#537).
-          npm run journeys -- --core "$CORE" ${BUILD:+--build "$BUILD"} "${files[@]}" --maxWorkers=2 \
+          npm run journeys -- --core "$CORE" "${files[@]}" --maxWorkers=2 \
             --reporter=default --reporter=json --outputFile.json="$RESULTS/results.json" 2>&1 | tee "$RESULTS/journeys.log"
           # A job that ran no journey (no report, or every journey skipped) must not count as passed.
           node scripts/release/candidates/journeys-record.mjs ran --report "$RESULTS/results.json"
@@ -297,19 +308,12 @@ jobs:
       - name: Make the results' and the sandboxes' folders
         run: mkdir -p "$RUNNER_TEMP/journeys/sandboxes"
 
-      # A build of main (journeys-nightly.yml): the tarballs the calling run packed, which each sandbox's registry serves.
-      - name: Download the build
-        if: inputs.build
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: rerail-package
-          path: ${{ runner.temp }}/rerail-package
-
       # CI=true, which GitHub sets, is what lets the agents run with full permissions (requireDisposableRunner).
       - name: Run the agent journeys
         env:
           CORE: ${{ needs.plan.outputs.core }}
-          BUILD: ${{ inputs.build && format('{0}/rerail-package', runner.temp) || '' }}
+          # The channel the candidate set takes each pack from (journeys/support/run-config.ts), as the plan resolved it.
+          RERAIL_JOURNEY_CHANNEL: ${{ inputs.channel }}
           RESULTS: ${{ runner.temp }}/journeys
           RERAIL_JOURNEY_KEEP: artifacts
           TMPDIR: ${{ runner.temp }}/journeys/sandboxes
@@ -336,7 +340,7 @@ jobs:
             echo "::error::The agent journeys need repository secret/variable(s): ${missing[*]}"
             exit 1
           fi
-          npm run journeys -- --core "$CORE" ${BUILD:+--build "$BUILD"} --agent journeys/agent \
+          npm run journeys -- --core "$CORE" --agent journeys/agent \
             --reporter=default --reporter=json --outputFile.json="$RESULTS/results.json" 2>&1 | tee "$RESULTS/journeys.log"
           # A job that ran no journey (no report, or every journey skipped) must not count as passed.
           node scripts/release/candidates/journeys-record.mjs ran --report "$RESULTS/results.json"
@@ -402,18 +406,11 @@ jobs:
         run: |
           node -e 'require("node:fs").mkdirSync(require("node:path").join(process.env.RUNNER_TEMP, "journeys", "sandboxes"), { recursive: true })'
 
-      # A build of main (journeys-nightly.yml): the tarballs the calling run packed, which each sandbox's registry serves.
-      - name: Download the build
-        if: inputs.build
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: rerail-package
-          path: ${{ runner.temp }}/rerail-package
-
       - name: Run Claude Code's real-session journey
         env:
           CORE: ${{ needs.plan.outputs.core }}
-          BUILD: ${{ inputs.build && format('{0}/rerail-package', runner.temp) || '' }}
+          # The channel the candidate set takes each pack from (journeys/support/run-config.ts), as the plan resolved it.
+          RERAIL_JOURNEY_CHANNEL: ${{ inputs.channel }}
           RESULTS: ${{ runner.temp }}/journeys
           RERAIL_JOURNEY_KEEP: artifacts
           TEMP: ${{ runner.temp }}/journeys/sandboxes
@@ -431,7 +428,7 @@ jobs:
             echo "::error::The agent journeys need repository secret/variable(s): ${missing[*]}"
             exit 1
           fi
-          npm run journeys -- --core "$CORE" ${BUILD:+--build "$BUILD"} --agent journeys/agent/real-agents.journey.ts \
+          npm run journeys -- --core "$CORE" --agent journeys/agent/real-agents.journey.ts \
             --reporter=default --reporter=json --outputFile.json="$RESULTS/results.json" 2>&1 | tee "$RESULTS/journeys.log"
           # A job that ran no journey (no report, or every journey skipped) must not count as passed.
           node scripts/release/candidates/journeys-record.mjs ran --report "$RESULTS/results.json"
@@ -488,18 +485,11 @@ jobs:
       - name: Make the results' and the sandboxes' folders
         run: mkdir -p "$RUNNER_TEMP/journeys/sandboxes"
 
-      # A build of main (journeys-nightly.yml): the tarballs the calling run packed, which each sandbox's registry serves.
-      - name: Download the build
-        if: inputs.build
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: rerail-package
-          path: ${{ runner.temp }}/rerail-package
-
       - name: Run Claude Code's real-session journey
         env:
           CORE: ${{ needs.plan.outputs.core }}
-          BUILD: ${{ inputs.build && format('{0}/rerail-package', runner.temp) || '' }}
+          # The channel the candidate set takes each pack from (journeys/support/run-config.ts), as the plan resolved it.
+          RERAIL_JOURNEY_CHANNEL: ${{ inputs.channel }}
           RESULTS: ${{ runner.temp }}/journeys
           RERAIL_JOURNEY_KEEP: artifacts
           TMPDIR: ${{ runner.temp }}/journeys/sandboxes
@@ -516,7 +506,7 @@ jobs:
             echo "::error::The agent journeys need repository secret/variable(s): ${missing[*]}"
             exit 1
           fi
-          npm run journeys -- --core "$CORE" ${BUILD:+--build "$BUILD"} --agent journeys/agent/real-agents.journey.ts \
+          npm run journeys -- --core "$CORE" --agent journeys/agent/real-agents.journey.ts \
             --reporter=default --reporter=json --outputFile.json="$RESULTS/results.json" 2>&1 | tee "$RESULTS/journeys.log"
           # A job that ran no journey (no report, or every journey skipped) must not count as passed.
           node scripts/release/candidates/journeys-record.mjs ran --report "$RESULTS/results.json"
@@ -543,11 +533,14 @@ jobs:
 
   # The pass record: only after every job passed, and only for the set npm still holds. A set that moved during the run
   # (a pack published to `next` meanwhile) was not the one every job installed, so the run records nothing; run it again.
-  # Never for a build: npm holds no such set, and no promotion may count it.
+  # It uploads the set under its hash, which a promotion's check names, and, for a canary's set (channel canary), under
+  # its full set's hash on the canary channel, which the gates on `next` read: a pass with
+  # next's packs never stands for one. Its name is RECORD_JOB in journeys-record.mjs, which reads a release-canary.yml
+  # run's pass from this job's result.
   record:
     name: Record the pass
     needs: [plan, scripted, agent, agent-windows, agent-macos]
-    if: success() && !inputs.build
+    if: success()
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -587,9 +580,10 @@ jobs:
         env:
           CORE: ${{ needs.plan.outputs.core }}
           HASH: ${{ needs.plan.outputs.hash }}
+          CHANNEL: ${{ inputs.channel }}
         run: |
           set -euo pipefail
-          now="$(node scripts/release/candidates/journeys-record.mjs resolve --core "$CORE" --out "$RUNNER_TEMP/candidate-set-now.json")"
+          now="$(node scripts/release/candidates/journeys-record.mjs resolve --core "$CORE" --channel "$CHANNEL" --out "$RUNNER_TEMP/candidate-set-now.json")"
           if [ "$now" != "$HASH" ]; then
             echo "::error::npm's candidate set moved during the run (${HASH} when it started, ${now} now), so this run records no pass. Run the journeys again."
             diff "$RUNNER_TEMP/tested/candidate-set.json" "$RUNNER_TEMP/candidate-set-now.json" || true
@@ -605,8 +599,18 @@ jobs:
           retention-days: 90
           overwrite: true
 
+      - name: Upload the canary pass record
+        if: inputs.channel == 'canary'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: journeys-pass-canary-${{ needs.plan.outputs.hash }}
+          path: ${{ runner.temp }}/tested/candidate-set.json
+          if-no-files-found: error
+          retention-days: 90
+          overwrite: true
+
   # Failures only and the passed count, whatever the jobs' outcome (journeys-record.mjs summary), and whether `record`
-  # recorded a pass: green jobs whose pass was refused or never due (the set moved, another `ref`, a build) must not
+  # recorded a pass: green jobs whose pass was refused or never due (the set moved, another `ref`) must not
   # read as a pass. The summary never fails: a run must conclude successfully for its pass to count, so a summary that
   # failed would block the promotion.
   summary:
@@ -617,7 +621,8 @@ jobs:
     continue-on-error: true
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    # `actions: read` lists main's nightly runs and downloads their review data, the review's history. Each caller grants it.
+    # `actions: read` lists main's nightly canary runs and downloads their review data, the review's history. Each caller
+    # grants it.
     permissions:
       contents: read
       actions: read
@@ -672,7 +677,7 @@ jobs:
           node scripts/release/candidates/journeys-record.mjs summary --results "$RUNNER_TEMP/results" \
             --jobs "$jobs" "${set[@]}" --run-url "$RUN_URL" --recorded "$RECORDED" >> "$GITHUB_STEP_SUMMARY"
 
-      # The review's history: the review data of main's latest nightly runs (journeys-nightly.yml), which the index shows
+      # The review's history: the review data of main's latest canary runs (release-canary.yml), which the index shows
       # beside this run's, newest first. Informational: a run without the artifact (from before it, or past its
       # retention) leaves an empty folder, which build.ts skips; any other download error is a warning; and a failure to
       # list the runs fails this step (pipefail, from `shell: bash`), which only leaves out history.
@@ -689,7 +694,7 @@ jobs:
           # repository's runs out of the list.
           runs=""
           for event in schedule workflow_dispatch; do
-            runs+="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/journeys-nightly.yml/runs?branch=main&status=completed&event=$event&per_page=12" \
+            runs+="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/release-canary.yml/runs?branch=main&status=completed&event=$event&per_page=12" \
               --jq ".workflow_runs[] | select(.head_repository.full_name == \"$GITHUB_REPOSITORY\") | \"\(.created_at) \(.id)\"")"$'\n'
           done
           printf '%s' "$runs" | sort -r | awk 'NF && n++ < 12 { print $2 }' |

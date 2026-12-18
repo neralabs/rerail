@@ -1803,13 +1803,43 @@ fn run_rule_ops(
                     return;
                 }
             }
-            Op::NodeStart { max_doc_lt, require_host, .. } | Op::ScanNodeStart { max_doc_lt, require_host, .. }
-                if (*require_host && tape.is_guest) || tape.doc_key >= *max_doc_lt =>
+            Op::NodeStart { max_doc_lt, require_host, scope_not_rel, .. }
+            | Op::ScanNodeStart { max_doc_lt, require_host, scope_not_rel, .. }
+                if (*require_host && tape.is_guest)
+                    || tape.doc_key >= *max_doc_lt
+                    || scope_not_rel.is_some_and(|r| stores[r].contains_exact(&[tape.doc_key])) =>
+            {
+                return;
+            }
+            Op::NodeSpanCmp { neg: false, max_doc_lt, require_host, scope_not_rel, .. }
+            | Op::CheckIsOrWithin { neg: false, max_doc_lt, require_host, scope_not_rel, .. }
+            | Op::IsOrWithinAncestors { max_doc_lt, require_host, scope_not_rel, .. }
+            | Op::IsOrWithinDescendants { max_doc_lt, require_host, scope_not_rel, .. }
+                if (*require_host && tape.is_guest)
+                    || tape.doc_key >= *max_doc_lt
+                    || scope_not_rel.is_some_and(|r| stores[r].contains_exact(&[tape.doc_key])) =>
             {
                 return;
             }
             _ => {}
         }
+    }
+
+    // Fast-path document-level anti-guard (e.g. `d = @doc(n), !p1_rr_scope_not(d)`): if the current document is
+    // out of scope, skip `prepare_indexes` and the entire rule in O(1).
+    if let [
+        Op::EvalBind { dst, expr: Expr::DocOf },
+        Op::AntiRel { rel_id, key_cols, key_srcs, const_checks, reg_checks, eq_checks },
+        ..,
+    ] = ops
+        && key_cols.as_slice() == [0]
+        && matches!(key_srcs.as_slice(), [RegOrConst::Reg(r)] if r == dst)
+        && const_checks.is_empty()
+        && reg_checks.is_empty()
+        && eq_checks.is_empty()
+        && stores[*rel_id].contains_exact(&[tape.doc_key])
+    {
+        return;
     }
 
     prepare_indexes(cone, ops, stores);
@@ -2597,25 +2627,56 @@ fn eval_step(
                 continue;
             }
         }
-        Op::NodeStart { node_reg, start_bind, max_doc_lt, require_host } => {
+        Op::NodeStart { node_reg, start_bind, is_end, max_doc_lt, require_host, scope_not_rel } => {
             let n = regs[*node_reg as usize] as usize;
             if (!*require_host || !tape.is_guest)
                 && tape.doc_key < *max_doc_lt
+                && scope_not_rel.is_none_or(|r| !stores[r].contains_exact(&[tape.doc_key]))
                 && n < tape.n
-                && apply_col_bind(*start_bind, i64::from(tape.start[n]), regs)
+                && apply_col_bind(*start_bind, i64::from(if *is_end { tape.stop[n] } else { tape.start[n] }), regs)
             {
                 pc += 1;
                 continue;
             }
         }
-        Op::ScanNodeStart { node_bind, start_bind, max_doc_lt, require_host } => {
-            if (*require_host && tape.is_guest) || tape.doc_key >= *max_doc_lt {
+        Op::ScanNodeStart { node_bind, start_bind, is_end, max_doc_lt, require_host, scope_not_rel } => {
+            if (*require_host && tape.is_guest)
+                || tape.doc_key >= *max_doc_lt
+                || scope_not_rel.is_some_and(|r| stores[r].contains_exact(&[tape.doc_key]))
+            {
                 return;
             }
             for l in 0..tape.n {
-                if apply_col_bind(*node_bind, l as i64, regs) && apply_col_bind(*start_bind, i64::from(tape.start[l]), regs) {
+                let pos = i64::from(if *is_end { tape.stop[l] } else { tape.start[l] });
+                if apply_col_bind(*node_bind, l as i64, regs) && apply_col_bind(*start_bind, pos, regs) {
                     eval_step(cone, ops, pc + 1, head_args, head_fast, tape, stores, delta_ranges, regs, syms, out.reborrow());
                 }
+            }
+        }
+        Op::NodeSpanCmp { a_reg, a_end, op, b_reg, b_end, neg, max_doc_lt, require_host, scope_not_rel } => {
+            let a = regs[*a_reg as usize] as usize;
+            let b = regs[*b_reg as usize] as usize;
+            let guard_ok = (!*require_host || !tape.is_guest)
+                && tape.doc_key < *max_doc_lt
+                && scope_not_rel.is_none_or(|r| !stores[r].contains_exact(&[tape.doc_key]));
+            let holds = guard_ok
+                && a < tape.n
+                && b < tape.n
+                && {
+                    let va = if *a_end { tape.stop[a] } else { tape.start[a] };
+                    let vb = if *b_end { tape.stop[b] } else { tape.start[b] };
+                    match op {
+                        CmpOp::Lt => va < vb,
+                        CmpOp::Le => va <= vb,
+                        CmpOp::Gt => va > vb,
+                        CmpOp::Ge => va >= vb,
+                        CmpOp::Eq => va == vb,
+                        CmpOp::Ne => va != vb,
+                    }
+                };
+            if holds != *neg {
+                pc += 1;
+                continue;
             }
         }
         Op::DocOfNode { doc_bind } => {
@@ -3097,6 +3158,45 @@ fn eval_step(
             if a < tape.n {
                 let a_end = tape.sub_end[a] as usize;
                 for cur in (a + 1)..a_end {
+                    regs[*node_reg as usize] = cur as i64;
+                    eval_step(cone, ops, pc + 1, head_args, head_fast, tape, stores, delta_ranges, regs, syms, out.reborrow());
+                }
+            }
+        }
+        Op::CheckIsOrWithin { node_reg, anc_reg, neg, max_doc_lt, require_host, scope_not_rel } => {
+            let n = regs[*node_reg as usize] as u32;
+            let a = regs[*anc_reg as usize] as u32;
+            let doc_ok = (!*require_host || !tape.is_guest)
+                && tape.doc_key < *max_doc_lt
+                && scope_not_rel.is_none_or(|r| !stores[r].contains_exact(&[tape.doc_key]));
+            let hit = doc_ok && (n as usize) < tape.n && (a as usize) < tape.n && (n == a || tape.within(n, a));
+            if hit != *neg {
+                pc += 1;
+                continue;
+            }
+        }
+        Op::IsOrWithinAncestors { node_reg, anc_reg, max_doc_lt, require_host, scope_not_rel } => {
+            let doc_ok = (!*require_host || !tape.is_guest)
+                && tape.doc_key < *max_doc_lt
+                && scope_not_rel.is_none_or(|r| !stores[r].contains_exact(&[tape.doc_key]));
+            let n = regs[*node_reg as usize] as usize;
+            if doc_ok && n < tape.n {
+                let mut cur = n as u32;
+                while cur != NONE {
+                    regs[*anc_reg as usize] = i64::from(cur);
+                    eval_step(cone, ops, pc + 1, head_args, head_fast, tape, stores, delta_ranges, regs, syms, out.reborrow());
+                    cur = tape.par[cur as usize];
+                }
+            }
+        }
+        Op::IsOrWithinDescendants { anc_reg, node_reg, max_doc_lt, require_host, scope_not_rel } => {
+            let doc_ok = (!*require_host || !tape.is_guest)
+                && tape.doc_key < *max_doc_lt
+                && scope_not_rel.is_none_or(|r| !stores[r].contains_exact(&[tape.doc_key]));
+            let a = regs[*anc_reg as usize] as usize;
+            if doc_ok && a < tape.n {
+                let a_end = tape.sub_end[a] as usize;
+                for cur in a..a_end {
                     regs[*node_reg as usize] = cur as i64;
                     eval_step(cone, ops, pc + 1, head_args, head_fast, tape, stores, delta_ranges, regs, syms, out.reborrow());
                 }

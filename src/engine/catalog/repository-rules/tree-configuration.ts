@@ -5,10 +5,9 @@
  * one definition. The working tree's configuration, or the one at a commit (`--rules-ref`). `rerail scan`, sessions,
  * set-up and `rerail config` read the pack list through here and nowhere else, so none can disagree about a commit.
  */
-import { lstatSync } from "node:fs";
 import { join } from "node:path";
 import { loadNativeBinding, type NativeGitRevisionSource } from "../../native/native.js";
-import { activeCoreVersion } from "../rule-catalog.js";
+import { runningCoreVersion, satisfiesCoreRange } from "../rule-catalog.js";
 import {
   checkPackFolders,
   declaredPackIdentity,
@@ -23,10 +22,14 @@ import {
   type DeclaredPackDirectory,
   type DeclaredPackIdentity,
 } from "../packs-file/packs-file.js";
-import { entryBudget, listRulesFolder, readRuleFileText, TooManyRuleEntriesError } from "../rule-documents.js";
+import { entryBudget, listRulesFolderThrough, lstatOrMissing, readRuleFileText, TooManyRuleEntriesError } from "../rule-documents.js";
+import { diskRuleFileReads, ruleFileReads } from "../watch/rule-file-reads.js";
 import { compareDeterministicStrings, stableJsonText } from "../../stable-json.js";
 import { MAX_RULE_DOCUMENT_BYTES, ruleFilesIn, ruleIdOfText, WORKTREE_RULES_FOLDER, worktreeRulesDirectory } from "../worktree-pack.js";
 import {
+  admitsCoreBeforeChannelFloor,
+  channelFloorMessage,
+  channelFloorUse,
   checkReferencedConfigurationText,
   checkRepositoryManifest,
   checkRepositoryManifestText,
@@ -34,6 +37,7 @@ import {
   REPOSITORY_MANIFEST_FILE,
   REPOSITORY_MANIFEST_SIZE_LABEL,
   type RepositoryManifestCheck,
+  type RerailChannel,
 } from "./repository-manifest.js";
 
 /** The commit `--rules-ref` names, and its tree as it is read: one resolution, which every read at the ref takes. */
@@ -104,9 +108,19 @@ export interface TreeCore {
   readonly satisfied: boolean;
 }
 
+/** A referenced folder whose first or last rule changes which packs the configuration lists, and whether it held one. */
+interface ReferencedRules {
+  readonly rulesIn: string;
+  readonly present: boolean;
+}
+/** What a configuration was read from: a path to stamp, or a referenced folder's rules. */
+type ConfigurationInput = string | ReferencedRules;
+
 export interface TreeConfiguration {
   /** The manifest's valid `core`; undefined without a manifest, or when its `core` cannot be read. */
   readonly core: TreeCore | undefined;
+  /** The channel the manifest names (Decision 0807); undefined when it names none, has none, or cannot be read. */
+  readonly channel?: RerailChannel;
   /** The packs the tree declares; undefined when it declares none in either file, or they cannot be read. */
   readonly packs: DeclaredPacks | undefined;
   /**
@@ -115,11 +129,10 @@ export interface TreeConfiguration {
    */
   readonly problem?: ConfigurationProblem & { readonly kind: "manifest" | "packs" };
   /**
-   * The paths, relative to the top level, of what a folder's configuration was read from or looked for (each referenced
-   * folder, its `.rerail`, its `.rerail/rerail.json` and its `.rerail/rules`): a session reads the configuration again
-   * when one of them changes, as it does for the top level's two files.
+   * Each referenced folder, its `.rerail`, the configuration file and whether its rules folder held a rule.
+   * A session reads the configuration again when one changes, as it does for the top level's two files.
    */
-  readonly watched: readonly string[];
+  readonly watched: readonly ConfigurationInput[];
 }
 
 /** The entry for `file` (`.rerail/<name>`) in the tree `at` names; undefined when `.rerail` is no folder there or has no such entry. */
@@ -132,7 +145,7 @@ function entryAt(at: RulesRefTree, file: string): { mode: number } | undefined {
 }
 
 /** `.rerail/rerail.json` in the tree `at` names, checked as the working tree's is (`checkRepositoryManifest`). */
-function manifestAtCommit(at: RulesRefTree, running: () => string): RepositoryManifestCheck {
+function manifestAtCommit(at: RulesRefTree, running: () => string | null): RepositoryManifestCheck {
   const label = `${at.ref}:${REPOSITORY_MANIFEST_FILE}`;
   const entry = entryAt(at, REPOSITORY_MANIFEST_FILE);
   if (entry === undefined) return { ok: true, manifest: undefined };
@@ -157,8 +170,9 @@ function packsFileAtCommit(at: RulesRefTree): DeclaredPack[] | undefined {
 
 /** Whether the working tree at `root` has anything at `.rerail/packs.json`, inside a `.rerail` that is a folder. */
 function packsFileInWorkingTree(root: string): boolean {
-  return lstatSync(join(root, ".rerail"), { throwIfNoEntry: false })?.isDirectory() === true
-    && lstatSync(join(root, PACKS_FILE), { throwIfNoEntry: false }) !== undefined;
+  const reads = ruleFileReads();
+  return lstatOrMissing(join(root, ".rerail"), reads)?.isDirectory() === true
+    && lstatOrMissing(join(root, PACKS_FILE), reads) !== undefined;
 }
 
 /** What a referenced folder holds where its configuration should be. */
@@ -183,17 +197,18 @@ const messageOf = (error: unknown): string => error instanceof Error ? error.mes
 
 /** `<folder>/.rerail/rerail.json` in the working tree at `root`, every part of its path reached through no symbolic link. */
 function referencedInWorkingTree(root: string, folder: string, label: string): ReferencedRead {
+  const reads = ruleFileReads();
   let at = root;
   for (const segment of [...folder.split("/"), ".rerail"]) {
     at = join(at, segment);
-    const info = lstatSync(at, { throwIfNoEntry: false });
+    const info = lstatOrMissing(at, reads);
     if (info === undefined) return { status: "absent", packsFile: false };
     if (info.isSymbolicLink()) return { status: "link" };
     if (!info.isDirectory()) return { status: "absent", packsFile: false };
   }
   const path = join(at, "rerail.json");
-  const file = lstatSync(path, { throwIfNoEntry: false });
-  if (file === undefined) return { status: "absent", packsFile: lstatSync(join(at, "packs.json"), { throwIfNoEntry: false }) !== undefined };
+  const file = lstatOrMissing(path, reads);
+  if (file === undefined) return { status: "absent", packsFile: lstatOrMissing(join(at, "packs.json"), reads) !== undefined };
   if (file.isSymbolicLink()) return { status: "link" };
   if (!file.isFile()) return { status: "refused", reason: `${label} is not a regular file` };
   if (file.size > MAX_REPOSITORY_MANIFEST_BYTES) return { status: "refused", reason: `${label} is larger than ${REPOSITORY_MANIFEST_SIZE_LABEL}` };
@@ -210,12 +225,27 @@ function holdsOwnRules(root: string, at: RulesRefTree | undefined, folder: strin
   const rules = `${folder}/.rerail/rules`;
   if (at !== undefined) return isFolderAt(at.source, rules) && (at.source.readDirectory(rules) ?? []).some(entry => isRuleDocumentName(entry.name));
   const directory = join(root, ...rules.split("/"));
-  if (lstatSync(directory, { throwIfNoEntry: false })?.isDirectory() !== true) return false;
+  const reads = ruleFileReads();
+  if (lstatOrMissing(directory, reads)?.isDirectory() !== true) return false;
   try {
-    return (listRulesFolder(directory, entryBudget()) ?? []).some(entry => isRuleDocumentName(entry.name));
+    return (listRulesFolderThrough(reads, directory, entryBudget()) ?? []).some(entry => isRuleDocumentName(entry.name));
   } catch (error) {
     if (error instanceof TooManyRuleEntriesError) return true;
     throw error;
+  }
+}
+
+/**
+ * The watch reports an edit inside `rules` on its listing, not on the directory entry in `.rerail`. Keep the answer
+ * the configuration used and check the listing on reuse, even when the folder had no rules to stamp as a pack.
+ */
+export function referencedRulesStamp(root: string, input: ReferencedRules, recheck: boolean): string {
+  try {
+    const present = recheck ? holdsOwnRules(root, undefined, input.rulesIn) : input.present;
+    return present ? "rules" : "empty";
+  } catch {
+    // Let the configuration reader report the error rather than reuse the last answer.
+    return "unreadable";
   }
 }
 
@@ -255,7 +285,7 @@ interface ReferencedConfigurations {
   /** The packs that are a folder's own `.rerail/rules/`, which no entry lists. */
   readonly own: Set<DeclaredPack>;
   readonly files: string[];
-  readonly watched: string[];
+  readonly watched: ConfigurationInput[];
   readonly problem?: ConfigurationProblem;
 }
 
@@ -312,6 +342,7 @@ function referencedConfigurations(root: string, at: RulesRefTree | undefined, co
     let ownRules: boolean;
     try {
       ownRules = holdsOwnRules(root, at, folder);
+      found.watched.push({ rulesIn: folder, present: ownRules });
     } catch (error) {
       return stop({ file, message: `${named(`${folder}/.rerail/rules`)} cannot be read: ${messageOf(error)}` });
     }
@@ -385,7 +416,8 @@ function listedTwice(packs: readonly DeclaredPack[], fileOf: ReadonlyMap<Declare
       return { file: other, message: `${both} both list the folder ${declaredPackLabel(pack)} as a pack: list it in one of them` };
     }
     if (earlier.kind === "published" && earlier.version !== pack.version) {
-      return { file: other, message: `${both} list ${pack.packageName} at ${earlier.version} and ${pack.version}: a pack runs at one version, so list the same one in both` };
+      const at = (version: string | undefined): string => version ?? "the channel's version";
+      return { file: other, message: `${both} list ${pack.packageName} at ${at(earlier.version)} and ${at(pack.version)}: a pack runs at one version, so list the same one in both` };
     }
     if (stableJsonText(earlier.config ?? null) !== stableJsonText(pack.config ?? null)) {
       return { file: other, message: `${both} set different config for ${pack.packageName}: a pack runs with one set of options, so set the same config in both, or none` };
@@ -394,50 +426,106 @@ function listedTwice(packs: readonly DeclaredPack[], fileOf: ReadonlyMap<Declare
   return undefined;
 }
 
+/** How `treeConfiguration` reads a tree. */
+export interface TreeConfigurationOptions {
+  /**
+   * Read the configuration whichever Rerail runs, as `rerail config resolve` does: a `core` that leaves the running
+   * Rerail out is reported (`satisfied: false`), not a problem, and the rest of the file is read.
+   */
+  readonly anyCore?: boolean;
+}
+
 /**
  * The configuration of the working tree at `root`, or of the tree `at` names (`--rules-ref`). `coreVersion` is the
- * running Rerail's; `activeCoreVersion()` when undefined, read only when the tree has a manifest.
+ * running Rerail's; `runningCoreVersion()` when undefined, read only when the tree has a manifest.
  */
-export function treeConfiguration(root: string, at?: RulesRefTree, coreVersion?: string): TreeConfiguration {
+export function treeConfiguration(root: string, at?: RulesRefTree, coreVersion?: string, { anyCore = false }: TreeConfigurationOptions = {}): TreeConfiguration {
   let resolved = coreVersion;
-  const running = (): string => resolved ??= activeCoreVersion();
+  const running = (): string => resolved ??= runningCoreVersion();
   const manifestFile = at === undefined ? REPOSITORY_MANIFEST_FILE : `${at.ref}:${REPOSITORY_MANIFEST_FILE}`;
   const packsFile = at === undefined ? PACKS_FILE : `${at.ref}:${PACKS_FILE}`;
-  const manifest = at === undefined ? checkRepositoryManifest(root, coreVersion) : manifestAtCommit(at, running);
+  const gate = anyCore ? null : coreVersion;
+  const manifest = at === undefined ? checkRepositoryManifest(root, gate) : manifestAtCommit(at, () => anyCore ? null : running());
   if (!manifest.ok) {
     const range = manifest.unsatisfiedCore?.range ?? manifest.core;
-    const core = range === undefined ? undefined : { range, running: manifest.unsatisfiedCore?.current ?? running(), satisfied: manifest.unsatisfiedCore === undefined };
+    const satisfied = manifest.unsatisfiedCore === undefined && (!anyCore || range === undefined || satisfiesCoreRange(running(), range));
+    const core = range === undefined ? undefined : { range, running: manifest.unsatisfiedCore?.current ?? running(), satisfied };
     return { core, packs: undefined, problem: { kind: "manifest", file: REPOSITORY_MANIFEST_FILE, message: manifest.reason }, watched: [] };
   }
-  const core = manifest.manifest === undefined ? undefined : { range: manifest.manifest.core, running: running(), satisfied: true };
+  const core = manifest.manifest === undefined
+    ? undefined
+    : { range: manifest.manifest.core, running: running(), satisfied: !anyCore || satisfiesCoreRange(running(), manifest.manifest.core) };
+  const channel = manifest.manifest?.channel;
+  const withChannel = <T extends object>(value: T): T & { channel?: RerailChannel } => channel === undefined ? value : { ...value, channel };
   const listed = manifest.manifest?.packs;
   let packs: readonly DeclaredPack[] | undefined = listed;
   let file = REPOSITORY_MANIFEST_FILE;
   if (listed !== undefined) {
     if (at === undefined ? packsFileInWorkingTree(root) : entryAt(at, PACKS_FILE) !== undefined) {
-      const message = `${manifestFile} lists packs, and so does ${packsFile}: a repository lists its packs in one file. Remove ${packsFile}, or "packs" from ${manifestFile}.`;
-      return { core, packs: undefined, problem: { kind: "packs", file: PACKS_FILE, message }, watched: [] };
+      return withChannel({ core, packs: undefined, problem: { kind: "packs" as const, file: PACKS_FILE, message: packsListedTwiceMessage(manifestFile, packsFile) }, watched: [] });
     }
   } else {
     try {
-      packs = at === undefined ? readPacksFile(root) : packsFileAtCommit(at);
+      packs = at === undefined ? readPacksFile(root, ruleFileReads()) : packsFileAtCommit(at);
     } catch (error) {
       // Any failure to read the file, the file system's too, leaves its packs out, with why.
-      return { core, packs: undefined, problem: { kind: "packs", file: PACKS_FILE, message: messageOf(error) }, watched: [] };
+      return withChannel({ core, packs: undefined, problem: { kind: "packs" as const, file: PACKS_FILE, message: messageOf(error) }, watched: [] });
     }
     if (packs !== undefined) file = PACKS_FILE;
   }
   const ref = at === undefined ? {} : { at };
   const label = at === undefined ? file : `${at.ref}:${file}`;
   const configs = manifest.manifest?.configs ?? [];
-  if (configs.length === 0) return { core, packs: packs === undefined ? undefined : { packs, file, label, fileOf: new Map(), files: [file], ...ref }, watched: [] };
-  const referenced = referencedConfigurations(root, at, configs, REPOSITORY_MANIFEST_FILE);
-  const named = (name: string): string => at === undefined ? name : `${at.ref}:${name}`;
-  const merged = referenced.problem === undefined ? withOwnRulesListed([...packs ?? [], ...referenced.packs], referenced, file, named) : undefined;
-  const problem = referenced.problem ?? merged!.problem ?? listedTwice(merged!.packs, referenced.fileOf, file, named);
-  if (problem !== undefined) return { core, packs: undefined, problem: { kind: "packs", ...problem }, watched: referenced.watched };
+  if (configs.length === 0) return withChannel({ core, packs: packs === undefined ? undefined : { packs, file, label, fileOf: new Map(), files: [file], ...ref }, watched: [] });
+  const { referenced, merged, problem } = withReferenced(root, at, configs, packs ?? [], file, core?.range);
+  if (problem !== undefined) return withChannel({ core, packs: undefined, problem: { kind: "packs" as const, ...problem }, watched: referenced.watched });
   const files = [...new Set([file, REPOSITORY_MANIFEST_FILE, ...referenced.files])];
-  return { core, packs: { packs: merged!.packs, file, label, fileOf: referenced.fileOf, files, ...ref }, watched: referenced.watched };
+  return withChannel({ core, packs: { packs: merged, file, label, fileOf: referenced.fileOf, files, ...ref }, watched: referenced.watched });
+}
+
+/**
+ * The folders `configs` references (Decision 0800 §9), read under the top level's `packs` (listed in `file`) and its
+ * `core` range `range`: what they give, the packs of every file together, and the first problem of reading them beside
+ * one another, naming its file.
+ */
+function withReferenced(
+  root: string, at: RulesRefTree | undefined, configs: readonly string[], packs: readonly DeclaredPack[], file: string, range: string | undefined,
+): { referenced: ReferencedConfigurations; merged: DeclaredPack[]; problem?: ConfigurationProblem } {
+  const referenced = referencedConfigurations(root, at, configs, REPOSITORY_MANIFEST_FILE);
+  if (referenced.problem !== undefined) return { referenced, merged: [], problem: referenced.problem };
+  const named = (name: string): string => at === undefined ? name : `${at.ref}:${name}`;
+  const merged = withOwnRulesListed([...packs, ...referenced.packs], referenced, file, named);
+  const problem = merged.problem ?? listedTwice(merged.packs, referenced.fileOf, file, named) ?? referencedBeforeChannelFloor(referenced, range, named);
+  return { referenced, merged: merged.packs, ...(problem === undefined ? {} : { problem }) };
+}
+
+/** Why a tree whose `manifestFile` lists packs is refused while `packsFile` is there too. */
+export function packsListedTwiceMessage(manifestFile: string = REPOSITORY_MANIFEST_FILE, packsFile: string = PACKS_FILE): string {
+  return `${manifestFile} lists packs, and so does ${packsFile}: a repository lists its packs in one file. Remove ${packsFile}, or "packs" from ${manifestFile}.`;
+}
+
+/**
+ * Why the folders a top-level `.rerail/rerail.json` in the working tree at `root` would reference (`configs`) cannot be
+ * read beside the `packs` it would list under its `core`, as `treeConfiguration` reads them: for a command that writes
+ * that file (`rerail config migrate`) and checks the result before it does. Undefined when they can.
+ */
+export function referencedConfigurationProblem(root: string, configs: readonly string[], packs: readonly DeclaredPack[], core: string): ConfigurationProblem | undefined {
+  return configs.length === 0 ? undefined : withReferenced(root, undefined, configs, packs, REPOSITORY_MANIFEST_FILE, core).problem;
+}
+
+/**
+ * A pack a referenced folder's file lists without `version` under a top-level `core`, `range`, that admits a release
+ * before the channel floor (Decision 0807): one would refuse the entry, so the top level's `core` must exclude it.
+ */
+function referencedBeforeChannelFloor(referenced: ReferencedConfigurations, range: string | undefined, named: (file: string) => string): ConfigurationProblem | undefined {
+  if (range === undefined || !admitsCoreBeforeChannelFloor(range)) return undefined;
+  for (const pack of referenced.packs) {
+    const uses = channelFloorUse(undefined, [pack]);
+    if (uses === undefined) continue;
+    const file = referenced.fileOf.get(pack)!;
+    return { file, message: channelFloorMessage(`${named(file)}, which ${named(REPOSITORY_MANIFEST_FILE)} references,`, range, uses) };
+  }
+  return undefined;
 }
 
 /**
@@ -468,7 +556,7 @@ export function topLevelRuleIds(root: string, at?: RulesRefTree): ReadonlyMap<st
     }
     return ids;
   }
-  if (lstatSync(join(root, ".rerail"), { throwIfNoEntry: false })?.isDirectory() !== true) return ids;
+  if (lstatOrMissing(join(root, ".rerail"), diskRuleFileReads())?.isDirectory() !== true) return ids;
   for (const file of ruleFilesIn(worktreeRulesDirectory(root)) ?? []) {
     if (file.regular) add(file.name, () => readRuleFileText(file.path));
   }

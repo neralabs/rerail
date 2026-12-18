@@ -26,6 +26,7 @@ import { scrubSecrets } from "../engine/secret-scrub.js";
 import type { DroppedEvents, LostEvent, LostEvents } from "./session-state.js";
 import { eventNumbersBehindRemotes, keepEventNumbersPastRemotes } from "./remote-cursors.js";
 import { SteerReceiptSchema, type SteerReceipt } from "./event-protocol.js";
+import { payloadText } from "../engine/storage/damage/event-payload.js";
 import { conflictFooter, type ConflictFooter } from "./merge-assist/notes.js";
 import { mergeAssistExperimentEnabled } from "../engine/experimental-features.js";
 import { physicalPath, withinCheckout } from "../engine/catalog/checkout-control.js";
@@ -1257,7 +1258,7 @@ function eventRow(event: SessionEvent, happenedAt?: number): EventRow {
     eventId: event.eventId ?? randomUUID(),
     kind: event.kind,
     observedAt: event.observedAt ?? happenedAt ?? Date.now(),
-    payloadJson: stableJsonText(event.payload) ?? JSON.stringify({ encoding: "node:v8" }),
+    payloadJson: payloadText(event.payload),
     payloadV8: serialize(event.payload),
   };
 }

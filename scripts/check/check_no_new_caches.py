@@ -13,8 +13,13 @@ A repeated computation is fixed by flow (computed once where first needed and pa
 fact), never by a memo map behind the callers. `facts_only`'s tests check the whole tree; this checks a commit in
 under a second, before it is made.
 
-Usage: check_no_new_caches.py [--all] [--command '<the git commit command>']
+For TypeScript, a new module or field Map or Set must follow checkout removal or say what else it holds.
+The commit hook runs just that check with --checkouts-only.
+
+Usage: check_no_new_caches.py [--all] [--checkouts-only] [--command '<the git commit command>']
 """
+import json
+from pathlib import Path
 import re
 import subprocess
 import sys
@@ -27,6 +32,8 @@ TABLE_DIRS = ("native/src/code_rule_dsl/logic/", "native/src/content_store/", "n
 # A directory of the engine's module tree is in every crate that keeps a part of it (native/crates/*/src/...), as well
 # as in the engine's own native/src: each crate's sources are in its own src/.
 CRATE_SRC = re.compile(r"^native/crates/[^/]+/src/")
+# The TypeScript check, beside this file: the commit's paths are read from the working folder, the check from here.
+CHECKOUT_RECORDS = Path(__file__).resolve().parent / "ci" / "checkout-records.mjs"
 
 
 def in_tree(path, dirs):
@@ -53,69 +60,143 @@ def is_test(path):
     return "/tests/" in path or name == "tests.rs" or name.endswith("_tests.rs")
 
 
+
+
+def staged_text(p, every):
+    try:
+        return open(p).read() if every else git("show", f":{p}")
+    except (OSError, subprocess.CalledProcessError):
+        return ""
+
+
+def prior_text(parent, path):
+    try:
+        return git("show", f"{parent}:{path}")
+    except subprocess.CalledProcessError:
+        return ""  # A new file has no previous declarations.
+
+
+def changed_sources(every):
+    """Each TypeScript file under src/ the commit adds, changes or moves, with its path before: a moved file's old one."""
+    changes = [] if every else ["--cached"]
+    fields = iter(git("diff", *changes, "HEAD", "--name-status", "--find-renames", "--diff-filter=AMR", "-z", "--", "src").split("\0"))
+    for status in fields:
+        before = next(fields, "")
+        path = next(fields) if status.startswith("R") else before
+        if path.endswith((".ts", ".cts", ".mts", ".tsx")):
+            yield path, before
+
+
+def checkouts(parents, every):
+    # Compare declarations, not added lines: deleting only a subscription must fail too. A moved file is compared with
+    # its old path, so the Maps and Sets it already had are not new.
+    files = [dict(path=path, text=Path(path).read_text(encoding="utf-8") if every else git("show", f":{path}"),
+                  parents=[prior_text(p, before) for p in parents]) for path, before in changed_sources(every)]
+    if not files:
+        return 0
+    check = subprocess.run(["node", str(CHECKOUT_RECORDS)], input=json.dumps(files), text=True, stdout=subprocess.PIPE, check=True)
+    print(check.stdout, end="", file=sys.stderr)
+    return 2 if check.stdout else 0
+
+
+def hunk_lines(line):
+    m = re.search(r"\+(\d+)(?:,(\d+))?", line)
+    start, count = int(m.group(1)), int(m.group(2) or "1")
+    return range(start, start + count)
+
+
+def lines_added_by(diff):
+    lines_added = {}
+    path = None
+    for line in diff.splitlines():
+        if line.startswith("+++ "):
+            path = line[6:] if line.startswith("+++ b/") else None
+        elif line.startswith("@@") and path:
+            lines_added.setdefault(path, set()).update(hunk_lines(line))
+    return lines_added
+
+
+def in_both(added, lines_added):
+    return {p: added[p] & lines_added[p] for p in added.keys() & lines_added.keys() if added[p] & lines_added[p]}
+
+
+def added_lines(parents, every):
+    """path -> the sorted numbers of the lines the commit adds to the engine's Rust sources that no parent has."""
+    added = None
+    for parent in parents:
+        diff = git("diff", *([parent] if every else ["--cached", parent]), "-U0", "--no-color", "--", "native/src", "native/crates/*/src")
+        lines_added = lines_added_by(diff)
+        added = lines_added if added is None else in_both(added, lines_added)
+    return {p: sorted(n) for p, n in added.items()}
+
+
+def static_map(p, n, lines, listed):
+    c = HEAD.match(lines[n - 1])
+    if not c:
+        return []
+    decl = " ".join(lines[n - 1 : n + 3]).split(" = ")[0]
+    if HELD.search(decl) and not PLAIN.search(decl) and f'"{c.group(1)}"' not in listed:
+        return [f"{p}:{n}: a new static map `{c.group(1)}`. Fix the flow (compute it once and pass it on, or make it a fact); never a memo map."]
+    return []
+
+
+def new_tables(p, n, line, listed):
+    return [f"{p}:{n}: a new table `{t.group(1)}`. A cache is rows of a relation, not a table of its own."
+            for t in TABLE.finditer(line) if f'"{t.group(1)}"' not in listed]
+
+
+def newly_listed(p, n, line, command):
+    e = LIST_ENTRY.match(line) if p == FACTS_ONLY and "RERAIL_STATE_LISTED=" not in command else None
+    return [f"{p}:{n}: `{e.group(1)}` newly listed. Say why in the command (RERAIL_STATE_LISTED=<reason>), or fix the flow instead."] if e else []
+
+
+def line_problems(p, n, lines, listed, command):
+    problems = static_map(p, n, lines, listed) if in_tree(p, MAP_DIRS) else []
+    problems += new_tables(p, n, lines[n - 1], listed) if in_tree(p, TABLE_DIRS) else []
+    return problems + newly_listed(p, n, lines[n - 1], command)
+
+
+def refused(problems):
+    print("Refused: the commit adds a cache beside the facts (decision 0104).", file=sys.stderr)
+    for line in problems:
+        print("  " + line, file=sys.stderr)
+    return 2
+
+
+def file_problems(p, numbers, lines, listed, command):
+    return [problem for n in numbers if n - 1 < len(lines) for problem in line_problems(p, n, lines, listed, command)]
+
+
+def engine_caches(parents, every, command):
+    """The checks of the engine's Rust sources: 2 when the commit adds a cache beside the facts, else 0."""
+    added = added_lines(parents, every)
+    if not added:
+        return 0
+    listed = staged_text(FACTS_ONLY, every)
+    problems = []
+    for p, numbers in sorted(added.items()):
+        if p.endswith(".rs") and not is_test(p):
+            problems += file_problems(p, numbers, staged_text(p, every).split("\n"), listed, command)
+    return refused(problems) if problems else 0
+
+
+def merge_parents():
+    # A merge adds only the lines no parent has: what the merged branch brings was checked where it was made.
+    try:
+        return ["HEAD", *git("rev-parse", "-q", "--verify", "MERGE_HEAD").split()]
+    except subprocess.CalledProcessError:
+        return ["HEAD"]
+
+
 def main():
     every = "--all" in sys.argv
     command = sys.argv[sys.argv.index("--command") + 1] if "--command" in sys.argv else ""
-    # A merge adds only the lines no parent has: what the merged branch brings was checked where it was made.
-    try:
-        parents = ["HEAD", *git("rev-parse", "-q", "--verify", "MERGE_HEAD").split()]
-    except subprocess.CalledProcessError:
-        parents = ["HEAD"]
-    added = None  # path -> {new line numbers}
-    for parent in parents:
-        diff = git("diff", *([parent] if every else ["--cached", parent]), "-U0", "--no-color", "--", "native/src", "native/crates/*/src")
-        lines_added = {}
-        path = None
-        for line in diff.splitlines():
-            if line.startswith("+++ "):
-                path = line[6:] if line.startswith("+++ b/") else None
-            elif line.startswith("@@") and path:
-                m = re.search(r"\+(\d+)(?:,(\d+))?", line)
-                start, count = int(m.group(1)), int(m.group(2) or "1")
-                lines_added.setdefault(path, set()).update(range(start, start + count))
-        added = lines_added if added is None else {
-            p: added[p] & lines_added[p] for p in added.keys() & lines_added.keys() if added[p] & lines_added[p]
-        }
-    added = {p: sorted(n) for p, n in added.items()}
-    if not added:
-        return 0
-
-    def text(p):
-        try:
-            return open(p).read() if every else git("show", f":{p}")
-        except (OSError, subprocess.CalledProcessError):
-            return ""
-
-    listed = text(FACTS_ONLY)
-    problems = []
-    for p, numbers in sorted(added.items()):
-        if not p.endswith(".rs") or is_test(p):
-            continue
-        lines = text(p).split("\n")
-        for n in numbers:
-            if n - 1 >= len(lines):
-                continue
-            line = lines[n - 1]
-            if in_tree(p, MAP_DIRS):
-                c = HEAD.match(line)
-                if c:
-                    decl = " ".join(lines[n - 1 : n + 3]).split(" = ")[0]
-                    if HELD.search(decl) and not PLAIN.search(decl) and f'"{c.group(1)}"' not in listed:
-                        problems.append(f"{p}:{n}: a new static map `{c.group(1)}`. Fix the flow (compute it once and pass it on, or make it a fact); never a memo map.")
-            if in_tree(p, TABLE_DIRS):
-                for t in TABLE.finditer(line):
-                    if f'"{t.group(1)}"' not in listed:
-                        problems.append(f"{p}:{n}: a new table `{t.group(1)}`. A cache is rows of a relation, not a table of its own.")
-            if p == FACTS_ONLY and "RERAIL_STATE_LISTED=" not in command:
-                e = LIST_ENTRY.match(line)
-                if e:
-                    problems.append(f"{p}:{n}: `{e.group(1)}` newly listed. Say why in the command (RERAIL_STATE_LISTED=<reason>), or fix the flow instead.")
-    if problems:
-        print("Refused: the commit adds a cache beside the facts (decision 0104).", file=sys.stderr)
-        for line in problems:
-            print("  " + line, file=sys.stderr)
-        return 2
-    return 0
+    parents = merge_parents()
+    if "--checkouts-only" in sys.argv:
+        return checkouts(parents, every)
+    # Both checks run and print what they refuse, the engine's first, whatever the other finds.
+    engine = engine_caches(parents, every, command)
+    return checkouts(parents, every) or engine
 
 
 if __name__ == "__main__":

@@ -23,13 +23,14 @@ import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { lstat } from "node:fs/promises";
 import { dirname, join, relative, sep } from "node:path";
-import { and, asc, eq } from "drizzle-orm";
+import { and, asc, desc, eq } from "drizzle-orm";
+import { checkoutRecords } from "../checkouts/checkout-removal.js";
 import { withoutBusyWait, type RerailDatabase } from "../../storage/database.js";
 import { isBusy } from "../../storage/sqlite-wal.js";
 import { checkoutManifests, checkoutRuleFiles, checkouts } from "../../storage/schema.js";
 import { compareDeterministicStrings, stableJsonText } from "../../stable-json.js";
 import type { CheckoutContext, RepositoryKey, RuleCatalog } from "../repository-model.js";
-import { activeCoreVersion } from "../rule-catalog.js";
+import { runningCoreVersion } from "../rule-catalog.js";
 import {
   checkRepositoryManifest,
   checkRepositoryManifestRange,
@@ -86,6 +87,12 @@ type LastRecordedEntry =
     };
 
 const lastRecorded = new Map<string, LastRecordedEntry>();
+checkoutRecords(lastRecorded, key => key.slice(key.indexOf("\0") + 1));
+
+/** Whether the recording memo still holds a catalog for this checkout, without reading its folder. */
+export function holdsRecordedCatalog(databasePath: string, checkoutPath: string): boolean {
+  return lastRecorded.has(`${databasePath}\0${checkoutPath}`);
+}
 
 /** Clears the in-process recording memo for `databasePath` (all checkouts when `checkoutPath` is omitted). */
 export function clearRecordedMemo(databasePath: string, checkoutPath?: string): void {
@@ -151,13 +158,17 @@ export interface CheckoutOnDisk {
   readonly main: boolean;
 }
 
+/** Shared rules come only from main checkouts. Select them before looking up any folder on disk. */
+function acceptedOnDisk(db: Pick<RerailDatabase, "select">, repositoryKey: RepositoryKey, scope: "main" | "all"): CheckoutOnDisk[] {
+  return db.select({ checkoutPath: checkouts.checkoutPath, main: checkouts.main }).from(checkouts)
+    .where(and(eq(checkouts.repositoryKey, repositoryKey), eq(checkouts.accepted, true), scope === "main" ? eq(checkouts.main, true) : undefined))
+    .orderBy(desc(checkouts.main), asc(checkouts.createdAt), asc(checkouts.checkoutPath)).all()
+    .filter(row => isDirectory(row.checkoutPath));
+}
+
 /** The accepted checkouts of `repositoryKey` whose folders are on disk, main checkouts first, each by when it was recorded. */
 export function checkoutsOnDisk(db: Pick<RerailDatabase, "select">, repositoryKey: RepositoryKey): CheckoutOnDisk[] {
-  const found = db.select({ checkoutPath: checkouts.checkoutPath, main: checkouts.main }).from(checkouts)
-    .where(and(eq(checkouts.repositoryKey, repositoryKey), eq(checkouts.accepted, true)))
-    .orderBy(asc(checkouts.createdAt), asc(checkouts.checkoutPath)).all()
-    .filter(row => isDirectory(row.checkoutPath));
-  return [...found.filter(each => each.main), ...found.filter(each => !each.main)];
+  return acceptedOnDisk(db, repositoryKey, "all");
 }
 
 /**
@@ -165,7 +176,7 @@ export function checkoutsOnDisk(db: Pick<RerailDatabase, "select">, repositoryKe
  * rows run elsewhere, in that order, and the first is where a rules dump's import writes them (`rule-bootstrap.ts`).
  */
 export function mainCheckoutsOnDisk(db: Pick<RerailDatabase, "select">, repositoryKey: RepositoryKey): string[] {
-  return checkoutsOnDisk(db, repositoryKey).filter(each => each.main).map(each => each.checkoutPath);
+  return acceptedOnDisk(db, repositoryKey, "main").map(each => each.checkoutPath);
 }
 
 /**
@@ -273,7 +284,7 @@ function recordCheckout(
 ): Recording {
   const memoKey = `${db.$client.name}\0${checkoutPath}`;
   const manifestStamp = repositoryManifestStamp(checkoutPath);
-  const resolvedCore = manifestStamp === "-" ? "" : (coreVersion ?? activeCoreVersion());
+  const resolvedCore = manifestStamp === "-" ? "" : (coreVersion ?? runningCoreVersion());
   const snapshot = readCheckoutRuleSnapshot(installed, checkoutPath, undefined, manifestStamp === "-" ? undefined : resolvedCore);
   const manifestKey = `${resolvedCore}\0${manifestStamp}`;
   const memo = lastRecorded.get(memoKey);
@@ -546,7 +557,7 @@ export function ruleFilesRecordedFor(
   const manifestGates: RuleFile[] = [];
   for (const checkoutPath of onDiskMain) {
     if (repositoryManifestStamp(checkoutPath) === "-") continue;
-    resolvedCore ??= activeCoreVersion();
+    resolvedCore ??= runningCoreVersion();
     const diskCheck = checkRepositoryManifest(checkoutPath, resolvedCore);
     if (diskCheck.ok) continue;
     let failed = diskCheck;
@@ -648,7 +659,7 @@ export class RecordedRuleCache {
     const now = this.#now();
     const readonly = this.#db.$client.readonly;
     let resolvedCore = coreVersion;
-    const ensureCore = (): string => (resolvedCore ??= activeCoreVersion());
+    const ensureCore = (): string => (resolvedCore ??= runningCoreVersion());
     let changed = false;
     const ownManifestStamp = repositoryManifestStamp(checkout.checkoutPath);
     if (!readonly && recordCheckout(this.#db, installed, checkout.checkoutPath, now, ownManifestStamp === "-" ? resolvedCore : ensureCore(), false) === "wrote") {

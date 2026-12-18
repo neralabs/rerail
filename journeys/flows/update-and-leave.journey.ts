@@ -8,7 +8,8 @@
  *      registry's `latest` moves to the candidate, as npm's does on promotion (the update the review shows);
  *    - from the {@link UPGRADE_WINDOW_RELEASES} published stable releases immediately before `latest`, and from
  *      {@link OLDER_RELEASE} (the oldest supported updater floor when older than the window), with
- *      `rerail update --channel next`. The window moves forward automatically as new releases publish. An update from a
+ *      `rerail update --channel next` (`--channel canary` on a canary's set, `RERAIL_JOURNEY_CHANNEL`). The window
+ *      moves forward automatically as new releases publish. An update from a
  *      release before {@link OLDER_RELEASE} is not tested: that updater installs every system's engine package (#1483,
  *      a known issue). So no journey replaces a daemon of 0.1.4 or earlier, which offers no proof of who it is and is
  *      found and replaced another way (PR #975, docs/windows.md). The unit tests cover that path against a stand-in for
@@ -62,7 +63,7 @@ import { listenerPids } from "../support/port-listeners.js";
 import type { StepContext } from "../review/recorder.js";
 import { sandboxReview } from "../review/sandbox-review.js";
 import { reviewedSetUp } from "../review/setup-steps.js";
-import { journeyCandidate } from "../support/run-config.js";
+import { journeyCandidate, journeyChannel } from "../support/run-config.js";
 import { createSandbox, type Sandbox } from "../support/sandbox.js";
 import { scriptedSession, steerFor, type Host } from "../support/scripted-agent.js";
 import { gitAsPerson } from "../support/situations.js";
@@ -194,18 +195,21 @@ async function rollingSlotSet(index: number): Promise<CandidateSet | undefined> 
   return core === undefined ? undefined : resolveSetFittingCore(core);
 }
 
+/** The channel the candidate is on, which an update from an older release asks for: `next`, or `canary` for a canary's set. */
+const CHANNEL = journeyChannel();
+
 const UPDATES: Update[] = [
   { name: "from today's latest, with rerail update on stable once the registry's latest moves to the candidate", label: "latest-stable", set: cachedLatestSet, args: ["update"], promote: true, reviewed: true },
   ...Array.from({ length: UPGRADE_WINDOW_RELEASES }, (_, index): Update => ({
-    name: `from rolling window release -${index + 1} before latest, with rerail update --channel next`,
-    label: `rolling-${index + 1}-next`,
+    name: `from rolling window release -${index + 1} before latest, with rerail update --channel ${CHANNEL}`,
+    label: `rolling-${index + 1}-${CHANNEL}`,
     set: () => rollingSlotSet(index),
-    args: ["update", "--channel", "next"],
+    args: ["update", "--channel", CHANNEL],
     promote: false,
     reviewed: false,
   })),
   // Floor release when older than the rolling window; skipped automatically if already inside the rolling slots above.
-  { name: `from floor ${OLDER_RELEASE}, with rerail update --channel next`, label: `${OLDER_RELEASE.replaceAll(".", "")}-next`, set: () => rollingSlotSet(UPGRADE_WINDOW_RELEASES), args: ["update", "--channel", "next"], promote: false, reviewed: false },
+  { name: `from floor ${OLDER_RELEASE}, with rerail update --channel ${CHANNEL}`, label: `${OLDER_RELEASE.replaceAll(".", "")}-${CHANNEL}`, set: () => rollingSlotSet(UPGRADE_WINDOW_RELEASES), args: ["update", "--channel", CHANNEL], promote: false, reviewed: false },
 ];
 
 /** Whether the process `pid` runs (signal 0 checks without sending one; a process of another user still runs). */
@@ -267,14 +271,24 @@ async function buildStart(rerail: Sandbox, previous: CandidateSet): Promise<void
   }
 
   // A session breaks it once, and is steered: in the write's own turn from FIRST_CORE_STEERING_A_NEW_SESSIONS_FIRST_EDIT.
-  // An older release may still be opening the new session's rules at its first write (#623), and steers at its next call.
+  // An older release may still be opening the new session's rules at its first write (#623), and steers at a later call
+  // once its evaluator finishes opening.
   const session = scriptedSession(rerail, "claude-code", "update-before");
   await session.start();
   const broken = await session.write("src/debug.ts", BREAKS_RULE);
   const steersLate = predatesRelease(previous.core, FIRST_CORE_STEERING_A_NEW_SESSIONS_FIRST_EDIT);
-  const next = steersLate && steerFor("src/debug.ts", broken) === undefined ? await session.shell("git status --short") : undefined;
-  const steer = steerFor("src/debug.ts", broken, next);
-  expect(steer, `${broken.output}\n${next?.output ?? ""}`).toBeDefined();
+  const followUps: Awaited<ReturnType<typeof session.shell>>[] = [];
+  let steer = steerFor("src/debug.ts", broken);
+  if (steersLate && steer === undefined) {
+    const deadline = Date.now() + 30_000;
+    while (steer === undefined && Date.now() < deadline) {
+      const next = await session.shell("git status --short");
+      followUps.push(next);
+      steer = steerFor("src/debug.ts", next);
+      if (steer === undefined && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 1000));
+    }
+  }
+  expect(steer, [broken.output, ...followUps.map((turn) => turn.output)].join("\n")).toBeDefined();
   expect(steer!.text).toContain(RULE_ID);
   await session.stop();
 }
@@ -367,8 +381,11 @@ describe.each(UPDATES)("1. update $name", (update) => {
     const gitStatusBefore = gitAsPerson(installed(), ["status", "--porcelain"]);
     const ruleFilesBefore = repositoryRuleSnapshot(installed().repo);
 
-    // The update, on the path the case names: `latest`, which npm's `latest` now points at the candidate, or `next`.
+    // The update, on the path the case names: `latest`, which npm's `latest` now points at the candidate, or the
+    // candidate's channel (`next`, or `canary` for a canary's set), which the registry points at the candidate too, so
+    // the update installs the set under test though npm's tag has moved on (a run on an older canary).
     if (update.promote) installed().registry.setLatest({ [CORE_PACKAGE]: candidate.core, ...candidate.packs });
+    else installed().registry.setTag(CHANNEL, { [CORE_PACKAGE]: candidate.core, ...candidate.packs });
     await steps.step("update", async (step) => {
       const updated = await step.typed(() => installed().rerail(update.args, { env: AUTOSTART_ALLOWED }));
       step.text(updated.stdout);
@@ -383,7 +400,7 @@ describe.each(UPDATES)("1. update $name", (update) => {
 
     const status = await installed().rerail(["update", "status"]);
     expect(status.status, status.stderr).toBe(0);
-    expect(status.stdout).toContain(`Channel: ${update.promote ? "latest" : "next"}`);
+    expect(status.stdout).toContain(`Channel: ${update.promote ? "latest" : CHANNEL}`);
     expect(status.stdout).toContain(`Current: ${candidate.core}`);
     expect(status.stdout).toContain(`Previous: ${previous.core}`);
 
@@ -670,6 +687,7 @@ const INSTALLATION: ReadonlyArray<readonly [string, string]> = [
   ["versions", "the installed versions"],
   ["update-state.json", "the record of the installed versions"],
   ["packs", "the installed rule packs"],
+  ["kernels", "the installed GPU kernels"],
   ["claude-status-lines", "the Claude Code status lines"],
 ];
 

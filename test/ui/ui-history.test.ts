@@ -61,7 +61,7 @@ describe("History's rule list", () => {
     expect(rankedRules().map(r => r.id)).toEqual(["a", "b"]);
   });
 
-  it("counts each violation in one outcome: a declined one under Declined, never under Steered or Log", () => {
+  it("counts each violation in one outcome: a declined one under Declined, never under Steered or Log only", () => {
     data.rules = new Map([["a", storedRule("a", "Alpha")], ["b", storedRule("b", "Beta")], ["c", storedRule("c", "Gamma")]]);
     data.activity = { a: fired(6, { loggedViolations: 1, declinedViolations: 2 }), b: fired(3, { declinedViolations: 3 }), c: fired(2) };
 
@@ -73,7 +73,7 @@ describe("History's rule list", () => {
     expect(rankedRules("all").map(r => [r.id, r.declined])).toEqual([["a", 2], ["b", 3], ["c", 0]]);
   });
 
-  it("decides each violation once: Declined, else Log (logged and steered by no audit), else Steered", () => {
+  it("decides each violation once: Declined, else Log only (logged and steered by no audit), else Steered", () => {
     data.activity = { a: fired(5, { loggedViolations: 2, declinedViolations: 2 }), old: { ...fired(2), declinedViolations: undefined } };
 
     expect(outcomesOf("a")).toEqual({ all: 5, logged: 2, steered: 1, unsent: 0, declined: 2 });

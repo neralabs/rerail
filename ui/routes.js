@@ -17,7 +17,7 @@ import { shownLanguage } from "./models/languages.js";
 
 /**
  * @typedef {"overview" | "pack" | "language" | "created" | "search" | "packs" | "review" | "create" | "history" | "sessions" | "settings" | "merge"} ViewName
- * @typedef {"all" | "logged" | "steered" | "declined"} Outcome   History by rule's chips: All, Log, Steered, Declined.
+ * @typedef {"all" | "logged" | "steered" | "declined"} Outcome   History by rule's chips: All, Log only, Steered, Declined.
  * @typedef {"all" | "corr" | "declined"} SessionFilter History by session's chips: All, With violations, Declined steers.
  * @typedef {object} Route
  * @property {ViewName | null} view  `null` for a rule link: the sheet opens over whatever view shows.

@@ -41,8 +41,8 @@ function createRow(stored) {
 }
 
 /**
- * A count's hover: `f` violations in the range, and that the agent wasn't told when every one is on Log (one whose
- * steer was declined before the rule went to Log was told).
+ * A count's hover: `f` violations in the range, and that the agent wasn't told when every one is Log only (one whose
+ * steer was declined before the rule went to Log only was told).
  */
 export function loggedTip(stored, f) {
   const count = `${fmt(f)} ${plural(f, "violation")} ${rangeLabel()}`;

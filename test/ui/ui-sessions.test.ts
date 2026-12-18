@@ -193,7 +193,7 @@ describe("a timeline card's outcome badge", () => {
 
   it("says seen and sent only for a steer that reached the coding agent", () => {
     expect(badgeOf({ logged: false, delivered: true })).toEqual(["Steered", "Seen and sent to the coding agent."]);
-    expect(badgeOf({ logged: true, delivered: false })[0]).toBe("Log");
+    expect(badgeOf({ logged: true, delivered: false })[0]).toBe("Log only");
   });
 
   it("reads Not sent, never Steered, for a Steer-mode finding whose steer Rerail dropped or has yet to send", () => {

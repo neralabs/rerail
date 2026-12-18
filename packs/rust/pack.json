@@ -225,7 +225,8 @@
       "title": "Clippy inconsistent_digit_grouping: Integer literals with digits grouped inconsistently (unreadable-literal-lint-fractions = false)",
       "group": "Clippy",
       "tags": ["numbers", "formatting"],
-      "dimensions": { "risk": "maintainability", "layer": "code", "severity": "low" }
+      "dimensions": { "risk": "maintainability", "layer": "code", "severity": "low" },
+      "on": false
     },
     {
       "id": "clippy-needless-raw-string-hashes-one-allowed",

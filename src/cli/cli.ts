@@ -41,7 +41,7 @@ import {
   parsePublicHosts,
   type ParsedArguments,
 } from "../daemon/daemon.js";
-import { commitEveryWriteDurably, DatabaseUpgradeWaitError, defaultRerailDatabasePath, openRerailDatabase, RERAIL_DATABASE_FILE } from "../engine/storage/database.js";
+import { commitEveryWriteDurably, DatabaseUpgradeWaitError, defaultRerailDatabasePath, openRerailDatabase, RERAIL_DATABASE_FILE, upgradeNoticeLines } from "../engine/storage/database.js";
 import {
   commandOpeningLine,
   dashboardAccessLink,
@@ -72,6 +72,7 @@ import {
   type CommandOpening,
   type RunningDaemon,
 } from "../runtime/daemon-control.js";
+import { databaseDamageLine, databaseDamageObserved, DATABASE_RECOVERY_ADVICE, sqliteCorruption } from "../engine/storage/damage/database-damage.js";
 import { deviceSecretStore } from "../activation/device-keystore.js";
 import { runRerailMcpBridge } from "../api/mcp-bridge.js";
 import { runResetCommand, runRulesCommand, updateWithSnapshot } from "./project-cli.js";
@@ -116,6 +117,8 @@ import {
   type UpdateStatus,
 } from "../setup/updater.js";
 import { packsLeftOutByCore } from "../setup/rule-pack-store.js";
+import { CHANNEL_VARIABLE, checkoutChannel, updateChannelSlot } from "../setup/configuration-resolution.js";
+import { isRerailChannel } from "../engine/catalog/repository-rules/repository-manifest.js";
 import { formatDuration, streamProgress } from "../runtime/progress.js";
 
 const MANAGED_CHILD_ARGUMENT = "--rerail-managed-child";
@@ -188,9 +191,32 @@ function leftOutPackLines(coreVersion: string, leftOut: readonly string[]): stri
  * moves each installed rule pack to the newest version it loads (`rerail packs update`), as its own CLI, so a pack made
  * for that core is checked by that core's engine. Nothing to do with no pack installed.
  */
-async function updatePacksWithActiveVersion(home: string, updater: ManagedUpdater): Promise<number> {
+async function updatePacksWithActiveVersion(home: string, updater: ManagedUpdater, channel: string | undefined, profile: string | undefined): Promise<number> {
   if (installedPackDirectories(home).length === 0) return 0;
-  return await runChild(process.execPath, [join(updater.currentLink, ENTRY_POINTS.cli), MANAGED_CHILD_ARGUMENT, "packs", "update"]);
+  // The packs follow the channel core was updated on: as the caller's channel (`RERAIL_CHANNEL`), which the checkout's
+  // file outranks as it did for core, and a signed profile's recorded channel too. A dist-tag that is no channel is the
+  // recorded one already.
+  const environment = Object.fromEntries(Object.entries(process.env).filter(([name]) => name !== CHANNEL_VARIABLE));
+  const env = channel !== undefined && isRerailChannel(channel) ? { ...environment, [CHANNEL_VARIABLE]: channel } : environment;
+  // A profile `--profile` named for the update holds the packs too: the child reads it as this run did (a selected
+  // profile it reads on its own).
+  const held = profile === undefined ? [] : ["--profile", profile];
+  return await runChild(process.execPath, [join(updater.currentLink, ENTRY_POINTS.cli), MANAGED_CHILD_ARGUMENT, ...held, "packs", "update"], env);
+}
+
+/**
+ * Whether a signed profile restricts the update channel, so `packs update` keeps the recorded one. A profile `--profile`
+ * names that cannot be loaded fails the command, as it does `rerail update`. A selected one that cannot be loaded
+ * (expired, not yet valid) counts as a restriction: the recorded channel is kept, as before Decision 0807, rather than
+ * leave the packs without an update.
+ */
+async function restrictsChannel(context: CommandContext): Promise<boolean> {
+  try {
+    return await signedUpdatePolicy(context.activation, context.profileStore, context.profile) !== undefined;
+  } catch (error) {
+    if (context.profile !== undefined) throw error;
+    return true;
+  }
 }
 
 function selectedChannel(args: readonly string[]): string | undefined {
@@ -322,13 +348,14 @@ async function runStatusCommand(home: string): Promise<number> {
   const agents = await connectedCodingAgents(home, install);
   // First, since every other step a line below names runs through the launcher, which needs the install back.
   if (install === "gone") process.stdout.write(`${goneInstallLine(home, agents)}\n`);
-  process.stdout.write(workspaceStatusBesideUpgrade(process.cwd()));
+  const checkout = readWorkspaceStatus(process.cwd());
+  process.stdout.write(checkout.line);
   const code = printStartingDaemon(home, lookup) ?? printDaemonStatus(lookup);
   for (const line of hookHealthLines(home, lookup, install, agents)) process.stdout.write(`${line}\n`);
-  for (const line of ruleMigrationStatusLines(home, process.cwd())) process.stdout.write(`${line}\n`);
+  for (const line of migrationStatusLines(home, process.cwd())) process.stdout.write(`${line}\n`);
   printRemoteStatus(home);
   printCodingAgentDataAccess(agents);
-  return code;
+  return printDatabaseDamage(code, lookup, checkout.damagedFile);
 }
 
 /**
@@ -358,17 +385,32 @@ function neverSetUp(home: string, lookup: DaemonLookup, install: ManagedInstall)
   return lookup.status === "absent" && install === "absent" && !existsSync(join(home, RERAIL_DATABASE_FILE));
 }
 
-/**
- * {@link workspaceStatus}, or, while another process holds the database's write lock to upgrade it, that it cannot tell
- * yet and why. Only this line reads the database, so the rest of the status still prints.
- */
-function workspaceStatusBesideUpgrade(workspace: string): string {
+/** A hook, the daemon or this command may have been the first reader to meet a damaged page. */
+function damagedDatabase(): string | undefined {
+  const path = defaultRerailDatabasePath();
+  return databaseDamageObserved(path) ? path : undefined;
+}
+
+/** Report a damaged file once, keeping the exit codes for a missing or unresponsive daemon. */
+function printDatabaseDamage(code: number, lookup: DaemonLookup, local: string | undefined): number {
+  const database = lookup.status === "running" ? lookup.health.database : undefined;
+  const path = database?.damageObserved ? database.path : local ?? damagedDatabase();
+  if (path === undefined) return code;
+  process.stdout.write(`${databaseDamageLine(path)}. Hook events may not be recorded. ${DATABASE_RECOVERY_ADVICE}\n`);
+  return code === 0 ? 5 : code;
+}
+
+/** A locked or damaged database can hide the checkout state. Still print the daemon's status and any recovery steps. */
+function readWorkspaceStatus(workspace: string): { line: string; damagedFile?: string } {
   try {
-    return workspaceStatus(workspace);
+    return { line: workspaceStatus(workspace) };
   } catch (error) {
+    if (sqliteCorruption(error) !== undefined) {
+      return { line: `Rerail in ${repositoryName(workspace)}: unknown, since its database is damaged.\n`, damagedFile: defaultRerailDatabasePath() };
+    }
     if (!(error instanceof DatabaseUpgradeWaitError)) throw error;
     const until = error.underway === undefined ? "while another process holds the database" : "until the database upgrade finishes";
-    return `Rerail in ${repositoryFolderName(repositoryIdentityLocation(workspace))}: unknown ${until}. Run rerail status again then.\n`;
+    return { line: `Rerail in ${repositoryName(workspace)}: unknown ${until}. Run rerail status again then.\n` };
   }
 }
 
@@ -399,18 +441,20 @@ function noRepoStatus(workspace: string): string {
     : `Rerail needs Git to tell whether this is a repo, and found none where it looks: ${git.looked.join(", ")}. Install Git, then run rerail status again.\n`;
 }
 
-/** Concise status lines for machine-local library rules attached to `workspace`'s repository; empty when clean or unreadable. */
-function ruleMigrationStatusLines(home: string, workspace: string): string[] {
+/** Upgrade notices belong to the file, even outside a checkout or when the library rules cannot be read. */
+function migrationStatusLines(home: string, workspace: string): string[] {
   const databasePath = join(home, RERAIL_DATABASE_FILE);
   if (!existsSync(databasePath)) return [];
   let database;
+  let notices: string[] = [];
   try {
     database = openRerailDatabase(databasePath, { readonly: true });
+    notices = upgradeNoticeLines(database);
     const checkout = lookupCheckout(database, workspace);
-    if (checkout === undefined) return [];
-    return libraryRuleMigrationStatusLines(database, loadRuleCatalog(home), checkout.checkoutPath, checkout.repositoryKey);
+    if (checkout === undefined) return notices;
+    return notices.concat(libraryRuleMigrationStatusLines(database, loadRuleCatalog(home), checkout.checkoutPath, checkout.repositoryKey));
   } catch {
-    return [];
+    return notices;
   } finally {
     database?.$client.close();
   }
@@ -656,14 +700,18 @@ async function runUpdateCommand(
   updater: ManagedUpdater,
   home: string,
   policy?: SignedUpdatePolicy,
+  profile?: string,
 ): Promise<number> {
   const action = args[0];
   if (action === "status") {
     printStatus(await updater.status());
     return 0;
   }
-  const requestedChannel = selectedChannel(args);
-  const channel = authorizedUpdateChannel(policy, requestedChannel);
+  // The channel slot (Decision 0807): the one this checkout's `.rerail/rerail.json` names, else `--channel` or
+  // `RERAIL_CHANNEL`, else `latest` (the updater's own default); under a signed profile, its channel.
+  const slot = updateChannelSlot(checkoutChannel(process.cwd()), selectedChannel(args), process.env, policy?.channel);
+  if (slot.note !== undefined) process.stderr.write(`${slot.note}\n`);
+  const channel = authorizedUpdateChannel(policy, slot.channel);
   if (action === "check") {
     printUpdateCheck(await updater.check(channel));
     return 0;
@@ -687,7 +735,7 @@ async function runUpdateCommand(
   ]);
   // The refresh's failure stays the last thing said, and the packs wait for a refresh that worked.
   if (refreshed !== 0) return refreshed;
-  return await updatePacksWithActiveVersion(home, updater);
+  return await updatePacksWithActiveVersion(home, updater, channel, profile);
 }
 
 /**
@@ -759,10 +807,21 @@ async function runSessionCommand(rawArgs: readonly string[]): Promise<number> {
   process.stdout.write(`${renderRerailSummary({
     ...summary,
     ...summaryCounts(summary, cwd),
+    ...await summaryDamage(),
     repositoryName: repositoryName(cwd),
     sigil: ADAPTER_CAPABILITIES[host].commandSigil,
   })}\n`);
   return open ? await openSessionPage(summary, cwd) : 0;
+}
+
+/**
+ * The damaged file `/rerail` names: where a daemon runs, its read failed on that file, which stands instead of saying
+ * Rerail is not running; where none runs, as after the recovery advice's `rerail daemon stop`, it follows that line.
+ */
+async function summaryDamage(): Promise<Pick<RerailSummaryInput, "damagedFile" | "noDaemon">> {
+  const damagedFile = damagedDatabase();
+  if (damagedFile === undefined) return {};
+  return (await lookupDaemon(defaultRerailHome())).status === "absent" ? { damagedFile, noDaemon: true } : { damagedFile };
 }
 
 /** `rerail daemon start [options]` or `rerail daemon stop`, in `home`. */
@@ -1072,7 +1131,8 @@ interface CommandContext {
 /**
  * Internal testing: whether `command` needs activation profiles on. While they are off, `activate`, `activation`,
  * `profile select` and `--profile` refuse, but `profile status` and `profile remove` work: a profile stored earlier
- * still restricts `rerail update` and `rerail events`, so it can always be seen and taken away.
+ * still restricts `rerail update`, the channel of `rerail packs update` and `rerail events`, so it can always be seen
+ * and taken away.
  */
 function needsActivationProfiles(command: string, args: readonly string[], profile: string | undefined): boolean {
   if (command === "profile") {
@@ -1104,8 +1164,12 @@ async function runRulesFamilyCommand(args: readonly string[]): Promise<number> {
   return runRulesCommand(args, usage);
 }
 
-/** Every command that runs without the signed update policy; undefined for a word that is none of them. */
-async function runProjectCommand(command: string, args: readonly string[], { home, updater, packageVersion }: CommandContext): Promise<number | undefined> {
+/**
+ * Every command that runs without the signed update policy, but for `packs update`, which reads only whether one
+ * restricts the channel; undefined for a word that is none of them.
+ */
+async function runProjectCommand(command: string, args: readonly string[], context: CommandContext): Promise<number | undefined> {
+  const { home, updater, packageVersion } = context;
   switch (command) {
     case "setup": return await runSetupCommand(args, { home, packageRoot, updater });
     case "install": return await runInstallCommand(args, { home, packageRoot, updater });
@@ -1114,7 +1178,8 @@ async function runProjectCommand(command: string, args: readonly string[], { hom
     case "rules": return await runRulesFamilyCommand(args);
     case "show-me": return runShowMeCommand(args, usage);
     case "support-bundle": return await runSupportBundleCommand(args, usage, { packageVersion });
-    case "packs": return await runPacksCommand(args, usage);
+    // A signed profile keeps `packs update` on the channel it recorded, whatever a checkout's file names.
+    case "packs": return await runPacksCommand(args, usage, undefined, args[0] === "update" && !hasHelpFlag(args.slice(1)) && await restrictsChannel(context));
     // Reads the repository's `.rerail` files alone: no database, no daemon, no Rerail set up here.
     case "config": return await runConfigCommand(args, usage);
     case "reset": return runResetCommand(args, usage);
@@ -1179,7 +1244,7 @@ async function runReleaseCommand(command: string, args: readonly string[], conte
     requireExperiment("EVENT_STREAM");
     return await runEvents(policy);
   }
-  if (command === "update") return await runUpdateCommand(args, context.updater, context.home, policy);
+  if (command === "update") return await runUpdateCommand(args, context.updater, context.home, policy, context.profile);
   throw new Error(`Unknown command: ${command}\n\n${usage()}`);
 }
 

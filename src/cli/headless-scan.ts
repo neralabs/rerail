@@ -57,10 +57,11 @@ import { defaultRerailDatabasePath, openRerailDatabase, openRerailDatabaseAsIs, 
 import { libraryRules, repositories } from "../engine/storage/schema.js";
 import { tableColumns } from "../engine/storage/table-probe.js";
 import { setRepositoryStarted, stateOf } from "../runtime/repository-start.js";
-import type { PackStore } from "../setup/rule-pack-store.js";
-import { declaredScanPacks, type DeclaredScanPacks, type ScanPack, type ScanPackAttachment } from "./scan-packs.js";
+import { npmResolutionRegistry, type PackStore, type ResolutionRegistry } from "../setup/rule-pack-store.js";
+import { declaredScanPacks, type DeclaredScanPacks, type ScanChannel, type ScanPack, type ScanPackAttachment } from "./scan-packs.js";
 import { resolveRulesRef, treeConfiguration, type DeclaredPacks, type RulesRefTree } from "../engine/catalog/repository-rules/tree-configuration.js";
-import { RepositoryManifestError } from "../engine/catalog/repository-rules/repository-manifest.js";
+import { RepositoryManifestError, type RerailChannel } from "../engine/catalog/repository-rules/repository-manifest.js";
+import { channelSlot } from "../setup/configuration-resolution.js";
 import { PacksFileError } from "../engine/catalog/packs-file/packs-file.js";
 
 export const SCAN_SCHEMA = "rerail.scan/1";
@@ -206,6 +207,13 @@ export interface HeadlessScanOptions {
   ruleDocuments?: Map<string, RuleDocument>;
   /** Installs the published packs the tree's `.rerail` configuration lists into a scan's own home; npm (`npmPackStore`) by default. */
   packStore?: (home: string) => PackStore;
+  /**
+   * The caller's channel (`--channel`, or `RERAIL_CHANNEL`; Decision 0807), for a configuration that names none;
+   * `latest` when undefined. Never overrides a channel the configuration names.
+   */
+  channel?: RerailChannel;
+  /** Where the version of a pack that follows the channel is read; npm (`npmResolutionRegistry`) by default. */
+  resolutionRegistry?: ResolutionRegistry;
 }
 
 const SCAN_GIT_BUFFER = 256 * 1024 * 1024;
@@ -991,13 +999,13 @@ function skippedScanFolders(root: string, paths: readonly string[] | null, audit
 
 /** `run` with the packs `declared` lists installed in a scratch folder of the scan's own, removed after. */
 async function withDeclaredPacks<T>(
-  root: string, declared: DeclaredPacks | undefined, packStore: HeadlessScanOptions["packStore"],
+  root: string, declared: DeclaredPacks | undefined, packStore: HeadlessScanOptions["packStore"], following: ScanChannel,
   run: (packs: DeclaredScanPacks | undefined) => Promise<T>,
 ): Promise<T> {
   if (declared === undefined) return run(undefined);
   const scratch = mkdtempSync(join(tmpdir(), "rerail-scan-"));
   try {
-    return await run(await declaredScanPacks(root, declared, scratch, packStore));
+    return await run(await declaredScanPacks(root, declared, scratch, packStore, following));
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
@@ -1163,10 +1171,12 @@ export async function runHeadlessScan(options: HeadlessScanOptions): Promise<Sca
   // policies alike.
   const refTree = options.rulesRef === undefined ? undefined : resolveRulesRef(root, options.rulesRef, resolve(options.repo));
   let declared: DeclaredPacks | undefined;
+  let channel = channelSlot(undefined, options.channel);
   try {
     if (!options.rr?.length) {
       const configuration = treeConfiguration(root, refTree);
       if (configuration.problem?.kind === "manifest") throw new RepositoryManifestError(configuration.problem.message);
+      channel = channelSlot(configuration.channel, options.channel);
       // `--pack` replaces the declared packs: they are not used, and the scan runs the home's installed version of each.
       if (options.packs.length === 0) {
         if (configuration.problem !== undefined) throw new PacksFileError(configuration.problem.message);
@@ -1209,7 +1219,8 @@ export async function runHeadlessScan(options: HeadlessScanOptions): Promise<Sca
     try {
       configuration = openRerailDatabase(":memory:");
       const database = configuration;
-      const findings = await withDeclaredPacks(root, declared, options.packStore, declaredPacks =>
+      const following = { channel, registry: options.resolutionRegistry ?? npmResolutionRegistry() };
+      const findings = await withDeclaredPacks(root, declared, options.packStore, following, declaredPacks =>
         scanReport(database, options, { root, home, packs, declaredPacks, refTree, scanId, startedAt, source, analysisStore, analysisRun }));
       report = { ...findings, analysisScope, cache };
     } finally {

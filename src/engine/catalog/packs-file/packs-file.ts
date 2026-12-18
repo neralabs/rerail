@@ -7,7 +7,6 @@
  * option values for its rules (`config`, resolved by `pack-config.ts`). Reading the file only says which packs, where
  * and with which options: fetching them is the caller's.
  */
-import { lstatSync, type Stats } from "node:fs";
 import { join } from "node:path";
 import semver from "semver";
 import { z } from "zod";
@@ -16,7 +15,16 @@ import type { RuleCatalog, RuleConfig } from "../repository-model.js";
 import { readRuleCatalog } from "../rule-catalog.js";
 import { folderPackCatalog, ruleFilesIn, ruleIdOfText, WORKTREE_PACK_ID, type FolderPackIdentity } from "../worktree-pack.js";
 import { packIdOfPackage, rulePackPackageOf, unreadablePackEntry, type RulePackLocalSource } from "../rule-packs.js";
-import { entryBudget, listRulesFolder, readRuleFileText, TooManyRuleEntriesError, unreadableEntryAt, type UnreadableEntry } from "../rule-documents.js";
+import {
+  entryBudget,
+  listRulesFolderThrough,
+  lstatOrMissing,
+  readRuleFileText,
+  TooManyRuleEntriesError,
+  unreadableEntryAt,
+  type UnreadableEntry,
+} from "../rule-documents.js";
+import { diskRuleFileReads, type RuleFileReads } from "../watch/rule-file-reads.js";
 
 /** The earlier file a repository declares its packs in, relative to its top level; `.rerail/rerail.json` is the other. */
 export const PACKS_FILE = ".rerail/packs.json";
@@ -38,12 +46,16 @@ interface DeclaredPackFields {
   readonly config?: RuleConfig;
 }
 
-/** A pack published to npm, at one exact version. */
+/**
+ * A pack published to npm, at one exact version, or following the repository's channel: `version` undefined, the
+ * version `resolveConfiguration` picks for the core that runs (Decision 0807). Only `.rerail/rerail.json` and the files
+ * it references list a pack without a version.
+ */
 export interface PublishedPack extends DeclaredPackFields {
   readonly kind: "published";
   readonly packageName: string;
   readonly id: string;
-  readonly version: string;
+  readonly version?: string;
 }
 
 /**
@@ -79,9 +91,10 @@ export class PacksFileError extends Error {
   override readonly name = "PacksFileError";
 }
 
-/** `<id|package>@<version>` or the folder: how messages name a declared pack. */
+/** `<id|package>@<version>`, the package of a pack that follows the channel, or the folder: how messages name a declared pack. */
 export function declaredPackLabel(pack: DeclaredPack): string {
-  return pack.kind === "published" ? `${pack.packageName}@${pack.version}` : pack.path;
+  if (pack.kind === "repository") return pack.path;
+  return pack.version === undefined ? pack.packageName : `${pack.packageName}@${pack.version}`;
 }
 
 /**
@@ -139,27 +152,39 @@ function repositoryPackPath(path: unknown, at: string): string {
   return path;
 }
 
-/** A published pack's `id` and `version`: a pack id or package name, at one exact version. */
-function publishedPackName(id: unknown, version: unknown, at: string): { packageName: string; id: string; version: string } {
+/** A published pack's `id`: a pack id or package name. */
+function publishedPackName(id: unknown, at: string): { packageName: string; id: string } {
   if (typeof id !== "string") throw new PacksFileError(`${at}.id is not a string`);
   const packageName = rulePackPackageOf(id);
   if (packageName === undefined) throw new PacksFileError(`${at}.id ${JSON.stringify(id)} is neither a pack id (complexity) nor a rule pack's package name (@acme/rerail-pack-sql)`);
+  return { packageName, id: packIdOfPackage(packageName)! };
+}
+
+/** A published pack's `version`: one exact version. */
+function exactVersion(version: unknown, at: string): string {
   // One exact version: npm resolves it to the same content forever, unlike a range or a dist-tag.
   if (typeof version !== "string" || !/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/u.test(version) || semver.valid(version) !== version) {
     throw new PacksFileError(`${at}.version must be one exact version, such as 1.4.0, not ${JSON.stringify(version)}: a range or a tag runs other content as new versions publish`);
   }
-  return { packageName, id: packIdOfPackage(packageName)!, version };
+  return version;
 }
 
-function declaredPack(entry: Readonly<Record<string, unknown>>, at: string): DeclaredPack {
+/** How `parseDeclaredPacks` reads a list: `following` takes a published pack without `version` (Decision 0807). */
+export interface DeclaredPacksOptions {
+  readonly following?: boolean;
+}
+
+function declaredPack(entry: Readonly<Record<string, unknown>>, at: string, following: boolean): DeclaredPack {
   const { folders: listed, config: set, ...rest } = entry;
   const folders = declaredFolders(listed, at);
   const config = declaredConfig(set, at);
   const where = { ...(folders === undefined ? {} : { folders }), ...(config === undefined ? {} : { config }) };
   const keys = Object.keys(rest).sort().join(",");
   if (keys === "path") return { kind: "repository", path: repositoryPackPath(rest.path, at), ...where };
-  if (keys === "id,version") return { kind: "published", ...publishedPackName(rest.id, rest.version, at), ...where };
-  throw new PacksFileError(`${at} must have "id" and "version" for a published pack, or "path" for a pack in the repository, and optionally "folders" and "config", not ${keys === "" ? "no keys" : keys.split(",").map(key => JSON.stringify(key)).join(", ")}`);
+  if (keys === "id,version") return { kind: "published", ...publishedPackName(rest.id, at), version: exactVersion(rest.version, at), ...where };
+  if (keys === "id" && following) return { kind: "published", ...publishedPackName(rest.id, at), ...where };
+  const published = following ? `"id", and optionally "version",` : `"id" and "version"`;
+  throw new PacksFileError(`${at} must have ${published} for a published pack, or "path" for a pack in the repository, and optionally "folders" and "config", not ${keys === "" ? "no keys" : keys.split(",").map(key => JSON.stringify(key)).join(", ")}`);
 }
 
 /**
@@ -167,11 +192,12 @@ function declaredPack(entry: Readonly<Record<string, unknown>>, at: string): Dec
  * alike. Throws `PacksFileError`, naming `label` and the entry, for an entry that is neither a published pack at an
  * exact version nor a folder inside the repository, `folders` that are not distinct folders inside the repository, a
  * `config` that is not an object of options, or a pack listed twice. Whether the pack's rules declare those options,
- * and allow those values, is `pack-config.ts`'s to check.
+ * and allow those values, is `pack-config.ts`'s to check. A published pack without `version` is taken only with
+ * `following` (`.rerail/rerail.json`'s lists): `.rerail/packs.json` is read by releases that need one.
  */
-export function parseDeclaredPacks(entries: ReadonlyArray<Readonly<Record<string, unknown>>>, label: string): DeclaredPack[] {
+export function parseDeclaredPacks(entries: ReadonlyArray<Readonly<Record<string, unknown>>>, label: string, { following = false }: DeclaredPacksOptions = {}): DeclaredPack[] {
   try {
-    const packs = entries.map((entry, index) => declaredPack(entry, `packs[${index}]`));
+    const packs = entries.map((entry, index) => declaredPack(entry, `packs[${index}]`, following));
     const seen = new Set<string>();
     for (const pack of packs) {
       const key = pack.kind === "published" ? pack.packageName : `path:${pack.path}`;
@@ -207,26 +233,17 @@ export function parsePacksFile(text: string, label: string = PACKS_FILE): Declar
   return parseDeclaredPacks(parsed.data.packs, label);
 }
 
-/** The lstat of `path`, or undefined when nothing is there. */
-function lstatOrMissing(path: string): Stats | undefined {
-  try {
-    return lstatSync(path);
-  } catch (error) {
-    if (error instanceof Error && "code" in error && (error.code === "ENOENT" || error.code === "ENOTDIR")) return undefined;
-    throw error;
-  }
-}
-
 /**
  * The text of the working tree's `.rerail/packs.json` at `root`, or undefined when it has none. A symbolic link is
  * never followed, for `.rerail` or the file: the packs a checkout declares are a file inside it. Throws
  * `PacksFileError` for a file that is not a regular file or is larger than 1 MiB.
+ * Its entries are looked at through `reads` (the disk unless a freshness check passes its own).
  */
-export function readPacksFileText(root: string): string | undefined {
-  const folder = lstatOrMissing(join(root, ".rerail"));
+export function readPacksFileText(root: string, reads: RuleFileReads = diskRuleFileReads()): string | undefined {
+  const folder = lstatOrMissing(join(root, ".rerail"), reads);
   if (folder === undefined || !folder.isDirectory()) return undefined;
   const path = join(root, PACKS_FILE);
-  const file = lstatOrMissing(path);
+  const file = lstatOrMissing(path, reads);
   if (file === undefined) return undefined;
   if (!file.isFile()) throw new PacksFileError(`${PACKS_FILE} is not a regular file`);
   if (file.size > MAX_PACKS_FILE_BYTES) throw new PacksFileError(`${PACKS_FILE} is larger than 1 MiB`);
@@ -238,25 +255,25 @@ export function readPacksFileText(root: string): string | undefined {
  * `PacksFileError` as `readPacksFileText` and `parsePacksFile` do. Every reader of a tree's packs reads it through
  * `treeConfiguration` (`tree-configuration.ts`), which also reads `.rerail/rerail.json`.
  */
-export function readPacksFile(root: string): DeclaredPack[] | undefined {
-  const text = readPacksFileText(root);
+export function readPacksFile(root: string, reads: RuleFileReads = diskRuleFileReads()): DeclaredPack[] | undefined {
+  const text = readPacksFileText(root, reads);
   return text === undefined ? undefined : parsePacksFile(text);
 }
 
 /**
  * `relative` (a folder inside the repository, `/`-separated) in the working tree at `root`. Throws `PacksFileError`,
- * naming it as `what` and the file that lists it as `label`, when it is missing, a part of its path is a symbolic link,
- * or it is not a folder.
+ * naming the file and folder in `listing`, when it is missing, a part of its path is a symbolic link, or it is not a
+ * folder. Check each part through `reads` so a session sees the folder appear or a link replaced.
  */
-function checkoutFolder(root: string, relative: string, what: string, label: string): string {
+function checkoutFolder(root: string, relative: string, listing: string, reads: RuleFileReads): string {
   let at = root;
   for (const segment of relative.split("/")) {
     at = join(at, segment);
-    const info = lstatOrMissing(at);
-    if (info === undefined) throw new PacksFileError(`${label} lists ${what}, which is not in the repository`);
-    if (info.isSymbolicLink()) throw new PacksFileError(`${label} lists ${what}, whose path goes through a symbolic link`);
+    const info = lstatOrMissing(at, reads);
+    if (info === undefined) throw new PacksFileError(`${listing}, which is not in the repository`);
+    if (info.isSymbolicLink()) throw new PacksFileError(`${listing}, whose path goes through a symbolic link`);
   }
-  if (!lstatSync(at).isDirectory()) throw new PacksFileError(`${label} lists ${what}, which is not a folder`);
+  if (!reads.lstat(at).isDirectory()) throw new PacksFileError(`${listing}, which is not a folder`);
   return at;
 }
 
@@ -266,7 +283,7 @@ function checkoutFolder(root: string, relative: string, what: string, label: str
  * file that lists it.
  */
 export function checkPackFolders(root: string, pack: DeclaredPack, label: string): void {
-  for (const folder of pack.folders ?? []) checkoutFolder(root, folder, `the folder ${folder} for ${declaredPackLabel(pack)}`, label);
+  for (const folder of pack.folders ?? []) checkoutFolder(root, folder, `${label} lists the folder ${folder} for ${declaredPackLabel(pack)}`, diskRuleFileReads());
 }
 
 /**
@@ -275,16 +292,19 @@ export function checkPackFolders(root: string, pack: DeclaredPack, label: string
  */
 export type RepositoryPackLayout = { readonly kind: "pack" } | { readonly kind: "rules"; readonly rules: string };
 
-/** {@link RepositoryPackLayout} of the folder `directory`. A symbolic link counts as nothing there. */
-export function repositoryPackLayout(directory: string): RepositoryPackLayout {
-  if (lstatOrMissing(join(directory, "pack.json"))?.isFile() === true) return { kind: "pack" };
+/**
+ * {@link RepositoryPackLayout} of the folder `directory`. A symbolic link counts as nothing there. Looked at through
+ * `reads` (the disk unless a freshness check passes its own).
+ */
+export function repositoryPackLayout(directory: string, reads: RuleFileReads = diskRuleFileReads()): RepositoryPackLayout {
+  if (lstatOrMissing(join(directory, "pack.json"), reads)?.isFile() === true) return { kind: "pack" };
   const rules = join(directory, "rules");
-  return { kind: "rules", rules: lstatOrMissing(rules)?.isDirectory() === true ? rules : directory };
+  return { kind: "rules", rules: lstatOrMissing(rules, reads)?.isDirectory() === true ? rules : directory };
 }
 
 /** Whether the folder `directory` holds its rule documents itself: no `pack.json`, and no `rules/`. */
-function holdsItsRules(directory: string): boolean {
-  const layout = repositoryPackLayout(directory);
+function holdsItsRules(directory: string, reads: RuleFileReads): boolean {
+  const layout = repositoryPackLayout(directory, reads);
   return layout.kind === "rules" && layout.rules === directory;
 }
 
@@ -292,11 +312,11 @@ function holdsItsRules(directory: string): boolean {
  * The first entry among the rule documents directly in `directory` (`.json`, `.rerail`) and its `lib/` that a pack is
  * never read from ({@link unreadableEntryAt}).
  */
-function unreadableDocumentAt(directory: string): UnreadableEntry | undefined {
+function unreadableDocumentAt(directory: string, reads: RuleFileReads): UnreadableEntry | undefined {
   const budget = entryBudget();
-  const names = (listRulesFolder(directory, budget) ?? []).map(entry => entry.name).filter(name => name.endsWith(".json") || name.endsWith(".rerail") || name === "lib");
+  const names = (listRulesFolderThrough(reads, directory, budget) ?? []).map(entry => entry.name).filter(name => name.endsWith(".json") || name.endsWith(".rerail") || name === "lib");
   for (const name of names) {
-    const found = unreadableEntryAt(directory, name, budget);
+    const found = unreadableEntryAt(directory, name, budget, reads);
     if (found !== undefined) return found;
   }
   return undefined;
@@ -309,12 +329,14 @@ function unreadableDocumentAt(directory: string): UnreadableEntry | undefined {
  * `pack.json` nor `rules/`, the rule documents directly in it), is a symbolic link, so a pack is always files inside the checkout, as a scan of the
  * same commit with `--rules-ref` reads it; when one of those is neither a folder nor a regular file (a pipe, whose read
  * would wait forever); when the folder holds more entries than a read of rules lists; or when it is not a folder.
+ * Every entry it looks at, the parts of its path among them, is looked at through `reads`: a freshness check that
+ * passes its own is told when any of them changes, a folder made after the check among them.
  */
-export function repositoryPackDirectory(root: string, pack: RepositoryPack, label: string): string {
-  const at = checkoutFolder(root, pack.path, pack.path, label);
+export function repositoryPackDirectory(root: string, pack: RepositoryPack, label: string, reads: RuleFileReads = diskRuleFileReads()): string {
+  const at = checkoutFolder(root, pack.path, `${label} lists ${pack.path}`, reads);
   let found: UnreadableEntry | undefined;
   try {
-    found = unreadablePackEntry(at) ?? (holdsItsRules(at) ? unreadableDocumentAt(at) : undefined);
+    found = unreadablePackEntry(at, reads) ?? (holdsItsRules(at, reads) ? unreadableDocumentAt(at, reads) : undefined);
   } catch (error) {
     if (error instanceof TooManyRuleEntriesError) throw new PacksFileError(`${label} lists ${pack.path}, which ${error.message}`);
     throw error;

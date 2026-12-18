@@ -17,11 +17,12 @@
  * same rule. A stop none of whose rules is left ends.
  */
 import { createHash } from "node:crypto";
-import { lstatSync, readFileSync, rmSync } from "node:fs";
+import { readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
-import { filePlacementInputs } from "../catalog/checkouts/git-placement.js";
 import { replaceFileSync } from "../file-replace.js";
+import { checkoutGit, runSync } from "../git-guard/git-folder.js";
+import { GUARD_READS } from "../git-guard/submodule-state.js";
 import { stableJsonText } from "../stable-json.js";
 import { defaultRerailHome } from "../storage/rerail-home.js";
 import { rrBudgets, rrMemoryBytes, type RrBudgets } from "./rr-budgets.js";
@@ -114,39 +115,10 @@ function changed(): void {
   }
 }
 
-/**
- * The repositories of checkouts read so far, by checkout, with the identity of the `.git` entry each was read from: a
- * checkout removed and its path reused, by a clone or a worktree of another repository, has another entry, read again.
- */
-const repositories = new Map<string, { readonly entry: string; readonly common: string }>();
-
-/**
- * What tells `root`'s `.git` entry from another at its path: its file id, read as bigint as `git-placement.ts` reads it
- * (a number rounds a Windows file id), and its creation time, since a new entry can take a removed one's id. Where the
- * file system keeps no creation time, its change time instead, which also changes when the entry's folder does, so the
- * repository is read again then. Undefined where there is no entry or it cannot be read.
- */
-function gitEntryIdentity(root: string): string | undefined {
-  try {
-    const found = lstatSync(join(root, ".git"), { bigint: true, throwIfNoEntry: false });
-    if (found === undefined) return undefined;
-    return `${found.dev}:${found.ino}:${found.birthtimeNs === 0n ? `c${found.ctimeNs}` : found.birthtimeNs}`;
-  } catch {
-    return undefined;
-  }
-}
-
-/** The repository of the checkout at `root`: its common Git folder, read from its `.git` entry; the checkout itself outside Git. */
+/** The checkout's common Git folder, or `root` outside Git. The same `.git` entry can lead to a different `commondir`. */
 export function repositoryOf(root: string): string {
-  const entry = gitEntryIdentity(root);
-  // A folder outside Git is read again, as it may become a checkout, and so is one whose entry cannot be read now.
-  if (entry === undefined) return filePlacementInputs(root)?.realCommon ?? root;
-  const known = repositories.get(root);
-  if (known?.entry === entry) return known.common;
-  const common = filePlacementInputs(root)?.realCommon;
-  if (common === undefined) return root;
-  repositories.set(root, { entry, common });
-  return common;
+  const found = runSync(checkoutGit(root), GUARD_READS);
+  return typeof found === "object" ? found.common : root;
 }
 
 /**
@@ -165,13 +137,12 @@ export function ruleSetFingerprints(rules: readonly { readonly id: string; reado
 }
 
 /**
- * What identifies `rules` over the checkout at `root` in its repository: its rules, each as it is
- * (`ruleFingerprint`). Another worktree's copy of the same rules is the same set; an edit, a pack update, other values,
- * or a worktree whose copy differs is another.
+ * The key of `rules` in `repository`. Worktrees with the same rule fingerprints share the stop. An edit, a pack
+ * update or different options give the set a different key.
  */
-function setKey(root: string, rules: RrRuleSet): string {
+function setKey(repository: string, rules: RrRuleSet): string {
   const each = Object.entries(rules.fingerprints).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
-  return createHash("sha256").update(JSON.stringify([repositoryOf(root), each])).digest("hex");
+  return createHash("sha256").update(JSON.stringify([repository, each])).digest("hex");
 }
 
 /**
@@ -228,7 +199,7 @@ export function blockingStop(root: string, rules: RrRuleSet): BudgetStop | undef
   const all = stops();
   if (all.size === 0) return undefined;
   endRaised(all);
-  const stop = all.get(setKey(root, rules));
+  const stop = all.get(setKey(repositoryOf(root), rules));
   return stop === undefined ? undefined : view(stop);
 }
 
@@ -236,7 +207,7 @@ export function blockingStop(root: string, rules: RrRuleSet): BudgetStop | undef
 export function skippedFor(root: string, rules: RrRuleSet): void {
   const all = stops();
   if (all.size === 0) return;
-  const stop = all.get(setKey(root, rules));
+  const stop = all.get(setKey(repositoryOf(root), rules));
   if (stop === undefined || stop.checkouts.includes(root)) return;
   stop.checkouts.push(root);
   stop.checkouts.sort();
@@ -257,9 +228,9 @@ export function rememberStop(
   now: number = Date.now(),
 ): { readonly stop: BudgetStop; readonly first: boolean } {
   const all = stops();
-  const key = setKey(root, rules);
-  const before = all.get(key);
   const repository = repositoryOf(root);
+  const key = setKey(repository, rules);
+  const before = all.get(key);
   const stop: KeptStop = {
     key,
     repository,
@@ -286,8 +257,9 @@ export function rememberStop(
 export function clearStop(root: string, rules: RrRuleSet): boolean {
   const all = stops();
   if (all.size === 0) return false;
-  const own = all.delete(setKey(root, rules));
-  if (release(all, repositoryOf(root), rules.fingerprints) || own) changed();
+  const repository = repositoryOf(root);
+  const own = all.delete(setKey(repository, rules));
+  if (release(all, repository, rules.fingerprints) || own) changed();
   return own;
 }
 
@@ -321,7 +293,6 @@ export function budgetStops(): BudgetStop[] {
 export function forgetBudgetStops(): void {
   if (kept !== undefined) rmSync(kept.path, { force: true });
   kept = undefined;
-  repositories.clear();
   version += 1;
 }
 

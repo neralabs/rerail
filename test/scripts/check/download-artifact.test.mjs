@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { downloadArtifact, MANIFEST_FILE, parseArgs, verifyKind, verifyManifest, writeManifest } from "../../../scripts/check/ci/download-artifact.mjs";
 import { removeFolderSync } from "../../support/platform/remove-folder.ts";
 
@@ -146,6 +146,44 @@ describe("downloadArtifact", () => {
     expect(attempts).toBe(3);
     expect(result.id).toBe("123");
     expect(existsSync(join(dest, "rerail_engine.win32-x64-msvc.node"))).toBe(true);
+  });
+
+  it("drops a try whose archive stops arriving and downloads it again, within the deadline", async () => {
+    // The stall's and the retry's timers run on a clock the case moves; the second try's never fire.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const dest = join(tempDir(), "native");
+      const written = [];
+      let attempts = 0;
+      const fetchImpl = async () => {
+        attempts += 1;
+        if (attempts > 1) return new Response(streamBody("zip-bytes"), { status: 200 });
+        // Sends the first bytes, then nothing more, as a connection that hangs does.
+        return new Response(new ReadableStream({ start: controller => controller.enqueue(new TextEncoder().encode("zip-")) }), { status: 200 });
+      };
+
+      const downloaded = downloadArtifact(parseArgs(["--id", "123", "--dest", dest]), {
+        repo: "neralabs/rerail",
+        token: "tok",
+        fetchImpl,
+        extractImpl: (zipPath, stagingDir) => {
+          written.push(readFileSync(zipPath, "utf8"));
+          fakeExtract({ "a.txt": "a" })(zipPath, stagingDir);
+        },
+        retryDelayMs: 1,
+        stallMs: 10,
+      });
+      // A step of the stall at a time: the one the first try's last bytes timed ends it, and the retry's pause (1 ms)
+      // starts the second within the same step, which ends before that try's stall (10 ms on) is due.
+      while (attempts < 2) await vi.advanceTimersByTimeAsync(10);
+      const result = await downloaded;
+
+      expect(attempts).toBe(2);
+      expect(written).toEqual(["zip-bytes"]);
+      expect(result.id).toBe("123");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("rejects incomplete addon archives without touching dest", async () => {
