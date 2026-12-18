@@ -62,20 +62,12 @@ concurrency:
 # one required check is ci-result ("CI result"), which needs every job and fails when any failed or was cancelled; a
 # job skipped by its own condition (forks, Dependabot, the Release pull request, the path filters) does not fail it.
 #
-# Two-tier CI split for Mergify Merge Queue (activated once repository variable `MERGE_QUEUE_TIERED` is set to `on`,
-# after Mergify is enabled on `main` so there is no unprotected rollout window):
-#   - Tier 1 (`pull_request` outside `mergify/merge-queue/*` without `ci:full` when `MERGE_QUEUE_TIERED == 'on'`):
-#     fast PR feedback (`licenses`, `lint`, `audit`, `changes`, `select-tests`, `test-data`, `test-data-in-s3`,
-#     `build`, `scripts`, `release-pack-validation`, Linux `unit`, plus `rust-clippy`, `rust-tests-build`, `rust`,
-#     `rust-tests-passed` when Rust inputs change; plus `conformance`, `tools`, `conformance-report` when
-#     `pack-publish` matches so pack-data upload approvers keep conformance evidence before S3 publication). Adding
-#     `ci:full` to a PR runs Tier 2 on its next push (`gh pr edit N --add-label ci:full && git commit --allow-empty -m
-#     ci:full && git push`; "Re-run jobs" reuses the old event payload without the new label).
-#   - Tier 2 (same-repository Mergify queue PRs whose head branch starts with `mergify/merge-queue/`, `push`,
-#     `workflow_dispatch`, `pull_request` before `MERGE_QUEUE_TIERED=on`, or `pull_request` labeled `ci:full`): adds
-#     Windows/macOS builds and tests, conformance, translations, dashboard e2e, integration, installed-packs,
-#     real-sessions, provider-smoke, rust-wasm, rust-profiling, rust-fuzz, and rust-tray, diff-scoped by `changes` and
-#     `select-tests` against the PR's base (`main`).
+# Two-tier CI split (active once repository variable `MERGE_QUEUE_TIERED` is set to `on`):
+#   - Ordinary `pull_request` pushes run Tier 1; Tier-2 jobs (each gated in its own `if:`) run on `push`,
+#     `workflow_dispatch`, same-repository Mergify queue PRs (`mergify/merge-queue/*`), and PRs labeled `ci:full`
+#     (`ci:full` takes effect on the next push because a re-run reuses the old event payload).
+#   - `pack-publish` overrides Tier-1 skipping for conformance jobs so pack-data upload approvers and rule reviews
+#     keep conformance evidence on the PR before merging.
 #
 # On a pull request (including Mergify queue PRs), the jobs that cost the most run only when it changes what they read:
 # the Rust jobs, the conformance shards with the tools job's conformance steps and the comment, the dashboard browser
@@ -427,13 +419,17 @@ jobs:
               - 'scripts/release/release-notes.mjs'
               - 'scripts/check/check-internal-refs.mjs'
               - 'tsconfig.json'
-            # Pack data staging and rule changes that need conformance evidence on the PR before a code owner approves
-            # S3 publication (REVIEW.md, "Approving a pack data upload") or evaluates a rule promotion.
+            # Pack data staging, authored-row removals (`UPSTREAM.md`), and rule changes that need conformance evidence
+            # on the PR before a code owner approves S3 publication (REVIEW.md, "Approving a pack data upload") or
+            # evaluates a rule promotion.
             pack-publish:
               - 'packs/*/upstream/*/publish/**'
+              - 'packs/*/upstream/*/UPSTREAM.md'
               - 'packs/*/upstream/*/test-data.lock'
               - 'packs/*/upstream/*/samples.lock'
               - 'packs/*/upstream/*/gates.yaml'
+              - 'packs/*/upstream/*/divergences.json'
+              - 'packs/*/pack.json'
               - 'packs/*/rules/**'
               - 'packs/*/candidates/**'
             # The dashboard browser tests: the specs and their scenario seeding, the daemon from source, the packs the

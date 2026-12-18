@@ -113,6 +113,36 @@ priority_rules:
       - head = changeset-release/main
     priority: high
 
+merge_protections_settings:
+  # Native zero-click flow for human PRs: non-draft, approved, all review threads resolved, and Tier-1 green ->
+  # auto-queue. Release and Dependabot PRs stay explicit opt-in via `merge-queue`.
+  auto_merge_conditions:
+    - or:
+        - and:
+            - base = main
+            - head != changeset-release/main
+            - author != dependabot[bot]
+            - head-repo-full-name = neralabs/rerail
+            - -draft
+            - -label = do-not-merge
+        - and:
+            - base = main
+            - head-repo-full-name = neralabs/rerail
+            - -draft
+            - label = merge-queue
+
+merge_protections:
+  - name: Require review, resolved threads, and CI
+    if:
+      - base = main
+    success_conditions:
+      - head-repo-full-name = neralabs/rerail
+      - -draft
+      - "#approved-reviews-by >= 1"
+      - "#changes-requested-reviews-by = 0"
+      - "#review-threads-unresolved = 0"
+      - check-success = CI result
+
 queue_rules:
   # Release PRs merge solo at high priority and opt in explicitly via `merge-queue`.
   - name: release
@@ -149,44 +179,3 @@ queue_rules:
       - check-success = CI result
     merge_conditions:
       - check-success = CI result
-
-pull_request_rules:
-  - name: Queue Release pull request when labeled merge-queue
-    conditions:
-      - base = main
-      - head = changeset-release/main
-      - head-repo-full-name = neralabs/rerail
-      - -draft
-      - label = merge-queue
-    actions:
-      queue:
-        name: release
-
-  # Dependabot PRs stay opt-in via `merge-queue` so dependabot-automerge.yml's semver/reviewer-pin policy stays in charge.
-  - name: Queue Dependabot pull request when labeled merge-queue
-    conditions:
-      - base = main
-      - author = dependabot[bot]
-      - head-repo-full-name = neralabs/rerail
-      - -draft
-      - label = merge-queue
-    actions:
-      queue:
-        name: default
-
-  # Native zero-click flow: non-draft, approved, all review threads resolved, and Tier-1 green -> auto-queue.
-  - name: Auto-queue approved pull requests
-    conditions:
-      - base = main
-      - head != changeset-release/main
-      - author != dependabot[bot]
-      - head-repo-full-name = neralabs/rerail
-      - -draft
-      - -label = do-not-merge
-      - "#approved-reviews-by >= 1"
-      - "#changes-requested-reviews-by = 0"
-      - "#review-threads-unresolved = 0"
-      - check-success = CI result
-    actions:
-      queue:
-        name: default
