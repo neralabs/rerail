@@ -5,7 +5,7 @@
 # release the upgrade starts from). Safe to run again.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/../../.."
-export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=/tmp/hooks
+export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=/dev/null
 nice -n 19 npm ci --ignore-scripts --no-audit --no-fund
 ls native/rerail_engine.*.node >/dev/null 2>&1 || node scripts/build/pull-engine.mjs
 mkdir -p ~/r027

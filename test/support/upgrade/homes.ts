@@ -1,6 +1,6 @@
 /**
  * Rerail homes as 0.2.7 left them, for the upgrade path's property tests: a `rerail.sqlite` in 0.2.7's schema
- * (`schema-0.2.7.ts`), stamped as 0.2.7 stamps a file, holding what a person's use of 0.2.7 puts there: repositories and
+ * (`schema-0.2.7.generated.ts`), stamped as 0.2.7 stamps a file, holding what a person's use of 0.2.7 puts there: repositories and
  * their checkouts, custom rules (`library_rules`: JSON code rules, command rules, `.rerail` rules, edited copies of
  * Rerail's rules, now and then a damaged row), what each repository runs (`rule_attachments`: Rerail's installed packs
  * no `.rerail/packs.json` lists, custom rules, at folders), the settings of rules and packs (`rule_settings`: on, mode,
