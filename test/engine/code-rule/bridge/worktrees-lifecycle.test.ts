@@ -944,7 +944,6 @@ describe("CodeRuleBridge and every worktree of the repository", () => {
       looked = asyncGitCalls.args.length;
     }]);
     await bridge.finish("shell-1");
-    await bridge.checkpoint("turn");
     await bridge.settleWorktreeWalk();
     const startedThere = asyncGitCalls.args.slice(looked).filter(args => args[args.indexOf("-C") + 1] === checkout);
     return { looked: looked !== undefined, startedThere };
