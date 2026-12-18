@@ -15,6 +15,7 @@ import {
   type Preimage,
 } from "../../../../../src/engine/code-rule/code-rule-bridge.js";
 import type { CodeRuleAuditor, CodeRuleEditBatch, CodeRuleResponse } from "../../../../../src/engine/code-rule/code-rule.js";
+import type { ClaimBasis } from "../../../../../src/engine/audit/audit.js";
 import type { ReportedPreimage } from "../../../../../src/engine/code-rule/tool-result/reported-preimage.js";
 import { effectOf } from "../../../../support/engine/tool-effects.js";
 import { removeFolder } from "../../../../support/platform/remove-folder.js";
@@ -207,9 +208,12 @@ export function response(batch: CodeRuleEditBatch) {
   return { revision: batch.revision, disposition: "continue" as const, violations: [], failures: [] };
 }
 
-/** How an audit of `sessionId`'s own change is attributed: to it alone, as the writer (`CodeRuleEditBatch.attributed`). */
-export function writtenBy(sessionId: string): CodeRuleEditBatch["attributed"] {
-  return { attribution: "writer", claimants: [{ sessionId }] };
+/**
+ * How an audit of `sessionId`'s own change is attributed: to it alone, as the writer (`CodeRuleEditBatch.attributed`),
+ * with the evidence of its claim (`basis` and the claiming call, `toolCallId`), which the audit records.
+ */
+export function writtenBy(sessionId: string, basis: ClaimBasis, toolCallId: string): CodeRuleEditBatch["attributed"] {
+  return { attribution: "writer", claimants: [{ sessionId, basis, toolCallId }] };
 }
 
 /**

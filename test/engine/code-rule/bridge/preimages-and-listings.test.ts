@@ -210,7 +210,7 @@ describe("CodeRuleBridge", () => {
       revision: 1,
       checkpoints: ["edit", "function"],
       edits: [{ path: "src/a.py", language: "python", previousText: "before\n", generatedText: "tool edit\n" }],
-      attributed: writtenBy("session-1"),
+      attributed: writtenBy("session-1", "tool-call", "edit-1"),
     }]]);
 
     // A turn checkpoint waits for the walk instead of reporting partial coverage.
@@ -229,7 +229,7 @@ describe("CodeRuleBridge", () => {
         revision: 1,
         checkpoints: ["edit", "function"],
         edits: [{ path: "src/a.py", language: "python", previousText: "before\n", generatedText: "tool edit\n" }],
-        attributed: writtenBy("session-1"),
+        attributed: writtenBy("session-1", "tool-call", "edit-1"),
       }],
       // Made while no call of the session ran, the external edit is no agent's: audited once in Log, as unattributed,
       // from the text the tool edit left.
@@ -264,7 +264,7 @@ describe("CodeRuleBridge", () => {
         path: "src/a.py", language: "python",
         previousReadError: "Source changed outside a tool with a captured preimage", generatedText: "cursor.execute('SELECT 1')\n",
       }],
-      attributed: writtenBy("session-1"),
+      attributed: writtenBy("session-1", "in-checkout", "shell-1"),
     }]]);
 
     // A read-only command and a read tool find nothing new.
@@ -958,7 +958,7 @@ describe("CodeRuleBridge", () => {
         path: "src/a.py", language: "python",
         previousText: "replacement baseline\n", generatedText: "replacement edit\n",
       }],
-      attributed: writtenBy("replacement-session"),
+      attributed: writtenBy("replacement-session", "tool-call", "replacement-edit"),
     }]]);
     expect(engine.close).toHaveBeenCalledTimes(1);
   });
@@ -994,7 +994,7 @@ describe("CodeRuleBridge", () => {
           previousReadError: "Source changed during initial discovery without a captured preimage", generatedText: "external creation\n",
         },
       ],
-      attributed: writtenBy("session-1"),
+      attributed: writtenBy("session-1", "in-checkout", "shell-1"),
     }]]);
     await bridge.checkpoint("turn");
     expect(auditGeneratedEdits).toHaveBeenCalledTimes(1);
@@ -1026,7 +1026,7 @@ describe("CodeRuleBridge", () => {
         path: "src/a.py", language: "python",
         previousReadError: "Source changed during initial discovery without a captured preimage", generatedText: "cursor.execute('SELECT 1')\n",
       }],
-      attributed: writtenBy("session-1"),
+      attributed: writtenBy("session-1", "in-checkout", "shell-1"),
     }]]);
   });
 

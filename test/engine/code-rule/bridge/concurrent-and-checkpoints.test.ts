@@ -1149,7 +1149,7 @@ describe("CodeRuleBridge", () => {
         { path: "src/a.py", language: "python", previousText: "before\n", generatedText: "after\n" },
         { path: "src/b.rs", language: "rust", previousText: "fn before() {}\n", generatedText: "fn after() {}\n" },
       ],
-      attributed: writtenBy("session-1"),
+      attributed: writtenBy("session-1", "tool-call", "call-1"),
     });
   });
 
@@ -1454,7 +1454,7 @@ describe("CodeRuleBridge", () => {
       revision: 1,
       checkpoints: ["edit", "function"],
       edits: [{ path: "src/a.py", language: "python", previousText: "before\n", deleted: true }],
-      attributed: writtenBy("session-1"),
+      attributed: writtenBy("session-1", "tool-call", "delete"),
     });
   });
 
