@@ -155,14 +155,6 @@ export class CheckoutRerailRuns {
   }
 
   /**
-   * Starts the runs `open` makes, in the background, and resolves at once, so the session's first edit is not held
-   * behind them; a failure to start them is this promise's.
-   */
-  async start(): Promise<void> {
-    this.#warm();
-  }
-
-  /**
    * Checks the edits of a revision some rule takes: file-local `.rerail` rules run immediately on `inputFiles` in the
    * fast-lane pool (`RerailLocalChecks`), and cross-file `.rerail` rules run in the checkout's shared repository
    * session (`RerailEditChecks`, falling back to `RerailEditRuns` if the session is lost). Returns a promise to wait

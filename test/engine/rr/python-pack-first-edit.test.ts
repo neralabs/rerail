@@ -114,9 +114,11 @@ it.each(["bad.py", "test_bad.py", "__init__.py", "bad.pyi", "reused.py", "config
           await first.runs.close();
         }
       }
-      await runs.start();
+      // The edit's check joins the build an opening starts, while the opening waits beside it for 5 s at most.
+      const opening = runs.open();
       const findings = name === "configured.py" ? [...expected, "ruff-c901-complex-structure"].sort() : expected;
       expect(await edit(`app/${name}`, source)).toEqual(name.endsWith(".pyi") ? ["ruff-e722-bare-except", "ruff-pyi010-non-empty-stub-body"] : findings);
+      await opening;
       const decisions = reports();
       // The program's origin is the decision's first words: prepared by this worker, or read from the store.
       expect(decisions.filter(line => line === "  - prepared" || line.startsWith("  - prepared,"))).toEqual([]);
