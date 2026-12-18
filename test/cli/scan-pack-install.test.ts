@@ -3,9 +3,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { installScanPacks } from "../../src/cli/scan-pack-install.js";
-import { installedPacksPrefix } from "../../src/engine/catalog/rule-catalog.js";
-import { SCAN_PACKS_DIR } from "../../src/engine/storage/rerail-home.js";
-import { npmPackStore, type PackStore } from "../../src/setup/rule-pack-store.js";
+import { installedPacksPrefix } from "../../src/engine/index.js";
+import { npmPackStore, type PackStore } from "../../src/setup/index.js";
 import { removeFolderSync } from "../support/platform/remove-folder.js";
 
 const roots: string[] = [];
@@ -157,7 +156,7 @@ describe("exact published packs retained for scans", () => {
     const outside = f.scratch("outside");
     writeFileSync(join(outside, "mine.txt"), "not a scan pack");
     mkdirSync(join(f.root, "home"), { recursive: true });
-    symlinkSync(outside, join(f.root, "home", SCAN_PACKS_DIR), "junction");
+    symlinkSync(outside, join(f.root, "home", "rerail-scan-packs"), "junction");
     await expect(installScanPacks([ONE], f.scratch("scan"), f.storeOf)).rejects.toThrow("regular scan-pack cache directory");
     expect(readdirSync(outside)).toEqual(["mine.txt"]);
     expect(readFileSync(join(outside, "mine.txt"), "utf8")).toBe("not a scan pack");
