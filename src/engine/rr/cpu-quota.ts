@@ -67,14 +67,23 @@ export function quotaCores(available: number, quota: number | undefined, allowed
   return Math.max(available, Math.min(Math.ceil(quota), allowed));
 }
 
+/** How long `engineCores` keeps what it read: the budgets ask on every check, and a resize in place is rare. */
+const CORES_KEPT_MS = 10_000;
+
+let kept: { cores: number; at: number } | undefined;
+
 /**
- * `quotaCores` of this process, read at each call as Node's count is, so a quota changed while the daemon runs (a
- * container resized in place) is seen. The CPUs it may run on are capped by those online too: a virtual machine's
- * affinity mask can list CPUs it may plug in later.
+ * `quotaCores` of this process, read again after `CORES_KEPT_MS`, so a quota changed while the daemon runs (a
+ * container resized in place) is seen within seconds. The CPUs it may run on are capped by those online too: a
+ * virtual machine's affinity mask can list CPUs it may plug in later.
  */
 export function engineCores(): number {
   if (process.platform !== "linux") return availableParallelism();
-  return quotaCores(availableParallelism(), cgroupCpuQuota(), Math.min(allowedCpus() ?? Infinity, cpus().length || Infinity));
+  const now = performance.now();
+  if (kept === undefined || now - kept.at >= CORES_KEPT_MS) {
+    kept = { cores: quotaCores(availableParallelism(), cgroupCpuQuota(), Math.min(allowedCpus() ?? Infinity, cpus().length || Infinity)), at: now };
+  }
+  return kept.cores;
 }
 
 /** The cgroup `path` and each cgroup above it, up to the hierarchy's root (`/`). */
