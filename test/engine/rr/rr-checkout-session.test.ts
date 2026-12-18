@@ -397,7 +397,7 @@ describe("a checkout's resident .rerail session", () => {
     expect([shared.budgetStop, shared.overBudget]).toEqual([undefined, false]);
   });
 
-  it("closes its process and starts another, reading cold, where the checkout's folder was replaced at its path", async () => {
+  it("closes its process and starts another, reading cold, where the checkout's folder was replaced at its path by one made while it was moved aside", async () => {
     const root = realpathSync(mkdtempSync(join(tmpdir(), "rr-checkout-replaced-")));
     const fake = fakeSession();
     let starts = 0;
@@ -414,10 +414,10 @@ describe("a checkout's resident .rerail session", () => {
       await settle();
       fake.runs[1]!.end(completed([]));
       expect((await kept).before).toBeDefined();
-      // Replaced, as a clone deleted and cloned again, or a worktree added in its place. The old folder is moved away
-      // before the new one is made, so the new one cannot take its file number: on ext4 a folder made within one tick of
-      // the file system's clock after the one there was made and removed can take its file number and birth time both,
-      // as this case's folders, made milliseconds apart, could.
+      // A folder made while the old one is moved aside cannot take its file number. Made after the old one is removed,
+      // it could take that number and, within one tick of the file clock, its birth too, and then nothing tells it from
+      // the old one. A folder with the old number born later, as a clone removed and cloned again can be on ext4, is
+      // the case in rr-checkout-folder-identity.test.ts.
       const gone = `${root}-gone`;
       renameSync(root, gone);
       mkdirSync(root);
