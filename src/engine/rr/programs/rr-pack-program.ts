@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { engineBuild } from "../../catalog/pack-compile-checks.js";
 import type { RuleCatalog } from "../../catalog/repository-model.js";
 import { rerailRuleDocuments, rerailRuleFiles, type RerailRuleFile } from "../../catalog/rerail-rules/rerail-rule.js";
+import { WORKTREE_PACK_ID } from "../../catalog/worktree-pack.js";
 import type { RerailRuleEntry } from "../../code-rule/code-rule-dsl-catalog.js";
 import { withHomeLock } from "../../native/file-lock.js";
 import { compareDeterministicStrings } from "../../stable-json.js";
@@ -43,17 +44,23 @@ export function localProgram(rules: readonly LocalRule[]): LocalProgram {
   return { policies: rrRunPolicies(rules), options: rrRunOptions(rules), files: rules.flatMap(rule => rule.files) };
 }
 
-/** Keep the native batch stable across file scopes. Small packs and individual rules still run only their matches. */
-export function localGroups(active: readonly RerailRuleEntry[], matching = active): RerailRuleEntry[][] {
-  const packs = Map.groupBy(active, rule => rule.provenance.source.packId);
-  const wanted = new Set(matching.map(rule => rule.provenance.source.packId));
-  const groups: RerailRuleEntry[][] = [];
-  for (const [id, rules] of packs) {
-    if (id === null || !wanted.has(id) || rules.length < LARGE_GROUP) continue;
-    groups.push(rules);
-    wanted.delete(id);
-  }
-  const rest = matching.filter(rule => wanted.has(rule.provenance.source.packId));
+type Grouped = { readonly provenance: { readonly source: { readonly packId: string | null } } };
+
+/**
+ * Keep the native batch stable across file scopes: each large pack is one group, which installation prepares, and the
+ * smaller packs together are one more once their rules reach the same count, which session opening prepares. Packs
+ * under it, the checkout's own rules and individual rules still run only their matches.
+ */
+export function localGroups<Rule extends Grouped>(active: readonly Rule[], matching: readonly Rule[] = active): Rule[][] {
+  const packed = active.filter(rule => rule.provenance.source.packId !== null);
+  const packs = [...Map.groupBy(packed, rule => rule.provenance.source.packId).values()];
+  // The checkout's own rules change with it: a program stored for them would be prepared again at each change.
+  const small = packs.filter(rules => rules.length < LARGE_GROUP && rules[0]!.provenance.source.packId !== WORKTREE_PACK_ID).flat();
+  const whole = [...packs.filter(rules => rules.length >= LARGE_GROUP), ...(small.length >= LARGE_GROUP ? [small] : [])];
+  const chosen = new Set(matching);
+  const groups = whole.filter(group => group.some(rule => chosen.has(rule)));
+  const grouped = new Set(whole.flat());
+  const rest = matching.filter(rule => !grouped.has(rule));
   if (rest.length > 0) groups.push(rest);
   return groups;
 }

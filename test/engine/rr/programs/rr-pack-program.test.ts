@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import * as checks from "../../../../src/engine/catalog/pack-compile-checks.js";
 import * as fileLock from "../../../../src/engine/native/file-lock.js";
-import { prepareLocalProgram, programKey } from "../../../../src/engine/rr/programs/rr-pack-program.js";
+import { localGroups, prepareLocalProgram, programKey } from "../../../../src/engine/rr/programs/rr-pack-program.js";
 import { publishImage, restoreImage } from "../../../../src/engine/rr/programs/rr-program-image.js";
 import { removeFolder } from "../../../support/platform/remove-folder.js";
 
@@ -51,6 +51,18 @@ it("gives workers private copies, drops the oldest image and rejects a damaged s
   } finally {
     await removeFolder(home);
   }
+});
+
+const rules = (packId: string | null, count: number) =>
+  Array.from({ length: count }, (_, index) => ({ id: `${packId}-${index}`, provenance: { source: { packId } } }));
+
+it.each([
+  { second: "react", together: true },
+  { second: "worktree", together: false },
+])("runs smaller packs as one program when their rules together reach a large pack's: $second", ({ second, together }) => {
+  const [javascript, other, own] = [rules("javascript", 100), rules(second, 28), rules(null, 1)];
+  const edited = [other[0]!, own[0]!];
+  expect(localGroups([...javascript, ...other, ...own], edited)).toEqual(together ? [[...javascript, ...other], own] : [edited]);
 });
 
 const large = { policies: Array.from({ length: 128 }, (_, index) => `${index}.rerail`), options: {}, files: [] };
