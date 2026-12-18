@@ -1,0 +1,915 @@
+/**
+ * The one reconciler of personal rules (decision 0797 §3–4, #1608): the files in the Rerail home (`rules/` and
+ * `rules.json`, `home-rules-file.ts`) are the rule, the `library_rules` row and its `rule_attachments` are how this
+ * Rerail (and an older one sharing the database) runs it, and `home_rule_records` holds the last state both agreed on.
+ *
+ * Per rule id, a plan compares each side with that record ({@link decideHomeRule}): a side that changed alone is carried
+ * to the other (file → row: an import, one transaction; row → file: an export), both changed to the same content is
+ * recorded, both changed differently is a conflict that keeps both and says so, and nothing is ever taken from a side
+ * that cannot be read (an unlistable folder, a broken file, a damaged row). The first sync of a home is the migration
+ * of every database rule into files. Rows are never deleted by a migration or a version change: only a person removing
+ * a rule's file removes its row.
+ *
+ * Crash safety. An import is one transaction. An export first records, in one transaction, the state it is about to
+ * write (`pending_*`), then writes `rules.json`, each rule file and its included files (each a temporary file renamed
+ * over), then records it as synced. A run cut short between any two of those finds each file either as it was or as it
+ * was going to be, and finishes the export; a file found in any other state was edited by a person since, and is
+ * judged as such. So a rerun converges, with no rule written twice and none lost.
+ *
+ * Every write goes through a {@link HomeRulesWriter}, which a test makes fail before any chosen write.
+ */
+import { existsSync, readFileSync, statSync } from "node:fs";
+import { join } from "node:path";
+import { and, eq, inArray, sql } from "drizzle-orm";
+import { withHomeLock } from "../../native/file-lock.js";
+import type { RerailDatabase } from "../../storage/database.js";
+import { homeRuleRecords, libraryRules, repositories, ruleAttachments, ruleCatalogIdentities, ruleSettings, checkoutRuleFiles, checkouts } from "../../storage/schema.js";
+import { compareDeterministicStrings } from "../../stable-json.js";
+import { storedRerailRuleOf, storedRerailRuleSchema, type StoredRerailRule } from "../rerail-rules/created-rerail-rule.js";
+import { RERAIL_DOCUMENT_EXTENSION } from "../rerail-rules/rerail-rule.js";
+import type { RuleCatalog } from "../repository-model.js";
+import { readLibraryRow, storedLibraryRows, writeLibraryRule } from "../rule-library.js";
+import { MAX_RULE_FILE_BYTES } from "../rule-documents.js";
+import { folderPackCatalog, ruleFilesIn, ruleIdOfText, type FolderPackIdentity } from "../worktree-pack.js";
+import { ruleFilenameSlug } from "../migration/rule-migration.js";
+import type { RuleDocument } from "../rule-store.js";
+import {
+  ABSENT,
+  digestOf,
+  entryDigest,
+  HOME_RULES_CONFLICTS_FOLDER,
+  HOME_RULES_FILE,
+  HOME_RULES_REMOVED_FOLDER,
+  homeRulesFilePath,
+  homeRulesFileText,
+  homeRulesFolder,
+  normalEntry,
+  readHomeRulesFile,
+  textDigest,
+  type HomeRuleEntry,
+} from "./home-rules-file.js";
+
+/** Where every write of a sync goes: one file replaced whole, one file removed, or one database transaction. */
+export interface HomeRulesWriter {
+  write(path: string, text: string): void;
+  remove(path: string): void;
+  database<T>(label: string, action: () => T): T;
+}
+
+/** What a converter of a 0.2.x `.rerail` text to this Rerail's gives (UpgradeSyntax's `migrateRerailSource`). */
+export interface RerailSourceConversion {
+  readonly source: string;
+  readonly changes: readonly { readonly line: number; readonly code: string; readonly description: string }[];
+  readonly gaps: readonly { readonly line: number; readonly code: string; readonly reason: string }[];
+}
+export type RerailSourceConverter = (source: string) => RerailSourceConversion;
+
+/** The digest recorded for a file an export converted: never a file's, so the next plan imports the converted text. */
+const CONVERTED = "converted";
+
+/** The pack the home's rule files are read as, to check and import them; never part of any session's catalog. */
+const HOME_IDENTITY: FolderPackIdentity = {
+  id: "rerail-home-rules",
+  name: "Your personal rules",
+  publisher: "home",
+  group: "Your personal rules",
+  covers: "The rules in the Rerail home's rules/ folder.",
+  reason: "has personal rules",
+  folder: "rules",
+};
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The decision, on digests alone: what TLA+ (UpgradeTLA) and Lean (UpgradeLean) model.
+
+/** One side's state as files: the rule file's text with its included files, and its `rules.json` entry. */
+export interface FileDigests {
+  readonly text: string;
+  readonly entry: string;
+}
+
+/** The last agreed state (`home_rule_records`), and the export under way, if one is. */
+export interface RecordDigests extends FileDigests {
+  readonly row: string;
+  readonly pending?: FileDigests & { readonly row: string } | undefined;
+}
+
+export interface DecisionInput {
+  readonly record: RecordDigests | undefined;
+  /** The files, the text measured with the record's included files (the rendering's where there is no record). */
+  readonly file: FileDigests;
+  /** The files measured with the included files of the row's rendering; undefined where the row renders to none. */
+  readonly fileAsRendered: FileDigests | undefined;
+  /** The row's digest, {@link ABSENT} where there is no row. */
+  readonly row: string;
+  /** The row rendered as files; undefined where there is no row or it cannot be written as a file (a damaged row). */
+  readonly rendered: FileDigests | undefined;
+  /** Whether `rules/` could be listed. */
+  readonly folderListed: boolean;
+  /** Whether two files in `rules/` name the id. */
+  readonly duplicate: boolean;
+}
+
+export type Decision =
+  | "none" // in step
+  | "export" // file ← row (a row that is gone: the file is moved out)
+  | "import" // row ← file (a file that is gone: the row is removed)
+  | "adopt" // both hold the same: record it
+  | "forget" // neither holds it: drop the record
+  | "conflict" // both changed, differently: keep both, report
+  | "duplicate" // two files name the id: nothing until one goes
+  | "unrenderable" // the row cannot be written as a file: it stays a row
+  | "unlisted"; // `rules/` cannot be listed: nothing is judged
+
+/** What to do for one rule id. Pure: the sync's whole judgement, for the tests and the models. */
+export function decideHomeRule(input: DecisionInput): Decision {
+  const { record, file, fileAsRendered, row, rendered } = input;
+  if (input.duplicate) return "duplicate";
+  if (!input.folderListed && (record !== undefined || row !== ABSENT)) return "unlisted";
+  const pending = record?.pending;
+  if (record !== undefined && pending !== undefined && row === pending.row) {
+    const asPending = pending.text === ABSENT ? file.text : fileAsRendered?.text;
+    const textOurs = file.text === record.text || asPending === pending.text;
+    const entryOurs = file.entry === record.entry || file.entry === pending.entry;
+    if (textOurs && entryOurs) return "export";
+  }
+  const same = rendered !== undefined && fileAsRendered !== undefined
+    && rendered.text === fileAsRendered.text && rendered.entry === fileAsRendered.entry;
+  if (record !== undefined) {
+    const fileChanged = file.text !== record.text || file.entry !== record.entry;
+    const rowChanged = row !== record.row;
+    if (!fileChanged && !rowChanged) return "none";
+    if (fileChanged && !rowChanged) return file.text === ABSENT && row === ABSENT ? "forget" : "import";
+    if (!fileChanged) {
+      if (row === ABSENT) return file.text === ABSENT ? "forget" : "export";
+      return rendered === undefined ? "unrenderable" : "export";
+    }
+    if (row === ABSENT && file.text === ABSENT) return "forget";
+    return same ? "adopt" : "conflict";
+  }
+  if (file.text === ABSENT && row === ABSENT) return "none";
+  if (file.text === ABSENT) return rendered === undefined ? "unrenderable" : "export";
+  if (row === ABSENT) return "import";
+  if (same) return "adopt";
+  if (rendered !== undefined && fileAsRendered !== undefined && rendered.text === fileAsRendered.text && file.entry === ABSENT) return "export";
+  return "conflict";
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Reading both sides.
+
+/** A row rendered as the files that hold it. */
+interface Rendered {
+  readonly fileName: string;
+  readonly text: string;
+  readonly helpers: Readonly<Record<string, string>>;
+  readonly entry: HomeRuleEntry;
+  /** What the converter changed, line by line; empty when nothing. */
+  readonly changes: readonly string[];
+  /** What the converter could not port; the text is then written as the row holds it. */
+  readonly gaps: readonly string[];
+}
+
+interface RowState {
+  readonly id: string;
+  readonly kind: string;
+  readonly document: string;
+  readonly copiedFrom: string | null;
+  readonly attachments: ReadonlyArray<readonly [string, string]>;
+  readonly digest: string;
+}
+
+interface FileState {
+  readonly name: string;
+  readonly path: string;
+  readonly text: string;
+}
+
+type RecordRow = typeof homeRuleRecords.$inferSelect;
+
+/** One rule id's sides, as the plan read them. */
+export interface HomeRuleState {
+  readonly id: string;
+  readonly decision: Decision;
+  readonly file: FileState | undefined;
+  readonly row: RowState | undefined;
+  readonly record: RecordRow | undefined;
+  readonly rendered: Rendered | undefined;
+  readonly renderProblem: string | undefined;
+  /** Why the rule's file does not load, where it is read and does not. */
+  readonly loadProblem: string | undefined;
+  readonly decisionInput: DecisionInput;
+}
+
+/** One line of the report: a rule, or a setting the rule's move affects. */
+export interface HomeRuleItem {
+  readonly kind: "rule" | "setting";
+  readonly id: string;
+  readonly outcome: "move" | "rewrite" | "keep" | "refuse";
+  readonly from?: string;
+  readonly to?: string;
+  readonly reason?: string;
+  readonly fix?: string;
+}
+
+/** What a sync will do. */
+export interface HomeRulePlan {
+  readonly home: string;
+  /** Whether the home's rules are on (`rules.json`), or will be after this sync (the first one). */
+  readonly started: boolean;
+  /** Why nothing can be synced: an unreadable `rules.json`. */
+  readonly blocked: string | undefined;
+  readonly states: readonly HomeRuleState[];
+  readonly items: readonly HomeRuleItem[];
+  /** The files the sync writes (`write`) or removes, with their new text. */
+  readonly files: ReadonlyArray<{ readonly path: string; readonly action: "write" | "remove"; readonly text?: string }>;
+  /** Whether it writes the database. */
+  readonly database: boolean;
+  readonly pending: boolean;
+}
+
+export interface HomeRuleSyncOptions {
+  readonly home: string;
+  /** The installed catalog: By Rerail rule ids a personal rule cannot take, and the engine's reading of the files. */
+  readonly installed: RuleCatalog;
+  /** Converts a 0.2.x `.rerail` text; without it texts are written as the rows hold them. */
+  readonly convert?: RerailSourceConverter | undefined;
+  /**
+   * Answers: `keep:<rule id>=file|database` settles a conflict for that side; `original:<copy id>=on` turns a By Rerail
+   * rule back on where its edited copy switched it off.
+   */
+  readonly answers?: ReadonlyMap<string, string> | undefined;
+  /**
+   * Whether a home without `rules.json` is migrated now (the first sync, which writes it). The daemon passes false: it
+   * keeps a migrated home in step and leaves the first migration to `rerail migrate` and `rerail update`.
+   */
+  readonly start?: boolean | undefined;
+  readonly now?: (() => number) | undefined;
+}
+
+/** The library rows (only `id`'s, when given) with their attachments and digests. */
+function rowStates(db: Pick<RerailDatabase, "all" | "select">, id?: string): Map<string, RowState> {
+  const rows = db.all<{ rule_id: string; kind: string; document_json: string; copied_from_rule_id: string | null }>(id === undefined
+    ? sql`SELECT rule_id, kind, document_json, copied_from_rule_id FROM library_rules ORDER BY rule_id`
+    : sql`SELECT rule_id, kind, document_json, copied_from_rule_id FROM library_rules WHERE rule_id = ${id}`);
+  const attachments = new Map<string, Array<readonly [string, string]>>();
+  const libraryAttachments = eq(ruleAttachments.sourceKind, "library_rule");
+  for (const row of db.select({ id: ruleAttachments.sourceId, repository: ruleAttachments.repositoryKey, folder: ruleAttachments.folder })
+    .from(ruleAttachments).where(id === undefined ? libraryAttachments : and(libraryAttachments, eq(ruleAttachments.sourceId, id))).all()) {
+    const list = attachments.get(row.id) ?? [];
+    list.push([row.repository, row.folder]);
+    attachments.set(row.id, list);
+  }
+  const states = new Map<string, RowState>();
+  for (const row of rows) {
+    const attached = (attachments.get(row.rule_id) ?? [])
+      .sort((left, right) => compareDeterministicStrings(left[0], right[0]) || compareDeterministicStrings(left[1], right[1]));
+    states.set(row.rule_id, {
+      id: row.rule_id,
+      kind: row.kind,
+      document: row.document_json,
+      copiedFrom: row.copied_from_rule_id,
+      attachments: attached,
+      digest: digestOf({ kind: row.kind, document: row.document_json, copiedFrom: row.copied_from_rule_id, attachments: attached }),
+    });
+  }
+  return states;
+}
+
+/** The text of the file at `path`, or null where there is none. */
+function textOrNull(path: string): string | null {
+  try {
+    return readFileSync(path, "utf8");
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * `row` as files: a `.rerail` rule's text (through `convert`, unless it reports a construct it cannot port) and the files
+ * it includes from beside it, or a JSON rule's document; and its entry, keeping what `current` says of repositories
+ * this machine does not know and whether the person chose to keep it personal.
+ */
+function render(row: RowState, current: HomeRuleEntry | undefined, known: ReadonlySet<string>, fileName: string | undefined, convert: RerailSourceConverter | undefined): Rendered | string {
+  let stored: unknown;
+  try {
+    stored = JSON.parse(row.document);
+  } catch {
+    return "its document in the database is no JSON object, which only a damaged file or a hand edit leaves";
+  }
+  if (typeof stored !== "object" || stored === null) return "its document in the database is no JSON object";
+  const document = { kind: "kind" in stored ? stored.kind : undefined, rule: "rule" in stored ? stored.rule : undefined };
+  const repositoriesOf: Record<string, string[]> = {};
+  for (const [key, folders] of Object.entries(current?.repositories ?? {})) if (!known.has(key)) repositoriesOf[key] = [...folders];
+  for (const [repository, folder] of row.attachments) (repositoriesOf[repository] ??= []).push(folder);
+  const entry = normalEntry({
+    repositories: repositoriesOf,
+    ...(row.copiedFrom === null ? {} : { copiedFrom: row.copiedFrom }),
+    ...(current?.personal === true ? { personal: true } : {}),
+  });
+  if (document.kind === "rerail") {
+    const parsed = storedRerailRuleSchema.safeParse(document.rule);
+    if (!parsed.success) return `its .rerail rule is not stored as Rerail stores one: ${parsed.error.issues[0]?.message ?? "invalid"}`;
+    return renderRerail(row.id, parsed.data, entry, fileName, convert);
+  }
+  if ((document.kind === "code" || document.kind === "conversation") && typeof document.rule === "object" && document.rule !== null) {
+    return { fileName: fileName ?? `${ruleFilenameSlug(row.id)}.json`, text: `${JSON.stringify(document.rule, null, 2)}\n`, helpers: {}, entry, changes: [], gaps: [] };
+  }
+  return `its document in the database is of a kind this Rerail does not know (${String(document.kind)})`;
+}
+
+function renderRerail(id: string, stored: StoredRerailRule, entry: HomeRuleEntry, fileName: string | undefined, convert: RerailSourceConverter | undefined): Rendered {
+  const name = fileName ?? `${ruleFilenameSlug(id)}${RERAIL_DOCUMENT_EXTENSION}`;
+  if (convert === undefined) return { fileName: name, text: stored.source, helpers: stored.files, entry, changes: [], gaps: [] };
+  const changes: string[] = [];
+  const gaps: string[] = [];
+  const port = (path: string, text: string): string => {
+    const converted = convert(text);
+    for (const change of converted.changes) changes.push(`${path}:${change.line}: ${change.description}`);
+    for (const gap of converted.gaps) gaps.push(`${path}:${gap.line}: ${gap.reason}`);
+    return converted.source;
+  };
+  const source = port(name, stored.source);
+  const helpers = Object.fromEntries(Object.entries(stored.files).map(([path, text]) => [path, port(path, text)]));
+  // A text with a construct the converter cannot port is written as it is, never half ported.
+  if (gaps.length > 0) return { fileName: name, text: stored.source, helpers: stored.files, entry, changes: [], gaps };
+  return { fileName: name, text: source, helpers, entry, changes, gaps };
+}
+
+/** The rule files directly in `folder`, by the id each names; the files naming none, by name. */
+function readFolder(folder: string): { listed: boolean; byId: Map<string, FileState[]>; unnamed: Map<string, FileState> } {
+  const byId = new Map<string, FileState[]>();
+  const unnamed = new Map<string, FileState>();
+  if (!existsSync(folder)) return { listed: true, byId, unnamed };
+  const files = ruleFilesIn(folder);
+  if (files === undefined) return { listed: false, byId, unnamed };
+  for (const file of files) {
+    if (!file.regular || file.size > MAX_RULE_FILE_BYTES) {
+      unnamed.set(file.name, { name: file.name, path: file.path, text: "" });
+      continue;
+    }
+    const text = textOrNull(file.path);
+    if (text === null) continue;
+    const id = ruleIdOfText(file.name, text);
+    const state = { name: file.name, path: file.path, text };
+    if (typeof id === "string") byId.set(id, [...byId.get(id) ?? [], state]);
+    else unnamed.set(file.name, state);
+  }
+  return { listed: true, byId, unnamed };
+}
+
+function helperTexts(folder: string, paths: readonly string[]): Record<string, string | null> {
+  return Object.fromEntries([...paths].sort(compareDeterministicStrings).map(path => [path, textOrNull(join(folder, ...path.split("/")))]));
+}
+
+/**
+ * Every `home_rule_records` row; none in a database this Rerail has not opened for writing yet (a plan opens an earlier
+ * Rerail's database read-only, before the table is made).
+ */
+function recordRows(db: RerailDatabase): RecordRow[] {
+  const [table] = db.all<{ name: string }>(sql`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'home_rule_records'`);
+  return table === undefined ? [] : db.select().from(homeRuleRecords).all();
+}
+
+function recordDigests(record: RecordRow | undefined): RecordDigests | undefined {
+  if (record === undefined) return undefined;
+  const pending = record.pendingTextDigest !== null && record.pendingEntryDigest !== null && record.pendingRowDigest !== null
+    ? { text: record.pendingTextDigest, entry: record.pendingEntryDigest, row: record.pendingRowDigest }
+    : undefined;
+  return { text: record.textDigest, entry: record.entryDigest, row: record.rowDigest, pending };
+}
+
+/** Which repository each home rule's id is held in by a `.rerail/rules/` Rerail recorded: there, the team's rule runs. */
+function shadows(db: RerailDatabase, ids: readonly string[]): Map<string, string[]> {
+  const shadowed = new Map<string, string[]>();
+  if (ids.length === 0) return shadowed;
+  for (const row of db.selectDistinct({ id: checkoutRuleFiles.ruleId, repository: checkouts.repositoryKey, file: checkoutRuleFiles.fileName })
+    .from(checkoutRuleFiles).innerJoin(checkouts, eq(checkouts.checkoutPath, checkoutRuleFiles.checkoutPath))
+    .where(inArray(checkoutRuleFiles.ruleId, [...ids])).all()) {
+    shadowed.set(row.id, [...shadowed.get(row.id) ?? [], `${row.repository} (.rerail/rules/${row.file})`]);
+  }
+  return shadowed;
+}
+
+/** The home's rule files as the engine reads them: each id that loads, and why each file that does not is left out, by path. */
+interface LoadedHome {
+  readonly documents: ReadonlyMap<string, RuleDocument>;
+  readonly problems: ReadonlyMap<string, string>;
+}
+
+/** The home's rule files read as a pack, as a repository's `.rerail/rules/` is read. */
+function loadHome(installed: RuleCatalog, folder: string): LoadedHome {
+  const catalog = folderPackCatalog(installed, folder, HOME_IDENTITY);
+  const documents = new Map<string, RuleDocument>();
+  for (const [id, pack] of catalog.packOf) if (pack === HOME_IDENTITY.id) documents.set(id, catalog.documents.get(id)!);
+  const problems = new Map<string, string>();
+  for (const skipped of catalog.skipped.slice(installed.skipped.length)) problems.set(skipped.path, skipped.reason);
+  return { documents, problems };
+}
+
+/** The plan of a sync: both sides read, each id judged, nothing written. */
+export function planHomeRuleSync(db: RerailDatabase, options: HomeRuleSyncOptions): HomeRulePlan {
+  const { home } = options;
+  const rulesFile = readHomeRulesFile(home);
+  const rows = rowStates(db);
+  const none = (started: boolean, blocked?: string): HomeRulePlan => ({ home, started, blocked, states: [], items: [], files: [], database: false, pending: false });
+  if (rulesFile.state === "invalid") return none(true, rulesFile.reason);
+  if (rulesFile.state === "absent" && (options.start === false || rows.size === 0)) return none(false);
+  const entries = rulesFile.state === "ok" ? rulesFile.file.rules : {};
+  const known = new Set(db.select({ key: repositories.repositoryKey }).from(repositories).all().map(row => row.key));
+  const folder = homeRulesFolder(home);
+  const listing = readFolder(folder);
+  const records = new Map(recordRows(db).map(record => [record.ruleId, record]));
+  const ids = [...new Set([...rows.keys(), ...listing.byId.keys(), ...records.keys()])].sort(compareDeterministicStrings);
+  const keepAnswer = (id: string): string | undefined => options.answers?.get(`keep:${id}`);
+
+  // Read the files through the engine only where an import needs to know whether they load.
+  let loaded: LoadedHome | undefined;
+  const load = (): LoadedHome => (loaded ??= loadHome(options.installed, folder));
+
+  const states: HomeRuleState[] = [];
+  const takenNames = new Set([...listing.byId.values()].flat().map(file => file.name));
+  for (const id of ids) {
+    const row = rows.get(id);
+    const record = records.get(id);
+    const named = listing.byId.get(id) ?? [];
+    // A file that names no id is this rule's broken file when the rule was last synced from that name.
+    const unnamed = named.length === 0 && record?.fileName != null ? listing.unnamed.get(record.fileName) : undefined;
+    const file = named.length === 1 ? named[0] : unnamed;
+    const existingName = file?.name ?? record?.pendingFileName ?? record?.fileName ?? undefined;
+    let fileName = existingName;
+    if (fileName === undefined && row !== undefined) {
+      fileName = freeFileName(takenNames, id, storedKind(row.document) === "rerail" ? RERAIL_DOCUMENT_EXTENSION : ".json");
+      takenNames.add(fileName);
+    }
+    const rendered = row === undefined ? undefined : render(row, entries[id], known, fileName, options.convert);
+    const renderedFiles = typeof rendered === "object" ? rendered : undefined;
+    const recordHelpers = record?.helpers ?? Object.keys(renderedFiles?.helpers ?? {});
+    const fileDigests: FileDigests = {
+      text: textDigest(file?.text, helperTexts(folder, recordHelpers)),
+      entry: entryDigest(entries[id], known),
+    };
+    const fileAsRendered = renderedFiles === undefined
+      ? undefined
+      : { text: textDigest(file?.text, helperTexts(folder, Object.keys(renderedFiles.helpers))), entry: fileDigests.entry };
+    const renderedDigests = renderedFiles === undefined
+      ? undefined
+      : { text: textDigest(renderedFiles.text, renderedFiles.helpers), entry: entryDigest(renderedFiles.entry, known) };
+    const decisionInput: DecisionInput = {
+      record: recordDigests(record),
+      file: fileDigests,
+      fileAsRendered,
+      row: row?.digest ?? ABSENT,
+      rendered: renderedDigests,
+      folderListed: listing.listed,
+      duplicate: named.length > 1,
+    };
+    let decision = decideHomeRule(decisionInput);
+    const answer = keepAnswer(id);
+    if (decision === "conflict" && answer === "database" && renderedFiles !== undefined) decision = "export";
+    if (decision === "conflict" && answer === "file" && file !== undefined) decision = "import";
+    let loadProblem: string | undefined;
+    if (decision === "import" && file !== undefined) {
+      const { documents, problems } = load();
+      if (!documents.has(id)) loadProblem = problems.get(file.path) ?? `${file.name} does not load`;
+    }
+    states.push({ id, decision, file, row, record, rendered: renderedFiles, renderProblem: typeof rendered === "string" ? rendered : undefined, loadProblem, decisionInput });
+  }
+  const shadowed = shadows(db, states.filter(state => state.row !== undefined).map(state => state.id));
+  const items = states.flatMap(state => itemsOf(state, folder, shadowed.get(state.id)));
+  items.push(...originItems(db, states, options));
+  const files = plannedFiles(home, folder, states, entries, rulesFile.state === "ok" ? rulesFile.text : undefined);
+  const database = states.some(state => writesDatabase(state)) || originAnswers(db, states, options).length > 0;
+  return { home, started: rulesFile.state === "ok", blocked: undefined, states, items, files, database, pending: files.length > 0 || database };
+}
+
+/** The `kind` a stored document's JSON text names, or undefined where it names none. */
+function storedKind(document: string): unknown {
+  try {
+    const parsed: unknown = JSON.parse(document);
+    return typeof parsed === "object" && parsed !== null && "kind" in parsed ? parsed.kind : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function freeFileName(taken: ReadonlySet<string>, id: string, extension: string): string {
+  const slug = ruleFilenameSlug(id);
+  for (let suffix = 1; ; suffix += 1) {
+    const name = suffix === 1 ? `${slug}${extension}` : `${slug}-${suffix}${extension}`;
+    if (!taken.has(name)) return name;
+  }
+}
+
+/** Whether acting on `state` writes the database: every decision but none and the refusals. */
+function writesDatabase(state: HomeRuleState): boolean {
+  if (state.decision === "import") return state.loadProblem === undefined || state.file === undefined;
+  return state.decision === "export" || state.decision === "adopt" || state.decision === "forget";
+}
+
+/** Each rule file and included file the plan writes or removes, and `rules.json` as it will be. */
+function plannedFiles(
+  home: string,
+  folder: string,
+  states: readonly HomeRuleState[],
+  entries: Readonly<Record<string, HomeRuleEntry>>,
+  currentText: string | undefined,
+): Array<{ path: string; action: "write" | "remove"; text?: string }> {
+  const files: Array<{ path: string; action: "write" | "remove"; text?: string }> = [];
+  const next: Record<string, HomeRuleEntry> = { ...entries };
+  for (const state of states) {
+    if (state.decision === "export" && state.row !== undefined && state.rendered !== undefined) {
+      next[state.id] = state.rendered.entry;
+      for (const [helper, text] of Object.entries(state.rendered.helpers).sort(([left], [right]) => compareDeterministicStrings(left, right))) {
+        const helperPath = join(folder, ...helper.split("/"));
+        if (textOrNull(helperPath) !== text) files.push({ path: helperPath, action: "write", text });
+      }
+      const path = join(folder, state.rendered.fileName);
+      if (textOrNull(path) !== state.rendered.text) files.push({ path, action: "write", text: state.rendered.text });
+    } else if (state.decision === "export" && state.row === undefined) {
+      delete next[state.id];
+      if (state.file !== undefined) {
+        files.push({ path: join(home, HOME_RULES_REMOVED_FOLDER, state.file.name), action: "write", text: state.file.text });
+        files.push({ path: state.file.path, action: "remove" });
+      }
+    } else if (state.decision === "import" && state.file === undefined) {
+      delete next[state.id];
+    } else if (state.decision === "conflict" && state.rendered !== undefined) {
+      const path = join(home, HOME_RULES_CONFLICTS_FOLDER, state.rendered.fileName);
+      if (textOrNull(path) !== state.rendered.text) files.push({ path, action: "write", text: state.rendered.text });
+    }
+  }
+  // Written when what it says changes, or to start the home's rules; a person's own layout of it is left alone.
+  const text = homeRulesFileText(next);
+  if (currentText === undefined || text !== homeRulesFileText(entries)) files.unshift({ path: homeRulesFilePath(home), action: "write", text });
+  return files;
+}
+
+function itemsOf(state: HomeRuleState, folder: string, shadowedIn: readonly string[] | undefined): HomeRuleItem[] {
+  const id = state.id;
+  const to = state.rendered === undefined ? state.file?.path : join(folder, state.rendered.fileName);
+  const base = { kind: "rule" as const, id, from: "database", ...(to === undefined ? {} : { to }) };
+  const shadow = shadowedIn === undefined || shadowedIn.length === 0 ? undefined : `A repository's own rule takes its id in ${shadowedIn.join(", ")}: there the team's rule runs, not this one.`;
+  const withShadow = (item: HomeRuleItem): HomeRuleItem => shadow === undefined ? item : { ...item, reason: item.reason === undefined ? shadow : `${item.reason} ${shadow}` };
+  const gaps = state.rendered?.gaps ?? [];
+  switch (state.decision) {
+    case "none":
+    case "adopt":
+      if (state.row === undefined && state.file === undefined) return [];
+      return [withShadow({ ...base, outcome: "keep", reason: "Its file and its database row hold the same rule." })];
+    case "forget":
+      return [];
+    case "export":
+      if (state.row === undefined) {
+        return [{ ...base, from: state.file?.path ?? "database", outcome: "rewrite", reason: "Its database row was removed (by an earlier Rerail); its file is moved to rules-removed/." }];
+      }
+      if (gaps.length > 0) {
+        return [withShadow({ ...base, outcome: "refuse", reason: `Moved as it is: this Rerail reads it differently or not at all, and it was not ported (${gaps.join("; ")}).`, fix: `Port it by hand in ${to}; Rerail reads the file again once it changes.` })];
+      }
+      return [withShadow({
+        ...base,
+        outcome: state.record === undefined ? "move" : "rewrite",
+        ...(state.record === undefined ? {} : { reason: "Changed in the database (by an earlier Rerail) since it was last written to its file." }),
+        ...(state.rendered?.changes.length ? { reason: `Ported to this Rerail's .rerail: ${state.rendered.changes.join("; ")}.` } : {}),
+      })];
+    case "import":
+      if (state.file === undefined) return [{ ...base, outcome: "rewrite", from: "home", to: "database", reason: "Its file was removed: the rule is removed from the database." }];
+      if (state.loadProblem !== undefined) {
+        return [withShadow({ ...base, from: state.file.path, to: "database", outcome: "refuse", reason: `Its file does not load, so the database keeps the copy that ran last: ${state.loadProblem}`, fix: `Fix ${state.file.path}; Rerail reads it again once it changes.` })];
+      }
+      return [withShadow({ ...base, from: state.file.path, to: "database", outcome: "rewrite", reason: "Its file changed: the database takes it." })];
+    case "conflict":
+      return [{
+        ...base,
+        outcome: "refuse",
+        reason: `Its file and its database row both changed since they were last in step, differently; the database's copy keeps running${state.rendered === undefined ? "" : ` and is written to ${join(HOME_RULES_CONFLICTS_FOLDER, state.rendered.fileName)} to compare`}.`,
+        fix: `rerail migrate --choose keep:${id}=file (the file wins) or --choose keep:${id}=database (the database's copy wins).`,
+      }];
+    case "duplicate":
+      return [{ ...base, outcome: "refuse", reason: `Two files in ${folder} name the rule ${id}; the database's copy keeps running.`, fix: "Remove or rename the id in one of them." }];
+    case "unrenderable":
+      return [{ ...base, outcome: "refuse", reason: `It stays in the database only: ${state.renderProblem ?? "it cannot be written as a file"}.`, fix: `Inspect it with rerail rules show ${id}; remove and add it again to mend it.` }];
+    case "unlisted":
+      return [{ ...base, outcome: "keep", reason: `${folder} cannot be read; nothing of it is changed until it can.` }];
+  }
+}
+
+/**
+ * Spec B9.2: an edited copy of a By Rerail rule switched the original off where it was added. Where the copy does not
+ * run on this Rerail, the original would run nowhere: each such setting is reported, and `original:<copy id>=on` turns
+ * the original back on there.
+ */
+/** A setting that switched By Rerail rule `original` off where its edited copy `copy` was added. */
+interface OriginalOff {
+  readonly copy: string;
+  readonly original: string;
+  readonly ownerKind: "repository" | "checkout";
+  readonly ownerId: string;
+  readonly folder: string;
+}
+
+function originalOffSettings(db: RerailDatabase, states: readonly HomeRuleState[]): OriginalOff[] {
+  const copies = states.filter(state => state.row?.copiedFrom != null);
+  const found: OriginalOff[] = [];
+  for (const state of copies) {
+    const [stored] = storedLibraryRows(db, eq(libraryRules.ruleId, state.id));
+    if (stored === undefined || readLibraryRow(stored, db.$client.name).ok) continue;
+    const original = state.row!.copiedFrom!;
+    for (const setting of db.select().from(ruleSettings)
+      .where(and(eq(ruleSettings.targetKind, "rule"), eq(ruleSettings.targetId, original), eq(ruleSettings.on, false))).all()) {
+      found.push({ copy: state.id, original, ownerKind: setting.ownerKind, ownerId: setting.ownerId, folder: setting.folder });
+    }
+  }
+  return found;
+}
+
+function originAnswers(db: RerailDatabase, states: readonly HomeRuleState[], options: HomeRuleSyncOptions): OriginalOff[] {
+  if (options.answers === undefined || ![...options.answers.keys()].some(key => key.startsWith("original:"))) return [];
+  return originalOffSettings(db, states).filter(found => options.answers?.get(`original:${found.copy}`) === "on");
+}
+
+function originItems(db: RerailDatabase, states: readonly HomeRuleState[], options: HomeRuleSyncOptions): HomeRuleItem[] {
+  return originalOffSettings(db, states).map(found => {
+    const place = `${found.ownerId}${found.folder === "" ? "" : `/${found.folder}`}`;
+    const id = `${found.original}@${place}`;
+    if (options.answers?.get(`original:${found.copy}`) === "on") {
+      return { kind: "setting", id, outcome: "rewrite", from: "database", to: "database", reason: `Turns By Rerail rule ${found.original} back on in ${place}: its copy ${found.copy} does not run on this Rerail.` };
+    }
+    return {
+      kind: "setting",
+      id,
+      outcome: "refuse",
+      from: "database",
+      reason: `By Rerail rule ${found.original} is off in ${place} because its edited copy ${found.copy} replaced it there, and the copy does not run on this Rerail: neither runs there.`,
+      fix: `rerail migrate --choose original:${found.copy}=on turns ${found.original} back on there; fix the copy's file to run it instead.`,
+    };
+  });
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Applying.
+
+/**
+ * Carry out `plan` through `writer`: first one transaction recording every export it is about to write, then the
+ * files (`rules.json` first, then each rule's included files and its rule file), then one transaction recording them
+ * synced; each import (row ← file) and removal is one transaction of its own. The caller holds the home-rules lock and
+ * planned under it.
+ */
+export function applyHomeRulePlan(db: RerailDatabase, options: HomeRuleSyncOptions, plan: HomeRulePlan, writer: HomeRulesWriter): HomeRuleItem[] {
+  if (plan.blocked !== undefined || !plan.pending) return [...plan.items];
+  const items = [...plan.items];
+  const now = options.now ?? Date.now;
+  const folder = homeRulesFolder(options.home);
+  const known = new Set(db.select({ key: repositories.repositoryKey }).from(repositories).all().map(row => row.key));
+  const exports = plan.states.filter(state => state.decision === "export");
+  const targets = new Map(exports.map(state => {
+    if (state.row === undefined || state.rendered === undefined) {
+      return [state.id, { text: ABSENT, entry: ABSENT, row: ABSENT, fileName: null as string | null, helpers: [] as string[], converted: false }] as const;
+    }
+    const rendered = state.rendered;
+    return [state.id, {
+      text: textDigest(rendered.text, rendered.helpers),
+      entry: entryDigest(rendered.entry, known),
+      row: state.row.digest,
+      fileName: rendered.fileName,
+      helpers: Object.keys(rendered.helpers).sort(compareDeterministicStrings),
+      converted: rendered.changes.length > 0,
+    }] as const;
+  }));
+
+  if (targets.size > 0) {
+    writer.database("home rules: record the exports about to be written", () => db.transaction(tx => {
+      for (const [id, target] of targets) {
+        const record = plan.states.find(state => state.id === id)!.record;
+        const pending = { pendingTextDigest: target.text, pendingEntryDigest: target.entry, pendingRowDigest: target.row, pendingFileName: target.fileName };
+        if (record === undefined) {
+          tx.insert(homeRuleRecords).values({ ruleId: id, fileName: null, helpers: [], textDigest: ABSENT, entryDigest: ABSENT, rowDigest: ABSENT, ...pending, syncedAt: now() }).run();
+        } else {
+          tx.update(homeRuleRecords).set(pending).where(eq(homeRuleRecords.ruleId, id)).run();
+        }
+      }
+    }, { behavior: "immediate" }));
+  }
+
+  // rules.json first: an entry whose file is not there yet runs nowhere, and a crash before the file leaves the export
+  // to finish; then each rule's included files before the file that includes them.
+  for (const file of plan.files) {
+    if (file.action === "write") writer.write(file.path, file.text!);
+    else writer.remove(file.path);
+  }
+
+  if (targets.size > 0) {
+    writer.database("home rules: record the exports written", () => db.transaction(tx => {
+      for (const [id, target] of targets) {
+        if (target.row === ABSENT) {
+          tx.delete(homeRuleRecords).where(eq(homeRuleRecords.ruleId, id)).run();
+          continue;
+        }
+        tx.update(homeRuleRecords).set({
+          fileName: target.fileName,
+          helpers: target.helpers,
+          // A converted text is not the row's: recording it as changed makes the next plan import it.
+          textDigest: target.converted ? CONVERTED : target.text,
+          entryDigest: target.entry,
+          rowDigest: target.row,
+          pendingTextDigest: null,
+          pendingEntryDigest: null,
+          pendingRowDigest: null,
+          pendingFileName: null,
+          syncedAt: now(),
+        }).where(eq(homeRuleRecords.ruleId, id)).run();
+      }
+    }, { behavior: "immediate" }));
+  }
+
+  const adopted = plan.states.filter(state => state.decision === "adopt" || state.decision === "forget");
+  if (adopted.length > 0) {
+    writer.database("home rules: record rules already in step", () => db.transaction(tx => {
+      for (const state of adopted) {
+        if (state.decision === "forget") {
+          tx.delete(homeRuleRecords).where(eq(homeRuleRecords.ruleId, state.id)).run();
+          continue;
+        }
+        const rendered = state.rendered!;
+        const values = {
+          fileName: state.file?.name ?? rendered.fileName,
+          helpers: Object.keys(rendered.helpers).sort(compareDeterministicStrings),
+          textDigest: rendered.changes.length > 0 ? CONVERTED : state.decisionInput.fileAsRendered!.text,
+          entryDigest: state.decisionInput.fileAsRendered!.entry,
+          rowDigest: state.row!.digest,
+          pendingTextDigest: null,
+          pendingEntryDigest: null,
+          pendingRowDigest: null,
+          pendingFileName: null,
+          syncedAt: now(),
+        };
+        tx.insert(homeRuleRecords).values({ ruleId: state.id, ...values }).onConflictDoUpdate({ target: homeRuleRecords.ruleId, set: values }).run();
+      }
+    }, { behavior: "immediate" }));
+  }
+
+  const imports = plan.states.filter(state => state.decision === "import" && (state.file === undefined || state.loadProblem === undefined));
+  for (const [id, reason] of imports.length === 0 ? [] : importRules(db, options, imports, folder, known, writer, now)) {
+    const at = items.findIndex(item => item.kind === "rule" && item.id === id);
+    const refused: HomeRuleItem = { kind: "rule", id, outcome: "refuse", from: join(folder, plan.states.find(state => state.id === id)?.file?.name ?? id), to: "database", reason: `The database cannot take its file, so it keeps the copy that ran last: ${reason}`, fix: "Fix the file; Rerail reads it again once it changes." };
+    if (at === -1) items.push(refused);
+    else items[at] = refused;
+  }
+
+  const turnOn = originAnswers(db, plan.states, options);
+  if (turnOn.length > 0) {
+    writer.database("home rules: turn By Rerail rules back on where a copy that does not run turned them off", () => db.transaction(tx => {
+      for (const found of turnOn) {
+        const at = and(eq(ruleSettings.ownerKind, found.ownerKind as "repository" | "checkout"), eq(ruleSettings.ownerId, found.ownerId),
+          eq(ruleSettings.folder, found.folder), eq(ruleSettings.targetKind, "rule"), eq(ruleSettings.targetId, found.original));
+        const setting = tx.select().from(ruleSettings).where(at).get();
+        if (setting === undefined) continue;
+        if (setting.mode === null && setting.suppressions === null && setting.config === null) tx.delete(ruleSettings).where(at).run();
+        else tx.update(ruleSettings).set({ on: null, updatedAt: now() }).where(at).run();
+      }
+    }, { behavior: "immediate" }));
+  }
+  return items;
+}
+
+/**
+ * Each file that changed into its row, one transaction per rule: the row, its attachments and its record together.
+ * Gives the rules the database refused (a kind change, a `.rerail` rule replaced by JSON), by id, with why; their rows
+ * stay as they were.
+ */
+function importRules(
+  db: RerailDatabase,
+  options: HomeRuleSyncOptions,
+  imports: readonly HomeRuleState[],
+  folder: string,
+  known: ReadonlySet<string>,
+  writer: HomeRulesWriter,
+  now: () => number,
+): Map<string, string> {
+  const refused = new Map<string, string>();
+  const rulesFile = readHomeRulesFile(options.home);
+  const entries = rulesFile.state === "ok" ? rulesFile.file.rules : {};
+  const loaded = imports.some(state => state.file !== undefined) ? loadHome(options.installed, folder) : undefined;
+  for (const state of imports) {
+    if (state.file === undefined) {
+      writer.database(`home rules: remove ${state.id}, whose file was removed`, () => db.transaction(tx => {
+        tx.delete(libraryRules).where(eq(libraryRules.ruleId, state.id)).run();
+        tx.delete(ruleAttachments).where(and(eq(ruleAttachments.sourceKind, "library_rule"), eq(ruleAttachments.sourceId, state.id))).run();
+        tx.delete(ruleSettings).where(and(eq(ruleSettings.targetKind, "rule"), eq(ruleSettings.targetId, state.id))).run();
+        tx.delete(ruleCatalogIdentities).where(eq(ruleCatalogIdentities.ruleId, state.id)).run();
+        tx.delete(homeRuleRecords).where(eq(homeRuleRecords.ruleId, state.id)).run();
+      }, { behavior: "immediate" }));
+      continue;
+    }
+    const document = loaded?.documents.get(state.id);
+    if (document === undefined) continue;
+    const entry = entries[state.id];
+    const helpers = document.kind === "rerail" ? Object.keys(storedRerailRuleOf(document.rule).files).sort(compareDeterministicStrings) : [];
+    const text = textDigest(state.file.text, helperTexts(folder, helpers));
+    writer.database(`home rules: ${state.id} from its file`, () => {
+      try {
+        importOne(db, options, state, document, entry, helpers, text, known, now);
+      } catch (error) {
+        refused.set(state.id, error instanceof Error ? error.message : String(error));
+      }
+    });
+  }
+  return refused;
+}
+
+/** One rule's file into its row, attachments and record, in one transaction. */
+function importOne(
+  db: RerailDatabase,
+  options: HomeRuleSyncOptions,
+  state: HomeRuleState,
+  document: RuleDocument,
+  entry: HomeRuleEntry | undefined,
+  helpers: readonly string[],
+  text: string,
+  known: ReadonlySet<string>,
+  now: () => number,
+): void {
+  db.transaction(tx => {
+      writeLibraryRule(tx, options.installed, document, { copiedFromRuleId: entry?.copiedFrom ?? null, changedByAgent: false, now: now() });
+      tx.delete(ruleAttachments).where(and(eq(ruleAttachments.sourceKind, "library_rule"), eq(ruleAttachments.sourceId, state.id))).run();
+      for (const [repository, folders] of Object.entries(normalEntry(entry ?? { repositories: {} }).repositories)) {
+        if (!known.has(repository)) continue;
+        for (const at of folders) {
+          tx.insert(ruleAttachments).values({ repositoryKey: repository, folder: at, sourceKind: "library_rule", sourceId: state.id, createdAt: now() }).onConflictDoNothing().run();
+        }
+      }
+      const values = {
+        fileName: state.file!.name,
+        helpers: [...helpers],
+        textDigest: text,
+        entryDigest: entryDigest(entry, known),
+        rowDigest: rowStates(tx, state.id).get(state.id)?.digest ?? ABSENT,
+        pendingTextDigest: null,
+        pendingEntryDigest: null,
+        pendingRowDigest: null,
+        pendingFileName: null,
+        syncedAt: now(),
+      };
+      tx.insert(homeRuleRecords).values({ ruleId: state.id, ...values }).onConflictDoUpdate({ target: homeRuleRecords.ruleId, set: values }).run();
+  }, { behavior: "immediate" });
+}
+
+/** The stamp of the home's rules on disk: `rules.json` and every entry of `rules/`. Changes when either does. */
+export function homeRulesStamp(home: string): string {
+  const parts: string[] = [];
+  for (const path of [homeRulesFilePath(home)]) {
+    try {
+      const info = statSync(path);
+      parts.push(`${HOME_RULES_FILE}:${info.mtimeMs}:${info.size}`);
+    } catch {
+      parts.push(`${HOME_RULES_FILE}:-`);
+    }
+  }
+  for (const file of ruleFilesIn(homeRulesFolder(home)) ?? []) {
+    try {
+      const info = statSync(file.path);
+      parts.push(`${file.name}:${info.mtimeMs}:${info.size}`);
+    } catch {
+      parts.push(`${file.name}:-`);
+    }
+  }
+  return parts.join("\n");
+}
+
+/** The stamp of the database's personal rules: every row's content and attachments. Changes when any does. */
+export function libraryStamp(db: RerailDatabase): string {
+  const [row] = db.all<{ stamp: string }>(sql`SELECT
+    (SELECT coalesce(group_concat(rule_id || ':' || revision || ':' || payload_hash || ':' || coalesce(copied_from_rule_id, ''), '|'), '') FROM library_rules)
+    || '#' ||
+    (SELECT coalesce(group_concat(repository_key || ':' || folder || ':' || source_id, '|'), '') FROM rule_attachments WHERE source_kind = 'library_rule')
+    AS stamp`);
+  return row?.stamp ?? "";
+}
+
+/** How long a sync waits for another process's sync of the same home (the daemon's, or another `rerail migrate`). */
+const HOME_RULES_LOCK_WAIT_MS = 30_000;
+
+/**
+ * Runs `action` holding the home's `home-rules` lock (`locks/home-rules.lock`, an OS lock the system drops when its
+ * holder ends): one sync of a home at a time, whichever process runs it. `rerail migrate` takes it inside its own
+ * `migrate` lock and the daemon takes it alone, so the two are always taken in that order.
+ */
+export async function withHomeRulesLock<T>(home: string, action: () => Promise<T>): Promise<T> {
+  return await withHomeLock(home, {
+    name: "home-rules",
+    waitMs: HOME_RULES_LOCK_WAIT_MS,
+    busy: holder => new Error(`Another Rerail process (${holder === undefined ? "starting" : `pid ${holder.pid}`}) has been syncing the personal rules of ${home} for ${HOME_RULES_LOCK_WAIT_MS / 1000} s; try again once it is done.`),
+  }, action);
+}
+
+/** Plan and apply under the caller's lock, until nothing is pending (an export of a converted text plans an import). */
+export function syncHomeRules(db: RerailDatabase, options: HomeRuleSyncOptions, writer: HomeRulesWriter): { plan: HomeRulePlan; items: HomeRuleItem[] } {
+  let plan = planHomeRuleSync(db, options);
+  let items: HomeRuleItem[] = [...plan.items];
+  for (let round = 0; round < 3 && plan.pending && plan.blocked === undefined; round += 1) {
+    items = applyHomeRulePlan(db, options, plan, writer);
+    plan = planHomeRuleSync(db, { ...options, start: true });
+  }
+  // Each id's last word from the plan after it, where that refuses: an export then a failed import read as one.
+  const later = new Map(plan.items.filter(item => item.outcome === "refuse").map(item => [`${item.kind}\0${item.id}`, item]));
+  return { plan, items: items.map(item => later.get(`${item.kind}\0${item.id}`) ?? item) };
+}

@@ -337,6 +337,29 @@ export const libraryRules = sqliteTable(
 );
 
 /**
+ * The last state a personal rule's file in the Rerail home (`$RERAIL_HOME/rules/` and its `rules.json` entry) and its
+ * `library_rules` row agreed on, one row per rule id (`home-rule-sync.ts`): the files are the rule, the row is how this
+ * Rerail runs it, and these digests tell which side changed since. `pending_*` hold the state an export is writing, so a
+ * run cut short between its writes finishes it instead of taking its own half-written files for a person's edit.
+ * Purely additive (`CREATE TABLE IF NOT EXISTS`, `PRAGMA user_version` unchanged): an older Rerail never reads it.
+ */
+export const homeRuleRecords = sqliteTable("home_rule_records", {
+  ruleId: text("rule_id").primaryKey(),
+  /** The rule's file name in `rules/` when last synced; null before its first export finished. */
+  fileName: text("file_name"),
+  /** The paths, relative to `rules/`, of the files a `.rerail` rule includes from beside it. */
+  helpers: text("helpers_json", { mode: "json" }).$type<string[]>().notNull().default(sql`'[]'`),
+  textDigest: text("text_digest").notNull(),
+  entryDigest: text("entry_digest").notNull(),
+  rowDigest: text("row_digest").notNull(),
+  pendingTextDigest: text("pending_text_digest"),
+  pendingEntryDigest: text("pending_entry_digest"),
+  pendingRowDigest: text("pending_row_digest"),
+  pendingFileName: text("pending_file_name"),
+  syncedAt: integer("synced_at").notNull(),
+});
+
+/**
  * The rule files of a repository's own rules (`.rerail/rules/`) as Rerail last read them, one row per checkout and file
  * (`recorded-rules.ts`): a copy of each checkout's folder, never a choice between checkouts. Which copy runs where is
  * read from these rows: every checkout runs the main checkouts' (the one recorded first, where two hold a rule id) and
