@@ -45,6 +45,7 @@ import { rulesAtRef } from "../headless-scan.js";
 import { migrationWriter, plannedRemove, plannedWrite } from "../../engine/migration/upgrade-migration.js";
 import { declaredScanPacks } from "../scan-packs.js";
 import { isPreBreakingRerailPackPin, packCount, planConfigMigration } from "./config-migrate.js";
+import { hasHelpFlag, isHelpAction, writeCommandUsage } from "../usage/usage.js";
 
 /** The schema id of `rerail config check --json`'s document. */
 export const CONFIG_SCHEMA = "rerail.config/1";
@@ -276,6 +277,7 @@ export function topLevel(cwd: string): string {
  * is not.
  */
 async function runCheck(args: readonly string[], usage: () => string, place: ConfigPlace): Promise<number> {
+  if (hasHelpFlag(args)) return writeCommandUsage("config", "check", place.out);
   const { flags, options } = parseArguments(args, { flags: ["--json", "--no-rules"], options: ["--rules-ref", "--repo"] }, argument => `Unknown config check option: ${argument}\n\n${usage()}`);
   const root = topLevel(resolve(place.cwd, options.get("--repo") ?? "."));
   const ref = options.get("--rules-ref");
@@ -317,6 +319,7 @@ function say(out: ConfigPlace["out"], lines: readonly string[]): void {
  * refused or not confirmed.
  */
 async function runMigrate(args: readonly string[], usage: () => string, place: ConfigPlace): Promise<number> {
+  if (hasHelpFlag(args)) return writeCommandUsage("config", "migrate", place.out);
   const { flags, options } = parseArguments(
     args,
     { flags: ["--dry-run", "--every-scanner-updated", "--add-home-packs"], options: ["--repo"] },
@@ -405,6 +408,7 @@ function sayProblems(out: ConfigPlace["out"], problems: readonly ConfigurationPr
  * and packs the configuration's channel gives (`rerail.resolve/1`). Exit 0 when every version resolved, 1 otherwise.
  */
 async function runResolve(args: readonly string[], usage: () => string, place: ConfigPlace): Promise<number> {
+  if (hasHelpFlag(args)) return writeCommandUsage("config", "resolve", place.out);
   const { flags, options } = parseArguments(args, { flags: ["--json"], options: ["--rules-ref", "--repo", "--channel"] }, argument => `Unknown config resolve option: ${argument}\n\n${usage()}`);
   const resolution = await resolvedFor(options, place);
   if (flags.has("--json")) place.out.write(`${JSON.stringify(resolution, null, 2)}\n`);
@@ -426,6 +430,7 @@ async function runResolve(args: readonly string[], usage: () => string, place: C
  * Progress goes to stderr. Exit 0 when everything was installed, 1 otherwise.
  */
 async function runInstall(args: readonly string[], usage: () => string, place: ConfigPlace): Promise<number> {
+  if (hasHelpFlag(args)) return writeCommandUsage("config", "install", place.out);
   const { flags, options } = parseArguments(args, { flags: ["--json"], options: ["--prefix", "--rules-ref", "--repo", "--channel"] }, argument => `Unknown config install option: ${argument}\n\n${usage()}`);
   const resolution = await resolvedFor(options, place);
   const named = options.get("--prefix");
@@ -441,6 +446,7 @@ async function runInstall(args: readonly string[], usage: () => string, place: C
 /** `rerail config check`, `resolve`, `install` or `migrate`. */
 export async function runConfigCommand(args: readonly string[], usage: () => string, place: ConfigPlace = { cwd: process.cwd(), out: process.stdout }): Promise<number> {
   const [subcommand, ...rest] = args;
+  if (isHelpAction(subcommand)) return writeCommandUsage("config", undefined, place.out);
   if (subcommand === "check") return await runCheck(rest, usage, place);
   if (subcommand === "resolve") return await runResolve(rest, usage, place);
   if (subcommand === "install") return await runInstall(rest, usage, place);

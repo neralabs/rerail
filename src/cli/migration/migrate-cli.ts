@@ -22,6 +22,7 @@ import {
   type UpgradeStepId,
 } from "../../engine/migration/upgrade-migration.js";
 import { UPGRADE_STEPS } from "./upgrade-steps.js";
+import { hasHelpFlag, writeCommandUsage } from "../usage/usage.js";
 
 /** Where `rerail migrate` runs, what it writes to, and how it asks. */
 export interface MigratePlace {
@@ -136,6 +137,7 @@ const printable = (line: string): string => line.split("\t").map(clean).join("\t
 
 /** `rerail migrate`. */
 export async function runMigrateCommand(args: readonly string[], place: MigratePlace): Promise<number> {
+  if (hasHelpFlag(args)) return writeCommandUsage("migrate", undefined, place.out);
   const { answers, rest } = takeAnswers(args);
   const { flags, options } = parseArguments(rest, { flags: ["--apply", "--dry-run", "--check", "--json", "--repository-files", "--all-repositories"], options: ["--repo", "--only"] }, argument => `Unknown migrate option: ${argument}\n\n${MIGRATE_USAGE}`);
   const modes = ["--apply", "--dry-run", "--check"].filter(flag => flags.has(flag));

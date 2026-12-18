@@ -22,6 +22,7 @@ import { defaultRerailHome } from "../engine/storage/rerail-home.js";
 import { ruleAttachments, ruleSettings } from "../engine/storage/schema.js";
 import { stableJsonText } from "../engine/stable-json.js";
 import { clean } from "../harness/setup-screens.js";
+import { hasHelpFlag, writeCommandUsage } from "./usage/usage.js";
 
 /** What calibrating did, or with `--dry-run` would do, to one rule's setting in one folder. */
 export type CalibrationChangeKind =
@@ -287,12 +288,13 @@ export interface CalibrateCommandIo extends Omit<CalibrateOptions, "dryRun"> {
 
 /** `rerail packs calibrate [--repo <dir>] [--dry-run] [--json]`. */
 export function runPacksCalibrateCommand(args: readonly string[], usage: () => string, io: CalibrateCommandIo = {}): number {
+  const { stdout = process.stdout, ...where } = io;
+  if (hasHelpFlag(args)) return writeCommandUsage("packs", "calibrate", stdout);
   const { flags, options } = parseArguments(
     args,
     { flags: ["--dry-run", "--json"], options: ["--repo"] },
     argument => `Unknown packs calibrate option: ${argument}\n\n${usage()}`,
   );
-  const { stdout = process.stdout, ...where } = io;
   const calibration = calibratePacks(options.get("--repo") ?? process.cwd(), { ...where, dryRun: flags.has("--dry-run") });
   stdout.write(`${flags.has("--json") ? JSON.stringify(calibration) : calibrationText(calibration)}\n`);
   return 0;

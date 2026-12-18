@@ -1,4 +1,4 @@
-.policy "clippy-unreadable-literal-no-fractions" revision 3
+.policy "clippy-unreadable-literal-no-fractions" revision 4
 .engine "0.3.0"
 .description "Add underscore separators to Rust number literals with runs of more than five digits, fractions excepted; long digit runs are hard to read."
 .language rust
@@ -6,7 +6,7 @@
 .scope include "**/*"
 
 #include "rust/syntax-literals.rerail"
-//   grouping_lint(n, w, fractions)   Clippy's LiteralDigitGrouping verdict on number literal n
+//   unreadable_literal_no_frac(n)   Clippy's LiteralDigitGrouping unreadable_literal verdict (fractions disabled)
 
 // Clippy's unreadable_literal (pedantic) under `unreadable-literal-lint-fractions = false`: a long run of
 // digits with no `_` is reported in the integer part only.
@@ -16,4 +16,4 @@
 .violation unreadable_literal(at: node) code "unreadable_literal"
     "Add underscore separators to this number literal, e.g. 1_000_000 instead of 1000000."
     suppress clippy "clippy::unreadable_literal", "clippy::pedantic", "warnings"
-unreadable_literal(n) :- grouping_lint(n, "unreadable_literal", "false").
+unreadable_literal(n) :- unreadable_literal_no_frac(n).

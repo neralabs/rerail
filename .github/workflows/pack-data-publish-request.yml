@@ -27,6 +27,14 @@ concurrency:
 jobs:
   comment:
     name: Publish request comment
+    if: >-
+      ${{
+        !(
+          github.event.pull_request.user.login == 'mergify[bot]' &&
+          github.event.pull_request.draft == true &&
+          startsWith(github.event.pull_request.head.ref, 'mergify/merge-queue/')
+        )
+      }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:

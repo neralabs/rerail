@@ -83,6 +83,31 @@ describe("rerail's command dispatch", () => {
     expect(run).toMatchObject({ stdout: "No active Rerail customer profile.\n", stderr: "", status: 0 });
   }, 60_000);
 
+  it("allows --profile with profile status and profile --help while activation profiles are off", () => {
+    vi.stubEnv("RERAIL_EXPERIMENTAL_ACTIVATION_PROFILES", "0");
+    const status = rerail(["--profile", "acme", "profile", "status"]);
+    expect(status.stderr).not.toContain(experimentOffMessage("ACTIVATION_PROFILES"));
+    const help = rerail(["--profile", "acme", "profile", "--help"]);
+    expect(help.stdout).toMatch(/^Usage:\n  rerail \[--profile <name>\] profile /u);
+    expect(help.stderr).toBe("");
+    expect(help.status).toBe(0);
+  }, 60_000);
+
+  it.each([
+    [["update", "--help"], "  rerail update"],
+    [["packs", "update", "--help"], "  rerail packs update"],
+  ])("%j answers with a --profile that cannot be loaded, which the command itself refuses", (args, expectedLine) => {
+    vi.stubEnv("RERAIL_EXPERIMENTAL_ACTIVATION_PROFILES", "1");
+    const help = rerail(["--profile", "missing", ...args]);
+    expect(help.stdout).toMatch(/^Usage:\n/u);
+    expect(help.stdout).toContain(expectedLine);
+    expect(help.stderr).toBe("");
+    expect(help.status).toBe(0);
+    const run = rerail(["--profile", "missing", ...args.filter(argument => argument !== "--help")]);
+    expect(run.stderr).toContain("missing");
+    expect(run.status).toBe(1);
+  }, 60_000);
+
   it.each([
     [["remote", "list"]],
     [["remote", "exclude", "--repo", named]],
@@ -168,6 +193,34 @@ describe("rerail's command dispatch", () => {
     } finally {
       removeFolderSync(machine);
     }
+  }, 60_000);
+
+  it.each([
+    [["state", "--help"], "  rerail state [--set-up | --never-started]"],
+    [["manage", "--help"], "  rerail manage [--print]"],
+    [["status", "--help"], "  rerail status"],
+    [["version", "--help"], "  rerail version"],
+    [["session", "-h"], "  rerail session [<host> [<session-id>]] [--open]"],
+    [["start", "--help"], "  rerail start "],
+    [["stop", "-h"], "  rerail stop "],
+    [["daemon", "--help"], "  rerail daemon start "],
+    [["daemon", "start", "--help"], "  rerail daemon start "],
+    [["daemon", "stop", "--help"], "  rerail daemon stop"],
+    [["seed", "--help"], "  rerail seed"],
+    [["scope", "--help"], "  rerail scope delete "],
+    [["update", "check", "--help"], "  rerail update check [--channel <tag>]"],
+    [["update", "status", "--help"], "  rerail update status"],
+    [["events", "--help"], "  rerail [--profile <name>] events "],
+    [["activate", "--help"], "  rerail [--profile <name>] activate --file "],
+    [["rules", "migrate", "--help"], "  rerail rules migrate "],
+  ] as Array<[string[], string]>)("%j prints command usage on stdout and exits 0", (args, expectedLine) => {
+    vi.stubEnv("RERAIL_EXPERIMENTAL_EVENT_STREAM", "0");
+    vi.stubEnv("RERAIL_EXPERIMENTAL_ACTIVATION_PROFILES", "0");
+    const run = rerail(args);
+    expect(run.stdout).toMatch(/^Usage:\n/u);
+    expect(run.stdout).toContain(expectedLine);
+    expect(run.stderr).toBe("");
+    expect(run.status).toBe(0);
   }, 60_000);
 
   it("bare rerail points a newcomer at rerail setup and rerail help, without the usage, and exits 1", () => {
