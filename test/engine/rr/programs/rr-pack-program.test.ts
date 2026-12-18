@@ -1,11 +1,13 @@
-import { mkdirSync, mkdtempSync, readFileSync, truncateSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import * as checks from "../../../../src/engine/catalog/pack-compile-checks.js";
+import type { RerailRuleEntry } from "../../../../src/engine/code-rule/code-rule-dsl-catalog.js";
 import * as fileLock from "../../../../src/engine/native/file-lock.js";
-import { localGroups, prepareLocalProgram, programKey } from "../../../../src/engine/rr/programs/rr-pack-program.js";
-import { publishImage, restoreImage } from "../../../../src/engine/rr/programs/rr-program-image.js";
+import { localGroups, localProgram, prepareLocalProgram, programKey, usedPrograms } from "../../../../src/engine/rr/programs/rr-pack-program.js";
+import { publishImage, restoreImage, type ImageOwner } from "../../../../src/engine/rr/programs/rr-program-image.js";
+import { RerailLocalChecks, type RerailLocalChecksHost } from "../../../../src/engine/rr/rr-local-checks.js";
 import { removeFolder } from "../../../support/platform/remove-folder.js";
 
 const rule = { path: "a.rerail", sha256: "first" };
@@ -29,25 +31,33 @@ it("distinguishes the engine, the selected policies in group order, their files,
   }
 });
 
-it("gives workers private copies, drops the oldest image and rejects a damaged store", async () => {
+it("keeps the images open sessions use and each pack's latest installation, gives workers private copies and rejects a damaged store", async () => {
   const home = mkdtempSync(join(tmpdir(), "rr-images-"));
   const store = "session.sqlite";
-  const keys = ["a", "b", "c"].map(letter => letter.repeat(64));
+  const [installed, open, closed, opened, reinstalled] = ["a", "b", "c", "d", "e"].map(letter => letter.repeat(64));
+  const publish = async (key: string, owner: ImageOwner) => {
+    const stage = mkdtempSync(join(home, "empty-"));
+    mkdirSync(join(stage, "store"));
+    writeFileSync(join(stage, "store", store), key);
+    await publishImage(home, key, stage, owner);
+  };
+  const kept = () => readdirSync(join(home, "rr-programs")).sort();
   try {
-    for (const key of keys) {
-      const stage = mkdtempSync(join(home, "empty-"));
-      mkdirSync(join(stage, "store"));
-      writeFileSync(join(stage, "store", store), key);
-      await publishImage(home, key, stage);
-    }
-    const worker = (name: string, index: number) => restoreImage(home, keys[index]!, join(home, name));
-    expect(await worker("evicted", 0)).toBeUndefined();
-    const first = (await worker("first", 2))!;
+    await publish(installed!, { pack: "python", used: new Set() });
+    await publish(open!, { used: new Set() });
+    await publish(closed!, { used: new Set([open!]) });
+    expect(kept()).toEqual([installed, open, closed]);
+    await publish(opened!, { used: new Set([open!]) });
+    expect(kept()).toEqual([installed, open, opened]);
+    await publish(reinstalled!, { pack: "python", used: new Set() });
+    expect(kept()).toEqual([open, opened, reinstalled]);
+    const worker = (name: string, key: string) => restoreImage(home, key, join(home, name));
+    const first = (await worker("first", open!))!;
     writeFileSync(join(first, store), "checkout");
-    const second = (await worker("second", 2))!;
-    expect(readFileSync(join(second, store), "utf8")).toBe(keys[2]);
-    truncateSync(join(home, "rr-programs", keys[1]!, "store", store));
-    expect(await worker("damaged", 1)).toBeUndefined();
+    const second = (await worker("second", open!))!;
+    expect(readFileSync(join(second, store), "utf8")).toBe(open);
+    truncateSync(join(home, "rr-programs", opened!, "store", store));
+    expect(await worker("damaged", opened!)).toBeUndefined();
   } finally {
     await removeFolder(home);
   }
@@ -66,10 +76,11 @@ it.each([
 });
 
 const large = { policies: Array.from({ length: 128 }, (_, index) => `${index}.rerail`), options: {}, files: [] };
+const preparedElsewhere = (request: fileLock.LockRequest) => request.busy(undefined);
 
 it.each([
   { lock: "fails", error: () => new Error("no space left on device"), tries: 1, said: ["no space left on device"] },
-  { lock: "is held by another process", error: (request: fileLock.LockRequest) => request.busy(undefined), tries: 2, said: [] },
+  { lock: "is held by another process", error: preparedElsewhere, tries: 2, said: [] },
 ])("prepares a program again at the next opening only when its lock $lock", async ({ error, tries, said }) => {
   const home = mkdtempSync(join(tmpdir(), "rr-unprepared-"));
   vi.spyOn(checks, "engineBuild").mockReturnValue("engine");
@@ -84,6 +95,31 @@ it.each([
       join(home, "rr-programs")}: ${why}. Until the rules change or Rerail restarts, each check of them prepares it in its own worker.\n`]));
   } finally {
     vi.restoreAllMocks();
+    await removeFolder(home);
+  }
+});
+
+it("holds the program a session's warm-up asks for until the session closes", async () => {
+  const home = mkdtempSync(join(tmpdir(), "rr-used-"));
+  vi.stubEnv("RERAIL_HOME", home);
+  vi.spyOn(checks, "engineBuild").mockReturnValue("engine");
+  vi.spyOn(fileLock, "withHomeLock").mockImplementation(async (_home, request) => {
+    throw preparedElsewhere(request);
+  });
+  const entries = large.policies.map(path => ({
+    id: path, documents: [{ path }], files: [], config: null, placement: [{ folder: "", mode: "steer" }],
+    provenance: { source: { kind: "pack", id: "sample", packId: "sample" } },
+  }) as unknown as RerailRuleEntry);
+  const host = { workspaceRoot: home, rules: () => entries, pool: { warm: async () => undefined } };
+  const local = new RerailLocalChecks(host as unknown as RerailLocalChecksHost);
+  try {
+    await local.warm();
+    expect(usedPrograms(home)).toEqual(new Set([programKey(localProgram(entries))]));
+    local.close();
+    expect(usedPrograms(home)).toEqual(new Set());
+  } finally {
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
     await removeFolder(home);
   }
 });

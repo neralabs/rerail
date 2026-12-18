@@ -6,10 +6,17 @@ import { dirname, join } from "node:path";
 import { removeScratch, renameWithRetry, replaceFile } from "../../file-replace.js";
 
 const KEY = /^[0-9a-f]{64}$/u;
-// Leave room for a second selection across an update. Bound a store's logical bytes, including sparse files a copy
-// could fill: a bound of the image alone, apart from the walk's file and source limits.
-const KEPT = 2;
+// Bound a store's logical bytes, including sparse files a copy could fill: a bound of the image alone, apart from the
+// walk's file and source limits.
 const STORE_SIZE_BOUND = 512 * 1024 ** 2;
+/** In an image an installation prepared: the pack's id. A session's image has none. */
+const PACK_FILE = "pack";
+
+/** Whose an image is, and the program keys this process's open sessions use, which every publish keeps. */
+export interface ImageOwner {
+  readonly pack?: string | undefined;
+  readonly used: ReadonlySet<string>;
+}
 const MAX_ENTRIES = 16_384;
 
 function image(home: string, key: string): string {
@@ -65,21 +72,32 @@ async function copyInto(path: string, target: string): Promise<string> {
 }
 
 /** The child has exited. Move only the store, never its request, empty root or outputs. */
-export async function publishImage(home: string, key: string, stage: string): Promise<void> {
+export async function publishImage(home: string, key: string, stage: string, owner: ImageOwner): Promise<void> {
   const destination = image(home, key);
   const folder = dirname(destination);
   await mkdir(folder, { recursive: true, mode: 0o700 });
   await replaceFile(join(stage, "digest"), await digest(join(stage, "store")), { mode: 0o600 });
+  if (owner.pack !== undefined) await replaceFile(join(stage, PACK_FILE), owner.pack, { mode: 0o600 });
   // Only the preparer holding the home lock can replace a broken image or evict an old selection.
   if (existsSync(destination)) await removeScratch(destination);
-  await makeRoom(folder);
+  await makeRoom(folder, owner);
   await renameWithRetry(stage, destination);
 }
 
-async function makeRoom(folder: string): Promise<void> {
-  const others = (await readdir(folder)).filter(name => KEY.test(name));
-  const ages = await Promise.all(others.map(async name => ({ name, time: (await lstat(join(folder, name))).mtimeMs })));
-  for (const old of ages.sort((a, b) => b.time - a.time).slice(KEPT - 1)) await removeScratch(join(folder, old.name));
+/**
+ * An installation's image replaces the image an earlier installation prepared for the same pack, whatever engine
+ * prepared it, and leaves sessions' images. A session's image replaces each other session's image no open session of
+ * this process uses, and leaves installations' images. Sessions of another process on the same home are not known
+ * here: a worker of theirs that starts after its image went prepares the program itself.
+ */
+async function makeRoom(folder: string, owner: ImageOwner): Promise<void> {
+  for (const name of (await readdir(folder)).filter(name => KEY.test(name) && !owner.used.has(name))) {
+    if (await installedFor(join(folder, name)) === owner.pack) await removeScratch(join(folder, name));
+  }
+}
+
+async function installedFor(image: string): Promise<string | undefined> {
+  return await readFile(join(image, PACK_FILE), "utf8").catch(() => undefined);
 }
 
 /** A missing, evicted or damaged image is a cold start. Leave partial copies under the child's own cleanup. */

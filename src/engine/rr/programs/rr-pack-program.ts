@@ -14,7 +14,7 @@ import { hasImage, publishImage } from "./rr-program-image.js";
 import { unchangedRules } from "../rr-rule-files.js";
 import { rrRunOptions, rrRunPolicies } from "../rr-runner.js";
 
-// Reserve disk and a preparer for large groups. A single installed pack can otherwise evict a larger program.
+// Reserve disk and a preparer for large groups.
 const LARGE_GROUP = 128;
 type LocalRule = Pick<RerailRuleEntry, "documents" | "config" | "files">;
 
@@ -66,7 +66,7 @@ export function localGroups<Rule extends Grouped>(active: readonly Rule[], match
 }
 
 /** Recheck the inputs after the child exits. A pack update may have run while the program was being built. */
-async function build(home: string, key: string, program: LocalProgram): Promise<void> {
+async function build(home: string, key: string, program: LocalProgram, pack: string | undefined): Promise<void> {
   if (hasImage(home, key)) return;
   const policies = [...program.policies];
   // The preparer writes only its private image, even when checkout runs keep their store.
@@ -74,7 +74,7 @@ async function build(home: string, key: string, program: LocalProgram): Promise<
     { cwd: home, budgets: preparationBudgets() }, async (directory, ended) => {
       if (!prepared(ended)) return;
       if (unchangedRules([{ id: key, files: program.files! }]).failures.length !== 0) return;
-      await publishImage(home, key, join(directory, "image"));
+      await publishImage(home, key, join(directory, "image"), { pack, used: usedPrograms(home) });
     });
   if (!prepared(outcome)) throw new Error(notPrepared(outcome));
 }
@@ -100,7 +100,28 @@ export function pendingPreparation(home: string, program: LocalProgram): Promise
   return key === undefined ? undefined : builds.get(key);
 }
 
-export async function prepareLocalProgram(home: string, program: LocalProgram): Promise<boolean> {
+// not checkout-keyed: Rerail homes, then the program keys this process's open sessions use, each with its count of uses.
+const used = new Map<string, Map<string, number>>();
+
+export function usedPrograms(home: string): ReadonlySet<string> {
+  return new Set(used.get(home)?.keys());
+}
+
+/** Keep `program`'s image while a session uses it: no other session's publish removes it. Returns the release. */
+export function useProgram(home: string, program: LocalProgram): () => void {
+  const key = program.policies.length < LARGE_GROUP ? undefined : programKey(program);
+  if (key === undefined) return () => undefined;
+  const uses = used.get(home) ?? new Map<string, number>();
+  used.set(home, uses.set(key, (uses.get(key) ?? 0) + 1));
+  return () => {
+    const left = uses.get(key)! - 1;
+    if (left > 0) uses.set(key, left);
+    else uses.delete(key);
+  };
+}
+
+/** `pack`: the pack an installation prepares; a session's program has none. */
+export async function prepareLocalProgram(home: string, program: LocalProgram, pack?: string): Promise<boolean> {
   if (program.policies.length < LARGE_GROUP) return false;
   const key = programKey(program);
   if (key === undefined) return false;
@@ -110,7 +131,7 @@ export async function prepareLocalProgram(home: string, program: LocalProgram): 
   const existing = builds.get(key);
   if (existing) return existing;
   // Only one child in this process spends the preparation budget for a home at a time.
-  const result = Promise.all(builds.values()).then(() => publish(home, key, program)).finally(() => {
+  const result = Promise.all(builds.values()).then(() => publish(home, key, program, pack)).finally(() => {
     builds.delete(key);
     if (builds.size === 0) preparing.delete(home);
   });
@@ -133,10 +154,10 @@ function knownOutcome(home: string, key: string): boolean | undefined {
 }
 
 /** A read-only home, a full disk or a failed preparation cannot invalidate a checked installation. */
-async function publish(home: string, key: string, program: LocalProgram): Promise<boolean> {
+async function publish(home: string, key: string, program: LocalProgram, pack: string | undefined): Promise<boolean> {
   try {
     await withHomeLock(home, { name: "rr-programs", busy: () => new PreparingElsewhere("Another pack is being prepared") },
-      () => build(home, key, program));
+      () => build(home, key, program, pack));
     return hasImage(home, key);
   } catch (error) {
     // The next opening finds the other process's image, or prepares then.
@@ -167,6 +188,6 @@ export async function prepareInstalledPacks(home: string, catalog: RuleCatalog, 
     if (!pack || pack.rules.length < LARGE_GROUP) continue;
     const ids = pack.rules.filter(rule => rule.on && !catalog.notRun.has(rule.id)).map(rule => rule.id);
     const rules = ids.sort(compareDeterministicStrings).flatMap(rule => installedRule(catalog, rule));
-    await prepareLocalProgram(home, localProgram(rules));
+    await prepareLocalProgram(home, localProgram(rules), id);
   }
 }

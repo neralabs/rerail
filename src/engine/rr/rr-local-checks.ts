@@ -16,7 +16,7 @@ import { deliverSteer, steerSourceOf, type SteerTarget } from "../code-rule/edit
 import { asWritten, reportScope, type Gathered } from "./rr-edit-runs.js";
 import type { RrLocalOutcome, RrLocalPool } from "./rr-local-pool.js";
 import { defaultRerailHome } from "../storage/rerail-home.js";
-import { localGroups, localProgram, pendingPreparation, prepareLocalProgram } from "./programs/rr-pack-program.js";
+import { localGroups, localProgram, pendingPreparation, prepareLocalProgram, useProgram } from "./programs/rr-pack-program.js";
 import { checkoutRemoved, removedCheckoutResult } from "./rr-removed-checkout.js";
 import { unchangedRules } from "./rr-rule-files.js";
 import { insideAny, takes } from "./rr-rule-scope.js";
@@ -103,6 +103,8 @@ export class RerailLocalChecks {
   /** How long the last completed check's run took here; fallback when `quickWithin` is called without specific edits. */
   #lastWallMs = Infinity;
   #closed = false;
+  /** The stored programs the last warm-up asked for: each image stays while this checkout's session is open. */
+  #programs: (() => void)[] = [];
 
   constructor(host: RerailLocalChecksHost) {
     this.#host = host;
@@ -165,7 +167,14 @@ export class RerailLocalChecks {
   warm(): Promise<void> {
     if (this.#closed || checkoutRemoved(this.#host.workspaceRoot)) return Promise.resolve();
     const { rules } = unchangedRules(this.#host.rules().filter(isOn));
-    return Promise.all(localGroups(rules).map(group => this.#warmGroup(group))).then(() => undefined);
+    const groups = localGroups(rules);
+    this.#releasePrograms();
+    this.#programs = groups.map(group => useProgram(defaultRerailHome(), localProgram(group)));
+    return Promise.all(groups.map(group => this.#warmGroup(group))).then(() => undefined);
+  }
+
+  #releasePrograms(): void {
+    for (const release of this.#programs.splice(0)) release();
   }
 
   async #warmGroup(group: readonly RerailRuleEntry[]): Promise<void> {
@@ -177,6 +186,7 @@ export class RerailLocalChecks {
   /** Ends all open local checks immediately as `interrupted` while the audit store is still open. */
   close(): void {
     this.#closed = true;
+    this.#releasePrograms();
     this.#bases.clear();
     this.#deferred.clear();
     for (const check of [...this.#open]) {
