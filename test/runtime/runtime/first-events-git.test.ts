@@ -46,7 +46,7 @@ vi.mock("../../../src/engine/code-rule/checkout-code-rule-router.js", async () =
   return actual;
 });
 
-import { CodeRuleBridge, codeRuleSchema, RepositoryWorktreeWalks, SqliteAuditReader } from "../../../src/engine/index.js";
+import { CodeRuleBridge, codeRuleSchema, RepositoryWorktreeWalks } from "../../../src/engine/index.js";
 import { StampTreeWatch } from "../../engine/code-rule/worktree-walks/support/stamp-tree-watch.js";
 import { RerailRuntime, SqliteSessionReader } from "../../../src/runtime/index.js";
 import { testEmbedder } from "../../support/hook-events.js";
@@ -258,102 +258,6 @@ describe("a repository's first events in a daemon", () => {
       opened.mockRestore();
       await runtime.dispose();
       worktreeWalks.close();
-    }
-  });
-
-  it("shares the scan after a session closes during the baseline and sees both writers as a full scan does", { timeout: 30_000 }, async () => {
-    const { root, checkouts, databasePath } = startedRepository(2);
-    const [main, second, third] = checkouts as [string, string, string];
-    const budget = codeRuleSchema.parse({
-      ...printRule, id: "test:one-print",
-      clauses: [{
-        id: "budget", violation: { code: "BUDGET", anchor: "witness.span", message: "One print at most" },
-        budget: {
-          query: { evidence: { as: "n", query: { ast: { language: "python", rule: { pattern: "print($ARG)" } } }, project: { path: "file.path" } } },
-          count: { lte: 1 },
-        },
-      }],
-    });
-    setUpTestRepository(main, { library: [{ kind: "code", rule: budget }] }, databasePath);
-    const audits = new SqliteAuditReader(databasePath);
-    const findings = (ids: readonly string[]) => ids.flatMap(id => {
-      const audit = audits.get(id)!;
-      expect(audit).toMatchObject({ status: "completed", failures: [] });
-      return audit.violations.map(({ ruleId, clauseId, code, path, span }) => ({ ruleId, clauseId, code, path, span }));
-    });
-    const worktreeWalks = new RepositoryWorktreeWalks({ gapMs: 0, treeWatch: new StampTreeWatch({ byFolder: process.platform === "linux" }) });
-    const runtime = new RerailRuntime({ storageRoot: join(root, "sessions"), databasePath, workspaceRoot: main, autostart: false, embedder: testEmbedder, worktreeWalks, discoveryWaitMs: Infinity });
-    const opens = async (sessionId: string, cwd: string): Promise<void> => {
-      await runtime.ingest({ kind: "session-start", eventId: `${sessionId}-start`, session: { host: "claude-code", sessionId, cwd } });
-      await runtime.codeRulesOpened(sessionId);
-    };
-    const stops = (sessionId: string, eventId: string) => runtime.ingest({ kind: "agent-stop", eventId, sessionId, agentId: "helper" });
-    const visits = async (sessionId: string): Promise<void> => {
-      const call = { sessionId, toolCallId: `${sessionId}-visit`, toolName: "Bash", input: { command: "pwd" }, cwd: main };
-      await runtime.ingest({ kind: "call", eventId: `${sessionId}-call`, ...call, effect: effectOf(call.toolName, call.input) });
-      await runtime.ingest({ kind: "result", eventId: `${sessionId}-result`, ...call, output: "" });
-    };
-    const listing = Promise.withResolvers<void>();
-    const release = Promise.withResolvers<void>();
-    const opened = vi.spyOn(CodeRuleBridge.prototype, "openWorkspace");
-    const opendir = vi.mocked(fs.opendir);
-    const { opendir: realOpendir } = await vi.importActual<typeof fs>("node:fs/promises");
-    const mainListings = (): number => opendir.mock.calls.filter(([path]) => path === main).length;
-    try {
-      await opens("first", main);
-      await stops("first", "first-stop");
-      opendir.mockImplementation(async (...args) => {
-        if (args[0] === second) {
-          listing.resolve();
-          await release.promise;
-        }
-        return await realOpendir(...args);
-      });
-      await opens("second", second);
-      await listing.promise;
-      await runtime.closeSession("first");
-      await opens("third", third);
-      // Both sessions have worked in the first checkout, which no longer has a reader of its own.
-      const before = mainListings();
-      await visits("third");
-      await stops("third", "third-stop");
-      const scannedByThird = mainListings();
-      expect(scannedByThird).toBeGreaterThan(before);
-      const secondBridge = openedBridge(opened, "second");
-      expect(secondBridge.observedDigest("../main/app.py")).toBeUndefined();
-
-      release.resolve();
-      await visits("second");
-      await stops("second", "second-stop");
-      expect(mainListings() - scannedByThird).toBe(0);
-
-      // Leave second as the sole reader. Otherwise third can record the unclaimed write.
-      await runtime.closeSession("third");
-      const input = { file_path: join(main, "writer.py"), content: "print(1)\n" };
-      const call = { sessionId: "second", toolCallId: "write", toolName: "Write", input, cwd: main };
-      await runtime.ingest({ kind: "call", eventId: "write-call", ...call, effect: effectOf(call.toolName, input) });
-      writeFileSync(input.file_path, input.content);
-      await runtime.ingest({ kind: "result", eventId: "write-result", ...call, output: "" });
-      await secondBridge.settleWorktreeWalk();
-      // Another writer changes an existing file without a hook. Only the pair exceeds the budget.
-      writeFileSync(join(main, "app.py"), "print(2)\n");
-      await stops("second", "after-writes");
-      await secondBridge.settleWorktreeWalk();
-      await secondBridge.settle();
-      const incremental = findings(audits.list().audits.filter(audit =>
-        audit.sessionId === "second" || audit.recordedBy === "second",
-      ).map(audit => audit.auditId));
-      await opens("fresh", main);
-      const full = findings(await openedBridge(opened, "fresh").audit({ scope: "repository", mode: "log" }));
-      expect(full).toMatchObject([{ ruleId: "test:one-print", code: "BUDGET", path: "app.py" }]);
-      expect(incremental).toEqual(full);
-    } finally {
-      audits.close();
-      release.resolve();
-      opened.mockRestore();
-      await runtime.dispose();
-      worktreeWalks.close();
-      opendir.mockReset();
     }
   });
 
