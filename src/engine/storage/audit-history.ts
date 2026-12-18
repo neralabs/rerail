@@ -6,8 +6,8 @@ import type { RerailDatabase } from "./database.js";
 /**
  * The audit history's facts (decision 0801): the rows `audit_violations` and `audit_rule_set_uses` hold for each audit,
  * and the definitions the history's queries share. The audit recorder (`SqliteAuditStore`) writes the rows in the
- * transaction that writes the audit (`recordFindings`, `recordRuleSetUse`), and whatever deletes an audit deletes its
- * rows (`deleteAuditFacts`); no trigger derives them. A Rerail older than the schema step that dropped the triggers
+ * transaction that writes the audit (`recordFindings`, `recordRuleSetUse`), and an audit's rows go with it, whoever
+ * deletes it (`audits_facts_delete`); no trigger derives them. A Rerail older than the schema step that dropped the triggers
  * (`state-based-history`, which raises the floor) cannot open the file, so every writer of `audits` is this code.
  *
  * Every audit gets rows, of any origin (`AuditOrigin`). Which rows a figure counts is a condition in the query that
@@ -247,14 +247,15 @@ export function recordAuditFacts(database: RerailDatabase, auditId: string): voi
   recordFindings(database, auditId);
 }
 
-/** Deletes the facts of the audits `audits` selects (a subquery of audit ids), with them, in the caller's transaction. */
-export function deleteAuditFacts(database: RerailDatabase, auditIds: SQL): void {
-  database.run(sql`DELETE FROM audit_violations WHERE audit_id IN (${auditIds})`);
-  database.run(sql`DELETE FROM audit_rule_set_uses WHERE audit_id IN (${auditIds})`);
-}
-
 /** Applied, in order, after the tables on every open; a build that changes one drops it in a migration step first. */
 export const AUDIT_TRIGGER_STATEMENTS: readonly string[] = [
+  // An audit's facts go with it, whoever deletes it: `rerail reset`, a session's history, scrub's statement. It derives
+  // no row; the recorder writes every one (decision 0801).
+  `CREATE TRIGGER IF NOT EXISTS \`audits_facts_delete\` AFTER DELETE ON \`audits\`
+  BEGIN
+  DELETE FROM audit_violations WHERE audit_id = OLD.audit_id;
+  DELETE FROM audit_rule_set_uses WHERE audit_id = OLD.audit_id;
+  END`,
   // A stored rule provenance goes with the last audit that names it, so `rerail reset` leaves none of a repository's
   // behind, whichever build deletes the audits.
   `CREATE TRIGGER IF NOT EXISTS \`audits_rule_provenance_delete\` AFTER DELETE ON \`audits\`

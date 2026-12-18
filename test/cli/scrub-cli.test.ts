@@ -743,8 +743,7 @@ describe("rerail scrub alongside running sessions", () => {
       // The delete the lines after it name, run as they read, over the schema's triggers and foreign keys: the run after it finishes.
       const { file, statement } = deletionAfter(printed(), lines[0]!);
       expect(file).toBe(path);
-      expect(statement).toBe("PRAGMA foreign_keys = ON; DELETE FROM audit_violations WHERE audit_id = 'a2'; "
-        + "DELETE FROM audit_rule_set_uses WHERE audit_id = 'a2'; DELETE FROM audits WHERE audit_id = 'a2';");
+      expect(statement).toBe("PRAGMA foreign_keys = ON; DELETE FROM audits WHERE audit_id = 'a2';");
       live.$client.exec(statement);
       expect(await runScrubCommand([], () => "usage")).toBe(0);
       expect(live.$client.prepare("SELECT audit_id FROM audits ORDER BY audit_id").pluck().all()).toEqual(["a1", "a3", "a4"]);
@@ -939,8 +938,7 @@ describe("rerail scrub alongside running sessions", () => {
 
       // The key as stored, on the statement's one line: a text literal never equals a BLOB, and a newline in one cuts the line.
       const { statement } = deletionAfter(printed(), lines[0]!);
-      expect(statement).toBe(`PRAGMA foreign_keys = ON; DELETE FROM audit_violations WHERE audit_id = ${literal}; `
-        + `DELETE FROM audit_rule_set_uses WHERE audit_id = ${literal}; DELETE FROM audits WHERE audit_id = ${literal};`);
+      expect(statement).toBe(`PRAGMA foreign_keys = ON; DELETE FROM audits WHERE audit_id = ${literal};`);
       live.$client.exec(statement);
       expect(await runScrubCommand([], () => "usage")).toBe(0);
       expect(live.$client.prepare("SELECT audit_id FROM audits ORDER BY audit_id").pluck().all()).toEqual(["a1", "a3", "a4"]);

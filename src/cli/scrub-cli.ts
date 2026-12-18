@@ -1127,15 +1127,14 @@ function keyLiteral(auditId: string | Buffer): string {
 
 /**
  * The delete, with SQLite's own shell, of the audit `auditId` from the database at `path`, and of its result pages with
- * it (they cascade only where foreign keys are on), and of its facts (`audit-history.ts`), which read no findings text,
- * so a damaged one does not refuse it. The key is named as stored (`keyLiteral`). The file and the statement each stand on a line of
+ * it (they cascade only where foreign keys are on), and of its facts, which its trigger deletes (`audits_facts_delete`)
+ * reading no findings text, so a damaged one does not refuse it. The key is named as stored (`keyLiteral`). The file and the statement each stand on a line of
  * their own, quoted for no shell: no one quoting reads the same in a POSIX shell, PowerShell and cmd, and the statement
  * runs at `sqlite3`'s prompt.
  */
 function auditDeletion(path: string, auditId: string | Buffer): string {
   return ": to delete it, open the file on the next line with sqlite3 and run the statement on the line after it at its prompt, "
-    + `then run rerail scrub again.\n${path}\nPRAGMA foreign_keys = ON; DELETE FROM audit_violations WHERE audit_id = ${keyLiteral(auditId)}; `
-    + `DELETE FROM audit_rule_set_uses WHERE audit_id = ${keyLiteral(auditId)}; DELETE FROM audits WHERE audit_id = ${keyLiteral(auditId)};\n`;
+    + `then run rerail scrub again.\n${path}\nPRAGMA foreign_keys = ON; DELETE FROM audits WHERE audit_id = ${keyLiteral(auditId)};\n`;
 }
 
 /** Prints what `scrubDatabase` did to the file at `path`; false when some of it is left for another run. */

@@ -446,7 +446,7 @@ function openSessions(path: string): void {
 }
 
 /** The triggers a file holds once upgraded: none derives the history (decision 0801). */
-const TRIGGERS = ["audits_rule_provenance_delete"];
+const TRIGGERS = ["audits_facts_delete", "audits_rule_provenance_delete"];
 
 /**
  * The file at `path` as a build before decision 0801 left it (`createFileBeforeStateBasedHistory`), with `SESSIONS` and
@@ -461,9 +461,9 @@ function olderFile(path: string): Database.Database {
   return client;
 }
 
-/** Deletes an audit with its facts, as every writer that deletes one does (`deleteAuditFacts`). */
+/** Deletes an audit, and its facts with it (`audits_facts_delete`). */
 function deleteAudit(client: Database.Database, auditId: string): void {
-  for (const table of ["audit_violations", "audit_rule_set_uses", "audits"]) client.prepare(`DELETE FROM ${table} WHERE audit_id = ?`).run(auditId);
+  client.prepare("DELETE FROM audits WHERE audit_id = ?").run(auditId);
 }
 
 /** The triggers `client`'s file holds, by name. */

@@ -963,7 +963,7 @@ export function sessionsMatchingScope(
  * provenance goes with the last audit that names it (`audit-history.ts`); `sessions` and `policy_session_owners` lose
  * only ended sessions, so running ones keep recording.
  */
-export const SESSION_HISTORY_TABLES = [events, workLinks, steerFeedback, audits, ...AUDIT_FACT_TABLES, auditRequests, repositoryAudits, provenanceClaims] as const;
+export const SESSION_HISTORY_TABLES = [events, workLinks, steerFeedback, audits, auditRequests, repositoryAudits, provenanceClaims] as const;
 
 export type RuleRow = typeof rules.$inferSelect;
 export type NewRuleRow = typeof rules.$inferInsert;
