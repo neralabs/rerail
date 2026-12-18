@@ -452,8 +452,7 @@ pub fn cpu_ticks() -> (u64, u64) {
         (total - t[3] - t[4], total)
     }
     // GetSystemTimes: every core's idle, kernel and user time since boot, in 100 ns units; kernel time counts the
-    // idle time too. Busy is kernel and user time less idle. Unread, Windows was never idle: its idle work ran only
-    // once starved, as urgent work, whatever the machine was doing (into a scan's index, between its batches).
+    // idle time too. Busy is kernel and user time less idle.
     #[cfg(windows)]
     {
         use windows_sys::Win32::Foundation::FILETIME;
