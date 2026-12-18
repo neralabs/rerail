@@ -5,6 +5,12 @@ name: Release
 # packages), installs it on Windows, Linux and macOS, and publishes it: the six engine packages first, each read back
 # from npm, and core last (scripts/release/engine/release.mjs).
 #
+# A version goes to `next` only once a canary build carried its core through the release journeys (decision 0808): the
+# `canary-journeys` job refuses, before the publish waits for its approval, unless a canary npm has was built from a
+# commit that ships the same core as this one, the release's version aside, and a run recorded a journeys pass on it
+# (scripts/release/candidates/journeys-record.mjs canary). The `release` environment's approval of the publish is the
+# human review that follows. So `next` holds only canaries' cores that passed the journeys and a person's review.
+#
 # A `v*` tag publishes those tarballs to npmjs under the dist-tag derived from the tag (releaseChannel in
 # scripts/release/dist-tags.mjs): `v1.2.3` -> next, `v1.2.3-next.N` -> next, `v1.2.3-beta.N` -> beta. Nothing a tag
 # publishes reaches `latest` by itself: a plain version's run ends with the promote job, which waits for a person to
@@ -252,6 +258,47 @@ jobs:
           path: results
           if-no-files-found: ignore
 
+  # `next` takes a version only once a canary of its core passed the release journeys (decision 0808): a canary build
+  # npm has, from `<version>-canary.1` on, whose commit (its gitHead) ships the same core as this run's, the Release pull
+  # request's write of the version aside, with a journeys pass recorded on it by a run that counts
+  # (journeys-record.mjs canary). It runs before the publish job waits for its approval, so a refused release is seen
+  # at once; whoever approves the publish then reviews a core the journeys passed. A `beta` release, or a run that
+  # publishes nothing, needs no canary. The checkout has main's whole history, where every canary's commit is.
+  canary-journeys:
+    name: Journeys pass of a canary of this core
+    needs: metadata
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    # The journeys' pass records are run artifacts.
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Checkout repository
+        if: needs.metadata.outputs.channel == 'next'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Node.js v24
+        if: needs.metadata.outputs.channel == 'next'
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+
+      # journeys-record.mjs compares versions with semver; no install script runs.
+      - name: Install the release scripts' dependencies
+        if: needs.metadata.outputs.channel == 'next'
+        run: npm ci --ignore-scripts
+
+      - name: Require a canary of this core that passed the release journeys
+        if: needs.metadata.outputs.channel == 'next'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.metadata.outputs.version }}
+        run: node scripts/release/candidates/journeys-record.mjs canary --version "$VERSION" --commit "$GITHUB_SHA"
+
   # Publishes seven packages and the GPU kernels packages, core last. Core pins the six engine packages by version and
   # integrity, and npm skips an optional dependency the registry lacks, or whose bytes differ, with exit code 0: a core
   # published before its engine packages, or beside other bytes, installs with no engine. So the six are published first, each one's
@@ -275,7 +322,7 @@ jobs:
   # refused, so a re-run of an older release never moves `next` back.
   publish:
     name: Publish to npmjs
-    needs: [metadata, package, shrinkwrap, windows-install, unix-install]
+    needs: [metadata, canary-journeys, package, shrinkwrap, windows-install, unix-install]
     if: (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && inputs.publish != '' && github.ref == 'refs/heads/main')
     runs-on: ubuntu-24.04
     # Seven uploads, six of them 35 to 42 MB, each with its provenance attestation, then up to 20 minutes of reading the

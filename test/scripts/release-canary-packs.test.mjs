@@ -118,6 +118,24 @@ describe("canary-packs.mjs plan", () => {
     expect(outputs.core).toBe("0.3.1-canary.7");
   });
 
+  it("keeps a quiet night's selected core aligned with the pack gate after next overtakes the core canary", async () => {
+    const repo = checkout();
+    const result = await plan(repo.root, { core: "", next: {}, distTags: { "@neralabs/rerail": { canary: "0.3.3-canary.4", next: "0.3.3", latest: "0.2.7" } } });
+    expect(result.code).toBe(0);
+    expect(result.outputs.packs).toBe("");
+    expect(result.outputs.core).toBe("0.3.3");
+  });
+
+  it("builds an unpublished release after its changesets were consumed, including the release's raised peer floor", async () => {
+    const repo = checkout();
+    repo.write("packs/a/package.json", repo.manifest("a", { version: "0.1.1", peerDependencies: { "@neralabs/rerail": ">=0.3.1-0" } }));
+    repo.commit("Release version and floor");
+    const unpublished = await plan(repo.root, { next: {} });
+    expect(unpublished.outputs.stamps).toBe("a=0.1.1-canary.1");
+    const published = await plan(repo.root, { next: {}, manifests: { [`${name("a")}@0.1.1`]: { version: "0.1.1" } } });
+    expect(published.outputs.packs).toBe("");
+  });
+
   it("diffs from the commit the pack's canary was packed from, so a merge whose run failed is picked up by the next run", async () => {
     const repo = checkout();
     repo.write("packs/a/rules/x.json", '{ "failed run": true }\n');
