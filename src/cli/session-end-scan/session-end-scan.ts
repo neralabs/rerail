@@ -5,7 +5,7 @@
  * `state`. Changes no agent made reach the history this way, and only this way.
  */
 import { mergeBaseOf } from "../../engine/audit/merge-base.js";
-import { recordScanFindings } from "../../engine/audit/scan-history.js";
+import { FindingSources, recordScanFindings } from "../../engine/audit/scan-history.js";
 import { leaveInheritedRepository } from "../../engine/git.js";
 import type { SessionEndScanPayload } from "../../runtime/daemon/session-end-scans.js";
 import { runHeadlessScan } from "../headless-scan.js";
@@ -18,11 +18,12 @@ export async function runSessionEndScan(payload: SessionEndScanPayload, version:
   leaveInheritedRepository();
   const mergeBase = mergeBaseOf(payload.checkout);
   if (mergeBase === undefined) return 0;
+  const findingSources = new FindingSources();
   const report = await runHeadlessScan({
     repo: payload.checkout, scope: "git-diff", base: mergeBase.ref, packs: [], rr: [], version,
-    databasePath: payload.databasePath, homeConfiguration: true, ruleDocuments: new Map(),
+    databasePath: payload.databasePath, homeConfiguration: true, ruleDocuments: new Map(), findingSources,
   });
   if (report.status !== "completed") throw new Error(`the scan ${report.status}: ${report.failures.map(failure => failure.message).join("; ") || "no failure recorded"}`);
   if (report.mergeBase?.status === "failed") throw new Error("the comparison with the merge base failed");
-  return await recordScanFindings(report, payload.databasePath, "state", `scan-${report.scanId}`);
+  return await recordScanFindings(report, findingSources, payload.databasePath, "state", `scan-${report.scanId}`);
 }

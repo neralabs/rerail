@@ -16,7 +16,7 @@ import { sql } from "drizzle-orm";
 import { physicalPath } from "../catalog/checkout-control.js";
 import { filePlacementInputs, fileText, isBareCommonDirectory, worktreeGitFolderGone } from "../catalog/checkouts/git-placement.js";
 import type { RerailDatabase } from "./database.js";
-import { DROPPED_HISTORY_TRIGGERS } from "./audit-history.js";
+import { DROPPED_HISTORY_TRIGGERS, STATE_BASED_HISTORY_STEP } from "./audit-history.js";
 import { schemaMigrations } from "./schema.js";
 
 type Say = (message: string, source: { requestId: string } | { auditId: string }) => void;
@@ -497,7 +497,7 @@ export const RERAIL_MIGRATIONS: readonly Migration[] = [
     // (`audit_claimants.basis`, `tool_call_id`); a claimant recorded before has none. The floor rises: an older build
     // writes audits without their rows, and creates the dropped triggers again, which would derive rows beside the
     // recorder's.
-    id: "state-based-history",
+    id: STATE_BASED_HISTORY_STEP,
     floor: 4,
     up(database) {
       addColumn(database, "audit_claimants", "basis",

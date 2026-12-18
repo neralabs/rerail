@@ -2,6 +2,7 @@ import type { Statement } from "better-sqlite3";
 import { sql, type SQL } from "drizzle-orm";
 import { CHANGE_ORIGINS, SCAN_ORIGINS } from "../audit/audit.js";
 import type { RerailDatabase } from "./database.js";
+import { holdsTable } from "./table-probe.js";
 
 /**
  * The audit history's facts (decision 0801): the rows `audit_violations` and `audit_rule_set_uses` hold for each audit,
@@ -265,6 +266,18 @@ export const AUDIT_TRIGGER_STATEMENTS: readonly string[] = [
     AND NOT EXISTS (SELECT 1 FROM audits WHERE rule_provenance_id = OLD.rule_provenance_id);
   END`,
 ];
+
+/** The schema step that made the recorder the writer of an audit's facts and dropped the triggers that derived them. */
+export const STATE_BASED_HISTORY_STEP = "state-based-history";
+
+/**
+ * Whether the file at `client` has run {@link STATE_BASED_HISTORY_STEP}, so the recorder writes its facts (decision
+ * 0801): one an earlier build left, which a read-only open does not upgrade, or one never set up, has not.
+ */
+export function recordsAuditFacts(client: RerailDatabase["$client"]): boolean {
+  return holdsTable(client, "schema_migrations")
+    && client.prepare("SELECT 1 FROM schema_migrations WHERE id = ?").get(STATE_BASED_HISTORY_STEP) !== undefined;
+}
 
 /** The triggers that derived the audit history until decision 0801 (`state-based-history` drops them). */
 export const DROPPED_HISTORY_TRIGGERS = [

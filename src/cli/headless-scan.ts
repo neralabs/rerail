@@ -28,7 +28,7 @@ import type { AuditInput, AuditRecorder, AuditResult, AuditRuleProvenance } from
 import { distinctFingerprints, findingFingerprint } from "../engine/audit/finding-fingerprint.js";
 import type { CodeRuleViolation } from "../engine/code-rule/code-rule.js";
 import { rrFindingId } from "../engine/rr/rr-violations.js";
-import { fileReader, rememberFindingSource, sourceSpanOf } from "../engine/audit/scan-history.js";
+import { fileReader, sourceSpanOf, type FindingSources } from "../engine/audit/scan-history.js";
 import { CheckoutOwners } from "../engine/catalog/checkout-owner.js";
 import { textRealPath } from "../engine/catalog/checkout-control.js";
 import {
@@ -245,6 +245,11 @@ export interface HeadlessScanOptions {
    * the repository declares: the daemon's scan at a session's end, whose findings count with its sessions'.
    */
   homeConfiguration?: boolean;
+  /**
+   * Filled with where each finding of a scan of the working tree came from, for its history (`recordScanFindings`); a
+   * scan with none remembers nothing, and the merge base's scan never does.
+   */
+  findingSources?: FindingSources;
 }
 
 /** The analysis scope a merge base's scan reads its Git tree under; it keeps nothing in the content store. */
@@ -786,10 +791,10 @@ function scanRules(audits: readonly ScanAudit[], refRuleIds: ReadonlySet<string>
   return rules;
 }
 
-function scanViolations(audits: readonly ScanAudit[], rules: ReadonlyMap<string, ScanRule>): ScanViolation[] {
+function scanViolations(audits: readonly ScanAudit[], rules: ReadonlyMap<string, ScanRule>, sources: FindingSources | undefined): ScanViolation[] {
   const violations = audits.flatMap(audit => (audit.result?.violations ?? []).map(violation => {
     const finding = scanViolation(violation, rules);
-    rememberFindingSource(finding, { audit, violation });
+    sources?.remember(finding, { audit, violation });
     return finding;
   }));
   return distinctFingerprints(violations);
@@ -853,6 +858,7 @@ async function scanRrRules(
   configured?: { policies: ReadonlyMap<string, RrPolicySource>; mode: ReturnType<typeof resolveRrModes> },
   refPolicy?: RefRules,
   loadedRr?: NativeLoadedRrPolicies,
+  sources?: FindingSources,
 ): Promise<{ rules: ScanRule[]; violations: ScanViolation[]; failures: ScanFailure[] }> {
   const inputs = refPolicy === undefined ? policies.map(path => resolve(path)) : [...policies];
   const reports = JSON.parse(await loadNativeBinding().scanRrPoliciesAsync({ paths: inputs, root, store, output, ...(paths === null ? {} : { sourcePaths: paths }) }, analysisRun, source, refPolicy?.rr?.source, loadedRr)) as (RrReport | { error: string; ruleId: string | null })[];
@@ -860,7 +866,7 @@ async function scanRrRules(
   const violations: ScanViolation[] = [];
   const failures: ScanFailure[] = [];
   // A working tree's findings, as the daemon records them (`scan-history.ts`).
-  const remember = source === undefined ? rrFindingSources(root, paths) : undefined;
+  const remember = sources === undefined ? undefined : rrFindingSources(root, paths, sources);
   for (const [index, report] of reports.entries()) {
     const policyPath = inputs[index]!;
     if ("error" in report) {
@@ -916,7 +922,7 @@ async function scanRrRules(
  * Remembers each `.rerail` finding of a scan of the working tree at `root` as the daemon's run of the policy gives it,
  * its span's bytes read from the file, for the scan's history: those of one scan as one audit.
  */
-function rrFindingSources(root: string, paths: readonly string[] | null): (finding: ScanViolation, diagnostic: RrReport["diagnostics"][number], mode: string) => void {
+function rrFindingSources(root: string, paths: readonly string[] | null, sources: FindingSources): (finding: ScanViolation, diagnostic: RrReport["diagnostics"][number], mode: string) => void {
   const audit = { workspaceRoot: root, scope: paths === null ? "repository" as const : "touched-files" as const, mode: "log" as const, revision: 0, catalogRevision: null, ruleRevisions: [], paths: [...paths ?? []] };
   const read = fileReader(root);
   return (finding, diagnostic, mode) => {
@@ -931,7 +937,7 @@ function rrFindingSources(root: string, paths: readonly string[] | null): (findi
       id, ruleId: diagnostic.policy, clauseId: diagnostic.clause, code: diagnostic.code, mode: mode as CodeRuleViolation["mode"],
       message: diagnostic.message, path, ...(span === null ? {} : { span }), captures: {}, variables: {},
     };
-    rememberFindingSource(finding, { audit, violation });
+    sources.remember(finding, { audit, violation });
   };
 }
 
@@ -1125,7 +1131,7 @@ async function scanReport(
   if (rr.length > 0) unaudited = [];
   const audited = unaudited.length === 0;
   const rules = scanRules(audits, refRuleIds, refRules?.provenance);
-  const violations = scanViolations(audits, rules);
+  const violations = scanViolations(audits, rules, options.findingSources);
   const failures = [...pathFailures, ...refRules?.skipped ?? [], ...audits.flatMap(audit => audit.result?.failures ?? []).map((failure): ScanFailure => ({
     code: failure.code,
     message: failure.message,
@@ -1160,7 +1166,7 @@ async function scanReport(
           return false;
         }
       });
-      const evaluated = await scanRrRules(selected, root, analysisStore, "", analysisRun, paths, source, configured, refRules, loadedRr);
+      const evaluated = await scanRrRules(selected, root, analysisStore, "", analysisRun, paths, source, configured, refRules, loadedRr, options.findingSources);
       failures.push(...evaluated.failures);
       if (evaluated.failures.length > 0) completed = false;
       for (const rule of evaluated.rules) {
@@ -1235,7 +1241,7 @@ async function scanAtMergeBase(
   const home = openHomeDatabase(homeDatabase);
   try {
     source.setSourceLanguages(JSON.stringify({ suffixes: Object.fromEntries(SOURCE_LANGUAGES), names: Object.fromEntries(SOURCE_NAMES) }));
-    const { base: _base, ruleDocuments: _documents, ...rest } = options;
+    const { base: _base, ruleDocuments: _documents, findingSources: _sources, ...rest } = options;
     return await scanReport(database, { ...rest, scope: "repository", revision: commit, analysisScope: MERGE_BASE_SCOPE, paths }, {
       root, home, packs, declaredPacks, refTree, scanId: `${scanId}-merge-base`, startedAt, source, analysisStore: ":memory:", analysisRun: undefined,
     });

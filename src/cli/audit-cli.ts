@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { isUtf8 } from "node:buffer";
 import { describeScan, runHeadlessScan, type HeadlessScanOptions, type ScanReport } from "./headless-scan.js";
-import { recordScanFindings } from "../engine/audit/scan-history.js";
+import { FindingSources, recordScanFindings } from "../engine/audit/scan-history.js";
 import { join } from "node:path";
 import { RERAIL_DATABASE_FILE } from "../engine/storage/rerail-home.js";
 import { RemoteOutbox } from "../runtime/remote-outbox.js";
@@ -216,9 +216,12 @@ async function runHeadlessScanCommand(args: readonly string[], options: AuditCli
   // The scan reads the checkout it names (`--repo`, else this folder), also when a Git hook started it with its own.
   leaveInheritedRepository();
   const ruleDocuments = new Map<string, RuleDocument>();
-  const report = await runHeadlessScan(headlessScanOptions(parsed, ruleDocuments, options));
+  // A scan of the working tree may go in the history (`recordScanFindings` takes one of the home's rules); one of a
+  // revision, or of the `.rerail` files named, does not.
+  const findingSources = parsed.values.has("--revision") || parsed.rr.length > 0 ? undefined : new FindingSources();
+  const report = await runHeadlessScan({ ...headlessScanOptions(parsed, ruleDocuments, options), ...(findingSources && { findingSources }) });
   print(options, parsed.flags.has("--json"), report, describeScan(report));
-  if (!parsed.values.has("--revision") && parsed.rr.length === 0) await recordInHistory(report, options.home);
+  if (findingSources !== undefined) await recordInHistory(report, findingSources, options.home);
   // Internal testing: with a remote added, the report goes to it too (the daemon or `rerail remote push` sends it).
   if (!parsed.flags.has("--no-send") && report.status === "completed" && remoteSinkEnabled()) queueScanForRemotes(report, ruleDocuments, options);
   return scanExitCode(report, parsed.flags);
@@ -334,11 +337,11 @@ function headlessScanOptions({ values, packs, rr, paths }: ScanArguments, ruleDo
  * (decision 0801), with origin `scan`. The scan's result stands without it: a history it cannot write is told on
  * stderr, and the exit code is the scan's.
  */
-async function recordInHistory(report: ScanReport, home: string): Promise<void> {
+async function recordInHistory(report: ScanReport, sources: FindingSources, home: string): Promise<void> {
   const databasePath = join(home, RERAIL_DATABASE_FILE);
   if (!existsSync(databasePath)) return;
   try {
-    await recordScanFindings(report, databasePath, "scan", `scan-${report.scanId}`);
+    await recordScanFindings(report, sources, databasePath, "scan", `scan-${report.scanId}`);
   } catch (error) {
     process.stderr.write(`rerail: scan not recorded in Rerail's history: ${error instanceof Error ? error.message : String(error)}\n`);
   }

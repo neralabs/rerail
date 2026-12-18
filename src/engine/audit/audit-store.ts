@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { and, count, desc, eq, getTableColumns, getTableName, inArray, isNull, or, sql, type SQL } from "drizzle-orm";
+import { and, count, desc, eq, getTableColumns, getTableName, inArray, isNotNull, isNull, or, sql, type SQL } from "drizzle-orm";
 import type { SQLiteColumn } from "drizzle-orm/sqlite-core";
 import { z } from "zod";
 import { LazyReadonlyRerailDatabase, openRerailDatabase, type RerailDatabase } from "../storage/database.js";
@@ -1465,6 +1465,17 @@ export class SqliteAuditStore implements AuditRecorder, AuditReader {
 
   latestSummary(sessionId: string): AuditSummary | undefined {
     return latestAuditSummary(this.#recorded(), sessionId);
+  }
+
+  /**
+   * Waits until no write of this store waits for the write lock, then answers which of `auditIds` the database holds
+   * finished: one whose start or finish was dropped, the lock held past what a record may wait, is not.
+   */
+  async finishedOf(auditIds: readonly string[]): Promise<string[]> {
+    await this.#records.settled();
+    if (auditIds.length === 0) return [];
+    return this.#database.select({ auditId: audits.auditId }).from(audits)
+      .where(and(inArray(audits.auditId, [...auditIds]), isNotNull(audits.finishedAt))).all().map(row => row.auditId);
   }
 
   /**

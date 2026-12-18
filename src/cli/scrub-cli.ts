@@ -6,7 +6,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { serialize } from "node:v8";
 import { parseArguments } from "../daemon/daemon.js";
 import { storedFailures, storedViolations } from "../engine/audit/audit-store.js";
-import { recordFindings } from "../engine/storage/audit-history.js";
+import { recordFindings, recordsAuditFacts } from "../engine/storage/audit-history.js";
 import { sidecarWriter } from "../engine/file-replace.js";
 import { processStartedAtThroughEngine, processState, START_CLOCK_SLACK_MS } from "../engine/process-liveness.js";
 import { scrubSecrets, scrubValue } from "../engine/secret-scrub.js";
@@ -442,11 +442,6 @@ function scrubAudits(run: DatabaseScrub): Pick<DatabaseReport, "audits" | "audit
   }
 }
 
-/** Whether the file has this build's history tables, which the audit recorder writes (decision 0801), not triggers. */
-function recordsFacts(client: RerailDatabase["$client"]): boolean {
-  return tableColumns(client, "audit_violations").includes("at_merge_base");
-}
-
 /**
  * Rewrites the findings of `audits` and `audit_result_pages` rows through `findings`, as `rewriteRows` does. Each list
  * `scrubbedList` may scrub is read as text, so one stored as a BLOB reaches `scrubbedUnreadList` as a string, never a
@@ -466,7 +461,7 @@ function rewriteFindings(
     update: "UPDATE audits SET violations_json = ?, failures_json = ? WHERE audit_id = ?",
     start: [null],
     // The audit's findings are its facts' source: they are recorded again from what it holds now (`audit-history.ts`).
-    rewritten: recordsFacts(run.client) ? row => recordFindings(run.database, row.auditId) : undefined,
+    rewritten: recordsAuditFacts(run.client) ? row => recordFindings(run.database, row.auditId) : undefined,
   }, row => [row.auditId], findings);
   const auditPages = rewriteRows<PageRow>(run, {
     columns: ["audit_result_pages", "audit_id", "page_index", "violations_json", "failures_json"],

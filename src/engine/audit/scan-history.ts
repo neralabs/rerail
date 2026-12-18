@@ -14,10 +14,9 @@ import { join } from "node:path";
 import type { AuditInput, AuditOrigin } from "./audit.js";
 import { SqliteAuditStore } from "./audit-store.js";
 import type { CodeRuleSourceSpan, CodeRuleViolation } from "../code-rule/code-rule.js";
+import { recordsAuditFacts } from "../storage/audit-history.js";
 import { openRerailDatabaseAsIs } from "../storage/database.js";
-import { openRecordWriter } from "../storage/record-writes.js";
 import { lookupCheckout } from "../catalog/repository-registry.js";
-import { tableColumns } from "../storage/table-probe.js";
 
 /** Where one finding of a scan's report came from: the audit that found it, and the violation as that audit has it. */
 interface FindingSource {
@@ -26,11 +25,23 @@ interface FindingSource {
   readonly violation: CodeRuleViolation;
 }
 
-const sources = new WeakMap<object, FindingSource>();
+/**
+ * Where each finding of one scan of a working tree came from, filled by the scan (`HeadlessScanOptions.findingSources`)
+ * for {@link recordScanFindings}: by the finding's own object, which the report holds.
+ */
+export class FindingSources {
+  // not checkout-keyed: a scan's report's finding objects, of one scan of one checkout
+  readonly #sources = new Map<object, FindingSource>();
 
-/** Remembers where `finding`, one violation of a scan's report, came from, for {@link recordScanFindings}. */
-export function rememberFindingSource(finding: object, source: FindingSource): void {
-  sources.set(finding, source);
+  /** Remembers where `finding`, one violation of the scan's report, came from. */
+  remember(finding: object, source: FindingSource): void {
+    this.#sources.set(finding, source);
+  }
+
+  /** Where `finding` came from; undefined for a finding the scan reported but the history does not take. */
+  of(finding: object): FindingSource | undefined {
+    return this.#sources.get(finding);
+  }
 }
 
 /** A 1-based line and column, the column counted in bytes, as a scan reports a position. */
@@ -75,23 +86,23 @@ interface ScannedFindings {
 }
 
 /**
- * Records the findings of `report`, a completed scan of a working tree, in the database at `databasePath` with
- * `origin`, one audit for each audit of the scan with findings, under `sessionId`, the session that ran it (none
- * owns them). Records nothing when the file is not at this build's history schema, which this never changes, or for a
- * scan the history does not take (`recordable`). A finding with no `introduced`, as where there is no default
- * branch, is the merge base's: nothing is introduced. Waits while another process, as the daemon, holds the write lock,
- * as long as a record may wait. Returns how many audits it recorded; throws when one could not be written.
+ * Records the findings of `report`, a completed scan of a working tree, whose sources the scan put in `sources`, in the
+ * database at `databasePath` with `origin`: one audit for each audit of the scan with findings, under `sessionId`, the
+ * scan's id (no session owns them). A finding with no `introduced`, as where there is no default branch, is the merge
+ * base's: nothing is introduced. Records nothing for a scan the history does not take (`recordable`), or in a file
+ * never set up; throws, changing nothing, for a file an earlier build left, which the daemon's start upgrades. Waits
+ * while another process, as the daemon, holds the write lock, as long as a record may wait. Returns how many audits it
+ * recorded; throws when one could not be written.
  */
 export async function recordScanFindings(
-  report: ScannedFindings, databasePath: string, origin: Extract<AuditOrigin, "scan" | "state">, sessionId: string,
+  report: ScannedFindings, sources: FindingSources, databasePath: string, origin: Extract<AuditOrigin, "scan" | "state">, sessionId: string,
 ): Promise<number> {
-  const byAudit = recordable(report) ? findingsByAudit(report) : new Map();
+  const byAudit = recordable(report) ? findingsByAudit(report, sources) : new Map();
   if (byAudit.size === 0) return 0;
   const database = openRerailDatabaseAsIs(databasePath);
   const store = new SqliteAuditStore(databasePath, database, "owned");
-  const writes = openRecordWriter(databasePath);
   try {
-    if (!tableColumns(database.$client, "audit_violations").includes("at_merge_base")) return 0;
+    if (!recordsAuditFacts(database.$client)) return 0;
     const started = [...byAudit].flatMap(([audit, violations]) => {
       // The repository a checkout is recorded under owns its audits: one Rerail has no record of has no history.
       const workspaceRoot = lookupCheckout(database, audit.workspaceRoot)?.checkoutPath;
@@ -100,13 +111,11 @@ export async function recordScanFindings(
       store.finish(auditId, { status: "completed", violations });
       return [auditId];
     });
-    await writes.settled();
-    const finished = database.$client.prepare(`SELECT count(*) FROM audits WHERE status = 'completed' AND audit_id IN (${started.map(() => "?").join(", ")})`);
-    const recorded = started.length === 0 ? 0 : finished.pluck().get(...started) as number;
+    if (started.length === 0) return 0;
+    const recorded = (await store.finishedOf(started)).length;
     if (recorded < started.length) throw new Error(`${started.length - recorded} of ${started.length} audits were not written: the database's write lock stayed held past what a record may wait`);
     return recorded;
   } finally {
-    writes.close();
     store.close();
   }
 }
@@ -121,10 +130,10 @@ function recordable(report: ScannedFindings): boolean {
 }
 
 /** The violations of `report`'s findings by the audit that found them, each with its fingerprint and `atMergeBase`. */
-function findingsByAudit(report: ScannedFindings): Map<FindingSource["audit"], CodeRuleViolation[]> {
+function findingsByAudit(report: ScannedFindings, sources: FindingSources): Map<FindingSource["audit"], CodeRuleViolation[]> {
   const byAudit = new Map<FindingSource["audit"], CodeRuleViolation[]>();
   for (const finding of report.violations) {
-    const source = sources.get(finding);
+    const source = sources.of(finding);
     if (source === undefined) continue;
     const violations = byAudit.get(source.audit) ?? [];
     violations.push({ ...source.violation, fingerprint: finding.fingerprint, atMergeBase: finding.introduced !== true });
