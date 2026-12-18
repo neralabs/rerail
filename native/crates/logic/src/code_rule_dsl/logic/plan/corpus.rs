@@ -4788,7 +4788,7 @@ fn run_observed_within(
         && stored.is_empty()
         && shared_plans.iter().all(Option::is_none)
         // Readers of a stage take its whole per-file entries, not only the outputs a layer hit returns (0734).
-        // Keep that producer on the legacy entry path, as its writes and partial lookups below already require.
+        // Keep that producer on the legacy entry path; `partial_skips_legacy` and `memo_layer_only` inherit this gate.
         && stage_shared.as_ref().is_none_or(|sh| sh.inner.lock().held.is_empty())
         && crate::code_rule_dsl::logic::profile::var("RERAIL_MEMO_LAYER").map_or(true, |v| v != "off");
     let own_file_rels: BTreeSet<String> = settings_scopes
@@ -4901,7 +4901,6 @@ fn run_observed_within(
     let partial_skips_legacy = memo_layer_enabled
         && loading.is_none()
         && !parsing
-        && stage_shared.as_ref().is_none_or(|sh| sh.inner.lock().held.is_empty())
         && (keeper.borrow().is_some() || split.exports.is_empty())
         && std::env::var("RERAIL_MEMO_LAYER_RRIM").map_or(true, |v| v != "on");
     // The files built with a tape read before the first wave, and those parsed (`Report::file_tapes`).
@@ -8912,7 +8911,6 @@ fn run_observed_within(
             let memo_layer_only = memo_layer_enabled
                 && loading.is_none()
                 && !parsing
-                && stage_shared.as_ref().is_none_or(|sh| sh.inner.lock().held.is_empty())
                 && !stop_after_entries
                 && (keeper.borrow().is_some() || split.exports.is_empty())
                 && std::env::var("RERAIL_MEMO_LAYER_RRIM").map_or(true, |v| v != "on");
