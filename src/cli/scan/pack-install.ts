@@ -2,12 +2,12 @@
 import { createHash } from "node:crypto";
 import { lstatSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { installedPacksPrefix } from "../engine/catalog/rule-catalog.js";
-import { compareDeterministicStrings } from "../engine/stable-json.js";
-import { withHomeLock } from "../engine/native/file-lock.js";
-import { defaultRerailHome, SCAN_PACKS_DIR } from "../engine/storage/rerail-home.js";
-import { PACKS_NPM_WAIT_MS } from "../setup/packs-lock.js";
-import type { PackStore } from "../setup/rule-pack-store.js";
+import { installedPacksPrefix } from "../../engine/catalog/rule-catalog.js";
+import { compareDeterministicStrings } from "../../engine/stable-json.js";
+import { withHomeLock } from "../../engine/native/file-lock.js";
+import { defaultRerailHome, SCAN_PACKS_DIR } from "../../engine/storage/rerail-home.js";
+import { PACKS_NPM_WAIT_MS } from "../../setup/packs-lock.js";
+import type { PackStore } from "../../setup/rule-pack-store.js";
 
 /** npm must have installed the requested package, not just something with the requested pack id. */
 function checkVersions(home: string, specs: readonly string[]): void {

@@ -2,10 +2,10 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, symlinkSync, unlinkS
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { installScanPacks } from "../../src/cli/scan-pack-install.js";
-import { installedPacksPrefix } from "../../src/engine/index.js";
-import { npmPackStore, type PackStore } from "../../src/setup/index.js";
-import { removeFolderSync } from "../support/platform/remove-folder.js";
+import { installScanPacks } from "../../../src/cli/scan/pack-install.js";
+import { installedPacksPrefix } from "../../../src/engine/index.js";
+import { npmPackStore, type PackStore } from "../../../src/setup/index.js";
+import { removeFolderSync } from "../../support/platform/remove-folder.js";
 
 const roots: string[] = [];
 afterEach(() => {

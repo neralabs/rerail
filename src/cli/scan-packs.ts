@@ -40,7 +40,7 @@ import type { NativeGitRevisionSource } from "../engine/native/native.js";
 import { DEFAULT_RERAIL_CHANNEL, type RerailChannel } from "../engine/catalog/repository-rules/repository-manifest.js";
 import { resolvePackVersion, type ResolvedVersion } from "../setup/configuration-resolution.js";
 import { fetchProblemReason, npmPackStore, npmResolutionRegistry, type PackStore, type ResolutionRegistry } from "../setup/rule-pack-store.js";
-import { installScanPacks } from "./scan-pack-install.js";
+import { installScanPacks } from "./scan/pack-install.js";
 
 /** One pack a scan ran, as its report names it. */
 export interface ScanPack {
