@@ -9,12 +9,10 @@
 # means the workflow broke and posted no check. To gate merges, add `rerail (main)` to the ruleset, with the
 # neralabs-reviewer app as its source.
 #
-# The check reads the packs .rerail/packs.json lists (the complexity pack, at the options its entry sets, and
+# The check reads the packs .rerail/rerail.json lists (the complexity pack, at the options its entry sets, and
 # packs/rerail), from the base branch only, so a pull request can't change the rules it is judged by. It installs the
-# core and packs as reviewer.yml's scan does: the newest release npm has in the `core` range of the base branch's
-# .rerail/rerail.json, and each listed pack at its `next` version, packs/rerail as @neralabs/rerail-pack-rerail (from
-# the base branch when `next` has no version of it, with a notice). A published pack not on `next` is left out with a
-# notice, so the check never judges with rules nobody has published. No rerail_packs or rerail_repo_packs: either would
+# core and packs as reviewer.yml's scan does, through `rerail config install`: what the base branch's file resolves to
+# on its channel (`next`), and packs/rerail from the base branch. No rerail_packs or rerail_repo_packs: either would
 # replace the file's packs. Nothing is sent to the Rerail remote.
 #
 # Needs the neralabs-reviewer app's Checks (read and write) permission. A Dependabot pull request gets only
@@ -42,12 +40,11 @@ jobs:
     # Dependabot moves `uses:` alone, and `npm run check:pins` fails until `npm run deps:sync` brings `reviewer_ref`
     # along (scripts/deps/sync-pins.mjs). check.yml at this commit was read for the threat model (T13): the app key
     # reaches only its `check` job, which reads no pull request code, and its jobs ask for `contents: read` at most.
-    uses: neralabs/reviewer/.github/workflows/check.yml@1059fb812729197413bf17a7947182baa663651e # v0.3.1-1-g1059fb8
+    uses: neralabs/reviewer/.github/workflows/check.yml@10f3c4e740c48da942e05597fab4d9dffa97be76 # v0.3.1-2-g10f3c4e
     with:
       app_client_id: ${{ vars.REVIEWER_APP_CLIENT_ID }}
-      reviewer_ref: 1059fb812729197413bf17a7947182baa663651e
+      reviewer_ref: 10f3c4e740c48da942e05597fab4d9dffa97be76
       modules: rerail
-      rerail_pack_tag: next
       # The check fails when the change adds an error or warning (a Block or Steer rule) that the merge base doesn't
       # have, in the files it touches. Notes (Log rules) never count.
       rule: no-new

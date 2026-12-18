@@ -66,10 +66,11 @@ practice each deployment chose differently for the same repository, so a scan's 
    - As with 0800 §2's floor for `packs`: 0.3.2 refuses `channel` as a key it does not know, and the floor turns that
      into `This repository needs Rerail >=0.3.3-0 (you have 0.3.2). Run rerail update.`
    - The installer below never installs a core that cannot read the file it was run for, except a canary of 0.3.3
-     built before this change (`0.3.3-canary.1`, from main before it merged). That one refuses the file for a key it
-     does not know (`unrecognized key(s): "channel"`), never misreads it, as 0800 §2 accepts for the canaries of 0.3.2.
-     The channel's tag moves past it with the next canary build. A consumer that needs the installer pins its
-     bootstrap to the first canary that has it.
+     built before this change (`0.3.3-canary.1` and `.2`, from main before it merged). Those refuse the file for a
+     key they do not know (`unrecognized key(s): "channel"`), never misread it, as 0800 §2 accepts for the canaries
+     of 0.3.2. The channel's tag has moved past them. `0.3.3-canary.3` is the first with the installer: a consumer
+     that needs it bootstraps from it or later, and a file that must keep the earlier canaries out writes
+     `"core": ">=0.3.3-canary.3"`.
 
 4. **Resolution is one function** (`resolveConfiguration`, `src/setup/configuration-resolution.ts`). Every consumer
    uses it, and the result is exact versions only:
@@ -157,8 +158,13 @@ practice each deployment chose differently for the same repository, so a scan's 
      npm has inside `core`, so before the first 0.3.3 canary it would find none.
 
    The order is: this change merges, and canaries `0.3.3-canary.N` carry the installer. The consumers move to
-   `npx -y @neralabs/rerail@canary config install`. 0.3.3 is released to `next`. Then this repository's file names
-   `"core": "^0.3.3-0", "channel": "next"`.
+   `npx -y @neralabs/rerail@canary config install`. 0.3.3 is released to `next`. Then this repository cuts over in
+   one change:
+   - Its file names `"core": "^0.3.3-0", "channel": "next"` and lists the packs `.rerail/packs.json` listed, which is
+     removed (`rerail config migrate`, which keeps each pin). The complexity pack's pin is then dropped by hand, so it
+     follows `next`; `packs/rerail` stays a path.
+   - `reviewer.yml` and `reviewer-check.yml` move to the review action that installs through `rerail config install`,
+     and lose `rerail_pack_tag`: the file's channel is the packs' channel.
 
 ## Rejected
 
