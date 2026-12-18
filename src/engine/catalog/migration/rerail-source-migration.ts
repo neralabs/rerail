@@ -9,16 +9,19 @@
  * - `.guests on` and `.scope embedded true` become `.embedded on`; `.guests off` and `.scope embedded false` go, as 0.3
  *   reads another language's code only under `.embedded on` (decision 0523).
  * - `tape_line(d, k, l)` becomes `src_line(d, k, l)`, which 0.3 numbers as 0.2's `tape_line` did.
- * - `text(l, s)` of a line (a `source`, `src_line` or `tape_line` span) becomes `line_text(l, s)`: 0.3 types a line apart
- *   from a node (decision 0724).
+ * - The readers of any place (`text`, `line`, `end_line`, `col`, `match_all`, `match_group`) become 0.3's typed reader of
+ *   their subject's type, where the column it comes from fixes it as a line, a token or a match (or a node, for the
+ *   regex relations): `text(l, s)` of a `source` line is `line_text(l, s)` (decision 0724).
  * - A policy file gains `.engine "0.3.0"` below `.policy` (an older `.engine` is raised to it): the engine it is
  *   written for, which a 0.2 engine ignores and an older 0.3 one checks.
  *
  * What it cannot port is a gap, with the reason and the 0.3 replacement: the 0.2 guest-document model (`guest`,
  * `doc_role`, `doc_root`, `embed`, `embed_value`) and line splits 0.3 has no relation for (`src_line_lf`, `split_line`,
- * `lf_line`). What still loads on 0.3 but may find other things is a difference, named per relation: a line count
- * over `src_line`, and a placeless relation read per document (decision 0729).
+ * `lf_line`). What still loads on 0.3 but may find other things is a difference, named per relation: the lines
+ * `src_line` lists, and a placeless relation read per document (decision 0729).
  */
+
+import { gte, valid } from "semver";
 
 /** The `.engine` a ported policy declares: the first engine with the language it is now written in (Decision 0798). */
 export const PORTED_ENGINE_VERSION = "0.3.0";
@@ -30,7 +33,7 @@ export interface RerailSourceChange {
   readonly description: string;
 }
 
-/** A construct the port leaves, with why: 0.3 refuses it (`gap`) or reads it differently (`difference`). */
+/** A construct the port leaves, with why: it needs a manual port (`gap`) or reads differently (`difference`). */
 export interface RerailSourceGap {
   readonly line: number;
   readonly code: string;
@@ -41,15 +44,20 @@ export interface RerailSourceMigration {
   /** The ported text; the input itself when nothing changed. */
   readonly source: string;
   readonly changes: readonly RerailSourceChange[];
-  /** Constructs 0.3 refuses that have no automatic port: a file with any is not ported (`source` is the input). */
+  /** Constructs with no safe automatic port: a file with any is not ported (`source` is the input). */
   readonly gaps: readonly RerailSourceGap[];
-  /** Constructs 0.3 loads that may give other findings than 0.2.x did. The file is ported regardless. */
+  /** Constructs 0.3 loads that may give other findings than 0.2.x did. Also gaps for files targeting the old language. */
   readonly differences: readonly RerailSourceGap[];
 }
 
 export interface RerailSourceOptions {
   /** Relations the files this one includes declare: never taken for the engine's own. */
   readonly declaredElsewhere?: ReadonlySet<string>;
+  /**
+   * The column types, as the running Rerail declares them, of the relations the file reads from Rerail's core and the
+   * libraries it includes: how the port tells a line, a token or a match from a node.
+   */
+  readonly signatures?: ReadonlyMap<string, readonly string[]>;
   /** Whether a policy file gains `.engine` (default true). */
   readonly stampEngine?: boolean;
 }
@@ -200,6 +208,20 @@ interface Atom {
 /** The words that continue a `.violation` on the lines after its first. */
 const VIOLATION_TAIL: Record<string, true> = { code: true, fix: true, suppress: true, code_in: true, tag: true, cross_file: true, options: true, over: true };
 
+const STRING_ESCAPES: Record<string, string> = { '"': '"', "\\": "\\", n: "\n", r: "\r", t: "\t" };
+
+/** Decode the rule language's strings: JSON escapes plus `\\u{…}`, with unknown regex escapes kept as written. */
+function rerailString(token: Token): string {
+  return token.text.slice(1, -1).replace(/\\(u\{[0-9a-f]+\}|u[0-9a-f]{4}|["\\nrt])/giu, (written: string, escape: string) => {
+    if (escape[0] === "u") {
+      const hex = escape[1] === "{" ? escape.slice(2, -1) : escape.slice(1);
+      const point = Number.parseInt(hex, 16);
+      return point <= 0x10ffff ? String.fromCodePoint(point) : written;
+    }
+    return STRING_ESCAPES[escape] ?? written;
+  });
+}
+
 class RerailFile {
   readonly tokens: Token[];
   readonly directives: Directive[] = [];
@@ -208,7 +230,12 @@ class RerailFile {
   private readonly lineStarts: number[] = [0];
 
   constructor(readonly src: string) {
-    for (let i = 0; i < src.length; i += 1) if (src[i] === "\n") this.lineStarts.push(i + 1);
+    for (let i = 0; i < src.length; i += 1) {
+      if (src[i] === "\r" && src[i + 1] === "\n") {
+        this.lineStarts.push(i + 2);
+        i += 1;
+      } else if (src[i] === "\r" || src[i] === "\n") this.lineStarts.push(i + 1);
+    }
     this.tokens = rerailTokens(src);
     this.read();
   }
@@ -228,7 +255,7 @@ class RerailFile {
   /** Whether only spaces stand before token `i` on its line. */
   private lineStart(i: number): boolean {
     const at = this.tokens[i]!.start;
-    for (let k = at - 1; k >= 0 && this.src[k] !== "\n"; k -= 1) if (!isSpace(this.src[k]!)) return false;
+    for (let k = at - 1; k >= 0 && this.src[k] !== "\n" && this.src[k] !== "\r"; k -= 1) if (!isSpace(this.src[k]!)) return false;
     return true;
   }
 
@@ -293,7 +320,7 @@ class RerailFile {
       const t = this.tokens[i]!;
       if (t.kind === "hash") {
         const path = this.tokens[i + 1];
-        if (t.text === "#include" && path?.kind === "str") this.includes.push({ path: JSON.parse(path.text) as string, token: path });
+        if (t.text === "#include" && path?.kind === "str") this.includes.push({ path: rerailString(path), token: path });
         i += path?.kind === "str" ? 2 : 1;
         continue;
       }
@@ -400,7 +427,7 @@ class RerailFile {
   /** The string index where line `at`'s line starts, and where its terminator ends (or the end). */
   lineBounds(at: number): { start: number; end: number; lineEnd: number } {
     let start = at;
-    while (start > 0 && this.src[start - 1] !== "\n") start -= 1;
+    while (start > 0 && this.src[start - 1] !== "\n" && this.src[start - 1] !== "\r") start -= 1;
     let lineEnd = at;
     while (lineEnd < this.src.length && this.src[lineEnd] !== "\n" && this.src[lineEnd] !== "\r") lineEnd += 1;
     let end = lineEnd;
@@ -424,8 +451,32 @@ interface Edit {
   readonly text: string;
 }
 
-/** The 0.2 relations whose `l` column (index) is a line in 0.3: a variable there is read with `line_text`, not `text`. */
-const LINE_COLUMN: Record<string, number> = { source: 1, src_line: 2, tape_line: 2, document_source: 1, document_line: 1, document_line_by_number: 2 };
+type PlaceType = "node" | "line" | "token" | "match";
+
+/**
+ * Columns whose type 0.3 fixes whatever the relations' declarations say: what `tape_line` (ported to `src_line`) binds,
+ * and the matches `match_all` and `match_group` bind (ported to the typed regex relations, which bind matches).
+ */
+const FIXED_COLUMNS: Record<string, readonly (readonly [number, PlaceType])[]> = {
+  tape_line: [[2, "line"]],
+  match_all: [[2, "match"]],
+  match_group: [[2, "match"], [4, "match"]],
+};
+
+/**
+ * The 0.2 readers of any place that 0.3 reads of a node alone, each with its subject's column, its arity, and the
+ * typed reader 0.3 has by the subject's type (decision 0724 §4).
+ */
+const TYPED_READERS: Record<string, { readonly subject: number; readonly arity: number; readonly by: Partial<Record<PlaceType, string>> }> = {
+  text: { subject: 0, arity: 2, by: { line: "line_text", token: "token_text", match: "match_text" } },
+  line: { subject: 0, arity: 2, by: { line: "line_number", token: "token_line_number", match: "match_line_number" } },
+  end_line: { subject: 0, arity: 2, by: { line: "line_number", token: "token_end_line_number", match: "match_end_line_number" } },
+  col: { subject: 0, arity: 2, by: { token: "token_start_column", match: "match_start_column" } },
+  match_all: { subject: 1, arity: 3, by: { node: "node_regex_match", line: "line_regex_match", token: "token_regex_match", match: "match_regex_match" } },
+  match_group: { subject: 1, arity: 5, by: { node: "node_regex_group", line: "line_regex_group", token: "token_regex_group", match: "match_regex_group" } },
+};
+
+const PLACE_TYPE: Record<string, PlaceType> = { node: "node", line: "line", token: "token", match: "match" };
 
 /** 0.2 relations 0.3 removed with no exact replacement, each with what 0.3 offers. */
 const REMOVED: Record<string, { code: string; reason: string }> = Object.fromEntries([
@@ -454,6 +505,11 @@ export function migrateRerailSource(source: string, options: RerailSourceOptions
   const differences: RerailSourceGap[] = [];
   const edits: Edit[] = [];
   const declared = file.declarations();
+  const localRelations = new Map<string, readonly string[]>(declared);
+  for (const name of options.declaredElsewhere ?? []) {
+    const types = options.signatures?.get(name);
+    if (types !== undefined) localRelations.set(name, types);
+  }
   const own = (name: string): boolean => declared.has(name) || options.declaredElsewhere?.has(name) === true;
   const at = (index: number): number => file.lineOf(file.tokens[index]!.start);
   if (file.tokens.some(token => token.kind === "bad")) {
@@ -483,15 +539,37 @@ export function migrateRerailSource(source: string, options: RerailSourceOptions
     }
   }
 
+  const engineToken = engine === undefined ? undefined : file.tokens[engine.first + 2];
+  const engineVersion = engineToken?.kind === "str" ? valid(engineToken.text.slice(1, -1)) : null;
+  const legacySemantics = engineVersion === null || !gte(engineVersion, PORTED_ENGINE_VERSION);
+  if (legacySemantics) {
+    for (const include of file.includes) {
+      if (include.path !== "vue/vue-01.rerail") continue;
+      differences.push({
+        line: file.lineOf(include.token.start),
+        code: "context",
+        reason: "`vue/vue-01.rerail` uses implicit Vue view-grammar specialization: Rerail 0.3 can load the old rule but miss script findings. Port script queries to `vue/component.rerail` with an explicit `.context script of vue roots vscript_root exports …` and `.from script …`; a library rename alone does not preserve the query",
+      });
+    }
+  }
+
   // Clauses: removed relations, lines read as text, and the differences 0.3 reads.
   for (const clause of file.clauses) {
     const atoms = file.atoms(clause);
-    const lineVariables = new Set<string>();
+    // Each variable's place type, from the columns that fix one; a variable two types claim has none.
+    const typed = new Map<string, PlaceType | null>();
+    const claim = (variable: string | undefined, type: PlaceType): void => {
+      if (variable === undefined) return;
+      const before = typed.get(variable);
+      typed.set(variable, before === undefined || before === type ? type : null);
+    };
     for (const atom of atoms) {
-      const column = LINE_COLUMN[atom.name.text];
-      if (column === undefined || own(atom.name.text)) continue;
-      const variable = atom.args[column] === undefined ? undefined : file.variable(atom.args[column]!);
-      if (variable !== undefined) lineVariables.add(variable);
+      const name = atom.name.text;
+      const columns = declared.get(name) ?? options.signatures?.get(name);
+      columns?.forEach((type, index) => {
+        if (Object.hasOwn(PLACE_TYPE, type) && atom.args[index] !== undefined) claim(file.variable(atom.args[index]!), PLACE_TYPE[type]!);
+      });
+      if (!own(name) && Object.hasOwn(FIXED_COLUMNS, name)) for (const [index, type] of FIXED_COLUMNS[name]!) if (atom.args[index] !== undefined) claim(file.variable(atom.args[index]!), type);
     }
     for (const atom of atoms) {
       const name = atom.name.text;
@@ -503,18 +581,32 @@ export function migrateRerailSource(source: string, options: RerailSourceOptions
       } else if (name === "tape_line") {
         edits.push({ start: atom.name.start, end: atom.name.end, text: "src_line" });
         changes.push({ line, code: "RR403", description: "`tape_line` is `src_line` in Rerail 0.3, which numbers lines as `tape_line` did" });
-      } else if (name === "text" && atom.args.length === 2 && lineVariables.has(file.variable(atom.args[0]!) ?? "")) {
-        edits.push({ start: atom.name.start, end: atom.name.end, text: "line_text" });
-        changes.push({ line, code: "RR404", description: `\`text\` of the line \`${file.variable(atom.args[0]!)}\` is \`line_text\` in Rerail 0.3 (decision 0724)` });
-      } else if ((name === "src_line" || name === "tape_line" || name === "line_count") && atom.inBody) {
+      } else if (Object.hasOwn(TYPED_READERS, name) && atom.args.length === TYPED_READERS[name]!.arity) {
+        const reader = TYPED_READERS[name]!;
+        const subject = file.variable(atom.args[reader.subject]!);
+        const type = subject === undefined ? undefined : typed.get(subject);
+        const typedName = type === undefined || type === null ? undefined : reader.by[type];
+        if (typedName !== undefined) {
+          edits.push({ start: atom.name.start, end: atom.name.end, text: typedName });
+          changes.push({ line, code: "RR404", description: `\`${name}\` of the ${type} \`${subject}\` is \`${typedName}\` in Rerail 0.3 (decision 0724)` });
+        }
+      }
+      if (legacySemantics && name === "annotation" && atom.inBody) {
+        differences.push({
+          line,
+          code: "context",
+          reason: "`annotation` formerly specialized the clause's node queries into Python string annotations: Rerail 0.3 can load that rule but omit those findings. Port the annotation query to an explicit `.context annotation of python roots ann_tree exports …` and import its results with `.from annotation …`; no safe span-only rewrite chooses the exported query",
+        });
+      }
+      if (legacySemantics && name === "src_line" && atom.inBody) {
         differences.push({
           line,
           code: "lines",
-          reason: `\`${name}\`: in Rerail 0.3 a file that ends with a line terminator has one more line, empty, after it (0.2's \`src_line\` and \`line_count\` did not count it), so a count of lines or a read of the last line can differ`,
+          reason: `\`${name}\`: in Rerail 0.3 a file that ends with a line terminator has one more line, empty, after it (0.2's \`src_line\` did not list it; \`line_count\` still does not count it), so a count of \`src_line\` rows or a read of the last one can differ`,
         });
       }
     }
-    placelessReads(file, clause, atoms, declared).forEach(difference => differences.push(difference));
+    if (legacySemantics) placelessReads(file, clause, atoms, localRelations).forEach(difference => differences.push(difference));
   }
 
   // The engine the policy is written for.
@@ -537,6 +629,9 @@ export function migrateRerailSource(source: string, options: RerailSourceOptions
     }
   }
 
+  // Passing examples cannot establish equivalence over every input. Leave a known semantic change unstamped,
+  // including for automatic home-rule consumers that only inspect gaps, until the person ports it by hand.
+  gaps.push(...differences);
   if (gaps.length > 0) return { source, changes: [], gaps, differences };
   if (edits.length === 0) return { source, changes, gaps, differences };
   edits.sort((a, b) => b.start - a.start || b.end - a.end);
@@ -549,7 +644,7 @@ export function migrateRerailSource(source: string, options: RerailSourceOptions
  * The reads of `clause` Rerail 0.3 keys to one document where 0.2 read every file (decision 0729, as amended by #1736):
  * a rule that binds a document (`doc`, `docof`) and reads a placeless relation sharing no variable with what binds it.
  */
-function placelessReads(file: RerailFile, clause: Clause, atoms: readonly Atom[], declared: ReadonlyMap<string, string[]>): RerailSourceGap[] {
+function placelessReads(file: RerailFile, clause: Clause, atoms: readonly Atom[], declared: ReadonlyMap<string, readonly string[]>): RerailSourceGap[] {
   const body = atoms.filter(atom => atom.inBody && !atom.negated && !atom.nested);
   const binders = body.filter(atom => atom.name.text === "doc" || atom.name.text === "docof");
   if (binders.length === 0) return [];
@@ -575,7 +670,15 @@ export function rerailIncludes(source: string): string[] {
   return new RerailFile(source).includes.map(include => include.path);
 }
 
-/** The relations `source` declares. */
-export function rerailDeclarations(source: string): Set<string> {
-  return new Set(new RerailFile(source).declarations().keys());
+/** The rule id a policy file's `.policy "<id>"` states; undefined for a library (no `.policy`). */
+export function rerailPolicyId(source: string): string | undefined {
+  const file = new RerailFile(source);
+  const policy = file.directives.find(directive => directive.key === "policy" && !directive.inTest);
+  const id = policy === undefined ? undefined : file.tokens[policy.first + 2];
+  return id?.kind === "str" ? rerailString(id) : undefined;
+}
+
+/** The relations `source` declares, each with its columns' types. */
+export function rerailSignatures(source: string): Map<string, string[]> {
+  return new RerailFile(source).declarations();
 }

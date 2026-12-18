@@ -136,6 +136,24 @@ Summary of breaking `.rerail` changes in 0.3.0:
 | Implicit cross-file relations or passing `node` across files | Declare `cross_file` (and `staged` when read from per-file rules), include an explicit `doc` column on per-file relations read cross-file, never read base relations in `cross_file` rules, and pass symbols or `@node_path` instead of `node` (`RR301`, `RR320`–`RR326`). |
 | `guest`, `doc_role`, `doc_root`, `.guests on/off` | Use `parsed(at, grammar, root)`, `guest_of(n, s)`, `guest_place(n, s, l, c)`, `doc_grammar(d, g)`, and `.embedded on` (`RR401`/`RR402`). |
 
+`rerail rules migrate --dry-run` reports each repository rule separately: what can be ported, what still loads,
+and what needs a manual change. It preserves rule ids, comments, fixtures and formatting outside the changed spans.
+It checks proposed files with the running engine and runs their `.test` blocks before writing them; missing fixtures
+or failing tests leave the rule unchanged. A rule with no tests is reported as untested, not proven equivalent.
+JSON rules keep their existing format; the migration does not add tags or other fields older readers refuse.
+
+Once every teammate, CI job and scanner runs the new release, apply with
+`rerail rules migrate --apply --repository-files` and commit the result. Neither `rerail update` nor an apply without
+`--repository-files` changes repository rules. Rerail 0.2.7 ignores `.engine`, so that header alone cannot protect
+older teammates from a rule ported to the new language.
+
+The automatic port covers retired guest directives, `tape_line`, and typed text/location/regex readers where the
+input type is known. Removed guest-document relations and line splitters, ambiguous types and cross-file placement
+need manual review. Changes to `src_line`'s trailing empty line and per-document reads are reported per rule and leave
+legacy files unchanged and unstamped, even if their fixtures pass. Old implicit Python annotation queries and
+`vue/vue-01.rerail` script queries need explicit `.context`/`.from` queries; those are also reported without stamping.
+Passing fixtures establishes only those examples, not equivalence over all inputs.
+
 To lint and auto-fix custom `.rerail` rules in your repository, install Rerail's own authoring pack:
 
 ```sh

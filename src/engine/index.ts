@@ -5,6 +5,10 @@
  * The public surface of this layer: what code outside `src/` imports from it (`scripts/check/check-boundaries.mjs`).
  */
 export * as schema from "./storage/schema.js";
+export { PORTED_ENGINE_VERSION } from "./catalog/migration/rerail-source-migration.js";
+export { rerailFilesToPort } from "./catalog/migration/rule-syntax-migration.js";
+export { applyMigration, planMigration, type MigrationDocument, type MigrationOptions } from "./migration/upgrade-migration.js";
+export { pendingMigrationLines } from "./migration/pending-migrations.js";
 export {
   ADAPTER_CAPABILITIES,
   type AdapterCapabilityProfile,

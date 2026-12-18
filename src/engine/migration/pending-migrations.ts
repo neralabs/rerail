@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { and, eq, isNull } from "drizzle-orm";
 import { textRealPath } from "../catalog/checkout-control.js";
 import { ruleFilenameSlug } from "../catalog/migration/rule-migration.js";
+import { rerailFilesToPort } from "../catalog/migration/rule-syntax-migration.js";
 import { PACKS_FILE } from "../catalog/packs-file/packs-file.js";
 import { REPOSITORY_MANIFEST_FILE } from "../catalog/repository-rules/repository-manifest.js";
 import { treeConfiguration } from "../catalog/repository-rules/tree-configuration.js";
@@ -84,7 +85,7 @@ function unmovedCustomRules(home: string, root: string): number {
   }
 }
 
-/** Each step's detector; a step whose pending state needs a rule compiled (`rule-syntax`) has none: `rerail migrate` reports it. */
+/** Each step's detector. `rule-syntax`'s reads the rule files as text: whether a port loads is `rerail migrate`'s to say. */
 const DETECTORS: Partial<Record<UpgradeStepId, (place: DetectionPlace & { readonly repository: string }) => string | undefined>> = {
   "custom-rules": place => {
     const unmoved = unmovedCustomRules(place.home, place.repository);
@@ -93,6 +94,10 @@ const DETECTORS: Partial<Record<UpgradeStepId, (place: DetectionPlace & { readon
   "repository-packs": place => {
     const refused = repositoryPackRanges(place.repository, place.coreVersion).filter(item => item.outcome === "refuse").length;
     return refused === 0 ? undefined : `${refused === 1 ? "1 pack in the repository is" : `${refused} packs in the repository are`} refused by this Rerail`;
+  },
+  "rule-syntax": place => {
+    const files = rerailFilesToPort(place.repository, place.coreVersion);
+    return files === 0 ? undefined : `${files === 1 ? "1 .rerail rule file is" : `${files} .rerail rule files are`} not marked with the rule language they are written for, or need a port`;
   },
   configuration: place => existsSync(join(place.repository, PACKS_FILE)) ? `${PACKS_FILE} can move into ${REPOSITORY_MANIFEST_FILE}` : undefined,
 };
