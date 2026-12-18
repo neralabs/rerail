@@ -927,11 +927,11 @@ export interface PackUpdateRun {
  * An error that is no one pack's own (the packs lock held past its wait) ends the run there, reporting what moved first.
  * Then each retired pack of Rerail's own still installed moves to the pack its rules went into (`moveMergedPacks`).
  */
-export async function updatePacks(store: PackStore, progress: Progress = NO_PROGRESS, npm: NpmRunner = runNpm): Promise<PackUpdateRun> {
+export async function updatePacks(store: PackStore, progress: Progress = NO_PROGRESS, npm: NpmRunner = runNpm, channel: string = updateChannel(store.home)): Promise<PackUpdateRun> {
   const { home } = store;
   const check = await progress.step(
     "Checking your rule packs for newer versions",
-    async () => await newerPackVersions(home, updateChannel(home), activeCoreVersion(home), npm),
+    async () => await newerPackVersions(home, channel, activeCoreVersion(home), npm),
     { afterMs: 30_000, hint: "npm may be slow or stuck; each npm request about a pack stops at 1 min." },
   );
   const updated: PackUpdate[] = [];

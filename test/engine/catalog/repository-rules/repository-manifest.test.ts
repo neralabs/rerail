@@ -265,8 +265,9 @@ describe(".rerail/rerail.json repository version manifest", () => {
       expect(checkRepositoryManifestText(JSON.stringify(file), PATH, "0.3.2")).toEqual({
         ok: false,
         path: PATH,
-        reason: `.rerail/rerail.json ${uses}, which Rerail reads from 0.3.3, but its core ${file.core} admits earlier releases, which would refuse it. Write "core": ">=0.3.3-0".`,
+        reason: `.rerail/rerail.json ${uses}, which Rerail reads from 0.3.3, but its core ${file.core} admits earlier releases, which would refuse it. Write "core": ">=0.3.3-0" in .rerail/rerail.json.`,
         core: file.core,
+        floored: expect.objectContaining({ core: file.core }),
       });
     });
 

@@ -24,11 +24,8 @@ practice each deployment chose differently for the same repository, so a scan's 
    ```json
    { "core": "^0.3.3-0", "channel": "canary", "packs": [{ "id": "react" }, { "id": "complexity", "version": "0.1.9" }] }
    ```
-   - `core` is still the compatibility range. `channel` picks a version inside it and never widens it.
-   - Without `channel`, a file follows `latest`. A deployment can name another default
-     (`--default-channel <channel>` on `rerail config resolve`, `rerail config install` and `rerail scan`). The
-     default applies only to a file that names no channel, or to a repository with no file. A channel the file names
-     always wins.
+   - `core` is the oldest Rerail that reads this file. Older ones refuse the file instead of misreading it. `channel`
+     says which version runs, and that version must be inside `core`.
    - A published pack with `version` is pinned and runs at that version. A published pack without `version` follows
      the channel. A `path` pack is unchanged. `.rerail/packs.json` keeps requiring `version`, because releases that
      need one read it. A folder's own file (0800 §9) may list following packs, but has no `channel` of its own: like
@@ -36,32 +33,48 @@ practice each deployment chose differently for the same repository, so a scan's 
    - `rerail config check --json` (`rerail.config/1`) gains `channel` (the file's, or `null`). A following pack's
      entry has no `version`.
 
-2. **A second floor.** A file that names a `channel`, or lists a published pack without `version` (its own, or one in
-   a folder it references), must have a `core` that admits no release before 0.3.3, the first release that reads
-   them (`REPOSITORY_MANIFEST_CHANNEL_FLOOR`). 0.3.2 was cut without this change. A merge after 0.3.3 is cut without it
-   raises the floor to the next release. A file that breaks the rule is refused, naming the `core` to write
-   (`>=0.3.3-0`). This is 0800 §2's rule for `packs`, for the same reason: 0.3.2 refuses `channel` as a key it does
-   not know, and the floor turns that into `This repository needs Rerail >=0.3.3-0 (you have 0.3.2). Run rerail
-   update.` The floor also means that the installer below never installs a core that cannot read the file it was run
-   for.
+2. **One set of slots, filled in one order.** Resolution has three slots: `channel`, `core` and `packs`. Each is
+   filled in this order, and no consumer decides anything else:
+   1. what the file names;
+   2. the caller's default: `--channel <latest|next|canary>`, else `RERAIL_CHANNEL` in the environment, for the
+      channel slot;
+   3. the built-in default: `latest` for the channel, any core, and no packs.
 
-3. **Resolution is one function** (`resolveConfiguration`, `src/setup/configuration-resolution.ts`). Every consumer
+   `--channel` is a default for a file that names none, never an override: a channel the file names always wins. The
+   commands that take it are `rerail config resolve`, `rerail config install` and `rerail scan`. `rerail update` and
+   `rerail packs update` read the same slot. In a checkout whose file names a channel, both update on that channel.
+   Otherwise `rerail update` takes `--channel` or `RERAIL_CHANNEL`, and `rerail packs update` takes `RERAIL_CHANNEL`
+   or the channel `rerail update` recorded. When `rerail update --channel` differs from the file's channel, it says
+   which one it used.
+
+3. **A floor.** A file that names a `channel`, or lists a published pack without `version` (its own, or one in a
+   folder it references), must have a `core` that admits no release before 0.3.3, the first release that reads
+   them (`REPOSITORY_MANIFEST_CHANNEL_FLOOR`). 0.3.2 was cut without this change. A merge after 0.3.3 is cut without
+   it raises the floor to the next release.
+   - A file that breaks the rule is refused, with a message that names the line to write:
+     `Write "core": ">=0.3.3-0" in .rerail/rerail.json.`
+   - A command that writes the file (`rerail config migrate`) sets `core` to the floor itself when `channel` is
+     present, and says so.
+   - As with 0800 §2's floor for `packs`: 0.3.2 refuses `channel` as a key it does not know, and the floor turns that
+     into `This repository needs Rerail >=0.3.3-0 (you have 0.3.2). Run rerail update.`
+   - The installer below never installs a core that cannot read the file it was run for.
+
+4. **Resolution is one function** (`resolveConfiguration`, `src/setup/configuration-resolution.ts`). Every consumer
    uses it, and the result is exact versions only:
-   - **Core** is the channel's dist-tag version if `core` admits it. Otherwise it is the newest published version that
-     `core` admits and the channel admits: `canary` admits prereleases, while `next` and `latest` admit plain versions
-     only. Without a manifest, any core is admitted.
-   - **Each following pack** is the pack's version under the channel's dist-tag if its own core range
-     (`peerDependencies["@neralabs/rerail"]`) admits the resolved core. Otherwise it is the newest of its versions the
-     channel admits whose range does. This is the fit `rerail packs update` already applies (`fitsCore`).
-   - **A pinned pack** keeps its version. Resolution checks that npm has that version and that its range admits the
-     resolved core.
-   - A version nothing satisfies, a package npm does not have, and npm being unreachable are each a problem naming
-     the file, never an exception. The version is then `null`.
+   - **Core** is the version under the channel's dist-tag. When `core` does not admit it, that is an error, never a
+     fallback to another version: `The next channel is at 0.3.2, which this file's core (^0.3.3-0) doesn't admit.
+     Change channel, or widen core.` Without a manifest, any core is admitted.
+   - **Each following pack** is the pack's version under the channel's dist-tag. Its own core range
+     (`peerDependencies["@neralabs/rerail"]`) must admit the resolved core, as `rerail packs update` checks it
+     (`fitsCore`). Otherwise, or when the pack has no version on the channel, it is an error naming the pack.
+   - **A pinned pack** keeps its version. Resolution checks that npm has it and that its range admits the core.
+   - Each error is a problem naming the file, with the version left `null`, never an exception. A package npm does
+     not have and npm being unreachable are problems too.
    - A headless scan and set-up resolve a following pack with this same function, with the core that runs as the
      core. A scan run by the core that `rerail config install` installed therefore takes the versions the install
      took.
 
-4. **`rerail config resolve [--json] [--rules-ref <ref>] [--repo <dir>] [--default-channel <channel>]`** prints
+5. **`rerail config resolve [--json] [--rules-ref <ref>] [--repo <dir>] [--channel <channel>]`** prints
    `rerail.resolve/1`:
    ```json
    {
@@ -77,12 +90,11 @@ practice each deployment chose differently for the same repository, so a scan's 
    ```
    - The file is read through `treeConfiguration` whatever Rerail runs (`anyCore`). A `core` that leaves out the
      running Rerail is not a problem here, because this command is how a machine gets the Rerail that `core` admits.
-     `core.range` is `null` without a manifest.
-   - `packs` lists the published packs of every configuration file read, one entry per package. Packs kept in the
-     repository need no install.
+   - `channel` is the filled slot. `core.range` is `null` without a manifest. `packs` lists the published packs of
+     every configuration file read, one entry per package; packs kept in the repository need no install.
    - It exits `0` when every version resolved, and `1` otherwise. The document is printed either way.
 
-5. **`rerail config install [--prefix <dir>] [--json] [--rules-ref <ref>] [--repo <dir>] [--default-channel <channel>]`**
+6. **`rerail config install [--prefix <dir>] [--json] [--rules-ref <ref>] [--repo <dir>] [--channel <channel>]`**
    installs exactly what `config resolve` gives. `rerail install` is not used: that name already belongs to the
    command that connects coding agents.
    - Core goes into `<dir>/node_modules`, through the install `rerail update` uses (`NpmPackageRegistry.installVersion`):
@@ -96,37 +108,40 @@ practice each deployment chose differently for the same repository, so a scan's 
    - It prints the installed `rerail` (`<dir>/node_modules/.bin/rerail`), or with `--json`:
      `{ "schema": "rerail.install/1", "prefix", "bin", "packsPrefix", "resolve": <rerail.resolve/1>, "problems" }`.
      A resolution with problems installs nothing and exits `1`.
-   - **The bootstrap** needs no Rerail on the machine: `npx -y @neralabs/rerail@<tag> config install`. The tag only
-     has to name a Rerail that has the installer and reads the file: `canary` until 0.3.3 or later is on `latest`,
-     then `latest`. The bootstrap only reads the file and installs. The core it installed runs the scan.
+   - The documented install line is `npx -y @neralabs/rerail@canary config install`. It becomes `@latest` once 0.3.3
+     is on `latest`. The bootstrap only reads the file and installs; the core it installed runs the scan.
 
-6. **Every consumer uses the installer and nothing else.** A developer's machine, the review action and a hosted
+7. **Every consumer uses the installer and nothing else.** A developer's machine, the review action and a hosted
    scanner each run `rerail config install`, and run the scan with the `rerail` it prints. None of them parses
    `.rerail/rerail.json` or `.rerail/packs.json`, and none keeps its own setting for the Rerail version or the pack
-   tag. Switching a repository between `latest`, `next` and `canary` is a one-line change to its file.
+   tag beyond the channel slot's caller default. Switching a repository between `latest`, `next` and `canary` is a
+   one-line change to its file.
 
-7. **`rerail config migrate`** keeps a `channel` the manifest names when it moves `.rerail/packs.json`'s entries in.
+8. **`rerail config migrate`** keeps a `channel` the manifest names when it moves `.rerail/packs.json`'s entries in,
+   and sets `core` to the floor (item 3).
 
-8. **This repository's own file moves last.** Rerail's `.rerail/rerail.json` takes `"channel": "next"` in a change of
+9. **This repository's own file moves last.** Rerail's `.rerail/rerail.json` takes `"channel": "next"` in a change of
    its own, merged once 0.3.3 is on `next`, not with this one. Until then:
    - An in-tree build reports package.json's 0.3.2, and the floor would make it refuse the checkout (the reason
      `^0.3.1 || ^0.3.2-0` admits 0.3.1 builds today).
-   - A review action that reads `channel` would find no release on `next` inside `>=0.3.3-0`.
+   - `next` is at 0.3.2, which `^0.3.3-0` leaves out, so resolution would be an error (item 4).
    - The review action at `1059fb8127` reads only `core` and ignores every other key. It installs the newest version
      npm has inside `core`, so before the first 0.3.3 canary it would find none.
+
    The order is: this change merges, and canaries `0.3.3-canary.N` carry the installer. The consumers move to
-   `npx @neralabs/rerail@canary config install`. 0.3.3 is released to `next`. Then this repository's file names
+   `npx -y @neralabs/rerail@canary config install`. 0.3.3 is released to `next`. Then this repository's file names
    `"core": "^0.3.3-0", "channel": "next"`.
 
 ## Rejected
 
 - **Keeping the channel per deployment (0800 §8):** the same commit runs a different Rerail in each deployment, and
-  moving a repository means editing every deployment.
+  moving a repository means editing every deployment. A deployment keeps one thing: the caller's default, for a file
+  that names no channel.
+- **A caller's channel that overrides the file:** two answers for one commit again.
+- **Falling back to another version when the channel's is outside `core`:** a repository would silently run a
+  version its channel never pointed at. The error says which of the two to change.
 - **A dist-tag or range as a pack's `version`:** `version` stays exact, so a pinned pack runs the same bytes forever.
   Following a channel is written by leaving `version` out, and resolution turns it into an exact version.
-- **Resolving to the channel's tag alone:** a channel's newest core can be outside `core` (`latest` behind a range
-  that needs a later release), and a pack's newest version can need a newer core than the channel's. Falling back to
-  the newest version that fits keeps a configuration that has an answer from failing.
 - **An installer per consumer:** each would hold its own copy of the format and of the fit rules. That is the second
   reader 0800 removed.
 - **Naming the installer `rerail install`:** that command connects coding agents (`--refresh`, `--remove`, `--agents`),
@@ -134,19 +149,28 @@ practice each deployment chose differently for the same repository, so a scan's 
 
 ## Checked
 
-- `test/setup/configuration-resolution.test.ts`, against a fake registry: each channel's core and following pack; a
-  following pack whose channel version needs a newer core, which falls back to the newest that fits; a pinned pack
-  kept; a version nothing satisfies, a pin whose range excludes the core, a core outside every tag, and a package npm
-  lacks, each a problem and not an exception; the default channel applied only to a file that names none; a
-  configuration that cannot be read.
-- `test/engine/catalog/repository-rules/repository-manifest.test.ts`: `channel` and a pack without `version` read
-  under a `core` that admits no release before 0.3.3, and refused under one that does, naming the `core` to write;
-  0.3.2 answered with the upgrade message; the file read whichever Rerail runs (`null`); an unknown channel refused;
-  a `channel` in a folder's own file refused; a pack without `version` refused in `.rerail/packs.json`.
-- `test/cli/config/config-cli.test.ts`: `config resolve` from another folder with `--repo`, as JSON and as lines;
-  `--default-channel` only where the file names none; the floor's refusal. `config install` into a temporary prefix
-  from a fake npm registry: core, its engine and the packs at the resolved versions; a second run installs nothing; a
-  dropped pack removed; a configuration that does not resolve installs nothing. `config migrate` keeps `channel`. A
-  referenced folder's following pack under a `core` below the floor is refused.
+- `test/setup/configuration-resolution.test.ts`, against a fake registry:
+  - the channel slot, filled in order (the file's, then `--channel`, then `RERAIL_CHANNEL`, then `latest`);
+  - exact versions for core, a following pack and a pinned pack;
+  - the mismatch error when the channel's core is outside `core`;
+  - the error naming the pack when its channel version needs another core, when it has no version on the channel,
+    when its pin excludes the core, and when npm lacks it;
+  - a configuration that cannot be read.
+- `test/engine/catalog/repository-rules/repository-manifest.test.ts`:
+  - `channel` and a pack without `version` are read under a `core` that admits no release before 0.3.3, and refused
+    under one that does, naming the line to write;
+  - 0.3.2 gets the upgrade message;
+  - the file is read whichever Rerail runs (`null`);
+  - an unknown channel is refused, as is a `channel` in a folder's own file and a pack without `version` in
+    `.rerail/packs.json`.
+- `test/cli/config/config-cli.test.ts`:
+  - `config resolve` from another folder with `--repo`, as JSON and as lines;
+  - `--channel` and `RERAIL_CHANNEL` only where the file names none, and the mismatch error's exit code and text;
+  - the floor's refusal;
+  - `config install` into a temporary prefix from a fake npm registry: core, its engine and the packs at the resolved
+    versions; a second run installs nothing; a dropped pack is removed; a configuration that does not resolve
+    installs nothing;
+  - `config migrate` keeps `channel` and sets `core` to the floor;
+  - a referenced folder's following pack under a `core` below the floor is refused.
 - `test/cli/headless-scan-packs.test.ts`: a scan runs a following pack at the version for the running core, on the
-  file's channel, else `--default-channel`, else `latest`.
+  file's channel, else `--channel`, else `latest`.

@@ -60,7 +60,8 @@ import { setRepositoryStarted, stateOf } from "../runtime/repository-start.js";
 import { npmResolutionRegistry, type PackStore, type ResolutionRegistry } from "../setup/rule-pack-store.js";
 import { declaredScanPacks, type DeclaredScanPacks, type ScanChannel, type ScanPack, type ScanPackAttachment } from "./scan-packs.js";
 import { resolveRulesRef, treeConfiguration, type DeclaredPacks, type RulesRefTree } from "../engine/catalog/repository-rules/tree-configuration.js";
-import { DEFAULT_RERAIL_CHANNEL, RepositoryManifestError, type RerailChannel } from "../engine/catalog/repository-rules/repository-manifest.js";
+import { RepositoryManifestError, type RerailChannel } from "../engine/catalog/repository-rules/repository-manifest.js";
+import { channelSlot } from "../setup/configuration-resolution.js";
 import { PacksFileError } from "../engine/catalog/packs-file/packs-file.js";
 
 export const SCAN_SCHEMA = "rerail.scan/1";
@@ -206,8 +207,11 @@ export interface HeadlessScanOptions {
   ruleDocuments?: Map<string, RuleDocument>;
   /** Installs the published packs the tree's `.rerail` configuration lists into a scan's own home; npm (`npmPackStore`) by default. */
   packStore?: (home: string) => PackStore;
-  /** The channel of a configuration that names none (`--default-channel`, Decision 0807); `latest` when undefined. */
-  defaultChannel?: RerailChannel;
+  /**
+   * The caller's channel (`--channel`, or `RERAIL_CHANNEL`; Decision 0807), for a configuration that names none;
+   * `latest` when undefined. Never overrides a channel the configuration names.
+   */
+  channel?: RerailChannel;
   /** Where the version of a pack that follows the channel is read; npm (`npmResolutionRegistry`) by default. */
   resolutionRegistry?: ResolutionRegistry;
 }
@@ -1167,12 +1171,12 @@ export async function runHeadlessScan(options: HeadlessScanOptions): Promise<Sca
   // policies alike.
   const refTree = options.rulesRef === undefined ? undefined : resolveRulesRef(root, options.rulesRef, resolve(options.repo));
   let declared: DeclaredPacks | undefined;
-  let channel: RerailChannel = options.defaultChannel ?? DEFAULT_RERAIL_CHANNEL;
+  let channel = channelSlot(undefined, options.channel);
   try {
     if (!options.rr?.length) {
       const configuration = treeConfiguration(root, refTree);
       if (configuration.problem?.kind === "manifest") throw new RepositoryManifestError(configuration.problem.message);
-      channel = configuration.channel ?? channel;
+      channel = channelSlot(configuration.channel, options.channel);
       // `--pack` replaces the declared packs: they are not used, and the scan runs the home's installed version of each.
       if (options.packs.length === 0) {
         if (configuration.problem !== undefined) throw new PacksFileError(configuration.problem.message);

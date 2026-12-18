@@ -5,7 +5,7 @@ import { RemoteOutbox } from "../runtime/remote-outbox.js";
 import type { RuleDocument } from "../engine/catalog/rule-store.js";
 import { daemonEndpoint, findRunningDaemon, olderDaemonMessage, type DaemonEndpoint } from "../runtime/daemon-control.js";
 import { remoteSinkEnabled } from "../engine/experimental-features.js";
-import { isRerailChannel, RERAIL_CHANNELS } from "../engine/catalog/repository-rules/repository-manifest.js";
+import { callerChannel } from "../setup/configuration-resolution.js";
 
 import {
   auditSettingsPatchSchema, auditSettingsSchema, type AuditControls, type AuditSettings, type AuditSettingsPatch, type AuditRequest,
@@ -289,7 +289,7 @@ function parseScanArguments(args: readonly string[]): ScanArguments {
       case "--revision":
       case "--analysis-scope":
       case "--rules-ref":
-      case "--default-channel":
+      case "--channel":
         values.set(argument, requireValue(args, index, argument));
         index += 2;
         break;
@@ -306,8 +306,7 @@ function headlessScanOptions({ values, packs, rr, paths }: ScanArguments, ruleDo
   const rulesRef = values.get("--rules-ref");
   const revision = values.get("--revision");
   const analysisScope = values.get("--analysis-scope");
-  const defaultChannel = values.get("--default-channel");
-  if (defaultChannel !== undefined && !isRerailChannel(defaultChannel)) throw new Error(`--default-channel takes ${RERAIL_CHANNELS.join(", ")}, not ${defaultChannel}`);
+  const channel = callerChannel(values.get("--channel"));
   return {
     ruleDocuments,
     repo: values.get("--repo") ?? process.cwd(),
@@ -319,7 +318,7 @@ function headlessScanOptions({ values, packs, rr, paths }: ScanArguments, ruleDo
     ...(rulesRef === undefined ? {} : { rulesRef }),
     ...(revision === undefined ? {} : { revision }),
     ...(analysisScope === undefined ? {} : { analysisScope }),
-    ...(defaultChannel === undefined ? {} : { defaultChannel }),
+    ...(channel === undefined ? {} : { channel }),
     ...(paths === undefined ? {} : { paths: [...paths] }),
   };
 }

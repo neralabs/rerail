@@ -55,6 +55,7 @@ import {
   type PackUpdateRun,
   type PackVersion,
 } from "../setup/rule-pack-store.js";
+import { callerChannel, checkoutChannel } from "../setup/configuration-resolution.js";
 import { withPacksLock } from "../setup/packs-lock.js";
 import { runPacksCalibrateCommand } from "./packs-calibrate.js";
 import { folderFromAnswer } from "./repository-setup.js";
@@ -774,11 +775,14 @@ async function update(args: readonly string[], usage: () => string, store: PackS
     write(["No rule packs are installed. `rerail packs recommend` suggests them for what a repository is built with."]);
     return 0;
   }
-  const run = await updatePacks(store, streamProgress(process.stderr));
+  // The channel slot (Decision 0807): this checkout's `.rerail/rerail.json`'s, else `RERAIL_CHANNEL`, else the update
+  // channel `rerail update` recorded.
+  const channel = checkoutChannel(process.cwd()) ?? callerChannel(undefined) ?? updateChannel(store.home);
+  const run = await updatePacks(store, streamProgress(process.stderr), undefined, channel);
   if (run.problems.length > 0) {
     process.stderr.write(`warning: could not check every rule pack for a newer version: ${run.problems.map(clean).join("; ")}\n`);
   }
-  write(packUpdateLines(run, updateChannel(store.home), activeCoreVersion(store.home)));
+  write(packUpdateLines(run, channel, activeCoreVersion(store.home)));
   for (const { update: pack, problem } of run.failed) {
     process.stderr.write(`rerail: could not update ${clean(rulePackShortName(pack.packageName))} to ${clean(pack.available)}: ${clean(problem)}\n`);
   }

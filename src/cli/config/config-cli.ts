@@ -19,18 +19,19 @@ import { defaultRerailHome } from "../../engine/storage/rerail-home.js";
 import { runNpm, type NpmRunner } from "../../runtime/npm.js";
 import { streamProgress } from "../../runtime/progress.js";
 import { defaultInstallPrefix, installResolution, type InstallDocument } from "../../setup/configuration-install.js";
-import { resolveConfiguration, RESOLVE_SCHEMA, type Resolution } from "../../setup/configuration-resolution.js";
+import { callerChannel, channelSlot, resolveConfiguration, RESOLVE_SCHEMA, type Resolution } from "../../setup/configuration-resolution.js";
 import { npmPackStore, npmResolutionRegistry } from "../../setup/rule-pack-store.js";
 import { NpmPackageRegistry } from "../../setup/updater.js";
 import { textRealPath } from "../../engine/catalog/checkout-control.js";
-import { type DeclaredPack, PACKS_FILE, readPacksFileText } from "../../engine/catalog/packs-file/packs-file.js";
+import { type DeclaredPack, PACKS_FILE, PacksFileError, readPacksFile, readPacksFileText } from "../../engine/catalog/packs-file/packs-file.js";
 import {
+  admitsCoreBeforeChannelFloor,
   admitsCoreBeforePacksFloor,
   checkRepositoryManifest,
   checkRepositoryManifestText,
-  isRerailChannel,
   MAX_REPOSITORY_MANIFEST_BYTES,
-  RERAIL_CHANNELS,
+  REPOSITORY_MANIFEST_CHANNEL_CORE,
+  REPOSITORY_MANIFEST_CHANNEL_FLOOR,
   REPOSITORY_MANIFEST_FILE,
   REPOSITORY_MANIFEST_PACKS_CORE,
   REPOSITORY_MANIFEST_PACKS_FLOOR,
@@ -102,12 +103,14 @@ export interface ConfigPlace {
   readonly npm?: NpmRunner;
   /** The Rerail home `install` puts core in without `--prefix`; `defaultRerailHome()` when undefined. */
   readonly home?: string;
+  /** The environment `RERAIL_CHANNEL` is read from; `process.env` when undefined. */
+  readonly env?: NodeJS.ProcessEnv;
 }
 
 const CONFIG_USAGE = [
   "Usage: rerail config check [--json] [--rules-ref <ref>] [--no-rules] [--repo <dir>]",
-  "       rerail config resolve [--json] [--rules-ref <ref>] [--repo <dir>] [--default-channel <latest|next|canary>]",
-  "       rerail config install [--prefix <dir>] [--json] [--rules-ref <ref>] [--repo <dir>] [--default-channel <latest|next|canary>]",
+  "       rerail config resolve [--json] [--rules-ref <ref>] [--repo <dir>] [--channel <latest|next|canary>]",
+  "       rerail config install [--prefix <dir>] [--json] [--rules-ref <ref>] [--repo <dir>] [--channel <latest|next|canary>]",
   "       rerail config migrate [--repo <dir>]",
 ].join("\n");
 
@@ -298,7 +301,9 @@ function say(out: ConfigPlace["out"], lines: readonly string[]): void {
 
 /**
  * `rerail config migrate`: moves the entries of `.rerail/packs.json`, as written and in order, into `packs` of
- * `.rerail/rerail.json`, and removes `.rerail/packs.json`. Keeps a `core` that already excludes every release before
+ * `.rerail/rerail.json`, and removes `.rerail/packs.json`. With a `channel` in the manifest, `core` is set to
+ * `>=0.3.3-0` unless it already excludes every release before {@link REPOSITORY_MANIFEST_CHANNEL_FLOOR} (Decision 0807):
+ * a file refused only for that is moved too. Without one, keeps a `core` that already excludes every release before
  * {@link REPOSITORY_MANIFEST_PACKS_FLOOR} and writes `>=0.3.2-0` without one; stops, naming the `core` to write, rather
  * than rewrite another. Writes nothing unless the result is valid as `rerail config check --no-rules` reads it (the
  * files and the folders they name; it loads no rule file) and fits in 16 KiB. When `.rerail/packs.json` cannot be
@@ -308,18 +313,25 @@ function runMigrate(args: readonly string[], usage: () => string, place: ConfigP
   const { options } = parseArguments(args, { flags: [], options: ["--repo"] }, argument => `Unknown config migrate option: ${argument}\n\n${usage()}`);
   const root = topLevel(resolve(place.cwd, options.get("--repo") ?? "."));
   const coreVersion = activeCoreVersion();
-  const configuration = treeConfiguration(root, undefined, coreVersion);
-  if (configuration.problem !== undefined) {
-    say(place.out, ["Nothing was moved: this repository's Rerail configuration is not valid.", configuration.problem.message]);
+  const read = checkRepositoryManifest(root, coreVersion);
+  // A manifest refused only for a core below the channel floor is the one this command rewrites with the floor.
+  const floored = read.ok ? undefined : read.floored;
+  const configuration = floored === undefined ? treeConfiguration(root, undefined, coreVersion) : undefined;
+  const invalid = configuration?.problem?.message ?? (floored !== undefined && floored.packs === undefined ? packsFileProblem(root) : undefined);
+  if (invalid !== undefined) {
+    say(place.out, ["Nothing was moved: this repository's Rerail configuration is not valid.", invalid]);
     return 1;
   }
-  if (configuration.packs?.file !== PACKS_FILE) {
-    const why = configuration.packs === undefined ? `this repository has no ${PACKS_FILE}` : `${REPOSITORY_MANIFEST_FILE} already lists this repository's packs`;
+  const manifest = floored ?? (read.ok ? read.manifest : undefined);
+  const fromPacksFile = configuration === undefined ? manifest?.packs === undefined && readPacksFileText(root) !== undefined : configuration.packs?.file === PACKS_FILE;
+  if (!fromPacksFile) {
+    const why = manifest?.packs !== undefined ? `${REPOSITORY_MANIFEST_FILE} already lists this repository's packs` : `this repository has no ${PACKS_FILE}`;
     say(place.out, [`There is nothing to move: ${why}.`]);
     return 0;
   }
-  const kept = configuration.core?.range;
-  if (kept !== undefined && admitsCoreBeforePacksFloor(kept)) {
+  const written = manifest?.channel === undefined ? undefined : manifest.core !== undefined && !admitsCoreBeforeChannelFloor(manifest.core) ? manifest.core : REPOSITORY_MANIFEST_CHANNEL_CORE;
+  const kept = written ?? manifest?.core;
+  if (written === undefined && kept !== undefined && admitsCoreBeforePacksFloor(kept)) {
     say(place.out, [
       `Nothing was moved: ${REPOSITORY_MANIFEST_FILE}'s core ${kept} admits Rerail releases before ${REPOSITORY_MANIFEST_PACKS_FLOOR}, which do not read packs from it, and this command does not rewrite a range someone chose.`,
       `Write "core": "${REPOSITORY_MANIFEST_PACKS_CORE}" in ${REPOSITORY_MANIFEST_FILE}, then run rerail config migrate again.`,
@@ -330,9 +342,8 @@ function runMigrate(args: readonly string[], usage: () => string, place: ConfigP
   const { packs: entries } = parseJsonWithoutDuplicateKeys(readPacksFileText(root)!, PACKS_FILE) as { packs: unknown[] };
   // The channel it names and the folders whose own configuration it references stay as they are (Decisions 0807 and
   // 0800 §9).
-  const manifest = checkRepositoryManifest(root, coreVersion);
-  const channel = manifest.ok && manifest.manifest?.channel !== undefined ? { channel: manifest.manifest.channel } : {};
-  const references = manifest.ok && manifest.manifest?.configs !== undefined ? { configs: manifest.manifest.configs } : {};
+  const channel = manifest?.channel === undefined ? {} : { channel: manifest.channel };
+  const references = manifest?.configs === undefined ? {} : { configs: manifest.configs };
   const text = `${JSON.stringify({ core: kept ?? REPOSITORY_MANIFEST_PACKS_CORE, ...channel, packs: entries, ...references }, null, 2)}\n`;
   const path = join(root, REPOSITORY_MANIFEST_FILE);
   const problems: string[] = [];
@@ -361,19 +372,31 @@ function runMigrate(args: readonly string[], usage: () => string, place: ConfigP
     ]);
     return 1;
   }
-  say(place.out, [`Moved ${packCount(entries.length)} from ${PACKS_FILE} into ${REPOSITORY_MANIFEST_FILE} and removed ${PACKS_FILE}. Commit both changes.`]);
+  say(place.out, [
+    ...written === undefined || written === manifest?.core ? [] : [`Set "core" to "${written}": the oldest Rerail that reads "channel" is ${REPOSITORY_MANIFEST_CHANNEL_FLOOR}.`],
+    `Moved ${packCount(entries.length)} from ${PACKS_FILE} into ${REPOSITORY_MANIFEST_FILE} and removed ${PACKS_FILE}. Commit both changes.`,
+  ]);
   return 0;
 }
 
+/** Why the working tree's `.rerail/packs.json` at `root` cannot be read; undefined when it can, or there is none. */
+function packsFileProblem(root: string): string | undefined {
+  try {
+    readPacksFile(root);
+    return undefined;
+  } catch (error) {
+    if (!(error instanceof PacksFileError)) throw error;
+    return error.message;
+  }
+}
+
 /**
- * What `config resolve` and `config install` resolve, by `options` (`--repo`, `--rules-ref`, `--default-channel`):
- * the configuration read whichever Rerail runs (`anyCore`), resolved against npm. A ref that names no commit is a
- * problem, as for `config check`.
+ * What `config resolve` and `config install` resolve, by `options` (`--repo`, `--rules-ref`, `--channel`): the
+ * configuration read whichever Rerail runs (`anyCore`), resolved against npm, with `--channel` or `RERAIL_CHANNEL`
+ * for a file that names no channel. A ref that names no commit is a problem, as for `config check`.
  */
-async function resolvedFor(options: ReadonlyMap<string, string>, usage: () => string, place: ConfigPlace): Promise<Resolution> {
-  const named = options.get("--default-channel");
-  if (named !== undefined && !isRerailChannel(named)) throw new Error(`--default-channel takes ${RERAIL_CHANNELS.join(", ")}, not ${named}\n\n${usage()}`);
-  const defaultChannel: RerailChannel | undefined = named;
+async function resolvedFor(options: ReadonlyMap<string, string>, place: ConfigPlace): Promise<Resolution> {
+  const caller = callerChannel(options.get("--channel"), place.env);
   const root = topLevel(resolve(place.cwd, options.get("--repo") ?? "."));
   const ref = options.get("--rules-ref");
   let at: RulesRefTree | undefined;
@@ -381,10 +404,10 @@ async function resolvedFor(options: ReadonlyMap<string, string>, usage: () => st
     at = ref === undefined ? undefined : resolveRulesRef(root, ref, place.cwd);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    return { schema: RESOLVE_SCHEMA, channel: defaultChannel ?? "latest", core: { range: null, version: null }, packs: [], problems: [{ file: "", message }] };
+    return { schema: RESOLVE_SCHEMA, channel: channelSlot(undefined, caller), core: { range: null, version: null }, packs: [], problems: [{ file: "", message }] };
   }
   try {
-    return await resolveConfiguration(treeConfiguration(root, at, undefined, { anyCore: true }), npmResolutionRegistry(place.npm ?? runNpm), defaultChannel);
+    return await resolveConfiguration(treeConfiguration(root, at, undefined, { anyCore: true }), npmResolutionRegistry(place.npm ?? runNpm), caller);
   } finally {
     at?.source.close?.();
   }
@@ -396,12 +419,12 @@ function sayProblems(out: ConfigPlace["out"], problems: readonly ConfigurationPr
 }
 
 /**
- * `rerail config resolve [--json] [--rules-ref <ref>] [--repo <dir>] [--default-channel <channel>]`: the exact core
+ * `rerail config resolve [--json] [--rules-ref <ref>] [--repo <dir>] [--channel <channel>]`: the exact core
  * and packs the configuration's channel gives (`rerail.resolve/1`). Exit 0 when every version resolved, 1 otherwise.
  */
 async function runResolve(args: readonly string[], usage: () => string, place: ConfigPlace): Promise<number> {
-  const { flags, options } = parseArguments(args, { flags: ["--json"], options: ["--rules-ref", "--repo", "--default-channel"] }, argument => `Unknown config resolve option: ${argument}\n\n${usage()}`);
-  const resolution = await resolvedFor(options, usage, place);
+  const { flags, options } = parseArguments(args, { flags: ["--json"], options: ["--rules-ref", "--repo", "--channel"] }, argument => `Unknown config resolve option: ${argument}\n\n${usage()}`);
+  const resolution = await resolvedFor(options, place);
   if (flags.has("--json")) place.out.write(`${JSON.stringify(resolution, null, 2)}\n`);
   else if (resolution.problems.length > 0) sayProblems(place.out, resolution.problems);
   else {
@@ -414,14 +437,14 @@ async function runResolve(args: readonly string[], usage: () => string, place: C
 }
 
 /**
- * `rerail config install [--prefix <dir>] [--json] [--rules-ref <ref>] [--repo <dir>] [--default-channel <channel>]`:
+ * `rerail config install [--prefix <dir>] [--json] [--rules-ref <ref>] [--repo <dir>] [--channel <channel>]`:
  * what `config resolve` gives, installed into `--prefix` (default: the Rerail home's folder for that core version, as
  * `rerail update` installs it), the packs into its `packs/`. Prints the installed `rerail`, or `rerail.install/1`.
  * Progress goes to stderr. Exit 0 when everything was installed, 1 otherwise.
  */
 async function runInstall(args: readonly string[], usage: () => string, place: ConfigPlace): Promise<number> {
-  const { flags, options } = parseArguments(args, { flags: ["--json"], options: ["--prefix", "--rules-ref", "--repo", "--default-channel"] }, argument => `Unknown config install option: ${argument}\n\n${usage()}`);
-  const resolution = await resolvedFor(options, usage, place);
+  const { flags, options } = parseArguments(args, { flags: ["--json"], options: ["--prefix", "--rules-ref", "--repo", "--channel"] }, argument => `Unknown config install option: ${argument}\n\n${usage()}`);
+  const resolution = await resolvedFor(options, place);
   const named = options.get("--prefix");
   const version = resolution.core.version;
   const prefix = named !== undefined ? resolve(place.cwd, named) : defaultInstallPrefix(place.home ?? defaultRerailHome(), version ?? "");

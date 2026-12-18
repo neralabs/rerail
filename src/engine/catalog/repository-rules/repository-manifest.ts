@@ -101,6 +101,11 @@ export type RepositoryManifestCheck =
     readonly core?: string;
     /** True when the manifest could not be read due to an OS I/O error (e.g. EACCES), not a parsed/refused file. */
     readonly unreadable?: true;
+    /**
+     * The file as read, when it was refused only for a `core` below {@link REPOSITORY_MANIFEST_CHANNEL_FLOOR}: what a
+     * command that writes the file keeps, with `core` set to the floor.
+     */
+    readonly floored?: RepositoryManifest;
   };
 
 /** Strict schema for `.rerail/rerail.json`: `{ "core": "<semver-range>", "channel"?: ..., "packs"?: [...], "configs"?: [...] }`. */
@@ -180,7 +185,7 @@ export function admitsCoreBeforeChannelFloor(range: string): boolean {
  * lists), naming the `core` to write.
  */
 export function channelFloorMessage(label: string, range: string, what: string): string {
-  return `${label} ${what}, which Rerail reads from ${REPOSITORY_MANIFEST_CHANNEL_FLOOR}, but its core ${range} admits earlier releases, which would refuse it. Write "core": "${REPOSITORY_MANIFEST_CHANNEL_CORE}".`;
+  return `${label} ${what}, which Rerail reads from ${REPOSITORY_MANIFEST_CHANNEL_FLOOR}, but its core ${range} admits earlier releases, which would refuse it. Write "core": "${REPOSITORY_MANIFEST_CHANNEL_CORE}" in ${REPOSITORY_MANIFEST_FILE}.`;
 }
 
 /** What of Decision 0807 `channel` and `packs` use, as {@link channelFloorMessage} names it; undefined for neither. */
@@ -302,7 +307,7 @@ export function checkRepositoryManifestText(
     return { ok: false, path, reason: sanitizeMessage(error.message), core };
   }
   const uses = channelFloorUse(manifest.channel, manifest.packs);
-  if (uses !== undefined && admitsCoreBeforeChannelFloor(core)) return { ok: false, path, reason: sanitizeMessage(channelFloorMessage(label, core, uses)), core };
+  if (uses !== undefined && admitsCoreBeforeChannelFloor(core)) return { ok: false, path, reason: sanitizeMessage(channelFloorMessage(label, core, uses)), core, floored: manifest };
   return { ok: true, manifest };
 }
 

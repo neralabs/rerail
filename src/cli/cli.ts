@@ -117,6 +117,7 @@ import {
   type UpdateStatus,
 } from "../setup/updater.js";
 import { packsLeftOutByCore } from "../setup/rule-pack-store.js";
+import { callerChannel, checkoutChannel } from "../setup/configuration-resolution.js";
 import { formatDuration, streamProgress } from "../runtime/progress.js";
 
 const MANAGED_CHILD_ARGUMENT = "--rerail-managed-child";
@@ -679,8 +680,14 @@ async function runUpdateCommand(
     printStatus(await updater.status());
     return 0;
   }
-  const requestedChannel = selectedChannel(args);
-  const channel = authorizedUpdateChannel(policy, requestedChannel);
+  // The channel slot (Decision 0807): the one this checkout's `.rerail/rerail.json` names, else `--channel` or
+  // `RERAIL_CHANNEL`, else `latest` (the updater's own default).
+  const named = checkoutChannel(process.cwd());
+  const given = selectedChannel(args) ?? callerChannel(undefined);
+  if (named !== undefined && given !== undefined && given !== named) {
+    process.stderr.write(`rerail: this repository's .rerail/rerail.json names the ${named} channel, so Rerail updates on ${named}, not ${given}.\n`);
+  }
+  const channel = authorizedUpdateChannel(policy, named ?? given);
   if (action === "check") {
     printUpdateCheck(await updater.check(channel));
     return 0;

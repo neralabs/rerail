@@ -132,7 +132,7 @@ function repositoryPackAtCommit(at: RulesRefTree, label: string, pack: Repositor
 
 /** How a scan gets the version of a published pack that follows the channel (Decision 0807). */
 export interface ScanChannel {
-  /** The channel the configuration names, else the scan's `--default-channel`, else `latest`. */
+  /** The channel slot: the one the configuration names, else the scan's `--channel` or `RERAIL_CHANNEL`, else `latest`. */
   readonly channel: RerailChannel;
   /** Where its versions are read: npm (`npmResolutionRegistry`) by default. */
   readonly registry: ResolutionRegistry;

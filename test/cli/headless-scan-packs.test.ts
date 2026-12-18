@@ -544,18 +544,18 @@ describe("rerail scan with the packs a repository lists in .rerail/rerail.json",
     expect(atRef.violations.map(violation => violation.ruleId)).toEqual(["needles-alpha", "own-rule"]);
   });
 
-  it("runs a pack that follows the channel at the version it gives for the running core: the file's channel, else --default-channel, else latest", async () => {
+  it("runs a pack that follows the channel at the version it gives for the running core: the file's channel, else --channel or RERAIL_CHANNEL, else latest", async () => {
     const root = checkout();
     const home = homeRunning("0.3.3");
-    // needles 2.0.0 is on next, 1.0.0 on latest; core is outside every other tag.
+    // needles 2.0.0 is on next, 1.0.0 on latest.
     const resolutionRegistry: ResolutionRegistry = {
       listing: async () => ({ distTags: new Map([["latest", "1.0.0"], ["next", "2.0.0"]]), versions: ["1.0.0", "2.0.0"] }),
       viewed: async (_packageName, versions) => new Map(versions.map(version => [version, { version, coreRange: ">=0.1.0-0" }])),
     };
-    const needles = async (file: Record<string, unknown>, defaultChannel?: RerailChannel): Promise<unknown> => {
+    const needles = async (file: Record<string, unknown>, channel?: RerailChannel): Promise<unknown> => {
       rmSync(join(root, ".rerail", "packs.json"), { force: true });
       writeFileSync(join(root, ".rerail", "rerail.json"), JSON.stringify({ core: ">=0.3.3-0", ...file, packs: [{ id: "needles" }, { path: "packs/own" }] }));
-      const report = await scanIn(home, root, { resolutionRegistry, ...(defaultChannel === undefined ? {} : { defaultChannel }) });
+      const report = await scanIn(home, root, { resolutionRegistry, ...(channel === undefined ? {} : { channel }) });
       return [report.packs.find(pack => pack.id === "needles")?.version, report.violations.map(violation => violation.ruleId)];
     };
     expect([

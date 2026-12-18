@@ -3,17 +3,57 @@
  * packs it lists, resolved against the registry to one core version and one version of each published pack.
  * `rerail config resolve` prints it, `rerail config install` installs it, and a scan and set-up take the version of a
  * pack that follows the channel from here, for the core that runs: one function, so no two of them disagree.
+ *
+ * Each slot (`channel`, `core`, `packs`) is filled in one order: what the file names, then what the caller passes
+ * (`--channel`, or `RERAIL_CHANNEL` in the environment), then the built-in default (`latest`, any core, no packs).
  */
 import semver from "semver";
 import type { PublishedPack } from "../engine/catalog/packs-file/packs-file.js";
 import { RERAIL_PACKAGE_NAME } from "../engine/package-root.js";
 import { satisfiesCoreRange } from "../engine/catalog/rule-catalog.js";
-import { DEFAULT_RERAIL_CHANNEL, REPOSITORY_MANIFEST_FILE, type RerailChannel } from "../engine/catalog/repository-rules/repository-manifest.js";
+import { runGit } from "../engine/git.js";
+import {
+  checkRepositoryManifest,
+  DEFAULT_RERAIL_CHANNEL,
+  isRerailChannel,
+  REPOSITORY_MANIFEST_FILE,
+  RERAIL_CHANNELS,
+  type RerailChannel,
+} from "../engine/catalog/repository-rules/repository-manifest.js";
 import type { ConfigurationProblem, TreeConfiguration } from "../engine/catalog/repository-rules/tree-configuration.js";
-import { fetchProblemReason, fitsCore, type PackListing, type ResolutionRegistry } from "./rule-pack-store.js";
+import { fetchProblemReason, fitsCore, type ResolutionRegistry } from "./rule-pack-store.js";
 
 /** The schema id of `rerail config resolve --json`'s document. */
 export const RESOLVE_SCHEMA = "rerail.resolve/1";
+
+/** The environment variable that fills the channel slot as `--channel` does, when the file names none. */
+export const CHANNEL_VARIABLE = "RERAIL_CHANNEL";
+
+/**
+ * The channel the caller passes for a file that names none: `--channel` (`flag`), else `RERAIL_CHANNEL`; undefined
+ * for neither. Throws for a value that is no channel.
+ */
+export function callerChannel(flag: string | undefined, env: NodeJS.ProcessEnv = process.env): RerailChannel | undefined {
+  const [value, from] = flag !== undefined ? [flag, "--channel"] : [env[CHANNEL_VARIABLE] || undefined, CHANNEL_VARIABLE];
+  if (value === undefined) return undefined;
+  if (!isRerailChannel(value)) throw new Error(`${from} takes ${RERAIL_CHANNELS.join(", ")}, not ${value}`);
+  return value;
+}
+
+/** The channel slot: the one the file names, else the caller's, else `latest`. */
+export const channelSlot = (file: RerailChannel | undefined, caller: RerailChannel | undefined): RerailChannel => file ?? caller ?? DEFAULT_RERAIL_CHANNEL;
+
+/**
+ * The channel the `.rerail/rerail.json` of the checkout `cwd` is in names, whichever Rerail runs: what `rerail update`
+ * and `rerail packs update` take before their caller's channel. Undefined outside a checkout, without the file or the
+ * key, or for a file that cannot be read: its problem is `rerail config check`'s to report, not an update's.
+ */
+export function checkoutChannel(cwd: string): RerailChannel | undefined {
+  const top = runGit(cwd, ["rev-parse", "--show-toplevel"]);
+  if (top.status !== 0) return undefined;
+  const read = checkRepositoryManifest(top.stdout.replace(/\n$/u, ""), null);
+  return read.ok ? read.manifest?.channel : read.floored?.channel;
+}
 
 /** A published pack as a resolution gives it: `version` null when none could be resolved, with a problem saying why. */
 export interface ResolvedPack {
@@ -27,7 +67,7 @@ export interface ResolvedPack {
 /** `rerail config resolve --json`'s document: exact versions only, or null with a problem naming why. */
 export interface Resolution {
   readonly schema: typeof RESOLVE_SCHEMA;
-  /** The channel resolved on: the file's, else the caller's default, else `latest`. */
+  /** The channel resolved on: the file's, else the caller's, else `latest`. */
   readonly channel: RerailChannel;
   /** The file's `core` range (null without a manifest, which admits any core) and the core version it resolved to. */
   readonly core: { readonly range: string | null; readonly version: string | null };
@@ -39,81 +79,63 @@ export interface Resolution {
 /** One package's version resolved, or the problem that left it unresolved. */
 export type ResolvedVersion = { readonly version: string } | { readonly problem: ConfigurationProblem };
 
-/** Whether `channel` carries `version`: `canary` carries prereleases, `next` and `latest` releases only. */
-const channelAdmits = (channel: RerailChannel, version: string): boolean => channel === "canary" || semver.prerelease(version) === null;
-
-/**
- * The version of `listing` that `channel` gives among those `fits` takes: its dist-tag's when that fits, else the
- * newest the channel admits that does, else undefined. `fits` sees each candidate newest first, the tagged one first.
- */
-async function channelVersion(listing: PackListing, channel: RerailChannel, fits: (versions: readonly string[]) => Promise<string | undefined>): Promise<string | undefined> {
-  const tagged = listing.distTags.get(channel);
-  const valid = tagged !== undefined && semver.valid(tagged) !== null ? tagged : undefined;
-  if (valid !== undefined) {
-    const found = await fits([valid]);
-    if (found !== undefined) return found;
-  }
-  const others = listing.versions.filter(version => version !== valid && semver.valid(version) !== null && channelAdmits(channel, version)).sort(semver.rcompare);
-  return others.length === 0 ? undefined : await fits(others);
+/** The version `packageName` has under the dist-tag `channel`; undefined when it has none semver reads. */
+async function channelVersion(registry: ResolutionRegistry, packageName: string, channel: RerailChannel): Promise<string | undefined> {
+  const tagged = (await registry.listing(packageName)).distTags.get(channel);
+  return tagged !== undefined && semver.valid(tagged) !== null ? tagged : undefined;
 }
 
 /**
- * The version of the published pack `pack` that runs on core `core` on `channel`: the version the file pins, when its
- * core range admits `core`; for a pack that follows the channel, the pack's version under the channel's dist-tag when
- * its core range admits `core`, else the newest the channel admits whose range does. A problem, naming `file`, says
- * why there is none.
+ * The version of the published pack `pack` that runs on core `core` on `channel`: the version the file pins, or, for a
+ * pack that follows the channel, its version under the channel's dist-tag. Either must name a core range that admits
+ * `core`. A problem, naming `file` and the pack, says why there is none.
  */
 export async function resolvePackVersion(
   pack: PublishedPack, channel: RerailChannel, core: string, registry: ResolutionRegistry, file: string,
 ): Promise<ResolvedVersion> {
   const problem = (message: string) => ({ problem: { file, message } });
   try {
-    if (pack.version !== undefined) {
-      const viewed = (await registry.viewed(pack.packageName, [pack.version])).get(pack.version);
-      if (viewed === undefined) return problem(`${file} pins ${pack.packageName}@${pack.version}, which npm does not have`);
-      if (!fitsCore(viewed, core, pack.packageName)) {
-        return problem(`${file} pins ${pack.packageName}@${pack.version}, which needs Rerail ${viewed.coreRange}, not ${core}: pin a version for ${core}, or leave "version" out for the channel's`);
-      }
-      return { version: pack.version };
-    }
-    const fits = async (versions: readonly string[]): Promise<string | undefined> => {
-      const viewed = await registry.viewed(pack.packageName, versions);
-      return versions.find(version => viewed.has(version) && fitsCore(viewed.get(version)!, core, pack.packageName));
-    };
-    const version = await channelVersion(await registry.listing(pack.packageName), channel, fits);
-    if (version === undefined) return problem(`${file} lists ${pack.packageName}, and npm has no version of it on the ${channel} channel for Rerail ${core}`);
-    return { version };
+    const version = pack.version ?? await channelVersion(registry, pack.packageName, channel);
+    if (version === undefined) return problem(`${file} lists ${pack.packageName}, which has no version on the ${channel} channel. Pin a version, or change channel.`);
+    const viewed = (await registry.viewed(pack.packageName, [version])).get(version);
+    if (viewed === undefined) return problem(`${file} pins ${pack.packageName}@${version}, which npm does not have`);
+    if (fitsCore(viewed, core, pack.packageName)) return { version };
+    return problem(pack.version === undefined
+      ? `${file} lists ${pack.packageName}, whose ${channel} version ${version} needs Rerail ${viewed.coreRange}, not ${core}. Pin a version for ${core}, or change channel.`
+      : `${file} pins ${pack.packageName}@${version}, which needs Rerail ${viewed.coreRange}, not ${core}. Pin a version for ${core}, or leave "version" out for the channel's.`);
   } catch (error) {
     return problem(fetchProblemReason(pack.packageName, error));
   }
 }
 
 /**
- * The core version `channel` gives for the `core` range `range` (undefined: any): the channel's dist-tag version when
- * `range` admits it, else the newest version the channel admits that `range` does. A problem says why there is none.
+ * The core version `channel` gives: its dist-tag's version, which the `core` range `range` (undefined: any) must
+ * admit. A channel at a version the range leaves out is a problem, never a fallback to another version: the file
+ * then names the channel or the range it means.
  */
 async function resolveCore(range: string | undefined, channel: RerailChannel, registry: ResolutionRegistry): Promise<ResolvedVersion> {
   const file = range === undefined ? "" : REPOSITORY_MANIFEST_FILE;
   try {
-    const inRange = async (versions: readonly string[]) => versions.find(version => range === undefined || satisfiesCoreRange(version, range));
-    const version = await channelVersion(await registry.listing(RERAIL_PACKAGE_NAME), channel, inRange);
-    if (version !== undefined) return { version };
-    const admitted = range === undefined ? "" : ` that ${file}'s core ${range} admits`;
-    return { problem: { file, message: `npm has no version of ${RERAIL_PACKAGE_NAME} on the ${channel} channel${admitted}` } };
+    const version = await channelVersion(registry, RERAIL_PACKAGE_NAME, channel);
+    if (version === undefined) return { problem: { file, message: `npm has no ${RERAIL_PACKAGE_NAME} on the ${channel} channel` } };
+    if (range !== undefined && !satisfiesCoreRange(version, range)) {
+      return { problem: { file, message: `The ${channel} channel is at ${version}, which this file's core (${range}) doesn't admit. Change channel, or widen core.` } };
+    }
+    return { version };
   } catch (error) {
     return { problem: { file, message: fetchProblemReason(RERAIL_PACKAGE_NAME, error) } };
   }
 }
 
 /**
- * The exact Rerail `configuration` (a tree's, read with `anyCore`) runs: the channel its file names, else
- * `defaultChannel` (a deployment's), else `latest`; the core that channel gives for its `core` range; and each
- * published pack it lists at the version it pins, or the version the channel gives for that core. A configuration that
- * cannot be read, a package npm cannot give, and a version nothing fits are each a problem, never a throw, and leave the
- * versions they stop at null.
+ * The exact Rerail `configuration` (a tree's, read with `anyCore`) runs: on the channel slot (`channelSlot`: the
+ * file's, else `caller`, else `latest`), the core that channel is at, and each published pack the configuration lists
+ * at the version it pins, or at its version on the channel. A configuration that cannot be read, a package npm cannot
+ * give, a channel `core` leaves out, and a pack whose version needs another core are each a problem, never a throw,
+ * and leave the versions they stop at null.
  */
-export async function resolveConfiguration(configuration: TreeConfiguration, registry: ResolutionRegistry, defaultChannel?: RerailChannel): Promise<Resolution> {
-  const channel = configuration.channel ?? defaultChannel ?? DEFAULT_RERAIL_CHANNEL;
+export async function resolveConfiguration(configuration: TreeConfiguration, registry: ResolutionRegistry, caller?: RerailChannel): Promise<Resolution> {
+  const channel = channelSlot(configuration.channel, caller);
   const range = configuration.core?.range;
   const declared = configuration.packs;
   const listed = new Map<string, { pack: PublishedPack; file: string }>();

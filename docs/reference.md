@@ -50,7 +50,13 @@ A **rule pack** (`packs/<id>/`, [pack format](pack-format.md)) holds rule docume
 
 A repository can list the packs it runs in `.rerail/rerail.json` (or the earlier `.rerail/packs.json`; [rule packs declared in the repository](repository-packs.md)). `rerail config check [--json] [--rules-ref <ref>] [--no-rules]` says whether that configuration is valid, as a scan reads it: both files, the folders they name, and the repository's own rule files (`.rerail/rules/` and every `path` pack) loaded with the engine; `--no-rules` checks the files alone. It exits 0 when valid and 1 when not, installs nothing, and opens neither the database nor the daemon, so it runs before Rerail is set up; `--json` prints a `rerail.config/1` document ([checking the configuration](repository-packs.md#checking-the-configuration)). `rerail config migrate` moves `.rerail/packs.json`'s entries into `.rerail/rerail.json` and removes it, writing nothing unless the result is valid.
 
-The file can name a release `channel` (`latest`, `next` or `canary`), and list packs without a `version` that follow it. `rerail config resolve [--json] [--rules-ref <ref>] [--repo <dir>] [--default-channel <channel>]` prints the exact core and pack versions the configuration resolves to (`rerail.resolve/1`). `rerail config install [--prefix <dir>] [--json]`, with the same options, installs them into `<dir>` (default: the Rerail home's `versions/<version>`) and prints the installed `rerail`. A machine without Rerail starts with `npx -y @neralabs/rerail@canary config install` ([resolving and installing](repository-packs.md#resolving-and-installing)).
+`core` is the oldest Rerail that reads this file; older ones refuse it instead of misreading it. The file can name a release `channel` (`latest`, `next` or `canary`), and list packs without a `version` that follow it; a file that names none takes `--channel` or `RERAIL_CHANNEL`, else `latest`. `rerail config resolve [--json] [--rules-ref <ref>] [--repo <dir>] [--channel <channel>]` prints the exact core and pack versions the configuration resolves to (`rerail.resolve/1`). `rerail config install [--prefix <dir>] [--json]`, with the same options, installs them into `<dir>` (default: the Rerail home's `versions/<version>`) and prints the installed `rerail` ([resolving and installing](repository-packs.md#resolving-and-installing)). To install what a repository's file names:
+
+```sh
+npx -y @neralabs/rerail@canary config install
+```
+
+It becomes `@latest` once Rerail 0.3.3 is on `latest`.
 
 <details>
 <summary>How matching works, and your own packs</summary>
@@ -405,7 +411,9 @@ rerail update             # install and activate a newer version from latest
 rerail update --channel next   # the same from another dist-tag (next: release candidates)
 ```
 
-`rerail update` backs up the database, installs and validates the new version, activates it, and re-registers your connected coding agents. Without `--channel` it always installs from `latest`, even on a computer that `--channel next` moved to `next`, and moves that computer back to `latest` once `latest` has its version or a newer one. A `next` build `latest` has not reached stays, with its channel, and the update says so; it never moves a version back. It names each step on stderr as it starts, and ends by updating each installed rule pack to the newest version that fits the active core.
+In a repository whose `.rerail/rerail.json` names a `channel`, `rerail update` and `rerail packs update` update on that channel, and `rerail update` says so when `--channel` names another. Elsewhere `--channel`, else `RERAIL_CHANNEL`, picks the channel.
+
+`rerail update` backs up the database, installs and validates the new version, activates it, and re-registers your connected coding agents. Without a channel from the file, `--channel` or `RERAIL_CHANNEL` it always installs from `latest`, even on a computer that `--channel next` moved to `next`, and moves that computer back to `latest` once `latest` has its version or a newer one. A `next` build `latest` has not reached stays, with its channel, and the update says so; it never moves a version back. It names each step on stderr as it starts, and ends by updating each installed rule pack to the newest version that fits the active core.
 
 <details>
 <summary>Update steps and failures</summary>

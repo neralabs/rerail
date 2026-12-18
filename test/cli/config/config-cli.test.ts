@@ -86,8 +86,13 @@ async function config(root: string, ...args: string[]): Promise<{ status: number
 }
 
 async function configWith(npm: NpmRunner | undefined, root: string, ...args: string[]): Promise<{ status: number; out: string }> {
+  return await configIn({ npm, env: {} }, root, ...args);
+}
+
+/** `rerail config <args>` in `root` with `npm` for its registry and `env` for `RERAIL_CHANNEL`. */
+async function configIn({ npm, env }: { npm: NpmRunner | undefined; env: NodeJS.ProcessEnv }, root: string, ...args: string[]): Promise<{ status: number; out: string }> {
   const out: string[] = [];
-  const status = await runConfigCommand(args, () => "usage", { cwd: root, out: { write: text => out.push(text) }, ...(npm === undefined ? {} : { npm }) });
+  const status = await runConfigCommand(args, () => "usage", { cwd: root, out: { write: text => out.push(text) }, env, ...(npm === undefined ? {} : { npm }) });
   return { status, out: out.join("") };
 }
 
@@ -548,6 +553,12 @@ describe("rerail config migrate", () => {
       running: "0.3.3",
       written: { core: ">=0.3.3-0", channel: "next", packs: ENTRIES },
     },
+    {
+      name: "setting core to the channel's floor for a manifest whose core admits releases that do not read channel",
+      files: { ".rerail/rerail.json": manifest({ core: ">=0.3.2-0", channel: "canary" }) },
+      running: "0.3.3",
+      written: { core: ">=0.3.3-0", channel: "canary", packs: ENTRIES },
+    },
   ])("moves the entries as written and in order $name, and removes .rerail/packs.json", async ({ files, running, written }) => {
     runningRerail(running);
     const root = repository({ ".rerail/packs.json": packsFile(ENTRIES), ...OWN_PACK, ...files });
@@ -707,17 +718,17 @@ describe("rerail config resolve", () => {
     });
   });
 
-  it("follows --default-channel only where the file names no channel, and exits 1 with the problem where nothing fits", async () => {
+  it("takes --channel, else RERAIL_CHANNEL, only where the file names no channel, and exits 1 when the channel's core is outside core", async () => {
     runningRerail("0.3.2");
     const { npm } = registryNpm(REGISTRY);
     const unnamed = repository({ ".rerail/rerail.json": manifest({ core: ">=0.3.2-0" }) });
-    const channels = await Promise.all([[], ["--default-channel", "canary"]].map(async args => JSON.parse((await configWith(npm, unnamed, "resolve", "--json", ...args)).out) as { channel: string; core: { version: string } }));
-    expect(channels.map(({ channel, core }) => [channel, core.version])).toEqual([["latest", "0.3.2"], ["canary", "0.3.3-canary.2"]]);
+    const resolved = async (env: NodeJS.ProcessEnv, ...args: string[]) => JSON.parse((await configIn({ npm, env }, unnamed, "resolve", "--json", ...args)).out) as { channel: string; core: { version: string } };
+    const channels = [await resolved({ RERAIL_CHANNEL: "next" }, "--channel", "canary"), await resolved({ RERAIL_CHANNEL: "next" })];
+    expect(channels.map(({ channel, core }) => [channel, core.version])).toEqual([["canary", "0.3.3-canary.2"], ["next", "0.3.2"]]);
     const named = repository({ ".rerail/rerail.json": manifest({ core: ">=0.3.3-0", channel: "next" }) });
-    // Next's 0.3.2 is outside the range, and npm has no release past it: the default channel does not apply.
-    const { status, out } = await configWith(npm, named, "resolve", "--json", "--default-channel", "canary");
-    expect({ status, document: JSON.parse(out) as unknown }).toMatchObject({ status: 1, document: { channel: "next", core: { version: null }, problems: [{ file: ".rerail/rerail.json" }] } });
-    await expect(configWith(npm, unnamed, "resolve", "--default-channel", "beta")).rejects.toThrow(/^--default-channel takes latest, next, canary, not beta/u);
+    const { status, out } = await configIn({ npm, env: { RERAIL_CHANNEL: "canary" } }, named, "resolve", "--channel", "canary");
+    expect({ status, out }).toEqual({ status: 1, out: ".rerail/rerail.json: The next channel is at 0.3.2, which this file's core (>=0.3.3-0) doesn't admit. Change channel, or widen core.\n" });
+    await expect(configWith(npm, unnamed, "resolve", "--channel", "beta")).rejects.toThrow(/^--channel takes latest, next, canary, not beta/u);
   });
 
   it("refuses a file whose core admits releases that do not read channel, naming the core to write", async () => {
@@ -726,7 +737,7 @@ describe("rerail config resolve", () => {
     const { status, out } = await configWith(registryNpm(REGISTRY).npm, root, "resolve", "--json");
     expect({ status, problems: (JSON.parse(out) as { problems: unknown }).problems }).toEqual({
       status: 1,
-      problems: [{ file: ".rerail/rerail.json", message: '.rerail/rerail.json names a channel, which Rerail reads from 0.3.3, but its core ^0.3.2-0 admits earlier releases, which would refuse it. Write "core": ">=0.3.3-0".' }],
+      problems: [{ file: ".rerail/rerail.json", message: '.rerail/rerail.json names a channel, which Rerail reads from 0.3.3, but its core ^0.3.2-0 admits earlier releases, which would refuse it. Write "core": ">=0.3.3-0" in .rerail/rerail.json.' }],
     });
   });
 });
