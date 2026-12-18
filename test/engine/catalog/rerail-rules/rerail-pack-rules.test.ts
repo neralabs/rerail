@@ -230,6 +230,70 @@ describe("the engine's readings kept between processes", () => {
     const kept = JSON.parse(readFileSync(join(home, PACK_COMPILE_CHECKS_FILE), "utf8")) as { descriptions?: Record<string, { id: string }> }[];
     expect(Object.values(kept[0]?.descriptions ?? {}).map(description => description.id).sort()).toEqual(["rr-sample-assert", "rr-sample-deprecated-call", "rr-sample-print-call"]);
   });
+
+  it("reuses a kept reading at a different directory when the rule and its included files have identical bytes, even after the original folder is removed", () => {
+    const staged = samplePack();
+    const installed = samplePack();
+    const stagedRule = join(staged, "rules", "rr-sample-print-call.rerail");
+    const installedRule = join(installed, "rules", "rr-sample-print-call.rerail");
+    const asked: string[][] = [];
+    const describe = (paths: readonly string[]): RrDescription[] => {
+      asked.push([...paths]);
+      return paths.map(path => reading(staged, path));
+    };
+    const kept = new Map<string, RerailDescription>();
+    const describer = keptRerailDescriber(kept, (path, description) => kept.set(path, description), describe);
+    describer([stagedRule]);
+    expect(asked).toEqual([[stagedRule]]);
+    // Remove the staging copy (as discoverPacks does via fetch.release()) and describe the identical installed copy.
+    removeFolderSync(staged);
+    const [reused] = describer([installedRule]);
+    expect(asked).toEqual([[stagedRule]]);
+    expect(reused?.ok).toBe(true);
+    if (reused?.ok) {
+      expect(reused.path).toBe(installedRule);
+      expect(reused.files.map(file => file.path)).toEqual([installedRule, join(installed, LIBRARY)]);
+    }
+    // Editing the pack-local included library invalidates the relocated cache entry and re-asks the engine.
+    appendFileSync(join(installed, LIBRARY), "// changed\n");
+    const describeInstalled = (paths: readonly string[]): RrDescription[] => {
+      asked.push([...paths]);
+      return paths.map(path => reading(installed, path));
+    };
+    keptRerailDescriber(kept, (path, description) => kept.set(path, description), describeInstalled)([installedRule]);
+    expect(asked).toEqual([[stagedRule], [installedRule]]);
+  });
+
+  it("merges new readings without pruning existing installed pack readings when saved with merge: true", { timeout: CHILD_TIMEOUT }, () => {
+    const home = realpathSync(mkdtempSync(join(tmpdir(), "rerail-rr-merge-")));
+    temporary.push(home);
+    const installed = samplePack();
+    const staged = samplePack();
+    const first = packCompileChecks(home);
+    readRuleCatalog([installed], { compile: true, compileChecks: first });
+    first.save();
+
+    const second = packCompileChecks(home);
+    readRuleCatalog([staged], { compile: true, compileChecks: second });
+    second.save({ merge: true });
+
+    const saved = JSON.parse(readFileSync(join(home, PACK_COMPILE_CHECKS_FILE), "utf8")) as { descriptions?: Record<string, { id: string }> }[];
+    const paths = Object.keys(saved[0]?.descriptions ?? {});
+    expect(paths.some(path => path.startsWith(installed))).toBe(true);
+    expect(paths.some(path => path.startsWith(staged))).toBe(true);
+
+    // Removing the staged folder and merging a third staging read drops the stale missing staged paths while keeping installed.
+    removeFolderSync(staged);
+    const staged2 = samplePack();
+    const third = packCompileChecks(home);
+    readRuleCatalog([staged2], { compile: true, compileChecks: third });
+    third.save({ merge: true });
+    const savedAfter = JSON.parse(readFileSync(join(home, PACK_COMPILE_CHECKS_FILE), "utf8")) as { descriptions?: Record<string, { id: string }> }[];
+    const pathsAfter = Object.keys(savedAfter[0]?.descriptions ?? {});
+    expect(pathsAfter.some(path => path.startsWith(installed))).toBe(true);
+    expect(pathsAfter.some(path => path.startsWith(staged))).toBe(false);
+    expect(pathsAfter.some(path => path.startsWith(staged2))).toBe(true);
+  });
 });
 
 describe("the checkout catalog's .rerail rules", { timeout: CHILD_TIMEOUT }, () => {

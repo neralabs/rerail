@@ -30,7 +30,7 @@ import { APPROVAL_GUARD_SKIP_REASON, approvalAsked, assertNothingAsksForApproval
 import { candidateSlashCommands, notShippedReason } from "../support/inventories.js";
 import { uninstallDryRuns } from "../support/candidate-features.js";
 import type { CandidateSet } from "../support/candidate-set.js";
-import { AGENT_TIER, builtPlugin, publishedPlugin, CLAUDE_PROVIDER_VARIABLES, CLAUDE_RUN_LIMIT_MS, claude, cleanLauncherOutput, ghCalls, ghWrites, inFreshSandbox, launcherCalls, requireDisposableRunner, requireProviderVariables, shellCalls, withRetry } from "../support/claude-code.js";
+import { AGENT_TIER, builtPlugin, publishedPlugin, CLAUDE_PROVIDER_VARIABLES, CLAUDE_RUN_LIMIT_MS, claude, cleanLauncherOutput, ghCalls, ghWrites, inFreshSandbox, launcherCalls, requireDisposableRunner, requireProviderVariables, shellCalls, shellOutputs, withRetry } from "../support/claude-code.js";
 import { auditSettled, awaitFindings, warmCheckoutRules } from "../support/audit.js";
 import { approveWhereAsked } from "../support/created-rule.js";
 import { daemonClient, readDaemonFile } from "../support/daemon-client.js";
@@ -97,7 +97,7 @@ async function setUpForClaude(sandbox: Sandbox, candidate: CandidateSet): Promis
  * the session's shell calls, the output the skill relays; undefined when no set-up output offers a default answer.
  */
 function setupReply(transcriptPath: string): string | undefined {
-  const asked = shellCalls(transcriptPath).map(({ output }) => output).filter((output) => output.includes("--answer ")).at(-1);
+  const asked = shellOutputs(transcriptPath).filter((output) => output.includes("--answer ")).at(-1);
   if (asked === undefined) return undefined;
   const lines = asked.split("\n");
   for (const answer of Object.values(SETUP_ANSWERS)) {
