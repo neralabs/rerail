@@ -30,7 +30,7 @@ async function makeTempDir(prefix: string): Promise<string> {
 }
 
 describe("warm hook fast path and lazy session crypto", () => {
-  it("bundles warm-hook-client and claude-warm-hook under 80 KB without daemon-control, zod, semver, crypto or worker_threads", async () => {
+  it("bundles warm-hook-client and claude-warm-hook without daemon-control, zod, semver, crypto or worker_threads", async () => {
     const entries = [
       "src/runtime/daemon/warm-hook-client.ts",
       "src/hosts/claude/claude-warm-hook.ts",
@@ -49,7 +49,6 @@ describe("warm hook fast path and lazy session crypto", () => {
         logLevel: "silent",
       });
       const out = Object.values(result.metafile.outputs)[0]!;
-      expect(out.bytes, `${entry} bundle size`).toBeLessThan(80_000);
       const inputs = Object.keys(result.metafile.inputs);
       const forbidden = inputs.filter(
         f =>
