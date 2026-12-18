@@ -27,6 +27,7 @@ bash formal/upgrade/tla/check.sh current --scenario configuration MigrationIdemp
 bash formal/upgrade/tla/check.sh current --scenario personal NoRuleLost
 bash formal/upgrade/tla/check.sh current --scenario rollout --fair EveryRuleRunsEventually
 bash formal/upgrade/tla/check-home.sh guarded
+bash formal/upgrade/tla/check-home.sh reader-capability
 TLC_TRACE=/tmp/home-stale.json bash formal/upgrade/tla/check-home.sh stale
 python3 formal/upgrade/tla/trace.py /tmp/home-stale.json --final
 ```
@@ -117,7 +118,8 @@ then records matching `runtime_source_document_json`/`runtime_source_hash` with 
 Readers must invalidate that projection when the raw source changes. The team graph has no in-place raw-row edit;
 `HomeSync` separately explores stale-plan external writers, not the full projection-cache invalidation algorithm.
 Neither graph proves that arbitrary old binaries can run newly authored target-only semantics. Those readers see
-the preserved older payload; supported managed downgrade must check `requires_new_core` under the shared home lock.
+the preserved older payload. A `requires_new_core`/version-threshold check alone does not establish support for an
+intermediate reader without the projection capability; the additional reader seam below covers that distinction.
 
 ## `HomeSync.tla`
 
@@ -145,5 +147,48 @@ Critical refinement obligations for an implementation:
    abstracted, not verified by these digest transitions.
 4. Eventual settling assumes both external writers quiesce, finitely many crashes, and weak fairness of planning,
    applying and conflict reporting. With a writer editing forever, convergence is neither required nor claimed.
+
+## `ReaderCapability.tla`
+
+This small extension refines the `UpgradeTeam.NewLib`/personal-projection compatibility seam, not the full upgrade
+protocol. The earlier two-reader graphs and their results remain unchanged: their `new` reader means one that
+actually implements the home-files/projection contract, **not every release >=0.3**.
+
+Three abstract readers are explicit: `legacy027` reads preserved raw text; `unaware03` lacks home-files/projection
+support and reads raw text; `homeFilesV1` reads the validated canonical rule. The measured intermediate-reader case
+motivates allowing raw legacy text to be unreadable to `unaware03` even when `legacy027` reads it. No native probe
+is rerun by these checks, and no private rule source is included.
+
+Finite state: one migrated home, zero or one rule, four home shapes (`empty`, `mechanical`, `authored`, `newFile`).
+Mechanical raw A2 and canonical A3 both have meaning A; authored canonical B3 has meaning B while raw remains A2;
+a new file has B3 with no raw row. For mechanical/authored cases the intermediate reader's raw loadability is both
+true and false. There are 18 initial combinations (three readers times six home/loadability cases), followed only
+by selection and, when accepted, one session. No crash, filesystem or repository state is added.
+
+- `ReaderCapability.cfg`: the corrected capability guard permits empty homes for all readers, mechanical rollback
+  for `legacy027`, and all canonical states for `homeFilesV1`. It refuses nonempty canonical homes for `unaware03`
+  even if that particular raw rule happens to load, and refuses authored/new files for `legacy027`.
+  `MeaningPreserved` checks every admitted session's meaning; the two refusal invariants check unsupported readers.
+  `SupportedCaseNotRefused`, fair `SupportedCaseRuns` and `Completion` require actual supported progress, not just
+  refusal-based safety. Weak fairness covers only the two selection/session actions, with no external edits.
+- `ReaderCapability-version-only.cfg`: the old >=0.3 exemption admits `unaware03`. This targeted negative check
+  starts from the mechanical home only (six initial reader/loadability cases), retaining the same meaning invariant:
+  the unaware reader can accept A2, then observe `unreadable` instead of A. This is an expected counterexample.
+- `ReaderCapability-deny-all.cfg`: rejecting every reader must violate `SupportedCaseNotRefused`; this negative
+  control prevents a fail-closed policy from vacuously satisfying the corrected-positive completion requirements.
+
+All three cases are registered in `jobs/designs.txt` and use the existing `run-all.sh`/`check-home.sh` driver. Run
+only this extension without repeating the earlier graphs:
+
+```sh
+grep '^reader-' formal/upgrade/tla/jobs/designs.txt > /tmp/reader-capability.jobs
+bash formal/upgrade/tla/run-all.sh /tmp/reader-tlc /tmp/reader-capability.jobs
+```
+
+Assumptions: reader classification/marker truth and the staged reader implementation match these abstract kinds;
+validated A2/A3 have the same meaning; `homeFilesV1` faithfully evaluates canonical text. The guard knows the
+canonical IDs and distinguishes validated mechanical rollback from authored/new state. This does not prove marker
+detection, compiler/semantic correctness, TypeScript integration, atomic locking, SQLite WAL/fsync, power-loss
+durability, or correctness against an uncooperative file writer. Existing concurrency-model limitations still apply.
 
 No `sorry`, skipped counterexamples, axioms asserting safety, or claims of filesystem implementation proof are used.
