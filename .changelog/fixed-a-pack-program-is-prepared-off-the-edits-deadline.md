@@ -1,1 +1,1 @@
-Installing a large pack such as Python, or `rerail update`, prepares its rules before the first edit; smaller packs a repository uses together are prepared together. A new worker reads a private copy of the prepared rules. Cross-file rules such as the Node pack's defaults share the file list for one check.
+Installing a large pack such as Python, or `rerail update`, prepares its rules before the first edit; smaller packs a repository uses together are prepared together. A new worker reads a private copy of the prepared rules, and removing a pack removes its prepared rules.
