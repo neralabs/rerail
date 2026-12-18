@@ -59,8 +59,9 @@ const ON_MAIN = new Set(["abc123", "fed999"]);
  * An artifact as the GitHub API lists it, with the workflow run that uploaded it: by default a successful dispatch run
  * of journeys.yml on main in this repository, at a commit on main. `run` overrides the run's fields.
  */
-function artifact(name, { expired = false, runId = 77, run = {} } = {}) {
+function artifact(name, { expired = false, runId = 77, run = {}, jobs = [] } = {}) {
   return {
+    jobs,
     id: runId * 10,
     name,
     expired,
@@ -86,11 +87,14 @@ function answer(url, artifacts, { tags, listed }) {
   const runId = /\/actions\/runs\/(\d+)$/u.exec(url)?.[1];
   const tag = /\/git\/ref\/tags\/([^/]+)$/u.exec(url)?.[1];
   const compared = /\/compare\/main\.\.\.([^/]+)$/u.exec(url)?.[1];
+  const jobsOf = /\/actions\/runs\/(\d+)\/jobs\?/u.exec(url)?.[1];
+  const start = (Number(new URL(url).searchParams.get("page") ?? "1") - 1) * 100;
+  if (jobsOf !== undefined) return { jobs: (artifacts.find((one) => String(one.run.id) === jobsOf)?.jobs ?? []).slice(start, start + 100) };
   if (tag !== undefined) return tags[decodeURIComponent(tag)] === undefined ? undefined : { object: { type: "commit", sha: tags[decodeURIComponent(tag)] } };
   if (runId !== undefined) return artifacts.find((one) => String(one.run.id) === runId)?.run;
   // compare/main...<sha>: `behind` when main descends from the commit, `ahead` when the commit is on a branch off main.
   if (compared !== undefined) return { status: ON_MAIN.has(compared) ? "behind" : "ahead" };
-  return { total_count: listed.length, artifacts: listed };
+  return { total_count: listed.length, artifacts: listed.slice(start, start + 100) };
 }
 
 /**
@@ -100,7 +104,7 @@ function answer(url, artifacts, { tags, listed }) {
  */
 function github(artifacts, { status = 200, tags = { "v0.2.3": "abc123", "v0.2.3-next.1": "abc123" } } = {}) {
   const requests = [];
-  const listed = artifacts.map(({ run: _run, ...rest }) => rest);
+  const listed = artifacts.map(({ run: _run, jobs: _jobs, ...rest }) => rest);
   const fetch = async (url, init) => {
     requests.push({ url: String(url), headers: init?.headers ?? {} });
     const body = answer(String(url), artifacts, { tags, listed });
@@ -112,11 +116,10 @@ function github(artifacts, { status = 200, tags = { "v0.2.3": "abc123", "v0.2.3-
 const ENV = { GITHUB_REPOSITORY: "neralabs/rerail", GH_TOKEN: "token-for-tests", GITHUB_API_URL: "https://api.github.test", GITHUB_SERVER_URL: "https://github.test" };
 
 /** Runs the script's entry point with npm, GitHub, the environment and output stubbed: its exit code and what it printed. */
-async function run(argv, { fetch = github([]).fetch, env = ENV, npm = view } = {}) {
+async function run(argv, { fetch = github([]).fetch, env = ENV, npm = view, registry, git, root = repository() } = {}) {
   const lines = [];
-  const root = repository();
   const packNames = async () => publishedPackNames(root);
-  const code = await main(argv, { view: npm, packNames, fetch, env, root, cwd: mkdtempSync(join(scratch, "cwd-")), print: (line) => lines.push(line) });
+  const code = await main(argv, { view: npm, packNames, fetch, env, root, npm: registry, git, cwd: mkdtempSync(join(scratch, "cwd-")), print: (line) => lines.push(line) });
   return { code, output: lines.join("\n") };
 }
 
@@ -167,6 +170,39 @@ describe("journeys-record check", () => {
     assert.equal((await run(["check", "--core", "0.2.3"], { fetch: github([preview]).fetch })).code, 0);
     const waiting = artifact(`journeys-pass-${HASH}`, { runId: 88, run: { event: "push", path: ".github/workflows/release.yml", head_branch: "v0.2.3", status: "waiting", conclusion: null } });
     assert.equal((await run(["check", "--core", "0.2.3"], { fetch: github([waiting]).fetch, env: { ...ENV, GITHUB_RUN_ID: "88" } })).code, 0);
+  });
+
+  // A canary run's pass counts by its journeys' record job: a pack job or the downstream notice can fail the run after.
+  it("counts a nightly canary run's pass when its journeys recorded it, whatever the run as a whole came to", async () => {
+    const canaryRun = { event: "schedule", path: ".github/workflows/release-canary.yml", conclusion: "failure" };
+    const recorded = artifact(`journeys-pass-${HASH}`, { run: canaryRun, jobs: [{ name: "Release journeys on the canary / Record the pass", conclusion: "success" }] });
+    assert.equal((await run(["check", "--core", "0.2.3"], { fetch: github([recorded]).fetch })).code, 0);
+    const unrecorded = artifact(`journeys-pass-${HASH}`, { run: canaryRun, jobs: [{ name: "Release journeys on the canary / Record the pass", conclusion: "failure" }] });
+    const { code, output } = await run(["check", "--core", "0.2.3"], { fetch: github([unrecorded]).fetch });
+    assert.equal(code, 1, output);
+    assert.match(output, /a canary run whose release journeys recorded no pass/u);
+    // Only release-canary.yml records a pass from a scheduled run.
+    const scheduled = artifact(`journeys-pass-${HASH}`, { run: { event: "schedule" } });
+    assert.match((await run(["check", "--core", "0.2.3"], { fetch: github([scheduled]).fetch })).output, /a scheduled run of \.github\/workflows\/journeys\.yml/u);
+  });
+
+  it("finds a successful canary record job after 100 matrix jobs, but refuses a failed or absent one there", async () => {
+    const matrix = Array.from({ length: 100 }, (_, index) => ({ name: `Pack ${index}`, conclusion: "success" }));
+    for (const conclusion of ["success", "failure", undefined]) {
+      const record = artifact(`journeys-pass-${HASH}`, {
+        run: { event: "schedule", path: ".github/workflows/release-canary.yml", conclusion: "failure" },
+        jobs: [...matrix, ...(conclusion === undefined ? [] : [{ name: "Release journeys on the canary / Record the pass", conclusion }])],
+      });
+      const result = await run(["check", "--core", "0.2.3"], { fetch: github([record]).fetch });
+      assert.equal(result.code, conclusion === "success" ? 0 : 1, result.output);
+    }
+  });
+
+  it("finds a trusted exact-set pass after 100 artifacts from rejected branch runs", async () => {
+    const rejected = Array.from({ length: 100 }, (_, index) => artifact(`journeys-pass-${HASH}`, { runId: index + 1000, run: { head_branch: "untrusted-branch" } }));
+    const result = await run(["check", "--core", "0.2.3"], { fetch: github([...rejected, artifact(`journeys-pass-${HASH}`, { runId: 9999 })]).fetch });
+    assert.equal(result.code, 0, result.output);
+    assert.match(result.output, /actions\/runs\/9999/u);
   });
 
   // Any run can upload an artifact of any name, and the hash is computable from public npm.
@@ -246,6 +282,24 @@ describe("journeys-record check", () => {
   });
 });
 
+describe("journeys-record downstream set check", () => {
+  it("refuses changed packs under the same core, even when a different set now has a pass", async () => {
+    const result = await run(["check", "--core", "0.2.3", "--channel", "canary", "--hash", "old-tested-hash"], {
+      fetch: github([artifact(`journeys-pass-canary-${HASH}`)]).fetch,
+    });
+    assert.equal(result.code, 1, result.output);
+    assert.match(result.output, /candidate set moved since the journeys passed/u);
+  });
+
+  it("accepts only a canary-channel pass on exactly the tested set", async () => {
+    const args = ["check", "--core", "0.2.3", "--channel", "canary", "--hash", HASH];
+    const refused = await run(args, { fetch: github([artifact(`journeys-pass-${HASH}`)]).fetch });
+    assert.equal(refused.code, 1, refused.output);
+    const passed = await run(args, { fetch: github([artifact(`journeys-pass-canary-${HASH}`)]).fetch });
+    assert.equal(passed.code, 0, passed.output);
+  });
+});
+
 describe("journeys-record resolve", () => {
   it("writes the candidate set with its hash, prints the hash, and sets the step's outputs", async () => {
     const outputs = join(mkdtempSync(join(scratch, "outputs-")), "github-output");
@@ -266,6 +320,220 @@ describe("journeys-record resolve", () => {
     const set = JSON.parse(readFileSync(out, "utf8"));
     assert.deepEqual(set.packs, { "@neralabs/rerail-pack-react": "0.1.13" });
     assert.deepEqual(set.leftOut, { "@neralabs/rerail-pack-python": NOT_ON_NPM });
+  });
+});
+
+describe("journeys-record resolve on the canary channel", () => {
+  // npm with canary builds: core's, and react's; python has none, so a consumer on canary installs its next.
+  const CANARY = {
+    ...PACKUMENTS,
+    "@neralabs/rerail": { "dist-tags": { latest: "0.2.2", next: "0.2.3", canary: "0.2.4-canary.3" }, versions: { "0.2.2": {}, "0.2.3": {}, "0.2.4-canary.3": {} } },
+    "@neralabs/rerail-pack-react": {
+      "dist-tags": { latest: "0.1.12", next: "0.1.13", canary: "0.1.14-canary.2" },
+      versions: { ...PACKUMENTS["@neralabs/rerail-pack-react"].versions, "0.1.14-canary.2": { peerDependencies: { "@neralabs/rerail": ">=0.2.0-0" } } },
+    },
+  };
+  const canaryView = async (name) => CANARY[name];
+  const resolved = async (argv) => {
+    const out = join(mkdtempSync(join(scratch, "set-")), "candidate-set.json");
+    const { code, output } = await run([...argv, "--out", out], { npm: canaryView });
+    assert.equal(code, 0, output);
+    return JSON.parse(readFileSync(out, "utf8"));
+  };
+
+  it("takes each pack's canary, else its next, else its latest, as a consumer on canary installs it", async () => {
+    const set = await resolved(["resolve", "--core", "0.2.4-canary.3", "--channel", "canary"]);
+    assert.deepEqual(set.packs, { "@neralabs/rerail-pack-python": "0.3.1", "@neralabs/rerail-pack-react": "0.1.14-canary.2" });
+    // `canary` names core's canary build, as `next` names core's next.
+    assert.equal((await resolved(["resolve", "--core", "canary", "--channel", "canary"])).core, "0.2.4-canary.3");
+  });
+
+  it("takes no canary build on the next channel, which stays the default", async () => {
+    assert.deepEqual((await resolved(["resolve", "--core", "next"])).packs, SET.packs);
+    assert.deepEqual((await resolved(["resolve", "--core", "next", "--channel", "next"])).packs, SET.packs);
+  });
+
+  it("refuses a channel a candidate set is not taken from", async () => {
+    const { code, output } = await run(["resolve", "--core", "next", "--channel", "latest"], { npm: canaryView });
+    assert.equal(code, 2);
+    assert.match(output, /--channel takes next or canary, not latest/u);
+  });
+});
+
+// release.yml's gate on next (decision 0808): a release goes to next only when a canary build of the same core passed the
+// journeys. npm, git and the GitHub API are stubbed.
+describe("journeys-record canary", () => {
+  const RELEASE = "c".repeat(40);
+  const SAME = "a".repeat(40);
+  const OTHER = "b".repeat(40);
+  const manifest = (version) => `{\n  "name": "@neralabs/rerail",\n  "version": "${version}"\n}\n`;
+  // What differs between each canary's commit and the release's: the release's version bump alone, or core's code.
+  const TREES = {
+    [SAME]: { changed: ["package.json", "CHANGELOG.md", ".changeset/a.md"], files: { "package.json": manifest("0.3.2") } },
+    [OTHER]: { changed: ["package.json", "src/cli/cli.ts"], files: { "package.json": manifest("0.3.2") } },
+    [RELEASE]: { changed: [], files: { "package.json": manifest("0.3.3") } },
+  };
+  const git = (args) => {
+    if (args[0] === "diff") {
+      const tree = TREES[args[3]];
+      if (tree === undefined || args[4] !== RELEASE) throw new Error(`fatal: bad revision ${args[3]}`);
+      return `${tree.changed.join("\n")}\n`;
+    }
+    const [commit, path] = args[1].split(":");
+    return TREES[commit].files[path];
+  };
+  const HEADS = { "0.3.3-canary.1": SAME, "0.3.3-canary.2": SAME, "0.3.3-canary.3": OTHER, "0.3.2-canary.9": SAME, "0.3.4-canary.1": RELEASE };
+  const registry = (versions) => ({
+    readPublishedVersions: async () => ["0.3.2", "0.3.2-canary.9", ...versions],
+    readPublishedManifest: async (_name, version) => ({ version, gitHead: HEADS[version] }),
+  });
+  const canaryRun = { event: "schedule", path: ".github/workflows/release-canary.yml" };
+  const recorded = (version, conclusion = "success", runId = 77) => artifact(`journeys-pass-canary-${candidateSetHash({ core: version, packs: SET.packs })}`, { runId, run: canaryRun, jobs: [{ name: "Release journeys on the canary / Record the pass", conclusion }] });
+  const gate = (versions, artifacts, version = "0.3.3") => run(["canary", "--version", version, "--commit", RELEASE], { registry: registry(versions), git, fetch: github(artifacts).fetch });
+
+  it("passes on the newest canary that ships the release's core and whose journeys passed, naming it and the run", async () => {
+    const { code, output } = await gate(["0.3.3-canary.1", "0.3.3-canary.2", "0.3.3-canary.3"], [recorded("0.3.3-canary.1", "success", 41), recorded("0.3.3-canary.2", "success", 42)]);
+    assert.equal(code, 0, output);
+    assert.match(output, /ships the core canary build 0\.3\.3-canary\.2 carried/u);
+    assert.ok(output.includes("https://github.test/neralabs/rerail/actions/runs/42"), output);
+  });
+
+  it("counts a canary built after the Release pull request merged, of the version after it, from the release's own commit", async () => {
+    const { code, output } = await gate(["0.3.4-canary.1"], [recorded("0.3.4-canary.1")]);
+    assert.equal(code, 0, output);
+  });
+
+  it("takes the release's preview version, comparing what core ships beside it", async () => {
+    TREES[RELEASE].files["package.json"] = manifest("0.3.3-next.1");
+    try {
+      assert.equal((await gate(["0.3.3-canary.2"], [recorded("0.3.3-canary.2")], "0.3.3-next.1")).code, 0);
+    } finally {
+      TREES[RELEASE].files["package.json"] = manifest("0.3.3");
+    }
+  });
+
+  it("refuses when no canary of the release's core passed, naming each canary, why, and the commands that make one", async () => {
+    const { code, output } = await gate(["0.3.3-canary.2", "0.3.3-canary.3"], [recorded("0.3.3-canary.2", "failure"), recorded("0.3.3-canary.3")]);
+    assert.equal(code, 1, output);
+    assert.match(output, /^::error::No canary build of core carried what 0\.3\.3 ships/u);
+    // A canary of other code never counts, whatever its journeys did.
+    assert.match(output, /0\.3\.3-canary\.3: built from b{40}, whose core differs from c{40}'s beyond the version: src\/cli\/cli\.ts$/mu);
+    assert.match(output, /0\.3\.3-canary\.2: built from a{40}, which ships the same core, but no record of a pass on the current canary set \([0-9a-f]{64}\) counts \(run 77: a canary run whose release journeys recorded no pass\)/u);
+    // An older version's canary predates the release's version: it is not read.
+    assert.doesNotMatch(output, /0\.3\.2-canary\.9/u);
+    assert.ok(output.includes("gh workflow run release-canary.yml --ref main"), output);
+    assert.ok(output.includes("gh workflow run journeys.yml --ref main -f core=<canary version> -f channel=canary"), output);
+  });
+
+  it("refuses a canary npm names no commit of, or one this checkout lacks, and says when there is no canary at all", async () => {
+    HEADS["0.3.3-canary.4"] = undefined;
+    HEADS["0.3.3-canary.5"] = "d".repeat(40);
+    try {
+      const { code, output } = await gate(["0.3.3-canary.4", "0.3.3-canary.5"], []);
+      assert.equal(code, 1, output);
+      assert.match(output, /0\.3\.3-canary\.4: npm names no commit it was built from \(gitHead\)/u);
+      assert.match(output, /0\.3\.3-canary\.5: its commit d{40} is not in this checkout's history/u);
+    } finally {
+      delete HEADS["0.3.3-canary.4"];
+      delete HEADS["0.3.3-canary.5"];
+    }
+    const none = await gate([], []);
+    assert.equal(none.code, 1);
+    assert.match(none.output, /npm has no canary build of @neralabs\/rerail of 0\.3\.3's release or later/u);
+  });
+
+  it("refuses, and reads on past, a canary whose version files cannot be read at its commit", async () => {
+    const unreadable = (args) => {
+      if (args[0] === "show" && args[1].startsWith(`${OTHER}:`)) throw new Error("fatal: path 'package.json' does not exist in 'bbbb'\nmore");
+      return git(args);
+    };
+    const gate = (versions, artifacts) => run(["canary", "--version", "0.3.3", "--commit", RELEASE], { registry: registry(versions), git: unreadable, fetch: github(artifacts).fetch });
+    const passed = await gate(["0.3.3-canary.2", "0.3.3-canary.3"], [recorded("0.3.3-canary.2")]);
+    assert.equal(passed.code, 0, passed.output);
+    const refused = await gate(["0.3.3-canary.3"], []);
+    assert.equal(refused.code, 1);
+    assert.match(refused.output, /0\.3\.3-canary\.3: built from b{40}, whose core cannot be compared with c{40}'s: fatal: path 'package\.json' does not exist in 'bbbb'$/mu);
+  });
+
+  it("refuses an old pack-set pass under an unchanged core when a pack-only canary moves", async () => {
+    const changed = async (name) => name === "@neralabs/rerail-pack-react"
+      ? { "dist-tags": { canary: "0.1.14-canary.1" }, versions: { "0.1.14-canary.1": { peerDependencies: { "@neralabs/rerail": ">=0.2.0-0" } } } }
+      : await view(name);
+    const result = await run(["canary", "--version", "0.3.3", "--commit", RELEASE], {
+      registry: registry(["0.3.3-canary.2"]), git, npm: changed, fetch: github([recorded("0.3.3-canary.2")]).fetch,
+    });
+    assert.equal(result.code, 1, result.output);
+    assert.match(result.output, /no run of the release journeys recorded a pass on the current canary set \([0-9a-f]{64}\)/u);
+  });
+
+  it("refuses to run without the release's version", async () => {
+    assert.equal((await run(["canary", "--commit", RELEASE])).code, 2);
+    assert.equal((await run(["canary", "--version", "main"])).code, 2);
+  });
+});
+
+describe("journeys-record packs-canary", () => {
+  const source = "a".repeat(40);
+  const release = "c".repeat(40);
+  const core = "0.3.3-canary.4";
+  const name = "@neralabs/rerail-pack-react";
+  const canary = "0.1.14-canary.1";
+  const set = { core, packs: { ...SET.packs, [name]: canary } };
+  const passed = artifact(`journeys-pass-canary-${candidateSetHash(set)}`);
+  const base = { name, version: "0.1.13", files: ["pack.json", "rules"], peerDependencies: { "@neralabs/rerail": ">=0.2.0-0" } };
+
+  async function gate({ changes = [], fields = {}, metadata = { name, version: canary, gitHead: source }, records = [passed], status = 200 } = {}) {
+    const root = repository();
+    const head = { ...base, version: "0.1.14", ...fields };
+    writeFileSync(join(root, "packs", "react", "package.json"), JSON.stringify(head));
+    const npm = async (packageName) => packageName === "@neralabs/rerail"
+      ? { "dist-tags": { canary: core }, versions: { [core]: {} } }
+      : packageName === name ? { "dist-tags": { canary }, versions: { [canary]: { peerDependencies: base.peerDependencies } } } : await view(packageName);
+    const git = (args) => {
+      if (args[0] === "diff") return ["packs/react/package.json", "packs/react/CHANGELOG.md", ...changes].join("\n");
+      if (args[1] === `${source}:packs/react/package.json`) return JSON.stringify(base);
+      if (args[1] === `${release}:packs/react/package.json`) return JSON.stringify(head);
+      throw new Error(`missing source ${args[1]}`);
+    };
+    return await run(["packs-canary", "--packs", "react", "--commit", release], {
+      root, npm, git, registry: { readPublishedManifest: async () => metadata }, fetch: github(records, { status }).fetch,
+    });
+  }
+
+  it("admits a release's version/changelog-only change with a matching source and exact full-set pass", async () => {
+    const result = await gate();
+    assert.equal(result.code, 0, result.output);
+    assert.match(result.output, /The release journeys passed on this candidate set/u);
+  });
+
+  for (const [reason, options, message] of [
+    ["changed rule", { changes: ["packs/react/rules/a.rerail"] }, /published contents differ.*rules\/a\.rerail/u],
+    ["removed rule", { changes: ["packs/react/rules/removed.rerail"] }, /published contents differ.*rules\/removed\.rerail/u],
+    ["changed peer range", { fields: { peerDependencies: { "@neralabs/rerail": ">=0.3.0-0" } } }, /published contents differ.*package\.json/u],
+    ["changed file list", { fields: { files: ["pack.json"] } }, /published contents differ.*package\.json/u],
+    ["absent provenance", { metadata: { name, version: canary } }, /npm names no commit/u],
+    ["invalid provenance", { metadata: { name, version: canary, gitHead: "main" } }, /npm names no commit/u],
+    ["unavailable provenance", { metadata: { name, version: canary, gitHead: "b".repeat(40) } }, /cannot compare its recorded source/u],
+    ["wrong published version", { metadata: { name, version: "0.1.14-canary.2", gitHead: source } }, /does not identify the selected canary/u],
+  ]) {
+    it(`refuses ${reason} even with a passing set`, async () => {
+      const result = await gate(options);
+      assert.equal(result.code, 1, result.output);
+      assert.match(result.output, message);
+    });
+  }
+
+  it("refuses a pass under the same core for older pack contents or another core for the same packs", async () => {
+    for (const old of [{ core, packs: SET.packs }, { ...set, core: "0.3.3-canary.3" }]) {
+      const result = await gate({ records: [artifact(`journeys-pass-canary-${candidateSetHash(old)}`)] });
+      assert.equal(result.code, 1, result.output);
+      assert.match(result.output, /No release journeys pass for the candidate set npm holds now/u);
+    }
+  });
+
+  it("fails closed without a pass or when its records cannot be read", async () => {
+    assert.equal((await gate({ records: [] })).code, 1);
+    assert.equal((await gate({ status: 503 })).code, 2);
   });
 });
 

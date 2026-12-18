@@ -45,11 +45,18 @@ mod tests {
         atomic::{AtomicUsize, Ordering},
     };
 
-    #[derive(Default)]
     struct State {
         active: AtomicUsize,
         peak: AtomicUsize,
         entered: AtomicUsize,
+        /// Where the first two SQL-only programs meet: each waits here for the other to be running too.
+        met: std::sync::Barrier,
+    }
+
+    impl Default for State {
+        fn default() -> Self {
+            State { active: AtomicUsize::new(0), peak: AtomicUsize::new(0), entered: AtomicUsize::new(0), met: std::sync::Barrier::new(2) }
+        }
     }
     struct Query {
         id: usize,
@@ -82,11 +89,11 @@ mod tests {
             let active = self.state.active.fetch_add(1, Ordering::SeqCst) + 1;
             self.state.peak.fetch_max(active, Ordering::SeqCst);
             let order = self.state.entered.fetch_add(1, Ordering::SeqCst);
+            // The first two wait for each other, however long the shared pool's other threads are busy: they meet only
+            // where the lane runs two programs at once. A wait bounded in time (3 s) let one job run all eight in turn
+            // while other tests held the pool's other threads, and `peak` stayed 1.
             if !self.dual && order < 2 && crate::exec::threads() > 1 {
-                let start = std::time::Instant::now();
-                while self.state.peak.load(Ordering::SeqCst) < 2 && start.elapsed().as_secs() < 3 {
-                    std::thread::yield_now();
-                }
+                self.state.met.wait();
             }
             self.state.active.fetch_sub(1, Ordering::SeqCst);
             Ok(Arc::new((self.id, lane)))

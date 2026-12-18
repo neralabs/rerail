@@ -3134,7 +3134,7 @@ fn run_planned(node: &Planned, upstream: Facts, upstream_blocks: super::memo::Bl
     crate::code_rule_dsl::logic::profile::decision(&format!("phase {name}: handed on"), || {
         let all: usize = exports.iter().map(|(_, n)| n).sum();
         let each = exports.iter().map(|(e, n)| format!("{e} {n}")).collect::<Vec<_>>().join(", ");
-        let rounds = rounds.iter().map(|r| format!("{} asks, {} of {} files built", r.asks, r.files - r.memo.0, r.files)).collect::<Vec<_>>().join("; ");
+        let rounds = rounds.iter().map(|r| format!("{} asks, {} of {} files built", r.asks, r.files.saturating_sub(r.memo.0), r.files)).collect::<Vec<_>>().join("; ");
         format!("{all} rows: {each}{}", if rounds.is_empty() { String::new() } else { format!("; rounds: {rounds}") })
     });
     // How its readers' relations are keyed in their memo: as the phase declares its exports.

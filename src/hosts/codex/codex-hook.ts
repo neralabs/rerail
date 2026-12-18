@@ -38,14 +38,15 @@ export async function runCodexHook(input: HookInput, options: HookOptions = {}):
   const workspace = requiredText(input, "cwd");
   const event = requiredText(input, "hook_event_name");
   const startsSession = event === "SessionStart";
-  if (!await hookRerailStarted("codex", workspace, options.databasePath)) {
-    return await hookOffHereOutput("codex", workspace, options.databasePath,
-      () => startsSession && NEW_CONVERSATION_SOURCES.has(optionalText(input, "source")));
-  }
   try {
-    return await runHostHook("codex", workspace, requiredText(input, "session_id"), startsSession, waiting, (runtime, storageRoot) =>
-      handleCodexEvent(input, runtime, storageRoot), event)
-      .catch((error: unknown) => answerAutostartOff(error, startsSession, line => ({ systemMessage: line })));
+    return await hookRerailStarted("codex", workspace, options.databasePath).then(async started => {
+      if (!started) {
+        return await hookOffHereOutput("codex", workspace, options.databasePath,
+          () => startsSession && NEW_CONVERSATION_SOURCES.has(optionalText(input, "source")));
+      }
+      return await runHostHook("codex", workspace, requiredText(input, "session_id"), startsSession, waiting, (runtime, storageRoot) =>
+        handleCodexEvent(input, runtime, storageRoot), event);
+    }).catch((error: unknown) => answerAutostartOff(error, startsSession, line => ({ systemMessage: line })));
   } catch (error) {
     if (!startsSession || !(error instanceof DaemonUnreachableError)) throw error;
     process.stderr.write(`rerail hook: ${error.message}\n`);

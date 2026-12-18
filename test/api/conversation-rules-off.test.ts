@@ -91,7 +91,7 @@ describe("a pack's conversation rule switched on", () => {
         cli,
         overview: [...stored.values()].filter(isRunning).length,
         settings: ruleCountsOf(rules).on,
-        steer: Number(/(\d+) steer/u.exec(enforcementCounts([...stored.values()]))?.[1] ?? 0),
+        steer: Number(/(\d+) Steer/u.exec(enforcementCounts([...stored.values()]))?.[1] ?? 0),
       };
     } finally {
       stores.close();

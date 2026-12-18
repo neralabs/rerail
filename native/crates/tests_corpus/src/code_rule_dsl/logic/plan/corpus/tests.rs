@@ -3446,6 +3446,177 @@ unreported(n, p, x) :- kind(n, "function_definition"), field(n, "name", i), text
     assert!(staged(&report, "reported", 1), "`reported` is staged: {:?}", stages(&report));
 }
 
+/// Decision 0729 rule 2 when a per-file relation also reads a `staged` relation: `limit` has one rule reading a
+/// `staged` relation (`web_lim`) and another reading a per-file relation (`cfg_lim`) whose rows live in another file.
+/// Its rules bind their document (`doc(d, "b.py", _)`), so `limit` is keyed like every other per-file relation and
+/// evaluates over one document: `b.py` reads the staged `web_lim` row, and `a.py` never sees `cfg.py`'s row. Unkeyed,
+/// it read `cfg_lim_rr_dk` at `_`, every file's rows that its chunk held.
+#[test]
+fn a_per_file_relation_reading_a_staged_relation_stays_per_document() {
+    const PROGRAM: &str = r#"
+.decl cfg_lim(x: symbol)
+cfg_lim(x) :- doc(d, "cfg.py", _), kind(n, "function_definition"), field(n, "name", i), text(i, x), docof(n, d).
+.decl web_src(d: doc, x: symbol)
+web_src(d, x) :- doc(d, "web.py", _), kind(n, "function_definition"), field(n, "name", i), text(i, x), docof(n, d).
+.decl web_given(x: symbol) cross_file
+web_given(x) :- web_src(_, x).
+.decl web_lim(x: symbol) cross_file staged
+web_lim(x) :- web_given(x).
+.decl limit(d: number, x: symbol)
+limit(d, x) :- doc(d, "a.py", _), cfg_lim(x).
+limit(d, x) :- doc(d, "b.py", _), web_lim(x).
+.decl hit(n: node, p: symbol, x: symbol)
+hit(n, p, x) :- kind(n, "call"), field(n, "function", f), text(f, x), docof(n, d), doc(d, p, _), limit(d, x).
+.output hit
+"#;
+    let files = [
+        ("cfg.py", "def from_cfg():\n    pass\n"),
+        ("web.py", "def from_web():\n    pass\n"),
+        ("a.py", "from_cfg()\n"),
+        ("b.py", "from_web()\n"),
+    ];
+    let (report, rows) = staged_rows("staged-reader-stays-per-document", PROGRAM, &files, "hit");
+    assert_eq!(rows, [vec!["b.py".to_owned(), "from_web".to_owned()]], "{rows:?}");
+    assert!(staged(&report, "web_lim", 1), "`web_lim` is staged: {:?}", stages(&report));
+
+    // Also under `.policy` + `.violation` (which lowers `rr_unplaced_at` reading the violation): the findings' cone keys
+    // its placeless relations (`cfg_lim`, `limit`); the finding, holding its node, keeps its places.
+    const POLICY: &str = r#"
+.policy "test:staged-reader-per-doc" revision 1
+.language python
+.mode steer
+.decl cfg_lim(x: symbol)
+cfg_lim(x) :- doc(d, "cfg.py", _), kind(n, "function_definition"), field(n, "name", i), text(i, x), docof(n, d).
+.decl web_src(d: doc, x: symbol)
+web_src(d, x) :- doc(d, "web.py", _), kind(n, "function_definition"), field(n, "name", i), text(i, x), docof(n, d).
+.decl web_given(x: symbol) cross_file
+web_given(x) :- web_src(_, x).
+.decl web_lim(x: symbol) cross_file staged
+web_lim(x) :- web_given(x).
+.decl limit(d: number, x: symbol)
+limit(d, x) :- doc(d, "a.py", _), cfg_lim(x).
+limit(d, x) :- doc(d, "b.py", _), web_lim(x).
+.violation Hit(at: node, x: symbol) "hit {x}"
+Hit(n, x) :- kind(n, "call"), field(n, "function", f), text(f, x), docof(n, d), limit(d, x).
+"#;
+    let version = crate::code_rule_dsl::logic::rr::parse_version(POLICY).unwrap();
+    let placed = crate::code_rule_dsl::logic::plan::body::Placed::whole(version.clone());
+    let keyed = crate::code_rule_dsl::logic::plan::corpus::preparation::doc_key::keyed(&version, &placed.fields().unwrap());
+    for rel in ["cfg_lim", "limit"] {
+        assert!(keyed.contains(rel), "`{rel}` must stay keyed under Decision 0729 rule 2, got: {keyed:?}");
+    }
+    for rel in ["Hit", "rr_unplaced", "rr_unplaced_node", "web_given", "web_lim"] {
+        assert!(!keyed.contains(rel), "`{rel}` must stay unkeyed, got: {keyed:?}");
+    }
+    let expected = [vec!["Hit".to_owned(), "Hit".to_owned(), "b.py".to_owned(), "1".to_owned(), "0".to_owned()]];
+    let (_, policy_rows) = staged_rows("staged-reader-policy-stays-per-document", POLICY, &files, "violation");
+    assert_eq!(policy_rows, expected, "only b.py's staged hit should fire, never a.py's cross-chunk leak: {policy_rows:?}");
+    // Chunk-size invariance: one chunk (1 << 18) and one file per chunk (1) must produce identical findings.
+    let dir = crate::code_rule_dsl::fixtures::temp().with_extension("staged-reader-policy-chunk-invariance");
+    let _ = std::fs::remove_dir_all(&dir);
+    for (path, text) in &files {
+        let to = dir.join("ws").join(path);
+        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        std::fs::write(to, text).unwrap();
+    }
+    let one_file_out = dir.join("out-1");
+    let options = serde_json::json!({ "memo": "off" });
+    super::run_with_options(&[POLICY], &dir.join("ws"), None, &one_file_out, "program", crate::code_rule_dsl::typing::file_local::Binding::Cpu, 1, &Default::default(), &options).unwrap();
+    let mut one_file_rows: Vec<Vec<String>> = super::super::output::Outputs::open(&one_file_out).unwrap().get("violation").map(|r| r.shown()).unwrap_or_default().into_iter().map(|r| r[1..].to_vec()).collect();
+    one_file_rows.sort();
+    assert_eq!(one_file_rows, policy_rows, "1-file chunks vs 1-chunk output diverged");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Decision 0729 rule 2 in a policy's findings' cone: a placeless per-file relation (`local_def`, `seen`) is keyed,
+/// so a finding reading it at its own document (`Local`) matches its own file's names alone, at every chunk size. A
+/// relation whose rule reads two documents as written (`a_names`: each file's path beside `a.py`'s names) is not
+/// keyed, and a finding reading another document's facts (`FromA`, `SeesA`) keeps its matches in every file.
+#[test]
+fn a_findings_cone_keys_its_placeless_relations_and_keeps_cross_file_reads() {
+    const POLICY: &str = r#"
+.policy "test:findings-cone" revision 1
+.language python
+.mode steer
+.decl local_def(x: symbol)
+local_def(x) :- kind(n, "function_definition"), field(n, "name", i), text(i, x).
+.decl seen(d: number, x: symbol)
+seen(d, x) :- doc(d, _, _), local_def(x).
+.violation Local(at: node, x: symbol) "local {x}"
+Local(c, x) :- kind(c, "call"), field(c, "function", f), text(f, x), docof(c, d), seen(d, x).
+.decl a_names(p: symbol, x: symbol)
+a_names(p, x) :- doc(e, p, _), doc(d, "a.py", _), kind(n, "function_definition"), field(n, "name", i), text(i, x), docof(n, d).
+.violation FromA(at: node, x: symbol) "from a {x}"
+FromA(c, x) :- kind(c, "call"), field(c, "function", f), text(f, x), docof(c, e), doc(e, p, _), a_names(p, x).
+.violation SeesA(at: node) "sees a.py"
+SeesA(n) :- kind(n, "module"), doc(d, "a.py", _), document_line_by_number(d, 1, _).
+"#;
+    let version = crate::code_rule_dsl::logic::rr::parse_version(POLICY).unwrap();
+    let placed = crate::code_rule_dsl::logic::plan::body::Placed::whole(version.clone());
+    let keyed = crate::code_rule_dsl::logic::plan::corpus::preparation::doc_key::keyed(&version, &placed.fields().unwrap());
+    for rel in ["local_def", "seen"] {
+        assert!(keyed.contains(rel), "`{rel}` is keyed: {keyed:?}");
+    }
+    for rel in ["a_names", "Local", "FromA", "SeesA"] {
+        assert!(!keyed.contains(rel), "`{rel}` is not keyed: {keyed:?}");
+    }
+    let files = [("a.py", "def from_a():\n    pass\n\nfrom_b()\n"), ("b.py", "def from_b():\n    pass\n\nfrom_a()\nfrom_b()\n")];
+    let dir = crate::code_rule_dsl::fixtures::temp().with_extension("findings-cone");
+    let _ = std::fs::remove_dir_all(&dir);
+    for (path, text) in &files {
+        std::fs::create_dir_all(dir.join("ws")).unwrap();
+        std::fs::write(dir.join("ws").join(path), text).unwrap();
+    }
+    let run = |chunk_nodes: usize| {
+        let out = dir.join(format!("out-{chunk_nodes}"));
+        let options = serde_json::json!({ "memo": "off" });
+        super::run_with_options(&[POLICY], &dir.join("ws"), None, &out, "program", crate::code_rule_dsl::typing::file_local::Binding::Cpu, chunk_nodes, &Default::default(), &options).unwrap();
+        let mut rows: Vec<Vec<String>> = super::super::output::Outputs::open(&out).unwrap().get("violation").map(|r| r.shown()).unwrap_or_default().into_iter().map(|r| r[1..].to_vec()).collect();
+        rows.sort();
+        rows
+    };
+    let row = |name: &str, path: &str, line: &str| [name, name, path, line, "0"].map(str::to_owned).to_vec();
+    let expected = vec![row("FromA", "b.py", "4"), row("Local", "b.py", "5"), row("SeesA", "a.py", "1"), row("SeesA", "b.py", "1")];
+    assert_eq!(run(1 << 18), expected, "one chunk");
+    // `Local` reads its own document alone: a file per chunk finds the same. (`FromA` and `SeesA` read `a.py` from
+    // `b.py`, which a chunk holding `b.py` alone does not hold, unkeyed as keyed.)
+    let local: Vec<_> = run(1).into_iter().filter(|r| r[0] == "Local").collect();
+    assert_eq!(local, [row("Local", "b.py", "5")], "a file per chunk");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Decision 0677 in a policy's findings' cone: placeless relations joined by a value (`foreign(x, p) :- calls(x, p),
+/// defs(m, x), m != p`: a call in one file of a name another file defines) ask other files by symbol, and the finding
+/// reads the answer back by its own file's path (`CallsForeign`). DocKey keys none of them: keyed, each file's
+/// `foreign` read its own `defs` alone, and the policy (as the pytest and SQLAlchemy packs' cross-file rules) found
+/// nothing.
+#[test]
+fn a_findings_cone_leaves_a_join_of_placeless_relations_by_a_value_unkeyed() {
+    const POLICY: &str = r#"
+.policy "test:findings-cone-value-join" revision 1
+.language python
+.mode steer
+.decl defs(m: symbol, x: symbol)
+defs(p, x) :- kind(n, "function_definition"), field(n, "name", i), text(i, x), docof(n, d), doc(d, p, _).
+.decl calls(x: symbol, p: symbol)
+calls(x, p) :- kind(c, "call"), field(c, "function", f), text(f, x), docof(c, d), doc(d, p, _).
+.decl foreign(x: symbol, p: symbol)
+foreign(x, p) :- calls(x, p), defs(m, x), m != p.
+.violation CallsForeign(at: node, x: symbol) "calls {x} from another file"
+CallsForeign(c, x) :- kind(c, "call"), field(c, "function", f), text(f, x), docof(c, d), doc(d, p, _), foreign(x, p).
+"#;
+    let version = crate::code_rule_dsl::logic::rr::parse_version(POLICY).unwrap();
+    let placed = crate::code_rule_dsl::logic::plan::body::Placed::whole(version.clone());
+    let keyed = crate::code_rule_dsl::logic::plan::corpus::preparation::doc_key::keyed(&version, &placed.fields().unwrap());
+    for rel in ["defs", "calls", "foreign", "CallsForeign"] {
+        assert!(!keyed.contains(rel), "`{rel}` is not keyed: {keyed:?}");
+    }
+    let files = [("a.py", "def from_a():\n    pass\n\nfrom_b()\n"), ("b.py", "def from_b():\n    pass\n\nfrom_a()\nfrom_b()\n")];
+    let (_, rows) = staged_rows("findings-cone-value-join", POLICY, &files, "violation");
+    let row = |path: &str, line: &str| ["CallsForeign", "CallsForeign", path, line, "0"].map(str::to_owned).to_vec();
+    assert_eq!(rows, [row("a.py", "4"), row("b.py", "4")], "{rows:?}");
+}
+
 /// Stages in layers: a staged relation whose cone holds a per-file relation reading another staged one (`called`
 /// over `call_of`, which reads `defined`; the data layer's `la_over` over `la_hit`) is made by a stage after the one
 /// making `defined`, each file's `call_of` reading the first stage's rows, and the program reads both stages' exports.

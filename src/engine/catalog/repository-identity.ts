@@ -15,7 +15,8 @@ import {
 } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { linkNewFileSync } from "../file-replace.js";
-import { checkoutRealpath, physicalPath, storedForm, storedPath } from "./checkout-control.js";
+import { checkoutRealpath, physicalPath, storedForm, storedPath, withinCheckout } from "./checkout-control.js";
+import { checkoutRecords } from "./checkouts/checkout-removal.js";
 import {
   filePlacementInputs,
   forgetGoneConfigs,
@@ -97,6 +98,7 @@ function locatedFrom(requested: string, result: GitResult | undefined, none: "ou
  * in its {@link storedForm} too, read with the placement inputs ({@link forgetGone}).
  */
 const heldTopLevels = new Map<string, HeldTopLevel>();
+checkoutRecords(heldTopLevels);
 
 /** Git's answer for a folder it took for its own checkout's top level, kept under that folder's placement inputs ({@link heldTopLevels}). */
 interface HeldTopLevel {
@@ -689,9 +691,10 @@ function forgetGoneFrom(kept: Map<string, { readonly common: string }>, common: 
   for (const [folder, answer] of kept) if (answer.common === common && !existsSync(folder)) kept.delete(folder);
 }
 
-/** How many answers each map keeps: for tests, which count what a removed worktree leaves behind. */
-export function keptAnswerCounts(): { readonly heldTopLevels: number; readonly gitAcceptances: number; readonly gitPlacedCommons: number } {
-  return { heldTopLevels: heldTopLevels.size, gitAcceptances: gitAcceptances.size, gitPlacedCommons: gitPlacedCommons.size };
+/** How many answers each map keeps, optionally just at or below one worktree, for tests of removal. */
+export function keptAnswerCounts(root?: string): { readonly heldTopLevels: number; readonly gitAcceptances: number; readonly gitPlacedCommons: number } {
+  const count = (answers: ReadonlyMap<string, unknown>): number => root === undefined ? answers.size : [...answers.keys()].filter(path => withinCheckout(root, path)).length;
+  return { heldTopLevels: count(heldTopLevels), gitAcceptances: count(gitAcceptances), gitPlacedCommons: count(gitPlacedCommons) };
 }
 
 /**
@@ -772,6 +775,7 @@ function keptUnstamped(requested: string): boolean {
  * is held takes one too ({@link keptBelowTop}), and only reads it.
  */
 const gitAcceptances = new Map<string, GitAcceptance>();
+checkoutRecords(gitAcceptances);
 
 /** Git's acceptance of a folder, kept for the worktree registry ({@link gitAcceptances}). */
 interface GitAcceptance {

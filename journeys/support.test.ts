@@ -7,7 +7,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { DatabaseSync } from "node:sqlite";
 import { gzipSync } from "node:zlib";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { startCandidateRegistry, type CandidateRegistry, type RegistryRequest } from "./support/registry/candidate-registry.js";
+import { startCandidateRegistry, type CandidateRegistry, type RegistryClock, type RegistryRequest } from "./support/registry/candidate-registry.js";
 import { candidateSetHash, createNpmVersionsView, createNpmView, mainPackNames, NOT_ON_NPM, npmErrorCode, resolveCandidateSet, resolveLatestSet, resolveRollingUpgradeCores, resolveSetFittingCore, type NpmView, type Packument } from "./support/candidate-set.js";
 import { accessLink, dashboardLink } from "./support/daemon-client.js";
 import { agentEnvironment, attemptFailure, beforeAgentRuns, checkPluginPins, cleanLauncherOutput, coreReferences, FailedBeforeAgentRun, ghCalls, ghWrites, launcherArgs, noteAgentRun, requireDisposableRunner, requireProviderVariables, shellCallsOf, shellOutputsOf, transcriptCalls, withoutProviderSettings, withRetry } from "./support/claude-code.js";
@@ -332,6 +332,23 @@ describe("the candidate registry", () => {
     });
   });
 
+  // A journey that updates on a channel points that channel at the candidate, beside `latest`, which stays as set.
+  it("rewrites a channel's tag beside latest, and refuses one naming a version the package does not have", async () => {
+    const registry = await startCandidateRegistry({ upstream: upstreamUrl });
+    try {
+      registry.setLatest({ [CORE]: "0.3.0" });
+      registry.setTag("canary", { [CORE]: "0.2.0" });
+      const tagged = await fetch(`${registry.url}/@neralabs%2frerail`);
+      expect(JSON.parse(await tagged.text())["dist-tags"]).toEqual({ latest: "0.3.0", next: "0.3.0", canary: "0.2.0" });
+      registry.setTag("canary", { [CORE]: "9.9.9" });
+      const refused = await fetch(`${registry.url}/@neralabs%2frerail`);
+      expect(refused.status).toBe(502);
+      expect(await refused.text()).toContain("has no version 9.9.9 to make canary");
+    } finally {
+      await registry.close();
+    }
+  });
+
   it("rewrites latest in an abbreviated packument, whichever way the scoped name is written", async () => {
     await withRegistry({ [CORE]: "0.3.0" }, async (url) => {
       for (const path of ["/@neralabs%2frerail", "/@neralabs/rerail"]) {
@@ -395,9 +412,9 @@ describe("the candidate registry", () => {
     });
   });
 
-  /** A registry in front of the stub upstream with `fault` on, given to `use`, and closed after. */
-  async function withFault<T>(fault: Parameters<CandidateRegistry["fault"]>, use: (registry: CandidateRegistry) => Promise<T>): Promise<T> {
-    const registry = await startCandidateRegistry({ upstream: upstreamUrl });
+  /** A registry in front of the stub upstream with `fault` on, on `clock` when given, given to `use`, and closed after. */
+  async function withFault<T>(fault: Parameters<CandidateRegistry["fault"]>, use: (registry: CandidateRegistry) => Promise<T>, clock?: RegistryClock): Promise<T> {
+    const registry = await startCandidateRegistry({ upstream: upstreamUrl, clock });
     registry.fault(...fault);
     try {
       return await use(registry);
@@ -426,13 +443,29 @@ describe("the candidate registry", () => {
     });
   });
 
-  it("slow: answers as upstream does, the delay late, and logs when the answer ended", async () => {
+  it("slow: holds the answer until the delay passes, then answers as upstream does, and logs when the answer ended", async () => {
+    let time = 10_000;
+    const held: Array<{ ms: number; run: () => void }> = [];
+    const holding = Promise.withResolvers<void>();
+    const clock: RegistryClock = {
+      now: () => time,
+      after(ms, run) {
+        held.push({ ms, run });
+        holding.resolve();
+      },
+    };
     await withFault(["slow", { delayMs: 400 }], async (registry) => {
-      const response = await fetch(`${registry.url}/left-pad`);
-      expect(await response.json()).toEqual(other);
-      const [request] = registry.requests();
-      expect(request!.answeredAt! - request!.receivedAt).toBeGreaterThanOrEqual(400);
-    });
+      seen.length = 0;
+      const response = fetch(`${registry.url}/left-pad`);
+      await holding.promise;
+      expect(held.map((each) => each.ms)).toEqual([400]);
+      expect(registry.requests()).toEqual([{ method: "GET", path: "/left-pad", receivedAt: 10_000 }]);
+      expect(seen).toEqual([]);
+      time += 400;
+      held[0]!.run();
+      expect(await (await response).json()).toEqual(other);
+      expect(registry.requests()).toEqual([{ method: "GET", path: "/left-pad", receivedAt: 10_000, answeredAt: 10_400 }]);
+    }, clock);
   });
 
   it("answers at once again once the fault ends", async () => {

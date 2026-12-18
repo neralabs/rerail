@@ -1,5 +1,13 @@
 import { readSync } from "node:fs";
 
+/** The separator an append needs if another writer left the last line without its newline. */
+export function linePrefix(descriptor: number, size: number): "" | "\n" {
+  if (size === 0) return "";
+  const last = Buffer.alloc(1);
+  readSync(descriptor, last, 0, 1, size - 1);
+  return last[0] === 0x0a ? "" : "\n";
+}
+
 /** How many bytes each read of a file takes; a line longer than this spans reads. */
 const LINE_READ_BYTES = 1024 * 1024;
 
@@ -9,6 +17,8 @@ export interface LastLine {
   readonly text: string;
   /** Where it starts in the file, in bytes: the length of the file less the last line's. */
   readonly start: number;
+  /** The end in bytes, before UTF-8 decoding can replace a cut character. */
+  readonly end: number;
 }
 
 /**
@@ -46,7 +56,7 @@ export class LineSplitter {
 
   /** The last line, once every byte of the file was pushed. */
   end(): LastLine {
-    return { text: Buffer.concat(this.#held).toString("utf8"), start: this.#lineStart };
+    return { text: Buffer.concat(this.#held).toString("utf8"), start: this.#lineStart, end: this.#read };
   }
 }
 

@@ -695,7 +695,7 @@ export class LinkedFiles {
  */
 export class SessionNotices {
   readonly #root: string;
-  /** The engine's watch the notices come through, once the session's first walk of the other worktrees gave one. */
+  /** The first watch the bridge supplies. Each pass asks for it before the walk, including the initial pass. */
   #watch: TreeWatch | undefined;
   /** Whether the watch follows the folders a walk walked (Linux), rather than the whole tree. */
   readonly #byFolder: boolean;

@@ -114,10 +114,10 @@ jobs:
     # `reviewer_ref` is where the called workflow loads the reviewer's own code from, so it is the same commit:
     # Dependabot moves `uses:` alone, and `npm run check:pins` fails until `npm run deps:sync` brings `reviewer_ref`
     # along (scripts/deps/sync-pins.mjs).
-    uses: neralabs/reviewer/.github/workflows/review.yml@82cc0a6b81c7093a6bb0a0dc7efe93827332b390 # v0.3.1
+    uses: neralabs/reviewer/.github/workflows/review.yml@10f3c4e740c48da942e05597fab4d9dffa97be76 # v0.3.1-2-g10f3c4e
     with:
       app_client_id: ${{ vars.REVIEWER_APP_CLIENT_ID }}
-      reviewer_ref: 82cc0a6b81c7093a6bb0a0dc7efe93827332b390
+      reviewer_ref: 10f3c4e740c48da942e05597fab4d9dffa97be76
       allow_approve: true
       handle: "@neralabs-reviewer"
       bot_login: neralabs-reviewer[bot]
@@ -131,19 +131,17 @@ jobs:
       aws_role_arn: ${{ vars.REVIEWER_AWS_ROLE_ARN }}
       environment: reviewer
       # Rerail module (trial): beside the review, a Rerail scan checks the pull request against the packs this repo
-      # lists in .rerail/packs.json (the complexity pack, at the options its entry sets, and its own packs/rerail),
+      # lists in .rerail/rerail.json (the complexity pack, at the options its entry sets, and its own packs/rerail),
       # read from the base branch only, so a pull request can't change the rules it is judged by. It marks each violation
       # new or existing. A separate rules pass recommends which new violations to post; a new violation of a steer rule
       # can be a blocker that names its rule. The review itself never sees the scan. The scan result is sent to the
       # Rerail remote (send_results), in a job that holds only the remote's URL and token. To turn it off, remove these
       # two inputs and the two RESULTS_SINK secrets.
-      # The scan runs only what npm publishes on `next`: the core `next` points at, and each listed pack at its `next`
-      # version, packs/rerail as @neralabs/rerail-pack-rerail. A pack not on `next` is left out with a notice, so a
-      # review never judges with rules nobody has published; next-loads.yml fails when that core refuses a pack on
-      # `next`. No rerail_packs or rerail_repo_packs: either would replace the file's packs.
+      # What runs is what the base branch's .rerail/rerail.json resolves to on its channel (`next`), installed by
+      # `rerail config install` (docs/repository-packs.md, "Resolving and installing"): core at `next`'s version inside
+      # `core`, the complexity pack at its `next` version, and packs/rerail from the base branch. No `channel` input:
+      # the file names its own. No rerail_packs or rerail_repo_packs: either would replace the file's packs.
       modules: rerail
-      rerail_package: "@neralabs/rerail@next"
-      rerail_pack_tag: next
       send_results: true
     # Named, not `secrets: inherit`: the reviewer gets these and nothing else this repo can see.
     secrets:

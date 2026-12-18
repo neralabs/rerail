@@ -8,13 +8,15 @@
  * engine's reading of each `.rerail` pack rule (`kept-rerail-descriptions.ts`).
  */
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { z } from "zod";
 import { bundledCodeRuleDslDirectory } from "../code-rule/code-rule-compile.js";
 import { replaceFileSync } from "../file-replace.js";
 import { loadedEngineFile } from "../native/native.js";
 import { keptDescriptionSchema, keptRerailDescriber } from "./rerail-rules/kept-rerail-descriptions.js";
+import { lstatOrMissing } from "./rule-documents.js";
+import { diskRuleFileReads } from "./watch/rule-file-reads.js";
 import { describeRerailRules, type RerailDescriber, type RerailDescription } from "./rerail-rules/rerail-rule.js";
 
 /** In the Rerail home: the verdicts of the last catalog read, per engine build. */
@@ -132,10 +134,11 @@ export function packCompileChecks(home: string): PackCompileChecks {
       let mergedDescriptions = usedDescriptions;
       if (merge) {
         const usedIds = new Set([...usedDescriptions.values()].map(description => description.id));
+        const disk = diskRuleFileReads();
         mergedDescriptions = new Map<string, RerailDescription>();
         for (const [rulePath, description] of keptDescriptions) {
           if (usedDescriptions.has(rulePath)) continue;
-          if (usedIds.has(description.id) && !existsSync(rulePath)) continue;
+          if (usedIds.has(description.id) && lstatOrMissing(rulePath, disk) === undefined) continue;
           mergedDescriptions.set(rulePath, description);
         }
         for (const [rulePath, description] of usedDescriptions) mergedDescriptions.set(rulePath, description);

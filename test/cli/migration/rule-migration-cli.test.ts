@@ -480,6 +480,58 @@ describe("rerail rules move CLI", () => {
     }
   });
 
+  it.each(["status --porcelain", "rev-parse --git-dir"])("Enter skips the write when Git cannot answer %s", async command => {
+    const home = await makeTempDir("rerail-mig-cli-home-");
+    const repo = await initGitRepo();
+    if (command.startsWith("status")) await writeFile(join(repo, "README.md"), "unfinished work\n");
+    else await mkdir(join(repo, ".git", "rebase-merge"));
+    const db = openHomeDb(home);
+    try {
+      const { repositoryKey } = recordCheckout(db, repo, "person");
+      setUpRepository(db, repositoryKey, { packs: [], rules: [], settings: [] });
+      storeJsonLibraryRule(db, home, "local:pending");
+      addAttachment(db, { repositoryKey, folder: "", sourceKind: "library_rule", sourceId: "local:pending" });
+    } finally {
+      db.$client.close();
+    }
+    const engine = await vi.importActual<typeof import("../../../src/engine/git.js")>("../../../src/engine/git.js");
+    const { runGitAsync } = engine;
+    vi.spyOn(engine, "runGitAsync").mockImplementation(async (cwd, args, options) => cwd === repo && args.join(" ") === command
+      ? { status: 127, stdout: "", stderr: "loader failed" } : runGitAsync(cwd, args, options));
+    const { io, prompts, lines } = createMemoryIo({ interactive: true, answers: [""] });
+    expect(await runRuleMigrationCommand(["--all"], usage, io, humanEnv(home))).toBe(0);
+    expect(existsSync(join(repo, WORKTREE_RULES_FOLDER, "pending.json"))).toBe(false);
+    const warning = command.startsWith("status") ? "Git status unknown" : "Git operation unknown";
+    expect(lines).toContain(`  1. Write to ${repo} (main checkout, branch main, ${warning})`);
+    expect(prompts).toEqual(["Choose [1/2/3] (Enter to skip): "]);
+  });
+
+  it("offers the checkout Git gives no answer for, where Enter skips the write, before a clean linked worktree", async () => {
+    const home = await makeTempDir("rerail-mig-cli-home-");
+    const repo = await initGitRepo();
+    const linked = join(await makeTempDir("rerail-mig-cli-linked-"), "linked");
+    git(repo, "worktree", "add", "--quiet", "--detach", linked);
+    const db = openHomeDb(home);
+    try {
+      const { repositoryKey } = recordCheckout(db, repo, "person", 1);
+      recordCheckout(db, linked, "person", 2);
+      setUpRepository(db, repositoryKey, { packs: [], rules: [], settings: [] });
+      storeJsonLibraryRule(db, home, "local:pending");
+      addAttachment(db, { repositoryKey, folder: "", sourceKind: "library_rule", sourceId: "local:pending" });
+    } finally {
+      db.$client.close();
+    }
+    const engine = await vi.importActual<typeof import("../../../src/engine/git.js")>("../../../src/engine/git.js");
+    const { runGitAsync } = engine;
+    vi.spyOn(engine, "runGitAsync").mockImplementation(async (cwd, args, options) => cwd === repo && args.includes("--show-toplevel")
+      ? { status: 127, stdout: "", stderr: "loader failed" } : runGitAsync(cwd, args, options));
+    const { io, prompts, lines } = createMemoryIo({ interactive: true, answers: [""] });
+    expect(await runRuleMigrationCommand(["--all"], usage, io, humanEnv(home))).toBe(0);
+    expect([repo, linked].map(checkout => existsSync(join(checkout, WORKTREE_RULES_FOLDER, "pending.json")))).toEqual([false, false]);
+    expect(lines).toContain(`  1. Write to ${repo} (Git operation unknown, Git status unknown)`);
+    expect(prompts).toEqual(["Choose [1/2/3] (Enter to skip): "]);
+  });
+
   it("shows dirty and in-progress git state in interactive prompts and defaults Enter to skip unless 1 is entered", async () => {
     const home = await makeTempDir("rerail-mig-cli-home-");
     const dirtyRepo = await initGitRepo({ remoteUrl: "https://github.com/acme/alpha-dirty.git" });
@@ -800,6 +852,106 @@ describe("migrateLibraryRulesOnRefresh", () => {
     }
   });
 
+  it("warns with each quarantined library rule and skipped .rerail/rules file on refresh, even with zero movable rules", async () => {
+    const home = await makeTempDir("rerail-mig-quarantined-home-");
+    const repo = await initGitRepo({ remoteUrl: "https://github.com/acme/webapp.git" });
+    await mkdir(join(repo, WORKTREE_RULES_FOLDER), { recursive: true });
+    await writeFile(join(repo, WORKTREE_RULES_FOLDER, "bad.json"), "{ not valid json\n");
+
+    const db = openHomeDb(home);
+    try {
+      const checkout = recordCheckout(db, repo, "person");
+      setUpRepository(db, checkout.repositoryKey, { packs: [], rules: [], settings: [] });
+      storeJsonLibraryRule(db, home, "local:broken-timeout");
+      addAttachment(db, { repositoryKey: checkout.repositoryKey, folder: "", sourceKind: "library_rule", sourceId: "local:broken-timeout" });
+      db.update(libraryRules)
+        .set({ document: { kind: "code", rule: { ...codeRule("local:broken-timeout"), clauses: [{ id: "x" }] } } as never })
+        .where(eq(libraryRules.ruleId, "local:broken-timeout"))
+        .run();
+    } finally {
+      db.$client.close();
+    }
+
+    const refreshIo = createMemoryIo({ interactive: false });
+    await migrateLibraryRulesOnRefresh(home, { io: refreshIo.io, env: {} });
+    const output = refreshIo.lines.join("\n");
+    expect(output).toContain("Warning: 2 custom rules could not be loaded and are skipped:");
+    expect(output).toContain("local:broken-timeout (webapp):");
+    expect(output).toContain(".rerail/rules/bad.json (webapp):");
+    expect(output).toContain("rerail rules show local:broken-timeout");
+  });
+
+  it("names a skipped .rerail/rules file once for all the worktrees of one repository", async () => {
+    const home = await makeTempDir("rerail-mig-worktrees-home-");
+    const repo = await initGitRepo({ remoteUrl: "https://github.com/acme/webapp.git" });
+    await mkdir(join(repo, WORKTREE_RULES_FOLDER), { recursive: true });
+    await writeFile(join(repo, WORKTREE_RULES_FOLDER, "bad.json"), "{ not valid json\n");
+    git(repo, "add", ".");
+    git(repo, "commit", "--quiet", "-m", "add a broken rule");
+    const worktree = join(await makeTempDir("rerail-mig-worktree-"), "webapp-feature");
+    git(repo, "worktree", "add", "--quiet", "-b", "feature", worktree);
+
+    const db = openHomeDb(home);
+    try {
+      const main = recordCheckout(db, repo, "person");
+      expect(recordCheckout(db, realpathSync(worktree), "person").repositoryKey).toBe(main.repositoryKey);
+    } finally {
+      db.$client.close();
+    }
+
+    const refreshIo = createMemoryIo({ interactive: false });
+    await migrateLibraryRulesOnRefresh(home, { io: refreshIo.io, env: {} });
+    expect(refreshIo.lines).toEqual([
+      "Warning: 1 custom rule could not be loaded and is skipped:",
+      expect.stringMatching(/^ {2}\.rerail\/rules\/bad\.json \(webapp\): \.rerail[/\\]rules[/\\]bad\.json is not valid JSON/u),
+    ]);
+  });
+
+  it("still warns about the other checkouts' rules and prints the move notice when one checkout's rules cannot be read", async () => {
+    const home = await makeTempDir("rerail-mig-unreadable-home-");
+    const webapp = await initGitRepo({ remoteUrl: "https://github.com/acme/webapp.git" });
+    await mkdir(join(webapp, WORKTREE_RULES_FOLDER), { recursive: true });
+    await writeFile(join(webapp, WORKTREE_RULES_FOLDER, "bad.json"), "{ not valid json\n");
+    const legacy = await initGitRepo({ remoteUrl: "https://github.com/acme/legacy.git" });
+    const db = openHomeDb(home);
+    try {
+      const checkout = recordCheckout(db, webapp, "person");
+      setUpRepository(db, checkout.repositoryKey, { packs: [], rules: [], settings: [] });
+      storeJsonLibraryRule(db, home, "local:web-rule");
+      addAttachment(db, { repositoryKey: checkout.repositoryKey, folder: "", sourceKind: "library_rule", sourceId: "local:web-rule" });
+      recordCheckout(db, legacy, "person");
+    } finally {
+      db.$client.close();
+    }
+
+    // An old checkout whose rules folder the refresh cannot read: its catalog throws a file-system error.
+    vi.resetModules();
+    vi.doMock("../../../src/engine/catalog/worktree-pack.js", async () => {
+      const actual = await vi.importActual<typeof import("../../../src/engine/catalog/worktree-pack.js")>("../../../src/engine/catalog/worktree-pack.js");
+      return {
+        ...actual,
+        worktreeRuleCatalog: (...args: Parameters<typeof actual.worktreeRuleCatalog>) => {
+          if (args[1] === legacy) throw Object.assign(new Error(`EACCES: permission denied, opendir '${legacy}'`), { code: "EACCES" });
+          return actual.worktreeRuleCatalog(...args);
+        },
+      };
+    });
+    try {
+      // Imported again after `vi.resetModules`, so the refresh reads the mocked worktree catalog.
+      const fresh = await import("../../../src/cli/migration/rule-migration-cli.js");
+      const refreshIo = createMemoryIo({ interactive: false });
+      await fresh.migrateLibraryRulesOnRefresh(home, { io: refreshIo.io, env: {} });
+      expect(refreshIo.lines).toEqual([
+        "Warning: 1 custom rule could not be loaded and is skipped:",
+        expect.stringMatching(/^ {2}\.rerail\/rules\/bad\.json \(webapp\): /u),
+        "Note: 1 custom rule across 1 repository (webapp) is still kept on this computer instead of .rerail/rules/. Run `rerail rules move` to move them into your repository.",
+      ]);
+    } finally {
+      vi.doUnmock("../../../src/engine/catalog/worktree-pack.js");
+      vi.resetModules();
+    }
+  });
+
   it("returns silently when no database exists and warns concisely without throwing when the database is unreadable", async () => {
     const missingHome = await makeTempDir("rerail-mig-empty-home-");
     const missingIo = createMemoryIo({ interactive: true });
@@ -869,6 +1021,19 @@ describe("libraryRuleMigrationStatusLines", () => {
       expect(dual[0]).toContain("1 moved rule still has a local copy");
       expect(dual[0]).toContain("rerail rules move --remove-local once merged");
       expect(dual[0]).not.toContain("fallback");
+
+      // 4. Quarantined library rule + broken .rerail/rules/ file surface in `rerail status`.
+      storeJsonLibraryRule(db, home, "local:broken-status");
+      addAttachment(db, { repositoryKey: checkout.repositoryKey, folder: "", sourceKind: "library_rule", sourceId: "local:broken-status" });
+      db.update(libraryRules)
+        .set({ document: { kind: "code", rule: { ...codeRule("local:broken-status"), clauses: [{ id: "x" }] } } as never })
+        .where(eq(libraryRules.ruleId, "local:broken-status"))
+        .run();
+      await writeFile(join(repo, WORKTREE_RULES_FOLDER, "broken.json"), "{ broken\n");
+      const withBroken = libraryRuleMigrationStatusLines(db, catalog, checkout.checkoutPath, checkout.repositoryKey);
+      expect(withBroken.join("\n")).toContain("Skipped custom rules (2):");
+      expect(withBroken.join("\n")).toContain("local:broken-status:");
+      expect(withBroken.join("\n")).toContain(".rerail/rules/broken.json:");
     } finally {
       db.$client.close();
     }

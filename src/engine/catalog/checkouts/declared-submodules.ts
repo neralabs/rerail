@@ -9,6 +9,7 @@
  */
 import { existsSync, lstatSync } from "node:fs";
 import { join } from "node:path";
+import { checkoutRecords } from "./checkout-removal.js";
 import { fileText, placementInputs, type PlacementInputs } from "./git-placement.js";
 import { GitReads, runGit, runGitAsync, type GitReadOptions, type GitResult } from "../../git.js";
 
@@ -37,6 +38,7 @@ interface PastLimit {
  * ({@link forgetGoneSubmodules}).
  */
 const kept = new Map<string, Answered | PastLimit>();
+checkoutRecords(kept);
 
 /** The owner of the asks off the thread: {@link stopAskingSubmodules} stops it and puts a new one in its place. */
 let asks = new GitReads();
@@ -62,13 +64,20 @@ export function keptSubmoduleCount(): number {
  * same, else asked of Git. Empty when Git cannot answer, and at once while Git's last answer ran past its time limit.
  */
 export function declaredSubmodulePaths(root: string): readonly string[] {
+  return declaredSubmoduleAnswer(root) ?? [];
+}
+
+/** A caller that keeps the result must distinguish an empty list from a failed or pending read. */
+export function declaredSubmoduleAnswer(root: string): readonly string[] | undefined {
   const facts = submoduleFacts(root);
   if (facts === NONE) return [];
   const known = keptPaths(root, facts);
-  if (known !== undefined) return known;
+  if (known !== undefined) return known.paths;
   const answers: GitResult[] = [];
   for (let step = submoduleStep(answers); "ask" in step; step = submoduleStep(answers)) answers.push(runGit(root, step.ask));
-  return keep(root, facts, answers);
+  const paths = keep(root, facts, answers);
+  // Git refuses a conflicted .gitmodules with 128. The owner's stamp expires when the file changes.
+  return answers[0]?.status === 128 || answers.every(answeredToItsEnd) ? paths : undefined;
 }
 
 /**
@@ -80,7 +89,7 @@ export async function learnDeclaredSubmodules(root: string, options: GitReadOpti
   const facts = submoduleFacts(root);
   if (facts === undefined || facts === NONE) return [];
   const known = keptPaths(root, facts);
-  if (known !== undefined) return known;
+  if (known !== undefined) return known.paths ?? [];
   const before = kept.get(root);
   return keepLearnt(root, facts, before, await askedWithoutBlocking(root, options));
 }
@@ -96,28 +105,21 @@ function keepLearnt(root: string, facts: Facts, before: Answered | PastLimit | u
   return keep(root, facts, answers);
 }
 
-/**
- * The paths kept for `root`: Git's answer while `facts` read as it rested on them, or none while its read ran past its
- * time limit, Git asked again off the thread meanwhile ({@link PastLimit}); undefined where Git is to be asked.
- */
-function keptPaths(root: string, facts: Facts | undefined): readonly string[] | undefined {
+/** A pending read has no paths yet. Only a cache miss calls for another Git on the caller's thread. */
+const PENDING = { paths: undefined };
+
+function keptPaths(root: string, facts: Facts | undefined): Answered | typeof PENDING | undefined {
   const known = kept.get(root);
   if (known === undefined) return undefined;
-  if (pastLimit(known)) return answeredMeanwhile(root, known, facts);
-  return known.facts === facts?.text ? known.paths : undefined;
+  if (pastLimit(known)) {
+    known.asking ??= askedAgain(root, known, facts);
+    return PENDING;
+  }
+  return known.facts === facts?.text ? known : undefined;
 }
 
 function pastLimit(known: Answered | PastLimit): known is PastLimit {
   return "asking" in known;
-}
-
-/**
- * What a checkout kept past its time limit answers: none, as Git gave none; Git asked again where no ask is in flight,
- * its answer to be kept under `facts`, read before it runs.
- */
-function answeredMeanwhile(root: string, known: PastLimit, facts: Facts | undefined): readonly string[] {
-  known.asking ??= askedAgain(root, known, facts);
-  return [];
 }
 
 /**
