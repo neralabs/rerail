@@ -351,8 +351,8 @@ and whose message names the ref, and exits 1. A tool outside Rerail calls this c
 - **Pins from before 0.3.0.** A Rerail pack pinned at a version published before 0.3.0 is named: Rerail 0.3.0 and
   later refuse such a pack when its rules were written for an earlier Rerail.
 
-`rerail migrate` runs the same plan as its configuration step, with `--choose configuration.scanners-updated=yes` for
-`--every-scanner-updated` and `--choose configuration.home-packs=add` for `--add-home-packs`.
+`rerail migrate` runs the same plan as its configuration step: `--repository-files` is its `--every-scanner-updated`,
+and `--choose configuration.home-packs=add` its `--add-home-packs`.
 
 `rerail config check --json` also reports `channel`: the one the file names, or `null`. A pack that follows the
 channel is listed without `version`.
