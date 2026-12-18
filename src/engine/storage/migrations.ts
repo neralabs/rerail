@@ -532,7 +532,11 @@ function markRecordedScans(database: RerailDatabase, say: Say): void {
   if (!tables.has("audits")) return;
   if (tables.has("audit_requests")) markRequestedScans(database, say);
   if (tables.has("repository_audits")) database.run(sql.raw(MARK_REPOSITORY_AUDIT_SCANS));
-  if (tables.has("audit_violations")) for (const statement of SCAN_HISTORY_REPAIR) database.run(sql.raw(statement));
+  if (!tables.has("audit_violations")) return;
+  // The rollup is gone once `state-based-history` ran (decision 0801): a file that records that step and not this one,
+  // which only a hand edit leaves, has no rollup to repair.
+  const rollup = tables.has("rule_violation_rollup");
+  for (const statement of SCAN_HISTORY_REPAIR) if (rollup || !statement.includes("rule_violation_rollup")) database.run(sql.raw(statement));
 }
 
 /**

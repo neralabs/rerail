@@ -348,7 +348,8 @@ export function openRerailDatabaseAsIs(path: string): RerailDatabase {
 
 /**
  * What a writable open must do before this build reads the file a read-only `database` holds, or undefined when it
- * reads the file as it is. Throws, closing `database`, for a pending step that raises the floor.
+ * reads the file as it is. Throws, closing `database`, for a pending step that raises the floor: a
+ * {@link DatabaseUpgradeWaitError} while another process upgrades the file.
  */
 function upgradeBeforeReading(path: string, database: RerailDatabase, migrations: readonly Migration[]): string | undefined {
   try {
@@ -356,6 +357,10 @@ function upgradeBeforeReading(path: string, database: RerailDatabase, migrations
     if (stamp.version < RERAIL_BASELINE_SCHEMA_VERSION && stamp.version !== 1) return undefined;
     const change = shapeChange(database, stamp.version, migrations);
     if (change !== undefined && change.raising.length > 0) {
+      // Another process running the steps now (the daemon in its start) is what the reader waits for, as a reader whose
+      // writable open found the write lock held does.
+      const underway = schemaUpgradeUnderway(path);
+      if (underway !== undefined) throw new DatabaseUpgradeWaitError(path, change.what, underway);
       throw new Error(
         `${path} needs this Rerail's schema steps (${change.ids}) before it can be read, and ${change.raising.join(", ")} raise its `
           + "schema floor, which a read-only open does not do. Start Rerail first (rerail daemon start), which runs them.",
