@@ -356,6 +356,14 @@ export const homeRuleRecords = sqliteTable("home_rule_records", {
   pendingEntryDigest: text("pending_entry_digest"),
   pendingRowDigest: text("pending_row_digest"),
   pendingFileName: text("pending_file_name"),
+  /** Before/after bytes of each pending export file: partial helper writes are resumable independently. */
+  pendingFiles: text("pending_files_json", { mode: "json" }).$type<Record<string, { before: string | null; after: string | null }>>(),
+  /** Validated target-runtime projection; the legacy library payload remains readable by older Rerail. */
+  runtimeDocument: text("runtime_document_json", { mode: "json" }).$type<Record<string, unknown>>(),
+  runtimeSourceDocument: text("runtime_source_document_json"),
+  runtimeSourceHash: text("runtime_source_hash"),
+  runtimeRevision: integer("runtime_revision"),
+  requiresNewCore: integer("requires_new_core", { mode: "boolean" }).notNull().default(false),
   syncedAt: integer("synced_at").notNull(),
 });
 

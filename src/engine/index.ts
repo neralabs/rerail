@@ -231,6 +231,7 @@ export {
   checkouts,
   events,
   libraryRules,
+  homeRuleRecords,
   mergeAssistState,
   provenanceClaims,
   policySessionOwners,
@@ -252,6 +253,10 @@ export {
   steerFeedback,
   workLinks,
 } from "./storage/schema.js";
+export { applyMigration, planMigration, migrationWriter, type MigrationDocument, type MigrationWrite } from "./migration/upgrade-migration.js";
+export { pendingMigrationLines } from "./migration/pending-migrations.js";
+export { personalRulesRequiringNewCore, withHomeRulesLock } from "./catalog/home-rules/home-rule-sync.js";
+export { physicalPath } from "./catalog/checkout-control.js";
 export { bundledModelPath, ENTRY_POINTS, PACKAGE_ROOT, REQUIRED_NODE_MAJOR } from "./package-root.js";
 export { RERAIL_HOSTS, type CodingAgentState } from "./adapter-contract.js";
 export { agentSession, withoutAgentMarkers } from "./agent-session.js";

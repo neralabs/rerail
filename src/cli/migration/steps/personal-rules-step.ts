@@ -32,7 +32,7 @@ function stepPlanOf(plan: HomeRulePlan, home: string): StepPlan {
     return {
       ...NOTHING,
       lines: [`Personal rules are not synced: ${plan.blocked}`],
-      items: [{ kind: "file", id: HOME_RULES_FILE, outcome: "refuse", from: homeRulesFilePath(home), reason: plan.blocked, fix: `Mend or remove ${homeRulesFilePath(home)}, then run rerail migrate again.` }],
+      items: [{ kind: "file", id: HOME_RULES_FILE, outcome: "refuse", from: homeRulesFilePath(home), reason: plan.blocked, fix: `Resolve the reported ownership or file problem, then run rerail migrate again.` }],
     };
   }
   const files = plan.files.flatMap((file): PlannedFile[] => {

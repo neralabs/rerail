@@ -5,9 +5,7 @@ import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 vi.mock("../../../src/engine/catalog/rule-catalog.js", { spy: true });
 import { runMigrateCommand } from "../../../src/cli/migration/migrate-cli.js";
-import { runningCoreVersion } from "../../../src/engine/index.js";
-import type { MigrationDocument } from "../../../src/engine/migration/upgrade-migration.js";
-import { pendingMigrationLines } from "../../../src/engine/migration/pending-migrations.js";
+import { runningCoreVersion, pendingMigrationLines, type MigrationDocument } from "../../../src/engine/index.js";
 import { removeFolderSync } from "../../support/platform/remove-folder.js";
 
 const roots: string[] = [];

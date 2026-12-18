@@ -286,7 +286,7 @@ describe("rerail rules move CLI", () => {
 
     const check = openHomeDb(home);
     try {
-      expect(getLibraryRule(check, "local:already-merged")).toBeUndefined();
+      expect(getLibraryRule(check, "local:already-merged")).toBeDefined();
       expect(check.select().from(ruleAttachments).where(eq(ruleAttachments.sourceId, "local:already-merged")).all()).toHaveLength(0);
       const settings = check.select().from(ruleSettings).where(eq(ruleSettings.targetId, "local:already-merged")).all();
       expect(settings).toHaveLength(1);
@@ -747,7 +747,7 @@ describe("migrateLibraryRulesOnRefresh", () => {
 
     const check = openHomeDb(home);
     try {
-      expect(getLibraryRule(check, "local:bill-rule")).toBeUndefined();
+      expect(getLibraryRule(check, "local:bill-rule")).toBeDefined();
       expect(check.select().from(ruleAttachments).where(eq(ruleAttachments.sourceId, "local:bill-rule")).all()).toHaveLength(0);
     } finally {
       check.$client.close();
@@ -788,7 +788,7 @@ describe("migrateLibraryRulesOnRefresh", () => {
 
     const check = openHomeDb(home);
     try {
-      expect(getLibraryRule(check, "local:merged-rule")).toBeUndefined();
+      expect(getLibraryRule(check, "local:merged-rule")).toBeDefined();
       expect(getLibraryRule(check, "local:pending-rule")).toBeDefined();
     } finally {
       check.$client.close();
@@ -949,7 +949,7 @@ describe("libraryRuleMigrationStatusLines", () => {
       expect(unmoved[0]).toContain("Custom rules on this computer:");
       expect(unmoved[0]).toContain("1 rule");
       expect(unmoved[0]).toContain("not yet in .rerail/rules/");
-      expect(unmoved[0]).toContain("rerail rules move");
+      expect(unmoved[0]).toContain("rerail migrate");
 
       // 3. Move rule into .rerail/rules/ while local copy remains -> dual-present status line.
       await mkdir(join(repo, WORKTREE_RULES_FOLDER), { recursive: true });

@@ -23,6 +23,7 @@ import { compareDeterministicStrings, stableJsonText } from "../../stable-json.j
 import type { RerailDatabase } from "../../storage/database.js";
 import {
   checkouts,
+  checkoutRuleFiles,
   libraryRules,
   repositories,
   ruleAttachments,
@@ -31,6 +32,7 @@ import {
   type RuleKind,
 } from "../../storage/schema.js";
 import { physicalPath } from "../checkout-control.js";
+import { recordRepositoryRules, recordedRepositoryRules } from "../repository-rules/recorded-rules.js";
 import { checkoutRecords } from "../checkouts/checkout-removal.js";
 import {
   folderContains,
@@ -218,6 +220,8 @@ export interface CleanMigratedLibraryRulesOptions {
   readonly checkoutPath: string;
   readonly ruleIds?: readonly string[];
   readonly force?: boolean;
+  /** Automatic retirement removes only attachments; older Rerail versions still need every library row. */
+  readonly preserveLibrary?: boolean;
 }
 
 export interface RetireMergedLibraryRulesOptions {
@@ -1655,6 +1659,12 @@ export async function cleanMigratedLibraryRules(
             continue;
           }
 
+          if (options.preserveLibrary === true) {
+            const shared = tx.select({ id: checkoutRuleFiles.ruleId }).from(checkoutRuleFiles)
+              .innerJoin(checkouts, eq(checkouts.checkoutPath, checkoutRuleFiles.checkoutPath))
+              .where(and(eq(checkoutRuleFiles.ruleId, candidate.ruleId), eq(checkouts.repositoryKey, options.repositoryKey), eq(checkouts.main, true), eq(checkouts.accepted, true))).get();
+            if (shared === undefined) continue;
+          }
           tx.delete(ruleAttachments)
             .where(and(
               eq(ruleAttachments.repositoryKey, options.repositoryKey),
@@ -1670,7 +1680,7 @@ export async function cleanMigratedLibraryRules(
             .limit(1)
             .get();
 
-          if (remaining === undefined) {
+          if (remaining === undefined && options.preserveLibrary !== true) {
             tx.delete(libraryRules).where(eq(libraryRules.ruleId, candidate.ruleId)).run();
             tx.delete(ruleCatalogIdentities).where(eq(ruleCatalogIdentities.ruleId, candidate.ruleId)).run();
             result.push({ ruleId: candidate.ruleId, removedFromLibrary: true });
@@ -1780,11 +1790,17 @@ export async function retireMergedLibraryRules(
     return [];
   }
 
+  // A linked worktree may not have pulled the file: its durable main-checkout copy must exist first.
+  recordRepositoryRules(db, installedCatalog, options.repositoryKey);
+  const recorded = new Set(recordedRepositoryRules(db, options.repositoryKey).map(rule => rule.ruleId));
+  const shareable = overlapping.filter(candidate => recorded.has(candidate.ruleId));
+  if (shareable.length === 0) return [];
   const result = await cleanMigratedLibraryRules(db, installedCatalog, {
     repositoryKey: options.repositoryKey,
     checkoutPath: checkoutRoot,
-    ruleIds: overlapping.map(candidate => candidate.ruleId),
+    ruleIds: shareable.map(candidate => candidate.ruleId),
     force: false,
+    preserveLibrary: true,
   });
 
   const cleanedIds = new Set(result.cleaned.map(item => item.ruleId));

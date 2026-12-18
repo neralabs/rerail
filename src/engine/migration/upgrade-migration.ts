@@ -8,14 +8,15 @@
  * a step makes goes through the context's {@link MigrationWriter}, one file or one database transaction at a time, so a
  * test can stop the run between any two writes and run it again.
  */
-import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { randomUUID } from "node:crypto";
+import { chmodSync, closeSync, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
 import { createTwoFilesPatch } from "diff";
 import { replaceFileSync } from "../file-replace.js";
 import { withHomeLock } from "../native/file-lock.js";
 import { runningCoreVersion } from "../catalog/rule-catalog.js";
 import { openObservedSqlite } from "../storage/damage/observed-sqlite.js";
-import { RERAIL_DATABASE_FILE } from "../storage/database.js";
+import { RERAIL_DATABASE_FILE, type RerailDatabase } from "../storage/database.js";
 
 /** The schema id of `rerail migrate --json`'s document. */
 export const MIGRATE_SCHEMA = "rerail.migrate/1";
@@ -70,8 +71,8 @@ export type MigrationWrite =
  * step runs inside `action`.
  */
 export interface MigrationWriter {
-  write(path: string, text: string): void;
-  remove(path: string): void;
+  write(path: string, text: string, validate?: () => void): void;
+  remove(path: string, validate?: () => void): void;
   database<T>(label: string, action: () => T): T;
 }
 
@@ -79,25 +80,30 @@ export interface MigrationWriter {
 export type BeforeWrite = (write: MigrationWrite, index: number) => void;
 
 /** The writer `rerail migrate` writes through, calling `beforeWrite` before each write that changes something. */
-export function migrationWriter(beforeWrite?: BeforeWrite): MigrationWriter {
+export function migrationWriter(beforeWrite?: BeforeWrite, home?: string): MigrationWriter {
   let index = 0;
   const before = (write: MigrationWrite): void => {
     beforeWrite?.(write, index);
     index += 1;
   };
   return {
-    write(path, text) {
+    write(path, text, validate) {
       const current = readTextIfFile(path);
       if (current === text) return;
       before({ kind: "write", path, text });
-      mkdirSync(dirname(path), { recursive: true });
-      // A file the person made keeps its permissions; a new one is readable by all, as Git checks one out.
-      const mode = current === undefined ? 0o644 : statSync(path).mode & 0o777;
+      validate?.();
+      const fromHome = home === undefined ? undefined : relative(home, path);
+      const privateFile = fromHome !== undefined && !isAbsolute(fromHome) && fromHome !== ".." && !fromHome.startsWith(`..${sep}`);
+      mkdirSync(dirname(path), { recursive: true, mode: privateFile ? 0o700 : 0o755 });
+      if (privateFile && dirname(path) !== home) chmodSync(dirname(path), 0o700);
+      // Home rules are private; repository files retain Git's ordinary readable permissions.
+      const mode = privateFile ? 0o600 : current === undefined ? 0o644 : statSync(path).mode & 0o777;
       replaceFileSync(path, text, { mode });
     },
-    remove(path) {
+    remove(path, validate) {
       if (!existsSync(path)) return;
       before({ kind: "remove", path });
+      validate?.();
       rmSync(path);
     },
     database(label, action) {
@@ -345,7 +351,7 @@ export async function applyMigration(options: MigrationOptions, apply: ApplyOpti
     waitMs: apply.lockWaitMs ?? 0,
     busy: holder => new Error(`Another rerail migrate (${holder === undefined ? "starting" : `pid ${holder.pid}`}) is running on ${options.home}; run this again once it is done.`),
   }, async () => {
-    const context = contextOf(options, migrationWriter(apply.beforeWrite));
+    const context = contextOf(options, migrationWriter(apply.beforeWrite, options.home));
     const backup = new MigrationBackup(options.home, apply.backup !== false);
     const steps: StepDocument[] = [];
     for (const step of options.steps) {
@@ -405,20 +411,24 @@ export function plannedRemove(path: string, label: string): PlannedFile | undefi
  * write: each file a step writes or removes as it was (`files/<n>-<name>`, listed in `backup.json` with where it came
  * from), and the database once, before the first step that writes it.
  */
-class MigrationBackup {
+export class MigrationBackup {
   folder: string | undefined;
   private readonly saved = new Set<string>();
   private readonly entries: { original: string; copy: string }[] = [];
   private databaseSaved = false;
+  // not checkout-keyed: rule ids whose previous rows this backup has saved
+  private readonly ruleRows = new Map<string, unknown>();
 
   constructor(private readonly home: string, private readonly enabled: boolean) {}
 
-  save(plan: StepPlan): void {
+  save(plan: { readonly files: readonly { readonly path: string }[]; readonly database: boolean }): void {
     if (!this.enabled) return;
     for (const file of plan.files) {
       if (this.saved.has(file.path) || !existsSync(file.path)) continue;
       const copy = join("files", `${this.entries.length}-${basename(file.path)}`);
-      copyFileSync(file.path, join(this.ensureFolder(), copy));
+      const target = join(this.ensureFolder(), copy);
+      copyFileSync(file.path, target);
+      chmodSync(target, 0o600);
       this.saved.add(file.path);
       this.entries.push({ original: file.path, copy });
     }
@@ -443,10 +453,27 @@ class MigrationBackup {
     }
   }
 
+  /** Ordinary personal-rule saves back up only those rules, never the unrelated session/history database. */
+  saveRuleRows(db: RerailDatabase, ids: readonly string[]): void {
+    if (!this.enabled) return;
+    for (const id of ids) {
+      if (this.ruleRows.has(id)) continue;
+      this.ruleRows.set(id, {
+        rule: db.$client.prepare("SELECT * FROM library_rules WHERE rule_id = ?").get(id) ?? null,
+        attachments: db.$client.prepare("SELECT * FROM rule_attachments WHERE source_kind = 'library_rule' AND source_id = ?").all(id),
+        settings: db.$client.prepare("SELECT * FROM rule_settings WHERE target_kind = 'rule' AND target_id = ?").all(id),
+        identity: db.$client.prepare("SELECT * FROM rule_catalog_identities WHERE rule_id = ?").get(id) ?? null,
+        record: db.$client.prepare("SELECT * FROM home_rule_records WHERE rule_id = ?").get(id) ?? null,
+      });
+    }
+    if (this.ruleRows.size === 0) return;
+    writeFileSync(join(this.ensureFolder(), "personal-rules.json"), `${JSON.stringify(Object.fromEntries(this.ruleRows), null, 2)}\n`, { mode: 0o600 });
+  }
+
   private ensureFolder(): string {
     if (this.folder === undefined) {
       const stamp = new Date().toISOString().replace(/[:.]/gu, "-");
-      this.folder = join(this.home, "backups", `migrate-${stamp}-${process.pid}`);
+      this.folder = join(this.home, "backups", `migrate-${stamp}-${process.pid}-${randomUUID()}`);
       mkdirSync(join(this.folder, "files"), { recursive: true, mode: 0o700 });
     }
     return this.folder;

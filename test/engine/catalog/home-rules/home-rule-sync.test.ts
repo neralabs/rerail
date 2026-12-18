@@ -4,17 +4,20 @@
  * finishing on the next run with nothing written twice and nothing lost. The writer here throws before its Nth write,
  * which is where a crash between two writes leaves the files and the database (each write itself is atomic).
  */
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { sql } from "drizzle-orm";
 import { describe, expect, it } from "vitest";
-import { syncHomeRules, withHomeRulesLock, type HomeRulesWriter, type HomeRuleSyncOptions } from "../../../../src/engine/catalog/home-rules/home-rule-sync.js";
+import { applyHomeRulePlan, planHomeRuleSync, personalRulesRequiringNewCore, syncHomeRules, withHomeRulesLock, type HomeRulesWriter, type HomeRuleSyncOptions } from "../../../../src/engine/catalog/home-rules/home-rule-sync.js";
 import { HOME_RULES_SCHEMA } from "../../../../src/engine/catalog/home-rules/home-rules-file.js";
 import { createdRulesDirectory, readCreatedRerailRule, type StoredRerailRule } from "../../../../src/engine/catalog/rerail-rules/created-rerail-rule.js";
 import { addAttachment } from "../../../../src/engine/catalog/rule-configuration.js";
 import { getLibraryRule, storeLibraryRule, upsertLibraryRule } from "../../../../src/engine/catalog/rule-library.js";
-import { openRerailDatabase, type RerailDatabase } from "../../../../src/engine/storage/database.js";
+import type { RerailDatabase } from "../../../../src/engine/storage/database.js";
+import { migrateRerailSource } from "../../../../src/engine/catalog/migration/rerail-source-migration.js";
 import { libraryRules, ruleSettings } from "../../../../src/engine/storage/schema.js";
+import { migrationWriter } from "../../../../src/engine/migration/upgrade-migration.js";
+import { loadNativeBinding } from "../../../../src/engine/native/native.js";
 import {
   addRepository,
   codeRule,
@@ -22,6 +25,7 @@ import {
   OTHER_REPOSITORY,
   REPOSITORY,
   temporaryDirectory,
+  temporaryDatabase,
   testBundle,
 } from "../../../support/rule-configuration-builders.js";
 
@@ -38,15 +42,17 @@ function stoppingWriter(stopAt = Number.POSITIVE_INFINITY): HomeRulesWriter & { 
     index += 1;
   };
   return {
-    write(path, text) {
+    write(path, text, validate) {
       if (existsSync(path) && readFileSync(path, "utf8") === text) return;
       before();
+      validate?.();
       mkdirSync(dirname(path), { recursive: true });
       writeFileSync(path, text);
     },
-    remove(path) {
+    remove(path, validate) {
       if (!existsSync(path)) return;
       before();
+      validate?.();
       rmSync(path);
     },
     database(_label, action) {
@@ -64,8 +70,8 @@ interface Machine {
 }
 
 async function machine(): Promise<Machine> {
-  const home = await temporaryDirectory();
-  const db = openRerailDatabase(join(home, "rerail.sqlite"));
+  const db = await temporaryDatabase();
+  const home = dirname(db.$client.name);
   return { home, db, options: { home, installed: testBundle(), start: true } };
 }
 
@@ -359,6 +365,7 @@ describe("syncHomeRules: .rerail rules", () => {
     if (!read.ok) throw new Error(read.reason);
     storeLibraryRule(m.db, m.options.installed, { kind: "rerail", rule: read.rule });
     addAttachment(m.db, { repositoryKey: REPOSITORY, folder: "", sourceKind: "library_rule", sourceId: "local:rr-print" });
+    const legacy = m.db.all<{ document_json: string }>(sql`SELECT document_json FROM library_rules WHERE rule_id = 'local:rr-print'`)[0]!.document_json;
     // A stand-in for the 0.2 → 0.3 port: one change, on one line.
     const convert = (source: string) => source.includes('"no print"')
       ? { source: source.replace('"no print"', '"no print()"'), changes: [{ line: 6, code: "test", description: "ported" }], gaps: [] }
@@ -371,6 +378,72 @@ describe("syncHomeRules: .rerail rules", () => {
     expect(items.find(item => item.id === "local:rr-print")?.outcome).not.toBe("refuse");
     const rule = getLibraryRule(m.db, "local:rr-print")!;
     expect(rule.document.kind === "rerail" && rule.document.rule.source).toContain('"no print()"');
+    expect(m.db.all<{ document_json: string }>(sql`SELECT document_json FROM library_rules WHERE rule_id = 'local:rr-print'`)[0]!.document_json).toBe(legacy);
+    expect(m.db.all<{ requires_new_core: number }>(sql`SELECT requires_new_core FROM home_rule_records WHERE rule_id = 'local:rr-print'`)[0]!.requires_new_core).toBe(0);
+    // A later target-only file edit updates the runtime projection, not the downgrade-readable payload.
+    const path = join(m.home, "rules", "rr-print.rerail");
+    writeFileSync(path, readFileSync(path, "utf8").replace('"no print()"', '"use logging()"'));
+    runToEnd(m, { ...m.options, convert });
+    expect(getLibraryRule(m.db, "local:rr-print")!.document).toMatchObject({ kind: "rerail", rule: { source: expect.stringContaining('"use logging()"') } });
+    expect(m.db.all<{ document_json: string }>(sql`SELECT document_json FROM library_rules WHERE rule_id = 'local:rr-print'`)[0]!.document_json).toBe(legacy);
+    expect(m.db.all<{ requires_new_core: number }>(sql`SELECT requires_new_core FROM home_rule_records WHERE rule_id = 'local:rr-print'`)[0]!.requires_new_core).toBe(1);
+  }, CHILD_TIMEOUT);
+
+  it("resumes each partial multi-helper export without losing bytes or duplicating ids", async () => {
+    const setup = async () => {
+      const m = await machine();
+      const original = stored(SOURCE);
+      const read = readCreatedRerailRule(createdRulesDirectory(m.db.$client.name), original);
+      if (!read.ok) throw new Error(read.reason);
+      storeLibraryRule(m.db, m.options.installed, { kind: "rerail", rule: read.rule });
+      runToEnd(m);
+      const changed = { ...original, source: `${SOURCE}// changed source\n`, files: { "lib/calls.rerail": `${original.files["lib/calls.rerail"]}// changed helper\n`, "lib/extra.rerail": "// another helper\n" } };
+      m.db.run(sql`UPDATE library_rules SET document_json = ${JSON.stringify({ kind: "rerail", rule: changed })} WHERE rule_id = 'local:rr-print'`);
+      return m;
+    };
+    const clean = await setup();
+    const writes = stoppingWriter();
+    syncHomeRules(clean.db, clean.options, writes);
+    const expected = snapshot(clean);
+    for (let stop = 0; stop < writes.count(); stop += 1) {
+      const m = await setup();
+      expect(() => syncHomeRules(m.db, m.options, stoppingWriter(stop))).toThrow(Stopped);
+      expect(runToEnd(m).items.every(item => item.outcome !== "refuse")).toBe(true);
+      expect(snapshot(m)).toEqual(expected);
+    }
+  }, CHILD_TIMEOUT);
+
+  it.each([
+    ["count", 'k = count : { src_line(d, _, _) }, k = 3', '    .expect V at "src/a.ts":1\n'],
+    ["last", 'src_line(d, 4, _)', ""],
+  ])("preserves and reports legacy %s semantics with a terminated three-line fixture", async (name, predicate, expected) => {
+    const m = await machine();
+    const id = `synthetic-${name}`;
+    const source = [
+      `.policy "${id}" revision 1`, '.description "Line boundary probe."', ".language typescript", ".mode steer",
+      '.scope include "src/**/*.ts"', '.violation V(at: node) "line change"',
+      `V(c) :- kind(c, "program"), docof(c, d), ${predicate}.`,
+      ".test boundary exactly", '    .fixture "src/a.ts" ```', "        const a = 1;", "", "        const b = 2;", "    ```",
+      `${expected}.end`, "",
+    ].join("\n");
+    upsertLibraryRule(m.db, m.options.installed, codeRule(id), "code");
+    const original = JSON.stringify({ kind: "rerail", rule: { id, source, files: {} } });
+    m.db.run(sql`UPDATE library_rules SET document_json = ${original} WHERE rule_id = ${id}`);
+    const { items } = runToEnd(m, { ...m.options, convert: migrateRerailSource });
+    expect(items.find(item => item.id === id)?.outcome).toBe("refuse");
+    expect(readFileSync(join(m.home, "rules", `${id}.rerail`), "utf8")).toBe(source);
+    expect(m.db.all<{ document_json: string }>(sql`SELECT document_json FROM library_rules WHERE rule_id = ${id}`)[0]!.document_json).toBe(original);
+  }, CHILD_TIMEOUT);
+
+  it("reports a semantic difference without stamping or rewriting the legacy rule", async () => {
+    const m = await machine();
+    const read = readCreatedRerailRule(createdRulesDirectory(m.db.$client.name), stored(SOURCE));
+    if (!read.ok) throw new Error(read.reason);
+    storeLibraryRule(m.db, m.options.installed, { kind: "rerail", rule: read.rule });
+    const convert = (source: string) => ({ source: `.engine "0.3.0"\n${source}`, changes: [{ line: 1, code: "stamp", description: "stamp" }], gaps: [], differences: [{ line: 7, code: "semantics", reason: "last-line findings differ" }] });
+    const { items } = syncHomeRules(m.db, { ...m.options, convert }, stoppingWriter());
+    expect(readFileSync(join(m.home, "rules", "rr-print.rerail"), "utf8")).toBe(SOURCE);
+    expect(items.find(item => item.id === "local:rr-print")).toMatchObject({ outcome: "refuse", reason: expect.stringContaining("last-line findings differ") });
   }, CHILD_TIMEOUT);
 
   it("writes a text the converter cannot port as it is and says so, never half ported", async () => {
@@ -386,6 +459,27 @@ describe("syncHomeRules: .rerail rules", () => {
 });
 
 describe("an edited copy of a By Rerail rule that does not run (spec B9.2)", () => {
+  it("keeps settings edited by a legacy daemon during a planned file deletion", async () => {
+    const m = await machine();
+    seed(m);
+    runToEnd(m);
+    rmSync(join(m.home, "rules", "no-print.json"));
+    const plan = planHomeRuleSync(m.db, m.options);
+    const direct = stoppingWriter();
+    const items = applyHomeRulePlan(m.db, m.options, plan, {
+      ...direct,
+      database(label, run) {
+        if (label.includes("whose file was removed")) {
+          m.db.insert(ruleSettings).values({ ownerKind: "repository", ownerId: REPOSITORY, folder: "", targetKind: "rule", targetId: "local:no-print", on: false, mode: "log", updatedAt: 2 }).run();
+        }
+        return direct.database(label, run);
+      },
+    });
+    expect(items.find(item => item.id === "local:no-print")?.outcome).toBe("refuse");
+    expect(getLibraryRule(m.db, "local:no-print")).toBeDefined();
+    expect(m.db.select().from(ruleSettings).all()).toMatchObject([{ on: false, mode: "log" }]);
+  });
+
   it("names the original it switched off, and turns the original back on when asked", async () => {
     const m = await machine();
     addRepository(m.db, REPOSITORY);
@@ -402,24 +496,144 @@ describe("an edited copy of a By Rerail rule that does not run (spec B9.2)", () 
   });
 });
 
+describe("syncHomeRules: preserving concurrent and pre-existing work", () => {
+  it("does not adopt an unrelated rules folder on first activation without explicit consent", async () => {
+    const m = await machine();
+    seed(m);
+    mkdirSync(join(m.home, "rules"));
+    const path = join(m.home, "rules", "other.json");
+    const text = JSON.stringify(codeRule("local:other"));
+    writeFileSync(path, text);
+    const result = runToEnd(m);
+    expect(result.plan.blocked).toContain("home-rules=adopt");
+    expect(readFileSync(path, "utf8")).toBe(text);
+    expect(existsSync(join(m.home, "rules.json"))).toBe(false);
+    expect(getLibraryRule(m.db, "local:other")).toBeUndefined();
+    runToEnd(m, { ...m.options, answers: new Map([["home-rules", "adopt"]]) });
+    expect(getLibraryRule(m.db, "local:other")).toBeDefined();
+  });
+
+  it("keeps a stray entry that disagrees with the row (Lean F2), including every crash point", async () => {
+    const clean = await machine();
+    seed(clean);
+    const config = JSON.stringify({ schema: HOME_RULES_SCHEMA, rules: { "local:no-print": { repositories: { [OTHER_REPOSITORY]: ["private"] } } } });
+    writeFileSync(join(clean.home, "rules.json"), config);
+    const writes = stoppingWriter();
+    const expectedResult = syncHomeRules(clean.db, clean.options, writes);
+    expect(expectedResult.items.find(item => item.id === "local:no-print")?.outcome).toBe("refuse");
+    const expected = snapshot(clean);
+    for (let stop = 0; stop < writes.count(); stop += 1) {
+      const m = await machine();
+      seed(m);
+      writeFileSync(join(m.home, "rules.json"), config);
+      expect(() => syncHomeRules(m.db, m.options, stoppingWriter(stop))).toThrow(Stopped);
+      runToEnd(m);
+      expect(snapshot(m)).toEqual(expected);
+      expect(m.db.all(sql`SELECT repository_key, folder FROM rule_attachments WHERE source_id = 'local:no-print'`)).toEqual([{ repository_key: REPOSITORY, folder: "web" }]);
+    }
+  });
+
+  it.each(["edit", "delete"] as const)("does not overwrite a legacy daemon's concurrent row or attachment change during a file %s", async action => {
+    const m = await machine();
+    seed(m);
+    runToEnd(m);
+    const path = join(m.home, "rules", "no-print.json");
+    if (action === "delete") rmSync(path);
+    else writeFileSync(path, JSON.stringify(codeRule("local:no-print", { message: "File edit" })));
+    const plan = planHomeRuleSync(m.db, m.options);
+    let raced = false;
+    const direct = stoppingWriter();
+    const items = applyHomeRulePlan(m.db, m.options, plan, {
+      ...direct,
+      database(label, run) {
+        if (!raced && (label.includes("from its file") || label.includes("whose file was removed"))) {
+          raced = true;
+          upsertLibraryRule(m.db, m.options.installed, codeRule("local:no-print", { message: "Concurrent 0.2.7 edit" }), "code");
+          addAttachment(m.db, { repositoryKey: OTHER_REPOSITORY, folder: "api", sourceKind: "library_rule", sourceId: "local:no-print" });
+        }
+        return direct.database(label, run);
+      },
+    });
+    expect(raced).toBe(true);
+    expect(items.find(item => item.id === "local:no-print")?.outcome).toBe("refuse");
+    expect(JSON.stringify(getLibraryRule(m.db, "local:no-print")?.document)).toContain("Concurrent 0.2.7 edit");
+    expect(m.db.all(sql`SELECT repository_key FROM rule_attachments WHERE source_id = 'local:no-print' ORDER BY repository_key`)).toHaveLength(2);
+    expect(existsSync(path)).toBe(action !== "delete");
+  });
+
+  it("preserves rows when the rules folder cannot be listed", async () => {
+    const m = await machine();
+    seed(m);
+    runToEnd(m);
+    renameSync(join(m.home, "rules"), join(m.home, "saved-rules"));
+    writeFileSync(join(m.home, "rules"), "not a directory");
+    expect(runToEnd(m).items.every(item => item.outcome === "keep")).toBe(true);
+    expect(m.db.all(sql`SELECT rule_id FROM library_rules`)).toHaveLength(4);
+    expect(readFileSync(join(m.home, "rules"), "utf8")).toBe("not a directory");
+  });
+
+  it("preserves a file edited after export planning, before the atomic write", async () => {
+    const m = await machine();
+    seed(m);
+    runToEnd(m);
+    upsertLibraryRule(m.db, m.options.installed, codeRule("local:no-print", { message: "Database edit" }), "code");
+    const path = join(m.home, "rules", "no-print.json");
+    const plan = planHomeRuleSync(m.db, m.options);
+    const writer = migrationWriter(write => {
+      if (write.kind === "write" && write.path === path) writeFileSync(path, JSON.stringify(codeRule("local:no-print", { message: "Concurrent file edit" })));
+    }, m.home);
+    expect(() => applyHomeRulePlan(m.db, m.options, plan, writer)).toThrow("changed after the sync was planned");
+    expect(readFileSync(path, "utf8")).toContain("Concurrent file edit");
+    expect(JSON.stringify(getLibraryRule(m.db, "local:no-print")?.document)).toContain("Database edit");
+    expect(runToEnd(m).items.find(item => item.id === "local:no-print")?.outcome).toBe("refuse");
+  });
+});
+
+describe("personalRulesRequiringNewCore", () => {
+  it("reads absent and unmigrated homes without upgrading, then names authored edits including JSON", async () => {
+    const home = await temporaryDirectory();
+    expect(personalRulesRequiringNewCore(home)).toEqual([]);
+    const m = await machine();
+    seed(m);
+    runToEnd(m);
+    expect(personalRulesRequiringNewCore(m.home)).toEqual([]);
+    const path = join(m.home, "rules", "no-print.json");
+    writeFileSync(path, JSON.stringify(codeRule("local:no-print", { message: "Authored edit" })));
+    runToEnd(m);
+    expect(personalRulesRequiringNewCore(m.home)).toEqual(["local:no-print"]);
+    expect(m.db.all<{ document_json: string }>(sql`SELECT document_json FROM library_rules WHERE rule_id = 'local:no-print'`)[0]!.document_json).not.toContain("Authored edit");
+    m.db.run(sql`DROP TABLE home_rule_records`);
+    expect(personalRulesRequiringNewCore(m.home)).toEqual([]);
+    expect(m.db.all(sql`SELECT name FROM sqlite_master WHERE name = 'home_rule_records'`)).toEqual([]);
+  });
+});
+
 describe("withHomeRulesLock", () => {
   it("lets one sync of a home run at a time", async () => {
     const home = await temporaryDirectory();
     const order: string[] = [];
     const { promise: held, resolve: release } = Promise.withResolvers<void>();
+    const { promise: entered, resolve: enter } = Promise.withResolvers<void>();
     const first = withHomeRulesLock(home, async () => {
       order.push("first in");
+      enter();
       await held;
       order.push("first out");
     });
-    await new Promise(resolve => setImmediate(resolve));
+    await entered;
+    // An immediate OS acquisition proves contention without assuming how many event-loop turns acquisition takes.
+    const contender = await loadNativeBinding().lockExclusive(join(home, "locks", "home-rules.lock"), 0);
+    try {
+      expect(contender).toBeNull();
+    } finally {
+      contender?.release();
+      release();
+    }
+    await first;
     const second = withHomeRulesLock(home, async () => {
       order.push("second in");
     });
-    await new Promise(resolve => setImmediate(resolve));
-    expect(order).toEqual(["first in"]);
-    release();
-    await Promise.all([first, second]);
+    await second;
     expect(order).toEqual(["first in", "first out", "second in"]);
   });
 });

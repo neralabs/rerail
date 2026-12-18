@@ -39,6 +39,8 @@ import {
 import { defaultRerailHome } from "../../engine/storage/rerail-home.js";
 import { checkouts, libraryRules, repositories, ruleAttachments, ruleSettings } from "../../engine/storage/schema.js";
 import { clean } from "../../harness/setup-screens.js";
+import { applyMigration } from "../../engine/migration/upgrade-migration.js";
+import { personalRulesStep } from "./steps/personal-rules-step.js";
 
 /** Maximum number of rule IDs printed inline before truncating with `(+N more)`. */
 const MAX_INLINE_RULES = 5;
@@ -800,6 +802,9 @@ export async function migrateLibraryRulesOnRefresh(
 
   let db: RerailDatabase | undefined;
   try {
+    // The machine-only step shares the command's backup and sync; update never consents to repository writes.
+    const migration = await applyMigration({ home, steps: [personalRulesStep] });
+    for (const step of migration.steps) if (step.stopped !== null) (activeIo.warn ?? activeIo.say)(`Personal rules: ${step.stopped}`);
     db = openRerailDatabase(databasePath, { readonly: true });
     const installedCatalog = loadRuleCatalog(home);
     let plans = await findMovableLibraryRules(db, installedCatalog);
@@ -833,6 +838,8 @@ export async function migrateLibraryRulesOnRefresh(
       }
     }
 
+    // Retirement only changes attachments. Carry them back into the personal source of truth too.
+    await applyMigration({ home, steps: [personalRulesStep] });
     // Which rules still wait to move, and the command, is `rerail migrate`'s to say (`pendingMigrationLines`).
     reportBrokenCustomRulesOnRefresh(collectBrokenCustomRulesOnRefresh(db, installedCatalog, plans), activeIo);
   } catch {

@@ -21,6 +21,7 @@ import {
 } from "../../../engine/catalog/migration/rule-migration.js";
 import { lookupCheckout } from "../../../engine/catalog/repository-registry.js";
 import { loadRuleCatalog } from "../../../engine/catalog/rule-catalog.js";
+import { checkRepositoryManifest, REPOSITORY_MANIFEST_FILE } from "../../../engine/catalog/repository-rules/repository-manifest.js";
 import { WORKTREE_RULES_FOLDER } from "../../../engine/catalog/worktree-pack.js";
 import { openRerailDatabase, RERAIL_DATABASE_FILE } from "../../../engine/storage/database.js";
 import {
@@ -162,6 +163,14 @@ export const customRulesStep: UpgradeStep = {
     if (root === undefined) return NOTHING;
     const decided = await decide(context, root);
     if (decided === undefined) return NOTHING;
+    if (decided.team.length > 0 || decided.questions.length > 0) {
+      const gate = checkRepositoryManifest(root, context.coreVersion);
+      if (!gate.ok) return {
+        ...NOTHING,
+        lines: [`Team rules cannot move while ${REPOSITORY_MANIFEST_FILE} is refused: ${gate.reason}`],
+        items: [{ kind: "file", id: REPOSITORY_MANIFEST_FILE, outcome: "refuse", from: gate.path, reason: gate.reason, fix: `Fix ${REPOSITORY_MANIFEST_FILE}, then run rerail migrate again; every database rule is preserved.` }],
+      };
+    }
     const files: PlannedFile[] = [];
     for (const rule of decided.dryRun?.written.filter(entry => decided.team.includes(entry.ruleId)) ?? []) {
       for (const file of rule.files) {

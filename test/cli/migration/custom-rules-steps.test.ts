@@ -3,20 +3,17 @@
  * home's files) stopped before each of its writes and run again, and `custom-rules` asking team or personal for each rule
  * a repository runs and never guessing.
  */
-import { existsSync, readFileSync, readdirSync } from "node:fs";
-import { writeFile } from "node:fs/promises";
+import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { sql } from "drizzle-orm";
 import { describe, expect, it } from "vitest";
 import { customRulesStep } from "../../../src/cli/migration/steps/custom-rules-step.js";
 import { personalRulesStep } from "../../../src/cli/migration/steps/personal-rules-step.js";
-import { physicalPath } from "../../../src/engine/catalog/checkout-control.js";
-import { recordCheckout } from "../../../src/engine/catalog/repository-registry.js";
-import { addAttachment, setUpRepository } from "../../../src/engine/catalog/rule-configuration.js";
-import { upsertLibraryRule } from "../../../src/engine/catalog/rule-library.js";
-import { loadRuleCatalog } from "../../../src/engine/catalog/rule-catalog.js";
-import { applyMigration, planMigration, type MigrationWrite } from "../../../src/engine/migration/upgrade-migration.js";
-import { openRerailDatabase, RERAIL_DATABASE_FILE } from "../../../src/engine/storage/database.js";
+import {
+  physicalPath, recordCheckout, addAttachment, setUpRepository, upsertLibraryRule, loadRuleCatalog,
+  applyMigration, planMigration, type MigrationWrite, openRerailDatabase, RERAIL_DATABASE_FILE,
+} from "../../../src/engine/index.js";
 import { runProgram } from "../../support/processes/run-program.js";
 import { codeRule, conversation, temporaryDirectory } from "../../support/rule-configuration-builders.js";
 
@@ -71,6 +68,11 @@ describe("personal-rules step", () => {
     const writes: MigrationWrite[] = [];
     const first = await applyMigration({ home: clean.home, steps: [personalRulesStep] }, { beforeWrite: write => void writes.push(write), backup: false });
     expect(first.steps[0]).toMatchObject({ applied: true, converged: true });
+    if (process.platform !== "win32") {
+      expect(statSync(join(clean.home, "rules.json")).mode & 0o777).toBe(0o600);
+      expect(statSync(join(clean.home, "rules", "no-print.json")).mode & 0o777).toBe(0o600);
+      expect(statSync(join(clean.home, "rules")).mode & 0o777).toBe(0o700);
+    }
     const expected = state(clean.home, clean.repo);
     expect(writes.length).toBeGreaterThan(2);
 
@@ -91,6 +93,45 @@ describe("personal-rules step", () => {
 });
 
 describe("custom-rules step", () => {
+  it.each([
+    ["invalid JSON", "{ bad json"],
+    ["channel floor", JSON.stringify({ core: ">=0.3.2-0", channel: "next" })],
+    ["newer core", JSON.stringify({ core: ">=9.0.0" })],
+  ])("refuses a %s manifest before promising or writing team rule files", async (_name, manifest) => {
+    const { home, repo } = await machine();
+    await applyMigration({ home, steps: [personalRulesStep] }, { backup: false });
+    await mkdir(join(repo, ".rerail"));
+    const path = join(repo, ".rerail", "rerail.json");
+    await writeFile(path, manifest);
+    const options = { home, repository: repo, steps: [customRulesStep], repositoryFiles: true, answers: new Map([["team:local:no-print", "team"], ["team:local:schema-talk", "team"]]) };
+    const planned = await planMigration(options);
+    expect(planned.steps[0]).toMatchObject({ pending: false, files: [], database: false });
+    expect(planned.refused).toMatchObject([{ kind: "file", id: ".rerail/rerail.json", from: path, outcome: "refuse" }]);
+    expect(planned.refused[0]!.reason).not.toContain("Written rule file");
+    const applied = await applyMigration(options, { backup: false });
+    expect(applied.steps[0]!.applied).toBe(false);
+    expect(readFileSync(path, "utf8")).toBe(manifest);
+    expect(existsSync(join(repo, ".rerail", "rules"))).toBe(false);
+  });
+
+  it("resumes a partial team move without writing a second file for an already written id", async () => {
+    const clean = await machine();
+    const answers = new Map([["team:local:no-print", "team"], ["team:local:schema-talk", "team"]]);
+    const writes: MigrationWrite[] = [];
+    await applyMigration({ home: clean.home, steps: [personalRulesStep] }, { backup: false });
+    await applyMigration({ home: clean.home, repository: clean.repo, steps: [customRulesStep], repositoryFiles: true, answers }, { backup: false, beforeWrite: write => void writes.push(write) });
+    for (let stop = 0; stop < writes.length; stop += 1) {
+      const m = await machine();
+      await applyMigration({ home: m.home, steps: [personalRulesStep] }, { backup: false });
+      await applyMigration({ home: m.home, repository: m.repo, steps: [customRulesStep], repositoryFiles: true, answers }, {
+        backup: false, beforeWrite: (_write, index) => { if (index === stop) throw new Error("crash"); },
+      });
+      const resumed = await applyMigration({ home: m.home, repository: m.repo, steps: [customRulesStep], repositoryFiles: true, answers }, { backup: false });
+      expect(resumed.refused).toEqual([]);
+      expect(readdirSync(join(m.repo, ".rerail", "rules")).sort()).toEqual(["no-print.json", "schema-talk.json"]);
+    }
+  });
+
   it("asks team or personal for each rule the repository runs, writes nothing into it unanswered, and does each answer once", async () => {
     const { home, repo } = await machine();
     await applyMigration({ home, steps: [personalRulesStep] }, { backup: false });

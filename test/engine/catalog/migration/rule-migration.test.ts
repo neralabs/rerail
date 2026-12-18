@@ -35,7 +35,8 @@ import {
   retireMergedLibraryRules,
   ruleFilenameSlug,
 } from "../../../../src/engine/catalog/migration/rule-migration.js";
-import { WORKTREE_PACK_ID, worktreeRuleCatalog } from "../../../../src/engine/catalog/worktree-pack.js";
+import { WORKTREE_PACK_ID, worktreeRuleCatalog, recordedRuleCatalog } from "../../../../src/engine/catalog/worktree-pack.js";
+import { recordedRepositoryRules, recordedRuleFiles } from "../../../../src/engine/catalog/repository-rules/recorded-rules.js";
 import type { RerailDatabase } from "../../../../src/engine/storage/database.js";
 import {
   checkouts,
@@ -1302,6 +1303,9 @@ describe("retireMergedLibraryRules", () => {
       mode: "log",
     });
 
+    const linked = join(await temporaryDirectory(), "linked");
+    git(repoDir, "worktree", "add", "--quiet", "--detach", linked);
+    const linkedContext = recordCheckout(db, physicalPath(linked), "person");
     // Migrate into checkout on a feature branch (uncommitted / not yet on default branch `main`).
     git(repoDir, "checkout", "--quiet", "-b", "feat/retire");
     const migrated = await migrateLibraryRulesToCheckout(db, installed, {
@@ -1331,10 +1335,13 @@ describe("retireMergedLibraryRules", () => {
       repositoryKey: ctx.repositoryKey,
       checkoutPath: repoDir,
     });
-    expect(retired).toEqual([{ ruleId: "local:auto-retire", removedFromLibrary: true }]);
-    expect(getLibraryRule(db, "local:auto-retire")).toBeUndefined();
-    expect(db.select().from(ruleCatalogIdentities).where(eq(ruleCatalogIdentities.ruleId, "local:auto-retire")).get()).toBeUndefined();
+    expect(retired).toEqual([{ ruleId: "local:auto-retire", removedFromLibrary: false }]);
+    expect(getLibraryRule(db, "local:auto-retire")).toBeDefined();
+    expect(db.select().from(ruleCatalogIdentities).where(eq(ruleCatalogIdentities.ruleId, "local:auto-retire")).get()).toBeDefined();
     expect(db.select().from(ruleAttachments).where(eq(ruleAttachments.sourceId, "local:auto-retire")).all()).toEqual([]);
+    expect(recordedRepositoryRules(db, ctx.repositoryKey).map(rule => rule.ruleId)).toContain("local:auto-retire");
+    const linkedCatalog = recordedRuleCatalog(installed, ctx.repositoryKey, recordedRuleFiles(db, installed, { repositoryKey: ctx.repositoryKey }));
+    expect(loadCheckoutRuleSet(db, linkedCatalog, linkedContext, RUNNING, []).rulesFor("a.py").some(rule => rule.document.rule.id === "local:auto-retire")).toBe(true);
 
     // `rule_settings` must be preserved and apply to the `.rerail/rules/` copy!
     const keptSetting = db.select().from(ruleSettings).where(eq(ruleSettings.targetId, "local:auto-retire")).get();
