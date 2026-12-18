@@ -11,13 +11,16 @@ import { createHash } from "node:crypto";
 import { closeSync, cpSync, createWriteStream, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
-import { Readable } from "node:stream";
+import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 
 const DEFAULT_TIMEOUT_SEC = 300;
 const DEFAULT_RETRIES = 3;
 const RETRY_DELAY_MS = 2_000;
+// How long one try may wait for a response or for the next bytes of the archive before it is dropped and tried again.
+// A connection that stops sending otherwise holds the whole --timeout, and the download fails with no try left.
+const STALL_TIMEOUT_MS = 30_000;
 const HASH_CHUNK_BYTES = 1 << 20;
 
 export const MANIFEST_FILE = "SHA256SUMS";
@@ -335,29 +338,54 @@ async function resolveArtifactId({ apiUrl, repo, token, run, name, deadline, ret
   });
 }
 
-/** Downloads the artifact zip to `zipPath`; sends `Authorization` only to the GitHub API, never to redirected storage. */
-async function fetchZip({ apiUrl, repo, token, id, zipPath, deadline, retries, retryDelayMs, fetchImpl }) {
+/**
+ * Downloads the artifact zip to `zipPath`; sends `Authorization` only to the GitHub API, never to redirected storage.
+ * A try that gets no response or no bytes for `stallMs` ends, and the next try starts within the deadline.
+ */
+async function fetchZip({ apiUrl, repo, token, id, zipPath, deadline, retries, retryDelayMs, stallMs, fetchImpl }) {
   const apiZipUrl = `${apiUrl}/repos/${repo}/actions/artifacts/${encodeURIComponent(id)}/zip`;
   await withDeadlineRetries(deadline, retries, retryDelayMs, async (remaining) => {
-    const first = await fetchImpl(apiZipUrl, {
-      headers: { Authorization: `Bearer ${token}` },
-      redirect: "manual",
-      signal: AbortSignal.timeout(remaining),
-    });
-    let download = first;
-    if (first.status >= 300 && first.status < 400) {
-      const location = first.headers.get("location");
-      await first.text().catch(() => "");
-      if (!location) throw new Error(`HTTP ${first.status} without redirect Location for artifact ${id}`);
-      const left = deadline - Date.now();
-      if (left <= 0) throw new Error("download-artifact: timed out before storage download");
-      download = await fetchImpl(location, { signal: AbortSignal.timeout(left) });
+    const stalled = new AbortController();
+    let timer;
+    const heard = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => stalled.abort(new Error(`download-artifact: artifact ${id} sent nothing for ${stallMs} ms`)), stallMs);
+    };
+    const signal = (ms) => AbortSignal.any([AbortSignal.timeout(ms), stalled.signal]);
+    heard();
+    try {
+      const first = await fetchImpl(apiZipUrl, {
+        headers: { Authorization: `Bearer ${token}` },
+        redirect: "manual",
+        signal: signal(remaining),
+      });
+      let download = first;
+      if (first.status >= 300 && first.status < 400) {
+        const location = first.headers.get("location");
+        await first.text().catch(() => "");
+        if (!location) throw new Error(`HTTP ${first.status} without redirect Location for artifact ${id}`);
+        const left = deadline - Date.now();
+        if (left <= 0) throw new Error("download-artifact: timed out before storage download");
+        heard();
+        download = await fetchImpl(location, { signal: signal(left) });
+      }
+      if (!download.ok || !download.body) {
+        await download.text().catch(() => "");
+        throw new Error(`HTTP ${download.status} downloading artifact ${id}`);
+      }
+      heard();
+      const progress = new Transform({
+        transform(chunk, _encoding, done) {
+          heard();
+          done(null, chunk);
+        },
+      });
+      await pipeline(Readable.fromWeb(download.body), progress, createWriteStream(zipPath), { signal: stalled.signal });
+    } catch (error) {
+      throw stalled.signal.aborted ? stalled.signal.reason : error;
+    } finally {
+      clearTimeout(timer);
     }
-    if (!download.ok || !download.body) {
-      await download.text().catch(() => "");
-      throw new Error(`HTTP ${download.status} downloading artifact ${id}`);
-    }
-    await pipeline(Readable.fromWeb(download.body), createWriteStream(zipPath));
   });
 }
 
@@ -380,6 +408,7 @@ export async function downloadArtifact(
     fetchImpl = fetch,
     extractImpl = extractZip,
     retryDelayMs = RETRY_DELAY_MS,
+    stallMs = STALL_TIMEOUT_MS,
   } = {},
 ) {
   if (!repo) throw new Error("download-artifact: GITHUB_REPOSITORY is required");
@@ -396,7 +425,7 @@ export async function downloadArtifact(
     const zipPath = join(workDir, "artifact.zip");
     const stagingDir = join(workDir, "in");
     mkdirSync(stagingDir, { recursive: true });
-    await fetchZip({ apiUrl, repo, token, id, zipPath, deadline, retries: opts.retries, retryDelayMs, fetchImpl });
+    await fetchZip({ apiUrl, repo, token, id, zipPath, deadline, retries: opts.retries, retryDelayMs, stallMs, fetchImpl });
     if (opts.expectedDigest) {
       if (!SHA256_DIGEST.test(opts.expectedDigest)) {
         throw new Error(`download-artifact: invalid --expected-digest ${opts.expectedDigest}`);

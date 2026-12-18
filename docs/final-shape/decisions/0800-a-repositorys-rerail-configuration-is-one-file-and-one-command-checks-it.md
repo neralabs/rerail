@@ -1,6 +1,6 @@
 # 0800. A repository's Rerail configuration is one file, `.rerail/rerail.json`, and one command checks it
 
-Status: decided (2026-12-16) by a maintainer; built in PR #1695, but for the dashboard's and the API's refusal to add or remove a pack (item 4), which is part of the session design `docs/repository-packs.md` leaves to a later change. Extends 0797 §2 (the version manifest now also lists the packs) and moves where `docs/repository-packs.md` has a repository declare its packs.
+Status: decided (2026-12-16) by a maintainer; built in PR #1695, but for the dashboard's and the API's refusal to add or remove a pack (item 4), which is part of the session design `docs/repository-packs.md` leaves to a later change. Extends 0797 §2 (the version manifest now also lists the packs) and moves where `docs/repository-packs.md` has a repository declare its packs. Amended by 0807: the file names its release `channel`, a published pack may leave out `version` to follow it, and §8's exclusion of the dist-tag no longer holds.
 
 ## Intro
 

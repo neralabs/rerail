@@ -43,7 +43,8 @@ jobs:
         include:
           - runner: macos-15
             target: aarch64-apple-darwin
-          - runner: macos-15-intel
+          # Cross-compiled on Apple silicon, as package.yml's native job builds it.
+          - runner: macos-15
             target: x86_64-apple-darwin
           - runner: ubuntu-24.04
             target: x86_64-unknown-linux-gnu
@@ -58,8 +59,8 @@ jobs:
     permissions:
       contents: read
       actions: read
-    # The same build as package.yml's native job, under the same cap: 45 minutes cut the Intel Mac and Windows x64
-    # engines off cold after the rule engine grew.
+    # The same build as package.yml's native job, under the same cap: 45 minutes cut the Intel runner's and Windows
+    # x64's engines off cold after the rule engine grew.
     timeout-minutes: 120
     steps:
       - name: Allow long paths in Git on Windows

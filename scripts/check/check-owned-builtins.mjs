@@ -214,6 +214,8 @@ export const LEFT_OUT = {
       + " the owner file in it: a folder, which no helper of the owner places",
     "src/setup/gpu-kernels.ts": "moves the GPU kernels package's staging prefix into place once its signature is"
       + " checked: a folder npm wrote, which no helper of the owner places",
+    "src/setup/configuration-install.ts": "moves core's staging prefix into an install's core folder once its signatures"
+      + " are checked: a folder npm wrote, which no helper of the owner places",
     "src/setup/updater.ts": "moves an installed version's folder and the current link into place: npm wrote that"
       + " version's files and nothing syncs them, so a crash just after the move can leave one empty; no helper of the"
       + " owner places a folder",

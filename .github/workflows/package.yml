@@ -44,9 +44,14 @@ name: Package
 #     artifact lookup namespaces its artifact name to that workflow, accepts only runs of that workflow on `main`
 #     (never `ci.yml`, `env-matrix.yml`, or any PR branch), and verifies both the GitHub artifact zip SHA-256 digest and
 #     the per-file `SHA256SUMS` manifest before using the downloaded files.
-# release.yml passes nothing (`reuse-engines: false`, `trusted-workflow: ""`), so builds every engine, tray binary,
-# tool and kernels package fresh and uploads or saves none for reuse: what it publishes comes from its own run, never
-# from an artifact another workflow uploaded.
+#   - With `reuse-ci-engines` too (release-canary.yml and release.yml), `native`'s engine lookup, after that workflow's
+#     own misses, reads the engine ci.yml's build jobs built from the same engine inputs with the same command on a
+#     push to main, never a pull request's run, with the same digest and `SHA256SUMS` checks
+#     (.github/actions/engine-artifact `ci-workflow`, docs/release.md "Automatic canary builds").
+# release.yml passes `reuse-engines`, `trusted-workflow: .github/workflows/release-canary.yml` and `reuse-ci-engines`:
+# a release takes what canary runs on main and ci.yml's pushes to main built from the same inputs, verified, and runs
+# every check and smoke on it; what it uploads on a miss no later run reads (its runs are not release-canary.yml's),
+# and it saves no compile cache store (a tag is no push to main).
 
 on:
   workflow_call:
@@ -58,6 +63,10 @@ on:
         type: string
       reuse-engines:
         description: Download each target's engine an earlier run built from the same engine inputs instead of building it again, and upload each engine built on a miss for later runs
+        type: boolean
+        default: false
+      reuse-ci-engines:
+        description: With reuse-engines and trusted-workflow, also take the engine ci.yml built from the same engine inputs on a push to main
         type: boolean
         default: false
       trusted-workflow:
@@ -82,8 +91,14 @@ jobs:
         include:
           - runner: macos-15
             target: aarch64-apple-darwin
-          - runner: macos-15-intel
+          # Cross-compiled on Apple silicon: the Intel runner took 73 minutes for a build the Apple silicon one made in 35
+          # (both recompiling the same 100 crates, release-canary.yml's run 50114878994). The target sets the minimum
+          # macOS (10.12, rustc's default for it), not the runner, and the check below holds it. The engine's runtime
+          # smokes run on an Intel Mac (`smoke-runner`, the `native-smoke` job), as users run it: under Rosetta 2 on
+          # this runner, the message selectors' smoke crashed its test worker (SIGSEGV).
+          - runner: macos-15
             target: x86_64-apple-darwin
+            smoke-runner: macos-15-intel
           # Linux engines link against the glibc 2.17 sysroot of napi-rs's cross toolchain: built on the runner's
           # own glibc (2.39 on Ubuntu 24.04), they failed to load on every older distribution. The toolchain's
           # linker also drops the symbol tables (`--strip`), which nothing loads at runtime
@@ -106,8 +121,8 @@ jobs:
       contents: read
       actions: read
     # A cold build (no store from main) took 37 minutes for Apple Silicon and 42 for Windows x64 after the rule engine
-    # grew, and an Intel Mac was still compiling at 44: 45 cut the last two off. Keep this and release-cache.yml's the
-    # same.
+    # grew, and the Intel runner's was still compiling at 44: 45 cut the last two off. Keep this and release-cache.yml's
+    # the same.
     timeout-minutes: 120
     steps:
       # Windows refuses paths over 260 characters unless Git is told to use long paths. `npm run check` keeps
@@ -133,6 +148,7 @@ jobs:
           target: ${{ matrix.target }}
           mode: find
           trusted-workflow: ${{ inputs.trusted-workflow }}
+          ci-workflow: ${{ inputs.reuse-ci-engines && '.github/workflows/ci.yml' || '' }}
 
       - id: tray
         if: inputs.reuse-engines
@@ -186,7 +202,7 @@ jobs:
 
       # Straight after the engine build, before the tray program, so the store holds the engine's objects alone (as
       # release-cache.yml saves it) and a later smoke failure still keeps it. Only on a push to main when the caller
-      # opted in (`reuse-engines`, i.e. env-matrix.yml); release.yml never passes `reuse-engines` and never saves.
+      # opted in (`reuse-engines`: env-matrix.yml and release-canary.yml; release.yml runs on a tag and never saves).
       - name: Save the compile cache for later runs
         if: inputs.reuse-engines && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.engine.outputs.hit != 'true'
         uses: ./.github/actions/rust-compile-cache/save
@@ -242,8 +258,33 @@ jobs:
           sudo apt-get update
           sudo apt-get install --yes dbus-x11 gnome-keyring libsecret-tools
 
+      # A Mac engine and tray program are the target's architecture alone and keep its minimum macOS, whichever Mac
+      # compiled them: 11.0 for Apple silicon and 10.12 for Intel, rustc's defaults, which the releases have shipped.
+      - name: Check macOS engine and tray program architecture and minimum macOS
+        if: endsWith(matrix.target, '-apple-darwin')
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          case "$TARGET" in
+            x86_64-*) want_arch=x86_64 want_min=10.12 ;;
+            aarch64-*) want_arch=arm64 want_min=11.0 ;;
+          esac
+          for file in native/rerail_engine.*.node native/rerail-tray.*; do
+            arch="$(lipo -archs "$file")"
+            # LC_BUILD_VERSION's `minos`, or LC_VERSION_MIN_MACOSX's `version` (a minimum before 10.14).
+            min="$(otool -l "$file" | awk '/cmd LC_BUILD_VERSION|cmd LC_VERSION_MIN_MACOSX/ { found = 1 } found && ($1 == "minos" || $1 == "version") { print $2; exit }')"
+            echo "$file: $arch, macOS $min"
+            if [ "$arch" != "$want_arch" ] || [ "$min" != "$want_min" ]; then
+              echo "::error::$file is $arch for macOS $min, not $want_arch for macOS $want_min"
+              exit 1
+            fi
+          done
+
+      # A leg with a `smoke-runner` runs its macOS smokes there (`native-smoke`), on the target's own CPU.
       - name: Smoke macOS Keychain device storage and native engine
-        if: startsWith(matrix.runner, 'macos')
+        if: startsWith(matrix.runner, 'macos') && !matrix.smoke-runner
         run: ./node_modules/.bin/vitest run integration/signed-profile-cli.test.ts test/engine/native/native-health.test.ts
 
       - name: Smoke Linux Secret Service device storage
@@ -274,7 +315,7 @@ jobs:
         run: ./node_modules/.bin/vitest run integration/signed-profile-cli.test.ts test/engine/native/native-health.test.ts test/runtime/windows-daemon-launch.test.ts
 
       - name: Compare native message selectors with Git
-        if: runner.os != 'Windows'
+        if: runner.os != 'Windows' && !matrix.smoke-runner
         run: |
           git version --build-options
           node -p "process.platform + ' ' + process.arch + ' ' + process.version"
@@ -303,9 +344,10 @@ jobs:
         run: ./node_modules/.bin/vitest run test/setup/updater.test.ts test/setup/harness-registration.test.ts -t "Windows.*junction"
 
       # On a miss, when the caller asks, upload the engine and/or tray binary just built under the names the lookups
-      # above read. After every check and smoke above passed, so a binary that fails one is never reused.
+      # above read. After every check and smoke above passed, so a binary that fails one is never reused: a leg whose
+      # smokes run on a `smoke-runner` uploads there, after them (`native-smoke`).
       - name: Upload the engine for later runs
-        if: inputs.reuse-engines && steps.engine.outputs.hit != 'true'
+        if: inputs.reuse-engines && steps.engine.outputs.hit != 'true' && !matrix.smoke-runner
         uses: ./.github/actions/engine-artifact
         with:
           target: ${{ matrix.target }}
@@ -313,12 +355,26 @@ jobs:
           trusted-workflow: ${{ inputs.trusted-workflow }}
 
       - name: Upload the tray program for later runs
-        if: inputs.reuse-engines && steps.tray.outputs.hit != 'true'
+        if: inputs.reuse-engines && steps.tray.outputs.hit != 'true' && !matrix.smoke-runner
         uses: ./.github/actions/tray-artifact
         with:
           target: ${{ matrix.target }}
           mode: upload
           trusted-workflow: ${{ inputs.trusted-workflow }}
+
+      # What `native-smoke` loads: the engine, napi's loader beside it, and the tray program.
+      - name: Upload the engine for its smokes
+        if: matrix.smoke-runner
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-smoke-${{ matrix.target }}
+          path: |
+            native/*.node
+            native/index.js
+            native/index.d.ts
+            native/rerail-tray.*
+          retention-days: 1
+          if-no-files-found: error
 
       # An artifact keeps no file mode: packing the engine package makes the tray program executable again.
       - name: Upload native engine and tray program
@@ -329,6 +385,89 @@ jobs:
             native/*.node
             native/rerail-tray.*
           if-no-files-found: error
+
+  # The runtime smokes of the Intel Mac engine `native` cross-compiles on Apple silicon (its `smoke-runner`), on an Intel
+  # Mac, with no compile: the engine `native` built or reused, loaded by the same smokes as the Apple silicon engine's.
+  # The reuse uploads follow them, as in `native`, so an engine that fails one is never reused. Packing waits for it.
+  native-smoke:
+    name: Smoke native x86_64-apple-darwin
+    needs: native
+    runs-on: macos-15-intel
+    permissions:
+      contents: read
+      actions: read
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - uses: ./.github/actions/lfs
+
+      # Whether `native`'s lookups hit (the same inputs, so the same answer): a hit is uploaded by no one again.
+      - id: engine
+        if: inputs.reuse-engines
+        uses: ./.github/actions/engine-artifact
+        with:
+          target: x86_64-apple-darwin
+          mode: find
+          trusted-workflow: ${{ inputs.trusted-workflow }}
+
+      - id: tray
+        if: inputs.reuse-engines
+        uses: ./.github/actions/tray-artifact
+        with:
+          target: x86_64-apple-darwin
+          mode: find
+          trusted-workflow: ${{ inputs.trusted-workflow }}
+
+      - name: Set up Node.js v24
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+
+      - name: Install dependencies
+        run: npm ci # NOSONAR githubactions:S6505 -- trusted native dependency lifecycle scripts are required
+
+      - name: Build TypeScript
+        run: npm run build:ts
+
+      # This run's engine, whatever the lookups above downloaded.
+      - name: Download the engine
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: native-smoke-x86_64-apple-darwin
+          path: native
+
+      - name: Make the tray program executable
+        run: chmod +x native/rerail-tray.*
+
+      - name: Smoke macOS Keychain device storage and native engine
+        run: ./node_modules/.bin/vitest run integration/signed-profile-cli.test.ts test/engine/native/native-health.test.ts
+
+      - name: Compare native message selectors with Git
+        run: |
+          git version --build-options
+          node -p "process.platform + ' ' + process.arch + ' ' + process.version"
+          ./node_modules/.bin/vitest run test/cli/headless-scan.test.ts -t "compares Git message selectors" --reporter=verbose
+
+      - name: Upload the engine for later runs
+        if: inputs.reuse-engines && steps.engine.outputs.hit != 'true'
+        uses: ./.github/actions/engine-artifact
+        with:
+          target: x86_64-apple-darwin
+          mode: upload
+          trusted-workflow: ${{ inputs.trusted-workflow }}
+
+      - name: Upload the tray program for later runs
+        if: inputs.reuse-engines && steps.tray.outputs.hit != 'true'
+        uses: ./.github/actions/tray-artifact
+        with:
+          target: x86_64-apple-darwin
+          mode: upload
+          trusted-workflow: ${{ inputs.trusted-workflow }}
 
   # The engine's debug tool (`rerail-engine kernels ship`), built once per host OS (macOS, Linux, Windows) and shared
   # with the 11 `kernels` jobs via a within-run artifact, so `kernels` never installs Rust or runs `cargo build`.
@@ -581,7 +720,7 @@ jobs:
 
   package:
     name: Package
-    needs: [native, kernels]
+    needs: [native, native-smoke, kernels]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     outputs:

@@ -12,7 +12,7 @@ import { openObservedSqlite } from "./damage/observed-sqlite.js";
 import { parentPort, workerData } from "node:worker_threads";
 import { isBusy } from "./sqlite-wal.js";
 import {
-  busyTryAtMs, epochNow, TURN_FREE, TURN_THREAD_ASKS, TURN_WAIT_TRIES, WRITE_LOCK_FREE, type WriteLockWaitData,
+  BusyTryTimes, TURN_FREE, TURN_THREAD_ASKS, TURN_WAIT_TRIES, WRITE_LOCK_FREE, type WriteLockWaitData,
 } from "./write-lock-wait.js";
 
 // `waitForWriteLock` starts this thread with a `WriteLockWaitData`.
@@ -36,30 +36,7 @@ function takeAndGiveBack(database: Database.Database): boolean {
   }
 }
 
-/** When the tries come: the busy handler's times from `from`, the caller's meeting of the lock or the log's last change. */
-class TryTimes {
-  #from: number;
-  #tries = 0;
-
-  constructor(from: number) {
-    this.#from = from;
-  }
-
-  /** The log changed: the handler's times start again from now, the try at once being the change itself. */
-  restart(): void {
-    this.#from = epochNow();
-    this.#tries = 0;
-  }
-
-  /** Ms until the first try due after now: a thread late for some (its start, a busy machine) skips them. */
-  untilNext(): number {
-    const now = epochNow();
-    while (this.#from + busyTryAtMs(this.#tries) <= now) this.#tries += 1;
-    return this.#from + busyTryAtMs(this.#tries) - now;
-  }
-}
-
-const times = new TryTimes(since);
+const times = new BusyTryTimes(since);
 /** Sets the pause in progress again to the next try's time; ends it with `true`. */
 let pauseAgain: (end?: boolean) => void = () => undefined;
 /**

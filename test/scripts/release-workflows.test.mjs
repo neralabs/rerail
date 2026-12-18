@@ -258,7 +258,7 @@ describe("release.yml", () => {
     expect(guard).toBeLessThan(runs(steps, "npm dist-tag add"));
   });
 
-  it("builds every artifact fresh: package.yml reuses and uploads engines, trays, tools, and kernels only when its caller asks, and release.yml never does", () => {
+  it("reuses only main's verified artifacts: package.yml reuses and uploads engines, trays, tools, and kernels only when its caller asks, and release.yml reads release-canary.yml's and ci.yml's main pushes alone", () => {
     const pkg = workflow("package.yml");
     const input = pkg.on.workflow_call.inputs["reuse-engines"];
     expect(input).toMatchObject({ type: "boolean", default: false });
@@ -273,9 +273,9 @@ describe("release.yml", () => {
       .flatMap((job) => job.steps ?? [])
       .filter((step) => reuseActions.has(step.uses));
     const modesFor = (action) => steps.filter((step) => step.uses === action).map((step) => step.with.mode).sort();
-    expect(modesFor("./.github/actions/engine-artifact")).toEqual(["find", "find", "upload", "upload"]);
+    expect(modesFor("./.github/actions/engine-artifact")).toEqual(["find", "find", "find", "upload", "upload", "upload"]);
     expect(modesFor("./.github/actions/kernels-artifact")).toEqual(["find", "upload"]);
-    expect(modesFor("./.github/actions/tray-artifact")).toEqual(["find", "upload"]);
+    expect(modesFor("./.github/actions/tray-artifact")).toEqual(["find", "find", "upload", "upload"]);
     // Exactly the input, or the input and more: `||` would run the step for a caller that did not ask.
     for (const step of steps) {
       expect(String(step.if ?? ""), step.name ?? step.id).toMatch(/^inputs\.reuse-engines(\s*&&\s|$)/u);
@@ -284,8 +284,15 @@ describe("release.yml", () => {
     }
     const calls = Object.entries(jobs).filter(([, job]) => job.uses === "./.github/workflows/package.yml");
     expect(calls.length).toBeGreaterThan(0);
-    // Only an absent input or a literal false: an expression could turn true on some run.
-    for (const [name, job] of calls) expect([undefined, false], name).toContain(job.with?.["reuse-engines"]);
+    // Literals only, never a pull request's run: release-canary.yml's runs on main (zip digest and SHA256SUMS), and
+    // ci.yml's engines from its pushes to main.
+    for (const [name, job] of calls) {
+      expect(job.with, name).toEqual({
+        "reuse-engines": true,
+        "trusted-workflow": ".github/workflows/release-canary.yml",
+        "reuse-ci-engines": true,
+      });
+    }
   });
 
   it("never saves a compile cache store: package.yml saves only on a main push with reuse-engines after a miss", () => {
@@ -712,6 +719,7 @@ describe("release-canary.yml", () => {
       version: "${{ needs.plan.outputs.version }}",
       "reuse-engines": true,
       "trusted-workflow": ".github/workflows/release-canary.yml",
+      "reuse-ci-engines": true,
     });
   });
 
@@ -1010,6 +1018,68 @@ describe("next-loads.yml", () => {
   it("runs only after Release and Release packs (checking next, not canary)", () => {
     const { on } = workflow("next-loads.yml");
     expect(on.workflow_run.workflows).toEqual(["Release", "Release packs"]);
+  });
+});
+
+// release-canary.yml and release.yml take the engines ci.yml built (docs/release.md, "Automatic canary builds"): the
+// native job's engine lookup names ci.yml only when its caller asks, and reads its pushes to main alone.
+describe("ci.yml's engines", () => {
+  const pkg = workflow("package.yml");
+
+  it("are read only by native's engine lookup, only when release-canary.yml or release.yml asks", () => {
+    expect(pkg.on.workflow_call.inputs["reuse-ci-engines"]).toMatchObject({ type: "boolean", default: false });
+    const naming = Object.values(pkg.jobs)
+      .flatMap((job) => job.steps ?? [])
+      .filter((step) => step.with?.["ci-workflow"] !== undefined);
+    expect(naming.map((step) => [step.id, step.with.mode, step.with.kind])).toEqual([["engine", "find", undefined]]);
+    expect(naming[0].with["ci-workflow"]).toBe("${{ inputs.reuse-ci-engines && '.github/workflows/ci.yml' || '' }}");
+    const callers = readdirSync(WORKFLOWS)
+      .filter((name) => name.endsWith(".yml"))
+      .flatMap((name) => Object.values(workflow(name).jobs ?? {}).filter((job) => job.uses === "./.github/workflows/package.yml").map((job) => [name, job]));
+    expect(callers.length).toBeGreaterThan(1);
+    // No pull request's run: the lookup passes trusted-artifact.mjs nothing past main and the workflow.
+    expect(Object.keys(naming[0].with).sort()).toEqual(["ci-workflow", "mode", "target", "trusted-workflow"]);
+    for (const [name, job] of callers) {
+      const reusing = ["release-canary.yml", "release.yml"].includes(name);
+      expect(job.with?.["reuse-ci-engines"], name).toBe(reusing ? true : undefined);
+      if (reusing) expect(job.with["trusted-workflow"], name).toBe(".github/workflows/release-canary.yml");
+      expect(job.permissions, name).toEqual({ contents: "read", actions: "read" });
+    }
+    expect(pkg.jobs.native.permissions).toEqual({ contents: "read", actions: "read" });
+  });
+});
+
+// The Intel Mac engine is cross-compiled on Apple silicon, and smoked on an Intel Mac: every smoke the Apple silicon
+// engine gets runs there, before its reuse uploads and before anything packs it.
+describe("package.yml's Intel Mac engine", () => {
+  const pkg = workflow("package.yml");
+  const smokes = ["Smoke macOS Keychain device storage and native engine", "Compare native message selectors with Git"];
+
+  it("is smoked on an Intel Mac with the Apple silicon engine's smokes, before its reuse uploads and the packing", () => {
+    const legs = pkg.jobs.native.strategy.matrix.include;
+    const intel = legs.find((leg) => leg.target === "x86_64-apple-darwin");
+    expect(intel).toEqual({ runner: "macos-15", target: "x86_64-apple-darwin", "smoke-runner": "macos-15-intel" });
+    expect(legs.filter((leg) => leg["smoke-runner"] !== undefined)).toEqual([intel]);
+    const smoke = pkg.jobs["native-smoke"];
+    expect(smoke["runs-on"]).toBe(intel["smoke-runner"]);
+    expect(smoke.needs).toBe("native");
+    expect(pkg.jobs.package.needs).toContain("native-smoke");
+    const named = (steps, name) => steps.find((step) => step.name === name);
+    for (const name of smokes) expect(named(smoke.steps, name).run, name).toBe(named(pkg.jobs.native.steps, name).run);
+    const lastSmoke = Math.max(...smokes.map((name) => smoke.steps.findIndex((step) => step.name === name)));
+    const uploads = smoke.steps.filter((step) => step.with?.mode === "upload");
+    expect(uploads).toHaveLength(2);
+    for (const upload of uploads) expect(smoke.steps.indexOf(upload)).toBeGreaterThan(lastSmoke);
+    expect(smoke.steps.some((step) => String(step.run ?? "").includes("cargo") || String(step.run ?? "").includes("release-engine"))).toBe(false);
+  });
+
+  it("keeps its minimum macOS, checked after the build, and shares the release cache's runner", () => {
+    const steps = pkg.jobs.native.steps;
+    const check = runs(steps, "want_min=10.12");
+    expect(check).toBeGreaterThan(runs(steps, "scripts/build/release-engine.mjs"));
+    const intel = pkg.jobs.native.strategy.matrix.include.find((leg) => leg.target === "x86_64-apple-darwin");
+    const cache = workflow("release-cache.yml").jobs.cargo.strategy.matrix.include.find((leg) => leg.target === "x86_64-apple-darwin");
+    expect(cache.runner).toBe(intel.runner);
   });
 });
 

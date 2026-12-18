@@ -48,7 +48,15 @@ Editing a By Rerail rule stores a copy in the library, added where the original 
 
 A **rule pack** (`packs/<id>/`, [pack format](pack-format.md)) holds rule documents in `rules/` and a `pack.json`, but no code. Set-up recommends the packs that fit; `rerail packs list`, `add`, `remove`, `update` and `recommend` manage them afterwards. `rerail packs recommend [--repo <dir>]` reads the repository it runs in, or the one `--repo` names; like set-up it refuses your home folder (`--repo ~` included) and reads nothing there, so run it inside a repository. `rerail packs calibrate [--repo <dir>] [--dry-run] [--json]` reads the repository's own lint config again, as set-up does, and updates the settings it gave the repository's packs: a setting you made yourself stays ([rule scoping](rule-scoping.md#the-repositorys-own-lint-config)). See [Rule packs](rule-packs.md).
 
-A repository can list the packs it runs in `.rerail/rerail.json` (or the earlier `.rerail/packs.json`; [rule packs declared in the repository](repository-packs.md)). `rerail config check [--json] [--rules-ref <ref>] [--no-rules]` says whether that configuration is valid, as a scan reads it: both files, the folders they name, and the repository's own rule files (`.rerail/rules/` and every `path` pack) loaded with the engine; `--no-rules` checks the files alone. It exits 0 when valid and 1 when not, installs nothing, and opens neither the database nor the daemon, so it runs before Rerail is set up; `--json` prints a `rerail.config/1` document ([checking the configuration](repository-packs.md#checking-the-configuration)). `rerail config migrate` moves `.rerail/packs.json`'s entries into `.rerail/rerail.json` and removes it, writing nothing unless the result is valid.
+A repository can list the packs it runs in `.rerail/rerail.json` (or the earlier `.rerail/packs.json`; [rule packs declared in the repository](repository-packs.md)). `rerail config check [--json] [--rules-ref <ref>] [--no-rules] [--repo <dir>]` says whether that configuration is valid, as a scan reads it: both files, the folders they name, and the repository's own rule files (`.rerail/rules/` and every `path` pack) loaded with the engine; `--no-rules` checks the files alone. It exits 0 when valid and 1 when not, installs nothing, and opens neither the database nor the daemon, so it runs before Rerail is set up; `--json` prints a `rerail.config/1` document ([checking the configuration](repository-packs.md#checking-the-configuration)). `rerail config migrate` moves `.rerail/packs.json`'s entries into `.rerail/rerail.json` and removes it, writing nothing unless the result is valid.
+
+`core` is the oldest Rerail that reads this file; older ones refuse it instead of misreading it. The file can name a release `channel` (`latest`, `next` or `canary`), and list packs without a `version` that follow it; a file that names none takes `--channel` or `RERAIL_CHANNEL`, else `latest`. `rerail config resolve [--json] [--rules-ref <ref>] [--repo <dir>] [--channel <channel>]` prints the exact core and pack versions the configuration resolves to (`rerail.resolve/1`). `rerail config install [--prefix <dir>] [--json]`, with the same options, installs them into `<dir>` (default: a folder of the Rerail home's own for the repository) and prints the installed `rerail` ([resolving and installing](repository-packs.md#resolving-and-installing)). To install what a repository's file names:
+
+```sh
+npx -y @neralabs/rerail@canary config install
+```
+
+It becomes `@latest` once Rerail 0.3.3 is on `latest`.
 
 <details>
 <summary>How matching works, and your own packs</summary>
@@ -403,7 +411,9 @@ rerail update             # install and activate a newer version from latest
 rerail update --channel next   # the same from another dist-tag (next: release candidates)
 ```
 
-`rerail update` backs up the database, installs and validates the new version, activates it, and re-registers your connected coding agents. Without `--channel` it always installs from `latest`, even on a computer that `--channel next` moved to `next`, and moves that computer back to `latest` once `latest` has its version or a newer one. A `next` build `latest` has not reached stays, with its channel, and the update says so; it never moves a version back. It names each step on stderr as it starts, and ends by updating each installed rule pack to the newest version that fits the active core.
+In a repository whose `.rerail/rerail.json` names a `channel`, `rerail update` and `rerail packs update` update on that channel (decision 0807 §2, [resolving and installing](repository-packs.md#resolving-and-installing)); under a signed profile, its channel instead.
+
+`rerail update` backs up the database, installs and validates the new version, activates it, and re-registers your connected coding agents. Without a channel from the file, `--channel` or `RERAIL_CHANNEL` it always installs from `latest`, even on a computer that `--channel next` moved to `next`, and moves that computer back to `latest` once `latest` has its version or a newer one. A `next` build `latest` has not reached stays, with its channel, and the update says so; it never moves a version back. It names each step on stderr as it starts, and ends by updating each installed rule pack to the newest version that fits the active core.
 
 <details>
 <summary>Update steps and failures</summary>
@@ -988,7 +998,7 @@ one and each worktree) share.
   engine's on-disk store of the checkout between runs over the whole checkout: faster on a small project, slower and
   heavier on a large one.
 - **Reading the rules.** Rerail reads what a pack's `.rerail` rules say when it loads the pack, on every core
-  (`RERAIL_RR_THREADS` replaces that), and waits at most 60 seconds for that; the runs' deadline does not change it,
+  (`RERAIL_RR_THREADS` replaces that), and waits at most 5 minutes for that; the runs' deadline does not change it,
   `RERAIL_RR_DESCRIBE_DEADLINE_MS` does. It keeps what it read, so only the first load of a pack version takes that
   long. The daemon reads them off the thread that answers hooks, two children at a time: a file not read yet is left
   out as still being read, only a session whose own rules it is waits for it (its tool-call rules included), and every

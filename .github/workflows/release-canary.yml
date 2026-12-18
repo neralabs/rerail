@@ -5,7 +5,8 @@ name: Release canary
 # `workflow_dispatch` (decision 0806), reusing only
 # artifacts uploaded by earlier `release-canary.yml` runs on `main` (`reuse-engines: true`,
 # `trusted-workflow: .github/workflows/release-canary.yml`) verified by artifact zip SHA-256 digest and per-file
-# `SHA256SUMS`.
+# `SHA256SUMS`, and the engines ci.yml built from the same engine inputs on a push to main (`reuse-ci-engines`;
+# docs/release.md, "Automatic canary builds").
 #
 # Each build takes `<nextCoreVersion>-canary.<N>` (scripts/release/candidates/canary-build.mjs), `<N>` counting that
 # version's builds from 1, read from what npm has: strictly monotonic under `canary`, and strictly older than
@@ -163,7 +164,9 @@ jobs:
       version: ${{ needs.plan.outputs.version }}
       reuse-engines: true
       trusted-workflow: .github/workflows/release-canary.yml
-    # package.yml's builds read main's compile cache store and earlier release-canary.yml runs' verified artifacts.
+      reuse-ci-engines: true
+    # package.yml's builds read main's compile cache store, earlier release-canary.yml runs' verified artifacts, and
+    # ci.yml's engines from its pushes to main.
     permissions:
       contents: read
       actions: read

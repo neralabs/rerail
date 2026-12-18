@@ -15,7 +15,7 @@ import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { checkoutRecords } from "../checkouts/checkout-removal.js";
 import type { RuleCatalog, SkippedRulePack } from "../repository-model.js";
-import { activeCoreVersion } from "../rule-catalog.js";
+import { runningCoreVersion } from "../rule-catalog.js";
 import { REPOSITORY_MANIFEST_FILE, repositoryManifestStamp } from "../repository-rules/repository-manifest.js";
 import { identifiedFromFiles, labelOf, packConflicts, referencedRulesStamp, topLevelRuleIds, treeConfiguration, type DeclaredPacks, type IdentifiedPack, type TreeConfiguration } from "../repository-rules/tree-configuration.js";
 import { entryBudget, listRulesFolderThrough, TooManyRuleEntriesError } from "../rule-documents.js";
@@ -256,8 +256,8 @@ export function listedPackCatalog(installed: RuleCatalog, checkoutRoot: string, 
     checkoutCatalogs.delete(checkoutRoot);
     return installed;
   }
-  // Avoid reading `$RERAIL_HOME/current/package.json` via `activeCoreVersion()` on cache hits when no manifest exists.
-  const cacheCore = manifestStamp === "-" ? (coreVersion ?? "") : (coreVersion ?? activeCoreVersion());
+  // With no manifest, no core range is checked, so the cache keys on no core version.
+  const cacheCore = manifestStamp === "-" ? (coreVersion ?? "") : (coreVersion ?? runningCoreVersion());
   const cached = checkoutCatalogs.get(checkoutRoot);
   // An edit to either file, or to a folder's own file it references, is seen at the next read: the configuration is
   // read again whenever a stamp changes.
@@ -307,7 +307,7 @@ export function listedPackCatalog(installed: RuleCatalog, checkoutRoot: string, 
   const runnable = withoutPacks(installed, refusedPublished);
   const declared = directories.length === 0
     ? undefined
-    : declaredPackCatalog(directories, label, { coreVersion: coreVersion ?? (cacheCore !== "" ? cacheCore : activeCoreVersion()), compile: true });
+    : declaredPackCatalog(directories, label, { coreVersion: coreVersion ?? (cacheCore !== "" ? cacheCore : runningCoreVersion()), compile: true });
   const merged = declared === undefined ? runnable : withListedPacks(runnable, declared, directories);
   const catalog = skipped.length === 0 ? merged : { ...merged, skipped: [...merged.skipped, ...skipped] };
   return remember(checkoutRoot, { ...keep, stamp, catalog });
@@ -319,8 +319,8 @@ export function listedPackCatalog(installed: RuleCatalog, checkoutRoot: string, 
  * repository's other checkouts hold (`recordedRuleFiles`). Both builders stamp what they read through the rule file
  * reads (`ruleFileReads`); once a build found every stamp unchanged (each builder gave back what it last built), the
  * catalog is given back unstamped while those reads see no change and `installed`, `recorded` and `coreVersion` stay
- * the same. `coreVersion` is the core `.rerail/rerail.json`'s range is checked against (`activeCoreVersion` when not
- * given, whose files the installed catalog's stamps watch).
+ * the same. `coreVersion` is the core `.rerail/rerail.json`'s range is checked against (`runningCoreVersion` when not
+ * given).
  */
 export function sessionRuleCatalog(
   installed: RuleCatalog,

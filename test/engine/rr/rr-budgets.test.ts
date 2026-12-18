@@ -1,12 +1,13 @@
-import { availableParallelism, totalmem } from "node:os";
+import { totalmem } from "node:os";
 import { describe, expect, it } from "vitest";
+import { engineCores } from "../../../src/engine/rr/cpu-quota.js";
 import { daemonMemoryBytes, describeBudgets, localColdDeadlineMs, localWorkerBudgets, localWorkerCount, rrBudgets, rrMemoryBytes } from "../../../src/engine/rr/rr-budgets.js";
 
 describe("describeBudgets", () => {
-  it("reads rule files on every core, for at most 60 seconds", () => {
+  it("reads rule files on every core, for at most 5 minutes", () => {
     const budgets = describeBudgets({});
-    expect(budgets.deadlineMs).toBe(60_000);
-    expect(budgets.threads).toBe(availableParallelism());
+    expect(budgets.deadlineMs).toBe(5 * 60_000);
+    expect(budgets.threads).toBe(engineCores());
   });
 
   it("takes its deadline and threads from their variables, never the runs' deadline", () => {
@@ -16,7 +17,7 @@ describe("describeBudgets", () => {
   });
 
   it("leaves a run on half the cores", () => {
-    expect(rrBudgets(undefined, {}).threads).toBe(Math.max(1, Math.floor(availableParallelism() / 2)));
+    expect(rrBudgets(undefined, {}).threads).toBe(Math.max(1, Math.floor(engineCores() / 2)));
   });
 
   it("caps file-local workers at 1 thread, 60 s default deadline, and one worker per core up to 8", () => {
@@ -28,6 +29,7 @@ describe("describeBudgets", () => {
     expect(localColdDeadlineMs({})).toBe(180_000);
     expect(localColdDeadlineMs({ RERAIL_RR_DEADLINE_MS: "12000" })).toBe(12_000);
     expect([1, 4, 8, 16].map(cores => localWorkerCount({}, cores))).toEqual([1, 4, 8, 8]);
+    expect(localWorkerCount({})).toBe(Math.max(1, Math.min(8, engineCores())));
     expect(localWorkerCount({ RERAIL_RR_LOCAL_WORKERS: "3" })).toBe(3);
     expect(() => localWorkerCount({ RERAIL_RR_LOCAL_WORKERS: "0" })).toThrow("RERAIL_RR_LOCAL_WORKERS");
   });

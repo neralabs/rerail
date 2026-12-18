@@ -28,7 +28,7 @@ import {
   repositoryHistoryIds,
   type RepositoryListing,
 } from "../engine/catalog/repository-registry.js";
-import { activeCoreVersion, loadRuleCatalog } from "../engine/catalog/rule-catalog.js";
+import { managedCoreVersion, loadRuleCatalog } from "../engine/catalog/rule-catalog.js";
 import { listRepositoryRules } from "../engine/catalog/rule-configuration.js";
 import {
   contentStoreOverride,
@@ -833,7 +833,7 @@ export async function collectSupportBundle(input: CollectInput): Promise<Collect
   const build = attempt("install", () => installBuild(packageRoot, home), undefined);
   const rerail: SupportBundle["rerail"] = {
     version: packageVersion,
-    activeVersion: attempt("active version", () => activeCoreVersion(home), null),
+    activeVersion: attempt("active version", () => managedCoreVersion(home), null),
     managedInstall: build?.kind === "main",
     installedPacks: [...(catalog?.packs.values() ?? [])].map(pack => ({ id: pack.id, version: pack.version })),
     skippedPacks: (catalog?.skipped ?? []).map(pack => ({ package: pack.packageName, version: pack.version, reason: pack.reason })),

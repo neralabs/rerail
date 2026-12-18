@@ -165,12 +165,17 @@ describe("set-up where the repository keeps its own Rerail configuration in .rer
     expect(repositoryConfiguration(setup.repo, { coreVersion: "0.2.7" })).toEqual({
       ownRules: 1,
       packs: [],
+      channel: "latest",
       problem: "This repository needs Rerail >=0.5.0 (you have 0.2.7). Run rerail update.",
     });
     expect(repositoryConfiguration(setup.repo, { coreVersion: "0.5.0" })).toMatchObject({
       ownRules: 1,
       packs: [{ kind: "repository", id: "design-rerail", ruleCount: 1 }],
     });
+    // A RERAIL_CHANNEL that is no channel is the configuration's problem, for a file that names none.
+    vi.stubEnv("RERAIL_CHANNEL", "nope");
+    expect(repositoryConfiguration(setup.repo, { coreVersion: "0.5.0" })).toMatchObject({ channel: "latest", problem: "RERAIL_CHANNEL takes latest, next, canary, not nope" });
+    vi.stubEnv("RERAIL_CHANNEL", undefined);
 
     // Set-up resolves the core version of the Rerail home it is configuring (`environment.packs.home`),
     // even when it differs from the default `RERAIL_HOME`.
