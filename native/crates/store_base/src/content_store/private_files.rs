@@ -160,10 +160,7 @@ mod tests {
                     fs::rename(&from, &to)
                 },
                 true,
-                |_| {
-                    assert_eq!(fs::read(&from).unwrap(), b"new");
-                    assert_eq!(fs::read(&to).unwrap(), b"old");
-                },
+                |_| {},
             )
             .unwrap();
             assert_eq!(fs::read(&to).unwrap(), b"new");

@@ -118,12 +118,14 @@ async function editTurn(
 
 /**
  * Edit turns that break the rule until one is steered, at most five: a session's first boundaries are answered while
- * its rules still compile (by design), so the timed turns start only once the session checks edits.
+ * its rules still compile (by design), so the timed turns start only once the session checks edits. Returns how many
+ * answers steered: all their receipts must commit before the next turn takes its baseline.
  */
-async function untilRulesCheck(sessionId: string): Promise<void> {
+async function untilRulesCheck(sessionId: string): Promise<number> {
   for (let turn = 0; turn < 5; turn += 1) {
     const answers = await editTurn(sessionId, join(repo, "src", "app", `warm_${String(turn)}.py`));
-    if (Object.values(answers).some(answer => contextOf(answer).includes(`[${RULE}]`))) return;
+    const receipts = Object.values(answers).reduce((count, answer) => count + Number(contextOf(answer).includes(`[${RULE}]`)), 0);
+    if (receipts > 0) return receipts;
   }
   throw new Error("no edit was steered in five turns");
 }
@@ -212,8 +214,8 @@ describe("the Claude Code hook while another process holds the database's write 
     const sessionId = "write-lock-session";
     const start = await hook({ session_id: sessionId, cwd: repo, hook_event_name: "SessionStart", source: "startup" }, repo);
     expect(contextOf(start)).toMatch(/Rerail is on in this repo/u);
-    await untilRulesCheck(sessionId);
-    await vi.waitFor(() => expect(steerReceipts(sessionId).length).toBeGreaterThan(0), { timeout: BUSY_TIMEOUT_MS * 2, interval: 20 });
+    const warmReceipts = await untilRulesCheck(sessionId);
+    await vi.waitFor(() => expect(steerReceipts(sessionId)).toHaveLength(warmReceipts), { timeout: BUSY_TIMEOUT_MS * 2, interval: 20 });
     const previous = new Set(steerReceipts(sessionId).map(({ eventId }) => eventId));
     const freeReceipt = async (): Promise<void> => {
       // A transient lock can hand the receipt to the daemon even in the otherwise lock-free turn. Its durable
@@ -224,7 +226,8 @@ describe("the Claude Code hook while another process holds the database's write 
       }, { timeout: BUSY_TIMEOUT_MS * 2, interval: 20 });
     };
     const free = await editTurn(sessionId, join(repo, "src", "app", "free_edit.py"), tooComplex, async post => {
-      // A PostToolUse that printed guidance must leave its receipt without any Stop hook.
+      // test/harness/hook-steer-receipt.test.ts pins receipt persistence without a later hook deterministically.
+      // Here the pre-Stop check applies only when PostToolUse printed guidance within its 1 s check window.
       if (contextOf(post).includes(`[${RULE}]`)) await freeReceipt();
     });
     await freeReceipt();
@@ -258,7 +261,7 @@ describe("the Claude Code hook while another process holds the database's write 
     // The records the daemon took while the lock was held: the session's events and the edit's audit with its violation.
     // The daemon makes them once its lock wait finds the lock given back, which another process learns only from the
     // database: the bundle is read once the held edit's audit is there, within twice the waiting write's own 5 s bound.
-    await vi.waitFor(() => expect(auditedFiles(sessionId)).toContain("held_edit.py"), { timeout: 10_000, interval: 20 });
+    await vi.waitFor(() => expect(auditedFiles(sessionId)).toContain("held_edit.py"), { timeout: BUSY_TIMEOUT_MS * 2, interval: 20 });
     const bundleFile = join(root, "bundle.json");
     await rerail(["support-bundle", "--session", sessionId, "--output", bundleFile]);
     const bundle = JSON.parse(await readFile(bundleFile, "utf8")) as { session: { audits: Array<{ violations: Array<{ ruleId: string; path: string }> }> } };

@@ -297,7 +297,7 @@ pub fn deleting(store: &Path, what: &str, touches: impl Fn(&Held) -> bool) -> St
     {
         let dir = directory(store)?;
         let gate = gate(&dir)?;
-        // A start holds the gate for a few reads and a link: the wait is short.
+        // A start holds the gate for a few reads and a link; Windows handle refusals can keep it held for a few seconds.
         gate.lock()?;
         let live = match leases(&dir) {
             Ok(live) => live,
