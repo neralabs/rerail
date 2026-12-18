@@ -1,12 +1,14 @@
 import { realpathSync } from "node:fs";
-import { mkdtemp } from "node:fs/promises";
+import { mkdtemp, unlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { linkFolder } from "../../support/platform/links.js";
 import { removeFolder } from "../../support/platform/remove-folder.js";
 import {
   baseBranchAsync,
   branchBeingRebased,
+  branchFilesStamp,
   currentBranchAsync,
   githubRepositoryOf,
   isAncestorAsync,
@@ -64,6 +66,23 @@ describe("branches", () => {
     // An origin HEAD that points nowhere is skipped.
     git(root, "update-ref", "-d", "refs/remotes/origin/trunk");
     expect(await baseBranchAsync(root)).toEqual({ ref: "refs/remotes/origin/main", name: "origin/main" });
+  });
+
+  // Git for Windows does not take a .git junction for a linked checkout.
+  it.skipIf(process.platform === "win32")("refreshes the branch stamp for a shared ref and a private HEAD through a .git link", async () => {
+    const root = await repository();
+    const worktree = join(root, "other");
+    git(root, "worktree", "add", "--quiet", "-b", "other", worktree);
+    const own = git(worktree, "rev-parse", "--absolute-git-dir");
+    await unlink(join(worktree, ".git"));
+    linkFolder(own, join(worktree, ".git"));
+
+    const before = await branchFilesStamp(worktree);
+    git(worktree, "update-ref", "refs/remotes/origin/main", "HEAD");
+    const fetched = await branchFilesStamp(worktree);
+    expect(fetched).not.toBe(before);
+    git(worktree, "checkout", "--quiet", "--detach");
+    expect(await branchFilesStamp(worktree)).not.toBe(fetched);
   });
 
   it("returns null without a base branch", async () => {
