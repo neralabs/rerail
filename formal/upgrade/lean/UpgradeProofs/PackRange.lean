@@ -28,11 +28,11 @@ namespace Upgrade.PackRange
 
 open Upgrade Upgrade.Semver
 
-/-- `0.2.7`, the customer's release and npm's `latest` today. -/
+/-- `0.2.7`, npm's `latest` today. -/
 def v027 : Version := v 0 2 7
 /-- `RERAIL_PACK_CORE_FLOOR`, as the gate writes it: `0.3.0-0`. -/
 def floor030 : Version := v0 0 3 0
-/-- `>=0.2.1`: the range the customer's packs (and Rerail's own 0.2.x packs) were written with. -/
+/-- `>=0.2.1`: the range repository packs written for 0.2.x (and Rerail's own 0.2.x packs) carry. -/
 def r021 : Range := ge (v 0 2 1)
 /-- `>=0.3.0-0`: the range that makes 0.3.x accept such a pack today. -/
 def r030 : Range := ge floor030
@@ -70,7 +70,7 @@ theorem intersects_ge_lt (x y : Version) : intersects (ge x) (lt y) = true ↔ c
   · intro h
     exact intersects_of_satisfies (v := x) (satisfies_ge.2 (by rw [cmp_refl]; simp)) (satisfies_lt.2 h)
 
-/-! ## The customer's blocker -/
+/-! ## A repository pack written for 0.2.x -/
 
 /-- `>=0.2.1` admits every core at or past 0.3.0-0: every 0.3.x release and canary, and every later one. -/
 theorem r021_admits_every_breaking_core (c : Version) (h : atOrPastBreakingCore c = true) : satisfies c r021 = true := by
@@ -129,7 +129,7 @@ theorem json_only_pack_runs_on_both (c : Version) (hc : atOrPastBreakingCore c =
 /-- Under the proposed contract, a repository pack's acceptance on any core is exactly its range's semantics. -/
 theorem gateRepo_is_range (c : Version) (r : Range) : gateRepo c r = satisfies c r := rfl
 
-/-- …so the customer's `>=0.2.1` runs, unchanged, on 0.2.7 and on every core at or past 0.3.0-0: no file is
+/-- …so a pack's `>=0.2.1` runs, unchanged, on 0.2.7 and on every core at or past 0.3.0-0: no file is
 edited, and teams upgrade one machine at a time. -/
 theorem r021_runs_everywhere_under_repo_contract (c : Version) (hc : cmp c (v 0 2 1) ≠ .lt) :
     loads027 r021 = true ∧ gateRepo c r021 = true :=

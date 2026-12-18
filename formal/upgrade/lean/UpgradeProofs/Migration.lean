@@ -112,7 +112,7 @@ theorem ported_idem (hport : ∀ t, port (port t) = port t) (sc : Nat → Bool) 
 /-- **Idempotence of `rerail migrate --apply --repository-files`**, when the rule-syntax step reads the packs through a
 view the configuration step does not change. -/
 theorem run_idem (hsync : ∀ m, sync (sync m) = sync m) (hport : ∀ t, port (port t) = port t)
-    (hview : ∀ x, view (migrateFixed fits c x) = view x) (w : World M) :
+    (hview : ∀ x, (view (migrateFixed fits c x)).isSome = (view x).isSome) (w : World M) :
     run (steps sync rows chosen port inPack view fits c true true) (run (steps sync rows chosen port inPack view fits c true true) w) =
       run (steps sync rows chosen port inPack view fits c true true) w := by
   rw [run_all, run_all]
@@ -144,7 +144,7 @@ theorem run_idem_planned (hsync : ∀ m, sync (sync m) = sync m) (hport : ∀ t,
     run (steps sync rows chosen port inPack (planned fits c) fits c true true)
         (run (steps sync rows chosen port inPack (planned fits c) fits c true true) w) =
       run (steps sync rows chosen port inPack (planned fits c) fits c true true) w :=
-  run_idem sync rows chosen port inPack (planned fits c) fits c hsync hport (planned_stable fits c) w
+  run_idem sync rows chosen port inPack (planned fits c) fits c hsync hport (fun x => by rw [planned_stable]) w
 
 /-- **Finding (F5).** With the view as built (`declared`), a repository whose two files list the same packs (an
 interrupted `rerail config migrate`, or a merge) is ported in two runs: the first ports `.rerail/rules/` only and
@@ -207,7 +207,7 @@ theorem resume_syntax (hsync : ∀ m, sync (sync m) = sync m) (hport : ∀ t, po
       by_cases hsc : scope inPack view w.config i = true <;> simp_all [Option.map_map, show port ∘ port = port from funext hport]
 
 theorem resume_configuration (hsync : ∀ m, sync (sync m) = sync m) (hport : ∀ t, port (port t) = port t)
-    (hview : ∀ x k, view (crashedFixed fits c x k) = view x) (w : World M) (k : Nat) :
+    (hview : ∀ x k, (view (crashedFixed fits c x k)).isSome = (view x).isSome) (w : World M) (k : Nat) :
     run (steps sync rows chosen port inPack view fits c true true)
         ⟨sync w.machine, ported port (scope inPack view w.config) (moved chosen port (rows (sync w.machine)) w.rules),
          crashedFixed fits c w.config k⟩ =
@@ -225,7 +225,104 @@ theorem resume_configuration_planned (hsync : ∀ m, sync (sync m) = sync m) (hp
         ⟨sync w.machine, ported port (scope inPack (planned fits c) w.config) (moved chosen port (rows (sync w.machine)) w.rules),
          crashedFixed fits c w.config k⟩ =
       run (steps sync rows chosen port inPack (planned fits c) fits c true true) w :=
-  resume_configuration sync rows chosen port inPack (planned fits c) fits c hsync hport (planned_crash fits c) w k
+  resume_configuration sync rows chosen port inPack (planned fits c) fits c hsync hport (fun x k => by rw [planned_crash]) w k
+
+/-! ## UpgradeSyntax's fix: the packs of either file
+
+`repositoryRerailFiles` after F5's fix: the `path` packs `treeConfiguration` lists, and when it reports a problem, those
+each file lists read on its own. In the model's terms (which packs are in scope is whether any are listed), the
+union. -/
+
+def unionView (s : Files) : Option (List Entry) :=
+  match s.manifest.bind (·.packs), s.packsFile with
+  | some a, some b => some (a ++ b)
+  | some a, none => some a
+  | none, b => b
+
+theorem unionView_isSome (s : Files) :
+    (unionView s).isSome = ((s.manifest.bind (·.packs)).isSome || s.packsFile.isSome) := by
+  cases h1 : s.manifest.bind (·.packs) <;> cases h2 : s.packsFile <;> simp [unionView, h1, h2]
+
+theorem planFixed_raise {x : Files} {m : Manifest} (h : planFixed fits c x = .raise m) : plan fits c x = .raise m := by
+  unfold planFixed at h
+  split at h
+  · split at h
+    · cases h
+    · exact h
+  · exact h
+
+theorem planFixed_finish {x : Files} (h : planFixed fits c x = .finish) :
+    ∃ m es, x.manifest = some m ∧ x.packsFile = some es ∧ m.packs = some es := by
+  unfold planFixed at h
+  split at h
+  · rename_i m es hm hpf
+    split at h
+    · rename_i hc; simp only [Bool.and_eq_true, beq_iff_eq] at hc; exact ⟨m, es, hm, hpf, hc.1⟩
+    · exact absurd h (plan_ne_finish fits c x)
+  · exact absurd h (plan_ne_finish fits c x)
+
+/-- The configuration step never changes whether the configuration lists packs, crash states included. -/
+theorem unionView_stable (x : Files) : (unionView (migrateFixed fits c x)).isSome = (unionView x).isSome := by
+  rw [unionView_isSome, unionView_isSome]
+  cases hp : planFixed fits c x with
+  | move m =>
+    obtain ⟨_, hpk, hpf, _⟩ := plan_move (planFixed_move hp)
+    simp [migrateFixed, hp, writes, applyWrites, hpk, hpf]
+  | raise m =>
+    obtain ⟨_, _, _, m0, hm, hmm⟩ := plan_raise (planFixed_raise fits c hp)
+    simp [migrateFixed, hp, writes, applyWrites, hm]
+    rw [hmm]
+  | finish =>
+    obtain ⟨m, es, hm, hpf, hpk⟩ := planFixed_finish fits c hp
+    simp [migrateFixed, hp, writes, applyWrites, hm, hpf, hpk]
+  | refuse => simp [migrateFixed, hp, writes, applyWrites]
+  | nothing => simp [migrateFixed, hp, writes, applyWrites]
+
+theorem unionView_crash (x : Files) (k : Nat) : (unionView (crashedFixed fits c x k)).isSome = (unionView x).isSome := by
+  cases hp : planFixed fits c x with
+  | move m =>
+    obtain ⟨_, hpk, hpf, _⟩ := plan_move (planFixed_move hp)
+    rw [unionView_isSome, unionView_isSome]
+    match k with
+    | 0 => simp [crashedFixed, applyWrites]
+    | 1 => simp [crashedFixed, hp, writes, applyWrites, hpk, hpf]
+    | n + 2 => simp [crashedFixed, hp, writes, applyWrites, hpk, hpf]
+  | raise m =>
+    match k with
+    | 0 => simp [crashedFixed, applyWrites]
+    | n + 1 =>
+      have : crashedFixed fits c x (n + 1) = migrateFixed fits c x := by simp [crashedFixed, migrateFixed, hp, writes, applyWrites]
+      rw [this, unionView_stable]
+  | finish =>
+    match k with
+    | 0 => simp [crashedFixed, applyWrites]
+    | n + 1 =>
+      have : crashedFixed fits c x (n + 1) = migrateFixed fits c x := by simp [crashedFixed, migrateFixed, hp, writes, applyWrites]
+      rw [this, unionView_stable]
+  | refuse => simp [crashedFixed, hp, writes, applyWrites]
+  | nothing => simp [crashedFixed, hp, writes, applyWrites]
+
+/-- With the union view the whole run is idempotent, and resumes from a crash in the configuration step. -/
+theorem run_idem_union (hsync : ∀ m, sync (sync m) = sync m) (hport : ∀ t, port (port t) = port t) (w : World M) :
+    run (steps sync rows chosen port inPack unionView fits c true true)
+        (run (steps sync rows chosen port inPack unionView fits c true true) w) =
+      run (steps sync rows chosen port inPack unionView fits c true true) w :=
+  run_idem sync rows chosen port inPack unionView fits c hsync hport (unionView_stable fits c) w
+
+theorem resume_configuration_union (hsync : ∀ m, sync (sync m) = sync m) (hport : ∀ t, port (port t) = port t)
+    (w : World M) (k : Nat) :
+    run (steps sync rows chosen port inPack unionView fits c true true)
+        ⟨sync w.machine, ported port (scope inPack unionView w.config) (moved chosen port (rows (sync w.machine)) w.rules),
+         crashedFixed fits c w.config k⟩ =
+      run (steps sync rows chosen port inPack unionView fits c true true) w :=
+  resume_configuration sync rows chosen port inPack unionView fits c hsync hport (unionView_crash fits c) w k
+
+/-- The F5 example, with the union view: one run ports the pack's file. -/
+theorem union_one_run :
+    let once := run (steps id (fun _ _ => none) (fun _ => false) exPort (· == 1) unionView (fun _ => true) (Semver.v 0 3 3) true true) exWorld
+    let twice := run (steps id (fun _ _ => none) (fun _ => false) exPort (· == 1) unionView (fun _ => true) (Semver.v 0 3 3) true true) once
+    once.rules 1 = some 6 ∧ twice.rules 1 = some 6 := by
+  decide
 
 /-! ## Ids: none lost, and the team move's report is exactly what it refused -/
 

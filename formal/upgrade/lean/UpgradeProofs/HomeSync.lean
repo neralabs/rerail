@@ -89,10 +89,14 @@ def decideRec (s : St) (rec : Record) : Decision :=
   else if s.row == 0 && s.file.text == 0 then .forget
   else if sameR render s then .adopt else .conflict
 
-/-- `decideHomeRule` past the pending check, without a record. -/
+/-- `decideHomeRule` past the pending check, without a record. An entry a person left without its file, which the row
+does not render to, is a conflict (F2's fix, `57dc3559d9`). -/
 def decideNew (s : St) : Decision :=
   if s.file.text == 0 && s.row == 0 then .none
-  else if s.file.text == 0 then (if (render s.row).isNone then .unrenderable else .export)
+  else if s.file.text == 0 then
+    (match render s.row with
+     | none => .unrenderable
+     | some r => if s.file.entry == 0 || s.file.entry == r.entry then .export else .conflict)
   else if s.row == 0 then .import
   else if sameR render s then .adopt
   else if (match render s.row with
@@ -110,11 +114,12 @@ def decideH (s : St) : Decision :=
 /-- The export's target: the row rendered, or nothing (the row is gone: the file is moved out). -/
 def target (s : St) : FD := (render s.row).getD ⟨0, 0⟩
 
-/-- The export's writes, in order: record `pending`, `rules.json`, the rule file, record synced. -/
+/-- The export's writes, in order: record `pending` (a new record's base is the files as they are, F2's fix),
+`rules.json`, the rule file, record synced. -/
 def exportWrites (s : St) : List (St → St) :=
   [ fun x => { x with record := some (match x.record with
                 | some rec => { rec with pending := some (target render s, s.row) }
-                | none => ⟨0, 0, 0, some (target render s, s.row)⟩) },
+                | none => ⟨x.file.text, x.file.entry, 0, some (target render s, s.row)⟩) },
     fun x => { x with file := { x.file with entry := (target render s).entry } },
     fun x => { x with file := { x.file with text := (target render s).text } },
     fun x => { x with record := if s.row == 0 then none
@@ -275,11 +280,9 @@ theorem resume_state (rowOf : FD → Nat) (s c : St) (rec1 : Record) (hrow : c.r
   rw [runW_export, runW_export, htg, hrow]
 
 /-- **Crash and resume.** An export cut short after any of its writes, then the next round, ends where the export
-uninterrupted ends; unless there was no record and no rule file, and `rules.json` held an entry for the id that is not
-the row's (`stray_entry_conflict` shows that case). -/
+uninterrupted ends. -/
 theorem export_resume (rowOf : FD → Nat) (habsent : render 0 = none) (s : St) (h : decideH render s = .export)
     (hinv : PendingTargets render s)
-    (hstray : s.record = none → s.file.text = 0 → s.file.entry = 0 ∨ s.file.entry = (target render s).entry)
     (k : Nat) : applyH render rowOf (crashedH render s k) = applyH render rowOf s := by
   have full : applyH render rowOf s = runW (exportWrites render s) s := by simp [applyH, h]
   rw [full]
@@ -313,16 +316,6 @@ theorem export_resume (rowOf : FD → Nat) (habsent : render 0 = none) (s : St) 
     · rw [hrec] at hrec'; cases hrec'; exact ⟨.inl ht, .inl he⟩
     · simp [hn] at hrec
     · simp [hn] at hrec
-  have hnone : s.record = none →
-      (s.file.text = 0 ∨ s.file.text = (target render s).text) ∧
-      (s.file.entry = 0 ∨ s.file.entry = (target render s).entry) := by
-    intro hn
-    rcases export_only_unchanged_file render s h with hr | ⟨rec', hrec', _, _⟩ | ⟨_, ht⟩ | ⟨_, he, ht⟩
-    · simp [resumeOk, hn] at hr
-    · simp [hn] at hrec'
-    · exact ⟨.inl ht, hstray hn ht⟩
-    · refine ⟨.inr ?_, .inl he⟩
-      unfold target; cases hr : render s.row <;> simp_all
   match k with
   | 0 => simp [crashedH, runW, full]
   | n + 4 =>
@@ -344,27 +337,64 @@ theorem export_resume (rowOf : FD → Nat) (habsent : render 0 = none) (s : St) 
       all_goals simp [crashedH, runW, exportWrites]
       all_goals first | exact ht | exact he | simp
     | none =>
-      obtain ⟨ht, he⟩ := hnone hsr
-      apply resume_state render rowOf s _ ⟨0, 0, 0, some (target render s, s.row)⟩
+      apply resume_state render rowOf s _ ⟨s.file.text, s.file.entry, 0, some (target render s, s.row)⟩
         (by simp [crashedH, runW, exportWrites]) (by simp [crashedH, runW, exportWrites, hsr]) rfl
       all_goals simp [crashedH, runW, exportWrites]
-      all_goals first | exact ht | exact he | simp
 
 /-- A renderer for the examples: a row with digest `r` renders to text `r` and entry `r`. -/
 def renderEx (r : Nat) : Option FD := if r = 0 then none else some ⟨r, r⟩
 
-/-- **Finding.** No record, no rule file, a `rules.json` entry for the id (5) that is not the row's (7): the sync
-exports (`.export`), and replaces the entry with the row's: the person's entry is gone (no conflict, no copy). Cut
-short after its first write, the next round calls it a conflict instead, and never finishes the export: one state,
-two judgements, by where a crash fell. -/
+/-! ### Finding F2, as the code was before its fix
+
+No record, no rule file, a `rules.json` entry for the id that is not the row's: `decideHomeRule` exported, replacing
+the person's entry, and an export cut short after recording `pending` (whose new record's base was ABSENT) was judged a
+conflict by the next round. The definitions below are the code before `57dc3559d9`. -/
+
+def decideNewPre (s : St) : Decision :=
+  if s.file.text == 0 && s.row == 0 then .none
+  else if s.file.text == 0 then (if (render s.row).isNone then .unrenderable else .export)
+  else if s.row == 0 then .import
+  else if sameR render s then .adopt
+  else if (match render s.row with
+      | some r => r.text == s.file.text && s.file.entry == 0
+      | none => false) then .export
+  else .conflict
+
+def decideHPre (s : St) : Decision :=
+  if resumeOk render s then .export
+  else match s.record with
+    | some rec => decideRec render s rec
+    | none => decideNewPre render s
+
+def exportWritesPre (s : St) : List (St → St) :=
+  [ fun x => { x with record := some (match x.record with
+                | some rec => { rec with pending := some (target render s, s.row) }
+                | none => ⟨0, 0, 0, some (target render s, s.row)⟩) },
+    fun x => { x with file := { x.file with entry := (target render s).entry } },
+    fun x => { x with file := { x.file with text := (target render s).text } },
+    fun x => { x with record := if s.row == 0 then none
+                                 else some ⟨(target render s).text, (target render s).entry, s.row, none⟩ } ]
+
+def applyHPre (s : St) : St :=
+  match decideHPre render s with
+  | .export => runW (exportWritesPre render s) s
+  | _ => s
+
+def crashedHPre (s : St) (k : Nat) : St := runW ((exportWritesPre render s).take k) s
+
+/-- No record, no rule file, an entry for the id (5) that is not the row's (7). -/
 def strayEntry : St := ⟨⟨0, 5⟩, 7, none⟩
 
-theorem stray_entry_lost : decideH renderEx strayEntry = .export ∧
-    (applyH renderEx (·.text) strayEntry).file = ⟨7, 7⟩ := by decide
+theorem stray_entry_lost_before_fix : decideHPre renderEx strayEntry = .export ∧
+    (applyHPre renderEx strayEntry).file = ⟨7, 7⟩ := by decide
 
-theorem stray_entry_conflict :
-    decideH renderEx (crashedH renderEx strayEntry 1) = .conflict ∧
-    applyH renderEx (·.text) (crashedH renderEx strayEntry 1) ≠ applyH renderEx (·.text) strayEntry := by decide
+theorem stray_entry_conflict_before_fix :
+    decideHPre renderEx (crashedHPre renderEx strayEntry 1) = .conflict ∧
+    applyHPre renderEx (crashedHPre renderEx strayEntry 1) ≠ applyHPre renderEx strayEntry := by decide
+
+/-- With the fix, the state is a conflict that writes nothing: the entry is kept. -/
+theorem stray_entry_kept : decideH renderEx strayEntry = .conflict ∧ applyH renderEx (·.text) strayEntry = strayEntry := by
+  decide
 
 /-- The downgrade round trip (Main's requirement): sync, a 0.2.7 edit of the row alone, sync: the row's edit reaches the
 file and nothing conflicts. -/

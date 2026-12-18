@@ -322,7 +322,7 @@ theorem move_crash_not_resumable {fits : Manifest → Bool} {c : Version} {s : F
   simp at this
   rw [this] at hpf; simp at hpf
 
-/-- A concrete instance: the customer's shape (no manifest, a packs file listing two repository packs), on 0.3.3. -/
+/-- A concrete instance: a repository with no manifest and a packs file listing two repository packs, on 0.3.3. -/
 def example033 : Version := v 0 3 3
 def twoPacks : Files := ⟨some [⟨1, true⟩, ⟨2, true⟩], none⟩
 
@@ -523,7 +523,7 @@ theorem move_runs_same {fits : Manifest → Bool} {c : Version} {s : Files} {m :
   simp only [reads, h30, h32, h33', hpk, Bool.false_eq_true, ite_false, Bool.false_and]
   split at hr <;> (try split at hr) <;> (try split at hr) <;> simp_all
 
-/-- The customer's shape on each release: 0.2.7 loses both packs silently; 0.3.0 and 0.3.1 refuse loudly; 0.3.2 and
+/-- That repository on each release: 0.2.7 loses both packs silently; 0.3.0 and 0.3.1 refuse loudly; 0.3.2 and
 0.3.3 run both. -/
 example :
     reads v027 (migrate (fun _ => true) example033 twoPacks) = .runs [] ∧
