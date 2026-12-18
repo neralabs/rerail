@@ -39,7 +39,7 @@ import { ENGINE_CHALLENGE_HEADER, ENGINE_PROOF_PATH, engineHoldsCapability, engi
 import { isNamedPipe } from "./daemon/engine-pipe.js";
 import { KeptRuntimes } from "./memory/kept-runtimes.js";
 import { memoryRoom } from "./memory/memory-room.js";
-import { checkoutStatus } from "./repository-start.js";
+import { checkoutStatus, startedCheckoutPath } from "./repository-start.js";
 import { nativeTreeWatch, type TreeWatch } from "../engine/code-rule/tree-watch.js";
 import { RepositoryWorktreeWalks } from "../engine/code-rule/worktree-walks.js";
 import type { SessionEndScans } from "./daemon/session-end-scans.js";
@@ -970,6 +970,21 @@ function endIfSuspended(state: EngineRoutingState, sessionId: string): void {
   const entry = takeSuspended(state, sessionId);
   if (entry === undefined) return;
   endEntries([entry], Date.now());
+  scanAtEnd(state, entry.suspension);
+}
+
+/**
+ * A suspended session's end asks for its checkout's scan where Rerail runs in it, as an open session's end does
+ * (`RerailRuntime.closeSession`); a failure to read where is reported.
+ */
+function scanAtEnd(state: EngineRoutingState, suspension: SessionSuspension): void {
+  if (state.sessionEndScans === undefined || suspension.databasePath !== state.databasePath) return;
+  try {
+    const checkout = startedCheckoutPath(suspension.descriptor.cwd, suspension.databasePath);
+    if (checkout !== undefined) state.sessionEndScans.request(checkout);
+  } catch (error) {
+    process.stderr.write(`rerail: no scan at the end of quiet session ${suspension.descriptor.sessionId}: ${error instanceof Error ? error.message : String(error)}\n`);
+  }
 }
 
 /**

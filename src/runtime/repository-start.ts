@@ -63,6 +63,21 @@ function hasStartTables(database: Pick<RerailDatabase, "$client">): boolean {
 }
 
 /**
+ * The checkout Rerail records `workspace` under, where Rerail is started in it and its repository set up, so it has rules
+ * to run; undefined elsewhere. Reads as {@link workspaceStartState} does, changing nothing.
+ */
+export function startedCheckoutPath(workspace: string, databasePath = defaultRerailDatabasePath()): string | undefined {
+  if (!existsSync(databasePath)) return undefined;
+  const database = openRerailDatabase(databasePath, { readonly: true });
+  try {
+    const checkout = hasStartTables(database) ? lookupCheckout(database, workspace) : undefined;
+    return checkout !== undefined && stateOf(checkoutStatus(database, checkout)) === "started" ? checkout.checkoutPath : undefined;
+  } finally {
+    database.$client.close();
+  }
+}
+
+/**
  * `workspace`'s start state without side effects: no identity file, database, or schema is created and nothing
  * is recorded. A database another process is still creating has recorded nothing yet, so it reads stopped.
  */

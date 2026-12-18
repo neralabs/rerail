@@ -1,5 +1,5 @@
 import { createPrivateKey, randomBytes, X509Certificate } from "node:crypto";
-import { SessionEndScans, sessionEndScansOff } from "../runtime/daemon/session-end-scans.js";
+import { homeScans, SessionEndScans, sessionEndScansOff } from "../runtime/daemon/session-end-scans.js";
 import { constants, createReadStream, existsSync, realpathSync } from "node:fs";
 import { open, readFile, stat, rm, type FileHandle } from "node:fs/promises";
 import { createServer, type RequestListener, type Server as HttpServer } from "node:http";
@@ -863,7 +863,7 @@ export class RerailDaemon {
       const worktreeWalks = engineWorktreeWalks();
       started.worktreeWalks = worktreeWalks;
       // One scan at a time for every session's end, hook and native sessions alike (decision 0801).
-      const sessionEndScans = new SessionEndScans(sessionEndScansOff() ? async () => undefined : undefined);
+      const sessionEndScans = new SessionEndScans(sessionEndScansOff() ? async () => undefined : homeScans(databasePath));
       started.sessionEndScans = sessionEndScans;
       const engineService = await startEngineService({
         socketPath: kernelSocketPath,

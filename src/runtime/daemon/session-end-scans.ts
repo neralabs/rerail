@@ -9,9 +9,10 @@
  */
 import { spawn } from "../../engine/child-process.js";
 import { setPriority } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { defaultBaseRef } from "../../engine/audit/merge-base.js";
 import { ENTRY_POINTS, PACKAGE_ROOT } from "../../engine/package-root.js";
+import { RERAIL_DATABASE_FILE } from "../../engine/storage/rerail-home.js";
 import { nodeExecutable } from "../daemon-control.js";
 
 /** Scans `checkout`, ending early when `signal` aborts. */
@@ -34,7 +35,7 @@ export class SessionEndScans {
   #running: { checkout: string; controller: AbortController; again: boolean; done: Promise<void> } | undefined;
   #stopped = false;
 
-  constructor(scan: CheckoutScan = scanWithCli) {
+  constructor(scan: CheckoutScan) {
     this.#scan = scan;
   }
 
@@ -75,15 +76,27 @@ export class SessionEndScans {
 }
 
 /**
- * `rerail scan` of what changed in `checkout` since the merge base with its default branch, recorded with origin
- * `state`; nothing where it has no default branch, where nothing can be introduced.
+ * The daemon's scans (`scanWithCli`), each reading the configuration of, and recording in, the Rerail home whose
+ * database is `databasePath`, as the daemon's sessions do; none where the database is not a home's by its name.
  */
-async function scanWithCli(checkout: string, signal: AbortSignal): Promise<void> {
+export function homeScans(databasePath: string): CheckoutScan {
+  if (basename(databasePath) !== RERAIL_DATABASE_FILE) return async () => undefined;
+  const home = dirname(databasePath);
+  return (checkout, signal) => scanWithCli(home, checkout, signal);
+}
+
+/**
+ * `rerail scan` in the Rerail home `home` of what changed in `checkout` since the merge base with its default branch,
+ * recorded with origin `state`; nothing where it has no default branch, where nothing can be introduced.
+ */
+async function scanWithCli(home: string, checkout: string, signal: AbortSignal): Promise<void> {
   const base = defaultBaseRef(checkout);
   if (base === undefined) return;
   const args = [join(PACKAGE_ROOT, ENTRY_POINTS.cli), "--rerail-managed-child", "scan", "--repo", checkout, "--scope", "git-diff",
     "--base", base, "--history-origin", "state", "--no-send"];
-  const child = spawn(nodeExecutable(), args, { stdio: ["ignore", "pipe", "pipe"], signal, timeout: SESSION_END_SCAN_DEADLINE_MS });
+  const child = spawn(nodeExecutable(), args, {
+    stdio: ["ignore", "pipe", "pipe"], signal, timeout: SESSION_END_SCAN_DEADLINE_MS, env: { ...process.env, RERAIL_HOME: home },
+  });
   // The text report's last lines say why a scan failed: its failures, then its summary.
   let said = "";
   const keep = (chunk: string): void => { said = (said + chunk).slice(-4_000); };
