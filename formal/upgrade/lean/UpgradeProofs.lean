@@ -6,5 +6,6 @@ import UpgradeProofs.Config
 import UpgradeProofs.HomeSync
 import UpgradeProofs.ConcurrentSync
 import UpgradeProofs.Projection
+import UpgradeProofs.ReaderCompatibility
 import UpgradeProofs.Schema
 import UpgradeProofs.Migration
