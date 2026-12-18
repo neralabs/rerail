@@ -9,12 +9,9 @@ import { scriptedSession, steerFor, type Host, type ScriptedSession, type Steer,
 
 /**
  * How long a session's audits may run before a journey gives up on them. An edit's check runs its checkout's rules,
- * and after the rules change, or in a checkout whose rules have not run yet, it waits for their read and their first
- * run cold: the Python pack's read passes a minute on a CI runner, the TypeScript packs' first run of a checkout tens of
- * seconds (`OPEN_WAIT_MS` in `src/engine/rr/rr-checkout-runs.ts`). The product allows that read `describeDeadlineMs` (5
- * minutes, decision 0771 §8); the journey's limit is that and a margin, 3 minutes on Windows, whose runners read two
- * to three times slower than Linux, 1 elsewhere, as `COLD_PACK_READ_MS` in `test/support/installed-packs.ts`. So an
- * audit that runs out ends with the product's own failure, not the journey's wait.
+ * and after the rules change, or in a checkout whose rules have not run yet, it waits for their read and first run
+ * cold. The limit is the product's describe deadline plus a margin, larger on Windows, following `COLD_PACK_READ_MS`
+ * in `test/support/installed-packs.ts`.
  */
 export const AUDIT_SETTLES_WITHIN_MS = describeDeadlineMs() + (process.platform === "win32" ? 180_000 : 60_000);
 
@@ -41,7 +38,8 @@ export async function auditSettled(api: DaemonClient, sessionId: string): Promis
  * `next` is that call's turn, undefined when the write's own turn steered.
  */
 export async function steerOfWrite(api: DaemonClient, session: ScriptedSession, sessionId: string, file: string, turn: TurnResult): Promise<{ steer: Steer | undefined; next: TurnResult | undefined }> {
-  if (steerFor(file, turn) !== undefined) return { steer: steerFor(file, turn), next: undefined };
+  const own = steerFor(file, turn);
+  if (own !== undefined) return { steer: own, next: undefined };
   await auditSettled(api, sessionId);
   const next = await session.shell("git status --short");
   return { steer: steerFor(file, turn, next), next };
@@ -55,7 +53,12 @@ export async function steerOfWrite(api: DaemonClient, session: ScriptedSession, 
  * at its own call.
  */
 export async function untilRulesRun(api: DaemonClient, session: ScriptedSession, sessionId: string): Promise<void> {
-  const pending = async (): Promise<number> => (await api.get<{ gaps: { codeRulesPendingBoundaries: number } }>(`/api/sessions/${sessionId}`)).gaps.codeRulesPendingBoundaries;
+  const pending = async (): Promise<number> => {
+    const { gaps } = await api.get<{ gaps?: { codeRulesPendingBoundaries?: number } }>(`/api/sessions/${sessionId}`);
+    const count = gaps?.codeRulesPendingBoundaries;
+    if (typeof count !== "number") throw new Error(`/api/sessions/${sessionId} has no gaps.codeRulesPendingBoundaries`);
+    return count;
+  };
   const deadline = Date.now() + AUDIT_SETTLES_WITHIN_MS;
   let before = await pending();
   for (;;) {
@@ -72,8 +75,8 @@ const WARM_FILE = join("src", "rerail-warm.ts");
 
 /**
  * Runs the checkout's rules as they are now once, and waits for that run: a scripted session of `host` writes a file
- * they find nothing in, its check waits behind the checkout's first run of the rules (cold after they changed, tens of
- * seconds on a CI runner), and the session ends once the check has. The file is removed. A real coding agent in print
+ * they find nothing in, its check waits behind the checkout's first run of the rules (cold after they changed), and
+ * the session ends once the check has. The file is removed. A real coding agent in print
  * mode ends its session seconds after its edit, and the session's end stops the checks still running (`closeSession` in
  * `src/runtime/runtime.ts`), so a journey whose real session must be steered starts it in a checkout whose rules have
  * run, as a person's are once Rerail has checked an edit there since the rules last changed. Their run is kept in the
@@ -87,8 +90,11 @@ export async function warmCheckoutRules(sandbox: Sandbox, host: Host): Promise<v
     await session.write(WARM_FILE, "export const warm = 1;\n");
     await auditSettled(daemonClient(sandbox), sessionId);
   } finally {
-    await session.stop();
-    rmSync(join(sandbox.repo, WARM_FILE), { force: true });
+    try {
+      await session.stop();
+    } finally {
+      rmSync(join(sandbox.repo, WARM_FILE), { force: true });
+    }
   }
 }
 

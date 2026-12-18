@@ -45,7 +45,7 @@ import { join } from "node:path";
 import { commandLine } from "../../src/engine/index.js";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { assertNothingAsksForApproval, predatesApprovalRemoval } from "../support/approvals.js";
-import { auditSettled, steerOfWrite, untilRulesRun } from "../support/audit.js";
+import { AUDIT_SETTLES_WITHIN_MS, auditSettled, steerOfWrite, untilRulesRun } from "../support/audit.js";
 import {
   FIRST_CORE_ASKING_TO_KEEP_OR_REMOVE_DATA,
   FIRST_CORE_RUNNING_REPOSITORY_RULES_IN_EVERY_CHECKOUT,
@@ -859,7 +859,7 @@ describe("2. uninstall keeping the data, set Rerail up again, then remove everyt
     } finally {
       await session.stop();
     }
-  }, 300_000);
+  }, 2 * AUDIT_SETTLES_WITHIN_MS + 60_000);
 
   /**
    * Then nothing of Rerail's is left in the sandbox's home, the Rerail home or any coding agent's configuration: the

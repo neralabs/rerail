@@ -36,7 +36,7 @@ import { dirname, join } from "node:path";
 import { expect as expectPage, type Page } from "@playwright/test";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { APPROVAL_GUARD_SKIP_REASON, assertNothingAsksForApproval, candidatePredatesApprovalRemoval, skippedPart } from "../support/approvals.js";
-import { auditSettled, steerOfWrite, type RecordedFinding } from "../support/audit.js";
+import { AUDIT_SETTLES_WITHIN_MS, auditSettled, steerOfWrite, type RecordedFinding } from "../support/audit.js";
 import { FIRST_CORE_ADDING_RERAIL_RULES, FIRST_CORE_CALLING_THE_MODE_LOG, FIRST_CORE_CALLING_THE_MODE_LOG_ONLY, FIRST_CORE_CALLING_THE_MODE_LOG_ONLY_AGAIN, FIRST_CORE_LISTING_RERAIL_RULES_WHEN_ADDED, FIRST_CORE_READING_RERAIL_FILES_IN_A_CHILD_PROCESS, FIRST_CORE_SETTING_A_RULE_MODE_IN_THE_DASHBOARD, FIRST_CORE_TOASTING_A_MODE_CHANGE_IN_ONE_LINE, predatesRelease } from "../support/candidate-features.js";
 import { CORE_PACKAGE } from "../support/candidate-set.js";
 import { addCreatedRule, breakingFile, keepsNewRulesInTheRepository, type CreatedRule } from "../support/created-rule.js";
@@ -51,7 +51,7 @@ import { scriptedSession, steerFor, type ScriptedSession, type Steer } from "../
 
 /** npx downloads core and its engine package. */
 const SETUP_TIMEOUT_MS = 1_200_000;
-const STEP_TIMEOUT_MS = 300_000;
+const STEP_TIMEOUT_MS = 2 * AUDIT_SETTLES_WITHIN_MS + 60_000;
 /** How long a dashboard page has to draw what the daemon holds after it opens. */
 const DRAW_TIMEOUT_MS = 30_000;
 /**
