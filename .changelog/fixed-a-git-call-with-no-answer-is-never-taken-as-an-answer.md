@@ -1,0 +1,1 @@
+Rerail stops guessing when Git cannot locate a checkout: set-up stops and names the failed Git command, pack suggestions leave it out, and `rules move --all` skips it on Enter, as it does a checkout Git cannot confirm clean and idle. Rerunning `rerail install` repairs a misplaced Claude Code status line, and failed submodule lookups are retried.

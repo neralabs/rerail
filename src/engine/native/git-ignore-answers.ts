@@ -20,7 +20,9 @@
  */
 import { createHash } from "node:crypto";
 import { type BigIntStats, closeSync, fstatSync, lstatSync, openSync, readFileSync, readSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
+import { checkoutGitFolder, runSync } from "../git-guard/git-folder.js";
+import { GUARD_READS } from "../git-guard/submodule-state.js";
 import type { NativeGitIgnoreMatcher } from "./native.js";
 
 /** The bytes read at an index file's end for Git's checksum: a SHA-256 one's length, which holds a SHA-1 one. */
@@ -75,16 +77,8 @@ function rulesOf(path: string): string {
  * (a linked worktree, a submodule); undefined where neither can be read or there is no `.git`, so no answer is kept.
  */
 function indexFileOf(root: string): string | undefined {
-  const entry = join(root, ".git");
-  try {
-    const stats = lstatSync(entry, { throwIfNoEntry: false });
-    if (stats === undefined) return undefined;
-    if (stats.isDirectory()) return join(entry, "index");
-    const named = /^gitdir: (.+?)\r?\n?$/u.exec(readFileSync(entry, "utf8"))?.[1];
-    return named === undefined ? undefined : join(resolve(root, named), "index");
-  } catch {
-    return undefined;
-  }
+  const own = runSync(checkoutGitFolder(root), GUARD_READS);
+  return typeof own === "object" ? join(own.gitFolder, "index") : undefined;
 }
 
 /**

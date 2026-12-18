@@ -16,7 +16,7 @@ import { copyRerailRuleToLibrary, getLibraryRule } from "../../../src/engine/cat
 import type { RuleMode } from "../../../src/engine/catalog/rule-mode.js";
 import type { RerailDatabase } from "../../../src/engine/storage/database.js";
 import { ruleSettings } from "../../../src/engine/storage/schema.js";
-import { installPackDirectory, removeInstalledPacks, thirdPartyPack, uninstallPack } from "../../support/installed-packs.js";
+import { COLD_PACK_READ_MS, installPackDirectory, removeInstalledPacks, thirdPartyPack, uninstallPack } from "../../support/installed-packs.js";
 import { fixturesPath, repositoryPath } from "../../support/oracles.js";
 import {
   addRepository,
@@ -99,7 +99,7 @@ describe("the shipped packs", () => {
     const catalog = readRuleCatalog(packs);
     expect(catalog.skipped.map(skip => [skip.packageName, skip.reason.slice(0, 300)])).toEqual([]);
     expect(catalog.documents.has("typescript-eslint-explicit-member-accessibility")).toBe(true);
-  }, 120_000);
+  }, COLD_PACK_READ_MS);
 });
 
 describe("the installed-pack catalog", () => {

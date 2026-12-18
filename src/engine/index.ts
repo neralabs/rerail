@@ -166,6 +166,7 @@ export {
   nativeTrayFileName,
   resolveNativeBindingPath,
 } from "./native/native.js";
+export { ENGINE_CALL_DEADLINE_MS } from "./native/engine-call-deadline.js";
 export { LOCKS_DIR, withHomeLock } from "./native/file-lock.js";
 export { installedKernelsDirectories, installedKernelsPrefix, KERNELS_STAGING_DIR } from "./native/gpu-kernels.js";
 export { mainContentStoreDirectory } from "./native/rerail-build.js";
@@ -196,6 +197,7 @@ export {
 export { compareDeterministicStrings, ruleDocumentDigest, stableJsonText } from "./stable-json.js";
 export { commandLine, shellWord, type Shell } from "./command-line.js";
 export {
+  BUSY_TIMEOUT_MS,
   databaseInstalledAt,
   defaultRerailDatabasePath,
   openRerailDatabase,
