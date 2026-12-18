@@ -35,11 +35,15 @@ permissions:
 jobs:
   check:
     # Only a base-branch change among `edited` events: GitHub sets `changes.base` on that edit alone. Skip Mergify's
-    # temporary merge-queue draft PRs (every queued PR was already scanned before entering the queue).
+    # temporary merge-queue draft PRs (each queued PR was scanned on its own head; the combined batch is not scanned).
     if: >-
       ${{
         (github.event.action != 'edited' || github.event.changes.base != null) &&
-        !startsWith(github.event.pull_request.head.ref, 'mergify/merge-queue/')
+        !(
+          github.event.pull_request.user.login == 'mergify[bot]' &&
+          github.event.pull_request.draft == true &&
+          startsWith(github.event.pull_request.head.ref, 'mergify/merge-queue/')
+        )
       }}
     # `reviewer_ref` is where the called workflow loads the reviewer's own code from, so it is the same commit:
     # Dependabot moves `uses:` alone, and `npm run check:pins` fails until `npm run deps:sync` brings `reviewer_ref`

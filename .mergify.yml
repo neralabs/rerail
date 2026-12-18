@@ -1,8 +1,14 @@
 # Mergify Merge Queue configuration for neralabs/rerail.
 #
-# Parallel scopes let disjoint changes (docs, TypeScript/UI app, rule packs, native Rust) test and land in parallel
-# without blocking or contaminating each other. Multi-PR batching (batch_size: 3) cuts Tier-2 CI runs during bursts
-# and bisects automatically on failure.
+# Two disjoint scopes partition every tracked file:
+#   - `docs`: pure prose (root Markdown, changesets, changelog entries, and docs/ outside docs/rule-syntax/)
+#   - `code`: everything else (catch-all `**` excluding `docs`), including docs/rule-syntax/, packs/, native/, src/,
+#             ui/, gpu/, tools/, scripts/, .github/, and .mergify.yml.
+#
+# Keeping code in one lane avoids cross-scope breakage (native builds the engine packs/conformance run on, app loads
+# packs, and check-ci-paths validates ci.yml) while still running up to 4 speculative batches of 3 PRs concurrently
+# and letting pure-docs PRs land without waiting on code. A Release PR modifies both CHANGELOG.md (`docs`) and
+# manifests (`code`), so it spans both scopes and serializes across the whole repository while at the head of the queue.
 #
 # Security: fork PRs are excluded (`head-repo-full-name = neralabs/rerail`) so untrusted fork code never runs on a
 # same-repo queue branch with repository secrets or OIDC credentials.
@@ -12,96 +18,34 @@ scopes:
     files:
       docs:
         include:
-          - docs/**
           - "*.md"
-          - .changelog/**
-          - .changeset/**
-          - LICENSES/**
-          - REUSE.toml
+          - .changelog/*.md
+          - .changeset/*.md
+          - docs/*.md
+          - docs/final-shape/**
+          - docs/images/**
+          - docs/parser-generators/**
+          - docs/pull-request-rubric/**
+          - docs/rule-engine-direction/**
+          - docs/sql-access/**
+          - docs/testing-rubric/**
+          - docs/ukl-explorer/**
+      code:
+        include:
+          - "**"
         exclude:
-          - docs/rule-syntax/**
-      app:
-        include:
-          - src/**
-          - ui/**
-          - e2e/**
-          - integration/**
-          - test/**
-          - journeys/**
-          - hooks/**
-          - skills/**
-          - plugins/**
-          - .claude-plugin/**
-          - .codex-plugin/**
-          - .cursor-plugin/**
-          - model/**
-          - scripts/build/**
-          - scripts/check/**
-          - scripts/deps/**
-          - scripts/dev/**
-          - scripts/feedback/**
-          - scripts/generate/**
-          - scripts/host/**
-          - scripts/hotspots/**
-          - scripts/release/**
-          - package.json
-          - package-lock.json
-          - tsconfig.json
-          - tsconfig.build.json
-          - vitest.config.ts
-          - playwright.config.ts
-          - .npmrc
-        exclude:
-          - src/engine/code-rule/code-rule-language-registry.generated.ts
-          - scripts/check/check-rustfmt.mjs
-          - scripts/check/check-rustfmt/**
-          - scripts/check/check-windows-rust.mjs
-          - scripts/check/ci/engine-inputs.mjs
-          - scripts/check/ci/job-inputs.mjs
-          - scripts/check/ci/native-test-legs.mjs
-          - scripts/check/ci/path-free-builds.mjs
-          - scripts/check/ci/rust-selection.mjs
-          - scripts/check/ci/trusted-artifact.mjs
-      packs:
-        include:
-          - packs/**
-          - conformance/**
-          - fixtures/**
-          - docs/rule-syntax/**
-          - gate/**
-          - scripts/s3/**
-          - scripts/samples/**
-          - scripts/ship/**
-      native:
-        include:
-          - native/**
-          - accel/**
-          - forest/**
-          - tools/bitlex/**
-          - tray/**
-          - languages/**
-          - src/engine/code-rule/code-rule-language-registry.generated.ts
-          - Cargo.toml
-          - Cargo.lock
-          - rust-toolchain.toml
-          - .cargo/**
-          - .config/nextest.toml
-          - .gitattributes
-          - scripts/check/check-rustfmt.mjs
-          - scripts/check/check-rustfmt/**
-          - scripts/check/check-windows-rust.mjs
-          - scripts/check/ci/engine-inputs.mjs
-          - scripts/check/ci/job-inputs.mjs
-          - scripts/check/ci/native-test-legs.mjs
-          - scripts/check/ci/path-free-builds.mjs
-          - scripts/check/ci/rust-selection.mjs
-          - scripts/check/ci/trusted-artifact.mjs
-          - scripts/profiling/**
-          - benchmark/**
-      ci:
-        include:
-          - .github/**
-          - .mergify.yml
+          - "*.md"
+          - .changelog/*.md
+          - .changeset/*.md
+          - docs/*.md
+          - docs/final-shape/**
+          - docs/images/**
+          - docs/parser-generators/**
+          - docs/pull-request-rubric/**
+          - docs/rule-engine-direction/**
+          - docs/sql-access/**
+          - docs/testing-rubric/**
+          - docs/ukl-explorer/**
 
 merge_queue:
   mode: parallel
@@ -115,7 +59,8 @@ priority_rules:
 
 merge_protections_settings:
   # Native zero-click flow for human PRs: non-draft, approved, all review threads resolved, and Tier-1 green ->
-  # auto-queue. Release and Dependabot PRs stay explicit opt-in via `merge-queue`.
+  # auto-queue. Release PRs opt in via `merge-queue`. Dependabot PRs stay on dependabot-automerge.yml so its
+  # approved-at-head (`--match-head-commit`) guard remains the sole merge path for dependency updates.
   auto_merge_conditions:
     - or:
         - and:
@@ -127,8 +72,10 @@ merge_protections_settings:
             - -label = do-not-merge
         - and:
             - base = main
+            - author != dependabot[bot]
             - head-repo-full-name = neralabs/rerail
             - -draft
+            - -label = do-not-merge
             - label = merge-queue
 
 merge_protections:
@@ -154,6 +101,7 @@ queue_rules:
       - head = changeset-release/main
       - head-repo-full-name = neralabs/rerail
       - -draft
+      - -label = do-not-merge
       - label = merge-queue
       - "#approved-reviews-by >= 1"
       - "#changes-requested-reviews-by = 0"
@@ -170,6 +118,7 @@ queue_rules:
     queue_conditions:
       - base = main
       - head != changeset-release/main
+      - author != dependabot[bot]
       - head-repo-full-name = neralabs/rerail
       - -draft
       - -label = do-not-merge
