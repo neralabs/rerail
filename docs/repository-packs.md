@@ -137,6 +137,27 @@ the file, the pack and the option, and the value a rule refuses.
 
 </details>
 
+### A pack's core range
+
+A `path` pack with `pack.json` names the Rerail versions it is for in its `package.json`
+(`"peerDependencies": { "@neralabs/rerail": ">=0.2.1" }`), as a published pack does. For a pack kept in the
+repository, that range is read as semver reads it, prereleases included, and nothing more (decision 0809 §1):
+
+- A release the range admits runs the pack. `>=0.2.1` runs on 0.2.7 and on 0.3.4 alike, so a team whose members
+  update on different days keeps one range. Releases 0.3.0 to 0.3.3 refused such a range for a pack with `.rerail`
+  rules; from 0.3.4 only a published pack is refused for admitting a release before 0.3.0, since `rerail packs update`
+  gives it a newer version, and a pack kept in the repository has none.
+- A release older than every version the range admits refuses the pack, saying to run `rerail update`.
+- A release the range leaves out otherwise (`^0.2.1` on 0.3.4, or a range that is no range) refuses it, saying to run
+  `rerail migrate`, whose `repository-packs` step writes a range that admits this release and every release the old
+  one admitted (`^0.2.1` becomes `>=0.2.1`). It never writes `pack.json`: a release before 0.3.0 reads it with a strict
+  schema.
+- Each rule of the pack is then judged alone, as a rule in `.rerail/rules/` is: one the engine refuses is left out,
+  named by its file with why, and the pack's other rules run. A rule whose `.engine` is newer than the engine says to
+  run `rerail update`; a `.rerail` rule this release cannot read, in a pack whose range admits a release before 0.3.0,
+  says to run `rerail migrate`, which ports it. A scan fails on a rule left out, as it does on a folder of rules'
+  document; a session runs the rest and reports it.
+
 ### A folder's own configuration
 
 In a monorepo whose folders have their own owners, each folder's owners can choose its packs in a
@@ -281,7 +302,10 @@ scan the repository:
 - **Scan instead to suggest packs** (`--answer scan`): set-up goes on as in a repository without one, asking before it
   reads the repository.
 
-A file that cannot be read, or a listed folder that is not there, is named, and only scanning is offered. A `.rerail`
+A file that cannot be read, or a listed folder that is not there, is named, and only scanning is offered. Each pack the
+configuration keeps in the repository is read as a session will read it, on the Rerail the home runs ([a pack's core
+range](#a-packs-core-range)): one that does not load is named with why, and only scanning is offered; a rule it leaves
+out is listed with why, and the pack is offered with its other rules. A `.rerail`
 further down the tree is not offered on its own: list it in the top level's file. Set-up runs at the repository's top
 level; a nested folder is not a repository of its own.
 
@@ -351,8 +375,8 @@ and whose message names the ref, and exits 1. A tool outside Rerail calls this c
 - **Pins from before 0.3.0.** A Rerail pack pinned at a version published before 0.3.0 is named: Rerail 0.3.0 and
   later refuse such a pack when its rules were written for an earlier Rerail.
 
-`rerail migrate` runs the same plan as its configuration step: `--repository-files` is its `--every-scanner-updated`,
-and `--choose configuration.home-packs=add` its `--add-home-packs`.
+`rerail migrate` runs the same plan as its configuration step ([upgrading](upgrading.md)), with `--repository-files`
+for `--every-scanner-updated` and `--choose configuration.home-packs=add` for `--add-home-packs`.
 
 `rerail config check --json` also reports `channel`: the one the file names, or `null`. A pack that follows the
 channel is listed without `version`.

@@ -80,26 +80,6 @@ export interface MigrationWriter {
 export type BeforeWrite = (write: MigrationWrite, index: number) => void;
 
 /**
- * Removes the temporary replacements of `path` (`<name>.<pid>.<uuid>.tmp`, `replaceFileSync`'s) whose writer no longer
- * runs: a migration stopped between a replacement's open and its rename leaves one beside the file, in the repository
- * where `git add -A` would commit it. One whose writer runs may still be writing, and stays.
- */
-function removeStaleReplacements(path: string): void {
-  const name = basename(path);
-  let names: string[];
-  try {
-    names = readdirSync(dirname(path));
-  } catch {
-    return;
-  }
-  for (const entry of names) {
-    if (!entry.startsWith(`${name}.`)) continue;
-    const writer = sidecarWriter(entry);
-    if (writer !== undefined && processState(writer) === "gone") rmSync(join(dirname(path), entry), { force: true });
-  }
-}
-
-/**
  * The writer `rerail migrate` and `rerail config migrate` write through, calling `beforeWrite` before each write that
  * changes something. Before a file is written, the replacements of it an earlier run stopped part way left are removed.
  */
@@ -111,7 +91,8 @@ export function migrationWriter(beforeWrite?: BeforeWrite): MigrationWriter {
   };
   return {
     write(path, text) {
-      removeStaleReplacements(path);
+      // Before the check for the same text: a replacement left beside a file that holds the text by now goes too.
+      if (existsSync(dirname(path))) removeCutShortWrites(path);
       const current = readTextIfFile(path);
       if (current === text) return;
       before({ kind: "write", path, text });

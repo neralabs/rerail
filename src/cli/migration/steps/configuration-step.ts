@@ -3,11 +3,12 @@
  * `.rerail/rerail.json`, and `core` is set to the floor the file needs, exactly as `rerail config migrate` does it
  * (Decisions 0800 §6, 0807 §8), planned by the same function (`planConfigMigration`).
  *
- * The person's word that every machine and CI job that scans the repository runs a Rerail that reads the moved packs
- * (`rerail config migrate --every-scanner-updated`) is the runner's `--repository-files`, which every step of the
- * repository's waits for: Rerail 0.2.x would scan without the packs, and no command can see the other machines. Whether
- * the packs this machine attaches to the repository are listed in the file for everyone is the person's answer
- * `configuration.home-packs=add` (`--add-home-packs`); without it they stay this machine's, and the plan names them.
+ * Whether every machine and CI job that scans the repository runs a Rerail that reads the moved packs (Rerail 0.2.x would
+ * scan without them, and no command can see the other machines) is what `--repository-files` says, for a release at
+ * least the one running, so at least the floor the plan names (`scannersFloor`): `rerail migrate` applies this step only
+ * with it, as `rerail config migrate` removes `.rerail/packs.json` only with `--every-scanner-updated`. Whether the packs
+ * this machine attaches to the repository are listed in the file for everyone is the person's answer
+ * (`configuration.home-packs=add`; without it they stay this machine's, and the plan names them).
  */
 import { relative } from "node:path";
 import { PACKS_FILE } from "../../../engine/catalog/packs-file/packs-file.js";
