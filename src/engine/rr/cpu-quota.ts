@@ -11,10 +11,12 @@ import { join, posix } from "node:path";
 /**
  * The CPU quota, in CPUs, of the cgroup this process runs in, read under `root` (the file system's root; a test's
  * folder): the lowest of cgroup v2's `cpu.max`, or of v1's `cpu.cfs_quota_us` over `cpu.cfs_period_us`, over the
- * cgroup `/proc/self/cgroup` names and each cgroup above it up to the hierarchy's root, so a quota set on a parent
- * slice bounds an unlimited child. Only the folders mounted under `root/sys/fs/cgroup` are read: in a container that
- * sees only its own cgroup, the hierarchy's root is it, and the host's cgroups above it are out of sight. Undefined
- * where no cgroup on the way has a quota (`max`, `-1`) or there is nothing to read (not Linux, no cgroup mounted).
+ * cgroup `/proc/self/cgroup` names and each cgroup above it up to the hierarchy's root, so a parent slice's quota
+ * below the child's is the one rounded up (`quotaCores` never counts fewer cores than Node does, so a quota Node does
+ * not see, such as an ancestor's over an unlimited child, lowers nothing). Only the folders mounted under
+ * `root/sys/fs/cgroup` are read: in a container that sees only its own cgroup, the hierarchy's root is it, and the
+ * host's cgroups above it are out of sight. Undefined where no cgroup on the way has a quota (`max`, `-1`) or there is
+ * nothing to read (not Linux, no cgroup mounted).
  */
 export function cgroupCpuQuota(root = "/"): number | undefined {
   const membership = text(join(root, "proc/self/cgroup"));
@@ -31,9 +33,9 @@ export function cgroupCpuQuota(root = "/"): number | undefined {
     if (!controllers.split(",").includes("cpu")) continue;
     for (const mount of [controllers, "cpu"]) {
       const folders = upward(path).map(folder => join(root, "sys/fs/cgroup", mount, folder));
-      const quotas = folders.map(folder => text(join(folder, "cpu.cfs_quota_us")));
+      const quotas = folders.map(folder => text(join(folder, "cpu.cfs_quota_us"))?.trim());
       if (quotas.every(quota => quota === undefined)) continue;
-      return lowest(quotas.map((quota, at) => ratio(quota?.trim(), text(join(folders[at] ?? "", "cpu.cfs_period_us"))?.trim())));
+      return lowest(folders.map((folder, at) => ratio(quotas[at], text(join(folder, "cpu.cfs_period_us"))?.trim())));
     }
   }
   return undefined;
@@ -56,25 +58,23 @@ export function allowedCpus(root = "/"): number | undefined {
 }
 
 /**
- * The cores `available` (Node's `availableParallelism`: the CPUs this process may run on, and a quota's whole CPUs)
- * come to with the CPU quota `quota` rounded up, at most the `allowed` CPUs this process may run on and are online.
+ * The cores `available` (Node's `availableParallelism`: the CPUs this process may run on, and its own cgroup's quota
+ * in whole CPUs) come to with the CPU quota `quota` rounded up: that, capped at the `allowed` CPUs, and never below
+ * `available`.
  */
 export function quotaCores(available: number, quota: number | undefined, allowed: number): number {
   if (quota === undefined) return available;
   return Math.max(available, Math.min(Math.ceil(quota), allowed));
 }
 
-let cores: number | undefined;
-
 /**
- * `quotaCores` of this process, read once (a cgroup's quota is set when its container starts). The CPUs it may run on
- * are capped by those online too: a virtual machine's affinity mask can list CPUs it may plug in later.
+ * `quotaCores` of this process, read at each call as Node's count is, so a quota changed while the daemon runs (a
+ * container resized in place) is seen. The CPUs it may run on are capped by those online too: a virtual machine's
+ * affinity mask can list CPUs it may plug in later.
  */
 export function engineCores(): number {
-  cores ??= process.platform === "linux"
-    ? quotaCores(availableParallelism(), cgroupCpuQuota(), Math.min(allowedCpus() ?? Infinity, cpus().length || Infinity))
-    : availableParallelism();
-  return cores;
+  if (process.platform !== "linux") return availableParallelism();
+  return quotaCores(availableParallelism(), cgroupCpuQuota(), Math.min(allowedCpus() ?? Infinity, cpus().length || Infinity));
 }
 
 /** The cgroup `path` and each cgroup above it, up to the hierarchy's root (`/`). */
