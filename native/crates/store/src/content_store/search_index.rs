@@ -146,25 +146,38 @@ pub(in crate::content_store) struct Document<'a> {
 }
 
 impl ContentStore {
-    /// The puts that publish `documents` (a tape given twice: its last), in transaction `t`: their kind tokens
-    /// interned and mapped to the store's ids, under `atoms::mapped`.
-    pub(in crate::content_store) fn search_index_puts(
+    /// Interns the distinct kind tokens of `documents` before opening SQLite's write transaction so acquiring
+    /// `<db>-atoms.lock` never inverts lock order against a lease holder flushing pending atoms into SQLite.
+    pub(in crate::content_store) fn intern_search_index_tokens<'a>(
         &self,
-        t: &Connection,
-        documents: &[Document<'_>],
-    ) -> StoreResult<Vec<KeptPut>> {
-        let texts: Vec<&str> = documents
+        documents: &[Document<'a>],
+    ) -> StoreResult<(Vec<&'a str>, Vec<i64>)> {
+        let texts: Vec<&'a str> = documents
             .iter()
             .flat_map(|d| d.kinds.split_ascii_whitespace())
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect();
-        let mut ids: Vec<i64> = self
+        let ids: Vec<i64> = self
             .atoms
             .intern_all(&texts)?
             .into_iter()
             .map(i64::from)
             .collect();
+        Ok((texts, ids))
+    }
+
+    /// The puts that publish `documents` (a tape given twice: its last), in transaction `t`: their kind tokens
+    /// mapped to the store's ids, under `atoms::mapped`. Callers intern the tokens first via
+    /// [`Self::intern_search_index_tokens`] before starting the write transaction.
+    pub(in crate::content_store) fn search_index_puts(
+        &self,
+        t: &Connection,
+        documents: &[Document<'_>],
+        texts: &[&str],
+        process_ids: &[i64],
+    ) -> StoreResult<Vec<KeptPut>> {
+        let mut ids = process_ids.to_vec();
         self.atoms
             .to_store(t, super::ProcessIds::of_process(&mut ids))?;
         let atom: std::collections::HashMap<&str, i64> = texts.iter().copied().zip(ids).collect();
@@ -257,21 +270,22 @@ impl ContentStore {
             }
         }
         self.require_write_capacity()?;
+        let documents: Vec<Document<'_>> = indexes
+            .iter()
+            .map(|i| Document {
+                tape: i.tape_id.0,
+                version: i.index_version,
+                nodes: i.node_count,
+                errors: i.has_errors,
+                kinds: &i.kind_tokens,
+            })
+            .collect();
+        let (texts, process_ids) = self.intern_search_index_tokens(&documents)?;
         let path = self.database_path.clone();
         // Its tokens are the store's ids: written after a fork too (decision 0170).
         let written = super::atoms::mapped(|| {
             self.immediate_transaction(|t| {
-                let documents: Vec<Document<'_>> = indexes
-                    .iter()
-                    .map(|i| Document {
-                        tape: i.tape_id.0,
-                        version: i.index_version,
-                        nodes: i.node_count,
-                        errors: i.has_errors,
-                        kinds: &i.kind_tokens,
-                    })
-                    .collect();
-                let puts = self.search_index_puts(t, &documents)?;
+                let puts = self.search_index_puts(t, &documents, &texts, &process_ids)?;
                 write_space(&path, t, &space(), puts, None)
             })
         })?;

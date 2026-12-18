@@ -1,8 +1,8 @@
 /**
  * Which checkouts the engine watches and reads (docs/attribution-registry.md, "Registered checkouts"): each checkout a
  * session works in, once, whichever session registered it, and no other. "Works in": where the session started, where
- * a call ran by the folder its hook names, where an edit tool named a file. A checkout stays registered while the
- * session lives; suspension or the session's end lets it go, and the last session to let a checkout go stops its watch.
+ * a call ran by the folder its hook names, where an edit tool named a file. The session lets go of a reached checkout
+ * a walk finds gone, or of all its checkouts at suspension or session end. The last release stops the watch.
  */
 import type * as FsPromises from "node:fs/promises";
 import { opendir, readFile, writeFile } from "node:fs/promises";

@@ -2,7 +2,7 @@
  * One rule pack in the sheet: what it covers and its size, Add pack in the header until it is added, why Rerail
  * suggested it for this repository when it did, once added how its rules treat linter suppression comments, its rules
  * (with a filter box for a large pack), and Remove pack in a footer that stays in view. Until the pack is added its
- * rules are grouped by how they start, each with its Steer or Log tag; once added they run A to Z. Also the pack
+ * rules are grouped by how they start, each with its Steer or Log only tag; once added they run A to Z. Also the pack
  * badge, the Add / Remove control and the "Why suggested" box the catalog and the pack page share.
  */
 import { h, setContent, icon, searchIcon } from "../dom.js";
@@ -118,12 +118,12 @@ function renderIntro(pack, on, suppressions) {
     suppressionsLine(suppressions)]);
 }
 
-/** The tag of how a pack rule starts once added, by its mode: Steer or Log, as a pack page's Enforcement column. */
+/** The tag of how a pack rule starts once added, by its mode: Steer or Log only, as a pack page's Enforcement column. */
 const STEER = { kind: "steer", glyph: "steered", label: "Steer", tip: "Steer: Rerail tells your coding agent as it works." };
 const START_TAGS = {
   steer: STEER,
   block: { ...STEER, tip: "Set to Block, which steers for now." },
-  log: { kind: "log", glyph: "logged", label: "Log", tip: "Log: Rerail records its violations; your coding agent isn’t told." },
+  log: { kind: "log", glyph: "logged", label: "Log only", tip: "Log only: Rerail records its violations; your coding agent isn’t told." },
 };
 
 function startTag(rule) {

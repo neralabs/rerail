@@ -66,8 +66,8 @@ afterEach(async () => {
  * A coding agent starts a hook process for every event, often several at once, and an out-of-process host starts the
  * event stream for every session. Node 24 parses a package's whole `exports` map again for each module it loads from
  * that package, and drizzle-orm's is 179 KB: resolved at run time it took a hook to 285 MB and half a second before the
- * hook did anything. Bundled, it costs neither. The event stream and OMP may load the native SQLite binding at
- * startup, but the command hooks only need it on paths that read or write the database.
+ * hook did anything. Bundled, it costs neither. Only the event stream may load the native SQLite binding at startup.
+ * Command hooks load it on demand, and the standalone OMP host cannot resolve it.
  */
 describe("hook bundles", () => {
   test.each([
@@ -75,7 +75,7 @@ describe("hook bundles", () => {
     { bundle: "dist/hosts/codex/codex-hook.js", allowedPackages: [] },
     { bundle: "dist/hosts/cursor/cursor-hook.js", allowedPackages: [] },
     { bundle: "dist/harness/event-stream.js", allowedPackages: ["better-sqlite3"] },
-    { bundle: "dist/hosts/omp/default-extension.js", allowedPackages: ["better-sqlite3"] },
+    { bundle: "dist/hosts/omp/default-extension.js", allowedPackages: [] },
   ])("$bundle resolves only allowed packages at startup and stays under 150 MB", { timeout: 30_000 }, async ({ bundle, allowedPackages }) => {
     const cost = await probe(IMPORT_PROBE, bundle);
     if (bundle === "dist/hosts/claude/claude-hook.js") {

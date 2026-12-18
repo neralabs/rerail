@@ -66,6 +66,14 @@ impl ContentStore {
         for set in sets {
             last.insert(set.tape_id.row(), set);
         }
+        // Intern each term's atom before opening SQLite's write transaction so acquiring `<db>-atoms.lock`
+        // never inverts lock order against a lease holder flushing pending atoms into SQLite (`flush_atoms`).
+        let texts: BTreeSet<&str> = last
+            .values()
+            .flat_map(|s| s.postings.keys().map(|(_, t)| t.as_str()).chain(s.residue.values().flatten().map(|(_, t)| t.as_str())))
+            .collect();
+        let texts: Vec<&str> = texts.into_iter().collect();
+        let process_ids: Vec<i64> = self.atoms.intern_all(&texts)?.into_iter().map(i64::from).collect();
         let path = self.database_path.clone();
         // Its terms are the store's ids: written after a fork too (decision 0170).
         let written = super::atoms::mapped(|| self.immediate_transaction(|t| {
@@ -75,12 +83,7 @@ impl ContentStore {
             let sums = view.as_ref().map(|v| kept::sums(v));
             // Each term's atom, from the store's arena (decision 0049), as the store numbers it: new ones are
             // pending, and the transaction's commit appends them before these rows (`ContentStore::commit`).
-            let texts: BTreeSet<&str> = last
-                .values()
-                .flat_map(|s| s.postings.keys().map(|(_, t)| t.as_str()).chain(s.residue.values().flatten().map(|(_, t)| t.as_str())))
-                .collect();
-            let texts: Vec<&str> = texts.into_iter().collect();
-            let mut ids: Vec<i64> = self.atoms.intern_all(&texts)?.into_iter().map(i64::from).collect();
+            let mut ids = process_ids.clone();
             self.atoms.to_store(t, super::ProcessIds::of_process(&mut ids))?;
             let atoms: HashMap<&str, i64> = texts.iter().copied().zip(ids).collect();
             #[cfg(any(test, feature = "test-hooks"))]

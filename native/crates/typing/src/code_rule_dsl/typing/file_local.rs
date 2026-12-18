@@ -322,6 +322,11 @@ pub fn run_constant(prog: &(impl crate::code_rule_dsl::logic::program_image::fie
     option_input(rel) || setting_input_in(prog, rel) || (crate::code_rule_dsl::logic::plan::phased::is_phased(rel) && prog.input_names().iter().any(|i| i == rel))
 }
 
+/// [`run_constant`] read off pre-indexed `Fields` in O(1), avoiding repeated full `about_values` decoding inside rule loops.
+pub fn run_constant_fields(f: &crate::code_rule_dsl::logic::plan::fields::Fields<'_>, rel: &str) -> bool {
+    option_input(rel) || setting_of_fields(f, rel).is_some() || (crate::code_rule_dsl::logic::plan::phased::is_phased(rel) && f.is_input(rel))
+}
+
 /// Rule `rule`'s `a = b` between two variables, and its `d = @doc(n)` (decision 0091's scope guards), by their slots:
 /// d is n's document, so the two place one document, as a document column and a node of one atom do.
 fn var_equalities_in(v: &crate::code_rule_dsl::logic::program_image::Version, rule: crate::code_rule_dsl::logic::program_image::RuleRef<'_>) -> Vec<(crate::code_rule_dsl::logic::program_image::Slot, crate::code_rule_dsl::logic::program_image::Slot)> {

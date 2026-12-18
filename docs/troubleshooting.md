@@ -1048,6 +1048,25 @@ needs the upgrade, such as `rerail stop`, waits 5 s and then says this; run it a
 checked once the daemon answers. Without an upgrade record, the line reads `The database is locked by another process`:
 another program, such as `rerail scrub`, held the file.
 
+### `SQLite reported damage in …`
+
+When SQLite reports a damaged page, `rerail status` names the file. It exits 5 even if another checkout still records
+events, or 3 or 4 if the daemon is absent or not answering. If the checkout's state cannot be read, it says
+`Rerail in <checkout>: unknown`. A Claude Code, Codex or Cursor hook that cannot start a session because of the
+damage gives recovery steps. When `rerail session` cannot get its summary, it reports the damage rather than
+saying the daemon is stopped. OMP and Pi can also encounter the damage when starting or recording a session.
+
+The daemon logs the damage once per file and keeps taking events whose reads work. Sessions that cannot read new
+settings keep their last settings and retry on the next check. Rerail does not repair the file or recover lost events.
+When the directory allows it, Rerail saves the file's identity beside it in `rerail.sqlite.damage-reported`.
+A replacement file does not inherit the warning. If you repair or restore the same file, start the daemon again.
+At startup the daemon runs SQLite's `PRAGMA quick_check` on the reported file. It clears the warning only if SQLite
+returns `ok`. If the check finds damage or cannot finish, the warning stays.
+
+Pause coding agents so their hooks do not restart the daemon, then run `rerail daemon stop`. Keep the named database and
+any accompanying `-wal` and `-shm` files together. Work on a copy if you try to recover history, or restore a known-good
+backup after preserving the original. Starting with an empty database does not recover the history or settings it held.
+
 ### `Engine: unavailable: no code rule can run: …`
 
 `rerail status` says this, and exits 5, when the daemon's kernel loads but its code rules can open no
@@ -1317,7 +1336,7 @@ read it first and replace anything you'd rather not post with `<redacted>`.
 | Installed packs and load failures; the repository's state; rule ids and modes | Tool input and output; source code |
 | Session timeline: event kinds, tool names, times, what it dropped or could not check | Rule text; a violation's message, captures and fix |
 | Steers as the agent got them; violations by rule, file and line | Paths named like secrets |
-| The last 200 lines of `daemon.log`, scrubbed | Capabilities and tokens |
+| Rows a database upgrade skipped and the last 200 lines of `daemon.log`, both scrubbed | Capabilities and tokens |
 
 In what stays, Rerail replaces the daemon's capabilities, home folders (anyone's `/Users/…`, `/home/…` or
 `C:\Users\…`), recorded repositories' paths and names, the session id, your user name and the computer's name. It
@@ -1352,14 +1371,14 @@ names each with the command that deletes it. Both lists in full:
 <details>
 <summary>Steps it runs, shared folders, and what it prints</summary>
 
-A `bin`, `versions` or `packs` folder that also holds other files, as when `RERAIL_HOME` is shared with other things,
+A `bin`, `versions`, `packs` or `kernels` folder that also holds other files, as when `RERAIL_HOME` is shared with other things,
 is kept too; only Rerail's files go.
 
 1. Disconnects every coding agent.
 2. Stops the daemon.
 3. Keeping your data, leaves the database where it is; removing everything, deletes it.
 4. Takes `~/.rerail/bin` off `PATH`, and deletes the `<file>.rerail.bak` it kept.
-5. Deletes `~/.rerail/current`, `~/.rerail/bin`, `~/.rerail/versions`, the rule packs and `~/.cache/rerail` (on Windows
+5. Deletes `~/.rerail/current`, `~/.rerail/bin`, `~/.rerail/versions`, the rule packs, the GPU kernels and `~/.cache/rerail` (on Windows
    `%USERPROFILE%\AppData\Local\rerail`, and the `~/.cache/rerail` an earlier release used there).
 
 It prints each removed path (`Removed <path> (<what>).`) and each kept one:

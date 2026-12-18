@@ -58,6 +58,8 @@ export interface SessionPresentation {
   repositoryState: RepositoryStartState | null;
   /** Counts behind an `on` footer; null in every other state. */
   counts: PresentationCounts | null;
+  /** Health/problem notices (such as `audit failed: ...`) shown on the status line; absent when empty. */
+  health?: readonly string[];
   /**
    * False where the daemon reads the session's checkout as one a coding agent's session recorded by its remote alone,
    * shown as not set up; absent anywhere else.
@@ -99,12 +101,13 @@ interface PresentationInput {
   presence: PresentationPresence;
   repositoryState?: RepositoryStartState | null;
   counts?: PresentationCounts | null;
+  health?: readonly string[];
 }
 
-function presentation({ status, brandUrl = null, items, presence, repositoryState = null, counts = null }: PresentationInput): SessionPresentation {
+function presentation({ status, brandUrl = null, items, presence, repositoryState = null, counts = null, health }: PresentationInput): SessionPresentation {
   const parts = [{ text: RERAIL_MARK_TEXT, url: brandUrl }, ...items];
   const text = `${RERAIL_MARK_TEXT} ${STATUS_MARKS[status]} ${items.map(item => item.text).join(ITEM_SEPARATOR)}`;
-  return { status, text, url: brandUrl, parts, presence, repositoryState, counts };
+  return { status, text, url: brandUrl, parts, presence, repositoryState, counts, ...(health !== undefined && health.length > 0 ? { health } : {}) };
 }
 
 /** A silent footer: nothing to draw, while the state stays known to explicit reads. */
@@ -204,6 +207,7 @@ function onPresentation(
   return presentation({
     status: "on", brandUrl: sessionUrl, items, presence, repositoryState: "started",
     counts: { rules: hud.activeRuleCount, steered: hud.steeringCount },
+    health,
   });
 }
 

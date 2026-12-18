@@ -8,6 +8,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
+import { GATE_JOB, PUBLISHING_JOBS } from "../../scripts/release/candidates/canary-supersede.mjs";
 import { RECORDING_WORKFLOWS } from "../../scripts/release/candidates/journeys-record.mjs";
 import { TRACK_JOB } from "../../scripts/release/candidates/nightly-issue.mjs";
 import { NPM_SERVE_WAIT_MS } from "../../scripts/release/dist-tags.mjs";
@@ -667,12 +668,29 @@ describe("release-canary.yml", () => {
   const wf = workflow("release-canary.yml");
   const { jobs, on, concurrency, permissions } = wf;
 
-  it("triggers on pushes to main and workflow_dispatch, with read-only default permissions and non-cancelling concurrency", () => {
+  it("triggers nightly and on workflow_dispatch, never on a push, with read-only default permissions", () => {
     expect(wf.name).toBe("Release canary");
-    expect(Object.keys(on).sort()).toEqual(["push", "workflow_dispatch"]);
-    expect(on.push).toEqual({ branches: ["main"] });
+    expect(Object.keys(on).sort()).toEqual(["schedule", "workflow_dispatch"]);
+    expect(on.schedule).toHaveLength(1);
+    expect(on.schedule[0].cron).toMatch(/^\d+ \d+ \* \* \*$/u);
     expect(permissions).toEqual({ contents: "read" });
-    expect(concurrency).toEqual({ group: "release-canary", "cancel-in-progress": false });
+  });
+
+  // A run-wide group would either cancel a run mid-publish or keep a newer run waiting behind an older one's build, and
+  // groups per job would let two runs plan the same canary number: the gate holds every plan behind every older run.
+  it("gates every run behind its older runs before the plan, in a job that holds actions: write and installs nothing", () => {
+    expect(concurrency).toBeUndefined();
+    for (const [id, job] of Object.entries(jobs)) expect(job.concurrency, id).toBeUndefined();
+    const { supersede, plan } = jobs;
+    expect(supersede.if).toBe(plan.if);
+    expect(plan.needs).toBe("supersede");
+    expect(supersede.name).toBe(GATE_JOB);
+    expect(supersede.permissions).toEqual({ contents: "read", actions: "write" });
+    expect(supersede.steps.find((step) => String(step.uses ?? "").startsWith("actions/checkout@")).with["persist-credentials"]).toBe(false);
+    expect(supersede.steps.filter((step) => step.run !== undefined).map((step) => step.run)).toEqual(["node scripts/release/candidates/canary-supersede.mjs gate"]);
+    // The gate never cancels a run that has started a job publishing to npm: those are the jobs holding id-token: write.
+    const publishing = Object.values(jobs).filter((job) => job.permissions?.["id-token"] === "write").map((job) => job.name);
+    expect(publishing.sort()).toEqual([...PUBLISHING_JOBS].sort());
   });
 
   it("plans only on neralabs main with full history, passes GitHub context through env, and restricts reuse to release-canary.yml", () => {
@@ -683,9 +701,7 @@ describe("release-canary.yml", () => {
     const planStep = plan.steps.find((step) => step.id === "plan");
     expect(planStep.env).toEqual({
       EVENT: "${{ github.event_name }}",
-      BEFORE: "${{ github.event.before }}",
       AFTER: "${{ github.sha }}",
-      RUN_NUMBER: "${{ github.run_number }}",
     });
     expect(planStep.run).toContain("node scripts/release/candidates/canary-build.mjs plan");
     expect(planStep.run).not.toContain("${{");
@@ -737,6 +753,10 @@ describe("release-canary.yml", () => {
     expect(steps[core].env.PACKAGE_TARBALL).toBe("release/${{ needs.package.outputs.tarball }}");
     expect(steps[core].env.RELEASE_CHANNEL).toBe("canary");
     expect(steps[core].run).toContain("--tag canary --provenance");
+    // "Already on npm" passes only for this run's own build: another run can publish the number this one planned first.
+    expect(steps[core].env.RELEASE_COMMIT).toBe("${{ github.sha }}");
+    expect(steps[core].run.indexOf("publishedFromOtherCommit(")).toBeGreaterThan(steps[core].run.indexOf("alreadyOnRegistry("));
+    expect(steps[core].run.indexOf("publishedFromOtherCommit(")).toBeLessThan(steps[core].run.indexOf("is already on npm (a re-run)"));
     for (const step of steps.slice(engines)) {
       expect(step.if, step.name).toBeUndefined();
       expect(step["continue-on-error"], step.name).toBeUndefined();
@@ -770,7 +790,9 @@ describe("release-canary.yml", () => {
       expect(packPlan.if).toBeUndefined();
       const step = packPlan.steps.find((one) => one.id === "packs");
       expect(step.if).toBeUndefined();
-      expect(step.env).toMatchObject({ CORE_PUBLISH: "${{ needs.plan.outputs.publish }}", CORE_VERSION: "${{ needs.plan.outputs.version }}", RUN_NUMBER: "${{ github.run_number }}" });
+      expect(step.env).toEqual({ EVENT: "${{ github.event_name }}", AFTER: "${{ github.sha }}", CORE_PUBLISH: "${{ needs.plan.outputs.publish }}", CORE_VERSION: "${{ needs.plan.outputs.version }}" });
+      // A build's number counts its version's builds on npm (nextCanaryNumber), never the workflow's run number.
+      expect(code).not.toContain("run_number");
       expect(step.run).toContain("node scripts/release/candidates/canary-packs.mjs plan");
       expect(step.run).not.toContain("${{");
       expect(packPlan.outputs).toEqual({
