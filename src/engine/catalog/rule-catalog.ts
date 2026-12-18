@@ -212,8 +212,9 @@ let runningVersion: string | undefined;
 /**
  * The version of the core that is running: this package's own `package.json`, however it was launched (npx, a
  * `rerail config install` prefix, the managed install, an in-tree build). A repository's `core` range, and the packs a
- * checkout or a scan declares, are checked against it (`rerail config check` and `migrate`, the channel floor, a scan's
- * packs), never against the managed install, which may be another version (decision 0807).
+ * checkout or a scan declares, are checked against it by default (`rerail config check` and `migrate`, the channel
+ * floor, a scan's packs), not against the managed install, which may be another version (decision 0807). What shows
+ * the managed daemon's sessions (`rerail packs`, set-up) passes `managedCoreVersion(home)` itself.
  */
 export function runningCoreVersion(): string {
   if (runningVersion !== undefined) return runningVersion;
