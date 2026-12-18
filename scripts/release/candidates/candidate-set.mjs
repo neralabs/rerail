@@ -134,6 +134,10 @@ function clearDeadFetchLock(folder) {
   }
 }
 
+/** Combines a fetch failure with a lock-release or staging-cleanup failure so neither is hidden. */
+const combineLockErrors = (primary, secondary, what) =>
+  new AggregateError([primary, secondary], `${String(primary)} (also failed to ${what}: ${String(secondary)})`);
+
 /** Fetches one commit holding the clone's lock: different refs share shallow metadata, even without FETCH_HEAD. */
 async function fetchCommit(root, commit, git) {
   const common = resolve(root, (await git(root, ["rev-parse", "--git-common-dir"])).trim());
@@ -174,6 +178,13 @@ async function fetchCommit(root, commit, git) {
     }
     throw new Error(`Fetching ${commit} failed after ${FETCH_ATTEMPTS} attempts: ${String(failure)}`, { cause: failure });
   } catch (error) {
+    if (!held) {
+      try {
+        rmSync(staged, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+      } catch (cleanupError) {
+        throw combineLockErrors(error, cleanupError, "remove candidate fetch staging folder");
+      }
+    }
     primaryError = error;
     threw = true;
     throw error;
@@ -182,27 +193,8 @@ async function fetchCommit(root, commit, git) {
       try {
         await releaseFetchLock(folder, owner);
       } catch (releaseError) {
-        if (threw) {
-          if (primaryError instanceof Error && Object.isExtensible(primaryError)) {
-            primaryError.releaseError = releaseError;
-          } else {
-            throw new AggregateError([primaryError, releaseError], "Candidate fetch and lock release both failed");
-          }
-        } else {
-          throw releaseError;
-        }
-      }
-    } else {
-      try {
-        rmSync(staged, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-      } catch (cleanupError) {
-        if (threw) {
-          if (primaryError instanceof Error && Object.isExtensible(primaryError)) {
-            primaryError.cleanupError = cleanupError;
-          }
-        } else {
-          throw cleanupError;
-        }
+        if (threw) throw combineLockErrors(primaryError, releaseError, "release candidate fetch lock");
+        throw releaseError;
       }
     }
   }
