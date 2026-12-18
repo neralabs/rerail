@@ -8,10 +8,11 @@
  * a step makes goes through the context's {@link MigrationWriter}, one file or one database transaction at a time, so a
  * test can stop the run between any two writes and run it again.
  */
-import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { createTwoFilesPatch } from "diff";
-import { replaceFileSync } from "../file-replace.js";
+import { replaceFileSync, sidecarWriter } from "../file-replace.js";
+import { processState } from "../process-liveness.js";
 import { withHomeLock } from "../native/file-lock.js";
 import { runningCoreVersion } from "../catalog/rule-catalog.js";
 import { openObservedSqlite } from "../storage/damage/observed-sqlite.js";
@@ -78,7 +79,30 @@ export interface MigrationWriter {
 /** Called before each write the migration makes, numbered from 0; a test throws here to stop the run before it. */
 export type BeforeWrite = (write: MigrationWrite, index: number) => void;
 
-/** The writer `rerail migrate` writes through, calling `beforeWrite` before each write that changes something. */
+/**
+ * Removes the temporary replacements of `path` (`<name>.<pid>.<uuid>.tmp`, `replaceFileSync`'s) whose writer no longer
+ * runs: a migration stopped between a replacement's open and its rename leaves one beside the file, in the repository
+ * where `git add -A` would commit it. One whose writer runs may still be writing, and stays.
+ */
+function removeStaleReplacements(path: string): void {
+  const name = basename(path);
+  let names: string[];
+  try {
+    names = readdirSync(dirname(path));
+  } catch {
+    return;
+  }
+  for (const entry of names) {
+    if (!entry.startsWith(`${name}.`)) continue;
+    const writer = sidecarWriter(entry);
+    if (writer !== undefined && processState(writer) === "gone") rmSync(join(dirname(path), entry), { force: true });
+  }
+}
+
+/**
+ * The writer `rerail migrate` and `rerail config migrate` write through, calling `beforeWrite` before each write that
+ * changes something. Before a file is written, the replacements of it an earlier run stopped part way left are removed.
+ */
 export function migrationWriter(beforeWrite?: BeforeWrite): MigrationWriter {
   let index = 0;
   const before = (write: MigrationWrite): void => {
@@ -87,6 +111,7 @@ export function migrationWriter(beforeWrite?: BeforeWrite): MigrationWriter {
   };
   return {
     write(path, text) {
+      removeStaleReplacements(path);
       const current = readTextIfFile(path);
       if (current === text) return;
       before({ kind: "write", path, text });

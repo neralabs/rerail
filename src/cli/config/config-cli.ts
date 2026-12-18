@@ -55,7 +55,7 @@ import { runningCoreVersion, readRuleCatalog } from "../../engine/catalog/rule-c
 import { readRuleFileText } from "../../engine/catalog/rule-documents.js";
 import type { RuleCatalog, RuleConfig } from "../../engine/catalog/repository-model.js";
 import { WORKTREE_PACK_ID, WORKTREE_RULES_FOLDER, worktreeScanCatalog } from "../../engine/catalog/worktree-pack.js";
-import { replaceFileSync } from "../../engine/file-replace.js";
+import { migrationWriter } from "../../engine/migration/upgrade-migration.js";
 import { runGit } from "../../engine/git.js";
 import { parseJsonWithoutDuplicateKeys } from "../../engine/json-duplicate-keys.js";
 import { loadNativeBinding, type NativeBinding } from "../../engine/native/native.js";
@@ -322,10 +322,11 @@ function runMigrate(args: readonly string[], usage: () => string, place: ConfigP
   const plan = planConfigMigration(root, runningCoreVersion());
   say(place.out, plan.lines);
   if (plan.refused) return 1;
+  const writer = migrationWriter();
   for (const write of plan.writes) {
     try {
-      if (write.text === null) rmSync(write.path);
-      else replaceFileSync(write.path, write.text, { mode: 0o644 });
+      if (write.text === null) writer.remove(write.path);
+      else writer.write(write.path, write.text);
     } catch (error) {
       if (write.text !== null) throw error;
       // The manifest now lists the packs, so a tree that still holds the earlier file lists them twice and is refused.
