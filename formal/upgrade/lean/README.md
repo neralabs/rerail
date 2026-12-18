@@ -13,6 +13,7 @@ naming the TypeScript function it models, and each file listing its assumptions.
 | `UpgradeProofs/Config.lean` | `planConfigMigration`, `checkRepositoryManifestText`, each release's reader of the two files | idempotence, no loss, the crash window between writing `rerail.json` and removing `packs.json`, and a planner that closes it |
 | `UpgradeProofs/HomeSync.lean` | sequential reconciliation decisions, with runtime-state tokens rather than raw legacy payloads | one round converges; neither side's change is overwritten; an export cut short resumes |
 | `UpgradeProofs/Projection.lean` | existing-row `importOne`, `storedLibraryRows` substitution and managed activation guard | exact legacy bytes retained; stale source/hash rejects substitution; full stale fingerprint refuses import; authored flags refuse managed downgrade without current/state mutation |
+| `UpgradeProofs/ReaderCompatibility.lean` | capability replacement at the existing projection activation seam | version-only intermediate-reader counterexample; independent reader/canonical semantics equal under corrected guard; positive capable/validated legacy activations |
 | `UpgradeProofs/ConcurrentSync.lean` | guarded actions with an external old-daemon row writer before every action | stale import/delete counterexamples; matching-state guards preserve concurrent edits and report refusal; progress only after writer quiescence |
 | `UpgradeProofs/Schema.lean` | `migrate` in `src/engine/storage/migrations.ts` | idempotent; steps without a floor keep the floor (downgrade safe) |
 | `UpgradeProofs/Migration.lean` | the five steps together, machine and repository | each step and the whole run are idempotent; exact ids/settings under the stated projection assumption; crash resume with the fixed union view; personal sync must precede the team move |
@@ -45,10 +46,11 @@ attachment/record updates. Runtime substitution does **not** recheck revision, s
 import guards, not additional selector predicates.
 
 Mechanical converter imports leave an unflagged rule unflagged; authored imports (JSON too) conservatively set
-`requires_new_core`. Existing flags survive imports. Under the shared home lock, the managed updater refuses older
-activation of flagged rules before changing current/state. Downloads and other preparation are outside that
-no-mutation statement. Arbitrary old binaries ignore the new table/flag: preserved legacy payload is available to
-them, but they cannot be forced to refuse or execute authored target-only semantics. Validation, converter semantic
+`requires_new_core`. Existing flags survive imports. The retained version-only `Projection.activate` proves refusal
+of flagged older activation before changing current/state, but does not establish intermediate-reader compatibility.
+Downloads and other preparation are outside that no-mutation statement. Arbitrary old binaries ignore the new
+table/flag: preserved legacy payload is available to them, but they cannot be forced to refuse or execute authored
+target-only semantics. Validation, converter semantic
 equivalence, concrete hash coverage and OS/SQLite locking remain runtime obligations, not Lean-proved TS facts.
 
 Projection invalidation alone is not reconciliation safety: after legacy A is mechanically ported, an author can
@@ -57,6 +59,29 @@ not overwrite unchanged-since-sync B with A2's rendering. `naive_export_loses_au
 earlier sequential policy. Preserving/reporting this authored three-way conflict is a required correspondence
 obligation, not proved by `HomeSync.converges` or by stale projection rejection. Mechanical-only row edits do not
 have this authored-base divergence.
+
+### Reader capability repair
+
+Preserving raw bytes is insufficient for an intermediate reader: retained legacy syntax can work on `legacy027`
+but be unreadable on `unaware03`, which ignores the home projection. `version_only_counterexample` exhibits a
+mechanical A2 → A3 conversion approved by the old version-only guard while that intermediate read fails. No native
+probe is repeated by this model, and no version floor is treated as a capability marker.
+
+`ReaderCompatibility` independently defines raw-reader behavior and canonical semantics, then proves that the
+capability guard preserves read semantics. Empty homes allow all readers; `homeFilesV1` allows every modeled home;
+`legacy027` allows validated mechanical rollback but rejects authored/new files; `unaware03` refuses every canonical
+home-rule id, including mechanical cases. Positive activation theorems prevent a vacuous refuse-everything result.
+
+Exact finite domain: three reader classes × five home states = 15 combinations, 8 allowed and 7 refused. A home
+holds zero or one canonical rule: mechanical with validated/unvalidated legacy rollback, authored B3 with retained
+raw A2, or a new B3 file without an old row. `none` means unreadable, distinct from a successful empty read that
+misses a new file. The proof does not quantify over arbitrary rule sets or other release behaviors.
+
+Assumptions C1–C4: truthful staged-package capability marker and matching reader implementation; validated canonical
+A/B semantics and mechanical equivalence; validated raw rollback; complete, stable home inventory under the lock,
+including files not represented by legacy rows. Inventory-to-activation correspondence remains a runtime obligation.
+This is not proof of TypeScript/compiler correctness, SQLite WAL/fsync, power-loss safety or protection from
+uncooperative file writers. Earlier projection and reconciliation results remain subject to their stated assumptions.
 
 The generic framework proves order independence only for commuting steps. The actual five-step model uses the
 required order; `order_matters` exhibits stale text if the team move precedes personal sync. `run_all` proves the
