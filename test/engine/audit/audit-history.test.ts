@@ -951,6 +951,50 @@ describe("recorded audit history", () => {
     }
   });
 
+  // Decision 0801's step widens the CHECK on `audits.origin` in place: an upgraded file takes the new origins.
+  it("takes every origin of decision 0801 in a file upgraded from the build before it", async () => {
+    const path = await temporaryDatabase();
+    olderFile(path).close();
+    const database = openRerailDatabase(path);
+    try {
+      const insert = database.$client.prepare(`INSERT INTO audits (audit_id, workspace_root, scope, mode, origin, revision, rule_provenance_json, paths_json,
+        started_at, status, violations_json, failures_json, repository_id) VALUES (?, '/w', 'touched-files', 'log', ?, 1, '[]', '[]', 1, 'completed', '[]', '[]', ?)`);
+      for (const origin of ["ongoing", "agent", "rerail", "state", "scan", "none"]) insert.run(`audit-${origin}`, origin, REPOSITORY_A);
+      expect(database.$client.prepare("SELECT origin FROM audits WHERE audit_id LIKE 'audit-%' ORDER BY rowid").pluck().all())
+        .toEqual(["ongoing", "agent", "rerail", "state", "scan", "none"]);
+    } finally {
+      database.$client.close();
+    }
+  });
+
+  // A CHECK the step does not find as it expects (another spelling of it) fails the step, which rolls back, rather than
+  // stamp a file whose CHECK still refuses the new origins.
+  it("leaves a file at its version when its CHECK on the audit's origin is not the one the step widens", async () => {
+    const path = await temporaryDatabase();
+    const client = olderFile(path);
+    const version = client.pragma("user_version", { simple: true });
+    try {
+      const stored = client.prepare("SELECT sql FROM sqlite_schema WHERE type = 'table' AND name = 'audits'").pluck().get() as string;
+      expect(stored).toContain(`IN ('ongoing', 'scan')`);
+      const schemaVersion = client.pragma("schema_version", { simple: true }) as number;
+      client.unsafeMode(true);
+      client.pragma("writable_schema = ON");
+      client.prepare("UPDATE sqlite_schema SET sql = ? WHERE type = 'table' AND name = 'audits'").run(stored.replace(`IN ('ongoing', 'scan')`, `IN ('ongoing','scan')`));
+      client.pragma(`schema_version = ${schemaVersion + 1}`);
+      client.pragma("writable_schema = RESET");
+      client.unsafeMode(false);
+    } finally {
+      client.close();
+    }
+    expect(() => openRerailDatabase(path).$client.close()).toThrow(/holds neither/u);
+    const after = new Database(path, { readonly: true });
+    try {
+      expect(after.pragma("user_version", { simple: true })).toBe(version);
+    } finally {
+      after.close();
+    }
+  });
+
   // A scan finds what the checkout already holds: none of it is the session's violation, nor a run of its rules.
   it("leaves a scan's violations and rules out of the session's history, and keeps them on the scan", async () => {
     const path = await temporaryDatabase();

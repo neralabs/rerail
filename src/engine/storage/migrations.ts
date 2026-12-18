@@ -508,7 +508,7 @@ export const RERAIL_MIGRATIONS: readonly Migration[] = [
       for (const index of ["audit_violations_key", "audit_violations_key_logged", "audit_violations_repository_key", "audit_violations_place"])
         database.run(sql.raw(`DROP INDEX IF EXISTS \`${index}\``));
       replaceInDefinition(database, "audits", `CHECK("audits"."origin" IN ('ongoing', 'scan'))`,
-        `CHECK("audits"."origin" IN ('ongoing', 'agent', 'rerail', 'state', 'scan', 'none'))`);
+        `CHECK("audits"."origin" IN ('ongoing', 'agent', 'rerail', 'state', 'scan', 'none'))`, { required: true });
       const origin = `text DEFAULT 'ongoing' NOT NULL CONSTRAINT "%_origin" CHECK("%"."origin" IN ('ongoing', 'agent', 'rerail', 'state', 'scan', 'none'))`;
       addColumn(database, "audit_violations", "origin", origin.replaceAll("%", "audit_violations"));
       addColumn(database, "audit_violations", "rule_revision", "integer");
@@ -914,12 +914,17 @@ function dropNotNull(database: RerailDatabase, table: string, column: string): v
 /**
  * Replaces `from` with `to` in `table`'s stored definition, in place, as `dropNotNull` does, unless the table does not
  * exist yet or its definition no longer holds `from`: for a change every row and index already meets, such as a CHECK
- * that admits more values.
+ * that admits more values. `required`: a definition that holds neither `from` nor `to` throws, so the step rolls back
+ * rather than stamp a file whose definition kept some other form of `from` (a CHECK that still refuses the new values).
  */
-function replaceInDefinition(database: RerailDatabase, table: string, from: string, to: string): void {
+function replaceInDefinition(database: RerailDatabase, table: string, from: string, to: string, { required = false } = {}): void {
   const client = database.$client;
   const stored = client.prepare("SELECT sql FROM sqlite_schema WHERE type = 'table' AND name = ?").pluck().get(table) as string | undefined;
-  if (stored === undefined || !stored.includes(from)) return;
+  if (stored === undefined) return;
+  if (!stored.includes(from)) {
+    if (required && !stored.includes(to)) throw new Error(`${table}'s definition holds neither ${from} nor ${to}`);
+    return;
+  }
   if (stored.indexOf(from) !== stored.lastIndexOf(from)) throw new Error(`${table} defines ${from} more than once`);
   const version = client.pragma("schema_version", { simple: true }) as number;
   client.unsafeMode(true);
