@@ -1055,7 +1055,7 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
     this.#reportQuarantined();
     // Start the checkout's `.rerail` warmup in the background beside storage attach without blocking
     // workspace open on cold warmup, so the session's first edit is not held behind it.
-    const rerailOpened = this.#rerailRuns()?.open(0);
+    const rerailOpened = this.#rerailRuns()?.start();
     // Its failure, if any, is this open's, thrown below once the storage attach has ended, as before it.
     void rerailOpened?.catch(() => undefined);
     let prepared: PreparedWorkspace | undefined;

@@ -208,6 +208,11 @@ export class RerailLocalChecks {
     const active = this.#host.rules().filter(isOn);
     const matching = active.filter(rule => written.some(file => takes(rule, file.edit.path)));
     if (matching.length === 0) return;
+    await this.#checkPrepared(written, owner, active, matching);
+  }
+
+  /** Checks `written` against the groups of `matching` once their stored programs are prepared; nothing once closed. */
+  async #checkPrepared(written: readonly Gathered[], owner: AuditOwner, active: readonly RerailRuleEntry[], matching: readonly RerailRuleEntry[]): Promise<void> {
     const groups = localGroups(active, matching);
     const builds = groups.flatMap(group => pendingPreparation(defaultRerailHome(), localProgram(group)) ?? []);
     if (builds.length > 0) await Promise.all(builds);
@@ -242,15 +247,19 @@ export class RerailLocalChecks {
     const active = this.#host.rules().filter(isOn);
     const matching = active.filter(rule => edits.some(edit => takes(rule, edit.path)));
     if (matching.length === 0) return Infinity;
-    const groups = localGroups(active, matching);
-    if (groups.length !== 1) return Infinity;
-    const exact = this.#host.pool.measuredWallMs?.(rrRunPolicies(groups[0]!), rrRunOptions(groups[0]!));
+    const exact = this.#groupWallMs(active, matching);
     if (exact !== undefined) return exact;
     if (sameLanguageGroups(matching, active)) {
       const warmed = this.#host.pool.measuredWallMs?.(rrRunPolicies(active), rrRunOptions(active));
       if (warmed !== undefined) return warmed;
     }
     return Infinity;
+  }
+
+  /** The measured time of the one group `matching` runs in; Infinity when its rules run in several groups. */
+  #groupWallMs(active: readonly RerailRuleEntry[], matching: readonly RerailRuleEntry[]): number | undefined {
+    const groups = localGroups(active, matching);
+    return groups.length === 1 ? this.#host.pool.measuredWallMs?.(rrRunPolicies(groups[0]!), rrRunOptions(groups[0]!)) : Infinity;
   }
 
   #recordUnread(edits: readonly CodeRuleEdit[], at: Pick<Gathered, "revision" | "scope" | "mode">, owner: AuditOwner): void {

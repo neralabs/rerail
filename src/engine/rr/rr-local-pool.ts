@@ -290,16 +290,21 @@ export class RrLocalPool {
     const idle = this.#workers.filter(worker => !worker.busy);
     const matching = idle.find(worker => key === undefined ? worker.lastPolicies === policyKey : worker.storeKey === key);
     if (matching !== undefined) return { worker: matching };
-    if (idle[0] !== undefined) {
-      if (key === undefined) return { worker: idle[0] };
-      this.#removeWorker(idle[0]);
-    }
+    const taken = this.#idleFor(idle[0], key);
+    if (taken !== undefined) return { worker: taken };
     try {
       if (this.#workers.length >= this.#limit()) return { worker: undefined };
     } catch (error) {
       return { failed: error instanceof Error ? error.message : String(error) };
     }
     return this.#spawn(key);
+  }
+
+  /** `worker`, idle, for a check with no image to open; with one, none: it is retired so a fresh child opens that store. */
+  #idleFor(worker: LocalWorker | undefined, key: string | undefined): LocalWorker | undefined {
+    if (worker === undefined || key === undefined) return worker;
+    this.#removeWorker(worker);
+    return undefined;
   }
 
   #spawn(key: string | undefined): { worker: LocalWorker | undefined } | { failed: string } {

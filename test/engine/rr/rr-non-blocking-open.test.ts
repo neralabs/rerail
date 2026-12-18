@@ -60,7 +60,7 @@ function stubNativeWorkspace(): NativeCodeRuleDslWorkspace {
 }
 
 describe("non-blocking session open for .rerail warmup", () => {
-  it("CheckoutRerailRuns.open(0) starts cross and local warmups in the background and resolves without waiting", async () => {
+  it("CheckoutRerailRuns.start() starts cross and local warmups in the background and resolves without waiting", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const root = realpathSync(mkdtempSync(join(tmpdir(), "rr-open-noblock-")));
     tempDirs.push(root);
@@ -82,7 +82,7 @@ describe("non-blocking session open for .rerail warmup", () => {
     }, pool);
 
     try {
-      await runs.open(0);
+      await runs.start();
       expect(crossWarm).toHaveBeenCalledTimes(1);
       expect(localWarm).toHaveBeenCalledTimes(1);
     } finally {

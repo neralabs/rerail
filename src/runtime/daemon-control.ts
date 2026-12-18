@@ -418,6 +418,11 @@ const REDIRECT_STATUSES: ReadonlySet<number> = new Set([301, 302, 303, 307, 308]
 
 function requestBody(body: RequestInit["body"]): string | Uint8Array | undefined {
   if (body === undefined || body === null || typeof body === "string" || body instanceof Uint8Array) return body ?? undefined;
+  return bodyBytes(body);
+}
+
+/** A buffer or a view of one as the bytes it holds; any other body is refused. */
+function bodyBytes(body: NonNullable<RequestInit["body"]>): Uint8Array {
   if (body instanceof ArrayBuffer) return new Uint8Array(body);
   if (ArrayBuffer.isView(body)) return new Uint8Array(body.buffer, body.byteOffset, body.byteLength);
   throw new TypeError("A request to a Rerail daemon carries a string or bytes body");
@@ -441,6 +446,15 @@ function requestHeaders(headers: RequestInit["headers"]): Record<string, string>
   }
   for (const [name, value] of Object.entries(headers as Record<string, string>)) append(name, value);
   return out;
+}
+
+/** The request's headers, with its body's length when the caller gave none. */
+function sentHeaders(given: RequestInit["headers"], body: string | Uint8Array | undefined): Record<string, string> {
+  const headers = requestHeaders(given);
+  if (body !== undefined && headers["content-length"] === undefined) {
+    headers["content-length"] = String(typeof body === "string" ? Buffer.byteLength(body) : body.byteLength);
+  }
+  return headers;
 }
 
 /** Lightweight case-insensitive headers view over Node's `IncomingMessage.headers`, avoiding `undici`'s `Headers`. */
@@ -675,10 +689,7 @@ function nodeRequestFetch(
     if (signal?.aborted) throw signal.reason ?? new Error("The operation was aborted.");
     const method = (init.method ?? "GET").toUpperCase();
     const body = requestBody(init.body);
-    const headers = requestHeaders(init.headers);
-    if (body !== undefined && headers["content-length"] === undefined) {
-      headers["content-length"] = String(typeof body === "string" ? Buffer.byteLength(body) : body.byteLength);
-    }
+    const headers = sentHeaders(init.headers, body);
     const { promise, resolve: answer, reject } = Promise.withResolvers<Response>();
     const request = send(endpoint, {
       method,
