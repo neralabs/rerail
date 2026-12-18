@@ -68,6 +68,7 @@ while (Date.now() < deadline && iterations < limit) {
     `--coverage.reportsDirectory=${dir}`, "--coverage.include=src/cli/migration/**",
     "--coverage.include=src/cli/config/**", "--coverage.include=src/engine/migration/**",
     "--coverage.include=src/engine/catalog/migration/**", "--coverage.include=src/engine/storage/**",
+    "--coverage.include=src/engine/catalog/home-rules/**",
   ], { cwd: root, encoding: "utf8", maxBuffer: 32 * 1024 * 1024, timeout: 1_200_000,
     env: { ...process.env, RERAIL_UPGRADE_SEEDS: `${seed}-${seed}` },
   });

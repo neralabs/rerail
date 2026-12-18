@@ -1,9 +1,11 @@
 /**
- * Crash points for the upgrade path's property tests. Every call that changes the file system is a point where the
- * process can die (a kill, a power cut, a full disk). {@link crashes} counts them in a run, and makes the run die at
- * one of them: the call there throws {@link Crash}, and so does every later one, so no cleanup a real death would skip
- * (a `finally` removing a temporary file) runs. A write that dies may have put part of its text down first, as a
- * write cut off before its sync can.
+ * Filesystem fault points for the upgrade path's property tests. {@link crashes} counts intercepted synchronous
+ * `node:fs` calls and throws {@link Crash} at one of them and at later intercepted changes, so intercepted cleanup
+ * cannot keep writing. A failing write may put down a prefix of its text first.
+ *
+ * Only the sync calls in `CHANGES` and selected `openSync` reads are modelled. Completed calls are treated as durable
+ * and renames as atomic; async/native-addon writes, SQLite WAL, fsync ordering, concurrent writers and real
+ * process kills or power loss are not modelled.
  *
  * The test file must spy on `node:fs` (`vi.mock("node:fs", { spy: true })`), so every module's imports of it are the
  * spies this replaces.

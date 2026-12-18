@@ -104,6 +104,7 @@ jobs:
         uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
           toolchain: ${{ steps.toolchain.outputs.channel }}
+          components: rustfmt, clippy
 
       - if: steps.engine.outputs.hit != 'true'
         name: Build this checkout's native engine
@@ -129,7 +130,10 @@ jobs:
 
       - name: Compare findings and alternate real version readers
         if: matrix.mode == 'mixed-versions'
-        run: nice -n 19 node --import tsx scripts/dev/upgrade-fuzz/mixed-versions.ts --r027 "$RUNNER_TEMP/r027/node_modules/.bin/rerail" --first 1 --count 20 --semantic
+        run: |
+          nice -n 19 node --import tsx scripts/dev/upgrade-fuzz/mixed-versions.ts --r027 "$RUNNER_TEMP/r027/node_modules/.bin/rerail" --first 1 --count 20 --compatible
+          nice -n 19 node --import tsx scripts/dev/upgrade-fuzz/mixed-versions.ts --r027 "$RUNNER_TEMP/r027/node_modules/.bin/rerail" --first 1 --count 10 --compatible --repository-files --out tmp/upgrade-mixed-repository
+          nice -n 19 node --import tsx scripts/dev/upgrade-fuzz/personal-versions.ts --old-root "$RUNNER_TEMP/r027" --seed 1
 
       - name: Keep reproductions and coverage corpus
         if: always()
@@ -141,3 +145,4 @@ jobs:
             tmp/upgrade-fuzz/
             tmp/upgrade-coverage/
             tmp/upgrade-mixed/
+            tmp/upgrade-mixed-repository/

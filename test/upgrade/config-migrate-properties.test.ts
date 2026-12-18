@@ -120,7 +120,7 @@ describe("rerail config migrate over drawn 0.2.x repositories", () => {
   it.each(upgradeSeeds(8))("leaves, after a crash at any change and a run, the tree a run without the crash leaves (seed %i)", async seed => {
     const world = repositoryWorld(random(seed), seed);
     const clean = planted(world.tree);
-    const { record } = await crashes(fs, () => migrate(clean));
+    const { record } = await crashes(fs, () => migrate(clean), { reads: [clean] });
     const expected = readTree(clean);
     const differing: string[] = [];
     for (let at = 0; at < record.points.length; at += 1) {
@@ -141,10 +141,25 @@ describe("rerail config migrate over drawn 0.2.x repositories", () => {
 describe("rerail config migrate's counterexamples", () => {
   const ONE_PACK: Tree = { ".rerail/packs.json": `${JSON.stringify({ schema: "rerail.packs/1", packs: [{ id: "complexity", version: "0.1.9" }] })}\n` };
 
+  function removesPacksFile(point: string): boolean {
+    return point.startsWith("rmSync(") && point.replaceAll("\\", "/").endsWith("/.rerail/packs.json)");
+  }
+
+  it.each([
+    ["rmSync(/tmp/rv/.rerail/packs.json)", true],
+    [String.raw`rmSync(D:\a\_temp\rv-4132-Fwfbvw\rerail-upgrade-config-okpoLn\.rerail\packs.json)`, true],
+    ["rmSync(D:/a/_temp/rv/.rerail/packs.json)", true],
+    [String.raw`rmSync(\\?\D:\a\_temp\rv\.rerail\packs.json)`, true],
+    [String.raw`renameSync(D:\a\_temp\rv\.rerail\packs.json)`, false],
+    [String.raw`rmSync(D:\a\_temp\rv\.rerail\rerail.json)`, false],
+  ] as const)("selects only the packs removal from a recorded trace: %s", (point, expected) => {
+    expect(removesPacksFile(point)).toBe(expected);
+  });
+
   /** The tree a run without a crash leaves, and the tree a crash at the first point `matches` names then a run leave. */
   async function crashedThenRun(matches: (point: string) => boolean): Promise<{ expected: Tree; after: Tree; rerun: { status: number; out: string } }> {
     const clean = planted(ONE_PACK);
-    const { record } = await crashes(fs, () => migrate(clean));
+    const { record } = await crashes(fs, () => migrate(clean), { reads: [clean] });
     const at = record.points.findIndex(matches);
     expect(at, record.points.join("\n")).toBeGreaterThanOrEqual(0);
     const root = planted(ONE_PACK);
@@ -156,7 +171,7 @@ describe("rerail config migrate's counterexamples", () => {
   // U-F1: the run after the crash finds the manifest listing what .rerail/packs.json lists, and finishes the move by
   // removing .rerail/packs.json.
   it("U-F1: finishes the move after a crash between writing .rerail/rerail.json and removing .rerail/packs.json", async () => {
-    const { expected, after, rerun } = await crashedThenRun(point => point.startsWith("rmSync(") && point.endsWith("/.rerail/packs.json)"));
+    const { expected, after, rerun } = await crashedThenRun(removesPacksFile);
     expect(rerun.status, rerun.out).toBe(0);
     expect(treeChanges(expected, after)).toEqual([]);
   });

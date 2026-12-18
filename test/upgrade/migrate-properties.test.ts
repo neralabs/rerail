@@ -9,8 +9,9 @@
  *   repository, `.rerail/rerail.json` or `.rerail/packs.json`, a database row), or an item of the report; every item
  *   refused says why. No file outside `.rerail` folders changes.
  * - Ids kept: every rule file the run wrote names a rule id the state held.
- * - Idempotence: a second run has nothing pending and changes no byte of the repository or the database's rows.
- * - A crash at any change of the file system, then a run: what a run without the crash leaves.
+ * - Idempotence: a second run changes no bytes or rows; admitted inputs finish, while input-classified malformed
+ *   metadata or unclosed tests keep exactly configuration waiting behind the matching explicit dependency refusals.
+ * - A modelled synchronous filesystem fault, then a run: what a run without the fault leaves (`crash.ts` lists limits).
  * - Determinism: the same state elsewhere migrates to the same files and the same report.
  * - `rerail update`'s part (`pendingMigrations`, `migrateLibraryRulesOnRefresh`) writes no file of the repository.
  */
@@ -20,6 +21,8 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import Database from "better-sqlite3";
+import { subset, validRange } from "semver";
 import { afterEach, describe, expect, it, vi } from "vitest";
 vi.mock("node:fs", { spy: true });
 import { HOME_PACKS, migrateLibraryRulesOnRefresh, UPGRADE_STEPS } from "../../src/cli/index.js";
@@ -46,16 +49,57 @@ interface State {
   readonly home: string;
   readonly world: RepositoryWorld;
   readonly homeWorld: HomeWorld;
+  /** Explicitly malformed inputs that block configuration, classified before any planner or executor runs. */
+  readonly blocked: BlockedInput;
   /** The person's answers to the steps' questions. */
   readonly answers: ReadonlyMap<string, string>;
 }
 
+interface BlockedInput {
+  readonly missingPeerPacks: readonly string[];
+  readonly channelFloor: string | undefined;
+  readonly unclosedRules: readonly { id: string; path: string }[];
+}
+
+const NOT_BLOCKED: BlockedInput = { missingPeerPacks: [], channelFloor: undefined, unclosedRules: [] };
+
+/** Only generated input facts: invalid legacy configuration itself refuses, rather than waiting to cut over. */
+function blockedInput(world: RepositoryWorld): BlockedInput {
+  if (world.packsBreak !== undefined || world.packsEntries === undefined) return NOT_BLOCKED;
+  let channelFloor: string | undefined;
+  if (world.manifest !== undefined) {
+    const core = world.manifest.core;
+    if (Object.keys(world.manifest).some(key => key !== "core" && key !== "channel")
+      || typeof core !== "string" || validRange(core) === null) return NOT_BLOCKED;
+    if (world.manifest.channel !== undefined && !subset(core, ">=0.3.3-0", { includePrerelease: true })) channelFloor = core;
+  }
+  const paths = new Set<string>();
+  for (const entry of world.packsEntries) {
+    if (typeof entry === "object" && entry !== null && "path" in entry && typeof entry.path === "string") paths.add(entry.path);
+  }
+  const packs = world.packs.filter(pack => paths.has(pack.path));
+  return {
+    missingPeerPacks: packs.filter(pack => pack.layout === "pack" && pack.coreRange === undefined).map(pack => pack.path).sort(),
+    channelFloor,
+    unclosedRules: packs.filter(pack => pack.layout === "rules" || pack.coreRange !== undefined)
+      .flatMap(pack => pack.rules.filter(rule => rule.mutation === "no-end").map(rule => ({ id: rule.id, path: `${pack.path}/${rule.file}` }))),
+  };
+}
+
+/** No configuration file may cut over while an earlier migration waits or refuses. */
+function expectConfigurationUnchanged(before: Tree, after: Tree): void {
+  for (const path of new Set([...Object.keys(before), ...Object.keys(after)])) {
+    if (/(^|\/)\.rerail\/(packs|rerail)\.json$/u.test(path)) expect(after[path], `configuration still waiting: ${path}`).toEqual(before[path]);
+  }
+}
+
 /** The state of `seed`, planted in new folders: a Git repository with its files committed, and a home beside it. */
-function planted(seed: number, layout: "normal" | "linked" | "bare" = "normal"): State {
+async function planted(seed: number, layout: "normal" | "linked" | "bare" = "normal"): Promise<State> {
   const base = realpathSync(mkdtempSync(join(tmpdir(), "rerail-upgrade-path-")));
   folders.push(base);
   const draw = random(seed);
   const world = repositoryWorld(draw, seed);
+  const blocked = blockedInput(world);
   let root = join(base, "app");
   mkdirSync(root);
   const git = (...args: string[]): void => void execFileSync("git", ["-c", "user.email=t@example.com", "-c", "user.name=T", ...args], { cwd: root, stdio: "ignore" });
@@ -92,7 +136,13 @@ function planted(seed: number, layout: "normal" | "linked" | "bare" = "normal"):
   const homeWorld = filledDatabase027(draw, join(home, "rerail.sqlite"), [{ repositoryKey: REPOSITORY_KEY, checkouts, folders: projects, ruleIds: world.ruleIds }]);
   // Half the people list this machine's packs for the repository in its file; half keep them this machine's.
   const answers = new Map(draw.chance(0.5) ? [[HOME_PACKS, "add"]] : []);
-  return { root, home, world, homeWorld, answers };
+  // Answer the questions the public plan actually declares, using only its offered choices. Unanswered choices have
+  // their own safety case below; generated convergence cases must not silently leave any choice unresolved.
+  const questionnaire = await planMigration({ home, repository: root, steps: UPGRADE_STEPS, env: {}, repositoryFiles: true, answers });
+  for (const step of questionnaire.steps) {
+    for (const question of step.questions) answers.set(question.id, question.choices[draw.int(0, question.choices.length - 1)]!);
+  }
+  return { root, home, world, homeWorld, blocked, answers };
 }
 
 async function migrated(state: State): Promise<MigrationDocument> {
@@ -162,7 +212,9 @@ function losses(
   // Rule ids: each one in a file before is in a file after, or reported.
   const repositoryIds = ruleIdsIn(after.tree);
   const homeIds = ruleIdsIn(after.home);
-  const idsAfter = new Set([...repositoryIds.values(), ...homeIds.values()]);
+  const homeRuleIds = new Set(homeIds.values());
+  const idsAfter = new Set(repositoryIds.values());
+  for (const id of homeRuleIds) idsAfter.add(id);
   const rulesAfter = new Set(after.rows.library_rules!.map(row => (JSON.parse(row) as unknown[])[0]));
   for (const id of new Set([...ruleIdsIn(before.tree).values(), ...ruleIdsIn(before.home).values()])) {
     if (!idsAfter.has(id) && !rulesAfter.has(id) && !reported.has(`rule:${id}`)) found.push(`rule ${id} was in a file and is in none, unreported`);
@@ -172,7 +224,11 @@ function losses(
     const repositoryPath = item.to.startsWith(`${state.root}/`) ? item.to.slice(state.root.length + 1) : item.to;
     const homePath = item.to.startsWith(`${state.home}/`) ? item.to.slice(state.home.length + 1) : item.to;
     const destinationId = repositoryIds.get(repositoryPath) ?? homeIds.get(homePath);
-    if (item.to === "database" ? !rulesAfter.has(item.id) : destinationId !== item.id) found.push(`rule ${item.id} reported ${item.outcome} to ${item.to}, but that destination does not hold its id`);
+    // "home" names the personal catalog, including its preserved database rows; explicit paths still name one file.
+    const destinationHasId = item.to === "database" ? rulesAfter.has(item.id)
+      : item.to === "home" ? rulesAfter.has(item.id) || homeRuleIds.has(item.id)
+        : destinationId === item.id;
+    if (!destinationHasId) found.push(`rule ${item.id} reported ${item.outcome} to ${item.to}, but that destination does not hold its id`);
   }
   // Pack entries: each one listed before is listed after, or reported (the configuration file refused).
   const packsAfter = packEntriesIn(after.tree);
@@ -202,8 +258,20 @@ function comparable(document: MigrationDocument, state: State): string {
 }
 
 /** The state's repository, home and database rows, its folders written as `<root>` and `<home>` so states compare. */
-function snapshot(state: State): { tree: Tree; home: Tree; rows: Record<string, string[]> } {
-  const rows = rowsOf027(join(state.home, "rerail.sqlite"));
+function snapshot(state: State, normalizeSyncTime = false): { tree: Tree; home: Tree; rows: Record<string, string[]> } {
+  const path = join(state.home, "rerail.sqlite");
+  const rows = rowsOf027(path);
+  const database = new Database(path, { readonly: true });
+  try {
+    if (database.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'home_rule_records'").get() !== undefined) {
+      const records = database.prepare("SELECT * FROM home_rule_records").all() as Record<string, unknown>[];
+      // Independent crash runs complete at different times. Keep the clock in same-home idempotence checks, but not
+      // crash equivalence; every projection, fingerprint, pending write and downgrade marker still compares exactly.
+      rows.home_rule_records = records.map(row => JSON.stringify(normalizeSyncTime ? { ...row, synced_at: 0 } : row)).sort();
+    }
+  } finally {
+    database.close();
+  }
   const placed = (row: string): string => row.replaceAll(state.root, "<root>").replaceAll(state.home, "<home>");
   return { tree: readTree(state.root), home: homeTree(state.home), rows: Object.fromEntries(Object.entries(rows).map(([table, list]) => [table, list.map(placed).sort()])) };
 }
@@ -224,6 +292,24 @@ describe("the no-loss oracle rejects lying reports", () => {
     const database = { ...rows, library_rules: ['["kept"]'] };
     const after = { tree: {}, home: { "rules/kept.json": '{"id":"other"}' }, rows: database };
     const lost = losses(state, before, after, [{ kind: "rule", id: "kept", outcome: "move", to: "/home/rules/kept.json", applied: true }]);
+    expect(lost.some(line => line.includes("destination does not hold its id"))).toBe(true);
+  });
+
+  it.each(["row", "file"] as const)("checks symbolic home retention against the actual %s", location => {
+    const home: Tree = location === "file" ? { "rules/kept.json": '{"id":"kept"}' } : {};
+    const after = { tree: {}, home, rows: { ...rows, library_rules: location === "row" ? ['["kept"]'] : [] } };
+    expect(losses(state, before, after, [{ kind: "rule", id: "kept", outcome: "keep", to: "home", applied: true }])).toEqual([]);
+  });
+
+  it("does not accept a repository-only rule as a home destination", () => {
+    const after = { tree: before.tree, home: {}, rows };
+    const lost = losses(state, before, after, [{ kind: "rule", id: "kept", outcome: "keep", to: "home", applied: true }]);
+    expect(lost.some(line => line.includes("destination does not hold its id"))).toBe(true);
+  });
+
+  it("does not accept a home file as a database destination", () => {
+    const after = { tree: {}, home: { "rules/kept.json": '{"id":"kept"}' }, rows };
+    const lost = losses(state, before, after, [{ kind: "rule", id: "kept", outcome: "keep", to: "database", applied: true }]);
     expect(lost.some(line => line.includes("destination does not hold its id"))).toBe(true);
   });
 
@@ -257,8 +343,43 @@ describe("the no-loss oracle rejects lying reports", () => {
 });
 
 describe("rerail migrate over drawn 0.2.x repositories and homes", () => {
+  it("keeps repository files untouched when team answers lack repository-file consent", { timeout: RUN_TIMEOUT }, async () => {
+    const state = await planted(2);
+    const answers = new Map(state.answers);
+    for (const id of state.homeWorld.libraryRuleIds) answers.set(`team:${id}`, "team");
+    const before = readTree(state.root);
+    await applyMigration({ home: state.home, repository: state.root, steps: UPGRADE_STEPS, env: {}, repositoryFiles: false, answers }, { backup: true });
+    expect(treeChanges(before, readTree(state.root))).toEqual([]);
+  });
+
+  it("waits for unanswered team/personal choices without cutting over repository configuration", { timeout: RUN_TIMEOUT }, async () => {
+    const state = await planted(3);
+    const questionnaire = await planMigration({ home: state.home, repository: state.root, steps: UPGRADE_STEPS, env: {}, repositoryFiles: true });
+    const questions = questionnaire.steps.find(step => step.step === "custom-rules")!.questions;
+    expect(questions.length).toBeGreaterThan(0);
+    const answers = new Map(state.answers);
+    for (const question of questions) {
+      expect(question.choices).toEqual(["team", "personal"]);
+      answers.delete(question.id);
+    }
+    const before = readTree(state.root);
+    expect(before[".rerail/packs.json"]).toBeDefined();
+    const document = await applyMigration({ home: state.home, repository: state.root, steps: UPGRADE_STEPS, env: {}, repositoryFiles: true, answers }, { backup: true });
+    const custom = document.steps.find(step => step.step === "custom-rules")!;
+    const configuration = document.steps.find(step => step.step === "configuration")!;
+    expect(custom.pending).toBe(true);
+    expect(custom.applied).toBe(false);
+    expect(custom.waiting?.trim()).toBeTruthy();
+    expect(custom.questions.map(question => question.id)).toEqual(questions.map(question => question.id));
+    expect(configuration.pending).toBe(true);
+    expect(configuration.applied).toBe(false);
+    expect(configuration.waiting?.trim()).toBeTruthy();
+    expect(document.pending).toBe(true);
+    expectConfigurationUnchanged(before, readTree(state.root));
+  });
+
   it.each(["normal", "linked", "bare"] as const)("keeps settings and attachment owners resolvable from a real %s clone", { timeout: RUN_TIMEOUT }, async layout => {
-    const state = planted(2, layout);
+    const state = await planted(2, layout);
     const path = join(state.home, "rerail.sqlite");
     const before = rowsOf027(path, ["rule_settings", "rule_attachments"]);
     for (const migratedAlready of [false, true]) {
@@ -274,7 +395,7 @@ describe("rerail migrate over drawn 0.2.x repositories and homes", () => {
   });
 
   it.each(upgradeSeeds(12))("loses nothing, keeps ids, is idempotent and deterministic, and update writes no repository file (seed %i)", { timeout: RUN_TIMEOUT }, async seed => {
-    const state = planted(seed);
+    const state = await planted(seed);
     const before = snapshot(state);
 
     // `rerail update`'s part writes nothing in the repository.
@@ -292,29 +413,79 @@ describe("rerail migrate over drawn 0.2.x repositories and homes", () => {
     expect(document.steps.filter(step => step.converged === false).map(step => step.step), `seed ${seed}: steps that did not converge: ${JSON.stringify(document.steps.filter(step => step.converged === false))}`).toEqual([]);
 
     const again = await migrated(state);
-    expect(again.steps.filter(step => step.pending).map(step => `${step.step}: ${step.lines.join(" ")}`), `seed ${seed}: pending after a run`).toEqual([]);
+    const { missingPeerPacks, channelFloor, unclosedRules } = state.blocked;
+    const barriers = [
+      ...(channelFloor === undefined ? [] : ["custom-rules"]),
+      ...(missingPeerPacks.length === 0 ? [] : ["repository-packs"]),
+      ...(unclosedRules.length === 0 ? [] : ["rule-syntax"]),
+    ];
+    const expectedPending = barriers.length === 0 ? [] : ["configuration"];
+    expect(again.steps.filter(step => step.pending).map(step => step.step),
+      `seed ${seed}: pending after a run; refusals: ${JSON.stringify(again.refused)}`).toEqual(expectedPending);
+    expect(again.pending).toBe(barriers.length > 0);
+    for (const report of [document, again]) {
+      expect(report.steps.filter(step => step.waiting !== null).map(step => step.step), `seed ${seed}: waiting frontier`).toEqual(expectedPending);
+      expect(report.steps.flatMap(step => step.questions), `seed ${seed}: unanswered questions`).toEqual([]);
+      expect(report.steps.filter(step => step.stopped !== null || step.converged === false), `seed ${seed}: failed steps`).toEqual([]);
+      if (barriers.length === 0) continue;
+      expect(report.steps.filter(step => step.scope === "repository" && step.items.some(item => item.outcome === "refuse")).map(step => step.step)).toEqual(barriers);
+      const packs = report.steps.find(step => step.step === "repository-packs")!;
+      expect(packs.items.filter(item => item.outcome === "refuse").map(item => JSON.stringify([item.kind, item.id, item.from, item.reason])).sort())
+        .toEqual(missingPeerPacks.map(path => JSON.stringify([
+          "pack", path, `${path}/package.json`, `${path}/package.json names no range of Rerail versions, so no release loads the pack`,
+        ])).sort());
+      if (channelFloor !== undefined) {
+        const custom = report.steps.find(step => step.step === "custom-rules")!;
+        expect(custom.items.filter(item => item.outcome === "refuse").map(item => [item.kind, item.id, item.from, item.reason])).toEqual([[
+          "file", ".rerail/rerail.json", join(state.root, ".rerail/rerail.json"),
+          `.rerail/rerail.json names a channel, which Rerail reads from 0.3.3, but its core ${channelFloor} admits earlier releases, which would refuse it. Write "core": ">=0.3.3-0" in .rerail/rerail.json.`,
+        ]]);
+      }
+      const syntax = report.steps.find(step => step.step === "rule-syntax")!;
+      const refused = syntax.items.filter(item => item.outcome === "refuse");
+      expect(refused.map(item => JSON.stringify([item.kind, item.id, item.from])).sort())
+        .toEqual(unclosedRules.map(rule => JSON.stringify(["rule", rule.id, rule.path])).sort());
+      for (const item of refused) {
+        expect(item.reason).toContain("cannot load it");
+        expect(item.reason).toContain("nor its automatic port");
+        expect(item.reason).toContain("expected `.end`");
+        expect(item.reason).toContain(item.from);
+      }
+      const configuration = report.steps.find(step => step.step === "configuration")!;
+      expect(configuration.pending).toBe(true);
+      expect(configuration.applied).toBe(false);
+      expect(configuration.waiting).toBe(`Configuration waits for unresolved repository migrations: ${barriers.join(", ")}. Resolve their reports before rerunning. If an invalid manifest is their only blocker, review rerail migrate --only configuration, then repair it first with rerail migrate --apply --repository-files --only configuration.`);
+    }
+    if (barriers.length > 0) {
+      expectConfigurationUnchanged(before.tree, after.tree);
+      for (const path of missingPeerPacks) expect(after.tree[`${path}/package.json`]).toEqual(before.tree[`${path}/package.json`]);
+    }
     const twice = snapshot(state);
     expect(treeChanges(after.tree, twice.tree), `seed ${seed}: a second run, the repository`).toEqual([]);
     expect(treeChanges(after.home, twice.home), `seed ${seed}: a second run, the home`).toEqual([]);
     expect(twice.rows, `seed ${seed}: a second run, the database`).toEqual(after.rows);
 
-    const elsewhere = planted(seed);
+    const elsewhere = await planted(seed);
+    // The update and plan can change machine-owned state; compare the same operation sequence in both homes.
+    pendingMigrations({ home: elsewhere.home, repository: elsewhere.root, coreVersion: runningCoreVersion() });
+    await migrateLibraryRulesOnRefresh(elsewhere.home, { io: { interactive: false, say: () => undefined, warn: () => undefined } });
+    await planMigration({ home: elsewhere.home, repository: elsewhere.root, steps: UPGRADE_STEPS, env: {}, repositoryFiles: true, answers: elsewhere.answers });
     const there = await migrated(elsewhere);
     expect(comparable(there, elsewhere), `seed ${seed}: the same state elsewhere`).toBe(comparable(document, state));
     expect(treeChanges(after.tree, readTree(elsewhere.root)), `seed ${seed}: the same state elsewhere`).toEqual([]);
   });
 
   it.each(upgradeSeeds(4))("leaves, after a crash at any change and a run, what a run without the crash leaves (seed %i)", { timeout: RUN_TIMEOUT * 4 }, async seed => {
-    const clean = planted(seed);
+    const clean = await planted(seed);
     const { record } = await crashes(fs, () => migrated(clean), { reads: [clean.root, clean.home] });
-    const expected = snapshot(clean);
+    const expected = snapshot(clean, true);
     // The fast tier tries a few points of each seed; the fuzz workflow every point (RERAIL_UPGRADE_CRASH_POINTS=all).
     const every = process.env.RERAIL_UPGRADE_CRASH_POINTS === "all";
     const draw = random(seed * 7_919);
     const points = every ? record.points.map((_, at) => at) : [...new Set(Array.from({ length: Math.min(4, record.points.length) }, () => draw.int(0, record.points.length - 1)))];
     const differing: string[] = [];
     for (const at of points) {
-      const state = planted(seed);
+      const state = await planted(seed);
       const crashed = await crashes(fs, () => migrated(state), { at, partial: draw.chance(0.5), reads: [state.root, state.home] });
       expect(crashed.record.died).toBe(true);
       let rerun: MigrationDocument;
@@ -324,7 +495,7 @@ describe("rerail migrate over drawn 0.2.x repositories and homes", () => {
         differing.push(`crash at ${record.points[at]}: the run after it threw ${error instanceof Error ? error.message : String(error)}`);
         continue;
       }
-      const after = snapshot(state);
+      const after = snapshot(state, true);
       const changes = [...treeChanges(expected.tree, after.tree), ...treeChanges(expected.home, after.home).map(line => `home: ${line}`)];
       for (const [table, rows] of Object.entries(after.rows)) {
         const was = new Set(expected.rows[table]);
