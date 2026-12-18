@@ -1090,8 +1090,8 @@ Core's `v*` release (`release.yml`) is separate.
   Fixed and Security, in that order and leaving out types with no entry, come what changed in its rules since the commit
   that released its previous version, one entry per rule (each new rule's id, how it starts and its description, or a
   conversation rule's title, under Added, those that start on first; those it no longer ships under Removed; those that
-  start differently under Changed), then the changesets' entries in file-name order. A `removed-` changeset opening with
-  a rule replaces that rule's generated entry, so the notes say why it left. Sections already released keep the format
+  start differently under Changed), then the changesets' entries in file-name order. A `removed-` or `changed-` changeset
+  opening with a rule replaces that rule's generated entry of its type, so the notes say why it left or starts differently. Sections already released keep the format
   they went out in. A pending changeset with no type fails the run, naming the file: one `changeset version` bumps every
   pack, so no pack can wait for its rename.
 - Its description lists every package and version it releases, with changelog entries, then the checklist to tick

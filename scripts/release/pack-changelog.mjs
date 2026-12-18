@@ -107,13 +107,17 @@ export function packRuleNotes(changes) {
 /** The rule an entry opens with (`` - `rule-id` … ``), or null. */
 const ruleOf = (entry) => /^- `([^`]+)`/u.exec(entry)?.[1] ?? null;
 
+/** The generated entry types a written one of the same type replaces when it opens with the same rule. */
+const EXPLAINED = new Set(["Removed", "Changed"]);
+
 /**
  * The entries of a released section: `generated` (packRuleNotes), then `written` (the changesets'), less each generated
- * Removed entry whose rule a written one opens with, since that one also says why the rule left.
+ * Removed or Changed entry whose rule a written one of its type opens with, since that one also says why the rule left
+ * or starts differently.
  */
 function mergedEntries(generated, written) {
-  const explained = new Set(written.filter(({ type }) => type === "Removed").map(({ entry }) => ruleOf(entry)));
-  return [...generated.filter(({ type, entry }) => type !== "Removed" || !explained.has(ruleOf(entry))), ...written];
+  const explained = new Set(written.filter(({ type }) => EXPLAINED.has(type)).map(({ type, entry }) => `${type} ${ruleOf(entry)}`));
+  return [...generated.filter(({ type, entry }) => !explained.has(`${type} ${ruleOf(entry)}`)), ...written];
 }
 
 /** What every pack's CHANGELOG.md says of itself, as core's does: the format, and where it differs from Keep a Changelog. */
