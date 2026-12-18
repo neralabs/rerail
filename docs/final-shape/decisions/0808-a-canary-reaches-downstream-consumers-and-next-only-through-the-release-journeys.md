@@ -93,8 +93,10 @@ the gate before `latest`.
 9. **A retried downstream notice checks the full set again.** A separate `dispatch-set` job resolves the canary set
    and requires both its recorded canary-channel pass and the hash the journeys tested. It has no environment and only
    read permissions; dependency code runs in neither the job holding the release App key nor the job minting the
-   dispatch token. A pack-only publish invalidates the older notice even if core's version stayed unchanged. These
-   checks govern the workflows, not direct npm installs or other deployment paths.
+   dispatch token. A pack-only publish invalidates the older notice even if core's version stayed unchanged.
+   The check records its workflow attempt, which the notice verifies before minting any token. A failed-notice-only
+   retry cannot reuse an older successful check; it fails visibly and asks for the check and its dependent notice to
+   be re-run, or all jobs re-run. These checks govern the workflows, not direct npm installs or other deployment paths.
 
 ## Consequences
 

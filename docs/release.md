@@ -394,6 +394,9 @@ journeys pass, re-run the release's failed jobs and review the protected publish
 A separate, environment-free `dispatch-set` job checks that same full-set hash before notification. It runs the npm
 dependencies with only read permissions; the job holding the release App key and minting the dispatch token installs
 and imports none of them. A retried notice after a pack-only publish is refused even when core's version is unchanged.
+The notice also requires that check to have run in the current workflow attempt. A failed-notice-only retry cannot
+reuse an older successful check: it fails before minting a token and says to re-run the check job and its dependent
+notice, or re-run all jobs.
 These gates govern these workflows, not npm access: anyone can still install the public `canary` tag themselves.
 
 ### Before promoting
@@ -610,8 +613,9 @@ nightly run publishes a `canary` build of core when what core ships (`coreChange
 `scripts/release/core-paths.mjs`) changed since the last one, and one of each rule pack whose published files changed
 ([below](#automatic-canary-builds), **Rule packs**); a quiet day publishes nothing and notifies nobody, and runs the
 release journeys on the newest core on `canary`, `next` or `latest`, with the canary pack set. Every canary then goes
-through the release journeys (**Release journeys**, below, decision 0808), and only one that passes them is sent downstream. A fix merged to `main` so reaches `canary` within a
-day, or at once by a manual run, and the downstream consumers once the journeys pass on it. Channels progress
+through the release journeys (**Release journeys**, below, decision 0808), and only one that passes them is sent
+downstream. A fix merged to `main` so reaches `canary` within a day, or at once by a manual run, and the downstream
+consumers once the journeys pass on it. Channels progress
 `canary` → `next` → `latest`: `canary` carries nightly builds from `main`; `next` takes a curated `vX.Y.Z` release
 candidate only once a canary of its core passed the journeys and a person approved it
 ([Before publishing to next](#before-publishing-to-next)), where it waits on release journeys and human approval to
@@ -659,11 +663,11 @@ promote to `latest`.
   number.
 - **Release journeys.** Every run that gets past its plan runs the release journeys (`journeys.yml` with
   `channel: canary`, decision 0808) on the canary set: core at the canary the run published once its `dist-tags`
-  read-back passed (after the pack jobs end, whatever they came to), else the core the run's proven pack canaries ship
-  beside; a quiet night also uses that newest core on `canary`, `next` or `latest`, so its pass matches the pack gate.
-  Each published pack is at the version a consumer on
-  `canary` installs, its `canary`, else its `next`, else its `latest` (decision 0807's ladder). A run whose core publish
-  failed runs none. They install from npm, so they test exactly what npm serves. Their pass is recorded as for any run
+  read-back passed (after the pack jobs end, whatever they came to), else pack-plan's newest core on `canary`, `next`
+  or `latest` (`shippedCore`), quiet nights included, so its pass matches the pack gate. Each published pack is at the
+  version a consumer on `canary` installs, its `canary`, else its `next`, else its `latest` (decision 0807's ladder).
+  A run whose core publish failed runs none. They install from npm, so they test exactly what npm serves. Their pass
+  is recorded as for any run
   (`journeys-pass-<hash>`, and `journeys-pass-canary-<hash>`, which [`next`](#before-publishing-to-next) needs), and
   the nightly run keeps the tracking issue of a failing night ([Before promoting](#before-promoting)). A failed or
   cancelled journeys run leaves the canary on npm's `canary` tag but sends it to no one: the `withhold-downstream` job
@@ -680,7 +684,7 @@ promote to `latest`.
   since (npm refuses the version, or the engines' integrity read-back fails); start a new run instead. The journeys run
   after the publish, so a run that has published is never cancelled in them: a newer run's gate waits for its journeys
   and its notice (up to its 6-hour limit) before it plans, and so downstream notices stay in order. A run that
-  published nothing, a quiet night's journeys on npm's `canary`, has started no publish job, and a run that may
+  published nothing, a quiet night's journeys on the current canary set, has started no publish job, and a run that may
   supersede it cancels it, journeys and all.
 - **Approval boundary.** The `publish` job runs in the `release-canary` GitHub environment (`main`-only deployment
   branch policy, no required reviewers) with a publish-only npm Trusted Publisher (`npm publish` only, never

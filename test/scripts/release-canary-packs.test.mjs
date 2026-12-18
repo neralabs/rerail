@@ -121,6 +121,7 @@ describe("canary-packs.mjs plan", () => {
   it("keeps a quiet night's selected core aligned with the pack gate after next overtakes the core canary", async () => {
     const repo = checkout();
     const result = await plan(repo.root, { core: "", next: {}, distTags: { "@neralabs/rerail": { canary: "0.3.3-canary.4", next: "0.3.3", latest: "0.2.7" } } });
+    expect(result.code).toBe(0);
     expect(result.outputs.packs).toBe("");
     expect(result.outputs.core).toBe("0.3.3");
   });

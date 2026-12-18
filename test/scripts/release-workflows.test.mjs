@@ -979,9 +979,8 @@ describe("release-canary.yml", () => {
     expect(waiting).toEqual(["pack-cores", "prove"]);
   });
 
-  // Core's version when its read-back passed, whatever the packs did; else the core the proven packs ship beside, which
-  // the pack plan takes as this run's core when core publishes, else the newest core npm has (shippedCore).
-  it("tests, and then dispatches, the core the run published, else the one its packs ship beside, else npm's canary", () => {
+  // Core's published version after read-back, else pack-plan's newest shipped core, including quiet nights.
+  it("tests the core the run published, else pack-plan's shipped core, quiet nights included", () => {
     const { journeys } = jobs;
     expect(journeys.uses).toBe("./.github/workflows/journeys.yml");
     expect(journeys.needs).toEqual(["plan", "pack-plan", "dist-tags", "prove"]);
@@ -989,7 +988,7 @@ describe("release-canary.yml", () => {
       core: "${{ needs.dist-tags.result == 'success' && needs.plan.outputs.version || needs.pack-plan.outputs.core || 'canary' }}",
       channel: "canary",
     });
-    // A run whose core publish failed runs no journeys; one that published nothing runs them on npm's canary.
+    // A failed core publish runs no journeys; a quiet night uses pack-plan's newest shipped core.
     expect(journeys.if).toContain("(needs.plan.outputs.publish != 'true' || needs.dist-tags.result == 'success')");
     expect(journeys.permissions).toEqual({ contents: "read", actions: "read" });
     expect(journeys.secrets).toEqual({ AZURE_OPENAI_API_KEY: "${{ secrets.AZURE_OPENAI_API_KEY }}", CURSOR_API_KEY: "${{ secrets.CURSOR_API_KEY }}" });
@@ -999,8 +998,15 @@ describe("release-canary.yml", () => {
     const dispatchStep = notify.steps.find((step) => String(step.run ?? "").includes("canary-dispatch.mjs dispatch"));
     expect(dispatchStep.env.VERSION).toBe("${{ needs.journeys.outputs.core }}");
     const check = jobs["dispatch-set"];
-    const exact = check.steps.at(-1);
+    const exact = check.steps.find((step) => step.name === "Require the exact canary set that passed the journeys");
     expect(check.environment).toBeUndefined();
+    expect(check.outputs.attempt).toBe("${{ github.run_attempt }}");
+    const attempt = jobs["notify-downstream"].steps[0];
+    expect(attempt.name).toBe("Require this attempt's canary set check");
+    expect(attempt.env.CHECK_ATTEMPT).toBe("${{ needs.dispatch-set.outputs.attempt }}");
+    expect(attempt.run).toContain('if [ "$CHECK_ATTEMPT" != "$GITHUB_RUN_ATTEMPT" ]; then');
+    expect(attempt.run).toContain("exit 1");
+    expect(attempt.run).toContain("Re-run 'Check the exact canary set before dispatch'");
     expect(check.permissions).toEqual({ contents: "read", actions: "read" });
     expect(check.needs).toEqual(["plan", "pack-plan", "dist-tags", "prove", "journeys"]);
     expect(exact.run).toBe('node scripts/release/candidates/journeys-record.mjs check --core "$VERSION" --channel canary --hash "$HASH"');

@@ -665,6 +665,8 @@ jobs:
   # publish must not dispatch the unchanged core with untested new packs.
   dispatch-set:
     name: Check the exact canary set before dispatch
+    outputs:
+      attempt: ${{ github.run_attempt }}
     needs: [plan, pack-plan, dist-tags, prove, journeys]
     if: ${{ !cancelled() && (needs.dist-tags.result == 'success' || needs.prove.result == 'success') && needs.journeys.result == 'success' }}
     runs-on: ubuntu-24.04
@@ -708,6 +710,19 @@ jobs:
     permissions:
       contents: read
     steps:
+      # Failed-jobs-only retries preserve successful upstream jobs. Refuse their stale check before any App token
+      # exists: rerun dispatch-set, whose dependent notice GitHub reruns with it, or rerun all jobs.
+      - name: Require this attempt's canary set check
+        env:
+          CHECK_ATTEMPT: ${{ needs.dispatch-set.outputs.attempt }}
+        run: |
+          if [ "$CHECK_ATTEMPT" != "$GITHUB_RUN_ATTEMPT" ]; then
+            message="Dispatch withheld: the exact canary set was checked in attempt ${CHECK_ATTEMPT:-none}, not this attempt ${GITHUB_RUN_ATTEMPT}. Re-run 'Check the exact canary set before dispatch' and its dependent notice, or re-run all jobs."
+            echo "::error::${message}"
+            echo "$message" >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

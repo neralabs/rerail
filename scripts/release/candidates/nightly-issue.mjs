@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // The tracking issue of the nightly release journeys, which release-canary.yml's nightly run runs on the canary build of
-// main it published (or on npm's `canary`, on a night that published none), so that a journey main has broken is
-// found before a release candidate is cut (decision 0808). One issue tracks a failure for as long as it lasts:
+// main it published (or the newest core on canary, next or latest on a quiet night), so that a journey main has broken
+// is found before a release candidate is cut (decision 0808). One issue tracks a failure for as long as it lasts:
 //   - the first night that fails opens it, with the failures, the passed count and the run;
 //   - each later night that fails comments on it with the same and, when the journeys ran, rewrites its description
 //     with that night's failures and journey review, so the description is never older than the latest night that
