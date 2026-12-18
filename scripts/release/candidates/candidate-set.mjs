@@ -7,11 +7,12 @@
 // journeys. It needs the repository's packages for semver, and the network only through the default `NpmView` and the
 // default pack list, which reads main from the remote `origin`.
 import { execFile } from "node:child_process";
-import { createHash } from "node:crypto";
-import { readdirSync, readFileSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import { mkdtempSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { setTimeout as wait } from "node:timers/promises";
 import semver from "semver";
 
 const run = promisify(execFile);
@@ -55,21 +56,83 @@ export function publishedPackNames(root = ROOT) {
 /** Runs `git <args>` in `cwd` and answers its standard output; a failure rejects with git's message. */
 const runGit = async (cwd, args) => (await run("git", args, { cwd, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 })).stdout;
 
-/** How many times a fetch is tried: another process fetching into the same repository can hold its shallow file's lock. */
-const FETCH_ATTEMPTS = 3;
+/** A slow fetch may hold a shallow clone's metadata for this long before another worker gives up waiting. */
+const FETCH_LOCK_WAIT_MS = 300_000;
 
-/** Fetches `commit` from `origin` into the object store alone: no ref and no FETCH_HEAD written, so runs side by side do not contend. */
-async function fetchCommit(root, commit, git) {
-  // A shallow checkout (CI's) stays shallow; a full one is never made shallow.
-  const depth = (await git(root, ["rev-parse", "--is-shallow-repository"])).trim() === "true" ? ["--depth=1"] : [];
-  for (let attempt = 1; ; attempt++) {
-    try {
-      await git(root, ["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", ...depth, "origin", commit]);
-      return;
-    } catch (error) {
-      if (attempt === FETCH_ATTEMPTS) throw new Error(`git fetch origin ${commit} failed ${FETCH_ATTEMPTS} times: ${error instanceof Error ? error.message : String(error)}`);
-      await new Promise((resolve) => setTimeout(resolve, 1000 * attempt));
+/** Removes only this owner's marker; a new holder's nonempty folder is never removed. */
+function releaseFetchLock(folder, owner) {
+  rmSync(join(folder, owner), { force: true });
+  try {
+    rmdirSync(folder);
+  } catch (error) {
+    if (!["ENOENT", "ENOTEMPTY", "EEXIST", "EPERM"].includes(error?.code)) throw error;
+  }
+}
+
+/** Reclaims an empty lock or the uniquely named marker of a dead holder, following the home folder-lock convention. */
+function clearDeadFetchLock(folder) {
+  let files;
+  try {
+    files = readdirSync(folder);
+  } catch (error) {
+    if (error?.code === "ENOENT") return;
+    throw error;
+  }
+  if (files.length === 0) {
+    try { rmdirSync(folder); } catch (error) {
+      if (!["ENOENT", "ENOTEMPTY", "EEXIST", "EPERM"].includes(error?.code)) throw error;
     }
+    return;
+  }
+  if (files.length !== 1 || !/^owner-[0-9a-f-]+$/u.test(files[0])) return;
+  let text;
+  try {
+    text = readFileSync(join(folder, files[0]), "utf8").trim();
+  } catch (error) {
+    if (error?.code === "ENOENT") return;
+    throw error;
+  }
+  const pid = Number(text);
+  if (!/^[0-9]+$/u.test(text) || !Number.isSafeInteger(pid) || pid <= 0) return;
+  try {
+    process.kill(pid, 0);
+    return;
+  } catch (error) {
+    if (error?.code !== "ESRCH") return;
+  }
+  releaseFetchLock(folder, files[0]);
+}
+
+/** Fetches one commit holding the clone's lock: different refs share shallow metadata, even without FETCH_HEAD. */
+async function fetchCommit(root, commit, git) {
+  const common = resolve(root, (await git(root, ["rev-parse", "--git-common-dir"])).trim());
+  const folder = join(common, "rerail-candidate-fetch.lock");
+  // Publish the owner with the folder atomically: no waiter can mistake a live, not-yet-recorded owner for a crash.
+  const staged = mkdtempSync(`${folder}.`);
+  const owner = `owner-${randomUUID()}`;
+  let held = false;
+  try {
+    writeFileSync(join(staged, owner), String(process.pid), { mode: 0o600, flag: "wx" });
+    const deadline = Date.now() + FETCH_LOCK_WAIT_MS;
+    while (!held) {
+      try {
+        renameSync(staged, folder);
+        held = true;
+      } catch (error) {
+        if (!["EEXIST", "ENOTEMPTY", "EPERM"].includes(error?.code)) throw error;
+        clearDeadFetchLock(folder);
+        if (Date.now() >= deadline) throw new Error(`Timed out waiting for the candidate fetch lock ${folder}`);
+        await wait(25);
+      }
+    }
+    // A worker ahead of us may have fetched the same object while this process waited.
+    if (await git(root, ["cat-file", "-e", commit]).then(() => true, () => false)) return;
+    // A shallow checkout (CI's) stays shallow; a full one is never made shallow.
+    const depth = (await git(root, ["rev-parse", "--is-shallow-repository"])).trim() === "true" ? ["--depth=1"] : [];
+    await git(root, ["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", ...depth, "origin", commit]);
+  } finally {
+    if (held) releaseFetchLock(folder, owner);
+    else rmSync(staged, { recursive: true, force: true });
   }
 }
 

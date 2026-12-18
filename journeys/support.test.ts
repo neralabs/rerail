@@ -223,14 +223,14 @@ describe("npm view as the candidate set reads it", () => {
 describe("main's list of published packs", () => {
   const HEAD = "a".repeat(40);
   /** git, answering as a repository whose main has these pack folders; `present` says whether main's head is fetched already. */
-  function fakeGit(folders: Record<string, { name: string; private?: boolean } | undefined>, { present = true, shallow = false } = {}) {
+  function fakeGit(folders: Record<string, { name: string; private?: boolean } | undefined>, { present = true, shallow = false, commonDir = "" } = {}) {
     const calls: string[][] = [];
     const git = async (_cwd: string, args: string[]): Promise<string> => {
       calls.push(args);
       switch (args[0]) {
         case "ls-remote": return `${HEAD}\trefs/heads/main\n`;
         case "cat-file": if (present) return ""; throw new Error("fatal: Not a valid object name");
-        case "rev-parse": return args[1] === "--is-shallow-repository" ? (shallow ? "true\n" : "false\n") : `${HEAD}\n`;
+        case "rev-parse": return args[1] === "--git-common-dir" ? commonDir : args[1] === "--is-shallow-repository" ? (shallow ? "true\n" : "false\n") : `${HEAD}\n`;
         case "fetch": return "";
         case "ls-tree": return Object.keys(folders).map((id) => `packs/${id}\n`).join("");
         case "show": {
@@ -252,12 +252,17 @@ describe("main's list of published packs", () => {
   });
 
   it("fetches main's head when it is missing, keeping a shallow checkout shallow and writing no ref", async () => {
-    const shallow = fakeGit({ react: { name: "@neralabs/rerail-pack-react" } }, { present: false, shallow: true });
-    await mainPackNames("/nowhere", shallow.git);
-    expect(shallow.calls.find((args) => args[0] === "fetch")).toEqual(["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--depth=1", "origin", HEAD]);
-    const full = fakeGit({ react: { name: "@neralabs/rerail-pack-react" } }, { present: false });
-    await mainPackNames("/nowhere", full.git);
-    expect(full.calls.find((args) => args[0] === "fetch")).toEqual(["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "origin", HEAD]);
+    const commonDir = mkdtempSync(join(tmpdir(), "journeys-fetch-"));
+    try {
+      const shallow = fakeGit({ react: { name: "@neralabs/rerail-pack-react" } }, { present: false, shallow: true, commonDir });
+      await mainPackNames(commonDir, shallow.git);
+      expect(shallow.calls.find((args) => args[0] === "fetch")).toEqual(["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--depth=1", "origin", HEAD]);
+      const full = fakeGit({ react: { name: "@neralabs/rerail-pack-react" } }, { present: false, commonDir });
+      await mainPackNames(commonDir, full.git);
+      expect(full.calls.find((args) => args[0] === "fetch")).toEqual(["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "origin", HEAD]);
+    } finally {
+      rmSync(commonDir, { recursive: true, force: true });
+    }
   });
 });
 
