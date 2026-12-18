@@ -267,7 +267,7 @@ async function checkedDocument(root: string, ref: string | undefined, cwd: strin
 }
 
 /** The top level of the checkout `cwd` is in; `cwd` itself outside Git. */
-function topLevel(cwd: string): string {
+export function topLevel(cwd: string): string {
   const top = runGit(cwd, ["rev-parse", "--show-toplevel"]);
   return textRealPath(top.status === 0 ? top.stdout.replace(/\n$/u, "") : resolve(cwd));
 }
@@ -319,7 +319,42 @@ function say(out: ConfigPlace["out"], lines: readonly string[]): void {
 function runMigrate(args: readonly string[], usage: () => string, place: ConfigPlace): number {
   const { options } = parseArguments(args, { flags: [], options: ["--repo"] }, argument => `Unknown config migrate option: ${argument}\n\n${usage()}`);
   const root = topLevel(resolve(place.cwd, options.get("--repo") ?? "."));
-  const coreVersion = runningCoreVersion();
+  const plan = planConfigMigration(root, runningCoreVersion());
+  say(place.out, plan.lines);
+  if (plan.refused) return 1;
+  for (const write of plan.writes) {
+    try {
+      if (write.text === null) rmSync(write.path);
+      else replaceFileSync(write.path, write.text, { mode: 0o644 });
+    } catch (error) {
+      if (write.text !== null) throw error;
+      // The manifest now lists the packs, so a tree that still holds the earlier file lists them twice and is refused.
+      say(place.out, [
+        `Wrote ${REPOSITORY_MANIFEST_FILE}; remove ${PACKS_FILE} by hand: it could not be removed (${error instanceof Error ? error.message : String(error)}), and a repository that lists its packs in both files is refused.`,
+      ]);
+      return 1;
+    }
+  }
+  say(place.out, plan.done);
+  return 0;
+}
+
+/**
+ * What `rerail config migrate` does to the working tree at `root` (`runMigrate`), decided without writing: the lines it
+ * says first, whether it refuses, the files it writes (`text`) or removes (`null`) in that order, and what it says once
+ * they are done. `rerail migrate`'s configuration step plans and applies through it.
+ */
+export interface ConfigMigrationPlan {
+  readonly lines: readonly string[];
+  /** Nothing is written and the command exits 1. */
+  readonly refused: boolean;
+  readonly writes: readonly { readonly path: string; readonly text: string | null }[];
+  readonly done: readonly string[];
+}
+
+/** {@link runMigrate}'s decision for the working tree at `root` under core `coreVersion`; writes nothing. */
+export function planConfigMigration(root: string, coreVersion: string): ConfigMigrationPlan {
+  const refuse = (lines: readonly string[]): ConfigMigrationPlan => ({ lines, refused: true, writes: [], done: [] });
   const read = checkRepositoryManifest(root, coreVersion);
   // A manifest refused only for a core below the channel floor is the one this command rewrites with the floor.
   const floored = read.ok ? undefined : read.floored;
@@ -329,26 +364,21 @@ function runMigrate(args: readonly string[], usage: () => string, place: ConfigP
   // floor, is one this command raises `core` for too.
   const referencedFloored = configuration?.problem !== undefined && manifest !== undefined && referencesBelowChannelFloor(root, manifest);
   const invalid = referencedFloored ? undefined : configuration?.problem?.message ?? (floored !== undefined && floored.packs === undefined ? packsFileProblem(root) : undefined);
-  if (invalid !== undefined) {
-    say(place.out, ["Nothing was moved: this repository's Rerail configuration is not valid.", invalid]);
-    return 1;
-  }
+  if (invalid !== undefined) return refuse(["Nothing was moved: this repository's Rerail configuration is not valid.", invalid]);
   const usesChannel = floored !== undefined || referencedFloored || manifest?.channel !== undefined;
   const written = !usesChannel ? undefined : manifest?.core !== undefined && !admitsCoreBeforeChannelFloor(manifest.core) ? manifest.core : REPOSITORY_MANIFEST_CHANNEL_CORE;
   const fromPacksFile = configuration === undefined || referencedFloored ? manifest?.packs === undefined && readPacksFileText(root) !== undefined : configuration.packs?.file === PACKS_FILE;
   if (!fromPacksFile) {
-    if (manifest !== undefined && written !== undefined && written !== manifest.core) return raiseCore(root, written, coreVersion, place);
+    if (manifest !== undefined && written !== undefined && written !== manifest.core) return raiseCore(root, written, coreVersion);
     const why = manifest?.packs !== undefined ? `${REPOSITORY_MANIFEST_FILE} already lists this repository's packs` : `this repository has no ${PACKS_FILE}`;
-    say(place.out, [`There is nothing to move: ${why}.`]);
-    return 0;
+    return { lines: [`There is nothing to move: ${why}.`], refused: false, writes: [], done: [] };
   }
   const kept = written ?? manifest?.core;
   if (written === undefined && kept !== undefined && admitsCoreBeforePacksFloor(kept)) {
-    say(place.out, [
+    return refuse([
       `Nothing was moved: ${REPOSITORY_MANIFEST_FILE}'s core ${kept} admits Rerail releases before ${REPOSITORY_MANIFEST_PACKS_FLOOR}, which do not read packs from it, and this command does not rewrite a range someone chose.`,
       `Write "core": "${REPOSITORY_MANIFEST_PACKS_CORE}" in ${REPOSITORY_MANIFEST_FILE}, then run rerail config migrate again.`,
     ]);
-    return 1;
   }
   // The entries as written, in their order: the file parsed already, so its text is JSON with a `packs` list.
   const { packs: entries } = parseJsonWithoutDuplicateKeys(readPacksFileText(root)!, PACKS_FILE) as { packs: unknown[] };
@@ -359,26 +389,16 @@ function runMigrate(args: readonly string[], usage: () => string, place: ConfigP
   const text = `${JSON.stringify({ core: kept ?? REPOSITORY_MANIFEST_PACKS_CORE, ...channel, packs: entries, ...references }, null, 2)}\n`;
   const path = join(root, REPOSITORY_MANIFEST_FILE);
   const problems = writtenManifestProblems(root, text, coreVersion, false);
-  if (problems.length > 0) {
-    say(place.out, ["Nothing was moved: the result would not be a valid configuration.", ...problems]);
-    return 1;
-  }
-  say(place.out, MIGRATE_LIMIT.split("\n"));
-  replaceFileSync(path, text, { mode: 0o644 });
-  try {
-    rmSync(join(root, PACKS_FILE));
-  } catch (error) {
-    // The manifest now lists the packs, so a tree that still holds the earlier file lists them twice and is refused.
-    say(place.out, [
-      `Wrote ${REPOSITORY_MANIFEST_FILE}; remove ${PACKS_FILE} by hand: it could not be removed (${error instanceof Error ? error.message : String(error)}), and a repository that lists its packs in both files is refused.`,
-    ]);
-    return 1;
-  }
-  say(place.out, [
-    ...written === undefined || written === manifest?.core ? [] : [raisedCoreLine(written)],
-    `Moved ${packCount(entries.length)} from ${PACKS_FILE} into ${REPOSITORY_MANIFEST_FILE} and removed ${PACKS_FILE}. Commit both changes.`,
-  ]);
-  return 0;
+  if (problems.length > 0) return refuse(["Nothing was moved: the result would not be a valid configuration.", ...problems]);
+  return {
+    lines: MIGRATE_LIMIT.split("\n"),
+    refused: false,
+    writes: [{ path, text }, { path: join(root, PACKS_FILE), text: null }],
+    done: [
+      ...written === undefined || written === manifest?.core ? [] : [raisedCoreLine(written)],
+      `Moved ${packCount(entries.length)} from ${PACKS_FILE} into ${REPOSITORY_MANIFEST_FILE} and removed ${PACKS_FILE}. Commit both changes.`,
+    ],
+  };
 }
 
 /** What `rerail config migrate` says when it set `core` to `written`, the channel floor. */
@@ -429,7 +449,7 @@ function writtenManifestProblems(root: string, text: string, coreVersion: string
  * `rerail config migrate` with nothing to move, for a manifest that needs the channel floor: `.rerail/rerail.json`'s
  * values as written, with `core` set to `written`, written back as indented JSON when the result is valid.
  */
-function raiseCore(root: string, written: string, coreVersion: string, place: ConfigPlace): number {
+function raiseCore(root: string, written: string, coreVersion: string): ConfigMigrationPlan {
   const path = join(root, REPOSITORY_MANIFEST_FILE);
   // The file was read and parsed already, so its text is a JSON object; its keys keep their order.
   const raw = parseJsonWithoutDuplicateKeys(readRuleFileText(path, MAX_REPOSITORY_MANIFEST_BYTES), REPOSITORY_MANIFEST_FILE) as Record<string, unknown>;
@@ -441,13 +461,13 @@ function raiseCore(root: string, written: string, coreVersion: string, place: Co
     if (!(error instanceof PacksFileError)) throw error;
     problems = [error.message];
   }
-  if (problems.length > 0) {
-    say(place.out, ["Nothing was changed: the result would not be a valid configuration.", ...problems]);
-    return 1;
-  }
-  replaceFileSync(path, text, { mode: 0o644 });
-  say(place.out, [raisedCoreLine(written), `No other value in ${REPOSITORY_MANIFEST_FILE} changed; it is written back as indented JSON. Commit the change.`]);
-  return 0;
+  if (problems.length > 0) return { lines: ["Nothing was changed: the result would not be a valid configuration.", ...problems], refused: true, writes: [], done: [] };
+  return {
+    lines: [],
+    refused: false,
+    writes: [{ path, text }],
+    done: [raisedCoreLine(written), `No other value in ${REPOSITORY_MANIFEST_FILE} changed; it is written back as indented JSON. Commit the change.`],
+  };
 }
 
 /** Why the working tree's `.rerail/packs.json` at `root` cannot be read; undefined when it can, or there is none. */

@@ -46,6 +46,7 @@ export function usage(): string {
     "  rerail config resolve [--json] [--rules-ref <ref>] [--repo <dir>] [--channel <latest|next|canary>]",
     "  rerail config install [--prefix <dir>] [--json] [--rules-ref <ref>] [--repo <dir>] [--channel <latest|next|canary>]",
     "  rerail config migrate [--repo <dir>]",
+    "  rerail migrate [--apply | --dry-run | --check] [--json] [--repo <dir>] [--only <step>[,<step>]] [--choose <question>=<answer>] [--all-repositories]",
     "  rerail rules export [--output <rules.json>]",
     "  rerail rules import <rules.json> [--replace]",
     "  rerail rules show <rule id> [--repo <dir>]",
