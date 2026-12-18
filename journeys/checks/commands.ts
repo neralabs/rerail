@@ -319,7 +319,7 @@ export const COMMAND_CASES: Record<string, CommandCase> = {
   "activation request": { exempt: INTERNAL },
   profile: { exempt: INTERNAL },
   events: { exempt: INTERNAL },
-  scan: { exempt: INTERNAL },
+  scan: { coveredBy: "update-and-leave" },
   "scope delete": { exempt: INTERNAL },
   "scope retire-store": { exempt: INTERNAL },
   "scope stores": { exempt: INTERNAL },
