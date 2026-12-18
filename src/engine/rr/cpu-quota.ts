@@ -57,7 +57,7 @@ export function allowedCpus(root = "/"): number | undefined {
 
 /**
  * The cores `available` (Node's `availableParallelism`: the CPUs this process may run on, and a quota's whole CPUs)
- * come to with the CPU quota `quota` rounded up, at most the `allowed` CPUs this process may run on.
+ * come to with the CPU quota `quota` rounded up, at most the `allowed` CPUs this process may run on and are online.
  */
 export function quotaCores(available: number, quota: number | undefined, allowed: number): number {
   if (quota === undefined) return available;
@@ -66,10 +66,13 @@ export function quotaCores(available: number, quota: number | undefined, allowed
 
 let cores: number | undefined;
 
-/** `quotaCores` of this process, read once (a cgroup's quota is set when its container starts). */
+/**
+ * `quotaCores` of this process, read once (a cgroup's quota is set when its container starts). The CPUs it may run on
+ * are capped by those online too: a virtual machine's affinity mask can list CPUs it may plug in later.
+ */
 export function engineCores(): number {
   cores ??= process.platform === "linux"
-    ? quotaCores(availableParallelism(), cgroupCpuQuota(), allowedCpus() ?? cpus().length)
+    ? quotaCores(availableParallelism(), cgroupCpuQuota(), Math.min(allowedCpus() ?? Infinity, cpus().length || Infinity))
     : availableParallelism();
   return cores;
 }
