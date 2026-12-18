@@ -11,12 +11,11 @@
 //                           …/python.rs, …/php_view/…, …/phpdoc.rs, embed/*.rs, suppress/ruff-like readers, literal
 //                           parsers, the module graph and the import resolvers (the JSON rules' shared path list)
 //
-// Builds on core and rust/syntax.rerail (attached: an attribute and the item it applies to).
-#include "rust/syntax.rerail"
+// Builds on core, rust/syntax.rerail (`attached`), and rust/testing.rerail (`rust_test_cfg_attr`).
+#include "rust/testing.rerail"
 
 .decl native_test_item(n: node)
-native_test_item(n) :- kind(a, "attribute_item"), match("#\\[cfg\\((?:test|all\\(test\\b[^\\]]*)\\)\\]", a),
-    attached(a, n), kind(n, kk_1), ks_d113c5_1(kk_1).
+native_test_item(n) :- rust_test_cfg_attr(a), attached(a, n), kind(n, kk_1), ks_d113c5_1(kk_1).
 .decl in_native_test(n: node)
 in_native_test(n) :- native_test_item(t), within(n, t).
 
