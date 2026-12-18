@@ -1,0 +1,1 @@
+`rerail scan` marks each violation your branch introduced, compared with its merge base with the default branch (`introduced`, `mergeBase`, `summary.introduced`), and still lists them all. Fingerprints now also cover the clause and code, so fingerprints saved from earlier scans no longer match ([headless scan](docs/headless-scan.md#comparing-with-the-merge-base)).

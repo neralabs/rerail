@@ -185,7 +185,7 @@ describe("headless rerail scan", () => {
       paths: null,
       rulesSource: { kind: "worktree" },
       status: "completed",
-      summary: { violations: 1, failures: 0 },
+      summary: { violations: 1, failures: 0, introduced: 0 },
     });
     expect(report.repository.key).toMatch(/^clone:/u);
     // Worktree rules are listed as they are set; what a scan finds is logged, whatever the rule's mode.
@@ -193,6 +193,8 @@ describe("headless rerail scan", () => {
     expect(report.violations).toEqual([{
       ruleId: "needle", payloadHash: report.rules[0]!.payloadHash, mode: "log", code: "NEEDLE", clauseId: "needle", path: "a.py",
       start: { line: 2, column: 7 }, end: { line: 2, column: 13 }, message: "No NEEDLE", fingerprint: expect.stringMatching(/^[0-9a-f]{32}$/u),
+      // On main, committed: the merge base's own.
+      introduced: false,
     }]);
   });
 
@@ -4990,6 +4992,78 @@ Needle(n) :- kind(n, "identifier"), text(n, "NEEDLE").
     expect(listed.violations.map(violation => violation.path)).toEqual(["b.py"]);
   });
 
+  // Decision 0801: every finding is listed, and each says whether the merge base with the default branch lacks it.
+  it("lists every finding and marks those the merge base with the default branch lacks as introduced", async () => {
+    const root = checkout();
+    git(root, "checkout", "--quiet", "-b", "feature");
+    // a.py's NEEDLE is the merge base's though its line moves; the second copy is the branch's own.
+    writeFileSync(join(root, "a.py"), "# moved\n\na = 1\n  x = NEEDLE\ny = NEEDLE\n");
+    git(root, "commit", "--quiet", "-am", "a");
+    writeFileSync(join(root, "c.py"), "NEEDLE\n");
+    const report = await scan(root);
+    expect(report.status, JSON.stringify(report.failures)).toBe("completed");
+    expect(report.mergeBase).toEqual({ ref: "refs/heads/main", commit: git(root, "rev-parse", "main"), status: "completed" });
+    expect(report.violations.map(violation => [violation.path, violation.start?.line, violation.introduced])).toEqual([
+      ["a.py", 4, false], ["a.py", 5, true], ["c.py", 1, true],
+    ]);
+    expect(report.summary).toEqual({ violations: 3, failures: 0, introduced: 2 });
+    expect(describeScan(report)).toMatch(/^c\.py:1:1 \[needle\] No NEEDLE \(introduced\)$/mu);
+
+    // On the base branch only uncommitted work is introduced.
+    git(root, "checkout", "--quiet", "-f", "main");
+    writeFileSync(join(root, "a.py"), "a = 1\n  x = NEEDLE\nz = NEEDLE\n");
+    const onMain = await scan(root);
+    expect(onMain.mergeBase).toEqual({ ref: "refs/heads/main", commit: git(root, "rev-parse", "main"), status: "completed" });
+    // c.py is still there, untracked.
+    expect(onMain.violations.map(violation => [violation.path, violation.start?.line, violation.introduced])).toEqual([
+      ["a.py", 2, false], ["a.py", 3, true], ["c.py", 1, true],
+    ]);
+  });
+
+  // `.rerail` findings carry their matched text, not the engine's digest, and a rule that reads across files reads the
+  // whole merge base though only the files with findings are compared there.
+  it("compares a .rerail policy's findings, a cross-file one included, and a branch that only adds files", async () => {
+    const root = checkout();
+    writeFileSync(join(root, ".rerail/rules/calls.rerail"), `#include "core.rerail"
+.policy "calls" revision 1
+.language python
+.decl enabled()
+enabled() :- file_line("switch.py", _, "ENABLED = True").
+.violation C(at: node) "call"
+C(n) :- enabled(), kind(n, "call").
+`);
+    writeFileSync(join(root, "switch.py"), "ENABLED = True\n");
+    writeFileSync(join(root, "calls.py"), "run()\n");
+    git(root, "add", ".");
+    git(root, "commit", "--quiet", "-m", "calls");
+    git(root, "checkout", "--quiet", "-b", "feature");
+    // Only added files: the branch's own.
+    writeFileSync(join(root, "added.py"), "start()\n");
+    git(root, "add", "added.py");
+    git(root, "commit", "--quiet", "-m", "added");
+    const added = await scan(root);
+    expect(added.status, JSON.stringify(added.failures)).toBe("completed");
+    expect(added.violations.filter(violation => violation.ruleId === "calls").map(violation => [violation.path, violation.introduced]))
+      .toEqual([["added.py", true], ["calls.py", false]]);
+
+    // calls.py changed above its call, whose finding needs switch.py, which the comparison does not read at the merge base.
+    writeFileSync(join(root, "calls.py"), "# moved\n\nrun()\nstop()\n");
+    const moved = await scan(root);
+    expect(moved.status, JSON.stringify(moved.failures)).toBe("completed");
+    expect(moved.violations.filter(violation => violation.ruleId === "calls").map(violation => [violation.path, violation.start?.line, violation.introduced]))
+      .toEqual([["added.py", 1, true], ["calls.py", 3, false], ["calls.py", 4, true]]);
+  }, 60_000);
+
+  it("compares nothing where there is no default branch, and says so", async () => {
+    const root = checkout();
+    git(root, "branch", "--quiet", "-m", "trunk");
+    const report = await scan(root);
+    expect(report.status, JSON.stringify(report.failures)).toBe("completed");
+    expect(report.mergeBase).toBeNull();
+    expect(report.violations).toEqual([expect.not.objectContaining({ introduced: expect.anything() })]);
+    expect(report.summary).toEqual({ violations: 1, failures: 0 });
+  });
+
   it.skipIf(!honoursNoLazyFetch())("lists an edited rename in a partial clone without the source's blob, and fetches nothing", async () => {
     const origin = checkout();
     mkdirSync(join(origin, "old"));
@@ -5171,7 +5245,7 @@ Needle(n) :- kind(n, "identifier"), text(n, "NEEDLE").
         rules: [],
         failures: [{ code: "checkout-not-audited", message: expect.stringMatching(/[\\/]sub was not audited, so no rules ran: Rerail has no record of .+[\\/]sub$/u), path: null, ruleId: null }],
       });
-      expect(report.summary).toEqual({ violations: 0, failures: 1 });
+      expect(report.summary).toEqual({ violations: 0, failures: 1, introduced: 0 });
     },
   );
 
