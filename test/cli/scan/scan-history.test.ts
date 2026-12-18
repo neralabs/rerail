@@ -5,10 +5,25 @@ import { join, resolve } from "node:path";
 import Database from "better-sqlite3";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { runAuditCommand } from "../../../src/cli/audit-cli.js";
+import { runSessionEndScan } from "../../../src/cli/session-end-scan/session-end-scan.js";
 import type { ScanReport } from "../../../src/cli/headless-scan.js";
 import { openRerailDatabase, runRerailPolicies } from "../../../src/engine/index.js";
 import { removeFolderSync } from "../../support/platform/remove-folder.js";
 import { setUpTestRepository } from "../../support/repository-rules.js";
+
+/** Called as a record starts waiting for the write lock. */
+const lockWaits: Array<() => void> = [];
+vi.mock("../../../src/engine/storage/write-lock-wait.js", async importOriginal => {
+  const actual = await importOriginal<{ waitForWriteLock: (...args: unknown[]) => Promise<boolean> }>();
+  return {
+    ...actual,
+    waitForWriteLock: (...args: unknown[]) => {
+      const waiting = actual.waitForWriteLock(...args);
+      for (const told of lockWaits.splice(0)) told();
+      return waiting;
+    },
+  };
+});
 
 const roots: string[] = [];
 afterEach(() => {
@@ -76,22 +91,17 @@ describe("rerail scan's history", () => {
     }
   }, 120_000);
 
-  // The daemon's scan at a session's end runs beside the daemon, which may hold the write lock as the scan records.
+  // The daemon's scan at a session's end runs beside the daemon, which may hold the write lock as the scan records:
+  // the lock is held from before the scan, and given back once the record waits for it.
   it("records the daemon's scan at a session's end as the working tree's state, waiting while another holds the write lock", async () => {
     const { root, databasePath } = branch();
-    // Taken as the report is printed, just before the scan records it, and given back while the record may still wait.
     const holder = new Database(databasePath);
-    let released: Promise<void> | undefined;
-    const stdout = {
-      write: () => {
-        holder.exec("BEGIN IMMEDIATE");
-        released = new Promise<void>(release => setTimeout(() => { holder.exec("COMMIT"); release(); }, 2_000));
-        return true;
-      },
-    };
+    holder.exec("BEGIN IMMEDIATE");
+    const waiting = Promise.withResolvers<void>();
+    lockWaits.push(() => waiting.resolve());
+    const released = waiting.promise.then(() => holder.exec("COMMIT"));
     try {
-      expect(await runAuditCommand("scan", ["--repo", root, "--scope", "git-diff", "--base", "main", "--history-origin", "state", "--json", "--no-send"],
-        { home: join(root, ".home"), stdout })).toBe(0);
+      expect(await runSessionEndScan({ checkout: root, databasePath }, "test")).toBe(1);
     } finally {
       await released;
       holder.close();
@@ -101,6 +111,19 @@ describe("rerail scan's history", () => {
       expect(database.$client.prepare(`SELECT audit.origin, audit.scope, fact.at_merge_base AS atMergeBase
         FROM audit_violations fact JOIN audits audit USING (audit_id) ORDER BY fact.ordinal`).all())
         .toEqual([{ origin: "state", scope: "touched-files", atMergeBase: 1 }, { origin: "state", scope: "touched-files", atMergeBase: 0 }]);
+    } finally {
+      database.$client.close();
+    }
+  }, 120_000);
+
+  // With no default branch, nothing can be introduced: the daemon's scan at a session's end scans nothing.
+  it("scans nothing at a session's end in a checkout with no default branch", async () => {
+    const { root, databasePath } = branch();
+    git(root, "branch", "--quiet", "-m", "main", "trunk");
+    expect(await runSessionEndScan({ checkout: root, databasePath }, "test")).toBe(0);
+    const database = openRerailDatabase(databasePath);
+    try {
+      expect(database.$client.prepare("SELECT count(*) FROM audits").pluck().get()).toBe(0);
     } finally {
       database.$client.close();
     }

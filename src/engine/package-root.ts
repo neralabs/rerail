@@ -39,6 +39,8 @@ export const ENTRY_POINTS = {
   startStateReader: "dist/runtime/start-state-reader.js",
   /** The uninstall's child process that reads a process's start through the engine (`src/engine/process-reader.ts`). */
   processReader: "dist/engine/process-reader.js",
+  /** The daemon's scan of a checkout's working tree at a session's end (`src/cli/session-end-scan/entry.ts`). */
+  sessionEndScan: "dist/cli/session-end-scan/entry.js",
   claudeHook: "dist/hosts/claude/claude-hook.js",
   claudeStatus: "dist/hosts/claude/claude-status.js",
   /** Not started: the shell Claude Code runs the status command in reads it (`. <file>`). */

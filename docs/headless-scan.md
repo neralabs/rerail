@@ -401,8 +401,9 @@ The daemon runs the same scan when a coding agent's session ends, in the checkou
 after 20 minutes. It records with origin `state` instead of `scan`, counted the same way. This is how changes no agent
 made, a person's edits, a script's or Git's, reach the history: an agent's edit checks judge only agents' changes. A
 checkout with no default branch is not scanned, since nothing could count. A session that ends nothing changed costs a
-few seconds; on this repository, a branch with 58 changed files took 2 to 3.5 minutes. `RERAIL_SESSION_END_SCANS=off`
-set for the daemon turns these scans off.
+few seconds; on this repository, a branch with 58 changed files took 2 to 3.5 minutes. A scan that fails, or whose
+findings cannot be recorded, is told in `daemon.log`, and the daemon's stop ends a scan still running.
+`RERAIL_SESSION_END_SCANS=off` set for the daemon turns these scans off.
 
 The merge base's scan keeps nothing in the content cache, so a scan of a branch with violations in changed files runs
 the rules over those files twice.

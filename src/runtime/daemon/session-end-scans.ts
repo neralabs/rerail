@@ -5,14 +5,13 @@
  *
  * A scan reads every rule over the changed files and can hold gigabytes, so one runs at a time, for the whole daemon,
  * in a child process at the lowest priority with a deadline. A checkout asked for again while its scan runs is scanned
- * once more after it; while it waits, asking again adds nothing. The daemon's stop kills the scan running.
+ * once more after it; while it waits, asking again adds nothing. The daemon's stop ends the scan running, and waits
+ * for it to exit.
  */
-import { spawn } from "../../engine/child-process.js";
+import { endProcessTree, spawn } from "../../engine/child-process.js";
 import { setPriority } from "node:os";
-import { basename, dirname, join } from "node:path";
-import { defaultBaseRef } from "../../engine/audit/merge-base.js";
+import { dirname, isAbsolute, join } from "node:path";
 import { ENTRY_POINTS, PACKAGE_ROOT } from "../../engine/package-root.js";
-import { RERAIL_DATABASE_FILE } from "../../engine/storage/rerail-home.js";
 import { nodeExecutable } from "../daemon-control.js";
 
 /** Scans `checkout`, ending early when `signal` aborts. */
@@ -47,7 +46,7 @@ export class SessionEndScans {
     this.#next();
   }
 
-  /** Asks for nothing more and kills the scan running, once it has ended. */
+  /** Asks for nothing more, ends the scan running, and resolves once it has exited. */
   async stop(): Promise<void> {
     this.#stopped = true;
     this.#waiting.length = 0;
@@ -75,40 +74,70 @@ export class SessionEndScans {
   }
 }
 
-/**
- * The daemon's scans (`scanWithCli`), each reading the configuration of, and recording in, the Rerail home whose
- * database is `databasePath`, as the daemon's sessions do; none where the database is not a home's by its name.
- */
-export function homeScans(databasePath: string): CheckoutScan {
-  if (basename(databasePath) !== RERAIL_DATABASE_FILE) return async () => undefined;
-  const home = dirname(databasePath);
-  return (checkout, signal) => scanWithCli(home, checkout, signal);
+/** What the daemon hands the child that scans a checkout at a session's end (`ENTRY_POINTS.sessionEndScan`). */
+export interface SessionEndScanPayload {
+  /** The folder Rerail records the checkout at. */
+  readonly checkout: string;
+  /** The daemon's database: the scan reads the configuration of its Rerail home, and records its findings there. */
+  readonly databasePath: string;
+}
+
+/** `text`, the child's one argument, as the payload it holds; throws for any other text. */
+export function sessionEndScanPayload(text: string): SessionEndScanPayload {
+  const value: unknown = JSON.parse(text);
+  if (typeof value !== "object" || value === null) throw new Error("the payload is not an object");
+  const { checkout, databasePath } = value as Record<string, unknown>;
+  if (typeof checkout !== "string" || !isAbsolute(checkout)) throw new Error("the payload's checkout is not an absolute path");
+  if (typeof databasePath !== "string" || !isAbsolute(databasePath)) throw new Error("the payload's databasePath is not an absolute path");
+  return { checkout, databasePath };
 }
 
 /**
- * `rerail scan` in the Rerail home `home` of what changed in `checkout` since the merge base with its default branch,
- * recorded with origin `state`; nothing where it has no default branch, where nothing can be introduced.
+ * The daemon's scans: each in a child (`entry`, `ENTRY_POINTS.sessionEndScan` but in tests) recording in the database
+ * at `databasePath`.
  */
-async function scanWithCli(home: string, checkout: string, signal: AbortSignal): Promise<void> {
-  const base = defaultBaseRef(checkout);
-  if (base === undefined) return;
-  const args = [join(PACKAGE_ROOT, ENTRY_POINTS.cli), "--rerail-managed-child", "scan", "--repo", checkout, "--scope", "git-diff",
-    "--base", base, "--history-origin", "state", "--no-send"];
-  const child = spawn(nodeExecutable(), args, {
-    stdio: ["ignore", "pipe", "pipe"], signal, timeout: SESSION_END_SCAN_DEADLINE_MS, env: { ...process.env, RERAIL_HOME: home },
+export function homeScans(databasePath: string, entry = join(PACKAGE_ROOT, ENTRY_POINTS.sessionEndScan)): CheckoutScan {
+  return async (checkout, signal) => await scanInChild(entry, { checkout, databasePath }, signal);
+}
+
+/**
+ * Runs `entry`, the child that scans `payload.checkout` (`cli/session-end-scan/`), and resolves once it exits 0; rejects with
+ * what it said last otherwise. The child leads a process group of its own, so an abort or the deadline ends it with
+ * what it started ({@link endProcessTree}), and the promise settles only when it has exited: the daemon's stop goes on
+ * to close its stores once no scan holds them.
+ */
+async function scanInChild(entry: string, payload: SessionEndScanPayload, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) return;
+  const child = spawn(nodeExecutable(), [entry, JSON.stringify(payload)], {
+    stdio: ["ignore", "pipe", "pipe"], detached: true, env: { ...process.env, RERAIL_HOME: dirname(payload.databasePath) },
   });
-  // The text report's last lines say why a scan failed: its failures, then its summary.
+  // What the child says last tells why it failed.
   let said = "";
   const keep = (chunk: string): void => { said = (said + chunk).slice(-4_000); };
-  child.stdout.setEncoding("utf8").on("data", keep);
-  child.stderr.setEncoding("utf8").on("data", keep);
+  child.stdout?.setEncoding("utf8").on("data", keep);
+  child.stderr?.setEncoding("utf8").on("data", keep);
   // The lowest priority: the scan waits for the agents' own work.
   if (child.pid !== undefined) try { setPriority(child.pid, 19); } catch { /* It still runs, at the daemon's priority. */ }
-  const { promise, resolve, reject } = Promise.withResolvers<void>();
-  child.once("error", reject);
-  child.once("close", (code, killed) => {
-    if (code === 0) resolve();
-    else reject(new Error(`rerail scan ended with ${killed ?? `exit ${String(code)}`}${said === "" ? "" : `: ${said.trim()}`}`));
-  });
-  await promise;
+  let ended: string | undefined;
+  const end = (why: string): void => {
+    ended ??= why;
+    endProcessTree(child, { group: true });
+  };
+  const onAbort = (): void => end("stopped");
+  signal.addEventListener("abort", onAbort, { once: true });
+  const deadline = setTimeout(() => end(`killed past its deadline of ${SESSION_END_SCAN_DEADLINE_MS / 60_000} minutes`), SESSION_END_SCAN_DEADLINE_MS);
+  deadline.unref();
+  try {
+    await new Promise<void>((resolve, reject) => {
+      // A child that never started emits `error` and no `close`; one that started always closes.
+      child.once("error", error => { if (child.pid === undefined) reject(error); });
+      child.once("close", (code, killed) => {
+        if (code === 0 && ended === undefined) resolve();
+        else reject(new Error(`the scan ${ended ?? `ended with ${killed ?? `exit ${String(code)}`}`}${said.trim() === "" ? "" : `: ${said.trim()}`}`));
+      });
+    });
+  } finally {
+    clearTimeout(deadline);
+    signal.removeEventListener("abort", onAbort);
+  }
 }
