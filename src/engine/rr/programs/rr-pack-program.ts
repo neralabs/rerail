@@ -1,0 +1,130 @@
+/** Prepare a pack's combined file-local program without opening a checkout or running an edit. */
+import { createHash } from "node:crypto";
+import { join } from "node:path";
+import { engineBuild } from "../../catalog/pack-compile-checks.js";
+import type { RuleCatalog } from "../../catalog/repository-model.js";
+import { rerailRuleDocuments, rerailRuleFiles, type RerailRuleFile } from "../../catalog/rerail-rules/rerail-rule.js";
+import type { RerailRuleEntry } from "../../code-rule/code-rule-dsl-catalog.js";
+import { withHomeLock } from "../../native/file-lock.js";
+import { compareDeterministicStrings } from "../../stable-json.js";
+import { preparationBudgets } from "../rr-budgets.js";
+import { runChild } from "../rr-child-process.js";
+import { hasImage, publishImage } from "./rr-program-image.js";
+import { unchangedRules } from "../rr-rule-files.js";
+import { rrRunOptions, rrRunPolicies } from "../rr-runner.js";
+
+// Reserve disk and a preparer for large groups. A single installed pack can otherwise evict a larger program.
+const LARGE_GROUP = 128;
+type LocalRule = Pick<RerailRuleEntry, "documents" | "config" | "files">;
+
+export interface LocalProgram {
+  readonly policies: readonly string[];
+  readonly options: Readonly<Record<string, Readonly<Record<string, unknown>>>>;
+  readonly files?: readonly RerailRuleFile[] | undefined;
+}
+
+/** Order matters to batching. The files include transitive library reads and the directives selecting each grammar. */
+export function programKey(program: LocalProgram, engine = program.files && engineBuild()): string | undefined {
+  if (engine === undefined || program.files === undefined) return undefined;
+  const { RERAIL_BATCH_PACK, RERAIL_RR_LIB, RERAIL_DEVICE } = process.env;
+  const files = program.files.map(({ path, sha256 }) => [path, sha256]);
+  const inputs = [engine, program.policies, files, program.options, RERAIL_BATCH_PACK, RERAIL_RR_LIB, RERAIL_DEVICE];
+  return createHash("sha256").update(JSON.stringify(inputs)).digest("hex");
+}
+
+/** Only a published image calls for a worker with a different store. */
+export function publishedKey(home: string, program: LocalProgram): string | undefined {
+  if (program.policies.length < LARGE_GROUP) return undefined;
+  const key = programKey(program);
+  return key !== undefined && hasImage(home, key) ? key : undefined;
+}
+
+export function localProgram(rules: readonly LocalRule[]): LocalProgram {
+  return { policies: rrRunPolicies(rules), options: rrRunOptions(rules), files: rules.flatMap(rule => rule.files) };
+}
+
+/** Keep the native batch stable across file scopes. Small packs and individual rules still run only their matches. */
+export function localGroups(active: readonly RerailRuleEntry[], matching = active): RerailRuleEntry[][] {
+  const packs = Map.groupBy(active, rule => rule.provenance.source.packId);
+  const wanted = new Set(matching.map(rule => rule.provenance.source.packId));
+  const groups: RerailRuleEntry[][] = [];
+  for (const [id, rules] of packs) {
+    if (id === null || !wanted.has(id) || rules.length < LARGE_GROUP) continue;
+    groups.push(rules);
+    wanted.delete(id);
+  }
+  const rest = matching.filter(rule => wanted.has(rule.provenance.source.packId));
+  if (rest.length > 0) groups.push(rest);
+  return groups;
+}
+
+/** Recheck the inputs after the child exits. A pack update may have run while the program was being built. */
+async function build(home: string, key: string, program: LocalProgram): Promise<void> {
+  if (hasImage(home, key)) return;
+  const policies = [...program.policies];
+  // The preparer writes only its private image, even when checkout runs keep their store.
+  await runChild(out => ({ kind: "prepare", policies, options: program.options, out }),
+    { cwd: home, budgets: preparationBudgets() }, async (directory, outcome) => {
+      if (outcome.status !== "completed" || outcome.value !== true) return;
+      if (unchangedRules([{ id: key, files: program.files! }]).failures.length !== 0) return;
+      await publishImage(home, key, join(directory, "image"));
+    });
+}
+
+/** Opening registers the work before yielding. An edit can join its own build without occupying a worker. */
+const preparing = new Map<string, Map<string, Promise<boolean>>>();
+
+export function pendingPreparation(home: string, program: LocalProgram): Promise<boolean> | undefined {
+  const builds = preparing.get(home);
+  if (!builds || program.policies.length < LARGE_GROUP) return undefined;
+  const key = programKey(program);
+  return key === undefined ? undefined : builds.get(key);
+}
+
+export async function prepareLocalProgram(home: string, program: LocalProgram): Promise<boolean> {
+  if (program.policies.length < LARGE_GROUP) return false;
+  const key = programKey(program);
+  if (key === undefined) return false;
+  if (hasImage(home, key)) return true;
+  const builds = preparing.get(home) ?? new Map<string, Promise<boolean>>();
+  const existing = builds.get(key);
+  if (existing) return existing;
+  // Only one child in this process spends the preparation budget for a home at a time.
+  const result = Promise.all(builds.values()).then(() => publish(home, key, program)).finally(() => {
+    builds.delete(key);
+    if (builds.size === 0) preparing.delete(home);
+  });
+  builds.set(key, result);
+  preparing.set(home, builds);
+  return result;
+}
+
+async function publish(home: string, key: string, program: LocalProgram): Promise<boolean> {
+  try {
+    await withHomeLock(home, { name: "rr-programs", busy: () => new Error("Another pack is being prepared") },
+      () => build(home, key, program));
+    return hasImage(home, key);
+  } catch {
+    // A read-only home, a full disk or a concurrent preparation cannot invalidate a checked installation.
+    return false;
+  }
+}
+
+function installedRule(catalog: RuleCatalog, id: string): LocalRule[] {
+  const document = catalog.documents.get(id);
+  if (document?.kind !== "rerail" || document.rule.toolCalls) return [];
+  const documents = rerailRuleDocuments(document.rule);
+  if (!documents.every(part => part.fileLocal)) return [];
+  return [{ documents, config: null, files: rerailRuleFiles(document.rule) }];
+}
+
+/** Match the catalog's deterministic order, not the pack manifest's display order. */
+export async function prepareInstalledPacks(home: string, catalog: RuleCatalog, installed: readonly { id: string }[]): Promise<void> {
+  for (const { id } of installed) {
+    const pack = catalog.packs.get(id);
+    if (!pack || pack.rules.length < LARGE_GROUP) continue;
+    const ids = pack.rules.filter(rule => rule.on && !catalog.notRun.has(rule.id)).map(rule => rule.id);
+    const rules = ids.sort(compareDeterministicStrings).flatMap(rule => installedRule(catalog, rule));
+    await prepareLocalProgram(home, localProgram(rules));
+  }
+}

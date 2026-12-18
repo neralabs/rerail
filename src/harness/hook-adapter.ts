@@ -1,6 +1,6 @@
-import { createHash, randomUUID } from "node:crypto";
 import { lstatSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
+import { createRequire } from "node:module";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
@@ -35,7 +35,9 @@ interface PreparedGuidance {
   record?: ReceiptRecorder;
 }
 
-const preparedGuidance = new WeakMap<HookOutput, PreparedGuidance>();
+const PREPARED_GUIDANCE_KEY = Symbol.for("rerail.hook.preparedGuidance");
+const preparedGuidance = ((globalThis as Record<symbol, unknown>)[PREPARED_GUIDANCE_KEY]
+  ??= new WeakMap<HookOutput, PreparedGuidance>()) as WeakMap<HookOutput, PreparedGuidance>;
 
 /**
  * `output` as a steer whose receipt is recorded once it is written, crediting `ruleIds`. A note that names no rule (a
@@ -79,8 +81,14 @@ export function deliveryRuleIds(deliveries: readonly AdapterDelivery[]): string[
   return [...new Set(deliveries.filter(carriesText).flatMap(delivery => [...delivery.ruleIds]))];
 }
 
+const adapterCryptoRequire = createRequire(import.meta.url);
+let adapterCryptoModule: typeof import("node:crypto") | undefined;
+function adapterCrypto(): typeof import("node:crypto") {
+  return (adapterCryptoModule ??= adapterCryptoRequire("node:crypto") as typeof import("node:crypto"));
+}
+
 function sessionFile(storageRoot: string, host: HookHost, kind: "pending" | "locks", sessionId: string, extension: string): string {
-  return join(storageRoot, `${host}-${kind}`, `${createHash("sha256").update(sessionId).digest("hex")}.${extension}`);
+  return join(storageRoot, `${host}-${kind}`, `${adapterCrypto().createHash("sha256").update(sessionId).digest("hex")}.${extension}`);
 }
 
 export function pendingPath(storageRoot: string, host: HookHost, sessionId: string): string {
@@ -462,7 +470,7 @@ async function withLockFile<T>(
   operation: (lock: SessionLock) => Promise<T>,
   timing: LockTiming,
 ): Promise<T> {
-  const owner = JSON.stringify({ pid: process.pid, token: randomUUID() } satisfies LockOwner);
+  const owner = JSON.stringify({ pid: process.pid, token: adapterCrypto().randomUUID() } satisfies LockOwner);
   let folderReady: Promise<void> | undefined;
   let stopHolding: (() => void) | undefined;
   let taking: Promise<void> | undefined;
@@ -554,7 +562,7 @@ async function emitSerializedHookOutput(output: HookOutput, serialized: string, 
     stdout.removeListener?.("error", written.reject);
   }
   const prepared = preparedGuidance.get(output);
-  await prepared?.record?.(randomUUID(), prepared.ruleIds);
+  await prepared?.record?.(adapterCrypto().randomUUID(), prepared.ruleIds);
 }
 
 /**
@@ -609,7 +617,9 @@ function refreshStep(cli: string): string {
  * Answers whose hook stopped waiting for work it handed on (`endsOnceWritten`): the hook entry's process ends once one
  * is written.
  */
-const handedOn = new WeakSet<HookOutput>();
+const HANDED_ON_KEY = Symbol.for("rerail.hook.handedOn");
+const handedOn = ((globalThis as Record<symbol, unknown>)[HANDED_ON_KEY]
+  ??= new WeakSet<HookOutput>()) as WeakSet<HookOutput>;
 
 /**
  * `output`, for a hook that stopped waiting for the answer to work it handed on: the connection the answer would come

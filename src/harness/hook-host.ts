@@ -4,14 +4,14 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import type { AdapterDelivery, AdapterEvent, AdapterSession, EventAnswerFacts, EventHandover, RerailHost } from "../engine/adapter-contract.js";
 import { steers } from "../engine/catalog/rule-mode.js";
 import { resolveSessionPaths } from "../runtime/session-paths.js";
-import { readRepositoryState } from "../presentation/session-presentation.js";
+import { readHookRepositoryState } from "../runtime/daemon/hook-presentation.js";
 import {
   engineLink,
   engineRequestBody,
   type EngineLink,
   type EngineRuntimeConfiguration,
 } from "../runtime/daemon/engine-link.js";
-import { DATABASE_CORRUPT, eventErrorCode, RERAIL_EVENT_MAX_FRAME_BYTES } from "../runtime/event-protocol.js";
+import { DATABASE_CORRUPT, eventErrorCode, RERAIL_EVENT_MAX_FRAME_BYTES } from "../runtime/daemon/event-wire.js";
 import { databaseFailure, DATABASE_RECOVERY_ADVICE } from "../engine/storage/damage/database-damage.js";
 import { leaveUntaken, UntakenFolderFullError } from "../engine/storage/hook-records/untaken-events.js";
 import { scrubValue } from "../engine/secret-scrub.js";
@@ -75,6 +75,15 @@ async function readHookStart(workspace: string, databasePath?: string): Promise<
   return (await loadHookFallback()).isRerailStarted(workspace, databasePath);
 }
 
+export async function recordHookReceipt(
+  endpoint: EngineEndpoint,
+  configuration: EngineRuntimeConfiguration,
+  databasePath: string,
+  receipt: { session: AdapterSession; receiptId: string; ruleIds: string[] },
+): Promise<void> {
+  await (await loadHookFallback()).recordReceipt(engineLink(endpoint), configuration, databasePath, receipt);
+}
+
 /**
  * What a session starting in `workspace` where Rerail is off tells the person (`offHereNote`). Like `offHereNote` it never
  * throws: where the module that holds the note does not load, the person is told nothing.
@@ -104,7 +113,7 @@ export async function hookRerailStarted(
   host: RerailHost, workspace: string, databasePath?: string, readStarted: ReadLocalStart = readHookStart,
 ): Promise<boolean> {
   if (databasePath === undefined && await daemonLeftEventUntaken() === undefined) {
-    const answered = await readRepositoryState(workspace, host);
+    const answered = await readHookRepositoryState(workspace, host);
     if (answered !== null) return rerailRunsIn(answered);
   }
   return await readStarted(workspace, databasePath);

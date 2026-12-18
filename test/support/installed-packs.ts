@@ -98,6 +98,19 @@ interface PackRuleEntry {
   readonly id: string;
   readonly document: string;
   readonly parts?: readonly string[];
+  readonly on?: boolean;
+}
+
+/** Keep the selected Python rules as shipped, plus enabled rules to exercise a large pack when requested. */
+export function pythonPackOf(folder: string, ruleIds: readonly string[], enabled = 0): string {
+  const python = repositoryPath("packs", "python");
+  mkdirSync(join(folder, "rules"), { recursive: true });
+  const pack = JSON.parse(readFileSync(join(python, "pack.json"), "utf8")) as { rules: PackRuleEntry[] };
+  const extra = pack.rules.filter(rule => rule.on !== false).slice(0, enabled);
+  const rules = pack.rules.filter(rule => ruleIds.includes(rule.id) || extra.includes(rule));
+  writeFileSync(join(folder, "pack.json"), JSON.stringify({ ...pack, rules }));
+  for (const file of ["package.json", ...rules.flatMap(rule => [rule.document, ...(rule.parts ?? [])])]) copyFileSync(join(python, file), join(folder, file));
+  return folder;
 }
 
 /**

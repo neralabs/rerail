@@ -1,21 +1,27 @@
-import { Agent, request, type ClientRequest } from "node:http";
+import type { Agent, ClientRequest } from "node:http";
+import { createRequire } from "node:module";
 import type { AdapterDelivery, AdapterEvent } from "../../engine/adapter-contract.js";
 import { DAEMON_ACCESS_HEADER, ENGINE_ANSWER_WAIT_MS, type EngineEndpoint } from "../daemon-control.js";
 import {
   decodeEngineRefusal,
   decodeRerailEventResult,
-  EngineRequestSchema,
+  encodeEngineRequest,
+  encodeReceiptRequest,
   EVENT_ANSWER_HEADER,
   EVENT_ANSWER_WITH_UNACCEPTED_NOTE,
-  ReceiptRequestSchema,
-  RERAIL_EVENT_MAX_FRAME_BYTES,
   type EngineRuntimeConfiguration,
   type RerailEventErrorCode,
   type RerailEventSuccessFrame,
   type SteerReceipt,
-} from "../event-protocol.js";
+} from "./event-wire.js";
 
 export type { EngineRuntimeConfiguration };
+
+const require = createRequire(import.meta.url);
+let httpModule: typeof import("node:http") | undefined;
+function nodeHttp(): typeof import("node:http") {
+  return (httpModule ??= require("node:http") as typeof import("node:http"));
+}
 
 /** The path a hook posts its event to (`ingestEngineEvent`). */
 export const EVENTS_PATH = "/events";
@@ -24,9 +30,7 @@ export const RECEIPTS_PATH = "/receipts";
 
 /** The body that hands `event` to the engine service: over its socket, or left untaken in the home (`untaken-events.ts`). */
 export function engineRequestBody(event: AdapterEvent, configuration?: EngineRuntimeConfiguration): string {
-  const body = JSON.stringify(EngineRequestSchema.parse({ event, configuration }));
-  if (Buffer.byteLength(body) > RERAIL_EVENT_MAX_FRAME_BYTES) throw new RangeError("Kernel event exceeds frame limit");
-  return body;
+  return encodeEngineRequest(event, configuration);
 }
 
 /**
@@ -73,7 +77,7 @@ interface EngineCall {
 /** Posts `body` to `path` on the engine socket at `endpoint`, with its capability, as `call` says. The request is the caller's to bound. */
 function postEngine(endpoint: EngineEndpoint, { agent, headers }: EngineCall, path: string, body: string): { sent: ClientRequest; answer: Promise<EngineAnswer> } {
   const answer = Promise.withResolvers<EngineAnswer>();
-  const sent = request(
+  const sent = nodeHttp().request(
     {
       socketPath: endpoint.socketPath,
       method: "POST",
@@ -154,7 +158,7 @@ async function handEngineReceipt(
   configuration: EngineRuntimeConfiguration | undefined,
   signal?: AbortSignal,
 ): Promise<boolean> {
-  const { sent, answer } = post(RECEIPTS_PATH, JSON.stringify(ReceiptRequestSchema.parse({ receipt, configuration })));
+  const { sent, answer } = post(RECEIPTS_PATH, encodeReceiptRequest(receipt, configuration));
   const drop = (): void => void sent.destroy(new Error("The hook stopped waiting for the Rerail daemon"));
   signal?.addEventListener("abort", drop, { once: true });
   try {
@@ -183,7 +187,8 @@ export interface EngineLink {
 }
 
 export function engineLink(endpoint: EngineEndpoint): EngineLink {
-  const agent = new Agent({ keepAlive: true });
+  const { Agent: HttpAgent } = nodeHttp();
+  const agent = new HttpAgent({ keepAlive: true });
   return {
     ingest: (event, configuration, written) => ingestEngineEventAnswer(endpoint, event, configuration, agent, written),
     handReceipt: (receipt, configuration, signal) => handEngineReceipt((path, body) => postEngine(endpoint, { agent }, path, body), receipt, configuration, signal),

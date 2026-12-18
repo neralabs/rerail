@@ -17,7 +17,6 @@
  * its engine and one that cannot do not see each other's lock; both run from one package, and so agree, unless two
  * Rerail versions update the home at the same moment.
  */
-import { randomUUID } from "node:crypto";
 import { readFileSync, rmdirSync, rmSync, unlinkSync } from "node:fs";
 import { mkdir, readdir, readFile, rm, rmdir, unlink } from "node:fs/promises";
 import { join } from "node:path";
@@ -25,6 +24,11 @@ import { heldOnWindows, removeWithRetry, renameWithRetry, replaceFile } from "..
 import { processState } from "../process-liveness.js";
 import { keepFolderPrivate, type PrivateMachine } from "../storage/private-files.js";
 import { loadNativeBinding, type NativeBinding } from "./native.js";
+
+/** Only the update command's fallback lock needs crypto. Hooks also import this file. */
+function randomUUID(): string {
+  return process.getBuiltinModule("node:crypto").randomUUID();
+}
 
 /** In the Rerail home: the lock files. */
 export const LOCKS_DIR = "locks";

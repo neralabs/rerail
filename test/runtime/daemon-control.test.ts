@@ -1,4 +1,5 @@
 import * as childProcess from "node:child_process";
+import { stubDaemonRequest } from "./support/daemon-request.js";
 import { spawn, type ChildProcess, type SpawnOptions } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { EventEmitter, once } from "node:events";
@@ -144,6 +145,7 @@ describe("Rerail daemon control", () => {
    * which a Windows lookup refuses, and no engine pipe. The Windows rules have their own tests below.
    */
   const posix = fakeMachine("linux", { kill: (pid, signal) => process.kill(pid, signal) });
+  const earlyExit = fakeMachine("win32", { spawnDetached: () => ({ pid: DEAD_PID, exitCode: () => 1 }) });
 
   beforeEach(async () => {
     home = await mkdtemp(join(tmpdir(), "rerail-home-"));
@@ -199,14 +201,14 @@ describe("Rerail daemon control", () => {
     const stateFile = join(home, DAEMON_STATE_FILE);
     await writeFile(stateFile, JSON.stringify(stateFor({ pid: foreignPid!, accessToken: "secret-capability" })));
     const probe = vi.fn(async () => Response.json({ status: "ok", pid: foreignPid }));
-    vi.stubGlobal("fetch", probe);
+    stubDaemonRequest(probe);
     try {
       expect(processAlive(foreignPid!)).toBe(true);
       expect(await lookupDaemon(home)).toEqual({ status: "absent" });
       expect(probe).not.toHaveBeenCalled();
       expect(existsSync(stateFile)).toBe(false);
     } finally {
-      vi.unstubAllGlobals();
+      vi.restoreAllMocks();
     }
   });
 
@@ -236,13 +238,13 @@ describe("Rerail daemon control", () => {
 
       // A record whose capability the engine does not hold is another's, and its URL is never sent one.
       const probe = vi.fn(async () => Response.json({ status: "ok", pid: process.pid }));
-      vi.stubGlobal("fetch", probe);
+      stubDaemonRequest(probe);
       await writeFile(stateFile, JSON.stringify({ ...state, accessToken: "another-capability" }));
       expect(await lookupDaemon(home, sandboxed)).toEqual({ status: "absent" });
       expect(probe).not.toHaveBeenCalled();
       expect(existsSync(stateFile)).toBe(false);
     } finally {
-      vi.unstubAllGlobals();
+      vi.restoreAllMocks();
       await daemon.close();
     }
   });
@@ -792,34 +794,35 @@ describe("Rerail daemon control", () => {
     expect(lockChecks).toBe(1);
     const launching = new Error("the start went on to launch a daemon");
     const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
-    await expect(startDaemon({ home, packageRoot, ensureSqlite: async () => { throw launching; } }, { dev: true, port: 0 }, machine))
+    await expect(startDaemon({ home, packageRoot }, { dev: true, port: 0 }, { ...machine, spawn: () => { throw launching; } }))
       .rejects.toBe(launching);
     expect(lockChecks).toBe(2);
   }, 40_000);
 
-  it("repairs the SQLite binding before spawning, and surfaces an unrepairable binding instead of a daemon crash", async () => {
-    const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
-    const repaired: string[] = [];
-    const running = await startDaemon(
-      { home, packageRoot, ensureSqlite: async root => { repaired.push(root); return { prefix: root, rebuilt: false }; } },
-      { dev: true, port: 0 },
-    );
-    try {
-      expect(repaired).toEqual([packageRoot]);
-      expect(running.started).toBe(true);
-      // The daemon it launched holds none of the start's handles, the lock among them.
-      expect(await withStartLock(home, async () => "the start lock is free")).toBe("the start lock is free");
-    } finally {
-      await stopDaemon(home);
-    }
+  it("does not check SQLite before launching or after a failed spawn", async () => {
+    const failure = new Error("the daemon did not spawn");
+    const ensureSqlite = vi.fn(async (root: string) => ({ prefix: root, rebuilt: false }));
+    const machine = { ...posix, spawn: () => { throw failure; } };
+    await expect(startDaemon({ home, packageRoot: PACKAGE_ROOT, ensureSqlite }, { dev: true, port: 0 }, machine)).rejects.toBe(failure);
+    expect(ensureSqlite).not.toHaveBeenCalled();
+  });
 
-    const failure = new Error("better-sqlite3 in /nowhere cannot load under Node 25.2.1 (ABI 141) and npm rebuild did not fix it.");
-    await expect(startDaemon(
-      { home, packageRoot, ensureSqlite: async () => { throw failure; } },
-      { dev: true, port: 0 },
-    )).rejects.toBe(failure);
-    expect(existsSync(join(home, DAEMON_STATE_FILE))).toBe(false);
-    expect(await withStartLock(home, async () => "the start lock is free")).toBe("the start lock is free");
+  it.each([false, true])("after an early exit retries only after a SQLite rebuild (%s)", async rebuilt => {
+    const log = join(home, DAEMON_LOG_FILE);
+    await writeFile(log, "earlier launch\n");
+    let launches = 0;
+    const machine = fakeMachine("win32", { spawnDetached: () => {
+      launches += 1;
+      appendFileSync(log, `launch ${launches}\n`);
+      return { pid: DEAD_PID, exitCode: () => 1 };
+    } });
+    const checkedAfter: number[] = [];
+    const ensureSqlite = async (root: string) => { checkedAfter.push(launches); return { prefix: root, rebuilt }; };
+    const last = rebuilt ? 2 : 1;
+    const start = startDaemon({ home, packageRoot: PACKAGE_ROOT, ensureSqlite }, { dev: true, port: 0 }, machine);
+    await expect(start).rejects.toHaveProperty("message", `Rerail daemon exited with code 1 before it was ready:\nlaunch ${last}`);
+    expect(checkedAfter).toEqual([1]);
+    expect(launches).toBe(last);
   });
 
   it("ends the autostart claim when its start ends, whether it fails or leaves a daemon answering", async () => {
@@ -829,7 +832,7 @@ describe("Rerail daemon control", () => {
     // The claim names its launcher, here this process, which runs the start.
     await writeFile(claim, String(process.pid));
     const failure = new Error("better-sqlite3 cannot load");
-    await expect(startDaemon({ ...control, ensureSqlite: async () => { throw failure; } }, { dev: true, port: 0 })).rejects.toBe(failure);
+    await expect(startDaemon({ ...control, ensureSqlite: async () => { throw failure; } }, { dev: true, port: 0 }, earlyExit)).rejects.toBe(failure);
     // The launch is over and no daemon came up: the next process to find it down launches again at once.
     expect(existsSync(claim)).toBe(false);
     try {
@@ -855,11 +858,11 @@ describe("Rerail daemon control", () => {
     await writeFile(claim, launcher);
     // A start that waits out the start lock the launcher holds for its whole start, and gives up.
     await withStartLock(home, async () => {
-      await expect(startDaemon(failing, { dev: true, port: 0 })).rejects.toThrow(/Another Rerail start/u);
+      await expect(startDaemon(failing, { dev: true, port: 0 }, earlyExit)).rejects.toThrow(/Another Rerail start/u);
     });
     expect(await readFile(claim, "utf8")).toBe(launcher);
     // A `rerail daemon start` someone runs, which gets the start lock before the launcher does.
-    await expect(startDaemon(failing, { dev: true, port: 0 })).rejects.toBe(failure);
+    await expect(startDaemon(failing, { dev: true, port: 0 }, earlyExit)).rejects.toBe(failure);
     expect(await readFile(claim, "utf8")).toBe(launcher);
   }, 40_000);
 
@@ -1387,7 +1390,7 @@ describe("a state file Windows left behind", () => {
     home = await mkdtemp(join(tmpdir(), "rerail-stale-"));
   });
   afterEach(async () => {
-    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
     await removeFolder(home);
   });
 
@@ -1456,7 +1459,7 @@ describe("a state file Windows left behind", () => {
     const stateFile = join(home, DAEMON_STATE_FILE);
     const state = stateFor({ pid: DEAD_PID, kernelSocketPath: PIPE, accessToken: "capability" });
     const probe = vi.fn(async () => Response.json({ status: "ok", pid: DEAD_PID }));
-    vi.stubGlobal("fetch", probe);
+    stubDaemonRequest(probe);
     const asked: Array<[string, string]> = [];
     // An elevated process answers a medium-integrity `kill(pid, 0)` with EPERM, as another user's does.
     const elevated: DaemonMachine = {
@@ -1483,7 +1486,7 @@ describe("a state file Windows left behind", () => {
     const stateFile = join(home, DAEMON_STATE_FILE);
     const state = stateFor({ pid: DEAD_PID, kernelSocketPath: PIPE, accessToken: "capability" });
     const sent: Array<string | null> = [];
-    vi.stubGlobal("fetch", vi.fn(async (_url: URL, init: RequestInit) => {
+    stubDaemonRequest(vi.fn(async (_url: URL, init: RequestInit) => {
       sent.push(new Headers(init.headers).get("x-rerail-access"));
       return Response.json({ status: "ok", pid: DEAD_PID });
     }));
@@ -1520,7 +1523,7 @@ describe("a state file Windows left behind", () => {
     const stateFile = join(home, DAEMON_STATE_FILE);
     const state = stateFor({ pid: DEAD_PID, kernelSocketPath: PIPE, accessToken: "capability", startedAt: OLDER_STARTED_AT });
     const sent: Array<string | null> = [];
-    vi.stubGlobal("fetch", vi.fn(async (_url: URL, init: RequestInit) => {
+    stubDaemonRequest(vi.fn(async (_url: URL, init: RequestInit) => {
       sent.push(new Headers(init.headers).get("x-rerail-access"));
       return Response.json({ status: "ok", pid: DEAD_PID });
     }));
@@ -1571,7 +1574,7 @@ describe("a state file Windows left behind", () => {
     const stateFile = join(home, DAEMON_STATE_FILE);
     const state = stateFor({ pid: DEAD_PID, version, kernelSocketPath: PIPE, accessToken: "capability", startedAt: OLDER_STARTED_AT });
     const sent: string[] = [];
-    vi.stubGlobal("fetch", vi.fn(async (url: URL) => {
+    stubDaemonRequest(vi.fn(async (url: URL) => {
       sent.push(String(url));
       return Response.json({ status: "ok", pid: DEAD_PID });
     }));
@@ -1588,7 +1591,7 @@ describe("a state file Windows left behind", () => {
   it("finds a daemon whose engine has no proof when its start read takes 1.9 s of the lookup's limit", async () => {
     const state = stateFor({ pid: DEAD_PID, kernelSocketPath: PIPE, accessToken: "capability", startedAt: OLDER_STARTED_AT });
     const sent: string[] = [];
-    vi.stubGlobal("fetch", vi.fn(async (url: URL) => {
+    stubDaemonRequest(vi.fn(async (url: URL) => {
       sent.push(String(url));
       return Response.json({ status: "ok", pid: DEAD_PID });
     }));
@@ -1630,7 +1633,7 @@ describe("a state file Windows left behind", () => {
     const stateFile = join(home, DAEMON_STATE_FILE);
     const state = stateFor({ pid: DEAD_PID, kernelSocketPath: PIPE, accessToken: "capability", startedAt: OLDER_STARTED_AT });
     const sent: Array<string | null> = [];
-    vi.stubGlobal("fetch", vi.fn(async (_url: URL, init: RequestInit) => {
+    stubDaemonRequest(vi.fn(async (_url: URL, init: RequestInit) => {
       sent.push(new Headers(init.headers).get("x-rerail-access"));
       return Response.json({ status: "ok", pid: DEAD_PID });
     }));
@@ -1660,7 +1663,7 @@ describe("a state file Windows left behind", () => {
     const state = stateFor({ pid: DEAD_PID, kernelSocketPath: PIPE, accessToken: "capability", nativeToken: "native", startedAt: OLDER_STARTED_AT });
     // A daemon of Rerail 0.1.4 or earlier proved nothing, so it is asked nothing: it is ended through its process.
     const asked: string[] = [];
-    vi.stubGlobal("fetch", vi.fn(async (url: URL) => {
+    stubDaemonRequest(vi.fn(async (url: URL) => {
       const path = new URL(url).pathname;
       asked.push(path);
       return path === "/healthz" ? Response.json({ status: "ok", pid: DEAD_PID }) : new Response(null, { status: 404 });
@@ -1712,7 +1715,7 @@ describe("a state file Windows left behind", () => {
     const stateFile = join(home, DAEMON_STATE_FILE);
     const state = stateFor({ pid: DEAD_PID, kernelSocketPath: PIPE, accessToken: "capability", startedAt: Date.now() + 3_600_000 });
     const sent: string[] = [];
-    vi.stubGlobal("fetch", vi.fn(async (url: URL) => {
+    stubDaemonRequest(vi.fn(async (url: URL) => {
       sent.push(String(url));
       return Response.json({ status: "ok", pid: DEAD_PID });
     }));
@@ -1798,7 +1801,7 @@ describe("a state file Windows left behind", () => {
     const state = stateFor({
       pid: DEAD_PID, version: "0.1.4", kernelSocketPath: where.pipe, accessToken: "capability", nativeToken: "native", startedAt: OLDER_STARTED_AT, packageRoot, url: where.url,
     });
-    vi.stubGlobal("fetch", vi.fn(async (url: URL) => {
+    stubDaemonRequest(vi.fn(async (url: URL) => {
       const path = new URL(url).pathname;
       events.push(path);
       return path === "/healthz" ? Response.json({ status: "ok", pid: DEAD_PID }) : new Response(null, { status: 404 });
@@ -1870,7 +1873,7 @@ describe("a state file Windows left behind", () => {
   ] as const)("names the daemon whose engine has no proof that `rerail daemon start` ended when its end answers %s", async (end, replaced) => {
     const older = await besideOlderDaemon(OLDER_STARTED_AT - 600, OWN_ROOT, []);
     const launched = DEAD_PID - 1;
-    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ status: "ok", pid: launched })));
+    stubDaemonRequest(vi.fn(async () => Response.json({ status: "ok", pid: launched })));
     let running = true;
     const machine: DaemonMachine = {
       ...older,
@@ -1903,7 +1906,7 @@ describe("a state file Windows left behind", () => {
     const launched = DEAD_PID - 1;
     let probes = 0;
     // The launch's first probe finds it in its start, and it answers from the next on.
-    vi.stubGlobal("fetch", vi.fn(async () => ((probes += 1) === 1 ? new Response(null, { status: 503 }) : Response.json({ status: "ok", pid: launched }))));
+    stubDaemonRequest(vi.fn(async () => ((probes += 1) === 1 ? new Response(null, { status: 503 }) : Response.json({ status: "ok", pid: launched }))));
     let running = true;
     const machine: DaemonMachine = {
       ...older,
@@ -1943,7 +1946,7 @@ describe("a state file Windows left behind", () => {
     await mkdir(join(home, LOCKS_DIR), { recursive: true });
     const launched = DEAD_PID - 1;
     const other = DEAD_PID - 2;
-    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ status: "ok", pid: launched })));
+    stubDaemonRequest(vi.fn(async () => Response.json({ status: "ok", pid: launched })));
     let running = true;
     let otherRuns = true;
     const machine: DaemonMachine = {
@@ -2103,7 +2106,7 @@ describe("a state file Windows left behind", () => {
     const listening = await listenWhereRecorded();
     try {
       const machine = as(await besideOlderDaemon(OLDER_STARTED_AT - 600, OWN_ROOT, [], listening));
-      vi.unstubAllGlobals();
+      vi.restoreAllMocks();
       await expect(daemonEngineEndpoint(false, undefined, machine).then(sendEvent)).rejects.toThrow(said);
       expect(listening.heard).toEqual([]);
     } finally {
@@ -2133,7 +2136,7 @@ describe("a state file Windows left behind", () => {
     const listening = await listenWhereRecorded();
     try {
       const machine = await besideOlderDaemon(OLDER_STARTED_AT - 600, OWN_ROOT, [], listening);
-      vi.unstubAllGlobals();
+      vi.restoreAllMocks();
       await Promise.race([call(machine).catch(() => undefined), listening.connected]);
       expect(listening.heard).toEqual([]);
     } finally {
@@ -2237,7 +2240,7 @@ describe("a state file Windows left behind", () => {
       // A daemon stamps startedAt once it has started, 0.6 s or more after Windows created its process; stamped at
       // once here, Node's clock and the one Windows stamps a creation with can differ by a tick, so it gets a second.
       const state = stateFor({ pid: daemon.pid!, kernelSocketPath: pipe, accessToken: "capability", startedAt: Date.now() + 1_000 });
-      vi.stubGlobal("fetch", vi.fn(async () => Response.json({ status: "ok", pid: daemon.pid })));
+      stubDaemonRequest(vi.fn(async () => Response.json({ status: "ok", pid: daemon.pid })));
       await writeFile(join(home, DAEMON_STATE_FILE), JSON.stringify(state));
       const spawned = vi.mocked(childProcess.spawnSync).mock.calls.length;
       expect(await lookupDaemon(home)).toMatchObject({ status: "older", state: { pid: daemon.pid } });
@@ -2576,7 +2579,7 @@ describe("a state file Windows left behind", () => {
     const stateFile = join(home, DAEMON_STATE_FILE);
     const state = stateFor({ pid: DEAD_PID, kernelSocketPath: PIPE, accessToken: "capability", nativeToken: "native" });
     const requests: string[] = [];
-    vi.stubGlobal("fetch", vi.fn(async (url: URL) => {
+    stubDaemonRequest(vi.fn(async (url: URL) => {
       requests.push(String(url));
       return Response.json({ status: "ok", pid: DEAD_PID });
     }));
@@ -2629,7 +2632,7 @@ describe("a state file Windows left behind", () => {
     const stateFile = join(home, DAEMON_STATE_FILE);
     await writeFile(stateFile, JSON.stringify(stateFor({ pid: DEAD_PID, kernelSocketPath: PIPE, accessToken: "secret" })));
     const probe = vi.fn(async () => Response.json({ status: "ok", pid: DEAD_PID }));
-    vi.stubGlobal("fetch", probe);
+    stubDaemonRequest(probe);
     const signals: Array<string | number | undefined> = [];
     expect(await stopDaemon(home, windows([], signals))).toBe("not-running");
     expect(signals.filter(signal => signal !== 0)).toEqual([]);
@@ -2638,7 +2641,7 @@ describe("a state file Windows left behind", () => {
 
     // A daemon that holds the home, whose pipe is there but which does not answer, is still the daemon, and start
     // refuses to go over it.
-    vi.stubGlobal("fetch", vi.fn(async () => {
+    stubDaemonRequest(vi.fn(async () => {
       throw new Error("connect ECONNREFUSED 127.0.0.1:1");
     }));
     await writeFile(stateFile, JSON.stringify(stateFor({ pid: DEAD_PID, kernelSocketPath: PIPE })));
@@ -2648,7 +2651,7 @@ describe("a state file Windows left behind", () => {
 
   it("finds the engine pipe whatever its case, and leaves a daemon whose pipes cannot be listed to the health probe", async () => {
     const stateFile = join(home, DAEMON_STATE_FILE);
-    vi.stubGlobal("fetch", vi.fn(async () => {
+    stubDaemonRequest(vi.fn(async () => {
       throw new Error("connect ECONNREFUSED 127.0.0.1:1");
     }));
     await writeFile(stateFile, JSON.stringify(stateFor({ pid: DEAD_PID, kernelSocketPath: PIPE })));
@@ -2671,7 +2674,7 @@ describe("a state file Windows left behind", () => {
     await writeFile(stateFile, JSON.stringify(stateFor({ pid: DEAD_PID, kernelSocketPath: PIPE, accessToken: "capability", nativeToken: "native" })));
     let running = true;
     const requests: Array<{ url: string; method: string; headers: Headers }> = [];
-    vi.stubGlobal("fetch", vi.fn(async (url: URL, init: RequestInit) => {
+    stubDaemonRequest(vi.fn(async (url: URL, init: RequestInit) => {
       requests.push({ url: String(url), method: init.method ?? "GET", headers: new Headers(init.headers) });
       if (String(url).endsWith("/native/shutdown")) {
         running = false;
@@ -2711,7 +2714,7 @@ describe("a state file Windows left behind", () => {
     const record = join(home, LOCKS_DIR, "daemon.json");
     await mkdir(join(home, LOCKS_DIR), { recursive: true });
     await writeFile(record, JSON.stringify({ pid: holder }));
-    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ status: "ok", pid: DEAD_PID })));
+    stubDaemonRequest(vi.fn(async () => Response.json({ status: "ok", pid: DEAD_PID })));
     let running = true;
     const machine = {
       ...windows([PIPE_NAME]),
@@ -2738,7 +2741,7 @@ describe("a state file Windows left behind", () => {
     await writeFile(stateFile, JSON.stringify(stateFor({ pid: DEAD_PID, kernelSocketPath: PIPE, accessToken: "capability", nativeToken: "native" })));
     let running = true;
     const probes: string[] = [];
-    vi.stubGlobal("fetch", vi.fn(async (url: URL) => {
+    stubDaemonRequest(vi.fn(async (url: URL) => {
       if (String(url).endsWith("/native/shutdown")) {
         running = false;
         return Response.json({ stopping: true }, { status: 202 });
@@ -2778,12 +2781,12 @@ describe("a record whose live pid is not the home's daemon", () => {
   beforeEach(async () => {
     home = await mkdtemp(join(tmpdir(), "rerail-not-daemon-"));
     // Nothing answers on the recorded URL: a daemon killed without its cleanup took its listener with it.
-    vi.stubGlobal("fetch", vi.fn(async () => {
+    stubDaemonRequest(vi.fn(async () => {
       throw new Error("connect ECONNREFUSED 127.0.0.1:1");
     }));
   });
   afterEach(async () => {
-    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
     await removeFolder(home);
   });
 
@@ -3314,7 +3317,7 @@ describe("a record whose live pid is not the home's daemon", () => {
       else at("signal");
       return true;
     };
-    vi.stubGlobal("fetch", vi.fn(async (url: URL) => {
+    stubDaemonRequest(vi.fn(async (url: URL) => {
       if (!String(url).endsWith("/native/shutdown")) throw new Error("connect ECONNREFUSED 127.0.0.1:1");
       sent.push("SIGTERM");
       at("signal");
@@ -3404,7 +3407,7 @@ describe("a record whose live pid is not the home's daemon", () => {
       const { world, machine, found } = await stopCell(platform, row);
       for (const change of row.before ?? []) changeWorld(world, change, platform);
       expect(await stopFoundDaemon(home, found, machine)).toBe("stopped");
-      vi.stubGlobal("fetch", vi.fn(async () => {
+      stubDaemonRequest(vi.fn(async () => {
         throw new Error("connect ECONNREFUSED 127.0.0.1:1");
       }));
       const sent: string[] = [];
@@ -3432,7 +3435,7 @@ describe("a record whose live pid is not the home's daemon", () => {
   it.each(["linux", "win32"] as const)("ends a daemon that answers as itself and holds no lock of the home (%s)", async platform => {
     const stateFile = join(home, DAEMON_STATE_FILE);
     const signals: Array<string | number | undefined> = [];
-    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ status: "ok", pid: LIVE_PID })));
+    stubDaemonRequest(vi.fn(async () => Response.json({ status: "ok", pid: LIVE_PID })));
     await writeFile(stateFile, JSON.stringify(state(platform)));
     const machine: DaemonMachine = { ...machineWith(platform, signals, () => false), capabilityProof: async () => "proved" };
     expect(await lookupDaemon(home, machine)).toMatchObject({ status: "running" });
@@ -3925,7 +3928,7 @@ describe("the engine endpoint of a busy daemon", () => {
   });
 
   afterEach(async () => {
-    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
     await removeFolder(home);
   });
 
@@ -3933,7 +3936,7 @@ describe("the engine endpoint of a busy daemon", () => {
   it.each(["1", "0"])("waits for a daemon that is alive but not answering once (RERAIL_AUTOSTART=%s)", async autostart => {
     await writeFile(join(home, DAEMON_STATE_FILE), JSON.stringify(stateFor({ url: "http://127.0.0.1:4791/" })));
     const probes: string[] = [];
-    vi.stubGlobal("fetch", vi.fn(async (url: URL) => {
+    stubDaemonRequest(vi.fn(async (url: URL) => {
       probes.push(String(url));
       throw new Error("connect ECONNREFUSED 127.0.0.1:4791");
     }));
@@ -3951,7 +3954,7 @@ describe("the engine endpoint of a busy daemon", () => {
   it.each([undefined, "1"])("says a daemon of another package that answered late is running (RERAIL_AUTOSTART=%s)", async autostart => {
     await writeFile(join(home, DAEMON_STATE_FILE), JSON.stringify(stateFor({ url: "http://127.0.0.1:4791/" })));
     let probes = 0;
-    vi.stubGlobal("fetch", vi.fn(async () => {
+    stubDaemonRequest(vi.fn(async () => {
       probes += 1;
       if (probes === 1) throw new Error("connect ECONNREFUSED 127.0.0.1:4791");
       return Response.json({ status: "ok", pid: DEAD_PID });
@@ -3971,7 +3974,7 @@ describe("the engine endpoint of a busy daemon", () => {
     const state = stateFor({ url: "http://127.0.0.1:4791/" });
     await writeFile(join(home, DAEMON_STATE_FILE), JSON.stringify(state));
     const asked = vi.fn(async (_url: string | URL, _init?: RequestInit) => Response.json({ status: "ok", pid: DEAD_PID }));
-    vi.stubGlobal("fetch", asked);
+    stubDaemonRequest(asked);
     await holdHome(home, DEAD_PID);
     // A replacement would ask this daemon to stop, then start one: this machine starts no process.
     const machine = fakeMachine("linux", { env: { RERAIL_HOME: home, RERAIL_AUTOSTART: "1" }, kill: () => true, homeDaemonLockHeld: () => true });

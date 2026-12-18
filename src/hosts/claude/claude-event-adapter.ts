@@ -8,7 +8,25 @@ import { claudeCodeReportedPreimage } from "./claude-reported-preimage.js";
 
 export type ClaudeHookInput = Readonly<Record<string, unknown>>;
 
+const CLAUDE_EVENTS: Readonly<Record<string, true>> = {
+  SessionStart: true,
+  SessionEnd: true,
+  UserPromptSubmit: true,
+  MessageDisplay: true,
+  PreToolUse: true,
+  PostToolUse: true,
+  PostToolUseFailure: true,
+  Stop: true,
+  StopFailure: true,
+  SubagentStart: true,
+  SubagentStop: true,
+};
+
 const { required: requiredText, requiredKey, optional: optionalText } = hookText("Claude");
+
+export function supportsClaudeHook(input: ClaudeHookInput): boolean {
+  return CLAUDE_EVENTS[requiredText(input, "hook_event_name")] === true;
+}
 
 /** Hook `cwd` follows `/cd`; CLAUDE_PROJECT_DIR stays the launch root that identifies the session. */
 export function claudeWorkspace(cwd: unknown): string {

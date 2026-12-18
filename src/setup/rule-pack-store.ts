@@ -45,6 +45,7 @@ import {
   type RuleRisk,
 } from "../engine/catalog/rule-packs.js";
 import { RERAIL_PACKAGE_NAME } from "../engine/package-root.js";
+import { prepareInstalledPacks } from "../engine/rr/programs/rr-pack-program.js";
 import { compareDeterministicStrings } from "../engine/stable-json.js";
 import { defaultRerailHome, UPDATE_STATE_FILE } from "../engine/storage/rerail-home.js";
 import { checkRegistry, CommandTimeoutError, isRegistryUnusable, outsideAnyProject, prefixInstallNpm, runNpm, unreachableRegistryReason, type NpmRunner } from "../runtime/npm.js";
@@ -851,7 +852,7 @@ async function installChecked(
   options: InstallOptions = {},
 ): Promise<PackInstall> {
   const { home } = store;
-  return await withPacksLock(home, async () => {
+  const checked = await withPacksLock(home, async () => {
     const loadedBefore = [...loadRuleCatalog(home).packs.values()];
     const before = prefixState(home);
     const specs = specsOf(before);
@@ -877,9 +878,13 @@ async function installChecked(
       ...stopped.filter(pack => !merged.some(entry => entry.packageName === pack.packageName))
         .map(pack => whyPackInstallFailed(catalog, pack.packageName, `${pack.packageName ?? pack.id} would stop loading`)),
     ];
-    if (problems.length === 0) return { installed: expected, merged: await removeMerged(store, merged) };
+    if (problems.length === 0) return { installed: expected, merged: await removeMerged(store, merged), catalog };
     return { problem: `${joinReasons(problems)} ${await restorePrefix(store, before)}` };
   });
+  if (checked.problem !== undefined) return { problem: checked.problem };
+  // Preparation can take longer than installation. Do not keep the packs lock while it runs.
+  await prepareInstalledPacks(home, checked.catalog, checked.installed);
+  return { installed: checked.installed, merged: checked.merged };
 }
 
 /**

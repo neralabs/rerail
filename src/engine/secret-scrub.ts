@@ -1,4 +1,10 @@
-import { createHash } from "node:crypto";
+import { createRequire } from "node:module";
+
+const scrubCryptoRequire = createRequire(import.meta.url);
+let scrubCryptoModule: typeof import("node:crypto") | undefined;
+function scrubCrypto(): typeof import("node:crypto") {
+  return (scrubCryptoModule ??= scrubCryptoRequire("node:crypto") as typeof import("node:crypto"));
+}
 
 /**
  * Redacts secrets from text Rerail writes to disk: stored session events, session ledgers, steers held for a later
@@ -84,7 +90,7 @@ interface PatternRule {
 
 /** The marker for a pattern rule's match: its kind and the first 6 hex digits of the secret's SHA-256. */
 function marker(kind: string, secret: string): string {
-  return `${MARKER}${kind}:${createHash("sha256").update(secret).digest("hex").slice(0, 6)}]`;
+  return `${MARKER}${kind}:${scrubCrypto().createHash("sha256").update(secret).digest("hex").slice(0, 6)}]`;
 }
 
 const whole = (kind: string): Replacer => match => marker(kind, match);

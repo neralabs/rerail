@@ -1473,12 +1473,14 @@ fn apply_manifest(cx: &crate::content_store::record::Apply<'_>, body: crate::con
 /// A batch of runs (`tools::run_policies`) is one run for the file observer while it lives: each root is asked of
 /// the journal once for the batch, one cookie's wait each, where every policy's run asked again. The batch's runs
 /// read the tree as of the batch's first ask; what changes under it meanwhile is named to the next batch.
-pub struct ObservedBatch(());
+pub struct ObservedBatch {
+    _listings: Option<crate::code_rule_dsl::logic::profile::Bound>,
+}
 
 impl ObservedBatch {
     pub fn begin() -> ObservedBatch {
         observe(|o| o.begin());
-        ObservedBatch(())
+        ObservedBatch { _listings: share_listings() }
     }
 }
 

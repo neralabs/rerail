@@ -3,7 +3,7 @@
 //
 // Rerail fixes several classes of Windows defect by sending every use of a built-in through one module. Each row of
 // RULES names that module (the owner), the built-in modules, the names in them only the owner may reach (or none, when
-// no use is safe) or, for a row with `options`, the options only the owner may call them with, the files the rule
+// no use is safe) or, for a row with `calls`, the calls only the owner may make, the files the rule
 // covers, and the reason:
 //
 //   child-process   node:child_process, anywhere in src/. On Windows Node starts a child with a visible window unless
@@ -210,6 +210,8 @@ export const LEFT_OUT = {
     "src/engine/storage/hook-records/hook-failures.ts": "moves the full hook failure log aside as it is",
     "src/engine/file-replace/async.ts": "the shared implementation that performs the ordinary synced replacement and"
       + " the separate session-record replacement; only their two callers may load it",
+    "src/engine/rr/programs/rr-program-image.ts": "moves the closed program store as a folder after replaceFile writes its digest;"
+      + " an interrupted publication is a cache miss, and no file helper places a folder",
     "src/engine/native/file-lock.ts": "moves the folder that holds a lock into place once replaceFile has written and synced"
       + " the owner file in it: a folder, which no helper of the owner places",
     "src/setup/gpu-kernels.ts": "moves the GPU kernels package's staging prefix into place once its signature is"
@@ -227,8 +229,8 @@ const outside = id => path => inSrc(path) && !Object.hasOwn(LEFT_OUT[id], path);
 
 /**
  * One owned built-in: `names` are dotted paths inside each of `modules` (`constants.O_NOFOLLOW`); without them every
- * value use of the module is the owner's. With `options`, reaching the names is free and only a call with one of those
- * options in its second argument is the owner's. `covers` picks the files the rule reads, the owner aside.
+ * value use of the module is the owner's. With `calls`, reaching the names is free and only a call the predicate
+ * accepts is the owner's. `covers` picks the files the rule reads, the owner aside.
  */
 export const RULES = [
   {
@@ -291,7 +293,7 @@ export const RULES = [
     owner: "src/engine/file-replace.ts",
     modules: FS,
     names: ["rm"],
-    options: ["maxRetries"],
+    calls: call => optionsSet(call.arguments[1], ["maxRetries"]),
     covers: inSrc,
     message: "gives rm maxRetries, which rm repeats at every level of the folder, so a file Windows holds a folder down stalls the removal for minutes; use removeWithRetry from src/engine/file-replace.ts, which counts its own tries",
   },
@@ -435,16 +437,16 @@ function importBindings(node) {
 const elementKey = element => nameText(element.propertyName ?? element.name);
 
 /** Whether an object literal's property may set one of `names`: a spread, a key the check cannot read, or one of them. */
-function propertySets(property, names) {
+function propertySets(property, names, accepts) {
   if (ts.isSpreadAssignment(property)) return true;
   const key = nameText(property.name);
-  return key === undefined || names.includes(key);
+  return key === undefined || (names.includes(key) && accepts(property));
 }
 
-/** Whether a call's options argument may set one of `names`: options that are no object literal may hold any. */
-function optionsSet(options, names) {
+/** Unreadable options may set any name. A rule can allow a known value such as `recursive: false`. */
+export function optionsSet(options, names, accepts = () => true) {
   if (options === undefined) return false;
-  return !ts.isObjectLiteralExpression(options) || options.properties.some(property => propertySets(property, names));
+  return !ts.isObjectLiteralExpression(options) || options.properties.some(property => propertySets(property, names, accepts));
 }
 
 /** The paths an `export ... from` clause hands on: the module itself for `*` and `* as m`, else each value name. */
@@ -659,7 +661,7 @@ const CHECKS = new Map([
   [ts.SyntaxKind.ExportSpecifier, ["checkLocalExport"]],
   [ts.SyntaxKind.ExportAssignment, ["checkExportAssignment"]],
   [ts.SyntaxKind.VariableStatement, ["checkExportedVariables"]],
-  [ts.SyntaxKind.CallExpression, ["checkProgram", "checkOptions", "checkDecode", "checkSqlite"]],
+  [ts.SyntaxKind.CallExpression, ["checkProgram", "checkCall", "checkDecode", "checkSqlite"]],
   [ts.SyntaxKind.NewExpression, ["checkSqlite"]],
 ]);
 
@@ -667,9 +669,9 @@ const CHECKS = new Map([
 class Walk {
   constructor(source, rules) {
     this.source = source;
-    /** The rules on reaching a module or a name; {@link optionRules} are on the options a call of a name passes. */
-    this.rules = rules.filter(rule => rule.options === undefined && rule.decodes === undefined);
-    this.optionRules = rules.filter(rule => rule.options !== undefined);
+    /** Rules on reaching a name or module, and rules that apply only when a name is called. */
+    this.rules = rules.filter(rule => rule.calls === undefined && rule.decodes === undefined);
+    this.callRules = rules.filter(rule => rule.calls !== undefined);
     /** The rules on decoding a file's text ({@link FileTexts}). */
     this.decodeRules = rules.filter(rule => rule.decodes === true);
     this.texts = new FileTexts(this, this.decodeRules);
@@ -829,6 +831,8 @@ class Walk {
 
   /** Check filenames, not prose that mentions a log. Session files have their own registry. */
   checkHomeLog(node) {
+    // Rerail's own logs are written from src/; another check that walks tests with these rules names no log.
+    if (!inSrc(this.source.fileName)) return;
     // The cooked text of a raw regex template drops the backslash before a literal dot.
     if (!/^[\w. /-]*\.(?:log|jsonl)(?:\.\d+)?$/u.test(node.rawText ?? node.text)) return;
     if (sessionLogName(node) || listedHomeLog(node)) return;
@@ -867,12 +871,12 @@ class Walk {
     this.report(call, { id: "sqlite-open", message: "opens SQLite directly; use openObservedSqlite so Rerail reports database damage" });
   }
 
-  /** A call of a name a rule with `options` owns, passing one of them: `rm(path, { maxRetries: 10 })`. */
-  checkOptions(call) {
+  /** A call the owner alone may make, such as `rm(path, { maxRetries: 10 })`. */
+  checkCall(call) {
     const reach = this.resolve(call.expression);
     if (reach === undefined) return;
-    for (const rule of this.optionRules) {
-      if (reaches(rule, reach) && optionsSet(call.arguments[1], rule.options)) this.report(call, rule);
+    for (const rule of this.callRules) {
+      if (reaches(rule, reach) && rule.calls(call)) this.report(call, rule);
     }
   }
 

@@ -144,6 +144,11 @@ export function describeDeadlineMs(environment: NodeJS.ProcessEnv = process.env)
   }
 }
 
+/** Compiling a pack is a full program run, not a description or an edit. Keep the full run's safety cap. */
+export function preparationBudgets(): RrBudgets {
+  return { deadlineMs: DEADLINE_MS, ...childLimits(process.env, defaultThreads()), store: false };
+}
+
 /**
  * The budgets of a file-local `.rerail` worker (`rr-local-pool.ts`): 1 engine thread (single-file checks never need
  * multi-core fan-out), no checkout store, the process's memory cap, and a 60 s deadline (`RERAIL_RR_DEADLINE_MS`

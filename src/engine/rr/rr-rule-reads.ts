@@ -24,11 +24,11 @@
  * a regular file of at most `MAX_RULE_FILE_BYTES`, has no fingerprint, so it never holds the daemon's thread.
  */
 import { createHash } from "node:crypto";
-import { closeSync, constants, fstatSync, openSync, readFileSync } from "node:fs";
+import { closeSync, constants, fstatSync, openSync, readFileSync, type Stats } from "node:fs";
 import { dirname, sep } from "node:path";
 import { checkoutRecords } from "../catalog/checkouts/checkout-removal.js";
 import { MAX_RULE_FILE_BYTES } from "../catalog/rule-documents.js";
-import type { RuleFileReads } from "../catalog/watch/rule-file-reads.js";
+import { diskRuleFileReads, type RuleFileReads } from "../catalog/watch/rule-file-reads.js";
 import type { RrDescription } from "../native/native.js";
 import { describeRerailPoliciesOutcome, describeRerailPoliciesOutcomeSync, type RrDescribed } from "./rr-runner.js";
 
@@ -90,23 +90,106 @@ let generation = 0;
 /** The reads a read under `withRuleFilesRead` asked for, while it runs. */
 let asked: Set<Promise<void>> | undefined;
 
+/** A cached rule file digest, held while its stat stamp matches. */
+interface CachedRuleDigest {
+  readonly dev: number;
+  readonly ino: number;
+  readonly size: number;
+  readonly mtimeMs: number;
+  readonly ctimeMs: number;
+  readonly digest: string;
+}
+
+/** Maximum number of rule file digests kept in memory. */
+const MAX_CACHED_DIGESTS = 4096;
+
+/** Margin beyond coarse filesystem timestamp ticks before trusting a file's stat stamp. */
+const RACY_STAMP_MS = 2_000;
+
+/** Cached digests keyed by rule file path, in LRU order. */
+const cachedDigests = new Map<string, CachedRuleDigest>();
+
+function stampMatches(cached: CachedRuleDigest, info: Stats): boolean {
+  return (
+    cached.dev === info.dev &&
+    cached.ino === info.ino &&
+    cached.size === info.size &&
+    cached.mtimeMs === info.mtimeMs &&
+    cached.ctimeMs === info.ctimeMs
+  );
+}
+
+function stampSettled(info: Stats, readStartedAtMs: number): boolean {
+  const cutoff = readStartedAtMs - RACY_STAMP_MS;
+  return info.mtimeMs <= cutoff && info.ctimeMs <= cutoff;
+}
+
+function keepDigest(path: string, info: Stats, digest: string): void {
+  cachedDigests.delete(path);
+  if (cachedDigests.size >= MAX_CACHED_DIGESTS) {
+    const oldest = cachedDigests.keys().next().value;
+    if (oldest !== undefined) cachedDigests.delete(oldest);
+  }
+  cachedDigests.set(path, {
+    dev: info.dev,
+    ino: info.ino,
+    size: info.size,
+    mtimeMs: info.mtimeMs,
+    ctimeMs: info.ctimeMs,
+    digest,
+  });
+}
+
 /**
  * The SHA-256 of the file at `path` in hex, or undefined when it cannot be read, is no regular file or is larger than
  * `MAX_RULE_FILE_BYTES`: opened without waiting and checked before it is read, so a named pipe at a rule file's path
- * or an include's never holds the calling thread.
+ * or an include's never holds the calling thread. Unchanged settled regular files reuse their cached digest by stat
+ * stamp (`dev`, `ino`, `size`, `mtimeMs`, `ctimeMs`, read through `diskRuleFileReads`) so repeat Edit/Write checks avoid
+ * re-reading and re-hashing them.
  */
 export function ruleFileSha256(path: string): string | undefined {
+  const cached = cachedDigests.get(path);
+  if (cached !== undefined) {
+    try {
+      const info = diskRuleFileReads().stat(path);
+      if (!info.isFile() || info.size > MAX_RULE_FILE_BYTES) {
+        cachedDigests.delete(path);
+        return undefined;
+      }
+      if (stampMatches(cached, info)) {
+        cachedDigests.delete(path);
+        cachedDigests.set(path, cached);
+        return cached.digest;
+      }
+      cachedDigests.delete(path);
+    } catch {
+      cachedDigests.delete(path);
+      return undefined;
+    }
+  }
+  return readRuleDigest(path);
+}
+
+function readRuleDigest(path: string): string | undefined {
   let descriptor: number;
   try {
     descriptor = openSync(path, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
   } catch {
+    cachedDigests.delete(path);
     return undefined;
   }
   try {
+    const readStartedAt = Date.now();
     const info = fstatSync(descriptor);
-    if (!info.isFile() || info.size > MAX_RULE_FILE_BYTES) return undefined;
-    return createHash("sha256").update(readFileSync(descriptor)).digest("hex");
+    if (!info.isFile() || info.size > MAX_RULE_FILE_BYTES) {
+      cachedDigests.delete(path);
+      return undefined;
+    }
+    const digest = createHash("sha256").update(readFileSync(descriptor)).digest("hex");
+    if (stampSettled(info, readStartedAt)) keepDigest(path, info, digest);
+    return digest;
   } catch {
+    cachedDigests.delete(path);
     return undefined;
   } finally {
     closeSync(descriptor);
