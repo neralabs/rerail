@@ -9,12 +9,11 @@
  * whether the packs this machine attaches to the repository are listed in the file for everyone
  * (`configuration.home-packs=add`; without it they stay this machine's, and the plan names them).
  */
-import { existsSync } from "node:fs";
-import { join, relative } from "node:path";
+import { relative } from "node:path";
 import { PACKS_FILE } from "../../../engine/catalog/packs-file/packs-file.js";
 import { REPOSITORY_MANIFEST_FILE } from "../../../engine/catalog/repository-rules/repository-manifest.js";
 import { planConfigMigration, type ConfigMigrationPlan } from "../../config/config-migrate.js";
-import { plannedRemove, plannedWrite, type MigrationItem, type PlannedFile, type StepPlan, type UpgradeContext, type UpgradeStep } from "../upgrade-migration.js";
+import { plannedRemove, plannedWrite, type MigrationItem, type PlannedFile, type StepPlan, type UpgradeContext, type UpgradeStep } from "../../../engine/migration/upgrade-migration.js";
 
 const NOTHING: StepPlan = { pending: false, lines: [], files: [], database: false, items: [], questions: [] };
 
@@ -42,10 +41,6 @@ export const configurationStep: UpgradeStep = {
   id: "configuration",
   title: `Repository configuration: ${PACKS_FILE} into ${REPOSITORY_MANIFEST_FILE}`,
   scope: "repository",
-  detect(context) {
-    if (context.repository === undefined || !existsSync(join(context.repository, PACKS_FILE))) return undefined;
-    return `${PACKS_FILE} moves into ${REPOSITORY_MANIFEST_FILE}`;
-  },
   async plan(context) {
     const root = context.repository;
     if (root === undefined) return NOTHING;

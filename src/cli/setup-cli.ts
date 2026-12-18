@@ -104,6 +104,7 @@ import { requireLfsContent } from "../setup/lfs-pointers.js";
 import { streamProgress } from "../runtime/progress.js";
 import { SCRUB_HINT_FILE, scrubHintOnce } from "./scrub-cli.js";
 import { migrateLibraryRulesOnRefresh } from "./migration/rule-migration-cli.js";
+import { pendingMigrationLines } from "../engine/migration/pending-migrations.js";
 import { HOOK_FAILURES_FILE } from "../engine/storage/hook-records/hook-failures.js";
 import { WAITED_START_FAILED_FILE } from "../runtime/daemon/daemon-waits.js";
 import { CURSOR_CLOUD_MARKER } from "../hosts/cursor/cursor-cloud.js";
@@ -953,6 +954,8 @@ async function refreshActiveVersion(context: SetupContext): Promise<void> {
   // Auto-retire merged local copies and print a short non-blocking notice if any custom rules remain on this computer.
   // Migration is never allowed to fail the refresh or block `rerail packs update`.
   await migrateLibraryRulesOnRefresh(context.home).catch(() => undefined);
+  // `rerail update` writes no repository's files (Decision 0797 §3): what `rerail migrate` would move is only said.
+  for (const line of pendingMigrationLines(context.home, process.cwd())) process.stdout.write(`${line}\n`);
   // After an update to a version that scrubs what it stores: once, the hint to scrub what earlier versions stored. It
   // asks the person to run a command, so it comes last, where the update's other lines cannot bury it.
   const scrubHint = scrubHintOnce(context.home);

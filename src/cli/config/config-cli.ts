@@ -42,7 +42,7 @@ import { runGit } from "../../engine/git.js";
 import { loadNativeBinding, type NativeBinding } from "../../engine/native/native.js";
 import { clean } from "../../harness/setup-screens.js";
 import { rulesAtRef } from "../headless-scan.js";
-import { migrationWriter, plannedRemove, plannedWrite } from "../migration/upgrade-migration.js";
+import { migrationWriter, plannedRemove, plannedWrite } from "../../engine/migration/upgrade-migration.js";
 import { declaredScanPacks } from "../scan-packs.js";
 import { packCount, planConfigMigration } from "./config-migrate.js";
 
