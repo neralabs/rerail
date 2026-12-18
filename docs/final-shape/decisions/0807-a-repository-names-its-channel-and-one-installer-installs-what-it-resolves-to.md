@@ -157,8 +157,8 @@ practice each deployment chose differently for the same repository, so a scan's 
    `npx -y @neralabs/rerail@canary config install`. 0.3.3 is released to `next`. Then this repository cuts over in
    one change:
    - Its file names `"core": "^0.3.3-0", "channel": "next"` and lists the packs `.rerail/packs.json` listed, which is
-     removed (`rerail config migrate`). The complexity pack loses its pin and follows `next`; `packs/rerail` stays a
-     path.
+     removed (`rerail config migrate`, which keeps each pin). The complexity pack's pin is then dropped by hand, so it
+     follows `next`; `packs/rerail` stays a path.
    - `reviewer.yml` and `reviewer-check.yml` move to the review action that installs through `rerail config install`,
      and lose `rerail_pack_tag`: the file's channel is the packs' channel.
 
