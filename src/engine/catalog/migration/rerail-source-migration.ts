@@ -493,17 +493,47 @@ const REMOVED: Record<string, { code: string; reason: string }> = Object.fromEnt
 /** Column types that hold a place in 0.2 (and 0.3): a relation with none of them is placeless. */
 const PLACE_TYPES: Record<string, true> = { node: true, loc: true, span: true, place: true, line: true, token: true, match: true };
 
-/**
- * `source` ported to Rerail 0.3's `.rerail` language, byte for byte outside the spans it changes, with what it
- * changed, what it cannot port (then `source` is the input) and what may read differently. Running it again on its
- * output changes nothing.
- */
-export function migrateRerailSource(source: string, options: RerailSourceOptions = {}): RerailSourceMigration {
-  const file = new RerailFile(source);
-  const changes: RerailSourceChange[] = [];
-  const gaps: RerailSourceGap[] = [];
-  const differences: RerailSourceGap[] = [];
-  const edits: Edit[] = [];
+interface SourcePort {
+  readonly changes: RerailSourceChange[];
+  readonly gaps: RerailSourceGap[];
+  readonly differences: RerailSourceGap[];
+  readonly edits: Edit[];
+}
+
+interface PolicyDirectives {
+  readonly policy: Directive | undefined;
+  readonly engine: Directive | undefined;
+}
+
+/** Port retired settings while identifying the policy and its existing engine header. */
+function portDirectives(file: RerailFile, port: SourcePort): PolicyDirectives {
+  const source = file.src;
+  let policy: Directive | undefined;
+  let engine: Directive | undefined;
+  for (const directive of file.directives) {
+    if (directive.inTest) continue;
+    const words = file.settingWords(directive).map(token => token.text);
+    const span = { start: file.tokens[directive.first]!.start, end: file.tokens[directive.last]!.end };
+    const line = file.lineOf(span.start);
+    if (directive.key === "policy" && policy === undefined) policy = directive;
+    if (directive.key === "engine" && engine === undefined) engine = directive;
+    const guests = directive.key === "guests" && words.length === 1 ? words[0] : directive.key === "scope" && words.length === 2 && words[0] === "embedded" ? (words[1] === "true" ? "on" : words[1] === "false" ? "off" : undefined) : undefined;
+    if (guests === "on") {
+      port.edits.push({ ...span, text: ".embedded on" });
+      port.changes.push({ line, code: "RR402", description: `\`${source.slice(span.start, span.end)}\` is \`.embedded on\` in Rerail 0.3 (decision 0523)` });
+    } else if (guests === "off") {
+      const bounds = file.lineBounds(span.start);
+      const alone = source.slice(bounds.start, span.start).trim() === "" && source.slice(span.end, bounds.lineEnd).trim() === "";
+      port.edits.push(alone ? { start: bounds.start, end: bounds.end, text: "" } : { ...span, text: "" });
+      port.changes.push({ line, code: "RR402", description: `\`${source.slice(span.start, span.end)}\` removed: Rerail 0.3 reads another language's code only under \`.embedded on\` (decision 0523)` });
+    }
+  }
+  return { policy, engine };
+}
+
+/** Port typed readers and collect the constructs that need deliberate semantic review. */
+function portClauses(file: RerailFile, options: RerailSourceOptions, legacySemantics: boolean, port: SourcePort): void {
+  const { changes, gaps, differences, edits } = port;
   const declared = file.declarations();
   const localRelations = new Map<string, readonly string[]>(declared);
   for (const name of options.declaredElsewhere ?? []) {
@@ -511,37 +541,6 @@ export function migrateRerailSource(source: string, options: RerailSourceOptions
     if (types !== undefined) localRelations.set(name, types);
   }
   const own = (name: string): boolean => declared.has(name) || options.declaredElsewhere?.has(name) === true;
-  const at = (index: number): number => file.lineOf(file.tokens[index]!.start);
-  if (file.tokens.some(token => token.kind === "bad")) {
-    const bad = file.tokens.find(token => token.kind === "bad")!;
-    return { source, changes: [], differences: [], gaps: [{ line: file.lineOf(bad.start), code: "syntax", reason: "the file does not read as .rerail here, so nothing is ported" }] };
-  }
-
-  // Settings: `.guests`, `.scope embedded`, `.engine`.
-  let policy: Directive | undefined;
-  let engine: Directive | undefined;
-  for (const directive of file.directives) {
-    if (directive.inTest) continue;
-    const words = file.settingWords(directive).map(token => token.text);
-    const span = { start: file.tokens[directive.first]!.start, end: file.tokens[directive.last]!.end };
-    const line = at(directive.first);
-    if (directive.key === "policy" && policy === undefined) policy = directive;
-    if (directive.key === "engine" && engine === undefined) engine = directive;
-    const guests = directive.key === "guests" && words.length === 1 ? words[0] : directive.key === "scope" && words.length === 2 && words[0] === "embedded" ? (words[1] === "true" ? "on" : words[1] === "false" ? "off" : undefined) : undefined;
-    if (guests === "on") {
-      edits.push({ ...span, text: ".embedded on" });
-      changes.push({ line, code: "RR402", description: `\`${source.slice(span.start, span.end)}\` is \`.embedded on\` in Rerail 0.3 (decision 0523)` });
-    } else if (guests === "off") {
-      const bounds = file.lineBounds(span.start);
-      const alone = source.slice(bounds.start, span.start).trim() === "" && source.slice(span.end, bounds.lineEnd).trim() === "";
-      edits.push(alone ? { start: bounds.start, end: bounds.end, text: "" } : { ...span, text: "" });
-      changes.push({ line, code: "RR402", description: `\`${source.slice(span.start, span.end)}\` removed: Rerail 0.3 reads another language's code only under \`.embedded on\` (decision 0523)` });
-    }
-  }
-
-  const engineToken = engine === undefined ? undefined : file.tokens[engine.first + 2];
-  const engineVersion = engineToken?.kind === "str" ? valid(engineToken.text.slice(1, -1)) : null;
-  const legacySemantics = engineVersion === null || !gte(engineVersion, PORTED_ENGINE_VERSION);
   if (legacySemantics) {
     for (const include of file.includes) {
       if (include.path !== "vue/vue-01.rerail") continue;
@@ -608,36 +607,59 @@ export function migrateRerailSource(source: string, options: RerailSourceOptions
     }
     if (legacySemantics) placelessReads(file, clause, atoms, localRelations).forEach(difference => differences.push(difference));
   }
+}
 
-  // The engine the policy is written for.
-  if (options.stampEngine !== false && policy !== undefined) {
-    if (engine === undefined) {
-      const end = file.tokens[policy.last]!.end;
-      const bounds = file.lineBounds(end);
-      const newline = file.newline(end);
-      // After the `.policy` statement's line, keeping whatever follows it on that line (a comment).
-      const insertAt = bounds.end > bounds.lineEnd ? bounds.end : bounds.lineEnd;
-      edits.push({ start: insertAt, end: insertAt, text: bounds.end > bounds.lineEnd ? `.engine "${PORTED_ENGINE_VERSION}"${newline}` : `${newline}.engine "${PORTED_ENGINE_VERSION}"` });
-      changes.push({ line: at(policy.first), code: "RR408", description: `\`.engine "${PORTED_ENGINE_VERSION}"\` added below \`.policy\` (decision 0798)` });
-    } else {
-      const version = file.tokens[engine.first + 2];
-      // A 0.0.x, 0.1.x or 0.2.x engine: the language before 0.3.0's.
-      if (version?.kind === "str" && /^"0\.[012]\.\d/u.test(version.text)) {
-        edits.push({ start: version.start, end: version.end, text: `"${PORTED_ENGINE_VERSION}"` });
-        changes.push({ line: at(engine.first), code: "RR407", description: `\`.engine ${version.text}\` raised to \`"${PORTED_ENGINE_VERSION}"\` (decision 0798)` });
-      }
+/** Stamp the engine without moving comments, changing line endings or touching a newer header. */
+function portEngineHeader(file: RerailFile, { policy, engine }: PolicyDirectives, port: SourcePort): void {
+  if (policy === undefined) return;
+  if (engine === undefined) {
+    const end = file.tokens[policy.last]!.end;
+    const bounds = file.lineBounds(end);
+    const newline = file.newline(end);
+    const insertAt = bounds.end > bounds.lineEnd ? bounds.end : bounds.lineEnd;
+    port.edits.push({ start: insertAt, end: insertAt, text: bounds.end > bounds.lineEnd ? `.engine "${PORTED_ENGINE_VERSION}"${newline}` : `${newline}.engine "${PORTED_ENGINE_VERSION}"` });
+    port.changes.push({ line: file.lineOf(file.tokens[policy.first]!.start), code: "RR408", description: `\`.engine "${PORTED_ENGINE_VERSION}"\` added below \`.policy\` (decision 0798)` });
+  } else {
+    const version = file.tokens[engine.first + 2];
+    // A 0.0.x, 0.1.x or 0.2.x engine: the language before 0.3.0's.
+    if (version?.kind === "str" && /^"0\.[012]\.\d/u.test(version.text)) {
+      port.edits.push({ start: version.start, end: version.end, text: `"${PORTED_ENGINE_VERSION}"` });
+      port.changes.push({ line: file.lineOf(file.tokens[engine.first]!.start), code: "RR407", description: `\`.engine ${version.text}\` raised to \`"${PORTED_ENGINE_VERSION}"\` (decision 0798)` });
     }
   }
+}
+
+/** Apply disjoint source spans from right to left, leaving every other byte untouched. */
+function applySourceEdits(source: string, edits: Edit[]): string {
+  edits.sort((a, b) => b.start - a.start || b.end - a.end);
+  let out = source;
+  for (const edit of edits) out = out.slice(0, edit.start) + edit.text + out.slice(edit.end);
+  return out;
+}
+
+/**
+ * `source` ported to Rerail 0.3's `.rerail` language, byte for byte outside the spans it changes, with what it
+ * changed, what it cannot port (then `source` is the input) and what may read differently. Running it again on its
+ * output changes nothing.
+ */
+export function migrateRerailSource(source: string, options: RerailSourceOptions = {}): RerailSourceMigration {
+  const file = new RerailFile(source);
+  const bad = file.tokens.find(token => token.kind === "bad");
+  if (bad !== undefined) return { source, changes: [], differences: [], gaps: [{ line: file.lineOf(bad.start), code: "syntax", reason: "the file does not read as .rerail here, so nothing is ported" }] };
+  const port: SourcePort = { changes: [], gaps: [], differences: [], edits: [] };
+  const directives = portDirectives(file, port);
+  const engineToken = directives.engine === undefined ? undefined : file.tokens[directives.engine.first + 2];
+  const engineVersion = engineToken?.kind === "str" ? valid(engineToken.text.slice(1, -1)) : null;
+  portClauses(file, options, engineVersion === null || !gte(engineVersion, PORTED_ENGINE_VERSION), port);
+  if (options.stampEngine !== false) portEngineHeader(file, directives, port);
+  const { changes, gaps, differences, edits } = port;
 
   // Passing examples cannot establish equivalence over every input. Leave a known semantic change unstamped,
   // including for automatic home-rule consumers that only inspect gaps, until the person ports it by hand.
   gaps.push(...differences);
   if (gaps.length > 0) return { source, changes: [], gaps, differences };
   if (edits.length === 0) return { source, changes, gaps, differences };
-  edits.sort((a, b) => b.start - a.start || b.end - a.end);
-  let out = source;
-  for (const edit of edits) out = out.slice(0, edit.start) + edit.text + out.slice(edit.end);
-  return { source: out, changes: changes.sort((a, b) => a.line - b.line), gaps, differences };
+  return { source: applySourceEdits(source, edits), changes: changes.sort((a, b) => a.line - b.line), gaps, differences };
 }
 
 /**
@@ -668,6 +690,23 @@ function placelessReads(file: RerailFile, clause: Clause, atoms: readonly Atom[]
 /** The files `source` includes by a path beside it (`#include "lib/x.rerail"`), not Rerail's own libraries. */
 export function rerailIncludes(source: string): string[] {
   return new RerailFile(source).includes.map(include => include.path);
+}
+
+/**
+ * Rebase only external fixture inputs for a scratch validation. The logical fixture paths, inline contents and all
+ * executable clauses stay unchanged; the candidate can read the original files without mirroring a whole checkout.
+ */
+export function rerailSourceWithFixturePaths(source: string, resolvePath: (path: string) => string): string {
+  const file = new RerailFile(source);
+  const edits: Edit[] = [];
+  for (const directive of file.directives) {
+    if (directive.key !== "fixture" || !directive.inTest) continue;
+    const words = file.settingWords(directive);
+    const input = words[2];
+    if (words.length !== 3 || words[0]?.kind !== "str" || words[1]?.text !== "from" || input?.kind !== "str") continue;
+    edits.push({ start: input.start, end: input.end, text: JSON.stringify(resolvePath(rerailString(input))) });
+  }
+  return applySourceEdits(source, edits);
 }
 
 /** The rule id a policy file's `.policy "<id>"` states; undefined for a library (no `.policy`). */

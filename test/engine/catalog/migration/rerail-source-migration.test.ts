@@ -5,6 +5,7 @@ import {
   rerailIncludes,
   rerailPolicyId,
   rerailSignatures,
+  rerailSourceWithFixturePaths,
   rerailTokens,
 } from "../../../../src/engine/catalog/migration/rerail-source-migration.js";
 
@@ -234,6 +235,18 @@ describe("migrateRerailSource", () => {
 });
 
 describe("what a .rerail file states", () => {
+  it("rebases only external fixture literals for scratch validation", () => {
+    const source = `${RULE}/* .fixture "fake.ts" from "not-read.ts" */\n`;
+    const paths: string[] = [];
+    const scratch = rerailSourceWithFixturePaths(source, path => {
+      paths.push(path);
+      return "/original/" + path;
+    });
+    expect(paths).toEqual(["../cases/caught/a.ts"]);
+    expect(scratch).toBe(source.replace('from "../cases/caught/a.ts"', 'from "/original/../cases/caught/a.ts"'));
+    expect(rerailPolicyId(scratch)).toBe("syn-no-legacy-import");
+  });
+
   it("reads .rerail escapes without imposing JSON string syntax", () => {
     const source = String.raw`#include "lib/\u{61}.rerail"
 .policy "local:\u{1F600}" revision 1

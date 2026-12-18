@@ -1,14 +1,19 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import type * as FileSystem from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { basename, dirname, join, relative } from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+vi.mock("node:fs", { spy: true });
 import { ruleSyntaxStep } from "../../../src/cli/migration/steps/rule-syntax-step.js";
 import { applyMigration, planMigration, PORTED_ENGINE_VERSION, rerailFilesToPort, type MigrationOptions } from "../../../src/engine/index.js";
 import { removeFolderSync } from "../../support/platform/remove-folder.js";
 
 const roots: string[] = [];
 afterEach(() => {
+  vi.mocked(symlinkSync).mockReset();
+  vi.mocked(writeFileSync).mockReset();
+  vi.mocked(mkdtempSync).mockClear();
   for (const root of roots.splice(0)) removeFolderSync(root);
 });
 
@@ -117,11 +122,18 @@ describe("rerail migrate's rule-syntax step", () => {
     expect(reasons["syn-short-files"]).toContain("1 of its .test blocks fail");
     expect(reasons["syn-short-files"]).toContain("one more line, empty");
     expect(reasons["syn-untested"]).toContain("no .test blocks");
-    expect(step!.files.map(file => file.path.slice(root.length + 1)).sort()).toEqual([
+    const rewritten = [
       ".rerail/rules/syn-untested.rerail",
       "app/.rerail/rules/syn-no-legacy-import.rerail",
       "app/.rerail/rules/syn-todo-in-source.rerail",
-    ]);
+    ];
+    expect(step!.files.map(file => file.path).sort()).toEqual(rewritten.map(path => join(root, path)).sort());
+    expect(step!.items.filter(item => item.outcome === "rewrite").map(item => item.from).sort()).toEqual(rewritten);
+    for (const path of rewritten) {
+      const file = step!.files.find(file => file.path === join(root, path))!;
+      expect(file.diff).toContain(`--- a/${path}\n`);
+      expect(file.diff).toContain(`+++ b/${path}\n`);
+    }
 
     const applied = await applyMigration(options(root));
     expect(applied.steps[0]!.converged).toBe(true);
@@ -136,6 +148,53 @@ describe("rerail migrate's rule-syntax step", () => {
     const again = await planMigration(options(root));
     expect(again.steps[0]!.pending).toBe(false);
     expect(again.steps[0]!.items.filter(item => item.outcome !== "keep").map(item => item.id).sort()).toEqual(["syn-role", "syn-short-files"]);
+  }, 120_000);
+
+  it("ports real fixture findings when file symlinks are denied", async () => {
+    const root = repository();
+    vi.mocked(symlinkSync).mockImplementation(() => { throw Object.assign(new Error("non-admin symlink denied"), { code: "EPERM" }); });
+    const applied = await applyMigration(options(root));
+    expect(applied.steps[0]!.converged).toBe(true);
+    expect(applied.steps[0]!.items).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: "syn-no-legacy-import", outcome: "rewrite" }),
+      expect.objectContaining({ id: "syn-todo-in-source", outcome: "rewrite" }),
+      expect.objectContaining({ id: "syn-short-files", outcome: "refuse", reason: expect.stringContaining("1 of its .test blocks fail") }),
+    ]));
+    expect(readFileSync(join(root, "app/.rerail/rules/syn-todo-in-source.rerail"), "utf8")).toContain("source(d, sp), line_text(sp, s)");
+    const scratch = vi.mocked(mkdtempSync).mock.results.flatMap(result => typeof result.value === "string" && basename(result.value).startsWith("rerail-rule-port-") ? [result.value] : []);
+    expect(scratch.every(path => !existsSync(path))).toBe(true);
+  }, 120_000);
+
+  it("validates a fixture outside the checkout without changing its authored path", async () => {
+    const container = folder("rerail-rule-external-");
+    const root = join(container, "workspaces", "repo");
+    const input = join(container, "cases", "a.ts");
+    put(container, "cases/a.ts", "console.log(1);\n");
+    mkdirSync(root, { recursive: true });
+    execFileSync("git", ["init", "--quiet", "--initial-branch=main"], { cwd: root });
+    const file = join(root, ".rerail/rules/external.rerail");
+    const fixture = JSON.stringify(relative(dirname(file), input));
+    const source = `${HEAD("external", "**/*.ts")}.guests off\n.violation V(at: node) "x"\nV(n) :- kind(n, "call_expression").\n.test caught exactly\n.fixture "src/a.ts" from ${fixture}\n.expect V at "src/a.ts":1\n.end\n`;
+    put(root, ".rerail/rules/external.rerail", source);
+    const applied = await applyMigration(options(root));
+    expect(applied.steps[0]!.items).toEqual([expect.objectContaining({ id: "external", outcome: "rewrite" })]);
+    expect(applied.steps[0]!.converged).toBe(true);
+    expect(readFileSync(file, "utf8")).toBe(source.replace("revision 1\n", `revision 1\n.engine "${PORTED_ENGINE_VERSION}"\n`).replace(".guests off\n", ""));
+    expect(readFileSync(input, "utf8")).toBe("console.log(1);\n");
+  }, 120_000);
+
+  it("removes a partially prepared scratch tree and propagates setup failure", async () => {
+    const root = repository();
+    const original = readFileSync(join(root, "app/.rerail/rules/syn-todo-in-source.rerail"), "utf8");
+    const fs = await vi.importActual<typeof FileSystem>("node:fs");
+    vi.mocked(writeFileSync).mockImplementation((path, text, options) => {
+      if (String(path).includes("rerail-rule-port-") && basename(String(path)) === "syn-todo-in-source.rerail") throw new Error("scratch setup stopped");
+      fs.writeFileSync(path, text, options);
+    });
+    await expect(planMigration(options(root))).rejects.toThrow("scratch setup stopped");
+    const scratch = vi.mocked(mkdtempSync).mock.results.flatMap(result => typeof result.value === "string" && basename(result.value).startsWith("rerail-rule-port-") ? [result.value] : []);
+    expect(scratch.every(path => !existsSync(path))).toBe(true);
+    expect(readFileSync(join(root, "app/.rerail/rules/syn-todo-in-source.rerail"), "utf8")).toBe(original);
   }, 120_000);
 
   it.each(["k = count : { src_line(d, _, _) }, k = 3", "src_line(d, 4, _)"])("leaves untested legacy line semantics unstamped: %s", async read => {
@@ -182,17 +241,24 @@ describe("rerail migrate's rule-syntax step", () => {
     }
   }, 120_000);
 
-  it("leaves missing fixtures and future-engine rules unchanged", async () => {
+  it("leaves missing fixtures, future-engine rules and invalid ports unchanged", async () => {
     const root = folder("rerail-rule-refusals-");
     execFileSync("git", ["init", "--quiet", "--initial-branch=main"], { cwd: root });
     put(root, ".rerail/rules/missing.rerail", `${HEAD("missing", "**/*.ts")}.violation V(at: node) "x"\nV(n) :- kind(n, "program").\n.test absent\n.fixture "a.ts" from "../cases/missing.ts"\n.end\n`);
     put(root, ".rerail/rules/future.rerail", `${HEAD("future", "**/*.ts")}.engine "99.0.0"\n.violation V(at: node) "x"\nV(n) :- kind(n, "program").\n`);
+    const invalid = `${HEAD("invalid", "**/*.ts")}.guests off\n.violation V(at: node) "x"\nV(n) :- kind(n, "program"), missing_helper(n).\n`;
+    put(root, ".rerail/rules/invalid.rerail", invalid);
     const plan = await planMigration(options(root));
     expect(plan.steps[0]!.files).toEqual([]);
     expect(plan.steps[0]!.items).toEqual(expect.arrayContaining([
       expect.objectContaining({ id: "missing", outcome: "refuse", reason: expect.stringContaining("missing.ts") }),
       expect.objectContaining({ id: "future", outcome: "refuse", reason: expect.stringContaining("later Rerail") }),
+      expect.objectContaining({ id: "invalid", outcome: "refuse", reason: expect.stringContaining("nor its automatic port") }),
     ]));
+    expect(plan.steps[0]!.items.find(item => item.id === "invalid")?.reason).toContain("missing_helper");
+    expect(readFileSync(join(root, ".rerail/rules/invalid.rerail"), "utf8")).toBe(invalid);
+    const scratch = vi.mocked(mkdtempSync).mock.results.flatMap(result => typeof result.value === "string" && basename(result.value).startsWith("rerail-rule-port-") ? [result.value] : []);
+    expect(scratch.every(path => !existsSync(path))).toBe(true);
   }, 120_000);
 
   it("reads the packs both configuration files list, when an interrupted move left both", async () => {

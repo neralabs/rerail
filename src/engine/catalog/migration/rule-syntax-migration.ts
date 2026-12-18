@@ -7,11 +7,12 @@
  * written for. A rule this engine loads but whose tests fail finds other things now; it is not stamped as written for
  * this engine, and the migration says which tests fail and how. A port is written only when this engine loads it and
  * its tests pass. Nothing here writes into the repository: the port of a file is checked in a scratch copy of the
- * folders it reads, made of links to the repository's own files beside it.
+ * rule files it includes; external fixture inputs still read the repository's original files.
  */
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve, sep } from "node:path";
+import { removeWithRetry } from "../../file-replace.js";
 import { loadNativeBinding, type NativeRrTestResult } from "../../native/native.js";
 import { describeRerailPolicies, type RrDescription } from "../../rr/rr-runner.js";
 import { checkoutRealpath, physicalPath } from "../checkout-control.js";
@@ -26,6 +27,7 @@ import {
   rerailSignatures,
   rerailIncludes,
   rerailPolicyId,
+  rerailSourceWithFixturePaths,
   type RerailSourceMigration,
 } from "./rerail-source-migration.js";
 
@@ -213,33 +215,15 @@ export function rerailFilesToPort(root: string, coreVersion: string): number {
 }
 
 /**
- * A scratch copy of `root` in which each file of `replaced` holds its new text and every other entry, on the way to
- * those files, is a link to the repository's own: a rule's fixtures (`from "../cases/…"`) and includes read from beside
- * it read the repository's files. Returns the copy's root.
+ * Materialize only rule files and their local includes. Rebase `.fixture … from` literals to the original inputs,
+ * including inputs outside the repository, rather than copying unrelated checkout files or making privileged links.
  */
-function scratchCopy(root: string, replaced: ReadonlyMap<string, string>): string {
-  const scratch = physicalPath(mkdtempSync(join(tmpdir(), "rerail-rule-port-")));
-  const made = new Set<string>([""]);
-  const linkEntries = (rel: string): void => {
-    for (const entry of readdirSync(join(root, rel))) symlinkSync(join(root, rel, entry), join(scratch, rel, entry));
-  };
-  linkEntries("");
+function scratchCopy(root: string, scratch: string, replaced: ReadonlyMap<string, string>): void {
   for (const [path, text] of replaced) {
-    const parts = relative(root, path).split(sep);
-    let rel = "";
-    for (const part of parts.slice(0, -1)) {
-      rel = rel === "" ? part : join(rel, part);
-      if (made.has(rel)) continue;
-      rmSync(join(scratch, rel), { force: true });
-      mkdirSync(join(scratch, rel));
-      linkEntries(rel);
-      made.add(rel);
-    }
-    const target = join(scratch, ...parts);
-    if (lstatSync(target, { throwIfNoEntry: false }) !== undefined) rmSync(target, { force: true });
-    writeFileSync(target, text);
+    const target = join(scratch, relative(root, path));
+    mkdirSync(dirname(target), { recursive: true });
+    writeFileSync(target, rerailSourceWithFixturePaths(text, fixture => resolve(dirname(path), fixture)));
   }
-  return scratch;
 }
 
 /** The `.test` results of `paths` by this engine, by each file's real path; throws for a file whose tests cannot run. */
@@ -346,15 +330,16 @@ export async function planRuleSyntaxPorts(root: string, coreVersion: string): Pr
   let afterPort = new Map<string, Checked>();
   let portTree: string | undefined;
   if (touched.length > 0) {
-    // An unchanged include must be a real scratch file too: a symlink would resolve its own includes beside the
-    // original file, escaping the proposed tree and reading an unported transitive dependency.
-    const scratch = scratchCopy(root, new Map([...texts].map(([path, text]) => [path, ported.get(path) ?? text])));
-    portTree = scratch;
+    let scratch: string | undefined;
     try {
-      const checked = await check(touched.map(path => join(scratch, relative(root, path))));
-      afterPort = new Map(touched.map(path => [path, checked.get(join(scratch, relative(root, path)))!] as const));
+      scratch = mkdtempSync(join(tmpdir(), "rerail-rule-port-"));
+      portTree = physicalPath(scratch);
+      scratchCopy(root, portTree, new Map([...texts].map(([path, text]) => [path, ported.get(path) ?? text])));
+      const tree = portTree;
+      const checked = await check(touched.map(path => join(tree, relative(root, path))));
+      afterPort = new Map(touched.map(path => [path, checked.get(join(tree, relative(root, path)))!] as const));
     } finally {
-      rmSync(scratch, { recursive: true, force: true });
+      if (scratch !== undefined) await removeWithRetry(scratch);
     }
   }
 
