@@ -11,7 +11,7 @@ import { startCandidateRegistry, type CandidateRegistry, type RegistryClock, typ
 import { candidateSetHash, createNpmVersionsView, createNpmView, mainPackNames, NOT_ON_NPM, npmErrorCode, resolveCandidateSet, resolveLatestSet, resolveRollingUpgradeCores, resolveSetFittingCore, type NpmView, type Packument } from "./support/candidate-set.js";
 import { accessLink, dashboardLink } from "./support/daemon-client.js";
 import { agentEnvironment, attemptFailure, beforeAgentRuns, checkPluginPins, cleanLauncherOutput, coreReferences, FailedBeforeAgentRun, ghCalls, ghWrites, launcherArgs, noteAgentRun, requireDisposableRunner, requireProviderVariables, shellCallsOf, shellOutputsOf, transcriptCalls, withoutProviderSettings, withRetry } from "./support/claude-code.js";
-import { awaitingPostBreakingPackRelease, compatibleEarlierRelease } from "./support/pack-add.js";
+import { compatibleEarlierRelease } from "./support/pack-add.js";
 import { removeStale, stateFolder, takePortBlock } from "./support/port-blocks.js";
 import { listensOn, parseNetstatListeners } from "./support/port-listeners.js";
 import { changedFiles, fileHashes } from "./support/file-hashes.js";
@@ -1695,9 +1695,5 @@ describe("backgrounded shell outputs and compatible earlier pack releases", () =
     expect(await compatibleEarlierRelease(["0.1.0", "0.2.0", "0.3.0"], "0.3.0", "0.3.1-main.g49f7555", peerOf)).toBeUndefined();
     expect(await compatibleEarlierRelease(["0.1.0", "0.2.0", "0.3.0", "0.3.1"], "0.3.1", "0.3.1-main.g49f7555", peerOf)).toBe("0.3.0");
     expect(await compatibleEarlierRelease(["0.1.0", "0.2.0"], "0.2.0", "0.2.5", peerOf)).toBe("0.1.0");
-    expect(awaitingPostBreakingPackRelease("0.3.1-main.g49f7555", { "@neralabs/rerail-pack-alembic": "0.3.0" })).toBe(true);
-    expect(awaitingPostBreakingPackRelease("0.3.1-main.g49f7555", { "@neralabs/rerail-pack-alembic": "0.2.0" })).toBe(false);
-    expect(awaitingPostBreakingPackRelease("0.3.1-main.g49f7555", { "@neralabs/rerail-pack-alembic": "0.3.1" })).toBe(false);
-    expect(awaitingPostBreakingPackRelease("0.2.5", { "@neralabs/rerail-pack-alembic": "0.2.0" })).toBe(false);
   });
 });

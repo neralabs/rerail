@@ -5,9 +5,9 @@
  * Rule packs page does (docs/rule-packs.md, "Using it like the study"). Either way the pack's rules must then be listed.
  */
 import { realpathSync } from "node:fs";
-import { eq, gt, lt, prerelease, satisfies } from "semver";
+import { gt, lt, prerelease, satisfies } from "semver";
 import { expect, vi } from "vitest";
-import { admitsPreBreakingCore, atOrPastBreakingCore, RERAIL_PACK_CORE_FLOOR } from "../../src/engine/index.js";
+import { admitsPreBreakingCore, atOrPastBreakingCore } from "../../src/engine/index.js";
 import { candidateCoreVersion, FIRST_CORE_ATTACHING_ON_ADD, predatesRelease } from "./candidate-features.js";
 import { daemonClient } from "./daemon-client.js";
 import type { Sandbox } from "./sandbox.js";
@@ -78,13 +78,4 @@ export async function compatibleEarlierRelease(
     return each;
   }
   return undefined;
-}
-
-/**
- * Whether no published pack in `packs` can yet have an earlier release compatible with `core`: `core` is at or past
- * `RERAIL_PACK_CORE_FLOOR` and every pack in `packs` is still at that breaking floor.
- */
-export function awaitingPostBreakingPackRelease(core: string, packs: Record<string, string>): boolean {
-  const versions = Object.values(packs);
-  return atOrPastBreakingCore(core) && versions.length > 0 && versions.every((version) => eq(version, RERAIL_PACK_CORE_FLOOR));
 }
