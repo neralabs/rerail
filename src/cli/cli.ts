@@ -1164,6 +1164,7 @@ async function runRulesFamilyCommand(args: readonly string[]): Promise<number> {
   if (subcommand === "show" || subcommand === "test" || subcommand === "add") return await runRuleDraftCommand(subcommand, args.slice(1), usage);
   if (subcommand === "evidence") return await runRuleEvidenceCommand(args.slice(1), usage);
   if (subcommand === "move") return await runRuleMigrationCommand(args.slice(1), usage);
+  if (subcommand === "migrate") return await runMigrateCommand(["--only", "rule-syntax", ...args.slice(1)], { cwd: process.cwd(), out: process.stdout, env: process.env, ask: terminalAsk() });
   return runRulesCommand(args, usage);
 }
 

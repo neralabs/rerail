@@ -5,6 +5,8 @@
  * The public surface of this layer: what code outside `src/` imports from it (`scripts/check/check-boundaries.mjs`).
  */
 export * as schema from "./storage/schema.js";
+export { PORTED_ENGINE_VERSION } from "./catalog/migration/rerail-source-migration.js";
+export { rerailFilesToPort } from "./catalog/migration/rule-syntax-migration.js";
 export {
   ADAPTER_CAPABILITIES,
   type AdapterCapabilityProfile,
@@ -169,7 +171,7 @@ export {
 } from "./native/native.js";
 export { LOCKS_DIR, withHomeLock } from "./native/file-lock.js";
 export { pendingMigrationLines, pendingMigrations, type PendingMigration } from "./migration/pending-migrations.js";
-export { applyMigration, planMigration, migrationWriter, type MigrationDocument, type MigrationWrite } from "./migration/upgrade-migration.js";
+export { applyMigration, planMigration, migrationWriter, type MigrationDocument, type MigrationOptions, type MigrationWrite } from "./migration/upgrade-migration.js";
 export { installedKernelsDirectories, installedKernelsPrefix, KERNELS_STAGING_DIR } from "./native/gpu-kernels.js";
 export { mainContentStoreDirectory } from "./native/rerail-build.js";
 export {

@@ -8,6 +8,7 @@ import { and, eq, isNull, sql } from "drizzle-orm";
 import { homeRulesFilePath, readHomeRulesFile } from "../catalog/home-rules/home-rules-file.js";
 import { textRealPath } from "../catalog/checkout-control.js";
 import { ruleFilenameSlug } from "../catalog/migration/rule-migration.js";
+import { rerailFilesToPort } from "../catalog/migration/rule-syntax-migration.js";
 import { PACKS_FILE } from "../catalog/packs-file/packs-file.js";
 import { REPOSITORY_MANIFEST_FILE } from "../catalog/repository-rules/repository-manifest.js";
 import { lookupCheckout } from "../catalog/repository-registry.js";
@@ -81,7 +82,7 @@ function unsyncedPersonalRules(home: string): number {
   }
 }
 
-/** Each step's detector; a step whose pending state needs a rule compiled (`rule-syntax`) has none: `rerail migrate` reports it. */
+/** Each step's detector. `rule-syntax`'s reads the rule files as text: whether a port loads is `rerail migrate`'s to say. */
 const DETECTORS: Partial<Record<UpgradeStepId, (place: DetectionPlace & { readonly repository: string }) => string | undefined>> = {
   "personal-rules": place => {
     const unsynced = unsyncedPersonalRules(place.home);
@@ -92,6 +93,10 @@ const DETECTORS: Partial<Record<UpgradeStepId, (place: DetectionPlace & { readon
     return unmoved === 0 ? undefined : `${unmoved === 1 ? "1 custom rule is" : `${unmoved} custom rules are`} kept in this computer's database, not in ${WORKTREE_RULES_FOLDER}/`;
   },
   "repository-packs": place => repositoryPacksSummary(repositoryPackPlans(place.repository, place.coreVersion)),
+  "rule-syntax": place => {
+    const files = rerailFilesToPort(place.repository, place.coreVersion);
+    return files === 0 ? undefined : `${files === 1 ? "1 .rerail rule file is" : `${files} .rerail rule files are`} not marked with the rule language they are written for, or need a port`;
+  },
   configuration: place => existsSync(join(place.repository, PACKS_FILE)) ? `${PACKS_FILE} can move into ${REPOSITORY_MANIFEST_FILE}` : undefined,
 };
 

@@ -13,8 +13,9 @@
 // computer's own Rerail is never read or written.
 //
 // The verdict per file is `same`, `new-refuses` (the new build cannot load or test it: the error is kept),
-// `old-refuses`, `both-refuse` or `differs` (the tests' findings differ: each difference is listed). Exit code 0 when
-// every file and every scan is `same`, 1 otherwise, 2 for a usage error.
+// `old-refuses`, `both-refuse`, `both-tests-fail` or `differs` (the tests' findings differ: each difference is listed). Exit code 0 when
+// every file and every scan is `same`, 1 otherwise, 2 for a usage error. A scan that did not complete is
+// `scan-incomplete`, never evidence of equivalence even if both scans failed in the same way.
 
 import { spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -43,8 +44,12 @@ const builds = [
   { label: "old", bin: resolve(values.old) },
   { label: "new", bin: resolve(values.new) },
 ];
-const jobs = Math.max(1, Number(values.jobs));
+const jobs = Number(values.jobs);
 const timeoutMs = Number(values["timeout-ms"]);
+if (!Number.isSafeInteger(jobs) || jobs < 1 || !Number.isSafeInteger(timeoutMs) || timeoutMs < 1) {
+  console.error("--jobs and --timeout-ms must be positive integers");
+  process.exit(2);
+}
 const scratch = mkdtempSync(join(tmpdir(), "rr-differential-"));
 const emptyRepo = join(scratch, "empty-repo");
 mkdirSync(emptyRepo);
@@ -76,6 +81,10 @@ function run(command, args, env, limitMs) {
     child.stdout.on("data", (chunk) => stdout.push(chunk));
     child.stderr.on("data", (chunk) => stderr.push(chunk));
     const timer = setTimeout(() => child.kill("SIGKILL"), limitMs);
+    child.on("error", (error) => {
+      clearTimeout(timer);
+      done({ code: null, signal: null, stdout: "", stderr: error.message });
+    });
     child.on("close", (code, signal) => {
       clearTimeout(timer);
       done({ code, signal, stdout: Buffer.concat(stdout).toString("utf8"), stderr: Buffer.concat(stderr).toString("utf8") });
@@ -83,10 +92,12 @@ function run(command, args, env, limitMs) {
   });
 }
 
-function homeFor(build, worker) {
+function environmentFor(build, worker) {
   const home = join(scratch, `home-${build.label}-${worker}`);
+  const temporary = join(scratch, `tmp-${build.label}-${worker}`);
   mkdirSync(home, { recursive: true });
-  return home;
+  mkdirSync(temporary, { recursive: true });
+  return { RERAIL_HOME: home, TMPDIR: temporary, TMP: temporary, TEMP: temporary };
 }
 
 function parseJson(text) {
@@ -99,7 +110,7 @@ function parseJson(text) {
 
 /** One build's `rules test` of a file, reduced to what must be equal across builds. */
 async function testFile(build, worker, file) {
-  const result = await run(build.bin, ["rules", "test", file, "--repo", emptyRepo, "--json"], { RERAIL_HOME: homeFor(build, worker) }, timeoutMs);
+  const result = await run(build.bin, ["rules", "test", file, "--repo", emptyRepo, "--json"], environmentFor(build, worker), timeoutMs);
   const report = parseJson(result.stdout);
   if (report === null) {
     return { loaded: false, error: (result.signal !== null ? `killed (${result.signal})` : `exit ${result.code}: `) + result.stderr.trim().split("\n").slice(-3).join(" | ") };
@@ -107,7 +118,7 @@ async function testFile(build, worker, file) {
   if (report.valid !== true) return { loaded: false, error: String(report.error ?? "invalid") };
   const tests = {};
   for (const test of report.tests ?? []) {
-    tests[test.test] = { status: test.status, findings: [...(test.findings ?? [])].sort() };
+    tests[`${test.test}:${test.line}`] = { status: test.status, findings: [...(test.findings ?? [])].sort(), failures: test.failures ?? [] };
   }
   return { loaded: true, tests, warnings: result.stderr.split("\n").filter((line) => line.includes("warning")) };
 }
@@ -124,8 +135,8 @@ function compareTests(oldRun, newRun) {
     }
     const onlyOld = a.findings.filter((f) => !b.findings.includes(f));
     const onlyNew = b.findings.filter((f) => !a.findings.includes(f));
-    if (onlyOld.length > 0 || onlyNew.length > 0 || a.status !== b.status || a.findings.length !== b.findings.length) {
-      differences.push({ test: name, oldStatus: a.status, newStatus: b.status, onlyOld, onlyNew });
+    if (JSON.stringify(a.findings) !== JSON.stringify(b.findings) || a.status !== b.status) {
+      differences.push({ test: name, oldStatus: a.status, newStatus: b.status, onlyOld, onlyNew, oldFindings: a.findings, newFindings: b.findings });
     }
   }
   return differences;
@@ -135,12 +146,13 @@ function verdictOf(oldRun, newRun) {
   if (!oldRun.loaded && !newRun.loaded) return "both-refuse";
   if (!newRun.loaded) return "new-refuses";
   if (!oldRun.loaded) return "old-refuses";
-  return compareTests(oldRun, newRun).length === 0 ? "same" : "differs";
+  if (compareTests(oldRun, newRun).length > 0) return "differs";
+  return Object.values(oldRun.tests).some(test => test.status !== "pass") || Object.values(newRun.tests).some(test => test.status !== "pass") ? "both-tests-fail" : "same";
 }
 
 /** One build's scan of an examples repository: its violations as sorted comparable keys. */
 async function scanRepo(build, worker, repo) {
-  const result = await run(build.bin, ["scan", "--repo", repo, "--json", "--no-send"], { RERAIL_HOME: homeFor(build, worker) }, timeoutMs);
+  const result = await run(build.bin, ["scan", "--repo", repo, "--json", "--no-send"], environmentFor(build, worker), timeoutMs);
   const report = parseJson(result.stdout);
   if (report === null) return { ok: false, error: `exit ${result.code}: ${result.stderr.trim().split("\n").slice(-3).join(" | ")}` };
   const violations = (report.violations ?? []).map((v) =>
@@ -166,6 +178,14 @@ async function worker(id) {
     const verdict = verdictOf(oldRun, newRun);
     const record = { kind: "rule", file, verdict, old: oldRun.loaded ? undefined : oldRun.error, new: newRun.loaded ? undefined : newRun.error };
     if (verdict === "differs") record.differences = compareTests(oldRun, newRun);
+    if (oldRun.loaded) {
+      record.oldTests = Object.keys(oldRun.tests).length;
+      record.oldTestFailures = Object.entries(oldRun.tests).filter(([, test]) => test.status !== "pass").map(([name, test]) => ({ test: name, failures: test.failures }));
+    }
+    if (newRun.loaded) {
+      record.newTests = Object.keys(newRun.tests).length;
+      record.newTestFailures = Object.entries(newRun.tests).filter(([, test]) => test.status !== "pass").map(([name, test]) => ({ test: name, failures: test.failures }));
+    }
     if (newRun.loaded && newRun.warnings.length > 0) record.newWarnings = newRun.warnings;
     results.push(record);
     console.error(`[${results.length}/${files.length}] ${verdict} ${file}`);
@@ -184,9 +204,12 @@ for (const repo of values["examples-repo"]) {
     const onlyOld = oldScan.violations.filter((v) => !newScan.violations.includes(v));
     const onlyNew = newScan.violations.filter((v) => !oldScan.violations.includes(v));
     const rulesDiffer = JSON.stringify(oldScan.rules) !== JSON.stringify(newScan.rules);
-    record.verdict = onlyOld.length === 0 && onlyNew.length === 0 && !rulesDiffer && oldScan.violations.length === newScan.violations.length ? "same" : "differs";
+    const completenessDiffer = JSON.stringify([oldScan.status, oldScan.notRun, oldScan.failures]) !== JSON.stringify([newScan.status, newScan.notRun, newScan.failures]);
+    record.verdict = oldScan.status !== "completed" || newScan.status !== "completed" ? "scan-incomplete"
+      : JSON.stringify(oldScan.violations) === JSON.stringify(newScan.violations) && !rulesDiffer && !completenessDiffer ? "same" : "differs";
     record.counts = { old: oldScan.violations.length, new: newScan.violations.length, rulesOld: oldScan.rules.length, rulesNew: newScan.rules.length };
     if (record.verdict === "differs") Object.assign(record, { onlyOld, onlyNew, rulesOld: oldScan.rules, rulesNew: newScan.rules });
+    record.status = { old: oldScan.status, new: newScan.status };
     record.notRun = { old: oldScan.notRun, new: newScan.notRun };
     record.failures = { old: oldScan.failures, new: newScan.failures };
   }
