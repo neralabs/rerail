@@ -13,7 +13,7 @@ import semver from "semver";
 import { RULE_PACK_LIST } from "../engine/catalog/pack-list.generated.js";
 import { removeScratch } from "../engine/file-replace.js";
 import {
-  activeCoreVersion,
+  managedCoreVersion,
   admitsPreBreakingCore,
   atOrPastBreakingCore,
   installedPackageName,
@@ -620,7 +620,7 @@ function nothingFits(scan: RepositoryScan | undefined, discovered: readonly Disc
 
 /** The catalog of the fetched packs in `fetched` and the installed ones in `standIns`, checked against the active core and the engine. */
 function checkedCatalog(home: string, fetched: readonly FetchedPack[], standIns: readonly string[]): RuleCatalog {
-  return readRuleCatalog([...fetched.map(pack => pack.directory), ...standIns], { coreVersion: activeCoreVersion(home), compile: true, localSources: localSources(home, standIns) });
+  return readRuleCatalog([...fetched.map(pack => pack.directory), ...standIns], { coreVersion: managedCoreVersion(home), compile: true, localSources: localSources(home, standIns) });
 }
 
 /**
@@ -931,7 +931,7 @@ export async function updatePacks(store: PackStore, progress: Progress = NO_PROG
   const { home } = store;
   const check = await progress.step(
     "Checking your rule packs for newer versions",
-    async () => await newerPackVersions(home, channel, activeCoreVersion(home), npm),
+    async () => await newerPackVersions(home, channel, managedCoreVersion(home), npm),
     { afterMs: 30_000, hint: "npm may be slow or stuck; each npm request about a pack stops at 1 min." },
   );
   const updated: PackUpdate[] = [];
@@ -1028,7 +1028,7 @@ async function installSuccessor(store: PackStore, progress: Progress, npm: NpmRu
   try {
     // Asked as an update from no version: every version up to the channel's is a candidate.
     update = await outsideAnyProject(async cwd =>
-      await newestFittingVersion(npm, cwd, { packageName: into, version: "0.0.0" }, updateChannel(home), activeCoreVersion(home)));
+      await newestFittingVersion(npm, cwd, { packageName: into, version: "0.0.0" }, updateChannel(home), managedCoreVersion(home)));
   } catch (error) {
     return { ...NOTHING_MOVED, problems: [`${into}: ${fetchProblemReason(into, error)}`] };
   }

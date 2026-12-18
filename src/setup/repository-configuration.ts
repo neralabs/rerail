@@ -14,7 +14,7 @@ import {
   type PublishedPack,
   type RepositoryPack,
 } from "../engine/catalog/packs-file/packs-file.js";
-import { activeCoreVersion } from "../engine/catalog/rule-catalog.js";
+import { managedCoreVersion } from "../engine/catalog/rule-catalog.js";
 import { repositoryManifestStamp, type RerailChannel } from "../engine/catalog/repository-rules/repository-manifest.js";
 import { callerChannel, channelSlot } from "./configuration-resolution.js";
 import { labelOf, treeConfiguration } from "../engine/catalog/repository-rules/tree-configuration.js";
@@ -42,7 +42,7 @@ export interface RepositoryConfiguration {
 
 /** Options controlling which Rerail core version `.rerail/rerail.json` is checked against during set-up. */
 export interface RepositoryConfigurationOptions {
-  /** The Rerail home set-up is configuring; used to resolve `activeCoreVersion(home)` when `coreVersion` is omitted. */
+  /** The Rerail home set-up is configuring; used to resolve `managedCoreVersion(home)` when `coreVersion` is omitted. */
   readonly home?: string;
   /** Explicit core version override (primarily for tests). */
   readonly coreVersion?: string;
@@ -69,14 +69,14 @@ function repositoryPackSummary(root: string, pack: RepositoryPack, label: string
 /**
  * The configuration in `.rerail` at the top level `root`; undefined when it has no `.rerail/rules/` documents, declares
  * no packs, and has no failing `.rerail/rerail.json` or pack list. Checks `.rerail/rerail.json` against
- * `options.coreVersion` or `activeCoreVersion(options.home)` (the home set-up is configuring).
+ * `options.coreVersion` or `managedCoreVersion(options.home)` (the home set-up is configuring).
  */
 export function repositoryConfiguration(
   root: string,
   options?: RepositoryConfigurationOptions,
 ): RepositoryConfiguration | undefined {
   const ownRules = ruleFilesIn(worktreeRulesDirectory(root))?.length ?? 0;
-  const coreVersion = repositoryManifestStamp(root) === "-" ? undefined : options?.coreVersion ?? activeCoreVersion(options?.home);
+  const coreVersion = repositoryManifestStamp(root) === "-" ? undefined : options?.coreVersion ?? managedCoreVersion(options?.home);
   const { packs: declared, problem, channel: named } = treeConfiguration(root, undefined, coreVersion);
   if (problem?.kind === "manifest") return { ownRules, packs: [], channel: channelSlot(named, undefined), problem: problem.message };
   if (ownRules === 0 && declared === undefined && problem === undefined) return undefined;

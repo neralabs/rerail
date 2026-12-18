@@ -12,7 +12,7 @@ import { lstat } from "node:fs/promises";
 import { join } from "node:path";
 import semver from "semver";
 import { z } from "zod";
-import { activeCoreVersion, isOlderThanCoreRange, satisfiesCoreRange } from "../rule-catalog.js";
+import { runningCoreVersion, isOlderThanCoreRange, satisfiesCoreRange } from "../rule-catalog.js";
 import { readJsonDocument, readRuleFileText } from "../rule-documents.js";
 import { ruleFileReads } from "../watch/rule-file-reads.js";
 import { declaredPackEntriesSchema, PacksFileError, parseDeclaredPacks, pathProblem, type DeclaredPack } from "../packs-file/packs-file.js";
@@ -226,7 +226,7 @@ export function isRepositoryManifestPath(path: string): boolean {
 export function checkRepositoryManifestRange(
   range: string,
   path: string,
-  coreVersion: string | null = activeCoreVersion(),
+  coreVersion: string | null = runningCoreVersion(),
   label: string = REPOSITORY_MANIFEST_FILE,
 ): RepositoryManifestCheck {
   if (range.length > MAX_REPOSITORY_MANIFEST_CORE_LENGTH) {
@@ -264,7 +264,7 @@ export function checkRepositoryManifestRange(
 export function checkRepositoryManifestText(
   text: string,
   path: string,
-  coreVersion: string | null = activeCoreVersion(),
+  coreVersion: string | null = runningCoreVersion(),
   label: string = REPOSITORY_MANIFEST_FILE,
 ): RepositoryManifestCheck {
   let value: unknown;
@@ -343,7 +343,7 @@ function unreadableFailure(path: string, label: string, error: unknown): Extract
 }
 
 /**
- * Reads and checks `<checkoutRoot>/.rerail/rerail.json` against `coreVersion` (default: `activeCoreVersion()`, resolved
+ * Reads and checks `<checkoutRoot>/.rerail/rerail.json` against `coreVersion` (default: `runningCoreVersion()`, resolved
  * lazily only when the manifest file is present). Absent file (or absent/symlinked `.rerail` directory, matching
  * `.rerail/rules` and `.rerail/packs.json`) means no version constraint (`{ ok: true, manifest: undefined }`). Refuses
  * symlinks, non-regular files, and files over 16 KiB.
@@ -376,7 +376,7 @@ export function checkRepositoryManifest(
     }
     return unreadableFailure(path, REPOSITORY_MANIFEST_FILE, error);
   }
-  return checkRepositoryManifestText(text, path, coreVersion === undefined ? activeCoreVersion() : coreVersion, REPOSITORY_MANIFEST_FILE);
+  return checkRepositoryManifestText(text, path, coreVersion === undefined ? runningCoreVersion() : coreVersion, REPOSITORY_MANIFEST_FILE);
 }
 
 /** Cheap sync stamp of `<checkoutRoot>/.rerail/rerail.json` (`-` when absent); never follows symlinks. */

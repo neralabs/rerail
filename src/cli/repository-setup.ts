@@ -29,7 +29,7 @@ import {
 } from "../runtime/repository-start.js";
 import { recordSetUp } from "../engine/catalog/rule-configuration.js";
 import { loadRulePacks, packIdOfPackage, recommendRulePacks, RERAIL_PUBLISHER, rulePackShortName, rulesStartingOn, type NoFitExplanation, type RulePack, type RulePackRecommendation } from "../engine/catalog/rule-packs.js";
-import { activeCoreVersion, loadRuleCatalog } from "../engine/catalog/rule-catalog.js";
+import { managedCoreVersion, loadRuleCatalog } from "../engine/catalog/rule-catalog.js";
 import type { RuleCatalog } from "../engine/catalog/repository-model.js";
 import { readRepositoryLintConfig } from "../engine/catalog/lint-config/repository-lint-config.js";
 import {
@@ -668,7 +668,7 @@ function lintConfigSettings(database: RerailDatabase, home: string, root: string
 
 /** The packs the configuration at `root` keeps in the repository, as its sessions run them. */
 function listedPacks(home: string, root: string): RulePack[] {
-  return [...listedPackCatalog(loadRuleCatalog(home), root, activeCoreVersion(home)).packs.values()].filter(pack => pack.checkoutFolders !== undefined);
+  return [...listedPackCatalog(loadRuleCatalog(home), root, managedCoreVersion(home)).packs.values()].filter(pack => pack.checkoutFolders !== undefined);
 }
 
 /**
@@ -1208,7 +1208,7 @@ async function useConfiguration(run: Run, repository: Repository, chosen: boolea
   const published = listed.map(({ pack }) => pack);
   // A pack two files list is one install, at the one version they agree on (`treeConfiguration`); one that follows the
   // channel at the version it gives for this core, as a scan resolves it.
-  const core = activeCoreVersion(packsHome(run));
+  const core = managedCoreVersion(packsHome(run));
   const registry = run.request.environment.resolutionRegistry ?? npmResolutionRegistry();
   const unique = [...new Map(listed.map(entry => [entry.pack.packageName, entry] as const)).values()];
   const resolved = await Promise.all(unique.map(async ({ pack, file }) =>

@@ -3,9 +3,10 @@ import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
+vi.mock("../../src/engine/catalog/rule-catalog.js", { spy: true });
 import { runHeadlessScan, type ScanReport } from "../../src/cli/headless-scan.js";
+import { runningCoreVersion, type RerailChannel } from "../../src/engine/index.js";
 import type { PackStore, ResolutionRegistry } from "../../src/setup/index.js";
-import type { RerailChannel } from "../../src/engine/index.js";
 import { installPackDirectory, versionOf } from "../support/installed-packs.js";
 import { repositoryPath } from "../support/oracles.js";
 import { removeFolderSync } from "../support/platform/remove-folder.js";
@@ -15,6 +16,7 @@ const roots: string[] = [];
 const fileHome = process.env.RERAIL_HOME;
 afterEach(() => {
   vi.stubEnv("RERAIL_HOME", fileHome);
+  vi.mocked(runningCoreVersion).mockReset();
   for (const root of roots.splice(0)) removeFolderSync(root);
 });
 
@@ -513,12 +515,10 @@ describe("rerail scan with .rerail/rerail.json repository version manifest", () 
   });
 });
 
-/** A fresh Rerail home whose active install is core `version`: what `activeCoreVersion()` answers for the scan. */
+/** A fresh Rerail home, with the scan run by core `version` (`runningCoreVersion()`). */
 function homeRunning(version: string): { home: string; databasePath: string } {
-  const home = freshHome();
-  mkdirSync(join(home.home, "current"), { recursive: true });
-  writeFileSync(join(home.home, "current", "package.json"), JSON.stringify({ name: "@neralabs/rerail", version }));
-  return home;
+  vi.mocked(runningCoreVersion).mockReturnValue(version);
+  return freshHome();
 }
 
 /** `.rerail/rerail.json` at `root` listing `packs`, in place of its `.rerail/packs.json`. */

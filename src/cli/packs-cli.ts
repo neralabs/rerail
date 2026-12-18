@@ -19,7 +19,7 @@ import { checkoutStatus, lookupCheckout, lookupCheckoutAt, recordCheckout, refus
 import { packCoreRange, type CheckoutContext, type RuleCatalog } from "../engine/catalog/repository-model.js";
 import { addAttachment, recordSetUp } from "../engine/catalog/rule-configuration.js";
 import { ruleAttachments } from "../engine/storage/schema.js";
-import { activeCoreVersion, installedPackDirectories, loadRuleCatalog } from "../engine/catalog/rule-catalog.js";
+import { managedCoreVersion, installedPackDirectories, loadRuleCatalog } from "../engine/catalog/rule-catalog.js";
 import { isRepositoryManifestPath, REPOSITORY_MANIFEST_FILE } from "../engine/catalog/repository-rules/repository-manifest.js";
 import { isWorktreePack, WORKTREE_PACK_ID, worktreeRuleCatalog, worktreeRulesDirectory, type RuleFile } from "../engine/catalog/worktree-pack.js";
 import { recordedRepositoryRules, recordedRuleFiles } from "../engine/catalog/repository-rules/recorded-rules.js";
@@ -219,7 +219,7 @@ function worktreeSkippedLabel(checkoutRoot: string, directory: string, skippedPa
  * such rules.
  */
 function worktreeLines(home: string, checkoutRoot: string): string[] {
-  const coreVersion = activeCoreVersion(home);
+  const coreVersion = managedCoreVersion(home);
   const installed = loadRuleCatalog(home);
   const recorded = recordedFor(home, checkoutRoot, installed, coreVersion);
   const catalog = worktreeRuleCatalog(installed, checkoutRoot, undefined, recorded.files, coreVersion);
@@ -782,7 +782,7 @@ async function update(args: readonly string[], usage: () => string, store: PackS
   if (run.problems.length > 0) {
     process.stderr.write(`warning: could not check every rule pack for a newer version: ${run.problems.map(clean).join("; ")}\n`);
   }
-  write(packUpdateLines(run, channel, activeCoreVersion(store.home)));
+  write(packUpdateLines(run, channel, managedCoreVersion(store.home)));
   for (const { update: pack, problem } of run.failed) {
     process.stderr.write(`rerail: could not update ${clean(rulePackShortName(pack.packageName))} to ${clean(pack.available)}: ${clean(problem)}\n`);
   }
