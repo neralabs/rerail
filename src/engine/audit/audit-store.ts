@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { and, count, desc, eq, getTableColumns, getTableName, inArray, isNotNull, isNull, or, sql, type SQL } from "drizzle-orm";
 import type { SQLiteColumn } from "drizzle-orm/sqlite-core";
 import { z } from "zod";
-import { LazyReadonlyRerailDatabase, openRerailDatabase, type RerailDatabase } from "../storage/database.js";
+import { BUSY_TIMEOUT_MS, LazyReadonlyRerailDatabase, openRerailDatabase, type RerailDatabase } from "../storage/database.js";
 import { decodeCursor, encodeCursor } from "../storage/page-cursor.js";
 import { flushRecordWrites, openRecordWriter, type RecordWriter } from "../storage/record-writes.js";
 import { holdsTable } from "../storage/table-probe.js";
@@ -1472,13 +1472,17 @@ export class SqliteAuditStore implements AuditRecorder, AuditReader {
   }
 
   /**
-   * Waits until no write of this store waits for the write lock, then answers which of `auditIds` the database holds
-   * finished: one whose start or finish was dropped, the lock held past what a record may wait, is not.
+   * Which of `auditIds` the database holds finished, once this store's writes no longer wait for the write lock or
+   * `BUSY_TIMEOUT_MS` has passed, and the writes still waiting were tried once more on this thread: one whose start or
+   * finish still waits, the lock held past that, is not. The bound is a timer that keeps the process alive, since the
+   * lock wait's worker never does: a short-lived process, such as `rerail scan`, has nothing else to wait with.
    */
   async finishedOf(auditIds: readonly string[]): Promise<string[]> {
-    await this.#records.settled();
     if (auditIds.length === 0) return [];
-    return this.#database.select({ auditId: audits.auditId }).from(audits)
+    let bound: NodeJS.Timeout | undefined;
+    await Promise.race([this.#records.settled(), new Promise<void>(passed => { bound = setTimeout(passed, BUSY_TIMEOUT_MS); })]);
+    clearTimeout(bound);
+    return this.#recorded().select({ auditId: audits.auditId }).from(audits)
       .where(and(inArray(audits.auditId, [...auditIds]), isNotNull(audits.finishedAt))).all().map(row => row.auditId);
   }
 

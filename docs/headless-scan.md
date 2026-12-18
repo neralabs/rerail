@@ -384,11 +384,11 @@ the merge base's. Known limits:
 - A rule that reads across files can find a violation in an unchanged file because of a change elsewhere. The scan
   counts it as the merge base's without checking.
 - A violation of a commit (`location`) or with no path is not compared: it has no `introduced`.
-- When the merge base's scan fails, `mergeBase.status` is `failed`, no violation has `introduced`, and the text
-  report says so.
+- When the merge base cannot be read or its scan fails, `mergeBase.status` is `failed`, no violation has
+  `introduced`, and the text report says so; an error that stopped the comparison is told on stderr.
 
 A completed scan of a working tree (not `--revision`, not `--rr`) that ran the Rerail home's configuration (`rulesSource`
-`home`: Rerail is started in the checkout, and no `--pack` or `--rules-ref`) records its violations in the history of
+`home`: Rerail is started in the checkout, the repository declares no packs, and no `--pack` or `--rules-ref`) records its violations in the history of
 that home, when Rerail has a record of the checkout and the home's database is at this Rerail's schema: one audit
 owned by the repository, each violation with its fingerprint and whether the merge base holds it. The violations it
 introduced count in the dashboard's rule and repository figures, never in a session's; those the merge base holds never
@@ -401,7 +401,7 @@ The daemon runs the same scan when a coding agent's session ends, in the checkou
 after 20 minutes. It records with origin `state` instead of `scan`, counted the same way. This is how changes no agent
 made, a person's edits, a script's or Git's, reach the history: an agent's edit checks judge only agents' changes. A
 checkout with no default branch is not scanned, since nothing could count. A session that ends with nothing changed costs a
-few seconds; on this repository, a branch with 58 changed files took 2 to 3.5 minutes. A scan that fails, or whose
+few seconds, and a branch's changes minutes (decision 0801, "Answers to the open questions"). A scan that fails, or whose
 findings cannot be recorded, is told in `daemon.log`, and the daemon's stop ends a scan still running.
 `RERAIL_SESSION_END_SCANS=off` set for the daemon turns these scans off.
 

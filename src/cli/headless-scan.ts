@@ -1077,10 +1077,6 @@ async function withDeclaredPacks<T>(
   }
 }
 
-/**
- * Run with a private in-memory copy of the configuration and the selected content store, on the packs the tree
- * declares (`declaredPacks`) when it lists them, else the installed packs.
- */
 /** What a scan of a checkout and the scan of its merge base share: the checkout, the packs and rules, the scan's id and start. */
 interface ScanRunContext {
   readonly root: string;
@@ -1091,6 +1087,10 @@ interface ScanRunContext {
   readonly startedAt: number;
 }
 
+/**
+ * Run with a private in-memory copy of the configuration and the selected content store, on the packs the tree
+ * declares (`declaredPacks`) when it lists them, else the installed packs.
+ */
 async function scanReport(
   database: RerailDatabase, options: HeadlessScanOptions,
   { root, home, packs, declaredPacks, refTree, scanId, startedAt, source, analysisStore, analysisRun }: ScanRunContext & {
@@ -1242,19 +1242,22 @@ async function scanAtMergeBase(
   commit: string, paths: string[],
 ): Promise<Findings> {
   const binding = loadNativeBinding();
-  const source = new binding.GitRevisionSource(root, commit, MERGE_BASE_SCOPE, requested);
-  const database = openRerailDatabase(":memory:");
-  const home = openHomeDatabase(homeDatabase);
+  let source: NativeGitRevisionSource | undefined;
+  let database: RerailDatabase | undefined;
+  let home: RerailDatabase | undefined;
   try {
+    source = new binding.GitRevisionSource(root, commit, MERGE_BASE_SCOPE, requested);
+    database = openRerailDatabase(":memory:");
+    home = openHomeDatabase(homeDatabase);
     source.setSourceLanguages(JSON.stringify({ suffixes: Object.fromEntries(SOURCE_LANGUAGES), names: Object.fromEntries(SOURCE_NAMES) }));
     const { base: _base, ruleDocuments: _documents, findingSources: _sources, ...rest } = options;
     return await scanReport(database, { ...rest, scope: "repository", revision: commit, analysisScope: MERGE_BASE_SCOPE, paths }, {
       root, home, packs, declaredPacks, refTree, scanId: `${scanId}-merge-base`, startedAt, source, analysisStore: ":memory:", analysisRun: undefined,
     });
   } finally {
-    database.$client.close();
+    database?.$client.close();
     if (home?.$client.open) home.$client.close();
-    source.close?.();
+    source?.close?.();
   }
 }
 
@@ -1270,13 +1273,20 @@ async function compareWithMergeBase(found: Findings, base: string | undefined, s
   const merge = base === undefined ? mergeBaseOf(root)
     : found.base === null ? mergeBaseOf(root, base) : { ref: found.base.ref, commit: found.base.mergeBase };
   if (merge === undefined) return { ...found, mergeBase: null };
-  const changed = new Set((await diffPaths(root, merge.commit)).paths);
   const compared = found.violations.filter(violation => violation.path !== null && violation.location === undefined);
-  const read = [...new Set(compared.filter(violation => changed.has(violation.path!)).map(violation => violation.path!))].sort();
+  let changed = new Set<string>();
   let earlier: Set<string> | undefined = new Set();
-  if (read.length > 0) {
-    const scanned = await scanBase(merge.commit, read);
-    earlier = scanned.status === "completed" ? new Set(scanned.violations.map(violation => violation.fingerprint)) : undefined;
+  try {
+    changed = new Set((await diffPaths(root, merge.commit)).paths);
+    const read = [...new Set(compared.filter(violation => changed.has(violation.path!)).map(violation => violation.path!))].sort();
+    if (read.length > 0) {
+      const scanned = await scanBase(merge.commit, read);
+      earlier = scanned.status === "completed" ? new Set(scanned.violations.map(violation => violation.fingerprint)) : undefined;
+    }
+  } catch (error) {
+    // The working tree's scan stands: a comparison that could not run is a failed one, as one whose scan failed.
+    process.stderr.write(`rerail: the scan of the merge base with ${merge.ref} failed: ${error instanceof Error ? error.message : String(error)}\n`);
+    earlier = undefined;
   }
   if (earlier === undefined) return { ...found, mergeBase: { ...merge, status: "failed" } };
   for (const violation of compared) violation.introduced = changed.has(violation.path!) && !earlier.has(violation.fingerprint);

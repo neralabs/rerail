@@ -25,7 +25,7 @@ export function sessionEndScansOff(environment: NodeJS.ProcessEnv = process.env)
   return environment.RERAIL_SESSION_END_SCANS === "off";
 }
 
-/** The longest a scan may run before it is killed: a whole working tree took 3 to 4 minutes on this repository. */
+/** The longest a scan may run before it is killed: several times what a whole working tree took (decision 0801). */
 export const SESSION_END_SCAN_DEADLINE_MS = 20 * 60_000;
 
 export class SessionEndScans {

@@ -1,11 +1,13 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import Database from "better-sqlite3";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { FindingSources, recordScanFindings, sourceSpanOf } from "../../../src/engine/audit/scan-history.js";
 import type { CodeRuleViolation } from "../../../src/engine/code-rule/code-rule.js";
 import { openRerailDatabase } from "../../../src/engine/index.js";
+import { BUSY_TIMEOUT_MS } from "../../../src/engine/storage/database.js";
 import { removeFolderSync } from "../../support/platform/remove-folder.js";
 import { setUpTestRepository } from "../../support/repository-rules.js";
 import { createFileBeforeStateBasedHistory } from "../../support/storage/schema-before-state-based-history.js";
@@ -94,9 +96,40 @@ describe("recordScanFindings", () => {
     writeFileSync(databasePath, "");
     const { report, sources } = scan(root);
     expect(await recordScanFindings(report, sources, databasePath, "scan", "scan-1")).toBe(0);
+    // Untouched: no connection that writes was opened, which would have set its journal mode.
+    expect(statSync(databasePath).size).toBe(0);
+    expect(existsSync(`${databasePath}-wal`)).toBe(false);
     removeFolderSync(databasePath);
     openRerailDatabase(databasePath).$client.close();
     expect(await recordScanFindings(report, sources, databasePath, "scan", "scan-1")).toBe(0);
+    const database = openRerailDatabase(databasePath);
+    try {
+      expect(database.$client.prepare("SELECT count(*) FROM audits").pluck().get()).toBe(0);
+    } finally {
+      database.$client.close();
+    }
+  });
+
+  // The lock wait's worker never keeps a process alive: `rerail scan` and the daemon's scan at a session's end must not
+  // end, or wait on, before the record is made or reported.
+  it("throws, recording nothing, once another holds the write lock past what a record may wait", async () => {
+    const { root, databasePath } = checkout();
+    setUpTestRepository(root, {}, databasePath);
+    const holder = new Database(databasePath);
+    holder.exec("BEGIN IMMEDIATE");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    vi.spyOn(process.stderr, "write").mockReturnValue(true);
+    try {
+      const { report, sources } = scan(root);
+      const recorded = expect(recordScanFindings(report, sources, databasePath, "scan", "scan-1")).rejects.toThrow(/1 of 1 audits were not written/u);
+      await vi.advanceTimersByTimeAsync(BUSY_TIMEOUT_MS);
+      await recorded;
+    } finally {
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+      holder.exec("ROLLBACK");
+      holder.close();
+    }
     const database = openRerailDatabase(databasePath);
     try {
       expect(database.$client.prepare("SELECT count(*) FROM audits").pluck().get()).toBe(0);

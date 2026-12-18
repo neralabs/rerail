@@ -5054,6 +5054,28 @@ C(n) :- enabled(), kind(n, "call").
       .toEqual([["added.py", 1, true], ["calls.py", 3, false], ["calls.py", 4, true]]);
   }, 60_000);
 
+  // A comparison that cannot run, here a merge base whose tree is gone, is a failed one: the working tree's scan stands.
+  it("reports the comparison failed, and the working tree's findings, when the merge base cannot be read", async () => {
+    const root = checkout();
+    git(root, "checkout", "--quiet", "-b", "feature");
+    writeFileSync(join(root, "a.py"), "# moved\na = 1\n  x = NEEDLE\n");
+    git(root, "commit", "--quiet", "-am", "a");
+    const tree = git(root, "rev-parse", "main^{tree}");
+    rmSync(join(root, ".git", "objects", tree.slice(0, 2), tree.slice(2)));
+    const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+    let report: ScanReport, told: string;
+    try {
+      report = await scan(root);
+    } finally {
+      told = stderr.mock.calls.map(([text]) => String(text)).join("");
+      stderr.mockRestore();
+    }
+    expect(report.status, JSON.stringify(report.failures)).toBe("completed");
+    expect(report.mergeBase).toEqual({ ref: "refs/heads/main", commit: git(root, "rev-parse", "main"), status: "failed" });
+    expect(report.violations).toEqual([expect.not.objectContaining({ introduced: expect.anything() })]);
+    expect(told).toMatch(/the scan of the merge base with refs\/heads\/main failed: /u);
+  });
+
   it("compares nothing where there is no default branch, and says so", async () => {
     const root = checkout();
     git(root, "branch", "--quiet", "-m", "trunk");

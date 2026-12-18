@@ -100,9 +100,13 @@ export async function recordScanFindings(
   const byAudit = recordable(report) ? findingsByAudit(report, sources) : new Map();
   if (byAudit.size === 0) return 0;
   const database = openRerailDatabaseAsIs(databasePath);
+  // Checked before the store's writer opens its connection, which would set the file's journal mode.
+  if (!recordsAuditFacts(database.$client)) {
+    database.$client.close();
+    return 0;
+  }
   const store = new SqliteAuditStore(databasePath, database, "owned");
   try {
-    if (!recordsAuditFacts(database.$client)) return 0;
     const started = [...byAudit].flatMap(([audit, violations]) => {
       // The repository a checkout is recorded under owns its audits: one Rerail has no record of has no history.
       const workspaceRoot = lookupCheckout(database, audit.workspaceRoot)?.checkoutPath;
