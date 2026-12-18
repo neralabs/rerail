@@ -2,17 +2,19 @@
  * How many cores the `.rerail` engine's children may use (`rr-budgets.ts`): Node's `availableParallelism`, except that
  * a Linux cgroup's CPU quota is counted rounded up, where Node rounds it down. A container given 1.5 CPUs is 1 core to
  * Node, and a child on 1 thread leaves the other half CPU idle; on 2 threads the quota throttles the child to the 1.5
- * CPUs it gives, and a pack's first read, CPU-bound, ends about a third sooner.
+ * CPUs it gives instead.
  */
 import { readFileSync } from "node:fs";
 import { availableParallelism, cpus } from "node:os";
-import { join } from "node:path";
+import { join, posix } from "node:path";
 
 /**
  * The CPU quota, in CPUs, of the cgroup this process runs in, read under `root` (the file system's root; a test's
- * folder): cgroup v2's `cpu.max`, or v1's `cpu.cfs_quota_us` over `cpu.cfs_period_us`, of the cgroup
- * `/proc/self/cgroup` names, else of the hierarchy's root, which is the process's own cgroup in a container that sees
- * only its own. Undefined where there is no quota (`max`, `-1`) or nothing to read (not Linux, no cgroup mounted).
+ * folder): the lowest of cgroup v2's `cpu.max`, or of v1's `cpu.cfs_quota_us` over `cpu.cfs_period_us`, over the
+ * cgroup `/proc/self/cgroup` names and each cgroup above it up to the hierarchy's root, so a quota set on a parent
+ * slice bounds an unlimited child. Only the folders mounted under `root/sys/fs/cgroup` are read: in a container that
+ * sees only its own cgroup, the hierarchy's root is it, and the host's cgroups above it are out of sight. Undefined
+ * where no cgroup on the way has a quota (`max`, `-1`) or there is nothing to read (not Linux, no cgroup mounted).
  */
 export function cgroupCpuQuota(root = "/"): number | undefined {
   const membership = text(join(root, "proc/self/cgroup"));
@@ -22,52 +24,75 @@ export function cgroupCpuQuota(root = "/"): number | undefined {
     if (entry === null) continue;
     const [, hierarchy = "", controllers = "", path = ""] = entry;
     if (hierarchy === "0" && controllers === "") {
-      const max = first([join(root, "sys/fs/cgroup", path, "cpu.max"), join(root, "sys/fs/cgroup/cpu.max")]);
-      if (max === undefined) continue;
-      const [quota, period] = max.trim().split(/\s+/u);
-      return ratio(quota, period);
+      const quotas = upward(path).map(folder => text(join(root, "sys/fs/cgroup", folder, "cpu.max")));
+      if (quotas.every(max => max === undefined)) continue;
+      return lowest(quotas.map(max => max?.trim().split(/\s+/u)).map(fields => ratio(fields?.[0], fields?.[1])));
     }
     if (!controllers.split(",").includes("cpu")) continue;
-    const folders = [controllers, "cpu"].flatMap(mount => [join(root, "sys/fs/cgroup", mount, path), join(root, "sys/fs/cgroup", mount)]);
-    for (const folder of folders) {
-      const quota = text(join(folder, "cpu.cfs_quota_us"));
-      if (quota !== undefined) return ratio(quota.trim(), text(join(folder, "cpu.cfs_period_us"))?.trim());
+    for (const mount of [controllers, "cpu"]) {
+      const folders = upward(path).map(folder => join(root, "sys/fs/cgroup", mount, folder));
+      const quotas = folders.map(folder => text(join(folder, "cpu.cfs_quota_us")));
+      if (quotas.every(quota => quota === undefined)) continue;
+      return lowest(quotas.map((quota, at) => ratio(quota?.trim(), text(join(folders[at] ?? "", "cpu.cfs_period_us"))?.trim())));
     }
   }
   return undefined;
 }
 
 /**
- * The cores `available` (Node's `availableParallelism`: the CPUs this process may run on, and a quota's whole CPUs)
- * come to with the CPU quota `quota` rounded up, at most the machine's `online` CPUs. Where the CPUs this process may
- * run on are fewer than the quota's whole CPUs, they bound it, and `available` stands.
+ * How many CPUs this process may run on (`Cpus_allowed_list` of `/proc/self/status` under `root`, as `0-1,4`), or
+ * undefined where that cannot be read.
  */
-export function quotaCores(available: number, quota: number | undefined, online: number): number {
-  if (quota === undefined || available < Math.floor(quota)) return available;
-  return Math.max(available, Math.min(Math.ceil(quota), online));
+export function allowedCpus(root = "/"): number | undefined {
+  const list = /^Cpus_allowed_list:\s*(\S+)\s*$/mu.exec(text(join(root, "proc/self/status")) ?? "")?.[1];
+  if (list === undefined) return undefined;
+  let count = 0;
+  for (const range of list.split(",")) {
+    const [from, to = from] = range.split("-").map(Number);
+    if (from === undefined || to === undefined || !Number.isInteger(from) || !Number.isInteger(to) || to < from) return undefined;
+    count += to - from + 1;
+  }
+  return count;
+}
+
+/**
+ * The cores `available` (Node's `availableParallelism`: the CPUs this process may run on, and a quota's whole CPUs)
+ * come to with the CPU quota `quota` rounded up, at most the `allowed` CPUs this process may run on.
+ */
+export function quotaCores(available: number, quota: number | undefined, allowed: number): number {
+  if (quota === undefined) return available;
+  return Math.max(available, Math.min(Math.ceil(quota), allowed));
 }
 
 let cores: number | undefined;
 
 /** `quotaCores` of this process, read once (a cgroup's quota is set when its container starts). */
 export function engineCores(): number {
-  cores ??= quotaCores(availableParallelism(), process.platform === "linux" ? cgroupCpuQuota() : undefined, cpus().length);
+  cores ??= process.platform === "linux"
+    ? quotaCores(availableParallelism(), cgroupCpuQuota(), allowedCpus() ?? cpus().length)
+    : availableParallelism();
   return cores;
+}
+
+/** The cgroup `path` and each cgroup above it, up to the hierarchy's root (`/`). */
+function upward(path: string): string[] {
+  const folders = [];
+  for (let folder = posix.normalize(`/${path}`); ; folder = posix.dirname(folder)) {
+    folders.push(folder);
+    if (folder === "/") return folders;
+  }
+}
+
+/** The lowest of `quotas`, or undefined where none is set. */
+function lowest(quotas: readonly (number | undefined)[]): number | undefined {
+  const set = quotas.filter(quota => quota !== undefined);
+  return set.length === 0 ? undefined : Math.min(...set);
 }
 
 /** `quota` CPU-time over `period`, in CPUs, where both are whole numbers above 0: else no quota. */
 function ratio(quota: string | undefined, period: string | undefined): number | undefined {
   const [q, p] = [Number(quota), Number(period)];
   return Number.isInteger(q) && Number.isInteger(p) && q > 0 && p > 0 ? q / p : undefined;
-}
-
-/** The first of `paths` that reads. */
-function first(paths: readonly string[]): string | undefined {
-  for (const path of paths) {
-    const read = text(path);
-    if (read !== undefined) return read;
-  }
-  return undefined;
 }
 
 /** The file at `path` as text, or undefined where it cannot be read. */

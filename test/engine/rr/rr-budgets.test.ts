@@ -1,6 +1,6 @@
 import { totalmem } from "node:os";
-import { engineCores } from "../../../src/engine/rr/cpu-quota.js";
 import { describe, expect, it } from "vitest";
+import { engineCores } from "../../../src/engine/rr/cpu-quota.js";
 import { daemonMemoryBytes, describeBudgets, localWorkerBudgets, localWorkerCount, rrBudgets, rrMemoryBytes } from "../../../src/engine/rr/rr-budgets.js";
 
 describe("describeBudgets", () => {
