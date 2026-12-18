@@ -8,10 +8,11 @@
  * a step makes goes through the context's {@link MigrationWriter}, one file or one database transaction at a time, so a
  * test can stop the run between any two writes and run it again.
  */
-import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, relative } from "node:path";
 import { createTwoFilesPatch } from "diff";
-import { replaceFileSync } from "../../engine/file-replace.js";
+import { replaceFileSync, sidecarWriter } from "../../engine/file-replace.js";
+import { processAlive } from "../../runtime/daemon-control.js";
 import { withHomeLock } from "../../engine/native/file-lock.js";
 import { runningCoreVersion } from "../../engine/catalog/rule-catalog.js";
 import { openObservedSqlite } from "../../engine/storage/damage/observed-sqlite.js";
@@ -49,6 +50,20 @@ export interface MigrationWriter {
   database<T>(label: string, action: () => T): T;
 }
 
+/**
+ * Removes what an earlier write of `path` that was cut short left beside it: its new text, under the name
+ * `replaceFileSync` gives it (`<path>.<pid>.<uuid>.tmp`), written by a process that is gone, or by this one, which
+ * writes one file at a time and so has no write of `path` under way. In a repository, `git add -A` would commit it.
+ * `path`'s folder must exist.
+ */
+function removeCutShortWrites(path: string): void {
+  for (const name of readdirSync(dirname(path))) {
+    if (!name.startsWith(`${basename(path)}.`)) continue;
+    const pid = sidecarWriter(name);
+    if (pid !== undefined && (pid === process.pid || !processAlive(pid))) rmSync(join(dirname(path), name), { force: true });
+  }
+}
+
 /** Called before each write the migration makes, numbered from 0; a test throws here to stop the run before it. */
 export type BeforeWrite = (write: MigrationWrite, index: number) => void;
 
@@ -65,6 +80,7 @@ export function migrationWriter(beforeWrite?: BeforeWrite): MigrationWriter {
       if (current === text) return;
       before({ kind: "write", path, text });
       mkdirSync(dirname(path), { recursive: true });
+      removeCutShortWrites(path);
       // A file the person made keeps its permissions; a new one is readable by all, as Git checks one out.
       const mode = current === undefined ? 0o644 : statSync(path).mode & 0o777;
       replaceFileSync(path, text, { mode });
