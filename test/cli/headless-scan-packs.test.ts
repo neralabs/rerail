@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
@@ -61,6 +61,7 @@ function registry(versions: Record<string, string>): { store: (home: string) => 
   const offline: boolean[] = [];
   const store = (home: string): PackStore => ({
     home,
+    sourceIdentity: async () => JSON.stringify(Object.entries(versions).sort(([a], [b]) => a.localeCompare(b))),
     fetch: async () => ({ fetched: [], problems: [], release: async () => {} }),
     async install(specs, options) {
       installs.push([...specs]);
@@ -145,6 +146,43 @@ describe("rerail scan with the packs a repository declares in .rerail/packs.json
     expect(first.status).toBe("completed");
     expect(first.rulesSource).toEqual({ kind: "worktree" });
     expect(first.rules.map(rule => rule.ruleId)).toEqual(["needles-alpha", "own-rule"]);
+  });
+
+  it("keeps published .rerail rule identities and findings stable between head and rules-ref scans", async () => {
+    const root = checkout();
+    const directory = folder("rerail-pinned-native-rule-");
+    writePack(directory, "@neralabs/rerail-pack-needles", "1.0.0", { "needles-alpha": "ALPHA" });
+    const metadata = JSON.parse(readFileSync(join(directory, "package.json"), "utf8"));
+    metadata.peerDependencies["@neralabs/rerail"] = ">=0.3.0-0";
+    writeFileSync(join(directory, "package.json"), JSON.stringify(metadata));
+    const manifest = JSON.parse(readFileSync(join(directory, "pack.json"), "utf8"));
+    manifest.rules[0].document = "rules/needles-alpha.rerail";
+    writeFileSync(join(directory, "pack.json"), JSON.stringify(manifest));
+    rmSync(join(directory, "rules", "needles-alpha.json"));
+    writeFileSync(join(directory, "rules", "needles-alpha.rerail"), [
+      '.policy "needles-alpha" revision 1',
+      '.engine "0.3.0"',
+      '.description "Use an explicit condition instead of an assert, which Python optimization removes."',
+      ".language python",
+      ".mode steer",
+      '.scope include "**/*.py"',
+      '.violation bad(at: node) code "ASSERT" "Replace the assert with an explicit condition."',
+      'bad(n) :- kind(n, "assert_statement").',
+    ].join("\n"));
+    writeFileSync(join(root, "a.py"), "assert enabled\n");
+    const pinned = registry({ "@neralabs/rerail-pack-needles@1.0.0": directory });
+    const home = freshHome();
+    const head = await scanIn(home, root, { packStore: pinned.store });
+    const base = await scanIn(home, root, { packStore: pinned.store, rulesRef: "HEAD" });
+    expect(head.status).toBe("completed");
+    expect(base.status).toBe("completed");
+    const headRule = head.rules.find(rule => rule.ruleId === "needles-alpha")!;
+    const baseRule = base.rules.find(rule => rule.ruleId === "needles-alpha")!;
+    expect(baseRule.source.id).toBe(headRule.source.id);
+    expect(baseRule.payloadHash).toBe(headRule.payloadHash);
+    const findings = (report: ScanReport) => report.violations.filter(row => row.ruleId === "needles-alpha").map(row => [row.code, row.fingerprint]);
+    expect(findings(head)).toEqual([["ASSERT", expect.any(String)]]);
+    expect(findings(base)).toEqual(findings(head));
   });
 
   it("names the pack of every rule, and runs a pack kept in the repository as it is set", async () => {

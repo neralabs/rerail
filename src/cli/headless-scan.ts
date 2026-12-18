@@ -205,7 +205,7 @@ export interface HeadlessScanOptions {
    * so a remote that receives the scan gets them from here.
    */
   ruleDocuments?: Map<string, RuleDocument>;
-  /** Installs the published packs the tree's `.rerail` configuration lists into a scan's own home; npm (`npmPackStore`) by default. */
+  /** Installs the published packs the tree lists, separately from the home's installed packs; npm (`npmPackStore`) by default. */
   packStore?: (home: string) => PackStore;
   /**
    * The caller's channel (`--channel`, or `RERAIL_CHANNEL`; Decision 0807), for a configuration that names none;
@@ -997,7 +997,7 @@ function skippedScanFolders(root: string, paths: readonly string[] | null, audit
     .map(([path, { name, fileCount }]) => ({ path, fileCount, reason: `Rerail skips folders named ${name}` }));
 }
 
-/** `run` with the packs `declared` lists installed in a scratch folder of the scan's own, removed after. */
+/** `run` with declared packs: repository files stay in this scan's scratch folder; immutable npm versions retain their paths. */
 async function withDeclaredPacks<T>(
   root: string, declared: DeclaredPacks | undefined, packStore: HeadlessScanOptions["packStore"], following: ScanChannel,
   run: (packs: DeclaredScanPacks | undefined) => Promise<T>,

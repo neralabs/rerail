@@ -194,12 +194,17 @@ ceiling or any other option is the ref's: a pull request that raises the complex
 `.rerail` configuration is still judged at the base branch's. Where `--pack` sets the file aside, its `config` goes with
 it: the `--pack` packs run at their rules' defaults.
 
-**Published packs are fetched at their version for the scan.** Each is installed with npm, at exactly the version the
-file names, into the scan's own temporary folder, as set-up's staging install does: `--ignore-scripts`, no lockfile,
-the person's npm login, `--prefer-offline` so a version npm has cached needs no network. The scan never installs into,
-or reads a pack from, the home's `packs` folder: that folder holds one version of each pack for every repository on the
-machine, and a pack linked there from a folder can be edited in place. Nothing else on the machine changes, and a
-session's packs are untouched.
+**Published packs are fetched at their exact versions, separately from the home's installed packs.** npm uses
+`--ignore-scripts`, the person's npm login and `--prefer-offline`, so a version npm has cached needs no network.
+Completed installations are retained privately under the Rerail home's `rerail-scan-packs`, by registry and exact
+versions, so repeated scans reuse the engine's descriptions of their rules instead of reading every pack cold.
+Changing a version or its registry selects a different installation. Incomplete installs are never reused; packs
+are still validated on every scan. Uninstall removes these retained installations.
+
+The scan never installs into, or reads a pack from, the home's `packs` folder: that folder holds one version of each
+pack for every repository on the machine, and a pack linked there from a folder can be edited in place. A session's
+packs are untouched. Packs kept in the scanned repository are read from that scan's working tree or `--rules-ref`,
+never reused from these retained installations.
 
 **A listed pack that does not run fails the scan.** A pack npm cannot give (no such version, no read access, registry
 unreachable), a `path` that holds neither a pack nor a rule document, a listed folder that is not a folder of the scanned tree, or a pack the
