@@ -214,6 +214,36 @@ describe("rerail scrub", () => {
     }
   });
 
+  // An audit's rewrite and the facts recorded from it are one savepoint: a failure of the facts keeps the old text whole.
+  it("keeps the text of an audit whose facts could not be recorded, names its row, scrubs the next, and scrubs it on the next run", async () => {
+    const { checkout, token, live, printed } = await scrubFixture();
+    try {
+      const audit = live.$client.prepare(
+        "INSERT INTO audits (audit_id, session_id, workspace_root, scope, mode, revision, rule_provenance_json, paths_json, started_at, finished_at, status, violations_json, failures_json) "
+          + "VALUES (?, 's1', ?, 'repository', 'log', 1, '[]', '[]', 1, 2, 'completed', ?, '[]')",
+      );
+      for (const auditId of ["a1", "a2"]) {
+        audit.run(auditId, checkout, JSON.stringify([{
+          id: "v1", ruleId: "acme:no-token", clauseId: "token", code: "TOKEN", mode: "log", message: `Token ${token} is committed`,
+          path: "src/a.ts", captures: {}, variables: { value: token },
+        }]));
+      }
+      // The facts of a1 cannot be written, as when the disk is full.
+      live.$client.exec("CREATE TRIGGER refuse_a1_facts BEFORE INSERT ON audit_violations WHEN NEW.audit_id = 'a1' BEGIN SELECT RAISE(ABORT, 'disk full'); END");
+      const stored = live.$client.prepare("SELECT audit_id AS audit, instr(violations_json, ?) > 0 AS secret, (SELECT count(*) FROM audit_violations fact WHERE fact.audit_id = audits.audit_id) AS facts FROM audits ORDER BY audit_id");
+
+      expect(await runScrubCommand([], () => "usage")).toBe(1);
+      expect(printed()).toContain("In read order: audits row 1.");
+      expect(stored.all(token)).toEqual([{ audit: "a1", secret: 1, facts: 0 }, { audit: "a2", secret: 0, facts: 1 }]);
+
+      live.$client.exec("DROP TRIGGER refuse_a1_facts");
+      expect(await runScrubCommand([], () => "usage")).toBe(0);
+      expect(stored.all(token)).toEqual([{ audit: "a1", secret: 0, facts: 1 }, { audit: "a2", secret: 0, facts: 1 }]);
+    } finally {
+      live.$client.close();
+    }
+  });
+
   // The daemon holds the database open across a scrub, so no closing connection checkpoints for it.
   it("redacts secrets earlier builds stored in the database, the session ledgers and daemon.log, and a second run changes nothing", async () => {
     const root = await temporaryRoot();

@@ -168,10 +168,11 @@ interface FactStatement {
 }
 
 /**
- * The audit's rows computed again from what it records now, kept in `temp.audit_findings` (`FRESH_FINDINGS`, made once
- * on each connection): a row that is the same stays as it is, with its rowid, which orders findings of one moment
- * (`session-store.ts`), so a finish that repeats the last progress write changes nothing. A row no longer found goes;
- * one new is added.
+ * The audit's rows computed again from what it records now, kept in `temp.audit_findings` (`FRESH_FINDINGS`): a row
+ * that is the same stays as it is, with its rowid, which orders findings of one moment (`session-store.ts`), so a finish
+ * that repeats the last progress write changes nothing. A row no longer found goes; one new is added. The table is made,
+ * unless it exists, before each replace: one made inside a savepoint that then rolls back, as scrub's for an audit whose
+ * facts fail, is gone with it.
  */
 const FRESH_FINDINGS = `CREATE TEMP TABLE IF NOT EXISTS audit_findings (${VIOLATION_FIELDS.map(({ column, type }) => `${column} ${type}`).join(", ")})`;
 const REPLACE_VIOLATIONS: readonly FactStatement[] = [
@@ -211,16 +212,12 @@ const APPEND_VIOLATIONS: readonly FactStatement[] = [
   },
 ];
 
-/** Each connection's statements, prepared once, and its `temp.audit_findings`: the recorder runs them with every audit it writes. */
+/** Each connection's statements, prepared once: the recorder runs them with every audit it writes. */
 const prepared = new WeakMap<object, Map<string, Statement>>();
 
 function statement(database: RerailDatabase, text: string): Statement {
   let statements = prepared.get(database.$client);
-  if (statements === undefined) {
-    // A temporary table is the connection's own: made with its first statement, before any statement that reads it.
-    database.$client.exec(FRESH_FINDINGS);
-    prepared.set(database.$client, (statements = new Map()));
-  }
+  if (statements === undefined) prepared.set(database.$client, (statements = new Map()));
   let found = statements.get(text);
   if (found === undefined) statements.set(text, (found = database.$client.prepare(text)));
   return found;
@@ -245,8 +242,10 @@ export function recordFindings(database: RerailDatabase, auditId: string | Buffe
   // A list a power cut or another program's write left unreadable names no finding: the facts recorded from it before stay.
   const readable = statement(database, "SELECT json_valid(violations_json) FROM audits WHERE audit_id = ?").pluck().get(auditId);
   if (readable !== 1) return;
-  if (appendedFrom === undefined || appendedFrom === 0) runFacts(database, REPLACE_VIOLATIONS, auditId);
-  else runFacts(database, APPEND_VIOLATIONS, auditId, appendedFrom);
+  if (appendedFrom === undefined || appendedFrom === 0) {
+    database.$client.exec(FRESH_FINDINGS);
+    runFacts(database, REPLACE_VIOLATIONS, auditId);
+  } else runFacts(database, APPEND_VIOLATIONS, auditId, appendedFrom);
 }
 
 /**
