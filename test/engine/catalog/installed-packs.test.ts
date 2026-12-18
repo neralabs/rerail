@@ -275,7 +275,7 @@ describe("the installed-pack catalog", () => {
       installPackDirectory(VALID, "valid");
       const directory = await copyPack(COMPLEXITY);
       editJson(directory, "package.json", manifest => ({ ...manifest, name: "@acme/complexity" }));
-      const installed = installPackDirectory(directory, "@acme/rerail-pack-complexity");
+      const installed = installPackDirectory(directory, "@acme/rerail-pack-complexity", undefined, COMPLEXITY_VERSION);
 
       expect(summary(loadRuleCatalog()).skipped).toEqual([
         { path: installed, reason: "Rule pack complexity: package.json name must be rerail-pack-<id> or @<scope>/rerail-pack-<id>" },

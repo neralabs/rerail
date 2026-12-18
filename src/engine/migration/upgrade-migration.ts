@@ -468,6 +468,7 @@ export class MigrationBackup {
   folder: string | undefined;
   private readonly saved = new Map<string, string>();
   private readonly entries: { original: string; copy: string | null }[] = [];
+  private readonly history: { original: string; copy: string | null }[] = [];
   private databaseSaved = false;
   private databaseCopy: string | null = null;
   // not checkout-keyed: rule ids whose previous rows this backup has saved
@@ -499,7 +500,12 @@ export class MigrationBackup {
       this.databaseSaved = true;
     }
     if (this.folder !== undefined) {
-      writeFileSync(join(this.folder, "backup.json"), `${JSON.stringify({ files: this.entries, database: this.databaseCopy }, null, 2)}\n`, { mode: 0o600 });
+      const manifest = {
+        files: this.entries,
+        ...(this.history.length === 0 ? {} : { history: this.history }),
+        database: this.databaseCopy,
+      };
+      writeFileSync(join(this.folder, "backup.json"), `${JSON.stringify(manifest, null, 2)}\n`, { mode: 0o600 });
     }
   }
 
@@ -510,14 +516,15 @@ export class MigrationBackup {
     const digest = this.trackChanges ? (present ? createHash("sha256").update(readFileSync(path)).digest("hex") : "absent") : "saved";
     if (previous !== undefined && previous === digest) return;
     const folder = this.ensureFolder();
-    const copy = present ? join("files", `${this.entries.length}-${basename(path)}`) : null;
+    const index = this.entries.length + this.history.length;
+    const copy = present ? join("files", `${index}-${basename(path)}`) : null;
     if (copy !== null) {
       const target = join(folder, copy);
       copyFileSync(path, target);
       chmodSync(target, 0o600);
     }
     this.saved.set(path, digest);
-    this.entries.push({ original: path, copy });
+    (previous === undefined ? this.entries : this.history).push({ original: path, copy });
   }
 
   /** Ordinary personal-rule saves back up only those rules, never the unrelated session/history database. */
@@ -544,7 +551,7 @@ export class MigrationBackup {
       changed = true;
     }
     if (!changed) return;
-    const output = Object.fromEntries([...this.ruleRows].map(([id, entry]) => [id, entry.snapshots.length === 1 ? entry.snapshots[0] : entry.snapshots]));
+    const output = Object.fromEntries([...this.ruleRows].map(([id, entry]) => [id, entry.snapshots]));
     writeFileSync(join(this.ensureFolder(), "personal-rules.json"), `${JSON.stringify(output, null, 2)}\n`, { mode: 0o600 });
   }
 

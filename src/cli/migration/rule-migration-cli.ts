@@ -819,8 +819,8 @@ export async function migrateLibraryRulesOnRefresh(
   try {
     // The machine-only step shares the command's backup and sync; update never consents to repository writes.
     const migration = await applyMigration({ home, steps: [personalRulesStep] });
-    for (const step of migration.steps) if (step.stopped !== null) (activeIo.warn ?? activeIo.say)(`Personal rules: ${step.stopped}`);
     db = openRerailDatabase(databasePath, { readonly: true });
+    for (const step of migration.steps) if (step.stopped !== null) (activeIo.warn ?? activeIo.say)(`Personal rules: ${step.stopped}`);
     const installedCatalog = loadRuleCatalog(home);
     let plans = await findMovableLibraryRules(db, installedCatalog);
 

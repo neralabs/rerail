@@ -53,12 +53,14 @@ disk now:
   review `rerail migrate --only configuration`, repair it with
   `rerail migrate --apply --repository-files --only configuration`, then rerun the complete plan.
 - Before a step writes, `rerail migrate` copies existing files it changes, and the database when it already exists and
-  changes, into `~/.rerail/backups/migrate-*/`. Its `backup.json` records each original path and its relative `copy`;
-  `copy: null` means that path did not exist before the run, even if later steps rewrote the newly created file.
-  To undo, first stop Rerail and close editors/agents that could write these files. Remove paths whose `copy` is null
-  and restore the other listed copies to their original paths. If `database` names a saved database, remove the home's
-  `rerail.sqlite-wal` and `rerail.sqlite-shm` while writers are stopped, then restore that database copy as
-  `rerail.sqlite`. Review the restored repository with Git before restarting scanners.
+  changes, into `~/.rerail/backups/migrate-*/`. Its `backup.json` records each path's before-run state in `files`
+  (`copy: null` means that path did not exist before the run, even if later steps rewrote it). Daemon sync backups keep
+  the same before-run `files` entries and append later overwritten copies under `history` (and per-rule row arrays in
+  `personal-rules.json`, oldest first). To undo a run, first stop Rerail and close editors/agents that could write these
+  files. Follow `files`: remove paths whose `copy` is null and restore the other listed copies to their original paths.
+  If `database` names a saved database, remove the home's `rerail.sqlite-wal` and `rerail.sqlite-shm` while writers are
+  stopped, then restore that database copy as `rerail.sqlite`. Review the restored repository with Git before restarting
+  scanners.
 - Close editors, agents and older daemons before `--apply`: the lock cannot stop other programs writing files.
   Run again, it finds nothing left to do and writes nothing. A run stopped part way (a crash, Ctrl-C, a full disk) is
   finished by the next one. Configuration uses two file operations: a stop after writing `rerail.json` but before

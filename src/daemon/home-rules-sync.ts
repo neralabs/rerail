@@ -3,7 +3,8 @@
  * (`rules.json`, written automatically on first run or by `rerail migrate`), every few seconds it checks whether the files or the database's
  * rows moved since it last looked, and if so syncs them under the home's `home-rules` lock, so an edit of a rule's file
  * runs at the next look and a rule an earlier Rerail changed in the database reaches its file. One backup scope per
- * daemon run preserves each file and rule's first prior state; the first pass also migrates database-only rules.
+ * daemon run preserves each file and rule's prior state before each distinct change; the first pass also migrates
+ * database-only rules.
  */
 import { existsSync } from "node:fs";
 import { dirname } from "node:path";
@@ -45,6 +46,7 @@ export function startHomeRulesSync(databasePath: string, options: HomeRulesSyncO
   let lastError = "";
   let consecutiveErrors = 0;
   let retryAt: number | undefined;
+  let preStampError = false;
   let running: Promise<void> | undefined;
   // One backup folder per daemon run, saving each distinct prior file or rule-row digest before overwriting it.
   const backup = new MigrationBackup(home, true, true);
@@ -53,11 +55,14 @@ export function startHomeRulesSync(databasePath: string, options: HomeRulesSyncO
   let db: RerailDatabase | undefined;
   const pass = (): void => {
     if (stopped || running !== undefined || !existsSync(databasePath)) return;
+    if (preStampError && retryAt !== undefined && Date.now() < retryAt) return;
     let pendingMissing: ReadonlySet<string> = new Set();
+    let reachedStamp = false;
     running = (async () => {
       const open = (db ??= openRerailDatabase(databasePath));
       await withHomeRulesLock(home, async () => {
         const stamp = `${homeRulesStamp(home)}\n#\n${libraryStamp(open)}`;
+        reachedStamp = true;
         if (retryAt !== undefined ? stamp === last && Date.now() < retryAt : stamp === last && missing.size === 0) return;
         const confirmedMissing = missing;
         pendingMissing = confirmedMissing;
@@ -70,6 +75,7 @@ export function startHomeRulesSync(databasePath: string, options: HomeRulesSyncO
         missing = new Set(plan.states.filter(state => state.decision === "missing").map(state => state.id));
         pendingMissing = new Set();
         retryAt = undefined;
+        preStampError = false;
         consecutiveErrors = 0;
         lastError = "";
         // Each refusal (a conflict, a file that does not load) once per change, not every look.
@@ -80,6 +86,7 @@ export function startHomeRulesSync(databasePath: string, options: HomeRulesSyncO
     })()
       .catch((error: unknown) => {
         for (const id of pendingMissing) missing.add(id);
+        preStampError = !reachedStamp;
         consecutiveErrors += 1;
         retryAt = Date.now() + Math.min(60_000, interval * 2 ** Math.min(consecutiveErrors, 4));
         const message = `rerail daemon: syncing personal rules: ${error instanceof Error ? error.message : String(error)}\n`;

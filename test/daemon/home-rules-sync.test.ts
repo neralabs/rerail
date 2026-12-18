@@ -346,12 +346,19 @@ describe("the daemon's personal rules", () => {
       const folders = readdirSync(join(home, "backups")).map(name => join(home, "backups", name));
       expect(folders).toHaveLength(2);
       const runBackup = folders.find(folder => existsSync(join(folder, "personal-rules.json")))!;
-      const savedFiles = readdirSync(join(runBackup, "files")).map(name => readFileSync(join(runBackup, "files", name), "utf8")).join("\n");
-      expect(savedFiles).toContain("Version A");
-      expect(savedFiles).toContain("Version B");
-      const savedRows = readFileSync(join(runBackup, "personal-rules.json"), "utf8");
-      expect(savedRows).toContain("Version B");
-      expect(savedRows).toContain("Version C");
+      const manifest = JSON.parse(readFileSync(join(runBackup, "backup.json"), "utf8")) as {
+        files: { original: string; copy: string | null }[];
+        history?: { original: string; copy: string | null }[];
+      };
+      const firstFile = manifest.files.find(entry => entry.original === file)!;
+      expect(readFileSync(join(runBackup, firstFile.copy!), "utf8")).toContain("Version A");
+      const laterFile = manifest.history?.find(entry => entry.original === file);
+      expect(laterFile?.copy).toBeTruthy();
+      expect(readFileSync(join(runBackup, laterFile!.copy!), "utf8")).toContain("Version B");
+      const savedRows = JSON.parse(readFileSync(join(runBackup, "personal-rules.json"), "utf8")) as Record<string, unknown[]>;
+      expect(Array.isArray(savedRows["local:daemon"])).toBe(true);
+      expect(JSON.stringify(savedRows["local:daemon"])).toContain("Version B");
+      expect(JSON.stringify(savedRows["local:daemon"])).toContain("Version C");
       expect(log).not.toHaveBeenCalled();
     } finally {
       db.$client.close();
