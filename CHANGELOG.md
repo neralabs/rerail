@@ -4,9 +4,29 @@ Every notable change to Rerail's core package, `@neralabs/rerail`, latest first.
 
 Versions are numbered as in [Semantic Versioning](https://semver.org/spec/v2.0.0.html), which promises nothing about compatibility below 1.0.0. A release is a patch unless it names a later version, and a patch can change or remove what you use, so read the notes before you update.
 
-## Unreleased
+## 0.3.3 (2026-12-18)
 
 0.3.3 lets a repository choose its release channel. `.rerail/rerail.json` can name `"channel": "latest"`, `"next"` or `"canary"`, and a pack listed there without a version follows that channel. `rerail config install` installs exactly the Rerail and packs the file resolves to, so your machine, your pull request reviews and a hosted scanner all run the same versions, and `rerail config resolve --json` shows what they are. A file that names a channel, or lists a pack without a version, needs a `core` that excludes Rerail before 0.3.3, such as `"core": ">=0.3.3-0"`; Rerail's message names the line to write. Hooks also wait less with many packs installed, a large pack such as Python's now loads on a small or busy machine, and damaged session records and databases are repaired or explained. Nothing needs changing when you update.
+
+### Added
+
+- `.rerail/rerail.json` can name a release channel (`latest`, `next` or `canary`) and list packs without a version, which then follow that channel. `rerail config resolve` prints the exact core and pack versions the file resolves to, and `rerail config install --prefix <dir>` installs them, so every machine that scans the repository runs the same Rerail.
+
+### Changed
+
+- Rerail now waits up to 5 minutes, not 60 seconds, for its first read of a rule pack's `.rerail` rules, so a large pack such as Python's is no longer left out, or refused by `rerail packs add`, on a small or busy machine. `RERAIL_RR_DESCRIBE_DEADLINE_MS` still sets the limit.
+- With many rule packs installed, hooks wait less: the daemon reads an installed rule file, pack or include again only when the system's file watch reports a change to it. Where the watch cannot follow a file (a network drive, for one), the daemon reads it at each hook as before.
+
+### Fixed
+
+- After an interrupted write, Rerail starts the next event, watermark or hook failure on its own line and keeps entries `rerail scrub` moved before the retry. Rerail also separates its Claude Code export from the previous hook's line and waits for disk before replacing held steers and other nonempty session records.
+- In a Linux container with a fractional CPU limit, Rerail now counts the limit rounded up (1.5 CPUs as 2) for the threads its `.rerail` engine uses by default, so reading a rule pack's rules no longer leaves the part of a CPU left over idle; runs and file-local checks gain at larger limits. `RERAIL_RR_THREADS` still sets the threads.
+- Rerail starts watching the session folder during its initial walk, so the first shell command's result can check the changed paths without listing the whole folder again. Stop now asks Rerail to read every file again unless a whole read is still preparing to scan the folder.
+- A Rerail run with npx, from a `rerail config install` folder or from a build checks a repository's `core` range against its own version, not the version of Rerail installed on the computer, so `rerail config check`, `rerail config migrate` and `rerail scan` no longer refuse a repository the running Rerail reads.
+- `rerail status`, affected session starts, `rerail session`, `rerail scrub` and the final rewrite in `rerail reset` explain how to preserve a damaged database. Restarting the daemon clears the warning when SQLite's quick check passes. `rerail reset` also removes upgrade notices for deleted history from status and the support bundle.
+- When you remove a linked worktree, Rerail stops watching it for sessions that worked there from another checkout. Checks in other folders keep running. If you add the worktree back at the same path, Rerail checks new edits there again.
+- `rerail scrub` cleans damaged ledger lines, old hook failures and copies of ledgers, watermarks and held steers anywhere under `.rerail/sessions/`, and Rerail redacts new failures on write. Scrub continues past failed rows and replaces unreadable binary event copies from cleaned JSON when possible, but removing the only copy loses that payload.
+- On Windows, Rerail's background upkeep, such as building search indexes and compacting its store, now waits for an idle machine, as on macOS and Linux. Before, it never saw Windows as idle: it ran only once overdue, even in the middle of a scan, and work meant only for an idle machine never ran.
 
 ## 0.3.2 (2026-12-17)
 
