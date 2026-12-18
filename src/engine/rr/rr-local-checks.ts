@@ -242,6 +242,12 @@ export class RerailLocalChecks {
     return { ...outcome, failures: outcome.failures.filter(failure => failure.policy === null || !outside.has(failure.policy)) };
   }
 
+  /** The measured time of the one group `matching` runs in; Infinity when its rules run in several groups. */
+  #groupWallMs(active: readonly RerailRuleEntry[], matching: readonly RerailRuleEntry[]): number | undefined {
+    const groups = localGroups(active, matching);
+    return groups.length === 1 ? this.#host.pool.measuredWallMs?.(rrRunPolicies(groups[0]!), rrRunOptions(groups[0]!)) : Infinity;
+  }
+
   #estimatedWallMs(edits?: readonly CodeRuleEdit[]): number {
     if (edits === undefined || edits.length === 0) return this.#lastWallMs;
     const active = this.#host.rules().filter(isOn);
@@ -254,12 +260,6 @@ export class RerailLocalChecks {
       if (warmed !== undefined) return warmed;
     }
     return Infinity;
-  }
-
-  /** The measured time of the one group `matching` runs in; Infinity when its rules run in several groups. */
-  #groupWallMs(active: readonly RerailRuleEntry[], matching: readonly RerailRuleEntry[]): number | undefined {
-    const groups = localGroups(active, matching);
-    return groups.length === 1 ? this.#host.pool.measuredWallMs?.(rrRunPolicies(groups[0]!), rrRunOptions(groups[0]!)) : Infinity;
   }
 
   #recordUnread(edits: readonly CodeRuleEdit[], at: Pick<Gathered, "revision" | "scope" | "mode">, owner: AuditOwner): void {
