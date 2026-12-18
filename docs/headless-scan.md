@@ -330,12 +330,13 @@ A detached HEAD has a null ref and no `refHex`.
   "violations": [
     { "ruleId": "no-todo", "payloadHash": "sha256:…", "mode": "log", "code": "TODO", "clauseId": "todo",
       "path": "src/a.ts", "start": { "line": 3, "column": 5 }, "end": { "line": 3, "column": 9 },
-      "message": "…", "fingerprint": "e7b8bfeee1c3c67007fbdad77d7df6bb" }
+      "message": "…", "fingerprint": "e7b8bfeee1c3c67007fbdad77d7df6bb", "introduced": true }
   ],
   "failures": [ { "code": "adapter-error", "message": "…", "path": null, "ruleId": null } ],
   "notRun": [ { "ruleId": "eslint-no-sparse-arrays", "reason": "This Rerail no longer runs the rule as JavaScript 0.1.9 writes it: …" } ],
   "skippedFolders": [ { "path": "src/main/java/com/example/build", "fileCount": 1, "reason": "Rerail skips folders named build" } ],
-  "summary": { "violations": 1, "failures": 0 }
+  "mergeBase": null | { "ref": "refs/remotes/origin/main", "commit": "<sha>", "status": "completed" | "failed" },
+  "summary": { "violations": 1, "failures": 0, "introduced": 1 }
 }
 ```
 
@@ -344,6 +345,10 @@ A detached HEAD has a null ref and no `refHex`.
   is set to. A scan never steers.
 - **`payloadHash`**: digest of the exact rule text that produced the finding.
 - **`fingerprint`**: stable across scans, so you can tell new findings from existing ones.
+- **`introduced`** and **`mergeBase`**: the scan lists every violation in the files it read, and compares each with
+  the merge base of `HEAD` and the default branch (`--base <ref>` names another). `introduced` is true for a violation
+  the merge base lacks: the branch, or work not yet committed, added it. On the default branch itself the merge base
+  is `HEAD`, so only uncommitted work is introduced. See [Comparing with the merge base](#comparing-with-the-merge-base).
 - **`packs`**: `npm` and `repository` for packs the repository lists, `home` for the home's installed packs that
   ran (its configuration, or `--pack`, which replaces the file's packs); `file`, for `npm` and `repository`, the
   configuration file that lists the pack, relative to the top level (a pack two files list is reported once for each);
@@ -363,6 +368,45 @@ A detached HEAD has a null ref and no `refHex`.
   repository-relative `path`, `fileCount` and `reason`. Text output prints up to 10 skipped folders (with `+N more`
   when capped); `--json` lists all. Skipped folders are neither violations nor failures, so they do not fail the scan.
   A `--scope git-diff` scan, or a `--path` naming such a folder or a file in it, reads those files.
+
+### Comparing with the merge base
+
+The default branch is the remote's (`refs/remotes/origin/HEAD`, else the default branch of the remote the current
+branch tracks), else a local `main`, else a local `master`. With none, or no history shared with it, `mergeBase` is
+null and no violation has `introduced`. `summary.violations` and `--fail-on-violations` count every violation;
+`summary.introduced` counts the introduced ones.
+
+A violation in a file unchanged since the merge base is the merge base's. In a changed file, the scan reads that file
+at the merge base with the same rules and matches violations by fingerprint, so a violation whose line moved is still
+the merge base's. Known limits:
+
+- A renamed file's violations are all introduced: the path is part of the fingerprint.
+- A rule that reads across files can find a violation in an unchanged file because of a change elsewhere. The scan
+  counts it as the merge base's without checking.
+- A violation of a commit (`location`) or with no path is not compared: it has no `introduced`.
+- When the merge base cannot be read or its scan fails, `mergeBase.status` is `failed`, no violation has
+  `introduced`, and the text report says so; an error that stopped the comparison is told on stderr.
+
+A completed scan of a working tree (not `--revision`, not `--rr`) that ran the Rerail home's configuration (`rulesSource`
+`home`: Rerail is started in the checkout, the repository declares no packs, and no `--pack` or `--rules-ref`) records its violations in the history of
+that home, when Rerail has a record of the checkout and the home's database is at this Rerail's schema: one audit
+owned by the repository, each violation with its fingerprint and whether the merge base holds it. The violations it
+introduced count in the dashboard's rule and repository figures, never in a session's; those the merge base holds never
+count. A violation an agent's change was also checked for at the same place (rule, file, span, clause and code) is the
+same violation, counted once (decision 0793); after a line above it moved, it is counted again. A scan whose comparison
+failed records nothing, and a history it cannot write is told on stderr without changing the exit code.
+
+The daemon runs the same scan when a coding agent's session ends, in the checkout Rerail is started and set up in:
+`--scope git-diff` against the default branch, one scan at a time for the whole daemon, at the lowest priority, killed
+after 20 minutes. It records with origin `state` instead of `scan`, counted the same way. This is how changes no agent
+made, a person's edits, a script's or Git's, reach the history: an agent's edit checks judge only agents' changes. A
+checkout with no default branch is not scanned, since nothing could count. A session that ends with nothing changed costs a
+few seconds, and a branch's changes minutes (decision 0801, "Answers to the open questions"). A scan that fails, or whose
+findings cannot be recorded, is told in `daemon.log`, and the daemon's stop ends a scan still running.
+`RERAIL_SESSION_END_SCANS=off` set for the daemon turns these scans off.
+
+The merge base's scan keeps nothing in the content cache, so a scan of a branch with violations in changed files runs
+the rules over those files twice.
 
 ### Locations for commit findings
 
@@ -394,10 +438,11 @@ These values also identify the location for fingerprinting. A file named `git` k
   If the durable cache fails, the scan can retry in memory.
   The retry uses the same Git source and policy. Git read failures still fail the scan.
   If cache cleanup also fails, the scan still reports the original error.
-- **`fingerprint`**: 32 hex characters, `sha256(ruleId \0 path \0 matched text)`, whitespace runs collapsed to one
-  space. It is stable while the rule, path and text are, even if the text moves in the file. When one rule matches the
-  same text more than once in a file, the second and later matches also hash their ordinal, so fingerprints are unique
-  within a scan. The text is never in the report.
+- **`fingerprint`**: 32 hex characters: a SHA-256 of the rule id, path, clause, code and a digest of the matched
+  text with whitespace runs collapsed to one space (`src/engine/audit/finding-fingerprint.ts`). It is stable while
+  those are, even if the text moves in the file. When one rule matches the same text more than once in a file, the
+  second and later matches also hash their ordinal, so fingerprints are unique within a scan. The text is never in the
+  report. Rerail's history stores the same fingerprint with each finding of a scan (decision 0801).
   The scan computes the fingerprint before it releases the evaluated source.
 
 </details>

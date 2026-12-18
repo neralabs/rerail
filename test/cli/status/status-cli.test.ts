@@ -245,9 +245,8 @@ describe("rerail status", () => {
       db.pragma("ignore_check_constraints = ON");
       db.prepare(`INSERT INTO sessions (session_id, host, cwd, repository_id, started_at)
         VALUES ('a', 'codex', ?, ?, 1), ('b', 'codex', ?, ?, 1)`).run(folder, here, own, other);
-      // These audits predate the trigger that fills the history tables on insert.
-      db.exec(`DROP TRIGGER audits_history_insert;
-        INSERT INTO audits (audit_id, session_id, workspace_root, scope, mode, revision, rule_provenance_json,
+      // These audits are as an older build left them: nothing derives their history on insert (decision 0801).
+      db.exec(`INSERT INTO audits (audit_id, session_id, workspace_root, scope, mode, revision, rule_provenance_json,
           paths_json, started_at, status, violations_json, failures_json)
         SELECT 'audit-' || session_id, session_id, cwd, 'repository', 'log', 1, '[]', '[]', 1, 'completed', '[', '[]' FROM sessions;
         INSERT INTO audit_requests (id, session_id, workspace_root, scope, mode, paths_json, status, created_at, audit_ids_json)

@@ -347,7 +347,8 @@ export function openRerailDatabaseAsIs(path: string): RerailDatabase {
 
 /**
  * What a writable open must do before this build reads the file a read-only `database` holds, or undefined when it
- * reads the file as it is. Throws, closing `database`, for a pending step that raises the floor.
+ * reads the file as it is. Throws, closing `database`, for a pending step that raises the floor: a
+ * {@link DatabaseUpgradeWaitError} while another process upgrades the file.
  */
 function upgradeBeforeReading(path: string, database: RerailDatabase, migrations: readonly Migration[]): string | undefined {
   try {
@@ -355,6 +356,10 @@ function upgradeBeforeReading(path: string, database: RerailDatabase, migrations
     if (stamp.version < RERAIL_BASELINE_SCHEMA_VERSION && stamp.version !== 1) return undefined;
     const change = shapeChange(database, stamp.version, migrations);
     if (change !== undefined && change.raising.length > 0) {
+      // Another process running the steps now (the daemon in its start) is what the reader waits for, as a reader whose
+      // writable open found the write lock held does.
+      const underway = schemaUpgradeUnderway(path);
+      if (underway !== undefined) throw new DatabaseUpgradeWaitError(path, change.what, underway);
       throw new Error(
         `${path} needs this Rerail's schema steps (${change.ids}) before it can be read, and ${change.raising.join(", ")} raise its `
           + "schema floor, which a read-only open does not do. Start Rerail first (rerail daemon start), which runs them.",
@@ -617,7 +622,7 @@ export function resetRepositoryHistory(path: string, repositoryId: string): Hist
 
 /**
  * Delete the execution history recorded under `repositoryIds` (one repository's key, aliases and clone ids) in ONE
- * write transaction. Events, work links, steer feedback notes, audits, audit requests, and repository audits of those
+ * write transaction. Events, work links, steer feedback notes, audits and their facts, audit requests, and repository audits of those
  * sessions go; ended sessions go with them, with Merge Assist's record of the conflict notes each was handed.
  * Still-running sessions keep their row and runtime ownership claim so live processes carry on recording. Rules, other
  * repositories' history, audit settings, and presentation preferences are untouched. The file is never unlinked or
@@ -637,7 +642,7 @@ export function resetRepositoryHistoryIn(database: RerailDatabase, repositoryIds
       }
       // A note names its repository as well as any session, so one recorded where no session was steered goes too.
       database.run(sql`DELETE FROM ${schema.steerFeedback} WHERE ${schema.steerFeedback.repositoryId} = ${repositoryId}`);
-      // So do the audits the repository owns, which name no session.
+      // So do the audits the repository owns, which name no session, and their facts with them (`audits_facts_delete`).
       database.run(sql`DELETE FROM ${schema.audits} WHERE ${schema.audits.sessionId} IS NULL AND ${schema.audits.repositoryId} = ${repositoryId}`);
       const ended = schema.sessionsOfRepository(repositoryId, { ended: true });
       database.run(sql`DELETE FROM ${schema.policySessionOwners} WHERE ${schema.policySessionOwners.sessionId} IN (${ended})`);

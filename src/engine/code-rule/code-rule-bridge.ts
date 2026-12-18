@@ -19,7 +19,7 @@ import type {
 } from "./code-rule.js";
 import { type AgentRef, type CallEffect, UNKNOWN_EFFECT, writtenFiles } from "../adapter-contract.js";
 import { appendToGroup } from "./code-rule.js";
-import type { AuditAttributed, AuditMode } from "../audit/audit.js";
+import type { AuditAttributed, AuditMode, Claimant } from "../audit/audit.js";
 import { fileStamp, stampTime } from "../file-stamp.js";
 import {
   gitBranchTips,
@@ -1463,8 +1463,6 @@ function withBase(edit: CodeRuleEdit, base: MadeFrom | undefined): CodeRuleEdit 
 interface HandedAudit {
   readonly edits: CodeRuleEdit[];
   readonly attributed: AuditAttributed;
-  /** `log` for a change no agent claims, which steers no one; the session's own mode otherwise. */
-  readonly mode: AuditMode | undefined;
   /** The session's revision once audited: a tie's other claimants take the change from that audit. */
   revision: number | undefined;
   /** By path (relative to the reader's folder), what the audit measured each change from, once it began. */
@@ -1474,6 +1472,11 @@ interface HandedAudit {
 interface RefreshedEdit {
   readonly edit: CodeRuleEdit;
   readonly unclaimed: boolean;
+  /**
+   * Whose text the change left, kept for the session's next shell edit of the file: another writer's unless said; none
+   * for Git's text that the index or `HEAD` holds, from which that edit is measured.
+   */
+  readonly keptAs?: "git" | "other-writer" | "none";
 }
 /** What a walk hands one session (`#handWalkEdits`), its paths relative to the reader's folder. */
 interface HandedShare {
@@ -3569,7 +3572,7 @@ export class CodeRuleBridge {
       const after = new Map([...pending.preimages.keys()].map(path => [path, this.#observedSource(path)?.digest]));
       this.#rewindable.set(toolCallId, { revision: this.#revision + 1, preimages: pending.preimages, after, fromCapture: notFromCapture.size === 0 });
     }
-    const writer = [this.#agent(pending.agentId)];
+    const writer: Claimant[] = [{ ...this.#agent(pending.agentId), basis: "tool-call", toolCallId }];
     return [await this.#auditEdits(discovery, edits, ["edit", "function"], uncaptured, undefined, { attribution: "writer", claimants: writer })];
   }
 
@@ -5290,9 +5293,9 @@ export class CodeRuleBridge {
    * - one agent's change is audited by its session's evaluator, in the session's mode, recorded as the `writer`'s;
    * - a tie is audited once, by its first claimant's evaluator, recorded as a `tie` with every claimant; each other
    *   claimant's evaluator takes the text as its own (`#adoptHanded`), and is steered by that audit (`steerTied`);
-   * - a change no agent claims is audited once, in `log` mode, by the evaluator of the first session reading the folder,
-   *   recorded as `unattributed` for the repository; it steers no one, and the agents that wrote the file hear of it once
-   *   it is quiet (`#awaitQuiet`);
+   * - a change no agent claims is audited by no one (decision 0801): each session reading the folder, or holding the
+   *   file's text, takes it (`#refreshHanded`), the working tree's scan at a session's end records it, and the agents
+   *   that wrote the file hear of it once it is quiet (`#awaitQuiet`);
    * - every other session reading the folder, or holding the file's text, takes the change without an audit
    *   (`#refreshHanded`);
    * - a change claimed only by agents whose sessions no reader holds (suspended, ended, or still opening) is audited
@@ -5300,8 +5303,7 @@ export class CodeRuleBridge {
    *   recorded for its claimants: it steers none of the sessions reading the folder, and its steer is owed to each
    *   claimant's session its runtime can still give it to (`steerTied`);
    * - one no open session's agent claims at a worktree's first read (its baseline, `#uncheckedFirstRead`), and one Git
-   *   wrote, are another writer's to each session reading the folder, audited in `log` mode only where its evaluator
-   *   holds the session's text (`#sortUnownedWrite`).
+   *   wrote, are another writer's to each session reading the folder, audited by no one (`#sortUnownedWrite`).
    *
    * The audits go first, so a tie's other claimants take its change at the revision its audit had. Each session's part
    * runs on its own lane. One that fails puts back what the reader saw of its changes, and the next walk hands them again.
@@ -5335,18 +5337,24 @@ export class CodeRuleBridge {
         continue;
       }
       const holders = this.#holders(discovery, edit.path, members);
-      if (unclaimed) this.#awaitQuiet(discovery, edit.path, holders);
-      const attributed: AuditAttributed = unclaimed
-        ? { attribution: "unattributed", logReason: "unattributed" }
-        : { attribution: agents.length > 1 ? "tie" : "writer", claimants: agents };
+      // No agent's change: no one audits it, and the working tree's scan at a session's end records it (decision 0801).
+      // The first session reading the folder takes it too, wherever the file is, so a later edit is measured from it.
+      if (unclaimed) {
+        this.#awaitQuiet(discovery, edit.path, holders);
+        const first = members[0];
+        for (const holder of first === undefined || holders.includes(first) ? holders : [first, ...holders]) share(holder).refreshed.push({ edit, unclaimed });
+        continue;
+      }
+      const attributed: AuditAttributed = { attribution: agents.length > 1 ? "tie" : "writer", claimants: agents };
       const [first = members[0]!, ...others] = claimants;
+      // The claimants with their evidence: an audit records one set of it, so changes claimed by other calls get their own.
       const key = JSON.stringify(agents);
       const audits = share(first).audits;
-      const audit = audits.get(key) ?? { edits: [], attributed, mode: unclaimed ? "log" : undefined, revision: undefined };
+      const audit = audits.get(key) ?? { edits: [], attributed, revision: undefined };
       audits.set(key, audit);
       audit.edits.push(edit);
       for (const other of others) share(other).adopted.push({ edit, by: first.#sessionId!, audit });
-      for (const holder of holders) if (holder !== first && !claimants.includes(holder)) share(holder).refreshed.push({ edit, unclaimed });
+      for (const holder of holders) if (holder !== first && !claimants.includes(holder)) share(holder).refreshed.push({ edit, unclaimed: false });
     }
     let failure: unknown;
     const run = async (target: CodeRuleBridge, handed: readonly CodeRuleEdit[], work: () => Promise<void>): Promise<void> => {
@@ -5362,7 +5370,7 @@ export class CodeRuleBridge {
     for (const [target, { audits }] of shares) {
       for (const audit of audits.values()) await run(target, audit.edits, async () => { audit.revision = await target.#auditHanded(discovery.root, audit, uncaptured, checkpoints); });
     }
-    for (const [target, part] of shares) await run(target, part.unowned.map(({ edit }) => edit), () => target.#takeShare(discovery.root, part, checkpoints));
+    for (const [target, part] of shares) await run(target, part.unowned.map(({ edit }) => edit), () => target.#takeShare(discovery.root, part));
     if (failure !== undefined) throw failure;
   }
 
@@ -5371,11 +5379,12 @@ export class CodeRuleBridge {
    * edit tool's result that checked it, handed it already (`CheckoutReaders.hand`). It is stamped when the walk observed
    * it, or for a file gone when its folder was (removing an entry stamps the folder; a later change there moves the
    * stamp on); with no stamp to go by, a call that ran at some point since the walk that last saw the file began claims
-   * it. A file a program declared an agent wrote claims it for that agent too (`declaredWriters`).
+   * it. A file a program declared an agent wrote claims it for that agent too (`declaredWriters`). Each claimant comes
+   * with its evidence (`ClaimEvidence`), which its audit records.
    */
   async #attribute(
     discovery: SourceDiscovery, walk: WalkStart, edit: CodeRuleEdit, uncaptured: ReadonlyMap<string, string>, checkouts: Map<string, string>,
-  ): Promise<readonly AgentRef[] | undefined> {
+  ): Promise<readonly Claimant[] | undefined> {
     const checkoutOf = (folder: string): string => {
       let checkout = checkouts.get(folder);
       if (checkout === undefined) checkouts.set(folder, checkout = this.#checkoutOfFolder(discovery.root, folder));
@@ -5390,9 +5399,9 @@ export class CodeRuleBridge {
     const since = walk.previous.get(edit.path)?.observedAt ?? discovery.startedAt;
     const change = stamp === undefined ? { path, checkout, stamp: walk.observedAt, since } : { path, checkout, stamp };
     const declared = stamp === undefined ? [] : this.#declaredWriters?.(path, stamp) ?? [];
-    const { agents } = this.#sharedClaims().claimsOn(change, checkoutOf, declared);
+    const { agents, evidence } = this.#sharedClaims().claimsOn(change, checkoutOf, declared);
     this.#readers.attributed(path, agents);
-    return agents;
+    return evidence.map(({ agent, basis, callId }) => ({ ...agent, basis, ...(callId === undefined ? {} : { toolCallId: callId }) }));
   }
 
   /** The open sessions of `agents`, each once, in the order the claims gave them. */
@@ -5508,10 +5517,10 @@ export class CodeRuleBridge {
     }));
     for (const edit of edits) {
       // The audit speaks for every claimant: this session's agents, and for a tie those of the sessions it steers too.
-      if (audit.attributed.attribution !== "unattributed") this.#agentsOfPath.set(edit.path, audit.attributed.claimants ?? []);
+      this.#agentsOfPath.set(edit.path, audit.attributed.claimants ?? []);
       this.#adopted.delete(edit.path);
     }
-    await this.#auditEdits(discovery, edits, checkpoints, digests, audit.mode, audit.attributed, recovered => {
+    await this.#auditEdits(discovery, edits, checkpoints, digests, undefined, audit.attributed, recovered => {
       // What each change was made from, as the audit measured it: a tie's other claimants measure their next edit so.
       audit.preimages = new Map(audit.edits.map((edit, index) => [edit.path, reportBase(recovered[index] ?? edit)]));
     });
@@ -5519,15 +5528,22 @@ export class CodeRuleBridge {
   }
 
   /** The rest of what a walk of the reader of `from` hands this session (`HandedShare`), on its lane. */
-  async #takeShare(from: string, share: HandedShare, checkpoints: CodeRuleCheckpoint[]): Promise<void> {
+  async #takeShare(from: string, share: HandedShare): Promise<void> {
     const discovery = this.#discovery;
     if (discovery === undefined) return;
     const named = (edit: CodeRuleEdit): CodeRuleEdit => (from === discovery.root ? edit : { ...edit, path: sessionPath(discovery.root, resolve(from, edit.path)) });
     await this.#adoptHanded(share.adopted.map(adopted => ({ ...adopted, edit: named(withBase(adopted.edit, adopted.audit.preimages?.get(adopted.edit.path))) })));
-    this.#refreshHanded(share.refreshed.map(({ edit, unclaimed }) => ({ edit: named(edit), unclaimed })));
-    const notOwn: CodeRuleEdit[] = [];
+    const notOwn: RefreshedEdit[] = [];
     for (const { edit, keptAs } of share.unowned) this.#sortUnownedWrite(named(edit), keptAs, notOwn);
-    if (notOwn.length > 0) await this.#auditEdits(discovery, notOwn, checkpoints, new Map(), "log");
+    const refreshed = [...share.refreshed.map(({ edit, unclaimed }) => ({ edit: named(edit), unclaimed })), ...notOwn];
+    // What the evaluator holds of a file no agent changed goes into its workspace, so a rule reading other files reads it,
+    // and no audit checks it (decision 0801). It has no lines of the session's own: the next edit measures from its text.
+    const taken = refreshed.flatMap(({ edit, unclaimed }) => !unclaimed || !this.#heldByEvaluator(edit.path) ? []
+      : edit.deleted === true ? [edit]
+      : edit.generatedText === undefined ? [] : [{ path: edit.path, language: edit.language, previousText: edit.generatedText, generatedText: edit.generatedText }]);
+    this.#refreshHanded(refreshed);
+    const sessionId = this.#sessionId;
+    if (sessionId !== undefined && taken.length > 0) await this.#auditor.adoptEdits?.(sessionId, { revision: this.#revision, edits: taken });
   }
 
   /**
@@ -5563,11 +5579,11 @@ export class CodeRuleBridge {
     const sessionId = this.#sessionId;
     if (sessionId === undefined) return;
     const revised: string[] = [];
-    for (const { edit, unclaimed } of edits) {
+    for (const { edit, unclaimed, keptAs = "other-writer" } of edits) {
       if (this.#heldByEvaluator(edit.path)) revised.push(edit.path);
       if (!unclaimed) this.#agentsOfPath.delete(edit.path);
       this.#adopted.delete(edit.path);
-      if (edit.generatedText !== undefined) this.#rememberText(edit.path, edit.generatedText, "other-writer");
+      if (keptAs !== "none" && edit.generatedText !== undefined) this.#rememberText(edit.path, edit.generatedText, keptAs);
       else if (edit.readError === undefined) this.#forgetText(edit.path);
     }
     if (revised.length === 0) return;
@@ -5876,14 +5892,14 @@ export class CodeRuleBridge {
   }
 
   /**
-   * A write the session's evaluator does not audit for an agent (`HandedShare.unowned`) is audited only for a source
-   * the evaluator holds the session's text of: one it edited, or one Git wrote over. Text another writer left, or a
-   * first sight, is no change of the session's, so the evaluator never held it. With `keptAs` (another writer's, or
-   * Git's text neither the index nor `HEAD` holds) its text is kept for the session's next edit of the source.
+   * A write no agent made (`HandedShare.unowned`) is audited by no one (decision 0801). A source the evaluator holds
+   * the session's text of (one it edited, or one Git wrote over) takes it as the others reading it do (`notOwn`, for
+   * `#refreshHanded`). Text another writer left, or a first sight, is no change of the session's, so the evaluator never
+   * held it. With `keptAs` (another writer's, or Git's text neither the index nor `HEAD` holds) its text is kept for the
+   * session's next edit of the source.
    */
-  #sortUnownedWrite(edit: CodeRuleEdit, keptAs: "git" | "other-writer" | undefined, notOwn: CodeRuleEdit[]): void {
-    if (this.#heldByEvaluator(edit.path))
-      notOwn.push(edit.generatedText === undefined ? edit : { ...withoutUncaptured(edit), previousText: edit.generatedText });
+  #sortUnownedWrite(edit: CodeRuleEdit, keptAs: "git" | "other-writer" | undefined, notOwn: RefreshedEdit[]): void {
+    if (this.#heldByEvaluator(edit.path)) notOwn.push({ edit, unclaimed: true, keptAs: keptAs ?? "none" });
     // The next shell edit measures from the text left, which neither the index nor `HEAD` may hold.
     else if (keptAs !== undefined && edit.generatedText !== undefined) this.#rememberText(edit.path, edit.generatedText, keptAs);
   }

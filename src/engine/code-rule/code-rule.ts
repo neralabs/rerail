@@ -1514,6 +1514,11 @@ export interface CodeRuleViolation {
   span?: CodeRuleSourceSpan | undefined; // NOSONAR - as `path`
   /** The fingerprint of the evaluated source span in a headless scan. */
   fingerprint?: string | undefined;
+  /**
+   * A scan's alone (decision 0801): whether the merge base of the checkout's branch with its default branch holds a
+   * violation of the same fingerprint, so the branch did not introduce it. Absent when nothing was compared.
+   */
+  atMergeBase?: boolean | undefined;
   captures: Record<string, CodeRuleSourceSpan[]>;
   variables: Record<string, boolean | number | string>;
   fix?: CodeRuleViolationFix | undefined; // NOSONAR - exactOptionalPropertyTypes: zod-parsed native violations carry `fix: undefined`

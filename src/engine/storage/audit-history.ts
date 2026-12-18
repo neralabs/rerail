@@ -1,37 +1,29 @@
+import type { Statement } from "better-sqlite3";
 import { sql, type SQL } from "drizzle-orm";
+import { CHANGE_ORIGINS, SCAN_ORIGINS } from "../audit/audit.js";
+import type { RerailDatabase } from "./database.js";
+import { inList } from "./schema.js";
+import { holdsTable } from "./table-probe.js";
 
 /**
- * Keeps the derived audit history tables (`audit_violations`, `rule_violation_rollup`, `audit_rule_sets`,
- * `audit_rule_set_rules`, `audit_rule_set_uses`, and the trigger-only scratch table `audit_violations_staging`; see
- * `schema.ts`) in step with `audits`, and deletes a stored rule provenance (`audit_rule_provenances`) no audit names
- * any more. They are SQLite triggers rather than code in the audit writer because every Rerail that shares the file
- * writes `audits`, an older one included, and only a trigger sees all of them.
+ * The audit history's facts (decision 0801): the rows `audit_violations` and `audit_rule_set_uses` hold for each audit,
+ * and the definitions the history's queries share. The audit recorder (`SqliteAuditStore`) writes the rows in the
+ * transaction that writes the audit (`recordFindings`, `recordRuleSetUse`), and an audit's rows go with it, whoever
+ * deletes it (`audits_facts_delete`); no trigger derives them. A Rerail older than the schema step that dropped the triggers
+ * (`state-based-history`, which raises the floor) cannot open the file, so every writer of `audits` is this code.
  *
- * The triggers are part of the DDL applied on every open (`schema-sql.generated.ts`), created `IF NOT EXISTS`: a
- * build that changes one must drop it in a migration step so the new body is created. The statements avoid conflict
- * clauses (`OR IGNORE`, upserts), which an outer `INSERT OR REPLACE` on `audits` would override. Such a REPLACE
- * deletes the old row without running `audits_history_delete` (SQLite runs no delete trigger for it while
- * `recursive_triggers` is off, its default), so the insert trigger clears what an audit of that id left first. The
- * backfill that fills the tables for audits written before them is frozen in its migration step (`migrations.ts`).
+ * Every audit gets rows, of any origin (`AuditOrigin`). Which rows a figure counts is a condition in the query that
+ * reads them (`countsForRules`, `countsForSessions`), not a choice made when they are written: changing what counts
+ * changes the query, never the stored rows.
  *
- * Only ongoing audits (`AuditOrigin`) reach the tables: a scan's violations are the checkout's, found when someone
- * asked, not the session's, so the dashboard counts neither them nor the scan as an audit of its rules. The scan
- * keeps its result in `audits`, where `rerail scan` reads it.
- *
- * Each derived row carries its audit's owner: `session_id`, or with none the repository `repository_id` names
- * (`schema.ts`). A row of one kind is matched by its own key with `=`, in a statement of its own (`ownerKeys`), so each
- * lookup takes its index: an `IS` or an `OR` over both kinds would read the whole table.
- *
- * Each derived violation carries its audit's `attribution` too. An unattributed audit's violations are listed, but stay
- * out of the rollup and its rule set out of `audit_rule_set_uses` (`COUNTED`): a rule's figures never count them.
+ * Each row carries its audit's owner: `session_id`, or with none the repository `repository_id` names (`schema.ts`).
  */
 
 /**
  * The place of a violation within its rule: clause, path, span and code. An audit that records the same place twice
- * keeps one copy, and the rollup keeps one row for each owner, rule and key, which says where a rule was broken in a
- * range. The path is as the audit's folder has it, so one path in two worktrees is one key: a violation is the key
- * with its rule and checkout (`violationIdentity`, decision 0793). `json_extract` renders `span` as its JSON text, the
- * serialized form the key needs.
+ * keeps one copy. The path is as the audit's folder has it, so one path in two worktrees is one key: a violation is the
+ * key with its rule and checkout (`violationIdentity`, decision 0793). `json_extract` renders `span` as its JSON text,
+ * the serialized form the key needs.
  */
 export function violationKeySql(value: string): string {
   return `coalesce(json_extract(${value}, '$.clauseId'), '') || char(31)`
@@ -58,10 +50,10 @@ export function violationIdentity(violation: string): SQL {
 /**
  * Each of `audit`'s violations (`audit` names its row in `from`, which reads `json_each(<audit>.violations_json)` as
  * `violation`) where `where` holds: its `ordinal`, `rule_id` and `violation_key`, which `copy` of that (rule, key) in
- * the audit it is, and `logged`. A violation is logged, the coding agent not told, when the audit ran in Log mode, where
- * it tells the agent nothing whatever its rules' modes, or when any copy's rule was in Log mode. The audit's `mode`
- * never changes after its insert. The history triggers keep the first copy of each; the remote sink sends a scan's
- * violations by the same rows.
+ * the audit it is, `logged`, and a scan's `fingerprint` and `at_merge_base`. A violation is logged, the coding agent not
+ * told, when the audit ran in Log mode, where it tells the agent nothing whatever its rules' modes, or when any copy's
+ * rule was in Log mode. The audit's `mode` never changes after its insert. The history keeps the first copy of each;
+ * the remote sink sends a scan's violations by the same rows.
  */
 export function violationCopiesSql(audit: string, from: string, where: string): string {
   const key = violationKeySql("violation.value");
@@ -70,7 +62,9 @@ export function violationCopiesSql(audit: string, from: string, where: string): 
         json_extract(violation.value, '$.ruleId') AS rule_id,
         ${key} AS violation_key,
         row_number() OVER copies AS copy,
-        ${audit}.mode = 'log' OR max(coalesce(json_extract(violation.value, '$.mode') = 'log', 0)) OVER copies AS logged
+        ${audit}.mode = 'log' OR max(coalesce(json_extract(violation.value, '$.mode') = 'log', 0)) OVER copies AS logged,
+        json_extract(violation.value, '$.fingerprint') AS fingerprint,
+        json_extract(violation.value, '$.atMergeBase') AS at_merge_base
       FROM ${from}
       WHERE ${where}
       -- The whole partition: with ORDER BY alone the frame would end at the current row, and the first copy, the one
@@ -79,182 +73,229 @@ export function violationCopiesSql(audit: string, from: string, where: string): 
         ORDER BY violation.key ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)`;
 }
 
-/** Whether `audit` is one the derived tables hold: an ongoing audit. Its `origin` never changes after its insert. */
-const ONGOING = (audit: string): string => `${audit}.origin = 'ongoing'`;
+/** Whether `row`'s origin is one of `origins`, as SQL text. */
+const originIn = (row: string, origins: readonly string[]): string => `${row}.origin IN (${inList(origins)})`;
+
+/** Whether `row` is of a change an agent was attributed, as SQL text. */
+const attributedChange = (row: string): string => `(${originIn(row, CHANGE_ORIGINS)} AND ${row}.attribution IS NOT 'unattributed')`;
+
+/** Whether `row` is a scan's finding the branch introduced (`at_merge_base` false), as SQL text. */
+const introducedByBranch = (row: string): string => `(${originIn(row, SCAN_ORIGINS)} AND ${row}.at_merge_base = 0)`;
+
+/** Whether `row` (an audit, or a fact of one) is of a change: an agent's, Rerail's rollback of one, or an older audit's. */
+export const changeOrigin = (row: string): SQL => sql.raw(originIn(row, CHANGE_ORIGINS));
 
 /**
- * Whether `row` (an audit or a derived violation) counts in a rule's figures: any attribution but `unattributed`, null
- * included. An audit's attribution never changes after its insert.
+ * Whether the finding `row` (an `audit_violations` row) counts in a rule's and a repository's figures and lists. A change's
+ * finding counts unless no agent claimed the change (`unattributed`, which only audits recorded before decision 0801
+ * have); a scan's counts only when the branch introduced it (`at_merge_base` false), never when the merge base holds it
+ * or nothing was compared (decision 0801's answers, 2026-12-17). Decision 0793's identity then makes every counted
+ * finding of one place one violation, whoever's audit found it. As SQL text, for a condition built of others.
  */
-const COUNTED = (row: string): string => `${row}.attribution IS NOT 'unattributed'`;
+export const countsForRulesText = (row: string): string => `(${attributedChange(row)} OR ${introducedByBranch(row)})`;
+
+/** `countsForRulesText` as a condition. */
+export const countsForRules = (row: string): SQL => sql.raw(countsForRulesText(row));
 
 /**
- * The `audit_violations` rows of the audit a trigger holds as `NEW`, from its entries at ordinal `from` on: repeats
- * of a (rule, key) among them collapse onto the first copy (`violationCopiesSql`). None for a scan (`ONGOING`).
+ * Whether the finding `row` is in the violation history's lists at all: every change's, the unattributed ones included
+ * (listed apart), and a scan's the branch introduced. A scan's finding the merge base holds, or one nothing was compared
+ * for, is kept as a fact and listed nowhere.
  */
-const violationRows = (from: string): string => `SELECT NEW.audit_id, entry.ordinal, NEW.session_id, NEW.started_at, entry.rule_id, entry.violation_key, entry.logged,
-    NEW.repository_id, NEW.attribution, NEW.workspace_root
-    FROM (
-      ${violationCopiesSql("NEW", "json_each(NEW.violations_json) violation", `violation.key >= ${from} AND ${ONGOING("NEW")}`)}
+export const listedInHistory = (row: string): SQL => sql.raw(`(${originIn(row, CHANGE_ORIGINS)} OR ${introducedByBranch(row)})`);
+
+/**
+ * Whether the finding `row` counts in a session's figures: a change's that an agent was attributed. A scan's never does,
+ * as no agent made what it found. A session holds its own audits' findings and those of the ties it claimed.
+ */
+export const countsForSessions = (row: string): SQL => sql.raw(attributedChange(row));
+
+/** Whether `row` is a tie's finding: a change several agents claimed, which belongs to no session. */
+export const tieFinding = (row: string): SQL => sql.raw(`${row}.attribution = 'tie'`);
+
+/**
+ * Whether the audit `row` (an audit, or its rule set's use) counts as an audit of its rules in a rule's figures: a
+ * change's an agent was attributed, as on main. A scan checks its rules too, but it runs at each session's end and with
+ * each `rerail scan`, so counting it would make the figure count scans, not agents' changes; the dashboard's figures
+ * stay as they were.
+ */
+export const auditCountsForRules = (row: string): SQL => sql.raw(attributedChange(row));
+
+/**
+ * Each column of an `audit_violations` row: its name, the value `violationRows` gives it (`audit` the audit's row,
+ * `entry` its finding's, `violationCopiesSql`), and its type in `temp.audit_findings`. Every statement that writes or
+ * compares the rows names its columns from here.
+ */
+const VIOLATION_FIELDS: readonly { readonly column: string; readonly value: string; readonly type: string }[] = [
+  { column: "audit_id", value: "audit.audit_id", type: "text NOT NULL" },
+  { column: "ordinal", value: "entry.ordinal", type: "integer PRIMARY KEY" },
+  { column: "session_id", value: "audit.session_id", type: "text" },
+  { column: "started_at", value: "audit.started_at", type: "integer NOT NULL" },
+  { column: "rule_id", value: "entry.rule_id", type: "text" },
+  { column: "violation_key", value: "entry.violation_key", type: "text NOT NULL" },
+  { column: "logged", value: "entry.logged", type: "integer NOT NULL" },
+  { column: "repository_id", value: "audit.repository_id", type: "text" },
+  { column: "attribution", value: "audit.attribution", type: "text" },
+  { column: "workspace_root", value: "audit.workspace_root", type: "text" },
+  { column: "origin", value: "audit.origin", type: "text NOT NULL" },
+  {
+    column: "rule_revision", type: "integer",
+    value: `(SELECT json_extract(revision.value, '$.revision')
+      FROM json_each(CASE WHEN json_valid(audit.rule_revisions_json) THEN audit.rule_revisions_json ELSE '[]' END) revision
+      WHERE json_extract(revision.value, '$.ruleId') = entry.rule_id LIMIT 1)`,
+  },
+  { column: "fingerprint", value: "entry.fingerprint", type: "text" },
+  { column: "at_merge_base", value: "entry.at_merge_base", type: "integer" },
+];
+
+/** The columns of `VIOLATION_FIELDS`, each prefixed with `row.` when `row` is given. */
+const violationColumns = (row?: string): string => VIOLATION_FIELDS.map(({ column }) => row === undefined ? column : `${row}.${column}`).join(", ");
+
+/**
+ * The rows of audit `:audit` (`audit` in `from`) from its entries at ordinal `from` on, each (rule, key) once, at its
+ * first copy (`violationCopiesSql`), with the audit's owner, attribution, origin and checkout, and its rule's revision.
+ */
+const violationRows = (from: string): string => `SELECT ${VIOLATION_FIELDS.map(({ column, value }) => `${value} AS ${column}`).join(",\n    ")}
+    FROM audits audit, (
+      ${violationCopiesSql("audit", "audits audit, json_each(audit.violations_json) violation", `audit.audit_id = :audit AND violation.key >= ${from}`)}
     ) entry
-    WHERE entry.copy = 1`;
+    WHERE audit.audit_id = :audit AND entry.copy = 1`;
 
-const VIOLATION_COLUMNS = "(audit_id, ordinal, session_id, started_at, rule_id, violation_key, logged, repository_id, attribution, workspace_root)";
-const STAGED_COLUMNS = "staged.audit_id, staged.ordinal, staged.session_id, staged.started_at, staged.rule_id, staged.violation_key, staged.logged, staged.repository_id, staged.attribution, staged.workspace_root";
-
-const INSERT_VIOLATIONS = `INSERT INTO audit_violations ${VIOLATION_COLUMNS} ${violationRows("0")}`;
-
-/**
- * Whether an update only appended to the audit's violations: same audit, session and start, and `OLD.violations_json`
- * is a prefix of the new array's text. JSON values delimit themselves, so the new array then begins with the old
- * entries, unchanged; a writer that formats the text another way just takes `REPLACE_VIOLATIONS`.
- */
-const APPENDED = `OLD.audit_id = NEW.audit_id AND OLD.session_id IS NEW.session_id AND OLD.started_at IS NEW.started_at
-  AND length(NEW.violations_json) > length(OLD.violations_json)
-  AND (OLD.violations_json = '[]'
-    OR substr(NEW.violations_json, 1, length(OLD.violations_json)) = substr(OLD.violations_json, 1, length(OLD.violations_json) - 1) || ',')`;
-
-/** How many entries the audit had before the append; a constant subquery, so SQLite evaluates it once per statement. */
-const OLD_LENGTH = "(SELECT json_array_length(OLD.violations_json))";
+/** A statement the recorder runs, and the parameters it takes. */
+interface FactStatement {
+  readonly text: string;
+  readonly parameters: "none" | "audit" | "audit and from";
+}
 
 /**
- * An append (`APPENDED`), as a running scan's cumulative `progress` writes are: only the new entries are read. A
- * (rule, key) new to the audit gets its row; one the audit already had keeps its first copy, and becomes `logged`
- * when a new copy was in Log mode (its row is replaced, so the rollup sees the change).
+ * The audit's rows computed again from what it records now, kept in `temp.audit_findings` (`FRESH_FINDINGS`): a row
+ * that is the same stays as it is, with its rowid, which orders findings of one moment (`session-store.ts`), so a finish
+ * that repeats the last progress write changes nothing. A row no longer found goes; one new is added. The table is made,
+ * unless it exists, before each replace: one made inside a savepoint that then rolls back, as scrub's for an audit whose
+ * facts fail, is gone with it.
  */
-const APPEND_VIOLATIONS = `
-  INSERT INTO audit_violations_staging ${VIOLATION_COLUMNS} ${violationRows(OLD_LENGTH)};
-  INSERT INTO audit_violations_staging ${VIOLATION_COLUMNS}
-    SELECT kept.audit_id, kept.ordinal, kept.session_id, kept.started_at, kept.rule_id, kept.violation_key, 1, kept.repository_id, kept.attribution,
-      kept.workspace_root
-    FROM audit_violations_staging staged
-    JOIN audit_violations kept INDEXED BY audit_violations_audit_key
-      ON kept.audit_id = staged.audit_id AND kept.rule_id IS staged.rule_id AND kept.violation_key = staged.violation_key
-    WHERE staged.audit_id = NEW.audit_id AND staged.logged = 1 AND kept.logged = 0;
-  DELETE FROM audit_violations WHERE audit_id = NEW.audit_id AND ordinal IN (
-    SELECT ordinal FROM audit_violations_staging WHERE audit_id = NEW.audit_id AND ordinal < ${OLD_LENGTH});
-  INSERT INTO audit_violations ${VIOLATION_COLUMNS}
-    SELECT ${STAGED_COLUMNS} FROM audit_violations_staging staged
-    WHERE staged.audit_id = NEW.audit_id AND staged.ordinal < ${OLD_LENGTH};
-  INSERT INTO audit_violations ${VIOLATION_COLUMNS}
-    SELECT ${STAGED_COLUMNS} FROM audit_violations_staging staged
-    WHERE staged.audit_id = NEW.audit_id AND staged.ordinal >= ${OLD_LENGTH} AND NOT EXISTS (
-      SELECT 1 FROM audit_violations kept INDEXED BY audit_violations_audit_key
-      WHERE kept.audit_id = NEW.audit_id AND kept.rule_id IS staged.rule_id AND kept.violation_key = staged.violation_key);
-  DELETE FROM audit_violations_staging WHERE audit_id = NEW.audit_id;`;
+const FRESH_FINDINGS = `CREATE TEMP TABLE IF NOT EXISTS audit_findings (${VIOLATION_FIELDS.map(({ column, type }) => `${column} ${type}`).join(", ")})`;
+const REPLACE_VIOLATIONS: readonly FactStatement[] = [
+  { text: "DELETE FROM temp.audit_findings", parameters: "none" },
+  { text: `INSERT INTO temp.audit_findings (${violationColumns()}) ${violationRows("0")}`, parameters: "audit" },
+  {
+    text: `DELETE FROM audit_violations WHERE audit_id = :audit AND NOT EXISTS (SELECT 1 FROM temp.audit_findings fresh
+    WHERE ${VIOLATION_FIELDS.filter(({ column }) => column !== "audit_id").map(({ column }) => `fresh.${column} IS audit_violations.${column}`).join("\n      AND ")})`,
+    parameters: "audit",
+  },
+  {
+    text: `INSERT INTO audit_violations (${violationColumns()}) SELECT ${violationColumns("fresh")} FROM temp.audit_findings fresh
+    WHERE NOT EXISTS (SELECT 1 FROM audit_violations kept WHERE kept.audit_id = :audit AND kept.ordinal = fresh.ordinal)`,
+    parameters: "audit",
+  },
+  { text: "DELETE FROM temp.audit_findings", parameters: "none" },
+];
 
 /**
- * Any other change to an existing audit's violations: its rows are computed into `audit_violations_staging`, then
- * only the rows that differ are deleted and inserted, so the rollup triggers run for the changes alone.
+ * An append, as a running scan's cumulative `progress` writes are: only the entries from `:from` on are read. A (rule,
+ * key) new to the audit gets its row; one the audit already has keeps its first copy, and becomes `logged` when a new
+ * copy was in Log mode.
  */
-const REPLACE_VIOLATIONS = `
-  INSERT INTO audit_violations_staging ${VIOLATION_COLUMNS} ${violationRows("0")};
-  DELETE FROM audit_violations WHERE audit_id = OLD.audit_id AND NOT EXISTS (
-    SELECT 1 FROM audit_violations_staging staged
-    WHERE staged.audit_id = NEW.audit_id AND staged.audit_id = audit_violations.audit_id AND staged.ordinal = audit_violations.ordinal
-      AND staged.session_id IS audit_violations.session_id AND staged.repository_id IS audit_violations.repository_id
-      AND staged.attribution IS audit_violations.attribution AND staged.workspace_root IS audit_violations.workspace_root
-      AND staged.started_at = audit_violations.started_at
-      AND staged.rule_id IS audit_violations.rule_id AND staged.violation_key = audit_violations.violation_key
-      AND staged.logged = audit_violations.logged);
-  INSERT INTO audit_violations ${VIOLATION_COLUMNS}
-    SELECT ${STAGED_COLUMNS} FROM audit_violations_staging staged
-    WHERE staged.audit_id = NEW.audit_id
-      AND NOT EXISTS (SELECT 1 FROM audit_violations kept WHERE kept.audit_id = staged.audit_id AND kept.ordinal = staged.ordinal);
-  DELETE FROM audit_violations_staging WHERE audit_id = NEW.audit_id;`;
+const APPEND_VIOLATIONS: readonly FactStatement[] = [
+  {
+    text: `UPDATE audit_violations SET logged = 1 WHERE audit_id = :audit AND logged = 0 AND EXISTS (
+    SELECT 1 FROM (${violationRows(":from")}) added
+    WHERE added.logged = 1 AND added.rule_id IS audit_violations.rule_id AND added.violation_key = audit_violations.violation_key)`,
+    parameters: "audit and from",
+  },
+  {
+    text: `INSERT INTO audit_violations (${violationColumns()})
+    SELECT ${violationColumns("added")} FROM (${violationRows(":from")}) added
+    WHERE NOT EXISTS (SELECT 1 FROM audit_violations kept INDEXED BY audit_violations_audit_key
+      WHERE kept.audit_id = :audit AND kept.rule_id IS added.rule_id AND kept.violation_key = added.violation_key)`,
+    parameters: "audit and from",
+  },
+];
+
+/** Each connection's statements, prepared once: the recorder runs them with every audit it writes. */
+const prepared = new WeakMap<object, Map<string, Statement>>();
+
+function statement(database: RerailDatabase, text: string): Statement {
+  let statements = prepared.get(database.$client);
+  if (statements === undefined) prepared.set(database.$client, (statements = new Map()));
+  let found = statements.get(text);
+  if (found === undefined) statements.set(text, (found = database.$client.prepare(text)));
+  return found;
+}
+
+/** Runs `facts` in order for audit `audit`, entries from `from` on where a statement reads them. */
+function runFacts(database: RerailDatabase, facts: readonly FactStatement[], audit: string | Buffer, from?: number): void {
+  for (const { text, parameters } of facts) {
+    const run = statement(database, text);
+    if (parameters === "none") run.run();
+    else if (parameters === "audit") run.run({ audit });
+    else run.run({ audit, from });
+  }
+}
 
 /**
- * Creates the rule set of `audit`'s `rule_revisions_json` and its members unless it exists, then records the audit's
- * use of it; nothing for a scan (`ONGOING`), and no use for an unattributed audit (`COUNTED`).
+ * Writes the `audit_violations` rows of audit `auditId` from what it records now, inside the caller's write
+ * transaction. `appendedFrom`: the audit held that many entries before this write, and the write only added entries
+ * after them (`onlyAppends`), so only those are read (`APPEND_VIOLATIONS`); otherwise every row is computed again.
  */
-const USE_RULE_SET = (audit: string): string => `
-  INSERT INTO audit_rule_sets (rule_revisions_json)
-    SELECT ${audit}.rule_revisions_json WHERE ${ONGOING(audit)}
-      AND NOT EXISTS (SELECT 1 FROM audit_rule_sets WHERE rule_revisions_json = ${audit}.rule_revisions_json);
-  INSERT INTO audit_rule_set_rules (rule_set_id, rule_id)
+export function recordFindings(database: RerailDatabase, auditId: string | Buffer, appendedFrom?: number): void {
+  // A list a power cut or another program's write left unreadable names no finding: the facts recorded from it before stay.
+  const readable = statement(database, "SELECT json_valid(violations_json) FROM audits WHERE audit_id = ?").pluck().get(auditId);
+  if (readable !== 1) return;
+  if (appendedFrom === undefined || appendedFrom === 0) {
+    database.$client.exec(FRESH_FINDINGS);
+    runFacts(database, REPLACE_VIOLATIONS, auditId);
+  } else runFacts(database, APPEND_VIOLATIONS, auditId, appendedFrom);
+}
+
+/**
+ * How many entries audit `auditId` held, when `next`, a JSON array's text, only appends to them; undefined otherwise.
+ * JSON values delimit themselves, so when the old array's text, less its closing bracket, begins the new one before a
+ * comma, the new array begins with the old entries, unchanged. Asked of SQLite, so the stored text never leaves it.
+ */
+export function onlyAppends(database: RerailDatabase, auditId: string, next: string): number | undefined {
+  const row = statement(database, `SELECT CASE WHEN json_valid(violations_json) THEN json_array_length(violations_json) END AS held,
+      json_valid(violations_json) AND length(:next) > length(violations_json) AND (violations_json = '[]' OR substr(:next, 1, length(violations_json)) = substr(violations_json, 1, length(violations_json) - 1) || ',') AS appended
+    FROM audits WHERE audit_id = :audit`).get({ next, audit: auditId }) as { held: number; appended: number } | undefined;
+  return row?.appended === 1 ? row.held : undefined;
+}
+
+/**
+ * Records the rule set audit `auditId` compiled (`audit_rule_set_uses`), creating the set and its members unless they
+ * exist, inside the caller's write transaction: one row for every audit, with its owner, start, origin and attribution.
+ */
+export function recordRuleSetUse(database: RerailDatabase, auditId: string): void {
+  const audit = statement(database, "SELECT rule_revisions_json AS list FROM audits WHERE audit_id = ?").get(auditId) as { list: string } | undefined;
+  if (audit === undefined) return;
+  statement(database, "INSERT INTO audit_rule_sets (rule_revisions_json) SELECT :list WHERE NOT EXISTS (SELECT 1 FROM audit_rule_sets WHERE rule_revisions_json = :list)").run({ list: audit.list });
+  statement(database, `INSERT INTO audit_rule_set_rules (rule_set_id, rule_id)
     SELECT DISTINCT rule_set.rule_set_id, json_extract(revision.value, '$.ruleId')
     FROM audit_rule_sets rule_set, json_each(rule_set.rule_revisions_json) revision
-    WHERE rule_set.rule_revisions_json = ${audit}.rule_revisions_json
+    WHERE rule_set.rule_revisions_json = :list AND json_valid(rule_set.rule_revisions_json)
       AND json_extract(revision.value, '$.ruleId') IS NOT NULL
-      AND NOT EXISTS (SELECT 1 FROM audit_rule_set_rules member WHERE member.rule_set_id = rule_set.rule_set_id);
-  INSERT INTO audit_rule_set_uses (audit_id, session_id, started_at, rule_set_id, repository_id)
-    SELECT ${audit}.audit_id, ${audit}.session_id, ${audit}.started_at, rule_set_id, ${audit}.repository_id
-    FROM audit_rule_sets WHERE rule_revisions_json = ${audit}.rule_revisions_json AND ${ONGOING(audit)} AND ${COUNTED(audit)};`;
+      AND NOT EXISTS (SELECT 1 FROM audit_rule_set_rules member WHERE member.rule_set_id = rule_set.rule_set_id)`).run({ list: audit.list });
+  statement(database, "DELETE FROM audit_rule_set_uses WHERE audit_id = ?").run(auditId);
+  statement(database, `INSERT INTO audit_rule_set_uses (audit_id, session_id, started_at, rule_set_id, repository_id, origin, attribution)
+    SELECT audit.audit_id, audit.session_id, audit.started_at, rule_set.rule_set_id, audit.repository_id, audit.origin, audit.attribution
+    FROM audits audit JOIN audit_rule_sets rule_set ON rule_set.rule_revisions_json = audit.rule_revisions_json
+    WHERE audit.audit_id = ?`).run(auditId);
+}
 
 /**
- * The rows with `row`'s owner, rule and violation key, as two conditions: a session's rows, and the repository's (no
- * session). The one that is not `row`'s kind holds for no row, and costs nothing, as its first term is a constant.
+ * Writes every fact of audit `auditId` again from what it records now: its rule set's use and its findings. For a
+ * writer that changed an audit's row itself, as `rerail scrub` and tests that date an audit do; the recorder writes
+ * each fact when it writes the audit.
  */
-const ownerKeys = (row: string): readonly [string, string] => {
-  const ruleKey = `rule_id = ${row}.rule_id AND violation_key = ${row}.violation_key`;
-  return [
-    `${row}.session_id IS NOT NULL AND session_id = ${row}.session_id AND ${ruleKey}`,
-    `${row}.session_id IS NULL AND session_id IS NULL AND repository_id = ${row}.repository_id AND ${ruleKey}`,
-  ];
-};
+export function recordAuditFacts(database: RerailDatabase, auditId: string): void {
+  recordRuleSetUse(database, auditId);
+  recordFindings(database, auditId);
+}
 
-/** A new sighting can only move its rollup row's maxima forward: raise them in place, or add the row. */
-const RAISE_ROLLUP = `${ownerKeys("NEW").map(key => `
-  UPDATE rule_violation_rollup SET
-    last_seen_at = max(last_seen_at, NEW.started_at),
-    last_logged_at = CASE WHEN NEW.logged = 1 THEN max(coalesce(last_logged_at, NEW.started_at), NEW.started_at) ELSE last_logged_at END,
-    last_steered_at = CASE WHEN NEW.logged = 0 THEN max(coalesce(last_steered_at, NEW.started_at), NEW.started_at) ELSE last_steered_at END
-  WHERE ${key};`).join("")}
-  INSERT INTO rule_violation_rollup (session_id, rule_id, violation_key, last_seen_at, last_logged_at, repository_id, last_steered_at)
-    SELECT NEW.session_id, NEW.rule_id, NEW.violation_key, NEW.started_at, CASE WHEN NEW.logged = 1 THEN NEW.started_at END, NEW.repository_id,
-      CASE WHEN NEW.logged = 0 THEN NEW.started_at END
-    WHERE ${ownerKeys("NEW").map(key => `NOT EXISTS (SELECT 1 FROM rule_violation_rollup WHERE ${key})`).join(" AND ")};`;
-
-/**
- * The latest start of `OLD`'s owner, rule and key in `audit_violations` among the sightings that count (`COUNTED`) where
- * `extra` holds; null for none. Each walks its key's index back from the latest and stops at the first that holds.
- */
-const latestSighting = (extra: string): string =>
-  `coalesce(${ownerKeys("OLD").map(key => `(SELECT max(started_at) FROM audit_violations WHERE ${key} AND ${COUNTED("audit_violations")}${extra})`).join(", ")})`;
-
-/** A removed sighting may have held a maximum: recompute the row from what is left, or drop it. */
-const RECOMPUTE_ROLLUP = `${ownerKeys("OLD").map(key => `
-  DELETE FROM rule_violation_rollup WHERE ${key};`).join("")}
-  INSERT INTO rule_violation_rollup (session_id, rule_id, violation_key, last_seen_at, last_logged_at, repository_id, last_steered_at)
-    SELECT OLD.session_id, OLD.rule_id, OLD.violation_key, latest.seen, latest.logged, OLD.repository_id, latest.steered FROM (
-      SELECT ${latestSighting("")} AS seen, ${latestSighting(" AND logged = 1")} AS logged, ${latestSighting(" AND logged = 0")} AS steered
-    ) latest
-    WHERE latest.seen IS NOT NULL;`;
-
-/** An update that changed what a derived row is made of: the audit's identity, session, start, or `column`. */
-const changed = (column: string): string => ["audit_id", "session_id", "started_at", column]
-  .map(name => `OLD.${name} IS NOT NEW.${name}`).join(" OR ");
-
-/** Applied, in order, after the tables on every open; see the module comment before changing one. */
-export const AUDIT_HISTORY_TRIGGER_STATEMENTS: readonly string[] = [
-  `CREATE TRIGGER IF NOT EXISTS \`audit_violations_rollup_insert\` AFTER INSERT ON \`audit_violations\`
-  WHEN NEW.rule_id IS NOT NULL AND ${COUNTED("NEW")}
-  BEGIN${RAISE_ROLLUP}
-  END`,
-  `CREATE TRIGGER IF NOT EXISTS \`audit_violations_rollup_delete\` AFTER DELETE ON \`audit_violations\`
-  WHEN OLD.rule_id IS NOT NULL AND ${COUNTED("OLD")}
-  BEGIN${RECOMPUTE_ROLLUP}
-  END`,
-  `CREATE TRIGGER IF NOT EXISTS \`audits_history_insert\` AFTER INSERT ON \`audits\`
-  BEGIN
-  DELETE FROM audit_violations WHERE audit_id = NEW.audit_id;
-  DELETE FROM audit_rule_set_uses WHERE audit_id = NEW.audit_id;
-  ${INSERT_VIOLATIONS};${USE_RULE_SET("NEW")}
-  END`,
-  `CREATE TRIGGER IF NOT EXISTS \`audits_history_violations_append\` AFTER UPDATE OF violations_json ON \`audits\`
-  WHEN ${APPENDED}
-  BEGIN${APPEND_VIOLATIONS}
-  END`,
-  `CREATE TRIGGER IF NOT EXISTS \`audits_history_violations_update\` AFTER UPDATE OF audit_id, session_id, started_at, violations_json ON \`audits\`
-  WHEN (${changed("violations_json")}) AND NOT (${APPENDED})
-  BEGIN${REPLACE_VIOLATIONS}
-  END`,
-  `CREATE TRIGGER IF NOT EXISTS \`audits_history_rule_set_update\` AFTER UPDATE OF audit_id, session_id, started_at, rule_revisions_json ON \`audits\`
-  WHEN ${changed("rule_revisions_json")}
-  BEGIN
-  DELETE FROM audit_rule_set_uses WHERE audit_id = OLD.audit_id;${USE_RULE_SET("NEW")}
-  END`,
-  `CREATE TRIGGER IF NOT EXISTS \`audits_history_delete\` AFTER DELETE ON \`audits\`
+/** Applied, in order, after the tables on every open; a build that changes one drops it in a migration step first. */
+export const AUDIT_TRIGGER_STATEMENTS: readonly string[] = [
+  // An audit's facts go with it, whoever deletes it: `rerail reset`, a session's history, scrub's statement. It derives
+  // no row; the recorder writes every one (decision 0801).
+  `CREATE TRIGGER IF NOT EXISTS \`audits_facts_delete\` AFTER DELETE ON \`audits\`
   BEGIN
   DELETE FROM audit_violations WHERE audit_id = OLD.audit_id;
   DELETE FROM audit_rule_set_uses WHERE audit_id = OLD.audit_id;
@@ -268,3 +309,26 @@ export const AUDIT_HISTORY_TRIGGER_STATEMENTS: readonly string[] = [
     AND NOT EXISTS (SELECT 1 FROM audits WHERE rule_provenance_id = OLD.rule_provenance_id);
   END`,
 ];
+
+/** The schema step that made the recorder the writer of an audit's facts and dropped the triggers that derived them. */
+export const STATE_BASED_HISTORY_STEP = "state-based-history";
+
+/**
+ * Whether the file at `client` has run {@link STATE_BASED_HISTORY_STEP}, so the recorder writes its facts (decision
+ * 0801): one an earlier build left, which a read-only open does not upgrade, or one never set up, has not.
+ */
+export function recordsAuditFacts(client: RerailDatabase["$client"]): boolean {
+  return holdsTable(client, "schema_migrations")
+    && client.prepare("SELECT 1 FROM schema_migrations WHERE id = ?").get(STATE_BASED_HISTORY_STEP) !== undefined;
+}
+
+/** The triggers that derived the audit history until decision 0801 (`state-based-history` drops them). */
+export const DROPPED_HISTORY_TRIGGERS = [
+  "audit_violations_rollup_insert",
+  "audit_violations_rollup_delete",
+  "audits_history_insert",
+  "audits_history_violations_append",
+  "audits_history_violations_update",
+  "audits_history_rule_set_update",
+  "audits_history_delete",
+] as const;

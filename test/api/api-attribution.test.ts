@@ -13,8 +13,9 @@ import { createRerailApi } from "../../src/api/http.js";
 import { operations } from "../../src/api/operations.js";
 import { DatabaseApiStores } from "../../src/api/stores.js";
 import {
-  type AgentRef, type AuditAttribution, audits, checkouts, type CodeRuleViolation, type LogReason, openRerailDatabase, provenanceClaims, type RerailDatabase,
+  type AgentRef, type AuditAttribution, audits, checkouts, type Claimant, type CodeRuleViolation, type LogReason, openRerailDatabase, provenanceClaims, type RerailDatabase,
   repositories, sessions, SqliteAuditStore, steerFeedback,
+  recordAuditFacts,
 } from "../../src/engine/index.js";
 import { SqliteSessionStore } from "../../src/runtime/index.js";
 import { removeFolder } from "../support/platform/remove-folder.js";
@@ -61,7 +62,7 @@ describe("attribution over the API", () => {
     await removeFolder(root);
   });
 
-  function seedAudit(audit: { at: number; finishedAt?: number; path: string; attribution: AuditAttribution; claimants?: AgentRef[]; logReason?: LogReason }): string {
+  function seedAudit(audit: { at: number; finishedAt?: number; path: string; attribution: AuditAttribution; claimants?: Claimant[]; logReason?: LogReason }): string {
     const auditId = auditStore.start({
       sessionId: WRITER.sessionId,
       workspaceRoot: root,
@@ -78,6 +79,8 @@ describe("attribution over the API", () => {
     auditStore.finish(auditId, { status: "completed", violations: [violation(audit.path)], failures: [] });
     database.update(audits).set({ startedAt: audit.at, ...(audit.finishedAt === undefined ? {} : { finishedAt: audit.finishedAt }) })
       .where(eq(audits.auditId, auditId)).run();
+    // The audit's history rows follow its times, as the recorder writes them when the audit does (decision 0801).
+    recordAuditFacts(database, auditId);
     return auditId;
   }
 
@@ -95,7 +98,9 @@ describe("attribution over the API", () => {
   function seedThree(): { writer: string; tie: string; unattributed: string } {
     return {
       writer: seedAudit({ at: 2_000, path: "src/a.ts", attribution: "writer" }),
-      tie: seedAudit({ at: 2_100, path: "src/b.ts", attribution: "tie", claimants: [{ sessionId: WRITER.sessionId }, { sessionId: OTHER.sessionId, agentId: "sub-1" }] }),
+      tie: seedAudit({ at: 2_100, path: "src/b.ts", attribution: "tie", claimants: [
+        { sessionId: WRITER.sessionId, basis: "in-checkout", toolCallId: "shell-1" }, { sessionId: OTHER.sessionId, agentId: "sub-1", basis: "reached-in", toolCallId: "cd-1" },
+      ] }),
       unattributed: seedAudit({ at: 2_200, path: "src/c.ts", attribution: "unattributed", logReason: "unattributed" }),
     };
   }
@@ -109,7 +114,9 @@ describe("attribution over the API", () => {
     expect(byId.get(ids.writer)).toMatchObject({ sessionId: WRITER.sessionId, attribution: "writer", logReason: null, claimants: [{ sessionId: WRITER.sessionId }] });
     expect(byId.get(ids.tie)).toMatchObject({
       sessionId: null, repositoryId: "repo", recordedBy: WRITER.sessionId, attribution: "tie", logReason: null,
-      claimants: [{ sessionId: WRITER.sessionId }, { sessionId: OTHER.sessionId, agentId: "sub-1" }],
+      claimants: [
+        { sessionId: WRITER.sessionId, basis: "in-checkout", toolCallId: "shell-1" }, { sessionId: OTHER.sessionId, agentId: "sub-1", basis: "reached-in", toolCallId: "cd-1" },
+      ],
     });
     expect(byId.get(ids.unattributed)).toMatchObject({ sessionId: null, repositoryId: "repo", attribution: "unattributed", logReason: "unattributed", claimants: [] });
   });
@@ -124,7 +131,7 @@ describe("attribution over the API", () => {
       { auditId: ids.tie, sessionId: null, attribution: "tie", logReason: null, logged: false },
       { auditId: ids.writer, sessionId: WRITER.sessionId, attribution: "writer", logReason: null, logged: false },
     ]);
-    // Each agent of the tie with its session's coding agent, which names it in the dashboard.
+    // Each agent of the tie with its session's coding agent, which names it in the dashboard; the evidence is the audit's.
     expect(all.violations[1]!.claimants).toEqual([
       { sessionId: WRITER.sessionId, host: "codex" }, { sessionId: OTHER.sessionId, agentId: "sub-1", host: "claude-code" },
     ]);
@@ -207,6 +214,7 @@ describe("attribution over the API", () => {
     });
     auditStore.finish(own, { status: "completed", violations: [violation("src/own.ts")], failures: [] });
     database.update(audits).set({ startedAt: 2_000, finishedAt: 2_050 }).where(eq(audits.auditId, own)).run();
+    recordAuditFacts(database, own);
     const shared = seedAudit({ at: 2_100, finishedAt: 2_150, path: "src/b.ts", attribution: "tie", claimants: [{ sessionId: here.sessionId }, { sessionId: there.sessionId }] });
     sessionStore.append({ sessionId: there.sessionId, kind: "steering-delivered", observedAt: 2_300, payload: { ruleIds: [RULE] } });
     database.insert(steerFeedback).values({ id: "note", ruleId: RULE, sessionId: there.sessionId, repositoryId: "other", reason: "kept on purpose", rerailVersion: "0", recordedAt: 2_310 }).run();
@@ -355,6 +363,7 @@ describe("attribution over the API", () => {
       });
       auditStore.finish(id, { status: "completed", violations: [violation(path)], failures: [] });
       database.update(audits).set({ startedAt: at, finishedAt: at + 20 }).where(eq(audits.auditId, id)).run();
+      recordAuditFacts(database, id);
       return id;
     };
 

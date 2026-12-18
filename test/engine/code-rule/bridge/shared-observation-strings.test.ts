@@ -142,6 +142,7 @@ it("shares strings with a linked checkout when the main .git is a directory link
   expect(new Set((await readHeapStrings(strings)).map(({ node }) => node)).size).toBe(2);
 }, 30_000);
 
+// The deletion is the agent's command's, so its audit runs, and fails.
 it("shares strings restored after a deletion audit rejects", async () => {
   const root = await workspace();
   const { linked } = await seedCheckouts(root, false);
@@ -161,8 +162,9 @@ it("shares strings restored after a deletion audit rejects", async () => {
   const first = createBridge(root, codeRules, options);
   await first.openWorkspace("first");
   await first.settleWalk();
+  await first.begin("shell-1", effectOf("Bash", { command: `rm ${path}` }), { command: `rm ${path}` });
   await unlink(join(root, path));
-  const turn = first.checkpoint("turn");
+  const turn = first.finish("shell-1");
   passes.push(turn.catch(() => undefined));
   await submitted.promise;
   expect(repository.readers.at(root)?.state.observed.has(path)).toBe(false);

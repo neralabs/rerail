@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { appendFile, mkdtemp, readFile, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -367,37 +368,39 @@ describe("CodeRuleBridge and Git's own writes", () => {
     ]);
   });
 
-  it("still tells the auditor, with no generated lines and in log mode, of a file this session had changed", async () => {
+  // Git's write is no agent's change (decision 0801): no audit checks it, and the session measures its next edit of the
+  // file from what Git restored.
+  it("audits nothing of a file this session had changed that Git restored, and measures its next edit from Git's text", async () => {
     const root = await twoBranches();
-    const { bridge, auditGeneratedEdits } = await opened(root);
+    const adoptEdits = vi.fn(async () => undefined);
+    const { bridge, auditGeneratedEdits } = await opened(root, { adoptEdits });
     await shell(bridge, () => writeFile(join(root, "src", "a.py"), "old\nmine\n"));
     await shell(bridge, () => git(root, "restore", "src/a.py"));
-    expect(auditGeneratedEdits.mock.calls.at(-1)?.[1]).toMatchObject({
-      mode: "log",
-      edits: [{ path: "src/a.py", language: "python", previousText: "old\n", generatedText: "old\n" }],
-    });
-    expect(auditGeneratedEdits).toHaveBeenCalledTimes(2);
+    expect(auditGeneratedEdits).toHaveBeenCalledTimes(1);
+    // The evaluator held the file: its workspace takes Git's text, which a rule reading other files reads, with no
+    // lines of the session's own.
+    expect(adoptEdits.mock.calls).toEqual([["session-1", { revision: expect.any(Number), edits: [{ path: "src/a.py", language: "python", previousText: "old\n", generatedText: "old\n" }] }]]);
+    await shell(bridge, () => writeFile(join(root, "src", "a.py"), "old\nnew\n"));
+    expect(auditGeneratedEdits.mock.calls.at(-1)?.[1].edits).toMatchObject([{ path: "src/a.py", previousText: "old\n", generatedText: "old\nnew\n" }]);
   });
 
   // No walk reads the `HEAD` of a checkout inside the session's folder until one finds a change in it. The reading of
   // Git's verdicts that stands then keeps its `HEAD` as the checkout's first snapshot, which the restore is judged from.
-  it("still tells the auditor, in log mode, of a file it had changed that Git restored, in a checkout inside the session's folder", async () => {
+  it("audits nothing of a file it had changed that Git restored, in a checkout inside the session's folder, and measures its next edit from Git's text", async () => {
     const { root, nested, extra } = await nestedCheckout();
     git(nested, "config", "core.autocrlf", "false");
     const { bridge, auditGeneratedEdits } = await opened(root, extra);
     await shell(bridge, () => writeFile(join(nested, "src", "gone.py"), "gone\nours\nmine\n"));
     await shell(bridge, () => git(nested, "restore", "src/gone.py"));
-    expect(auditGeneratedEdits.mock.calls.at(-1)?.[1]).toMatchObject({
-      mode: "log",
-      edits: [{ path: "lib/src/gone.py", language: "python", previousText: "gone\nours\n", generatedText: "gone\nours\n" }],
-    });
-    expect(auditGeneratedEdits).toHaveBeenCalledTimes(2);
+    expect(auditGeneratedEdits).toHaveBeenCalledTimes(1);
+    await shell(bridge, () => writeFile(join(nested, "src", "gone.py"), "gone\nours\nnew\n"));
+    expect(auditGeneratedEdits.mock.calls.at(-1)?.[1].edits).toMatchObject([{ path: "lib/src/gone.py", previousText: "gone\nours\n", generatedText: "gone\nours\nnew\n" }]);
   });
 
   // The same, where a command commits there as the first walk to find a change in that checkout reads Git: the walk's
   // first reading read `HEAD` before the commit. The reading that stands read it after, so the restore that follows is
   // judged from the commit, not from a `HEAD` the checkout no longer had.
-  it("still tells the auditor, in log mode, of a file Git restored in a checkout inside the session's folder whose first walk met a commit", async () => {
+  it("measures the next edit from what Git restored in a checkout inside the session's folder whose first walk met a commit", async () => {
     const { root, nested, extra } = await nestedCheckout();
     git(nested, "config", "core.autocrlf", "false");
     const { bridge, auditGeneratedEdits } = await opened(root, extra);
@@ -410,11 +413,9 @@ describe("CodeRuleBridge and Git's own writes", () => {
     });
     expect(left).toEqual([]);
     await shell(bridge, () => git(nested, "restore", "src/gone.py"));
-    expect(auditGeneratedEdits.mock.calls.at(-1)?.[1]).toMatchObject({
-      mode: "log",
-      edits: [{ path: "lib/src/gone.py", language: "python", previousText: "gone\nours\n", generatedText: "gone\nours\n" }],
-    });
-    expect(auditGeneratedEdits).toHaveBeenCalledTimes(2);
+    expect(auditGeneratedEdits).toHaveBeenCalledTimes(1);
+    await shell(bridge, () => writeFile(join(nested, "src", "gone.py"), "gone\nours\nnew\n"));
+    expect(auditGeneratedEdits.mock.calls.at(-1)?.[1].edits).toMatchObject([{ path: "lib/src/gone.py", previousText: "gone\nours\n", generatedText: "gone\nours\nnew\n" }]);
   });
 
   // A worktree inside the session's folder, which the session works in, stopped on a conflict before the session opens,
@@ -540,9 +541,11 @@ describe("CodeRuleBridge and Git's own writes", () => {
       git(root, "commit", "--quiet", "-m", "merged");
       try { git(root, "merge", "--quiet", "second"); } catch { /* The conflict is the point. */ }
     });
-    const batch = auditGeneratedEdits.mock.calls.at(-1)![1];
-    expect(batch.mode).toBe("log");
-    expect(batch.edits[0]?.generatedText).toContain("<<<<<<<");
+    // Git's: the walk read the conflict, and no audit checked it as the command's.
+    const conflicted = await readFile(join(root, "src", "a.py"), "utf8");
+    expect(conflicted).toContain("<<<<<<<");
+    expect(bridge.observedDigest("src/a.py")).toBe(createHash("sha256").update(conflicted).digest("hex"));
+    expect(auditGeneratedEdits.mock.calls.flatMap(([, batch]) => batch.edits).filter(edit => edit.generatedText?.includes("<<<<<<<"))).toEqual([]);
   });
 
   it("starts no Git process for the unmerged entries until the index file changes", async () => {
@@ -909,18 +912,17 @@ describe("CodeRuleBridge and another session's writes", () => {
     ]);
   });
 
-  it("tells the auditor, with no generated lines and in log mode, of a file it had changed that the other session then changed", async () => {
+  it("audits nothing of a file it had changed that the other session then changed, and measures its next edit from that", async () => {
     const root = await twoBranches();
     const [a, b] = await twoSessions(root);
     await shell(b.bridge, () => appendFile(join(root, "src", "a.py"), "theirs\n"));
     await awaitClockPastNow();
     await shell(a.bridge, () => appendFile(join(root, "src", "a.py"), "mine\n"));
     await b.bridge.checkpoint("turn");
-    expect(b.auditGeneratedEdits.mock.calls.at(-1)?.[1]).toMatchObject({
-      mode: "log",
-      edits: [{ path: "src/a.py", language: "python", previousText: "old\ntheirs\nmine\n", generatedText: "old\ntheirs\nmine\n" }],
-    });
-    expect(b.auditGeneratedEdits).toHaveBeenCalledTimes(2);
+    expect(b.auditGeneratedEdits).toHaveBeenCalledTimes(1);
+    await awaitClockPastNow();
+    await shell(b.bridge, () => appendFile(join(root, "src", "a.py"), "again\n"));
+    expect(b.auditGeneratedEdits.mock.calls.at(-1)?.[1].edits).toMatchObject([{ path: "src/a.py", previousText: "old\ntheirs\nmine\n", generatedText: "old\ntheirs\nmine\nagain\n" }]);
   });
 
   it("takes a removal for the session whose command made it, by its folder's stamp", async () => {
@@ -938,15 +940,13 @@ describe("CodeRuleBridge and another session's writes", () => {
   it("takes nothing written while none of its calls ran for its own, and measures its next shell edit of the file from it", async () => {
     const root = await twoBranches();
     const [, b] = await twoSessions(root);
-    // A process a command left running, or an editor: no call of the session ran. The change is no agent's, audited in Log.
+    // A process a command left running, or an editor: no call of the session ran. The change is no agent's: no audit.
     await appendFile(join(root, "src", "a.py"), "background\n");
     await awaitClockPastNow();
     await b.bridge.checkpoint("turn");
-    expect(b.auditGeneratedEdits.mock.calls.map(([, batch]) => [batch.mode, batch.attributed?.attribution, ...batch.edits])).toEqual([
-      ["log", "unattributed", { path: "src/a.py", language: "python", previousText: "old\n", generatedText: "old\nbackground\n" }],
-    ]);
+    expect(b.auditGeneratedEdits).not.toHaveBeenCalled();
     await shell(b.bridge, () => appendFile(join(root, "src", "a.py"), "mine\n"));
-    expect(b.auditGeneratedEdits.mock.calls.slice(1).map(([, batch]) => batch.edits)).toEqual([
+    expect(b.auditGeneratedEdits.mock.calls.map(([, batch]) => batch.edits)).toEqual([
       [{ path: "src/a.py", language: "python", previousText: "old\nbackground\n", generatedText: "old\nbackground\nmine\n" }],
     ]);
   });
@@ -963,11 +963,10 @@ describe("CodeRuleBridge and another session's writes", () => {
     await appendFile(join(root, "src", "a.py"), "theirs\n");
     await awaitClockPastNow();
     await b.bridge.checkpoint("turn");
-    expect(b.auditGeneratedEdits.mock.calls.at(-1)?.[1]).toMatchObject({
-      mode: "log",
-      attributed: { attribution: "unattributed" },
-      edits: [{ path: "src/a.py", language: "python", previousText: "old\nmine\n", generatedText: "old\nmine\ntheirs\n" }],
-    });
+    // Written after the turn's end: no agent's, so no audit, and the next edit is measured from it.
+    expect(b.auditGeneratedEdits).toHaveBeenCalledTimes(1);
+    await shell(b.bridge, () => appendFile(join(root, "src", "a.py"), "next\n"));
+    expect(b.auditGeneratedEdits.mock.calls.at(-1)?.[1].edits).toMatchObject([{ path: "src/a.py", previousText: "old\nmine\ntheirs\n", generatedText: "old\nmine\ntheirs\nnext\n" }]);
   });
 
   it("credits a call answered while the evaluator opened with what was written as it ran, and nothing written after", async () => {
@@ -995,10 +994,10 @@ describe("CodeRuleBridge and another session's writes", () => {
     indexing.resolve();
     await open;
     await bridge.checkpoint("turn");
-    // What was written after it is no agent's: audited in Log.
+    // What was written after it is no agent's: the walk read it, and no audit checks it.
     expect(auditGeneratedEdits.mock.calls.map(([, batch]) => [batch.mode, batch.attributed?.attribution, ...batch.edits])).toEqual([
       [undefined, "writer", { path: "src/a.py", language: "python", previousReadError: "Source changed during initial discovery without a captured preimage", generatedText: "old\nmine\n" }],
-      ["log", "unattributed", { path: "src/new.py", language: "python", previousReadError: "Source changed during initial discovery without a captured preimage", generatedText: "theirs\n" }],
     ]);
+    expect(bridge.observedDigest("src/new.py")).toBe(createHash("sha256").update("theirs\n").digest("hex"));
   });
 });

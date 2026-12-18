@@ -27,6 +27,7 @@ import {
   steerFeedback,
   PACKAGE_ROOT,
   defaultRerailHome,
+  recordAuditFacts,
 } from "../../src/engine/index.js";
 import { runProgram } from "../support/processes/run-program.js";
 import { MOCK_CODE_RULES, MOCK_CONVERSATION_RULES } from "../../src/cli/index.js";
@@ -110,6 +111,8 @@ describe("Rerail API over HTTP", () => {
     auditStore.finish(auditId, { status: "completed", violations: audit.violations ?? [], failures: [] });
     database.update(audits).set({ startedAt: audit.at, ...(audit.finishedAt === undefined ? {} : { finishedAt: audit.finishedAt }) })
       .where(eq(audits.auditId, auditId)).run();
+    // The audit's history rows follow its times, as the recorder writes them when the audit does (decision 0801).
+    recordAuditFacts(database, auditId);
     return auditId;
   }
 
@@ -623,6 +626,7 @@ describe("Rerail API over HTTP", () => {
     });
     auditStore.progress(running, { violations: [steered], failures: [] });
     database.update(audits).set({ startedAt: 2_330 }).where(eq(audits.auditId, running)).run();
+    recordAuditFacts(database, running);
     // Receipts that say no steer of the rule reached this session's agent: another rule's, a `ruleIds` that is no
     // list, another session's, and one whose text is no JSON.
     receipt(2_340, { ruleIds: ["another-rule"] });

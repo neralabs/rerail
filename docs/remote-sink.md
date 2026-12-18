@@ -131,9 +131,12 @@ one is the batch header; each further line is a record:
   `batchId`, so a batch resent after a lost answer can be stored once.
 - **Order.** Referenced records come first, in the same or an earlier batch: repositories, rules and sessions before
   events, audits and violations.
-- **Origin.** An audit's `origin` is `ongoing`, the session's own edits checked as they happen, or `scan`, one
-  someone asked for (`rerail scan --session`, the first repository audit). The dashboard leaves a scan out; a remote
-  still gets its violations, as `violation` records of that audit.
+- **Origin.** An audit's `origin` says what it checked: `agent`, an agent's change checked as it happens; `rerail`,
+  Rerail's rollback of one; `scan`, one someone asked for (`rerail scan --session`, the first repository audit);
+  `none`, a failure that checked nothing; or `ongoing`, recorded before Rerail kept origins. The dashboard leaves a
+  session's scan out; a remote still gets its violations, as `violation` records of that audit. A working tree's scan
+  that Rerail's history records with no session (`rerail scan`, or the daemon's at a session's end, origin `state`;
+  decision 0801) is not sent as an audit: `rerail scan` sends its report as a `scan` record.
 - **Owner.** An audit belongs to a session, or with `sessionId` null to the repository `repositoryKey` names: an
   unattributed change (`attribution: "unattributed"`), a tie (`"tie"`, its agents in `claimants`), or, from before
   attribution (`attribution` null), a change the walk of the repository's other worktrees found that no session made.

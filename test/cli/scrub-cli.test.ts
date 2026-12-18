@@ -6,14 +6,17 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { deserialize, serialize } from "node:v8";
+import Database from "better-sqlite3";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { runResetCommand } from "../../src/cli/project-cli.js";
 import { rewriteAppendedFile, runScrubCommand, scrubHintOnce } from "../../src/cli/scrub-cli.js";
 import {
-  DATABASE_RECOVERY_ADVICE, HOOK_FAILURES_FILE, openRerailDatabase, readHookFailures, recordCheckout, RR_CHILDREN_FOLDER, stableJsonText, TEMP_CHILD_FOLDER_PREFIX,
+  DATABASE_RECOVERY_ADVICE, HOOK_FAILURES_FILE, openRerailDatabase, readHookFailures, recordCheckout, recordFindings, RR_CHILDREN_FOLDER, stableJsonText,
+  TEMP_CHILD_FOLDER_PREFIX,
 } from "../../src/engine/index.js";
 import { withPendingFileLock } from "../../src/harness/index.js";
 import { damageTable } from "../support/engine/damaged-page.js";
+import { createFileBeforeStateBasedHistory } from "../support/storage/schema-before-state-based-history.js";
 import { backupPrivilegeSwitch } from "../support/platform/backup-privileges.js";
 import { NO_POSIX_MODES, POSIX_MODES } from "../support/platform/file-mode.js";
 import { linkFolder } from "../support/platform/links.js";
@@ -171,6 +174,76 @@ describe("rerail scrub", () => {
     expect(output).toHaveBeenCalledWith(`Unfinished last line in ${path} may still hold a secret.\n`);
   });
 
+  // The copy `rerail update` keeps is the earlier build's file: its own triggers derive its history as scrub writes it.
+  it("scrubs the findings of the copy an update from a build before decision 0801 kept, and exits 0", async () => {
+    const root = await temporaryRoot();
+    const home = join(root, "home");
+    mkdirSync(home);
+    vi.stubEnv("RERAIL_HOME", home);
+    vi.spyOn(process.stdout, "write").mockReturnValue(true);
+    openRerailDatabase(join(home, "rerail.sqlite")).$client.close();
+    const token = `ghp_${randomUUID().replaceAll("-", "")}abcd`;
+    const copy = join(home, "rerail.sqlite.pre-update");
+    const older = createFileBeforeStateBasedHistory(copy);
+    try {
+      older.prepare("INSERT INTO sessions (session_id, host, cwd, started_at) VALUES ('s1', 'omp', ?, 1)").run(root);
+      const violation = {
+        id: "v1", ruleId: "acme:no-token", clauseId: "token", code: "TOKEN", mode: "log", message: `Token ${token} is committed`,
+        path: "src/a.ts", captures: {}, variables: { value: token },
+      };
+      older.prepare(
+        "INSERT INTO audits (audit_id, session_id, workspace_root, scope, mode, revision, rule_provenance_json, paths_json, started_at, finished_at, status, violations_json, failures_json) "
+          + "VALUES ('a1', 's1', ?, 'repository', 'log', 1, '[]', '[]', 1, 2, 'completed', ?, '[]')",
+      ).run(root, JSON.stringify([violation]));
+      const history = older.prepare("SELECT rule_id, violation_key FROM audit_violations WHERE audit_id = 'a1'");
+      const before = history.all();
+      expect(before).toHaveLength(1);
+      older.close();
+
+      expect(await runScrubCommand([], () => "usage")).toBe(0);
+
+      expect(databaseBytes(copy)).not.toContain(token);
+      const after = new Database(copy, { readonly: true });
+      try {
+        expect(after.prepare("SELECT rule_id, violation_key FROM audit_violations WHERE audit_id = 'a1'").all()).toEqual(before);
+      } finally {
+        after.close();
+      }
+    } finally {
+      if (older.open) older.close();
+    }
+  });
+
+  // An audit's rewrite and the facts recorded from it are one savepoint: a failure of the facts keeps the old text whole.
+  it("keeps the text of an audit whose facts could not be recorded, names its row, scrubs the next, and scrubs it on the next run", async () => {
+    const { checkout, token, live, printed } = await scrubFixture();
+    try {
+      const audit = live.$client.prepare(
+        "INSERT INTO audits (audit_id, session_id, workspace_root, scope, mode, revision, rule_provenance_json, paths_json, started_at, finished_at, status, violations_json, failures_json) "
+          + "VALUES (?, 's1', ?, 'repository', 'log', 1, '[]', '[]', 1, 2, 'completed', ?, '[]')",
+      );
+      for (const auditId of ["a1", "a2"]) {
+        audit.run(auditId, checkout, JSON.stringify([{
+          id: "v1", ruleId: "acme:no-token", clauseId: "token", code: "TOKEN", mode: "log", message: `Token ${token} is committed`,
+          path: "src/a.ts", captures: {}, variables: { value: token },
+        }]));
+      }
+      // The facts of a1 cannot be written, as when the disk is full.
+      live.$client.exec("CREATE TRIGGER refuse_a1_facts BEFORE INSERT ON audit_violations WHEN NEW.audit_id = 'a1' BEGIN SELECT RAISE(ABORT, 'disk full'); END");
+      const stored = live.$client.prepare("SELECT audit_id AS audit, instr(violations_json, ?) > 0 AS secret, (SELECT count(*) FROM audit_violations fact WHERE fact.audit_id = audits.audit_id) AS facts FROM audits ORDER BY audit_id");
+
+      expect(await runScrubCommand([], () => "usage")).toBe(1);
+      expect(printed()).toContain("In read order: audits row 1.");
+      expect(stored.all(token)).toEqual([{ audit: "a1", secret: 1, facts: 0 }, { audit: "a2", secret: 0, facts: 1 }]);
+
+      live.$client.exec("DROP TRIGGER refuse_a1_facts");
+      expect(await runScrubCommand([], () => "usage")).toBe(0);
+      expect(stored.all(token)).toEqual([{ audit: "a1", secret: 0, facts: 1 }, { audit: "a2", secret: 0, facts: 1 }]);
+    } finally {
+      live.$client.close();
+    }
+  });
+
   // The daemon holds the database open across a scrub, so no closing connection checkpoints for it.
   it("redacts secrets earlier builds stored in the database, the session ledgers and daemon.log, and a second run changes nothing", async () => {
     const root = await temporaryRoot();
@@ -198,6 +271,8 @@ describe("rerail scrub", () => {
         "INSERT INTO audits (audit_id, session_id, workspace_root, scope, mode, revision, rule_provenance_json, paths_json, started_at, finished_at, status, violations_json, failures_json) "
           + "VALUES ('a1', 's1', ?, 'repository', 'log', 1, '[]', '[]', 1, 2, 'completed', ?, '[]')",
       ).run(checkout, JSON.stringify([violation]));
+      // Its facts, as the build that stored it recorded them.
+      recordFindings(live, "a1");
       live.$client.pragma("wal_checkpoint(TRUNCATE)");
       // One copy still in the WAL.
       event.run("in-wal", "user-prompt", JSON.stringify({ text: `use ${token} for the release` }), null);
@@ -1267,7 +1342,10 @@ describe("rerail scrub under a key the record's writer does not use", () => {
         "INSERT INTO audits (audit_id, session_id, workspace_root, scope, mode, revision, rule_provenance_json, paths_json, started_at, finished_at, status, violations_json, failures_json) "
           + "VALUES (?, 's1', ?, 'repository', 'log', 1, '[]', '[]', 1, 2, 'completed', ?, ?)",
       );
-      for (const [id, violations, failures] of lists) audit.run(id, root, JSON.stringify(violations), JSON.stringify(failures));
+      for (const [id, violations, failures] of lists) {
+        audit.run(id, root, JSON.stringify(violations), JSON.stringify(failures));
+        recordFindings(live, id);
+      }
       const history = live.$client.prepare("SELECT audit_id, violation_key FROM audit_violations ORDER BY audit_id, ordinal");
       const keysBefore = history.all();
 

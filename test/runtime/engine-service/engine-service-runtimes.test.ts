@@ -1598,9 +1598,10 @@ describe("the engine service's idle close", () => {
   }, 20_000);
 
   // At base the quiet session's next walk found another writer's change to a file the session had edited and recorded
-  // it in Log; after the idle close the reopened session's first walk took it as its baseline and recorded nothing. Each
-  // change no agent made meanwhile is recorded as unattributed, as the open session's walk records it.
-  it("records as unattributed each change made while the session was quiet, as its open walk did", async () => {
+  // it in Log; after the idle close the reopened session's first walk took it as its baseline and lost it. Each change
+  // no agent made meanwhile is another writer's, as the open session's walk takes it: no audit checks it (decision 0801),
+  // and the session's next shell write to the file is measured from what that writer left.
+  it("takes each change made while the session was quiet as another writer's, as its open walk does", async () => {
     const { create, batches, lookedAt } = recordingAuditor();
     const { first, clock, service, start, prompt, writes, turnEnd } = await idleService({ createAuditor: create });
     const [changed, removed, untouched] = [join(first, "app.py"), join(first, "gone.py"), join(first, "other.py")];
@@ -1623,17 +1624,16 @@ describe("the engine service's idle close", () => {
     await writeFile(changed, "x = 3\n");
     await rm(removed);
     await writeFile(untouched, "z = 3\n");
+    const before = batches.length;
     await prompt("a", "back");
-    await vi.waitFor(() => {
-      const logged = batches.filter(batch => batch.mode === "log" && batch.attributed?.attribution === "unattributed").flatMap(batch => batch.edits);
-      expect(logged).toEqual(expect.arrayContaining([
-        expect.objectContaining({ path: "app.py", generatedText: "x = 3\n" }),
-        expect.objectContaining({ path: "gone.py", deleted: true }),
-        expect.objectContaining({ path: "other.py", generatedText: "z = 3\n" }),
-      ]));
-    }, { timeout: 10_000, interval: 50 });
     await turnEnd("a", "turn2");
-    expect(batches.flatMap(batch => batch.edits.map(item => item.path)).filter(path => path === "other.py")).toEqual(["other.py"]);
+    expect(batches.slice(before)).toEqual([]);
+    await prompt("a", "next");
+    await writes("a", "t3", "Bash", changed, "x = 3\ny = 4\n");
+    await turnEnd("a", "turn3");
+    expect(batches.slice(before).flatMap(batch => batch.edits.map(({ path, previousText, generatedText }) => ({ path, previousText, generatedText })))).toEqual([
+      { path: "app.py", previousText: "x = 3\n", generatedText: "x = 3\ny = 4\n" },
+    ]);
   }, 20_000);
 
   // At base the open session kept the text of each file it edited, so its next shell write to one was measured from

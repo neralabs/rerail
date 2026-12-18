@@ -712,7 +712,11 @@ export class RemoteOutbox {
     addSnapshot: (item: OutboxRecord) => boolean,
     unsent: (item: OutboxRecord) => boolean,
   ): boolean {
-    const rows = rerail.prepare("SELECT audit_id, session_id, repository_id, origin, status, started_at, finished_at, length(violations_json) AS size, attribution FROM audits WHERE finished_at IS NOT NULL ORDER BY started_at").all() as FinishedAuditRow[];
+    // A working tree's scan recorded in the history (decision 0801: `rerail scan`, the daemon's at a session's end), which
+    // the repository owns, stays here: `rerail scan` queues its report as a scan of its own (`queueScan`), and the sink
+    // protocol has no word yet for a finding's merge base or fingerprint. A scan a session ran is its audit, and goes.
+    const rows = rerail.prepare(`SELECT audit_id, session_id, repository_id, origin, status, started_at, finished_at, length(violations_json) AS size, attribution FROM audits
+      WHERE finished_at IS NOT NULL AND NOT (session_id IS NULL AND origin IN ('scan', 'state')) ORDER BY started_at`).all() as FinishedAuditRow[];
     // An audit the repository owns has no session: its repository's exclusions decide.
     const excludedAudit = (row: FinishedAuditRow): boolean =>
       row.session_id === null ? isExcludedRepository(row.repository_id, row.started_at) : isExcluded(row.session_id, row.started_at);
@@ -876,10 +880,13 @@ function rerailVersion(): string {
   return version;
 }
 
-/** An ongoing audit's violations as its history holds them: the first copy of each, and whether it was logged. */
+/** An audit's violations as its facts hold them (`audit-history.ts`): the first copy of each, and whether it was logged. */
 const ONGOING_VIOLATION_KEYS = "SELECT ordinal, violation_key, logged FROM audit_violations WHERE audit_id = ?";
 
-/** A scan's, which its history leaves out (`audit-history.ts`), derived by the same rows the history triggers keep. */
+/**
+ * A scan's, computed by the rows the recorder writes: a scan recorded before decision 0801 has no facts, as the
+ * triggers that derived them then left scans out. A working-tree scan (`state`) is never older than its facts.
+ */
 const SCAN_VIOLATION_KEYS = `SELECT ordinal, violation_key, logged FROM (
     ${violationCopiesSql("audit", "audits audit, json_each(audit.violations_json) violation", "audit.audit_id = ?")}
   ) WHERE copy = 1`;

@@ -33,13 +33,11 @@ import {
   sessions,
   steerFeedback,
   workLinks,
-  AUDIT_HISTORY_TRIGGER_STATEMENTS,
+  AUDIT_TRIGGER_STATEMENTS,
   auditRuleSetRules,
   auditRuleSets,
   auditRuleSetUses,
   auditViolations,
-  auditViolationsStaging,
-  ruleViolationRollup,
   mergeAssistState,
   auditClaimants,
   provenanceClaims,
@@ -67,8 +65,6 @@ export async function renderRerailSchemaStatements(): Promise<string[]> {
   auditClaimants,
   provenanceClaims,
   auditViolations,
-  auditViolationsStaging,
-  ruleViolationRollup,
   auditRuleSets,
   auditRuleSetRules,
   auditRuleSetUses,
@@ -104,7 +100,7 @@ export async function renderRerailSchemaStatements(): Promise<string[]> {
         .replace(/^CREATE (UNIQUE )?INDEX `/u, "CREATE $1INDEX IF NOT EXISTS `")
         .replace(/;$/u, ""),
     ),
-    ...AUDIT_HISTORY_TRIGGER_STATEMENTS,
+    ...AUDIT_TRIGGER_STATEMENTS,
   ];
 }
 

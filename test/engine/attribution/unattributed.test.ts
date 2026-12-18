@@ -1,14 +1,12 @@
 /**
- * A change no session's claim covers (docs/attribution-registry.md, "Unattributed changes" and "Figures"). In a
- * checkout some session works in it is audited once and recorded as unattributed, whoever made it: it matters to the
- * person whoever wrote it. It steers no one and stays out of the rule's Steer and Log-only figures, which count the
- * agents' work (#418, #1034), and the history lists it apart. A session that had written the file hears of it as a
- * note once the file is quiet, at a boundary that starts no turn. Git's own writes and a checkout's first sight are
- * never unattributed changes.
+ * A change no session's claim covers (docs/attribution-registry.md, C14 and C18). It is no agent's, so no audit checks
+ * it and it steers no one: the working tree's scan at a session's end records it, counted only where the merge base
+ * lacks it (decision 0801). A session that had written the file hears of it as a note once the file is quiet, at a
+ * boundary that starts no turn. Git's own writes and a checkout's first sight are no one's changes either.
  */
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { SqliteAuditStore } from "../../../src/engine/audit/audit-store.js";
 import type { CodeRuleViolation } from "../../../src/engine/code-rule/code-rule.js";
 import { BREAKS, CLEAN, git, RULE, type Scene, scene } from "./support/attribution-scene.js";
@@ -26,16 +24,16 @@ async function opened(): Promise<Scene> {
 }
 
 describe("a change no session made", () => {
-  after("unattributed")("in a checkout a session works in is audited once, recorded as unattributed, and steers no one", { timeout: 60_000 }, async () => {
+  after("unattributed")("in a checkout a session works in is audited by no one, and steers no one", { timeout: 60_000 }, async () => {
     const s = await opened();
     const a = await s.session("a", s.main);
     const file = join(s.main, "src", "person.py");
     await s.personWrites(file, BREAKS);
     expect([...(await a.turnEnd()).steers, ...(await a.next()).steers]).toEqual([]);
-    expect(s.auditsOf(file)).toEqual([expect.objectContaining({ sessionId: null, attribution: "unattributed", mode: "log", ruleIds: [RULE] })]);
+    expect(s.auditsOf(file)).toEqual([]);
   });
 
-  after("unattributed")("in a checkout only another session works in is audited once as well", { timeout: 60_000 }, async () => {
+  after("unattributed")("in a checkout only another session works in is audited by no one as well", { timeout: 60_000 }, async () => {
     const s = await opened();
     const a = await s.session("a", s.main);
     const b = await s.session("b", s.worktrees[0]);
@@ -43,21 +41,18 @@ describe("a change no session made", () => {
     await s.personWrites(file, BREAKS);
     await Promise.all([a.turnEnd(), b.turnEnd()]);
     expect([...(await a.next()).steers, ...(await b.next()).steers]).toEqual([]);
-    expect(s.auditsOf(file)).toEqual([expect.objectContaining({ sessionId: null, attribution: "unattributed" })]);
+    expect(s.auditsOf(file)).toEqual([]);
   });
 
-  after("figures", "unattributed")("stays out of the rule's figures, and is listed apart in its history", { timeout: 60_000 }, async () => {
+  after("figures", "unattributed")("adds nothing to the rule's figures or its history beside an agent's change", { timeout: 60_000 }, async () => {
     const s = await opened();
     const a = await s.session("a", s.main);
     expect((await a.write(join(s.main, "src", "own.py"), BREAKS)).steers).toHaveLength(1);
     await s.personWrites(join(s.main, "src", "person.py"), BREAKS);
     await a.turnEnd();
     await a.next();
-    expect(s.activity()).toMatchObject({ violations: 1, loggedViolations: 0, sessions: 1, unattributedViolations: 1 });
-    expect(s.history().map(entry => [entry.violation.path, entry.sessionId, entry.attribution]).sort()).toEqual([
-      ["src/own.py", "a", "writer"],
-      ["src/person.py", null, "unattributed"],
-    ]);
+    expect(s.activity()).toMatchObject({ violations: 1, loggedViolations: 0, sessions: 1, unattributedViolations: 0 });
+    expect(s.history().map(entry => [entry.violation.path, entry.sessionId, entry.attribution])).toEqual([["src/own.py", "a", "writer"]]);
   });
 
   after("unattributed")("to a file a session wrote reaches it as a note once the file is quiet, never at its turn's end and never as a steer", { timeout: 60_000 }, async () => {
@@ -89,14 +84,35 @@ describe("a change no session made", () => {
     await a.turnEnd();
     await s.settle();
     await s.personWrites(file, BREAKS);
-    await vi.waitFor(() => expect(s.auditsOf(file).map(audit => audit.attribution)).toEqual(["writer", "unattributed"]), { timeout: 30_000, interval: 20 });
+    // The walk of the other checkouts reads the change on its own timer: the case waits for that read, so the turn's end
+    // is the pass after it.
+    await s.readBy(a, file, BREAKS);
+    await s.settle();
     // The pass after the read finds the file quiet; a note at the turn's end would start another turn.
     expect((await a.turnEnd()).deliveries).toEqual([]);
     const later = await a.next();
     expect(later.steers).toEqual([]);
     expect(later.deliveries).toEqual([expect.objectContaining({ ruleIds: [], content: expect.stringContaining("shared.py") })]);
     expect((await a.next()).deliveries).toEqual([]);
-    expect(s.auditsOf(file).map(audit => audit.attribution)).toEqual(["writer", "unattributed"]);
+    expect(s.auditsOf(file).map(audit => audit.attribution)).toEqual(["writer"]);
+  });
+
+  // The evaluator took the person's text with no audit (`CodeRuleAuditor.adoptEdits`): the session's next shell edit is
+  // measured from it, so the person's line is not the agent's, and the agent's own line still steers.
+  after("unattributed")("to a file a session wrote is not the session's when it next edits the file from the shell", { timeout: 60_000 }, async () => {
+    const s = await opened();
+    const a = await s.session("a", s.main);
+    const file = join(s.main, "src", "shared.py");
+    await a.write(file, CLEAN);
+    await a.turnEnd();
+    await s.personWrites(file, `${CLEAN}${BREAKS}`);
+    // The turn's end reads the person's change in its pass, which steers no one.
+    expect((await a.turnEnd()).steers).toEqual([]);
+    const clean = await a.run("./tidy.sh", () => writeFile(file, `${CLEAN}${BREAKS}y = 2\n`), { touches: file });
+    expect([...clean.steers, ...(await a.next()).steers]).toEqual([]);
+    const broken = await a.run("./gen.sh", () => writeFile(file, `${CLEAN}${BREAKS}y = 2\nprint(2)\n`), { touches: file });
+    expect([...broken.steers, ...(await a.next()).steers]).toHaveLength(1);
+    expect(s.auditsOf(file).map(audit => audit.attribution)).toEqual(["writer", "writer", "writer"]);
   });
 
   it.each([

@@ -137,6 +137,33 @@ describe("SQLite audit persistence", () => {
     }
   });
 
+  // Decision 0801: a tie records what each claimant had, so a wrong one can be traced.
+  it("keeps each claimant's evidence with its audit, and reads none for a claimant recorded without it", async () => {
+    const path = await temporaryDatabase();
+    const store = new SqliteAuditStore(path);
+    const client = new Database(path);
+    try {
+      client.prepare("INSERT INTO repositories (repository_key, display_name, created_at, updated_at) VALUES ('repo', 'repo', 1, 1)").run();
+      client.prepare("INSERT INTO checkouts (checkout_path, repository_key, clone_id, created_at, last_seen_at, accepted) VALUES ('/workspace', 'repo', 'clone', 1, 1, 1)").run();
+      const tie = store.start({ ...input, attribution: "tie", claimants: [
+        { sessionId: "session-a", basis: "in-checkout", toolCallId: "shell-1" },
+        { sessionId: "session-b", agentId: "worker", basis: "declared" },
+        { sessionId: "session-c" },
+      ] });
+      expect(store.get(tie)?.claimants).toEqual([
+        { sessionId: "session-a", basis: "in-checkout", toolCallId: "shell-1" },
+        { sessionId: "session-b", agentId: "worker", basis: "declared" },
+        { sessionId: "session-c" },
+      ]);
+      // The violations' readers name the agents alone.
+      expect(store.claimants([tie]).get(tie)).toEqual([{ sessionId: "session-a" }, { sessionId: "session-b", agentId: "worker" }, { sessionId: "session-c" }]);
+      expect(() => client.prepare("UPDATE audit_claimants SET basis = 'guessed' WHERE audit_id = ?").run(tie)).toThrow(/CHECK constraint failed/u);
+    } finally {
+      client.close();
+      store.close();
+    }
+  });
+
   it("leaves running the writer audit another session runs for a session that opens again, and interrupts it at its runner's open", async () => {
     const store = new SqliteAuditStore(await temporaryDatabase());
     // Session b's evaluator audits a change session a's agent wrote: the audit is a's, run by b.
@@ -194,21 +221,27 @@ describe("SQLite audit persistence", () => {
       captures: {},
       variables: {},
     };
+    // Another audit's page, open at the same time, is neither its nor lost when it finishes.
+    const other = store.start(input);
+    store.appendResultPage(other, 0, { violations: [{ ...violation, id: "other" }], failures: [] });
     store.appendResultPage(auditId, 0, { violations: [violation], failures: [] });
     store.appendResultPage(auditId, 1, {
       violations: [{ ...violation, id: "violation-2", path: "src/b.ts" }],
       failures: [{ clauseId: "clause-b", code: "adapter-error", message: "failed", stage: "evaluate" }],
     });
     store.finishResultPages(auditId, "failed");
+    // A page of an audit no longer running is dropped.
+    store.appendResultPage(auditId, 2, { violations: [{ ...violation, id: "late" }], failures: [] });
 
     expect(store.get(auditId)).toMatchObject({
       status: "failed",
       violations: [{ id: "violation-1" }, { id: "violation-2" }],
       failures: [{ clauseId: "clause-b" }],
     });
+    expect(store.get(auditId)!.violations).toHaveLength(2);
     const pages = new Database(path);
     try {
-      expect(pages.prepare("SELECT count(*) AS count FROM audit_result_pages").get()).toEqual({ count: 0 });
+      expect(pages.prepare("SELECT audit_id AS auditId FROM audit_result_pages").all()).toEqual([{ auditId: other }]);
     } finally {
       // Left open, it holds the database until collected, and Windows then refuses to remove the test's folder.
       pages.close();

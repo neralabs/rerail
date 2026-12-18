@@ -32,8 +32,8 @@ describe("WorktreeWalks", () => {
   });
 
   // #534: each session watching the worktree recorded the change, sessions that never touched it included. A change no
-  // agent claims is audited once, as unattributed, by the reader that hands it first, and steers no one.
-  it("records a shell write in a worktree that no session made once, as unattributed, read once for every session watching it", async () => {
+  // agent claims is audited by no one (decision 0801), and steers no one.
+  it("audits nothing of a shell write in a worktree that no session made, read once for every session watching it", async () => {
     const { checkouts, worktrees } = await repository();
     const walks = new WorktreeWalks({ gapMs: 0 });
     const first = await session(worktrees[0]!, checkouts, walks);
@@ -42,8 +42,7 @@ describe("WorktreeWalks", () => {
     // The call runs in the second session's own folder, not in `w3`: no agent claims the write there.
     await shell(second.bridge, "shell-1", () => writeFile(path, "old\nmine\n"), worktrees[1]!);
     await turn(second, first);
-    // Whichever session's reader hands it first audits it: once, between them.
-    expect([...attributed(first), ...attributed(second)]).toEqual([[["../w3/src/a.py"], "log", "unattributed"]]);
+    expect([...attributed(first), ...attributed(second)]).toEqual([]);
     expect(reads.get(path)).toBe(2);
   });
 
