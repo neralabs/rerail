@@ -106,11 +106,15 @@ describe("rerail scan's history", () => {
     }
   }, 120_000);
 
-  it("records nothing from a scan of a revision", async () => {
+  // A scan of a revision reads no working tree; one of other rules than the home's could count rules a person turned off.
+  it.each([
+    ["a revision", ["--revision", "HEAD", "--analysis-scope", "history"]],
+    ["the rules at a ref", ["--rules-ref", "main"]],
+  ])("records nothing from a scan of %s", async (_, options) => {
     const { root, databasePath } = branch();
     git(root, "commit", "--quiet", "-am", "feature");
     const stdout = { write: () => true };
-    expect(await runAuditCommand("scan", ["--repo", root, "--revision", "HEAD", "--analysis-scope", "history", "--json", "--no-send"], { home: join(root, ".home"), stdout })).toBe(0);
+    expect(await runAuditCommand("scan", ["--repo", root, ...options, "--json", "--no-send"], { home: join(root, ".home"), stdout })).toBe(0);
     const database = openRerailDatabase(databasePath);
     try {
       expect(database.$client.prepare("SELECT count(*) FROM audits").pluck().get()).toBe(0);

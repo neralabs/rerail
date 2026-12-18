@@ -240,6 +240,11 @@ export interface HeadlessScanOptions {
    * `--revision` scan never compares.
    */
   compare?: boolean;
+  /**
+   * Run the Rerail home's configuration where Rerail is started in the checkout, as the daemon does, and never the packs
+   * the repository declares: the daemon's scan at a session's end, whose findings count with its sessions'.
+   */
+  homeConfiguration?: boolean;
 }
 
 /** The analysis scope a merge base's scan reads its Git tree under; it keeps nothing in the content store. */
@@ -1289,7 +1294,7 @@ export async function runHeadlessScan(options: HeadlessScanOptions): Promise<Sca
       if (configuration.problem?.kind === "manifest") throw new RepositoryManifestError(configuration.problem.message);
       channel = channelSlot(configuration.channel, options.channel);
       // `--pack` replaces the declared packs: they are not used, and the scan runs the home's installed version of each.
-      if (options.packs.length === 0) {
+      if (options.packs.length === 0 && options.homeConfiguration !== true) {
         if (configuration.problem !== undefined) throw new PacksFileError(configuration.problem.message);
         declared = configuration.packs;
       }

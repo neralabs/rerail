@@ -69,6 +69,7 @@ export function fileReader(root: string): (path: string) => Buffer | undefined {
 /** What a scan's report says of its findings, as {@link recordScanFindings} reads it. */
 interface ScannedFindings {
   readonly status: string;
+  readonly rulesSource: { readonly kind: string } | null;
   readonly mergeBase?: { readonly status: string } | null;
   readonly violations: readonly { readonly fingerprint: string; readonly introduced?: boolean }[];
 }
@@ -76,15 +77,15 @@ interface ScannedFindings {
 /**
  * Records the findings of `report`, a completed scan of a working tree, in the database at `databasePath` with
  * `origin`, one audit for each audit of the scan with findings, under `sessionId`, the session that ran it (none
- * owns them). Records nothing when the file is not at this build's history schema, which this never changes, or when
- * the scan, or its comparison with the merge base, failed. A finding with no `introduced`, as where there is no default
+ * owns them). Records nothing when the file is not at this build's history schema, which this never changes, or for a
+ * scan the history does not take (`recordable`). A finding with no `introduced`, as where there is no default
  * branch, is the merge base's: nothing is introduced. Waits while another process, as the daemon, holds the write lock,
  * as long as a record may wait. Returns how many audits it recorded; throws when one could not be written.
  */
 export async function recordScanFindings(
   report: ScannedFindings, databasePath: string, origin: Extract<AuditOrigin, "scan" | "state">, sessionId: string,
 ): Promise<number> {
-  const byAudit = report.status === "completed" && report.mergeBase?.status !== "failed" ? findingsByAudit(report) : new Map();
+  const byAudit = recordable(report) ? findingsByAudit(report) : new Map();
   if (byAudit.size === 0) return 0;
   const database = openRerailDatabaseAsIs(databasePath);
   const store = new SqliteAuditStore(databasePath, database, "owned");
@@ -108,6 +109,15 @@ export async function recordScanFindings(
     writes.close();
     store.close();
   }
+}
+
+/**
+ * Whether `report` is a scan whose findings the history takes: it completed, its comparison with the merge base did not
+ * fail, and it ran the Rerail home's configuration, the rules and settings the daemon's sessions run. A scan of the
+ * packs a repository declares, of `--pack` or of `--rules-ref` ran other rules, or rules a person turned off.
+ */
+function recordable(report: ScannedFindings): boolean {
+  return report.status === "completed" && report.mergeBase?.status !== "failed" && report.rulesSource?.kind === "home";
 }
 
 /** The violations of `report`'s findings by the audit that found them, each with its fingerprint and `atMergeBase`. */

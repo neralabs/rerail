@@ -325,6 +325,8 @@ function headlessScanOptions({ values, packs, rr, paths }: ScanArguments, ruleDo
     ...(analysisScope === undefined ? {} : { analysisScope }),
     ...(channel === undefined ? {} : { channel }),
     ...(paths === undefined ? {} : { paths: [...paths] }),
+    // The daemon's scan at a session's end runs the rules its sessions do.
+    ...(values.get("--history-origin") === "state" ? { homeConfiguration: true } : {}),
   };
 }
 
