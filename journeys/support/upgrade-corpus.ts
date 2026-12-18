@@ -377,22 +377,24 @@ export function personalRerailRule(): string {
     `SleepCall(n) :- kind(n, "call_expression"), text(n, t), match("(?s)${marker}\\\\(.*", t).`,
     "",
     ".test caught_sleep exactly",
-    '    .fixture "src/wait.ts" from "cases/caught.ts"',
+    '    .fixture "src/wait.ts" ```',
+    `        ${marker}(100);`,
+    "        ```",
     '    .expect SleepCall at "src/wait.ts":1',
     ".end",
     "",
     ".test passes_event exactly",
-    '    .fixture "src/wait.ts" from "cases/passes.ts"',
+    '    .fixture "src/wait.ts" ```',
+    "        await ready();",
+    "        ```",
     ".end",
     "",
   ].join("\n");
 }
 
-/** Writes {@link personalRerailRule} and its cases under `folder`, and answers the rule file's path. */
+/** Writes the self-contained {@link personalRerailRule} under `folder`, and answers the rule file's path. */
 export function writePersonalRerailRule(folder: string): string {
-  mkdirSync(join(folder, "cases"), { recursive: true });
-  writeFileSync(join(folder, "cases", "caught.ts"), `${PERSONAL_RERAIL_RULE.marker}(100);\n`);
-  writeFileSync(join(folder, "cases", "passes.ts"), "await ready();\n");
+  mkdirSync(folder, { recursive: true });
   const file = join(folder, `${PERSONAL_RERAIL_RULE.id}.rerail`);
   writeFileSync(file, personalRerailRule());
   return file;
