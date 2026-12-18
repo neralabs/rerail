@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, renameSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setImmediate as settle } from "node:timers/promises";
@@ -414,9 +414,14 @@ describe("a checkout's resident .rerail session", () => {
       await settle();
       fake.runs[1]!.end(completed([]));
       expect((await kept).before).toBeDefined();
-      // Removed and made again, as a clone deleted and cloned again, or a worktree added in its place.
-      await removeFolder(root);
+      // Replaced, as a clone deleted and cloned again, or a worktree added in its place. The old folder is moved away
+      // before the new one is made, so the new one cannot take its file number: on ext4 a folder made within one tick of
+      // the file system's clock after the one there was made and removed can take its file number and birth time both,
+      // as this case's folders, made milliseconds apart, could.
+      const gone = `${root}-gone`;
+      renameSync(root, gone);
       mkdirSync(root);
+      await removeFolder(gone);
       const checked = shared.check(RULES);
       await settle();
       expect([fake.closed(), starts]).toEqual([true, 2]);
