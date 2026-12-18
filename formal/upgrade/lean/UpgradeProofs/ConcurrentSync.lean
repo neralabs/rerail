@@ -12,10 +12,11 @@ The sequential `HomeSync` proofs do not establish this property. `stale_import_l
 that action's expected state; refuse and report stale when either differs. `external` permits an arbitrary old-daemon
 row write before EVERY action, not just between complete rounds. Collision freedom is assumed. For conservation of
 all overwritten/deleted data the row token must cover that complete footprint, including settings/attachments.
-The inspected `rowStates` digest covers documents and attachments but NOT `rule_settings`; `row_guard_misses_settings`
-exhibits why a row-only guard is insufficient for deleting newly edited settings. This coverage is an implementation
-obligation, not assumed to hold in the inspected source. File digests include the entry and included files.
-Record-only actions are modeled too.
+The earlier `rowStates` omitted `rule_settings`; `row_guard_misses_settings` retains that historical counterexample.
+The revised source fingerprints exact raw document/hash/revision/kind/copied-from/agent provenance, sorted
+attachments and sorted full settings rows. `Projection.lean` models that complete import guard separately from
+runtime source/hash substitution. Digest collision freedom and concrete serialization remain implementation
+obligations. File digests include the entry and included files. Record-only actions are modeled too.
 
 This is a specification for the revised implementation, not a proof of its TS correspondence. Assumptions:
 * Q1: row comparison and any row write are one IMMEDIATE transaction, so the old writer cannot interleave WITHIN it.

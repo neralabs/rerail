@@ -1,8 +1,13 @@
 /-!
 # Personal rules: the sync between `$RERAIL_HOME/rules/` and `library_rules`
 
-Models, for one rule id, UpgradeCustomRules' reconciler (`src/engine/catalog/home-rules/home-rule-sync.ts` on
-`Moti-Velz/upgrade-path-customrules`):
+Models, for one rule id, UpgradeCustomRules' sequential reconciliation decisions
+(`src/engine/catalog/home-rules/home-rule-sync.ts`). Row tokens here are logical reconciled runtime state, NOT a
+claim that imports overwrite `library_rules.document_json`. Existing legacy payloads remain unchanged; the target
+document is an additive projection (`Projection.lean`). This earlier sequential model does not represent those two
+documents separately. In particular, an authored target B can diverge from preserved legacy A; an old writer's A2
+must not overwrite unchanged-since-sync B merely because the row changed. `Projection.naive_export_loses_authored`
+exhibits that limit; such cases require three-way conflict handling outside H1–H5:
 
 * `decideH` — `decideHomeRule`, branch for branch (the `duplicate` and `unlisted` refusals left out: they write
   nothing);
@@ -20,8 +25,9 @@ Models, for one rule id, UpgradeCustomRules' reconciler (`src/engine/catalog/hom
   sync.
 * H3. The included files measured with the record's helpers and with the rendering's agree (`fileAsRendered` is the
   file's digests when the row renders).
-* H4. An import records the digests it read and the row it wrote (`importOne`), and `render` of that row is those
-  digests (a file imported and rendered back is the same file).
+* H4. An import records the digests it read and its reconciled runtime state (`importOne`), and `render` of that
+  state is those digests (a file imported and rendered back is the same file). This abstracts the validated
+  projection, raw-row hash/attachment updates and sync record transaction, not replacement of the legacy document.
 * H5. No conversion: an export of a converted `.rerail` text records `CONVERTED` and the next round imports it; that
   round is an import, which H4 covers.
 -/

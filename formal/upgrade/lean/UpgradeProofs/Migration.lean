@@ -27,6 +27,9 @@ configuration files):
 * M3. Files are keyed by rule id (`ruleIdOfText`); a step changes a file's text, never its id (0797 §3).
 * M4. Each file write is atomic (temporary file renamed over), so a crash in a step leaves each file either as before
   or as after the step.
+* M0. `rows` means reconciled runtime documents, not raw legacy `library_rules.document_json`. Existing-row
+  conversion/file imports install an additive validated projection while retaining legacy bytes (`Projection.lean`).
+  This composition model neither rewrites those bytes nor proves old readers execute target-only semantics.
 * M5. A text token may encode the complete rule document and settings. `run_settings_exact` explicitly requires
   `settingsOf (port t) = settingsOf t`; this is a converter obligation, not a theorem about its TypeScript code.
   Rows in the no-loss statement are the reconciled rows (`rows (sync m)`), not pre-sync rows: a person's deletion
@@ -396,8 +399,8 @@ theorem run_settings_exact {S : Type} (settingsOf : Nat → S)
 
 /-! ## The required order: `personal-rules` before `custom-rules`
 
-The two steps do not commute: the sync may import a person's edit of a home file into the row, and the team move
-writes the row's text. Run first, the sync makes the team move write the edited text; run after, the team move writes
+The two steps do not commute: the sync may import a person's home edit into the runtime projection, and the team move
+writes that reconciled text. Run first, the sync makes the team move write the edited text; run after, the team move writes
 the stale text, and its id is then taken, so no later run corrects it. `UPGRADE_STEP_ORDER` has the sync first. -/
 
 /-- One row (id 2) whose home file was edited from text 3 to 4: the sync imports 4. -/

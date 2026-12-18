@@ -5,5 +5,6 @@ import UpgradeProofs.Framework
 import UpgradeProofs.Config
 import UpgradeProofs.HomeSync
 import UpgradeProofs.ConcurrentSync
+import UpgradeProofs.Projection
 import UpgradeProofs.Schema
 import UpgradeProofs.Migration
