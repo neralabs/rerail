@@ -920,6 +920,7 @@ describe("release-prep subagents", () => {
     const lead = readFileSync(join(agents, "release-prep-lead.md"), "utf8").replace(/\s+/gu, " ");
     const docs = readFileSync(join(agents, "..", "..", "docs", "release.md"), "utf8").replace(/\s+/gu, " ");
     expect(lead).toContain("Its main idea is that of the whole change from `stable`, never the newest candidate's own");
+    expect(lead).toContain("What serves maintainers and automation rather than that reader (release channels, installing pinned versions for a hosted scanner) stays in the entries");
     expect(lead).toContain("A lead whose main idea is not that of everything since `stable` keeps nothing");
     expect(lead).toContain("gets one sentence after the opening, never a clause for each candidate it misses");
     expect(lead).toContain("start from the newest lead in a section between it and `stable` whose idea is");

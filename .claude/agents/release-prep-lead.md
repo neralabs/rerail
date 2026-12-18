@@ -50,6 +50,9 @@ A high-level summary of the release, never a list of its changes:
   the candidates above it are one release. A lead built on what one candidate adds over the one before has the wrong
   idea, whatever it appends: 0.3.3's first lead opened with its own release channel while `latest` was 0.2.7, though
   0.3.0 to 0.3.2 had broken `.rerail` and given a repository one configuration file.
+- Its reader installs from npm's `latest`, which is also the release it is measured from. What serves maintainers and
+  automation rather than that reader (release channels, installing pinned versions for a hosted scanner) stays in the
+  entries, however large: the lead's idea is what that reader sees change.
 - Only what is in the release. No internal events (an incident, a failed run, a retried publish), no ticket id, PR
   number or commit hash. One exception, which `docs/release.md` asks for ("Manual runs and put-back", "A publish that
   stops between packages"): when a version since `stable` was never published (npm refused it, or its publish could

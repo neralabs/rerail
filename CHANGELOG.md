@@ -6,11 +6,11 @@ Versions are numbered as in [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
-0.3.4 lets a repository pin the Rerail and rule packs it runs. `.rerail/rerail.json` lists its packs, the Rerail version they need and, if you choose, a release channel, and `rerail config install` installs exactly what it resolves to, so your machine, your pull request reviews and a hosted scanner all run the same versions. Rule files now name the engine version they target too, as part of a breaking update to `.rerail`, the language rules are written in. Before you update: run `rerail packs update` right after, and port your own `.rerail` rules with docs/writing-rules.md.
+0.3.4 makes rules easier to find and choose, in a reworked dashboard. Rule packs are grouped by language, each shows the risks its rules guard against before you add it, and Search rules finds any rule in the repository by word, risk, state or topic tag, such as `error-handling` or `secrets`: every rule in Rerail's packs now carries tags, and your own rules can too. It comes with a breaking update to `.rerail`, the language rules are written in, and every pack is rewritten for it. Before you update: run `rerail packs update` right after, and port your own `.rerail` rules with docs/writing-rules.md.
 
 ## 0.3.3 (2026-12-18)
 
-0.3.3 lets a repository pin the Rerail and rule packs it runs. `.rerail/rerail.json` lists its packs, the Rerail version they need and, if you choose, a release channel, and `rerail config install` installs exactly what it resolves to, so your machine, your pull request reviews and a hosted scanner all run the same versions. Rule files now name the engine version they target too, as part of a breaking update to `.rerail`, the language rules are written in. Before you update: run `rerail packs update` right after, and port your own `.rerail` rules with docs/writing-rules.md.
+0.3.3 makes rules easier to find and choose, in a reworked dashboard. Rule packs are grouped by language, each shows the risks its rules guard against before you add it, and Search rules finds any rule in the repository by word, risk, state or topic tag, such as `error-handling` or `secrets`: every rule in Rerail's packs now carries tags, and your own rules can too. It comes with a breaking update to `.rerail`, the language rules are written in, and every pack is rewritten for it. Before you update: run `rerail packs update` right after, and port your own `.rerail` rules with docs/writing-rules.md.
 
 ### Added
 
