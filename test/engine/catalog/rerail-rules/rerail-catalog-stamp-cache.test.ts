@@ -18,7 +18,6 @@ import { removeFolderSync } from "../../../support/platform/remove-folder.js";
 const probe = vi.hoisted(() => ({
   reads: 0,
   readdirs: 0,
-  rerailStats: 0,
   rerailRuleFilesCalls: 0,
 }));
 
@@ -34,10 +33,6 @@ vi.mock("node:fs", async importOriginal => {
       probe.readdirs += 1;
       return actual.readdirSync(...args);
     }) as typeof actual.readdirSync,
-    statSync: ((...args: Parameters<typeof actual.statSync>) => {
-      if (String(args[0]).endsWith(".rerail")) probe.rerailStats += 1;
-      return actual.statSync(...args);
-    }) as typeof actual.statSync,
   };
 });
 
@@ -104,7 +99,7 @@ describe("loadRuleCatalog stamp cache",{ timeout: CHILD_TIMEOUT }, () => {
     expect(afterDelete).not.toBe(afterEdit);
   });
 
-  it("skips per-.rerail statSync calls on warm hits for registry-installed packs while reloading on pack updates", () => {
+  it("reloads a registry copy on an in-place edit of its .rerail files and on a pack update", () => {
     const home = tempDir("rerail-registry-home-");
     // npm unpacks registry releases into real directories. The test installer links even a versioned pack.
     const installed = installPackDirectory(SAMPLE, "rr-sample", home, "0.1.0");
@@ -115,18 +110,21 @@ describe("loadRuleCatalog stamp cache",{ timeout: CHILD_TIMEOUT }, () => {
     expect(first.packs.has("rr-sample")).toBe(true);
 
     probe.reads = 0;
-    probe.rerailStats = 0;
     for (let i = 0; i < 10; i += 1) {
       expect(loadRuleCatalog(home)).toBe(first);
     }
     expect(probe.reads).toBe(0);
-    expect(probe.rerailStats).toBe(0);
+
+    // The catalog owns what it read from each rule file: an edit in place, with no package change, reads it again.
+    appendFileSync(join(installed, LIBRARY), "// edited in place\n");
+    const afterEdit = loadRuleCatalog(home);
+    expect(ruleDocumentDigest(afterEdit.documents.get("rr-sample-print-call")!))
+      .not.toBe(ruleDocumentDigest(first.documents.get("rr-sample-print-call")!));
 
     // Updating the pack's package.json (as npm install / rerail update does) reloads immediately.
     const pkgPath = join(installed, "package.json");
     const later = new Date(Date.now() + 2000);
     utimesSync(pkgPath, later, later);
-    const afterUpdate = loadRuleCatalog(home);
-    expect(afterUpdate).not.toBe(first);
+    expect(loadRuleCatalog(home)).not.toBe(afterEdit);
   });
 });
