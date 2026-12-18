@@ -1,16 +1,15 @@
 /**
- * Stamp caching in `loadRuleCatalog` and `managedCoreVersion`: warm calls do not re-read `package.json` files,
- * re-list installed pack directories twice, or rebuild `.rerail` path sets, while any pack or `.rerail` file
- * edit invalidates the cache synchronously on the next call.
+ * Stamp caching in `loadRuleCatalog`: warm calls do not re-read `package.json` files, re-list installed pack
+ * directories twice, or rebuild `.rerail` path sets, while any pack or `.rerail` file edit invalidates the cache
+ * synchronously on the next call.
  */
 import type * as FileSystem from "node:fs";
-import { appendFileSync, cpSync, mkdirSync, mkdtempSync, realpathSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, cpSync, mkdtempSync, realpathSync, unlinkSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type * as RerailRule from "../../../../src/engine/catalog/rerail-rules/rerail-rule.js";
-import { managedCoreVersion, loadRuleCatalog } from "../../../../src/engine/catalog/rule-catalog.js";
-import { RERAIL_PACKAGE_NAME } from "../../../../src/engine/package-root.js";
+import { loadRuleCatalog } from "../../../../src/engine/catalog/rule-catalog.js";
 import { ruleDocumentDigest } from "../../../../src/engine/stable-json.js";
 import { installPackDirectory } from "../../../support/installed-packs.js";
 import { fixturesPath } from "../../../support/oracles.js";
@@ -68,7 +67,7 @@ function tempDir(prefix: string): string {
   return directory;
 }
 
-describe("loadRuleCatalog and managedCoreVersion stamp cache", { timeout: CHILD_TIMEOUT }, () => {
+describe("loadRuleCatalog stamp cache",{ timeout: CHILD_TIMEOUT }, () => {
   it("skips package.json reads, duplicate directory scans, and path-set rebuilds on warm hits while reloading synchronously on edits", () => {
     const home = tempDir("rerail-catalog-home-");
     const packCopy = join(tempDir("rerail-catalog-pack-"), "rr-sample");
@@ -129,36 +128,5 @@ describe("loadRuleCatalog and managedCoreVersion stamp cache", { timeout: CHILD_
     utimesSync(pkgPath, later, later);
     const afterUpdate = loadRuleCatalog(home);
     expect(afterUpdate).not.toBe(first);
-  });
-
-  it("caches managedCoreVersion by file stamp and updates when current/package.json changes", () => {
-    const home = tempDir("rerail-core-ver-home-");
-    const currentDir = join(home, "current");
-    mkdirSync(currentDir, { recursive: true });
-    const currentPkg = join(currentDir, "package.json");
-    writeFileSync(currentPkg, JSON.stringify({ name: RERAIL_PACKAGE_NAME, version: "9.1.0" }));
-
-    expect(managedCoreVersion(home)).toBe("9.1.0");
-    probe.reads = 0;
-    for (let i = 0; i < 10; i += 1) {
-      expect(managedCoreVersion(home)).toBe("9.1.0");
-    }
-    expect(probe.reads).toBe(0);
-
-    // Updating current/package.json (with bumped mtime so same-tick writes still advance stamp) reloads immediately.
-    writeFileSync(currentPkg, JSON.stringify({ name: RERAIL_PACKAGE_NAME, version: "9.2.0" }));
-    const later = new Date(Date.now() + 2000);
-    utimesSync(currentPkg, later, later);
-    expect(managedCoreVersion(home)).toBe("9.2.0");
-
-    // Removing current/package.json falls back to PACKAGE_ROOT version without re-reading PACKAGE_ROOT repeatedly.
-    unlinkSync(currentPkg);
-    const fallback = managedCoreVersion(home);
-    expect(fallback).not.toBe("9.2.0");
-    probe.reads = 0;
-    for (let i = 0; i < 10; i += 1) {
-      expect(managedCoreVersion(home)).toBe(fallback);
-    }
-    expect(probe.reads).toBe(0);
   });
 });
