@@ -4,9 +4,13 @@ Every notable change to Rerail's core package, `@neralabs/rerail`, latest first.
 
 Versions are numbered as in [Semantic Versioning](https://semver.org/spec/v2.0.0.html), which promises nothing about compatibility below 1.0.0. A release is a patch unless it names a later version, and a patch can change or remove what you use, so read the notes before you update.
 
+## Unreleased
+
+0.3.4 lets a repository pin the Rerail and rule packs it runs. `.rerail/rerail.json` lists its packs, the Rerail version they need and, if you choose, a release channel, and `rerail config install` installs exactly what it resolves to, so your machine, your pull request reviews and a hosted scanner all run the same versions. Rule files now name the engine version they target too, as part of a breaking update to `.rerail`, the language rules are written in. Before you update: run `rerail packs update` right after, and port your own `.rerail` rules with docs/writing-rules.md.
+
 ## 0.3.3 (2026-12-18)
 
-0.3.3 lets a repository choose its release channel, in `.rerail/rerail.json`, the one configuration file that now lists its rule packs and the Rerail it needs. A pack listed without a version follows the channel, and `rerail config install` installs exactly the Rerail and packs the file resolves to, so your machine, your pull request reviews and a hosted scanner all run the same versions. `.rerail`, the language rules are written in, changes in ways that break older rules, and the dashboard now lists packs by language and searches every rule. Before you update: run `rerail packs update` right after, and port your own `.rerail` rules with docs/writing-rules.md.
+0.3.3 lets a repository pin the Rerail and rule packs it runs. `.rerail/rerail.json` lists its packs, the Rerail version they need and, if you choose, a release channel, and `rerail config install` installs exactly what it resolves to, so your machine, your pull request reviews and a hosted scanner all run the same versions. Rule files now name the engine version they target too, as part of a breaking update to `.rerail`, the language rules are written in. Before you update: run `rerail packs update` right after, and port your own `.rerail` rules with docs/writing-rules.md.
 
 ### Added
 

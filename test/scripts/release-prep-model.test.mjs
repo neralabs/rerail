@@ -915,6 +915,18 @@ describe("release-prep subagents", () => {
     expect(lead).not.toContain("With no current lead, write one.");
   });
 
+  it("has the lead's main idea be the whole change from stable, rewritten whole when a lead was built on one candidate's own changes", () => {
+    const skill = readFileSync(join(agents, "..", "skills", "release-prep", "SKILL.md"), "utf8").replace(/\s+/gu, " ");
+    const lead = readFileSync(join(agents, "release-prep-lead.md"), "utf8").replace(/\s+/gu, " ");
+    const docs = readFileSync(join(agents, "..", "..", "docs", "release.md"), "utf8").replace(/\s+/gu, " ");
+    expect(lead).toContain("Its main idea is that of the whole change from `stable`, never the newest candidate's own");
+    expect(lead).toContain("A lead with the wrong main idea is rewritten whole, around the idea of everything since `stable`.");
+    expect(lead).toContain("never gains a clause for each candidate it misses");
+    expect(lead).toContain("start instead from the newest lead between it and `stable` whose idea is");
+    expect(skill).toContain("the one main idea of everything since stable and what it means for a user, never a list of its changes");
+    expect(docs).toContain("its idea is that of everything since `latest`, every release candidate above it included");
+  });
+
   it("gives an entry agent a batch of up to six entries, the skill and the agent alike", () => {
     const skill = readFileSync(join(agents, "..", "skills", "release-prep", "SKILL.md"), "utf8");
     expect(skill).toContain("the entries since stable in batches of up to six consecutive ones");
