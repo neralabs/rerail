@@ -19,6 +19,7 @@ import {
 } from "./rerail-rules/created-rerail-rule.js";
 import {
   libraryRules,
+  homeRuleRecords,
   repositories,
   ruleAttachments,
   ruleCatalogIdentities,
@@ -48,7 +49,15 @@ export type StoredLibraryRow = Omit<LibraryRow, "document"> & { readonly documen
 
 /** The library rows `where` selects (every one without it), by id, each with its document read (`STORED_COLUMNS`). */
 export function storedLibraryRows(db: Pick<Queries, "select">, where?: SQL): StoredLibraryRow[] {
-  return db.select(STORED_COLUMNS).from(libraryRules).where(where).orderBy(asc(libraryRules.ruleId)).all();
+  const rows = db.select({ ...STORED_COLUMNS, rawDocument: sql<string>`${libraryRules.document}` }).from(libraryRules).where(where).orderBy(asc(libraryRules.ruleId)).all();
+  // A read-only migration plan can open a 0.2.x database before this additive table exists.
+  const table = rows.length === 0 ? undefined : db.select({ name: sql<string>`name` }).from(sql`sqlite_master`).where(sql`type = 'table' AND name = 'home_rule_records'`).get();
+  const projections = new Map(table === undefined ? [] : db.select().from(homeRuleRecords).all().map(record => [record.ruleId, record]));
+  return rows.map(({ rawDocument, ...row }) => {
+    const projected = projections.get(row.ruleId);
+    if (projected?.runtimeDocument == null || projected.runtimeSourceDocument !== rawDocument || projected.runtimeSourceHash !== row.payloadHash) return row;
+    return { ...row, document: projected.runtimeDocument, revision: projected.runtimeRevision ?? row.revision };
+  });
 }
 
 /** What `readLibraryRow` gives: the rule, or the row quarantined with its reason. */

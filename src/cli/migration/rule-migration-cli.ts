@@ -39,6 +39,8 @@ import {
 import { defaultRerailHome } from "../../engine/storage/rerail-home.js";
 import { checkouts, libraryRules, repositories, ruleAttachments, ruleSettings } from "../../engine/storage/schema.js";
 import { clean } from "../../harness/setup-screens.js";
+import { applyMigration } from "../../engine/migration/upgrade-migration.js";
+import { personalRulesStep } from "./steps/personal-rules-step.js";
 
 /** Maximum number of rule IDs printed inline before truncating with `(+N more)`. */
 const MAX_INLINE_RULES = 5;
@@ -800,6 +802,9 @@ export async function migrateLibraryRulesOnRefresh(
 
   let db: RerailDatabase | undefined;
   try {
+    // The machine-only step shares the command's backup and sync; update never consents to repository writes.
+    const migration = await applyMigration({ home, steps: [personalRulesStep] });
+    for (const step of migration.steps) if (step.stopped !== null) (activeIo.warn ?? activeIo.say)(`Personal rules: ${step.stopped}`);
     db = openRerailDatabase(databasePath, { readonly: true });
     const installedCatalog = loadRuleCatalog(home);
     let plans = await findMovableLibraryRules(db, installedCatalog);
@@ -833,26 +838,13 @@ export async function migrateLibraryRulesOnRefresh(
       }
     }
 
+    // Retirement only changes attachments. Carry them back into the personal source of truth too.
+    await applyMigration({ home, steps: [personalRulesStep] });
+    // Which rules still wait to move, and the command, is `rerail migrate`'s to say (`pendingMigrationLines`).
     reportBrokenCustomRulesOnRefresh(collectBrokenCustomRulesOnRefresh(db, installedCatalog, plans), activeIo);
-
-    const pendingPlans = plans.filter(plan => plan.movable.some(rule => !rule.alreadyInRecommendedCheckout));
-    if (pendingPlans.length === 0) return;
-
-    const totalRules = pendingPlans.reduce(
-      (sum, plan) => sum + plan.movable.filter(rule => !rule.alreadyInRecommendedCheckout).length,
-      0,
-    );
-    const repoNames = formatRuleList(pendingPlans.map(plan => plan.displayName));
-    activeIo.say(
-      `Note: ${plural(totalRules, "custom rule")} across ${plural(pendingPlans.length, "repository", "repositories")} `
-      + `(${repoNames}) ${totalRules === 1 ? "is" : "are"} still kept on this computer instead of ${WORKTREE_RULES_FOLDER}/. `
-      + "Run `rerail rules move` to move them into your repository.",
-    );
   } catch {
     // Refresh must never fail because the database is busy, unreadable, or migration could not run.
-    (activeIo.warn ?? activeIo.say)(
-      `Note: could not check custom rules kept on this computer; run \`rerail rules move\` to move any into ${WORKTREE_RULES_FOLDER}/.`,
-    );
+    (activeIo.warn ?? activeIo.say)("Note: could not check custom rules kept on this computer; `rerail migrate` shows what is left to move.");
   } finally {
     db?.$client.close();
     if (ownsIo) activeIo.close?.();
@@ -957,7 +949,7 @@ export function libraryRuleMigrationStatusLines(
 
     if (notInCheckout > 0) {
       lines.push(
-        `Custom rules on this computer: ${plural(notInCheckout, "rule")} in ${repoName} not yet in ${WORKTREE_RULES_FOLDER}/ — run rerail rules move`,
+        `Custom rules on this computer: ${plural(notInCheckout, "rule")} in ${repoName} not yet in ${WORKTREE_RULES_FOLDER}/ — run rerail migrate`,
       );
     } else if (inBoth > 0) {
       lines.push(

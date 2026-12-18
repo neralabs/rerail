@@ -168,7 +168,7 @@ export {
 } from "./native/native.js";
 export { LOCKS_DIR, withHomeLock } from "./native/file-lock.js";
 export { pendingMigrationLines, pendingMigrations, type PendingMigration } from "./migration/pending-migrations.js";
-export { applyMigration, planMigration, type MigrationDocument } from "./migration/upgrade-migration.js";
+export { applyMigration, planMigration, migrationWriter, type MigrationDocument, type MigrationWrite } from "./migration/upgrade-migration.js";
 export { installedKernelsDirectories, installedKernelsPrefix, KERNELS_STAGING_DIR } from "./native/gpu-kernels.js";
 export { mainContentStoreDirectory } from "./native/rerail-build.js";
 export {
@@ -233,6 +233,7 @@ export {
   checkouts,
   events,
   libraryRules,
+  homeRuleRecords,
   mergeAssistState,
   provenanceClaims,
   policySessionOwners,
@@ -254,6 +255,8 @@ export {
   steerFeedback,
   workLinks,
 } from "./storage/schema.js";
+export { personalRulesRequiringNewCore, withHomeRulesLock } from "./catalog/home-rules/home-rule-sync.js";
+export { physicalPath } from "./catalog/checkout-control.js";
 export { bundledModelPath, ENTRY_POINTS, PACKAGE_ROOT, REQUIRED_NODE_MAJOR } from "./package-root.js";
 export { RERAIL_HOSTS, type CodingAgentState } from "./adapter-contract.js";
 export { agentSession, withoutAgentMarkers } from "./agent-session.js";

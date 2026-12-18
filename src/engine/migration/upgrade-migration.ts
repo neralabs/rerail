@@ -8,15 +8,16 @@
  * a step makes goes through the context's {@link MigrationWriter}, one file or one database transaction at a time, so a
  * test can stop the run between any two writes and run it again.
  */
-import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { randomUUID } from "node:crypto";
+import { chmodSync, closeSync, copyFileSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
 import { createTwoFilesPatch } from "diff";
 import { replaceFileSync, sidecarWriter } from "../file-replace.js";
 import { processState } from "../process-liveness.js";
 import { withHomeLock } from "../native/file-lock.js";
 import { runningCoreVersion } from "../catalog/rule-catalog.js";
 import { openObservedSqlite } from "../storage/damage/observed-sqlite.js";
-import { RERAIL_DATABASE_FILE } from "../storage/database.js";
+import { RERAIL_DATABASE_FILE, type RerailDatabase } from "../storage/database.js";
 
 /** The schema id of `rerail migrate --json`'s document. */
 export const MIGRATE_SCHEMA = "rerail.migrate/1";
@@ -71,8 +72,8 @@ export type MigrationWrite =
  * step runs inside `action`.
  */
 export interface MigrationWriter {
-  write(path: string, text: string): void;
-  remove(path: string): void;
+  write(path: string, text: string, validate?: () => void): void;
+  remove(path: string, validate?: () => void): void;
   database<T>(label: string, action: () => T): T;
 }
 
@@ -96,28 +97,34 @@ export type BeforeWrite = (write: MigrationWrite, index: number) => void;
 /**
  * The writer `rerail migrate` and `rerail config migrate` write through, calling `beforeWrite` before each write that
  * changes something. Before a file is written, the replacements of it an earlier run stopped part way left are removed.
+ * A home-relative file stays private, and a caller may validate its optimistic snapshot immediately before writing.
  */
-export function migrationWriter(beforeWrite?: BeforeWrite): MigrationWriter {
+export function migrationWriter(beforeWrite?: BeforeWrite, home?: string): MigrationWriter {
   let index = 0;
   const before = (write: MigrationWrite): void => {
     beforeWrite?.(write, index);
     index += 1;
   };
   return {
-    write(path, text) {
+    write(path, text, validate) {
       // Before the check for the same text: a replacement left beside a file that holds the text by now goes too.
       if (existsSync(dirname(path))) removeCutShortWrites(path);
       const current = readTextIfFile(path);
       if (current === text) return;
       before({ kind: "write", path, text });
-      mkdirSync(dirname(path), { recursive: true });
-      // A file the person made keeps its permissions; a new one is readable by all, as Git checks one out.
-      const mode = current === undefined ? 0o644 : statSync(path).mode & 0o777;
+      validate?.();
+      const fromHome = home === undefined ? undefined : relative(home, path);
+      const privateFile = fromHome !== undefined && !isAbsolute(fromHome) && fromHome !== ".." && !fromHome.startsWith(`..${sep}`);
+      mkdirSync(dirname(path), { recursive: true, mode: privateFile ? 0o700 : 0o755 });
+      if (privateFile && dirname(path) !== home) chmodSync(dirname(path), 0o700);
+      // Home rules are private; repository files retain Git's ordinary readable permissions.
+      const mode = privateFile ? 0o600 : current === undefined ? 0o644 : statSync(path).mode & 0o777;
       replaceFileSync(path, text, { mode });
     },
-    remove(path) {
+    remove(path, validate) {
       if (!existsSync(path)) return;
       before({ kind: "remove", path });
+      validate?.();
       rmSync(path);
     },
     database(label, action) {
@@ -323,6 +330,16 @@ function waitingFor(step: UpgradeStep, plan: StepPlan, context: UpgradeContext, 
   return `It needs ${open.length === 1 ? "an answer" : "answers"}: ${open.map(question => `--choose ${question.id}=<${question.choices.join("|")}>`).join(" ")}`;
 }
 
+/** Configuration cannot repair away an earlier refusal and silently enable that repository step on the next run. */
+function configurationWait(step: UpgradeStep, earlier: readonly StepDocument[]): string | undefined {
+  if (step.id !== "configuration") return undefined;
+  const blocked = earlier.filter(previous => previous.scope === "repository"
+    && (previous.stopped !== null || previous.converged === false || (previous.pending && previous.waiting !== null)
+      || previous.items.some(item => item.outcome === "refuse")));
+  if (blocked.length === 0) return undefined;
+  return `Configuration waits for unresolved repository migrations: ${blocked.map(previous => previous.step).join(", ")}. Resolve their reports before rerunning. If an invalid manifest is their only blocker, review rerail migrate --only configuration, then repair it first with rerail migrate --apply --repository-files --only configuration.`;
+}
+
 function documentOf(options: MigrationOptions, applied: boolean, backup: string | null, steps: readonly StepDocument[]): MigrationDocument {
   const left = (step: StepDocument): boolean => step.applied ? step.converged === false : step.pending;
   const applicable = (step: StepDocument): boolean => step.scope === "machine" || options.repositoryFiles === true;
@@ -347,7 +364,7 @@ export async function planMigration(options: MigrationOptions): Promise<Migratio
   for (const step of options.steps) {
     if (options.only !== undefined && !options.only.includes(step.id)) continue;
     const plan = await step.plan(context);
-    const waiting = plan.pending ? waitingFor(step, plan, context, options.repositoryFiles === true) : undefined;
+    const waiting = plan.pending ? waitingFor(step, plan, context, options.repositoryFiles === true) ?? configurationWait(step, steps) : undefined;
     steps.push(stepDocument(step, plan, waiting === undefined ? {} : { waiting }));
   }
   return documentOf(options, false, null, steps);
@@ -356,8 +373,8 @@ export async function planMigration(options: MigrationOptions): Promise<Migratio
 /**
  * Applies every step in order under the home's `migrate` lock: each is planned again from what the steps before it left
  * on disk, its files and the database copied into the run's backup folder, applied, and planned once more to check
- * that nothing is left pending. A step that waits (`waitingFor`) or throws is reported and the steps after it still
- * run: each plans from the disk, so what one leaves undone is theirs to see.
+ * that nothing is left pending. A step that waits or throws is reported; independent steps still run, but the final
+ * configuration move waits for unresolved repository steps so it cannot enable their refused writes on a rerun.
  */
 export async function applyMigration(options: MigrationOptions, apply: ApplyOptions = {}): Promise<MigrationDocument> {
   return await withHomeLock(options.home, {
@@ -365,7 +382,7 @@ export async function applyMigration(options: MigrationOptions, apply: ApplyOpti
     waitMs: apply.lockWaitMs ?? 0,
     busy: holder => new Error(`Another rerail migrate (${holder === undefined ? "starting" : `pid ${holder.pid}`}) is running on ${options.home}; run this again once it is done.`),
   }, async () => {
-    const context = contextOf(options, migrationWriter(apply.beforeWrite));
+    const context = contextOf(options, migrationWriter(apply.beforeWrite, options.home));
     const backup = new MigrationBackup(options.home, apply.backup !== false);
     const steps: StepDocument[] = [];
     for (const step of options.steps) {
@@ -375,7 +392,7 @@ export async function applyMigration(options: MigrationOptions, apply: ApplyOpti
         steps.push(stepDocument(step, plan));
         continue;
       }
-      const waiting = waitingFor(step, plan, context, options.repositoryFiles === true);
+      const waiting = waitingFor(step, plan, context, options.repositoryFiles === true) ?? configurationWait(step, steps);
       if (waiting !== undefined) {
         steps.push(stepDocument(step, plan, { waiting }));
         continue;
@@ -425,20 +442,24 @@ export function plannedRemove(path: string, label: string): PlannedFile | undefi
  * write: each file a step writes or removes as it was (`files/<n>-<name>`, listed in `backup.json` with where it came
  * from), and the database once, before the first step that writes it.
  */
-class MigrationBackup {
+export class MigrationBackup {
   folder: string | undefined;
   private readonly saved = new Set<string>();
   private readonly entries: { original: string; copy: string }[] = [];
   private databaseSaved = false;
+  // not checkout-keyed: rule ids whose previous rows this backup has saved
+  private readonly ruleRows = new Map<string, unknown>();
 
   constructor(private readonly home: string, private readonly enabled: boolean) {}
 
-  save(plan: StepPlan): void {
+  save(plan: { readonly files: readonly { readonly path: string }[]; readonly database: boolean }): void {
     if (!this.enabled) return;
     for (const file of plan.files) {
       if (this.saved.has(file.path) || !existsSync(file.path)) continue;
       const copy = join("files", `${this.entries.length}-${basename(file.path)}`);
-      copyFileSync(file.path, join(this.ensureFolder(), copy));
+      const target = join(this.ensureFolder(), copy);
+      copyFileSync(file.path, target);
+      chmodSync(target, 0o600);
       this.saved.add(file.path);
       this.entries.push({ original: file.path, copy });
     }
@@ -463,10 +484,27 @@ class MigrationBackup {
     }
   }
 
+  /** Ordinary personal-rule saves back up only those rules, never the unrelated session/history database. */
+  saveRuleRows(db: RerailDatabase, ids: readonly string[]): void {
+    if (!this.enabled) return;
+    for (const id of ids) {
+      if (this.ruleRows.has(id)) continue;
+      this.ruleRows.set(id, {
+        rule: db.$client.prepare("SELECT * FROM library_rules WHERE rule_id = ?").get(id) ?? null,
+        attachments: db.$client.prepare("SELECT * FROM rule_attachments WHERE source_kind = 'library_rule' AND source_id = ?").all(id),
+        settings: db.$client.prepare("SELECT * FROM rule_settings WHERE target_kind = 'rule' AND target_id = ?").all(id),
+        identity: db.$client.prepare("SELECT * FROM rule_catalog_identities WHERE rule_id = ?").get(id) ?? null,
+        record: db.$client.prepare("SELECT * FROM home_rule_records WHERE rule_id = ?").get(id) ?? null,
+      });
+    }
+    if (this.ruleRows.size === 0) return;
+    writeFileSync(join(this.ensureFolder(), "personal-rules.json"), `${JSON.stringify(Object.fromEntries(this.ruleRows), null, 2)}\n`, { mode: 0o600 });
+  }
+
   private ensureFolder(): string {
     if (this.folder === undefined) {
       const stamp = new Date().toISOString().replace(/[:.]/gu, "-");
-      this.folder = join(this.home, "backups", `migrate-${stamp}-${process.pid}`);
+      this.folder = join(this.home, "backups", `migrate-${stamp}-${process.pid}-${randomUUID()}`);
       mkdirSync(join(this.folder, "files"), { recursive: true, mode: 0o700 });
     }
     return this.folder;

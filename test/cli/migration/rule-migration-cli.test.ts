@@ -286,7 +286,7 @@ describe("rerail rules move CLI", () => {
 
     const check = openHomeDb(home);
     try {
-      expect(getLibraryRule(check, "local:already-merged")).toBeUndefined();
+      expect(getLibraryRule(check, "local:already-merged")).toBeDefined();
       expect(check.select().from(ruleAttachments).where(eq(ruleAttachments.sourceId, "local:already-merged")).all()).toHaveLength(0);
       const settings = check.select().from(ruleSettings).where(eq(ruleSettings.targetId, "local:already-merged")).all();
       expect(settings).toHaveLength(1);
@@ -688,7 +688,7 @@ describe("rerail rules move CLI", () => {
 });
 
 describe("migrateLibraryRulesOnRefresh", () => {
-  it("never prompts even on a TTY, writes no repo files, and prints one concise notice", async () => {
+  it("never prompts even on a TTY, writes no repo files, and leaves the pending move for rerail migrate to name", async () => {
     const home = await makeTempDir("rerail-mig-refresh-home-");
     const repo = await initGitRepo({ remoteUrl: "https://github.com/acme/payments.git" });
     const db = openHomeDb(home);
@@ -701,17 +701,14 @@ describe("migrateLibraryRulesOnRefresh", () => {
       db.$client.close();
     }
 
-    // 1. Interactive TTY IO: still never prompts and never writes files during refresh.
+    // 1. Interactive TTY IO: still never prompts and never writes files during refresh; `pendingMigrationLines` names it.
     const tty = createMemoryIo({ interactive: true, answers: ["1"] });
     await migrateLibraryRulesOnRefresh(home, { io: tty.io, env: {} });
     expect(tty.askedCount()).toBe(0);
-    expect(tty.lines).toHaveLength(1);
-    expect(tty.lines[0]).toBe(
-      "Note: 1 custom rule across 1 repository (payments) is still kept on this computer instead of .rerail/rules/. Run `rerail rules move` to move them into your repository.",
-    );
+    expect(tty.lines).toEqual([]);
     expect(existsSync(join(repo, WORKTREE_RULES_FOLDER, "pay-rule.json"))).toBe(false);
 
-    // 2. Non-TTY IO produces the same single notice line.
+    // 2. Non-TTY IO says the same.
     const nonTty = createMemoryIo({ interactive: false });
     await migrateLibraryRulesOnRefresh(home, { io: nonTty.io, env: {} });
     expect(nonTty.askedCount()).toBe(0);
@@ -750,7 +747,7 @@ describe("migrateLibraryRulesOnRefresh", () => {
 
     const check = openHomeDb(home);
     try {
-      expect(getLibraryRule(check, "local:bill-rule")).toBeUndefined();
+      expect(getLibraryRule(check, "local:bill-rule")).toBeDefined();
       expect(check.select().from(ruleAttachments).where(eq(ruleAttachments.sourceId, "local:bill-rule")).all()).toHaveLength(0);
     } finally {
       check.$client.close();
@@ -787,13 +784,11 @@ describe("migrateLibraryRulesOnRefresh", () => {
     const refreshIo = createMemoryIo({ interactive: true });
     await migrateLibraryRulesOnRefresh(home, { io: refreshIo.io, env: {} });
     expect(refreshIo.askedCount()).toBe(0);
-    expect(refreshIo.lines).toEqual([
-      "Note: 1 custom rule across 1 repository (ledger) is still kept on this computer instead of .rerail/rules/. Run `rerail rules move` to move them into your repository.",
-    ]);
+    expect(refreshIo.lines).toEqual([]);
 
     const check = openHomeDb(home);
     try {
-      expect(getLibraryRule(check, "local:merged-rule")).toBeUndefined();
+      expect(getLibraryRule(check, "local:merged-rule")).toBeDefined();
       expect(getLibraryRule(check, "local:pending-rule")).toBeDefined();
     } finally {
       check.$client.close();
@@ -892,7 +887,6 @@ describe("migrateLibraryRulesOnRefresh", () => {
       expect(refreshIo.lines).toEqual([
         "Warning: 1 custom rule could not be loaded and is skipped:",
         expect.stringMatching(/^ {2}\.rerail\/rules\/bad\.json \(webapp\): /u),
-        "Note: 1 custom rule across 1 repository (webapp) is still kept on this computer instead of .rerail/rules/. Run `rerail rules move` to move them into your repository.",
       ]);
     } finally {
       vi.doUnmock("../../../src/engine/catalog/worktree-pack.js");
@@ -911,7 +905,7 @@ describe("migrateLibraryRulesOnRefresh", () => {
     const brokenIo = createMemoryIo({ interactive: true });
     await expect(migrateLibraryRulesOnRefresh(brokenHome, { io: brokenIo.io, env: {} })).resolves.toBeUndefined();
     expect(brokenIo.lines).toEqual([
-      "Note: could not check custom rules kept on this computer; run `rerail rules move` to move any into .rerail/rules/.",
+      "Note: could not check custom rules kept on this computer; `rerail migrate` shows what is left to move.",
     ]);
   });
 });
@@ -955,7 +949,7 @@ describe("libraryRuleMigrationStatusLines", () => {
       expect(unmoved[0]).toContain("Custom rules on this computer:");
       expect(unmoved[0]).toContain("1 rule");
       expect(unmoved[0]).toContain("not yet in .rerail/rules/");
-      expect(unmoved[0]).toContain("rerail rules move");
+      expect(unmoved[0]).toContain("rerail migrate");
 
       // 3. Move rule into .rerail/rules/ while local copy remains -> dual-present status line.
       await mkdir(join(repo, WORKTREE_RULES_FOLDER), { recursive: true });
