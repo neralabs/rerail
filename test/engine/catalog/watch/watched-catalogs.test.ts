@@ -17,7 +17,7 @@ import { RecordedRuleCache } from "../../../../src/engine/catalog/repository-rul
 import { recordCheckout } from "../../../../src/engine/catalog/repository-registry.js";
 import { managedCoreVersion, installedPackDirectories, loadRuleCatalog, localSources, readRuleCatalog } from "../../../../src/engine/catalog/rule-catalog.js";
 import { watchRuleFiles } from "../../../../src/engine/catalog/watch/rule-file-reads.js";
-import { PACKAGE_ROOT, RERAIL_PACKAGE_NAME } from "../../../../src/engine/package-root.js";
+import { RERAIL_PACKAGE_NAME } from "../../../../src/engine/package-root.js";
 import { openRerailDatabase } from "../../../../src/engine/storage/database.js";
 import { CURRENT_LINK, defaultRerailHome } from "../../../../src/engine/storage/rerail-home.js";
 import type { RuleCatalog } from "../../../../src/engine/catalog/repository-model.js";
@@ -277,8 +277,8 @@ describe.runIf(nativeTreeWatch() !== undefined)("the daemon's catalogs, kept whi
     writeFileSync(join(checkout, ".rerail", "rerail.json"), JSON.stringify({ core: ">=0.0.0" }));
     watchingAs(platform);
     const hook = hookCatalog(checkout);
-    // No `current` in the test's Rerail home: the managed version is this package's, read once.
-    const core = new Set([join(defaultRerailHome(), CURRENT_LINK, "package.json"), join(PACKAGE_ROOT, "package.json")]);
+    // No `current` in the test's Rerail home: the managed version is this package's, read once and never stamped.
+    const core = new Set([join(defaultRerailHome(), CURRENT_LINK, "package.json")]);
     const coreStamp = ([name, at]: readonly [string, unknown]): boolean => name === "statSync" && typeof at === "string" && core.has(at);
     await vi.waitFor(() => {
       const kept = hook();
@@ -287,7 +287,7 @@ describe.runIf(nativeTreeWatch() !== undefined)("the daemon's catalogs, kept whi
       unchangedRules(rules);
       disk.calls.length = 0;
       expect(hook()).toBe(kept);
-      // Each time a hook asks for the core's version, it stamps the core's manifests, and nothing else.
+      // Each time a hook asks for the core's version, it stamps `current`'s manifest, and nothing else.
       expect(disk.calls.filter(call => !coreStamp(call))).toEqual([]);
       disk.calls.length = 0;
       expect(unchangedRules(rules).failures).toEqual([]);

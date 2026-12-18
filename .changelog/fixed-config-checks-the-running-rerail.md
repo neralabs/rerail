@@ -1,1 +1,0 @@
-A Rerail run with npx, from a `rerail config install` folder or from a build checks a repository's `core` range against its own version, not the version of Rerail installed on the computer, so `rerail config check`, `rerail config migrate` and `rerail scan` no longer refuse a repository the running Rerail reads.

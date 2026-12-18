@@ -1,1 +1,0 @@
-`.rerail/rerail.json` can name a release channel (`latest`, `next` or `canary`) and list packs without a version, which then follow that channel. `rerail config resolve` prints the exact core and pack versions the file resolves to, and `rerail config install --prefix <dir>` installs them, so every machine that scans the repository runs the same Rerail.

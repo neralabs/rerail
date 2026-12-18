@@ -579,6 +579,81 @@ describe("a session's edits checked by its .rerail rules in the checkout's sessi
     expect(fake.finished[1]!.violations?.map(violation => violation.path)).toEqual(["a.py"]);
   });
 
+  it("does not let a repository-owner check supersede an in-flight session check or clear its preimage", async () => {
+    const assert = rule("assert");
+    const fake = checks([assert]);
+    await warmed(fake);
+    onDisk("a.py", "assert x\n");
+    const sessionCheck = fake.check(1, written("a.py", "assert x\n", ""));
+    await vi.waitFor(() => expect(fake.runs).toHaveLength(2));
+    // An overlapping external/repository check for the same path arrives before the session check settles.
+    const repoCheck = fake.edits.check([written("a.py", "assert x\n", "assert x\n")], 2, "ai-output", "log", "repository");
+    fake.runs[1]!(completed([finding("assert", "a.py", 0, 0, 8)]));
+    await sessionCheck;
+    await vi.waitFor(() => expect(fake.runs).toHaveLength(3));
+    fake.runs[2]!(completed([finding("assert", "a.py", 0, 0, 8)]));
+    await repoCheck;
+    expect(fake.finished[0]).toMatchObject({ status: "completed" });
+    expect(fake.finished[0]!.violations?.map(violation => violation.path)).toEqual(["a.py"]);
+    expect(fake.steers).toHaveLength(1);
+  });
+
+  it("drops a waited session preimage when a repository edit changes file content so external lines are not attributed to the session", async () => {
+    const assert = rule("assert");
+    const slots = new RrRunSlots();
+    const fake = checks([assert], "ai-output", root, slots);
+    await warmed(fake);
+    vi.stubEnv("RERAIL_RR_DEADLINE_MS", "50");
+    const { promise: otherRun, resolve: endOtherRun } = Promise.withResolvers<void>();
+    void slots.take(() => otherRun);
+    try {
+      onDisk("a.py", "x = 1\n");
+      await fake.check(1, written("a.py", "x = 1\n", ""));
+      expect(fake.finished[0]).toMatchObject({ status: "completed", violations: [] });
+      endOtherRun();
+      // External write introduces a violating line after the session check ended `waited`.
+      onDisk("a.py", "x = 1\nassert external\n");
+      const repoCheck = fake.edits.check([written("a.py", "x = 1\nassert external\n", "x = 1\n")], 2, "ai-output", "log", "repository");
+      await vi.waitFor(() => expect(fake.runs).toHaveLength(2));
+      fake.runs[1]!(completed([finding("assert", "a.py", 1, 6, 21)]));
+      await repoCheck;
+      // Next session edit appends a clean line; the external `assert external` line must not be attributed to the session.
+      onDisk("a.py", "x = 1\nassert external\ny = 2\n");
+      const next = fake.check(3, written("a.py", "x = 1\nassert external\ny = 2\n", "x = 1\nassert external\n"));
+      await vi.waitFor(() => expect(fake.runs).toHaveLength(3));
+      fake.runs[2]!(completed([finding("assert", "a.py", 1, 6, 21)]));
+      await next;
+      // The waited check and the repository's are each checked again in an audit of its own: the next edit's ends last.
+      expect(fake.finished.at(-1)).toMatchObject({ status: "completed", violations: [] });
+      expect(fake.steers).toEqual([]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("drops a session preimage on a changed repository edit even when a later session edit supersedes the first", async () => {
+    const assert = rule("assert");
+    const fake = checks([assert], "ai-output");
+    await warmed(fake);
+    onDisk("a.py", "assert s1\n");
+    const first = fake.check(1, written("a.py", "assert s1\n", ""));
+    await vi.waitFor(() => expect(fake.runs).toHaveLength(2));
+    // External write modifies a.py while S1 is still running; its check audits the external state and drops S1's base.
+    onDisk("a.py", "assert s1\nassert ext\n");
+    const repo = fake.edits.check([written("a.py", "assert s1\nassert ext\n", "assert s1\n")], 2, "ai-output", "log", "repository");
+    // S3 arrives before S1 settles, superseding S1; S3 starts from its own preimage so neither external nor pre-external lines are attributed to S3.
+    onDisk("a.py", "assert s1\nassert ext\ny = 2\n");
+    const third = fake.check(3, written("a.py", "assert s1\nassert ext\ny = 2\n", "assert s1\nassert ext\n"));
+    fake.runs[1]!(completed([finding("assert", "a.py", 0, 0, 9)]));
+    await first;
+    await vi.waitFor(() => expect(fake.runs).toHaveLength(3));
+    fake.runs[2]!(completed([finding("assert", "a.py", 0, 0, 9), finding("assert", "a.py", 1, 10, 20)]));
+    await Promise.all([repo, third]);
+    expect(fake.finished[0]).toMatchObject({ status: "superseded", violations: [] });
+    expect(fake.finished[2]).toMatchObject({ status: "completed", violations: [] });
+    expect(fake.steers).toEqual([]);
+  });
+
   it("reports nothing once the session's checks end", async () => {
     const assert = rule("assert");
     const fake = checks([assert]);

@@ -90,8 +90,14 @@ function stoppedForBudget(outcome: RrStopped): boolean {
   return (outcome.status === "unrun" && outcome.overBudget) || (outcome.status === "killed" && outcome.reason !== "aborted");
 }
 
+/** Whether `edit` changed or deleted its file, rather than recording a text the file already held. */
+function changesFile(edit: CodeRuleEdit): boolean {
+  return edit.deleted === true || edit.generatedText !== edit.previousText;
+}
+
 export class RerailEditChecks {
   readonly #host: RerailEditChecksHost;
+  /** Per owner, the files' newest revisions and unreported preimages: a repository edit never supersedes a session check. */
   readonly #owed: Record<AuditOwner, OwedEdits>;
   /** The checks whose audit was started and not yet recorded as ended. */
   readonly #open = new Set<Check>();
@@ -118,13 +124,17 @@ export class RerailEditChecks {
    * Checks the files of `edits` (each taken by some rule) in the session; resolves once the check is recorded and its
    * steer, if any, delivered. Files whose text on disk is not their edit's go to the runs after edits at once. A
    * change no session made (`owner` `repository`) is recorded as the repository's and steers no one, and only the
-   * session's own files go to the runs after edits, as they run only for a session.
+   * session's own files go to the runs after edits, as they run only for a session. Such a change never supersedes a
+   * session check; where it changed or deleted a file, the session forgets what it still owed for that file (its oldest
+   * unreported preimage and any check waiting to run again), so no later session check reports the other writer's lines
+   * as the session's. The session's lines written before that change go unreported; the repository's check audits it.
    */
   async check(edits: readonly CodeRuleEdit[], revision: number, scope: AuditScope, mode: AuditMode, owner: AuditOwner = "session"): Promise<void> {
     if (this.#closed) return;
     this.#recordUnread(edits.filter(edit => edit.readError !== undefined), { revision, scope, mode }, owner);
     const files = edits.filter(edit => edit.readError === undefined)
       .map(edit => this.#owed[owner].note({ edit, base: edit, revision, scope, mode }, owner));
+    if (owner !== "session") this.#owed.session.forget(files.filter(file => changesFile(file.edit)));
     const written = files.filter(file => asWritten(this.#host.workspaceRoot, file));
     this.#handOver(files.filter(file => !written.includes(file)), owner);
     if (written.length > 0) await this.#runWritten(written, owner);
@@ -181,7 +191,8 @@ export class RerailEditChecks {
 
   /**
    * `files` whose text on disk is not their edit's: a session's go to the runs after edits, which report their lines
-   * from here on; the repository's go nowhere, as the change that left another text there is checked as one of its own.
+   * from here on; the repository's go nowhere, as the change that left another text there is checked as one of its own,
+   * and leave session preimages intact.
    */
   #handOver(files: readonly Gathered[], owner: AuditOwner): void {
     if (owner === "session") this.#host.fallBack(files);

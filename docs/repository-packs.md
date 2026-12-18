@@ -51,9 +51,8 @@ its packs (decision 0800):
   (`--channel`, or `RERAIL_CHANNEL`), else `latest`. A caller's channel never overrides one the file names.
   `rerail update` and `rerail packs update` in the repository update on the file's channel too. A file that names a
   channel, or lists a published pack without `version`, needs `"core": ">=0.3.3-0"`; one without it is refused with
-  the line to write, and `rerail config migrate` writes it when it moves `.rerail/packs.json` in. A canary of 0.3.3
-  built before Rerail read the key refuses the file for a key it does not know. Only the top level's file has a
-  `channel`, as only it has a `core`.
+  the line to write, and `rerail config migrate` writes it. A canary of 0.3.3 built before Rerail read the key refuses
+  the file for a key it does not know. Only the top level's file has a `channel`, as only it has a `core`.
 
 **`.rerail/packs.json`** is the earlier file, and is still read the same way: a repository whose `.rerail/rerail.json`
 has no `packs` key, or which has no `.rerail/rerail.json`, lists its packs there, with the same entries under a
@@ -312,10 +311,13 @@ and whose message names the ref, and exits 1. A tool outside Rerail calls this c
 `rerail config migrate` moves the entries of `.rerail/packs.json`, as written and in order, into `packs` of
 `.rerail/rerail.json`, and removes `.rerail/packs.json`. Without a manifest it writes one with `"core": ">=0.3.2-0"`;
 a `core` that already admits no release before 0.3.2 is kept, and any other stops the command, naming the `core` to
-write. A `channel` the manifest names is kept, and with one `core` is set to `>=0.3.3-0` unless it already admits no
-earlier release. It writes nothing unless the result is valid as `rerail config check --no-rules` judges it (it loads no rule
-file) and fits in 16 KiB, and says when there is nothing to move. If `.rerail/packs.json` cannot be removed once
-`.rerail/rerail.json` is written, it says so and to remove the file by hand, and exits 1.
+write. A `channel` the manifest names is kept, and with one, or a folder it references that lists a pack without
+`version`, `core` is set to `>=0.3.3-0` unless it already admits no earlier release. With no `.rerail/packs.json` to
+move, a manifest that names a `channel` or lists a pack without `version` (or references a folder that does) under a
+`core` that admits releases before 0.3.3 gets `core` set to `>=0.3.3-0`; no other value in it changes, and it is
+written back as indented JSON. It writes nothing unless the result is valid as `rerail config check --no-rules` judges
+it (it loads no rule file) and fits in 16 KiB, and says when there is nothing to move. If `.rerail/packs.json` cannot
+be removed once `.rerail/rerail.json` is written, it says so and to remove the file by hand, and exits 1.
 `rerail update` never runs it: a person runs it in one checkout and commits the change through review.
 
 A Rerail release before 0.3.0 reads neither `.rerail/rerail.json` nor its packs: it scans a migrated repository with

@@ -581,6 +581,12 @@ describe("rerail config migrate", () => {
       running: "0.3.3",
       written: { core: ">=0.3.3-0", channel: "canary", packs: ENTRIES },
     },
+    {
+      name: "setting core to the channel's floor for a manifest that references a folder whose own file lists a pack without version",
+      files: { ".rerail/rerail.json": manifest({ core: ">=0.3.2-0", configs: ["web"] }), "web/.rerail/rerail.json": manifest({ packs: [{ id: "react" }] }), "web/a.py": "" },
+      running: "0.3.3",
+      written: { core: ">=0.3.3-0", packs: ENTRIES, configs: ["web"] },
+    },
   ])("moves the entries as written and in order $name, and removes .rerail/packs.json", async ({ files, running, written }) => {
     runningRerail(running);
     const root = repository({ ".rerail/packs.json": packsFile(ENTRIES), ...OWN_PACK, ...files });
@@ -648,6 +654,52 @@ describe("rerail config migrate", () => {
     runningRerail();
     const root = repository(files);
     expect(await config(root, "migrate")).toEqual({ status: 0, out: says });
+    expect(git(root, "status", "--porcelain")).toBe("");
+  });
+
+  it.each([
+    { name: "names a channel", files: { ".rerail/rerail.json": manifest({ core: ">=0.3.2-0", channel: "next" }) } },
+    {
+      name: "lists a pack without version, beside a pinned one and a folder in the repository",
+      files: { ".rerail/rerail.json": manifest({ core: "^0.3.2-0", packs: [{ id: "react", folders: ["web"] }, { path: "packs/own" }, { id: "complexity", version: "0.1.9", config: { ceiling: 50 } }] }), ...OWN_PACK, "web/a.py": "" },
+    },
+    {
+      name: "references a folder whose own file lists a pack without version",
+      files: { ".rerail/rerail.json": manifest({ core: ">=0.3.2-0", configs: ["web"] }), "web/.rerail/rerail.json": manifest({ packs: [{ id: "react" }] }), "web/a.py": "" },
+    },
+  ])("with nothing to move, sets core alone to the channel's floor for a manifest already on .rerail/rerail.json that $name", async ({ files }) => {
+    runningRerail("0.3.3");
+    const root = repository(files);
+    const before = JSON.parse(files[".rerail/rerail.json"]) as Record<string, unknown>;
+    expect(await checkJson(root)).toMatchObject({ status: 1, document: { valid: false } });
+    expect(await config(root, "migrate")).toEqual({
+      status: 0,
+      out: 'Set "core" to ">=0.3.3-0": the oldest Rerail that reads "channel", or a pack without "version", is 0.3.3.\nNo other value in .rerail/rerail.json changed; it is written back as indented JSON. Commit the change.\n',
+    });
+    expect(readFileSync(join(root, ".rerail", "rerail.json"), "utf8")).toBe(`${JSON.stringify({ ...before, core: ">=0.3.3-0" }, null, 2)}\n`);
+    expect(git(root, "status", "--porcelain")).toBe("M .rerail/rerail.json");
+    expect(await checkJson(root)).toMatchObject({ status: 0, document: { valid: true } });
+  });
+
+  it("with nothing to move, changes no core when the file written back as indented JSON would pass 16 KiB", async () => {
+    runningRerail("0.3.3");
+    // Under 16 KiB as written on one line, over it indented.
+    const packs = Array.from({ length: 400 }, (_, index) => ({ id: `p${index}`, version: "1.0.0" }));
+    const root = repository({ ".rerail/rerail.json": manifest({ core: ">=0.3.2-0", channel: "next", packs }) });
+    expect(await config(root, "migrate")).toEqual({
+      status: 1,
+      out: "Nothing was changed: the result would not be a valid configuration.\n.rerail/rerail.json would be larger than 16 KiB.\n",
+    });
+    expect(git(root, "status", "--porcelain")).toBe("");
+  });
+
+  it("with nothing to move, changes no core when the result would still be refused", async () => {
+    runningRerail("0.3.3");
+    const root = repository({ ".rerail/rerail.json": manifest({ core: ">=0.3.2-0", channel: "next", packs: [{ id: "react" }] }), ".rerail/packs.json": packsFile([]) });
+    expect(await config(root, "migrate")).toEqual({
+      status: 1,
+      out: "Nothing was changed: the result would not be a valid configuration.\n.rerail/rerail.json lists packs, and so does .rerail/packs.json: a repository lists its packs in one file. Remove .rerail/packs.json, or \"packs\" from .rerail/rerail.json.\n",
+    });
     expect(git(root, "status", "--porcelain")).toBe("");
   });
 });

@@ -58,15 +58,19 @@ practice each deployment chose differently for the same repository, so a scan's 
    it raises the floor to the next release.
    - A file that breaks the rule is refused, with a message that names the line to write:
      `Write "core": ">=0.3.3-0" in .rerail/rerail.json.`
-   - A command that writes the file (`rerail config migrate`) sets `core` to the floor itself when `channel` is
-     present, and says so.
+   - A command that writes the file (`rerail config migrate`) sets `core` to the floor itself when the file needs it,
+     and says so: when it moves `.rerail/packs.json` in, and with nothing to move, for a file already on
+     `.rerail/rerail.json` that names a `channel` or lists a following pack (its own, or one in a folder it references).
+     Then it changes the value of `core` alone (the file is written back as indented JSON), and writes nothing unless
+     the result is valid.
    - As with 0800 §2's floor for `packs`: 0.3.2 refuses `channel` as a key it does not know, and the floor turns that
      into `This repository needs Rerail >=0.3.3-0 (you have 0.3.2). Run rerail update.`
    - The installer below never installs a core that cannot read the file it was run for, except a canary of 0.3.3
-     built before this change (`0.3.3-canary.1`, from main before it merged). That one refuses the file for a key it
-     does not know (`unrecognized key(s): "channel"`), never misreads it, as 0800 §2 accepts for the canaries of 0.3.2.
-     The channel's tag moves past it with the next canary build. A consumer that needs the installer pins its
-     bootstrap to the first canary that has it.
+     built before this change (`0.3.3-canary.1` and `.2`, from main before it merged). Those refuse the file for a
+     key they do not know (`unrecognized key(s): "channel"`), never misread it, as 0800 §2 accepts for the canaries
+     of 0.3.2. The channel's tag has moved past them. `0.3.3-canary.3` is the first with the installer: a consumer
+     that needs it bootstraps from it or later, and a file that must keep the earlier canaries out writes
+     `"core": ">=0.3.3-canary.3"`.
 
 4. **Resolution is one function** (`resolveConfiguration`, `src/setup/configuration-resolution.ts`). Every consumer
    uses it, and the result is exact versions only:
@@ -142,7 +146,8 @@ practice each deployment chose differently for the same repository, so a scan's 
    one-line change to its file.
 
 8. **`rerail config migrate`** keeps a `channel` the manifest names when it moves `.rerail/packs.json`'s entries in,
-   and sets `core` to the floor (item 3).
+   and sets `core` to the floor (item 3). With no `.rerail/packs.json` to move, it still sets `core` to the floor for a
+   file that needs it, changing nothing else.
 
 9. **This repository's own file moves last.** Rerail's `.rerail/rerail.json` takes `"channel": "next"` in a change of
    its own, merged once 0.3.3 is on `next`, not with this one. Until then:
@@ -153,8 +158,13 @@ practice each deployment chose differently for the same repository, so a scan's 
      npm has inside `core`, so before the first 0.3.3 canary it would find none.
 
    The order is: this change merges, and canaries `0.3.3-canary.N` carry the installer. The consumers move to
-   `npx -y @neralabs/rerail@canary config install`. 0.3.3 is released to `next`. Then this repository's file names
-   `"core": "^0.3.3-0", "channel": "next"`.
+   `npx -y @neralabs/rerail@canary config install`. 0.3.3 is released to `next`. Then this repository cuts over in
+   one change:
+   - Its file names `"core": "^0.3.3-0", "channel": "next"` and lists the packs `.rerail/packs.json` listed, which is
+     removed (`rerail config migrate`, which keeps each pin). The complexity pack's pin is then dropped by hand, so it
+     follows `next`; `packs/rerail` stays a path.
+   - `reviewer.yml` and `reviewer-check.yml` move to the review action that installs through `rerail config install`,
+     and lose `rerail_pack_tag`: the file's channel is the packs' channel.
 
 ## Rejected
 
@@ -201,7 +211,8 @@ practice each deployment chose differently for the same repository, so a scan's 
     nothing behind and is installed by the next run; a configuration that does not resolve installs nothing;
   - `config install` without `--prefix`, into a folder per repository in the Rerail home;
   - `config migrate` keeps `channel` and sets `core` to the floor, and writes nothing when a folder the manifest
-    references is not valid;
+    references is not valid; with nothing to move, it sets `core` alone for a file that names a `channel`, lists a
+    following pack or references a folder that does, and writes nothing when the result is not valid;
   - a referenced folder's following pack under a `core` below the floor is refused.
 - `test/cli/headless-scan-packs.test.ts`: a scan runs a following pack at the version for the running core, on the
   file's channel, else `--channel`, else `latest`.
