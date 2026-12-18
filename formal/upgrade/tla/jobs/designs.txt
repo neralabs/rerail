@@ -1,0 +1,25 @@
+# name expected-result runner arguments; violation checks must find that exact invariant.
+baseline-mixed violate:MixedTeamRuns team today --scenario update --compat customer MixedTeamRuns
+baseline-idem violate:MigrationIdempotent team today --scenario configuration MigrationIdempotent
+baseline-personal-loss violate:NoRuleLost team today --scenario personal NoRuleLost
+before-projection-loss violate:NoRuleLost team before-home-fixes --scenario personal NoRuleLost
+before-recording-loss violate:NoRuleLost team before-home-fixes --scenario retirement NoRuleLost
+current-personal pass team current --scenario personal --bounds full TypeOK NoRuleLost NoDoubleRule IdStable MigrationIdempotent UpdateWritesNoRepoFile
+current-retirement pass team current --scenario retirement TypeOK NoRuleLost NoDoubleRule IdStable UpdateWritesNoRepoFile
+current-config-loss violate:NoRuleLost team current --scenario configuration --compat customer NoRuleLost
+current-config-resume pass team current --scenario configuration TypeOK NoDoubleRule IdStable MigrationIdempotent UpdateWritesNoRepoFile
+current-shared-mixed pass team current --scenario update --compat customer MixedTeamRuns
+current-update-safety pass team current --scenario update --bounds full TypeOK NoRuleLost NoDoubleRule IdStable UpdateWritesNoRepoFile
+current-identity pass team current --scenario identity TypeOK NoDoubleRule IdStable UpdateWritesNoRepoFile
+current-progress pass team current --scenario rollout --fair EveryRuleRunsEventually
+proposed-personal pass team proposed --scenario personal --bounds full TypeOK NoRuleLost NoDoubleRule IdStable MigrationIdempotent UpdateWritesNoRepoFile
+proposed-retirement pass team proposed --scenario retirement TypeOK NoRuleLost NoDoubleRule IdStable UpdateWritesNoRepoFile
+proposed-repository pass team proposed --scenario configuration TypeOK NoRuleLost NoDoubleRule IdStable MigrationIdempotent UpdateWritesNoRepoFile
+proposed-shared-mixed pass team proposed --scenario configuration --compat customer MixedTeamRuns
+proposed-progress pass team proposed --scenario rollout --fair EveryRuleRunsEventually
+proposed-m6-loss violate:NoRuleLost team proposed-m6 --scenario configuration --compat customer NoRuleLost
+baseline-identity pass team today --scenario identity TypeOK NoDoubleRule IdStable UpdateWritesNoRepoFile
+renamed-id violate:IdStable team proposed --scenario identity --rename IdStable
+home-guarded pass home guarded
+home-stale violate:NoSilentOverwrite home stale
+home-stale-row violate:NoSilentOverwrite home stale-row
