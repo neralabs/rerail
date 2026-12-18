@@ -117,10 +117,17 @@ export async function installResolution(
       return notInstalled(error);
     }
     const packs = resolution.packs.map(pack => ({ ...pack, version: pack.version! }));
-    const store = storeOf(prefix);
     const listed = new Set(packs.map(pack => pack.packageName));
-    const stale = installedPackDirectories(prefix).map(installedPackageName).filter(name => !listed.has(name));
-    const missing = packs.filter(pack => installedPackVersion(pack.packageName, prefix) !== pack.version);
+    let store: PackStore;
+    let stale: string[];
+    let missing: typeof packs;
+    try {
+      store = storeOf(prefix);
+      stale = installedPackDirectories(prefix).map(installedPackageName).filter(name => !listed.has(name));
+      missing = packs.filter(pack => installedPackVersion(pack.packageName, prefix) !== pack.version);
+    } catch (error) {
+      return document(true, [{ file: "", message: `The packs in ${installedPacksPrefix(prefix)} could not be read: ${reason(error)}` }]);
+    }
     const problems: ConfigurationProblem[] = [];
     if (stale.length > 0) {
       try {

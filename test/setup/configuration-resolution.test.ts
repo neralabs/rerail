@@ -153,6 +153,7 @@ describe("resolveConfiguration", () => {
       updateChannelSlot("canary", undefined, { RERAIL_CHANNEL: "nope" }, undefined),
       updateChannelSlot("canary", undefined, env, "latest"),
       updateChannelSlot("latest", "latest", env, "latest"),
+      updateChannelSlot("canary", "next", env, "latest"),
     ]).toEqual([
       { channel: "canary", note: "rerail: this repository's .rerail/rerail.json names the canary channel, so Rerail updates on canary, not next." },
       { channel: "beta" },
@@ -161,6 +162,8 @@ describe("resolveConfiguration", () => {
       { channel: "canary" },
       { channel: undefined, note: "rerail: Rerail updates on latest, as its signed profile allows, not on canary, which this repository's .rerail/rerail.json names." },
       { channel: "latest" },
+      // An explicit --channel under a profile is asked for as it is, and the profile refuses it, so nothing is noted.
+      { channel: "next" },
     ]);
     expect([
       packsUpdateChannelSlot("canary", env, "latest", false),

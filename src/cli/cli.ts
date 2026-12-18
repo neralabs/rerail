@@ -205,13 +205,16 @@ async function updatePacksWithActiveVersion(home: string, updater: ManagedUpdate
 }
 
 /**
- * Whether a signed profile restricts the update channel, so `packs update` keeps the recorded one. A selected profile
- * that cannot be loaded (expired, not yet valid) counts as one: the recorded channel is kept, as before Decision 0807.
+ * Whether a signed profile restricts the update channel, so `packs update` keeps the recorded one. A profile `--profile`
+ * names that cannot be loaded fails the command, as it does `rerail update`. A selected one that cannot be loaded
+ * (expired, not yet valid) counts as a restriction: the recorded channel is kept, as before Decision 0807, rather than
+ * leave the packs without an update.
  */
 async function restrictsChannel(context: CommandContext): Promise<boolean> {
   try {
     return await signedUpdatePolicy(context.activation, context.profileStore, context.profile) !== undefined;
-  } catch {
+  } catch (error) {
+    if (context.profile !== undefined) throw error;
     return true;
   }
 }
