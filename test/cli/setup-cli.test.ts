@@ -131,7 +131,7 @@ async function fixture(): Promise<Fixture> {
   temporaryDirectories.push(base);
   const packageRoot = join(base, "checkout", "rerail");
   await mkdir(join(packageRoot, "dist"), { recursive: true });
-  await writeFile(join(packageRoot, "package.json"), JSON.stringify({ name: "@neralabs/rerail", version: "1.0.0" }));
+  await writeFile(join(packageRoot, "package.json"), JSON.stringify({ name: "@neralabs/rerail", version: "1.0.0", rerailCapabilities: { personalRuleFiles: 1 } }));
   const hostConfigHome = join(base, "home");
   await mkdir(join(hostConfigHome, ".claude"), { recursive: true });
   stubUserHome(hostConfigHome);
