@@ -490,7 +490,7 @@ function crossRootsOf(rng, place, options) {
     : [];
 }
 
-// A fleet session runs the fleet's streams and think time; every other session the lead's.
+// A fleet session runs the fleet's streams and think time; every other session runs a lead session's.
 function paceOf(place, options) {
   const fleet = place.role === "fleet" && options.fleetStreams > 0;
   return fleet
