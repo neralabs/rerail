@@ -43,7 +43,7 @@ import { homePackEntry, homePackLabel, homePackSelection, type HomePack } from "
 export interface ConfigMigrationOptions {
   /** The Rerail home whose pack selection for the repository is read; none is read when undefined. */
   readonly home?: string;
-  /** List the packs this machine attaches to the repository in `.rerail/rerail.json`, pinned at the versions installed here. */
+  /** List the packs this machine attaches to the repository in `.rerail/rerail.json`, following its channel. */
   readonly addHomePacks?: boolean;
   /** How the person asks for that, named in the hint; `rerail config migrate --add-home-packs` by default. */
   readonly addHomePacksHow?: string;
@@ -264,7 +264,7 @@ function homePackLines(unlisted: readonly HomePack[], how: string): string[] {
     `This machine's Rerail also runs ${packCount(unlisted.length)} in this repository that no file lists: ${unlisted.map(homePackLabel).join(", ")}.`,
     ...unlisted.filter(pack => pack.unlistable !== undefined).map(pack => `${pack.id} stays this machine's own: ${pack.unlistable}.`),
     `They stay this machine's choice, kept in its Rerail database: its sessions keep running them, other machines and CI do not, and a scan of a repository that lists its packs in a file does not run them.`
-      + (listable.length === 0 ? "" : ` To run them for everyone, ${how} lists them in ${REPOSITORY_MANIFEST_FILE}, at the versions installed here.`),
+      + (listable.length === 0 ? "" : ` To run them for everyone, ${how} lists them in ${REPOSITORY_MANIFEST_FILE}, following the channel; the installed versions above are not pins.`),
   ];
 }
 
@@ -400,7 +400,7 @@ export function planConfigMigration(root: string, coreVersion: string, options: 
   const raisedLine = core === before ? [] : following
     ? [`Set "core" to "${core}"${raised ? ` (it was "${before}")` : ""}: the oldest Rerail that reads "channel", or a pack without "version", is ${REPOSITORY_MANIFEST_CHANNEL_FLOOR}.`]
     : raised ? [`Set "core" to "${core}" (it was "${before}"): the oldest Rerail that reads "packs" from ${REPOSITORY_MANIFEST_FILE} is ${REPOSITORY_MANIFEST_PACKS_FLOOR}.`] : [];
-  const added = adding.length === 0 ? [] : [`Listed ${packCount(adding.length)} this machine runs here in ${REPOSITORY_MANIFEST_FILE}, each at the version installed here: ${adding.map(homePackLabel).join(", ")}.`];
+  const added = adding.length === 0 ? [] : [`Listed ${packCount(adding.length)} this machine runs here in ${REPOSITORY_MANIFEST_FILE}, following the channel (installed here: ${adding.map(homePackLabel).join(", ")}). Existing version pins are unchanged.`];
   const moved = finishing
     ? [`Removed ${PACKS_FILE}: ${REPOSITORY_MANIFEST_FILE} already lists the same packs (a move that stopped before removing it, or a merge that brought it back). Commit the change.`]
     : removesPacksFile
@@ -410,7 +410,7 @@ export function planConfigMigration(root: string, coreVersion: string, options: 
     lines: [
       ...scannersFloor === undefined ? [] : scannersLimit(scannersFloor),
       ...scannersFloor === undefined ? [] : earlierWorkflowPins(root, scannersFloor),
-      ...prerelease0_3Pins([...removesPacksFile && !finishing ? fileEntries! : [], ...adding.map(homePackEntry)]),
+      ...prerelease0_3Pins(removesPacksFile && !finishing ? fileEntries! : []),
       ...homeLines,
     ],
     refused: false,

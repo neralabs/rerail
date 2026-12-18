@@ -8,6 +8,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { sql } from "drizzle-orm";
 import { describe, expect, it } from "vitest";
+import { runMigrateCommand } from "../../../src/cli/migration/migrate-cli.js";
 import { customRulesStep } from "../../../src/cli/migration/steps/custom-rules-step.js";
 import { personalRulesStep } from "../../../src/cli/migration/steps/personal-rules-step.js";
 import {
@@ -139,8 +140,18 @@ describe("custom-rules step", () => {
     const unanswered = await planMigration({ home, repository: repo, steps: [customRulesStep], repositoryFiles: true });
     expect(unanswered.steps[0]?.questions.map(question => question.id)).toEqual(["team:local:no-print", "team:local:schema-talk"]);
     expect(unanswered.steps[0]?.items.every(item => item.outcome === "keep")).toBe(true);
+    expect(unanswered).toMatchObject({ pending: true, repositoryPending: true });
+    expect(unanswered.steps[0]).toMatchObject({ pending: true, waiting: expect.stringContaining("--choose team:local:no-print=") });
     const waiting = await applyMigration({ home, repository: repo, steps: [customRulesStep], repositoryFiles: true }, { backup: false });
+    expect(waiting).toMatchObject({ pending: true, repositoryPending: true });
     expect(waiting.steps[0]?.applied).toBe(false);
+    let report = "";
+    const status = await runMigrateCommand(["--check", "--repository-files", "--only", "custom-rules", "--json"], {
+      cwd: repo, env: { RERAIL_HOME: home }, steps: [customRulesStep],
+      out: { write: chunk => { report += String(chunk); } },
+    });
+    expect(status).toBe(1);
+    expect(JSON.parse(report)).toMatchObject({ pending: true, steps: [{ applied: false, waiting: expect.stringContaining("--choose team:local:no-print=") }] });
     expect(existsSync(join(repo, ".rerail"))).toBe(false);
 
     const answers = new Map([["team:local:no-print", "team"], ["team:local:schema-talk", "personal"]]);

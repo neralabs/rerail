@@ -14,7 +14,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { loadNativeBinding, type NativeRrTestResult } from "../../native/native.js";
 import { describeRerailPolicies, type RrDescription } from "../../rr/rr-runner.js";
-import { checkoutRealpath } from "../checkout-control.js";
+import { checkoutRealpath, physicalPath } from "../checkout-control.js";
 import { parseDeclaredPacks, PACKS_FILE, readPacksFile, type DeclaredPack } from "../packs-file/packs-file.js";
 import { REPOSITORY_MANIFEST_FILE } from "../repository-rules/repository-manifest.js";
 import { treeConfiguration } from "../repository-rules/tree-configuration.js";
@@ -218,7 +218,7 @@ export function rerailFilesToPort(root: string, coreVersion: string): number {
  * it read the repository's files. Returns the copy's root.
  */
 function scratchCopy(root: string, replaced: ReadonlyMap<string, string>): string {
-  const scratch = mkdtempSync(join(tmpdir(), "rerail-rule-port-"));
+  const scratch = physicalPath(mkdtempSync(join(tmpdir(), "rerail-rule-port-")));
   const made = new Set<string>([""]);
   const linkEntries = (rel: string): void => {
     for (const entry of readdirSync(join(root, rel))) symlinkSync(join(root, rel, entry), join(scratch, rel, entry));
@@ -344,10 +344,12 @@ export async function planRuleSyntaxPorts(root: string, coreVersion: string): Pr
   const includesOf = (path: string): readonly string[] => [...dependencies.get(path) ?? []];
   const touched = policies.filter(path => ported.has(path) || includesOf(path).some(include => ported.has(include)));
   let afterPort = new Map<string, Checked>();
+  let portTree: string | undefined;
   if (touched.length > 0) {
     // An unchanged include must be a real scratch file too: a symlink would resolve its own includes beside the
     // original file, escaping the proposed tree and reading an unported transitive dependency.
     const scratch = scratchCopy(root, new Map([...texts].map(([path, text]) => [path, ported.get(path) ?? text])));
+    portTree = scratch;
     try {
       const checked = await check(touched.map(path => join(scratch, relative(root, path))));
       afterPort = new Map(touched.map(path => [path, checked.get(join(scratch, relative(root, path)))!] as const));
@@ -388,7 +390,10 @@ export async function planRuleSyntaxPorts(root: string, coreVersion: string): Pr
       return { ...base, outcome: port.source === text ? "keep" : "rewrite", text: port.source, reason: `${now.description.ok ? "" : `Rerail ${coreVersion} cannot load it as it is (${error}). `}${said(port)}.${untested}` };
     })();
     verdicts.set(path, verdict.outcome);
-    out.push(verdict);
+    // Candidate diagnostics must name the person's files, not a random scratch tree already removed above.
+    out.push(portTree !== undefined && verdict.reason?.includes(portTree)
+      ? { ...verdict, reason: verdict.reason.replaceAll(portTree, root) }
+      : verdict);
   }
 
   // A library is ported when it changes and every policy that includes it is; else it stays.

@@ -145,6 +145,44 @@ describe("applyMigration", () => {
     expect(await applyMigration(options)).toMatchObject({ pending: true, steps: [{ applied: true, converged: false }] });
   });
 
+  it.each(["refused", "failed", "not-converged", "unanswered"] as const)("does not repair configuration after an earlier %s repository step and enable it only on rerun", async blocked => {
+    const earlier: UpgradeStep = {
+      id: "custom-rules", title: "Custom rules", scope: "repository",
+      async plan(context) {
+        if (existsSync(join(context.repository!, "old.json"))) {
+          return {
+            ...NOTHING, pending: blocked !== "refused",
+            items: blocked === "refused" ? [{ kind: "rule", id: "a", outcome: "refuse", reason: "the current configuration does not admit it" }] : [],
+            questions: blocked === "unanswered" ? [{ id: "owner:a", prompt: "Share a?", choices: ["team"] }] : [],
+          };
+        }
+        const file = plannedWrite(join(context.repository!, "shared.json"), "{\"id\":\"a\"}\n", "shared.json");
+        return file === undefined ? NOTHING : { ...NOTHING, pending: true, files: [file] };
+      },
+      async apply(context) {
+        if (existsSync(join(context.repository!, "old.json"))) {
+          if (blocked === "failed") throw new Error("the current configuration refuses the move");
+        } else context.writer.write(join(context.repository!, "shared.json"), "{\"id\":\"a\"}\n");
+        return { lines: [], items: [] };
+      },
+    };
+    const { root, options } = setUp([earlier, movingStep("configuration", "repository")]);
+    const before = tree(root);
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const result = await applyMigration(options);
+      expect(result.steps[1]).toMatchObject({ applied: false, pending: true, waiting: expect.stringContaining("Configuration waits for unresolved repository migrations: custom-rules") });
+      expect(tree(root)).toEqual(before);
+      expect(result.backup).toBeNull();
+    }
+    // Explicitly choose the configuration-only repair before asking the complete pipeline to run again.
+    expect((await applyMigration({ ...options, only: ["configuration"] })).steps[0]).toMatchObject({ applied: true, converged: true });
+    expect(await applyMigration(options)).toMatchObject({ pending: false });
+    expect(tree(root)).toEqual({ "new.json": before["old.json"], "shared.json": "{\"id\":\"a\"}\n" });
+    const after = tree(root);
+    expect(await applyMigration(options)).toMatchObject({ pending: false, backup: null });
+    expect(tree(root)).toEqual(after);
+  });
+
   it("copies each file a step changes, as it was, before it changes it", async () => {
     const { root, options } = setUp([movingStep("configuration", "repository")]);
     const old = readFileSync(join(root, "old.json"), "utf8");

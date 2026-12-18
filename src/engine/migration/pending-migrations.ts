@@ -17,8 +17,12 @@ import { WORKTREE_RULES_FOLDER } from "../catalog/worktree-pack.js";
 import { runGit } from "../git.js";
 import { openRerailDatabase, RERAIL_DATABASE_FILE } from "../storage/database.js";
 import { libraryRules, ruleAttachments } from "../storage/schema.js";
+import { installedPackRefreshPending } from "../catalog/migration/installed-pack-refresh-state.js";
 import { repositoryPackPlans, repositoryPacksSummary } from "./repository-packs.js";
-import { UPGRADE_STEP_ORDER, UPGRADE_STEP_SCOPES, type UpgradeStepId, type UpgradeStepScope } from "./upgrade-migration.js";
+import { UPGRADE_STEP_ORDER, UPGRADE_STEP_SCOPES, type UpgradeStepScope } from "./upgrade-migration.js";
+
+/** Machine pack refresh is a notice, not a source-migration step selectable with `--only`. */
+export const MIGRATION_NOTICE_ORDER = ["installed-packs", ...UPGRADE_STEP_ORDER] as const;
 
 /** Where a detector looks: the Rerail home, and the top level of the checkout it is asked about (none outside Git). */
 export interface DetectionPlace {
@@ -29,7 +33,7 @@ export interface DetectionPlace {
 
 /** A step with something to do, in one line. */
 export interface PendingMigration {
-  readonly step: UpgradeStepId;
+  readonly step: (typeof MIGRATION_NOTICE_ORDER)[number];
   readonly scope: UpgradeStepScope;
   readonly summary: string;
 }
@@ -83,7 +87,9 @@ function unsyncedPersonalRules(home: string): number {
 }
 
 /** Each step's detector. `rule-syntax`'s reads the rule files as text: whether a port loads is `rerail migrate`'s to say. */
-const DETECTORS: Partial<Record<UpgradeStepId, (place: DetectionPlace & { readonly repository: string }) => string | undefined>> = {
+const DETECTORS: Partial<Record<PendingMigration["step"], (place: DetectionPlace & { readonly repository: string }) => string | undefined>> = {
+  "installed-packs": place => installedPackRefreshPending(place.home, place.coreVersion)
+    ? `installed rule packs need a refresh for Rerail ${place.coreVersion}` : undefined,
   "personal-rules": place => {
     const unsynced = unsyncedPersonalRules(place.home);
     return unsynced === 0 ? undefined : `${unsynced === 1 ? "1 custom rule is" : `${unsynced} custom rules are`} kept only in this computer's database, not as a file in ${join(place.home, "rules")}/`;
@@ -102,9 +108,9 @@ const DETECTORS: Partial<Record<UpgradeStepId, (place: DetectionPlace & { readon
 
 /** The steps with something to do for `place`, in their order. Never throws: a detector that fails to tell is skipped. */
 export function pendingMigrations(place: DetectionPlace): PendingMigration[] {
-  return UPGRADE_STEP_ORDER.flatMap(step => {
+  return MIGRATION_NOTICE_ORDER.flatMap(step => {
     const detect = DETECTORS[step];
-    const scope = UPGRADE_STEP_SCOPES[step];
+    const scope = step === "installed-packs" ? "machine" : UPGRADE_STEP_SCOPES[step];
     if (detect === undefined || (scope === "repository" && place.repository === undefined)) return [];
     try {
       const summary = detect({ ...place, repository: place.repository ?? "" });

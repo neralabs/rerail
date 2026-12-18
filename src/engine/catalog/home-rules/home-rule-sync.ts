@@ -966,11 +966,20 @@ function importOne(
       } else {
         writeLibraryRule(tx, options.installed, document, { copiedFromRuleId: entry?.copiedFrom ?? null, changedByAgent: false, now: now() });
       }
-      tx.delete(ruleAttachments).where(and(eq(ruleAttachments.sourceKind, "library_rule"), eq(ruleAttachments.sourceId, state.id))).run();
-      for (const [repository, folders] of Object.entries(normalEntry(entry ?? { repositories: {} }).repositories)) {
-        if (!known.has(repository)) continue;
+      // Retain matching rows whole, including their original creation time. Only membership changes need writes.
+      const pending = new Map(Object.entries(normalEntry(entry ?? { repositories: {} }).repositories)
+        .filter(([repository]) => known.has(repository)).map(([repository, folders]) => [repository, new Set(folders)]));
+      for (const attached of tx.select().from(ruleAttachments)
+        .where(and(eq(ruleAttachments.sourceKind, "library_rule"), eq(ruleAttachments.sourceId, state.id))).all()) {
+        if (pending.get(attached.repositoryKey)?.delete(attached.folder) === true) continue;
+        tx.delete(ruleAttachments).where(and(
+          eq(ruleAttachments.sourceKind, "library_rule"), eq(ruleAttachments.sourceId, state.id),
+          eq(ruleAttachments.repositoryKey, attached.repositoryKey), eq(ruleAttachments.folder, attached.folder),
+        )).run();
+      }
+      for (const [repository, folders] of pending) {
         for (const at of folders) {
-          tx.insert(ruleAttachments).values({ repositoryKey: repository, folder: at, sourceKind: "library_rule", sourceId: state.id, createdAt: now() }).onConflictDoNothing().run();
+          tx.insert(ruleAttachments).values({ repositoryKey: repository, folder: at, sourceKind: "library_rule", sourceId: state.id, createdAt: now() }).run();
         }
       }
       const values = {

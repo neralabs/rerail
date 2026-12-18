@@ -368,10 +368,11 @@ and whose message names the ref, and exits 1. A tool outside Rerail calls this c
   `rerail packs add` or the dashboard, kept in the Rerail database) are not in either file: a session runs them beside
   the file's packs, other machines and CI do not, and a scan of a repository that lists its packs in a file does not
   run them. The command names each one that no file lists, so a move drops none silently, and leaves them where they
-  are. `--add-home-packs` lists them in `.rerail/rerail.json` for everyone, each at the version installed on this
-  machine and at the folders it is attached at; a pack installed from a folder or tarball on this machine, or no longer
-  installed, stays this machine's. In a repository with only its own rules, `--add-home-packs` writes a manifest that
-  lists them.
+  are. `--add-home-packs` lists them in `.rerail/rerail.json` for everyone, following the channel and at the folders
+  each is attached at; installed versions appear only in the output, never as new pins. Existing explicit version
+  pins and configuration are kept. Following packs require `core >=0.3.3-0`. A pack installed from a folder or tarball
+  on this machine, or no longer installed, stays this machine's. In a repository with only its own rules,
+  `--add-home-packs` writes a manifest that lists them.
 - **Pins from before 0.3.0.** A Rerail pack pinned at a version published before 0.3.0 is named: Rerail 0.3.0 and
   later refuse such a pack when its rules were written for an earlier Rerail.
 

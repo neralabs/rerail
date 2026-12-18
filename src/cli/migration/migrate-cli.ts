@@ -32,6 +32,12 @@ export interface MigratePlace {
   readonly ask?: ((question: string) => Promise<string>) | undefined;
   /** The steps; `UPGRADE_STEPS` unless a test passes its own. */
   readonly steps?: readonly UpgradeStep[];
+  /** Filesystem-only pending probe, and the existing pack updater, called only after permission to apply. */
+  readonly installedPacks?: { readonly pending: boolean; readonly apply: () => Promise<number> };
+}
+
+interface MigrationReport extends MigrationDocument {
+  readonly installedPacks?: { readonly pending: boolean; readonly applied: boolean; readonly failed: boolean };
 }
 
 const MIGRATE_USAGE = [
@@ -84,7 +90,7 @@ function stepLines(step: StepDocument, document: MigrationDocument): string[] {
   if (step.waiting !== null && !forTeam) lines.push(`  ${step.waiting}`);
   for (const question of step.questions) lines.push(`  Question ${question.id}: ${question.prompt} (${question.choices.join(", ")})`);
   if (!step.applied) for (const file of step.files) lines.push(`  ${file.action === "write" ? "writes " : "removes"} ${shown(file.path)}`);
-  lines.push(...step.items.filter(item => item.outcome !== "keep" || step.applied).map(itemLine));
+  lines.push(...step.items.map(itemLine));
   lines.push(...step.result.map(line => `  ${line}`));
   if (step.applied && step.converged === false) lines.push("  This step left changes pending after it ran: please report this as a Rerail bug, with rerail migrate --json.");
   if (!step.applied) for (const file of step.files) if (file.diff !== "") lines.push(...file.diff.trimEnd().split("\n"));
@@ -92,11 +98,18 @@ function stepLines(step: StepDocument, document: MigrationDocument): string[] {
 }
 
 /** `document` for a person: each step with something to say, then what to do next. */
-function report(document: MigrationDocument, check: boolean): string[] {
+function report(document: MigrationReport, check: boolean): string[] {
   const root = document.repository ?? undefined;
-  const steps = document.steps.filter(step => step.pending || step.applied || step.stopped !== null || step.items.some(item => item.outcome !== "keep"));
-  const lines = steps.flatMap(step => stepLines(step, document));
-  if (steps.length === 0) lines.push(root === undefined ? "No migration is pending for this computer's Rerail." : `No migration is pending for this computer's Rerail or ${root}.`);
+  const steps = document.steps.filter(step => step.pending || step.applied || step.stopped !== null || step.items.length > 0 || step.questions.length > 0 || step.lines.length > 0);
+  const packs = document.installedPacks;
+  const lines = [
+    ...(packs?.failed === true ? ["Installed rule packs: refresh failed. Run rerail migrate --apply again when npm is reachable; the refresh remains pending."]
+      : packs?.applied === true ? ["Installed rule packs: refreshed for this Rerail."]
+      : packs?.pending === true ? ["Installed rule packs: a refresh for this Rerail is pending on this computer; --apply runs it."]
+      : []),
+    ...steps.flatMap(step => stepLines(step, document)),
+  ];
+  if (lines.length === 0) lines.push(root === undefined ? "No migration is pending for this computer's Rerail." : `No migration is pending for this computer's Rerail or ${root}.`);
   if (document.backup !== null) lines.push(`Copied what changed, as it was, into ${document.backup}.`);
   const waiting = document.steps.find(step => step.scope === "repository" && step.pending && !step.applied && !document.repositoryFiles)?.waiting;
   if (waiting != null) lines.push(waiting);
@@ -109,8 +122,8 @@ function report(document: MigrationDocument, check: boolean): string[] {
  * The exit code: 1 when something was refused, a step failed or did not finish, or (`--check`) a step `--apply` would
  * run is pending. A step waiting for an answer or for `--repository-files` is no failure.
  */
-function exitCode(document: MigrationDocument, check: boolean): number {
-  const failed = document.refused.length > 0 || document.steps.some(step => step.stopped !== null || step.converged === false);
+function exitCode(document: MigrationReport, check: boolean): number {
+  const failed = document.installedPacks?.failed === true || document.refused.length > 0 || document.steps.some(step => step.stopped !== null || step.converged === false);
   return failed || (check && document.pending) ? 1 : 0;
 }
 
@@ -139,16 +152,40 @@ export async function runMigrateCommand(args: readonly string[], place: MigrateP
     ...only === undefined ? {} : { only },
   };
   const check = flags.has("--check");
-  let document = flags.has("--apply") ? await applyMigration(migration) : await planMigration(migration);
-  const mayAsk = !document.applied && document.pending && modes.length === 0 && !flags.has("--json") && place.ask !== undefined && agentSession(place.env) === undefined;
+  const installedPacks = only === undefined ? place.installedPacks : undefined;
+  let packs: MigrationReport["installedPacks"] = installedPacks === undefined ? undefined : { pending: installedPacks.pending, applied: false, failed: false };
+  const withPacks = (document: MigrationDocument): MigrationReport => packs === undefined ? document : { ...document, pending: document.pending || packs.pending, installedPacks: packs };
+  const apply = async (): Promise<MigrationDocument> => {
+    if (packs?.pending === true) {
+      const failed = await installedPacks!.apply() !== 0;
+      packs = { pending: failed, applied: !failed, failed };
+    }
+    return await applyMigration(migration);
+  };
+  let document = withPacks(flags.has("--apply") ? await apply() : await planMigration(migration));
+  const mayAsk = !document.applied && modes.length === 0 && !flags.has("--json") && place.ask !== undefined && agentSession(place.env) === undefined;
   if (mayAsk) {
+    const asked = new Set<string>();
+    for (const step of document.steps) {
+      if (step.scope === "repository" && !document.repositoryFiles) continue;
+      for (const question of step.questions) {
+        if (answers.has(question.id) || asked.has(question.id)) continue;
+        asked.add(question.id);
+        const answer = (await place.ask!(printable(`${question.prompt} (${question.choices.join(", ")}; Enter to leave pending) `))).trim();
+        if (question.choices.includes(answer)) answers.set(question.id, answer);
+      }
+    }
+    // A choice can change the files in the plan: show that plan before asking permission to write it.
+    if (asked.size > 0) document = withPacks(await planMigration(migration));
+  }
+  if (mayAsk && document.pending) {
     for (const line of report(document, true)) place.out.write(`${printable(line)}\n`);
     const answer = await place.ask!("Apply these changes? [y/N] ");
     if (!/^y(es)?$/iu.test(answer.trim())) {
       place.out.write("Nothing was changed. Run rerail migrate --apply to apply it.\n");
       return exitCode(document, false);
     }
-    document = await applyMigration(migration);
+    document = withPacks(await apply());
   }
   if (flags.has("--json")) place.out.write(`${JSON.stringify(document, null, 2)}\n`);
   else for (const line of report(document, check)) place.out.write(`${printable(line)}\n`);

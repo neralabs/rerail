@@ -4,9 +4,10 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 vi.mock("../../../src/engine/catalog/rule-catalog.js", { spy: true });
-import { runMigrateCommand } from "../../../src/cli/migration/migrate-cli.js";
+import { runMigrateCommand, type MigratePlace } from "../../../src/cli/migration/migrate-cli.js";
 import { pendingMigrationLines, runningCoreVersion, type MigrationDocument } from "../../../src/engine/index.js";
 import { removeFolderSync } from "../../support/platform/remove-folder.js";
+import { installPackDirectory } from "../../support/installed-packs.js";
 
 const roots: string[] = [];
 afterEach(() => {
@@ -84,6 +85,7 @@ describe("rerail migrate", () => {
     const document = JSON.parse(again.out) as MigrationDocument;
     expect(again.status).toBe(0);
     expect(document).toMatchObject({ schema: "rerail.migrate/1", applied: true, backup: null, pending: false, repositoryPending: false, refused: [] });
+    expect((await migrate(root, home, "--dry-run")).out).toContain("keep    pack complexity (.rerail/rerail.json)");
     expect(await migrate(root, home, "--check", "--repository-files")).toMatchObject({ status: 0 });
   });
 
@@ -94,6 +96,93 @@ describe("rerail migrate", () => {
     ]);
     await migrate(root, home, "--apply", "--repository-files");
     expect(pendingMigrationLines(home, root, "0.3.4")).toEqual([]);
+  });
+
+  it("keeps installed-pack refresh visible in update/status notices until its success receipt exists", async () => {
+    const { root, home } = upgraded();
+    const source = folder("rerail-migrate-old-pack-");
+    writeFileSync(join(source, "pack.json"), JSON.stringify({ id: "node" }));
+    writeFileSync(join(source, "package.json"), JSON.stringify({ name: "@neralabs/rerail-pack-node", version: "0.2.7" }));
+    installPackDirectory(source, "node", home, "0.2.7");
+    const pending = pendingMigrationLines(home, root, "0.3.4");
+    expect(pending[0]).toContain("installed rule packs need a refresh for Rerail 0.3.4");
+    expect(pending[0]).toContain("run rerail migrate --apply");
+    await migrate(root, home, "--apply", "--repository-files");
+    expect(pendingMigrationLines(home, root, "0.3.4")).toEqual([pending[0]]);
+    mkdirSync(join(home, "pack-refresh"));
+    writeFileSync(join(home, "pack-refresh", "0.3.4.json"), JSON.stringify({ coreVersion: "0.3.4" }));
+    expect(pendingMigrationLines(home, root, "0.3.4")).toEqual([]);
+  });
+
+  it.each([
+    { answer: "personal", args: [], writes: true },
+    { answer: "", args: [], writes: false },
+    { answer: "unknown", args: [], writes: false },
+    { answer: "personal", args: ["--dry-run"], writes: false },
+    { answer: "personal", args: ["--json"], writes: false },
+  ])("asks for a migration choice before confirming writes ($answer, $args)", async ({ answer, args, writes }) => {
+    const { root, home } = upgraded();
+    const path = join(home, "choice.txt");
+    const step: NonNullable<MigratePlace["steps"]>[number] = {
+      id: "personal-rules", title: "Personal rules", scope: "machine",
+      async plan(context) {
+        return {
+          pending: !existsSync(path), lines: [], database: false,
+          files: context.answers.get("owner") === "personal" && !existsSync(path) ? [{ path, action: "write", diff: "" }] : [],
+          items: [{ kind: "rule", id: "kept-rule", outcome: "keep", reason: "stays personal" }],
+          questions: context.answers.has("owner") ? [] : [{ id: "owner", prompt: "Keep the rule personal?", choices: ["personal"] }],
+        };
+      },
+      async apply(context) {
+        context.writer.write(path, "personal\n");
+        return { lines: [], items: [] };
+      },
+    };
+    const prompts: string[] = [];
+    const output: string[] = [];
+    const status = await runMigrateCommand(args, {
+      cwd: root, env: { RERAIL_HOME: home }, steps: [step], out: { write: text => output.push(text) },
+      ask: async question => {
+        prompts.push(question);
+        return question.startsWith("Keep") ? answer : "yes";
+      },
+    });
+    expect(status).toBe(0);
+    expect(existsSync(path)).toBe(writes);
+    if (writes) expect(readFileSync(path, "utf8")).toBe("personal\n");
+    expect(prompts).toEqual(args.length === 0 ? ["Keep the rule personal? (personal; Enter to leave pending) ", "Apply these changes? [y/N] "] : []);
+    if (args[0] !== "--json") expect(output.join("")).toContain("keep    rule kept-rule: stays personal");
+  });
+
+  it.each([
+    { args: ["--dry-run"], confirm: "yes", update: 0, applied: false, pending: true, status: 0 },
+    { args: ["--check", "--json"], confirm: "yes", update: 0, applied: false, pending: true, status: 1 },
+    { args: [], confirm: "no", update: 0, applied: false, pending: true, status: 0 },
+    { args: [], confirm: "yes", update: 0, applied: true, pending: false, status: 0 },
+    { args: ["--apply", "--json"], confirm: "yes", update: 0, applied: true, pending: false, status: 0 },
+    { args: ["--apply", "--json"], confirm: "yes", update: 1, applied: false, pending: true, status: 1 },
+    { args: ["--apply", "--only", "configuration"], confirm: "yes", update: 0, applied: false, pending: false, status: 0 },
+  ])("refreshes installed packs only after apply consent ($args, $confirm, updater $update)", async ({ args, confirm, update, applied, pending, status }) => {
+    const { root, home } = upgraded();
+    const receipt = join(home, "pack-refresh-receipt");
+    const output: string[] = [];
+    const result = await runMigrateCommand(args, {
+      cwd: root, env: { RERAIL_HOME: home }, steps: [], out: { write: text => output.push(text) }, ask: async () => confirm,
+      installedPacks: {
+        pending: true,
+        apply: async () => {
+          if (update === 0) writeFileSync(receipt, "refreshed\n");
+          return update;
+        },
+      },
+    });
+    expect(result).toBe(status);
+    expect(existsSync(receipt)).toBe(applied);
+    if (args.includes("--json")) {
+      expect(JSON.parse(output.join(""))).toMatchObject({ pending, installedPacks: { pending, applied, failed: update !== 0 } });
+    } else if (!args.includes("--only")) {
+      expect(output.join("")).toContain(applied ? "Installed rule packs: refreshed for this Rerail." : "Installed rule packs: a refresh for this Rerail is pending");
+    }
   });
 
   it("refuses --apply with --dry-run, and a step it does not know", async () => {

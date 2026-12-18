@@ -196,7 +196,7 @@ export interface MigrationQuestion {
 
 /** What a step will do, read from what is on disk now. */
 export interface StepPlan {
-  /** Whether it writes anything: a file or the database. */
+  /** Whether work remains: a file/database write, or a choice needed before those writes can be planned. */
   readonly pending: boolean;
   /** What it will do, in words; or why there is nothing to do. */
   readonly lines: readonly string[];

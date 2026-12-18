@@ -188,6 +188,30 @@ describe("syncHomeRules: after the migration", () => {
     return m;
   }
 
+  it("preserves historical attachment rows when an edited rule is explicitly kept personal", async () => {
+    const m = await machine();
+    seed(m);
+    const historical = "2001-02-03T04:05:06.000Z";
+    m.db.run(sql`UPDATE rule_attachments SET created_at = ${historical} WHERE source_kind = 'library_rule' AND source_id = 'local:no-print'`);
+    runToEnd(m);
+    const attachments = (): unknown[] => m.db.all(sql`SELECT * FROM rule_attachments
+      WHERE source_kind = 'library_rule' AND source_id = 'local:no-print' ORDER BY repository_key, folder`);
+    const before = attachments();
+    expect(before).toMatchObject([{ source_id: "local:no-print", created_at: historical }]);
+
+    writeFileSync(join(m.home, "rules", "no-print.json"), `${JSON.stringify(codeRule("local:no-print", { message: "Keep this personal edit" }), null, 2)}\n`);
+    const path = join(m.home, "rules.json");
+    const file = JSON.parse(readFileSync(path, "utf8"));
+    file.rules["local:no-print"].personal = true;
+    writeFileSync(path, JSON.stringify(file));
+
+    const { items } = runToEnd(m);
+    expect(items.find(item => item.id === "local:no-print")?.outcome).toBe("rewrite");
+    expect(JSON.stringify(getLibraryRule(m.db, "local:no-print")!.document)).toContain("Keep this personal edit");
+    expect(attachments()).toEqual(before);
+    expect(runToEnd(m).plan.pending).toBe(false);
+  });
+
   it("carries an edit of a rule's file and of its entry into the database, and its removal", async () => {
     const m = await migrated();
     const path = join(m.home, "rules", "no-print.json");

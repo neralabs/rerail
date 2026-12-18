@@ -64,7 +64,7 @@ async function decide(context: UpgradeContext, root: string): Promise<CustomRule
   try {
     const checkout = lookupCheckout(db, root);
     if (checkout === undefined) return undefined;
-    const installed = loadRuleCatalog(context.home);
+    const installed = loadRuleCatalog(context.home, context.coreVersion);
     const [plan]: RepositoryMigrationPlan[] = await findMovableLibraryRules(db, installed, { repositoryKey: checkout.repositoryKey });
     if (plan === undefined) return undefined;
     const entries = homeEntries(context.home);
@@ -185,7 +185,7 @@ export const customRulesStep: UpgradeStep = {
       ...(decided.team.length === 0 ? [] : [`Writes ${decided.team.length === 1 ? "1 rule" : `${decided.team.length} rules`} into ${WORKTREE_RULES_FOLDER}/ of ${decided.displayName}, uncommitted: commit them for the team. The database keeps its copy until the files are on the default branch.`]),
       ...(decided.questions.length === 0 ? [] : [`${decided.questions.length === 1 ? "1 rule needs" : `${decided.questions.length} rules need`} your choice, team or personal; unanswered, they stay personal.`]),
     ];
-    return { pending: files.length > 0, lines, files, database: false, items: decided.items, questions: decided.questions };
+    return { pending: files.length > 0 || decided.questions.length > 0, lines, files, database: false, items: decided.items, questions: decided.questions };
   },
   async apply(context) {
     const root = context.repository!;
@@ -202,7 +202,7 @@ export const customRulesStep: UpgradeStep = {
     const db = openRerailDatabase(join(context.home, RERAIL_DATABASE_FILE));
     try {
       const checkout = lookupCheckout(db, root)!;
-      const result = await migrateLibraryRulesToCheckout(db, loadRuleCatalog(context.home), {
+      const result = await migrateLibraryRulesToCheckout(db, loadRuleCatalog(context.home, context.coreVersion), {
         repositoryKey: checkout.repositoryKey,
         checkoutPath: root,
         ruleIds: decided.team,

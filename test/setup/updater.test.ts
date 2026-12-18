@@ -19,7 +19,7 @@ import {
   type Installation,
   type PackageRegistry,
 } from "../../src/setup/updater.js";
-import { ENTRY_POINTS, nativePlatformSuffix, pinnedNodePath, resolveNativeBindingPath } from "../../src/engine/index.js";
+import { ENTRY_POINTS, nativePlatformSuffix, openSqliteDatabase, pinnedNodePath, RERAIL_DATABASE_FILE, resolveNativeBindingPath } from "../../src/engine/index.js";
 import type { NpmRunner, Progress } from "../../src/runtime/index.js";
 import { removeFolder } from "../support/platform/remove-folder.js";
 import { linkFolder } from "../support/platform/links.js";
@@ -159,6 +159,31 @@ describe("ManagedUpdater", () => {
     expect(registry.resolvedChannels).toEqual(["beta"]);
     expect(registry.installedVersions).toEqual(["1.1.0"]);
     await expect(readFile(join(updated.current.packageRoot, "package.json"), "utf8")).resolves.toContain('"1.1.0"');
+  });
+
+  it.each(["install", "activateRoot"] as const)("refuses %s of a legacy core before state or current changes when personal rules need the new language", async operation => {
+    const { home, packageRoot } = await fixture();
+    const updater = new ManagedUpdater({ home, packageRoot, packageVersion: "0.3.4", registry: new FakeRegistry("0.3.4"), validateInstallation: assertPackageIdentity });
+    await updater.install();
+    const state = await readFile(updater.statePath, "utf8");
+    const current = await readlink(updater.currentLink);
+    const database = openSqliteDatabase(join(home, RERAIL_DATABASE_FILE));
+    database.$client.exec("CREATE TABLE home_rule_records (rule_id TEXT PRIMARY KEY, requires_new_core INTEGER NOT NULL DEFAULT 0)");
+    database.$client.prepare("INSERT INTO home_rule_records VALUES (?, ?)").run("personal:new-syntax", 1);
+    database.$client.close();
+    await writeFile(join(packageRoot, "package.json"), JSON.stringify({ name: "@neralabs/rerail", version: "0.2.7" }));
+
+    const activate = (): Promise<unknown> => operation === "install" ? updater.install("0.2.7") : updater.activateRoot(packageRoot);
+    await expect(activate()).rejects.toThrow("Cannot activate Rerail 0.2.7: these personal rules require Rerail 0.3.0 or later: personal:new-syntax.");
+    expect(await readFile(updater.statePath, "utf8")).toBe(state);
+    expect(await readlink(updater.currentLink)).toBe(current);
+    await expect(updater.install("0.3.0")).resolves.toMatchObject({ current: { version: "0.3.0" } });
+    // A mechanical port preserves the original row and has no non-backportable edit: managed downgrade is supported.
+    const cleared = openSqliteDatabase(join(home, RERAIL_DATABASE_FILE));
+    cleared.$client.exec("UPDATE home_rule_records SET requires_new_core = 0");
+    cleared.$client.close();
+    await expect(activate()).resolves.toMatchObject({ current: { version: "0.2.7" } });
+    expect((await updater.status()).current.version).toBe("0.2.7");
   });
 
   it("does not reinstall or downgrade when the selected channel is not newer", async () => {

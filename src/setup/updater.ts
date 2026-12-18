@@ -30,9 +30,10 @@ import { RERAIL_EVENT_PROTOCOL_PREFACE } from "../runtime/event-protocol.js";
 import { auditSignatures, checkRegistry, NPM_QUERY_TIMEOUT_MS, npmPackageRefusal, outsideAnyProject, prefixInstallNpm, runNpm, type NpmPackageRefusal, type NpmRunner } from "../runtime/npm.js";
 import { formatDuration, NO_PROGRESS, type Progress, type StallWarning } from "../runtime/progress.js";
 import { ensureSqlite, type SqliteRepairResult } from "../runtime/sqlite-repair.js";
-import { CURRENT_LINK, defaultRerailHome, LAUNCHER_DIR, UPDATE_STATE_FILE, VERSIONS_DIR } from "../engine/storage/rerail-home.js";
+import { CURRENT_LINK, defaultRerailHome, LAUNCHER_DIR, RERAIL_DATABASE_FILE, UPDATE_STATE_FILE, VERSIONS_DIR } from "../engine/storage/rerail-home.js";
 import { ENTRY_POINTS, RERAIL_PACKAGE_NAME } from "../engine/package-root.js";
 import { pinnedNodePath } from "../engine/node/node-path.js";
+import { personalRulesRequiringNewCore, withHomeRulesLock } from "../engine/catalog/home-rules/home-rule-sync.js";
 
 export const DEFAULT_UPDATE_CHANNEL = "latest";
 
@@ -848,10 +849,27 @@ export class ManagedUpdater {
     return join(this.home, LAUNCHER_DIR, this.platform === "win32" ? "rerail.cmd" : "rerail");
   }
 
+  /**
+   * Personal edits that require the new rule language must not be silently skipped by an older managed core.
+   * Hold the reconciler's lock across the read and activation; original mechanically ported rows remain readable.
+   */
+  private async withCompatiblePersonalRules<T>(installation: Installation, action: () => Promise<T>): Promise<T> {
+    if (compareSemver(installation.version, "0.3.0") >= 0 || !existsSync(join(this.home, RERAIL_DATABASE_FILE))) return await action();
+    return await withHomeRulesLock(this.home, async () => {
+      const rules = personalRulesRequiringNewCore(this.home);
+      if (rules.length > 0) {
+        throw new Error(`Cannot activate Rerail ${installation.version}: these personal rules require Rerail 0.3.0 or later: ${rules.join(", ")}. Keep a newer Rerail, or back up and port these rules before downgrading; rerail migrate shows their current state.`);
+      }
+      return await action();
+    });
+  }
+
   private async writeState(state: UpdateState): Promise<void> {
-    makeRerailHome(this.home, { platform: this.platform });
-    await replaceFile(this.statePath, `${JSON.stringify(state, null, 2)}\n`, { mode: 0o600, platform: this.platform });
-    await this.syncLauncher(state.current);
+    await this.withCompatiblePersonalRules(state.current, async () => {
+      makeRerailHome(this.home, { platform: this.platform });
+      await replaceFile(this.statePath, `${JSON.stringify(state, null, 2)}\n`, { mode: 0o600, platform: this.platform });
+      await this.syncLauncher(state.current);
+    });
   }
 
   /**
@@ -908,7 +926,8 @@ export class ManagedUpdater {
   async refreshLauncher(): Promise<boolean> {
     const before = await readFile(this.launcherPath, "utf8").catch(() => undefined);
     if (before === undefined) return false;
-    await this.syncLauncher((await this.readState()).current);
+    const installation = (await this.readState()).current;
+    await this.withCompatiblePersonalRules(installation, async () => await this.syncLauncher(installation));
     return await readFile(this.launcherPath, "utf8") !== before;
   }
 

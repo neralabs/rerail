@@ -23,8 +23,8 @@ import { plannedRemove, plannedWrite, type PlannedFile, type StepPlan, type Upgr
 
 const NOTHING: StepPlan = { pending: false, lines: [], files: [], database: false, items: [], questions: [] };
 
-function syncOptions(context: Pick<UpgradeContext, "home" | "answers">): HomeRuleSyncOptions {
-  return { home: context.home, installed: loadRuleCatalog(context.home), convert: migrateRerailSource, answers: context.answers, start: true };
+function syncOptions(context: Pick<UpgradeContext, "home" | "answers" | "coreVersion">): HomeRuleSyncOptions {
+  return { home: context.home, installed: loadRuleCatalog(context.home, context.coreVersion), convert: migrateRerailSource, answers: context.answers, start: true };
 }
 
 function stepPlanOf(plan: HomeRulePlan, home: string): StepPlan {

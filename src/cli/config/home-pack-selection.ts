@@ -92,11 +92,10 @@ export function homePackSelection(home: string, root: string): HomePackSelection
   };
 }
 
-/** `pack` as an entry of `.rerail/rerail.json`'s `packs`: pinned at the version installed here, at its folders. */
+/** `pack` as an entry of `.rerail/rerail.json`'s `packs`: following the channel, at its folders. */
 export function homePackEntry(pack: HomePack & { readonly installed: NonNullable<HomePack["installed"]> }): Record<string, unknown> {
   return {
     id: rulePackShortName(pack.installed.packageName),
-    version: pack.installed.version,
     ...(pack.folders.length === 0 ? {} : { folders: pack.folders }),
   };
 }
