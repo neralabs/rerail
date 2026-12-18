@@ -85,7 +85,7 @@ function writeAs027(path: string, seed: number): string[] {
       if (row === undefined) continue;
       // The same row under a new key, its foreign keys kept.
       const suffix = `-written-by-0.2.7-${seed}`;
-      const copy = { ...row, ...{
+      const keys: Record<string, Record<string, string>> = {
         repositories: { repository_key: `${String(row.repository_key)}${suffix}` },
         checkouts: { checkout_path: `${String(row.checkout_path)}${suffix}` },
         rule_catalog_identities: { rule_id: `${String(row.rule_id)}${suffix}` },
@@ -94,7 +94,8 @@ function writeAs027(path: string, seed: number): string[] {
         rule_settings: { target_id: `${String(row.target_id)}${suffix}` },
         checkout_rule_files: { file_name: `${String(row.file_name)}${suffix}` },
         sessions: { session_id: `${String(row.session_id)}${suffix}` },
-      }[table] };
+      };
+      const copy = { ...row, ...keys[table] };
       try {
         database.prepare(`INSERT INTO ${table} (${columns.map(column => `"${column}"`).join(", ")}) VALUES (${columns.map(() => "?").join(", ")})`).run(...columns.map(column => copy[column]));
       } catch (error) {

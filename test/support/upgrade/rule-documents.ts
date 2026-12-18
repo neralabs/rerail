@@ -25,8 +25,16 @@ export interface DrawnRule {
   readonly cases: Readonly<Record<string, string>>;
 }
 
-/** What a rule can check, per language: the node kind it reports, code holding one, and code without. */
-const CHECKS = {
+/** A node kind a rule reports, code holding one, code without, and the file name both go in. */
+interface Check {
+  readonly kind: string;
+  readonly caught: string;
+  readonly passes: string;
+  readonly file: string;
+}
+
+/** What a rule can check, per language. */
+const CHECKS: Readonly<Record<"typescript" | "javascript" | "python", readonly Check[]>> = {
   typescript: [
     { kind: "ternary_expression", caught: "export const a = b ? 1 : 2;\n", passes: "export const a = 1;\n", file: "a.ts" },
     { kind: "debugger_statement", caught: "debugger;\nexport const a = 1;\n", passes: "export const a = 1;\n", file: "a.ts" },
@@ -41,7 +49,7 @@ const CHECKS = {
     { kind: "lambda", caught: "f = lambda x: x\n", passes: "def f(x):\n    return x\n", file: "a.py" },
     { kind: "global_statement", caught: "global a\n", passes: "a = 1\n", file: "a.py" },
   ],
-} as const;
+};
 
 const EXTENSIONS = { typescript: ["**/*.ts", "**/*.tsx"], javascript: ["**/*.js"], python: ["**/*.py"] } as const;
 

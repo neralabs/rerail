@@ -39,10 +39,11 @@ const CHANGES = [
 
 type Change = (typeof CHANGES)[number];
 
-/** An `openSync` that only reads changes nothing. */
-function opensToRead(args: readonly unknown[], readOnly: number): boolean {
+/** Whether an `openSync` only reads: no flag that writes, creates, truncates or appends. */
+function opensToRead(args: readonly unknown[], constants: typeof Fs.constants): boolean {
   const flags = args[1];
-  return flags === undefined || flags === "r" || flags === "rs" || flags === "sr" || flags === readOnly;
+  if (flags === undefined || flags === "r" || flags === "rs" || flags === "sr") return true;
+  return typeof flags === "number" && (flags & (constants.O_WRONLY | constants.O_RDWR | constants.O_CREAT | constants.O_TRUNC | constants.O_APPEND)) === 0;
 }
 
 /** One run's crash points, by the call each was. */
@@ -54,13 +55,14 @@ export interface CrashRecord {
 
 /**
  * Runs `run` with the file system changes of `fs` (the spied `node:fs`) counted, dying at point `at` (0-based) when
- * it is given. A write that dies with `partial` puts the first half of its text down first. Returns what `run`
+ * it is given; a read of a file under one of `reads` is a point too. A write that dies with `partial` puts the first
+ * half of its text down first. Returns what `run`
  * returned (undefined when it died) and the points it passed.
  */
 export async function crashes<T>(
   fs: typeof Fs,
   run: () => Promise<T> | T,
-  { at, partial = false }: { at?: number; partial?: boolean } = {},
+  { at, partial = false, reads = [] }: { at?: number; partial?: boolean; reads?: readonly string[] } = {},
 ): Promise<{ result: T | undefined; record: CrashRecord }> {
   const actual = await vi.importActual<typeof Fs>("node:fs");
   const points: string[] = [];
@@ -71,7 +73,9 @@ export async function crashes<T>(
     const spy = vi.mocked(fs[name]) as unknown as MockInstance<(...args: unknown[]) => unknown>;
     const original = actual[name] as (...args: unknown[]) => unknown;
     spy.mockImplementation((...args: unknown[]) => {
-      if (name === "openSync" && opensToRead(args, actual.constants.O_RDONLY)) return original(...args);
+      // A read changes nothing, so dying at it is dying at the next change; yet a read of the state's own files (not its
+      // Git folder) is a moment between two changes no `node:fs` call marks (a database transaction), so it counts.
+      if (name === "openSync" && opensToRead(args, actual.constants) && !reads.some(folder => String(args[0]).startsWith(`${folder}/`) && !String(args[0]).includes("/.git/"))) return original(...args);
       if (died) throw new Crash(`after the crash: ${name}`);
       const index = points.length;
       points.push(`${name}(${String(args[0])})`);
