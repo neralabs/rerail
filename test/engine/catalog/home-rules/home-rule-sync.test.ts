@@ -12,8 +12,10 @@ import { describe, expect, it } from "vitest";
 import { applyHomeRulePlan, planHomeRuleSync, personalRulesIncompatibleWithReader, syncHomeRules, withHomeRulesLock, type HomeRulesWriter, type HomeRuleSyncOptions } from "../../../../src/engine/catalog/home-rules/home-rule-sync.js";
 import { HOME_RULES_SCHEMA } from "../../../../src/engine/catalog/home-rules/home-rules-file.js";
 import { createdRulesDirectory, readCreatedRerailRule, type StoredRerailRule } from "../../../../src/engine/catalog/rerail-rules/created-rerail-rule.js";
-import { addAttachment } from "../../../../src/engine/catalog/rule-configuration.js";
-import { getLibraryRule, storeLibraryRule, upsertLibraryRule } from "../../../../src/engine/catalog/rule-library.js";
+import { codeRuleSchema } from "../../../../src/engine/code-rule/code-rule-schema.js";
+import type { EffectiveRule, RuleCatalog } from "../../../../src/engine/catalog/repository-model.js";
+import { addAttachment, loadCheckoutRuleSet, setRuleSetting } from "../../../../src/engine/catalog/rule-configuration.js";
+import { copyRerailRuleToLibrary, getLibraryRule, storeLibraryRule, upsertLibraryRule } from "../../../../src/engine/catalog/rule-library.js";
 import { openSqliteDatabase, type RerailDatabase } from "../../../../src/engine/storage/database.js";
 import { pendingMigrations } from "../../../../src/engine/migration/pending-migrations.js";
 import { migrateRerailSource } from "../../../../src/engine/catalog/migration/rerail-source-migration.js";
@@ -22,10 +24,12 @@ import { migrationWriter } from "../../../../src/engine/migration/upgrade-migrat
 import { loadNativeBinding } from "../../../../src/engine/native/native.js";
 import {
   addRepository,
+  checkout,
   codeRule,
   conversation,
   OTHER_REPOSITORY,
   REPOSITORY,
+  RUNNING,
   temporaryDirectory,
   temporaryDatabase,
   testBundle,
@@ -529,19 +533,209 @@ describe("an edited copy of a By Rerail rule that does not run (spec B9.2)", () 
     expect(m.db.select().from(ruleSettings).all()).toMatchObject([{ on: false, mode: "log" }]);
   });
 
-  it("names the original it switched off, and turns the original back on when asked", async () => {
+  it("scopes original recovery to the copy's replacement locations and leaves unrelated overrides untouched", async () => {
     const m = await machine();
-    addRepository(m.db, REPOSITORY);
+    addRepository(m.db, REPOSITORY, 1);
+    addRepository(m.db, OTHER_REPOSITORY, 1);
+    for (const folder of ["", "web", "calibrated"]) {
+      addAttachment(m.db, { repositoryKey: REPOSITORY, folder, sourceKind: "rerail_rule", sourceId: "loose" });
+    }
+    for (const folder of ["", "web"]) {
+      addAttachment(m.db, { repositoryKey: OTHER_REPOSITORY, folder, sourceKind: "rerail_rule", sourceId: "loose" });
+    }
+    addAttachment(m.db, { repositoryKey: OTHER_REPOSITORY, folder: "", sourceKind: "rerail_rule", sourceId: "no-console" });
+
     upsertLibraryRule(m.db, m.options.installed, codeRule("loose-copy"), "code", { copiedFromRuleId: "loose" });
-    m.db.insert(ruleSettings).values({ ownerKind: "repository", ownerId: REPOSITORY, folder: "", targetKind: "rule", targetId: "loose", on: false, updatedAt: 1 }).run();
+    addAttachment(m.db, { repositoryKey: REPOSITORY, folder: "web", sourceKind: "library_rule", sourceId: "loose-copy" });
+    addAttachment(m.db, { repositoryKey: REPOSITORY, folder: "calibrated", sourceKind: "library_rule", sourceId: "loose-copy" });
+    // An unattached copy has no proven replacement location and must never claim unrelated off settings.
+    upsertLibraryRule(m.db, m.options.installed, codeRule("no-console-copy"), "code", { copiedFromRuleId: "no-console" });
+
+    // Replacement setting in A at copy's attachment folder, plus unrelated overrides in A and B.
+    setRuleSetting(m.db, { owner: { kind: "repository", repositoryKey: REPOSITORY }, folder: "web", targetKind: "rule", targetId: "loose", on: false, mode: null });
+    setRuleSetting(m.db, { owner: { kind: "repository", repositoryKey: REPOSITORY }, folder: "calibrated", targetKind: "rule", targetId: "loose", on: false, mode: null, origin: "lint-config" });
+    setRuleSetting(m.db, { owner: { kind: "repository", repositoryKey: REPOSITORY }, folder: "", targetKind: "rule", targetId: "loose", on: false, mode: null });
+    setRuleSetting(m.db, { owner: { kind: "repository", repositoryKey: REPOSITORY }, folder: "web/legacy", targetKind: "rule", targetId: "loose", on: false, mode: null });
+    setRuleSetting(m.db, { owner: { kind: "checkout", checkoutPath: "/work/a-off" }, folder: "web", targetKind: "rule", targetId: "loose", on: false, mode: null });
+    setRuleSetting(m.db, { owner: { kind: "repository", repositoryKey: OTHER_REPOSITORY }, folder: "", targetKind: "rule", targetId: "loose", on: false, mode: null });
+    setRuleSetting(m.db, { owner: { kind: "repository", repositoryKey: OTHER_REPOSITORY }, folder: "web", targetKind: "rule", targetId: "loose", on: false, mode: null });
+    setRuleSetting(m.db, { owner: { kind: "checkout", checkoutPath: "/work/b" }, folder: "web", targetKind: "rule", targetId: "loose", on: false, mode: null });
+    setRuleSetting(m.db, { owner: { kind: "repository", repositoryKey: OTHER_REPOSITORY }, folder: "", targetKind: "rule", targetId: "no-console", on: false, mode: null });
+
     // What a 0.2 copy whose text this Rerail refuses reads as: a row that does not read.
-    m.db.run(sql`UPDATE library_rules SET document_json = json_set(document_json, '$.rule.clauses', json('[]')) WHERE rule_id = 'loose-copy'`);
+    m.db.run(sql`UPDATE library_rules SET document_json = json_set(document_json, '$.rule.clauses', json('[]')) WHERE rule_id IN ('loose-copy', 'no-console-copy')`);
 
-    const { items } = runToEnd(m);
-    expect(items.find(item => item.kind === "setting")).toMatchObject({ id: `loose@${REPOSITORY}`, outcome: "refuse", fix: expect.stringContaining("original:loose-copy=on") });
+    const unrelatedSettings = () => m.db.select().from(ruleSettings).all()
+      .filter(row => !(row.ownerKind === "repository" && row.ownerId === REPOSITORY && row.folder === "web" && row.targetId === "loose"))
+      .sort((a, b) => `${a.ownerKind}\0${a.ownerId}\0${a.folder}\0${a.targetId}`.localeCompare(`${b.ownerKind}\0${b.ownerId}\0${b.folder}\0${b.targetId}`));
+    const unrelatedBefore = unrelatedSettings();
 
-    runToEnd(m, { ...m.options, answers: new Map([["original:loose-copy", "on"]]) });
-    expect(m.db.select().from(ruleSettings).all()).toEqual([]);
+    const before = runToEnd(m);
+    expect(before.items.filter(item => item.kind === "setting")).toEqual([
+      expect.objectContaining({ id: `loose@${REPOSITORY}/web`, outcome: "refuse", fix: expect.stringContaining("original:loose-copy=on") }),
+    ]);
+
+    const recovered = runToEnd(m, {
+      ...m.options,
+      answers: new Map([["original:loose-copy", "on"], ["original:no-console-copy", "on"]]),
+    });
+    expect(recovered.items.filter(item => item.kind === "setting")).toEqual([
+      expect.objectContaining({ id: `loose@${REPOSITORY}/web`, outcome: "rewrite" }),
+    ]);
+    expect(unrelatedSettings()).toEqual(unrelatedBefore);
+
+    const ruleAt = (repo: string, checkoutPath: string, path: string, id: string): EffectiveRule | undefined =>
+      loadCheckoutRuleSet(m.db, m.options.installed, checkout(checkoutPath, repo), RUNNING, [])
+        .rulesFor(path).find(rule => rule.document.rule.id === id);
+
+    // Recovered in A's replacement folder, while A's unrelated folders, lint-config setting, checkout override, and all of B stay off.
+    expect(ruleAt(REPOSITORY, "/work/a", "web/app.ts", "loose")?.on).toBe(true);
+    expect(ruleAt(REPOSITORY, "/work/a", "api/app.ts", "loose")?.on).toBe(false);
+    expect(ruleAt(REPOSITORY, "/work/a", "web/legacy/old.ts", "loose")?.on).toBe(false);
+    expect(ruleAt(REPOSITORY, "/work/a", "calibrated/app.ts", "loose")?.on).toBe(false);
+    expect(ruleAt(REPOSITORY, "/work/a-off", "web/app.ts", "loose")?.on).toBe(false);
+    expect(ruleAt(OTHER_REPOSITORY, "/work/b-other", "api/app.ts", "loose")?.on).toBe(false);
+    expect(ruleAt(OTHER_REPOSITORY, "/work/b-other", "web/app.ts", "loose")?.on).toBe(false);
+    expect(ruleAt(OTHER_REPOSITORY, "/work/b", "web/app.ts", "loose")?.on).toBe(false);
+    expect(ruleAt(OTHER_REPOSITORY, "/work/b", "api/app.ts", "no-console")?.on).toBe(false);
+
+    // Subsequent sync is a converged no-op with no setting refusals.
+    const after = runToEnd(m);
+    expect(after.plan.pending).toBe(false);
+    expect(after.items.filter(item => item.kind === "setting")).toEqual([]);
+  });
+
+  it.each([
+    {
+      name: "default-off pack rule with no mode/suppressions/config override (former delete path)",
+      originalId: "no-var",
+      copyId: "no-var-copy",
+      setup(db: RerailDatabase, catalog: RuleCatalog) {
+        addAttachment(db, { repositoryKey: REPOSITORY, folder: "", sourceKind: "pack", sourceId: "lint" });
+        addAttachment(db, { repositoryKey: OTHER_REPOSITORY, folder: "", sourceKind: "pack", sourceId: "lint" });
+        setRuleSetting(db, { owner: { kind: "repository", repositoryKey: REPOSITORY }, folder: "", targetKind: "rule", targetId: "no-var", on: true, mode: null });
+        copyRerailRuleToLibrary(db, catalog, REPOSITORY, "no-var", codeRule("no-var-copy"), { id: "no-var-copy" });
+      },
+      affectedPath: "src/a.ts",
+      expected: { on: true, mode: "log", suppressions: "honour", config: null },
+      checkUnrelated(ruleAt: (repo: string, path: string, id: string) => EffectiveRule | undefined) {
+        expect(ruleAt(OTHER_REPOSITORY, "src/a.ts", "no-var")?.on).toBe(false);
+      },
+    },
+    {
+      name: "default-off pack rule preserves mode, suppressions, config, and unrelated repository",
+      originalId: "opt-rule",
+      copyId: "opt-rule-copy",
+      setup(db: RerailDatabase, catalog: RuleCatalog) {
+        addAttachment(db, { repositoryKey: REPOSITORY, folder: "", sourceKind: "pack", sourceId: "lint" });
+        addAttachment(db, { repositoryKey: OTHER_REPOSITORY, folder: "", sourceKind: "pack", sourceId: "lint" });
+        setRuleSetting(db, {
+          owner: { kind: "repository", repositoryKey: REPOSITORY },
+          folder: "",
+          targetKind: "rule",
+          targetId: "opt-rule",
+          on: true,
+          mode: "steer",
+          suppressions: "ignore",
+          config: { word: "alert", message: "No alert" },
+        });
+        setRuleSetting(db, {
+          owner: { kind: "repository", repositoryKey: OTHER_REPOSITORY },
+          folder: "",
+          targetKind: "rule",
+          targetId: "opt-rule",
+          on: false,
+          mode: null,
+        });
+        copyRerailRuleToLibrary(db, catalog, REPOSITORY, "opt-rule", codeRule("opt-rule-copy"), { id: "opt-rule-copy" });
+      },
+      affectedPath: "src/a.ts",
+      expected: { on: true, mode: "steer", suppressions: "ignore", config: { word: "alert", message: "No alert" }, configError: null },
+      checkUnrelated(ruleAt: (repo: string, path: string, id: string) => EffectiveRule | undefined) {
+        const recovered = ruleAt(REPOSITORY, "src/a.ts", "opt-rule");
+        expect(recovered?.document.kind === "code" ? recovered.document.rule.clauses.find(c => c.id === "opt-rule:check") : undefined)
+          .toMatchObject({ forbid: { regex: { pattern: "\\balert\\(" } }, violation: { message: "No alert" } });
+        expect(ruleAt(OTHER_REPOSITORY, "src/a.ts", "opt-rule")?.on).toBe(false);
+      },
+    },
+    {
+      name: "inherited-off pack setting (parent and same folder) enables the original without turning the pack on",
+      originalId: "no-console",
+      copyId: "no-console-copy",
+      setup(db: RerailDatabase, catalog: RuleCatalog) {
+        addAttachment(db, { repositoryKey: REPOSITORY, folder: "web", sourceKind: "pack", sourceId: "lint" });
+        addAttachment(db, { repositoryKey: REPOSITORY, folder: "api", sourceKind: "pack", sourceId: "lint" });
+        setRuleSetting(db, { owner: { kind: "repository", repositoryKey: REPOSITORY }, folder: "", targetKind: "pack", targetId: "lint", on: false, mode: null });
+        setRuleSetting(db, { owner: { kind: "repository", repositoryKey: REPOSITORY }, folder: "web", targetKind: "pack", targetId: "lint", on: false, mode: null });
+        setRuleSetting(db, { owner: { kind: "repository", repositoryKey: REPOSITORY }, folder: "web", targetKind: "rule", targetId: "no-console", on: false, mode: "block", suppressions: "ignore" });
+        upsertLibraryRule(db, catalog, codeRule("no-console-copy"), "code", { copiedFromRuleId: "no-console" });
+        addAttachment(db, { repositoryKey: REPOSITORY, folder: "web", sourceKind: "library_rule", sourceId: "no-console-copy" });
+      },
+      affectedPath: "web/a.ts",
+      expected: { on: true, mode: "block", suppressions: "ignore" },
+      checkUnrelated(ruleAt: (repo: string, path: string, id: string) => EffectiveRule | undefined) {
+        expect(ruleAt(REPOSITORY, "api/a.ts", "no-console")?.on).toBe(false);
+        expect(ruleAt(REPOSITORY, "web/a.ts", "no-var")?.on).toBe(false);
+      },
+    },
+    {
+      name: "inherited-off parent-folder rule setting enables only the copy's attachment folder",
+      originalId: "no-console",
+      copyId: "no-console-copy",
+      setup(db: RerailDatabase, catalog: RuleCatalog) {
+        addAttachment(db, { repositoryKey: REPOSITORY, folder: "", sourceKind: "pack", sourceId: "lint" });
+        addAttachment(db, { repositoryKey: REPOSITORY, folder: "web", sourceKind: "pack", sourceId: "lint" });
+        setRuleSetting(db, { owner: { kind: "repository", repositoryKey: REPOSITORY }, folder: "", targetKind: "rule", targetId: "no-console", on: false, mode: null });
+        setRuleSetting(db, { owner: { kind: "repository", repositoryKey: REPOSITORY }, folder: "web", targetKind: "rule", targetId: "no-console", on: false, mode: "block", suppressions: "ignore" });
+        upsertLibraryRule(db, catalog, codeRule("no-console-copy"), "code", { copiedFromRuleId: "no-console" });
+        addAttachment(db, { repositoryKey: REPOSITORY, folder: "web", sourceKind: "library_rule", sourceId: "no-console-copy" });
+      },
+      affectedPath: "web/a.ts",
+      expected: { on: true, mode: "block", suppressions: "ignore" },
+      checkUnrelated(ruleAt: (repo: string, path: string, id: string) => EffectiveRule | undefined) {
+        expect(ruleAt(REPOSITORY, "api/a.ts", "no-console")?.on).toBe(false);
+      },
+    },
+  ])("original:<copy>=on resolves to effective on:true for $name", async ({ originalId, copyId, setup, affectedPath, expected, checkUnrelated }) => {
+    const m = await machine();
+    const configurableSource = {
+      format: "rerail.policy/v1",
+      id: "opt-rule",
+      revision: 1,
+      mode: "block",
+      clauses: [
+        { id: "options", define: { options: { word: { type: "string", default: "print" }, message: { type: "string", default: "No print" } } } },
+        {
+          id: "opt-rule:check",
+          violation: { anchor: "witness.span", code: "FORBIDDEN_WORD", message: { $option: "message" } },
+          forbid: { regex: { pattern: { $option: "word", template: "\\b{}\\(" }, source: "file.content" } },
+        },
+      ],
+    };
+    const baseLint = m.options.installed.packs.get("lint")!;
+    const catalog: RuleCatalog = {
+      ...m.options.installed,
+      documents: new Map([...m.options.installed.documents, ["opt-rule", { kind: "code", rule: codeRuleSchema.parse(configurableSource) }]]),
+      sources: new Map([...m.options.installed.sources, ["opt-rule", configurableSource]]),
+      packs: new Map([["lint", { ...baseLint, rules: [...baseLint.rules, { id: "opt-rule", kind: "code", title: "Opt rule", group: "Lint", mode: "log", on: false }] }]]),
+      packOf: new Map([...m.options.installed.packOf, ["opt-rule", "lint"]]),
+    };
+    const options = { ...m.options, installed: catalog };
+    addRepository(m.db, REPOSITORY, 1);
+    addRepository(m.db, OTHER_REPOSITORY, 1);
+    setup(m.db, catalog);
+    m.db.run(sql`UPDATE library_rules SET document_json = json_set(document_json, '$.rule.clauses', json('[]')) WHERE rule_id = ${copyId}`);
+
+    const ruleAt = (repo: string, path: string, id: string): EffectiveRule | undefined =>
+      loadCheckoutRuleSet(m.db, catalog, checkout(`/work/${repo}`, repo), RUNNING, [])
+        .rulesFor(path).find(rule => rule.document.rule.id === id);
+
+    expect(ruleAt(REPOSITORY, affectedPath, originalId)?.on).toBe(false);
+
+    const { items } = runToEnd(m, { ...options, answers: new Map([[`original:${copyId}`, "on"]]) });
+    expect(items.some(item => item.kind === "setting" && item.outcome === "rewrite")).toBe(true);
+    expect(ruleAt(REPOSITORY, affectedPath, originalId)).toMatchObject(expected);
+    checkUnrelated(ruleAt);
   });
 });
 

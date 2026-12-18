@@ -22,7 +22,7 @@
  */
 import { existsSync, lstatSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { and, eq, sql } from "drizzle-orm";
+import { and, asc, eq, isNull, sql } from "drizzle-orm";
 import { withHomeLock, type LockEngine } from "../../native/file-lock.js";
 import { RERAIL_DATABASE_FILE, type RerailDatabase } from "../../storage/database.js";
 import { openObservedSqlite } from "../../storage/damage/observed-sqlite.js";
@@ -695,21 +695,38 @@ function itemsOf(state: HomeRuleState, folder: string, shadowedIn: readonly stri
 interface OriginalOff {
   readonly copy: string;
   readonly original: string;
-  readonly ownerKind: "repository" | "checkout";
+  readonly ownerKind: "repository";
   readonly ownerId: string;
   readonly folder: string;
 }
 
 function originalOffSettings(db: RerailDatabase, states: readonly HomeRuleState[]): OriginalOff[] {
   const copies = states.filter(state => state.row?.copiedFrom != null);
+  if (copies.length === 0) return [];
+  const hasOrigin = tableColumns(db.$client, "rule_settings").includes("origin");
   const found: OriginalOff[] = [];
   for (const state of copies) {
     const [stored] = storedLibraryRows(db, eq(libraryRules.ruleId, state.id));
     if (stored === undefined || readLibraryRow(stored, db.$client.name).ok) continue;
     const original = state.row!.copiedFrom!;
-    for (const setting of db.select().from(ruleSettings)
-      .where(and(eq(ruleSettings.targetKind, "rule"), eq(ruleSettings.targetId, original), eq(ruleSettings.on, false))).all()) {
-      found.push({ copy: state.id, original, ownerKind: setting.ownerKind, ownerId: setting.ownerId, folder: setting.folder });
+    for (const setting of db.select({ ownerId: ruleSettings.ownerId, folder: ruleSettings.folder })
+      .from(ruleSettings)
+      .innerJoin(ruleAttachments, and(
+        eq(ruleAttachments.sourceKind, "library_rule"),
+        eq(ruleAttachments.sourceId, state.id),
+        eq(ruleAttachments.repositoryKey, ruleSettings.ownerId),
+        eq(ruleAttachments.folder, ruleSettings.folder),
+      ))
+      .where(and(
+        eq(ruleSettings.ownerKind, "repository"),
+        eq(ruleSettings.targetKind, "rule"),
+        eq(ruleSettings.targetId, original),
+        eq(ruleSettings.on, false),
+        hasOrigin ? isNull(ruleSettings.origin) : undefined,
+      ))
+      .orderBy(asc(ruleSettings.ownerId), asc(ruleSettings.folder))
+      .all()) {
+      found.push({ copy: state.id, original, ownerKind: "repository", ownerId: setting.ownerId, folder: setting.folder });
     }
   }
   return found;
@@ -891,14 +908,30 @@ export function applyHomeRulePlan(db: RerailDatabase, options: HomeRuleSyncOptio
 
   const turnOn = originAnswers(db, plan.states, options);
   if (turnOn.length > 0) {
+    const hasOrigin = tableColumns(db.$client, "rule_settings").includes("origin");
     writer.database("home rules: turn By Rerail rules back on where a copy that does not run turned them off", () => db.transaction(tx => {
       for (const found of turnOn) {
-        const at = and(eq(ruleSettings.ownerKind, found.ownerKind as "repository" | "checkout"), eq(ruleSettings.ownerId, found.ownerId),
-          eq(ruleSettings.folder, found.folder), eq(ruleSettings.targetKind, "rule"), eq(ruleSettings.targetId, found.original));
-        const setting = tx.select().from(ruleSettings).where(at).get();
-        if (setting === undefined) continue;
-        if (setting.mode === null && setting.suppressions === null && setting.config === null) tx.delete(ruleSettings).where(at).run();
-        else tx.update(ruleSettings).set({ on: null, updatedAt: now() }).where(at).run();
+        const attached = tx.select({ id: ruleAttachments.sourceId }).from(ruleAttachments).where(and(
+          eq(ruleAttachments.sourceKind, "library_rule"),
+          eq(ruleAttachments.sourceId, found.copy),
+          eq(ruleAttachments.repositoryKey, found.ownerId),
+          eq(ruleAttachments.folder, found.folder),
+        )).get();
+        if (attached === undefined) continue;
+        // Explicitly enable rather than clearing `on`, so default-off and inherited-off originals resolve to `on: true`
+        // while preserving mode, suppressions, config, and unrelated locations.
+        tx.update(ruleSettings)
+          .set({ on: true, ...(hasOrigin ? { origin: null } : {}), updatedAt: now() })
+          .where(and(
+            eq(ruleSettings.ownerKind, found.ownerKind),
+            eq(ruleSettings.ownerId, found.ownerId),
+            eq(ruleSettings.folder, found.folder),
+            eq(ruleSettings.targetKind, "rule"),
+            eq(ruleSettings.targetId, found.original),
+            eq(ruleSettings.on, false),
+            hasOrigin ? isNull(ruleSettings.origin) : undefined,
+          ))
+          .run();
       }
     }, { behavior: "immediate" }));
   }
