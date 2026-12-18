@@ -304,11 +304,14 @@ describe.each(PACKS)("pack $id", ({ id, npmName, version }) => {
       try {
         const { page } = dashboard;
         await expectPage(page.locator(".shead")).toContainText(`${total} ${total === 1 ? "violation" : "violations"}`);
-        // The page loads the transcript a page at a time, newest first, and lists the rules of the violations in what it loaded.
+        // The header can precede the transcript. Its first event row means the first page and paging controls are drawn.
+        await page.locator("#content .tl .evt").first().waitFor();
+        // The filter lists loaded violations only; reach the start before comparing it with the complete session.
         const earlier = page.locator('[data-act="earlier"]');
-        for (let pages = 0; pages < 500 && await earlier.isVisible(); pages++) {
+        while (await earlier.isVisible()) {
+          const before = await earlier.innerText();
           await earlier.click();
-          await page.waitForTimeout(200);
+          await expectPage(page.getByRole("button", { name: before, exact: true })).toBeHidden();
         }
         await expectPage(page.locator("#srule option")).toHaveCount(run.length + 1);
         const options = await page.locator("#srule option").allTextContents();
