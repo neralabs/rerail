@@ -145,6 +145,8 @@ export const GROUPS = {
 /** Outputs of the `changes` job this check leaves alone, and why. */
 export const UNGUARDED = {
   "release-pr": "whether this is the Release pull request, which its branch decides, no file path",
+  "merge-base": "cumulative merge_group base SHA resolved against the target branch, no file path",
+  "pack-publish": "Tier-1 pull_request override that keeps conformance evidence on pack-data and rule PRs; conformance owns the import closure",
   rust: "the Rust jobs build and test crates; cargo's inputs are no TypeScript import closure",
   fuzz: "the lean parser fuzzing builds crates with cargo-fuzz; cargo's inputs are no TypeScript import closure",
   "rust-all": "scripts/check/ci/rust-selection.mjs selects from cargo's packages and module trees, no import closure",
@@ -154,9 +156,9 @@ export const UNGUARDED = {
   "rust-engine": "scripts/check/ci/rust-selection.mjs, as rust-all",
 };
 
-/** The `changes` output of filter `name`: the filter's answer on a pull request it could list whole, else `'true'`. */
+/** The `changes` output of filter `name`: the filter's answer on a pull request or merge_group it could list whole, else `'true'`. */
 export const expectedOutput = (name) =>
-  `\${{ github.event_name == 'pull_request' && github.event.pull_request.changed_files < 3000 && steps.filter.outputs.${name} || 'true' }}`;
+  `\${{ ((github.event_name == 'pull_request' && github.event.pull_request.changed_files < 3000) || (github.event_name == 'merge_group' && steps.merge-base.outputs.sha != '')) && steps.filter.outputs.${name} || 'true' }}`;
 
 /** Why `glob` would be read differently here than by paths-filter, or undefined. */
 function unsupportedGlob(glob) {

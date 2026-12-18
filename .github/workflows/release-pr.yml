@@ -139,7 +139,8 @@ jobs:
           RELEASE_CORE_REFUSALS: ${{ needs.core-refusals.outputs.refusals }}
         run: node scripts/release/release-version.mjs "$RUNNER_TEMP/release-pr.md"
 
-      # The commit is the app's bot user's, as GitHub attributes it.
+      # The commit is the app's bot user's, as GitHub attributes it. Skip rewriting while the Release pull request is
+      # actively in the merge queue so a preceding merge does not dequeue it or wipe its release-prep commit.
       - name: Open or update the Release pull request
         if: steps.version.outputs.releasable == 'true'
         env:
@@ -148,6 +149,17 @@ jobs:
           BOT: ${{ steps.app-token.outputs.app-slug }}[bot]
         run: |
           set -euo pipefail
+          number="$(gh pr list --head "$RELEASE_BRANCH" --base main --state open --json number --jq '.[0].number // empty')"
+          if [ -n "$number" ]; then
+            # shellcheck disable=SC2016 # literal $variables: GraphQL's, not the shell's
+            in_queue="$(gh api graphql -F owner="${GITHUB_REPOSITORY%/*}" -F name="${GITHUB_REPOSITORY#*/}" -F pr="$number" \
+              -f query='query($owner: String!, $name: String!, $pr: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $pr) { isInMergeQueue } } }' \
+              --jq '.data.repository.pullRequest.isInMergeQueue // false')"
+            if [ "$in_queue" = "true" ]; then
+              echo "::notice::Release pull request #$number is in the merge queue; skipping rewrite until it lands or leaves the queue."
+              exit 0
+            fi
+          fi
           git config user.name "$BOT"
           id="$(gh api "/users/${BOT}" --jq .id)"
           git config user.email "${id}+${BOT}@users.noreply.github.com"
@@ -155,7 +167,6 @@ jobs:
           git add --all
           git commit --quiet --message "Release"
           git push --force "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "HEAD:refs/heads/${RELEASE_BRANCH}"
-          number="$(gh pr list --head "$RELEASE_BRANCH" --base main --state open --json number --jq '.[0].number // empty')"
           if [ -n "$number" ]; then
             gh pr edit "$number" --title "Release" --body-file "$RUNNER_TEMP/release-pr.md"
           else

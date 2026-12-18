@@ -74,9 +74,10 @@ describe("check-ci-paths", () => {
     ]);
   });
 
-  it("requires the files every job shares, a fail-open output, and the gated job to need changes and test its output", async () => {
+  it("requires the files every job shares, a fail-open output covering merge_group, and the gated job to need changes and test its output", async () => {
     const filters = "score:\n  - 'tool/**'\n  - 'lib/**'\n  - 'data/**'\n  - 'package.json'";
-    const text = workflow({ filters, outputs: { score: "${{ steps.filter.outputs.score }}" }, gate: "always()" });
+    const prOnly = "${{ github.event_name == 'pull_request' && github.event.pull_request.changed_files < 3000 && steps.filter.outputs.score || 'true' }}";
+    const text = workflow({ filters, outputs: { score: prOnly }, gate: "always()" });
     const problems = await ciPathProblems(repository({ ".github/workflows/ci.yml": text, ...SOURCES }), SCORE, {});
     expect(problems.map(({ path, message }) => path ?? message)).toEqual([
       `changes output score must be ${expectedOutput("score")}, so it fails open`,
