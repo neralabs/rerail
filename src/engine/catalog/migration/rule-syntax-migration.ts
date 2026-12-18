@@ -281,6 +281,16 @@ function said(port: RerailSourceMigration): string {
   return [...changed, ...differ.length === 0 ? [] : [`It may find other things than on Rerail 0.2: ${differ.join("; ")}`]].join(". ");
 }
 
+function refusalReasonFor(entry: RuleFilePort, blocked: readonly RuleFilePort[], ported: ReadonlyMap<string, string>): string {
+  if (entry.kind === "policy") {
+    const unported = blocked.filter(other => !ported.has(other.path));
+    if (unported.length > 0) {
+      return `it includes a library that cannot be ported: ${unported.map(other => `${other.file} (${other.reason ?? "cannot be ported"})`).join("; ")}. It is left unstamped.`;
+    }
+  }
+  return `its port shares a changed library with files that cannot be ported: ${blocked.map(other => other.file).join(", ")}.`;
+}
+
 /**
  * What porting the repository at `root` to this Rerail's rule language does to each of its `.rerail` files, checked by
  * this engine; nothing is written.
@@ -398,18 +408,19 @@ export async function planRuleSyntaxPorts(root: string, coreVersion: string): Pr
       out.push({ ...base, outcome: "refuse", text, reason: users.length === 0 ? "no rule file includes it, so its port cannot be checked." : `a rule file that includes it cannot be ported: ${users.filter(user => verdicts.get(user) === "refuse").map(user => relative(root, user).split(sep).join("/")).join(", ")}.`, fix: PORT_FIX });
     }
   }
-  // A changed shared library and every policy using it form one write group. Refusals propagate through the group,
-  // including chains of shared libraries, so no accepted policy is checked against a library we then leave unchanged.
+  // A refused library (whether refused for its own semantic hazards or because another consumer of a changed library
+  // failed) prevents every direct or transitive consumer policy from being stamped or rewritten, and a refused policy
+  // prevents any changed library it includes from being partially ported underneath it.
   let propagated: boolean;
   do {
     propagated = false;
     for (const [index, entry] of out.entries()) {
       if (entry.outcome === "refuse") continue;
       const blocked = entry.kind === "policy"
-        ? out.filter(other => other.kind === "library" && other.outcome === "refuse" && ported.has(other.path) && includesOf(entry.path).includes(other.path))
+        ? out.filter(other => other.kind === "library" && other.outcome === "refuse" && includesOf(entry.path).includes(other.path))
         : entry.outcome === "rewrite" ? out.filter(other => other.kind === "policy" && other.outcome === "refuse" && includesOf(other.path).includes(entry.path)) : [];
       if (blocked.length === 0) continue;
-      out[index] = { ...entry, outcome: "refuse", text: texts.get(entry.path)!, reason: `its port shares a changed library with files that cannot be ported: ${blocked.map(other => other.file).join(", ")}.`, fix: PORT_FIX };
+      out[index] = { ...entry, outcome: "refuse", text: texts.get(entry.path)!, reason: refusalReasonFor(entry, blocked, ported), fix: PORT_FIX };
       propagated = true;
     }
   } while (propagated);

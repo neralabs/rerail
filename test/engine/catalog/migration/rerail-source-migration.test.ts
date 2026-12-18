@@ -173,6 +173,90 @@ describe("migrateRerailSource", () => {
   });
 
   it.each([
+    [
+      "core node document fact",
+      [
+        ".decl defs(x: symbol)",
+        'defs(x) :- kind(n, "function_declaration"), field(n, "name", m), text(m, x).',
+        ".decl seen(d: number, x: symbol)",
+        'seen(d, x) :- node(d, root, "program", _, _), defs(x).',
+        '.violation V(at: node) "Sees foo"',
+        'V(n) :- kind(n, "program"), docof(n, d), seen(d, "foo").',
+      ],
+    ],
+    [
+      "declared place-bearing derived relation",
+      [
+        ".decl defs(x: symbol)",
+        'defs(x) :- kind(n, "function_declaration"), field(n, "name", m), text(m, x).',
+        ".decl prog(n: node, d: number)",
+        'prog(n, d) :- kind(n, "program"), docof(n, d).',
+        ".decl seen(d: number, x: symbol)",
+        "seen(d, x) :- prog(r, d), defs(x).",
+      ],
+    ],
+    [
+      "declared doc-bearing derived relation",
+      [
+        ".decl defs(x: symbol)",
+        'defs(x) :- kind(n, "function_declaration"), field(n, "name", m), text(m, x).',
+        ".decl target_doc(d: doc)",
+        "target_doc(d) :- doc(d, _, _).",
+        ".decl seen(d: number, x: symbol)",
+        "seen(d, x) :- target_doc(d), defs(x).",
+      ],
+    ],
+  ])("detects per-document keying when document binding flows through %s", (_, body) => {
+    const source = `${RULE}${body.join("\n")}\n`;
+    const port = migrateRerailSource(source);
+    expect(port.source).toBe(source);
+    expect(port.changes).toEqual([]);
+    expect(port.gaps).toEqual(port.differences);
+    expect(port.differences).toEqual([
+      expect.objectContaining({
+        code: "per-document",
+        reason: expect.stringContaining("`seen` binds a document and reads `defs`"),
+      }),
+    ]);
+  });
+
+  it.each([
+    [
+      "place-bearing violation reading an unkeyed placeless relation",
+      [
+        ".decl defs(x: symbol)",
+        'defs(x) :- kind(n, "function_declaration"), field(n, "name", m), text(m, x).',
+        '.violation V(at: node, d: number) "Sees foo {d}"',
+        'V(n, d) :- kind(n, "program"), docof(n, d), defs("foo").',
+      ],
+    ],
+    [
+      "place-bearing derived relation reading an unkeyed placeless relation",
+      [
+        ".decl defs(x: symbol)",
+        'defs(x) :- kind(n, "function_declaration"), field(n, "name", m), text(m, x).',
+        ".decl seen(n: node, x: symbol)",
+        'seen(n, x) :- kind(n, "program"), docof(n, d), defs(x).',
+      ],
+    ],
+    [
+      "placeless relation reading a constant fact table beside a document binder",
+      [
+        ".decl wanted(x: symbol)",
+        'wanted("foo").',
+        ".decl seen(d: number, x: symbol)",
+        'seen(d, x) :- node(d, root, "program", _, _), wanted(x).',
+      ],
+    ],
+  ])("does not flag unkeyed placeless reads for %s", (_, body) => {
+    const source = `${RULE}${body.join("\n")}\n`;
+    const port = migrateRerailSource(source);
+    expect(port.gaps).toEqual([]);
+    expect(port.differences).toEqual([]);
+    expect(port.source).toBe(stamped(source));
+  });
+
+  it.each([
     ['#include "vue/vue-01.rerail"', "implicit Vue view-grammar specialization"],
     ['V(n) :- annotation(n), kind(n, "call").', "Python string annotations"],
   ])("leaves legacy implicit contexts unstamped: %s", (construct, reason) => {
