@@ -6,7 +6,7 @@
  * `.rerail` rule files with `.test` blocks whose fixtures are read `from "../cases/…"`, and the cases. On top of it the
  * person adds Rerail's own packs, keeps rules on this computer (in the database), and turns rules off and to Log.
  *
- * {@link SYNTHETIC_CORPUS} is that shape with invented rules. `RERAIL_JOURNEY_UPGRADE_CORPUS` names a folder of the same
+ * {@link syntheticCorpus} is that shape with invented rules. `RERAIL_JOURNEY_UPGRADE_CORPUS` names a folder of the same
  * shape to use instead (a team's real packs, run where they may be read, and never committed here).
  *
  * {@link recordState} reads what the person has, through the installed Rerail's own commands and API, so a record taken
@@ -14,6 +14,7 @@
  */
 import { lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, sep } from "node:path";
+import { describeDeadlineMs } from "../../src/engine/index.js";
 import { daemonClient } from "./daemon-client.js";
 import { pollUntil, type Sandbox } from "./sandbox.js";
 import { scriptedSession, type TurnResult } from "./scripted-agent.js";
@@ -490,6 +491,7 @@ async function ruleTests(sandbox: Sandbox, files: readonly string[], parallel = 
         const report = JSON.parse(ran.stdout) as { tests?: Array<{ test: string; status: string; findings?: string[] }> };
         ruleTestsByFile[file] = (report.tests ?? []).map((each) => ({ test: each.test, status: each.status, findings: [...(each.findings ?? [])].sort() }));
         if (ran.status !== 0) errors[file] = `${ran.stdout}\n${ran.stderr}`.trim();
+        else if (ruleTestsByFile[file]!.length === 0) errors[file] = "No test blocks were reported for this rule file.";
       } catch {
         errors[file] = `exit ${ran.status}: ${ran.stdout}\n${ran.stderr}`.trim();
       }
@@ -511,9 +513,6 @@ async function scan(sandbox: Sandbox): Promise<StateRecord["scan"]> {
     return { status: "failed", findings: [], rules: [], error: `exit ${ran.status}: ${ran.stdout}\n${ran.stderr}`.trim() };
   }
 }
-
-/** How long a record waits for the repository packs' rules to be listed before it reads what is listed. */
-const RULES_LISTED_WITHIN_MS = 180_000;
 
 /** A session that writes each file in `breaks` (relative to the repository), and the rules each write was steered by. */
 async function steeredBy(sandbox: Sandbox, sessionId: string, breaks: Record<string, string>): Promise<Record<string, string[]>> {
@@ -549,7 +548,7 @@ export async function recordState(sandbox: Sandbox, options: { files: readonly s
   await pollUntil(async () => {
     const listed = new Set((await listedRules(sandbox)).map((each) => each.rule.id));
     return options.rules.every((id) => listed.has(id));
-  }, RULES_LISTED_WITHIN_MS);
+  }, describeDeadlineMs(sandbox.env("person")) + 30_000);
   const version = (await sandbox.rerail(["version"])).stdout.trim().replace(/^rerail /u, "");
   const gitStatus = gitAsPerson(sandbox, ["status", "--porcelain"]);
   const packsList = await sandbox.rerail(["packs", "list"]);

@@ -28,7 +28,10 @@ There are two suites:
      release tested keeps the rules, history and steering without touching repository files, and spreads uncommitted
      main-checkout `.rerail/rules/` to linked worktrees; an update from the last 0.2 release of a team whose repository
      holds its own rule packs, with rules kept on this computer and rule settings, which keeps the packs' rules and
-     their findings, the kept rules and every setting, for the person and for a teammate who updates later; an
+     their findings, the kept rules and every setting, for the person and for a teammate who updates later. Both update
+     before one explicitly migrates the repository's files and the other pulls the commit. A private corpus run supplies
+     its known positive totals as `RERAIL_JOURNEY_UPGRADE_EXPECTED_TESTS` and `RERAIL_JOURNEY_UPGRADE_EXPECTED_FINDINGS`
+     alongside `RERAIL_JOURNEY_UPGRADE_CORPUS`, so empty or failed baselines cannot pass; an
      uninstall that keeps the data, then a set-up again that brings it back; then an uninstall that removes everything.
 
   The agent tier's `agent/skills.journey.ts` plays the first two with a real Claude Code, and is reviewed as a flow.
