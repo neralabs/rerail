@@ -32,6 +32,7 @@ import {
   REPOSITORY_MANIFEST_SIZE_LABEL,
 } from "../../engine/catalog/repository-rules/repository-manifest.js";
 import { declaredFolderProblems, packsListedTwiceMessage, referencedConfigurationProblem } from "../../engine/catalog/repository-rules/tree-configuration.js";
+import { RERAIL_PACK_CORE_FLOOR } from "../../engine/catalog/rule-catalog.js";
 import { readRuleFileText } from "../../engine/catalog/rule-documents.js";
 import { RERAIL_PUBLISHER, rulePackPackageOf, rulePackPublisher } from "../../engine/catalog/rule-packs.js";
 import { runGit } from "../../engine/git.js";
@@ -71,9 +72,10 @@ export interface ConfigMigrationPlan {
   readonly writes: readonly { readonly path: string; readonly text: string | null }[];
   readonly done: readonly string[];
   /**
-   * When the plan removes `.rerail/packs.json`: the Rerail every machine and CI job that scans the repository must run
-   * before it is applied, since an earlier one scans without the packs (0.2.x) or stops (0.3.0, 0.3.1). The person
-   * confirms it (`--every-scanner-updated`); the command cannot see the other machines.
+   * When the plan removes `.rerail/packs.json` or adds home packs to `.rerail/rerail.json`: the Rerail every machine
+   * and CI job that scans the repository must run before it is applied, since an earlier one scans without the packs
+   * (0.2.x) or stops (0.3.0..before `scannersFloor`). The person confirms it (`--every-scanner-updated`); the command
+   * cannot see the other machines.
    */
   readonly scannersFloor?: string;
   readonly packs: readonly ConfigMigrationPack[];
@@ -149,6 +151,13 @@ function unlistedPackFolders(root: string, entries: readonly unknown[]): string[
   ];
 }
 
+/** Whether `packageName`@`version` is a Rerail-published pack pinned to a release before `RERAIL_PACK_CORE_FLOOR` (0.3.0). */
+export function isPreBreakingRerailPackPin(packageName: string, version: string): boolean {
+  return rulePackPublisher(packageName) === RERAIL_PUBLISHER
+    && semver.valid(version) !== null
+    && semver.lt(version, `${RERAIL_PACK_CORE_FLOOR}-0`);
+}
+
 /**
  * The Rerail packs `entries` pin at a version published before Rerail 0.3.0: Rerail 0.3.0 and later refuse such a pack
  * when it ships `.rerail` rules written for an earlier Rerail, which only its package tells (a scan names it). Said,
@@ -158,12 +167,12 @@ function prerelease0_3Pins(entries: readonly unknown[]): string[] {
   const pins = entries.flatMap(entry => {
     const id = field(entry, "id");
     const version = field(entry, "version");
-    if (typeof id !== "string" || typeof version !== "string" || semver.valid(version) === null) return [];
+    if (typeof id !== "string" || typeof version !== "string") return [];
     const packageName = rulePackPackageOf(id);
-    return packageName !== undefined && rulePackPublisher(packageName) === RERAIL_PUBLISHER && semver.lt(version, "0.3.0-0") ? [`${id} ${version}`] : [];
+    return packageName !== undefined && isPreBreakingRerailPackPin(packageName, version) ? [`${id} ${version}`] : [];
   });
   return pins.length === 0 ? [] : [
-    `Pinned at a version published before Rerail 0.3.0: ${pins.join(", ")}. Rerail 0.3.0 and later refuse such a pack when its rules were written for an earlier Rerail (a scan names each); pin a version published for 0.3 (npm view @neralabs/rerail-pack-<id> version), or leave out "version" to follow the channel.`,
+    `Pinned at a version published before Rerail ${RERAIL_PACK_CORE_FLOOR}: ${pins.join(", ")}. Rerail ${RERAIL_PACK_CORE_FLOOR} and later refuse such a pack when its rules were written for an earlier Rerail (a scan names each); pin a version published for 0.3 (npm view @neralabs/rerail-pack-<id> version), or leave out "version" to follow the channel.`,
   ];
 }
 
@@ -395,7 +404,8 @@ export function planConfigMigration(root: string, coreVersion: string, options: 
   const unwritable = writeProblems(root, writes);
   if (unwritable.length > 0) return refuse([removesPacksFile ? "Nothing was moved:" : "Nothing was changed:", ...unwritable], items);
 
-  const scannersFloor = removesPacksFile ? floor ?? REPOSITORY_MANIFEST_PACKS_FLOOR : undefined;
+  const addsHomePacks = adding.length > 0;
+  const scannersFloor = removesPacksFile || addsHomePacks ? floor ?? REPOSITORY_MANIFEST_PACKS_FLOOR : undefined;
   const raised = core !== before && before !== undefined;
   const raisedLine = core === before ? [] : following
     ? [`Set "core" to "${core}"${raised ? ` (it was "${before}")` : ""}: the oldest Rerail that reads "channel", or a pack without "version", is ${REPOSITORY_MANIFEST_CHANNEL_FLOOR}.`]
@@ -405,10 +415,12 @@ export function planConfigMigration(root: string, coreVersion: string, options: 
     ? [`Removed ${PACKS_FILE}: ${REPOSITORY_MANIFEST_FILE} already lists the same packs (a move that stopped before removing it, or a merge that brought it back). Commit the change.`]
     : removesPacksFile
       ? [`Moved ${packCount(fileEntries!.length)} from ${PACKS_FILE} into ${REPOSITORY_MANIFEST_FILE} and removed ${PACKS_FILE}. Commit both changes.`]
-      : [`No other value in ${REPOSITORY_MANIFEST_FILE} changed; it is written back as indented JSON. Commit the change.`];
+      : addsHomePacks
+        ? [`${raw === undefined ? "Wrote" : "Updated"} ${REPOSITORY_MANIFEST_FILE}. Commit the change.`]
+        : [`No other value in ${REPOSITORY_MANIFEST_FILE} changed; it is written back as indented JSON. Commit the change.`];
   return {
     lines: [
-      ...scannersFloor === undefined ? [] : scannersLimit(scannersFloor),
+      ...scannersFloor === undefined ? [] : removesPacksFile ? scannersLimit(scannersFloor) : addedPacksLimit(scannersFloor),
       ...scannersFloor === undefined ? [] : earlierWorkflowPins(root, scannersFloor),
       ...prerelease0_3Pins(removesPacksFile && !finishing ? fileEntries! : []),
       ...homeLines,
@@ -429,5 +441,17 @@ export function scannersLimit(floor: string): string[] {
   return [
     `Rerail 0.2.x and earlier read neither ${REPOSITORY_MANIFEST_FILE} nor the packs it lists: once ${PACKS_FILE} is gone they scan this repository with .rerail/rules/ alone, and pass without its packs.`,
     `Releases from 0.3.0 and before ${floor} stop instead, asking for an update. So commit this only once every machine and CI job that scans this repository runs Rerail ${floor} or later; until then ${PACKS_FILE} is read by every release.`,
+  ];
+}
+
+/**
+ * What a release before `floor` does when home packs are written into `.rerail/rerail.json` without removing
+ * `.rerail/packs.json` (Decision 0809 §3): 0.2.x scans without them, and 0.3.0..before `floor` stop asking for an
+ * update, so adding them requires every scanner to be updated first.
+ */
+function addedPacksLimit(floor: string): string[] {
+  return [
+    `Rerail 0.2.x and earlier read neither ${REPOSITORY_MANIFEST_FILE} nor the packs it lists: they scan this repository with .rerail/rules/ alone, and pass without these packs.`,
+    `Releases from 0.3.0 and before ${floor} stop instead, asking for an update. So commit this only once every machine and CI job that scans this repository runs Rerail ${floor} or later.`,
   ];
 }

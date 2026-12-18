@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 vi.mock("node:fs", { spy: true });
 vi.mock("../../../src/engine/catalog/rule-catalog.js", { spy: true });
 import { runConfigCommand, type ConfigDocument } from "../../../src/cli/config/config-cli.js";
-import { addAttachment, openRerailDatabase, recordCheckout, runningCoreVersion } from "../../../src/engine/index.js";
+import { addAttachment, ENTRY_POINTS, nativePlatformSuffix, openRerailDatabase, recordCheckout, runningCoreVersion } from "../../../src/engine/index.js";
 import type { NpmRunner } from "../../../src/runtime/index.js";
 import { installPackDirectory } from "../../support/installed-packs.js";
 import { removeFolderSync } from "../../support/platform/remove-folder.js";
@@ -110,7 +110,7 @@ async function checkJson(root: string, ...args: string[]): Promise<{ status: num
 }
 
 /** The record's example pack list: a published pack with options, and a folder of rules kept in the repository. */
-const PACKS = [{ id: "complexity", version: "0.1.9", config: { ceiling: 50 } }, { path: "packs/own" }];
+const PACKS = [{ id: "complexity", version: "0.3.2", config: { ceiling: 50 } }, { path: "packs/own" }];
 const OWN_PACK = { "packs/own/own-rule.json": needle("own-rule", "OWN") };
 
 describe("rerail config check", () => {
@@ -140,12 +140,13 @@ describe("rerail config check", () => {
         file,
         files: [file],
         list: [
-          { from: "npm", id: "complexity", packageName: "@neralabs/rerail-pack-complexity", version: "0.1.9", config: { ceiling: 50 }, file },
+          { from: "npm", id: "complexity", packageName: "@neralabs/rerail-pack-complexity", version: "0.3.2", config: { ceiling: 50 }, file },
           { from: "repository", path: "packs/own", file },
         ],
       },
       rules: { checked: true, files: 2 },
       problems: [],
+      warnings: [],
     };
     expect(await checkJson(root)).toEqual({ status: 0, document: expected });
     expect(await checkJson(root, "--rules-ref", "HEAD")).toEqual({ status: 0, document: { ...expected, ref: "HEAD" } });
@@ -182,6 +183,7 @@ describe("rerail config check", () => {
         packs: null,
         rules: { checked: false },
         problems: [{ file: ".rerail/rerail.json", message: "This repository needs Rerail >=9.0.0 (you have 0.3.2). Run rerail update." }],
+        warnings: [],
       },
     });
     expect(await config(root, "check")).toEqual({ status: 1, out: ".rerail/rerail.json: This repository needs Rerail >=9.0.0 (you have 0.3.2). Run rerail update.\n" });
@@ -576,6 +578,7 @@ describe("rerail config check", () => {
       document: {
         schema: "rerail.config/1", valid: false, ref: "no-such-ref", core: null, channel: null, packs: null, rules: { checked: false },
         problems: [{ file: "", message: expect.stringMatching(/^Cannot resolve --rules-ref no-such-ref in /u) }],
+        warnings: [],
       },
     });
     const { status: plainStatus, out } = await config(root, "check", "--rules-ref", "no-such-ref");
@@ -585,6 +588,80 @@ describe("rerail config check", () => {
   it("refuses an option it does not know, as the CLI's other commands do", async () => {
     runningRerail();
     await expect(config(repository({}), "check", "--fix")).rejects.toThrow(/^Unknown config check option: --fix/u);
+  });
+
+  describe("pinned pre-0.3 @neralabs/* packs (B11)", () => {
+    it.each([
+      {
+        name: ".rerail/rerail.json",
+        files: { ".rerail/rerail.json": manifest({ core: ">=0.3.2-0", packs: [{ id: "typescript", version: "0.2.2" }] }) },
+        file: ".rerail/rerail.json",
+        pin: "@neralabs/rerail-pack-typescript@0.2.2",
+      },
+      {
+        name: ".rerail/packs.json",
+        files: { ".rerail/packs.json": packsFile([{ id: "complexity", version: "0.1.9" }]) },
+        file: ".rerail/packs.json",
+        pin: "@neralabs/rerail-pack-complexity@0.1.9",
+      },
+      {
+        name: "a referenced folder's .rerail/rerail.json",
+        files: {
+          ".rerail/rerail.json": manifest({ core: ">=0.3.2-0", configs: ["web"] }),
+          "web/.rerail/rerail.json": manifest({ packs: [{ id: "react", version: "0.2.1" }] }),
+          "web/a.py": "",
+        },
+        file: "web/.rerail/rerail.json",
+        pin: "@neralabs/rerail-pack-react@0.2.1",
+      },
+    ])("warns offline when $name pins a pre-0.3 @neralabs/* pack on a 0.3+ core, from working tree, --rules-ref, and --no-rules", async ({ files, file, pin }) => {
+      const home = runningRerail("0.3.3");
+      const root = repository(files);
+      for (const extra of [[], ["--no-rules"], ["--rules-ref", "HEAD"]]) {
+        const { status, document } = await checkJson(root, ...extra);
+        const prefix = extra.includes("HEAD") ? "HEAD:" : "";
+        expect({ status, valid: document.valid, problems: document.problems }).toEqual({ status: 0, valid: true, problems: [] });
+        expect(document.warnings).toEqual([{
+          file,
+          message: expect.stringContaining(`${prefix}${file} pins ${pin}, published before Rerail 0.3.0`),
+        }]);
+      }
+      const human = await config(root, "check");
+      expect(human.status).toBe(0);
+      expect(human.out).toContain(`warning: ${file} pins ${pin}, published before Rerail 0.3.0`);
+      expect(readdirSync(home)).toEqual(["current"]);
+    });
+
+    it.each([
+      {
+        name: "a 0.3+ @neralabs/* pin and a 0.3.0 prerelease pin",
+        running: "0.3.3",
+        files: { ".rerail/rerail.json": manifest({ core: ">=0.3.2-0", packs: [{ id: "complexity", version: "0.3.2" }, { id: "react", version: "0.3.0-canary.1" }] }) },
+      },
+      {
+        name: "a channel-following @neralabs/* pack without a version",
+        running: "0.3.3",
+        files: { ".rerail/rerail.json": manifest({ core: ">=0.3.3-0", packs: [{ id: "react" }] }) },
+      },
+      {
+        name: "a third-party pack pinned below 0.3.0 and a repository path pack",
+        running: "0.3.3",
+        files: { ".rerail/rerail.json": manifest({ core: ">=0.3.2-0", packs: [{ id: "@acme/rerail-pack-sql", version: "0.1.0" }, { path: "packs/own" }] }), ...OWN_PACK },
+      },
+      {
+        name: "a pre-0.3 @neralabs/* pin checked on a pre-0.3 core",
+        running: "0.2.7",
+        files: { ".rerail/packs.json": packsFile([{ id: "typescript", version: "0.2.2" }]) },
+      },
+    ])("emits no warning for $name", async ({ running, files }) => {
+      runningRerail(running);
+      const root = repository(files);
+      const { status, document } = await checkJson(root, "--no-rules");
+      expect({ status, valid: document.valid, problems: document.problems, warnings: document.warnings }).toEqual({ status: 0, valid: true, problems: [], warnings: [] });
+      const human = await config(root, "check", "--no-rules");
+      expect(human.status).toBe(0);
+      expect(human.out).not.toContain("warning:");
+    });
   });
 });
 
@@ -928,14 +1005,51 @@ describe("rerail config migrate", () => {
       expect(snapshot(root)).toEqual(after);
     });
 
-    it("writes following packs for a rules-only repository when asked, requiring Rerail 0.3.3", async () => {
-      const root = repository({ ".rerail/rules/own-rule.json": needle("own-rule", "OWN"), "web/a.py": "", "admin/a.py": "" });
+    it("requires readiness consent before writing following packs for a rules-only repository, retaining bytes without it", async () => {
+      const root = repository({
+        ".rerail/rules/own-rule.json": needle("own-rule", "OWN"),
+        ".github/workflows/scan.yml": "steps:\n  - run: npx -y @neralabs/rerail@0.2.7 scan\n",
+        "web/a.py": "",
+        "admin/a.py": "",
+      });
       machine(root);
+      const before = snapshot(root);
       const named = await config(root, "migrate");
       expect(named.status).toBe(0);
       expect(named.out).toMatch(/^There is nothing to move: this repository has no \.rerail\/packs\.json\.\nThis machine's Rerail also runs 5 packs/u);
-      expect(snapshot(root).manifest).toBeUndefined();
-      const listed = await config(root, "migrate", "--add-home-packs");
+      expect(snapshot(root)).toEqual(before);
+
+      const unconfirmed = await config(root, "migrate", "--add-home-packs");
+      expect(unconfirmed.status).toBe(1);
+      expect(unconfirmed.out).toContain("Releases from 0.3.0 and before 0.3.3 stop instead, asking for an update. So commit this only once every machine and CI job that scans this repository runs Rerail 0.3.3 or later.");
+      expect(unconfirmed.out).toContain(".github/workflows/scan.yml installs @neralabs/rerail@0.2.7: move it to 0.3.3 or later first.");
+      expect(unconfirmed.out).toContain("Nothing was written. Run rerail config migrate --every-scanner-updated --add-home-packs once every machine and CI job that scans this repository runs Rerail 0.3.3 or later.");
+      expect(snapshot(root)).toEqual(before);
+
+      const dry = await config(root, "migrate", "--dry-run", "--add-home-packs");
+      expect(dry.status).toBe(0);
+      expect(dry.out).toContain("Dry run: nothing was written. Run rerail config migrate --every-scanner-updated --add-home-packs once every machine and CI job that scans this repository runs Rerail 0.3.3 or later.");
+      expect(snapshot(root)).toEqual(before);
+
+      const listed = await config(root, "migrate", CONFIRM, "--add-home-packs");
+      expect(listed.status).toBe(0);
+      expect(JSON.parse(snapshot(root).manifest!)).toEqual({ core: ">=0.3.3-0", packs: [{ id: "complexity" }, { id: "node" }, { id: "react", folders: ["admin", "web"] }] });
+    });
+
+    it("requires readiness consent before adding following packs to an existing manifest without .rerail/packs.json", async () => {
+      const root = repository({
+        ".rerail/rerail.json": manifest({ core: ">=0.3.2-0" }),
+        "web/a.py": "",
+        "admin/a.py": "",
+      });
+      machine(root);
+      const before = snapshot(root);
+      const unconfirmed = await config(root, "migrate", "--add-home-packs");
+      expect(unconfirmed.status).toBe(1);
+      expect(unconfirmed.out).toContain("Rerail 0.3.3 or later");
+      expect(snapshot(root)).toEqual(before);
+
+      const listed = await config(root, "migrate", CONFIRM, "--add-home-packs");
       expect(listed.status).toBe(0);
       expect(JSON.parse(snapshot(root).manifest!)).toEqual({ core: ">=0.3.3-0", packs: [{ id: "complexity" }, { id: "node" }, { id: "react", folders: ["admin", "web"] }] });
     });
@@ -1021,7 +1135,10 @@ function registryNpm(packages: Record<string, RegistryPackage>): { npm: NpmRunne
     }
     const prefix = args[args.indexOf("--prefix") + 1]!;
     const specs = args.includes("--") ? args.slice(args.indexOf("--") + 1) : args.filter(argument => argument.startsWith("@"));
-    const named = specs.map(each => ({ name: each.slice(0, each.lastIndexOf("@")), version: each.slice(each.lastIndexOf("@") + 1) }));
+    const named = specs.map(each => {
+      const at = each.lastIndexOf("@");
+      return at > 0 ? { name: each.slice(0, at), version: each.slice(at + 1) } : { name: each, version: "" };
+    });
     const recorded = existsSync(join(prefix, "package.json")) ? (JSON.parse(readFileSync(join(prefix, "package.json"), "utf8")) as { dependencies: Record<string, string> }).dependencies : {};
     if (command === "uninstall") {
       for (const { name } of named) {
@@ -1033,9 +1150,33 @@ function registryNpm(packages: Record<string, RegistryPackage>): { npm: NpmRunne
     }
     installs.push(specs);
     for (const { name, version } of named) {
-      mkdirSync(join(prefix, "node_modules", name), { recursive: true });
-      writeFileSync(join(prefix, "node_modules", name, "package.json"), JSON.stringify({ name, version }));
+      const pkgDir = join(prefix, "node_modules", name);
+      mkdirSync(pkgDir, { recursive: true });
+      writeFileSync(join(pkgDir, "package.json"), JSON.stringify({ name, version }));
       if (args.includes("--save-exact")) recorded[name] = version;
+      if (name === "@neralabs/rerail") {
+        const cliPath = join(pkgDir, ...ENTRY_POINTS.cli.split("/"));
+        mkdirSync(join(cliPath, ".."), { recursive: true });
+        writeFileSync(cliPath, `// cli ${version}\n`);
+        mkdirSync(join(prefix, "node_modules", ".bin"), { recursive: true });
+        writeFileSync(join(prefix, "node_modules", ".bin", process.platform === "win32" ? "rerail.cmd" : "rerail"), `#!/bin/sh\n# ${version}\n`);
+      } else if (name.startsWith("@neralabs/rerail-engine-")) {
+        writeFileSync(join(pkgDir, `rerail_engine.${nativePlatformSuffix()}.node`), `addon-${version}`);
+      } else if (name.includes("rerail-pack-")) {
+        const id = name.slice(name.lastIndexOf("rerail-pack-") + "rerail-pack-".length);
+        writeFileSync(join(pkgDir, "pack.json"), JSON.stringify({
+          format: "rerail.rule-pack/v1",
+          id,
+          name: id,
+          category: "framework",
+          covers: "Test pack.",
+          reason: "test",
+          match: { any: [{ files: ["**/*.py"], label: "py" }] },
+          rules: [{ id: `${id}-rule`, document: `rules/${id}-rule.json`, title: id, group: id }],
+        }));
+        mkdirSync(join(pkgDir, "rules"), { recursive: true });
+        writeFileSync(join(pkgDir, "rules", `${id}-rule.json`), needle(`${id}-rule`, id.toUpperCase()));
+      }
     }
     writeFileSync(join(prefix, "package.json"), JSON.stringify({ dependencies: recorded }));
     const engines = named.filter(({ name }) => name !== "@neralabs/rerail");
@@ -1145,6 +1286,7 @@ describe("rerail config install", () => {
     expect((await configWith(npm, root, "install", "--prefix", prefix)).status).toBe(0);
     expect(installs).toEqual([]);
     expect(existsSync(join(prefix, "packs", "node_modules", "@neralabs", "rerail-pack-complexity"))).toBe(false);
+    expect(existsSync(join(prefix, "packs", "node_modules", "@neralabs", "rerail-pack-react"))).toBe(true);
   });
 
   it("installs without --prefix into a folder of the Rerail home's own for each repository", async () => {

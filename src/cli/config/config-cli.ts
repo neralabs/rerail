@@ -35,7 +35,7 @@ import {
   type RulesRefTree,
   type TreeCore,
 } from "../../engine/catalog/repository-rules/tree-configuration.js";
-import { runningCoreVersion, readRuleCatalog } from "../../engine/catalog/rule-catalog.js";
+import { atOrPastBreakingCore, RERAIL_PACK_CORE_FLOOR, runningCoreVersion, readRuleCatalog } from "../../engine/catalog/rule-catalog.js";
 import type { RuleCatalog, RuleConfig } from "../../engine/catalog/repository-model.js";
 import { WORKTREE_PACK_ID, WORKTREE_RULES_FOLDER, worktreeScanCatalog } from "../../engine/catalog/worktree-pack.js";
 import { runGit } from "../../engine/git.js";
@@ -44,7 +44,7 @@ import { clean } from "../../harness/setup-screens.js";
 import { rulesAtRef } from "../headless-scan.js";
 import { migrationWriter, plannedRemove, plannedWrite } from "../../engine/migration/upgrade-migration.js";
 import { declaredScanPacks } from "../scan-packs.js";
-import { packCount, planConfigMigration } from "./config-migrate.js";
+import { isPreBreakingRerailPackPin, packCount, planConfigMigration } from "./config-migrate.js";
 
 /** The schema id of `rerail config check --json`'s document. */
 export const CONFIG_SCHEMA = "rerail.config/1";
@@ -80,6 +80,8 @@ export interface ConfigDocument {
    */
   readonly rules: { readonly checked: true; readonly files: number } | { readonly checked: false };
   readonly problems: readonly ConfigurationProblem[];
+  /** Offline compatibility warnings (such as Rerail packs pinned below 0.3.0 on a 0.3.0+ core). */
+  readonly warnings: readonly ConfigurationProblem[];
 }
 
 /** Where `rerail config` runs, and where it writes what it says. */
@@ -181,9 +183,31 @@ async function checkRuleFiles(
 }
 
 /**
+ * Offline compatibility warnings for Rerail-published (`@neralabs/*`) packs pinned below `RERAIL_PACK_CORE_FLOOR`
+ * (0.3.0) when checking under a 0.3.0+ core (B11): Rerail 0.3.0+ refuses such a pack when it ships `.rerail` rules
+ * written for an earlier Rerail, which only the package's own files tell.
+ */
+function preBreakingPinnedPackWarnings(declared: DeclaredPacks | undefined, coreVersion: string): ConfigurationProblem[] {
+  if (declared === undefined || !atOrPastBreakingCore(coreVersion)) return [];
+  const prefix = declared.at === undefined ? "" : `${declared.at.ref}:`;
+  const warnings: ConfigurationProblem[] = [];
+  for (const pack of declared.packs) {
+    if (pack.kind !== "published" || pack.version === undefined) continue;
+    if (!isPreBreakingRerailPackPin(pack.packageName, pack.version)) continue;
+    const file = declared.fileOf.get(pack) ?? declared.file;
+    warnings.push({
+      file,
+      message: `${prefix}${file} pins ${pack.packageName}@${pack.version}, published before Rerail ${RERAIL_PACK_CORE_FLOOR}: Rerail ${RERAIL_PACK_CORE_FLOOR} and later refuse such a pack when its rules were written for an earlier Rerail (a scan or \`rerail config resolve\` checks it); pin a ${RERAIL_PACK_CORE_FLOOR}+ version, or leave out "version" to follow the channel.`,
+    });
+  }
+  return warnings;
+}
+
+/**
  * The configuration of the working tree at `root`, or of the tree `at` names, as `rerail config check` reports it:
- * what `treeConfiguration` reads, every folder the declared packs name checked (`declaredFolderProblems`), and, once
- * those are valid and unless `rules` is false, the rule files the repository holds (`checkRuleFiles`).
+ * what `treeConfiguration` reads, every folder the declared packs name checked (`declaredFolderProblems`), offline
+ * compatibility warnings for pre-0.3.0 pinned Rerail packs, and, once those are valid and unless `rules` is false, the
+ * rule files the repository holds (`checkRuleFiles`).
  */
 export async function checkConfiguration(root: string, at: RulesRefTree | undefined, coreVersion: string, rules = true): Promise<ConfigDocument> {
   const configuration = treeConfiguration(root, at, coreVersion);
@@ -192,6 +216,7 @@ export async function checkConfiguration(root: string, at: RulesRefTree | undefi
     ...(configuration.problem === undefined ? [] : [{ file: configuration.problem.file, message: configuration.problem.message }]),
     ...(declared === undefined ? [] : declaredFolderProblems(root, declared)),
   ];
+  const warnings = preBreakingPinnedPackWarnings(declared, coreVersion);
   let checked: ConfigDocument["rules"] = { checked: false };
   if (rules && problems.length === 0) {
     let binding: NativeBinding | undefined;
@@ -216,6 +241,7 @@ export async function checkConfiguration(root: string, at: RulesRefTree | undefi
     packs: declared === undefined ? null : { file: declared.file, files: declared.files, list: declared.packs.map(pack => configPack(declared, pack)) },
     rules: checked,
     problems,
+    warnings,
   };
 }
 
@@ -230,7 +256,7 @@ async function checkedDocument(root: string, ref: string | undefined, cwd: strin
     at = ref === undefined ? undefined : resolveRulesRef(root, ref, cwd);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    return { schema: CONFIG_SCHEMA, valid: false, ref: ref ?? null, core: null, channel: null, packs: null, rules: { checked: false }, problems: [{ file: "", message }] };
+    return { schema: CONFIG_SCHEMA, valid: false, ref: ref ?? null, core: null, channel: null, packs: null, rules: { checked: false }, problems: [{ file: "", message }], warnings: [] };
   }
   try {
     return await checkConfiguration(root, at, runningCoreVersion(), rules);
@@ -256,14 +282,19 @@ async function runCheck(args: readonly string[], usage: () => string, place: Con
   const document = await checkedDocument(root, ref, place.cwd, !flags.has("--no-rules"));
   if (flags.has("--json")) {
     place.out.write(`${JSON.stringify(document, null, 2)}\n`);
-  } else if (document.valid) {
-    const where = ref === undefined ? "" : ` at ${clean(ref)}`;
-    const packs = document.packs === null ? "it lists no packs" : `${document.packs.file} lists ${packCount(document.packs.list.length)}`;
-    const rules = document.rules.checked ? `, and its ${document.rules.files === 1 ? "1 rule file loads" : `${document.rules.files} rule files load`}` : ", its rule files not checked";
-    place.out.write(`This repository's Rerail configuration${where} is valid: ${packs}${rules}.\n`);
   } else {
-    // A configuration file's message names its file; a rule file's is the engine's, so the file goes before it.
-    for (const problem of document.problems) place.out.write(`${clean(problem.message.includes(problem.file) ? problem.message : `${problem.file}: ${problem.message}`)}\n`);
+    if (document.valid) {
+      const where = ref === undefined ? "" : ` at ${clean(ref)}`;
+      const packs = document.packs === null ? "it lists no packs" : `${document.packs.file} lists ${packCount(document.packs.list.length)}`;
+      const rules = document.rules.checked ? `, and its ${document.rules.files === 1 ? "1 rule file loads" : `${document.rules.files} rule files load`}` : ", its rule files not checked";
+      place.out.write(`This repository's Rerail configuration${where} is valid: ${packs}${rules}.\n`);
+    } else {
+      // A configuration file's message names its file; a rule file's is the engine's, so the file goes before it.
+      for (const problem of document.problems) place.out.write(`${clean(problem.message.includes(problem.file) ? problem.message : `${problem.file}: ${problem.message}`)}\n`);
+    }
+    for (const warning of document.warnings) {
+      place.out.write(`warning: ${clean(warning.message.includes(warning.file) ? warning.message : `${warning.file}: ${warning.message}`)}\n`);
+    }
   }
   return document.valid ? 0 : 1;
 }
@@ -307,7 +338,8 @@ async function runMigrate(args: readonly string[], usage: () => string, place: C
     }
   }
   const unconfirmed = plan.scannersFloor !== undefined && !flags.has("--every-scanner-updated");
-  const confirm = `Run rerail config migrate --every-scanner-updated once every machine and CI job that scans this repository runs Rerail ${plan.scannersFloor} or later.`;
+  const addFlag = flags.has("--add-home-packs") ? " --add-home-packs" : "";
+  const confirm = `Run rerail config migrate --every-scanner-updated${addFlag} once every machine and CI job that scans this repository runs Rerail ${plan.scannersFloor} or later.`;
   if (flags.has("--dry-run")) {
     for (const write of plan.writes) {
       const label = relative(root, write.path).split(sep).join("/");
@@ -318,7 +350,7 @@ async function runMigrate(args: readonly string[], usage: () => string, place: C
     return 0;
   }
   if (unconfirmed) {
-    say(place.out, [`Nothing was written. ${confirm} rerail config migrate --dry-run shows the change.`]);
+    say(place.out, [`Nothing was written. ${confirm} rerail config migrate --dry-run${addFlag} shows the change.`]);
     return 1;
   }
   const writer = migrationWriter();
