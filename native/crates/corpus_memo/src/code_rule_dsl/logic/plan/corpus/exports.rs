@@ -36,6 +36,11 @@ struct Held {
     /// Rows appended unchecked (`append_own`), not in `set`: each a document's own, which no other file's entry
     /// holds. Their ids, the location column that names their document, and the documents.
     unset: Vector<[u32; 2]>,
+    /// The rows of `unset` by their values' hashes, made when `holds` first reads them after `unset` or `rows` last
+    /// changed: a run that reads kept rows beside this run's (`Base`) checks each kept row of an owner it has rows of,
+    /// and a scan of every unchecked row for each was quadratic (a store run over this repository after one edit,
+    /// over 19 min).
+    unset_index: std::sync::OnceLock<HashTable<u32>>,
     at: Option<usize>,
     unset_docs: rerail_blocks::maps::BlockHash<i64, ()>,
     /// Let go after its last reader (`release`).
@@ -77,7 +82,7 @@ pub struct Base {
 
 impl Held {
     fn new(width: usize) -> Self {
-        Held { rows: Rows::living(width, Life::Kept), dead: rerail_blocks::vector::Vector::new(), set: HashTable::new(), types: None, source: None, unset: Vector::new(), at: None, unset_docs: Default::default(), released: false, shape: None, base: None, runs: Vec::new() }
+        Held { rows: Rows::living(width, Life::Kept), dead: rerail_blocks::vector::Vector::new(), set: HashTable::new(), types: None, source: None, unset: Vector::new(), unset_index: std::sync::OnceLock::new(), at: None, unset_docs: Default::default(), released: false, shape: None, base: None, runs: Vec::new() }
     }
 
     fn width(&self) -> usize {
@@ -122,8 +127,40 @@ impl Held {
     /// Whether a live row is `row`: in the set, or among the rows appended unchecked (`unset`).
     fn holds(&self, row: &[i64]) -> bool {
         let (rows, width) = (&self.rows, self.width());
-        let same = |i: u32| (0..width).all(|c| rows.get(i, c) == row[c]);
-        self.set.find(Held::hash(row.iter().copied()), |&i| same(i)).is_some() || self.unset.iter().any(|&[lo, hi]| (lo..hi).any(|i| !self.is_dead(i) && same(i)))
+        let same = |i: u32| {
+            #[cfg(test)]
+            tests::COMPARED.with(|n| n.set(n.get() + 1));
+            (0..width).all(|c| rows.get(i, c) == row[c])
+        };
+        let h = Held::hash(row.iter().copied());
+        if self.set.find(h, |&i| same(i)).is_some() {
+            return true;
+        }
+        if self.unset.is_empty() {
+            return false;
+        }
+        let index = self.unset_index.get_or_init(|| {
+            let mut index = HashTable::with_capacity(self.unset.iter().map(|&[lo, hi]| (hi - lo) as usize).sum());
+            for &[lo, hi] in self.unset.iter() {
+                for id in lo..hi {
+                    index.insert_unique(self.row_hash(id), id);
+                }
+            }
+            index
+        });
+        index.find(h, |&i| !self.is_dead(i) && same(i)).is_some()
+    }
+
+    /// A run of rows appended unchecked.
+    fn push_unset(&mut self, run: [u32; 2]) {
+        self.unset.push(run);
+        self.unset_index.take();
+    }
+
+    /// No rows appended unchecked any more.
+    fn clear_unset(&mut self) {
+        self.unset.clear();
+        self.unset_index.take();
     }
 
     /// Row `id` kept unless the set holds its like: then it is marked dead. Whether it was kept. Its hash `h` taken
@@ -140,6 +177,7 @@ impl Held {
 
     /// The rows appended unchecked put in the set: a row may now come again.
     fn set_all(&mut self) {
+        self.unset_index.take();
         for [lo, hi] in std::mem::take(&mut self.unset) {
             for id in lo..hi {
                 let h = self.row_hash(id);
@@ -311,7 +349,7 @@ impl Exports {
                                             Some(run) if run[1] == id => run[1] = id + 1,
                                             _ => {
                                                 if let Some(run) = unchecked.replace([id, id + 1]) {
-                                                    held.unset.push(run);
+                                                    held.push_unset(run);
                                                 }
                                             }
                                         }
@@ -332,7 +370,7 @@ impl Exports {
                         }
                     });
                     if let Some(run) = unchecked {
-                        held.unset.push(run);
+                        held.push_unset(run);
                     }
                     return added;
                 }
@@ -462,7 +500,7 @@ impl Exports {
                     Some(r) if r[1] == id => r[1] = id + 1,
                     _ => {
                         if let Some(r) = run.replace([id, id + 1]) {
-                            held.unset.push(r);
+                            held.push_unset(r);
                         }
                     }
                 }
@@ -481,7 +519,7 @@ impl Exports {
             }
         }
         if let Some(r) = run {
-            held.unset.push(r);
+            held.push_unset(r);
         }
         added
     }
@@ -755,7 +793,7 @@ impl Exports {
             held.rows = Rows::living(width, Life::Kept);
             held.dead.clear();
             held.set = HashTable::new();
-            held.unset.clear();
+            held.clear_unset();
             held.unset_docs.clear();
             held.source = Some(Arc::clone(&source));
             held.shape = Some(shape);
@@ -767,7 +805,7 @@ impl Exports {
         let n = rows.rows();
         let dead = std::mem::take(&mut held.dead);
         held.set = HashTable::new();
-        held.unset.clear();
+        held.clear_unset();
         held.unset_docs.clear();
         let names: Vec<String> = (0..width).map(|c| format!("c{c}")).collect();
         let source = if n == 0 || rows.width() != width {
@@ -799,6 +837,7 @@ impl Exports {
         held.rows = Rows::living(width, Life::Kept);
         held.dead.clear();
         held.set = HashTable::new();
+        held.unset_index.take();
         held.base = None;
         held.source = Some(source);
     }
@@ -807,6 +846,48 @@ impl Exports {
 #[cfg(test)]
 pub mod tests {
     use super::*;
+
+    thread_local! {
+        /// The rows `Held::holds` compared with the row it was asked for, on this thread.
+        pub static COMPARED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    }
+
+    /// Decision 0117 on a run that answers requests in its waves: a document's kept rows are read beside this run's
+    /// (`Base`), and each kept row of a document this run has rows of is checked against them. With its rows appended
+    /// unchecked (a memo hit's, `add_rows` with its own document), each kept row is compared with its like alone, by
+    /// hash: a scan of every unchecked row for each was quadratic in the run's rows.
+    #[test]
+    fn kept_rows_are_checked_against_rows_appended_unchecked_by_hash() {
+        const DOCS: i64 = 200;
+        const EACH: i64 = 10;
+        let node = |doc: i64, i: i64| (doc << 32) | i;
+        let mut exports = Exports::default();
+        let mut kept = [Vector::new(), Vector::new()];
+        let mut ranges = rustc_hash::FxHashMap::default();
+        let mut expected = Vec::new();
+        for d in 1..=DOCS {
+            // This run's rows of document `d`, from its entry; the kept rows hold them and one more, `EACH`.
+            let own: Vec<i64> = (0..EACH).flat_map(|i| [node(d, i), i]).collect();
+            assert_eq!(exports.add_rows("e", 2, &own, Some((0, d))), EACH as usize);
+            ranges.insert(d, (kept[0].len() as u32, (EACH + 1) as u32));
+            for i in 0..=EACH {
+                kept[0].push(node(d, i));
+                kept[1].push(i);
+                expected.push(vec![node(d, i), i]);
+            }
+        }
+        let names = vec!["c0".to_owned(), "c1".to_owned()];
+        let rows = crate::code_rule_dsl::logic::native::component::columns_source(names, kept.into_iter().map(Some).collect(), rerail_blocks::order::Order::on(0, &[]));
+        exports.set_base("e", 2, Base { rows, ranges: Arc::new(ranges), at: 0, gone: Default::default() });
+        let docs: std::collections::HashSet<i64> = (1..=DOCS).collect();
+        COMPARED.with(|n| n.set(0));
+        let got = exports.rows_of("e", 2, 0, &docs);
+        let mut got: Vec<Vec<i64>> = got.iter().map(|r| r.iter().copied().collect()).collect();
+        got.sort();
+        expected.sort();
+        assert_eq!(got, expected, "this run's rows, and each kept row it does not hold, once");
+        assert_eq!(COMPARED.with(std::cell::Cell::get), (DOCS * EACH) as u64, "each kept row this run holds compared with its like alone, the others with none");
+    }
 
     #[test]
     fn an_export_keeps_each_row_once_across_chunks() {
