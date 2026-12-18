@@ -21,6 +21,16 @@
  *    upgraded the database it found), a new session is steered by the rule, and from
  *    {@link FIRST_CORE_RUNNING_REPOSITORY_RULES_IN_EVERY_CHECKOUT} an uncommitted rule in the main checkout's
  *    `.rerail/rules/` also steers a linked worktree after the update;
+ * 1b. updates from {@link UPGRADE_FROM}, the last 0.2 release, as a team whose repository holds its own rule packs
+ *    (`support/upgrade-corpus.ts`: a root `.rerail/packs.json` listing two `<folder>/.rerail/` packs whose
+ *    `package.json` admits `>=0.2.1`) and that also runs Rerail's packs, keeps rules on this computer (in the database)
+ *    and turned rules off and to Log. A person and a teammate (a clone, another home) both start there. The person
+ *    updates, runs `rerail migrate` (or, on a candidate without it, `rerail config migrate`) for this computer and then
+ *    for the repository's files, and commits; the teammate pulls while still on the old release, then updates. At each
+ *    step every pack rule's tests, a scan's findings, the listed rules with their on/off and mode, the kept rules and
+ *    the steers read as they did on the old release, and `rerail update` writes nothing in either repository.
+ *    `RERAIL_JOURNEY_UPGRADE_CORPUS` runs it on a folder of the same shape instead (a team's own packs, never
+ *    committed here), and `RERAIL_JOURNEY_UPGRADE_RECORDS` copies every record and difference there;
  * 2. leaves, first keeping the data and then for good, in one sandbox with the Rerail home where a person has it
  *    (`~/.rerail`), the candidate set up in Claude Code, Codex and Cursor, a rule kept on this computer
  *    (`keepOnThisComputer`: from the release that keeps a new rule in the repository's `.rerail/rules/`, one a person
@@ -54,7 +64,7 @@ import {
 } from "../support/candidate-features.js";
 import { CORE_PACKAGE, resolveLatestSet, resolveRollingUpgradeCores, resolveSetFittingCore, type CandidateSet } from "../support/candidate-set.js";
 import { installedInvocations } from "../support/command-files.js";
-import { addDraft, breakingFile, keepOnThisComputer, writeRuleFile, type CreatedRule, type RuleDraft } from "../support/created-rule.js";
+import { addDraft, breakingFile, importToLibrary, keepOnThisComputer, writeRuleFile, type CreatedRule, type RuleDraft } from "../support/created-rule.js";
 import { apiSnapshot, daemonClient, readDaemonFile } from "../support/daemon-client.js";
 import { assertCandidateInstalled, AUTOSTART_ALLOWED, setUpRerail } from "../support/install.js";
 import { candidateSlashCommands, slashCommands } from "../support/inventories.js";
@@ -63,10 +73,29 @@ import type { StepContext } from "../review/recorder.js";
 import { sandboxReview } from "../review/sandbox-review.js";
 import { reviewedSetUp } from "../review/setup-steps.js";
 import { journeyCandidate } from "../support/run-config.js";
-import { createSandbox, type Sandbox } from "../support/sandbox.js";
+import { createSandbox, pollUntil, type Sandbox } from "../support/sandbox.js";
 import { scriptedSession, steerFor, type Host } from "../support/scripted-agent.js";
-import { gitAsPerson } from "../support/situations.js";
+import { gitAsPerson, useGitIdentity } from "../support/situations.js";
 import { withCurrentNames, type EffectiveRule, type RuleActivity } from "../support/state-checks.js";
+import {
+  compareRecords,
+  keepRecord,
+  KEPT_RULE,
+  keptRuleBreaks,
+  keptRuleDraft,
+  layOutCorpus,
+  packRuleFiles,
+  PERSONAL_RERAIL_RULE,
+  RERAIL_PACKS_ADDED,
+  recordState,
+  UNATTACHED_RULE,
+  UPGRADE_FROM,
+  upgradeCorpus,
+  writePersonalRerailRule,
+  type Difference,
+  type RepositoryPack,
+  type StateRecord,
+} from "../support/upgrade-corpus.js";
 
 const PACK_PREFIX = "@neralabs/rerail-pack-";
 
@@ -481,6 +510,238 @@ describe.each(UPDATES)("1. update $name", (update) => {
       }
     }
   }, UPDATE_TIMEOUT_MS);
+});
+
+// ---------------------------------------------------------------------------------------------------------------------
+// 1b. The update from the last 0.2 release, with a team's own packs, rules kept on this computer and settings
+// ---------------------------------------------------------------------------------------------------------------------
+
+/** Two set-ups, the update, the migrations and the teammate's update, each downloading a release and its packs. */
+const TEAM_UPDATE_TIMEOUT_MS = 3_600_000;
+
+/** What a person changes in the repository's settings on the dashboard: one owner, targets, values, and a folder. */
+interface SettingChange {
+  owner: "repository" | "checkout";
+  targets: Array<{ kind: "rule" | "pack"; id: string }>;
+  on?: boolean;
+  mode?: "log" | "steer";
+  folder?: string;
+}
+
+/**
+ * The settings a person makes, chosen from the rules the dashboard lists so any corpus gets the same kinds: a rule of
+ * the repository's packs off and another to Log, one its pack turns off turned on; a rule of a Rerail pack off and
+ * another to Log; a whole pack off; a rule off in one folder alone; a rule to Log in this checkout alone.
+ */
+function settingChanges(rules: readonly EffectiveRule[], repositoryPacks: readonly RepositoryPack[]): SettingChange[] {
+  const own = new Set(repositoryPacks.map((pack) => pack.id));
+  const ofPack = (pack: (id: string) => boolean, on = true): string[] =>
+    rules.filter((each) => each.source.kind === "pack" && pack(each.source.id) && each.on === on && each.folder === "").map((each) => each.rule.id).sort();
+  const repositoryRules = ofPack((id) => own.has(id));
+  const typescript = ofPack((id) => id === "typescript");
+  const javascript = ofPack((id) => id === "javascript");
+  const react = ofPack((id) => id === "react");
+  const offInPack = ofPack((id) => own.has(id), false);
+  const rule = (id: string | undefined): Array<{ kind: "rule"; id: string }> => (id === undefined ? [] : [{ kind: "rule", id }]);
+  return [
+    { owner: "repository" as const, targets: rule(repositoryRules[0]), on: false },
+    { owner: "repository" as const, targets: rule(repositoryRules[1]), mode: "log" as const },
+    { owner: "repository" as const, targets: rule(offInPack[0]), on: true },
+    { owner: "repository" as const, targets: rule(typescript[0]), on: false },
+    { owner: "repository" as const, targets: rule(typescript[1]), mode: "log" as const },
+    { owner: "repository" as const, targets: [{ kind: "pack" as const, id: "python" }], on: false },
+    { owner: "repository" as const, targets: rule(react[0]), on: false, folder: repositoryPacks[1]?.path.replace(/\/\.rerail$/u, "") ?? "" },
+    { owner: "checkout" as const, targets: rule(javascript[0]), mode: "log" as const },
+  ].filter((change) => change.targets.length > 0);
+}
+
+/** `rerail <args>`, which must exit 0; answers what it printed. */
+async function ranOk(sandbox: Sandbox, args: string[], env?: NodeJS.ProcessEnv): Promise<string> {
+  const ran = await sandbox.rerail(args, env === undefined ? {} : { env });
+  expect(ran.status, `rerail ${args.join(" ")}\n${ran.stdout}\n${ran.stderr}`).toBe(0);
+  return ran.stdout;
+}
+
+/**
+ * Sets the start up on `previous` in `sandbox`, whose repository holds the corpus: set-up as a person accepting the
+ * defaults, Rerail's packs added, and (`keepRules`) the rules a person keeps on this computer and the settings.
+ */
+async function teamStart(sandbox: Sandbox, previous: CandidateSet, repositoryPacks: readonly RepositoryPack[], keepRules: boolean): Promise<void> {
+  sandbox.registry.setLatest({ [CORE_PACKAGE]: previous.core, ...previous.packs });
+  await setUpRerail(sandbox, { version: previous.core, agents: ["claude-code"] });
+  await ranOk(sandbox, ["packs", "add", ...RERAIL_PACKS_ADDED]);
+  if (!keepRules) return;
+
+  // A rule kept on this computer and added to the repository, and one kept and added nowhere: on 0.2.6 and 0.2.7 a
+  // rule enters the library by `rerail rules import`, and `rules add` of its tested draft adds it to the repository.
+  await importToLibrary(sandbox, keptRuleDraft(UNATTACHED_RULE).rule as RuleDraft["rule"]);
+  await importToLibrary(sandbox, keptRuleDraft(KEPT_RULE).rule as RuleDraft["rule"]);
+  const draft = join(sandbox.root, "kept-rule.json");
+  writeFileSync(draft, JSON.stringify(keptRuleDraft(KEPT_RULE), null, 2));
+  await ranOk(sandbox, ["rules", "test", draft]);
+  await ranOk(sandbox, ["rules", "add", draft]);
+  // A `.rerail` rule kept on this computer, as personal rules (an experiment of 0.2.7) add one.
+  const personal = writePersonalRerailRule(join(sandbox.root, "personal"));
+  await ranOk(sandbox, ["rules", "add", personal], { RERAIL_EXPERIMENTAL_PERSONAL_RULES: "1" });
+  // A person's copy of a By Rerail rule, kept on this computer: `rules show` prints it, the person puts it in Log.
+  const original = await ranOk(sandbox, ["rules", "show", BY_RERAIL_COPIED]);
+  const copy = join(sandbox.root, `${BY_RERAIL_COPIED}.rerail`);
+  writeFileSync(copy, original.replace(/^\.mode steer$/mu, ".mode log"));
+  await ranOk(sandbox, ["rules", "add", copy]);
+
+  const api = daemonClient(sandbox);
+  const { repositories } = await api.get<{ repositories: Array<{ repositoryKey: string }> }>("/api/repositories");
+  const repository = repositories[0]!.repositoryKey;
+  // The daemon reads the repository packs' `.rerail` files in a child process: their rules are listed once read.
+  const wanted = repositoryPacks.flatMap((pack) => pack.rules.map((rule) => rule.id));
+  let rules: EffectiveRule[] = [];
+  const read = await pollUntil(async () => {
+    rules = (await api.get<{ rules: EffectiveRule[] }>("/api/repository/rules", { repository, checkout: realpathSync(sandbox.repo) })).rules;
+    return wanted.every((id) => rules.some((each) => each.rule.id === id));
+  }, 180_000);
+  expect(read, `the repository packs' rules listed: ${wanted.filter((id) => !rules.some((each) => each.rule.id === id)).join(", ")} missing`).toBe(true);
+  const changes = settingChanges(rules, repositoryPacks);
+  // Every kind of setting but turning on a rule its pack turns off, which a corpus whose packs turn none off has not.
+  expect(changes.length, "a rule for every kind of setting").toBeGreaterThanOrEqual(7);
+  for (const { owner, targets, on, mode, folder } of changes) {
+    await api.put("/api/repository/settings", { repository, ...(owner === "checkout" ? { checkout: realpathSync(sandbox.repo) } : {}), ...(folder === undefined ? {} : { folder }), owner, targets, on, mode });
+  }
+}
+
+/** The By Rerail rule the person keeps a copy of: one of the javascript pack's, written in `.rerail`. */
+const BY_RERAIL_COPIED = "eslint-no-debugger";
+
+/** The record without what an update changes on purpose: the release, its packs' versions, and how `packs list` prints them. */
+function keptOf(record: StateRecord): Omit<StateRecord, "version" | "packs" | "packsList"> & { packs: string[] } {
+  const { version: _version, packs, packsList: _packsList, ...kept } = record;
+  return { ...kept, packs: Object.keys(packs) };
+}
+
+/**
+ * `rerail update` in `sandbox` once the registry's `latest` is the candidate, as on promotion: it exits 0 and writes
+ * nothing in the repository (tracked, untracked or ignored); a hook of the person's coding agent then starts the
+ * candidate's daemon. What the update printed is kept as `<name>-update`.
+ */
+async function updateTo(sandbox: Sandbox, candidate: CandidateSet, name: string): Promise<void> {
+  const tree = (): string => gitAsPerson(sandbox, ["status", "--porcelain", "--ignored", "--untracked-files=all"]);
+  const treeBefore = tree();
+  sandbox.registry.setLatest({ [CORE_PACKAGE]: candidate.core, ...candidate.packs });
+  const updated = await sandbox.rerail(["update"], { env: AUTOSTART_ALLOWED });
+  keepRecord(sandbox, `${name}-update`, { status: updated.status, stdout: updated.stdout, stderr: updated.stderr });
+  expect(updated.status, `${updated.stdout}\n${updated.stderr}`).toBe(0);
+  expect(tree(), "rerail update writes nothing in the repository").toBe(treeBefore);
+  const session = scriptedSession(personsAgent(sandbox), "claude-code", `${name}-after-update`);
+  await session.start();
+  await session.stop();
+  await assertCandidateInstalled(sandbox, candidate.core);
+}
+
+/**
+ * The candidate's migrations, as a person runs them: `rerail migrate --dry-run --json`, then `rerail migrate --apply`,
+ * each with `args` (`--repository-files` for the repository's own files). A candidate without `rerail migrate` runs the
+ * commands it has instead, for the repository's files: `rerail config migrate`, `rerail rules migrate`. What each
+ * printed, and `rerail config check --json` before and after, are kept as `<name>-migration`.
+ */
+async function migrate(sandbox: Sandbox, args: string[], name: string): Promise<void> {
+  const help = (await sandbox.rerail(["help"])).stdout;
+  const repositoryFiles = args.includes("--repository-files");
+  const commands = help.includes("rerail migrate")
+    ? [["migrate", "--dry-run", "--json", ...args], ["migrate", "--apply", ...args]]
+    : repositoryFiles ? [["config", "migrate"], ["rules", "migrate"]].filter((command) => help.includes(`rerail ${command.join(" ")}`)) : [];
+  const kept: Record<string, unknown> = { check: (await sandbox.rerail(["config", "check", "--json"])).stdout };
+  for (const command of commands) {
+    const ran = await sandbox.rerail(command);
+    kept[command.join(" ")] = { status: ran.status, stdout: ran.stdout, stderr: ran.stderr };
+  }
+  kept.checkAfter = (await sandbox.rerail(["config", "check", "--json"])).stdout;
+  kept.changed = gitAsPerson(sandbox, ["status", "--porcelain", "--untracked-files=all"]);
+  keepRecord(sandbox, `${name}-migration`, kept);
+}
+
+describe(`1b. update from ${UPGRADE_FROM} with a team's own packs, rules kept on this computer and settings`, () => {
+  const sandboxes: Sandbox[] = [];
+  let failed = false;
+
+  afterEach((context) => {
+    if (context.task.result?.state === "fail") failed = true;
+  });
+
+  afterAll(async () => {
+    for (const sandbox of sandboxes) {
+      await sandbox.rerail(["daemon", "stop"]);
+      if (failed) console.error(`the team update failed; its sandbox is kept at ${sandbox.root}`);
+      await sandbox.close({ keepFiles: failed });
+    }
+  }, 120_000);
+
+  /**
+   * One person (A) and a teammate (B) share the repository, both on the last 0.2 release. A updates, and everything A
+   * had reads the same: the repository's packs and their rules' tests, a scan's findings, the rules kept on this
+   * computer, every setting, the steers. A runs the migrations and commits them; B, still on the old release, pulls,
+   * then updates too, and B's rules read as they did.
+   */
+  it("keeps the team's packs, the kept rules, the settings and the findings, and writes nothing in the repository", async () => {
+    failed = true;
+    const candidate = await journeyCandidate();
+    const previous = await resolveSetFittingCore(UPGRADE_FROM);
+    const corpus = upgradeCorpus();
+
+    const a = await createSandbox({ name: "team-update-a", repo: "empty", rerailHome: "default", contentStore: "default" });
+    sandboxes.push(a);
+    useGitIdentity(a);
+    const repositoryPacks = layOutCorpus(a, corpus);
+    const files = packRuleFiles(repositoryPacks);
+    const breaks = keptRuleBreaks();
+    const rules = repositoryPacks.flatMap((pack) => pack.rules.map((rule) => rule.id));
+    await teamStart(a, previous, repositoryPacks, true);
+    const before = await recordState(a, { files, breaks, sessionId: "team-before", rules });
+    keepRecord(a, "a-before", before);
+    expect(before.ruleTestErrors, "every rule file's tests run on the old release").toEqual({});
+    expect(Object.values(before.ruleTests).flat().every((each) => each.status === "pass"), "every rule test passes on the old release").toBe(true);
+    for (const id of [KEPT_RULE.id, PERSONAL_RERAIL_RULE.id]) expect(Object.values(before.steered).flat(), `${id} steers on the old release`).toContain(id);
+
+    // The teammate clones the repository and sets the same release up.
+    const b = await createSandbox({ name: "team-update-b", cloneOf: a.repo, rerailHome: "default", contentStore: "default" });
+    sandboxes.push(b);
+    useGitIdentity(b);
+    await teamStart(b, previous, repositoryPacks, false);
+    const bBefore = await recordState(b, { files, breaks: {}, sessionId: "team-b-before", rules });
+    keepRecord(b, "b-before", bBefore);
+
+    /** The record of `sandbox` now, kept as `<name>`, and its differences from `base`, kept as `<name>-diff`. */
+    const phase = async (sandbox: Sandbox, name: string, base: StateRecord, phaseBreaks: Record<string, string>): Promise<Difference[]> => {
+      const record = await recordState(sandbox, { files, breaks: phaseBreaks, sessionId: name, rules });
+      keepRecord(sandbox, name, record);
+      const diff = compareRecords(keptOf(base), keptOf(record));
+      keepRecord(sandbox, `${name}-diff`, diff);
+      return diff;
+    };
+
+    // A updates. `rerail update` writes nothing in the repository, tracked, untracked or ignored, and A's daemon is
+    // the candidate's once a hook of A's coding agent starts it. Then the steps `rerail migrate` runs on this computer.
+    await updateTo(a, candidate, "a");
+    expect.soft(await phase(a, "a-after-update", before, breaks), "what the person had reads the same after the update").toEqual([]);
+    await migrate(a, [], "a-machine");
+    expect.soft(await phase(a, "a-after-machine-migration", before, breaks), "what the person had reads the same after the migration of this computer").toEqual([]);
+
+    // A migrates the repository's files and commits them, while the teammate is still on the old release.
+    await migrate(a, ["--repository-files"], "a-repository");
+    if (gitAsPerson(a, ["status", "--porcelain", "--untracked-files=all"]) !== "") {
+      gitAsPerson(a, ["add", "-A"]);
+      gitAsPerson(a, ["commit", "-q", "-m", "Rerail: migrate the repository's files"]);
+    }
+    expect.soft(await phase(a, "a-after-repository-migration", before, breaks), "what the person had reads the same after the repository's migration").toEqual([]);
+
+    // The teammate, still on the old release, pulls the migration: the repository's rules read as before.
+    gitAsPerson(b, ["pull", "-q", "--no-rebase"]);
+    expect.soft(await phase(b, "b-after-pull", bBefore, {}), "the teammate on the old release keeps the repository's rules after pulling the migration").toEqual([]);
+
+    // The teammate updates too and migrates their computer, and reads the same.
+    await updateTo(b, candidate, "b");
+    await migrate(b, [], "b-machine");
+    expect.soft(await phase(b, "b-after-update", bBefore, {}), "the teammate's rules read the same after their update").toEqual([]);
+    failed = false;
+  }, TEAM_UPDATE_TIMEOUT_MS);
 });
 
 // ---------------------------------------------------------------------------------------------------------------------
