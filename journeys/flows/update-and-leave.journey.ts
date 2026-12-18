@@ -614,10 +614,21 @@ async function teamStart(sandbox: Sandbox, previous: CandidateSet, repositoryPac
 /** The By Rerail rule the person keeps a copy of: one of the javascript pack's, written in `.rerail`. */
 const BY_RERAIL_COPIED = "eslint-no-debugger";
 
-/** The record without what an update changes on purpose: the release, its packs' versions, and how `packs list` prints them. */
+/**
+ * Compare unchanged behavior, not release versions or a mechanical source projection's derived hash. Target APIs
+ * expose converted `.rerail` source; actual 0.2.7 `rules show` separately proves the original authored bytes survive.
+ * Only the known engine stamp and retired guests-off default normalize; all other source and rule fields compare.
+ */
 function keptOf(record: StateRecord): Omit<StateRecord, "version" | "packs" | "packsList"> & { packs: string[] } {
   const { version: _version, packs, packsList: _packsList, ...kept } = record;
-  return { ...kept, packs: Object.keys(packs) };
+  const library = Object.fromEntries(Object.entries(kept.library).map(([id, value]) => {
+    const document = value as { kind?: string; rule?: { source?: string; [key: string]: unknown }; payloadHash?: string; [key: string]: unknown };
+    if (document.kind !== "rerail" || typeof document.rule?.source !== "string") return [id, value];
+    const { payloadHash: _derivedHash, ...entry } = document;
+    const source = document.rule.source.replace(/^\.engine "0\.3\.0"\r?\n/gmu, "").replace(/^\.guests off\r?\n/gmu, "");
+    return [id, { ...entry, rule: { ...document.rule, source } }];
+  }));
+  return { ...kept, library, packs: Object.keys(packs) };
 }
 
 /** The repository's bytes and links, including ignored files but not Git's own changing index and metadata. */
@@ -641,6 +652,43 @@ async function updateTo(sandbox: Sandbox, candidate: CandidateSet, name: string)
   await session.start();
   await session.stop();
   await assertCandidateInstalled(sandbox, candidate.core);
+}
+
+/** The standalone syntax command gets a tiny synthetic sibling checkout, never another run over an external corpus. */
+async function migrateRuleSyntax(sandbox: Sandbox): Promise<void> {
+  const root = join(sandbox.root, "syntax-command");
+  const folder = join(root, ".rerail", "rules");
+  mkdirSync(folder, { recursive: true });
+  gitAsPerson(sandbox, ["-C", root, "init", "-q"]);
+  const file = join(folder, "sleep.rerail");
+  const original = readFileSync(join(sandbox.root, "personal", `${PERSONAL_RERAIL_RULE.id}.rerail`), "utf8");
+  writeFileSync(file, original);
+  const records: Record<string, unknown> = {};
+  for (const mode of ["--dry-run", "--apply", "--check"]) {
+    const command = ["rules", "migrate", mode, "--repository-files", "--repo", root, "--json"];
+    const ran = await sandbox.rerail(command);
+    records[mode] = ran;
+    keepRecord(sandbox, "standalone-rule-syntax-migration", records);
+    expect(ran.status, `${command.join(" ")}\n${ran.stdout}\n${ran.stderr}`).toBe(0);
+    const report = JSON.parse(ran.stdout) as { refused: unknown[]; pending: boolean; steps: Array<{ step: string; items: Array<{ from: string; outcome: string }> }> };
+    expect(report.refused).toEqual([]);
+    expect(report.steps.map(step => step.step), "the syntax command touches no other migration step").toEqual(["rule-syntax"]);
+    if (mode === "--dry-run") {
+      expect(report.steps[0]!.items).toContainEqual(expect.objectContaining({ from: ".rerail/rules/sleep.rerail", outcome: "rewrite" }));
+      expect(readFileSync(file, "utf8"), "planning keeps the authored legacy file").toBe(original);
+    } else {
+      expect(report.pending, "apply completes, and --check sees no remaining syntax work").toBe(false);
+      expect(readFileSync(file, "utf8")).not.toContain(".guests off");
+    }
+  }
+  const tested = await sandbox.rerail(["rules", "test", file, "--json"]);
+  records.tests = tested;
+  keepRecord(sandbox, "standalone-rule-syntax-migration", records);
+  expect(tested.status, `${tested.stdout}\n${tested.stderr}`).toBe(0);
+  expect(JSON.parse(tested.stdout)).toMatchObject({ valid: true, tests: [
+    { test: "caught_sleep", status: "pass", findings: ['SleepCall at "src/wait.ts":1'] },
+    { test: "passes_event", status: "pass", findings: [] },
+  ] });
 }
 
 /**
@@ -668,6 +716,11 @@ async function migrate(sandbox: Sandbox, args: string[], name: string): Promise<
   const checked = await sandbox.rerail(["config", "check", "--json"]);
   kept.checkAfter = { status: checked.status, stdout: checked.stdout, stderr: checked.stderr };
   kept.changed = gitAsPerson(sandbox, ["status", "--porcelain", "--untracked-files=all"]);
+  const pending = await daemonClient(sandbox).get<{ checkoutPath: string; pending: Array<{ step: string; scope: string }> }>("/api/migrations", { checkout: realpathSync(sandbox.repo) });
+  kept.pending = pending;
+  expect(realpathSync(pending.checkoutPath), "the migration endpoint describes the requested checkout").toBe(realpathSync(sandbox.repo));
+  expect(pending.pending.filter(item => item.step === "configuration").map(item => item.scope), "the API tracks the legacy configuration before and after the explicit move")
+    .toEqual(existsSync(join(sandbox.repo, ".rerail", "packs.json")) ? ["repository"] : []);
   keepRecord(sandbox, `${name}-migration`, kept);
   expect(checked.status, `${checked.stdout}\n${checked.stderr}`).toBe(0);
   expect(JSON.parse(checked.stdout)).toMatchObject({ valid: true });
@@ -768,6 +821,11 @@ describe(`1b. update from ${UPGRADE_FROM} with a team's own packs, rules kept on
 
     // The target must execute a real conversion, not just an engine-header stamp: raw `.guests off` is retired.
     // Its canonical file runs on the target; an actual 0.2.7 reader of the same database still gets the authored bytes.
+    const rawPersonal = join(a.root, "personal", `${PERSONAL_RERAIL_RULE.id}.rerail`);
+    const rawTarget = await a.rerail(["rules", "test", rawPersonal, "--json"]);
+    keepRecord(a, "a-personal-raw-target-tests", rawTarget);
+    expect(rawTarget.status, `${rawTarget.stdout}\n${rawTarget.stderr}`).toBe(1);
+    expect(JSON.parse(rawTarget.stdout)).toMatchObject({ valid: false, error: expect.stringContaining(".guests off: retired") });
     const canonicalFolder = join(a.rerailHome, "rules");
     const canonical = readdirSync(canonicalFolder).filter((name) => name.endsWith(".rerail"))
       .map((name) => join(canonicalFolder, name))
@@ -782,7 +840,7 @@ describe(`1b. update from ${UPGRADE_FROM} with a team's own packs, rules kept on
     const oldRead = await runProgram(process.execPath, [oldCli, "rules", "show", PERSONAL_RERAIL_RULE.id], { cwd: a.repo, env: a.env("person"), timeoutMs: 60_000 });
     keepRecord(a, "a-personal-old-reader", oldRead);
     expect(oldRead.status, `${oldRead.stdout}\n${oldRead.stderr}`).toBe(0);
-    expect(oldRead.stdout.trim()).toBe(readFileSync(join(a.root, "personal", `${PERSONAL_RERAIL_RULE.id}.rerail`), "utf8").trim());
+    expect(oldRead.stdout.trim()).toBe(readFileSync(rawPersonal, "utf8").trim());
     const oldCopy = join(a.root, "personal", "old-reader.rerail");
     writeFileSync(oldCopy, oldRead.stdout);
     const oldTest = await runProgram(process.execPath, [oldCli, "rules", "test", oldCopy, "--json"], { cwd: a.repo, env: a.env("person"), timeoutMs: 60_000 });
@@ -794,6 +852,8 @@ describe(`1b. update from ${UPGRADE_FROM} with a team's own packs, rules kept on
         { test: "passes_event", status: "pass", findings: [] },
       ] });
     }
+
+    await migrateRuleSyntax(a);
 
     // Neither the machine migration nor a direct configuration migration without consent may strand a 0.2.7 scanner.
     const beforeConsent = repositoryFiles(a);
