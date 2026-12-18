@@ -76,7 +76,10 @@ export function drawnRule(random: Random, id: string): DrawnRule {
   const include = random.chance(0.6) ? [random.pick(EXTENSIONS[language])] : [`src/${random.pick(EXTENSIONS[language])}`, ...(random.chance(0.5) ? [`lib/${random.pick(EXTENSIONS[language])}`] : [])];
   const exclude = random.subset(["**/*.test.*", "**/generated/**", "**/node_modules/**"], 0.4);
   const violation = violationName(id);
-  const file = include[0]!.startsWith("src/") ? `src/${check.file}` : include[0]!.startsWith("lib/") ? `lib/${check.file}` : check.file;
+  // The caught fixture must match its own scope, including .tsx versus .ts; otherwise a syntactically valid drawn
+  // rule has an impossible positive inline test.
+  const scopedName = check.file.replace(/\.[^.]+$/u, `.${include[0]!.split(".").at(-1)!}`);
+  const file = include[0]!.startsWith("src/") ? `src/${scopedName}` : include[0]!.startsWith("lib/") ? `lib/${scopedName}` : scopedName;
   const quoted = (items: readonly string[]): string => items.map(item => JSON.stringify(item)).join(", ");
   const cases: Record<string, string> = {
     [`cases/${id}/caught_one/${file}`]: check.caught,

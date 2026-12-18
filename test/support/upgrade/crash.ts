@@ -9,7 +9,9 @@
  * spies this replaces.
  */
 import type * as Fs from "node:fs";
+import { join } from "node:path";
 import { vi, type MockInstance } from "vitest";
+import { DEAD_PID } from "../processes/daemon-home.js";
 
 /** What a run that died at a crash point throws, there and at every later change. */
 export class Crash extends Error {
@@ -96,6 +98,30 @@ export async function crashes<T>(
     return { result: undefined, record: { points, died } };
   } finally {
     for (const spy of spies) spy.mockRestore();
+    if (died) for (const folder of reads) gone(actual, folder);
+  }
+}
+
+/**
+ * What a process that died leaves under `folder`, made to name a process that is gone, as a real death's does: this
+ * test's process lives on, so each temporary file named by its pid (`<name>.<pid>.<uuid>.tmp`) is renamed to name
+ * {@link DEAD_PID}, and each record holding `"pid":<its pid>` (an upgrade or lock record) names it instead.
+ */
+function gone(fs: typeof Fs, folder: string): void {
+  for (const entry of fs.readdirSync(folder, { withFileTypes: true })) {
+    const path = join(folder, entry.name);
+    if (entry.isDirectory()) {
+      if (entry.name !== ".git") gone(fs, path);
+      continue;
+    }
+    if (!entry.isFile()) continue;
+    const renamed = entry.name.replace(new RegExp(`\\.${process.pid}\\.([0-9a-f-]{36})\\.tmp$`, "u"), `.${DEAD_PID}.$1.tmp`);
+    if (renamed !== entry.name) fs.renameSync(path, join(folder, renamed));
+    else if (fs.statSync(path).size < 4096) {
+      const text = fs.readFileSync(path, "utf8");
+      const named = text.replaceAll(`"pid":${process.pid}`, `"pid":${DEAD_PID}`);
+      if (named !== text) fs.writeFileSync(path, named);
+    }
   }
 }
 

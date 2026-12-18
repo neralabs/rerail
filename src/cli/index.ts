@@ -32,3 +32,8 @@ export {
 export { type DashboardDaemon, type DashboardOpen, type DashboardPage, type SetupEnvironment, type SetupRequest, startRerail } from "./repository-setup.js";
 export { CARRIED_FLAG_NAMES, type SetupContext, runSetupCommand, runSetupStepArgs, setupAnswerCommand } from "./setup-cli.js";
 export { usage, usageLines } from "./usage/usage.js";
+export { runConfigCommand } from "./config/config-cli.js";
+export type { ScanReport } from "./headless-scan.js";
+export { migrateLibraryRulesOnRefresh } from "./migration/rule-migration-cli.js";
+export { UPGRADE_STEPS } from "./migration/upgrade-steps.js";
+export { HOME_PACKS } from "./migration/steps/configuration-step.js";

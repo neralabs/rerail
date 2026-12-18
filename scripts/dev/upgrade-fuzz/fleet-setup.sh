@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Prepares a fleet workspace for the upgrade path's long runs: the checkout's npm dependencies, the last release's
-# engine for this platform (`npm run engine:pull`; the image has no Rust), and Rerail 0.2.7 from npm in ~/r027 (the
+# engine for this platform (`npm run engine:pull`; this is released-engine coverage, not a native-source build), and
+# Rerail 0.2.7 from npm in ~/r027 (the
 # release the upgrade starts from). Safe to run again.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/../../.."

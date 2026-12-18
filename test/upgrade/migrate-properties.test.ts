@@ -19,14 +19,11 @@ import * as fs from "node:fs";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { afterEach, describe, expect, it, vi } from "vitest";
 vi.mock("node:fs", { spy: true });
-import { migrateLibraryRulesOnRefresh } from "../../src/cli/migration/rule-migration-cli.js";
-import { pendingMigrations } from "../../src/engine/migration/pending-migrations.js";
-import { applyMigration, planMigration, type MigrationDocument } from "../../src/engine/migration/upgrade-migration.js";
-import { UPGRADE_STEPS } from "../../src/cli/migration/upgrade-steps.js";
-import { runningCoreVersion } from "../../src/engine/catalog/rule-catalog.js";
-import { ruleIdOfText } from "../../src/engine/catalog/worktree-pack.js";
+import { HOME_PACKS, migrateLibraryRulesOnRefresh, UPGRADE_STEPS } from "../../src/cli/index.js";
+import { applyMigration, openRerailDatabase, pendingMigrations, planMigration, recordCheckout, ruleIdOfText, runningCoreVersion, type MigrationDocument } from "../../src/engine/index.js";
 import { removeFolderSync } from "../support/platform/remove-folder.js";
 import { crashes } from "../support/upgrade/crash.js";
 import { emptyDatabase027, filledDatabase027, rowsOf027, type HomeWorld } from "../support/upgrade/homes.js";
@@ -49,42 +46,67 @@ interface State {
   readonly home: string;
   readonly world: RepositoryWorld;
   readonly homeWorld: HomeWorld;
+  /** The person's answers to the steps' questions. */
+  readonly answers: ReadonlyMap<string, string>;
 }
 
 /** The state of `seed`, planted in new folders: a Git repository with its files committed, and a home beside it. */
-function planted(seed: number): State {
+function planted(seed: number, layout: "normal" | "linked" | "bare" = "normal"): State {
   const base = realpathSync(mkdtempSync(join(tmpdir(), "rerail-upgrade-path-")));
   folders.push(base);
   const draw = random(seed);
   const world = repositoryWorld(draw, seed);
-  const root = join(base, "app");
+  let root = join(base, "app");
   mkdirSync(root);
   const git = (...args: string[]): void => void execFileSync("git", ["-c", "user.email=t@example.com", "-c", "user.name=T", ...args], { cwd: root, stdio: "ignore" });
   git("init", "--quiet", "--initial-branch=main");
   git("remote", "add", "origin", "https://github.com/acme/app.git");
+  // The 0.2.7 rows below belong to this clone, not a different checkout that replaced it at the same path.
+  git("config", "rerail.repository-id", "clone-1");
   writeTree(root, world.tree);
   git("add", "-A");
   git("commit", "--quiet", "-m", "0.2.x");
+  const mainRoot = root;
+  let checkouts = [root];
+  if (layout === "linked") {
+    const linked = join(base, "linked");
+    git("worktree", "add", "--quiet", "-b", "feature", linked);
+    root = linked;
+    checkouts = [mainRoot, root];
+  } else if (layout === "bare") {
+    const bare = join(base, "store.git");
+    git("clone", "--bare", "--quiet", ".", bare);
+    git("--git-dir", bare, "remote", "set-url", "origin", "https://github.com/acme/app.git");
+    git("--git-dir", bare, "config", "rerail.repository-id", "clone-1");
+    const seedRoot = join(base, "seed");
+    fs.renameSync(root, seedRoot);
+    root = seedRoot;
+    git("--git-dir", bare, "worktree", "add", "--quiet", mainRoot, "main");
+    root = mainRoot;
+    checkouts = [bare, root];
+  }
   const home = join(base, "home");
   mkdirSync(home);
   emptyDatabase027(join(home, "rerail.sqlite"));
   const projects = world.packs.map(pack => pack.path.slice(0, -"/.rerail".length));
-  const homeWorld = filledDatabase027(draw, join(home, "rerail.sqlite"), [{ repositoryKey: REPOSITORY_KEY, checkouts: [root], folders: projects, ruleIds: world.ruleIds }]);
-  return { root, home, world, homeWorld };
+  const homeWorld = filledDatabase027(draw, join(home, "rerail.sqlite"), [{ repositoryKey: REPOSITORY_KEY, checkouts, folders: projects, ruleIds: world.ruleIds }]);
+  // Half the people list this machine's packs for the repository in its file; half keep them this machine's.
+  const answers = new Map(draw.chance(0.5) ? [[HOME_PACKS, "add"]] : []);
+  return { root, home, world, homeWorld, answers };
 }
 
 async function migrated(state: State): Promise<MigrationDocument> {
-  return await applyMigration({ home: state.home, repository: state.root, steps: UPGRADE_STEPS, env: {}, repositoryFiles: true }, { backup: true });
+  return await applyMigration({ home: state.home, repository: state.root, steps: UPGRADE_STEPS, env: {}, repositoryFiles: true, answers: state.answers }, { backup: true });
 }
 
-/** What of the home a run leaves that a reader reads: not its backups, its locks, or SQLite's side files. */
+/**
+ * What of the home a run leaves that a reader reads: not its backups, its locks, SQLite's side files, the engine's
+ * copies of `.rerail` library rules, or a schema upgrade's record naming no live process (one that is gone, or a record
+ * cut off before its pid), which every reader takes for no upgrade (`schemaUpgradeUnderway`; U-F4 in the slice's notes).
+ */
 function homeTree(home: string): Record<string, TreeEntry> {
-  return readTree(home, path => path.startsWith("backups/") || path.startsWith("locks/") || /rerail\.sqlite(-wal|-shm)?$/u.test(path) || path.startsWith("created-rules/"));
-}
-
-/** Every item of every step, planned and applied. */
-function itemsOf(document: MigrationDocument): { kind: string; id: string; outcome: string; reason?: string }[] {
-  return document.steps.flatMap(step => [...step.items]);
+  return readTree(home, path => path.startsWith("backups/") || path.startsWith("locks/") || /rerail\.sqlite(-wal|-shm)?$/u.test(path) || path.startsWith("created-rules/")
+    || (path === "rerail.sqlite.upgrading" && !readFileSync(join(home, path), "utf8").includes(`"pid":${process.pid}`)));
 }
 
 /** A file of a tree `readTree` read, as UTF-8 text. */
@@ -96,7 +118,7 @@ function textOf(entry: TreeEntry | undefined): string | undefined {
 function ruleIdsIn(tree: Tree): Map<string, string> {
   const ids = new Map<string, string>();
   for (const [path, entry] of Object.entries(tree)) {
-    if (!/(^|\/)\.rerail\/rules\/[^/]+\.(rerail|json)$/u.test(path)) continue;
+    if (!/(^|\/)rules\/[^/]+\.(rerail|json)$/u.test(path)) continue;
     const text = textOf(entry);
     if (text === undefined) continue;
     try {
@@ -124,34 +146,52 @@ function packEntriesIn(tree: Tree): Set<string> {
 }
 
 /** Why the run from `before` to `after` lost something, one line each. */
-function losses(state: State, before: { tree: Tree; rows: Record<string, string[]> }, after: { tree: Tree; rows: Record<string, string[]> }, document: MigrationDocument): string[] {
+function losses(
+  state: { root: string; home: string; world: Pick<RepositoryWorld, "ruleIds">; homeWorld: Pick<HomeWorld, "libraryRuleIds"> },
+  before: { tree: Tree; home: Tree; rows: Record<string, string[]> },
+  after: { tree: Tree; home: Tree; rows: Record<string, string[]> },
+  items: readonly (MigrationDocument["steps"][number]["items"][number] & { applied: boolean })[],
+): string[] {
   const found: string[] = [];
-  const items = itemsOf(document);
-  const reported = new Set(items.map(item => `${item.kind}:${item.id}`));
+  const reported = new Set(items.filter(item => item.outcome === "refuse" && (item.reason ?? "").trim() !== "").map(item => `${item.kind}:${item.id}`));
   for (const item of items) if (item.outcome === "refuse" && (item.reason ?? "").trim() === "") found.push(`${item.kind} ${item.id} refused without a reason`);
   // Files: only `.rerail` folders change.
-  for (const line of treeChanges(before.tree, after.tree)) {
-    const path = line.slice(2).split(" ")[0]!;
-    if (!/(^|\/)\.rerail(\/|$)/u.test(path)) found.push(`changed a file outside .rerail: ${line.slice(0, 200)}`);
+  for (const path of new Set([...Object.keys(before.tree), ...Object.keys(after.tree)])) {
+    if (!isDeepStrictEqual(before.tree[path], after.tree[path]) && !/(^|\/)\.rerail(\/|$)/u.test(path)) found.push(`changed a file outside .rerail: ${path}`);
   }
   // Rule ids: each one in a file before is in a file after, or reported.
-  const idsAfter = new Set(ruleIdsIn(after.tree).values());
-  for (const id of new Set(ruleIdsIn(before.tree).values())) if (!idsAfter.has(id) && !reported.has(`rule:${id}`)) found.push(`rule ${id} was in a file and is in none, unreported`);
+  const repositoryIds = ruleIdsIn(after.tree);
+  const homeIds = ruleIdsIn(after.home);
+  const idsAfter = new Set([...repositoryIds.values(), ...homeIds.values()]);
+  const rulesAfter = new Set(after.rows.library_rules!.map(row => (JSON.parse(row) as unknown[])[0]));
+  for (const id of new Set([...ruleIdsIn(before.tree).values(), ...ruleIdsIn(before.home).values()])) {
+    if (!idsAfter.has(id) && !rulesAfter.has(id) && !reported.has(`rule:${id}`)) found.push(`rule ${id} was in a file and is in none, unreported`);
+  }
+  for (const item of items) {
+    if (!item.applied || item.kind !== "rule" || item.outcome === "refuse" || item.to === undefined) continue;
+    const repositoryPath = item.to.startsWith(`${state.root}/`) ? item.to.slice(state.root.length + 1) : item.to;
+    const homePath = item.to.startsWith(`${state.home}/`) ? item.to.slice(state.home.length + 1) : item.to;
+    const destinationId = repositoryIds.get(repositoryPath) ?? homeIds.get(homePath);
+    if (item.to === "database" ? !rulesAfter.has(item.id) : destinationId !== item.id) found.push(`rule ${item.id} reported ${item.outcome} to ${item.to}, but that destination does not hold its id`);
+  }
   // Pack entries: each one listed before is listed after, or reported (the configuration file refused).
   const packsAfter = packEntriesIn(after.tree);
-  const configurationRefused = items.some(item => item.kind === "file" && item.outcome === "refuse");
-  for (const id of packEntriesIn(before.tree)) if (!packsAfter.has(id) && !reported.has(`pack:${id}`) && !configurationRefused) found.push(`pack ${id} was listed and is not, unreported`);
+  for (const id of packEntriesIn(before.tree)) {
+    const owningFileRefused = [".rerail/packs.json", ".rerail/rerail.json"].some(file =>
+      packEntriesIn({ [file]: before.tree[file]! }).has(id) && reported.has(`file:${file}`));
+    if (!packsAfter.has(id) && !reported.has(`pack:${id}`) && !owningFileRefused) found.push(`pack ${id} was listed and is not, unreported`);
+  }
   // Database rows: settings, attachments and custom rules keep every row, or the row's rule is reported.
   for (const table of ["rule_settings", "rule_attachments", "repositories", "checkouts"] as const) {
     const kept = new Set(after.rows[table]);
     for (const row of before.rows[table]!) if (!kept.has(row)) found.push(`${table} lost ${row}`);
   }
-  const rulesAfter = new Set(after.rows.library_rules!.map(row => (JSON.parse(row) as unknown[])[0]));
   for (const id of state.homeWorld.libraryRuleIds) if (!rulesAfter.has(id) && !idsAfter.has(id) && !reported.has(`rule:${id}`)) found.push(`custom rule ${id} is in no row and no file, unreported`);
   // Ids kept: every rule file the run added names an id the state held.
-  const known = new Set([...state.world.ruleIds, ...state.homeWorld.libraryRuleIds, ...ruleIdsIn(before.tree).values()]);
-  const beforeFiles = ruleIdsIn(before.tree);
-  for (const [path, id] of ruleIdsIn(after.tree)) if (!beforeFiles.has(path) && !known.has(id)) found.push(`${path} names ${id}, which the state did not hold`);
+  const known = new Set([...state.world.ruleIds, ...state.homeWorld.libraryRuleIds, ...ruleIdsIn(before.tree).values(), ...ruleIdsIn(before.home).values()]);
+  for (const [beforeFiles, afterFiles] of [[ruleIdsIn(before.tree), repositoryIds], [ruleIdsIn(before.home), homeIds]] as const) {
+    for (const [path, id] of afterFiles) if (!beforeFiles.has(path) && !known.has(id)) found.push(`${path} names ${id}, which the state did not hold`);
+  }
   return found;
 }
 
@@ -168,7 +208,71 @@ function snapshot(state: State): { tree: Tree; home: Tree; rows: Record<string, 
   return { tree: readTree(state.root), home: homeTree(state.home), rows: Object.fromEntries(Object.entries(rows).map(([table, list]) => [table, list.map(placed).sort()])) };
 }
 
+describe("the no-loss oracle rejects lying reports", () => {
+  const state = { root: "/repo", home: "/home", world: { ruleIds: ["kept"] }, homeWorld: { libraryRuleIds: [] } };
+  const rows = { library_rules: [], rule_settings: [], rule_attachments: [], repositories: [], checkouts: [] };
+  const before = { tree: { ".rerail/rules/kept.json": '{"id":"kept"}' }, home: {}, rows };
+  const missing = { tree: {}, home: {}, rows };
+
+  it.each(["keep", "move", "rewrite"] as const)("%s cannot excuse a missing rule or destination", outcome => {
+    const lost = losses(state, before, missing, [{ kind: "rule", id: "kept", outcome, to: ".rerail/rules/kept.json", applied: true }]);
+    expect(lost).toContain("rule kept was in a file and is in none, unreported");
+    expect(lost.some(line => line.includes("destination does not hold its id"))).toBe(true);
+  });
+
+  it("checks a home destination's actual id, even when the database still holds the rule", () => {
+    const database = { ...rows, library_rules: ['["kept"]'] };
+    const after = { tree: {}, home: { "rules/kept.json": '{"id":"other"}' }, rows: database };
+    const lost = losses(state, before, after, [{ kind: "rule", id: "kept", outcome: "move", to: "/home/rules/kept.json", applied: true }]);
+    expect(lost.some(line => line.includes("destination does not hold its id"))).toBe(true);
+  });
+
+  it("tracks rules already in the home and settings independently of a successful report", () => {
+    const homeBefore = { tree: {}, home: { "rules/kept.json": '{"id":"kept"}' }, rows: { ...rows, rule_settings: ['["repo","rule","kept",0,"log"]'] } };
+    const lost = losses(state, homeBefore, missing, [{ kind: "rule", id: "kept", outcome: "keep", applied: true }]);
+    expect(lost).toContain("rule kept was in a file and is in none, unreported");
+    expect(lost.some(line => line.startsWith("rule_settings lost "))).toBe(true);
+  });
+
+  it("only accepts an explicit refusal with a reason for absent data", () => {
+    expect(losses(state, before, missing, [{ kind: "rule", id: "kept", outcome: "refuse", reason: "The engine cannot read it.", applied: false }])).toEqual([]);
+    expect(losses(state, before, missing, [{ kind: "rule", id: "kept", outcome: "refuse", reason: "", applied: false }])).toContain("rule kept was in a file and is in none, unreported");
+  });
+
+  it.each([
+    ["apps/admin console/.rerail/package.json", false],
+    ["apps/admin console/package.json", true],
+  ] as const)("checks the complete filename, including spaces: %s", (path, outside) => {
+    const initial = { tree: { [path]: '{"version":"0.2.7"}' }, home: {}, rows };
+    const after = { tree: { [path]: '{"version":"0.3.3"}' }, home: {}, rows };
+    expect(losses(state, initial, after, []).some(line => line.startsWith("changed a file outside .rerail:"))).toBe(outside);
+  });
+
+  it("an unrelated refused file cannot excuse a removed pack", () => {
+    const packed = { tree: { ".rerail/packs.json": '{"packs":[{"id":"react","version":"0.1.9"}]}' }, home: {}, rows };
+    const unrelated = losses(state, packed, missing, [{ kind: "file", id: ".rerail/rules/broken.rerail", outcome: "refuse", reason: "Invalid syntax.", applied: false }]);
+    expect(unrelated).toContain("pack react was listed and is not, unreported");
+    expect(losses(state, packed, missing, [{ kind: "file", id: ".rerail/packs.json", outcome: "refuse", reason: "Invalid configuration.", applied: false }])).toEqual([]);
+  });
+});
+
 describe("rerail migrate over drawn 0.2.x repositories and homes", () => {
+  it.each(["normal", "linked", "bare"] as const)("keeps settings and attachment owners resolvable from a real %s clone", { timeout: RUN_TIMEOUT }, async layout => {
+    const state = planted(2, layout);
+    const path = join(state.home, "rerail.sqlite");
+    const before = rowsOf027(path, ["rule_settings", "rule_attachments"]);
+    for (const migratedAlready of [false, true]) {
+      if (migratedAlready) await migrated(state);
+      const db = openRerailDatabase(path);
+      try {
+        expect(recordCheckout(db, state.root, "person").repositoryKey).toBe(REPOSITORY_KEY);
+      } finally {
+        db.$client.close();
+      }
+      expect(rowsOf027(path, ["rule_settings", "rule_attachments"])).toEqual(before);
+    }
+  });
+
   it.each(upgradeSeeds(12))("loses nothing, keeps ids, is idempotent and deterministic, and update writes no repository file (seed %i)", { timeout: RUN_TIMEOUT }, async seed => {
     const state = planted(seed);
     const before = snapshot(state);
@@ -179,13 +283,13 @@ describe("rerail migrate over drawn 0.2.x repositories and homes", () => {
     expect(treeChanges(before.tree, readTree(state.root)), `seed ${seed}: update's part`).toEqual([]);
 
     // A plan writes nothing anywhere.
-    await planMigration({ home: state.home, repository: state.root, steps: UPGRADE_STEPS, env: {}, repositoryFiles: true });
+    await planMigration({ home: state.home, repository: state.root, steps: UPGRADE_STEPS, env: {}, repositoryFiles: true, answers: state.answers });
     expect(treeChanges(before.tree, readTree(state.root)), `seed ${seed}: the plan`).toEqual([]);
 
     const document = await migrated(state);
     const after = snapshot(state);
-    expect(losses(state, before, after, document), `seed ${seed}`).toEqual([]);
-    expect(document.steps.filter(step => step.converged === false).map(step => step.step), `seed ${seed}: steps that did not converge`).toEqual([]);
+    expect(losses(state, before, after, document.steps.flatMap(step => step.items.map(item => ({ ...item, applied: step.applied })))), `seed ${seed}`).toEqual([]);
+    expect(document.steps.filter(step => step.converged === false).map(step => step.step), `seed ${seed}: steps that did not converge: ${JSON.stringify(document.steps.filter(step => step.converged === false))}`).toEqual([]);
 
     const again = await migrated(state);
     expect(again.steps.filter(step => step.pending).map(step => `${step.step}: ${step.lines.join(" ")}`), `seed ${seed}: pending after a run`).toEqual([]);
@@ -233,3 +337,4 @@ describe("rerail migrate over drawn 0.2.x repositories and homes", () => {
     expect(differing, `seed ${seed}`).toEqual([]);
   });
 });
+

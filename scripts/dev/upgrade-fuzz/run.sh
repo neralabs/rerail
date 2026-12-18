@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Runs the upgrade path's property tests (test/upgrade/) over seeds past the fast tier's, for SECONDS, in rounds of
-# ROUND seeds starting at FIRST (default 1000):
+# ROUND seeds (default 20) starting at FIRST (default 1000):
 #
 #   scripts/dev/upgrade-fuzz/run.sh SECONDS [FILE...]
 #
@@ -14,7 +14,7 @@ seconds="${1:?usage: run.sh SECONDS [FILE...]}"
 shift
 cd "$(dirname "${BASH_SOURCE[0]}")/../../.."
 if [ "$#" -eq 0 ]; then set -- test/upgrade/*.test.ts; fi
-round="${ROUND:-200}"
+round="${ROUND:-20}"
 first="${FIRST:-1000}"
 out="${OUT:-tmp/upgrade-fuzz}"
 mkdir -p "$out"
@@ -29,7 +29,7 @@ while [ "$(date +%s)" -lt "$deadline" ]; do
   else
     failed=$(( failed + 1 ))
     echo "seeds $first-$last failed: $log"
-    grep -E "^ FAIL |seed [0-9]+" "$log" | head -20
+    grep -E "^ FAIL |seed [0-9]+" "$log" | head -20 || true
   fi
   rounds=$(( rounds + 1 ))
   first=$(( last + 1 ))

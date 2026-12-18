@@ -9,11 +9,11 @@
  */
 import { createHash } from "node:crypto";
 import Database from "better-sqlite3";
-import { ruleDocumentDigest, stableJsonText } from "../../../src/engine/stable-json.js";
+import { ruleDocumentDigest, stableJsonText } from "../../../src/engine/index.js";
 import { codeRule, conversation } from "../rule-configuration-builders.js";
 import type { Random } from "./random.js";
 import { drawnRule, ruleId } from "./rule-documents.js";
-import { MIGRATIONS_0_2_7, SCHEMA_0_2_7_STATEMENTS, USER_VERSION_0_2_7 } from "./schema-0.2.7.js";
+import { MIGRATIONS_0_2_7, SCHEMA_0_2_7_STATEMENTS, USER_VERSION_0_2_7 } from "./schema-0.2.7.generated.js";
 
 /** The 0.2.7 tables a home's rules and settings live in, which every upgrade must keep row for row. */
 export const RULE_TABLES = ["repositories", "checkouts", "rule_catalog_identities", "library_rules", "rule_attachments", "rule_settings", "checkout_rule_files", "sessions"] as const;

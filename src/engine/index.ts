@@ -56,7 +56,7 @@ export {
 } from "./catalog/repository-rules/repository-manifest.js";
 export type { PublishedPack } from "./catalog/packs-file/packs-file.js";
 export type { TreeConfiguration } from "./catalog/repository-rules/tree-configuration.js";
-export { WORKTREE_PACK_ID, WORKTREE_PUBLISHER, WORKTREE_RULES_FOLDER, worktreeRuleCatalog } from "./catalog/worktree-pack.js";
+export { ruleIdOfText, WORKTREE_PACK_ID, WORKTREE_PUBLISHER, WORKTREE_RULES_FOLDER, worktreeRuleCatalog } from "./catalog/worktree-pack.js";
 export { RULE_PACK_LIST } from "./catalog/pack-list.generated.js";
 export { ConversationRuleRegistry } from "./catalog/registry.js";
 export { repositoryIdentityLocation, resolveCloneId } from "./catalog/repository-identity.js";
@@ -211,7 +211,7 @@ export { DATABASE_RECOVERY_ADVICE } from "./storage/damage/database-damage.js";
 export { defaultRerailHome, STATUS_LINES_FOLDER } from "./storage/rerail-home.js";
 export { launcherRecordedNode } from "./node/launcher-node.js";
 export { pinnedNodePath } from "./node/node-path.js";
-export { RERAIL_BASELINE_SCHEMA_VERSION, addColumn, type Migration } from "./storage/migrations.js";
+export { RERAIL_BASELINE_SCHEMA_VERSION, RERAIL_MIGRATIONS, addColumn, type Migration } from "./storage/migrations.js";
 export { AUDIT_HISTORY_TRIGGER_STATEMENTS } from "./storage/audit-history.js";
 export {
   analysisScopeGeneration,

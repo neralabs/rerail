@@ -15,12 +15,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Database from "better-sqlite3";
 import { afterEach, describe, expect, it } from "vitest";
-import { openRerailDatabase } from "../../src/engine/storage/database.js";
-import { RERAIL_MIGRATIONS, type Migration } from "../../src/engine/storage/migrations.js";
+import { openRerailDatabase, RERAIL_MIGRATIONS, type Migration } from "../../src/engine/index.js";
 import { removeFolderSync } from "../support/platform/remove-folder.js";
 import { columns027, emptyDatabase027, filledDatabase027, rowsOf027, RULE_TABLES, type HomeRepository } from "../support/upgrade/homes.js";
 import { random, upgradeSeeds, type Random } from "../support/upgrade/random.js";
-import { SCHEMA_0_2_7_STATEMENTS, USER_VERSION_0_2_7 } from "../support/upgrade/schema-0.2.7.js";
+import { MIGRATIONS_0_2_7, SCHEMA_0_2_7_STATEMENTS, USER_VERSION_0_2_7 } from "../support/upgrade/schema-0.2.7.generated.js";
 
 const folders: string[] = [];
 afterEach(() => {
@@ -145,9 +144,10 @@ describe("the database's upgrade from 0.2.7 over drawn homes", () => {
     upgraded(clean);
     const expected = dump(clean);
     const differing: string[] = [];
-    for (let at = 0; at < RERAIL_MIGRATIONS.length; at += 1) {
+    // Steps recorded by 0.2.7 never run again; inject only at steps the upgrade actually executes.
+    for (const step of RERAIL_MIGRATIONS.filter(migration => !MIGRATIONS_0_2_7.includes(migration.id))) {
       const path = drawnDatabase(seed);
-      const failing = RERAIL_MIGRATIONS.map((migration, index) => index !== at ? migration : {
+      const failing = RERAIL_MIGRATIONS.map(migration => migration.id !== step.id ? migration : {
         ...migration,
         up(database, say) {
           migration.up(database, say);
@@ -162,7 +162,7 @@ describe("the database's upgrade from 0.2.7 over drawn homes", () => {
       }
       upgraded(path);
       const after = dump(path);
-      if (JSON.stringify(after) !== JSON.stringify(expected)) differing.push(`a crash after ${RERAIL_MIGRATIONS[at]!.id}`);
+      if (JSON.stringify(after) !== JSON.stringify(expected)) differing.push(`a crash after ${step.id}`);
     }
     expect(differing, `seed ${seed}`).toEqual([]);
   });
