@@ -43,7 +43,7 @@ def main() -> None:
         print("final state:")
         for key in sorted(last):
             if key.split(".")[0] in {
-                "ver", "ipk", "db", "home", "mark", "rec", "hadC",
+                "ver", "ipk", "db", "home", "runtime", "mark", "rec", "hadC",
                 "row", "file", "stamp", "phase", "backup", "reported", "edits", "acknowledged", "stale",
             } or key.startswith("wt."):
                 print(f"  {key} = {last[key]}")

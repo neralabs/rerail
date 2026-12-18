@@ -40,8 +40,10 @@ The shared remote stands for its default branch. Commit and fast-forward push ar
 field-wise three-way merge, resolving conflicts to the remote side. Arbitrary manual conflict resolutions and
 independent concurrent byte edits are not modeled here.
 
-State includes each person's core and installed-pack generation, database library rules, home rule files, recorded
-main-checkout rules, each checkout's working tree and merge base, invocation/crash state and historical rule ids.
+State includes each person's core and installed-pack generation, repository-applicable legacy library text, home
+rule files, a separately published validated runtime projection, recorded main-checkout rules, working trees and
+merge bases, invocation/crash state and historical rule ids. Retirement clears this repository's applicability;
+it does not claim to delete retained legacy payloads, identities or settings from the actual database.
 Versions are **0.2.7** and **the target with the repository-pack fix**, not every intervening released 0.3.x reader.
 The target accepts the initial open repository-pack ranges by ordinary semver; this model does not evaluate semver
 or simulate the pack step's widening of initially incompatible ranges.
@@ -77,13 +79,16 @@ focused checks is not a compositional proof of it. No depth constraint silently 
 - `today`: historical unsafe policy combination: strict repository-pack floor, range rewrite, in-place ports,
   non-resumable config move, no repository consent, and a hypothetical destructive once-only personal migration.
   The destructive personal policy was an early proposal, **not shipped 0.2.7/main behavior**.
-- `current`: slice contract: repository-pack floor fixed, in-place syntax port, config move resumes equal lists,
-  repository steps require the person's all-scanners-updated consent, personal rows retained and converted, no
-  downgrade guard, retirement without an explicit recorded-copy precondition. Read this as a contract abstraction,
-  not a statement that every slice implementation has been verified here.
-- `proposed`: **counterfactual**, not the chosen implementation: a version-selecting beside-file syntax loader,
-  legacy database text retained for downgrades, delayed config conversion, downgrade guard and recording-before-
-  retirement. Its assumptions must not be mistaken for implemented fixes.
+- `before-home-fixes`: earlier slice contract, retained to reproduce T4/T5: ported text overwrites the compatibility
+  row, and retirement has no durable-recording prerequisite.
+- `current`: revised slice contract: repository-pack floor fixed, in-place repository syntax port, resumable config
+  move, explicit all-scanners-updated consent, unchanged legacy personal text with a separately validated target
+  projection, and recording-before-retirement. The projection-publication action is separate from file creation,
+  so a crash can leave a file that is not yet published. This models mechanical ports; authored target-only edits
+  and their `requires_new_core` managed-downgrade lock are outside this team graph.
+- `proposed`: **counterfactual**, not the chosen implementation: current projection/recording safeguards plus a
+  version-selecting beside-file repository loader, delayed config conversion and local repository-downgrade guard.
+  Its additional assumptions must not be mistaken for implemented fixes.
 - `proposed-m6`: the same hypothetical design with the final config move enabled.
 
 Repository consent is modeled as truthful knowledge that every person/scanner is updated at each migration write.
@@ -107,6 +112,12 @@ are intentional negative behavior, not repaired by `.engine` or a `core` key tha
 
 Rule identity stability is only the modeled id property, not a proof of equality of arbitrary rule bodies. Recorded
 rules abstract one last-good main-checkout copy per id. Reader compile/quarantine decisions are assumed correct.
+Projection publication assumes the implementation atomically compares the actual raw document/hash/fingerprint,
+then records matching `runtime_source_document_json`/`runtime_source_hash` with the projection and attachments.
+Readers must invalidate that projection when the raw source changes. The team graph has no in-place raw-row edit;
+`HomeSync` separately explores stale-plan external writers, not the full projection-cache invalidation algorithm.
+Neither graph proves that arbitrary old binaries can run newly authored target-only semantics. Those readers see
+the preserved older payload; supported managed downgrade must check `requires_new_core` under the shared home lock.
 
 ## `HomeSync.tla`
 

@@ -2,8 +2,10 @@
 baseline-mixed violate:MixedTeamRuns team today --scenario update --compat customer MixedTeamRuns
 baseline-idem violate:MigrationIdempotent team today --scenario configuration MigrationIdempotent
 baseline-personal-loss violate:NoRuleLost team today --scenario personal NoRuleLost
-current-personal-loss violate:NoRuleLost team current --scenario personal NoRuleLost
-current-retirement-loss violate:NoRuleLost team current --scenario retirement NoRuleLost
+before-projection-loss violate:NoRuleLost team before-home-fixes --scenario personal NoRuleLost
+before-recording-loss violate:NoRuleLost team before-home-fixes --scenario retirement NoRuleLost
+current-personal pass team current --scenario personal --bounds full TypeOK NoRuleLost NoDoubleRule IdStable MigrationIdempotent UpdateWritesNoRepoFile
+current-retirement pass team current --scenario retirement TypeOK NoRuleLost NoDoubleRule IdStable UpdateWritesNoRepoFile
 current-config-loss violate:NoRuleLost team current --scenario configuration --compat customer NoRuleLost
 current-config-resume pass team current --scenario configuration TypeOK NoDoubleRule IdStable MigrationIdempotent UpdateWritesNoRepoFile
 current-shared-mixed pass team current --scenario update --compat customer MixedTeamRuns

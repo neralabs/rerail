@@ -7,8 +7,9 @@
 (*   - an installed core (`ver`) and installed Rerail packs (`ipk`), each  *)
 (*     old or new; `rerail update` and `rerail packs update` are separate  *)
 (*     steps, so a crash between them is a state;                          *)
-(*   - a home: the database's `library_rules` (`db`), the personal rules   *)
-(*     folder `~/.rerail/rules/` (`home`), the once-per-machine marker of  *)
+(*   - a home: legacy database text applicable to this repository (`db`), *)
+(*     personal files (`home`), a validated target projection (`runtime`), *)
+(*     the once-per-machine marker of                                    *)
 (*     the "once" personal migration (`mark`), and the daemon's recorded   *)
 (*     copies of a main checkout's `.rerail/rules/` (`rec`, the table      *)
 (*     `checkout_rule_files`, 0797 §1);                                    *)
@@ -67,10 +68,9 @@ CONSTANTS
   ConfigResumable, \* `config migrate` finishes a tree a crashed run left with both files
   RepoStepsWait,   \* repository steps run only while everyone is on new (`--repository-files` is true)
   DowngradeGuard,  \* a downgrade is refused while this machine holds a migrated file 0.2.7 would skip
-  Personal,        \* machine step: "once" (#1608 as first written: copy rows to files once, mark,
-                   \* delete the rows, read files only) | "sync" (customrules.md: rows kept and run,
-                   \* files mirrored both ways, ported text imported into the row) | "syncKeepRow" (as
-                   \* "sync", but the row keeps its 0.2.x text and new runs the file's ported text)
+  Personal,        \* machine step: "once" (rejected destructive proposal) | "sync" (earlier contract:
+                   \* ported text overwrites the compatibility row) | "projection" (current contract:
+                   \* raw row stays legacy; new reads a separately validated runtime projection)
   RetireWaitsForRecord, \* update's retirement of a moved library rule waits for the daemon's copy
   MoveId           \* [MoveIds -> Ids]: the id `rules move` writes (the rule's own in the real design)
 
@@ -93,9 +93,9 @@ T0 == [pj |-> TRUE, mf |-> "none", range |-> [k \in Packs |-> "open"],
        dual |-> [k \in Packs |-> FALSE],
        syn |-> [i \in TreeIds |-> IF i \in PackIds \cup TeamIds THEN "L" ELSE "absent"]]
 
-VARIABLES ver, ipk, db, home, mark, rec, wt, sync, remote, run, hadC, downs, crashes, made
+VARIABLES ver, ipk, db, home, runtime, mark, rec, wt, sync, remote, run, hadC, downs, crashes, made
 
-vars == <<ver, ipk, db, home, mark, rec, wt, sync, remote, run, hadC, downs, crashes, made>>
+vars == <<ver, ipk, db, home, runtime, mark, rec, wt, sync, remote, run, hadC, downs, crashes, made>>
 repo == <<wt, sync, remote>>
 
 ----------------------------------------------------------------------------
@@ -118,7 +118,7 @@ Entry(i, s, ok, v, quiet) ==
 NewLib(p, i) ==
   CASE Personal = "once"        -> IF mark[p] THEN home[p][i] ELSE db[p][i]
     [] Personal = "sync"        -> db[p][i]
-    [] Personal = "syncKeepRow" -> IF home[p][i] # "absent" THEN home[p][i] ELSE db[p][i]
+    [] Personal = "projection"  -> IF runtime[p][i] # "absent" THEN runtime[p][i] ELSE db[p][i]
 
 \* What the person owning checkout c runs there now: one entry per copy of a rule it reads.
 Entries(c) ==
@@ -210,9 +210,9 @@ Merge(o, b, r) ==
 \* The file the machine step writes for a row: the row's text, ported when 0.3.0 changed its meaning.
 Ported(i) == IF i \in Compat THEN "L" ELSE "N"
 
-HomeState(p) == [db |-> db[p], home |-> home[p], mark |-> mark[p]]
+HomeState(p) == [db |-> db[p], home |-> home[p], runtime |-> runtime[p], mark |-> mark[p]]
 
-\* One write of the machine step on a home s = [db, home, mark].
+\* One write of the machine step on a home s = [db, home, runtime, mark].
 PStep(s) ==
   LET export == {i \in LibIds : s.db[i] # "absent" /\ s.home[i] = "absent"} IN
   IF Personal = "once" THEN
@@ -223,12 +223,18 @@ PStep(s) ==
     THEN (LET i == CHOOSE x \in LibIds : s.db[x] # "absent" /\ s.home[x] # "absent" IN
           [s EXCEPT !.db[i] = "absent"])
     ELSE s
-  ELSE \* "sync" and "syncKeepRow": every run exports a row with no file (a rule added on 0.2.7 too)
+  ELSE \* "sync" and "projection": export any row without a file, including legacy-created rules
     IF export # {}
     THEN (LET i == CHOOSE x \in export : TRUE IN [s EXCEPT !.home[i] = Ported(i)])
     ELSE IF Personal = "sync" /\ \E i \in LibIds : s.db[i] = "L" /\ s.home[i] = "N"
     \* the ported file is imported: the row now holds the ported text
     THEN (LET i == CHOOSE x \in LibIds : s.db[x] = "L" /\ s.home[x] = "N" IN [s EXCEPT !.db[i] = "N"])
+    ELSE IF Personal = "projection" /\ \E i \in LibIds : s.home[i] # "absent" /\ s.runtime[i] # s.home[i]
+    \* Atomic validated projection publication; raw compatibility text is unchanged.
+    \* Source-document/hash revalidation is an implementation obligation (HomeSync's
+    \* row fingerprint abstraction), not an assumed direct read of unvalidated files.
+    THEN (LET i == CHOOSE x \in LibIds : s.home[x] # "absent" /\ s.runtime[x] # s.home[x] IN
+          [s EXCEPT !.runtime[i] = s.home[i]])
     ELSE s
 
 PNext(p) == PStep(HomeState(p))
@@ -242,6 +248,7 @@ PDone(s) ==
   /\ \A i \in LibIds : s.db[i] # "absent" => s.home[i] # "absent"
   /\ Personal = "once" => (s.mark /\ \A i \in LibIds : s.db[i] = "absent")
   /\ Personal = "sync" => \A i \in LibIds : ~(s.db[i] = "L" /\ s.home[i] = "N")
+  /\ Personal = "projection" => \A i \in LibIds : s.home[i] = s.runtime[i]
 
 \* What this machine holds that 0.2.7 would skip: a migrated tree, or a library row in ported text.
 MachineOldMisses(p) ==
@@ -255,6 +262,7 @@ Init ==
   /\ ipk = [p \in People |-> "old"]
   /\ db = [p \in People |-> [i \in LibIds |-> IF i \in CustOf[p] THEN "L" ELSE "absent"]]
   /\ home = [p \in People |-> [i \in LibIds |-> "absent"]]
+  /\ runtime = [p \in People |-> [i \in LibIds |-> "absent"]]
   /\ mark = [p \in People |-> FALSE]
   /\ rec = [p \in People |-> [i \in RepoIds |-> IF i \in TeamIds THEN "L" ELSE "absent"]]
   /\ wt = [c \in Checkouts |-> T0]
@@ -272,7 +280,7 @@ Init ==
 Update(p) ==
   /\ ver[p] = "old"
   /\ ver' = [ver EXCEPT ![p] = "new"]
-  /\ UNCHANGED <<ipk, db, home, mark, rec, repo, run, downs, crashes, made>>
+  /\ UNCHANGED <<ipk, db, home, runtime, mark, rec, repo, run, downs, crashes, made>>
 
 \* `rerail update --version 0.2.7`, run by new, at most MaxDowngrades times in all.
 Downgrade(p) ==
@@ -280,16 +288,17 @@ Downgrade(p) ==
   /\ DowngradeGuard => ~MachineOldMisses(p)
   /\ ver' = [ver EXCEPT ![p] = "old"]
   /\ downs' = downs + 1
-  /\ UNCHANGED <<ipk, db, home, mark, rec, repo, run, crashes, made>>
+  /\ UNCHANGED <<ipk, db, home, runtime, mark, rec, repo, run, crashes, made>>
 
 \* `rerail packs update`, which `rerail update` runs after the core: the installed packs follow it.
 PacksUpdate(p) ==
   /\ ipk[p] # ver[p]
   /\ ipk' = [ipk EXCEPT ![p] = ver[p]]
-  /\ UNCHANGED <<ver, db, home, mark, rec, repo, run, downs, crashes, made>>
+  /\ UNCHANGED <<ver, db, home, runtime, mark, rec, repo, run, downs, crashes, made>>
 
-\* `migrateLibraryRulesOnRefresh` at update (`retireMergedLibraryRules`): deletes a library rule that
-\* the main checkout's `.rerail/rules/` loads with the same text as the default branch.
+\* Update-time retirement detaches a personal rule from this repository once
+\* the main checkout and default branch hold matching text. The current
+\* contract retains raw legacy payloads elsewhere; only applicability is removed.
 Retire(p, i) ==
   \E c \in Main :
     /\ Owner[c] = p /\ ver[p] = "new" /\ i \in MoveIds
@@ -297,8 +306,10 @@ Retire(p, i) ==
     /\ wt[c].syn[i] = db[p][i] /\ remote.syn[i] = db[p][i] /\ Runs("new", i, db[p][i])
     /\ RetireWaitsForRecord => rec[p][i] = wt[c].syn[i]
     /\ db' = [db EXCEPT ![p][i] = "absent"]
-    \* the sync then drops the file of a row deleted (customrules.md: "row deleted -> file to backup")
+    \* These maps describe rules attached to THIS shared repository. Retirement
+    \* removes applicability here, not the retained legacy payload/files on disk.
     /\ home' = IF Personal = "once" THEN home ELSE [home EXCEPT ![p][i] = "absent"]
+    /\ runtime' = [runtime EXCEPT ![p][i] = "absent"]
     /\ UNCHANGED <<ver, ipk, mark, rec, repo, run, downs, crashes, made>>
 
 \* The machine step, run by new on its own (daemon start, update's refresh) or by `--apply`.
@@ -308,6 +319,7 @@ PersonalStep(p) ==
   /\ LET n == PNext(p) IN
        /\ db' = [db EXCEPT ![p] = n.db]
        /\ home' = [home EXCEPT ![p] = n.home]
+       /\ runtime' = [runtime EXCEPT ![p] = n.runtime]
        /\ mark' = [mark EXCEPT ![p] = n.mark]
   /\ UNCHANGED <<ver, ipk, rec, repo, run, downs, crashes, made>>
 
@@ -316,7 +328,7 @@ AddCustom(p, i) ==
   /\ ver[p] = "old" /\ i \in NewOf[p] /\ i \notin made
   /\ db' = [db EXCEPT ![p][i] = "L"]
   /\ made' = made \cup {i}
-  /\ UNCHANGED <<ver, ipk, home, mark, rec, repo, run, downs, crashes>>
+  /\ UNCHANGED <<ver, ipk, home, runtime, mark, rec, repo, run, downs, crashes>>
 
 \* The daemon records a main checkout's `.rerail/rules/` (0797 §1): a file the running version
 \* cannot load keeps its last good copy (`rowStands`); a removed file drops its row.
@@ -328,7 +340,7 @@ Record(c) ==
                                  ELSE IF Runs(v, i, wt[c].syn[i]) THEN wt[c].syn[i] ELSE rec[p][i]]
      IN /\ n # rec[p]
         /\ rec' = [rec EXCEPT ![p] = n]
-  /\ UNCHANGED <<ver, ipk, db, home, mark, repo, run, downs, crashes, made>>
+  /\ UNCHANGED <<ver, ipk, db, home, runtime, mark, repo, run, downs, crashes, made>>
 
 \* --- Commands a person runs in a checkout -------------------------------------
 
@@ -339,14 +351,14 @@ MigrateStep(c) ==
   /\ TeamNext(wt[c], run[c]) # wt[c]
   /\ wt' = [wt EXCEPT ![c] = TeamNext(wt[c], run[c])]
   /\ run' = [run EXCEPT ![c] = TRUE]
-  /\ UNCHANGED <<ver, ipk, db, home, mark, rec, sync, remote, downs, crashes, made>>
+  /\ UNCHANGED <<ver, ipk, db, home, runtime, mark, rec, sync, remote, downs, crashes, made>>
 
 \* The migration process dies between two writes.
 Crash(c) ==
   /\ run[c] /\ crashes < MaxCrashes
   /\ run' = [run EXCEPT ![c] = FALSE]
   /\ crashes' = crashes + 1
-  /\ UNCHANGED <<ver, ipk, db, home, mark, rec, repo, downs, made>>
+  /\ UNCHANGED <<ver, ipk, db, home, runtime, mark, rec, repo, downs, made>>
 
 \* `rerail rules move` (or `rerail migrate --team`): a library rule into the main checkout's
 \* `.rerail/rules/`, in the text the person's Rerail runs.
@@ -358,7 +370,7 @@ MoveToRepo(c, i) ==
         /\ wt[c].syn[MoveId[i]] = "absent"
         /\ wt' = [wt EXCEPT ![c].syn[MoveId[i]] = s]
   /\ run' = [run EXCEPT ![c] = FALSE]
-  /\ UNCHANGED <<ver, ipk, db, home, mark, rec, sync, remote, downs, crashes, made>>
+  /\ UNCHANGED <<ver, ipk, db, home, runtime, mark, rec, sync, remote, downs, crashes, made>>
 
 \* --- Git ----------------------------------------------------------------------
 
@@ -368,7 +380,7 @@ Push(c) ==
   /\ remote' = wt[c]
   /\ sync' = [sync EXCEPT ![c] = wt[c]]
   /\ run' = [run EXCEPT ![c] = FALSE]
-  /\ UNCHANGED <<ver, ipk, db, home, mark, rec, wt, downs, crashes, made>>
+  /\ UNCHANGED <<ver, ipk, db, home, runtime, mark, rec, wt, downs, crashes, made>>
 
 \* Commit and pull: the remote's changes merged into the checkout's.
 Pull(c) ==
@@ -376,7 +388,7 @@ Pull(c) ==
   /\ wt' = [wt EXCEPT ![c] = Merge(sync[c], wt[c], remote)]
   /\ sync' = [sync EXCEPT ![c] = remote]
   /\ run' = [run EXCEPT ![c] = FALSE]
-  /\ UNCHANGED <<ver, ipk, db, home, mark, rec, remote, downs, crashes, made>>
+  /\ UNCHANGED <<ver, ipk, db, home, runtime, mark, rec, remote, downs, crashes, made>>
 
 ----------------------------------------------------------------------------
 \* `hadC[c]`: every rule the owner of c has had in c, wherever it was kept (a history variable).
@@ -428,6 +440,7 @@ FairSpec == Spec /\ Fair
 TypeOK ==
   /\ ver \in [People -> Versions] /\ ipk \in [People -> Versions]
   /\ db \in [People -> [LibIds -> Forms]] /\ home \in [People -> [LibIds -> Forms]]
+  /\ runtime \in [People -> [LibIds -> Forms]]
   /\ mark \in [People -> BOOLEAN] /\ rec \in [People -> [RepoIds -> Forms]]
   /\ wt \in [Checkouts -> Tree] /\ sync \in [Checkouts -> Tree]
   /\ remote \in Tree /\ run \in [Checkouts -> BOOLEAN]
