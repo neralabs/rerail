@@ -98,6 +98,7 @@ import { runSupportBundleCommand } from "./support-bundle.js";
 import { runPacksCommand } from "./packs-cli.js";
 import { runConfigCommand } from "./config/config-cli.js";
 import { runMigrateCommand, terminalAsk } from "./migration/migrate-cli.js";
+import { pendingMigrationLines } from "../engine/migration/pending-migrations.js";
 import { runFeedbackCommand } from "./feedback-cli.js";
 import {
   CARRIED_FLAG_NAMES, carriedFlags, errorStep, JSON_FLAG, machinePlace, runInstallCommand, runSetupCommand, setupAnswerCommand, setupEnvironment, setupIo,
@@ -447,8 +448,16 @@ function noRepoStatus(workspace: string): string {
     : `Rerail needs Git to tell whether this is a repo, and found none where it looks: ${git.looked.join(", ")}. Install Git, then run rerail status again.\n`;
 }
 
-/** Upgrade notices belong to the file, even outside a checkout or when the library rules cannot be read. */
+/**
+ * Upgrade notices belong to the file, even outside a checkout or when the library rules cannot be read; the migrations
+ * `rerail migrate` has pending (`pendingMigrationLines`) come last.
+ */
 function migrationStatusLines(home: string, workspace: string): string[] {
+  return databaseStatusLines(home, workspace).concat(pendingMigrationLines(home, workspace));
+}
+
+/** The database's upgrade notices, and the checkout's custom rules kept on this computer. */
+function databaseStatusLines(home: string, workspace: string): string[] {
   const databasePath = join(home, RERAIL_DATABASE_FILE);
   if (!existsSync(databasePath)) return [];
   let database;
