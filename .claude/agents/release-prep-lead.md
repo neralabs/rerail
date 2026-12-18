@@ -79,17 +79,17 @@ upgrader from `stable` needs to know something it does not say or says wrongly:
 
 Better wording is never a reason, and a new entry is one only when it shows one of the cases in this list. With a
 reason, rewrite only what the reason needs, keeping the rest of the paragraph as it is. A full pass or an entries run
-follows the same rule. Two reasons are never mended in place. A lead with the wrong main idea is rewritten whole, around
-the idea of everything since `stable`. A lead that leaves something out never gains a clause for each candidate it
-misses: a change at the level of the theme gets one sentence after the opening, and anything below that level stays in
-the entries.
+follows the same rule. A change at the level of the theme that the lead leaves out gets one sentence after the opening,
+never a clause for each candidate it misses; anything below that level stays in the entries. A lead whose main idea is
+not that of everything since `stable` keeps nothing: start from the newest lead in a section between it and `stable`
+whose idea is, and change what the reasons above need there; with none, write a new lead around the idea of everything
+since `stable`.
 
 With no current lead but a candidate lead, start from it: it is the current lead under this rule, and you change only
-what the reasons above need. When its main idea is not that of everything since `stable`, start instead from the newest
-lead between it and `stable` whose idea is, and change what the reasons above need there. The lead you start from names
-its own version, so at least that changes; the entries above it may add a change at the level of its theme. Write it as
-an edit even when only the version changes: the first section has no lead until you do. Your evidence names the version
-whose lead you started from and exactly what you changed. With neither, write a lead.
+what the reasons above need (with the wrong main idea, the paragraph above names the lead to start from instead). The
+lead you start from names its own version, so at least that changes; the entries above it may add a change at the level
+of its theme. Write it as an edit even when only the version changes: the first section has no lead until you do. Your
+evidence names the version whose lead you started from and exactly what you changed. With neither, write a lead.
 
 Check each claim you keep or write against the entries and, where an entry is unclear, the code at `watermark` (the
 work tree, outside the changelogs). A claim about packs covers the packs it means: take the pack ids from the entries
