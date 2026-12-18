@@ -82,9 +82,9 @@ Shared code sits beside the metrics: `repo.mjs` (the repository view; `memoryRep
 
 ### Terms
 
-- A **rule document** is a JSON file whose `format` is `rerail.policy/v1` (a code rule), or a JSON object with no
-  `format` holding a conversation rule's required fields: `id`, `mode`, `match`, `sample` and `action`
-  (`isRuleDoc` in `lib.mjs`). Metrics 2, 7, 11, 15, 16 and 23 count both.
+- A **rule document** is a rule in JSON, the form of the packs' candidates and of the shipped rules' originals
+  (`isRuleDoc` in `lib.mjs`). Metrics 2, 7, 11, 15, 16 and 23 count them. A pack's shipped rules are `.rerail` files
+  (`isPackRerailFile`), which metrics 7, 11 and 16 also take.
 - A **test file** is a `*.test.*`/`*.spec.*` script, a pytest `test_*.py`/`*_test.py` or a PHPUnit `*Test.php`.
 - The **data roots** are `fixtures/**` and `packs/<id>/upstream/**`: recorded or copied material, not the
   repository's own code.
@@ -241,19 +241,20 @@ Exemption `data-roots`: pack generators sit beside the expected findings they wr
 
 ### 7. One location pattern for licences — target 100%
 
-Each pack rule document's licence must match the pack's `package.json` `license`.
+The licence of each pack rule file, a rule document or a `.rerail` file of `rules/`, must match the pack's
+`package.json` `license`.
 
 <details>
 <summary>How licences are compared</summary>
 
-The document's REUSE-resolved licence, as a set of `AND` terms, is compared with the pack's `license`. In
+The file's REUSE-resolved licence, as a set of `AND` terms, is compared with the pack's `license`. In
 REUSE.toml the last matching `[[annotations]]` applies: `override` wins outright, otherwise an in-file
 `SPDX-License-Identifier` or a `.license` sidecar wins; `aggregate` combines.
 
 - `packs/<id>/rules/**`: equal (the package's licence describes exactly what it ships).
 - `packs/<id>/candidates/**`: only terms the pack declares (Rerail's own probe rules are Apache-2.0 alone).
 
-Copied pack test data is not in git, so this metric checks rule documents only.
+Copied pack test data is not in git, so this metric checks rule files only.
 `packs/<id>/licenses/<project>/UPSTREAM.md` records copied files by pattern; pack check 6 checks the pulled data
 against those patterns.
 
@@ -296,7 +297,7 @@ findings ahead of a pack) or `licenses`. Exemption `non-engine-families`: the ch
 
 ### 11. No orphan fixture families or packs — target 0
 
-Every fixture family maps to a language or pack, or is a declared shared family. Every pack holds a rule document.
+Every fixture family maps to a language or pack, or is a declared shared family. Every pack holds a rule.
 
 <details>
 <summary>Exact rules</summary>
@@ -304,8 +305,8 @@ Every fixture family maps to a language or pack, or is a declared shared family.
 Every `fixtures/<family>/` has `languages/<family>.json` or `packs/<family>/`, or is a declared shared family:
 `ecma` (ECMAScript oracles shared by the javascript and typescript languages and their packs), `host`, `packs`,
 `code-rule-dsl` (the engine's query contracts and goldens) or `simdjson-stage1` (simdjson's stage-1 oracle) (not
-tied to a language). Every pack holds at least one rule document in `rules/`, or in `candidates/rules/` while
-it ships none because all its ports are candidates.
+tied to a language). Every pack holds at least one rule document or `.rerail` file in `rules/`, or in
+`candidates/rules/` while it ships none because all its ports are candidates.
 
 </details>
 
@@ -389,9 +390,9 @@ Metrics 16–18 check what directories hold and how files are named.
 
 ### 16. `rules/` directories holding non-rules — target 0
 
-Every file below a `rules/` directory is a rule document: a code rule or a conversation rule, which a pack may ship
-in `rules/`. A JSON object sharing only some of a conversation rule's fields is not one. Exemptions: `data-roots`
-(upstream trees) and `vendored`.
+Every file below a `rules/` directory is a rule document, or a `.rerail` file in a pack's `rules/` (a rule, or a
+library file a rule includes). A JSON object sharing only some of a conversation rule's fields is not one.
+Exemptions: `data-roots` (upstream trees) and `vendored`.
 
 ### 17. Test helpers in a support directory — target 100%
 

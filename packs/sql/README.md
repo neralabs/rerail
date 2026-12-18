@@ -83,8 +83,7 @@ postgres`.
 
 ## Parse coverage
 
-A port with a clause that is unsound under syntax errors (`source-incomplete` in the
-[reference](../../docs/code-rule-dsl-reference.html)) skips every file in which the grammar finds an `ERROR` node; the
+A port with a clause that is unsound under syntax errors (`source-incomplete`) skips every file in which the grammar finds an `ERROR` node; the
 others run around the errors (`source-partial`). Of the 283 fixtures, 8 have a syntax error and 275 (97%) parse
 cleanly. `--rule <id>` prints each syntax-error file at its first error (`SYNTAX path:line:column`).
 

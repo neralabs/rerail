@@ -1,34 +1,29 @@
 #!/usr/bin/env node
 //
 // Builds the documentation site GitHub Pages serves (.github/workflows/docs-site.yml) from `docs/`, into
-// `dist-docs-site/` (gitignored), so every doc reads in a browser, the DSL reference above all, which GitHub's file
-// view shows as source. Each `*.md` becomes a page of the same name (`README.md` an `index.html`): GitHub Flavored
-// Markdown through marked, heading ids slugged as GitHub slugs them so `doc.md#anchor` links keep working, in one
-// template. Its colours, fonts, radii and shadows are Nera's design tokens, the sheet the dashboard uses
-// (ui/tokens.generated.css, copied as `tokens.css` and linked from every page), plus a page-local block derived from
-// them as ui/css/base.css derives the dashboard's; the build fails when the site's CSS uses a `var(--x)` neither
-// declares. Fenced code is highlighted at build time by highlight.js (the info string's first word picks the language;
-// one it does not know stays plain) and gets a copy button; a ```rule block, the readable form of a rule, renders as a
-// rule card instead. The DSL reference is copied with the tokens linked and its own palette mapped onto them; every
-// other file (`images/`) is copied byte for byte. Links are rewritten: a doc's link to a `.md` in `docs/` to its page,
-// a link that leaves `docs/` to the file on GitHub (`tree` for a directory); absolute URLs and in-page anchors are left
-// alone. A relative link to a file that does not exist fails the build, listing each, and nothing is written.
-// ```mermaid blocks render in the browser: a page that has one loads mermaid from jsDelivr, pinned to an exact version,
-// and themes it from the tokens. No network at build time, and the output depends on the checkout alone.
-// The engine's design notes, measurement journals and rule-syntax workbench (`UNPUBLISHED`) stay out of the site: no
-// page, copy, Markdown twin, search entry or llms line, and a published doc's link to one goes to the file on GitHub, as
-// a link that leaves `docs/` does.
+// `dist-docs-site/` (gitignored), so every doc reads in a browser. Each `*.md` becomes a page of the same name
+// (`README.md` an `index.html`): GitHub Flavored Markdown through marked, heading ids slugged as GitHub slugs them so
+// `doc.md#anchor` links keep working, in one template. Its colours, fonts, radii and shadows are Nera's design tokens,
+// the sheet the dashboard uses (ui/tokens.generated.css, copied as `tokens.css` and linked from every page), plus a
+// page-local block derived from them as ui/css/base.css derives the dashboard's; the build fails when the site's CSS
+// uses a `var(--x)` neither declares. Fenced code is highlighted at build time by highlight.js (the info string's first
+// word picks the language; one it does not know stays plain) and gets a copy button; a ```rule block, the readable form
+// of a rule, renders as a rule card instead. Every other file (`images/`) is copied byte for byte. Links are rewritten:
+// a doc's link to a `.md` in `docs/` to its page, a link that leaves `docs/` to the file on GitHub (`tree` for a
+// directory); absolute URLs and in-page anchors are left alone. A relative link to a file that does not exist fails the
+// build, listing each, and nothing is written. ```mermaid blocks render in the browser: a page that has one loads
+// mermaid from jsDelivr, pinned to an exact version, and themes it from the tokens. No network at build time, and the
+// output depends on the checkout alone. The engine's design notes, measurement journals and rule-syntax workbench
+// (`UNPUBLISHED`) stay out of the site: no page, copy, Markdown twin, search entry or llms line, and a published doc's
+// link to one goes to the file on GitHub, as a link that leaves `docs/` does.
 //
-// Every page, the DSL reference too, has the same top bar with a search box over `search-index.json` (each page's h2
-// and h3 sections, the reference's cards and grammar productions); a page with three or more sections has an outline
-// beside it on wide screens. The bar also has the one theme toggle: every page follows the colour scheme until a reader
-// chooses, and that choice holds on every page.
+// Every page has the same top bar with a search box over `search-index.json` (each page's h2 and h3 sections); a page
+// with three or more sections has an outline beside it on wide screens. The bar also has the one theme toggle: every
+// page follows the colour scheme until a reader chooses, and that choice holds on every page.
 //
 // For agents (llmstxt.org), every page also gets a Markdown twin at the same path with `.md` (a doc's own Markdown with
-// its links pointed at twins; the DSL reference converted from its HTML), named in its <head> and in a line at the top
-// of the page; `llms.txt` lists the twins in docs/README.md's sections and `llms-full.txt` holds them all. The code
-// rule's JSON Schema (`rerail.policy.v1.schema.json`) is generated from the zod schema in src/engine/code-rule/, with
-// an `$option` reference allowed wherever the engine resolves one.
+// its links pointed at twins), named in its <head> and in a line at the top of the page; `llms.txt` lists the twins in
+// docs/README.md's sections and `llms-full.txt` holds them all.
 //
 //   node --import tsx scripts/build/docs-site.mjs   (npm run build:docs-site)
 
@@ -51,9 +46,6 @@ import typescript from "highlight.js/lib/languages/typescript";
 import xml from "highlight.js/lib/languages/xml";
 import yaml from "highlight.js/lib/languages/yaml";
 import { Marked } from "marked";
-import { NodeHtmlMarkdown } from "node-html-markdown";
-import { z } from "zod";
-import { codeRuleSchema } from "../../src/engine/index.ts";
 
 const ROOT = dirname(dirname(dirname(fileURLToPath(import.meta.url))));
 const DOCS = join(ROOT, "docs");
@@ -62,11 +54,8 @@ const TOKENS = join(ROOT, "ui", "tokens.generated.css");
 const REPO = "https://github.com/neralabs/rerail";
 const BRANCH = "main";
 const MERMAID = "https://cdn.jsdelivr.net/npm/mermaid@12.2.0/dist/mermaid.esm.min.mjs";
-const REFERENCE = "code-rule-dsl-reference.html";
-/** Where the site is served; llms.txt and the JSON Schema's $id use absolute URLs. */
+/** Where the site is served; llms.txt uses absolute URLs. */
 const SITE = "https://neralabs.github.io/rerail";
-/** The JSON Schema of a code-rule document, generated from the zod schema the engine's host validates with. */
-const SCHEMA = "rerail.policy.v1.schema.json";
 
 /**
  * The paths under `docs/` the site leaves out, a trailing `/` naming a directory: maintainers' engine design notes,
@@ -89,7 +78,6 @@ const NAV = [
   ["getting-started.html", "Getting started"],
   ["writing-rules.html", "Writing rules"],
   ["architecture-rule-examples.html", "Architecture examples"],
-  [REFERENCE, "DSL reference"],
 ];
 
 /** A fenced block's language (its info string's first word) to the highlight.js grammar that colours it. */
@@ -379,7 +367,7 @@ const breakCode = (html) =>
     return `${open}<code>${words.join("")}</code>${close}`;
   });
 
-/** The inline-code pieces of `breakCode`, for the docs pages and the DSL reference alike. */
+/** The inline-code pieces of `breakCode`, for the docs pages. */
 const CODE_PIECES_CSS = `code { white-space: normal; box-decoration-break: clone; -webkit-box-decoration-break: clone; }
 code.whole, code .seg { white-space: pre; }
 @media (max-width: 640px) {
@@ -433,7 +421,7 @@ const SITE_TOKENS = `:root {${LIGHT_TOKENS}}
 `;
 
 const MONO = "font-family: var(--font-mono);";
-/** The site's top bar, shared by the docs pages and the DSL reference. */
+/** The site's top bar, shared by the docs pages. */
 const HEADER_CSS = `
 .site-header {
   position: sticky; top: 0; z-index: 10; border-bottom: 1px solid var(--border);
@@ -482,7 +470,7 @@ const HEADER_CSS = `
 }
 `;
 
-/** Where a reader's theme is kept: the key the DSL reference's own script reads, so that page agrees with the rest. */
+/** Where a reader's theme is kept. The key is the one the site has always used, so a reader's choice still holds. */
 const THEME_KEY = "rerail-dsl-ref-theme";
 /** Where the theme toggle keeps a diagram page's place and open folds across the reload it makes. */
 const RESTORE_KEY = "rerail-docs-restore";
@@ -764,76 +752,6 @@ main > hr, main > hr + * { margin-top: var(--subsection); }
 .agent-note a { color: inherit; text-decoration: underline; text-decoration-color: var(--border-strong); text-underline-offset: 2px; }
 main > .agent-note + * { margin-top: 0.75rem; }
 `;
-/**
- * The DSL reference under the site's top bar: its sidebar and every jump stop below the bar. At the page's own narrow
- * breakpoint (960px) the sidebar is a collapsed bar above the text, so it keeps its height and scrolls away: full height
- * it would cover the page, and stuck it would cover the top bar, which wraps there.
- */
-const REFERENCE_UNDER_HEADER = `
-figure.ex-fig .src .src-path { overflow-wrap: break-word; }
-@media (min-width: 961px) { #toc { top: 3.6rem; height: calc(100vh - 3.6rem); } }
-@media (max-width: 960px) { #toc { position: static; } }
-html { scroll-padding-top: 4.25rem; }
-.card, h2, h3, h4 { scroll-margin-top: 0.5rem; }
-:is(dt, dd, li, tr, span):target { background: var(--accent-soft); border-radius: 4px; }
-/* A figure keeps its labels at least about 10px: below the column width that allows, it scrolls inside its frame. */
-@media (max-width: 1100px) { svg.figure:not(.heatmap) { min-width: 820px; } }
-code { hyphens: manual; -webkit-hyphens: manual; }
-${CODE_PIECES_CSS}
-:is(td, th).short { white-space: nowrap; }
-/* A table of up to five columns stacks on a phone, each cell under its column's name; a wider matrix keeps its grid and
-   scrolls inside its frame. */
-@media (max-width: 640px) {
-  .table-wrap:has(td[data-label]) { overflow-x: visible; }
-  .table-wrap table:has(td[data-label]), .table-wrap table:has(td[data-label]) :is(thead, tbody, tr, th, td) { display: block; }
-  .table-wrap table:has(td[data-label]) thead { display: none; }
-  .table-wrap table:has(td[data-label]) tr { border-bottom: 1px solid var(--border); padding: 4px 0; }
-  .table-wrap table:has(td[data-label]) tr:last-child { border-bottom: 0; }
-  .table-wrap td[data-label] { border: 0; padding: 2px 10px; }
-  .table-wrap td[data-label]::before { content: attr(data-label); display: block; font-size: 12px; font-weight: 650; color: var(--muted); }
-  .table-wrap td[data-label]:empty { display: none; }
-}
-`;
-
-/**
- * The DSL reference's palette mapped onto the tokens, for the site's copy of it. Its own dark blocks are more specific
- * than `:root`, so each mapping is `!important`; the values follow the tokens, whose own selectors (`data-theme`, which
- * the top bar's toggle sets, and the colour scheme) pick the theme. Its own toggle is hidden: the top bar's replaces it. Its --card and --border are the tokens' own names, and the
- * tokens' sheet comes after its <style>, so those need no mapping.
- */
-const REFERENCE_MAP = `:root {
-  --bg: var(--background) !important; --fg: var(--foreground) !important;
-  --muted: var(--muted-foreground) !important; --faint: var(--muted-foreground) !important;
-  --rule: var(--border) !important; --shadow: var(--card-shadow) !important;
-  --accent: var(--brand-foreground) !important; --accent-soft: var(--brand-subtle) !important; --accent-ink: var(--header) !important;
-  --code-bg: var(--code-surface) !important; --code-fg: var(--foreground) !important;
-  --key: var(--syn-keyword) !important; --str: var(--syn-string) !important; --num: var(--syn-number) !important; --lit: var(--syn-literal) !important;
-  --ok: var(--success-foreground) !important; --ok-soft: var(--success-subtle) !important;
-  --warn: var(--warning-foreground) !important; --warn-soft: var(--warning-subtle) !important;
-  --bad: var(--danger-foreground) !important; --bad-soft: var(--danger-subtle) !important;
-  --info: var(--info-foreground) !important; --info-soft: var(--info-subtle) !important;
-  --fig-line: var(--muted-foreground) !important; --fig-fill: var(--card) !important;
-  --fig-soft: color-mix(in srgb, var(--brand) 6%, var(--card)) !important;
-  --fig-hi: color-mix(in srgb, var(--brand) 20%, var(--card)) !important;
-  --fig-hi2: color-mix(in srgb, var(--warning) 28%, var(--card)) !important;
-  --fig-hi3: color-mix(in srgb, var(--success) 22%, var(--card)) !important;
-  --fig-hi4: color-mix(in srgb, var(--danger) 18%, var(--card)) !important;
-  --hm0: var(--code-surface) !important;
-  --hm1: color-mix(in srgb, var(--brand) 12%, var(--card)) !important;
-  --hm2: color-mix(in srgb, var(--brand) 25%, var(--card)) !important;
-  --hm3: color-mix(in srgb, var(--brand) 40%, var(--card)) !important;
-  --hm4: color-mix(in srgb, var(--brand) 58%, var(--card)) !important;
-  --hm5: color-mix(in srgb, var(--brand) 78%, var(--card)) !important;
-  --hm6: var(--brand) !important;
-}
-#theme-toggle { display: none; }
-body { font-family: var(--font-sans); }
-code, pre, .mono { ${MONO} }
-.grammar .about, .grammar .d, .grammar .gnote { font-family: var(--font-sans); }
-.agent-note { margin: 0 0 6px; font-size: 13px; color: var(--muted-foreground); }
-.agent-note a { color: inherit; text-decoration: underline; text-decoration-color: var(--border-strong); text-underline-offset: 2px; }
-`;
-
 /** The copy buttons: each copies its block's text exactly, or selects it when the clipboard is unavailable. */
 const COPY_SCRIPT = `<script>
 for (const button of document.querySelectorAll(".copy-button")) {
@@ -927,8 +845,7 @@ function undeclaredTokens(tokens, css) {
 }
 
 /**
- * Search over every page's sections, the DSL reference's cards and grammar productions, from `search-index.json`
- * (built with the site, fetched on first use). Every term must appear in an entry's section, page or text; a hit in
+ * Search over every page's sections, from `search-index.json` (built with the site, fetched on first use). Every term must appear in an entry's section, page or text; a hit in
  * the section's title counts most. `/` focuses the box; arrows move, Enter opens, Escape closes.
  */
 const SEARCH_SCRIPT = `<script>
@@ -995,7 +912,7 @@ const SEARCH_SCRIPT = `<script>
 </script>
 `;
 
-/** The bar across the top of every page, the DSL reference's too: the docs' name, its main pages, GitHub, theme, search. */
+/** The bar across the top of every page: the docs' name, its main pages, GitHub, theme, search. */
 function siteHeader(root, current, pages) {
   const link = (target, label) => `<a href="${root}/${target}"${target === current ? ' aria-current="page"' : ""}>${label}</a>`;
   const nav = [link("index.html", "Docs"), ...NAV.filter(([target]) => pages.has(target)).map(([target, label]) => link(target, label)), `<a href="${REPO}">GitHub</a>`, `<button type="button" class="site-theme" aria-label="Switch between light and dark" title="Switch between light and dark">${THEME_ICONS}</button>`];
@@ -1022,27 +939,6 @@ function pageSearchEntries(body, page, title) {
   for (let i = 1; i < parts.length; i += 2) {
     const id = /id="([^"]+)"/u.exec(parts[i])[1];
     entries.push({ p: title, s: textOf(parts[i].replace(/<a class="anchor"[^>]*>#<\/a>/u, "")), u: `${page}#${id}`, t: sectionText(parts[i + 1] ?? "") });
-  }
-  return entries;
-}
-
-/** The DSL reference's search entries: its section headings, construct cards and grammar productions. */
-function referenceSearchEntries(html, title) {
-  const entries = [];
-  // Each section's own prose, its cards and example figures left to their own entries.
-  const main = html.slice(html.indexOf("<main"), html.lastIndexOf("</main>"));
-  const parts = main.split(/(<h[23] id="[^"]+"[^>]*>[\s\S]*?<\/h[23]>)/u);
-  for (let i = 1; i < parts.length; i += 2) {
-    const id = /id="([^"]+)"/u.exec(parts[i])[1];
-    const prose = (parts[i + 1] ?? "").replace(/<section class="card"[\s\S]*?<\/section>|<figure[\s\S]*?<\/figure>/gu, "");
-    entries.push({ p: title, s: textOf(parts[i].replace(/<a class="anchor"[^>]*>#<\/a>/u, "")), u: `${REFERENCE}#${id}`, t: sectionText(prose) });
-  }
-  // A card's text, without its example figures (JSON the reader searches by key, through the grammar entries).
-  for (const [, id, heading, card] of html.matchAll(/<section class="card" id="([^"]+)"[^>]*>\s*<h3>([\s\S]*?)<\/h3>([\s\S]*?)<\/section>/gu)) {
-    entries.push({ p: title, s: textOf(heading.replace(/<a class="anchor"[^>]*>#<\/a>/u, "")), u: `${REFERENCE}#${id}`, t: sectionText(card.replace(/<figure[\s\S]*?<\/figure>/gu, "")) });
-  }
-  for (const [, id, name, about] of html.matchAll(/<(?:details|div) class="prod[^"]*" id="(g-[^"]+)"[^>]*>[\s\S]*?<span class="nt">([^<]+)<\/span>[\s\S]*?<span class="about">([\s\S]*?)<\/span>/gu)) {
-    entries.push({ p: `${title}: grammar`, s: name, u: `${REFERENCE}#${id}`, t: textOf(about) });
   }
   return entries;
 }
@@ -1079,22 +975,6 @@ ${copyable ? COPY_SCRIPT : ""}${mermaid ? MERMAID_SCRIPT : ""}${body.includes("<
 `;
 }
 
-/**
- * The DSL reference with the tokens linked after its own <style> and its palette mapped onto them, its Markdown twin
- * named in its head, and the agents' line at the top of its main column.
- */
-function themedReference(html, pages) {
-  const end = html.indexOf("</style>");
-  const body = html.indexOf("<body>");
-  const main = html.indexOf('<main id="top">');
-  if (end === -1 || body === -1 || main === -1) throw new Error(`docs/${REFERENCE}: no </style>, <body> or <main id="top"> to build around; update scripts/build/docs-site.mjs`);
-  const at = end + "</style>".length;
-  const open = body + "<body>".length;
-  const top = main + '<main id="top">'.length;
-  const content = breakCode(labelTableCells(html.slice(top), 5)).replace(/<span class="src-path">([^<]*)<\/span>/gu, (_, path) => `<span class="src-path">${breakAt(path)}</span>`);
-  return `${html.slice(0, at)}\n${THEME_SCRIPT}<link rel="alternate" type="text/markdown" href="${twinPath(REFERENCE)}">\n<link rel="stylesheet" href="tokens.css">\n<style>\n${SITE_TOKENS}${HEADER_CSS}${REFERENCE_MAP}${REFERENCE_UNDER_HEADER}</style>${html.slice(at, open)}\n${siteHeader(".", REFERENCE, pages)}${html.slice(open, top)}\n${agentNote(".", REFERENCE)}${content}`;
-}
-
 /** A page's Markdown twin, which agents read instead of the HTML: `x.html` → `x.md`. */
 const twinPath = (page) => page.replace(/\.html$/u, ".md");
 
@@ -1118,103 +998,6 @@ function markdownTwin(markdown, path) {
         .replace(/\b(href|src)="([^"]+)"/gu, (_, name, url) => `${name}="${twinUrl(url, path)}"`);
     })
     .join("\n");
-}
-
-const classes = (node) => (node.getAttribute("class") ?? "").split(/\s+/u);
-
-/**
- * The DSL reference as Markdown: its main column without the page furniture (table of contents, buttons, figures'
- * drawings, heading anchors), each grammar production as a heading with its keys as a list
- * (`key?`: type — description), and every example as a fenced JSON block.
- */
-function referenceMarkdown(html) {
-  const main = html.slice(html.indexOf("<main"), html.lastIndexOf("</main>") + "</main>".length);
-  const translators = {
-    "svg,button,script,style,nav": { ignore: true },
-    a: ({ node, base }) => (classes(node).includes("anchor") ? { ignore: true } : base),
-    summary: { prefix: "#### ", surroundingNewlines: 2 },
-    details: { surroundingNewlines: 2 },
-    pre: ({ node }) =>
-      classes(node).includes("ex")
-        ? { content: `\`\`\`json\n${node.text.trim()}\n\`\`\``, noEscape: true, recurse: false, surroundingNewlines: 2 }
-        : { content: `\`\`\`\n${node.text.replace(/\n$/u, "")}\n\`\`\``, noEscape: true, recurse: false, surroundingNewlines: 2 },
-    span: ({ node }) => {
-      const kind = classes(node);
-      if (kind.includes("key")) return { content: `\`${node.text.trim()}\``, recurse: false, noEscape: true };
-      if (kind.includes("t")) return { postprocess: ({ content }) => (content.trim() ? `: ${content.trim()}` : "") };
-      if (kind.includes("d") || kind.includes("about")) return { prefix: " — " };
-      if (kind.includes("gist")) return { ignore: true };
-      if (kind.includes("c")) return { prefix: " (", postfix: ")" };
-      return {};
-    },
-    div: ({ node }) => {
-      const kind = classes(node);
-      if (kind.includes("value")) return { prefix: "- ", surroundingNewlines: 1 };
-      if (kind.includes("shape")) return { content: `\`\`\`\n${node.text.trim()}\n\`\`\``, noEscape: true, recurse: false, surroundingNewlines: 2 };
-      if (kind.includes("variant")) return { surroundingNewlines: 1 };
-      if (kind.includes("grammar-tools") || kind.includes("figure-wrap")) return { ignore: true };
-      return { surroundingNewlines: 1 };
-    },
-    h3: ({ node, base }) => (classes(node).includes("gsec") ? { prefix: "### ", surroundingNewlines: 2 } : base),
-    dt: { prefix: "**", postfix: "**", surroundingNewlines: 2 },
-    dd: { surroundingNewlines: 2 },
-  };
-  return NodeHtmlMarkdown.translate(main, { bulletMarker: "-", maxConsecutiveNewlines: 2 }, translators).replace(/\n{3,}/gu, "\n\n");
-}
-
-/** An `$option` reference, which a document may hold anywhere but format, id, revision, options and config. */
-const OPTION_REF = {
-  type: "object",
-  description: "Stands for the value of one of the document's options; resolved before the rest of the document is validated.",
-  required: ["$option"],
-  properties: {
-    $option: { type: "string" },
-    cases: { type: "object" },
-    default: {},
-    escape: { const: "regex" },
-    map: { type: "string" },
-    join: { type: "string" },
-    template: { type: "string" },
-    spread: { type: "boolean" },
-  },
-  additionalProperties: false,
-};
-
-/**
- * `schema` with an `$option` reference allowed in every value position, as the zod schema allows it: it resolves the
- * references (`resolveCodeRuleOptions`) before it validates, which a JSON Schema cannot do.
- */
-function allowOptionRefs(schema) {
-  const ref = { $ref: "#/$defs/OptionRef" };
-  const wrap = (node) => ({ anyOf: [walk(node), ref] });
-  const walk = (node) => {
-    if (node === null || typeof node !== "object" || Array.isArray(node)) return node;
-    const out = { ...node };
-    if (out.properties) out.properties = Object.fromEntries(Object.entries(out.properties).map(([key, value]) => [key, wrap(value)]));
-    if (out.items && typeof out.items === "object") out.items = wrap(out.items);
-    if (Array.isArray(out.prefixItems)) out.prefixItems = out.prefixItems.map(wrap);
-    if (out.additionalProperties && typeof out.additionalProperties === "object") out.additionalProperties = wrap(out.additionalProperties);
-    for (const key of ["anyOf", "oneOf", "allOf"]) if (Array.isArray(out[key])) out[key] = out[key].map(walk);
-    if (out.not) out.not = walk(out.not);
-    return out;
-  };
-  const defs = Object.fromEntries(Object.entries(schema.$defs ?? {}).map(([name, def]) => [name, walk(def)]));
-  const root = walk({ ...schema, $defs: undefined });
-  // A document's own identity is never a reference. (A reference inside a define's options or config is refused when
-  // the options resolve, which this schema leaves to the engine.)
-  for (const key of ["format", "id", "revision"]) if (root.properties?.[key]) root.properties[key] = root.properties[key].anyOf[0];
-  return { ...root, $defs: { ...defs, OptionRef: OPTION_REF } };
-}
-
-/** The JSON Schema of a code-rule document, from the zod schema (refinements zod cannot express are left out). */
-function ruleSchema() {
-  const schema = allowOptionRefs(z.toJSONSchema(codeRuleSchema, { io: "input", unrepresentable: "any", cycles: "ref", reused: "ref" }));
-  return `${JSON.stringify({
-    $id: `${SITE}/${SCHEMA}`,
-    title: "Rerail code rule (rerail.policy/v1)",
-    description: `A Rerail code-rule document. Generated from src/engine/code-rule/code-rule-schema.ts; the engine also enforces rules this schema cannot express, documented in ${SITE}/${REFERENCE}.`,
-    ...schema,
-  }, null, 2)}\n`;
 }
 
 /**
@@ -1243,9 +1026,9 @@ function llmsTxt(readme, titles) {
   return [
     "# Rerail",
     "",
-    "> Rerail checks the code a coding agent writes against the repository's rules while the agent works, and steers it to fix what breaks them. Rules are .rerail files (each declaring `.engine \"0.3.0\"`) or rerail.policy/v1 JSON documents.",
+    "> Rerail checks the code a coding agent writes against the repository's rules while the agent works, and steers it to fix what breaks them. Rules are .rerail files, each declaring `.engine \"0.3.0\"`.",
     "",
-    `Every page of these docs has a Markdown twin at the same path with .md in place of .html. A code rule's JSON Schema is ${SITE}/${SCHEMA}; the full language is in the [DSL reference](${SITE}/${twinPath(REFERENCE)}).`,
+    "Every page of these docs has a Markdown twin at the same path with .md in place of .html.",
     "",
     ...sections.filter((s) => s.items.length > 0).flatMap((s) => [`## ${s.title}`, "", ...s.items, ""]),
     "## Optional",
@@ -1258,10 +1041,10 @@ function llmsTxt(readme, titles) {
 
 /** The line that tells agents where the page's Markdown twin is, at the top of every page. */
 const agentNote = (root, page) =>
-  `<p class="agent-note">For AI agents: <a href="${root}/${twinPath(page)}">this page as Markdown</a> · <a href="${root}/llms.txt">llms.txt</a> · <a href="${root}/${SCHEMA}">JSON Schema</a></p>\n`;
+  `<p class="agent-note">For AI agents: <a href="${root}/${twinPath(page)}">this page as Markdown</a> · <a href="${root}/llms.txt">llms.txt</a></p>\n`;
 
 const tokens = readFileSync(TOKENS, "utf8");
-const undeclared = undeclaredTokens(tokens, `${SITE_TOKENS}${HEADER_CSS}${STYLE}${REFERENCE_MAP}${COPY_SCRIPT}${MERMAID_SCRIPT}${OUTLINE_SCRIPT}${UNFOLD_SCRIPT}`);
+const undeclared = undeclaredTokens(tokens, `${SITE_TOKENS}${HEADER_CSS}${STYLE}${COPY_SCRIPT}${MERMAID_SCRIPT}${OUTLINE_SCRIPT}${UNFOLD_SCRIPT}`);
 if (undeclared.length > 0) {
   process.stderr.write(`docs-site: the site's CSS uses custom properties neither ${relative(ROOT, TOKENS)} nor its own CSS declares: ${undeclared.join(", ")}\n`);
   process.exit(1);
@@ -1278,15 +1061,10 @@ const pages = new Set(files.map((path) => (path.endsWith(".md") ? pagePath(path)
 const outputs = new Map([["tokens.css", tokens]]);
 const copies = [];
 const missing = [];
-const titles = new Map([[REFERENCE, "Rerail code-rule DSL reference"]]);
+const titles = new Map();
 const searchIndex = [];
 for (const path of files) {
-  if (path === REFERENCE) {
-    const html = readFileSync(join(DOCS, path), "utf8");
-    outputs.set(path, themedReference(html, pages));
-    outputs.set(twinPath(path), `${referenceMarkdown(html)}\n`);
-    searchIndex.push(...referenceSearchEntries(html, titles.get(REFERENCE)));
-  } else if (!path.endsWith(".md")) copies.push(path);
+  if (!path.endsWith(".md")) copies.push(path);
   else {
     const markdown = readFileSync(join(DOCS, path), "utf8");
     const rendered = render(markdown, path);
@@ -1299,7 +1077,6 @@ for (const path of files) {
   }
 }
 outputs.set("search-index.json", JSON.stringify(searchIndex));
-outputs.set(SCHEMA, ruleSchema());
 outputs.set("llms.txt", llmsTxt(readFileSync(join(DOCS, "README.md"), "utf8"), titles));
 outputs.set(
   "llms-full.txt",

@@ -91,9 +91,9 @@ Check licences, pull the test data, and look for conflicting pull requests.
 
 A rule with no upstream needs no test data; its examples are the proof.
 
-1. Write `packs/<id>/rules/<rule>.json` ([writing-rules.md](writing-rules.md),
-   [text criteria](pack-format.md#description), check 8), or `packs/<id>/rules/<rule>.rerail`
-   ([Rules written in .rerail](pack-format.md#rules-written-in-rerail)).
+1. Write `packs/<id>/rules/<rule>.rerail` ([writing-rules.md](writing-rules.md),
+   [Rules written in .rerail](pack-format.md#rules-written-in-rerail), [text criteria](pack-format.md#description),
+   check 8).
 2. List it in `pack.json` with a caught and a passing example in the rule's scope (check 3), its `dimensions`
    ([rule dimensions](rule-dimensions.md): at least its risk, layer and severity), and the `tags` that fit it from the fixed
    list ([tags](rule-dimensions.md#tags)), as every rule Rerail ships has.
@@ -114,11 +114,11 @@ The pull request says what the examples show and what they leave out.
   `packs/react/upstream/react-practice/` (written by Rerail, listed in its `UPSTREAM.md`, no upstream tool or
   generator), run by `test/cli/react-practice-rules.test.ts`. A pack with no tool-pack follows
   [language-packs.md, "A pack for a supported language"](language-packs.md#a-pack-for-a-supported-language).
-- Each example sits at a path inside the rule's scope; a conversation rule's examples carry no path.
+- Each example sits at a path inside the rule's scope; the examples of a rule that reads tool calls carry no path.
 - The changeset is needed because the rule changes what the pack publishes.
 - In a pack with a tool-pack, the contract run also needs the pulled data; without it, say so.
 - The rule starts on unless its listing says otherwise; nothing judges it against a tool.
-- A rule written in `.rerail` proves itself twice: its `pack.json` examples run through the `.rerail` runner, and its
+- A rule proves itself twice: its `pack.json` examples run through the `.rerail` runner, and its
   own `.test` blocks (at least one) must pass (`rerail rules test packs/<id>/rules/<rule>.rerail`). It needs no `own`
   entry: the gates count it as the pack's own. A rule that only fires across files gives its example the other files
   it reads with `with`. A library file only the pack's rules include goes under `rules/lib/`. A rule that reads
@@ -132,12 +132,14 @@ The pull request says what the examples show and what they leave out.
 
 Port one more rule of an already-ported tool as a candidate; a maintainer then publishes its data.
 
-Copy a candidate document of the same tool from `packs/<id>/candidates/rules/`, or a shipped rule's JSON original from
-`docs/rule-syntax/packs/<id>/originals/`. No changeset: a candidate changes nothing published.
+Model it on a candidate of the same tool in `packs/<id>/candidates/rules/`, or on a shipped rule's original in
+`docs/rule-syntax/packs/<id>/originals/`. A candidate is translated to `.rerail` when it ships
+([Promoting a candidate](#promoting-a-candidate)). No changeset: a candidate changes nothing published.
 
 1. **Check it can be ported** against `packs/<id>/upstream/<tool>/gates.yaml`, the licence record and
    `packs/<id>/candidates/README.md`.
-2. **Write** `packs/<id>/candidates/rules/<rule>.json`, with the tool's suppression key on each violation (check 4).
+2. **Write** the candidate in `packs/<id>/candidates/rules/`, named for `<rule>`, naming the tool's suppression
+   comments on each violation (check 4).
 3. **Add the port entry** to `packs/<id>/conformance.json`
    ([schema](pack-format.md#conformancejson-divergencesjson-upstream)).
 4. **Name its upstream tests** where the manifest's `watch.tests` says; for Ruff and Bandit, add a suppression case.
@@ -272,9 +274,8 @@ version by hand, once ([publishing-a-new-pack.md](publishing-a-new-pack.md)).
 <details>
 <summary>Step details</summary>
 
-- Models: `packs/python/` (language) and `packs/node/` (framework). A pack for a language core cannot read yet lands
-  the same way, its rules skipped as `not supported yet`
-  (["A pack for a planned language"](language-packs.md#a-pack-for-a-planned-language)).
+- Models: `packs/python/` (language) and `packs/node/` (framework). A pack for a language core cannot read yet waits
+  until core reads it (["A pack for a planned language"](language-packs.md#a-pack-for-a-planned-language)).
 - **Skeleton**: package manifest, pack listing with no rules, README, LICENSE, NOTICE. Set-up recommends the pack by
   the listing's `match` (check 7).
 - **Register**: packs are npm workspaces. `generate:packs` writes core's pack list; check 7 fails when it is stale.
@@ -326,21 +327,21 @@ promotable list.
 ## Promoting a candidate
 
 Promotion moves a passing candidate into `rules/` as its `.rerail` translation, the pack's shipped rules being written
-in `.rerail` ([decision 0722](final-shape/decisions/0722-the-shipped-packs-are-their-rerail-translations.md)), with
+in `.rerail` ([decision 0769](final-shape/decisions/0769-the-shipped-packs-are-their-rerail-translations.md)), with
 evidence for the reviewer.
 
 Promote from the judged commit's promotable list, after confirming `main` has not moved
 ([Candidates and promotion](../conformance/README.md#candidates-and-promotion)):
 
 1. Translate the document to `rules/<rule>.rerail` ([docs/rule-syntax/packs/CONVENTIONS.md](rule-syntax/packs/CONVENTIONS.md)),
-   move the JSON document to `docs/rule-syntax/packs/<id>/originals/<rule>.json`, and point the port entry at the
+   move the candidate's document to `docs/rule-syntax/packs/<id>/originals/`, and point the port entry at the
    `.rerail` file. The translation suite must find the two equivalent, or the pack's
    `docs/rule-syntax/packs/<id>/equivalence.json` say why not (`npm run translations:check -- --pack <id> --rules <rule>`).
 2. List it in `pack.json`: off if the comment's **Starts** column says off, with its example pair if any, and its
    `dimensions`, assigned by hand from what the rule catches ([rule dimensions](rule-dimensions.md)). A published rule
    without a risk fails `test/engine/catalog/packs.test.ts`.
 3. Move its README section; add a changeset, `added-…` (its summary may be empty: the Release pull request lists new rules).
-4. Grep for the old path: `git grep -F candidates/rules/<rule>.json`.
+4. Grep for the old path: `git grep -F candidates/rules/<rule>.`.
 5. Re-pin the native anchors test, last: `cargo test --manifest-path Cargo.toml -p rerail-engine anchors::tests`.
 
 <details>
@@ -366,9 +367,9 @@ Promote from the judged commit's promotable list, after confirming `main` has no
 
 ### Moving a shipped rule back
 
-A shipped rule that fails a blocking check the same pull request does not fix goes back to `candidates/`: its JSON
-original moves from `docs/rule-syntax/packs/<id>/originals/` to `candidates/rules/`, its `.rerail` translation (with any
-part or table only it includes) leaves `rules/`, and its port entry points at the candidate.
+A shipped rule that fails a blocking check the same pull request does not fix goes back to `candidates/`: its original
+moves from `docs/rule-syntax/packs/<id>/originals/` to `candidates/rules/`, its `.rerail` translation (with any part or
+table only it includes) leaves `rules/`, and its port entry points at the candidate.
 
 <details>
 <summary>Steps</summary>
@@ -456,5 +457,5 @@ The reference document for each part of a pack.
 | [CONTRIBUTING.md, "Pack test data"](../CONTRIBUTING.md#pack-test-data) | Getting the data; adding or changing a pack |
 | [language-packs.md, "Start a pack"](language-packs.md#start-a-pack) | New pack skeleton with example; what a ported pack adds |
 | [upstream.md](upstream.md) | Upstream snapshots, generators, samples, publish workflow |
-| [writing-rules.md](writing-rules.md), [code-rule DSL reference](code-rule-dsl-reference.html) | Writing a rule document |
+| [writing-rules.md](writing-rules.md), [core.rerail](rule-syntax/lib/core.rerail) | Writing a `.rerail` rule; the relations core's library defines |
 | [publishing-a-new-pack.md](publishing-a-new-pack.md) | A new pack's first npm publish (maintainers) |

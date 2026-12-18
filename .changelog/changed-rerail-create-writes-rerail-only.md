@@ -1,0 +1,1 @@
+`/rerail-create` now writes every rule in `.rerail`: it no longer falls back to JSON where `.rerail` falls short, or writes the experimental rules over commands. Rules in the older JSON format keep running; when you change one, `/rerail-create` rewrites it in `.rerail` where it can. `rerail rules test --help` and the docs describe `.rerail` rules only.

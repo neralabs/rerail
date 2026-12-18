@@ -598,8 +598,8 @@ as before with no working-tree changes.
   `"This repository needs Rerail <range> (you have <current>)."` — plus `Run rerail update.` when the running version is older
   than `<range>`; an invalid or unreadable manifest reports why. Main checkouts' requirements propagate to linked worktrees
   on older branches (recorded in `checkout_manifests`) while leaving `checkout_rule_files` rows intact.
-- **Breaking rule-format changes (`rerail.policy/v1` → `v2`, planned):** When a future release introduces a breaking rule format,
-  Rerail keeps reading both formats for at least one release and ships an explicit `rerail rules migrate` command (planned). One
+- **Breaking rule-format changes (planned):** When a future release introduces a breaking rule format,
+  Rerail keeps reading both formats for at least one release and ships an explicit `rerail rules migrate` command. One
   person runs `rerail rules migrate` in a single checkout of the repository — updating `.rerail/rules/` (preserving rule
   IDs) and raising `.rerail/rerail.json`'s `"core"` minimum in the same commit — and merges it through normal Git
   review; teammates and other checkouts pick up the change via `git pull`, never through an automatic rewrite across

@@ -10,10 +10,8 @@ This page describes Rerail's default behaviour. Some of it changes with your cod
 
 Deterministic. A code rule is a pattern over a file's text, path or syntax tree, and Rerail's native engine matches
 it. No model decides whether code breaks a rule: not your coding agent, and not a hosted LLM. The same edit against
-the same rules gives the same findings. For JSON code rules, the engine's limits on work and file size count the input,
-not the time a check takes, so a busy machine does not change the result. A `.rerail` run also has budgets of time,
-memory and threads: a run that hits one records a `budget-exceeded` gap for its rules instead of findings,
-and `RERAIL_RR_DEADLINE_MS` raises the deadline ([Rules written in .rerail](reference.md#rules-written-in-rerail)).
+the same rules gives the same findings. A rule's run has budgets of time, memory and threads: a run that hits one
+records a `budget-exceeded` gap for its rules instead of findings, and `RERAIL_RR_DEADLINE_MS` raises the deadline ([Rules written in .rerail](reference.md#rules-written-in-rerail)).
 
 Your coding agent has two main parts in it:
 
@@ -33,13 +31,12 @@ bundled with Rerail, run on your machine. Tool-call conversation rules match pat
 
 ## What is a rule, under the hood?
 
-A code rule is written in Rerail's own `.rerail` language, as every rule pack's rules are, or as a `rerail.policy/v1`
-JSON document. A rule says:
+A code rule is written in Rerail's own `.rerail` language, as every rule pack's rules are. A rule says:
 
-- **Where it applies:** globs for the files it checks.
-- **What is wrong:** clauses such as "this must not appear", "each of these needs that", or "no more than this many",
-  built from regex over a file's text or path and from queries over its syntax tree.
-- **What to tell the agent:** a message for each finding, and for some kinds of clause a suggested fix.
+- **Where it applies:** its language, and globs for the files it checks.
+- **What is wrong:** rules such as "this must not appear", "each of these needs that", or "no more than this many",
+  over a file's text, path or syntax tree, one file at a time or across files.
+- **What to tell the agent:** a message for each finding, and, in a rule pack, a suggested fix.
 - **Its mode:** Steer (tell the agent) or Log (only record it).
 
 Rules are checked on your machine, by Rerail's engine running locally. It makes no network requests to check them.
@@ -49,8 +46,8 @@ Rules are checked on your machine, by Rerail's engine running locally. It makes 
 
 1. **Capture.** Rerail's hooks or extension in your coding agent report each tool call. Before an edit, Rerail
    records the file as it was, so it can tell which lines the agent changed.
-2. **Parse.** The engine parses the edited file into a syntax tree for the languages it supports. Regex clauses read
-   any text file.
+2. **Parse.** The engine parses the edited file into a syntax tree for the languages it supports. A rule that reads
+   lines of text can read any text file.
 3. **Match.** Every rule that applies to the file runs over it. Compiled rules stay in memory between edits.
 4. **Keep the agent's lines.** By default, only findings on lines the edit added or changed are kept. Code that
    broke a rule before the agent touched it is not reported.
@@ -59,8 +56,8 @@ Rules are checked on your machine, by Rerail's engine running locally. It makes 
 
 </details>
 
-[Writing rules](writing-rules.md) covers drafting and testing one. The [code-rule DSL
-reference](code-rule-dsl-reference.html) documents every construct.
+[Writing rules](writing-rules.md) covers drafting and testing one. Core's library,
+[`core.rerail`](rule-syntax/lib/core.rerail), declares every relation a rule can read.
 
 ## A steer leads to a fix, and the fix breaks another rule. What happens?
 

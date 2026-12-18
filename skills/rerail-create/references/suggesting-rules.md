@@ -15,7 +15,7 @@ corrections shown).
 | Field | What it holds | How to use it |
 |---|---|---|
 | `corrections[]` | Prompts the person wrote after the agent had done something, matching a correction phrase. Each has `text`, `families`, `standing` and `before` (the agent's last calls: `Edit src/a.ts`, `Bash git push …`) | `standing: true` ("never", "always", "use X not Y", "don't") states a rule. The others react to one turn, so most of them are not rules. `before` tells you which files or commands the correction is about, which gives the scope. |
-| `riskyCommands[]` | Force pushes, skipped hooks, hard resets, discarded changes, recursive deletes, publishes, piping to a shell, sudo. Each has a count and an example | Each is a candidate for a conversation rule, which is experimental: suggest one only while `rerail rules test` accepts a conversation draft (it refuses while `RERAIL_EXPERIMENTAL_CONVERSATION_RULES` is off). First check whether the repo approves of the command. An `rm -rf` of a cache in a cleanup script is routine; an `rm -rf` of `src` is not. |
+| `riskyCommands[]` | Force pushes, skipped hooks, hard resets, discarded changes, recursive deletes, publishes, piping to a shell, sudo. Each has a count and an example | A rule you write checks files, not commands, so none of these becomes a rule. Where one is a habit the person corrects, name it under Left out. |
 | `steers[]` | How often each rule steered here | This is not a source of new rules. A rule that steers often either catches a real habit or fights the repo. Run its pattern over the repo: if the existing code breaks it in hundreds of places, suggest Log or turning it off (see [Tune](../SKILL.md#tune)). |
 | `standards[]` | Files where the repo writes down its standards (CLAUDE.md, AGENTS.md, CONTRIBUTING.md, REVIEW.md, Cursor and Copilot instructions, linter and type-checker configs) | Read them. Every sentence such as "use X, not Y", "never import A from B", or "all DB access goes through `repositories/`" is a candidate. Linter configs tell you what the linter already enforces. |
 | `window` | Sessions per agent, prompts | When there are few sessions (fewer than about 5 corrections), say the evidence is thin. |
@@ -74,7 +74,7 @@ Score each one and keep the best five at most.
 | **Harm prevented** | Correctness, security, data loss, a broken build (3) | Maintainability (2), style (1) |
 | **Repo agreement** | The repo pass matches a handful of places, and each one is a real violation | Hundreds of matches: the repo's convention says otherwise |
 | **Safe to obey** | Following the steer cannot break working code | The fix it asks for is wrong in some cases the matcher cannot tell apart |
-| **Checkable** | A regex, a syntax shape, or a command | It needs judgement ("is this name good?") |
+| **Checkable** | A regex or a syntax shape in files | It needs judgement ("is this name good?") |
 | **Not covered** | Nothing enforces it before review | The linter, formatter or type-checker already does, or a rule that is already on does. The person's own rules are in `rules export`; rules from packs show in `steers[]` when they fire, and all of them on the dashboard (`rerail manage --print`) |
 
 - **High:** strong evidence, harm prevented of 2 or more, matches only a handful of places in the repo, and safe to obey.

@@ -80,8 +80,8 @@ import { UNLISTED_TEXT_LANGUAGE } from "../engine/code-rule/code-rule-languages.
 import { clean } from "../harness/setup-screens.js";
 import { readCliFile } from "./project-cli.js";
 
-const TEST_FILE_EXPECTED = "a draft JSON file, a rule JSON file, or a .rerail file";
-const ADD_FILE_EXPECTED = "a draft JSON file or a .rerail rule file";
+const TEST_FILE_EXPECTED = "a .rerail rule file";
+const ADD_FILE_EXPECTED = "a .rerail rule file";
 
 /** How many repository matches and unchecked files the text report shows; the JSON report lists every one. */
 const REPOSITORY_SHOWN = 5;
@@ -1080,11 +1080,22 @@ interface LibraryEdit {
   readonly edited: unknown;
   /** The edit as your rule `id`, validated as a write validates it; it throws where it is refused. */
   readonly document: () => RuleDocument;
+  /** Where a new rule goes instead of this computer, as the refusal of one says it. */
+  readonly newRuleInstead: string;
+}
+
+/** The repository file a new rule `id` goes in, named for it, with `extension`. */
+function repositoryRuleFile(id: string, extension: string): string {
+  return `.rerail/rules/${ruleFilenameSlug(id)}${extension}`;
 }
 
 /** A draft as an edit `rules add` stores. */
 function draftEdit(draft: RuleDraft): LibraryEdit {
-  return { id: draft.rule.id, folder: draft.folder, edited: draft.rule, document: () => validateLibraryDocument(draft.rule, draft.kind) };
+  // A conversation rule has no `.rerail` form yet, so it stays a JSON file; a code rule is written again in `.rerail`.
+  const newRuleInstead = draft.kind === "conversation"
+    ? `Save this rule as ${repositoryRuleFile(draft.rule.id, ".json")} instead: a conversation rule has no .rerail form yet`
+    : `Write this rule in .rerail as ${repositoryRuleFile(draft.rule.id, RERAIL_DOCUMENT_EXTENSION)} instead`;
+  return { id: draft.rule.id, folder: draft.folder, edited: draft.rule, document: () => validateLibraryDocument(draft.rule, draft.kind), newRuleInstead };
 }
 
 /** `edit`'s document, or the {@link RuleDraftError} that says why it is refused. */
@@ -1199,10 +1210,8 @@ function addLibraryEdit(database: RerailDatabase, ruleCatalog: RuleCatalog, chec
     return addRerailRuleCopy(database, ruleCatalog, checkout, edit.id, edit.folder, edit.edited, changedByAgent);
   }
   if (!inLibrary && !personalRulesEnabled()) {
-    const slug = ruleFilenameSlug(edit.id);
-    const ext = typeof edit.edited === "function" ? RERAIL_DOCUMENT_EXTENSION : ".json";
     throw new RuleDraftError(
-      `New custom rules live in .rerail/rules/ inside your repository, not on this computer. Save this rule as .rerail/rules/${slug}${ext} instead (rerail rules add only updates existing local rules or creates edited copies of By Rerail rules).`,
+      `New custom rules live in .rerail/rules/ inside your repository, not on this computer. ${edit.newRuleInstead} (rerail rules add only updates existing local rules or creates edited copies of By Rerail rules).`,
     );
   }
   if (!inLibrary && teamRuleIdConflict(database, ruleCatalog, edit.id, checkout)) {
@@ -1397,7 +1406,8 @@ function rerailEdit(file: RerailFile, base: RuleDocument | undefined, databaseFi
   const notes: string[] = [];
   const documentFor: RerailEdit = id => rerailDocument(file, base, databaseFile, id, notes);
   let own: RuleDocument | undefined;
-  return { edit: { id: file.id, folder: undefined, edited: documentFor, document: () => (own ??= documentFor(file.id)) }, notes };
+  const newRuleInstead = `Save this rule as ${repositoryRuleFile(file.id, RERAIL_DOCUMENT_EXTENSION)} instead`;
+  return { edit: { id: file.id, folder: undefined, edited: documentFor, document: () => (own ??= documentFor(file.id)), newRuleInstead }, notes };
 }
 
 /**
@@ -1748,80 +1758,59 @@ export interface RuleDraftCommandIo {
   stderr?: { write(text: string): unknown };
 }
 
-/** A small valid code-rule draft, the example `--help` prints. */
-const EXAMPLE_DRAFT = {
-  kind: "code",
-  rule: {
-    format: "rerail.policy/v1",
-    id: "acme:no-console-log",
-    revision: 1,
-    mode: "steer",
-    title: "No console.log in src",
-    description: "Use the logger, not console.log.",
-    scope: { include: ["src/**/*.ts"], exclude: [] },
-    clauses: [{
-      id: "no-console-log",
-      forbid: { regex: { source: "file.content", pattern: String.raw`console\.log` } },
-      violation: { anchor: "witness.span", code: "NO_CONSOLE_LOG", message: "Use the logger, not console.log." },
-    }],
-  },
-  cases: {
-    caught: [{ path: "src/a.ts", content: "console.log(1);\n" }],
-    passed: [{ path: "src/b.ts", content: "logger.info(1);\n" }],
-  },
-};
+/** A small `.rerail` rule whose tests pass, the example `--help` prints. */
+const EXAMPLE_RULE = [
+  '.policy "local:no-console-log" revision 1',
+  '.engine "0.3.0"',
+  '.description "Use the logger, not console.log, in src"',
+  ".language typescript",
+  ".mode steer",
+  '.scope include "src/**/*.ts"',
+  "",
+  '.violation ConsoleLog(at: node) "Use the logger, not console.log."',
+  "ConsoleLog(c) :- c ~ `console.log($$$ARGS)`.",
+  "",
+  ".test caught exactly",
+  '    .fixture "src/a.ts" ```',
+  "        console.log(1);",
+  "        ```",
+  '    .expect ConsoleLog at "src/a.ts":1',
+  ".end",
+  "",
+  ".test passed exactly",
+  '    .fixture "src/b.ts" ```',
+  "        logger.info(1);",
+  "        ```",
+  ".end",
+].join("\n");
 
-/** What `rerail rules test|add|show --help` print: the commands, the draft format, and an example. */
+/** What `rerail rules test|add|show --help` print: the commands, what each does, and an example rule. */
 function ruleDraftHelp(): string {
   return [
     "Usage:",
     "  rerail rules show <rule id> [--repo <dir>]",
-    "  rerail rules test <draft.json | rule.json | rule.rerail> [--repo <dir>] [--json]",
-    "  rerail rules add <draft.json | rule.rerail> [--repo <dir>]",
+    "  rerail rules test <rule.rerail> [--repo <dir>] [--json]",
+    "  rerail rules add <rule.rerail> [--repo <dir>]",
     "",
-    "rules show prints a rule as a draft: one of yours, or a By Rerail rule from an installed pack. A rule written in",
-    ".rerail, yours, a pack's or this repository's own, is printed as its file.",
-    "rules test checks a draft without storing it: it validates the rule, runs its cases, and for a code rule lists the",
-    "places it matches in the repository, in the folders rules add would add it at, and says where rules add would",
-    "refuse the draft. It also takes a rule document on its own (a repository's .rerail/rules/<name>.json), which has no",
-    "cases, and a .rerail rule file: it runs the file's own tests (.test ... .end), then lists the rule's places in the",
-    "repository as for a draft, through the .rerail runner. What that run could not check is named for the rule as a",
-    "whole, not per file, and a run stopped past its deadline or memory budget lists nothing and is not a pass; nor is",
-    "a .rerail file with no tests, or one that is not there or does not parse. rules add stores the rule in your",
-    "library and adds it to the repository. A draft that keeps a By Rerail rule's id is stored as your copy of it,",
-    "added where the original is, and the original is turned off there. A .rerail rule file is added the",
-    "same way, under its .policy id: it needs a .description, its .test blocks must pass, and the files it includes",
-    "from beside it are stored with it.",
-    "",
-    "A draft is one JSON file:",
-    "  {",
-    '    "kind": "code" | "conversation",',
-    '    "rule": { ... },',
-    '    "folder"?: "<repo folder>",',
-    '    "cases": {',
-    '      "caught": [{ "path", "content" }],',
-    '      "passed": [...]',
-    "    }",
-    "  }",
-    "",
-    "  kind    code for a code rule (a rerail.policy/v1 document), conversation for a conversation rule.",
-    "  rule    the rule, as your library stores it. rules add needs its title: the rule in plain words, which the",
-    "          dashboard shows. The agent never reads it.",
-    "  folder  optional: the repository folder the rule is added at, \"\" for the whole repository. Absent, a new rule is",
-    "          added to the whole repository and one already added stays where it is. A copy of a By Rerail rule",
-    "          takes none: it is added where the original is.",
-    "  cases   optional: the files the rule must catch and the files it must pass, each { \"path\", \"content\" }.",
-    "          A conversation rule's cases are { \"source\", \"boundary\", \"text\", \"input\"? } instead: source is",
-    `          user-input, assistant-text or tool:<name>; boundary is ${SAMPLE_BOUNDARIES.join(", ")}; input is a tool`,
-    "          call's input as JSON text.",
+    "A rule is a .rerail file: its settings, its rules, and its own tests (.test ... .end).",
+    "rules show prints a rule's file: one of yours, this repository's own, or a By Rerail rule from an installed pack.",
+    "A rule kept in Rerail's older format is printed in that format: to change it, rewrite it as a .rerail file.",
+    "rules test checks a rule file without storing it: it runs the file's tests, then lists the places the rule matches",
+    "in the repository, in the folders rules add would add it at, and says where rules add would refuse it. What the",
+    "run could not check is named for the rule as a whole, not per file, and a run stopped past its deadline or memory",
+    "budget lists nothing and is not a pass; nor is a file with no tests, or one that is not there or does not parse.",
+    "rules add stores the rule in your library and adds it to the repository, under its .policy id: it needs a",
+    ".description, its .test blocks must pass, and the files it includes from beside it are stored with it. A rule that",
+    "keeps a By Rerail rule's id is stored as your copy of it, added where the original is, and the original is turned",
+    "off there.",
     "",
     "Options:",
     "  --repo <dir>  the checkout whose repository the rule is shown for, tested against or added to (default: the current",
     "                directory)",
-    "  --json        rules test only: print the report as JSON, with every match and every unchecked file",
+    "  --json        rules test only: print the report as JSON, with every match",
     "",
-    "Example: a code rule that forbids console.log in src/**/*.ts, with one case of each kind.",
-    JSON.stringify(EXAMPLE_DRAFT, null, 2),
+    "Example: a rule that forbids console.log in src/**/*.ts, with one test of each kind.",
+    EXAMPLE_RULE,
   ].join("\n");
 }
 
@@ -1919,7 +1908,7 @@ async function runTest(file: string, repo: string, json: boolean, stdout: Comman
 }
 
 /**
- * `rerail rules show <id>`, `rerail rules test <draft.json | rule.json | rule.rerail>` and `rerail rules add <draft.json | rule.rerail>`;
+ * `rerail rules show <id>`, `rerail rules test <rule.rerail>` and `rerail rules add <rule.rerail>`;
  * with `--help`, the draft format.
  */
 export async function runRuleDraftCommand(
