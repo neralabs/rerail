@@ -13,7 +13,7 @@ name: Pull request issue labels
 #
 # pull_request_target, so it also runs for forks, with the base branch's workflow: it checks out nothing, runs nothing
 # of the pull request, reads only numbers and label names from the API, and holds only a GITHUB_TOKEN that can label
-# pull requests. Any label that gates workflow behaviour (`ci:full`, `merge-queue`) stays in SKIP_LABELS so a pull
+# pull requests. Any label that gates workflow behaviour (`ci:full`, `do-not-merge`) stays in SKIP_LABELS so a pull
 # request closing an issue never inherits it automatically.
 #
 # No concurrency group, so no run is ever cancelled. Every new pull request runs this twice: the `blacksmith-sh` app
@@ -53,7 +53,7 @@ jobs:
           PR: ${{ github.event.pull_request.number }}
           SKIP_LABELS: >-
             ["needs-triage", "needs-info", "stale", "duplicate", "invalid", "wontfix", "question", "good first issue",
-            "help wanted", "known-issue", "trust-request", "ci:full", "merge-queue", "do-not-merge"]
+            "help wanted", "known-issue", "trust-request", "ci:full", "do-not-merge"]
         run: |
           set -euo pipefail
           # shellcheck disable=SC2016 # literal $variables: GraphQL's, not the shell's

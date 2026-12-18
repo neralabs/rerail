@@ -8,9 +8,8 @@ name: Dependabot auto-merge
 #    or patch one and not the reviewer's own pin, then dispatches CI on the branch as the neralabs-ci app. That run is
 #    not Dependabot's, so it runs everything.
 # 2. `arm`, when that dispatched CI run passes: if the pull request's head is still the commit the reviewer approved,
-#    it adds the `merge-queue` label so Mergify queues and squash-merges it through the same queue gate as every other
-#    PR. With `dismiss_stale_reviews_on_push: true` on `Main Branch Rules`, any later Dependabot rebase dismisses the
-#    approval and dequeues the PR until the reviewer approves the new head.
+#    it comments `@mergifyio queue` as neralabs-ci[bot] so Mergify queues and squash-merges that head commit through
+#    the same queue gate as every other PR. Any later push to the PR branch automatically dequeues it in Mergify.
 #
 # A major update, the reviewer's own pin (`reviewer` group), or an update fetch-metadata cannot read goes to a person.
 # fetch-metadata reads the head commit, so a pull request that dependabot-pins.yml pushed to (the OMP SDK and ast-grep
@@ -153,11 +152,11 @@ jobs:
           private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
           permission-pull-requests: write
 
-      # Adds the `merge-queue` label so Mergify queues and squash-merges the PR through the same queue gate as every
-      # other PR. REST `issues/<pr>/labels` creates the label if absent and needs only pull-requests:write.
-      - name: Add merge-queue label
+      # One-shot queue command as neralabs-ci[bot] (permitted for dependabot[bot] PRs by .mergify.yml's
+      # commands_restrictions.queue). Any later push to the PR branch automatically dequeues it in Mergify.
+      - name: Queue pull request in Mergify
         if: steps.pr.outputs.number != ''
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           PR: ${{ steps.pr.outputs.number }}
-        run: gh api -X POST "repos/$GITHUB_REPOSITORY/issues/$PR/labels" -f 'labels[]=merge-queue' --silent
+        run: gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --body "@mergifyio queue"

@@ -63,9 +63,8 @@ concurrency:
 # job skipped by its own condition (forks, Dependabot, the Release pull request, the path filters) does not fail it.
 #
 # Two-tier CI split (active once repository variable `MERGE_QUEUE_TIERED` is set to `on`):
-#   - Prerequisites before turning `MERGE_QUEUE_TIERED` on: enforce queue-only merges (require Mergify's queue check)
-#     and `dismiss_stale_reviews_on_push: true` on `Main Branch Rules` (ruleset 24602409) so direct merges cannot skip
-#     Tier 2 and post-approval pushes cannot auto-queue without re-review.
+#   - Prerequisite before turning `MERGE_QUEUE_TIERED` on: enforce queue-only merges (require Mergify's queue check)
+#     on `Main Branch Rules` (ruleset 24602409) so direct merges cannot skip Tier 2.
 #   - Ordinary `pull_request` pushes run Tier 1; Tier-2 jobs (gated on `needs.changes.outputs.tier2 == 'true'`) run on
 #     `push`, `workflow_dispatch`, genuine same-repository Mergify queue drafts (`mergify[bot]`, draft,
 #     `mergify/merge-queue/*`), and PRs labeled `ci:full` (`ci:full` takes effect on the next push because a re-run

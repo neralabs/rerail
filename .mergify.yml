@@ -10,6 +10,10 @@
 # and letting pure-docs PRs land without waiting on code. A Release PR modifies both CHANGELOG.md (`docs`) and
 # manifests (`code`), so it spans both scopes and serializes across the whole repository while at the head of the queue.
 #
+# Queue entry is explicit opt-in via Mergify's 1-click queue checkbox or `@mergifyio queue` (approving a PR never
+# auto-merges it on its own). Dependabot PRs are queued by `dependabot-automerge.yml` (`neralabs-ci[bot]`) after full
+# dispatched CI passes and `neralabs-reviewer[bot]` approves the head commit.
+#
 # Security: fork PRs are excluded (`head-repo-full-name = neralabs/rerail`) so untrusted fork code never runs on a
 # same-repo queue branch with repository secrets or OIDC credentials.
 
@@ -50,7 +54,15 @@ scopes:
 merge_queue:
   mode: parallel
   max_parallel_checks: 4
-  queue_controls_comment: false
+
+commands_restrictions:
+  queue:
+    conditions:
+      - or:
+          - sender-permission >= write
+          - and:
+              - sender = neralabs-ci[bot]
+              - author = dependabot[bot]
 
 priority_rules:
   - name: Release pull request priority
@@ -58,42 +70,8 @@ priority_rules:
       - head = changeset-release/main
     priority: high
 
-merge_protections_settings:
-  # Native zero-click flow for human PRs: non-draft, approved, all review threads resolved, and Tier-1 green ->
-  # auto-queue. Release PRs and Dependabot PRs (via dependabot-automerge.yml after full CI + approved-at-head check)
-  # opt in via `merge-queue`.
-  # Cutover prerequisite: enable `dismiss_stale_reviews_on_push: true` on `Main Branch Rules` (ruleset 24602409) before
-  # activating Merge Protections so post-approval pushes and Dependabot rebases cannot auto-queue without re-review.
-  auto_merge_conditions:
-    - or:
-        - and:
-            - base = main
-            - head != changeset-release/main
-            - author != dependabot[bot]
-            - head-repo-full-name = neralabs/rerail
-            - -draft
-            - -label = do-not-merge
-        - and:
-            - base = main
-            - head-repo-full-name = neralabs/rerail
-            - -draft
-            - -label = do-not-merge
-            - label = merge-queue
-
-merge_protections:
-  - name: Require review, resolved threads, and CI
-    if:
-      - base = main
-    success_conditions:
-      - head-repo-full-name = neralabs/rerail
-      - -draft
-      - "#approved-reviews-by >= 1"
-      - "#changes-requested-reviews-by = 0"
-      - "#review-threads-unresolved = 0"
-      - check-success = CI result
-
 queue_rules:
-  # Release PRs merge solo at high priority and opt in explicitly via `merge-queue`.
+  # Release PRs merge solo at high priority.
   - name: release
     merge_method: squash
     batch_size: 1
@@ -104,7 +82,6 @@ queue_rules:
       - head-repo-full-name = neralabs/rerail
       - -draft
       - -label = do-not-merge
-      - label = merge-queue
       - "#approved-reviews-by >= 1"
       - "#changes-requested-reviews-by = 0"
       - "#review-threads-unresolved = 0"
@@ -120,9 +97,6 @@ queue_rules:
     queue_conditions:
       - base = main
       - head != changeset-release/main
-      - or:
-          - author != dependabot[bot]
-          - label = merge-queue
       - head-repo-full-name = neralabs/rerail
       - -draft
       - -label = do-not-merge
