@@ -1,4 +1,5 @@
-import { availableParallelism, totalmem } from "node:os";
+import { totalmem } from "node:os";
+import { engineCores } from "./cpu-quota.js";
 
 /**
  * What a `.rerail` run's child process may take before the runner kills it, and whether it keeps a store. Each
@@ -69,7 +70,7 @@ export const RR_DESCRIBE_DEADLINE = "RERAIL_RR_DESCRIBE_DEADLINE_MS";
  * against 251 s on 16.
  */
 function defaultThreads(): number {
-  return Math.max(1, Math.floor(availableParallelism() / 2));
+  return Math.max(1, Math.floor(engineCores() / 2));
 }
 
 /**
@@ -128,7 +129,7 @@ export function turnWaitMs(deadlineMs?: number, environment: NodeJS.ProcessEnv =
  * 0771 §7, §8). The runs' deadline is not read: a value it does not take fails runs, never the catalog's reads.
  */
 export function describeBudgets(environment: NodeJS.ProcessEnv = process.env): RrBudgets {
-  return { deadlineMs: positive(environment, RR_DESCRIBE_DEADLINE) ?? DESCRIBE_DEADLINE_MS, ...childLimits(environment, availableParallelism()) };
+  return { deadlineMs: positive(environment, RR_DESCRIBE_DEADLINE) ?? DESCRIBE_DEADLINE_MS, ...childLimits(environment, engineCores()) };
 }
 
 /**
@@ -163,7 +164,7 @@ export function localWorkerBudgets(environment: NodeJS.ProcessEnv = process.env)
  * half the machine beside the cross-file index lane.
  */
 export function localWorkerCount(environment: NodeJS.ProcessEnv = process.env): number {
-  return positive(environment, RR_LOCAL_WORKERS) ?? Math.max(1, Math.min(4, Math.floor(availableParallelism() / 4)));
+  return positive(environment, RR_LOCAL_WORKERS) ?? Math.max(1, Math.min(4, Math.floor(engineCores() / 4)));
 }
 
 /**
