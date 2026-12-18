@@ -4,6 +4,10 @@ Every notable change to Rerail's core package, `@neralabs/rerail`, latest first.
 
 Versions are numbered as in [Semantic Versioning](https://semver.org/spec/v2.0.0.html), which promises nothing about compatibility below 1.0.0. A release is a patch unless it names a later version, and a patch can change or remove what you use, so read the notes before you update.
 
+## Unreleased
+
+0.3.3 lets a repository choose its release channel. `.rerail/rerail.json` can name `"channel": "latest"`, `"next"` or `"canary"`, and a pack listed there without a version follows that channel. `rerail config install` installs exactly the Rerail and packs the file resolves to, so your machine, your pull request reviews and a hosted scanner all run the same versions, and `rerail config resolve --json` shows what they are. A file that names a channel needs `"core": "^0.3.3-0"`, which `rerail config migrate` writes for you. Hooks also wait less with many packs installed, a large pack such as Python's now loads on a small or busy machine, and damaged session records and databases are repaired or explained. Nothing needs changing when you update.
+
 ## 0.3.2 (2026-12-17)
 
 0.3.2 is a breaking update to `.rerail`, the language Rerail's rules are written in, and gives a repository one configuration file, `.rerail/rerail.json`, listing its rule packs and the Rerail version it needs. `rerail config check` says whether the file and the repository's own rule files are valid without a scan. `.rerail/packs.json` keeps working, and `rerail config migrate` moves it into the new file. Scans of a diff or of given paths now run each pack's single-file rules over those files alone, so pull request reviews finish sooner. Before you update: run `rerail packs update` right after, and port your own `.rerail` rules with docs/writing-rules.md.
