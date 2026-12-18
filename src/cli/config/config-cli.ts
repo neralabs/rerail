@@ -357,9 +357,7 @@ function runMigrate(args: readonly string[], usage: () => string, place: ConfigP
   const references = manifest?.configs === undefined ? {} : { configs: manifest.configs };
   const text = `${JSON.stringify({ core: kept ?? REPOSITORY_MANIFEST_PACKS_CORE, ...channel, packs: entries, ...references }, null, 2)}\n`;
   const path = join(root, REPOSITORY_MANIFEST_FILE);
-  const problems = Buffer.byteLength(text, "utf8") > MAX_REPOSITORY_MANIFEST_BYTES
-    ? [`${REPOSITORY_MANIFEST_FILE} would be larger than ${REPOSITORY_MANIFEST_SIZE_LABEL} with these packs in it.`]
-    : writtenManifestProblems(root, text, coreVersion, false);
+  const problems = writtenManifestProblems(root, text, coreVersion, false);
   if (problems.length > 0) {
     say(place.out, ["Nothing was moved: the result would not be a valid configuration.", ...problems]);
     return 1;
@@ -406,25 +404,24 @@ function referencesBelowChannelFloor(root: string, manifest: RepositoryManifest)
 
 /**
  * Why `text`, written as the top level's `.rerail/rerail.json` at `root`, would not be a valid configuration, as
- * `rerail config check --no-rules` reads one: the file itself under `coreVersion`, the folders its packs name, a
- * `.rerail/packs.json` that stays beside packs it lists (`packsFileStays`), and the folders it references.
+ * `rerail config check --no-rules` reads one: its size, the file itself under `coreVersion`, a `.rerail/packs.json`
+ * that stays beside packs it lists (`packsFileStays`), the folders its packs name, and the folders it references.
  */
 function writtenManifestProblems(root: string, text: string, coreVersion: string, packsFileStays: boolean): string[] {
+  if (Buffer.byteLength(text, "utf8") > MAX_REPOSITORY_MANIFEST_BYTES) return [`${REPOSITORY_MANIFEST_FILE} would be larger than ${REPOSITORY_MANIFEST_SIZE_LABEL}.`];
   const check = checkRepositoryManifestText(text, join(root, REPOSITORY_MANIFEST_FILE), coreVersion);
   if (!check.ok) return [check.reason];
   const written = check.manifest!;
-  let packs = written.packs;
-  if (packs !== undefined) {
-    if (packsFileStays) return [packsListedTwiceMessage()];
-    const declared = { packs, file: REPOSITORY_MANIFEST_FILE, label: REPOSITORY_MANIFEST_FILE, fileOf: new Map(), files: [REPOSITORY_MANIFEST_FILE] };
-    const folders = declaredFolderProblems(root, declared).map(problem => problem.message);
-    if (folders.length > 0) return folders;
-  } else {
-    packs = readPacksFile(root) ?? [];
+  if (written.packs !== undefined && packsFileStays) return [packsListedTwiceMessage()];
+  const problems: string[] = [];
+  if (written.packs !== undefined) {
+    const declared = { packs: written.packs, file: REPOSITORY_MANIFEST_FILE, label: REPOSITORY_MANIFEST_FILE, fileOf: new Map(), files: [REPOSITORY_MANIFEST_FILE] };
+    problems.push(...declaredFolderProblems(root, declared).map(problem => problem.message));
   }
   // The folders it references, read as a scan reads them beside these packs: the check `treeConfiguration` makes.
-  const referenced = referencedConfigurationProblem(root, written.configs ?? [], packs, written.core);
-  return referenced === undefined ? [] : [referenced.message];
+  const referenced = referencedConfigurationProblem(root, written.configs ?? [], written.packs ?? readPacksFile(root) ?? [], written.core);
+  if (referenced !== undefined) problems.push(referenced.message);
+  return problems;
 }
 
 /**
@@ -448,7 +445,7 @@ function raiseCore(root: string, written: string, coreVersion: string, place: Co
     return 1;
   }
   replaceFileSync(path, text, { mode: 0o644 });
-  say(place.out, [raisedCoreLine(written), `Changed nothing else in ${REPOSITORY_MANIFEST_FILE}. Commit the change.`]);
+  say(place.out, [raisedCoreLine(written), `No other value in ${REPOSITORY_MANIFEST_FILE} changed; it is written back as indented JSON. Commit the change.`]);
   return 0;
 }
 

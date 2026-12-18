@@ -61,7 +61,8 @@ practice each deployment chose differently for the same repository, so a scan's 
    - A command that writes the file (`rerail config migrate`) sets `core` to the floor itself when the file needs it,
      and says so: when it moves `.rerail/packs.json` in, and with nothing to move, for a file already on
      `.rerail/rerail.json` that names a `channel` or lists a following pack (its own, or one in a folder it references).
-     Then it changes `core` alone, and writes nothing unless the result is valid.
+     Then it changes the value of `core` alone (the file is written back as indented JSON), and writes nothing unless
+     the result is valid.
    - As with 0800 §2's floor for `packs`: 0.3.2 refuses `channel` as a key it does not know, and the floor turns that
      into `This repository needs Rerail >=0.3.3-0 (you have 0.3.2). Run rerail update.`
    - The installer below never installs a core that cannot read the file it was run for, except a canary of 0.3.3

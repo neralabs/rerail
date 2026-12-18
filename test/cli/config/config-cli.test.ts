@@ -581,6 +581,12 @@ describe("rerail config migrate", () => {
       running: "0.3.3",
       written: { core: ">=0.3.3-0", channel: "canary", packs: ENTRIES },
     },
+    {
+      name: "setting core to the channel's floor for a manifest that references a folder whose own file lists a pack without version",
+      files: { ".rerail/rerail.json": manifest({ core: ">=0.3.2-0", configs: ["web"] }), "web/.rerail/rerail.json": manifest({ packs: [{ id: "react" }] }), "web/a.py": "" },
+      running: "0.3.3",
+      written: { core: ">=0.3.3-0", packs: ENTRIES, configs: ["web"] },
+    },
   ])("moves the entries as written and in order $name, and removes .rerail/packs.json", async ({ files, running, written }) => {
     runningRerail(running);
     const root = repository({ ".rerail/packs.json": packsFile(ENTRIES), ...OWN_PACK, ...files });
@@ -668,7 +674,7 @@ describe("rerail config migrate", () => {
     expect(await checkJson(root)).toMatchObject({ status: 1, document: { valid: false } });
     expect(await config(root, "migrate")).toEqual({
       status: 0,
-      out: 'Set "core" to ">=0.3.3-0": the oldest Rerail that reads "channel", or a pack without "version", is 0.3.3.\nChanged nothing else in .rerail/rerail.json. Commit the change.\n',
+      out: 'Set "core" to ">=0.3.3-0": the oldest Rerail that reads "channel", or a pack without "version", is 0.3.3.\nNo other value in .rerail/rerail.json changed; it is written back as indented JSON. Commit the change.\n',
     });
     expect(readFileSync(join(root, ".rerail", "rerail.json"), "utf8")).toBe(`${JSON.stringify({ ...before, core: ">=0.3.3-0" }, null, 2)}\n`);
     expect(git(root, "status", "--porcelain")).toBe("M .rerail/rerail.json");
