@@ -417,7 +417,7 @@ describe("a checkout's resident .rerail session", () => {
       // A folder made while the old one is moved aside cannot take its file number. Made after the old one is removed,
       // it could take that number and, within one tick of the file clock, its birth too, and then nothing tells it from
       // the old one. A folder with the old number born later, as a clone removed and cloned again can be on ext4, is
-      // the case in rr-checkout-folder-identity.test.ts.
+      // the next case.
       const gone = `${root}-gone`;
       renameSync(root, gone);
       mkdirSync(root);
@@ -431,6 +431,34 @@ describe("a checkout's resident .rerail session", () => {
     } finally {
       await removeFolder(root);
     }
+  });
+
+  it("closes its process and starts another, reading cold, where a folder with the old one's file number, born later, is at the checkout's path", async () => {
+    // No test can make the disk hand a removed folder's file number to the next one, so the session reads the folder
+    // from the case: as a clone removed and cloned again, or a worktree added in its place, can be on ext4, the old
+    // folder's device and file number, born one tick of the file clock (4 ms on some Linux kernels) later.
+    let born = 1_000_000n;
+    const fake = fakeSession();
+    let starts = 0;
+    const shared = new CheckoutRrSession(folder("checkout"), () => {
+      starts += 1;
+      return fake.session;
+    }, new RrRunSlots(), () => ({ dev: 1n, ino: 2n, birthtimeNs: born }));
+    shared.hold();
+    shared.warm(RULES);
+    await settle();
+    fake.runs[0]!.end(completed([]));
+    const kept = shared.check(RULES);
+    await settle();
+    fake.runs[1]!.end(completed([]));
+    expect((await kept).before).toBeDefined();
+    born += 4_000_000n;
+    const checked = shared.check(RULES);
+    await settle();
+    expect([fake.closed(), starts]).toEqual([true, 2]);
+    expect(fake.runs[2]!.deadlineMs).toBe(10 * 60_000);
+    fake.runs[2]!.end(completed([]));
+    expect((await checked).before).toBeUndefined();
   });
 
   it("is lost when its process cannot start", async () => {
