@@ -71,6 +71,7 @@ import { assertCandidateInstalled, AUTOSTART_ALLOWED, setUpRerail } from "../sup
 import { fileHashes } from "../support/file-hashes.js";
 import { candidateSlashCommands, slashCommands } from "../support/inventories.js";
 import { listenerPids } from "../support/port-listeners.js";
+import { runProgram } from "../support/process.js";
 import type { StepContext } from "../review/recorder.js";
 import { sandboxReview } from "../review/sandbox-review.js";
 import { reviewedSetUp } from "../review/setup-steps.js";
@@ -764,6 +765,35 @@ describe(`1b. update from ${UPGRADE_FROM} with a team's own packs, rules kept on
     expect.soft(await phase(a, "a-after-update", before, breaks), "what the person had reads the same after the update").toEqual([]);
     await migrate(a, [], "a-machine");
     expect.soft(await phase(a, "a-after-machine-migration", before, breaks), "what the person had reads the same after the migration of this computer").toEqual([]);
+
+    // The target must execute a real conversion, not just an engine-header stamp: raw `.guests off` is retired.
+    // Its canonical file runs on the target; an actual 0.2.7 reader of the same database still gets the authored bytes.
+    const canonicalFolder = join(a.rerailHome, "rules");
+    const canonical = readdirSync(canonicalFolder).filter((name) => name.endsWith(".rerail"))
+      .map((name) => join(canonicalFolder, name))
+      .find((path) => readFileSync(path, "utf8").includes(`.policy "${PERSONAL_RERAIL_RULE.id}"`));
+    expect(canonical, "the personal rule has a canonical filesystem source").toBeDefined();
+    expect(readFileSync(canonical!, "utf8")).not.toContain(".guests off");
+    const projected = await a.rerail(["rules", "test", canonical!, "--json"]);
+    keepRecord(a, "a-personal-canonical-tests", projected);
+    expect(projected.status, `${projected.stdout}\n${projected.stderr}`).toBe(0);
+
+    const oldCli = join(a.rerailHome, "versions", UPGRADE_FROM, "node_modules", "@neralabs", "rerail", "dist", "cli", "cli.js");
+    const oldRead = await runProgram(process.execPath, [oldCli, "rules", "show", PERSONAL_RERAIL_RULE.id], { cwd: a.repo, env: a.env("person"), timeoutMs: 60_000 });
+    keepRecord(a, "a-personal-old-reader", oldRead);
+    expect(oldRead.status, `${oldRead.stdout}\n${oldRead.stderr}`).toBe(0);
+    expect(oldRead.stdout.trim()).toBe(readFileSync(join(a.root, "personal", `${PERSONAL_RERAIL_RULE.id}.rerail`), "utf8").trim());
+    const oldCopy = join(a.root, "personal", "old-reader.rerail");
+    writeFileSync(oldCopy, oldRead.stdout);
+    const oldTest = await runProgram(process.execPath, [oldCli, "rules", "test", oldCopy, "--json"], { cwd: a.repo, env: a.env("person"), timeoutMs: 60_000 });
+    keepRecord(a, "a-personal-old-reader-tests", oldTest);
+    expect(oldTest.status, `${oldTest.stdout}\n${oldTest.stderr}`).toBe(0);
+    for (const result of [projected, oldTest]) {
+      expect(JSON.parse(result.stdout)).toMatchObject({ valid: true, tests: [
+        { test: "caught_sleep", status: "pass", findings: ['SleepCall at "src/wait.ts":1'] },
+        { test: "passes_event", status: "pass", findings: [] },
+      ] });
+    }
 
     // Neither the machine migration nor a direct configuration migration without consent may strand a 0.2.7 scanner.
     const beforeConsent = repositoryFiles(a);

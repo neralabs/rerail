@@ -371,6 +371,7 @@ export function personalRerailRule(): string {
     ".language typescript",
     ".mode steer",
     '.scope include "**/*.ts", "**/*.tsx"',
+    ".guests off",
     "",
     `.violation SleepCall(at: node) "Wait for the event instead of calling ${marker}()."`,
     `SleepCall(n) :- kind(n, "call_expression"), text(n, t), match("(?s)${marker}\\\\(.*", t).`,
