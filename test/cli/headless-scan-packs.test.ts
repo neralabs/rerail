@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { runHeadlessScan, type ScanReport } from "../../src/cli/headless-scan.js";
-import type { PackStore } from "../../src/setup/index.js";
+import type { PackStore, ResolutionRegistry } from "../../src/setup/index.js";
+import type { RerailChannel } from "../../src/engine/index.js";
 import { installPackDirectory, versionOf } from "../support/installed-packs.js";
 import { repositoryPath } from "../support/oracles.js";
 import { removeFolderSync } from "../support/platform/remove-folder.js";
@@ -541,6 +542,33 @@ describe("rerail scan with the packs a repository lists in .rerail/rerail.json",
     const atRef = await scanIn(home, root, { rulesRef: "HEAD" });
     expect(atRef.packs.map(pack => [pack.id, pack.from])).toEqual([["needles", "npm"], ["own", "repository"]]);
     expect(atRef.violations.map(violation => violation.ruleId)).toEqual(["needles-alpha", "own-rule"]);
+  });
+
+  it("runs a pack that follows the channel at the version it gives for the running core: the file's channel, else --channel or RERAIL_CHANNEL, else latest", async () => {
+    const root = checkout();
+    const home = homeRunning("0.3.3");
+    // needles 2.0.0 is on next, 1.0.0 on latest.
+    const resolutionRegistry: ResolutionRegistry = {
+      listing: async () => ({ distTags: new Map([["latest", "1.0.0"], ["next", "2.0.0"]]), versions: ["1.0.0", "2.0.0"] }),
+      viewed: async (_packageName, versions) => new Map(versions.map(version => [version, { version, coreRange: ">=0.3.0-0" }])),
+    };
+    const needles = async (file: Record<string, unknown>, channel?: RerailChannel): Promise<unknown> => {
+      rmSync(join(root, ".rerail", "packs.json"), { force: true });
+      writeFileSync(join(root, ".rerail", "rerail.json"), JSON.stringify({ core: ">=0.3.3-0", ...file, packs: [{ id: "needles" }, { path: "packs/own" }] }));
+      const report = await scanIn(home, root, { resolutionRegistry, ...(channel === undefined ? {} : { channel }) });
+      return [report.packs.find(pack => pack.id === "needles")?.version, report.violations.map(violation => violation.ruleId)];
+    };
+    expect([
+      await needles({ channel: "next" }),
+      await needles({}, "next"),
+      await needles({}),
+      await needles({ channel: "latest" }, "next"),
+    ]).toEqual([
+      ["2.0.0", ["needles-beta", "own-rule"]],
+      ["2.0.0", ["needles-beta", "own-rule"]],
+      ["1.0.0", ["needles-alpha", "own-rule"]],
+      ["1.0.0", ["needles-alpha", "own-rule"]],
+    ]);
   });
 
   it("fails on a tree that lists packs in both files, naming both, in the working tree and at --rules-ref", async () => {
