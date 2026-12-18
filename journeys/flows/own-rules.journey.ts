@@ -36,7 +36,7 @@ import { dirname, join } from "node:path";
 import { expect as expectPage, type Page } from "@playwright/test";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { APPROVAL_GUARD_SKIP_REASON, assertNothingAsksForApproval, candidatePredatesApprovalRemoval, skippedPart } from "../support/approvals.js";
-import { auditSettled, type RecordedFinding } from "../support/audit.js";
+import { auditSettled, steerOfWrite, type RecordedFinding } from "../support/audit.js";
 import { FIRST_CORE_ADDING_RERAIL_RULES, FIRST_CORE_CALLING_THE_MODE_LOG, FIRST_CORE_CALLING_THE_MODE_LOG_ONLY, FIRST_CORE_CALLING_THE_MODE_LOG_ONLY_AGAIN, FIRST_CORE_LISTING_RERAIL_RULES_WHEN_ADDED, FIRST_CORE_READING_RERAIL_FILES_IN_A_CHILD_PROCESS, FIRST_CORE_SETTING_A_RULE_MODE_IN_THE_DASHBOARD, FIRST_CORE_TOASTING_A_MODE_CHANGE_IN_ONE_LINE, predatesRelease } from "../support/candidate-features.js";
 import { CORE_PACKAGE } from "../support/candidate-set.js";
 import { addCreatedRule, breakingFile, keepsNewRulesInTheRepository, type CreatedRule } from "../support/created-rule.js";
@@ -285,9 +285,12 @@ describe("making rules your own", () => {
         // A session that breaks it is steered by it, and the fix is not.
         if (!predates) {
           await creatorReview.step("broken", async (step) => {
+            // In the write's turn, or at the next call when the check of the rules just changed outlasts the hooks' wait.
             const broken = await step.agentCall(session, () => session.write(`src/${marker}.ts`, `${marker}();\n`));
-            expect(steerFor(`src/${marker}.ts`, broken), `${id} steers the session that breaks it:\n${broken.output}`).toBeDefined();
-            expect(broken.output).toContain(id);
+            const { steer, next } = await steerOfWrite(api(), session, sessionId, `src/${marker}.ts`, broken);
+            if (next !== undefined && steer !== undefined) step.steer("late");
+            expect(steer, `${id} steers the session that breaks it:\n${broken.output}\n${next?.output ?? ""}`).toBeDefined();
+            expect(steer!.text).toContain(id);
           });
           await auditSettled(api(), sessionId);
           const own = await api().get<{ violations: Array<{ logged: boolean }> }>("/api/violations", { sessionId, ruleId: id, since: "0", limit: "200" });
@@ -375,9 +378,12 @@ describe("making rules your own", () => {
       await steeredSession.start();
       const file = breakingFile(NOISY);
       await review.step("noisy-steered", async (step) => {
+        // In the write's turn, or at the next call when the check of the rules just added outlasts the hooks' wait.
         const broken = await step.agentCall(steeredSession, () => steeredSession.write(file.path, file.text));
-        expect(steerFor(file.path, broken), `${NOISY.id} steers the session:\n${broken.output}`).toBeDefined();
-        expect(broken.output).toContain(NOISY.id);
+        const { steer, next } = await steerOfWrite(api(), steeredSession, NOISY_SESSION, file.path, broken);
+        if (next !== undefined && steer !== undefined) step.steer("late");
+        expect(steer, `${NOISY.id} steers the session:\n${broken.output}\n${next?.output ?? ""}`).toBeDefined();
+        expect(steer!.text).toContain(NOISY.id);
       });
       await auditSettled(api(), NOISY_SESSION);
     }, STEP_TIMEOUT_MS);
@@ -464,9 +470,12 @@ describe("making rules your own", () => {
       await steeredSession.start();
       const file = breakingFile(DECLINED);
       await review.step("decline-steered", async (step) => {
+        // In the write's turn, or at the next call when the check of the rule just added outlasts the hooks' wait.
         const broken = await step.agentCall(steeredSession, () => steeredSession.write(file.path, file.text));
-        expect(steerFor(file.path, broken), `the session is steered by ${DECLINED.id}:\n${broken.output}`).toBeDefined();
-        expect(broken.output).toContain(DECLINED.id);
+        const { steer, next } = await steerOfWrite(api(), steeredSession, DECLINE_SESSION, file.path, broken);
+        if (next !== undefined && steer !== undefined) step.steer("late");
+        expect(steer, `the session is steered by ${DECLINED.id}:\n${broken.output}\n${next?.output ?? ""}`).toBeDefined();
+        expect(steer!.text).toContain(DECLINED.id);
       });
       await auditSettled(api(), DECLINE_SESSION);
 

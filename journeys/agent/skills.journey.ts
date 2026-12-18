@@ -33,7 +33,7 @@ import { candidateSlashCommands, notShippedReason } from "../support/inventories
 import { uninstallDryRuns } from "../support/candidate-features.js";
 import type { CandidateSet } from "../support/candidate-set.js";
 import { AGENT_TIER, builtPlugin, checkPluginPins, CLAUDE_PLUGIN_PATH, CLAUDE_PROVIDER_VARIABLES, CLAUDE_RUN_LIMIT_MS, claude, cleanLauncherOutput, ghCalls, ghWrites, inFreshSandbox, launcherCalls, requireDisposableRunner, requireProviderVariables, shellCalls, withRetry } from "../support/claude-code.js";
-import { auditSettled, awaitFindings } from "../support/audit.js";
+import { auditSettled, awaitFindings, warmCheckoutRules } from "../support/audit.js";
 import { approveWhereAsked } from "../support/created-rule.js";
 import { daemonClient, readDaemonFile } from "../support/daemon-client.js";
 import { assertCandidateInstalled, SETUP_ANSWERS, setUpRerail } from "../support/install.js";
@@ -377,6 +377,8 @@ describe.runIf(AGENT_TIER)("Claude Code runs the skills and slash commands again
       await assertNothingAsksForApproval(sandbox, createSession, context);
 
       // A new session breaks it in src/, which the repository-wide rule checks: it is steered, and follows the steer or declines it.
+      // Claude Code in print mode ends its session seconds after its edit: in a checkout whose rules ran since the rule was added.
+      await warmCheckoutRules(sandbox, "claude-code");
       const breakSession = crypto.randomUUID();
       const breakStarted = Date.now();
       await review.step("broken", async (step) => {

@@ -45,7 +45,7 @@ import { join } from "node:path";
 import { commandLine } from "../../src/engine/index.js";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { assertNothingAsksForApproval, predatesApprovalRemoval } from "../support/approvals.js";
-import { auditSettled } from "../support/audit.js";
+import { auditSettled, steerOfWrite, untilRulesRun } from "../support/audit.js";
 import {
   FIRST_CORE_ASKING_TO_KEEP_OR_REMOVE_DATA,
   FIRST_CORE_RUNNING_REPOSITORY_RULES_IN_EVERY_CHECKOUT,
@@ -266,14 +266,15 @@ async function buildStart(rerail: Sandbox, previous: CandidateSet): Promise<void
     expect(approved.status, `${approved.stdout}\n${approved.stderr}`).toBe(0);
   }
 
-  // A session breaks it once, and is steered: in the write's own turn from FIRST_CORE_STEERING_A_NEW_SESSIONS_FIRST_EDIT.
-  // An older release may still be opening the new session's rules at its first write (#623), and steers at its next call.
+  // A session breaks it once, and is steered: in the write's own turn, or at the next call when its check outlasts the
+  // hooks' wait. A release before FIRST_CORE_STEERING_A_NEW_SESSIONS_FIRST_EDIT may still be opening the new session's
+  // rules at its first write (#623), so the session works on until they run before it breaks the rule.
+  const api = daemonClient(rerail);
   const session = scriptedSession(rerail, "claude-code", "update-before");
   await session.start();
+  if (predatesRelease(previous.core, FIRST_CORE_STEERING_A_NEW_SESSIONS_FIRST_EDIT)) await untilRulesRun(api, session, "update-before");
   const broken = await session.write("src/debug.ts", BREAKS_RULE);
-  const steersLate = predatesRelease(previous.core, FIRST_CORE_STEERING_A_NEW_SESSIONS_FIRST_EDIT);
-  const next = steersLate && steerFor("src/debug.ts", broken) === undefined ? await session.shell("git status --short") : undefined;
-  const steer = steerFor("src/debug.ts", broken, next);
+  const { steer, next } = await steerOfWrite(api, session, "update-before", "src/debug.ts", broken);
   expect(steer, `${broken.output}\n${next?.output ?? ""}`).toBeDefined();
   expect(steer!.text).toContain(RULE_ID);
   await session.stop();
@@ -619,6 +620,9 @@ interface BeforeRemoval {
  */
 const GONE_FIRST = /^(?:daemon\.json|launcher-path\.json|.+\.sqlite-(?:wal|shm))$/u;
 
+/** A database of the Rerail home, which the removal that deletes the data deletes: `harness.sqlite`, `rerail.sqlite`, and each named after one. */
+const HOME_DATABASE = /^(?:rerail|harness)\.sqlite/u;
+
 /** The content store the sandbox gives the candidate (`RERAIL_CONTENT_STORE_PATH`, `createSandbox`'s default). */
 const contentStorePath = (sandbox: Sandbox): string => join(sandbox.root, "content-store");
 
@@ -713,12 +717,11 @@ function keptDataOutput(sandbox: Sandbox, before: BeforeRemoval): Array<string |
 function removedEverythingOutput(sandbox: Sandbox, before: BeforeRemoval): Array<string | RegExp> {
   const { rerailHome, repo } = sandbox;
   const [store, ...storeFiles] = [contentStorePath(sandbox), ...before.contentStore.filter((path) => path !== contentStorePath(sandbox))];
-  const databases: ReadonlyArray<readonly [string, string]> = [
-    ["harness.sqlite", "the coding agents' recovery records"],
-    ["rerail.sqlite", "rules and every repository's history"],
-  ];
+  // The Rerail home's databases, in name order: the coding agents' recovery records, and the Rerail database with the
+  // databases named after it (`rerail.sqlite.analysis-stores.sqlite`, the registry of its analysis stores, among them).
+  const databases = before.homeEntries.filter((entry) => HOME_DATABASE.test(entry));
   const installation = new Set(INSTALLATION.map(([name]) => name));
-  const settings = before.homeEntries.filter((entry) => !installation.has(entry) && !databases.some(([name]) => entry.startsWith(name)));
+  const settings = before.homeEntries.filter((entry) => !installation.has(entry) && !databases.includes(entry));
   const copies = [".claude", ".codex", ".cursor"].flatMap((folder) => walk(join(sandbox.home, folder))).filter((path) => path.endsWith(".bak")).sort();
   return [
     ...removedFromAgents(sandbox, before),
@@ -727,7 +730,7 @@ function removedEverythingOutput(sandbox: Sandbox, before: BeforeRemoval): Array
     `Deleted ${store} (the content cache).`,
     // The store's WAL, shared memory and lock files, in the order the removal finds them.
     ...storeFiles.map(() => new RegExp(`^Deleted ${literal(store)}\\S+ \\(the content cache\\)\\.$`, "u")),
-    ...databases.filter(([name]) => before.homeEntries.includes(name)).map(([name, what]) => `Deleted ${join(rerailHome, name)} (${what}).`),
+    ...databases.map((name) => `Deleted ${join(rerailHome, name)} (${name.startsWith("harness.") ? "the coding agents' recovery records" : "rules and every repository's history"}).`),
     ...removedInstallation(sandbox, before),
     ...settings.map((entry) => `Deleted ${join(rerailHome, entry)} (Rerail's settings, logs and records).`),
     `Deleted ${rerailHome} (the Rerail home).`,
@@ -875,6 +878,7 @@ describe("2. uninstall keeping the data, set Rerail up again, then remove everyt
       if (predates === undefined) expectPrinted(removed.stdout, removedEverythingOutput(rerail, before), "the uninstall that removes everything");
 
       expect(existsSync(rerail.rerailHome), `the Rerail home ${rerail.rerailHome}`).toBe(false);
+      expect(readdirSync(rerail.root).filter((entry) => entry.startsWith("content-store")), `the content cache's files left in ${rerail.root}`).toEqual([]);
       expect(daemonRuns(rerail), "the daemon").toBe(false);
       expect(readdirSync(home).filter((entry) => /rerail/iu.test(entry)), `entries in ${home}`).toEqual([]);
       expect(commandFilesOf(rerail).filter(existsSync), "command files left in the coding agents").toEqual([]);
