@@ -109,6 +109,16 @@ describe("applyMigration", () => {
     expect(tree(cut.root)).toEqual(tree(whole.root));
   });
 
+  it("removes the replacement of a file a run stopped while writing it left, and keeps one whose writer runs", async () => {
+    const { root, options } = setUp([movingStep("configuration", "repository")]);
+    const stale = "new.json.99999999.0f8fad5b-d9cb-469f-a165-70867728950e.tmp";
+    const running = `new.json.${process.pid}.7c9e6679-7425-40de-944b-e07fc1f90ae7.tmp`;
+    writeFileSync(join(root, stale), "{\"rules\":[");
+    writeFileSync(join(root, running), "{\"rules\":[");
+    await applyMigration(options);
+    expect(readdirSync(root).sort()).toEqual(["new.json", running]);
+  });
+
   it("leaves a step of the repository's for --repository-files, and applies one of this machine's", async () => {
     const { root, options } = setUp([movingStep("configuration", "repository")], { repositoryFiles: false });
     const document = await applyMigration(options);

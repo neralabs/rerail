@@ -167,6 +167,8 @@ export {
   resolveNativeBindingPath,
 } from "./native/native.js";
 export { LOCKS_DIR, withHomeLock } from "./native/file-lock.js";
+export { pendingMigrationLines, pendingMigrations, type PendingMigration } from "./migration/pending-migrations.js";
+export { applyMigration, planMigration, type MigrationDocument } from "./migration/upgrade-migration.js";
 export { installedKernelsDirectories, installedKernelsPrefix, KERNELS_STAGING_DIR } from "./native/gpu-kernels.js";
 export { mainContentStoreDirectory } from "./native/rerail-build.js";
 export {
