@@ -25,6 +25,9 @@ check it relies on, `checkRepositoryManifestText` (`repository-manifest.ts`):
 * C3. A range is compared as written (`written !== manifest.core` compares strings); the model's `Range` is the
   string's parse, and two different strings with one parse are not distinguished.
 * C4. `fits` (at most 16 KiB) is an opaque predicate of the written manifest.
+* C5. An entry's `id` is an opaque token for its identity and complete payload (path, version, folders and config);
+  equal tokens mean equal complete entries. `pinned` separately exposes only the version-presence bit needed by the
+  floor check. List equality preserves that payload and ordering; this model does not parse or validate it.
 -/
 
 set_option linter.unusedSimpArgs false
@@ -33,7 +36,7 @@ namespace Upgrade.Config
 
 open Upgrade Upgrade.Semver Upgrade.PackRange Upgrade.Framework
 
-/-- A `packs` entry; `pinned` = it names a `version` (else it follows the channel, 0807). -/
+/-- A `packs` entry (C5); `pinned` = it names a `version` (else it follows the channel, 0807). -/
 structure Entry where
   id : Nat
   pinned : Bool

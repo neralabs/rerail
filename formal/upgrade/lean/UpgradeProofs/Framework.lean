@@ -1,7 +1,7 @@
 /-!
 # Composing migration steps
 
-`rerail migrate` (`src/cli/migration/upgrade-migration.ts`, `applyMigration`) runs its steps in
+`rerail migrate` (`src/engine/migration/upgrade-migration.ts`, `applyMigration`) runs its steps in
 `UPGRADE_STEP_ORDER`, each one's writes in order through `ctx.writer`, and a crash (`beforeWrite` throwing in the
 fuzz seam, or a kill) can stop it after any write. This file proves, for any list of steps, what the composition
 inherits from properties of the steps one by one:

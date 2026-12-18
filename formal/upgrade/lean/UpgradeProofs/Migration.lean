@@ -27,6 +27,12 @@ configuration files):
 * M3. Files are keyed by rule id (`ruleIdOfText`); a step changes a file's text, never its id (0797 §3).
 * M4. Each file write is atomic (temporary file renamed over), so a crash in a step leaves each file either as before
   or as after the step.
+* M5. A text token may encode the complete rule document and settings. `run_settings_exact` explicitly requires
+  `settingsOf (port t) = settingsOf t`; this is a converter obligation, not a theorem about its TypeScript code.
+  Rows in the no-loss statement are the reconciled rows (`rows (sync m)`), not pre-sync rows: a person's deletion
+  or conflicting edit is governed by `HomeSync`, not silently treated as a successful team move.
+* M6. Scope is coarsened to “some packs are declared”, rather than resolving each path and folder. The union-view
+  theorems prove stability of this abstraction, not correctness of filesystem discovery or path deduplication.
 -/
 
 set_option linter.unusedSimpArgs false
@@ -324,6 +330,28 @@ theorem union_one_run :
     once.rules 1 = some 6 ∧ twice.rules 1 = some 6 := by
   decide
 
+/-! ## Individual steps -/
+
+theorem personalRules_idem (hsync : ∀ m, sync (sync m) = sync m) (w : World M) :
+    personalRules sync (personalRules sync w) = personalRules sync w := by
+  simp [personalRules, hsync]
+
+theorem customRules_idem (w : World M) :
+    customRules rows chosen port (customRules rows chosen port w) = customRules rows chosen port w := by
+  have h := moved_idem chosen port (rows w.machine) w.rules
+  exact congrArg (fun r => World.mk w.machine r w.config) h
+
+theorem repositoryPacks_idem (w : World M) : repositoryPacks (repositoryPacks w) = repositoryPacks w := rfl
+
+theorem ruleSyntax_idem (hport : ∀ t, port (port t) = port t) (w : World M) :
+    ruleSyntax port inPack view (ruleSyntax port inPack view w) = ruleSyntax port inPack view w := by
+  have h := ported_idem port hport (scope inPack view w.config) w.rules
+  exact congrArg (fun r => World.mk w.machine r w.config) h
+
+theorem configuration_idem (w : World M) :
+    configuration fits c (configuration fits c w) = configuration fits c w := by
+  simp [configuration, migrateFixed_idem]
+
 /-! ## Ids: none lost, and the team move's report is exactly what it refused -/
 
 /-- No step removes a rule file: an id with a file before has one after (M3). -/
@@ -342,5 +370,46 @@ theorem team_report_exact (w : World M) (i : Nat) (hc : chosen i = true) :
       if teamRefused sync rows chosen w i then w.rules i else (rows (sync w.machine) i).map port := by
   simp only [moved, teamRefused, hc]
   by_cases hr : w.rules i = none <;> by_cases hs : rows (sync w.machine) i = none <;> simp_all
+
+/-- Exact ids, in both directions: no old file disappears and no new id appears except a readable, chosen row.
+An occupied target is kept, not overwritten; `team_report_exact` accounts for that refusal. -/
+theorem run_ids_exact (w : World M) (i : Nat) :
+    ((run (steps sync rows chosen port inPack view fits c true true) w).rules i).isSome =
+      ((w.rules i).isSome || (chosen i && (rows (sync w.machine) i).isSome)) := by
+  rw [run_all]
+  simp only [ported, moved]
+  by_cases hc : chosen i = true <;> cases hr : w.rules i <;>
+    cases hs : rows (sync w.machine) i <;> by_cases hsc : scope inPack view w.config i = true <;> simp_all
+
+/-- Exact settings, not just ids, provided porting preserves the settings projection of a rule's payload.
+The result is the original repository settings or, for a new chosen id, the reconciled row's settings. -/
+theorem run_settings_exact {S : Type} (settingsOf : Nat → S)
+    (hsettings : ∀ t, settingsOf (port t) = settingsOf t) (w : World M) (i : Nat) :
+    ((run (steps sync rows chosen port inPack view fits c true true) w).rules i).map settingsOf =
+      if chosen i && (w.rules i).isNone then (rows (sync w.machine) i).map settingsOf
+      else (w.rules i).map settingsOf := by
+  rw [run_all]
+  simp only [ported, moved]
+  by_cases hc : chosen i = true <;> cases hr : w.rules i <;>
+    cases hs : rows (sync w.machine) i <;> by_cases hsc : scope inPack view w.config i = true <;>
+    simp_all [hsettings]
+
+/-! ## The required order: `personal-rules` before `custom-rules`
+
+The two steps do not commute: the sync may import a person's edit of a home file into the row, and the team move
+writes the row's text. Run first, the sync makes the team move write the edited text; run after, the team move writes
+the stale text, and its id is then taken, so no later run corrects it. `UPGRADE_STEP_ORDER` has the sync first. -/
+
+/-- One row (id 2) whose home file was edited from text 3 to 4: the sync imports 4. -/
+def exSync (m : Option Nat) : Option Nat := m.map fun t => if t = 3 then 4 else t
+def exRows (m : Option Nat) (i : Nat) : Option Nat := if i = 2 then m else none
+def exStart : World (Option Nat) := ⟨some 3, fun _ => none, ⟨none, none⟩⟩
+
+theorem order_matters :
+    (customRules exRows (· == 2) id (personalRules exSync exStart)).rules 2 = some 4 ∧
+    (personalRules exSync (customRules exRows (· == 2) id exStart)).rules 2 = some 3 ∧
+    (customRules exRows (· == 2) id (personalRules exSync (personalRules exSync (customRules exRows (· == 2) id exStart)))).rules 2
+      = some 3 := by
+  decide
 
 end Upgrade.Migration

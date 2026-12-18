@@ -201,6 +201,16 @@ theorem converges {rowOf : FD → Nat} (hR : Render render rowOf) (s : St)
     have e : applyH render rowOf s = { s with record := none } := by simp [applyH, hd]
     rw [e]; exact decide_empty render _ rfl ht hr
 
+/-- A complete sync round is idempotent: writing decisions converge, and refusal/no-op decisions keep the state. -/
+theorem applyH_idem {rowOf : FD → Nat} (hR : Render render rowOf) (s : St) :
+    applyH render rowOf (applyH render rowOf s) = applyH render rowOf s := by
+  by_cases hw : decideH render s = .export ∨ decideH render s = .import ∨
+      decideH render s = .adopt ∨ decideH render s = .forget
+  · have hc := converges render hR s hw
+    generalize ht : applyH render rowOf s = t at hc ⊢
+    simp only [applyH, hc]
+  · cases hd : decideH render s <;> simp_all [applyH]
+
 /-! ## No loss: neither side's change is overwritten -/
 
 /-- An import (the row taken from the files) happens only when the row is as last agreed, or there is none. -/
@@ -222,9 +232,8 @@ theorem import_only_unchanged_row (s : St) (h : decideH render s = .import) :
     all_goals (try (cases h; done))
     all_goals simp_all
 
-/-- An export (the files taken from the row) happens only when the files are as last agreed, or as the export under
-way left them, or there is no rule file yet. In that last case (`noFile`) the export replaces whatever `rules.json`
-holds for the id: see `stray_entry_lost`. -/
+/-- An export happens only when the files are as last agreed, as the pending export left them, or there is no
+record and either no rule file or no entry. The incompatible stray-entry case is refused (`stray_entry_kept`). -/
 theorem export_only_unchanged_file (s : St) (h : decideH render s = .export) :
     resumeOk render s = true ∨
     (∃ rec, s.record = some rec ∧ s.file.text = rec.text ∧ s.file.entry = rec.entry) ∨
