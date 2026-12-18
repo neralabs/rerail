@@ -415,7 +415,7 @@ describe("a session's edits checked by its .rerail rules in the checkout's sessi
     onDisk("a.py", "assert x\n");
     const sessionCheck = fake.check(1, written("a.py", "assert x\n", ""));
     await vi.waitFor(() => expect(fake.runs).toHaveLength(2));
-    fake.edits.adopt([written("a.py", "assert x\n", "")]);
+    fake.edits.adopt([written("a.py", "assert x\n", "assert x\n")]);
     fake.runs[1]!(completed([finding("assert", "a.py", 0, 0, 8)]));
     await sessionCheck;
     expect(fake.finished[0]).toMatchObject({ status: "completed" });
@@ -447,6 +447,33 @@ describe("a session's edits checked by its .rerail rules in the checkout's sessi
       await next;
       expect(fake.finished[1]).toMatchObject({ status: "completed", violations: [] });
       expect(fake.steers).toEqual([]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("keeps a waited session preimage when another writer's change leaves the file's text as it was", async () => {
+    const assert = rule("assert");
+    const slots = new RrRunSlots();
+    const fake = checks([assert], "ai-output", root, slots);
+    await warmed(fake);
+    vi.stubEnv("RERAIL_RR_DEADLINE_MS", "50");
+    const { promise: otherRun, resolve: endOtherRun } = Promise.withResolvers<void>();
+    void slots.take(() => otherRun);
+    try {
+      onDisk("a.py", "assert x\n");
+      await fake.check(1, written("a.py", "assert x\n", ""));
+      expect(fake.finished[0]).toMatchObject({ status: "completed", violations: [] });
+      endOtherRun();
+      // A write of the same text, as a formatter that changed nothing makes: the session's line stays unreported.
+      fake.edits.adopt([written("a.py", "assert x\n", "assert x\n")]);
+      onDisk("a.py", "assert x\ny = 2\n");
+      const next = fake.check(2, written("a.py", "assert x\ny = 2\n", "assert x\n"));
+      await vi.waitFor(() => expect(fake.runs).toHaveLength(2));
+      fake.runs[1]!(completed([finding("assert", "a.py", 0, 0, 8)]));
+      await next;
+      expect(fake.finished[1]!.violations?.map(violation => violation.path)).toEqual(["a.py"]);
+      expect(fake.steers).toHaveLength(1);
     } finally {
       vi.unstubAllEnvs();
     }

@@ -39,7 +39,7 @@ export type ViolationHistoryOutcomeFilter =
   | { kind: "declined"; declined: SQL }
   | { kind: "steered"; declined: SQL; delivered: SQL };
 
-export interface HistoryIds {
+interface HistoryIds {
   readonly ruleId: string | null;
   readonly sessionId: string | null;
 }
@@ -63,9 +63,9 @@ export interface ViolationHistoryQuery {
   cursor?: string;
 }
 
-export type NormalizedHistoryQuery = Omit<ViolationHistoryQuery, keyof HistoryIds> & HistoryIds;
+type NormalizedHistoryQuery = Omit<ViolationHistoryQuery, keyof HistoryIds> & HistoryIds;
 
-export const normalizeHistoryId = (id: string | undefined) => id?.trim() || null;
+const normalizeHistoryId = (id: string | undefined) => id?.trim() || null;
 
 /**
  * One finding of a violation: an audit's record of it (an `audit_violations` row), with the audit's start (`at`) and
@@ -242,7 +242,7 @@ export function sessionsWithViolations(database: RerailDatabase, since: number, 
 export const historyCursorSchema = z.tuple([z.number().int(), z.string(), z.number().int().nonnegative()]);
 
 /** A row of the history's page: its stored violation as JSON text, NULL where its audit's text does not parse. */
-export interface HistoryRow {
+interface HistoryRow {
   payload: string | null;
   auditId: string;
   ordinal: number;
@@ -261,7 +261,7 @@ export interface HistoryRow {
  * object. None for a row whose audit's text does not parse (its payload NULL) or holds another JSON value there, or
  * no item at all.
  */
-export function rowViolation(row: HistoryRow): CodeRuleViolation | undefined {
+function rowViolation(row: HistoryRow): CodeRuleViolation | undefined {
   if (row.payload === null) return undefined;
   const value: unknown = JSON.parse(row.payload); // `->` gives JSON text, never anything else
   // The payload is this daemon's own serialized violation, re-read from the audit that wrote it.
@@ -273,7 +273,7 @@ export function rowViolation(row: HistoryRow): CodeRuleViolation | undefined {
  * none there is left out, and the line that names the audit goes to the log once, so one damaged audit costs its own
  * violations, never the page.
  */
-export function readableHistory(source: AuditSource, rows: readonly HistoryRow[]): ViolationHistoryPage["violations"] {
+function readableHistory(source: AuditSource, rows: readonly HistoryRow[]): ViolationHistoryPage["violations"] {
   const entries: ViolationHistoryPage["violations"] = [];
   for (const row of rows) {
     const violation = rowViolation(row);
@@ -298,7 +298,7 @@ export function readableHistory(source: AuditSource, rows: readonly HistoryRow[]
 }
 
 /** The line that names an audit whose violations the history leaves out (`readableHistory`), once for each audit (`auditColumnPlace`). */
-export function sayHistoryLeftOut({ database, log }: AuditSource, auditId: string): void {
+function sayHistoryLeftOut({ database, log }: AuditSource, auditId: string): void {
   const file = database.$client.name;
   // The column name the schema gives, so the line names the place a person mends.
   const column = audits.violations.name;
@@ -312,7 +312,7 @@ export function sayHistoryLeftOut({ database, log }: AuditSource, auditId: strin
  * audits' and those of the ties it claimed (`audit_claimants`), which no session owns. `since` false leaves the range
  * out, for a row another term already holds within it.
  */
-export function historyMatching(query: NormalizedHistoryQuery, repositoryId: Repository, row: string, since = true): SQL {
+function historyMatching(query: NormalizedHistoryQuery, repositoryId: Repository, row: string, since = true): SQL {
   const column = (name: string) => sql.raw(`${row}.${name}`);
   const { ruleId, sessionId } = query;
   const checkout = query.checkout?.trim() || null;
@@ -330,14 +330,14 @@ export function historyMatching(query: NormalizedHistoryQuery, repositoryId: Rep
 }
 
 /** `other` is a finding of `row`'s violation (`violationIdentity`): the same rule, checkout and key. */
-export const samePlace = (other: string, row: string) =>
+const samePlace = (other: string, row: string) =>
   sql.raw(`${other}.rule_id IS ${row}.rule_id AND ${other}.workspace_root IS ${row}.workspace_root AND ${other}.violation_key = ${row}.violation_key`);
 
 /**
  * `newer` comes after `row` in the order findings are listed in, newest first: started later, then by audit and place.
  * Its first term bounds the `audit_violations_place` probe at `row`'s time.
  */
-export const newerThan = (newer: string, row: string) => sql.raw(`(${newer}.started_at >= ${row}.started_at AND (${newer}.started_at > ${row}.started_at
+const newerThan = (newer: string, row: string) => sql.raw(`(${newer}.started_at >= ${row}.started_at AND (${newer}.started_at > ${row}.started_at
   OR ${newer}.audit_id > ${row}.audit_id OR (${newer}.audit_id = ${row}.audit_id AND ${newer}.ordinal < ${row}.ordinal)))`);
 
 /**
@@ -346,7 +346,7 @@ export const newerThan = (newer: string, row: string) => sql.raw(`(${newer}.star
  * agent's is newer, a seek from `shown`'s time on, which `shown` being in range keeps in range; and, for an unattributed
  * one, no agent's finding in range at all.
  */
-export const shownFinding = (query: NormalizedHistoryQuery, repositoryId: Repository) => sql`NOT EXISTS (
+const shownFinding = (query: NormalizedHistoryQuery, repositoryId: Repository) => sql`NOT EXISTS (
   SELECT 1 FROM ${auditViolations} better INDEXED BY audit_violations_place
   WHERE ${samePlace("better", "shown")} AND ${newerThan("better", "shown")} AND ${sql.raw(`${countsForRulesText("better")} >= ${countsForRulesText("shown")}`)}
     AND ${historyMatching(query, repositoryId, "better", false)})
@@ -355,13 +355,13 @@ export const shownFinding = (query: NormalizedHistoryQuery, repositoryId: Reposi
   WHERE ${samePlace("better", "shown")} AND ${sql.raw(countsForRulesText("better"))} AND ${historyMatching(query, repositoryId, "better")}))`;
 
 /** Whether any in-range finding of the shown violation meets `condition`. */
-export const historyOutcomeHas = (query: NormalizedHistoryQuery, repositoryId: Repository, condition: SQL) => sql`EXISTS (
+const historyOutcomeHas = (query: NormalizedHistoryQuery, repositoryId: Repository, condition: SQL) => sql`EXISTS (
   SELECT 1 FROM ${auditViolations} outcome_member INDEXED BY audit_violations_place
   WHERE ${samePlace("outcome_member", "shown")} AND ${historyMatching(query, repositoryId, "outcome_member")}
     AND outcome_member.logged = 0 AND ${condition})`;
 
 /** Test the violation's outcome without changing which finding shows it or dropping any of its findings. */
-export function historyOutcomeMatching(query: NormalizedHistoryQuery, repositoryId: Repository): SQL {
+function historyOutcomeMatching(query: NormalizedHistoryQuery, repositoryId: Repository): SQL {
   const filter = query.outcomeFilter?.(repositoryId, query);
   if (filter === undefined) return sql`1 = 1`;
   const attributed = sql.raw(countsForRulesText("shown"));
@@ -378,7 +378,7 @@ export function historyOutcomeMatching(query: NormalizedHistoryQuery, repository
  * place index alone, or for a session's short history by session; with `attribution`, those whose finding shown has
  * it, as the page shows them.
  */
-export function historyTotal(query: NormalizedHistoryQuery, repositoryId: Repository): SQL {
+function historyTotal(query: NormalizedHistoryQuery, repositoryId: Repository): SQL {
   const matching = sql`${historyMatching(query, repositoryId, "shown")} AND ${historyOutcomeMatching(query, repositoryId)}`;
   const walk = query.sessionId !== null ? sql`` : sql.raw("INDEXED BY audit_violations_place");
   if (query.attribution === undefined) {
@@ -398,7 +398,7 @@ export function historyTotal(query: NormalizedHistoryQuery, repositoryId: Reposi
  * The violations whose finding shown (the `shown` row: its `started_at`, `audit_id` and `ordinal`) comes after
  * `cursor`'s place in newest-first order, as a condition; every one without a cursor.
  */
-export function historyContinuing(cursor: string | undefined): SQL {
+function historyContinuing(cursor: string | undefined): SQL {
   if (cursor === undefined) return sql`1 = 1`;
   const after = decodeCursor(cursor, historyCursorSchema);
   return sql`(
@@ -413,7 +413,7 @@ export function historyContinuing(cursor: string | undefined): SQL {
  * for the whole history, where the owner test is one of two indexes and would read every finding before sorting.
  * A session's history is short, with a rule or not; the planner reads it by session.
  */
-export function historyWalk({ ruleId, sessionId }: HistoryIds): SQL {
+function historyWalk({ ruleId, sessionId }: HistoryIds): SQL {
   if (sessionId !== null) return sql``;
   return sql.raw(ruleId !== null ? "INDEXED BY audit_violations_rule_started" : "INDEXED BY audit_violations_started");
 }
@@ -422,7 +422,7 @@ export function historyWalk({ ruleId, sessionId }: HistoryIds): SQL {
  * The page of `rows`, read `limit` and one more: the first `limit` rows' readable entries (`readableHistory`), and a
  * cursor after the last of those rows, readable or not, when the one more exists.
  */
-export function historyPage(source: AuditSource, rows: readonly HistoryRow[], limit: number, total: number): ViolationHistoryPage {
+function historyPage(source: AuditSource, rows: readonly HistoryRow[], limit: number, total: number): ViolationHistoryPage {
   const shown = rows.slice(0, limit);
   const last = shown.at(-1);
   return {

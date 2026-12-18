@@ -1691,6 +1691,28 @@ describe("mechanical code rule regressions", () => {
     }
   });
 
+  // #1724, under decision 0801: another writer's change, taken without a check, reaches the .rerail checks, so a file it
+  // changed drops the session's oldest unreported edit there.
+  it("hands another writer's change it takes without a check to the checkout's .rerail checks", async () => {
+    const { recorder } = recordingAudits();
+    const enforcer = await rerailOnlyFixture(recorder, "touched-files");
+    const gather = vi.spyOn(CheckoutRerailRuns.prototype, "gather").mockImplementation(() => undefined);
+    const adopt = vi.spyOn(CheckoutRerailRuns.prototype, "adopt");
+    try {
+      await enforcer.openWorkspace("rerail-adopt");
+      const edit = { path: "lib/report.py", language: "python" as const, generatedText: "assert True\n" };
+      await enforcer.auditGeneratedEdits("rerail-adopt", { revision: 1, checkpoints: ["edit"], mode: "steer", edits: [edit] });
+      await enforcer.settleGeneratedEdits();
+      const theirs = { ...edit, previousText: "assert True\n", generatedText: "assert True\nassert False\n" };
+      await enforcer.adoptEdits("rerail-adopt", { revision: 2, edits: [theirs] });
+      expect(adopt).toHaveBeenCalledExactlyOnceWith([theirs]);
+    } finally {
+      gather.mockRestore();
+      adopt.mockRestore();
+      await enforcer.close();
+    }
+  });
+
   it("audits a Git checkout through the native repository index and records its clean directories for reuse", async () => {
     const { recorder, audits } = recordingAudits();
     const { root, enforcer } = await fixture({ audits: recorder });
