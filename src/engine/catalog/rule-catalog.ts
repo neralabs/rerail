@@ -404,7 +404,7 @@ function packProblem(
     if (packageJson === undefined) return { reason: `pack ${pack.id} has no package.json naming the core versions it fits` };
     const range = packageJson.peerDependencies[RERAIL_PACKAGE_NAME];
     if (range === undefined || !satisfiesCoreRange(options.coreVersion, range)) return { reason: coreRangeProblem(range, options.coreVersion), coreRange: true };
-    if (atOrPastBreakingCore(options.coreVersion) && shipsRerailRules(loaded) && admitsPreBreakingCore(range)) return { reason: preBreakingCoreProblem(range), coreRange: true };
+    if (pack.localSource === undefined && atOrPastBreakingCore(options.coreVersion) && shipsRerailRules(loaded) && admitsPreBreakingCore(range)) return { reason: preBreakingCoreProblem(range), coreRange: true };
   }
   const clash = ruleClash(pack, holders, owner);
   return clash === undefined ? undefined : { reason: clash };
@@ -636,6 +636,10 @@ function listedDocumentPath(loaded: LoadedRulePack, directory: string, ruleId: s
  */
 function repositoryRuleVerdict(loaded: LoadedRulePack, directory: string, options: RuleCatalogOptions, engine: { compile: boolean }): RepositoryRuleVerdict {
   const leftOut: LeftOutPackRule[] = [...loaded.leftOut ?? []];
+  // Most local packs load whole. Reuse the persisted compile verdict instead of recompiling every JSON rule at
+  // every CLI/daemon start; only a refused pack needs the per-rule pass to keep its readable rules running.
+  const whole = engineVerdict(loaded, options, engine);
+  if (whole.problem === null) return { loaded, leftOut, verdict: whole };
   const notRun: string[] = [];
   const refused = new Set<string>();
   const rerail = options.coreVersion === undefined ? "this Rerail" : `this Rerail (${options.coreVersion})`;
@@ -699,7 +703,8 @@ export function readRuleCatalog(packDirectories: readonly string[], options: Rul
     const id = trusted === null ? undefined : packIdOfPackage(trusted);
     if (trusted !== null && id !== undefined && rulePackPublisher(trusted) === RERAIL_PUBLISHER && !reserved.has(id)) reserved.set(id, trusted);
   };
-  const isRepository = (directory: string): boolean => options.repositoryPacks?.has(directory) === true;
+  // Retained file: provenance, not the installed copy's path, distinguishes local packs from published packages.
+  const isRepository = (directory: string): boolean => options.repositoryPacks?.has(directory) === true || options.localSources?.has(directory) === true;
   packDirectories.forEach((directory, at) => {
     try {
       const loaded = readRulePack(directory, options.compileChecks?.describe ?? describeRerailRules, isRepository(directory));
@@ -855,9 +860,8 @@ function readInstalled(home: string, stamp: string, coreVersion: string, reads: 
  * the home's top folder, where `current` is, is never watched), the last load's catalog is returned without stamping
  * a file.
  */
-export function loadRuleCatalog(home: string = defaultRerailHome()): RuleCatalog {
+export function loadRuleCatalog(home: string = defaultRerailHome(), coreVersion: string = managedCoreVersion(home)): RuleCatalog {
   const reads = ruleFileReads();
-  const coreVersion = managedCoreVersion(home);
   if (installed !== undefined && installedHolds(installed, home, coreVersion, reads)) return installed.catalog;
   const stamp = installedStamp(home, packDirectoriesOnDisk(home, reads), coreVersion, reads);
   // A reading the daemon took off its thread landed since (`ruleFilesGeneration`): a rule left out as being read loads

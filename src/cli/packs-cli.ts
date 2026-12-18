@@ -57,6 +57,7 @@ import {
 } from "../setup/rule-pack-store.js";
 import { checkoutChannel, packsUpdateChannelSlot } from "../setup/configuration-resolution.js";
 import { withPacksLock } from "../setup/packs-lock.js";
+import { refreshInstalledPacks } from "../setup/installed-pack-refresh.js";
 import { runPacksCalibrateCommand } from "./packs-calibrate.js";
 import { folderFromAnswer } from "./repository-setup.js";
 
@@ -769,7 +770,7 @@ function mergedPackLines(merged: readonly MergedPack[]): string[] {
  * loads, one at a time, each step on stderr as it starts. A pack npm could not be asked about is a warning; one that
  * could not be installed, or does not load, is put back and fails the command, naming why.
  */
-async function update(args: readonly string[], usage: () => string, store: PackStore, restricted: boolean): Promise<number> {
+async function update(args: readonly string[], usage: () => string, store: PackStore, restricted: boolean, force = true): Promise<number> {
   parseArguments(args, { flags: [], options: [] }, argument => `Unknown packs update option: ${argument}\n\n${usage()}`);
   if (installedPackDirectories(store.home).length === 0) {
     write(["No rule packs are installed. `rerail packs recommend` suggests them for what a repository is built with."]);
@@ -778,15 +779,27 @@ async function update(args: readonly string[], usage: () => string, store: PackS
   // The channel slot (Decision 0807): this checkout's `.rerail/rerail.json`'s, else `RERAIL_CHANNEL`, else the update
   // channel `rerail update` recorded; under a signed profile, the recorded one.
   const channel = packsUpdateChannelSlot(restricted ? undefined : checkoutChannel(process.cwd()), process.env, updateChannel(store.home), restricted);
+  return await refreshInstalledPacks(store.home, store.coreVersion ?? managedCoreVersion(store.home), async () => await updateInstalled(store, channel, force ? process.stdout : process.stderr), { force });
+}
+
+/** First use of a core: the same update and channel policy as packs update, once after success. */
+export async function refreshPacksForCore(store: PackStore, restricted: boolean): Promise<number> {
+  if (installedPackDirectories(store.home).length === 0) return 0;
+  return await update([], () => "", store, restricted, false);
+}
+
+/** Reports the existing pack update's failures as failures, including an offline registry. */
+async function updateInstalled(store: PackStore, channel: string, out: NodeJS.WritableStream): Promise<number> {
   const run = await updatePacks(store, streamProgress(process.stderr), undefined, channel);
   if (run.problems.length > 0) {
     process.stderr.write(`warning: could not check every rule pack for a newer version: ${run.problems.map(clean).join("; ")}\n`);
   }
-  write(packUpdateLines(run, channel, managedCoreVersion(store.home)));
+  const lines = packUpdateLines(run, channel, store.coreVersion ?? managedCoreVersion(store.home));
+  if (lines.length > 0) out.write(`${lines.join("\n")}\n`);
   for (const { update: pack, problem } of run.failed) {
     process.stderr.write(`rerail: could not update ${clean(rulePackShortName(pack.packageName))} to ${clean(pack.available)}: ${clean(problem)}\n`);
   }
-  if (run.failed.length === 0) return 0;
+  if (run.failed.length === 0 && run.problems.length === 0) return 0;
   process.stderr.write("Run `rerail packs update` to try again.\n");
   return 1;
 }

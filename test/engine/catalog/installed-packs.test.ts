@@ -152,7 +152,7 @@ describe("the installed-pack catalog", () => {
       installPackDirectory(VALID, "valid", home);
       const directory = withJsonPythonRule(await copyPack(COMPLEXITY));
       breakPack(directory);
-      return { home, installed: installPackDirectory(directory, "complexity", home) };
+      return { home, installed: installPackDirectory(directory, "complexity", home, COMPLEXITY_VERSION) };
     }
 
     const cases: Array<{ name: string; breakPack: (directory: string) => void; reason: RegExp }> = [
@@ -512,7 +512,7 @@ describe("the installed-pack catalog", () => {
   it("keeps the engine's verdict on each pack in the home, so another process compiles only a pack whose content changed", async () => {
     type Kept = Array<{ build: string; verdicts: Record<string, string | null>; notRun?: Record<string, string[]> }>;
     const readKept = (home: string): Kept => JSON.parse(readFileSync(join(home, PACK_COMPILE_CHECKS_FILE), "utf8")) as Kept;
-    installPackDirectory(COMPLEXITY, "complexity");
+    installPackDirectory(COMPLEXITY, "complexity", undefined, COMPLEXITY_VERSION);
     loadRuleCatalog();
     const [kept] = readKept(process.env.RERAIL_HOME!);
     expect([Object.values(kept!.verdicts), Object.values(kept!.notRun!)]).toEqual([[null], [[]]]);
@@ -522,7 +522,7 @@ describe("the installed-pack catalog", () => {
     // verdicts, a Git checkout's beside the managed installation, stay.
     const other = await temporaryDirectory();
     const copy = await copyPack(COMPLEXITY);
-    installPackDirectory(copy, "complexity", other);
+    installPackDirectory(copy, "complexity", other, COMPLEXITY_VERSION);
     const failing = Object.fromEntries(Object.keys(kept!.verdicts).map(key => [key, "the kept verdict"]));
     const otherBuild = { build: "another build", verdicts: { "0.0.1 sha256:0": null } };
     writeJson(join(other, PACK_COMPILE_CHECKS_FILE), [{ build: kept!.build, verdicts: failing, notRun: kept!.notRun }, otherBuild]);

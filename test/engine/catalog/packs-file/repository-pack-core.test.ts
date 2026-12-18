@@ -9,7 +9,8 @@ import { join } from "node:path";
 import semver from "semver";
 import { afterEach, describe, expect, it } from "vitest";
 import { describeRerailRules, type RerailDescriber } from "../../../../src/engine/catalog/rerail-rules/rerail-rule.js";
-import { readRuleCatalog, repositoryPackCoreProblem, widenedRepositoryPackRange } from "../../../../src/engine/catalog/rule-catalog.js";
+import { localSources, readRuleCatalog, repositoryPackCoreProblem, widenedRepositoryPackRange } from "../../../../src/engine/catalog/rule-catalog.js";
+import { installPackDirectory } from "../../../support/installed-packs.js";
 import type { RrDescription } from "../../../../src/engine/rr/rr-runner.js";
 import { removeFolderSync } from "../../../support/platform/remove-folder.js";
 
@@ -148,6 +149,20 @@ describe("a repository pack in the catalog", { timeout: 120_000 }, () => {
       .toEqual({ packs: ["app-rules"], rules: ["app-no-print"], skipped: [] });
     expect(readRuleCatalog([directory], { coreVersion: "0.3.4", compile: true }).skipped.map(entry => entry.reason))
       .toEqual([expect.stringContaining("`rerail packs update` installs a 0.3.0+ pack")]);
+  });
+
+  it.each(["folder", "tarball"] as const)("keeps installed %s provenance across the pre-0.3 range gate, without admitting published packages", kind => {
+    const source = repositoryPack(">=0.2.1", { "app-no-print": ruleText("app-no-print"), "app-future": ruleText("app-future", `.engine "99.0.0"`) });
+    const home = join(source, "test-home");
+    const directory = installPackDirectory(source, "@acme/rerail-pack-app-rules", home, `file:${kind === "folder" ? source : join(source, "pack.tgz")}`);
+    const catalog = readRuleCatalog([directory], { coreVersion: "0.3.4", compile: true, localSources: localSources(home, [directory]) });
+    expect(catalog.packs.get("app-rules")?.localSource?.kind).toBe(kind);
+    expect(catalog.packs.get("app-rules")?.rules.map(rule => rule.id)).toEqual(["app-no-print"]);
+    expect(catalog.skipped.map(entry => entry.path)).toEqual([join(directory, "rules", "app-future.rerail")]);
+    expect(readRuleCatalog([directory], { coreVersion: "0.3.4", compile: true }).packs.has("app-rules")).toBe(false);
+    const older = readRuleCatalog([directory], { coreVersion: "0.2.0", localSources: localSources(home, [directory]) });
+    expect(older.packs.has("app-rules")).toBe(false);
+    expect(older.skipped.some(entry => entry.reason.includes("newer Rerail"))).toBe(true);
   });
 
   it("leaves out only a rule whose .engine is newer than this engine, naming its file and rerail update, and runs the rest", () => {
