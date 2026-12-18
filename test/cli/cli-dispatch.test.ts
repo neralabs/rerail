@@ -1,6 +1,6 @@
 /** Which command answers each word of `rerail`, told apart by everything it writes when it refuses a bad argument. */
 import { spawnSync, type SpawnSyncReturns } from "node:child_process";
-import { mkdtempSync, realpathSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -148,6 +148,26 @@ describe("rerail's command dispatch", () => {
     expect(run.stdout).toContain("  rerail update check [--channel <tag>]\n");
     expect(run.stderr).toBe("");
     expect(run.status).toBe(0);
+  }, 60_000);
+
+  it("plans migration with the directly invoked core, not an older managed CLI", () => {
+    const machine = mkdtempSync(join(tmpdir(), "rerail-direct-migrate-"));
+    try {
+      const older = join(machine, "older");
+      mkdirSync(join(older, "dist", "cli"), { recursive: true });
+      writeFileSync(join(older, "dist", "cli", "cli.js"), 'process.stdout.write("older managed CLI\\n"); process.exitCode = 9;\n');
+      writeFileSync(join(machine, "update-state.json"), JSON.stringify({
+        schemaVersion: 1, channel: "canary", current: { version: "0.2.7", packageRoot: older },
+      }));
+      const run = spawnSync(process.execPath, [
+        "--import", "tsx", join(PACKAGE_ROOT, "src/cli/cli.ts"), "migrate", "--dry-run", "--only", "repository-packs", "--json", "--repo", checkout,
+      ], { cwd: PACKAGE_ROOT, encoding: "utf8", env: { ...process.env, RERAIL_HOME: machine, RERAIL_AUTOSTART: "0" } });
+      expect(run.stderr).toBe("");
+      expect(run.status).toBe(0);
+      expect(JSON.parse(run.stdout).schema).toBe("rerail.migrate/1");
+    } finally {
+      removeFolderSync(machine);
+    }
   }, 60_000);
 
   it("bare rerail points a newcomer at rerail setup and rerail help, without the usage, and exits 1", () => {

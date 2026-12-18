@@ -1,0 +1,1 @@
+After installing a new Rerail through npm, npx or a configuration install, the first command that uses installed rules updates their packs too, keeping repository selections, settings and the chosen channel. A failed refresh is reported and retried next time. Packs added from a local folder or tarball keep normal core-range and per-rule compatibility checks.

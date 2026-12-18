@@ -103,6 +103,20 @@ The claim is per rule: a pack doesn't ship every rule of its linter.
 
 All packs install into one npm prefix, `$RERAIL_HOME/packs`, with the person's npm login. npm runs no install script.
 
+The first command that uses installed rules after a new Rerail version refreshes the installed packs with
+`rerail packs update`, including when Rerail arrived through npm, npx or a `rerail config install` prefix.
+Repository attachments, rule settings and the chosen update channel stay as they were. An offline or failed refresh
+fails that command with retry advice and is tried again on the next invocation; configuration checks and migration
+planning never trigger it. `rerail update` already refreshes packs, so first use does not repeat its successful work.
+`rerail migrate` plans the same refresh without network access and runs it only with `--apply` or after you confirm.
+`--only` limits migration to the named steps and leaves this global pack refresh out.
+
+Packs added from a folder or tarball keep that provenance. They are not fetched from npm by `packs update`; their
+declared core range is checked normally and each rule is checked on its own. An open range that also admits Rerail
+before 0.3.0 does not by itself refuse a local pack. Published npm packs still require the post-0.3.0 range for
+`.rerail` rules.
+
+
 <details>
 <summary>Why one prefix</summary>
 

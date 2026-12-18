@@ -38,6 +38,7 @@ export {
   LOG_REASONS, type LogReason, UNREAD_FAILURE_HEAD,
 } from "./audit/audit.js";
 export { loadPackRuleDocuments } from "./catalog/rule-documents.js";
+export { installedPackRefreshPending, PACK_REFRESH_FOLDER } from "./catalog/migration/installed-pack-refresh-state.js";
 export { admitsPreBreakingCore, INSTALLED_PACKS_DIR, installedPackDirectories, installedPacksPrefix, isOlderThanCoreRange, loadRuleCatalog, notRunReason, readRuleCatalog, RERAIL_PACK_CORE_FLOOR, runningCoreVersion, satisfiesCoreRange } from "./catalog/rule-catalog.js";
 export {
   checkRepositoryManifest,
