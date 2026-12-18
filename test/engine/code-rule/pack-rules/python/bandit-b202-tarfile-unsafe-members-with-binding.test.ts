@@ -11,41 +11,14 @@
  * were missed and `filter="data"` was still reported. Each case's expected positions are what Bandit 1.9.4 reports on
  * it (line, then its column plus one).
  */
-import { readFile } from "node:fs/promises";
-import { join } from "node:path";
-import { fileURLToPath } from "node:url";
-import { z } from "zod";
 import { describe, expect, it } from "vitest";
-import { loadNativeBinding } from "../../../../../src/engine/native/native.js";
-import { repositoryPath } from "../../../../support/oracles.js";
+import { PACK_RULE_TIMEOUT, packRuleFindings, reportedPositions } from "../../../../support/engine/pack-rerail-rule.js";
 
-const CODE_RULE_DIRECTORY = fileURLToPath(new URL("../../../../../native/src/code_rule_dsl/", import.meta.url));
-const capabilities = await readFile(join(CODE_RULE_DIRECTORY, "capabilities.json"), "utf8");
-const runtime = loadNativeBinding().CodeRuleDslRuntime;
 const RULE_ID = "bandit-b202-tarfile-unsafe-members";
-const document = await readFile(repositoryPath("packs", "python", "candidates", "rules", `${RULE_ID}.json`), "utf8");
 
-const evaluationSchema = z.object({
-  violations: z
-    .array(z.object({ span: z.object({ startLine: z.number().int().nonnegative(), startColumn: z.number().int().nonnegative() }) }))
-    .default([]),
-  failures: z.array(z.unknown()).default([]),
-});
-
-if (runtime === undefined) throw new Error("Native binding must export CodeRuleDslRuntime");
-const rule = runtime.compile(document, "json", capabilities);
-
-/** The `line:column` (both 1-based) of each violation the rule reports in `source`. */
-function reported(source: string): string[] {
-  const input = JSON.stringify({
-    format: "rerail.repository-snapshot/v1",
-    revision: 0,
-    facts: [],
-    files: [{ language: "python", path: "app/archive.py", source }],
-  });
-  const result = evaluationSchema.parse(JSON.parse(rule.evaluate(input, "report")));
-  expect(result.failures).toEqual([]);
-  return result.violations.map(violation => `${violation.span.startLine + 1}:${violation.span.startColumn + 1}`);
+/** The `line:column` (both 1-based) of each finding the shipped rule reports in `source`. */
+async function reported(source: string): Promise<string[]> {
+  return reportedPositions(await packRuleFindings("python", RULE_ID, [{ path: "app/archive.py", source }]));
 }
 
 const cases: readonly { name: string; source: string; expected: readonly string[] }[] = [
@@ -74,6 +47,11 @@ const cases: readonly { name: string; source: string; expected: readonly string[
   {
     name: "a filter other than the literal data",
     source: 'import tarfile\nt.extractall(filter="fully_trusted")\nt.extractall(filter=choice)\nt.extractall(filter=f"data")\n',
+    expected: ["2:1", "3:1", "4:1"],
+  },
+  {
+    name: "a filter that is a name, an attribute or bytes, though each reads data",
+    source: 'import tarfile\nt.extractall(filter=data)\nt.extractall(filter=tarfile.data)\nt.extractall(filter=b"data")\n',
     expected: ["2:1", "3:1", "4:1"],
   },
   {
@@ -125,8 +103,8 @@ const cases: readonly { name: string; source: string; expected: readonly string[
   },
 ];
 
-describe(RULE_ID, () => {
-  it.each(cases)("$name", ({ source, expected }) => {
-    expect(reported(source)).toEqual(expected);
+describe(RULE_ID, { timeout: PACK_RULE_TIMEOUT }, () => {
+  it.each(cases)("$name", async ({ source, expected }) => {
+    expect(await reported(source)).toEqual(expected);
   });
 });

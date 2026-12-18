@@ -1,7 +1,8 @@
 /**
  * bandit-b603-subprocess-without-shell-equals-true and bandit-b607-start-process-with-partial-path read Bandit's
- * `subprocess` function set: `subprocess.Popen`, `call`, `check_call`, `check_output` and `run`, resolved through
- * imports. B607 also reads `subprocess.getoutput` and `subprocess.getstatusoutput` from the `shell` set. Bandit reads
+ * `subprocess` function set: `subprocess.Popen`, `call`, `check_call`, `check_output` and `run`, named through the
+ * file's imports (B603's candidate resolves them; the shipped B607 reads the callee's text through import aliases, as
+ * Bandit does). B607 also reads `subprocess.getoutput` and `subprocess.getstatusoutput` from the `shell` set. Bandit reads
  * only a `shell=` keyword: a `**kw` argument, even a dict literal, or a positional ninth argument does not count as
  * passing it, and a `shell` argument Bandit cannot decide (a variable) counts as true. B607 reads the first positional
  * argument, and the first element when it is a list (not a tuple); a comment before that element is not one.
@@ -16,6 +17,7 @@ import { z } from "zod";
 import { describe, expect, it } from "vitest";
 import { loadNativeBinding } from "../../../../../src/engine/native/native.js";
 import { repositoryPath } from "../../../../support/oracles.js";
+import { PACK_RULE_TIMEOUT, packRuleFindings, startOf } from "../../../../support/engine/pack-rerail-rule.js";
 
 const CODE_RULE_DIRECTORY = fileURLToPath(
   new URL("../../../../../native/src/code_rule_dsl/", import.meta.url),
@@ -87,6 +89,15 @@ const SNIPPET = [
   "",
 ].join("\n");
 
+/** The positions, as `line:column`, the shipped rule `ruleId` (`rules/<id>.rerail`) reports in SNIPPET, in source order. */
+async function shippedPositions(ruleId: string): Promise<string[]> {
+  const findings = await packRuleFindings("python", ruleId, [{ path: "app/run.py", source: SNIPPET }]);
+  return findings
+    .map(startOf)
+    .sort((a, b) => a[0] - b[0] || a[1] - b[1])
+    .map(([line, column]) => `${line}:${column - 1}`);
+}
+
 /** The positions, as `line:column`, the candidate rule `ruleId` reports in SNIPPET, in source order. */
 async function reportedPositions(ruleId: string): Promise<string[]> {
   const document = await readFile(
@@ -110,7 +121,7 @@ async function reportedPositions(ruleId: string): Promise<string[]> {
     .map((span) => `${span.startLine + 1}:${span.startColumn}`);
 }
 
-describe("Bandit's subprocess function set", () => {
+describe("Bandit's subprocess function set", { timeout: PACK_RULE_TIMEOUT }, () => {
   it("bandit-b603-subprocess-without-shell-equals-true reports every subprocess call without a true shell keyword", async () => {
     const lines = [
       5, 6, 7, 8, 9, 10, 11, 12, 15, 16, 17, 18, 19, 21, 23, 24, 25, 26, 33, 34,
@@ -125,7 +136,7 @@ describe("Bandit's subprocess function set", () => {
 
   it("bandit-b607-start-process-with-partial-path reports a bare program name, alone or first in a list", async () => {
     expect(
-      await reportedPositions("bandit-b607-start-process-with-partial-path"),
+      await shippedPositions("bandit-b607-start-process-with-partial-path"),
     ).toEqual(["9:0", "17:0", "20:0", "22:0", "33:0", "36:0", "38:0", "40:0"]);
   });
 });
