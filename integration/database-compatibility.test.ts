@@ -52,7 +52,7 @@ describe("database compatibility with the last published release", () => {
     const database = join(environment.RERAIL_HOME, "rerail.sqlite");
     for (const path of [environment.HOME, workspaces.published, workspaces.current]) await mkdir(path, { recursive: true });
     const cli = (packageRoot: string) => async (...args: string[]): Promise<string> =>
-      (await run(process.execPath, [join(packageRoot, "dist", "cli", "cli.js"), ...args], { env: environment })).stdout;
+      (await run(process.execPath, [join(packageRoot, "dist", "cli", "cli.js"), ...args], { cwd: root, env: environment })).stdout;
     const release = cli(published.packageRoot);
     const current = cli(THIS_BUILD);
     const sessionStart = async (cwd: string, sessionId: string): Promise<void> => {
