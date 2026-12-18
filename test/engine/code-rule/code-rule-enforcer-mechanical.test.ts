@@ -2691,7 +2691,7 @@ describe("mechanical code rule regressions", () => {
     const { enforcer } = await fixture();
     const { promise: attached, resolve: attach } = Promise.withResolvers<{ attached: boolean; discoveryMilliseconds: number; publicationMilliseconds: number }>();
     const { promise: rerailOpened, resolve: endRerailOpen } = Promise.withResolvers<void>();
-    const open = vi.spyOn(CheckoutRerailRuns.prototype, "open").mockReturnValue(rerailOpened);
+    const started = vi.spyOn(CheckoutRerailRuns.prototype, "start").mockReturnValue(rerailOpened);
     const binding = nativeWorkspaces(Object.assign(pagingWorkspace((cursor) => openPage(cursor, 1)), { enableStorageAsync: () => attached }));
     let opened = false;
     try {
@@ -2700,7 +2700,7 @@ describe("mechanical code rule regressions", () => {
       });
       await hostTurn();
       // The attach has not ended: the `.rerail` open began anyway.
-      expect([open.mock.calls.length, opened]).toEqual([1, false]);
+      expect([started.mock.calls.length, opened]).toEqual([1, false]);
       attach({ attached: true, discoveryMilliseconds: 0, publicationMilliseconds: 0 });
       await hostTurn();
       expect(opened).toBe(false);
