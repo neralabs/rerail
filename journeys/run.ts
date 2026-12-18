@@ -8,7 +8,7 @@
  * tarball and its engine packages'). The folder is indexed once, each version signed with a key made for the run
  * (support/registry/local-build.ts), and every sandbox's registry serves it as if it were published to `next`. The candidate
  * set is the build's core with the packs npm has for it. `--core` beside it must name the build's version. A run on a
- * build is how main is tested before a release (journeys-nightly.yml); it never records a pass.
+ * build tests main before anything publishes it; it never records a pass.
  *
  * A tarball given to `--core` is refused: handed to npm as a file it has no registry signatures, so the managed
  * install's `npm audit signatures` step would refuse it, and getting past that would test another install path than

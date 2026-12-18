@@ -11,13 +11,16 @@
  * run left in state (the daemon's API, files, `rerail state`); a transcript is read only for what the product printed
  * in a tool call's result, never for what the model said.
  */
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect } from "vitest";
+import { prerelease } from "semver";
+import { z } from "zod";
 import { configureHostAuth, hostCli, run } from "../../scripts/host/host-harness.js";
 import { PLUGIN_PINS, setPluginVersion } from "../../scripts/release/core.mjs";
-import { CORE_PACKAGE, type CandidateSet } from "./candidate-set.js";
+import { CORE_PACKAGE, readPublishedManifest, type CandidateSet } from "./candidate-set.js";
 import { journeyCandidate } from "./run-config.js";
 import { createSandbox, type RepositoryKind, type Sandbox } from "./sandbox.js";
 
@@ -145,6 +148,50 @@ export function checkPluginPins(pluginDir: string, version: string): void {
 export const CLAUDE_PLUGIN_PATH = "plugins/claude";
 
 /**
+ * Stable releases use their unchanged tagged plugin. Canary builds have no release tag: read their exact public npm
+ * manifest, require its recorded commit, and archive that commit's plugin, never the current checkout's. The archived
+ * install skill is pinned to the canary version, just as a local build's is.
+ */
+export async function publishedPlugin(repositoryRoot: string, core: string, manifest: (name: string, version: string) => Promise<unknown> = readPublishedManifest): Promise<{ plugin: string; extracted: string }> {
+  const canary = prerelease(core)?.[0] === "canary";
+  let ref = `refs/tags/v${core}`;
+  if (canary) {
+    const published = z.object({ name: z.literal(CORE_PACKAGE), version: z.literal(core), gitHead: z.string().regex(/^[0-9a-f]{40}$/u) })
+      .safeParse(await manifest(CORE_PACKAGE, core));
+    if (!published.success) {
+      const issues = published.error.issues.map((issue) => `${issue.path.join(".")}: ${issue.message}`).join("; ");
+      throw new Error(`npm's ${CORE_PACKAGE}@${core} records no usable provenance (${issues}); publish a canary with its build commit recorded`);
+    }
+    ref = published.data.gitHead;
+  }
+  if (spawnSync("git", ["cat-file", "-e", `${ref}^{commit}`], { cwd: repositoryRoot }).status !== 0) {
+    throw new Error(`the candidate's source ${ref} is not in this checkout, so its Claude Code plugin cannot be read: ${canary ? `fetch its recorded commit (git fetch origin ${ref})` : "fetch the tags (git fetch --tags)"}`);
+  }
+  const extracted = mkdtempSync(join(tmpdir(), "rerail-journey-plugin-"));
+  try {
+    const archive = spawnSync("git", ["archive", "--format=tar", ref, CLAUDE_PLUGIN_PATH], { cwd: repositoryRoot, maxBuffer: 64 * 1024 * 1024 });
+    if (archive.status !== 0) throw new Error(`git archive ${ref} ${CLAUDE_PLUGIN_PATH} exited ${archive.status}: ${archive.stderr.toString()}`);
+    const unpacked = spawnSync("tar", ["-x", "-C", extracted], { input: archive.stdout });
+    if (unpacked.status !== 0) throw new Error(`tar could not extract ${ref}'s ${CLAUDE_PLUGIN_PATH}: ${unpacked.stderr.toString()}`);
+    if (canary) pinPlugin(extracted, core);
+    const plugin = join(extracted, ...CLAUDE_PLUGIN_PATH.split("/"));
+    checkPluginPins(plugin, core);
+    return { plugin, extracted };
+  } catch (error) {
+    rmSync(extracted, { recursive: true, force: true });
+    throw error;
+  }
+}
+
+/** Pins only the extracted Claude plugin's version-bearing files, never the checkout. */
+function pinPlugin(extracted: string, core: string): void {
+  for (const pinned of PLUGIN_PINS.filter((file) => file.startsWith(`${CLAUDE_PLUGIN_PATH}/`))) {
+    const path = join(extracted, ...pinned.split("/"));
+    writeFileSync(path, setPluginVersion(readFileSync(path, "utf8"), core));
+  }
+}
+
+/**
  * The Claude Code plugin of a local build (`--build`): the one the checkout at `repositoryRoot` holds, since the build
  * was packed from that commit and no tag names it, copied to a folder of its own with the build's version written into
  * the files that pin core's, as the Release pull request writes a release's (`setPluginVersion`). The pins are checked
@@ -156,10 +203,7 @@ export function builtPlugin(repositoryRoot: string, core: string): { plugin: str
   const extracted = mkdtempSync(join(tmpdir(), "rerail-journey-plugin-"));
   const plugin = join(extracted, ...CLAUDE_PLUGIN_PATH.split("/"));
   cpSync(join(repositoryRoot, CLAUDE_PLUGIN_PATH), plugin, { recursive: true });
-  for (const pinned of PLUGIN_PINS.filter((file) => file.startsWith(`${CLAUDE_PLUGIN_PATH}/`))) {
-    const path = join(extracted, ...pinned.split("/"));
-    writeFileSync(path, setPluginVersion(readFileSync(path, "utf8"), core));
-  }
+  pinPlugin(extracted, core);
   checkPluginPins(plugin, core);
   return { plugin, extracted };
 }

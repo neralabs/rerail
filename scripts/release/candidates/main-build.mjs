@@ -1,7 +1,8 @@
 #!/usr/bin/env node
-// The version of a build of main that the release journeys test nightly (journeys-nightly.yml), so that a journey main
-// has broken is found before a release candidate is cut. Nothing publishes such a build: package.yml packs it at this
-// version, and the journeys install it from a registry of their own (journeys/support/registry/local-build.ts).
+// The version of a build of main that the release journeys can test before anything publishes it, run by hand
+// (`npm run journeys -- --build`, journeys/README.md). Nothing publishes such a build: package.yml packs it at this
+// version, and the journeys install it from a registry of their own (journeys/support/registry/local-build.ts). The
+// nightly journeys test the canary build instead (release-canary.yml, decision 0808).
 //
 //   version --commit <sha>
 //     Prints `<next>-main.g<sha, 7 characters>`, and in a workflow sets the step output `version`. `<next>` is the

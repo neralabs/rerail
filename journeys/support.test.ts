@@ -336,6 +336,23 @@ describe("the candidate registry", () => {
     });
   });
 
+  // A journey that updates on a channel points that channel at the candidate, beside `latest`, which stays as set.
+  it("rewrites a channel's tag beside latest, and refuses one naming a version the package does not have", async () => {
+    const registry = await startCandidateRegistry({ upstream: upstreamUrl });
+    try {
+      registry.setLatest({ [CORE]: "0.3.0" });
+      registry.setTag("canary", { [CORE]: "0.2.0" });
+      const tagged = await fetch(`${registry.url}/@neralabs%2frerail`);
+      expect(JSON.parse(await tagged.text())["dist-tags"]).toEqual({ latest: "0.3.0", next: "0.3.0", canary: "0.2.0" });
+      registry.setTag("canary", { [CORE]: "9.9.9" });
+      const refused = await fetch(`${registry.url}/@neralabs%2frerail`);
+      expect(refused.status).toBe(502);
+      expect(await refused.text()).toContain("has no version 9.9.9 to make canary");
+    } finally {
+      await registry.close();
+    }
+  });
+
   it("rewrites latest in an abbreviated packument, whichever way the scoped name is written", async () => {
     await withRegistry({ [CORE]: "0.3.0" }, async (url) => {
       for (const path of ["/@neralabs%2frerail", "/@neralabs/rerail"]) {

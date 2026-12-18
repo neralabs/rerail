@@ -4,7 +4,7 @@
  * first two flows with a real coding agent, and is reviewed as a flow: A1 and A4 are the first day
  * (`flows/first-day.journey.ts`), A2 and A3 make the rules a person's own (`flows/own-rules.journey.ts`).
  *
- * - A1: the Claude Code plugin's install skill (`--plugin-dir`, the plugin as the candidate's release tagged it), asked
+ * - A1: the Claude Code plugin's install skill (`--plugin-dir`, from the candidate's tag or canary build commit), asked
  *   to install Rerail, sets it up as first-day's person does: the person answers set-up's questions as the session relays them, and the
  *   state is first-day's.
  * - A2: `/rerail-create` adds a repository-wide library rule that runs in Steer; a new session that breaks it is steered
@@ -18,9 +18,7 @@
  * Each journey asserts state: the daemon's API, files, `rerail state`, and what the product printed in a tool call's
  * result. What the model says is never read. Each runs inside `withRetry(2, …)`, an attempt in a fresh sandbox.
  */
-import { spawnSync } from "node:child_process";
-import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { cpSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
@@ -32,7 +30,7 @@ import { APPROVAL_GUARD_SKIP_REASON, approvalAsked, assertNothingAsksForApproval
 import { candidateSlashCommands, notShippedReason } from "../support/inventories.js";
 import { uninstallDryRuns } from "../support/candidate-features.js";
 import type { CandidateSet } from "../support/candidate-set.js";
-import { AGENT_TIER, builtPlugin, checkPluginPins, CLAUDE_PLUGIN_PATH, CLAUDE_PROVIDER_VARIABLES, CLAUDE_RUN_LIMIT_MS, claude, cleanLauncherOutput, ghCalls, ghWrites, inFreshSandbox, launcherCalls, requireDisposableRunner, requireProviderVariables, shellCalls, withRetry } from "../support/claude-code.js";
+import { AGENT_TIER, builtPlugin, publishedPlugin, CLAUDE_PROVIDER_VARIABLES, CLAUDE_RUN_LIMIT_MS, claude, cleanLauncherOutput, ghCalls, ghWrites, inFreshSandbox, launcherCalls, requireDisposableRunner, requireProviderVariables, shellCalls, withRetry } from "../support/claude-code.js";
 import { auditSettled, awaitFindings, warmCheckoutRules } from "../support/audit.js";
 import { approveWhereAsked } from "../support/created-rule.js";
 import { daemonClient, readDaemonFile } from "../support/daemon-client.js";
@@ -142,30 +140,6 @@ async function scopesOf(sandbox: Sandbox, id: string): Promise<Scope[]> {
   const { rules } = await repositoryRules(sandbox);
   return rules.filter((rule) => rule.rule.id === id || rule.copiedFromRuleId === id).map(scopeOf);
 }
-
-/**
- * The Claude Code plugin as the candidate's release tagged it (`v<core>`), extracted from the repository's history into a
- * folder of its own (`git archive`), not the checkout's, which may have moved on; and it pins the candidate's version
- * ({@link checkPluginPins}). A tag this checkout lacks fails, naming it. Answers the plugin's folder and the folder to
- * remove after.
- */
-function taggedPlugin(core: string): { plugin: string; extracted: string } {
-  const tag = `v${core}`;
-  if (spawnSync("git", ["rev-parse", "--verify", "--quiet", `refs/tags/${tag}`], { cwd: REPOSITORY_ROOT }).status !== 0) {
-    throw new Error(`the candidate's tag ${tag} is not in this checkout, so its Claude Code plugin cannot be read: fetch the tags (git fetch --tags)`);
-  }
-  const extracted = mkdtempSync(join(tmpdir(), "rerail-journey-plugin-"));
-  const archive = spawnSync("git", ["archive", "--format=tar", tag, CLAUDE_PLUGIN_PATH], { cwd: REPOSITORY_ROOT, maxBuffer: 64 * 1024 * 1024 });
-  if (archive.status !== 0) throw new Error(`git archive ${tag} ${CLAUDE_PLUGIN_PATH} exited ${archive.status}: ${archive.stderr.toString()}`);
-  const unpacked = spawnSync("tar", ["-x", "-C", extracted], { input: archive.stdout });
-  if (unpacked.status !== 0) throw new Error(`tar could not extract ${tag}'s ${CLAUDE_PLUGIN_PATH}: ${unpacked.stderr.toString()}`);
-  const plugin = join(extracted, ...CLAUDE_PLUGIN_PATH.split("/"));
-  checkPluginPins(plugin, core);
-  return { plugin, extracted };
-}
-
-/** The Claude Code plugin that installs the candidate: its release's, or a local build's. */
-const candidatePlugin = (core: string): { plugin: string; extracted: string } => (journeyBuild() === undefined ? taggedPlugin(core) : builtPlugin(REPOSITORY_ROOT, core));
 
 /** Whether `scope` checks the whole repository: added at its root, with an include glob that reaches beyond `src/`. */
 function checksWholeRepository(scope: Scope): boolean {
@@ -308,7 +282,8 @@ describe.runIf(AGENT_TIER)("Claude Code runs the skills and slash commands again
     requireDisposableRunner();
     // The plugin of the candidate's own release (or of the build under test), which installs the version it pins: the
     // candidate's.
-    const { plugin, extracted } = candidatePlugin((await journeyCandidate()).core);
+    const { core } = await journeyCandidate();
+    const { plugin, extracted } = journeyBuild() === undefined ? await publishedPlugin(REPOSITORY_ROOT, core) : builtPlugin(REPOSITORY_ROOT, core);
     try {
       await withRetry(2, (attempt) => inReviewedSandbox(["install"])(`agent-install-${attempt}`, "react-ts", async (sandbox, candidate) => {
         // Installed into the sandbox, as a person's plugin directory holds it.

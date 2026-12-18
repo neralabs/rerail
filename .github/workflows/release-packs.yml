@@ -10,7 +10,9 @@ name: Release packs
 #   validation of test/engine/catalog/packs.test.ts and packs-rerail/, with check 4's fixture scoring on a pool of
 #   worker processes), packed, checked to hold only what
 #   its `files` allows, and tagged. The release never waits on npm: the tag comes first, then the version's GitHub
-#   Release and its publish under `next` with trusted publishing, side by side. Nothing a push publishes reaches
+#   Release and its publish under `next` with trusted publishing, side by side. Publishing waits for a successful
+#   canary set whose pack source contents match (package version alone excepted), then the protected `release`
+#   approval (decision 0808). Nothing a push publishes reaches
 #   `latest` until a person approves it: the request-promotion job starts a run of this workflow that promotes exactly
 #   what was published, and waits for that approval once the release is tested on `next` (docs/release.md,
 #   "Promoting"). A version tagged but not on npm (a failed or unapproved publish) is planned again by every later run,
@@ -469,6 +471,38 @@ jobs:
             if (failures.length > 0) process.exit(1);
           ' "$RUNNER_TEMP/rule-packs"
 
+  # Before the protected publish approval, require the current canary set's exact pass and each released pack's
+  # matching source contents (only its package version may differ). A pack-only canary changes the hash too.
+  canary-journeys:
+    name: Journeys pass of matching pack canaries
+    needs: [plan, pack, cores]
+    if: github.event_name == 'push' && needs.plan.outputs.publish != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Node.js v24
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+
+      - name: Install the release scripts' dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Require matching pack canaries and their exact set's journeys pass
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PACKS: ${{ needs.plan.outputs.publish }}
+        run: node scripts/release/candidates/journeys-record.mjs packs-canary --packs "$PACKS" --commit "$GITHUB_SHA"
+
   # A pack's release is its tag and GitHub Release, and never waits on npm: once the publish gate passes, this job tags
   # the released commit `<name>@<version>` for each pack the plan names (packs-tag.mjs), before anything is published,
   # and only once the tarballs it reads are the ones the pack job packed.
@@ -557,7 +591,7 @@ jobs:
   # published.
   publish:
     name: Publish to npmjs
-    needs: [plan, pack, cores, tag]
+    needs: [plan, pack, cores, tag, canary-journeys]
     if: github.event_name == 'push' && needs.plan.outputs.publish != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 15

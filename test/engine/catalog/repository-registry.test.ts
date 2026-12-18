@@ -35,6 +35,7 @@ import { CheckoutCatalogs } from "../../../src/engine/code-rule/code-rule-dsl-ca
 import { IgnoreRuleFiles } from "../../../src/engine/code-rule/ignore-rule-files.js";
 import { codeRule, testBundle } from "../../support/rule-configuration-builders.js";
 import { shortSpelling } from "../support/short-path.js";
+import { linkFolder } from "../../support/platform/links.js";
 import { removeFolder, removeFolderSync } from "../../support/platform/remove-folder.js";
 import { runProgram } from "../../support/processes/run-program.js";
 
@@ -1044,6 +1045,26 @@ describe("the repository registry", () => {
     expect(await files.changes({ named: [], observed: [] }, [main])).toEqual([
       { path: ".git/info/exclude", via: "observed", ignoresMore: ["build/"] },
     ]);
+  });
+
+  // Windows takes `..` off a path before it follows a junction, as Git for Windows does, so there the link names no repository.
+  it.skipIf(process.platform === "win32")("prunes a removed worktree while another checkout's .git links to a linked worktree's Git folder", async () => {
+    const root = await temporary("rerail-registry-prune-link-");
+    const database = open(join(root, "rerail.sqlite"));
+    const main = gitRepository(join(root, "main"));
+    const worktree = join(root, "feature");
+    git(main, "worktree", "add", "-q", "-b", "feature", worktree);
+    git(main, "worktree", "add", "-q", "--detach", join(root, "target"));
+    const linked = join(root, "linked");
+    mkdirSync(linked);
+    linkFolder(join(main, ".git", "worktrees", "target"), join(linked, ".git"));
+    for (const path of [main, worktree, linked]) recordCheckout(database, path, "person");
+    git(main, "worktree", "remove", worktree);
+
+    // Git names one common Git folder for both checkouts on disk, so its list of the clone's worktrees decides.
+    const common = (cwd: string) => realpathSync(git(cwd, "rev-parse", "--path-format=absolute", "--git-common-dir").trim());
+    expect(common(linked)).toBe(common(main));
+    expect(await pruneCheckouts(database)).toEqual([worktree]);
   });
 
   it("keeps a removed checkout seen again since the prune began, and forgets it at the next one", async () => {

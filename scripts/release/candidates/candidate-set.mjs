@@ -1,5 +1,6 @@
 // The candidate set of a release: the versions `rerail update --channel next` installs (core at `next`, each published
-// pack at its newest `next` that fits that core), the packs' promotion's set (core at `latest`, each pack likewise),
+// pack at its newest `next` that fits that core), a canary's set (a core canary build, each pack at the version a
+// consumer on `canary` installs), the packs' promotion's set (core at `latest`, each pack likewise),
 // and the set a user has today (everything at `latest`). The release
 // journeys (journeys/) test one such set and record it; the release workflows read it to know what a pass names. The
 // journeys also start an upgrade from the set an older core runs (`resolveSetFittingCore`), which no pass names.
@@ -14,6 +15,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { setTimeout as wait } from "node:timers/promises";
 import semver from "semver";
+export { readPublishedManifest } from "../dist-tags.mjs";
 
 const run = promisify(execFile);
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
@@ -300,29 +302,48 @@ async function resolvePacks(core, pick, view, packNames) {
   return set;
 }
 
+/** The channels a candidate set takes its packs from: `next`, the release's, and `canary`, the canary builds'. */
+export const CANDIDATE_CHANNELS = Object.freeze(["next", "canary"]);
+
+/**
+ * The version of a pack a candidate set on `channel` takes. On `next`: its `next` when that is newer than its `latest`,
+ * else its `latest`, as `rerail update --channel next` installs it. On `canary`: the first of its `canary`, `next` and
+ * `latest` tags it has, the ladder Rerail itself resolves a following pack on `canary` with (decision 0807,
+ * `CHANNEL_LADDER` in src/setup/configuration-resolution.ts), so the set is what a consumer on `canary` installs.
+ * @param {string} channel
+ * @returns {(packument: Packument) => string | undefined}
+ */
+function channelPick(channel) {
+  if (channel === "canary") {
+    return (packument) => {
+      const tags = packument["dist-tags"];
+      return ["canary", "next", "latest"].map((tag) => tags[tag]).find((version) => version !== undefined && semver.valid(version) !== null);
+    };
+  }
+  return (packument) => {
+    const { latest, next } = packument["dist-tags"];
+    return next !== undefined && (latest === undefined || semver.gt(next, latest)) ? next : latest;
+  };
+}
+
 /**
  * The candidate set: `input.core` (a version, or a dist-tag: "next" for core's release, "latest" for the packs'
- * promotion, which meets the core on `latest`) and each published pack at its `next` when
- * that is newer than its `latest`, else at its `latest`. A pack whose peer range on core excludes `input.core` is left
- * out, with the reason in `leftOut`, as is one npm has not published yet. The packs are main's (`mainPackNames`).
- * @param {{ core: string }} input
+ * promotion, which meets the core on `latest`, "canary" for the newest canary build) and each published pack at its
+ * version on `input.channel` (`next` when
+ * not given; `channelPick`). A pack whose peer range on core excludes `input.core` is left out, with the reason in
+ * `leftOut`, as is one npm has not published yet. The packs are main's (`mainPackNames`).
+ * @param {{ core: string, channel?: string }} input
  * @param {NpmView} [view]
  * @param {PackNames} [packNames]
  * @returns {Promise<CandidateSet>}
  */
 export async function resolveCandidateSet(input, view = npmView, packNames = memoizedMainPackNames) {
-  const tag = input.core === "next" || input.core === "latest" ? input.core : undefined;
+  const channel = input.channel ?? "next";
+  if (!CANDIDATE_CHANNELS.includes(channel)) throw new Error(`A candidate set takes its packs from ${CANDIDATE_CHANNELS.join(" or ")}, not ${channel}`);
+  const tag = ["next", "latest", "canary"].includes(input.core) ? input.core : undefined;
   const core = tag === undefined ? input.core : (await corePackument(view))["dist-tags"][tag];
   if (core === undefined) throw new Error(`${CORE_PACKAGE} has no ${tag} dist-tag`);
-  return resolvePacks(
-    core,
-    (packument) => {
-      const { latest, next } = packument["dist-tags"];
-      return next !== undefined && (latest === undefined || semver.gt(next, latest)) ? next : latest;
-    },
-    view,
-    packNames,
-  );
+  return resolvePacks(core, channelPick(channel), view, packNames);
 }
 
 /**
