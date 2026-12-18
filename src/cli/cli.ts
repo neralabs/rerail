@@ -1069,7 +1069,7 @@ async function main(): Promise<number> {
   const context = { home, updater, activation, profileStore, packageVersion: manifest.version, profile: commandArgs.value };
   if (needsInstalledPackRefresh(commandArgs.args, managedChild)) {
     const refreshed = await refreshPacksForCore({ ...npmPackStore(home), coreVersion: manifest.version }, await restrictsChannel(context));
-    if (refreshed !== 0) return refreshed;
+    if (refreshed !== 0) process.stderr.write("warning: Installed rule-pack refresh is still pending; continuing with the packs this Rerail can load. Run `rerail packs update` to retry.\n");
   }
   return await runCommand(args, context);
 }
@@ -1183,7 +1183,7 @@ async function runProjectCommand(command: string, args: readonly string[], conte
     case "show-me": return runShowMeCommand(args, usage);
     case "support-bundle": return await runSupportBundleCommand(args, usage, { packageVersion });
     // A signed profile keeps `packs update` on the channel it recorded, whatever a checkout's file names.
-    case "packs": return await runPacksCommand(args, usage, { ...npmPackStore(home), coreVersion: packageVersion }, args[0] === "update" && await restrictsChannel(context));
+    case "packs": return await runPacksCommand(args, usage, npmPackStore(home), args[0] === "update" && await restrictsChannel(context));
     // Reads the repository's `.rerail` files alone: no database, no daemon, no Rerail set up here.
     case "config": return await runConfigCommand(args, usage);
     case "migrate": {

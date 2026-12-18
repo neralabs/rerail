@@ -9,6 +9,8 @@ import { createHash } from "node:crypto";
 import { readFileSync, type Dirent } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import semver from "semver";
+import { shellWord } from "../command-line.js";
+import { sentence } from "../diagnostics/sentence.js";
 import { CodeRuleCompileError, EngineUnavailableError, readsLeftOutToken, relationalRulesOff, storableCodeRule } from "../code-rule/code-rule-compile.js";
 import type { CodeRule } from "../code-rule/code-rule-schema.js";
 import { describeRerailRules, rerailRuleFiles } from "./rerail-rules/rerail-rule.js";
@@ -533,7 +535,7 @@ export function packsWithRulesNotRun(catalog: RuleCatalog): { readonly name: str
  * rule documents this core cannot read: a pack made for a newer Rerail, which is then told so and not shown the
  * schema's refusal of what it does not know.
  */
-function unreadCoreRangeProblem(directory: string, coreVersion: string | undefined, errorMessage?: string, repository = false): string | undefined {
+function unreadCoreRangeProblem(directory: string, coreVersion: string | undefined, errorMessage?: string, repository = false, localSource?: RulePackLocalSource): string | undefined {
   if (coreVersion === undefined) return undefined;
   let range: unknown;
   try {
@@ -552,6 +554,7 @@ function unreadCoreRangeProblem(directory: string, coreVersion: string | undefin
     && /\.rerail the engine refuses:/u.test(errorMessage)
     && !/(?:was stopped past its|did not finish reading it|it was not read|deadline|memory|child process)/iu.test(errorMessage)
     && admitsPreBreakingCore(range)
+    && localSource === undefined
   ) {
     return repository ? preBreakingRepositoryRuleProblem(range, errorMessage) : preBreakingCoreProblem(range);
   }
@@ -612,8 +615,8 @@ function engineVerdict(loaded: LoadedRulePack, options: RuleCatalogOptions, engi
   }
 }
 
-/** What the catalog makes of a repository pack's rules one by one ({@link repositoryRuleVerdict}). */
-interface RepositoryRuleVerdict {
+/** What the catalog makes of an individually checked pack's rules ({@link perRulePackVerdict}). */
+interface PerRulePackVerdict {
   /** The pack without the rules left out. */
   readonly loaded: LoadedRulePack;
   /** Each rule left out, with its document's path and why. */
@@ -630,11 +633,11 @@ function listedDocumentPath(loaded: LoadedRulePack, directory: string, ruleId: s
 }
 
 /**
- * The rules of `loaded`, a pack a repository keeps in `directory`, judged one by one, as its `.rerail/rules/` are: a
+ * The rules of `loaded`, retained in a repository or installed from a local source, judged one by one: a
  * rule the engine refuses (`engineRefusal`, while `engine.compile` holds) is left out beside those `readRulePack` left
  * out, and the pack loads with the others. A rule the engine loads without running is in `notRun`, as in any pack.
  */
-function repositoryRuleVerdict(loaded: LoadedRulePack, directory: string, options: RuleCatalogOptions, engine: { compile: boolean }): RepositoryRuleVerdict {
+function perRulePackVerdict(loaded: LoadedRulePack, directory: string, options: RuleCatalogOptions, engine: { compile: boolean }): PerRulePackVerdict {
   const leftOut: LeftOutPackRule[] = [...loaded.leftOut ?? []];
   // Most local packs load whole. Reuse the persisted compile verdict instead of recompiling every JSON rule at
   // every CLI/daemon start; only a refused pack needs the per-rule pass to keep its readable rules running.
@@ -669,13 +672,22 @@ function repositoryRuleVerdict(loaded: LoadedRulePack, directory: string, option
   return { loaded: kept, leftOut, verdict: { problem: null, notRun } };
 }
 
+/** A local install is repaired at its retained source, not by migrating the unrelated invoking repository. */
+function localSourceProblem(reason: string, source: RulePackLocalSource): string {
+  const command = `rerail packs add ${shellWord(process.platform === "win32" ? "powershell" : "posix", source.path)}`;
+  return `${sentence(reason)} It was installed from the ${source.kind} ${source.path}; correct that source and reinstall with \`${command}\`.`;
+}
+
 /**
  * Why rule `left` of repository pack `pack` is left out, with what fixes it: a `.engine` newer than this engine is
  * fixed by `rerail update`; a `.rerail` rule of a pack whose range admits a Rerail before 0.3.0's rule-language changes
  * was written for that language, and `rerail migrate` ports it. Otherwise the engine's words say what to change.
  */
 function leftOutRuleReason(left: LeftOutPackRule, pack: LoadedRulePack, coreVersion: string | undefined): string {
-  if (/\.engine "[^"]*" requires Rerail engine/u.test(left.reason)) return `${left.reason}. \`rerail update\` installs the newest Rerail`;
+  const needsNewerEngine = /\.engine "[^"]*" requires Rerail engine/u.test(left.reason);
+  const reason = needsNewerEngine ? `${left.reason}. \`rerail update\` installs the newest Rerail` : left.reason;
+  if (pack.pack.localSource !== undefined) return localSourceProblem(reason, pack.pack.localSource);
+  if (needsNewerEngine) return reason;
   const range = pack.packageJson?.peerDependencies[RERAIL_PACKAGE_NAME];
   if (left.path.endsWith(".rerail") && range !== undefined && coreVersion !== undefined && atOrPastBreakingCore(coreVersion) && admitsPreBreakingCore(range)) {
     return `${left.reason}. The pack's package.json says it is for Rerail ${range}, from before ${RERAIL_PACK_CORE_FLOOR}'s rule-language changes: run \`${MIGRATE_COMMAND}\` in this repository to port its .rerail rules to this Rerail`;
@@ -704,16 +716,17 @@ export function readRuleCatalog(packDirectories: readonly string[], options: Rul
     if (trusted !== null && id !== undefined && rulePackPublisher(trusted) === RERAIL_PUBLISHER && !reserved.has(id)) reserved.set(id, trusted);
   };
   // Retained file: provenance, not the installed copy's path, distinguishes local packs from published packages.
-  const isRepository = (directory: string): boolean => options.repositoryPacks?.has(directory) === true || options.localSources?.has(directory) === true;
+  const usesPerRuleChecks = (directory: string): boolean => options.repositoryPacks?.has(directory) === true || options.localSources?.has(directory) === true;
   packDirectories.forEach((directory, at) => {
     try {
-      const loaded = readRulePack(directory, options.compileChecks?.describe ?? describeRerailRules, isRepository(directory));
+      const loaded = readRulePack(directory, options.compileChecks?.describe ?? describeRerailRules, usesPerRuleChecks(directory));
       const localSource = options.localSources?.get(directory);
       read.push({ at, directory, loaded: localSource === undefined ? loaded : { ...loaded, pack: { ...loaded.pack, localSource } } });
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : String(error);
-      const coreRange = unreadCoreRangeProblem(directory, options.coreVersion, errorMessage, isRepository(directory));
-      const reason = coreRange ?? errorMessage;
+      const localSource = options.localSources?.get(directory);
+      const coreRange = unreadCoreRangeProblem(directory, options.coreVersion, errorMessage, options.repositoryPacks?.has(directory) === true, localSource);
+      const reason = localSource === undefined ? coreRange ?? errorMessage : localSourceProblem(coreRange ?? errorMessage, localSource);
       const entry = coreRange === undefined && error instanceof RulePackBeingReadError ? { ...skippedPack(directory, reason), beingRead: true as const } : skippedPack(directory, reason);
       reserve(directory, entry.packageName);
       skipped.push({ at, entry: { ...entry, ...installReasonOf(coreRange, error), ...(coreRange === undefined ? {} : { [packCoreRange]: true as const }) } });
@@ -725,15 +738,16 @@ export function readRuleCatalog(packDirectories: readonly string[], options: Rul
   const notRun = new Map<string, string>();
   const engine = { compile: options.compile === true };
   for (const { at, directory, loaded: asRead } of read.sort((left, right) => comparePackPrecedence(left.loaded, right.loaded))) {
-    // A repository pack's rules are judged one by one: a rule the engine refuses is left out, named, and the rest run.
-    const judged = isRepository(directory) ? repositoryRuleVerdict(asRead, directory, options, engine) : undefined;
+    // Repository and locally installed packs keep their readable rules, but their repair routes differ.
+    const judged = usesPerRuleChecks(directory) ? perRulePackVerdict(asRead, directory, options, engine) : undefined;
     const pack = judged?.loaded ?? asRead;
     const claimed = packProblem(pack, directory, { holders, owner, reserved }, options);
     const verdict = claimed === undefined ? judged?.verdict ?? engineVerdict(pack, options, engine) : undefined;
     const problem = claimed?.reason ?? verdict?.problem ?? undefined;
     if (problem !== undefined) {
       reserve(directory, pack.pack.packageName);
-      skipped.push({ at, entry: { ...skippedPack(directory, problem), ...(claimed?.coreRange === true ? { [packCoreRange]: true as const } : {}) } });
+      const reason = claimed?.coreRange !== true || pack.pack.localSource === undefined ? problem : localSourceProblem(problem, pack.pack.localSource);
+      skipped.push({ at, entry: { ...skippedPack(directory, reason), ...(claimed?.coreRange === true ? { [packCoreRange]: true as const } : {}) } });
       continue;
     }
     for (const left of judged?.leftOut ?? []) {
