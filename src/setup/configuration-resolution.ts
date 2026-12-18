@@ -62,6 +62,8 @@ export interface ResolvedPack {
   readonly version: string | null;
   /** Whether the file names the version (it stays as written), or the pack follows the channel. */
   readonly pinned: boolean;
+  /** The dist-tag a following pack's version came from (its channel's, or a steadier one's); null for a pin, or none. */
+  readonly from: RerailChannel | null;
 }
 
 /** `rerail config resolve --json`'s document: exact versions only, or null with a problem naming why. */
@@ -70,38 +72,60 @@ export interface Resolution {
   /** The channel resolved on: the file's, else the caller's, else `latest`. */
   readonly channel: RerailChannel;
   /** The file's `core` range (null without a manifest, which admits any core) and the core version it resolved to. */
-  readonly core: { readonly range: string | null; readonly version: string | null };
+  readonly core: { readonly range: string | null; readonly version: string | null; readonly from: RerailChannel | null };
   /** Each published pack the configuration lists, once, in its order. Packs in the repository need no install. */
   readonly packs: readonly ResolvedPack[];
   readonly problems: readonly ConfigurationProblem[];
 }
 
-/** One package's version resolved, or the problem that left it unresolved. */
-export type ResolvedVersion = { readonly version: string } | { readonly problem: ConfigurationProblem };
+/**
+ * One package's version resolved, with the dist-tag it came from (null for a pin), or the problem that left it
+ * unresolved.
+ */
+export type ResolvedVersion = { readonly version: string; readonly from: RerailChannel | null } | { readonly problem: ConfigurationProblem };
 
-/** The version `packageName` has under the dist-tag `channel`; undefined when it has none semver reads. */
-async function channelVersion(registry: ResolutionRegistry, packageName: string, channel: RerailChannel): Promise<string | undefined> {
-  const tagged = (await registry.listing(packageName)).distTags.get(channel);
-  return tagged !== undefined && semver.valid(tagged) !== null ? tagged : undefined;
+/**
+ * The dist-tags a channel takes a version from, in order: its own, then each steadier one. A package published to
+ * `next` and `latest` but not built on `canary` (as some packs are) still has a version on `canary`.
+ */
+export const CHANNEL_LADDER: Readonly<Record<RerailChannel, readonly RerailChannel[]>> = {
+  canary: ["canary", "next", "latest"],
+  next: ["next", "latest"],
+  latest: ["latest"],
+};
+
+/** The version `packageName` has on `channel`: under the first tag of its ladder that names one semver reads. */
+async function channelVersion(registry: ResolutionRegistry, packageName: string, channel: RerailChannel): Promise<{ readonly version: string; readonly from: RerailChannel } | undefined> {
+  const tags = (await registry.listing(packageName)).distTags;
+  for (const from of CHANNEL_LADDER[channel]) {
+    const version = tags.get(from);
+    if (version !== undefined && semver.valid(version) !== null) return { version, from };
+  }
+  return undefined;
 }
+
+/** `version`, as a message names it on `channel`: with the tag it came from when that is another than the channel's. */
+const onChannel = (channel: RerailChannel, version: string, from: RerailChannel): string => from === channel ? version : `${version} (its ${from} version)`;
 
 /**
  * The version of the published pack `pack` that runs on core `core` on `channel`: the version the file pins, or, for a
- * pack that follows the channel, its version under the channel's dist-tag. Either must name a core range that admits
- * `core`. A problem, naming `file` and the pack, says why there is none.
+ * pack that follows the channel, its version under the first tag of the channel's ladder that has one
+ * ({@link CHANNEL_LADDER}). Either must name a core range that admits `core`: a pack whose version does not is an
+ * error, never a step further down the ladder. A problem, naming `file` and the pack, says why there is none.
  */
 export async function resolvePackVersion(
   pack: PublishedPack, channel: RerailChannel, core: string, registry: ResolutionRegistry, file: string,
 ): Promise<ResolvedVersion> {
   const problem = (message: string) => ({ problem: { file, message } });
   try {
-    const version = pack.version ?? await channelVersion(registry, pack.packageName, channel);
-    if (version === undefined) return problem(`${file} lists ${pack.packageName}, which has no version on the ${channel} channel. Pin a version, or change channel.`);
+    const found = pack.version === undefined ? await channelVersion(registry, pack.packageName, channel) : { version: pack.version, from: null };
+    if (found === undefined) return problem(`${file} lists ${pack.packageName}, which has no version on the ${channel} channel. Pin a version, or change channel.`);
+    const { version, from } = found;
     const viewed = (await registry.viewed(pack.packageName, [version])).get(version);
     if (viewed === undefined) return problem(`${file} pins ${pack.packageName}@${version}, which npm does not have`);
-    if (fitsCore(viewed, core, pack.packageName)) return { version };
-    return problem(pack.version === undefined
-      ? `${file} lists ${pack.packageName}, whose ${channel} version ${version} needs Rerail ${viewed.coreRange}, not ${core}. Pin a version for ${core}, or change channel.`
+    if (fitsCore(viewed, core, pack.packageName)) return found;
+    return problem(from !== null
+      ? `${file} lists ${pack.packageName}, whose ${channel} version ${onChannel(channel, version, from)} needs Rerail ${viewed.coreRange}, not ${core}. Pin a version for ${core}, or change channel.`
       : `${file} pins ${pack.packageName}@${version}, which needs Rerail ${viewed.coreRange}, not ${core}. Pin a version for ${core}, or leave "version" out for the channel's.`);
   } catch (error) {
     return problem(fetchProblemReason(pack.packageName, error));
@@ -109,19 +133,19 @@ export async function resolvePackVersion(
 }
 
 /**
- * The core version `channel` gives: its dist-tag's version, which the `core` range `range` (undefined: any) must
- * admit. A channel at a version the range leaves out is a problem, never a fallback to another version: the file
- * then names the channel or the range it means.
+ * The core version `channel` gives: the version under the first tag of its ladder that has one ({@link
+ * CHANNEL_LADDER}), which the `core` range `range` (undefined: any) must admit. A channel at a version the range leaves
+ * out is a problem, never a step further down the ladder: the file then names the channel or the range it means.
  */
 async function resolveCore(range: string | undefined, channel: RerailChannel, registry: ResolutionRegistry): Promise<ResolvedVersion> {
   const file = range === undefined ? "" : REPOSITORY_MANIFEST_FILE;
   try {
-    const version = await channelVersion(registry, RERAIL_PACKAGE_NAME, channel);
-    if (version === undefined) return { problem: { file, message: `npm has no ${RERAIL_PACKAGE_NAME} on the ${channel} channel` } };
-    if (range !== undefined && !satisfiesCoreRange(version, range)) {
-      return { problem: { file, message: `The ${channel} channel is at ${version}, which this file's core (${range}) doesn't admit. Change channel, or widen core.` } };
+    const found = await channelVersion(registry, RERAIL_PACKAGE_NAME, channel);
+    if (found === undefined) return { problem: { file, message: `npm has no ${RERAIL_PACKAGE_NAME} on the ${channel} channel` } };
+    if (range !== undefined && !satisfiesCoreRange(found.version, range)) {
+      return { problem: { file, message: `The ${channel} channel is at ${onChannel(channel, found.version, found.from)}, which this file's core (${range}) doesn't admit. Change channel, or widen core.` } };
     }
-    return { version };
+    return found;
   } catch (error) {
     return { problem: { file, message: fetchProblemReason(RERAIL_PACKAGE_NAME, error) } };
   }
@@ -142,18 +166,18 @@ export async function resolveConfiguration(configuration: TreeConfiguration, reg
   for (const pack of declared?.packs ?? []) {
     if (pack.kind === "published" && !listed.has(pack.packageName)) listed.set(pack.packageName, { pack, file: declared!.fileOf.get(pack) ?? declared!.file });
   }
-  const unresolved = (pack: PublishedPack): ResolvedPack => ({ id: pack.id, packageName: pack.packageName, version: pack.version ?? null, pinned: pack.version !== undefined });
-  const document = (core: string | null, packs: readonly ResolvedPack[], problems: readonly ConfigurationProblem[]): Resolution =>
-    ({ schema: RESOLVE_SCHEMA, channel, core: { range: range ?? null, version: core }, packs, problems });
+  const unresolved = (pack: PublishedPack): ResolvedPack => ({ id: pack.id, packageName: pack.packageName, version: null, pinned: pack.version !== undefined, from: null });
+  const document = (core: { version: string; from: RerailChannel | null } | undefined, packs: readonly ResolvedPack[], problems: readonly ConfigurationProblem[]): Resolution =>
+    ({ schema: RESOLVE_SCHEMA, channel, core: { range: range ?? null, version: core?.version ?? null, from: core?.from ?? null }, packs, problems });
   if (configuration.problem !== undefined) {
-    return document(null, [...listed.values()].map(({ pack }) => unresolved(pack)), [{ file: configuration.problem.file, message: configuration.problem.message }]);
+    return document(undefined, [...listed.values()].map(({ pack }) => unresolved(pack)), [{ file: configuration.problem.file, message: configuration.problem.message }]);
   }
   const core = await resolveCore(range, channel, registry);
-  if ("problem" in core) return document(null, [...listed.values()].map(({ pack }) => unresolved(pack)), [core.problem]);
+  if ("problem" in core) return document(undefined, [...listed.values()].map(({ pack }) => unresolved(pack)), [core.problem]);
   const resolved = await Promise.all([...listed.values()].map(async ({ pack, file }) => ({ pack, found: await resolvePackVersion(pack, channel, core.version, registry, file) })));
   return document(
-    core.version,
-    resolved.map(({ pack, found }) => ({ ...unresolved(pack), version: "version" in found ? found.version : null })),
+    core,
+    resolved.map(({ pack, found }) => "version" in found ? { ...unresolved(pack), version: found.version, from: found.from } : unresolved(pack)),
     resolved.flatMap(({ found }) => "problem" in found ? [found.problem] : []),
   );
 }

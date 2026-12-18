@@ -145,16 +145,14 @@ export interface ScanChannel {
  */
 async function publishedVersions(published: readonly PublishedPack[], declared: DeclaredPacks, { channel, registry }: ScanChannel): Promise<Map<PublishedPack, string>> {
   const core = activeCoreVersion();
+  // Every lookup at once; a pack two files list follows the channel in both (`treeConfiguration`): one lookup.
   const following = new Map<string, Promise<ResolvedVersion>>();
+  for (const pack of published) {
+    if (pack.version === undefined && !following.has(pack.packageName)) following.set(pack.packageName, resolvePackVersion(pack, channel, core, registry, labelOf(declared, pack)));
+  }
   const versions = new Map<PublishedPack, string>();
   for (const pack of published) {
-    if (pack.version !== undefined) {
-      versions.set(pack, pack.version);
-      continue;
-    }
-    // A pack two files list follows the channel in both (`treeConfiguration`): one lookup.
-    if (!following.has(pack.packageName)) following.set(pack.packageName, resolvePackVersion(pack, channel, core, registry, labelOf(declared, pack)));
-    const found = await following.get(pack.packageName)!;
+    const found = pack.version === undefined ? await following.get(pack.packageName)! : { version: pack.version, from: null };
     if ("problem" in found) throw new Error(found.problem.message);
     versions.set(pack, found.version);
   }

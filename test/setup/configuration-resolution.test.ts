@@ -40,7 +40,19 @@ const REACT: FakePackage = {
 /** The complexity pack: on latest alone, at a version that needs core 0.3.3. */
 const COMPLEXITY: FakePackage = { tags: { latest: "0.2.0" }, versions: { "0.1.9": ">=0.3.0-0", "0.2.0": ">=0.3.3-0" } };
 
-const REGISTRY = fakeRegistry({ "@neralabs/rerail": CORE, "@neralabs/rerail-pack-react": REACT, "@neralabs/rerail-pack-complexity": COMPLEXITY });
+/** A pack on no channel at all: only a `beta` tag. */
+const PREVIEW: FakePackage = { tags: { beta: "0.1.0" }, versions: { "0.1.0": ">=0.3.0-0" } };
+
+/** A pack with no canary build, whose next needs a core past 0.3, and whose latest fits 0.3. */
+const PYTEST: FakePackage = { tags: { next: "0.4.0", latest: "0.3.0" }, versions: { "0.3.0": ">=0.3.0-0", "0.4.0": ">=0.4.0-0" } };
+
+const REGISTRY = fakeRegistry({
+  "@neralabs/rerail": CORE,
+  "@neralabs/rerail-pack-react": REACT,
+  "@neralabs/rerail-pack-complexity": COMPLEXITY,
+  "@neralabs/rerail-pack-preview": PREVIEW,
+  "@neralabs/rerail-pack-pytest": PYTEST,
+});
 
 const published = (id: string, version?: string): PublishedPack => ({ kind: "published", id, packageName: `@neralabs/rerail-pack-${id}`, ...(version === undefined ? {} : { version }) });
 
@@ -78,10 +90,10 @@ describe("resolveConfiguration", () => {
     expect(await resolveConfiguration(tree("^0.3.3-0", "canary", [published("react"), published("complexity", "0.1.9")]), REGISTRY)).toEqual({
       schema: "rerail.resolve/1",
       channel: "canary",
-      core: { range: "^0.3.3-0", version: "0.3.3-canary.4" },
+      core: { range: "^0.3.3-0", version: "0.3.3-canary.4", from: "canary" },
       packs: [
-        { id: "react", packageName: "@neralabs/rerail-pack-react", version: "0.3.3-canary.1", pinned: false },
-        { id: "complexity", packageName: "@neralabs/rerail-pack-complexity", version: "0.1.9", pinned: true },
+        { id: "react", packageName: "@neralabs/rerail-pack-react", version: "0.3.3-canary.1", pinned: false, from: "canary" },
+        { id: "complexity", packageName: "@neralabs/rerail-pack-complexity", version: "0.1.9", pinned: true, from: null },
       ],
       problems: [],
     });
@@ -91,8 +103,8 @@ describe("resolveConfiguration", () => {
     expect(await resolveConfiguration(tree("^0.3.3-0", "next", [published("react")]), REGISTRY)).toEqual({
       schema: "rerail.resolve/1",
       channel: "next",
-      core: { range: "^0.3.3-0", version: null },
-      packs: [{ id: "react", packageName: "@neralabs/rerail-pack-react", version: null, pinned: false }],
+      core: { range: "^0.3.3-0", version: null, from: null },
+      packs: [{ id: "react", packageName: "@neralabs/rerail-pack-react", version: null, pinned: false, from: null }],
       problems: [{ file: ".rerail/rerail.json", message: "The next channel is at 0.3.2, which this file's core (^0.3.3-0) doesn't admit. Change channel, or widen core." }],
     });
   });
@@ -106,14 +118,35 @@ describe("resolveConfiguration", () => {
       ".rerail/rerail.json pins @neralabs/rerail-pack-react@0.3.1, which needs Rerail >=0.3.1-0, not 0.2.7. Pin a version for 0.2.7, or leave \"version\" out for the channel's.",
       "npm cannot read @neralabs/rerail-pack-nope: it is not published, or the registry or token in ~/.npmrc refuses it",
     ]);
+    const canary = await resolveConfiguration(tree("^0.3.3-0", "canary", [published("preview")]), REGISTRY);
+    expect(canary.problems.map(problem => problem.message)).toEqual([".rerail/rerail.json lists @neralabs/rerail-pack-preview, which has no version on the canary channel. Pin a version, or change channel."]);
+  });
+
+  it("takes a version down the ladder where a channel's tag is missing (canary, then next, then latest), and still holds it to core", async () => {
+    // complexity has no canary or next tag: canary takes its latest, which admits the canary core.
     const canary = await resolveConfiguration(tree("^0.3.3-0", "canary", [published("complexity")]), REGISTRY);
-    expect(canary.problems.map(problem => problem.message)).toEqual([".rerail/rerail.json lists @neralabs/rerail-pack-complexity, which has no version on the canary channel. Pin a version, or change channel."]);
+    expect(canary.packs).toEqual([{ id: "complexity", packageName: "@neralabs/rerail-pack-complexity", version: "0.2.0", pinned: false, from: "latest" }]);
+    // A core with no canary build takes next's, which this core range leaves out: an error, not latest's.
+    const noCanary = fakeRegistry({ "@neralabs/rerail": { tags: { latest: "0.2.7", next: "0.3.2" }, versions: CORE.versions } });
+    expect(await resolveConfiguration(tree("^0.3.3-0", "canary", []), noCanary)).toMatchObject({
+      core: { version: null },
+      problems: [{ message: "The canary channel is at 0.3.2 (its next version), which this file's core (^0.3.3-0) doesn't admit. Change channel, or widen core." }],
+    });
+    expect((await resolveConfiguration(tree(">=0.3.2", "canary", []), noCanary)).core).toEqual({ range: ">=0.3.2", version: "0.3.2", from: "next" });
+    // pytest has no canary build: canary takes its next, which needs a newer core. An error, not its latest.
+    const pytest = await resolveConfiguration(tree("^0.3.3-0", "canary", [published("pytest")]), REGISTRY);
+    expect(pytest.problems.map(problem => problem.message)).toEqual([
+      ".rerail/rerail.json lists @neralabs/rerail-pack-pytest, whose canary version 0.4.0 (its next version) needs Rerail >=0.4.0-0, not 0.3.3-canary.4. Pin a version for 0.3.3-canary.4, or change channel.",
+    ]);
+    // latest takes only latest.
+    const latest = await resolveConfiguration(tree(undefined, "latest", [published("react")]), REGISTRY);
+    expect(latest.packs).toEqual([{ id: "react", packageName: "@neralabs/rerail-pack-react", version: "0.2.2", pinned: false, from: "latest" }]);
   });
 
   it("resolves nothing for a configuration that cannot be read, with its problem", async () => {
     const unreadable: TreeConfiguration = { core: undefined, packs: undefined, problem: { kind: "manifest", file: ".rerail/rerail.json", message: ".rerail/rerail.json is invalid" }, watched: [] };
     expect(await resolveConfiguration(unreadable, REGISTRY)).toEqual({
-      schema: "rerail.resolve/1", channel: "latest", core: { range: null, version: null }, packs: [],
+      schema: "rerail.resolve/1", channel: "latest", core: { range: null, version: null, from: null }, packs: [],
       problems: [{ file: ".rerail/rerail.json", message: ".rerail/rerail.json is invalid" }],
     });
   });

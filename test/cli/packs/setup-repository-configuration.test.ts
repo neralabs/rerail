@@ -165,6 +165,7 @@ describe("set-up where the repository keeps its own Rerail configuration in .rer
     expect(repositoryConfiguration(setup.repo, { coreVersion: "0.2.7" })).toEqual({
       ownRules: 1,
       packs: [],
+      channel: "latest",
       problem: "This repository needs Rerail >=0.5.0 (you have 0.2.7). Run rerail update.",
     });
     expect(repositoryConfiguration(setup.repo, { coreVersion: "0.5.0" })).toMatchObject({

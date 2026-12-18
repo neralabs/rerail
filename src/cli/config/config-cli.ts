@@ -404,7 +404,7 @@ async function resolvedFor(options: ReadonlyMap<string, string>, place: ConfigPl
     at = ref === undefined ? undefined : resolveRulesRef(root, ref, place.cwd);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    return { schema: RESOLVE_SCHEMA, channel: channelSlot(undefined, caller), core: { range: null, version: null }, packs: [], problems: [{ file: "", message }] };
+    return { schema: RESOLVE_SCHEMA, channel: channelSlot(undefined, caller), core: { range: null, version: null, from: null }, packs: [], problems: [{ file: "", message }] };
   }
   try {
     return await resolveConfiguration(treeConfiguration(root, at, undefined, { anyCore: true }), npmResolutionRegistry(place.npm ?? runNpm), caller);
@@ -446,8 +446,7 @@ async function runInstall(args: readonly string[], usage: () => string, place: C
   const { flags, options } = parseArguments(args, { flags: ["--json"], options: ["--prefix", "--rules-ref", "--repo", "--channel"] }, argument => `Unknown config install option: ${argument}\n\n${usage()}`);
   const resolution = await resolvedFor(options, place);
   const named = options.get("--prefix");
-  const version = resolution.core.version;
-  const prefix = named !== undefined ? resolve(place.cwd, named) : defaultInstallPrefix(place.home ?? defaultRerailHome(), version ?? "");
+  const prefix = named !== undefined ? resolve(place.cwd, named) : defaultInstallPrefix(place.home ?? defaultRerailHome(), topLevel(resolve(place.cwd, options.get("--repo") ?? ".")));
   const npm = place.npm ?? runNpm;
   const installed: InstallDocument = await installResolution(resolution, prefix, new NpmPackageRegistry(npm), home => npmPackStore(home, npm), streamProgress(process.stderr));
   if (flags.has("--json")) place.out.write(`${JSON.stringify(installed, null, 2)}\n`);

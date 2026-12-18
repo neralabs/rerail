@@ -327,6 +327,14 @@ describe("rerail config check", () => {
         problem: { file: WEB, message: expect.stringMatching(/^\.rerail\/rerail\.json and web\/\.rerail\/rerail\.json list @neralabs\/rerail-pack-complexity at 0\.1\.9 and 0\.1\.8: /u) },
       },
       {
+        name: "one pack pinned in one file and following the channel in another",
+        files: {
+          ".rerail/rerail.json": manifest({ core: ">=0.3.2-0", packs: [{ id: "complexity", version: "0.1.9" }], configs: ["web"] }),
+          [WEB]: manifest({ packs: [{ id: "complexity" }] }),
+        },
+        problem: { file: WEB, message: expect.stringMatching(/^\.rerail\/rerail\.json and web\/\.rerail\/rerail\.json list @neralabs\/rerail-pack-complexity at 0\.1\.9 and the channel's version: /u) },
+      },
+      {
         name: "one pack with two configs in two files",
         files: {
           ".rerail/rerail.json": manifest({ core: ">=0.3.2-0", packs: [{ id: "complexity", version: "0.1.9", config: { ceiling: 50 } }], configs: ["web"] }),
@@ -636,12 +644,14 @@ interface RegistryPackage {
  * beside it, as a released core does, and its lockfile recording it), and the packs prefix records each pack as
  * `--save-exact` does. Its registry publishes no signing keys. `installs` lists each install's specs.
  */
-function registryNpm(packages: Record<string, RegistryPackage>): { npm: NpmRunner; installs: string[][] } {
+function registryNpm(packages: Record<string, RegistryPackage>): { npm: NpmRunner; installs: string[][]; audit: { fails: boolean } } {
   const installs: string[][] = [];
+  const audit = { fails: false };
   const pinned = (name: string): string => `sha512-${Buffer.from(name).toString("base64")}`;
   const npm: NpmRunner = async args => {
     const [command, spec = ""] = args;
     const ok = (stdout: unknown) => ({ stdout: JSON.stringify(stdout), stderr: "" });
+    if (command === "audit" && audit.fails) throw new Error("npm error 1 package has an invalid registry signature");
     if (command === "audit") throw new Error("npm error found no dependencies to audit that were installed from a supported registry");
     if (command === "view") {
       const name = spec.startsWith("@") ? `@${spec.slice(1).split("@")[0]}` : spec;
@@ -680,7 +690,7 @@ function registryNpm(packages: Record<string, RegistryPackage>): { npm: NpmRunne
     }
     return { stdout: "", stderr: "" };
   };
-  return { npm, installs };
+  return { npm, installs, audit };
 }
 
 /** Core on npm: 0.3.2 on next, and canaries of 0.3.3; react follows each with a build of its own. */
@@ -704,10 +714,10 @@ describe("rerail config resolve", () => {
       document: {
         schema: "rerail.resolve/1",
         channel: "canary",
-        core: { range: "^0.3.3-0", version: "0.3.3-canary.2" },
+        core: { range: "^0.3.3-0", version: "0.3.3-canary.2", from: "canary" },
         packs: [
-          { id: "react", packageName: "@neralabs/rerail-pack-react", version: "0.3.3-canary.1", pinned: false },
-          { id: "complexity", packageName: "@neralabs/rerail-pack-complexity", version: "0.1.9", pinned: true },
+          { id: "react", packageName: "@neralabs/rerail-pack-react", version: "0.3.3-canary.1", pinned: false, from: "canary" },
+          { id: "complexity", packageName: "@neralabs/rerail-pack-complexity", version: "0.1.9", pinned: true, from: null },
         ],
         problems: [],
       },
@@ -751,17 +761,18 @@ describe("rerail config install", () => {
     const { npm, installs } = registryNpm(REGISTRY);
     const { status, out } = await configWith(npm, root, "install", "--prefix", prefix, "--json");
     expect(status).toBe(0);
+    const bin = join(prefix, "core", "node_modules", ".bin", process.platform === "win32" ? "rerail.cmd" : "rerail");
     expect(JSON.parse(out)).toMatchObject({
       schema: "rerail.install/1",
       prefix,
-      bin: join(prefix, "node_modules", ".bin", process.platform === "win32" ? "rerail.cmd" : "rerail"),
+      bin,
       packsPrefix: join(prefix, "packs"),
       resolve: { core: { version: "0.3.3-canary.2" } },
       problems: [],
     });
     const version = (path: string): unknown => (JSON.parse(readFileSync(join(path, "package.json"), "utf8")) as { version: unknown }).version;
     expect([
-      version(join(prefix, "node_modules", "@neralabs", "rerail")),
+      version(join(prefix, "core", "node_modules", "@neralabs", "rerail")),
       version(join(prefix, "packs", "node_modules", "@neralabs", "rerail-pack-react")),
       version(join(prefix, "packs", "node_modules", "@neralabs", "rerail-pack-complexity")),
     ]).toEqual(["0.3.3-canary.2", "0.3.3-canary.1", "0.1.9"]);
@@ -771,13 +782,32 @@ describe("rerail config install", () => {
     ]);
 
     installs.length = 0;
-    expect(await configWith(npm, root, "install", "--prefix", prefix)).toEqual({ status: 0, out: `${join(prefix, "node_modules", ".bin", process.platform === "win32" ? "rerail.cmd" : "rerail")}\n` });
+    expect(await configWith(npm, root, "install", "--prefix", prefix)).toEqual({ status: 0, out: `${bin}\n` });
     expect(installs).toEqual([]);
 
     write(root, { ".rerail/rerail.json": manifest({ ...CANARY, packs: [{ id: "react" }] }) });
     expect((await configWith(npm, root, "install", "--prefix", prefix)).status).toBe(0);
     expect(installs).toEqual([]);
     expect(existsSync(join(prefix, "packs", "node_modules", "@neralabs", "rerail-pack-complexity"))).toBe(false);
+  });
+
+  it("leaves no core behind when its signature check fails, so the next run installs it again", async () => {
+    vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    runningRerail("0.3.2");
+    const root = repository({ ".rerail/rerail.json": manifest({ core: "^0.3.3-0", channel: "canary" }) });
+    const prefix = join(folder("rerail-config-prefix-"), "x");
+    const { npm, installs, audit } = registryNpm(REGISTRY);
+    audit.fails = true;
+    const failed = await configWith(npm, root, "install", "--prefix", prefix, "--json");
+    expect({ status: failed.status, document: JSON.parse(failed.out) as unknown }).toMatchObject({
+      status: 1,
+      document: { bin: null, problems: [{ message: expect.stringContaining("@neralabs/rerail@0.3.3-canary.2 was not installed into") }] },
+    });
+    expect(readdirSync(prefix).filter(name => name.includes("core"))).toEqual([]);
+    audit.fails = false;
+    installs.length = 0;
+    expect((await configWith(npm, root, "install", "--prefix", prefix)).status).toBe(0);
+    expect(installs.map(specs => specs.filter(spec => spec.startsWith("@neralabs/rerail@")))).toEqual([["@neralabs/rerail@0.3.3-canary.2"]]);
   });
 
   it("installs nothing and exits 1 when the configuration does not resolve", async () => {

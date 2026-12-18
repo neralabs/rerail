@@ -550,7 +550,7 @@ describe("rerail scan with the packs a repository lists in .rerail/rerail.json",
     // needles 2.0.0 is on next, 1.0.0 on latest.
     const resolutionRegistry: ResolutionRegistry = {
       listing: async () => ({ distTags: new Map([["latest", "1.0.0"], ["next", "2.0.0"]]), versions: ["1.0.0", "2.0.0"] }),
-      viewed: async (_packageName, versions) => new Map(versions.map(version => [version, { version, coreRange: ">=0.1.0-0" }])),
+      viewed: async (_packageName, versions) => new Map(versions.map(version => [version, { version, coreRange: ">=0.3.0-0" }])),
     };
     const needles = async (file: Record<string, unknown>, channel?: RerailChannel): Promise<unknown> => {
       rmSync(join(root, ".rerail", "packs.json"), { force: true });

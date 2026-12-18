@@ -61,18 +61,27 @@ practice each deployment chose differently for the same repository, so a scan's 
 
 4. **Resolution is one function** (`resolveConfiguration`, `src/setup/configuration-resolution.ts`). Every consumer
    uses it, and the result is exact versions only:
-   - **Core** is the version under the channel's dist-tag. When `core` does not admit it, that is an error, never a
-     fallback to another version: `The next channel is at 0.3.2, which this file's core (^0.3.3-0) doesn't admit.
-     Change channel, or widen core.` Without a manifest, any core is admitted.
-   - **Each following pack** is the pack's version under the channel's dist-tag. Its own core range
+   - **Channels are a ladder** (`CHANNEL_LADDER`). A package's version on a channel is the one under the first of
+     these dist-tags it has: on `canary`, its `canary` tag, else its `next`, else its `latest`; on `next`, its `next`,
+     else its `latest`; on `latest`, its `latest` only. A step is taken only where the tag above is missing, never
+     because the version under it does not fit: that is an error. Some packs are never built on `canary` (they
+     publish to `next` and `latest` only), and the ladder keeps a `canary` repository from having to pin them.
+     `rerail.resolve/1` reports the tag each version came from (`from`).
+   - **Core** is core's version on the channel. When `core` does not admit it, that is an error, never another step
+     down the ladder: `The next channel is at 0.3.2, which this file's core (^0.3.3-0) doesn't admit. Change channel,
+     or widen core.` (with `(its next version)` after the version when it came from a lower tag). Without a manifest,
+     any core is admitted.
+   - **Each following pack** is the pack's version on the channel. Its own core range
      (`peerDependencies["@neralabs/rerail"]`) must admit the resolved core, as `rerail packs update` checks it
-     (`fitsCore`). Otherwise, or when the pack has no version on the channel, it is an error naming the pack.
+     (`fitsCore`). Otherwise, or when the pack has no version on any step of the ladder, it is an error naming the
+     pack.
    - **A pinned pack** keeps its version. Resolution checks that npm has it and that its range admits the core.
    - Each error is a problem naming the file, with the version left `null`, never an exception. A package npm does
      not have and npm being unreachable are problems too.
-   - A headless scan and set-up resolve a following pack with this same function, with the core that runs as the
-     core. A scan run by the core that `rerail config install` installed therefore takes the versions the install
-     took.
+   - A headless scan and set-up resolve a following pack again with this same function, with the core that runs as
+     the core. A scan run by the core that `rerail config install` installed takes the versions the install took for
+     as long as the channel's tags do not move between the two; it installs the packs into a scratch home of its own,
+     from npm's cache.
 
 5. **`rerail config resolve [--json] [--rules-ref <ref>] [--repo <dir>] [--channel <channel>]`** prints
    `rerail.resolve/1`:
@@ -80,32 +89,36 @@ practice each deployment chose differently for the same repository, so a scan's 
    {
      "schema": "rerail.resolve/1",
      "channel": "canary",
-     "core": { "range": "^0.3.3-0", "version": "0.3.3-canary.4" },
+     "core": { "range": "^0.3.3-0", "version": "0.3.3-canary.4", "from": "canary" },
      "packs": [
-       { "id": "react", "packageName": "@neralabs/rerail-pack-react", "version": "0.3.3-canary.2", "pinned": false },
-       { "id": "complexity", "packageName": "@neralabs/rerail-pack-complexity", "version": "0.1.9", "pinned": true }
+       { "id": "react", "packageName": "@neralabs/rerail-pack-react", "version": "0.3.3-canary.2", "pinned": false, "from": "canary" },
+       { "id": "pytest", "packageName": "@neralabs/rerail-pack-pytest", "version": "0.3.4", "pinned": false, "from": "latest" },
+       { "id": "complexity", "packageName": "@neralabs/rerail-pack-complexity", "version": "0.1.9", "pinned": true, "from": null }
      ],
      "problems": []
    }
    ```
    - The file is read through `treeConfiguration` whatever Rerail runs (`anyCore`). A `core` that leaves out the
      running Rerail is not a problem here, because this command is how a machine gets the Rerail that `core` admits.
-   - `channel` is the filled slot. `core.range` is `null` without a manifest. `packs` lists the published packs of
+   - `channel` is the filled slot. `from` is the dist-tag a version came from, `null` for a pin or a version not
+     resolved. `core.range` is `null` without a manifest. `packs` lists the published packs of
      every configuration file read, one entry per package; packs kept in the repository need no install.
    - It exits `0` when every version resolved, and `1` otherwise. The document is printed either way.
 
 6. **`rerail config install [--prefix <dir>] [--json] [--rules-ref <ref>] [--repo <dir>] [--channel <channel>]`**
    installs exactly what `config resolve` gives. `rerail install` is not used: that name already belongs to the
    command that connects coding agents.
-   - Core goes into `<dir>/node_modules`, through the install `rerail update` uses (`NpmPackageRegistry.installVersion`):
+   - Core goes into `<dir>/core`, through `NpmPackageRegistry.installVersion`, the npm install `rerail update` runs:
      this machine's engine package is installed by name and held to the integrity core pins, and the registry
-     signatures are checked. The published packs go into `<dir>/packs`, through `rerail packs`'s store
-     (`npmPackStore`). Nothing runs an install script.
-   - Without `--prefix`, `<dir>` is the Rerail home's folder for that core version, `versions/<version>`, where
-     `rerail update` installs it.
-   - What is already there at the resolved version is kept, and a pack the resolution no longer lists is removed. A
-     second run with nothing changed installs nothing.
-   - It prints the installed `rerail` (`<dir>/node_modules/.bin/rerail`), or with `--json`:
+     signatures are checked. It is installed into a staging folder beside `<dir>/core` and moved in only once the
+     install and its checks pass; a failed one is removed, so it is never taken for an installed core. The published
+     packs go into `<dir>/packs`, through `rerail packs`'s store (`npmPackStore`). Nothing runs an install script.
+   - Without `--prefix`, `<dir>` is a folder of the Rerail home's own for the repository
+     (`installs/<hash of its path>`), so two repositories never undo each other's packs.
+   - The packs lock of `<dir>` holds the whole install, so two runs into one folder take turns. What is already there
+     at the resolved version is kept, and a pack the resolution no longer lists is removed. A second run with nothing
+     changed installs nothing.
+   - It prints the installed `rerail` (`<dir>/core/node_modules/.bin/rerail`), or with `--json`:
      `{ "schema": "rerail.install/1", "prefix", "bin", "packsPrefix", "resolve": <rerail.resolve/1>, "problems" }`.
      A resolution with problems installs nothing and exits `1`.
    - The documented install line is `npx -y @neralabs/rerail@canary config install`. It becomes `@latest` once 0.3.3
@@ -151,7 +164,10 @@ practice each deployment chose differently for the same repository, so a scan's 
 
 - `test/setup/configuration-resolution.test.ts`, against a fake registry:
   - the channel slot, filled in order (the file's, then `--channel`, then `RERAIL_CHANNEL`, then `latest`);
-  - exact versions for core, a following pack and a pinned pack;
+  - exact versions for core, a following pack and a pinned pack, each with the tag it came from;
+  - the ladder: a pack without a `canary` or `next` tag takes its `latest` on `canary`; core without a `canary` tag
+    takes `next`'s, an error when `core` leaves it out; a pack whose `next` needs a newer core is an error, not its
+    `latest`; `latest` takes `latest` only;
   - the mismatch error when the channel's core is outside `core`;
   - the error naming the pack when its channel version needs another core, when it has no version on the channel,
     when its pin excludes the core, and when npm lacks it;
@@ -168,8 +184,8 @@ practice each deployment chose differently for the same repository, so a scan's 
   - `--channel` and `RERAIL_CHANNEL` only where the file names none, and the mismatch error's exit code and text;
   - the floor's refusal;
   - `config install` into a temporary prefix from a fake npm registry: core, its engine and the packs at the resolved
-    versions; a second run installs nothing; a dropped pack is removed; a configuration that does not resolve
-    installs nothing;
+    versions; a second run installs nothing; a dropped pack is removed; a core whose signature check fails leaves
+    nothing behind and is installed by the next run; a configuration that does not resolve installs nothing;
   - `config migrate` keeps `channel` and sets `core` to the floor;
   - a referenced folder's following pack under a `core` below the floor is refused.
 - `test/cli/headless-scan-packs.test.ts`: a scan runs a following pack at the version for the running core, on the

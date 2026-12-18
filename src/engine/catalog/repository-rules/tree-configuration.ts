@@ -391,7 +391,8 @@ function listedTwice(packs: readonly DeclaredPack[], fileOf: ReadonlyMap<Declare
       return { file: other, message: `${both} both list the folder ${declaredPackLabel(pack)} as a pack: list it in one of them` };
     }
     if (earlier.kind === "published" && earlier.version !== pack.version) {
-      return { file: other, message: `${both} list ${pack.packageName} at ${earlier.version} and ${pack.version}: a pack runs at one version, so list the same one in both` };
+      const at = (version: string | undefined): string => version ?? "the channel's version";
+      return { file: other, message: `${both} list ${pack.packageName} at ${at(earlier.version)} and ${at(pack.version)}: a pack runs at one version, so list the same one in both` };
     }
     if (stableJsonText(earlier.config ?? null) !== stableJsonText(pack.config ?? null)) {
       return { file: other, message: `${both} set different config for ${pack.packageName}: a pack runs with one set of options, so set the same config in both, or none` };

@@ -287,7 +287,7 @@ level; a nested folder is not a repository of its own.
 
 ## Checking the configuration
 
-`rerail config check [--json] [--rules-ref <ref>] [--no-rules]` says whether the repository's configuration is valid,
+`rerail config check [--json] [--rules-ref <ref>] [--no-rules] [--repo <dir>]` says whether the repository's configuration is valid,
 reading it as a scan and a session do, and exits `0` when it is and `1` when it is not. It checks both files as above
 (`core` a valid range that admits the running Rerail, the entries, every `path` and `folders` entry a folder of the tree
 reached through no symbolic link), then loads the repository's own rule files with the engine, as a scan loads them:
@@ -336,18 +336,22 @@ It becomes `@latest` once Rerail 0.3.3 is on `latest`. It prints the `rerail` it
 
 `rerail config resolve [--json] [--rules-ref <ref>] [--repo <dir>] [--channel <channel>]` gives the exact Rerail the
 configuration runs (decision 0807). The channel is the one the file names, else `--channel`, else `RERAIL_CHANNEL`,
-else `latest`. Core is the version on that channel, and `core` must admit it: otherwise the command says
+else `latest`. A package's version on a channel comes from the first dist-tag it has on that channel's ladder:
+`canary`, else `next`, else `latest` on `canary`; `next`, else `latest` on `next`; `latest` only on `latest`. So a
+pack never built on `canary` still runs on a `canary` repository, at its `next` or `latest` version, and `from` in
+the output says which. Core is its version on that channel, and `core` must admit it: otherwise the command says
 `The next channel is at 0.3.2, which this file's core (^0.3.3-0) doesn't admit. Change channel, or widen core.`
 A pinned pack stays at its version. A pack without `version` is at its version on the channel, and that version's
-core range must admit the core, or the command names the pack. The file is read whatever Rerail runs the command: it
+core range must admit the core, or the command names the pack. A version that does not fit is never passed over
+for one further down the ladder. The file is read whatever Rerail runs the command: it
 is how a machine gets the Rerail `core` admits. `--json` prints `rerail.resolve/1`:
 
 ```json
 {
   "schema": "rerail.resolve/1",
   "channel": "canary",
-  "core": { "range": "^0.3.3-0", "version": "0.3.3-canary.4" },
-  "packs": [{ "id": "react", "packageName": "@neralabs/rerail-pack-react", "version": "0.3.3-canary.2", "pinned": false }],
+  "core": { "range": "^0.3.3-0", "version": "0.3.3-canary.4", "from": "canary" },
+  "packs": [{ "id": "react", "packageName": "@neralabs/rerail-pack-react", "version": "0.3.3-canary.2", "pinned": false, "from": "canary" }],
   "problems": []
 }
 ```
@@ -357,12 +361,14 @@ each. Each error above, a package npm does not have, or a file that is not valid
 (`{ "file", "message" }`). Its version is then `null`, and the command exits `1`.
 
 `rerail config install [--prefix <dir>] [--json]`, with the same options, installs what `config resolve` gives. Core
-and this machine's engine package go into `<dir>`, through the install `rerail update` runs, and the published packs
-go into `<dir>/packs`. No install script runs. Without `--prefix`, `<dir>` is the Rerail home's `versions/<version>`.
-What is already there at its version is kept, so a second run installs nothing. The command prints the installed
-`rerail`, `<dir>/node_modules/.bin/rerail`, or `rerail.install/1` with `--json` (`prefix`, `bin`, `packsPrefix`, the
-`resolve` document, `problems`). The installed core then scans, and a scan takes each following pack at the version
-this resolution gives for the core that runs.
+and this machine's engine package go into `<dir>/core`, through the npm install `rerail update` runs (the engine held
+to the integrity core pins, the registry signatures checked), staged beside it and moved in only once that passes.
+The published packs go into `<dir>/packs`. No install script runs. Without `--prefix`, `<dir>` is a folder of the
+Rerail home's own for the repository. What is already there at its version is kept, so a second run installs
+nothing, and two runs into one folder take turns. The command prints the installed `rerail`,
+`<dir>/core/node_modules/.bin/rerail`, or `rerail.install/1` with `--json` (`prefix`, `bin`, `packsPrefix`, the
+`resolve` document, `problems`). The installed core then scans. A scan resolves each following pack again, with the
+same function for the core that runs, so it takes the versions the install took while the channel stays where it was.
 
 ## What it changes for existing installations
 
