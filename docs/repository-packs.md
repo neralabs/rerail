@@ -320,14 +320,15 @@ not compile or is refused by its `.engine` version is a problem naming the file,
 that names an option none of its rules declares, or a value one of them refuses. `--rules-ref <ref>` checks the tree
 at that ref; `--no-rules` checks the two files only. It installs nothing, uses no network, and opens neither the
 database nor the daemon, so it runs on a fresh checkout before Rerail is set up. The published packs are left to a
-scan or a session, since only npm can give them.
+scan or a session, since only npm can give them, except that on Rerail 0.3.0 and later `config check` warns offline
+about any `@neralabs/*` pack pinned to a version published before 0.3.0.
 
 `--json` prints one `rerail.config/1` document: `valid`, `ref`, `core` (`range`, `running`, `satisfied`; `null`
 without a manifest), `packs` (`file`, the top level's file that lists packs; `files`, every configuration file read,
 the top level's first and each referenced folder's after it; and `list`, each entry with the fields a scan report's
 `packs` has and the `file` that lists it; `null` when the tree lists none), `rules` (`{ "checked": true, "files":
-<count> }`, or `{ "checked": false }` under `--no-rules` or when the two files are not valid) and `problems` (each
-`{ "file", "message" }`). A `core` the running Rerail is outside is reported with `satisfied: false`, so a tool that
+<count> }`, or `{ "checked": false }` under `--no-rules` or when the two files are not valid), `problems` (each
+`{ "file", "message" }`), and `warnings` (each `{ "file", "message" }`, such as pre-0.3.0 pinned Rerail packs). A `core` the running Rerail is outside is reported with `satisfied: false`, so a tool that
 installs Rerail can read the range it needs. A `--rules-ref` that names no commit in the clone (unknown, or not
 fetched in a shallow clone) prints a document with `valid: false`, nothing read, and one problem whose `file` is empty
 and whose message names the ref, and exits 1. A tool outside Rerail calls this command rather than parsing either file.
@@ -371,8 +372,9 @@ and whose message names the ref, and exits 1. A tool outside Rerail calls this c
   are. `--add-home-packs` lists them in `.rerail/rerail.json` for everyone, following the channel and at the folders
   each is attached at; installed versions appear only in the output, never as new pins. Existing explicit version
   pins and configuration are kept. Following packs require `core >=0.3.3-0`. A pack installed from a folder or tarball
-  on this machine, or no longer installed, stays this machine's. In a repository with only its own rules,
-  `--add-home-packs` writes a manifest that lists them.
+  on this machine, or no longer installed, stays this machine's. Writing shared following packs with `--add-home-packs`
+  (including creating a new manifest in a rules-only repository) requires `--every-scanner-updated` for the `0.3.3`
+  reader floor.
 - **Pins from before 0.3.0.** A Rerail pack pinned at a version published before 0.3.0 is named: Rerail 0.3.0 and
   later refuse such a pack when its rules were written for an earlier Rerail.
 
