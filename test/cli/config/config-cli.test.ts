@@ -820,12 +820,12 @@ describe("rerail config migrate", () => {
     expect(snapshot(root).manifest).toBe(`${written}\n`);
   });
 
-  it("says which pinned Rerail packs were published for a release before 0.3.0, which 0.3.0 and later refuse", async () => {
+  it("says which pinned Rerail packs it moves were published before 0.3.0, which 0.3.0 refuses when their rules are older", async () => {
     runningRerail();
     const root = repository({ ".rerail/packs.json": packsFile([{ id: "typescript", version: "0.2.2" }, { id: "@acme/rerail-pack-sql", version: "0.1.0" }, { id: "complexity", version: "0.3.0" }]) });
     const { status, out } = await config(root, "migrate", CONFIRM);
     expect(status).toBe(0);
-    expect(out).toContain("Pinned at a version published for Rerail before 0.3.0, which Rerail 0.3.0 and later refuse: typescript 0.2.2. Pin each at a version published for 0.3");
+    expect(out).toContain("Pinned at a version published before Rerail 0.3.0: typescript 0.2.2. Rerail 0.3.0 and later refuse such a pack when its rules were written for an earlier Rerail (a scan names each)");
   });
 
   describe("the packs this machine runs in the repository, which no file lists", () => {

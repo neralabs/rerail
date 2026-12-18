@@ -150,9 +150,9 @@ function unlistedPackFolders(root: string, entries: readonly unknown[]): string[
 }
 
 /**
- * The Rerail packs `entries` pin at a version published before Rerail 0.3.0, whose core range admits releases before
- * it: Rerail 0.3.0 and later refuse those packs, so the file they move into runs without them until a 0.3 version is
- * pinned. Said, never rewritten: which 0.3 version to pin is the person's to choose.
+ * The Rerail packs `entries` pin at a version published before Rerail 0.3.0: Rerail 0.3.0 and later refuse such a pack
+ * when it ships `.rerail` rules written for an earlier Rerail, which only its package tells (a scan names it). Said,
+ * never rewritten: which 0.3 version to pin is the person's to choose.
  */
 function prerelease0_3Pins(entries: readonly unknown[]): string[] {
   const pins = entries.flatMap(entry => {
@@ -163,7 +163,7 @@ function prerelease0_3Pins(entries: readonly unknown[]): string[] {
     return packageName !== undefined && rulePackPublisher(packageName) === RERAIL_PUBLISHER && semver.lt(version, "0.3.0-0") ? [`${id} ${version}`] : [];
   });
   return pins.length === 0 ? [] : [
-    `Pinned at a version published for Rerail before 0.3.0, which Rerail 0.3.0 and later refuse: ${pins.join(", ")}. Pin each at a version published for 0.3 (npm view @neralabs/rerail-pack-<id> version), or leave out "version" to follow the channel.`,
+    `Pinned at a version published before Rerail 0.3.0: ${pins.join(", ")}. Rerail 0.3.0 and later refuse such a pack when its rules were written for an earlier Rerail (a scan names each); pin a version published for 0.3 (npm view @neralabs/rerail-pack-<id> version), or leave out "version" to follow the channel.`,
   ];
 }
 
@@ -410,7 +410,7 @@ export function planConfigMigration(root: string, coreVersion: string, options: 
     lines: [
       ...scannersFloor === undefined ? [] : scannersLimit(scannersFloor),
       ...scannersFloor === undefined ? [] : earlierWorkflowPins(root, scannersFloor),
-      ...prerelease0_3Pins(entries ?? []),
+      ...prerelease0_3Pins([...removesPacksFile && !finishing ? fileEntries! : [], ...adding.map(homePackEntry)]),
       ...homeLines,
     ],
     refused: false,
