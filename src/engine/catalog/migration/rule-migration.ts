@@ -17,7 +17,8 @@ import { and, asc, eq, inArray, isNull } from "drizzle-orm";
 import { compiledCodeRuleLanguageNotSupported } from "../../code-rule/code-rule-compile.js";
 import type { CodeRuleLanguageNotSupported } from "../../code-rule/code-rule-language-support.js";
 import { codeRuleSchema, type CodeRule } from "../../code-rule/code-rule-schema.js";
-import { removeScratch, replaceFileSync } from "../../file-replace.js";
+import { removeScratch } from "../../file-replace.js";
+import { migrationWriter } from "../../migration/upgrade-migration.js";
 import { GitUnavailableError, runGitAsync } from "../../git.js";
 import { compareDeterministicStrings, stableJsonText } from "../../stable-json.js";
 import type { RerailDatabase } from "../../storage/database.js";
@@ -57,6 +58,7 @@ import { stderrRowLog } from "../rule-quarantine.js";
 import { conversationRuleSchema, type ConversationRule } from "../rule-schema.js";
 import { ruleKindOf, type RuleDocument } from "../rule-store.js";
 import {
+  forgetCheckoutCatalog,
   ruleFilesIn,
   ruleIdOfText,
   WORKTREE_PACK_ID,
@@ -142,11 +144,8 @@ export interface RuleFileWriter {
   remove(path: string): void;
 }
 
-/** Writes and removes files directly, each write a temporary file renamed over. */
-const DIRECT_WRITER: RuleFileWriter = {
-  write: (path, text) => replaceFileSync(path, text, { mode: 0o644 }),
-  remove: path => rmSync(path, { force: true }),
-};
+/** Direct moves share the migration writer's atomic replacement and interrupted-write cleanup. */
+const DIRECT_WRITER: RuleFileWriter = migrationWriter();
 
 export interface MigrateLibraryRulesOptions {
   readonly repositoryKey: RepositoryKey;
@@ -974,6 +973,9 @@ export async function migrateLibraryRulesToCheckout(
   const branch = await checkoutBranch(checkoutRoot, location.git);
 
   const rulesDir = worktreeRulesDirectory(checkoutRoot);
+  // A previous attempt may have cached a partial catalog while a read failed. Re-read before treating an existing
+  // file as a name collision: otherwise its library rule can be written again as <slug>-2.
+  forgetCheckoutCatalog(checkoutRoot);
   const existingCatalog = worktreeRuleCatalog(installedCatalog, checkoutRoot);
   const existingPaths = existingWorktreeRulePaths(checkoutRoot, existingCatalog);
   const namedFiles = namedWorktreeRuleFiles(checkoutRoot);
