@@ -428,6 +428,6 @@ export function planConfigMigration(root: string, coreVersion: string, options: 
 export function scannersLimit(floor: string): string[] {
   return [
     `Rerail 0.2.x and earlier read neither ${REPOSITORY_MANIFEST_FILE} nor the packs it lists: once ${PACKS_FILE} is gone they scan this repository with .rerail/rules/ alone, and pass without its packs.`,
-    `Rerail 0.3.0 up to ${floor} stop instead, asking for an update. So commit this only once every machine and CI job that scans this repository runs Rerail ${floor} or later; until then ${PACKS_FILE} is read by every release.`,
+    `Releases from 0.3.0 and before ${floor} stop instead, asking for an update. So commit this only once every machine and CI job that scans this repository runs Rerail ${floor} or later; until then ${PACKS_FILE} is read by every release.`,
   ];
 }
