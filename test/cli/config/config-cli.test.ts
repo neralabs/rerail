@@ -844,6 +844,16 @@ describe("rerail config migrate", () => {
     expect(snapshot(root).manifest).toBe(`${written}\n`);
   });
 
+  it("names what the running Rerail does not run of the configuration it moves, which the move does not change", async () => {
+    runningRerail();
+    const root = repository({ ".rerail/packs.json": packsFile([{ path: "packs/own" }]), "packs/own/own-rule.json": "{ not json" });
+    const { status, out } = await config(root, "migrate", CONFIRM);
+    expect(status).toBe(0);
+    expect(out).toContain("Rerail 0.3.2 does not run all of what this repository lists, before the move or after it (the move leaves every rule file as it is); rerail config check says the same:\n");
+    expect(out).toContain("packs/own/own-rule.json");
+    expect(out).toContain("Moved 1 pack from .rerail/packs.json into .rerail/rerail.json");
+  });
+
   it("says which pinned Rerail packs it moves were published before 0.3.0, which 0.3.0 refuses when their rules are older", async () => {
     runningRerail();
     const root = repository({ ".rerail/packs.json": packsFile([{ id: "typescript", version: "0.2.2" }, { id: "@acme/rerail-pack-sql", version: "0.1.0" }, { id: "complexity", version: "0.3.0" }]) });

@@ -279,10 +279,13 @@ function say(out: ConfigPlace["out"], lines: readonly string[]): void {
  * file and writes nothing. A plan that removes `.rerail/packs.json` is applied only with `--every-scanner-updated`: the
  * person says every machine and CI job that scans the repository runs a Rerail that reads `.rerail/rerail.json`'s packs,
  * which no command can see. The manifest is written (a temporary file renamed over it) before `.rerail/packs.json` is
- * removed; a run stopped between the two, or a removal that failed, is finished by the next run. Exit 0 when the plan
- * was applied or there was nothing to do, 1 when it was refused or not confirmed.
+ * removed; a run stopped between the two, or a removal that failed, is finished by the next run. Before a plan that
+ * writes `.rerail/rerail.json`, the repository's rule files are loaded as `rerail config check` loads them, and what the
+ * running Rerail does not run is named: the move keeps the rule files as they are, so it changes none of that, and a
+ * success must not read as the packs running. Exit 0 when the plan was applied or there was nothing to do, 1 when it was
+ * refused or not confirmed.
  */
-function runMigrate(args: readonly string[], usage: () => string, place: ConfigPlace): number {
+async function runMigrate(args: readonly string[], usage: () => string, place: ConfigPlace): Promise<number> {
   const { flags, options } = parseArguments(
     args,
     { flags: ["--dry-run", "--every-scanner-updated", "--add-home-packs"], options: ["--repo"] },
@@ -292,6 +295,17 @@ function runMigrate(args: readonly string[], usage: () => string, place: ConfigP
   const plan = planConfigMigration(root, runningCoreVersion(), { home: place.home ?? defaultRerailHome(), addHomePacks: flags.has("--add-home-packs") });
   say(place.out, plan.lines);
   if (plan.refused) return 1;
+  if (plan.writes.some(write => write.text !== null)) {
+    // Rules are loaded only from configuration files that are valid now; a tree refused now (a `core` below a floor,
+    // which the plan raises) has its rule files read at the next check.
+    const { problems, rules } = await checkConfiguration(root, undefined, runningCoreVersion());
+    if (rules.checked && problems.length > 0) {
+      say(place.out, [
+        `Rerail ${runningCoreVersion()} does not run all of what this repository lists, before the move or after it (the move leaves every rule file as it is); rerail config check says the same:`,
+        ...problems.map(problem => problem.file === "" || problem.message.includes(problem.file) ? problem.message : `${problem.file}: ${problem.message}`),
+      ]);
+    }
+  }
   const unconfirmed = plan.scannersFloor !== undefined && !flags.has("--every-scanner-updated");
   const confirm = `Run rerail config migrate --every-scanner-updated once every machine and CI job that scans this repository runs Rerail ${plan.scannersFloor} or later.`;
   if (flags.has("--dry-run")) {
@@ -398,6 +412,6 @@ export async function runConfigCommand(args: readonly string[], usage: () => str
   if (subcommand === "check") return await runCheck(rest, usage, place);
   if (subcommand === "resolve") return await runResolve(rest, usage, place);
   if (subcommand === "install") return await runInstall(rest, usage, place);
-  if (subcommand === "migrate") return runMigrate(rest, usage, place);
+  if (subcommand === "migrate") return await runMigrate(rest, usage, place);
   throw new Error(`${CONFIG_USAGE}\n\n${usage()}`);
 }
