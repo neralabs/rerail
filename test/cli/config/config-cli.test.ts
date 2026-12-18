@@ -681,6 +681,18 @@ describe("rerail config migrate", () => {
     expect(await checkJson(root)).toMatchObject({ status: 0, document: { valid: true } });
   });
 
+  it("with nothing to move, changes no core when the file written back as indented JSON would pass 16 KiB", async () => {
+    runningRerail("0.3.3");
+    // Under 16 KiB as written on one line, over it indented.
+    const packs = Array.from({ length: 400 }, (_, index) => ({ id: `p${index}`, version: "1.0.0" }));
+    const root = repository({ ".rerail/rerail.json": manifest({ core: ">=0.3.2-0", channel: "next", packs }) });
+    expect(await config(root, "migrate")).toEqual({
+      status: 1,
+      out: "Nothing was changed: the result would not be a valid configuration.\n.rerail/rerail.json would be larger than 16 KiB.\n",
+    });
+    expect(git(root, "status", "--porcelain")).toBe("");
+  });
+
   it("with nothing to move, changes no core when the result would still be refused", async () => {
     runningRerail("0.3.3");
     const root = repository({ ".rerail/rerail.json": manifest({ core: ">=0.3.2-0", channel: "next", packs: [{ id: "react" }] }), ".rerail/packs.json": packsFile([]) });

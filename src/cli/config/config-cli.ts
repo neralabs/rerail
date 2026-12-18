@@ -313,7 +313,8 @@ function say(out: ConfigPlace["out"], lines: readonly string[]): void {
  * files and the folders they name; it loads no rule file) and fits in 16 KiB. When `.rerail/packs.json` cannot be
  * removed after the manifest was written, says to remove it by hand, and exits 1. With nothing to move, a manifest
  * that names a `channel` or lists a pack without `version` (or references a folder that does) under a `core` that
- * admits releases before the channel floor gets `core` set to `>=0.3.3-0`, and nothing else changed, on the same terms.
+ * admits releases before the channel floor gets `core` set to `>=0.3.3-0`, on the same terms: no other value changes,
+ * and the file is written back as indented JSON.
  */
 function runMigrate(args: readonly string[], usage: () => string, place: ConfigPlace): number {
   const { options } = parseArguments(args, { flags: [], options: ["--repo"] }, argument => `Unknown config migrate option: ${argument}\n\n${usage()}`);
@@ -425,8 +426,8 @@ function writtenManifestProblems(root: string, text: string, coreVersion: string
 }
 
 /**
- * `rerail config migrate` with nothing to move, for a manifest that needs the channel floor: `.rerail/rerail.json` as
- * written, with `core` set to `written` and nothing else changed, when the result is valid.
+ * `rerail config migrate` with nothing to move, for a manifest that needs the channel floor: `.rerail/rerail.json`'s
+ * values as written, with `core` set to `written`, written back as indented JSON when the result is valid.
  */
 function raiseCore(root: string, written: string, coreVersion: string, place: ConfigPlace): number {
   const path = join(root, REPOSITORY_MANIFEST_FILE);
