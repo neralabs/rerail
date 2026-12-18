@@ -4787,6 +4787,9 @@ fn run_observed_within(
         && !embedded
         && stored.is_empty()
         && shared_plans.iter().all(Option::is_none)
+        // Readers of a stage take its whole per-file entries, not only the outputs a layer hit returns (0734).
+        // Keep that producer on the legacy entry path, as its writes and partial lookups below already require.
+        && stage_shared.as_ref().is_none_or(|sh| sh.inner.lock().held.is_empty())
         && crate::code_rule_dsl::logic::profile::var("RERAIL_MEMO_LAYER").map_or(true, |v| v != "off");
     let own_file_rels: BTreeSet<String> = settings_scopes
         .iter()
