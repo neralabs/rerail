@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 vi.mock("../../../src/engine/catalog/rule-catalog.js", { spy: true });
 import { runMigrateCommand, type MigratePlace } from "../../../src/cli/migration/migrate-cli.js";
 import { pendingMigrationLines, runningCoreVersion, type MigrationDocument } from "../../../src/engine/index.js";
+import { restoreMigrationFiles } from "../../support/upgrade/migration-backup.js";
 import { removeFolderSync } from "../../support/platform/remove-folder.js";
 import { installPackDirectory } from "../../support/installed-packs.js";
 
@@ -87,6 +88,8 @@ describe("rerail migrate", () => {
     expect(document).toMatchObject({ schema: "rerail.migrate/1", applied: true, backup: null, pending: false, repositoryPending: false, refused: [] });
     expect((await migrate(root, home, "--dry-run")).out).toContain("keep    pack complexity (.rerail/rerail.json)");
     expect(await migrate(root, home, "--check", "--repository-files")).toMatchObject({ status: 0 });
+    restoreMigrationFiles(backup);
+    expect(rerailFolder(root)).toEqual({ "packs.json": PACKS_FILE });
   });
 
   it("says what rerail update and rerail status say: the repository's step, waiting for the team", async () => {
@@ -112,6 +115,35 @@ describe("rerail migrate", () => {
     mkdirSync(join(home, "pack-refresh"));
     writeFileSync(join(home, "pack-refresh", "0.3.4.json"), JSON.stringify({ coreVersion: "0.3.4" }));
     expect(pendingMigrationLines(home, root, "0.3.4")).toEqual([]);
+  });
+
+  it.each(["--apply", "--check"])("fails %s only for applicable refusals and planning errors, while reporting repository problems", async mode => {
+    for (const scope of ["machine", "repository"] as const) {
+      for (const consent of [false, true]) {
+        for (const failure of ["refuse", "plan"] as const) {
+          const { root, home } = upgraded();
+          const items = [{ kind: "rule" as const, id: "unreadable", outcome: "refuse" as const, reason: "the rule needs a manual port" }];
+          const step: NonNullable<MigratePlace["steps"]>[number] = {
+            id: scope === "machine" ? "personal-rules" : "rule-syntax", title: "A refused rule", scope,
+            async plan() {
+              if (failure === "plan") throw new Error("cannot read the rule");
+              return { pending: false, lines: [], database: false, files: [], items, questions: [] };
+            },
+            async apply() { throw new Error("a refused rule must never apply"); },
+          };
+          const before = rerailFolder(root);
+          let output = "";
+          const status = await runMigrateCommand([mode, "--json", ...consent ? ["--repository-files"] : []], {
+            cwd: root, env: { RERAIL_HOME: home }, steps: [step], out: { write: text => { output += text; } },
+          });
+          expect(status, `${scope}, ${failure}, repository consent ${consent}`).toBe(scope === "machine" || consent ? 1 : 0);
+          const report = JSON.parse(output) as MigrationDocument;
+          if (failure === "refuse") expect(report.refused).toEqual(items);
+          else expect(report.steps[0]!.stopped).toBe("cannot read the rule");
+          expect(rerailFolder(root)).toEqual(before);
+        }
+      }
+    }
   });
 
   it.each([

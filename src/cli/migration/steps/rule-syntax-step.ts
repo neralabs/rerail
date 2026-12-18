@@ -7,7 +7,7 @@
  */
 import { readdirSync } from "node:fs";
 import { join, relative, sep } from "node:path";
-import { planRuleSyntaxPorts, type RuleFilePort } from "../../../engine/catalog/migration/rule-syntax-migration.js";
+import { planRuleSyntaxPorts, ruleSyntaxDiscovery, type RuleFilePort } from "../../../engine/catalog/migration/rule-syntax-migration.js";
 import { worktreeRulesDirectory } from "../../../engine/catalog/worktree-pack.js";
 import { plannedWrite, type MigrationItem, type StepPlan, type UpgradeStep } from "../../../engine/migration/upgrade-migration.js";
 
@@ -53,6 +53,18 @@ export const ruleSyntaxStep: UpgradeStep = {
   scope: "repository",
   async plan(context) {
     if (context.repository === undefined) return NOTHING;
+    if (context.repositoryPlanning === "discover") {
+      const { files, needingPort } = ruleSyntaxDiscovery(context.repository, context.coreVersion);
+      return {
+        ...NOTHING,
+        pending: needingPort > 0,
+        ...files === 0 ? {} : {
+          deferred: "Native rule-language validation is deferred. Preview it with rerail migrate --dry-run --repository-files or rerail rules migrate --dry-run.",
+          lines: [`Found ${count(files, ".rerail file", ".rerail files")} in the repository.`],
+        },
+        items: jsonRuleItems(context.repository),
+      };
+    }
     const ports = await planRuleSyntaxPorts(context.repository, context.coreVersion);
     const files = ports.flatMap(port => {
       if (port.outcome !== "rewrite") return [];
@@ -71,6 +83,8 @@ export const ruleSyntaxStep: UpgradeStep = {
     return plan;
   },
   async apply(context, plan) {
+    // Direct step callers may pass a discovery plan; never write from that unvalidated view.
+    if (plan.deferred !== undefined) plan = await ruleSyntaxStep.plan({ ...context, repositoryPlanning: "validate" });
     const ports = PLANNED.get(plan) ?? (context.repository === undefined ? [] : await planRuleSyntaxPorts(context.repository, context.coreVersion));
     const written = ports.filter(port => port.outcome === "rewrite");
     for (const port of written) context.writer.write(port.path, port.text);

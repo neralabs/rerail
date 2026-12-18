@@ -205,13 +205,15 @@ function portsOf(texts: ReadonlyMap<string, string>): Map<string, RerailSourceMi
   return out;
 }
 
-/** How many of the repository's `.rerail` files a port would change, read as text alone: `rerail migrate`'s detector. */
-export function rerailFilesToPort(root: string, coreVersion: string): number {
-  const texts = new Map(repositoryRerailFiles(root, coreVersion).files.flatMap(path => {
+/** Repository rule discovery using text alone: no native compiler, rule tests, scratch tree or writes. */
+export function ruleSyntaxDiscovery(root: string, coreVersion: string): { readonly files: number; readonly needingPort: number } {
+  const paths = repositoryRerailFiles(root, coreVersion).files;
+  const texts = new Map(paths.flatMap(path => {
     const text = readTextOrUndefined(path);
     return text === undefined ? [] : [[path, text] as const];
   }));
-  return [...portsOf(texts)].filter(([path, port]) => port.source !== texts.get(path) || port.gaps.length > 0 || port.differences.length > 0).length;
+  const needingPort = [...portsOf(texts)].filter(([path, port]) => port.source !== texts.get(path) || port.gaps.length > 0 || port.differences.length > 0).length;
+  return { files: paths.length, needingPort };
 }
 
 /**

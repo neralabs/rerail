@@ -6,7 +6,7 @@
  */
 export * as schema from "./storage/schema.js";
 export { PORTED_ENGINE_VERSION } from "./catalog/migration/rerail-source-migration.js";
-export { rerailFilesToPort } from "./catalog/migration/rule-syntax-migration.js";
+export { ruleSyntaxDiscovery } from "./catalog/migration/rule-syntax-migration.js";
 export {
   ADAPTER_CAPABILITIES,
   type AdapterCapabilityProfile,

@@ -3,6 +3,10 @@
  * release, each a step that plans without writing and applies what it planned, run in one order under one lock, with a
  * backup of everything a step changes taken before it changes it.
  *
+ * Apply assumes external file writers are quiescent: close editors, agents and older daemons first. The lock
+ * coordinates cooperating Rerail processes, not arbitrary file writers. The models under `formal/upgrade` check
+ * their abstractions, not this TypeScript/filesystem implementation.
+ *
  * A step plans from what is on disk now, so the plan after a step that converged has nothing pending: that is how a
  * second run is a no-op and how a run cut short resumes. The runner checks it after every step it applies. Every write
  * a step makes goes through the context's {@link MigrationWriter}, one file or one database transaction at a time, so a
@@ -160,6 +164,8 @@ export interface UpgradeContext {
   readonly answers: ReadonlyMap<string, string>;
   /** Move rules this machine holds for every repository, not only the one it runs in (`--all-repositories`). */
   readonly allRepositories: boolean;
+  /** Default machine planning discovers repository work; an explicit repository preview validates it. Direct step callers default to validation. */
+  readonly repositoryPlanning?: "discover" | "validate";
   readonly writer: MigrationWriter;
 }
 
@@ -198,6 +204,8 @@ export interface MigrationQuestion {
 export interface StepPlan {
   /** Whether work remains: a file/database write, or a choice needed before those writes can be planned. */
   readonly pending: boolean;
+  /** Why this is discovery only, not a validated rule-language write plan. */
+  readonly deferred?: string;
   /** What it will do, in words; or why there is nothing to do. */
   readonly lines: readonly string[];
   readonly files: readonly PlannedFile[];
@@ -246,7 +254,7 @@ export interface StepDocument extends StepPlan {
    * ({@link repositoryFilesWait}), or a question no one answered, naming the `--choose` that answers it.
    */
   readonly waiting: string | null;
-  /** Why it failed: it threw while applying. */
+  /** Why planning, backing up, applying or checking the step failed. */
   readonly stopped: string | null;
 }
 
@@ -309,11 +317,15 @@ function contextOf(options: MigrationOptions, writer: MigrationWriter): UpgradeC
     env: options.env ?? process.env,
     answers: options.answers ?? new Map(),
     allRepositories: options.allRepositories ?? false,
+    repositoryPlanning: options.repositoryFiles === true || options.only !== undefined ? "validate" : "discover",
     writer,
   };
 }
 
 type Outcome = Partial<Pick<StepDocument, "applied" | "converged" | "result" | "waiting" | "stopped">>;
+
+/** A failed plan leaves unknown work pending, without claiming any planned writes. */
+const UNPLANNED: StepPlan = { pending: true, lines: [], files: [], database: false, items: [], questions: [] };
 
 function stepDocument(step: UpgradeStep, plan: StepPlan, outcome: Outcome = {}): StepDocument {
   return { step: step.id, title: step.title, scope: step.scope, ...plan, applied: false, converged: null, result: [], waiting: null, stopped: null, ...outcome };
@@ -363,9 +375,14 @@ export async function planMigration(options: MigrationOptions): Promise<Migratio
   const steps: StepDocument[] = [];
   for (const step of options.steps) {
     if (options.only !== undefined && !options.only.includes(step.id)) continue;
-    const plan = await step.plan(context);
-    const waiting = plan.pending ? waitingFor(step, plan, context, options.repositoryFiles === true) ?? configurationWait(step, steps) : undefined;
-    steps.push(stepDocument(step, plan, waiting === undefined ? {} : { waiting }));
+    let plan = UNPLANNED;
+    try {
+      plan = await step.plan(context);
+      const waiting = plan.pending ? waitingFor(step, plan, context, options.repositoryFiles === true) ?? configurationWait(step, steps) : undefined;
+      steps.push(stepDocument(step, plan, waiting === undefined ? {} : { waiting }));
+    } catch (error) {
+      steps.push(stepDocument(step, plan, { stopped: error instanceof Error ? error.message : String(error) }));
+    }
   }
   return documentOf(options, false, null, steps);
 }
@@ -387,27 +404,32 @@ export async function applyMigration(options: MigrationOptions, apply: ApplyOpti
     const steps: StepDocument[] = [];
     for (const step of options.steps) {
       if (options.only !== undefined && !options.only.includes(step.id)) continue;
-      const plan = await step.plan(context);
-      if (!plan.pending) {
-        steps.push(stepDocument(step, plan));
-        continue;
-      }
-      const waiting = waitingFor(step, plan, context, options.repositoryFiles === true) ?? configurationWait(step, steps);
-      if (waiting !== undefined) {
-        steps.push(stepDocument(step, plan, { waiting }));
-        continue;
-      }
-      backup.save(plan);
-      let result: StepResult;
+      let plan = UNPLANNED;
+      let result: StepResult | undefined;
       try {
+        plan = await step.plan(context);
+        if (!plan.pending) {
+          steps.push(stepDocument(step, plan));
+          continue;
+        }
+        const waiting = waitingFor(step, plan, context, options.repositoryFiles === true) ?? configurationWait(step, steps);
+        if (waiting !== undefined) {
+          steps.push(stepDocument(step, plan, { waiting }));
+          continue;
+        }
+        backup.save(plan);
         result = await step.apply(context, plan);
+        apply.afterStep?.(step.id);
+        const after = await step.plan(context);
+        steps.push(stepDocument(step, { ...plan, items: result.items }, { applied: true, converged: !after.pending, result: result.lines }));
       } catch (error) {
-        steps.push(stepDocument(step, plan, { stopped: error instanceof Error ? error.message : String(error) }));
-        continue;
+        steps.push(stepDocument(step, result === undefined ? plan : { ...plan, items: result.items }, {
+          applied: result !== undefined,
+          converged: result === undefined ? null : false,
+          result: result?.lines ?? [],
+          stopped: error instanceof Error ? error.message : String(error),
+        }));
       }
-      apply.afterStep?.(step.id);
-      const after = await step.plan(context);
-      steps.push(stepDocument(step, { ...plan, items: result.items }, { applied: true, converged: !after.pending, result: result.lines }));
     }
     return documentOf(options, true, backup.folder ?? null, steps);
   });
@@ -440,13 +462,14 @@ export function plannedRemove(path: string, label: string): PlannedFile | undefi
 /**
  * One run's copies of what it changes, in `<home>/backups/migrate-<time>-<pid>/`, made only once a step is about to
  * write: each file a step writes or removes as it was (`files/<n>-<name>`, listed in `backup.json` with where it came
- * from), and the database once, before the first step that writes it.
+ * from), or its prior absence (`copy: null`), and the database once, before the first step that writes it.
  */
 export class MigrationBackup {
   folder: string | undefined;
   private readonly saved = new Set<string>();
-  private readonly entries: { original: string; copy: string }[] = [];
+  private readonly entries: { original: string; copy: string | null }[] = [];
   private databaseSaved = false;
+  private databaseCopy: string | null = null;
   // not checkout-keyed: rule ids whose previous rows this backup has saved
   private readonly ruleRows = new Map<string, unknown>();
 
@@ -454,15 +477,7 @@ export class MigrationBackup {
 
   save(plan: { readonly files: readonly { readonly path: string }[]; readonly database: boolean }): void {
     if (!this.enabled) return;
-    for (const file of plan.files) {
-      if (this.saved.has(file.path) || !existsSync(file.path)) continue;
-      const copy = join("files", `${this.entries.length}-${basename(file.path)}`);
-      const target = join(this.ensureFolder(), copy);
-      copyFileSync(file.path, target);
-      chmodSync(target, 0o600);
-      this.saved.add(file.path);
-      this.entries.push({ original: file.path, copy });
-    }
+    for (const file of plan.files) this.saveFile(file.path);
     if (plan.database && !this.databaseSaved) {
       const database = join(this.home, RERAIL_DATABASE_FILE);
       if (existsSync(database)) {
@@ -476,12 +491,29 @@ export class MigrationBackup {
         } finally {
           source.close();
         }
+        this.databaseCopy = RERAIL_DATABASE_FILE;
+      } else {
+        // A later database write must not turn its initial absence into an empty after-image backup.
+        for (const path of [database, `${database}-wal`, `${database}-shm`]) this.saveFile(path);
       }
       this.databaseSaved = true;
     }
     if (this.folder !== undefined) {
-      writeFileSync(join(this.folder, "backup.json"), `${JSON.stringify({ files: this.entries, database: this.databaseSaved ? RERAIL_DATABASE_FILE : null }, null, 2)}\n`, { mode: 0o600 });
+      writeFileSync(join(this.folder, "backup.json"), `${JSON.stringify({ files: this.entries, database: this.databaseCopy }, null, 2)}\n`, { mode: 0o600 });
     }
+  }
+
+  private saveFile(path: string): void {
+    if (this.saved.has(path)) return;
+    const folder = this.ensureFolder();
+    const copy = existsSync(path) ? join("files", `${this.entries.length}-${basename(path)}`) : null;
+    if (copy !== null) {
+      const target = join(folder, copy);
+      copyFileSync(path, target);
+      chmodSync(target, 0o600);
+    }
+    this.saved.add(path);
+    this.entries.push({ original: path, copy });
   }
 
   /** Ordinary personal-rule saves back up only those rules, never the unrelated session/history database. */
@@ -504,8 +536,9 @@ export class MigrationBackup {
   private ensureFolder(): string {
     if (this.folder === undefined) {
       const stamp = new Date().toISOString().replace(/[:.]/gu, "-");
-      this.folder = join(this.home, "backups", `migrate-${stamp}-${process.pid}-${randomUUID()}`);
-      mkdirSync(join(this.folder, "files"), { recursive: true, mode: 0o700 });
+      const folder = join(this.home, "backups", `migrate-${stamp}-${process.pid}-${randomUUID()}`);
+      mkdirSync(join(folder, "files"), { recursive: true, mode: 0o700 });
+      this.folder = folder;
     }
     return this.folder;
   }

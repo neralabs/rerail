@@ -37,9 +37,12 @@ disk now:
 | `rule-syntax` | the repository | the repository's rule files, to the rule language of this release |
 | `configuration` | the repository | `.rerail/packs.json` into `.rerail/rerail.json` ([repository packs](repository-packs.md#the-file)) |
 
-- Without `--apply` it shows the plan: for each step what it would write, the diff of each file, and each rule, setting
-  and pack it would move, keep or refuse, with why. At a terminal, it then asks whether to apply your computer's part.
-  `--dry-run` shows the plan and never asks; `--json` prints it as a `rerail.migrate/1` document.
+- Without `--apply` it shows the plan. Default machine-only planning discovers repository rule files without compiling
+  them or running their tests, and labels native rule-language validation as deferred. Preview the complete repository
+  syntax changes and refusals with `rerail migrate --dry-run --repository-files` or `rerail rules migrate --dry-run`.
+  Explicitly selected steps (`--only`) also get their complete preview. A full preview shows each file's diff and each
+  rule, setting and pack it would move, keep or refuse, with why; it writes nothing. At a terminal, the default plan
+  asks whether to apply your computer's part. `--dry-run` never asks; `--json` prints a `rerail.migrate/1` document.
 - Without `--only`, the plan also reports an installed-pack refresh pending for the running core. `--apply`, or
   confirming the interactive plan, runs the existing pack updater; planning and `--check` use only filesystem state.
   A failed refresh exits 1, remains pending and can be retried. `--only` limits the named source-migration steps and
@@ -49,8 +52,13 @@ disk now:
   Configuration waits for unresolved repository steps. If the existing manifest blocks those steps,
   review `rerail migrate --only configuration`, repair it with
   `rerail migrate --apply --repository-files --only configuration`, then rerun the complete plan.
-- Before a step writes, `rerail migrate` copies each file it changes, and the database when the step changes it, into
-  `~/.rerail/backups/migrate-*/`, listed in its `backup.json`. To undo, copy them back.
+- Before a step writes, `rerail migrate` copies existing files it changes, and the database when it already exists and
+  changes, into `~/.rerail/backups/migrate-*/`. Its `backup.json` records each original path and its relative `copy`;
+  `copy: null` means that path did not exist before the run, even if later steps rewrote the newly created file.
+  To undo, first stop Rerail and close editors/agents that could write these files. Remove paths whose `copy` is null
+  and restore the other listed copies to their original paths. If `database` names a saved database, remove the home's
+  `rerail.sqlite-wal` and `rerail.sqlite-shm` while writers are stopped, then restore that database copy as
+  `rerail.sqlite`. Review the restored repository with Git before restarting scanners.
 - Close editors, agents and older daemons before `--apply`: the lock cannot stop other programs writing files.
   Run again, it finds nothing left to do and writes nothing. A run stopped part way (a crash, Ctrl-C, a full disk) is
   finished by the next one. Configuration uses two file operations: a stop after writing `rerail.json` but before

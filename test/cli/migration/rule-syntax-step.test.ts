@@ -5,8 +5,10 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join, relative } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 vi.mock("node:fs", { spy: true });
+vi.mock("../../../src/engine/rr/rr-runner.js", { spy: true });
 import { ruleSyntaxStep } from "../../../src/cli/migration/steps/rule-syntax-step.js";
-import { applyMigration, planMigration, PORTED_ENGINE_VERSION, rerailFilesToPort, type MigrationOptions } from "../../../src/engine/index.js";
+import { runMigrateCommand } from "../../../src/cli/migration/migrate-cli.js";
+import { applyMigration, describeRerailPolicies, migrationWriter, planMigration, PORTED_ENGINE_VERSION, ruleSyntaxDiscovery, type MigrationOptions } from "../../../src/engine/index.js";
 import { removeFolderSync } from "../../support/platform/remove-folder.js";
 
 const roots: string[] = [];
@@ -14,6 +16,7 @@ afterEach(() => {
   vi.mocked(symlinkSync).mockReset();
   vi.mocked(writeFileSync).mockReset();
   vi.mocked(mkdtempSync).mockClear();
+  vi.mocked(describeRerailPolicies).mockClear();
   for (const root of roots.splice(0)) removeFolderSync(root);
 });
 
@@ -101,12 +104,89 @@ function options(root: string): MigrationOptions {
   return { home: folder("rerail-rule-syntax-home-"), repository: root, steps: [ruleSyntaxStep], repositoryFiles: true, coreVersion: "0.3.3" };
 }
 
+/** One listed pack with an include and a valid fixture, plus an independently refused repository rule. */
+function smallRepository(): { root: string; files: string[] } {
+  const root = folder("rerail-rule-discovery-");
+  execFileSync("git", ["init", "--quiet", "--initial-branch=main"], { cwd: root });
+  put(root, ".rerail/packs.json", JSON.stringify({ schema: "rerail.packs/1", packs: [{ path: "tools/.rerail" }] }));
+  put(root, "tools/.rerail/package.json", JSON.stringify({ name: "syn-pack", version: "0.1.0", peerDependencies: { "@neralabs/rerail": ">=0.2.1" } }));
+  const sources = {
+    "tools/.rerail/rules/lib/check.rerail": '.decl hits(n: node)\nhits(n) :- kind(n, "debugger_statement").\n',
+    "tools/.rerail/rules/valid.rerail": `${HEAD("valid", "**/*.ts")}.guests off\n#include "lib/check.rerail"\n.violation V(at: node) "x"\nV(n) :- hits(n).\n.test caught exactly\n.fixture "a.ts" \`\`\`\n    debugger;\n\`\`\`\n.expect V at "a.ts":1\n.end\n`,
+    ".rerail/rules/invalid.rerail": `${HEAD("invalid", "**/*.ts")}.guests off\n.violation V(at: node) "x"\nV(n) :- kind(n, "program"), missing_helper(n).\n`,
+  };
+  for (const [path, source] of Object.entries(sources)) put(root, path, source);
+  return { root, files: Object.keys(sources).map(path => join(root, path)) };
+}
+
 describe("rerail migrate's rule-syntax step", () => {
+  it.each([undefined, false])("does no native validation in repeated machine-only plans, applies or CLI modes (consent: %s)", async repositoryFiles => {
+    const { root, files } = smallRepository();
+    const home = folder("rerail-rule-discovery-home-");
+    const before = files.map(path => readFileSync(path, "utf8"));
+    const base: MigrationOptions = {
+      home, repository: root, coreVersion: "0.3.3", steps: [ruleSyntaxStep],
+      ...repositoryFiles === undefined ? {} : { repositoryFiles },
+    };
+    vi.mocked(describeRerailPolicies).mockClear();
+    for (const document of [await planMigration(base), await planMigration(base), await applyMigration(base)]) {
+      expect(document.steps[0]).toMatchObject({ pending: true, applied: false, files: [], items: [], deferred: expect.stringContaining("Native rule-language validation is deferred") });
+      expect(document.pending).toBe(false);
+    }
+    for (const args of [["--dry-run"], ["--check"], ["--apply"]]) {
+      const output: string[] = [];
+      expect(await runMigrateCommand(args, { cwd: root, env: { RERAIL_HOME: home }, steps: [ruleSyntaxStep], out: { write: text => output.push(String(text)) } })).toBe(0);
+      expect(output.join("")).toContain("Rule files in the repository: validation deferred");
+      expect(output.join("")).not.toContain("Rule files in the repository: nothing to do");
+    }
+    expect(vi.mocked(describeRerailPolicies).mock.calls).toHaveLength(0);
+    expect(files.map(path => readFileSync(path, "utf8"))).toEqual(before);
+  });
+
+  it("native-validates explicit repository work and refuses an invalid rule before any write", async () => {
+    const { root } = smallRepository();
+    const invalid = join(root, ".rerail/rules/invalid.rerail");
+    const before = readFileSync(invalid, "utf8");
+    vi.mocked(describeRerailPolicies).mockClear();
+    const writes: number[] = [];
+    const document = await applyMigration(options(root), { beforeWrite: () => writes.push(vi.mocked(describeRerailPolicies).mock.calls.length) });
+    expect(writes.length).toBeGreaterThan(0);
+    expect(writes.every(calls => calls > 0)).toBe(true);
+    expect(document.steps[0]!.deferred).toBeUndefined();
+    expect(document.steps[0]!.items).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: "valid", outcome: "rewrite" }),
+      expect.objectContaining({ id: "invalid", outcome: "refuse", reason: expect.stringContaining("missing_helper") }),
+    ]));
+    expect(readFileSync(join(root, "tools/.rerail/rules/valid.rerail"), "utf8")).toContain(`.engine "${PORTED_ENGINE_VERSION}"`);
+    expect(readFileSync(invalid, "utf8")).toBe(before);
+  });
+
+  it.each([undefined, "discover"] as const)("validates direct step application, including an initially %s plan", async repositoryPlanning => {
+    const { root, files } = smallRepository();
+    const writes: number[] = [];
+    const context = {
+      home: folder("rerail-rule-direct-home-"), repository: root, coreVersion: "0.3.3", env: {},
+      answers: new Map<string, string>(), allRepositories: false,
+      ...repositoryPlanning === undefined ? {} : { repositoryPlanning },
+      writer: migrationWriter(() => writes.push(vi.mocked(describeRerailPolicies).mock.calls.length)),
+    };
+    vi.mocked(describeRerailPolicies).mockClear();
+    const plan = await ruleSyntaxStep.plan(context);
+    if (repositoryPlanning === "discover") expect(vi.mocked(describeRerailPolicies).mock.calls).toHaveLength(0);
+    else expect(vi.mocked(describeRerailPolicies).mock.calls.length).toBeGreaterThan(0);
+    const invalid = readFileSync(files[2]!, "utf8");
+    const result = await ruleSyntaxStep.apply(context, plan);
+    expect(writes.length).toBeGreaterThan(0);
+    expect(writes.every(calls => calls > 0)).toBe(true);
+    expect(result.items).toEqual(expect.arrayContaining([expect.objectContaining({ id: "invalid", outcome: "refuse" })]));
+    expect(readFileSync(files[2]!, "utf8")).toBe(invalid);
+  });
+
   it("ports what 0.3 refuses, stamps what it loads, and refuses each file it cannot port with why", async () => {
     const root = repository();
     const refused = ["app/web/.rerail/rules/syn-role.rerail", "app/web/.rerail/rules/syn-short-files.rerail"];
     const before = new Map(refused.map(path => [path, readFileSync(join(root, path), "utf8")]));
-    expect(rerailFilesToPort(root, "0.3.3")).toBe(5);
+    expect(ruleSyntaxDiscovery(root, "0.3.3").needingPort).toBe(5);
 
     const plan = await planMigration(options(root));
     const [step] = plan.steps;
@@ -191,7 +271,7 @@ describe("rerail migrate's rule-syntax step", () => {
       if (String(path).includes("rerail-rule-port-") && basename(String(path)) === "syn-todo-in-source.rerail") throw new Error("scratch setup stopped");
       fs.writeFileSync(path, text, options);
     });
-    await expect(planMigration(options(root))).rejects.toThrow("scratch setup stopped");
+    expect((await planMigration(options(root))).steps[0]!.stopped).toBe("scratch setup stopped");
     const scratch = vi.mocked(mkdtempSync).mock.results.flatMap(result => typeof result.value === "string" && basename(result.value).startsWith("rerail-rule-port-") ? [result.value] : []);
     expect(scratch.every(path => !existsSync(path))).toBe(true);
     expect(readFileSync(join(root, "app/.rerail/rules/syn-todo-in-source.rerail"), "utf8")).toBe(original);

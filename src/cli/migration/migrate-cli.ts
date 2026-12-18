@@ -84,8 +84,10 @@ function stepLines(step: StepDocument, document: MigrationDocument): string[] {
   const forTeam = step.scope === "repository" && !document.repositoryFiles;
   const state = step.stopped !== null ? "failed"
     : step.applied ? step.converged ? "done" : "not finished"
+    : step.deferred !== undefined ? "validation deferred"
     : !step.pending ? "nothing to do" : forTeam ? "for the team, later" : step.waiting !== null ? "waiting" : "pending";
   const lines = [`${step.title}: ${state}`, ...step.lines.map(line => `  ${line}`)];
+  if (step.deferred !== undefined) lines.push(`  ${step.deferred}`);
   if (step.stopped !== null) lines.push(`  ${step.stopped}`);
   if (step.waiting !== null && !forTeam) lines.push(`  ${step.waiting}`);
   for (const question of step.questions) lines.push(`  Question ${question.id}: ${question.prompt} (${question.choices.join(", ")})`);
@@ -119,11 +121,13 @@ function report(document: MigrationReport, check: boolean): string[] {
 }
 
 /**
- * The exit code: 1 when something was refused, a step failed or did not finish, or (`--check`) a step `--apply` would
- * run is pending. A step waiting for an answer or for `--repository-files` is no failure.
+ * The exit code: 1 when an applicable step refused something, failed or did not finish, or (`--check`) a step
+ * `--apply` would run is pending. A step waiting for an answer or for `--repository-files` is no failure.
  */
 function exitCode(document: MigrationReport, check: boolean): number {
-  const failed = document.installedPacks?.failed === true || document.refused.length > 0 || document.steps.some(step => step.stopped !== null || step.converged === false);
+  const failed = document.installedPacks?.failed === true || document.steps.some(step =>
+    (step.scope === "machine" || document.repositoryFiles)
+    && (step.stopped !== null || step.converged === false || step.items.some(item => item.outcome === "refuse")));
   return failed || (check && document.pending) ? 1 : 0;
 }
 

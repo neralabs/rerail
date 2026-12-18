@@ -268,6 +268,62 @@ function homePackLines(unlisted: readonly HomePack[], how: string): string[] {
   ];
 }
 
+/** The machine's unlisted packs, with additions separated from the repository's existing entries. */
+function homePackMigration(root: string, entries: unknown[] | undefined, options: ConfigMigrationOptions): {
+  entries: unknown[] | undefined;
+  adding: readonly HomePack[];
+  lines: string[];
+  items: ConfigMigrationPack[];
+} {
+  const selection = options.home === undefined ? { packs: [] } : homePackSelection(options.home, root);
+  const listedPackages = new Set((entries ?? []).flatMap(entry => {
+    const id = field(entry, "id");
+    const packageName = typeof id === "string" ? rulePackPackageOf(id) : undefined;
+    return packageName === undefined ? [] : [packageName];
+  }));
+  const unlisted = selection.packs.filter(pack => pack.installed === undefined || !listedPackages.has(pack.installed.packageName));
+  const adding = options.addHomePacks === true ? unlisted.filter((pack): pack is HomePack & { installed: NonNullable<HomePack["installed"]> } => pack.unlistable === undefined) : [];
+  return {
+    entries: adding.length > 0 ? [...entries ?? [], ...adding.map(homePackEntry)] : entries,
+    adding,
+    lines: [
+      ...selection.problem === undefined ? [] : [`This machine's pack selection for this repository could not be read (${selection.problem}); nothing here changes it.`],
+      ...homePackLines(adding.length > 0 ? unlisted.filter(pack => pack.unlistable !== undefined) : unlisted, options.addHomePacksHow ?? "rerail config migrate --add-home-packs"),
+    ],
+    items: unlisted.map(pack => adding.includes(pack as never)
+      ? { id: pack.id, outcome: "move", from: "database", to: REPOSITORY_MANIFEST_FILE }
+      : { id: pack.id, outcome: "keep", from: "database", reason: pack.unlistable ?? "this machine's own choice" }),
+  };
+}
+
+/** Keep the authored range unless it still admits readers below the resulting file's minimum. */
+function coreForReaderFloor(before: string | undefined, floor: string | undefined, following: boolean): string | undefined {
+  if (floor === undefined) return before;
+  const below = before === undefined || (following ? admitsCoreBeforeChannelFloor(before) : admitsCoreBeforePacksFloor(before));
+  if (!below) return before;
+  return following ? REPOSITORY_MANIFEST_CHANNEL_CORE : REPOSITORY_MANIFEST_PACKS_CORE;
+}
+
+/** Explain a raised reader floor without changing a range that already satisfies it. */
+function raisedCoreLines(core: string | undefined, before: string | undefined, following: boolean): string[] {
+  if (core === before) return [];
+  const raised = before !== undefined;
+  return following
+    ? [`Set "core" to "${core}"${raised ? ` (it was "${before}")` : ""}: the oldest Rerail that reads "channel", or a pack without "version", is ${REPOSITORY_MANIFEST_CHANNEL_FLOOR}.`]
+    : raised ? [`Set "core" to "${core}" (it was "${before}"): the oldest Rerail that reads "packs" from ${REPOSITORY_MANIFEST_FILE} is ${REPOSITORY_MANIFEST_PACKS_FLOOR}.`] : [];
+}
+
+/** The completed move, in the same order as its reader-floor and pack-selection changes. */
+function completedConfigurationLines(finishing: boolean, fileEntries: readonly unknown[] | undefined, adding: readonly HomePack[], raised: readonly string[]): string[] {
+  const added = adding.length === 0 ? [] : [`Listed ${packCount(adding.length)} this machine runs here in ${REPOSITORY_MANIFEST_FILE}, following the channel (installed here: ${adding.map(homePackLabel).join(", ")}). Existing version pins are unchanged.`];
+  const moved = finishing
+    ? [`Removed ${PACKS_FILE}: ${REPOSITORY_MANIFEST_FILE} already lists the same packs (a move that stopped before removing it, or a merge that brought it back). Commit the change.`]
+    : fileEntries !== undefined
+      ? [`Moved ${packCount(fileEntries.length)} from ${PACKS_FILE} into ${REPOSITORY_MANIFEST_FILE} and removed ${PACKS_FILE}. Commit both changes.`]
+      : [`No other value in ${REPOSITORY_MANIFEST_FILE} changed; it is written back as indented JSON. Commit the change.`];
+  return [...raised, ...added, ...moved];
+}
+
 /** The plan for the working tree at `root` under core `coreVersion`, with what the person chose (`options`). Writes nothing. */
 export function planConfigMigration(root: string, coreVersion: string, options: ConfigMigrationOptions = {}): ConfigMigrationPlan {
   const refuse = (lines: readonly string[], packs: readonly ConfigMigrationPack[] = []): ConfigMigrationPlan => ({ lines, refused: true, writes: [], done: [], packs });
@@ -324,23 +380,9 @@ export function planConfigMigration(root: string, coreVersion: string, options: 
   }
   const removesPacksFile = fileEntries !== undefined;
 
-  // The packs this machine attaches here that no entry lists.
-  const selection = options.home === undefined ? { packs: [] } : homePackSelection(options.home, root);
-  const listedPackages = new Set((entries ?? []).flatMap(entry => {
-    const id = field(entry, "id");
-    const packageName = typeof id === "string" ? rulePackPackageOf(id) : undefined;
-    return packageName === undefined ? [] : [packageName];
-  }));
-  const unlisted = selection.packs.filter(pack => pack.installed === undefined || !listedPackages.has(pack.installed.packageName));
-  const adding = options.addHomePacks === true ? unlisted.filter((pack): pack is HomePack & { installed: NonNullable<HomePack["installed"]> } => pack.unlistable === undefined) : [];
-  if (adding.length > 0) entries = [...entries ?? [], ...adding.map(homePackEntry)];
-  const homeLines = [
-    ...selection.problem === undefined ? [] : [`This machine's pack selection for this repository could not be read (${selection.problem}); nothing here changes it.`],
-    ...homePackLines(adding.length > 0 ? unlisted.filter(pack => pack.unlistable !== undefined) : unlisted, options.addHomePacksHow ?? "rerail config migrate --add-home-packs"),
-  ];
-  const homeItems: ConfigMigrationPack[] = unlisted.map(pack => adding.includes(pack as never)
-    ? { id: pack.id, outcome: "move", from: "database", to: REPOSITORY_MANIFEST_FILE }
-    : { id: pack.id, outcome: "keep", from: "database", reason: pack.unlistable ?? "this machine's own choice" });
+  const home = homePackMigration(root, entries, options);
+  entries = home.entries;
+  const homeLines = home.lines;
 
   // `core`: the one written, raised to the floor the file needs (Decision 0807 §3: `core` is the oldest Rerail that
   // reads the file, and a file with these keys is read by none before the floor).
@@ -351,15 +393,13 @@ export function planConfigMigration(root: string, coreVersion: string, options: 
     || (entries ?? []).some(entry => field(entry, "id") !== undefined && field(entry, "version") === undefined)
     || referencesNeedChannelFloor(root, configs, entries);
   const floor = following ? REPOSITORY_MANIFEST_CHANNEL_FLOOR : entries !== undefined || configs !== undefined ? REPOSITORY_MANIFEST_PACKS_FLOOR : undefined;
-  const floorCore = following ? REPOSITORY_MANIFEST_CHANNEL_CORE : REPOSITORY_MANIFEST_PACKS_CORE;
   const before = typeof raw?.core === "string" ? raw.core : undefined;
-  const belowFloor = (range: string): boolean => following ? admitsCoreBeforeChannelFloor(range) : admitsCoreBeforePacksFloor(range);
-  const core = floor !== undefined && (before === undefined || belowFloor(before)) ? floorCore : before;
+  const core = coreForReaderFloor(before, floor, following);
 
   const manifestItems: ConfigMigrationPack[] = finishing || fileEntries === undefined
     ? (manifestEntries ?? []).map(entry => ({ id: entryId(entry), outcome: "keep", from: REPOSITORY_MANIFEST_FILE }))
     : fileEntries.map(entry => ({ id: entryId(entry), outcome: "move", from: PACKS_FILE, to: REPOSITORY_MANIFEST_FILE }));
-  const items = [...manifestItems, ...homeItems];
+  const items = [...manifestItems, ...home.items];
 
   if (raw === undefined && entries === undefined) {
     return { lines: [`There is nothing to move: this repository has no ${PACKS_FILE}.`, ...homeLines], refused: false, writes: [], done: [], packs: items };
@@ -396,16 +436,6 @@ export function planConfigMigration(root: string, coreVersion: string, options: 
   if (unwritable.length > 0) return refuse([removesPacksFile ? "Nothing was moved:" : "Nothing was changed:", ...unwritable], items);
 
   const scannersFloor = removesPacksFile ? floor ?? REPOSITORY_MANIFEST_PACKS_FLOOR : undefined;
-  const raised = core !== before && before !== undefined;
-  const raisedLine = core === before ? [] : following
-    ? [`Set "core" to "${core}"${raised ? ` (it was "${before}")` : ""}: the oldest Rerail that reads "channel", or a pack without "version", is ${REPOSITORY_MANIFEST_CHANNEL_FLOOR}.`]
-    : raised ? [`Set "core" to "${core}" (it was "${before}"): the oldest Rerail that reads "packs" from ${REPOSITORY_MANIFEST_FILE} is ${REPOSITORY_MANIFEST_PACKS_FLOOR}.`] : [];
-  const added = adding.length === 0 ? [] : [`Listed ${packCount(adding.length)} this machine runs here in ${REPOSITORY_MANIFEST_FILE}, following the channel (installed here: ${adding.map(homePackLabel).join(", ")}). Existing version pins are unchanged.`];
-  const moved = finishing
-    ? [`Removed ${PACKS_FILE}: ${REPOSITORY_MANIFEST_FILE} already lists the same packs (a move that stopped before removing it, or a merge that brought it back). Commit the change.`]
-    : removesPacksFile
-      ? [`Moved ${packCount(fileEntries!.length)} from ${PACKS_FILE} into ${REPOSITORY_MANIFEST_FILE} and removed ${PACKS_FILE}. Commit both changes.`]
-      : [`No other value in ${REPOSITORY_MANIFEST_FILE} changed; it is written back as indented JSON. Commit the change.`];
   return {
     lines: [
       ...scannersFloor === undefined ? [] : scannersLimit(scannersFloor),
@@ -415,7 +445,7 @@ export function planConfigMigration(root: string, coreVersion: string, options: 
     ],
     refused: false,
     writes,
-    done: [...raisedLine, ...added, ...moved],
+    done: completedConfigurationLines(finishing, fileEntries, home.adding, raisedCoreLines(core, before, following)),
     ...scannersFloor === undefined ? {} : { scannersFloor },
     packs: items,
   };

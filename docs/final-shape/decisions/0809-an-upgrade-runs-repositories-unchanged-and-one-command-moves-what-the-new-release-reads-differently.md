@@ -58,12 +58,18 @@ neither, and the pack gate in (1) is recorded in no decision.
      repository's rule files to this release's language), `configuration` (`.rerail/packs.json` into
      `.rerail/rerail.json`, through `rerail config migrate`'s own planner). The configuration is last: it is the one
      step a release before 0.3.0 cannot follow.
-   - Each step plans from what is on disk and writes nothing while planning. Without `--apply` the command shows the
-     plan: each file's diff, and each rule, setting and pack the step moves, rewrites, keeps or refuses, with the
-     reason and the fix. `--apply` applies the steps of this computer; the steps of the repository are planned and
-     shown, and applied only with `--repository-files`, the person's statement that item 3's condition holds.
-   - Before a step writes, the files it changes and the database (when it changes it) are copied into
-     `<home>/backups/migrate-<time>-<pid>/`, listed in `backup.json`. Every write goes through one writer: a file is
+   - Each step plans from what is on disk and writes nothing while planning. The default machine-only plan discovers
+     repository rule files without native compilation or tests, reporting that validation is deferred rather than
+     claiming the files are validated. An explicit repository preview (`--dry-run --repository-files`), selected
+     steps (`--only`), and `rerail rules migrate` obtain the full native-validated syntax plan: each file's diff and
+     each rule, setting and pack moved, rewritten, kept or refused, with the reason and fix. Direct syntax-planner
+     callers retain full validation by default; applying a discovery plan validates before writing. `--apply` applies
+     this computer's steps; repository writes still require `--repository-files`, the statement in item 3.
+   - Before a step writes, existing files and the existing database it changes are copied into
+     `<home>/backups/migrate-<time>-<pid>/`, listed in `backup.json`. File records with `copy: null` retain prior absence,
+     including a newly created database and sidecars. Later steps cannot replace that absence with an after-image.
+     Undo requires quiescent writers: remove absent-before paths, restore recorded file copies, and restore a saved
+     database without stale WAL/SHM files. Every write goes through one writer: a file is
      replaced whole (a temporary file renamed over it) and left alone when it already holds the text; a database
      change is one transaction.
    - After a step applies, it is planned again; a plan with something still pending is reported as a step that did not
@@ -77,8 +83,9 @@ neither, and the pack gate in (1) is recorded in no decision.
    - One run at a time per home (`locks/migrate.lock`): a second is refused at once.
    - A choice the data cannot make (whether a rule is the team's or a person's) is a question: asked at a terminal,
      else answered with `--choose <question>=<answer>`; unanswered, the step waits, and nothing is guessed.
-   - It exits 1 when an item is refused, a step fails or does not finish, or, with `--check`, when a step `--apply`
-     would run has something to do; a step waiting for `--repository-files` or for an answer is no failure. `--json`
+   - It exits 1 when installed-pack refresh fails, an applicable step refuses an item, fails or does not finish, or,
+     with `--check`, when a step `--apply` would run has something to do. A repository step without consent and a step
+     waiting for an answer are not failures; deferred validation is not a success claim. `--json`
      prints `rerail.migrate/1`.
    - It runs on the invoked Rerail, like configuration checking and scanning, rather than forwarding a new npm/npx
      installation's migration command into an older managed CLI that does not know it.

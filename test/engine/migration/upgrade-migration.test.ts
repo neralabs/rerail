@@ -1,9 +1,10 @@
-import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   applyMigration,
+  MigrationBackup,
   planMigration,
   plannedRemove,
   plannedWrite,
@@ -15,6 +16,8 @@ import {
   type UpgradeStep,
   type UpgradeStepId,
 } from "../../../src/engine/migration/upgrade-migration.js";
+import { openRerailDatabase } from "../../../src/engine/index.js";
+import { restoreMigrationFiles } from "../../support/upgrade/migration-backup.js";
 import { removeFolderSync } from "../../support/platform/remove-folder.js";
 
 const roots: string[] = [];
@@ -183,14 +186,126 @@ describe("applyMigration", () => {
     expect(tree(root)).toEqual(after);
   });
 
+  it("reports planning errors and still plans independent work without writing", async () => {
+    const { root, home, options } = setUp([
+      { ...movingStep("personal-rules", "machine"), plan: async () => { throw new Error("cannot inspect personal rules"); } },
+      movingStep("configuration", "repository"),
+    ]);
+    const before = tree(root);
+    const result = await planMigration(options);
+    expect(result).toMatchObject({ applied: false, pending: true, backup: null, steps: [
+      { applied: false, stopped: "cannot inspect personal rules", pending: true },
+      { applied: false, pending: true },
+    ] });
+    expect(result.steps[1]!.files.map(file => file.action)).toEqual(["write", "remove"]);
+    expect(tree(root)).toEqual(before);
+    expect(readdirSync(home)).toEqual([]);
+  });
+
+  it.each(["plan", "backup", "re-plan"] as const)("retains earlier progress and its backup after a %s failure, and applies independent work", async phase => {
+    const { root, options } = setUp([]);
+    const old = readFileSync(join(root, "old.json"), "utf8");
+    const changed = join(root, "changed.json");
+    const independent = join(root, "independent.json");
+    let completed = false;
+    const failing: UpgradeStep = {
+      id: "custom-rules", title: "The failing step", scope: "repository",
+      async plan() {
+        if (phase === "plan" || completed) throw new Error(`${phase} failed`);
+        // A planned file can have become a directory before backup reads it.
+        const files = phase === "backup"
+          ? [{ path: root, action: "write" as const, diff: "" }]
+          : [plannedWrite(changed, "changed\n", "changed.json")!];
+        return { ...NOTHING, pending: true, files };
+      },
+      async apply(context) {
+        context.writer.write(changed, "changed\n");
+        completed = true;
+        return { lines: ["changed the file"], items: [{ kind: "file", id: "changed", outcome: "rewrite" }] };
+      },
+    };
+    const later: UpgradeStep = {
+      id: "repository-packs", title: "Independent work", scope: "repository",
+      async plan() {
+        const file = plannedWrite(independent, "independent\n", "independent.json");
+        return file === undefined ? NOTHING : { ...NOTHING, pending: true, files: [file] };
+      },
+      async apply(context) {
+        context.writer.write(independent, "independent\n");
+        return { lines: [], items: [] };
+      },
+    };
+    const result = await applyMigration({ ...options, steps: [movingStep("personal-rules", "machine"), failing, later] });
+    expect(result.steps[0]).toMatchObject({ applied: true, converged: true });
+    expect(result.steps[1]).toMatchObject({
+      applied: phase === "re-plan", converged: phase === "re-plan" ? false : null,
+      stopped: phase === "backup" ? expect.stringContaining(root) : `${phase} failed`,
+    });
+    if (phase === "re-plan") {
+      expect(result.steps[1]!.result).toEqual(["changed the file"]);
+      expect(result.steps[1]!.items).toEqual([{ kind: "file", id: "changed", outcome: "rewrite" }]);
+    }
+    expect(result.steps[2]).toMatchObject({ applied: true, converged: true });
+    expect(readFileSync(join(root, "new.json"), "utf8")).toBe(old);
+    expect(readFileSync(independent, "utf8")).toBe("independent\n");
+    expect(existsSync(changed)).toBe(phase === "re-plan");
+    const saved = JSON.parse(readFileSync(join(result.backup!, "backup.json"), "utf8")) as { files: Array<{ original: string; copy: string | null }> };
+    const original = saved.files.find(file => file.original === join(root, "old.json"))!;
+    expect(original.copy).not.toBeNull();
+    expect(readFileSync(join(result.backup!, original.copy!), "utf8")).toBe(old);
+  });
+
   it("copies each file a step changes, as it was, before it changes it", async () => {
     const { root, options } = setUp([movingStep("configuration", "repository")]);
     const old = readFileSync(join(root, "old.json"), "utf8");
     const { backup } = await applyMigration(options);
-    const listed = JSON.parse(readFileSync(join(backup!, "backup.json"), "utf8")) as { files: { original: string; copy: string }[]; database: string | null };
+    const listed = JSON.parse(readFileSync(join(backup!, "backup.json"), "utf8")) as { files: { original: string; copy: string | null }[]; database: string | null };
     expect(listed.database).toBeNull();
-    expect(listed.files.map(file => file.original)).toEqual([join(root, "old.json")]);
-    expect(readFileSync(join(backup!, listed.files[0]!.copy), "utf8")).toBe(old);
+    expect(listed.files).toEqual([
+      { original: join(root, "new.json"), copy: null },
+      { original: join(root, "old.json"), copy: expect.any(String) },
+    ]);
+    expect(readFileSync(join(backup!, listed.files[1]!.copy!), "utf8")).toBe(old);
+    restoreMigrationFiles(backup!);
+    expect(tree(root)).toEqual({ "old.json": old });
+  });
+
+  it("records newly created team, helper and home ownership paths once, before later steps rewrite them", () => {
+    const root = folder("rerail-migrate-new-files-");
+    const home = folder("rerail-migrate-new-home-");
+    const paths = [
+      join(root, ".rerail/rules/team.rerail"),
+      join(root, ".rerail/rules/lib/helper.rerail"),
+      join(home, "rules/personal.rerail"),
+      join(home, "rules.json"),
+    ];
+    for (const path of paths) mkdirSync(dirname(path), { recursive: true });
+    const backup = new MigrationBackup(home, true);
+    const plan = { files: paths.map(path => ({ path })), database: false };
+    backup.save(plan);
+    for (const path of paths) writeFileSync(path, "first step\n");
+    backup.save(plan);
+    for (const path of paths) writeFileSync(path, "later step\n");
+    const manifest = JSON.parse(readFileSync(join(backup.folder!, "backup.json"), "utf8")) as { files: { original: string; copy: string | null }[] };
+    expect(manifest.files).toEqual(paths.map(original => ({ original, copy: null })));
+    restoreMigrationFiles(backup.folder!);
+    expect(paths.map(path => existsSync(path))).toEqual(paths.map(() => false));
+  });
+
+  it("records a previously absent database and its sidecars instead of advertising a nonexistent database copy", () => {
+    const home = folder("rerail-migrate-new-database-");
+    const backup = new MigrationBackup(home, true);
+    backup.save({ files: [], database: true });
+    const db = openRerailDatabase(join(home, "rerail.sqlite"));
+    db.$client.close();
+    backup.save({ files: [], database: true });
+    const manifest = JSON.parse(readFileSync(join(backup.folder!, "backup.json"), "utf8")) as { database: string | null; files: { original: string; copy: string | null }[] };
+    expect(manifest.database).toBeNull();
+    expect(manifest.files).toEqual(["rerail.sqlite", "rerail.sqlite-wal", "rerail.sqlite-shm"].map(name => ({ original: join(home, name), copy: null })));
+    restoreMigrationFiles(backup.folder!);
+    expect(existsSync(join(home, "rerail.sqlite"))).toBe(false);
+    expect(existsSync(join(home, "rerail.sqlite-wal"))).toBe(false);
+    expect(existsSync(join(home, "rerail.sqlite-shm"))).toBe(false);
   });
 
   it("refuses a second migration of the same home while one runs", async () => {

@@ -8,7 +8,7 @@ import { and, eq, isNull, sql } from "drizzle-orm";
 import { homeRulesFilePath, readHomeRulesFile } from "../catalog/home-rules/home-rules-file.js";
 import { textRealPath } from "../catalog/checkout-control.js";
 import { ruleFilenameSlug } from "../catalog/migration/rule-migration.js";
-import { rerailFilesToPort } from "../catalog/migration/rule-syntax-migration.js";
+import { ruleSyntaxDiscovery } from "../catalog/migration/rule-syntax-migration.js";
 import { PACKS_FILE } from "../catalog/packs-file/packs-file.js";
 import { REPOSITORY_MANIFEST_FILE } from "../catalog/repository-rules/repository-manifest.js";
 import { lookupCheckout } from "../catalog/repository-registry.js";
@@ -100,7 +100,7 @@ const DETECTORS: Partial<Record<PendingMigration["step"], (place: DetectionPlace
   },
   "repository-packs": place => repositoryPacksSummary(repositoryPackPlans(place.repository, place.coreVersion)),
   "rule-syntax": place => {
-    const files = rerailFilesToPort(place.repository, place.coreVersion);
+    const files = ruleSyntaxDiscovery(place.repository, place.coreVersion).needingPort;
     return files === 0 ? undefined : `${files === 1 ? "1 .rerail rule file is" : `${files} .rerail rule files are`} not marked with the rule language they are written for, or need a port`;
   },
   configuration: place => existsSync(join(place.repository, PACKS_FILE)) ? `${PACKS_FILE} can move into ${REPOSITORY_MANIFEST_FILE}` : undefined,
