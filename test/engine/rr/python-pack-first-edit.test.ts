@@ -7,10 +7,10 @@ import * as checks from "../../../src/engine/catalog/pack-compile-checks.js";
 import { loadRuleCatalog } from "../../../src/engine/catalog/rule-catalog.js";
 import { setRuleSetting } from "../../../src/engine/catalog/rule-configuration.js";
 import { CheckoutCatalogs } from "../../../src/engine/code-rule/code-rule-dsl-catalog.js";
-import { localWorkerBudgets } from "../../../src/engine/rr/rr-budgets.js";
+import { localWorkerBudgets, preparationBudgets } from "../../../src/engine/rr/rr-budgets.js";
 import { CheckoutRerailRuns } from "../../../src/engine/rr/rr-checkout-runs.js";
 import { RrLocalPool } from "../../../src/engine/rr/rr-local-pool.js";
-import { prepareInstalledPacks } from "../../../src/engine/rr/programs/rr-pack-program.js";
+import { localProgram, prepareInstalledPacks } from "../../../src/engine/rr/programs/rr-pack-program.js";
 import { RrSession } from "../../../src/engine/rr/rr-session.js";
 import { addPackSpecs } from "../../../src/setup/index.js";
 import { PACK_RULE_TIMEOUT } from "../../support/engine/pack-rerail-rule.js";
@@ -75,9 +75,15 @@ function checkout(root: string, catalogs: CheckoutCatalogs, pool: RrLocalPool, o
   return { runs, edit };
 }
 
+/** The program installation stored: slow.py's installation under another engine replaces it, so each case keeps it. */
+async function installedProgram(): Promise<void> {
+  vi.stubEnv("RERAIL_HOME", home);
+  await prepareInstalledPacks(home, loadRuleCatalog(), [{ id: "python" }]);
+}
+
 it.each(["bad.py", "test_bad.py", "__init__.py", "bad.pyi", "reused.py", "configured.py", "upgraded.py", "slow.py"])(
   "reads a prepared Python program on the first edit of %s", { timeout: PACK_RULE_TIMEOUT }, async name => {
-    vi.stubEnv("RERAIL_HOME", home);
+    await installedProgram();
     const root = mkdtempSync(join(home, "checkout-"));
     mkdirSync(join(root, "app"));
     const repositoryKey = setUpTestRepository(root, { packs: ["python"] });
@@ -129,3 +135,34 @@ it.each(["bad.py", "test_bad.py", "__init__.py", "bad.pyi", "reused.py", "config
     }
   },
 );
+
+// A stored program holds no file of a checkout, and a file-local check reads only the file the hook reported: another
+// writer's file cannot change what it finds, and a full run finds that file's own.
+it("finds what a full run without the stored program finds in the reported file, beside a file no hook reported", { timeout: PACK_RULE_TIMEOUT }, async () => {
+  await installedProgram();
+  const root = mkdtempSync(join(home, "checkout-"));
+  mkdirSync(join(root, "app"));
+  setUpTestRepository(root, { packs: ["python"] });
+  const catalogs = new CheckoutCatalogs();
+  const { pool, reports } = workers(root);
+  const { runs, edit } = checkout(root, catalogs, pool, false);
+  try {
+    await runs.open();
+    writeFileSync(join(root, "app", "other.py"), source);
+    const checked = await edit("app/bad.py", source);
+    expect(reports().some(line => line.startsWith("  - read from the store:"))).toBe(true);
+    const rules = catalogs.catalog(root).snapshot().rerailRules.filter(rule => rule.fileLocal && rule.placement.some(entry => entry.mode !== null));
+    const { policies, options } = localProgram(rules);
+    const full = new RrSession(preparationBudgets());
+    try {
+      const outcome = await full.run(root, { policies: [...policies], options: { ...options } }, preparationBudgets().deadlineMs);
+      const found = (path: string) => outcome.status === "completed" ? outcome.findings.filter(finding => finding.path === path).map(finding => finding.policy).sort() : outcome;
+      expect([found("app/bad.py"), found("app/other.py")]).toEqual([checked, expected]);
+    } finally {
+      await full.close();
+    }
+  } finally {
+    await runs.close();
+    catalogs.close();
+  }
+});
