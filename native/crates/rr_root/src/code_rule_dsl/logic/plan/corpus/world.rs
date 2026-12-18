@@ -607,6 +607,60 @@ impl World {
         Some(loaded)
     }
 
+    /// Records a file-system request whose previous answer was kept by the cone rounds' journal check (`still_fn`),
+    /// so `consulted()` still names every directory, file, digest, interface or refused path the run depended on.
+    /// Reads only cached observer entries (no file body reads) when the path is trusted.
+    pub fn record_kept_request(&mut self, req: &str, asked: &str) {
+        match req {
+            "rr_dir_req" => {
+                if !self.dirs.contains_key(asked) {
+                    let _ = self.dir(asked);
+                }
+            }
+            "rr_digest_req" => {
+                if !self.digests.contains_key(asked) {
+                    let digest = self.allowed(asked).and_then(|p| {
+                        if crate::git_workspace::snapshot::contains(&p) {
+                            crate::git_workspace::snapshot::is_file(&p)
+                                .then(|| self.read_file(asked, &p).map(|(_, d)| hex(&d)))
+                                .flatten()
+                        } else {
+                            let is_file = super::observe(|o| o.kind(&p)) == crate::content_store::observe::Kind::File;
+                            is_file.then(|| super::observe(|o| o.digest(&p))).flatten().map(|d| hex(&d))
+                        }
+                    });
+                    if let Some(d) = digest {
+                        self.digests.insert(asked.to_owned(), d);
+                    } else {
+                        self.refused.insert(asked.to_owned());
+                    }
+                }
+            }
+            crate::code_rule_dsl::logic::rr::INTERFACE_REQUEST => {
+                let _ = self.interface(asked);
+            }
+            // `rr_file_req` and language answerers (e.g. `c_include`, `c_define`) consult files by content digest
+            // (`world.read` emits `("file", asked, digest)` or `("refused", asked, probe)`).
+            _ => {
+                if !self.files.contains_key(asked) && !self.read.contains_key(asked) {
+                    let digest = self.allowed(asked).and_then(|p| {
+                        if crate::git_workspace::snapshot::contains(&p) {
+                            self.read_file(asked, &p).map(|(_, d)| hex(&d))
+                        } else {
+                            let is_file = super::observe(|o| o.kind(&p)) == crate::content_store::observe::Kind::File;
+                            is_file.then(|| super::observe(|o| o.digest(&p))).flatten().map(|d| hex(&d))
+                        }
+                    });
+                    if let Some(d) = digest {
+                        self.read.insert(asked.to_owned(), d);
+                    } else {
+                        self.refused.insert(asked.to_owned());
+                    }
+                }
+            }
+        }
+    }
+
     /// What the run's requests consulted, each as (what, path, digest): a directory's entries, a file's lines, a
     /// loaded document's bytes, and for a path refused or missing what is there now (decision 0083 §2). A run whose
     /// consulted things are all as they were would ask, load and derive the same (`still`).
