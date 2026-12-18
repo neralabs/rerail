@@ -24,6 +24,7 @@ import { isRepositoryManifestPath, REPOSITORY_MANIFEST_FILE } from "../engine/ca
 import { isWorktreePack, WORKTREE_PACK_ID, worktreeRuleCatalog, worktreeRulesDirectory, type RuleFile } from "../engine/catalog/worktree-pack.js";
 import { recordedRepositoryRules, recordedRuleFiles } from "../engine/catalog/repository-rules/recorded-rules.js";
 import { openRerailDatabase, RERAIL_DATABASE_FILE, type RerailDatabase } from "../engine/storage/database.js";
+import { prepareInstalledPacks } from "../engine/rr/programs/rr-pack-program.js";
 import { streamProgress } from "../runtime/progress.js";
 import { workspacePacks, workspaceStartState, type WorkspacePacks } from "../runtime/repository-start.js";
 import {
@@ -779,6 +780,10 @@ async function update(args: readonly string[], usage: () => string, store: PackS
   // channel `rerail update` recorded; under a signed profile, the recorded one.
   const channel = packsUpdateChannelSlot(restricted ? undefined : checkoutChannel(process.cwd()), process.env, updateChannel(store.home), restricted);
   const run = await updatePacks(store, streamProgress(process.stderr), undefined, channel);
+  // `rerail update` ends with this command, run by the core it made active. A stored program names the engine that
+  // prepared it, so the packs no update moved are prepared again here rather than at a session's first edit.
+  const catalog = loadRuleCatalog(store.home);
+  await prepareInstalledPacks(store.home, catalog, [...catalog.packs.values()]);
   if (run.problems.length > 0) {
     process.stderr.write(`warning: could not check every rule pack for a newer version: ${run.problems.map(clean).join("; ")}\n`);
   }
