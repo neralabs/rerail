@@ -915,13 +915,16 @@ function rrFindingSources(root: string, paths: readonly string[] | null): (findi
   const audit = { workspaceRoot: root, scope: paths === null ? "repository" as const : "touched-files" as const, mode: "log" as const, revision: 0, catalogRevision: null, ruleRevisions: [], paths: [...paths ?? []] };
   const read = fileReader(root);
   return (finding, diagnostic, mode) => {
-    const text = diagnostic.path === null || diagnostic.span === undefined ? undefined : read(diagnostic.path);
-    const span = text === undefined ? undefined : sourceSpanOf(text, diagnostic.span!.start, diagnostic.span!.end);
-    if (span === undefined) return;
-    const id = rrFindingId({ policy: diagnostic.policy, clause: diagnostic.clause, code: diagnostic.code, path: diagnostic.path!, span });
+    const path = diagnostic.path;
+    if (path === null || path === "") return;
+    // A finding of the whole file has no span, as the daemon's has none; one whose place the file no longer holds is left out.
+    const text = diagnostic.span === undefined ? undefined : read(path);
+    const span = text === undefined ? null : sourceSpanOf(text, diagnostic.span!.start, diagnostic.span!.end) ?? undefined;
+    if (span === undefined || (span === null && diagnostic.span !== undefined)) return;
+    const id = rrFindingId({ policy: diagnostic.policy, clause: diagnostic.clause, code: diagnostic.code, path, span });
     const violation: CodeRuleViolation = {
       id, ruleId: diagnostic.policy, clauseId: diagnostic.clause, code: diagnostic.code, mode: mode as CodeRuleViolation["mode"],
-      message: diagnostic.message, path: diagnostic.path!, span, captures: {}, variables: {},
+      message: diagnostic.message, path, ...(span === null ? {} : { span }), captures: {}, variables: {},
     };
     rememberFindingSource(finding, { audit, violation });
   };

@@ -10,6 +10,7 @@ import { CLEARED_AGENT_SESSION_VARIABLES } from "./environment/agent-session-var
 const priorRerailHome = process.env.RERAIL_HOME;
 const priorContentStorePath = process.env.RERAIL_CONTENT_STORE_PATH;
 const priorCosts = process.env.RERAIL_COSTS;
+const priorSessionEndScans = process.env.RERAIL_SESSION_END_SCANS;
 const priorUserHome = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
 const priorGitConfig = { GIT_CONFIG_NOSYSTEM: process.env.GIT_CONFIG_NOSYSTEM, GIT_CONFIG_GLOBAL: process.env.GIT_CONFIG_GLOBAL };
 // The person's own agent settings, watched for this file's whole run: a test that writes a temp folder into them
@@ -49,6 +50,8 @@ process.env.RERAIL_CONTENT_STORE_PATH = join(contentStoreDirectory, "content.sql
 // Tests write no cost statistics unless asked to (release engine builds lack `test-hooks` and would otherwise open
 // `userHome/.cache/rerail/costs.sqlite`, holding it open across afterAll removal on Windows).
 process.env.RERAIL_COSTS = "off";
+// Daemons scan nothing as their sessions end (`runtime/daemon/session-end-scans.ts`): a test that checks those scans starts its own.
+process.env.RERAIL_SESSION_END_SCANS = "off";
 // Every experimental feature starts off, whatever the shell running the tests turned on (`RERAIL_EXPERIMENTAL=1`, or
 // one feature's own variable): a test that needs one stubs its variable.
 for (const name of Object.keys(process.env)) {
@@ -69,6 +72,8 @@ afterAll(async () => {
     else process.env.RERAIL_CONTENT_STORE_PATH = priorContentStorePath;
     if (priorCosts === undefined) delete process.env.RERAIL_COSTS;
     else process.env.RERAIL_COSTS = priorCosts;
+    if (priorSessionEndScans === undefined) delete process.env.RERAIL_SESSION_END_SCANS;
+    else process.env.RERAIL_SESSION_END_SCANS = priorSessionEndScans;
     for (const [name, value] of Object.entries({ ...priorUserHome, ...priorGitConfig })) {
       if (value === undefined) delete process.env[name];
       else process.env[name] = value;

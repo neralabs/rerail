@@ -217,7 +217,7 @@ async function runHeadlessScanCommand(args: readonly string[], options: AuditCli
   const ruleDocuments = new Map<string, RuleDocument>();
   const report = await runHeadlessScan(headlessScanOptions(parsed, ruleDocuments, options));
   print(options, parsed.flags.has("--json"), report, describeScan(report));
-  if (!parsed.values.has("--revision") && parsed.rr.length === 0) recordInHistory(report);
+  if (!parsed.values.has("--revision") && parsed.rr.length === 0) await recordInHistory(report, historyOrigin(parsed.values.get("--history-origin")));
   // Internal testing: with a remote added, the report goes to it too (the daemon or `rerail remote push` sends it).
   if (!parsed.flags.has("--no-send") && report.status === "completed" && remoteSinkEnabled()) queueScanForRemotes(report, ruleDocuments, options);
   return scanExitCode(report, parsed.flags);
@@ -293,6 +293,8 @@ function parseScanArguments(args: readonly string[]): ScanArguments {
       case "--analysis-scope":
       case "--rules-ref":
       case "--channel":
+      // The daemon's scan at a session's end records its findings as the working tree's state (`runtime/daemon/session-end-scans.ts`).
+      case "--history-origin":
         values.set(argument, requireValue(args, index, argument));
         index += 2;
         break;
@@ -331,11 +333,16 @@ function headlessScanOptions({ values, packs, rr, paths }: ScanArguments, ruleDo
  * where that home is at this build's schema. The scan's result stands without it: a history it cannot write is told on
  * stderr, and the exit code is the scan's.
  */
-function recordInHistory(report: ScanReport): void {
+function historyOrigin(value: string | undefined): "scan" | "state" {
+  if (value === undefined || value === "scan" || value === "state") return value ?? "scan";
+  throw new Error(`--history-origin must be scan or state, not ${value}`);
+}
+
+async function recordInHistory(report: ScanReport, origin: "scan" | "state"): Promise<void> {
   const databasePath = defaultRerailDatabasePath();
   if (!existsSync(databasePath)) return;
   try {
-    recordScanFindings(report, databasePath, "scan", `scan-${report.scanId}`);
+    await recordScanFindings(report, databasePath, origin, `scan-${report.scanId}`);
   } catch (error) {
     process.stderr.write(`rerail: scan not recorded in Rerail's history: ${error instanceof Error ? error.message : String(error)}\n`);
   }

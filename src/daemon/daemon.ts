@@ -1,4 +1,5 @@
 import { createPrivateKey, randomBytes, X509Certificate } from "node:crypto";
+import { SessionEndScans, sessionEndScansOff } from "../runtime/daemon/session-end-scans.js";
 import { constants, createReadStream, existsSync, realpathSync } from "node:fs";
 import { open, readFile, stat, rm, type FileHandle } from "node:fs/promises";
 import { createServer, type RequestListener, type Server as HttpServer } from "node:http";
@@ -651,6 +652,7 @@ interface StartedServices {
   nativeServer?: NativeSessionServer;
   server?: DaemonServer;
   worktreeWalks?: RepositoryWorktreeWalks;
+  sessionEndScans?: SessionEndScans;
 }
 
 /**
@@ -658,7 +660,7 @@ interface StartedServices {
  * database last, once nothing uses it. The start's own error is the one thrown; a close that failed too is written to
  * stderr, so a later EADDRINUSE has its cause on record.
  */
-async function closeAfterFailedStart({ engineService, nativeServer, server, worktreeWalks }: StartedServices, stores: DatabaseApiStores): Promise<void> {
+async function closeAfterFailedStart({ engineService, nativeServer, server, worktreeWalks, sessionEndScans }: StartedServices, stores: DatabaseApiStores): Promise<void> {
   // A watch of the untaken folder holds it open, and on Windows keeps the home from being removed: the engine service's
   // close ends it first.
   const failed = (what: string, reason: unknown): void => {
@@ -673,8 +675,9 @@ async function closeAfterFailedStart({ engineService, nativeServer, server, work
   settled.forEach((outcome, index) => {
     if (outcome.status === "rejected") failed(closing[index]![0], outcome.reason);
   });
-  // After both servers: their sessions have let go of the worktrees.
+  // After both servers: their sessions have let go of the worktrees, and ask for no more scans.
   worktreeWalks?.close();
+  await sessionEndScans?.stop();
   try {
     stores.close();
   } catch (reason) {
@@ -735,6 +738,7 @@ export class RerailDaemon {
   readonly #nativeServer: NativeSessionServer;
   /** The walks of the repositories' other worktrees, shared by the sessions of both servers; closed after both. */
   readonly #worktreeWalks: RepositoryWorktreeWalks;
+  readonly #sessionEndScans: SessionEndScans;
   readonly #nativeToken: string;
   readonly #accessToken: string;
   /** The one-time codes this daemon's dashboard links carry; exchanged for the capability at most once each. */
@@ -767,7 +771,7 @@ export class RerailDaemon {
 
   private constructor({
     server, engineService, kernelSocketPath, stores, options, databasePath, native, ui, workspaceRoot, nativeServer, nativeToken, accessToken, accessCodes,
-    portTaken, mergeAssist, worktreeWalks, tlsFingerprint256,
+    portTaken, mergeAssist, worktreeWalks, sessionEndScans, tlsFingerprint256,
   }: {
     server: DaemonServer;
     engineService: EngineService;
@@ -780,6 +784,7 @@ export class RerailDaemon {
     workspaceRoot: string;
     nativeServer: NativeSessionServer;
     worktreeWalks: RepositoryWorktreeWalks;
+    sessionEndScans: SessionEndScans;
     nativeToken: string;
     accessToken: string;
     accessCodes: DashboardAccessCodes;
@@ -803,6 +808,7 @@ export class RerailDaemon {
     this.#workspaceRoot = workspaceRoot;
     this.#nativeServer = nativeServer;
     this.#worktreeWalks = worktreeWalks;
+    this.#sessionEndScans = sessionEndScans;
     this.#nativeToken = nativeToken;
     this.#accessToken = accessToken;
     this.#accessCodes = accessCodes;
@@ -856,6 +862,9 @@ export class RerailDaemon {
       // Pi sessions in worktrees of one repository read them once, through the engine's one watch.
       const worktreeWalks = engineWorktreeWalks();
       started.worktreeWalks = worktreeWalks;
+      // One scan at a time for every session's end, hook and native sessions alike (decision 0801).
+      const sessionEndScans = new SessionEndScans(sessionEndScansOff() ? async () => undefined : undefined);
+      started.sessionEndScans = sessionEndScans;
       const engineService = await startEngineService({
         socketPath: kernelSocketPath,
         storageRoot,
@@ -866,6 +875,7 @@ export class RerailDaemon {
         earlierAccessTokens: earlierTokens,
         ...untakenEventsOption(options.stateFile, options.lateChecked),
         worktreeWalks,
+        sessionEndScans,
         ...sharedMergeAssist,
         // The timing lines of hook sessions, and the line of a hook event that was slow or whose hook disconnected, go to
         // the daemon's log. Resolved per line so the daemon's stderr (its log file) is whatever it is when the line is written.
@@ -879,7 +889,7 @@ export class RerailDaemon {
       });
       started.engineService = engineService;
       const nativeToken = randomBytes(32).toString("hex");
-      const sessions = new NativeSessionServer({ workspaceRoot, modelPath, databasePath, worktreeWalks, ...sharedMergeAssist });
+      const sessions = new NativeSessionServer({ workspaceRoot, modelPath, databasePath, worktreeWalks, sessionEndScans, ...sharedMergeAssist });
       started.nativeServer = sessions;
       const accessCodes = new DashboardAccessCodes();
       const app = daemonApp({
@@ -896,7 +906,7 @@ export class RerailDaemon {
       if (portTaken !== undefined) process.stderr.write(`rerail daemon: port ${portTaken} is held by another process; listening on another port\n`);
       daemon = new RerailDaemon({
         server, engineService, kernelSocketPath: engineService.socketPath, stores, options, databasePath, native, ui, workspaceRoot,
-        nativeServer: sessions, nativeToken, accessToken, accessCodes, portTaken, tlsFingerprint256, worktreeWalks, ...sharedMergeAssist,
+        nativeServer: sessions, nativeToken, accessToken, accessCodes, portTaken, tlsFingerprint256, worktreeWalks, sessionEndScans, ...sharedMergeAssist,
       });
       await daemon.#announce(remembered);
       daemon.#statusLines = options.statusLines?.(stores);
@@ -1178,6 +1188,8 @@ export class RerailDaemon {
         await this.#engineService.close();
       } finally {
         this.#worktreeWalks.close();
+        // Once the sessions have closed, which ask for no more: the scan running is killed.
+        await this.#sessionEndScans.stop();
         await this.#mergeAssist?.stop();
         // Once the sessions have closed, which list nested checkouts no more: a checkout's submodules asked again off
         // the thread end here, with their Git.

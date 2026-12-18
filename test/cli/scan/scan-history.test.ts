@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import Database from "better-sqlite3";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { runAuditCommand } from "../../../src/cli/audit-cli.js";
 import type { ScanReport } from "../../../src/cli/headless-scan.js";
@@ -70,6 +71,36 @@ describe("rerail scan's history", () => {
       if (run.status !== "completed") throw new Error(JSON.stringify(run));
       const keys = run.findings.map(finding => [finding.clause, finding.path, JSON.stringify(finding.span), finding.code].join("\u001f"));
       expect((rows as { key: string }[]).map(row => row.key).sort()).toEqual(keys.sort());
+    } finally {
+      database.$client.close();
+    }
+  }, 120_000);
+
+  // The daemon's scan at a session's end runs beside the daemon, which may hold the write lock as the scan records.
+  it("records the daemon's scan at a session's end as the working tree's state, waiting while another holds the write lock", async () => {
+    const { root, databasePath } = branch();
+    // Taken as the report is printed, just before the scan records it, and given back while the record may still wait.
+    const holder = new Database(databasePath);
+    let released: Promise<void> | undefined;
+    const stdout = {
+      write: () => {
+        holder.exec("BEGIN IMMEDIATE");
+        released = new Promise<void>(release => setTimeout(() => { holder.exec("COMMIT"); release(); }, 2_000));
+        return true;
+      },
+    };
+    try {
+      expect(await runAuditCommand("scan", ["--repo", root, "--scope", "git-diff", "--base", "main", "--history-origin", "state", "--json", "--no-send"],
+        { home: join(root, ".home"), stdout })).toBe(0);
+    } finally {
+      await released;
+      holder.close();
+    }
+    const database = openRerailDatabase(databasePath);
+    try {
+      expect(database.$client.prepare(`SELECT audit.origin, audit.scope, fact.at_merge_base AS atMergeBase
+        FROM audit_violations fact JOIN audits audit USING (audit_id) ORDER BY fact.ordinal`).all())
+        .toEqual([{ origin: "state", scope: "touched-files", atMergeBase: 1 }, { origin: "state", scope: "touched-files", atMergeBase: 0 }]);
     } finally {
       database.$client.close();
     }

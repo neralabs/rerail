@@ -15,7 +15,8 @@ import type { AuditInput, AuditOrigin } from "./audit.js";
 import { SqliteAuditStore } from "./audit-store.js";
 import type { CodeRuleSourceSpan, CodeRuleViolation } from "../code-rule/code-rule.js";
 import { openRerailDatabaseAsIs } from "../storage/database.js";
-import { flushRecordWrites } from "../storage/record-writes.js";
+import { openRecordWriter } from "../storage/record-writes.js";
+import { lookupCheckout } from "../catalog/repository-registry.js";
 import { tableColumns } from "../storage/table-probe.js";
 
 /** Where one finding of a scan's report came from: the audit that found it, and the violation as that audit has it. */
@@ -77,25 +78,34 @@ interface ScannedFindings {
  * `origin`, one audit for each audit of the scan with findings, under `sessionId`, the session that ran it (none
  * owns them). Records nothing when the file is not at this build's history schema, which this never changes, or when
  * the scan, or its comparison with the merge base, failed. A finding with no `introduced`, as where there is no default
- * branch, is the merge base's: nothing is introduced. Returns how many audits it recorded.
+ * branch, is the merge base's: nothing is introduced. Waits while another process, as the daemon, holds the write lock,
+ * as long as a record may wait. Returns how many audits it recorded; throws when one could not be written.
  */
-export function recordScanFindings(report: ScannedFindings, databasePath: string, origin: Extract<AuditOrigin, "scan" | "state">, sessionId: string): number {
+export async function recordScanFindings(
+  report: ScannedFindings, databasePath: string, origin: Extract<AuditOrigin, "scan" | "state">, sessionId: string,
+): Promise<number> {
   const byAudit = report.status === "completed" && report.mergeBase?.status !== "failed" ? findingsByAudit(report) : new Map();
   if (byAudit.size === 0) return 0;
   const database = openRerailDatabaseAsIs(databasePath);
   const store = new SqliteAuditStore(databasePath, database, "owned");
+  const writes = openRecordWriter(databasePath);
   try {
     if (!tableColumns(database.$client, "audit_violations").includes("at_merge_base")) return 0;
-    // The repository a checkout is recorded under owns its audits: one Rerail has no record of has no history.
-    const recorded = new Set(database.$client.prepare("SELECT checkout_path FROM checkouts").pluck().all() as string[]);
-    const kept = [...byAudit].filter(([audit]) => recorded.has(audit.workspaceRoot));
-    for (const [audit, violations] of kept) {
-      const auditId = store.start({ ...audit, sessionId, owner: "repository", mode: "log", origin });
+    const started = [...byAudit].flatMap(([audit, violations]) => {
+      // The repository a checkout is recorded under owns its audits: one Rerail has no record of has no history.
+      const workspaceRoot = lookupCheckout(database, audit.workspaceRoot)?.checkoutPath;
+      if (workspaceRoot === undefined) return [];
+      const auditId = store.start({ ...audit, workspaceRoot, sessionId, owner: "repository", mode: "log", origin });
       store.finish(auditId, { status: "completed", violations });
-    }
-    flushRecordWrites(databasePath);
-    return kept.length;
+      return [auditId];
+    });
+    await writes.settled();
+    const finished = database.$client.prepare(`SELECT count(*) FROM audits WHERE status = 'completed' AND audit_id IN (${started.map(() => "?").join(", ")})`);
+    const recorded = started.length === 0 ? 0 : finished.pluck().get(...started) as number;
+    if (recorded < started.length) throw new Error(`${started.length - recorded} of ${started.length} audits were not written: the database's write lock stayed held past what a record may wait`);
+    return recorded;
   } finally {
+    writes.close();
     store.close();
   }
 }
