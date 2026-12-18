@@ -173,6 +173,9 @@ pub fn naming() -> Vec<[u8; 32]> {
 /// The record's entry of the texts' include graphs (`Texts::graphs`), each one's digest or none: with every rule file
 /// as recorded, the same graphs list the same rule files, so the check need not list them again (decision 0275).
 const GRAPHS: &str = "graphs";
+/// The frame's entries of a file's syntax or parse gap (`path`, `message`), kept across whole-run cutoffs.
+const SOURCE_GAP_INCOMPLETE: &str = "source-gap:incomplete";
+const SOURCE_GAP_PARTIAL: &str = "source-gap:partial";
 
 /// The texts' include graphs as the record's entry holds them.
 fn graphs_line(graphs: &[Option<[u8; 32]>]) -> String {
@@ -330,6 +333,7 @@ fn applied(given: Option<&super::Texts<'_>>, key: &[u8; 32], root: &Path, out: &
     let plans = kept.plans;
     let image_size = kept.size;
     let (graphs, consulted): (Vec<_>, Vec<_>) = kept.reads.into_iter().partition(|c| c.0 == GRAPHS);
+    let (gaps, consulted): (Vec<_>, Vec<_>) = consulted.into_iter().partition(|c| c.0 == SOURCE_GAP_INCOMPLETE || c.0 == SOURCE_GAP_PARTIAL);
     let Some(summary) = super::Summary::decode(&kept.summary) else {
         miss("the frame's summary does not decode");
         return Ok(None);
@@ -472,6 +476,13 @@ fn applied(given: Option<&super::Texts<'_>>, key: &[u8; 32], root: &Path, out: &
         rest.iter().filter(|c| (c.0 == "doc" && !c.2.is_empty()) || c.0 == "load").map(|c| base.join(&c.1)).collect();
     report.files = read.len();
     report.consulted = rest;
+    report.source_gaps = gaps
+        .into_iter()
+        .map(|(kind, path, message)| {
+            let code = if kind == SOURCE_GAP_INCOMPLETE { "source-incomplete" } else { "source-partial" };
+            (path, (code.to_owned(), message))
+        })
+        .collect();
     Ok(Some(report))
 }
 
@@ -560,6 +571,10 @@ pub fn record(given: &super::Texts<'_>, key: &[u8; 32], root: &Path, out: &Path,
     read.retain(|c| !((c.0 == "doc" || c.0 == "phase_doc") && c.2.is_empty() && read_docs.contains(&(c.0.clone(), c.1.clone()))));
     reads.extend(read);
     reads.push((GRAPHS.to_owned(), String::new(), graphs_line(&given.graphs)));
+    for (path, (code, message)) in &report.source_gaps {
+        let kind = if code == "source-incomplete" { SOURCE_GAP_INCOMPLETE } else { SOURCE_GAP_PARTIAL };
+        reads.push((kind.to_owned(), path.clone(), message.clone()));
+    }
     let Some(summary) = super::Summary::of(programs, &given.files, &given.graphs, given.read, root, options)?.encode() else {
         miss("not recorded: the program's summary does not encode");
         return Ok(());

@@ -43,7 +43,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 const ENTRIES: Entries = Entries::new("rerail.memo_layer");
-const SCHEMA_VERSION: &str = "v5";
+const SCHEMA_VERSION: &str = "v6";
 const DOCS_COLS: usize = 12;
 /// Maximum payload columns stored in one horizontally-striped `.blk` layer (`[doc_key, row_seq, c0..c13]` = `MAX_COLS`).
 const STRIPE_PAYLOAD_COLS: usize = MAX_COLS - 2;
@@ -1776,9 +1776,9 @@ impl LoadedMemoLayer {
                 entry.rows.insert(lr.meta.rel.clone(), (width, vals));
             }
         }
-        // Populate valid `out-*.blk` relations (plus `memo::VALUES` when present).
+        // Populate valid `out-*.blk` relations (plus entry metadata like `memo::VALUES` / `memo::SOURCE_GAP`).
         for lo in &self.outputs {
-            if lo.meta.rel != memo::VALUES && !valid.contains(lo.meta.rel.as_str()) {
+            if !memo::is_meta_output(&lo.meta.rel) && !valid.contains(lo.meta.rel.as_str()) {
                 continue;
             }
             let layer = StripeLayers::new(&lo.block, &lo.extra_blocks);
@@ -3804,5 +3804,56 @@ mod tests {
         assert_eq!(&flat[0..3], &[1, 1, 0]);
         assert_eq!(&flat[400 * 3..400 * 3 + 3], &[2, 2, 0]);
         assert_eq!(merged.probes["rr_probe_reads"].1.len(), 6);
+    }
+
+    #[test]
+    fn partial_entry_retains_source_gap() {
+        let (_dir, store) = make_store();
+        let key = layer_key("/repo", &[31u8; 32], Some("main"));
+        let table_tag = [37u8; 32];
+        let s_tag = settings_tag(None);
+        let memo_ids = BTreeMap::from([("finding".to_owned(), [41u8; 32])]);
+        let ids_dig = memo_ids_digest(&memo_ids);
+        let p_atoms = store.intern_atoms(&["broken.js"]).expect("path atom");
+        let empty_sd = StageDigests::default();
+
+        let mut e = Entry { key: 1, nodes: 12, ..Default::default() };
+        e.rows.insert(OWN_DOCS.to_owned(), (1, rerail_blocks::vector![1]));
+        memo::put_source_gap(&mut e, "broken.js", "source-incomplete", "file did not parse: error regions cover 100%");
+        let mut collector = MemoLayerCollector::default();
+        collector.record_entry(&store, 1, Content::Stored(SourceId(1)), None, "broken.js", Some(p_atoms[0]), 0, &e, &[], &|_| false, None);
+
+        let _ = store.written();
+        assert!(persist_snapshot(
+            &store,
+            PersistArgs {
+                key,
+                table_tag,
+                settings_tag: s_tag,
+                memo_ids: memo_ids.clone(),
+                memo_ids_digest: ids_dig,
+                prior: None,
+                live_doc_keys: [1].into_iter().collect(),
+                collector,
+                chunk_collectors: Vec::new(),
+                probe_specs: Vec::new(),
+                now_exports: Vec::new(),
+                probe_phased: BTreeMap::new(),
+                probe_blocks: BTreeMap::new(),
+            },
+        )
+        .expect("persist layer"));
+        store.written().expect("drain");
+
+        let partial = LoadedMemoLayer::open_partial(&store, key, &s_tag, &BTreeMap::new(), &BTreeMap::new(), &empty_sd)
+            .expect("open partial");
+        let pe = partial
+            .partial_entry(1, Content::Stored(SourceId(1)), None, i64::from(p_atoms[0]), 0, &memo_ids, &memo_ids, &BTreeSet::new(), &|_| false, &empty_sd, &store.atoms_handle())
+            .expect("partial entry");
+        assert_eq!(
+            memo::source_gap(&pe),
+            Some(("source-incomplete".to_owned(), "file did not parse: error regions cover 100%".to_owned())),
+            "partial_entry must retain memo::SOURCE_GAP even though base_memo_ids only names policy relations"
+        );
     }
 }
