@@ -646,6 +646,30 @@ describe("addPackSpecs", { timeout: COMPILING_TIMEOUT_MS }, () => {
     expect(catalog.skipped.some(entry => entry.reason.includes(folder) && entry.reason.includes("rerail packs add"))).toBe(true);
   });
 
+  it("refuses a local folder pack whose core range leaves out this core with its direct reason, while runtime catalog keeps local-source advice", async () => {
+    const home = temporaryHome();
+    const name = "rerail-pack-demo";
+    const folder = thirdPartyPack(join(home, "copies"), name, "demo", "1.0.0", ">=9.0.0");
+
+    const result = await addPackSpecs([folder], linkingPackStore(home, {}));
+    expect(result).toEqual({ problem: expect.stringMatching(/cannot be used:.*>=9\.0\.0.*\. Nothing was changed\.$/u) });
+    const problem = "problem" in result ? result.problem : "";
+    expect(problem).not.toContain("rerail packs add");
+    expect(problem).not.toContain("reinstall");
+    expect(installedPackVersion(name, home)).toBeNull();
+
+    // Once installed in the home, runtime catalog reads keep the local-source reinstall advice on `skipped.reason`.
+    installPackDirectory(folder, name, home);
+    const catalog = loadRuleCatalog(home);
+    expect(catalog.packs.has("demo")).toBe(false);
+    expect(catalog.skipped).toEqual([
+      expect.objectContaining({
+        packageName: name,
+        reason: expect.stringMatching(/>=9\.0\.0.*rerail packs add/su),
+      }),
+    ]);
+  });
+
   it("puts back a loaded pack that the install replaced with one its core range leaves out, and says why", async () => {
     const home = temporaryHome();
     // What `rerail packs add typescript` installs once `latest` moves past this core.
