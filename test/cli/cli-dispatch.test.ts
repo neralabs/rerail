@@ -94,6 +94,21 @@ describe("rerail's command dispatch", () => {
   }, 60_000);
 
   it.each([
+    [["update", "--help"], "  rerail update"],
+    [["packs", "update", "--help"], "  rerail packs update"],
+  ])("%j answers with a --profile that cannot be loaded, which the command itself refuses", (args, expectedLine) => {
+    vi.stubEnv("RERAIL_EXPERIMENTAL_ACTIVATION_PROFILES", "1");
+    const help = rerail(["--profile", "missing", ...args]);
+    expect(help.stdout).toMatch(/^Usage:\n/u);
+    expect(help.stdout).toContain(expectedLine);
+    expect(help.stderr).toBe("");
+    expect(help.status).toBe(0);
+    const run = rerail(["--profile", "missing", ...args.filter(argument => argument !== "--help")]);
+    expect(run.stderr).toContain("missing");
+    expect(run.status).toBe(1);
+  }, 60_000);
+
+  it.each([
     [["remote", "list"]],
     [["remote", "exclude", "--repo", named]],
     [["remote", "include", "--repo", named]],
