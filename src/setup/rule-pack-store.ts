@@ -6,6 +6,7 @@
  * lists into a staging folder of its own beside it, which installs nothing, checks each one as the catalog would, runs
  * its match definition against the repository, and removes the folder; only a person's answer installs.
  */
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { join, resolve, sep } from "node:path";
@@ -118,6 +119,11 @@ export interface PackStore {
    * from here, so what they check is always what was installed.
    */
   readonly home: string;
+  /**
+   * The authority supplying immutable exact versions of these packages. When present, scans may retain installations
+   * under that identity; it must change when their registry changes. Mutable/local stores leave it absent.
+   */
+  sourceIdentity?(packageNames: readonly string[]): Promise<string>;
   /** Each pack in `ids` at the version under `tag`, fetched without installing it; a pack that cannot be is a problem. */
   fetch(ids: readonly string[], tag: string): Promise<FetchedPacks>;
   /**
@@ -233,6 +239,13 @@ export function npmPackStore(home: string = defaultRerailHome(), runner: NpmRunn
   const quiet = ["--ignore-scripts", "--omit=dev", "--no-audit", "--no-fund"];
   return {
     home,
+    async sourceIdentity(packageNames) {
+      const scopes = [...new Set(packageNames.flatMap(name => /^(@[^/]+)\//u.exec(name)?.[1] ?? []))].sort(compareDeterministicStrings);
+      const keys = ["registry", ...scopes.map(scope => `${scope}:registry`)];
+      const answer = await outsideAnyProject(directory => runner(["config", "get", ...keys], { cwd: directory, timeoutMs: 10_000 }));
+      // Hash the answer: registry URLs may themselves contain credentials, which never belong in paths or records.
+      return createHash("sha256").update(JSON.stringify(keys)).update("\0").update(answer.stdout).digest("hex");
+    },
     async fetch(ids, tag) {
       if (ids.length === 0) return { fetched: [], problems: [], release: async () => {} };
       const registryProblem = await probeDiscoveryRegistry(ids[0]!, tag, npm);
