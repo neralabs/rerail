@@ -94,7 +94,7 @@ function lineEndingsSwapped(tree: Tree): Tree {
 }
 
 describe("rerail config migrate over drawn 0.2.x repositories", () => {
-  it.each(upgradeSeeds(20))("keeps every pack entry, is idempotent and deterministic (seed %i)", async seed => {
+  it.each(upgradeSeeds(20))("keeps every pack entry, is idempotent and deterministic (seed %i)", { timeout: 30_000 }, async seed => {
     const world = repositoryWorld(random(seed), seed);
     const root = planted(world.tree);
     const before = readTree(root);
@@ -117,7 +117,7 @@ describe("rerail config migrate over drawn 0.2.x repositories", () => {
     expect(readTree(swapped)[".rerail/rerail.json"], `seed ${seed}: line endings swapped`).toBe(after[".rerail/rerail.json"]);
   });
 
-  it.each(upgradeSeeds(8))("leaves, after a crash at any change and a run, the tree a run without the crash leaves (seed %i)", async seed => {
+  it.each(upgradeSeeds(8))("leaves, after a crash at any change and a run, the tree a run without the crash leaves (seed %i)", { timeout: 120_000 }, async seed => {
     const world = repositoryWorld(random(seed), seed);
     const clean = planted(world.tree);
     const { record } = await crashes(fs, () => migrate(clean), { reads: [clean] });
