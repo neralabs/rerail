@@ -42,7 +42,7 @@
 // The walk crosses files, so it is over symbols (decision 0691): each file states its defs by symbol (pt_def, as
 // call_target names them), its calls by stable node paths with what they may run and pass, its None guards and its
 // model uses (with their path and line), and its live models by qualified name; the walk joins those, and the finding
-// reads its call or argument back at its term in the migration's file, naming the model use by its path and line.
+// reads its call or argument back at its node path in the migration's file, naming the model use by its path and line.
 // Each file stages its statements with its document first (RR326). The repository-wide walk reads that column
 // at `_` to join every file's facts, not only those of the file whose finding is being evaluated.
 
@@ -54,8 +54,12 @@
 RunPythonLiveModel(c, x, m, w) :- rpl_exit_node(c, ct), rpl_finding(ct, x, m, w).
 // The repository-wide answer names both places by node paths; only the exit's own file reads it back as a node.
 // The writer resolves the model use's file and line, so no mutable position is staged.
+.decl rpl_pick_use(c: node_path, t: symbol, u: node_path, m: symbol) no_inline staged
+rpl_pick_use(ct, tq, ut, m) :- rpl_pick(ct, tq, _, ut, _, m).
+.decl rpl_def_name(g: symbol, x: symbol) no_inline staged
+rpl_def_name(gq, x) :- rpl_def(_, gq, _, x, _).
 .decl rpl_finding(c: node_path, x: symbol, m: symbol, w: node_path) staged
-rpl_finding(ct, x, m, ut) :- rpl_pick(ct, tq, _, ut, _, m), rpl_def(_, tq, _, x, _).
+rpl_finding(ct, x, m, ut) :- rpl_pick_use(ct, tq, ut, m), rpl_def_name(tq, x).
 
 // ---- what each file states --------------------------------------------------------------------------------------
 // rpl_def(d, g, q, x, w): def g (its symbol, pt_def, as call_target names it) has qualified name q and name x, in a
@@ -75,7 +79,7 @@ rpl_code_at(d, et, q) :- rpl_code(e, q), et = @node_path(e), docof(e, d).
 // walk may follow.
 .decl rpl_frame_call(c: node, f: node)
 rpl_frame_call(c, f) :- owner(c, f), docof(c, d), !dj_test_doc(d).
-// rpl_call(d, f, c, g): call c (its term) in def f's frame may run def g: a call-graph edge (call_target, by symbol).
+// rpl_call(d, f, c, g): call c (its node path) in def f's frame may run def g: a call-graph edge (call_target, by symbol).
 // rpl_call_name(d, f, c, q): c has no call-graph target, and its callee names q. rpl_call_arg(d, f, c, q): an argument of c
 // names q (a job runner that calls what it is given), unless c connects a signal receiver (`post_migrate.connect(fill)`
 // runs fill after every migration, on the full schema).
@@ -113,7 +117,7 @@ rpl_named_at(n) :- rpl_ref(n, q), docof(n, d), doc(d, p, _), py_names__reads_at(
 rpl_none_guard(n, x) :- kind(s, "if_statement"), field(s, "condition", cn), unparen(cn, k), cmp_pair(k, 0, "is", l, r),
     !op_at(k, 1, _), kind(l, "identifier"), text(l, x), kind(r, "none"), nearest(s, h, fdef), param(h, x, _),
     field(s, "consequence", b), within(n, b), (kind(n, "call") ; dj_manager(n)), nearest(n, h, fdef).
-// rpl_guard(d, h, n, x, k, b): n (its term), in def h's frame, runs only when h's parameter x, its k-th, is None; b is
+// rpl_guard(d, h, n, x, k, b): n (its node path), in def h's frame, runs only when h's parameter x, its k-th, is None; b is
 // "self" when h's first parameter is self or cls, else "".
 .decl rpl_guard(d: doc, h: symbol, n: node_path, x: symbol, k: number, b: symbol) staged
 rpl_guard(d, hq, nt, x, k, "self") :- rpl_none_guard(n, x), nearest(n, h, fdef), param(h, x, k), rpl_bound_first(h),
@@ -122,7 +126,7 @@ rpl_guard(d, hq, nt, x, k, "") :- rpl_none_guard(n, x), nearest(n, h, fdef), par
     pt_def(h, hq), nt = @node_path(n), docof(n, d).
 .decl rpl_bound_first(h: node) no_inline
 rpl_bound_first(h) :- param(h, s, 0), (s = "self" ; s = "cls").
-// rpl_pass(d, c, x, j, how): call c (its term) passes a value other than None as keyword x (j is -1), or at position j (x
+// rpl_pass(d, c, x, j, how): call c (its node path) passes a value other than None as keyword x (j is -1), or at position j (x
 // is ""), its callee a plain name (how "name") or an attribute ("attr").
 .decl rpl_pass(d: doc, c: node_path, x: symbol, j: number, how: symbol) staged
 rpl_pass(d, ct, x, -1, "") :- rpl_frame_call(c, _), call_arg(c, -1, x, v), x != "", !kind(v, "none"),
@@ -162,12 +166,12 @@ rpl_site_before(d, hq, ut, vt) :- rpl_model_site(h, u, _, _), rpl_model_site(h, 
 .decl rpl_live_model(d: doc, q: symbol, x: symbol) staged
 rpl_live_model(d, kq, x) :- dj_model(k), docof(k, d), !dj_migration_doc(d), !dj_test_doc(d), class_def(k, kq),
     def_name(k, x).
-// rpl_exit_node(c, t): c, of term t, is a call in a def of a migration, or a RunPython argument: what an exit can be.
+// rpl_exit_node(c, t): c, at node path t, is a call in a def of a migration, or a RunPython argument: what an exit can be.
 .decl rpl_exit_node(c: node, t: node_path)
 rpl_exit_node(c, ct) :- rpl_frame_call(c, _), docof(c, d), dj_migration_doc(d), ct = @node_path(c).
 rpl_exit_node(e, et) :- rpl_code(e, _), et = @node_path(e).
 
-// ---- the walk, over symbols and terms -----------------------------------------------------------------------------
+// ---- the walk, over symbols and node paths ------------------------------------------------------------------------
 // rpl_def_q(q, g): name q names def g: its qualified name, or, when q names nothing of the run (rpl_root), a def whose
 // qualified name ends in `.q`. rpl_model_q(q, x): the same of a live model named x.
 .decl rpl_def_q(q: symbol, g: symbol) staged
@@ -182,21 +186,29 @@ rpl_model_q(q, x) :- rpl_root(_, q), split_dot(q, _, x), rpl_live_model(_, kq, x
 rpl_edge(fq, ct, gq) :- rpl_call(_, fq, ct, gq).
 rpl_edge(fq, ct, gq) :- rpl_call_name(_, fq, ct, q), rpl_def_q(q, gq).
 rpl_edge(fq, ct, gq) :- rpl_call_arg(_, fq, ct, q), rpl_def_q(q, gq).
+// rpl_def_kind(g, w): def g's kind ("mig" or "other"), projected for narrow probes.
+.decl rpl_def_kind(g: symbol, w: symbol) no_inline staged
+rpl_def_kind(gq, w) :- rpl_def(_, gq, _, _, w).
 // rpl_runs(f): migration def f runs as RunPython code: named as `code` or `reverse_code`, or called from such a def.
 .decl rpl_runs(f: symbol) staged
-rpl_runs(gq) :- rpl_code_at(_, _, q), rpl_def_q(q, gq), rpl_def(_, gq, _, _, "mig").
-rpl_runs(gq) :- rpl_runs(fq), rpl_edge(fq, _, gq), rpl_def(_, gq, _, _, "mig").
-// rpl_exit(c, t): c (a term) leaves the migration's code for helper t in another module: a call (or argument) in a
+rpl_runs(gq) :- rpl_code_at(_, _, q), rpl_def_q(q, gq), rpl_def_kind(gq, "mig").
+rpl_runs(gq) :- rpl_runs(fq), rpl_edge(fq, _, gq), rpl_def_kind(gq, "mig").
+// rpl_exit(c, t): c (a node path) leaves the migration's code for helper t in another module: a call (or argument) in a
 // running migration def, or the RunPython argument itself.
 .decl rpl_exit(c: node_path, t: symbol) staged
-rpl_exit(ct, tq) :- rpl_runs(fq), rpl_edge(fq, ct, tq), rpl_def(_, tq, _, _, "other").
-rpl_exit(et, tq) :- rpl_code_at(_, et, q), rpl_def_q(q, tq), rpl_def(_, tq, _, _, "other").
+rpl_exit(ct, tq) :- rpl_runs(fq), rpl_edge(fq, ct, tq), rpl_def_kind(tq, "other").
+rpl_exit(et, tq) :- rpl_code_at(_, et, q), rpl_def_q(q, tq), rpl_def_kind(tq, "other").
+// rpl_guard_kw / rpl_guard_pos: narrow projections of rpl_guard for keyword and positional probes.
+.decl rpl_guard_kw(h: symbol, n: node_path, x: symbol) no_inline staged
+rpl_guard_kw(hq, nt, x) :- rpl_guard(_, hq, nt, x, _, _).
+.decl rpl_guard_pos(h: symbol, n: node_path, k: number) no_inline staged
+rpl_guard_pos(hq, nt, k) :- rpl_guard(_, hq, nt, _, k, _).
 // rpl_blocked(e, h, n): call e into def h passes h's parameter x, by keyword or by position, not as None, and n runs
 // in h only when x is None. A position counts against h's parameter list, after `self`/`cls` when e calls a method on
 // an object.
 .decl rpl_blocked(e: node_path, h: symbol, n: node_path) staged
-rpl_blocked(et, hq, nt) :- rpl_edge(_, et, hq), rpl_guard(_, hq, nt, x, _, _), rpl_pass(_, et, x, -1, _).
-rpl_blocked(et, hq, nt) :- rpl_edge(_, et, hq), rpl_guard(_, hq, nt, _, k, _), rpl_pass(_, et, "", k, "name").
+rpl_blocked(et, hq, nt) :- rpl_edge(_, et, hq), rpl_guard_kw(hq, nt, x), rpl_pass(_, et, x, -1, _).
+rpl_blocked(et, hq, nt) :- rpl_edge(_, et, hq), rpl_guard_pos(hq, nt, k), rpl_pass(_, et, "", k, "name").
 rpl_blocked(et, hq, nt) :- rpl_edge(_, et, hq), rpl_guard(_, hq, nt, _, k, ""), rpl_pass(_, et, "", k, "attr").
 rpl_blocked(et, hq, nt) :- rpl_edge(_, et, hq), rpl_guard(_, hq, nt, _, k, "self"), rpl_pass(_, et, "", j, "attr"),
     k = j + 1.
@@ -205,12 +217,14 @@ rpl_blocked(et, hq, nt) :- rpl_edge(_, et, hq), rpl_guard(_, hq, nt, _, k, "self
 // followed (rpl_blocked). The walk is kept per exit, so one exit's arguments never unblock another's.
 .decl rpl_at(x: node_path, t: symbol, h: symbol, e: node_path) staged
 rpl_at(xt, tq, tq, xt) :- rpl_exit(xt, tq).
-rpl_at(xt, tq, hq, ct) :- rpl_at(xt, tq, gq, et), rpl_edge(gq, ct, hq), rpl_def(_, hq, _, _, "other"),
+rpl_at(xt, tq, hq, ct) :- rpl_at(xt, tq, gq, et), rpl_edge(gq, ct, hq), rpl_def_kind(hq, "other"),
     !rpl_blocked(et, gq, ct).
 // rpl_use(c, t, h, u, q, m): exit c's helper t reaches use u, in def h, of q, live model m.
 .decl rpl_use(c: node_path, t: symbol, h: symbol, u: node_path, q: symbol, m: symbol) staged
 rpl_use(xt, tq, hq, ut, q, mx) :- rpl_at(xt, tq, hq, et), rpl_site(_, hq, ut, q), rpl_model_q(q, mx),
     !rpl_blocked(et, hq, ut).
+.decl rpl_use_site(c: node_path, t: symbol, h: symbol, u: node_path) no_inline staged
+rpl_use_site(ct, tq, hq, ut) :- rpl_use(ct, tq, hq, ut, _, _).
 // rpl_first(c, t): the helper exit c names, the least of its helpers that hit (a symbol's order). The use the finding
 // names is chosen without comparing places across files: the helper's own first use, else the first use in the least
 // def it reaches (rpl_first_h), first in that def's source order (rpl_first_u), then by model and name (rpl_pick).
@@ -221,14 +235,14 @@ rpl_first(ct, tq) :- rpl_hit_t(ct, tq), !rpl_later_t(ct, tq).
 .decl rpl_later_t(c: node_path, t: symbol) staged
 rpl_later_t(ct, tq) :- rpl_hit_t(ct, tq), rpl_hit_t(ct, t2), t2 < tq.
 .decl rpl_h(c: node_path, t: symbol, h: symbol) staged
-rpl_h(ct, tq, hq) :- rpl_first(ct, tq), rpl_use(ct, tq, hq, _, _, _).
+rpl_h(ct, tq, hq) :- rpl_first(ct, tq), rpl_use_site(ct, tq, hq, _).
 .decl rpl_first_h(c: node_path, t: symbol, h: symbol) staged
 rpl_first_h(ct, tq, tq) :- rpl_h(ct, tq, tq).
 rpl_first_h(ct, tq, hq) :- rpl_h(ct, tq, hq), !rpl_h(ct, tq, tq), !rpl_later_h(ct, tq, hq).
 .decl rpl_later_h(c: node_path, t: symbol, h: symbol) staged
 rpl_later_h(ct, tq, hq) :- rpl_h(ct, tq, hq), rpl_h(ct, tq, h2), h2 < hq.
 .decl rpl_u(c: node_path, t: symbol, h: symbol, u: node_path) staged
-rpl_u(ct, tq, hq, ut) :- rpl_first_h(ct, tq, hq), rpl_use(ct, tq, hq, ut, _, _).
+rpl_u(ct, tq, hq, ut) :- rpl_first_h(ct, tq, hq), rpl_use_site(ct, tq, hq, ut).
 .decl rpl_first_u(c: node_path, t: symbol, h: symbol, u: node_path) staged
 rpl_first_u(ct, tq, hq, ut) :- rpl_u(ct, tq, hq, ut), !rpl_later_u(ct, tq, hq, ut).
 .decl rpl_later_u(c: node_path, t: symbol, h: symbol, u: node_path) staged

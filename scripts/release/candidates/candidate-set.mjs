@@ -90,7 +90,7 @@ async function releaseFetchLock(folder, owner) {
  * A dead holder whose PID was reused looks live: the lock remains until someone verifies no fetch owns it and
  * removes <git-common-dir>/rerail-candidate-fetch.lock; waiting alone times out without removing it.
  */
-async function clearDeadFetchLock(folder) {
+function clearDeadFetchLock(folder) {
   let files;
   try {
     files = readdirSync(folder);
@@ -120,7 +120,18 @@ async function clearDeadFetchLock(folder) {
   } catch (error) {
     if (error?.code !== "ESRCH") return;
   }
-  await releaseFetchLock(folder, files[0]);
+  // Try removing the dead holder's marker once; on Windows lock contention return and let the acquire loop's deadline wait.
+  try {
+    rmSync(join(folder, files[0]), { force: true });
+  } catch (error) {
+    if (heldOnWindows(error)) return;
+    throw error;
+  }
+  try {
+    rmdirSync(folder);
+  } catch (error) {
+    if (error?.code !== "ENOENT" && !nameTaken(error)) throw error;
+  }
 }
 
 /** Fetches one commit holding the clone's lock: different refs share shallow metadata, even without FETCH_HEAD. */
@@ -131,6 +142,8 @@ async function fetchCommit(root, commit, git) {
   const staged = mkdtempSync(`${folder}.`);
   const owner = `owner-${randomUUID()}`;
   let held = false;
+  let primaryError;
+  let threw = false;
   try {
     writeFileSync(join(staged, owner), String(process.pid), { mode: 0o600, flag: "wx" });
     const deadline = Date.now() + FETCH_LOCK_WAIT_MS;
@@ -140,7 +153,7 @@ async function fetchCommit(root, commit, git) {
         held = true;
       } catch (error) {
         if (!nameTaken(error)) throw error;
-        await clearDeadFetchLock(folder);
+        clearDeadFetchLock(folder);
         if (Date.now() >= deadline) throw new Error(`Timed out waiting for the candidate fetch lock ${folder}`);
         await wait(25);
       }
@@ -160,9 +173,38 @@ async function fetchCommit(root, commit, git) {
       }
     }
     throw new Error(`Fetching ${commit} failed after ${FETCH_ATTEMPTS} attempts: ${String(failure)}`, { cause: failure });
+  } catch (error) {
+    primaryError = error;
+    threw = true;
+    throw error;
   } finally {
-    if (held) await releaseFetchLock(folder, owner);
-    else rmSync(staged, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    if (held) {
+      try {
+        await releaseFetchLock(folder, owner);
+      } catch (releaseError) {
+        if (threw) {
+          if (primaryError instanceof Error && Object.isExtensible(primaryError)) {
+            primaryError.releaseError = releaseError;
+          } else {
+            throw new AggregateError([primaryError, releaseError], "Candidate fetch and lock release both failed");
+          }
+        } else {
+          throw releaseError;
+        }
+      }
+    } else {
+      try {
+        rmSync(staged, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+      } catch (cleanupError) {
+        if (threw) {
+          if (primaryError instanceof Error && Object.isExtensible(primaryError)) {
+            primaryError.cleanupError = cleanupError;
+          }
+        } else {
+          throw cleanupError;
+        }
+      }
+    }
   }
 }
 

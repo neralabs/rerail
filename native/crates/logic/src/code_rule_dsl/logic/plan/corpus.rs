@@ -10279,12 +10279,14 @@ fn run_observed_within(
         finished = Some(finish()?);
         cone_inputs = cone_digests(&exports.borrow(), &per_file, &split.locations, &pf, docs.iter().chain(&loaded_docs))?;
         let summary = world.summary(pauses);
-        if let Ok(mut reads) = kept_lookup_reads.lock() {
+        {
+            let mut reads = kept_lookup_reads.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             for (operation, domain, key, digest) in reads.drain(..) {
                 world.consulted_lookup(operation, &domain, &key, digest);
             }
         }
-        if let Ok(mut reads) = kept_world_reads.lock() {
+        {
+            let mut reads = kept_world_reads.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             for (req, asked) in reads.drain(..) {
                 world.record_kept_request(&req, &asked);
             }

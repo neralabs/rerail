@@ -609,7 +609,8 @@ impl World {
 
     /// Records a file-system request whose previous answer was kept by the cone rounds' journal check (`still_fn`),
     /// so `consulted()` still names every directory, file, digest, interface or refused path the run depended on.
-    /// Reads only cached observer entries (no file body reads) when the path is trusted.
+    /// Snapshot paths are read and stamped as `read_file` does, and `interface` parses the rule file as `interface()`
+    /// does; ordinary paths under trusted roots stamp from observer metadata.
     pub fn record_kept_request(&mut self, req: &str, asked: &str) {
         match req {
             "rr_dir_req" => {
@@ -618,23 +619,7 @@ impl World {
                 }
             }
             "rr_digest_req" => {
-                if !self.digests.contains_key(asked) {
-                    let digest = self.allowed(asked).and_then(|p| {
-                        if crate::git_workspace::snapshot::contains(&p) {
-                            crate::git_workspace::snapshot::is_file(&p)
-                                .then(|| self.read_file(asked, &p).map(|(_, d)| hex(&d)))
-                                .flatten()
-                        } else {
-                            let is_file = super::observe(|o| o.kind(&p)) == crate::content_store::observe::Kind::File;
-                            is_file.then(|| super::observe(|o| o.digest(&p))).flatten().map(|d| hex(&d))
-                        }
-                    });
-                    if let Some(d) = digest {
-                        self.digests.insert(asked.to_owned(), d);
-                    } else {
-                        self.refused.insert(asked.to_owned());
-                    }
-                }
+                let _ = self.digest(asked);
             }
             crate::code_rule_dsl::logic::rr::INTERFACE_REQUEST => {
                 let _ = self.interface(asked);
