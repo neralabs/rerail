@@ -76,6 +76,20 @@ export interface MigrationWriter {
   database<T>(label: string, action: () => T): T;
 }
 
+/**
+ * Removes what an earlier write of `path` that was cut short left beside it: its new text, under the name
+ * `replaceFileSync` gives it (`<path>.<pid>.<uuid>.tmp`), written by a process that is gone, or by this one, which
+ * writes one file at a time and so has no write of `path` under way. In a repository, `git add -A` would commit it.
+ * `path`'s folder must exist.
+ */
+function removeCutShortWrites(path: string): void {
+  for (const name of readdirSync(dirname(path))) {
+    if (!name.startsWith(`${basename(path)}.`)) continue;
+    const pid = sidecarWriter(name);
+    if (pid !== undefined && (pid === process.pid || processState(pid) === "gone")) rmSync(join(dirname(path), name), { force: true });
+  }
+}
+
 /** Called before each write the migration makes, numbered from 0; a test throws here to stop the run before it. */
 export type BeforeWrite = (write: MigrationWrite, index: number) => void;
 
