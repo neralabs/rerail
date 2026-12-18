@@ -36,10 +36,10 @@ struct Held {
     /// Rows appended unchecked (`append_own`), not in `set`: each a document's own, which no other file's entry
     /// holds. Their ids, the location column that names their document, and the documents.
     unset: Vector<[u32; 2]>,
-    /// The rows of `unset` by their values' hashes, made when `holds` first reads them after `unset` or `rows` last
-    /// changed: a run that reads kept rows beside this run's (`Base`) checks each kept row of an owner it has rows of,
-    /// and a scan of every unchecked row for each was quadratic (a store run over this repository after one edit,
-    /// over 19 min).
+    /// The rows of `unset` by their values' hashes, made when `holds` first reads them and kept up as rows are appended
+    /// unchecked, until `unset` is cleared or `rows` replaced: a run that reads kept rows beside this run's (`Base`)
+    /// checks each kept row of an owner it has rows of, and a scan of every unchecked row for each was quadratic (a
+    /// store run over this repository after one edit, over 19 min).
     unset_index: std::sync::OnceLock<HashTable<u32>>,
     at: Option<usize>,
     unset_docs: rerail_blocks::maps::BlockHash<i64, ()>,
@@ -143,6 +143,8 @@ impl Held {
             let mut index = HashTable::with_capacity(self.unset.iter().map(|&[lo, hi]| (hi - lo) as usize).sum());
             for &[lo, hi] in self.unset.iter() {
                 for id in lo..hi {
+                    #[cfg(test)]
+                    tests::INDEXED.with(|n| n.set(n.get() + 1));
                     index.insert_unique(self.row_hash(id), id);
                 }
             }
@@ -151,10 +153,17 @@ impl Held {
         index.find(h, |&i| !self.is_dead(i) && same(i)).is_some()
     }
 
-    /// A run of rows appended unchecked.
+    /// A run of rows appended unchecked, added to their index if `holds` made it.
     fn push_unset(&mut self, run: [u32; 2]) {
         self.unset.push(run);
-        self.unset_index.take();
+        if let Some(mut index) = self.unset_index.take() {
+            for id in run[0]..run[1] {
+                #[cfg(test)]
+                tests::INDEXED.with(|n| n.set(n.get() + 1));
+                index.insert_unique(self.row_hash(id), id);
+            }
+            let _ = self.unset_index.set(index);
+        }
     }
 
     /// No rows appended unchecked any more.
@@ -850,6 +859,8 @@ pub mod tests {
     thread_local! {
         /// The rows `Held::holds` compared with the row it was asked for, on this thread.
         pub static COMPARED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+        /// The rows put in an index of rows appended unchecked (`Held::unset_index`), on this thread.
+        pub static INDEXED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     }
 
     /// Decision 0117 on a run that answers requests in its waves: a document's kept rows are read beside this run's
@@ -887,6 +898,37 @@ pub mod tests {
         expected.sort();
         assert_eq!(got, expected, "this run's rows, and each kept row it does not hold, once");
         assert_eq!(COMPARED.with(std::cell::Cell::get), (DOCS * EACH) as u64, "each kept row this run holds compared with its like alone, the others with none");
+    }
+
+    /// A run that reads kept rows after each chunk indexes each row appended unchecked once, not again per read.
+    #[test]
+    fn rows_appended_unchecked_between_reads_are_indexed_once() {
+        const DOCS: i64 = 200;
+        const EACH: i64 = 10;
+        let node = |doc: i64, i: i64| (doc << 32) | i;
+        let mut exports = Exports::default();
+        let mut kept = [Vector::new(), Vector::new()];
+        let mut ranges = rustc_hash::FxHashMap::default();
+        for d in 1..=DOCS {
+            ranges.insert(d, (kept[0].len() as u32, (EACH + 1) as u32));
+            for i in 0..=EACH {
+                kept[0].push(node(d, i));
+                kept[1].push(i);
+            }
+        }
+        let names = vec!["c0".to_owned(), "c1".to_owned()];
+        let rows = crate::code_rule_dsl::logic::native::component::columns_source(names, kept.into_iter().map(Some).collect(), rerail_blocks::order::Order::on(0, &[]));
+        exports.set_base("e", 2, Base { rows, ranges: Arc::new(ranges), at: 0, gone: Default::default() });
+        INDEXED.with(|n| n.set(0));
+        for d in 1..=DOCS {
+            // A chunk's rows of document `d`, then a read of the documents so far: each of `d`'s kept rows but its last
+            // is held, the last read from the kept rows.
+            let own: Vec<i64> = (0..EACH).flat_map(|i| [node(d, i), i]).collect();
+            assert_eq!(exports.add_rows("e", 2, &own, Some((0, d))), EACH as usize);
+            let docs: std::collections::HashSet<i64> = (1..=d).collect();
+            assert_eq!(exports.rows_of("e", 2, 0, &docs).iter().count(), (d * (EACH + 1)) as usize);
+        }
+        assert_eq!(INDEXED.with(std::cell::Cell::get), (DOCS * EACH) as u64, "each row appended unchecked indexed once");
     }
 
     #[test]
