@@ -372,8 +372,10 @@ describe.each(UPDATES)("1. update $name", (update) => {
     const ruleFilesBefore = repositoryRuleSnapshot(installed().repo);
 
     // The update, on the path the case names: `latest`, which npm's `latest` now points at the candidate, or the
-    // candidate's channel (`next`, or `canary` for a canary's set).
+    // candidate's channel (`next`, or `canary` for a canary's set), which the registry points at the candidate too, so
+    // the update installs the set under test though npm's tag has moved on (a run on an older canary).
     if (update.promote) installed().registry.setLatest({ [CORE_PACKAGE]: candidate.core, ...candidate.packs });
+    else installed().registry.setTag(CHANNEL, { [CORE_PACKAGE]: candidate.core, ...candidate.packs });
     await steps.step("update", async (step) => {
       const updated = await step.typed(() => installed().rerail(update.args, { env: AUTOSTART_ALLOWED }));
       step.text(updated.stdout);

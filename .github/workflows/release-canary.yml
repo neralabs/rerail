@@ -32,7 +32,7 @@ name: Release canary
 # core at this run's canary version. A run that published nothing (a quiet night) runs them on npm's `canary`, so they
 # still run every night. Only when they pass does `notify-downstream` dispatch the consumers CANARY_DISPATCH_TARGETS
 # lists; a failed or cancelled journeys run leaves the canary on npm's `canary` tag, deploys nothing, and fails the run
-# in `withhold-downstream`, whose summary says so. Their pass is recorded (`journeys-pass-core-<version>`), which a
+# in `withhold-downstream`, whose summary says so. Their pass is recorded (`journeys-pass-canary-<version>`), which a
 # release of the same core needs before it goes to `next` (release.yml). On the nightly run, `track` keeps the issue of
 # a failing night (scripts/release/candidates/nightly-issue.mjs).
 
@@ -692,6 +692,16 @@ jobs:
           CANARY_DISPATCH_TARGETS: ${{ vars.CANARY_DISPATCH_TARGETS }}
         run: node scripts/release/candidates/canary-dispatch.mjs parse
 
+      # The newest canary npm has now: a re-run of an older run, whose journeys failed at first, sends nothing once a
+      # newer canary is out (overtakenNotice in canary-dispatch.mjs), so notices never go out of order.
+      - id: canary
+        name: Read core's canary dist-tag
+        if: steps.parse.outputs.count != '0'
+        run: |
+          set -euo pipefail
+          canary="$(npm view @neralabs/rerail dist-tags.canary --registry https://registry.npmjs.org)"
+          echo "version=${canary}" >> "$GITHUB_OUTPUT"
+
       - id: dispatch-token
         name: Mint downscoped dispatch token
         if: steps.parse.outputs.count != '0'
@@ -710,6 +720,7 @@ jobs:
           GITHUB_REPOSITORY_OWNER: ${{ github.repository_owner }}
           CANARY_DISPATCH_TARGETS: ${{ vars.CANARY_DISPATCH_TARGETS }}
           VERSION: ${{ needs.journeys.outputs.core }}
+          CANARY: ${{ steps.canary.outputs.version }}
         run: node scripts/release/candidates/canary-dispatch.mjs dispatch
 
   # The nightly run keeps one issue for a failure, as long as it lasts (scripts/release/candidates/nightly-issue.mjs):

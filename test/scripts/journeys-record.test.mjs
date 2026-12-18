@@ -351,7 +351,7 @@ describe("journeys-record canary", () => {
     readPublishedManifest: async (_name, version) => ({ version, gitHead: HEADS[version] }),
   });
   const canaryRun = { event: "schedule", path: ".github/workflows/release-canary.yml" };
-  const recorded = (version, conclusion = "success", runId = 77) => artifact(`journeys-pass-core-${version}`, { runId, run: canaryRun, jobs: [{ name: "Release journeys on the canary / Record the pass", conclusion }] });
+  const recorded = (version, conclusion = "success", runId = 77) => artifact(`journeys-pass-canary-${version}`, { runId, run: canaryRun, jobs: [{ name: "Release journeys on the canary / Record the pass", conclusion }] });
   const gate = (versions, artifacts, version = "0.3.3") => run(["canary", "--version", version, "--commit", RELEASE], { registry: registry(versions), git, fetch: github(artifacts).fetch });
 
   it("passes on the newest canary that ships the release's core and whose journeys passed, naming it and the run", async () => {
@@ -403,6 +403,19 @@ describe("journeys-record canary", () => {
     const none = await gate([], []);
     assert.equal(none.code, 1);
     assert.match(none.output, /npm has no canary build of @neralabs\/rerail of 0\.3\.3's release or later/u);
+  });
+
+  it("refuses, and reads on past, a canary whose version files cannot be read at its commit", async () => {
+    const unreadable = (args) => {
+      if (args[0] === "show" && args[1].startsWith(`${OTHER}:`)) throw new Error("fatal: path 'package.json' does not exist in 'bbbb'\nmore");
+      return git(args);
+    };
+    const gate = (versions, artifacts) => run(["canary", "--version", "0.3.3", "--commit", RELEASE], { registry: registry(versions), git: unreadable, fetch: github(artifacts).fetch });
+    const passed = await gate(["0.3.3-canary.2", "0.3.3-canary.3"], [recorded("0.3.3-canary.2")]);
+    assert.equal(passed.code, 0, passed.output);
+    const refused = await gate(["0.3.3-canary.3"], []);
+    assert.equal(refused.code, 1);
+    assert.match(refused.output, /0\.3\.3-canary\.3: built from b{40}, whose core cannot be compared with c{40}'s: fatal: path 'package\.json' does not exist in 'bbbb'$/mu);
   });
 
   it("refuses to run without the release's version", async () => {

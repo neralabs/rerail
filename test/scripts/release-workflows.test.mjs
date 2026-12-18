@@ -576,10 +576,12 @@ describe("journeys.yml", () => {
     expect(record.steps[upload].with).toMatchObject({ name: "journeys-pass-${{ needs.plan.outputs.hash }}", "retention-days": 90, overwrite: true, "if-no-files-found": "error" });
     expect(record.steps[moved].env.CHANNEL).toBe("${{ inputs.channel }}");
     expect(record.steps[moved].run).toContain('--channel "$CHANNEL"');
-    // release.yml's gate on next finds a canary's pass by its core version (journeys-record.mjs canary).
-    const byCore = record.steps.findIndex((step) => step.name === "Upload the pass record by core version");
+    // release.yml's gate on next finds a canary's pass by its core version (journeys-record.mjs canary), recorded only
+    // on the canary channel: a pass with next's packs is no canary's.
+    const byCore = record.steps.findIndex((step) => step.name === "Upload the canary pass record");
     expect(byCore).toBeGreaterThan(moved);
-    expect(record.steps[byCore].with).toMatchObject({ name: "journeys-pass-core-${{ needs.plan.outputs.core }}", path: "${{ runner.temp }}/tested/candidate-set.json", "retention-days": 90, overwrite: true, "if-no-files-found": "error" });
+    expect(record.steps[byCore].if).toBe("inputs.channel == 'canary'");
+    expect(record.steps[byCore].with).toMatchObject({ name: "journeys-pass-canary-${{ needs.plan.outputs.core }}", path: "${{ runner.temp }}/tested/candidate-set.json", "retention-days": 90, overwrite: true, "if-no-files-found": "error" });
   });
 
   it("writes the run summary whatever the jobs' outcome, from every job, saying when no pass was recorded", () => {
@@ -945,8 +947,16 @@ describe("release-canary.yml", () => {
       GITHUB_REPOSITORY_OWNER: "${{ github.repository_owner }}",
       CANARY_DISPATCH_TARGETS: "${{ vars.CANARY_DISPATCH_TARGETS }}",
       VERSION: "${{ needs.journeys.outputs.core }}",
+      CANARY: "${{ steps.canary.outputs.version }}",
     });
     expect(dispatchStep.run).toBe("node scripts/release/candidates/canary-dispatch.mjs dispatch");
+    // npm's canary now, read before the dispatch, failing the job when npm cannot be read: a re-run of an older run
+    // sends nothing once a newer canary is out.
+    const canaryStep = notify.steps.find((step) => step.id === "canary");
+    expect(notify.steps.indexOf(canaryStep)).toBeLessThan(notify.steps.indexOf(dispatchStep));
+    expect(canaryStep.if).toBe("steps.parse.outputs.count != '0'");
+    expect(canaryStep.run).toContain("set -euo pipefail");
+    expect(canaryStep.run).toContain('canary="$(npm view @neralabs/rerail dist-tags.canary --registry https://registry.npmjs.org)"');
 
     for (const step of notify.steps) {
       if (step.run !== undefined) expect(String(step.run), step.name ?? step.id).not.toContain("${{");

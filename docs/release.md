@@ -362,8 +362,9 @@ the same core as the tag's commit, and a run recorded a journeys pass on it
   The commit itself may differ: a Release pull request's merge never has a canary of its own, since its only core change
   is the version. How the package is built (`package.yml`, the engine release scripts) is not compared, as for a
   publish retry: the tag's run builds and checks its own tarball.
-- **The journeys passed on it.** The artifact `journeys-pass-core-<canary version>`, which `journeys.yml`'s record job
-  uploads beside `journeys-pass-<hash>` once every job passed, from a run that counts as for a promotion: a canary run of
+- **The journeys passed on it.** The artifact `journeys-pass-canary-<canary version>`, which `journeys.yml`'s record job
+  uploads beside `journeys-pass-<hash>` once every job passed on the canary channel (a run with `next`'s packs records
+  none), from a run that counts as for a promotion: a canary run of
   `release-canary.yml` on `main` whose journeys recorded it (the run itself can fail in a pack job or its notice), or
   `journeys.yml` run by hand.
 - **Then a person.** The publish job's `release` approval is the human review: whoever approves reads the canary named
@@ -646,7 +647,7 @@ promote to `latest`.
   beside, else, on a night that published nothing, npm's `canary`; and each published pack at the version a consumer on
   `canary` installs, its `canary`, else its `next`, else its `latest` (decision 0807's ladder). A run whose core publish
   failed runs none. They install from npm, so they test exactly what npm serves. Their pass is recorded as for any run
-  (`journeys-pass-<hash>`, and `journeys-pass-core-<version>`, which [`next`](#before-publishing-to-next) needs), and
+  (`journeys-pass-<hash>`, and `journeys-pass-canary-<version>`, which [`next`](#before-publishing-to-next) needs), and
   the nightly run keeps the tracking issue of a failing night ([Before promoting](#before-promoting)). A failed or
   cancelled journeys run leaves the canary on npm's `canary` tag but sends it to no one: the `withhold-downstream` job
   fails the run and its summary says the canary is published but not sent downstream, with the run's journeys and
@@ -739,7 +740,10 @@ environment) dispatches each workflow `vars.CANARY_DISPATCH_TARGETS` lists, once
   (the job waits for the packs' jobs to end, not to pass); when only packs published, once their proof passed, the core
   they ship beside (the `pack-plan` job's `core`): the core the journeys tested. A run that published nothing, or only
   packs whose proof failed, notifies nobody. A canary whose journeys failed or were cancelled stays on npm's `canary`
-  tag and notifies nobody; the run fails in `withhold-downstream`, whose summary says so.
+  tag and notifies nobody; the run fails in `withhold-downstream`, whose summary says so. To send it once the failure
+  is understood (a flaky journey), re-run the run's failed jobs: its journeys run again, and a pass notifies. A notice
+  of a canary older than npm's `canary` by then is not sent (the job warns, `overtakenNotice` in `canary-dispatch.mjs`),
+  so notices never go out of order: run `release-canary.yml` again to test and send the newest.
 - **Format:** `<repo>/<workflow file>` entries, separated by commas or newlines
   (`consumer-a/deploy.yml,consumer-b/update.yml`). A repeated entry is dispatched once. Rerail sets no limit on the
   number of entries, each one dispatch; GitHub scopes an App token to at most 500 repositories.

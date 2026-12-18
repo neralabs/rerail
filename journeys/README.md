@@ -143,7 +143,7 @@ can set too; the updates from older releases then update on that channel.
 
 It resolves the candidate set once, runs the scripted tier on Linux x64, macOS arm64 and Windows x64 and the agent tier
 on Linux x64 (with S5's Claude Code session on macOS arm64 and Windows x64 too), and, when every job passes, records the
-set it tested as the artifact `journeys-pass-<hash>`, and as `journeys-pass-core-<core version>`. Each promotion
+set it tested as the artifact `journeys-pass-<hash>`, and, on the canary channel, as `journeys-pass-canary-<core version>`. Each promotion
 refuses unless a pass names the set npm holds once it is approved (`scripts/release/candidates/journeys-record.mjs
 check`; [docs/release.md](../docs/release.md#before-promoting)), and a release goes to `next` only once a canary of its
 core passed (`journeys-record.mjs canary`; [docs/release.md](../docs/release.md#before-publishing-to-next)).

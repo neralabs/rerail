@@ -5,7 +5,7 @@ import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import { dispatchTargets, main, NO_TARGETS_WARNING, parseCanaryDispatchTargets } from "../../scripts/release/candidates/canary-dispatch.mjs";
+import { dispatchTargets, main, NO_TARGETS_WARNING, overtakenNotice, parseCanaryDispatchTargets } from "../../scripts/release/candidates/canary-dispatch.mjs";
 import { removeFolderSync } from "../support/platform/remove-folder.ts";
 
 const scratch = mkdtempSync(join(tmpdir(), "canary-dispatch-"));
@@ -243,6 +243,32 @@ describe("canary-dispatch.mjs CLI", () => {
     });
     expect(code).toBe(0);
     expect(calls).toHaveLength(2);
+  });
+
+  // A re-run of an older run whose journeys failed at first must not send its canary after a newer run's.
+  it("dispatch sends nothing, warning why, once npm's canary is newer than the version it would send", () => {
+    const summaryFile = join(scratch, "summary-overtaken.md");
+    writeFileSync(summaryFile, "");
+    const printed = [];
+    const calls = [];
+    const env = { CANARY_DISPATCH_TARGETS: "consumer-a/deploy.yml", GITHUB_REPOSITORY_OWNER: "example-org", VERSION: "0.3.3-canary.4", CANARY: "0.3.3-canary.5", GITHUB_STEP_SUMMARY: summaryFile };
+    const code = main(["dispatch"], { env, print: (line) => printed.push(line), error: () => {}, run: (command, args) => calls.push({ command, args }) });
+    expect(code).toBe(0);
+    expect(calls).toEqual([]);
+    const notice = overtakenNotice("0.3.3-canary.4", "0.3.3-canary.5");
+    expect(notice).toContain("npm's canary is now 0.3.3-canary.5");
+    expect({ printed, summary: readFileSync(summaryFile, "utf8") }).toEqual({ printed: [`::warning::${notice}`], summary: `${notice}\n` });
+  });
+
+  it.each([
+    ["the same canary", "0.3.3-canary.4", "0.3.3-canary.4"],
+    ["the release the packs ship beside, newer than the canary", "0.3.3", "0.3.3-canary.4"],
+    ["no canary on npm", "0.3.3-canary.1", ""],
+  ])("dispatch sends the notice when npm's canary is %s", (_label, version, canary) => {
+    const calls = [];
+    const code = main(["dispatch"], { env: { CANARY_DISPATCH_TARGETS: "consumer-a/deploy.yml", GITHUB_REPOSITORY_OWNER: "example-org", VERSION: version, CANARY: canary }, print: () => {}, error: () => {}, run: (command, args) => calls.push({ command, args }) });
+    expect(code).toBe(0);
+    expect(calls).toHaveLength(1);
   });
 
   // decision 0808: a canary whose journeys did not pass stays on npm's canary tag and reaches no one downstream.

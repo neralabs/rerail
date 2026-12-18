@@ -33,10 +33,14 @@ the gate before `latest`.
    `channel` input (`next`, the default and the release's set, or `canary`); the candidate set resolves on it
    (`resolveCandidateSet` in `scripts/release/candidates/candidate-set.mjs`, `journeys-record.mjs resolve --channel`),
    and the journeys read it as `RERAIL_JOURNEY_CHANNEL`. The updates from older releases update on that channel
-   (`rerail update --channel canary`). Core takes `canary` as a dist-tag as it takes `next` and `latest`.
+   (`rerail update --channel canary`), with each sandbox's registry pointing that channel's tag at the set under test
+   (`setTag`), so a run on an older canary tests that canary, not npm's newest. Core takes `canary` as a dist-tag as it
+   takes `next` and `latest`.
 
 3. **Downstream only after a pass.** `notify-downstream` dispatches only when the journeys job succeeded, and sends the
-   core the journeys tested. A failed, cancelled or skipped journeys run on a canary the run published sends nothing:
+   core the journeys tested, unless npm's `canary` has moved past it: a re-run of an older run whose journeys failed at
+   first must not send its canary after a newer one, so it warns and sends nothing (`overtakenNotice`). A failed,
+   cancelled or skipped journeys run on a canary the run published sends nothing:
    the canary stays on npm's `canary` tag, and `withhold-downstream` fails the run, its summary saying the canary is
    published but not sent downstream because the journeys failed, with the run's link and its journey review
    (`canary-dispatch.mjs withhold`). A manual run goes through the same gate.
@@ -53,8 +57,9 @@ the gate before `latest`.
    to publish counts as that night's failed build. The journey review's history and the docs site read
    `release-canary.yml`'s runs. A local run can still test a build of `main` (`npm run journeys -- --build`).
 
-6. **Their pass is recorded.** A canary's journeys record a pass like any run's: `journeys-pass-<hash>`, and, new for
-   every run, `journeys-pass-core-<core version>`. `release-canary.yml` joins the workflows whose runs count
+6. **Their pass is recorded.** A canary's journeys record a pass like any run's: `journeys-pass-<hash>`, and, new for a
+   run on the canary channel, `journeys-pass-canary-<core version>`; a run with `next`'s packs records none, so it never
+   stands for a canary's pass. `release-canary.yml` joins the workflows whose runs count
    (`RECORDING_WORKFLOWS`), on `schedule` as well as `workflow_dispatch`. Its run counts by its journeys' record job
    (`<caller> / Record the pass`) having succeeded, not by the run's conclusion: a pack job or the notice can fail the
    run after the journeys passed.
@@ -67,7 +72,7 @@ the gate before `latest`.
      and the release's, and changes what core ships (`shipsWithCore`), is one the Release pull request writes the
      version into (`package.json`, `package-lock.json` beside the packs' entries, the engine's `.rerail` version file)
      and differs by that write alone (`coreChangesBesideVersion` in `scripts/release/core.mjs`); and
-   - has a recorded pass, `journeys-pass-core-<canary>`, from a run that counts as for a promotion.
+   - has a recorded pass, `journeys-pass-canary-<canary>`, from a run that counts as for a promotion.
 
    Same contents, not the same commit: a Release pull request's merge changes only the version among what core ships,
    so it never gets a canary of its own (a nightly run after it publishes nothing), and the canary of the commit before

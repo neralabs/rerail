@@ -30,7 +30,7 @@
 //     request merged takes the version after it) is read, newest first: it counts when the commit npm says it was built
 //     from (its `gitHead`) ships the same core as <commit>, the Release pull request's write of <version> aside
 //     (coreChangesBesideVersion in ../core.mjs; the checkout needs both commits), and a run that counts, as for
-//     `check`, recorded a pass on its set (the artifact `journeys-pass-core-<canary>`). Exits 1 otherwise, naming each
+//     `check`, recorded a pass on its set (the artifact `journeys-pass-canary-<canary>`). Exits 1 otherwise, naming each
 //     canary and why it does not count, and the commands that make one; 2 when the GitHub API cannot be read.
 //   summary --results <folder> --jobs <job,...> [--set <candidate-set.json>] [--run-url <url>] [--recorded <result>]
 //     The run summary, in Markdown: the failures of each job (one folder `journeys-results-<job>` holding vitest's
@@ -68,8 +68,8 @@ export function passArtifactName(hash) {
 }
 
 /** The artifact a passing run uploads beside `journeys-pass-<hash>`, by the core it tested: `canary` looks a canary's pass up by it. */
-export function corePassArtifactName(core) {
-  return `journeys-pass-core-${core}`;
+export function canaryPassArtifactName(core) {
+  return `journeys-pass-canary-${core}`;
 }
 
 /** The command that runs the journeys on the set of canary build `core` as it stands, from main. */
@@ -384,7 +384,12 @@ function sameCoreRefusal(gitHead, commit, version, git) {
   } catch {
     return `its commit ${gitHead} is not in this checkout's history`;
   }
-  const differing = coreChangesBesideVersion(changed, (side, path) => git(["show", `${side === "base" ? gitHead : commit}:${path}`]), version);
+  let differing;
+  try {
+    differing = coreChangesBesideVersion(changed, (side, path) => git(["show", `${side === "base" ? gitHead : commit}:${path}`]), version);
+  } catch (error) {
+    return `built from ${gitHead}, whose core cannot be compared with ${commit}'s: ${firstLine(error instanceof Error ? error.message : String(error))}`;
+  }
   if (differing.length === 0) return undefined;
   const shown = differing.slice(0, 10).join(", ");
   return `built from ${gitHead}, whose core differs from ${commit}'s beyond the version: ${shown}${differing.length > 10 ? ` and ${differing.length - 10} more` : ""}`;
@@ -417,7 +422,7 @@ async function canaryCommand(argv, io) {
       refusals.push(`${canary}: ${differs}`);
       continue;
     }
-    const pass = await readNamedPass(corePassArtifactName(canary), io);
+    const pass = await readNamedPass(canaryPassArtifactName(canary), io);
     if (pass === undefined) return 2;
     if (pass.pass === undefined) {
       const why = pass.refusals.length === 0 ? "no run of the release journeys recorded a pass on it" : `no record of a pass on it counts (${pass.refusals.join("; ")})`;
