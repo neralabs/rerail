@@ -1,0 +1,425 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Pull request 1716 report</title>
+<style>
+/* Base: the team page's tokens, type, layout, figures and tables. */
+/* Layout: a contents rail beside one reading column; every idea is a figure with a caption that says what to notice. */
+:root { --bg: #f7f7f5; --surface: #ffffff; --surface2: #f0f0ec; --text: #1c1c1a; --muted: #5d5d57; --border: #dcdcd5; --line: #b9b9b0; --accent: #3f4fd8; --accentsoft: #e6e8fb; --good: #1e7a46; --goodsoft: #e1f2e8; --warn: #9a5b00; --warnsoft: #fbf0dc; --bad: #b3261e; --badsoft: #fbe4e2; --info: #20639b; --infosoft: #e1eef8; --before: #a9a9a1; --shadow: 0 1px 2px rgba(0,0,0,.05), 0 2px 8px rgba(0,0,0,.04); }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --bg: #141413; --surface: #1d1d1b; --surface2: #262623; --text: #ecece8; --muted: #a6a69e; --border: #3a3a36; --line: #5a5a54; --accent: #9aa6ff; --accentsoft: #252a4d; --good: #6fcf97; --goodsoft: #17301f; --warn: #f0b45a; --warnsoft: #36290f; --bad: #f28b82; --badsoft: #3a1a18; --info: #7cb8e8; --infosoft: #14283a; --before: #6f6f68; --shadow: none; color-scheme: dark; } }
+:root[data-theme="dark"] { --bg: #141413; --surface: #1d1d1b; --surface2: #262623; --text: #ecece8; --muted: #a6a69e; --border: #3a3a36; --line: #5a5a54; --accent: #9aa6ff; --accentsoft: #252a4d; --good: #6fcf97; --goodsoft: #17301f; --warn: #f0b45a; --warnsoft: #36290f; --bad: #f28b82; --badsoft: #3a1a18; --info: #7cb8e8; --infosoft: #14283a; --before: #6f6f68; --shadow: none; color-scheme: dark; }
+@media print { :root, :root[data-theme="dark"], :root:not([data-theme="light"]) { --bg: #f7f7f5; --surface: #ffffff; --surface2: #f0f0ec; --text: #1c1c1a; --muted: #5d5d57; --border: #dcdcd5; --line: #b9b9b0; --accent: #3f4fd8; --accentsoft: #e6e8fb; --good: #1e7a46; --goodsoft: #e1f2e8; --warn: #9a5b00; --warnsoft: #fbf0dc; --bad: #b3261e; --badsoft: #fbe4e2; --info: #20639b; --infosoft: #e1eef8; --before: #a9a9a1; --shadow: none; color-scheme: light; } }
+
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body { margin: 0; background: var(--bg); color: var(--text);
+  font: 16px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, Helvetica, Arial, sans-serif; }
+a { color: var(--accent); }
+a:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.layout { display: grid; grid-template-columns: 236px minmax(0, 1fr); gap: 40px; max-width: 1200px; margin: 0 auto;
+  padding-block: 32px 80px; padding-left: max(24px, env(safe-area-inset-left, 0px)); padding-right: max(24px, env(safe-area-inset-right, 0px)); }
+nav.toc { position: sticky; top: 24px; align-self: start; font-size: 14px; max-height: calc(100vh - 48px); overflow-y: auto; }
+nav.toc .brand { font-weight: 700; font-size: 15px; margin-bottom: 12px; }
+nav.toc ol { list-style: none; margin: 0; padding: 0; counter-reset: s; }
+nav.toc li { counter-increment: s; }
+nav.toc a { display: block; padding: 5px 10px; border-radius: 6px; color: var(--muted); text-decoration: none; }
+nav.toc a::before { content: counter(s) ". "; opacity: .7; }
+nav.toc a:hover { background: var(--surface2); color: var(--text); }
+nav.toc .theme { margin-top: 16px; }
+nav.toc button { font: inherit; font-size: 13px; padding: 6px 10px; border-radius: 6px; border: 1px solid var(--border); background: var(--surface); color: var(--text); cursor: pointer; }
+main { min-width: 0; }
+header.hero { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 28px 32px; box-shadow: var(--shadow); }
+.eyebrow { font-size: 13px; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); font-weight: 600; }
+h1 { font-size: 34px; line-height: 1.2; margin: 6px 0 10px; text-wrap: balance; }
+h2 { font-size: 26px; line-height: 1.25; margin: 0 0 6px; text-wrap: balance; }
+h3 { font-size: 19px; margin: 34px 0 8px; text-wrap: balance; }
+h4 { font-size: 17px; margin: 0 0 6px; line-height: 1.35; text-wrap: balance; }
+.lede { font-size: 18px; color: var(--muted); margin: 0; max-width: 64ch; }
+section { margin-top: 52px; scroll-margin-top: 20px; }
+.sub { color: var(--muted); margin: 0 0 18px; max-width: 72ch; }
+p { max-width: 72ch; margin: 10px 0; }
+.muted { color: var(--muted); } .small { font-size: 14px; }
+.state { font-size: 14px; color: var(--muted); margin: 10px 0 0; max-width: none; }
+.callout { border-left: 4px solid var(--accent); background: var(--accentsoft); padding: 14px 18px; border-radius: 0 10px 10px 0; margin: 16px 0; max-width: 78ch; }
+.callout strong:first-child { display: block; margin-bottom: 2px; }
+table { width: 100%; border-collapse: collapse; font-size: 15px; }
+th, td { text-align: left; vertical-align: top; padding: 9px 12px; border-bottom: 1px solid var(--border); }
+th { font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); font-weight: 600; background: var(--surface2); }
+.table-wrap { overflow-x: auto; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; box-shadow: var(--shadow); margin: 14px 0; }
+.table-wrap table tr:last-child td { border-bottom: 0; }
+.numc { font-variant-numeric: tabular-nums; white-space: nowrap; }
+td.k { font-weight: 700; min-width: 8.5em; }
+td.n { white-space: nowrap; }
+.tag { margin-left: 6px; font-weight: 600; font-size: 12px; padding: 1px 7px; border-radius: 6px; background: var(--surface2); border: 1px solid var(--border); white-space: nowrap; vertical-align: 1px; }
+.tag.new { background: var(--accentsoft); border-color: var(--accent); color: var(--accent); }
+
+/* The words a section needs, defined once */
+.words { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin: 16px 0; }
+.word { border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; background: var(--surface); }
+.word b { display: block; } .word span { font-size: 14.5px; color: var(--muted); }
+
+/* Figures */
+figure.fg { margin: 16px 0 0; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 14px; }
+figure.fg figcaption { font-size: 14px; color: var(--muted); margin-top: 10px; max-width: 86ch; }
+.pns { display: grid; gap: 12px; } .pns.c2 { grid-template-columns: repeat(2, minmax(0, 1fr)); } .pns.c3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.pn { border: 1px solid var(--border); border-radius: 10px; padding: 10px; background: var(--bg); min-width: 0; }
+.pt { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; font-weight: 700; color: var(--muted); margin-bottom: 6px; }
+.pn.before .pt { color: var(--bad); } .pn.after .pt { color: var(--good); } .pn.mid .pt { color: var(--accent); }
+svg.dg { display: block; width: 100%; height: auto; max-width: 440px; margin: 0 auto; }
+svg.dg.wide { max-width: 840px; }
+svg.dg.narrow { display: none; max-width: 380px; }
+svg.dg.mock { max-width: 420px; margin: 0; }
+svg.defs { position: absolute; }
+.t { font: 12px -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, Helvetica, Arial, sans-serif; fill: var(--text); }
+.t.b { font-weight: 700; } .t.s { font-size: 11px; fill: var(--muted); }
+.t.inv { fill: var(--surface); } .t.acc { fill: var(--accent); }
+.bx { fill: var(--surface); stroke: var(--line); stroke-width: 1.2; }
+.bx.good { fill: var(--goodsoft); stroke: var(--good); } .bx.warn { fill: var(--warnsoft); stroke: var(--warn); }
+.bx.acc { fill: var(--accentsoft); stroke: var(--accent); } .bx.info { fill: var(--infosoft); stroke: var(--info); }
+.bx.ghost { fill: none; stroke: var(--muted); stroke-dasharray: 5 4; } .bx.mono { fill: var(--surface2); }
+.bx.accf { fill: var(--accent); stroke: none; }
+.bx.zone { fill: var(--surface2); stroke: none; } .bx.zoneacc { fill: var(--accentsoft); stroke: none; }
+.sq { fill: var(--surface2); stroke: var(--line); stroke-width: .8; }
+.sq.acc { fill: var(--accent); stroke: var(--accent); } .sq.good { fill: var(--good); stroke: var(--good); }
+.sq.draft { fill: none; stroke: var(--muted); stroke-dasharray: 3 2; } .sq.hollow { fill: var(--surface); stroke: var(--line); stroke-width: 1; }
+.ar { stroke: var(--muted); stroke-width: 1.5; fill: none; }
+.ar.good { stroke: var(--good); } .ar.acc { stroke: var(--accent); }
+.ar.thin { stroke-width: .7; } .ar.dash { stroke-dasharray: 5 4; }
+line.ar.thin:not(.acc) { stroke: var(--border); stroke-width: 1; }
+.mk { fill: var(--muted); } .mk.bad { fill: var(--bad); } .mk.good { fill: var(--good); } .mk.acc { fill: var(--accent); }
+.nc { fill: var(--accent); }
+.cm { stroke: var(--muted); stroke-width: 1.5; fill: var(--surface); }
+.cm.on { fill: var(--accent); stroke: var(--accent); } .cm.off { stroke-dasharray: 3 2; }
+.bar { fill: var(--accent); } .barrm { fill: var(--before); }
+.legend { display: flex; flex-wrap: wrap; gap: 8px 16px; font-size: 13.5px; color: var(--muted); margin: 10px 0 0; align-items: center; }
+.legend .key { display: inline-flex; align-items: center; gap: 6px; }
+.legend .sw { width: 16px; height: 10px; border-radius: 3px; display: inline-block; border: 1px solid var(--line); background: var(--surface); }
+.legend .sw.f { background: var(--good); border-color: var(--good); } .legend .sw.a { background: var(--accent); border-color: var(--accent); }
+.legend .sw.r { background: var(--before); border-color: var(--before); } .legend .sw.d { border: 1px dashed var(--muted); background: none; }
+.legend .sw.l { width: 0; height: 12px; border: 0; border-left: 1.5px dashed var(--accent); border-radius: 0; background: none; }
+
+/* Numbers, lists, rules, questions */
+.big { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; margin: 18px 0 0; }
+.big div { border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; background: var(--bg); }
+.big b { display: block; font-size: 28px; line-height: 1.15; font-variant-numeric: tabular-nums; } .big span { font-size: 14px; color: var(--muted); }
+.three { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin: 14px 0; }
+.lesson { border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; background: var(--surface); }
+.lesson b { display: block; margin-bottom: 4px; } .lesson span { font-size: 14.5px; color: var(--muted); }
+.facts { margin: 12px 0; padding-left: 20px; } .facts li { margin: 5px 0; max-width: 76ch; }
+.rules { counter-reset: r; list-style: none; padding: 0; margin: 12px 0; display: grid; gap: 8px; }
+.rules li { counter-increment: r; display: grid; grid-template-columns: 30px minmax(0, 1fr); gap: 10px; align-items: start; max-width: 80ch; }
+.rules li::before { content: counter(r); width: 26px; height: 26px; border-radius: 50%; background: var(--accent); color: var(--surface); font-weight: 700; font-size: 13px; display: grid; place-items: center; margin-top: 1px; }
+.rl { list-style: none; padding: 0; margin: 16px 0; display: grid; gap: 8px; }
+.rl li { display: grid; grid-template-columns: 62px minmax(0, 1fr); gap: 12px; align-items: start; background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 11px 14px; }
+.rl .rn { font-size: 12px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; color: var(--accent); padding-top: 4px; white-space: nowrap; }
+.rl .x { display: block; color: var(--muted); font-size: 15px; max-width: 78ch; }
+.asks { list-style: none; padding: 0; margin: 16px 0; display: grid; gap: 12px; counter-reset: q; }
+.asks li { counter-increment: q; display: grid; grid-template-columns: 30px minmax(0, 1fr); gap: 12px; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 16px 18px; box-shadow: var(--shadow); }
+.asks li::before { content: counter(q); width: 28px; height: 28px; border-radius: 50%; background: var(--accent); color: var(--surface); font-weight: 700; font-size: 14px; display: grid; place-items: center; }
+.asks h4 { margin: 2px 0 4px; } .asks p { margin: 4px 0; }
+.asks .now { font-size: 14.5px; color: var(--muted); }
+.anat { display: grid; grid-template-columns: minmax(0, 420px) minmax(0, 1fr); gap: 22px; align-items: start; }
+.anat .rules { margin: 0; font-size: 15px; }
+.dec { display: grid; gap: 18px; }
+.dp { display: grid; grid-template-columns: 30px minmax(0, 1fr); gap: 10px; align-items: start; }
+.dp > .dn { width: 26px; height: 26px; border-radius: 50%; background: var(--accent); color: var(--surface); font-size: 13px; display: grid; place-items: center; margin-top: 1px; }
+.dp h4 { margin: 2px 0 4px; } .dp p { margin: 4px 0; }
+.dp ul { margin: 4px 0; padding-left: 20px; } .dp li { margin: 5px 0; max-width: 76ch; }
+.dp .table-wrap { margin: 8px 0 2px; box-shadow: none; }
+.t.n { font-size: 11px; font-weight: 600; }
+.opn { fill: none; stroke: var(--accent); stroke-width: 2; }
+.legend .sw.gs { background: var(--goodsoft); border-color: var(--good); } .legend .sw.ws { background: var(--warnsoft); border-color: var(--warn); }
+.legend .sw.o { border: 2px solid var(--accent); }
+.legend .sw.as { background: var(--accentsoft); border-color: var(--accent); }
+/* The mock-up is drawn narrow, so its small lines are one unit larger than elsewhere. */
+svg.dg.anat .t.s { font-size: 12px; }
+.big a { color: inherit; }
+.ord { display: inline-block; min-width: 26px; padding: 0 6px; margin-right: 7px; border-radius: 6px; background: var(--surface2); border: 1px solid var(--border); font-size: 13px; font-variant-numeric: tabular-nums; text-align: center; }
+.sm { display: block; font-size: 13px; color: var(--muted); font-weight: 400; overflow-wrap: anywhere; }
+table.tight { font-size: 14px; } table.tight th, table.tight td { padding: 8px 10px; } table.tight td.k { min-width: 0; }
+dl.gloss { display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 8px 16px; margin: 0; }
+dl.gloss dt { font-weight: 600; } dl.gloss dd { margin: 0; color: var(--muted); }
+footer { margin-top: 56px; font-size: 14px; color: var(--muted); }
+footer p { max-width: 86ch; }
+
+@media (max-width: 980px) {
+  .layout { grid-template-columns: 1fr; gap: 16px; padding-block: 16px 60px; padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
+  nav.toc { position: static; max-height: none; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 14px; }
+  nav.toc ol { columns: 2; }
+  .layout { display: flex; flex-direction: column; } main { display: contents; }
+  main > header.hero { order: 0; } nav.toc { order: 1; } main > section, main > footer { order: 2; }
+  .pns.c3 { grid-template-columns: 1fr; }
+  .anat { grid-template-columns: 1fr; } svg.dg.mock { margin: 0 auto; }
+}
+@media (max-width: 760px) {
+  svg.dg.wide { display: none; }
+  svg.dg.narrow { display: block; }
+}
+@media (max-width: 680px) {
+  h1 { font-size: 27px; } h2 { font-size: 22px; }
+  header.hero { padding: 20px; }
+  nav.toc ol { columns: 1; }
+  .pns.c2, .three, .words { grid-template-columns: 1fr; }
+  dl.gloss { grid-template-columns: 1fr; gap: 2px; } dl.gloss dd { margin-bottom: 8px; }
+  .rl li { grid-template-columns: 1fr; gap: 2px; }
+  .dp { grid-template-columns: 1fr; gap: 4px; }
+  figure.fg { padding: 10px; }
+  /* Tables become one card per row, each cell named by its column */
+  table.tc, table.tc tbody, table.tc tr, table.tc td { display: block; }
+  table.tc thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  table.tc tr { padding: 10px 12px; border-bottom: 1px solid var(--border); }
+  table.tc tr:last-child { border-bottom: 0; }
+  table.tc td { padding: 2px 0; border-bottom: 0; white-space: normal; }
+  table.tc td[data-l]::before { content: attr(data-l) ": "; font-size: 13px; font-weight: 600; color: var(--muted); }
+  table.tc td:first-child { font-weight: 700; font-size: 16px; }
+  table.tc td:first-child::before { content: none; }
+}
+@media print {
+  * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  nav.toc { display: none; } .layout { grid-template-columns: 1fr; max-width: none; padding: 0; }
+  @page { size: Letter; margin: 12mm; }
+  /* A drawing, a card or a table row never splits across two pages; a long table may, between rows. */
+  figure.fg, .lesson, .callout, .rl li, .asks li, svg, .pn, .dp, .word, .big > div, tr, .rules li, .facts li { break-inside: avoid; }
+  .table-wrap { overflow: visible; } thead { display: table-header-group; }
+  /* Print keeps the wide drawings, and the mock-up at a width whose height fits one page. */
+  svg.dg.wide { display: block; } svg.dg.narrow { display: none; }
+  .anat { grid-template-columns: 1fr; } svg.dg.anat { max-width: 400px; margin: 0 auto; }
+  /* Print is denser than the screen: the whole page at 82%, full-width text, no page tint. */
+  body { zoom: 0.82; background: #fff; }
+  p, .sub, .lede, figure.fg figcaption, .facts li, .rules li, .callout, footer p, .rl .x { max-width: none; }
+  .big { grid-template-columns: repeat(4, minmax(0, 1fr)); } .pns.c3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  h2, h3, h4, .sub { break-after: avoid; } .sub { break-inside: avoid; }
+  section { margin-top: 26px; }
+  header.hero, .asks li { box-shadow: none; }
+  a { color: inherit; text-decoration: none; }
+}
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+
+/* The report's own parts. Risk is an ordered scale, so it is one hue from light to dark, and every use carries its word. */
+:root { --r-low: #f6d5d1; --r-med: #d9695f; --r-high: #8a1c16; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --r-low: #55302d; --r-med: #c45a51; --r-high: #ffb9b1; } }
+:root[data-theme="dark"] { --r-low: #55302d; --r-med: #c45a51; --r-high: #ffb9b1; }
+@media print { :root, :root[data-theme="dark"], :root:not([data-theme="light"]) { --r-low: #f6d5d1; --r-med: #d9695f; --r-high: #8a1c16; } }
+.rk { stroke: none; } .rk.high { fill: var(--r-high); } .rk.med { fill: var(--r-med); }
+.rk.low { fill: var(--r-low); stroke: var(--r-med); stroke-width: 1; } .rk.skim, .rk.was { fill: var(--before); } .rk.now { fill: var(--accent); } .rk.tick { fill: var(--text); }
+.bx.hib { fill: var(--surface2); stroke: var(--r-high); stroke-width: 1.5; }
+.lt { fill: var(--surface); stroke: var(--text); stroke-width: 1.3; }
+.mh { fill: var(--good); } .mt { fill: none; stroke: var(--surface); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.ml { fill: var(--surface); stroke: var(--warn); stroke-width: 1.6; } .mlf { fill: var(--warn); }
+/* A check that does not hold yet: an empty dashed ring. */
+.mo { fill: var(--surface); stroke: var(--muted); stroke-width: 1.6; stroke-dasharray: 3 2; }
+.rule { stroke: var(--line); stroke-width: 1; }
+svg.dg.grid { max-width: 470px; } svg.dg.pic { max-width: 380px; margin: 0; }
+/* The flag of an answer changed on purpose: filled for the change of intent, hollow for the others. */
+svg.fl { width: 13px; height: 15px; flex: none; vertical-align: -2px; margin-right: 5px; fill: var(--surface); stroke: var(--warn); stroke-width: 1.7; stroke-linejoin: round; }
+svg.fl.full { fill: var(--warn); }
+.q { border-left: 4px solid var(--accent); background: var(--accentsoft); padding: 12px 18px; border-radius: 0 10px 10px 0; margin: 12px 0 10px; }
+.q .ql { font-size: 13px; letter-spacing: .06em; text-transform: uppercase; font-weight: 700; color: var(--accent); }
+.q p { font-size: 18px; line-height: 1.4; margin: 3px 0 6px; max-width: 80ch; }
+.q ol { margin: 0; padding-left: 22px; font-size: 15px; } .q li { margin: 1px 0; }
+.rec { margin: 10px 0 0; max-width: 100ch; font-size: 16px; }
+.hero .big { margin-top: 12px; } .hero .big div { padding: 10px 14px; }
+.big b.w { font-size: 21px; } .hero .big span { font-size: 13.5px; }
+.chip { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; font-weight: 600; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--border); background: var(--surface2); white-space: nowrap; }
+.chip i { width: 13px; height: 9px; border-radius: 2px; display: inline-block; }
+.chip svg.fl { margin-right: 0; }
+.chip.high i { background: var(--r-high); } .chip.medium i { background: var(--r-med); } .chip.low i { background: var(--r-low); outline: 1px solid var(--r-med); }
+.chip.intent { border-color: var(--warn); background: var(--warnsoft); } .chip.answer { border-color: var(--warn); }
+.lb { display: inline-grid; place-items: center; width: 24px; height: 24px; border-radius: 6px; border: 1.5px solid var(--text); font-weight: 700; font-size: 13.5px; background: var(--surface); flex: none; }
+/* Part 2: a row per change, three cells joined by arrows. A table, so a screen reader reads it by row and a phone stacks it. */
+table.it { border-collapse: separate; border-spacing: 14px 9px; font-size: 14.5px; line-height: 1.45; }
+table.it th { background: none; padding: 0 2px; border: 0; }
+table.it td { border: 1.2px solid var(--line); border-radius: 9px; padding: 9px 11px; position: relative; }
+table.it td.k { border: 0; padding: 9px 0 0; min-width: 0; font-weight: 400; }
+table.it td.k b { display: block; margin: 5px 0 4px; }
+table.it td.in { background: var(--surface2); }
+table.it td.now { background: var(--goodsoft); border-color: var(--good); }
+table.it tr.intent td.now { background: var(--warnsoft); border-color: var(--warn); }
+table.it tr.intent td:not(.k) { border-width: 2.4px; border-color: var(--warn); }
+table.it td.fo::after, table.it td.now::after { content: ""; position: absolute; left: -12px; top: 50%; margin-top: -5px; border: 5px solid transparent; border-left: 7px solid var(--muted); border-right: 0; }
+.tagx { display: inline-block; font-size: 12px; color: var(--muted); border: 1px solid var(--border); border-radius: 6px; padding: 0 6px; background: var(--surface); white-space: nowrap; }
+figure.fg.flat { padding: 4px; } figure.fg.flat figcaption { margin: 6px 12px 10px; }
+/* A drawing beside its text: side by side on a desktop and on paper, stacked on a phone. */
+.duo { display: grid; grid-template-columns: minmax(0, 430px) minmax(0, 1fr); gap: 22px; align-items: start; margin-top: 14px; }
+.duo figure.fg { margin: 0; } .duo > div > :first-child { margin-top: 0; }
+.steps { counter-reset: st; list-style: none; padding: 0; margin: 0 0 8px; display: grid; gap: 7px; }
+.steps li, .skim { display: grid; grid-template-columns: 26px minmax(0, 1fr); gap: 10px; align-items: start; background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 8px 12px; font-size: 14.5px; line-height: 1.45; }
+.steps li { counter-increment: st; }
+.steps li::before { content: counter(st); width: 24px; height: 24px; border-radius: 50%; background: var(--surface2); border: 1px solid var(--line); font-weight: 700; font-size: 13px; display: grid; place-items: center; }
+.steps li.first::before { background: var(--accent); border-color: var(--accent); color: var(--surface); }
+.steps .min, .skim .min { font-variant-numeric: tabular-nums; font-size: 13px; color: var(--muted); white-space: nowrap; margin-left: 6px; }
+.steps .x, .skim .x { display: block; color: var(--muted); } .steps b { overflow-wrap: anywhere; } .steps b code { white-space: normal; }
+#grid figure.fg { max-width: 560px; }
+.steps .rf, .skim .rf { font-size: 11.5px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; color: var(--accent); margin-right: 6px; }
+/* What can be skimmed is set apart from the steps: a dashed frame, a grey bar where a step has its number. */
+.skim { border-style: dashed; background: var(--surface2); } .skim .rf { color: var(--muted); }
+.skim i { width: 22px; height: 10px; border-radius: 3px; background: var(--before); margin-top: 7px; }
+.dblock { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 14px 18px; box-shadow: var(--shadow); margin: 12px 0; }
+.dblock h3 { margin: 0 0 4px; font-size: 17.5px; } .dblock p { margin: 4px 0; max-width: none; }
+.dblock .table-wrap { box-shadow: none; } .dblock .pns { margin: 12px 0; }
+.lines { list-style: none; padding: 0; margin: 12px 0; display: grid; gap: 7px; }
+.lines > li { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 8px 14px; }
+ol.lines { counter-reset: q; } ol.lines > li { counter-increment: q; display: grid; grid-template-columns: 26px minmax(0, 1fr); gap: 10px; }
+ol.lines > li::before { content: counter(q); width: 24px; height: 24px; border-radius: 50%; background: var(--accent); color: var(--surface); font-weight: 700; font-size: 13px; display: grid; place-items: center; margin-top: 1px; }
+/* Folded parts. A card's summary is its one line in view. */
+details.ev, details.card { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; margin: 8px 0; }
+details.ev { padding: 2px 14px; } details.ev > summary { cursor: pointer; font-weight: 600; font-size: 14.5px; padding: 7px 0; color: var(--muted); }
+details.ev[open] > summary { border-bottom: 1px solid var(--border); margin-bottom: 8px; color: var(--text); }
+details.ev .table-wrap { box-shadow: none; }
+details.card > summary { list-style: none; cursor: pointer; display: flex; flex-wrap: wrap; gap: 5px 9px; align-items: center; padding: 9px 14px; }
+details.card > summary::-webkit-details-marker { display: none; }
+details.card > summary .sx { flex: 1 1 320px; font-size: 15px; }
+details.card > summary::after { content: "+"; font-weight: 700; font-size: 18px; line-height: 1; color: var(--accent); }
+details.card[open] > summary { border-bottom: 1px solid var(--border); } details.card[open] > summary::after { content: "\2212"; }
+.card .two { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 360px); gap: 20px; align-items: start; padding: 12px 14px 14px; }
+.kv { display: grid; grid-template-columns: 104px minmax(0, 1fr); gap: 6px 12px; margin: 0; }
+.kv dt { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); font-weight: 600; padding-top: 3px; }
+.kv dd { margin: 0; font-size: 14.5px; }
+.card figure { margin: 0; } .card figcaption { font-size: 13px; color: var(--muted); margin-top: 6px; }
+code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: .9em; background: var(--surface2); padding: 1px 4px; border-radius: 4px; overflow-wrap: anywhere; }
+td .src { display: block; font-size: 13px; color: var(--muted); margin-top: 3px; overflow-wrap: anywhere; }
+@media (max-width: 840px) { .duo { grid-template-columns: 1fr; } .card .two { grid-template-columns: 1fr; } }
+@media (max-width: 680px) {
+  .kv { grid-template-columns: 1fr; gap: 2px; } .kv dd { margin-bottom: 8px; }
+  .dblock { padding: 12px 14px; } .q p { font-size: 17px; }
+  figure.fg.flat { padding: 0; }
+  table.it { border-spacing: 0; } table.it tr { padding: 12px; }
+  table.it td:not(.k) { padding: 8px 10px; margin-top: 6px; }
+  table.it td.k { padding: 0; } table.it td.k b { display: inline; margin: 0 6px; }
+  table.it td.fo::after, table.it td.now::after { content: none; }
+}
+
+/* At phone width nothing may force a sideways scroll: the cells and tags kept on one line elsewhere may wrap. */
+@media (max-width: 480px) {
+  td.n, .numc, .tag, .tagx, .chip, .rl .rn, .steps .min, .skim .min { white-space: normal; overflow-wrap: anywhere; }
+  pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+  /* A token longer than the line (a commit id, a path, an address) breaks where it must, in any prose. */
+  p, li, dd, summary { overflow-wrap: anywhere; }
+}
+</style>
+</head>
+<body>
+<svg width="0" height="0" class="defs" aria-hidden="true"><defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="mk "/></marker><marker id="ah-bad" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="mk bad"/></marker><marker id="ah-good" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="mk good"/></marker><marker id="ah-acc" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="mk acc"/></marker></defs></svg>
+<div class="layout">
+<nav class="toc" aria-label="Contents">
+  <div class="brand">Decision report</div>
+  <ol><li><a href="#decision">The decision</a></li>
+<li><a href="#intent">Intent and the gap</a></li>
+<li><a href="#look">Where to look</a></li>
+<li><a href="#grid">Risk and verification</a></li>
+<li><a href="#changes">The changes</a></li>
+<li><a href="#decisions">The decisions</a></li>
+<li><a href="#fits">How it fits</a></li>
+<li><a href="#gaps">Not covered</a></li>
+<li><a href="#asks">Our asks</a></li>
+<li><a href="#evidence">Evidence</a></li>
+</ol>
+  <div class="theme"><button type="button" id="theme-toggle">Light or dark</button></div>
+</nav>
+<main>
+<header class="hero" id="decision">
+  <div class="eyebrow">Decision report &middot; Rerail pull request #1716</div>
+  <h1>Start the daemon sooner and load less on each hook call</h1>
+  <div class="q"><div class="ql">1. The one question</div>
+  <p>Can a Windows hook reuse a recent daemon check, and can the launcher leave the first SQLite check to the daemon?</p>
+  <ol><li><svg class="fl full" viewBox="0 0 14 16" aria-hidden="true"><path d="M2 1v14M2 1h10l-3 4l3 4h-10"/></svg>Reuse the start proof for one event lookup within 12 seconds. <b>Changes the intent.</b></li><li><svg class="fl" viewBox="0 0 14 16" aria-hidden="true"><path d="M2 1v14M2 1h10l-3 4l3 4h-10"/></svg>Check SQLite in the launcher only after the daemon exits early.</li></ol></div>
+  <p class="rec"><b>We recommend:</b> let the daemon check SQLite first and allow proof reuse only for the same live daemon within 12 seconds.</p>
+  <div class="big">
+    <div><b class="w">2,133 lines</b><span>in 48 files. 1,366 ship, 767 are tests and text.</span></div><div><b class="w">High risk review</b><span>Maintainers review startup and proof timing.</span></div><div><b class="w">Waits on Maintainer review</b><span>Both changes affect daemon startup.</span></div><div><b class="w">3 not verified</b><span><a href="#gaps">Part 8</a> lists each.</span></div>
+  </div>
+  <p class="state">Read from <a href="https://github.com/neralabs/rerail/pull/1716">GitHub</a> on 17 December 2026, at head fbd7da534231.</p>
+</header>
+<section id="intent"><h2>2. Intent, and the gap</h2>
+<figure class="fg flat"><table class="tc it"><colgroup><col style="width:15%"><col style="width:25%"><col style="width:29%"><col style="width:31%"></colgroup><thead><tr><th>Change</th><th>Intended</th><th>Found</th><th>Now</th></tr></thead><tbody><tr class="intent"><td class="k"><span class="lb">A</span><b>Daemon identity</b></td><td class="in" data-l="Intended">Prove the recorded daemon before sending the access header. <span class="tagx">Threat model</span></td><td class="fo" data-l="Found">One idle call checked the same daemon twice. <span class="tagx">Windows counts</span></td><td class="now" data-l="Now"><svg class="fl full" viewBox="0 0 14 16" aria-hidden="true"><path d="M2 1v14M2 1h10l-3 4l3 4h-10"/></svg><b>Changes the intent: answer 1.</b> lets the first event lookup reuse a proof for the same live record within 12 seconds. A maintainer must agree.</td></tr><tr><td class="k"><span class="lb">B</span><b>First session</b></td><td class="in" data-l="Intended">Start the daemon and return the session context. <span class="tagx">Issue #994</span></td><td class="fo" data-l="Found">A busy Windows machine took 9.2 seconds to answer. <span class="tagx">Issue #994</span></td><td class="now" data-l="Now"><svg class="fl" viewBox="0 0 14 16" aria-hidden="true"><path d="M2 1v14M2 1h10l-3 4l3 4h-10"/></svg><b>Closes the gap, changes answer 2.</b> moves the first SQLite check into the bundled daemon and keeps the launcher&#x27;s repair after early exit.</td></tr><tr><td class="k"><span class="lb">C</span><b>Local delivery</b></td><td class="in" data-l="Intended">Send a tool event once and return its answer. <span class="tagx">Hook tests</span></td><td class="fo" data-l="Found">The hook loaded database and display code even on idle calls. <span class="tagx">Import tests</span></td><td class="now" data-l="Now"><b>Closes the gap</b> keeps Git, the status line and the version library off an idle hook&#x27;s path and loads HTTP on first use.</td></tr></tbody></table>
+<figcaption>December 2026, in Windows and Linux hook measurements.</figcaption></figure>
+<details class="ev"><summary>Sources at main, and causes</summary><div class="table-wrap"><table class="tc tight"><colgroup><col style="width:16%"><col style="width:42%"><col style="width:42%"></colgroup><thead><tr><th>Change</th><th>Where main states the intent</th><th>The cause, and what was measured</th></tr></thead><tbody><tr><td class="k">A. Daemon identity</td><td data-l="Where main states the intent">Threat T14 and the daemon lookup in daemon-control.ts.</td><td data-l="The cause, and what was measured">Startup and delivery each request a proof.</td></tr><tr><td class="k">B. First session</td><td data-l="Where main states the intent">Issue #994 and the launcher&#x27;s SQLite check in daemon-control.ts.</td><td data-l="The cause, and what was measured">The launcher checks SQLite separately and Node resolves the daemon&#x27;s imports at startup.</td></tr><tr><td class="k">C. Local delivery</td><td data-l="Where main states the intent">The hook host, receipt and bundle cost tests.</td><td data-l="The cause, and what was measured">Top-level imports brought Git, presentation and the HTTP client into every hook.</td></tr></tbody></table></div></details>
+</section><section id="look"><h2>3. Where to look</h2>
+<p class="sub">Minutes are our estimate.</p>
+<div class="duo"><figure class="fg"><svg viewBox="0 0 340 362" role="img" aria-label="The changed files as bars sized by changed lines, grouped by change and coloured by risk. Code to read: A, Reach the recorded daemon, high risk, 366 lines; B, Start one daemon bundle, high risk, 382 lines; C, Load less to deliver events, high risk, 618 lines. Read first: src/runtime/daemon-control.ts, src/cli/daemon-entry.ts, src/presentation/hook-presentation.ts. To skim: 762 lines of tests and 5 lines of proof lifetime and one release note.." class="dg map"><text x="4" y="14" class="t b">Code to read</text><text x="336" y="14" text-anchor="end" class="t s">bar: changed lines</text><rect x="4.5" y="24.5" width="19" height="19" rx="5" class="lt"/><text x="14" y="38" text-anchor="middle" class="t b">A</text><rect x="30" y="29" width="14" height="10" rx="2" class="rk high"/><text x="49" y="38" class="t s">High risk, 366 lines</text><text x="128" y="59" text-anchor="end" class="t s">Daemon control</text><g><title>Daemon control: 238 changed lines, high risk</title><path d="M134 50h65.2808a4 4 0 0 1 4 4v3a4 4 0 0 1 -4 4h-65.2808z" class="rk high"/></g><text x="208.281" y="59" class="t n">238</text><text x="336" y="59" text-anchor="end" class="t b acc">read first</text><circle cx="254" cy="55" r="8.5" class="nc"/><text x="254" y="59" text-anchor="middle" class="t b inv">1</text><text x="128" y="76" text-anchor="end" class="t s">Proof and delivery</text><g><title>Proof and delivery: 128 changed lines, high risk</title><path d="M134 67h33.2603a4 4 0 0 1 4 4v3a4 4 0 0 1 -4 4h-33.2603z" class="rk high"/></g><text x="176.26" y="76" class="t n">128</text><rect x="4.5" y="90.5" width="19" height="19" rx="5" class="lt"/><text x="14" y="104" text-anchor="middle" class="t b">B</text><rect x="30" y="95" width="14" height="10" rx="2" class="rk high"/><text x="49" y="104" class="t s">High risk, 382 lines</text><text x="128" y="125" text-anchor="end" class="t s">Daemon entry</text><g><title>Daemon entry: 4 changed lines, high risk</title><path d="M134 116h0a2 2 0 0 1 2 2v7a2 2 0 0 1 -2 2h0z" class="rk high"/></g><text x="140.164" y="125" class="t n">4</text><text x="336" y="125" text-anchor="end" class="t b acc">read first</text><circle cx="254" cy="121" r="8.5" class="nc"/><text x="254" y="125" text-anchor="middle" class="t b inv">2</text><text x="128" y="142" text-anchor="end" class="t s">Startup dependencies</text><g><title>Startup dependencies: 378 changed lines, high risk</title><path d="M134 133h106.034a4 4 0 0 1 4 4v3a4 4 0 0 1 -4 4h-106.034z" class="rk high"/></g><text x="249.034" y="142" class="t n">378</text><rect x="4.5" y="156.5" width="19" height="19" rx="5" class="lt"/><text x="14" y="170" text-anchor="middle" class="t b">C</text><rect x="30" y="161" width="14" height="10" rx="2" class="rk high"/><text x="49" y="170" class="t s">High risk, 618 lines</text><text x="128" y="191" text-anchor="end" class="t s">Hook presentation</text><g><title>Hook presentation: 292 changed lines, high risk</title><path d="M134 182h81a4 4 0 0 1 4 4v3a4 4 0 0 1 -4 4h-81z" class="rk high"/></g><text x="224" y="191" class="t n">292</text><text x="336" y="191" text-anchor="end" class="t b acc">read first</text><circle cx="254" cy="187" r="8.5" class="nc"/><text x="254" y="191" text-anchor="middle" class="t b inv">3</text><text x="128" y="208" text-anchor="end" class="t s">Session presentation</text><g><title>Session presentation: 298 changed lines, high risk</title><path d="M134 199h82.7466a4 4 0 0 1 4 4v3a4 4 0 0 1 -4 4h-82.7466z" class="rk high"/></g><text x="225.747" y="208" class="t n">298</text><text x="128" y="225" text-anchor="end" class="t s">Imports</text><g><title>Imports: 28 changed lines, high risk</title><path d="M134 216h4.15068a4 4 0 0 1 4 4v3a4 4 0 0 1 -4 4h-4.15068z" class="rk high"/></g><text x="147.151" y="225" class="t n">28</text><line x1="4" y1="239" x2="336" y2="239" class="ar thin"/><text x="4" y="259" class="t b">Skim: tests and text</text><text x="128" y="279" text-anchor="end" class="t s">tests of A</text><g><title>Tests of change A: 326 changed lines, skim</title><path d="M134 270h90.8973a4 4 0 0 1 4 4v3a4 4 0 0 1 -4 4h-90.8973z" class="rk skim"/></g><text x="233.897" y="279" class="t n">326</text><text x="128" y="296" text-anchor="end" class="t s">tests of B</text><g><title>Tests of change B: 332 changed lines, skim</title><path d="M134 287h92.6438a4 4 0 0 1 4 4v3a4 4 0 0 1 -4 4h-92.6438z" class="rk skim"/></g><text x="235.644" y="296" class="t n">332</text><text x="128" y="313" text-anchor="end" class="t s">tests of C</text><g><title>Tests of change C: 104 changed lines, skim</title><path d="M134 304h26.274a4 4 0 0 1 4 4v3a4 4 0 0 1 -4 4h-26.274z" class="rk skim"/></g><text x="169.274" y="313" class="t n">104</text><text x="128" y="330" text-anchor="end" class="t s">Threat model, note</text><g><title>Proof lifetime and one release note.: 5 lines</title><path d="M134 321h0a2 2 0 0 1 2 2v7a2 2 0 0 1 -2 2h0z" class="rk skim"/></g><text x="140.455" y="330" class="t n">5</text><rect x="4" y="346" width="14" height="10" rx="2" class="rk high"/><text x="22" y="355" class="t s">High</text><rect x="62.8" y="346" width="14" height="10" rx="2" class="rk med"/><text x="80.8" y="355" class="t s">Medium</text><rect x="133" y="346" width="14" height="10" rx="2" class="rk low"/><text x="151" y="355" class="t s">Low risk</text><rect x="214.6" y="346" width="14" height="10" rx="2" class="rk skim"/><text x="232.6" y="355" class="t s">Skim</text></svg>
+<figcaption>Start with the three numbered files.</figcaption></figure>
+<div><ol class="steps"><li class="first"><div><span class="rf">Read first</span><b>Check src/runtime/daemon-control.ts</b><span class="min">5 min</span><span class="x">Which lookup may reuse a proof?</span></div></li><li class="first"><div><span class="rf">Read first</span><b>Read src/cli/daemon-entry.ts</b><span class="min">2 min</span><span class="x">Does SQLite open before the daemon claims its home?</span></div></li><li class="first"><div><span class="rf">Read first</span><b>Read src/presentation/hook-presentation.ts</b><span class="min">3 min</span><span class="x">What does an idle hook still load?</span></div></li><li><div><b>Startup: package.json, src/engine/package-root.ts, src/runtime/sqlite-repair.ts, src/runtime/daemon/engine-proof.ts, src/runtime/daemon/engine-pipe.ts</b><span class="min">4 min</span></div></li><li><div><b>Hooks: src/harness/hook-host.ts, src/harness/hook-adapter.ts, src/harness/event-stream.ts, src/hosts/claude/claude-hook-adapter.ts, src/presentation/session-presentation.ts, src/engine/file-replace/async.ts, src/engine/secret-scrub.ts</b><span class="min">4 min</span></div></li><li><div><b>Delivery: src/runtime/daemon/engine-link.ts, src/runtime/engine-service.ts, src/runtime/daemon/http.ts, src/api/mcp-bridge.ts, src/runtime/session-paths.ts, src/engine/adapter-contract.ts</b><span class="min">4 min</span></div></li><li><div><b>Dependencies: src/engine/git.ts, src/engine/node/crypto.ts, src/engine/system-programs.ts, src/setup/published-packs.ts, src/engine/storage/hook-records/untaken-events.ts, src/engine/storage/rule-provenance-move.ts, src/engine/storage/windows-acl.ts</b><span class="min">4 min</span></div></li></ol>
+<div class="skim"><i></i><div><span class="rf">Then skim</span><b>Tests and text</b><span class="min">3 min</span><span class="x">Skim the release note and compare the proof window with threat T14.</span></div></div>
+</div></div>
+</section><section id="grid"><h2>4. Risk against verification</h2>
+<figure class="fg"><svg viewBox="0 0 340 223" role="img" aria-label="The changes by risk, high on top, against six checks. A, Windows proof, high risk: fails without the fix holds with a limit, independent review does not hold yet, users lose nothing holds with a limit, Windows 11: no new failure holds with a limit. B, Cold start, high risk: users lose nothing holds with a limit, Windows 11: no new failure holds with a limit. C, Hook imports, high risk: fails without the fix holds with a limit, independent review does not hold yet, users lose nothing holds with a limit, Windows 11: no new failure holds with a limit. CI at this head does not hold yet for every change." class="dg grid"><text x="150" y="13" text-anchor="middle" class="t b">1</text><text x="184" y="13" text-anchor="middle" class="t b">2</text><text x="218" y="13" text-anchor="middle" class="t b">3</text><text x="252" y="13" text-anchor="middle" class="t b">4</text><text x="286" y="13" text-anchor="middle" class="t b">5</text><text x="320" y="13" text-anchor="middle" class="t b">6</text><rect x="1" y="20" width="338" height="114" rx="8" class="bx hib"/><rect x="9" y="25" width="14" height="10" rx="2" class="rk high"/><text x="28" y="34" class="t s b">High risk</text><rect x="8.5" y="42.5" width="19" height="19" rx="5" class="lt"/><text x="18" y="56" text-anchor="middle" class="t b">A</text><text x="34" y="56" class="t b">Windows proof</text><g><title>Windows proof, fails without the fix: The Windows lookup tests count pipe listings and proofs. The earlier component run recorded two of each before, one after.</title><circle cx="150" cy="52" r="7.4" class="ml"/><path d="M150 44.6A7.4 7.4 0 0 0 150 59.4Z" class="mlf"/></g><g><title>Windows proof, independent review: Maintainers must decide whether the proof is recent enough.</title><circle cx="184" cy="52" r="7.4" class="mo"/></g><g><title>Windows proof, users lose nothing: A changed record needs a new proof. The event still uses a separate connection.</title><circle cx="218" cy="52" r="7.4" class="ml"/><path d="M218 44.6A7.4 7.4 0 0 0 218 59.4Z" class="mlf"/></g><g><title>Windows proof, rules scan: nothing new: Rerail&#x27;s own rules, built from main, found nothing new in the change, and no changed function counts over 6.</title><circle cx="252" cy="52" r="8" class="mh"/><path d="M248 52l3 3l5 -6" class="mt"/></g><g><title>Windows proof, Windows 11: no new failure: The Windows counts cover this change alone, not the combined build.</title><circle cx="286" cy="52" r="7.4" class="ml"/><path d="M286 44.6A7.4 7.4 0 0 0 286 59.4Z" class="mlf"/></g><g><title>Windows proof, CI at this head: No CI result for this revision.</title><circle cx="320" cy="52" r="7.4" class="mo"/></g><line x1="8" y1="68" x2="332" y2="68" class="ar thin"/><rect x="8.5" y="74.5" width="19" height="19" rx="5" class="lt"/><text x="18" y="88" text-anchor="middle" class="t b">B</text><text x="34" y="88" class="t b">Cold start</text><g><title>Cold start, fails without the fix: Each entry&#x27;s bundle gains a `using` block that a build with no target leaves as written. With the daemon&#x27;s target dropped, the daemon row failed at its comparison. The test as fca92c8 had it failed there too: the code the daemon bundles holds `using` today. A node24 target passed, since esbuild writes the same file as for node22.</title><circle cx="150" cy="84" r="8" class="mh"/><path d="M146 84l3 3l5 -6" class="mt"/></g><g><title>Cold start, independent review: The shipped daemon entry no longer publishes its Git functions for a test. The Git start test bundles the entry with a test module ahead of it. Both Linux daemon cases failed when the entry left the engine&#x27;s Git start off.</title><circle cx="184" cy="84" r="8" class="mh"/><path d="M180 84l3 3l5 -6" class="mt"/></g><g><title>Cold start, users lose nothing: Ten Linux pairs, reviewed then revised: cold medians 1,438 and 1,385 ms, warm 341 and 309 ms. Median paired changes were +6.5 and -7.5 ms. Bundles matched byte for byte. All 40 calls kept context and valid links. Warm calls reused their daemon.</title><circle cx="218" cy="84" r="7.4" class="ml"/><path d="M218 76.6A7.4 7.4 0 0 0 218 91.4Z" class="mlf"/></g><g><title>Cold start, rules scan: nothing new: Rerail&#x27;s own rules, built from main, found nothing new in the change, and no changed function counts over 6.</title><circle cx="252" cy="84" r="8" class="mh"/><path d="M248 84l3 3l5 -6" class="mt"/></g><g><title>Cold start, Windows 11: no new failure: The earlier Windows cold start comparison covered the startup change alone.</title><circle cx="286" cy="84" r="7.4" class="ml"/><path d="M286 76.6A7.4 7.4 0 0 0 286 91.4Z" class="mlf"/></g><g><title>Cold start, CI at this head: No CI result for this revision.</title><circle cx="320" cy="84" r="7.4" class="mo"/></g><line x1="8" y1="100" x2="332" y2="100" class="ar thin"/><rect x="8.5" y="106.5" width="19" height="19" rx="5" class="lt"/><text x="18" y="120" text-anchor="middle" class="t b">C</text><text x="34" y="120" class="t b">Hook imports</text><g><title>Hook imports, fails without the fix: TypeScript rejected the transport at both the endpoint and the bridge before the fix and accepted it at both after the fix.</title><circle cx="150" cy="116" r="7.4" class="ml"/><path d="M150 108.6A7.4 7.4 0 0 0 150 123.4Z" class="mlf"/></g><g><title>Hook imports, independent review: The reviewer asked to remove the cast to a full Fetch response.</title><circle cx="184" cy="116" r="7.4" class="mo"/></g><g><title>Hook imports, users lose nothing: The bridge reads the status, headers and body. The transport still checks the recorded certificate for HTTPS.</title><circle cx="218" cy="116" r="7.4" class="ml"/><path d="M218 108.6A7.4 7.4 0 0 0 218 123.4Z" class="mlf"/></g><g><title>Hook imports, rules scan: nothing new: Rerail&#x27;s own rules, built from main, found nothing new in the change, and no changed function counts over 6.</title><circle cx="252" cy="116" r="8" class="mh"/><path d="M248 116l3 3l5 -6" class="mt"/></g><g><title>Hook imports, Windows 11: no new failure: Windows import time barely changed after #1641. Without that change the import took longer.</title><circle cx="286" cy="116" r="7.4" class="ml"/><path d="M286 108.6A7.4 7.4 0 0 0 286 123.4Z" class="mlf"/></g><g><title>Hook imports, CI at this head: No CI result for this revision.</title><circle cx="320" cy="116" r="7.4" class="mo"/></g><text x="8" y="153" class="t s">1  fails without the fix</text><text x="168" y="153" class="t s">2  independent review</text><text x="8" y="169" class="t s">3  users lose nothing</text><text x="168" y="169" class="t s">4  rules scan: nothing new</text><text x="8" y="185" class="t s">5  Windows 11: no new failure</text><text x="168" y="185" class="t s">6  CI at this head</text><g><title>holds</title><circle cx="14" cy="209" r="8" class="mh"/><path d="M10 209l3 3l5 -6" class="mt"/></g><text x="28" y="213" class="t s">holds</text><g><title>holds with a limit</title><circle cx="92" cy="209" r="7.4" class="ml"/><path d="M92 201.6A7.4 7.4 0 0 0 92 216.4Z" class="mlf"/></g><text x="106" y="213" class="t s">holds with a limit</text><g><title>does not hold yet</title><circle cx="244.1" cy="209" r="7.4" class="mo"/></g><text x="258.1" y="213" class="t s">not yet</text></svg>
+<figcaption>The earlier measurements isolate each change. They do not time this combined build.</figcaption></figure>
+<details class="ev"><summary>Each limit, and each check that does not hold yet</summary><div class="table-wrap"><table class="tc tight"><colgroup><col style="width:18%"><col style="width:22%"><col style="width:60%"></colgroup><thead><tr><th>Change</th><th>Check</th><th>Its limit, or why it does not hold yet</th></tr></thead><tbody><tr><td class="k">A. Windows proof</td><td data-l="Check">fails without the fix</td><td data-l="Its limit, or why it does not hold yet">The Windows lookup tests count pipe listings and proofs. The earlier component run recorded two of each before, one after.</td></tr><tr><td class="k">A. Windows proof</td><td data-l="Check">independent review</td><td data-l="Its limit, or why it does not hold yet">Maintainers must decide whether the proof is recent enough.</td></tr><tr><td class="k">A. Windows proof</td><td data-l="Check">users lose nothing</td><td data-l="Its limit, or why it does not hold yet">A changed record needs a new proof. The event still uses a separate connection.</td></tr><tr><td class="k">A. Windows proof</td><td data-l="Check">Windows 11: no new failure</td><td data-l="Its limit, or why it does not hold yet">The Windows counts cover this change alone, not the combined build.</td></tr><tr><td class="k">B. Cold start</td><td data-l="Check">users lose nothing</td><td data-l="Its limit, or why it does not hold yet">Ten Linux pairs, reviewed then revised: cold medians 1,438 and 1,385 ms, warm 341 and 309 ms. Median paired changes were +6.5 and -7.5 ms. Bundles matched byte for byte. All 40 calls kept context and valid links. Warm calls reused their daemon.</td></tr><tr><td class="k">B. Cold start</td><td data-l="Check">Windows 11: no new failure</td><td data-l="Its limit, or why it does not hold yet">The earlier Windows cold start comparison covered the startup change alone.</td></tr><tr><td class="k">C. Hook imports</td><td data-l="Check">fails without the fix</td><td data-l="Its limit, or why it does not hold yet">TypeScript rejected the transport at both the endpoint and the bridge before the fix and accepted it at both after the fix.</td></tr><tr><td class="k">C. Hook imports</td><td data-l="Check">independent review</td><td data-l="Its limit, or why it does not hold yet">The reviewer asked to remove the cast to a full Fetch response.</td></tr><tr><td class="k">C. Hook imports</td><td data-l="Check">users lose nothing</td><td data-l="Its limit, or why it does not hold yet">The bridge reads the status, headers and body. The transport still checks the recorded certificate for HTTPS.</td></tr><tr><td class="k">C. Hook imports</td><td data-l="Check">Windows 11: no new failure</td><td data-l="Its limit, or why it does not hold yet">Windows import time barely changed after #1641. Without that change the import took longer.</td></tr><tr><td class="k">A to C</td><td data-l="Check">CI at this head</td><td data-l="Its limit, or why it does not hold yet">No CI result for this revision.</td></tr></tbody></table></div></details>
+</section><section id="changes"><h2>5. The changes</h2>
+<p class="sub">Each line opens its card.</p>
+<details class="card"><summary><span class="lb">A</span><b>Reach the recorded daemon</b><span class="chip high"><i></i>High risk</span><span class="sx">One idle Windows tool call went from two pipe listings and proofs to one each.</span></summary>
+<div class="two"><dl class="kv">
+<dt>Problem</dt><dd>A tool hook repeats the check it just made at startup.</dd>
+<dt>Who meets it</dt><dd>Windows users with a running daemon pay twice per tool call.</dd>
+<dt>What it does</dt><dd>The event lookup reuses the proof when the record matches, the process still runs and the check is at most 12 seconds old. The MCP bridge uses the actual daemon response type.</dd>
+<dt>Risk</dt><dd>High. The event uses a separate connection after the proof.</dd>
+<dt>Check</dt><dd>Compare the daemon identity checks with threat T14. Check when the hook discards the saved proof.</dd>
+</dl><figure><svg viewBox="0 0 340 128" role="img" aria-label="Each Windows hook made two pipe listings and two proofs before, one of each after." class="dg pic"><text x="4" y="17" class="t b">Pipe listings</text><text x="74" y="34" text-anchor="end" class="t s">main</text><g><title>Pipe listings, main: 2 calls</title><path d="M80 24h186a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4h-186z" class="rk was"/></g><text x="276" y="34" class="t n">2 calls</text><text x="74" y="51" text-anchor="end" class="t s">this change</text><g><title>Pipe listings, this change: 1 call</title><path d="M80 41h91a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4h-91z" class="rk now"/></g><text x="181" y="51" class="t n">1 call</text><text x="4" y="75" class="t b">Proofs</text><text x="74" y="92" text-anchor="end" class="t s">main</text><g><title>Proofs, main: 2 calls</title><path d="M80 82h186a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4h-186z" class="rk was"/></g><text x="276" y="92" class="t n">2 calls</text><text x="74" y="109" text-anchor="end" class="t s">this change</text><g><title>Proofs, this change: 1 call</title><path d="M80 99h91a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4h-91z" class="rk now"/></g><text x="181" y="109" class="t n">1 call</text></svg><figcaption>Method: Earlier Windows 11 test of a built hook talking to a real daemon. These are counts per idle call, not latency.</figcaption></figure></div></details><details class="card"><summary><span class="lb">B</span><b>Start one daemon bundle</b><span class="chip high"><i></i>High risk</span><span class="sx">In the earlier Linux comparison the first hook took 460 ms instead of 783.5 ms.</span></summary>
+<div class="two"><dl class="kv">
+<dt>Problem</dt><dd>When no daemon runs, the hook waits for many files to load and an extra process to check SQLite.</dd>
+<dt>Who meets it</dt><dd>Claude Code users starting a session after the daemon stopped.</dd>
+<dt>What it does</dt><dd>Bundle the daemon like the CLI. Open SQLite before claiming the daemon home. After an early exit the launcher can check the binding, repair it and retry once.</dd>
+<dt>Risk</dt><dd>High. A startup failure can leave the first session without its context.</dd>
+<dt>Check</dt><dd>Follow the version refusal before startup and the failure path back to the launcher. Check which error permits a repair.</dd>
+</dl><figure><svg viewBox="0 0 340 70" role="img" aria-label="Earlier Linux cold starts took a median 783.5 milliseconds before and 460 milliseconds after." class="dg pic"><text x="4" y="17" class="t b">Linux cold start</text><text x="74" y="34" text-anchor="end" class="t s">main</text><g><title>Linux cold start, main: 783.5 ms</title><path d="M80 24h186a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4h-186z" class="rk was"/></g><text x="276" y="34" class="t n">783.5 ms</text><text x="74" y="51" text-anchor="end" class="t s">this change</text><g><title>Linux cold start, this change: 460 ms</title><path d="M80 41h107.551a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4h-107.551z" class="rk now"/></g><text x="197.551" y="51" class="t n">460 ms</text></svg><figcaption>Method: Earlier Linux x64 comparison against 061750388b. Ten registered SessionStart calls per build with no running daemon. The bars show median microseconds, labels show milliseconds.</figcaption></figure></div></details><details class="card"><summary><span class="lb">C</span><b>Load less to deliver events</b><span class="chip high"><i></i>High risk</span><span class="sx">After #1641, the installed hook&#x27;s median Linux import fell from 47.80 to 45.12 ms.</span></summary>
+<div class="two"><dl class="kv">
+<dt>Problem</dt><dd>A fresh hook loads libraries it does not need to send a local event.</dd>
+<dt>Who meets it</dt><dd>Claude Code, Codex and Cursor start a new Node process for each hook call.</dd>
+<dt>What it does</dt><dd>Load the HTTP client on first use. Keep Git, the status line and the version library off an idle hook&#x27;s path. The MCP bridge accepts the response fields the client supplies.</dd>
+<dt>Risk</dt><dd>High. A transport or fallback mistake can lose an event or send it twice.</dd>
+<dt>Check</dt><dd>Trace a receipt, a locked database and a failed request. Check the bridge reads only the response fields that exist.</dd>
+</dl><figure><svg viewBox="0 0 340 70" role="img" aria-label="Importing the installed hook took 47.80 milliseconds before and 45.12 milliseconds after on Linux." class="dg pic"><text x="4" y="17" class="t b">Linux import</text><text x="74" y="34" text-anchor="end" class="t s">main</text><g><title>Linux import, main: 47.80 ms</title><path d="M80 24h186a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4h-186z" class="rk was"/></g><text x="276" y="34" class="t n">47.80 ms</text><text x="74" y="51" text-anchor="end" class="t s">this change</text><g><title>Linux import, this change: 45.12 ms</title><path d="M80 41h175.347a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4h-175.347z" class="rk now"/></g><text x="265.347" y="51" class="t n">45.12 ms</text></svg><figcaption>Method: Earlier import comparison after #1641 on Linux x64. Twenty fresh processes per build. The bars show median microseconds, labels show milliseconds. This excludes event processing.</figcaption></figure></div></details>
+</section><section id="decisions"><h2>6. The decisions</h2>
+<div class="dblock"><h3>When must a hook prove the daemon again? <span class="chip intent"><svg class="fl full" viewBox="0 0 14 16" aria-hidden="true"><path d="M2 1v14M2 1h10l-3 4l3 4h-10"/></svg>ask 1</span></h3>
+<p><b>We chose</b> Reuse the proof at the first matching event lookup.</p>
+<p><b>Would change our mind:</b> Keep the second proof if a separate connection must always prove identity anew.</p>
+<details class="ev"><summary>Options and evidence</summary><div class="table-wrap"><table class="tc tight"><colgroup><col style="width:28%"><col style="width:22%"><col style="width:22%"><col style="width:28%"></colgroup><thead><tr><th>Option</th><th>What a user gets</th><th>Cost</th><th>What it breaks</th></tr></thead><tbody><tr><td class="k">Reuse a recent proof <span class='tag new'>chosen</span></td><td data-l="What a user gets">One listing and proof per idle call.</td><td data-l="Cost">Remember the start proof within the hook.</td><td data-l="What it breaks">The sending connection does not get a fresh proof.</td></tr><tr><td class="k">Prove again at delivery</td><td data-l="What a user gets">Checks the daemon again before sending.</td><td data-l="Cost">Repeats the listing and proof for an unchanged record.</td><td data-l="What it breaks">No change to the earlier behavior.</td></tr></tbody></table></div><p><b>Evidence.</b> Windows hooks listed pipes and proved the same daemon twice per idle call. Reuse cut both counts to one. The limit applies at lookup, not when the event arrives.</p></details></div>
+<div class="dblock"><h3>Which process should check SQLite first? <span class="chip answer"><svg class="fl" viewBox="0 0 14 16" aria-hidden="true"><path d="M2 1v14M2 1h10l-3 4l3 4h-10"/></svg>ask 2</span></h3>
+<p><b>We chose</b> Let the daemon open an in-memory database before claiming its home.</p>
+<p><b>Would change our mind:</b> Keep the separate check if repair has to precede any daemon launch.</p>
+<details class="ev"><summary>Options and evidence</summary><div class="table-wrap"><table class="tc tight"><colgroup><col style="width:28%"><col style="width:22%"><col style="width:22%"><col style="width:28%"></colgroup><thead><tr><th>Option</th><th>What a user gets</th><th>Cost</th><th>What it breaks</th></tr></thead><tbody><tr><td class="k">Check in the daemon <span class='tag new'>chosen</span></td><td data-l="What a user gets">No separate probe for a healthy start.</td><td data-l="Cost">An early exit can require repair and one retry.</td><td data-l="What it breaks">The launcher no longer diagnoses a bad binding before starting the daemon.</td></tr><tr><td class="k">Check in the launcher first</td><td data-l="What a user gets">Diagnoses the binding before launching.</td><td data-l="Cost">Every cold start waits for another process.</td><td data-l="What it breaks">No change to the earlier behavior.</td></tr></tbody></table></div><p><b>Evidence.</b> A healthy launch avoids a process. The earlier comparison also bundled the daemon, so its timing does not isolate the SQLite check.</p></details></div>
+</section><section id="fits"><h2>7. How it fits</h2>
+<div class="duo"><figure class="fg"><svg viewBox="0 0 340 130" role="img" aria-label="The database fallback in #1641, now on main, lets the hook deliver a local event without loading the database first." class="dg fit"><rect x="4" y="4" width="332" height="50" rx="8" class="bx "/><text x="14" y="23" class="t b">#1641</text><text x="14" y="38" class="t s">Load the database on demand</text><line x1="170" y1="55" x2="170" y2="79" class="ar " marker-end="url(#ah)"/><text x="176" y="71" class="t s">On main</text><rect x="4" y="80" width="332" height="46" rx="8" class="bx acc"/><text x="170" y="100" text-anchor="middle" class="t b">#1716 hook startup</text><text x="170" y="116" text-anchor="middle" class="t s">Keep the session link</text></svg></figure>
+<div><p>#1641 is on main. This change starts from it.</p>
+<p>Main at 9212fee5cb merged cleanly in a trial. Earlier trials: main at 99b50010a7, #1628, #1673, #1693, #1710, #1713, #1715, #1736 and #1739 merged cleanly.</p>
+<details class="ev"><summary>What the second change meets</summary><p>Reconcile daemon startup in daemon-control.ts with #1626, and hook delivery, transport and tests with the draft #1717. #1714 merges cleanly with main. Its trial with this branch stops in a hook receipt test this change does not touch.</p></details>
+</div></div>
+</section><section id="gaps"><h2>8. What is not covered</h2>
+<ul class="lines">
+<li><b>Windows 11</b> No fresh combined measurement on the busy Windows machine in #994.</li>
+<li><b>Concurrent sessions</b> No comparison of edit checks under concurrent load.</li>
+<li><b>SQLite repair</b> The test simulates a rebuild.</li>
+</ul>
+<details class="ev"><summary>One limit that stays</summary>
+<p><b>Limits that stay.</b></p>
+<ul class="facts">
+<li>No signed-in Claude Code session. The hook starts from its registered command.</li>
+</ul></details>
+</section><section id="asks"><h2>9. What we ask of you</h2>
+<p class="sub">Asks 1 and 2 rule on answers 1 and 2.</p>
+<ol class="lines">
+<li><div><svg class="fl full" viewBox="0 0 14 16" aria-hidden="true"><path d="M2 1v14M2 1h10l-3 4l3 4h-10"/></svg><b>May one event lookup use the proof for up to 12 seconds?</b> We recommend Yes, only for the same live daemon record..</div></li>
+<li><div><svg class="fl" viewBox="0 0 14 16" aria-hidden="true"><path d="M2 1v14M2 1h10l-3 4l3 4h-10"/></svg><b>May the launcher wait for early exit before checking SQLite?</b> We recommend Yes, keep the daemon&#x27;s check before it claims its home..</div></li>
+</ol>
+</section><section id="evidence"><h2>10. Evidence</h2>
+<p>The latest review asked for a description of the current head, no test hook in the shipped daemon entry and a bundle comparison that can fail.</p>
+<details class="ev"><summary>Runs at this head</summary><div class="table-wrap"><table class="tc tight"><colgroup><col style="width:16%"><col style="width:40%"><col style="width:44%"></colgroup><thead><tr><th>Where</th><th>What ran</th><th>Result</th></tr></thead><tbody><tr><td class="k">Linux x64</td><td data-l="What ran">Run the bundle and Git start tests at 0a45d3830c3c, the head&#x27;s tree</td><td data-l="Result">4 of 4 and 25 passed, the Windows case skipped. The built daemon entry no longer holds the channel&#x27;s name.</td></tr><tr><td class="k">Linux x64</td><td data-l="What ran">Leave the engine&#x27;s Git start off in the daemon entry</td><td data-l="Result">Both Linux daemon cases of the Git start test failed: Node started all 20 Git reads.</td></tr><tr><td class="k">Linux x64</td><td data-l="What ran">Run the 11 unit test files that reach the changed modules and the hook bundle cost test</td><td data-l="Result">506 passed with 6 skipped, and 6 of 6.</td></tr><tr><td class="k">Linux x64</td><td data-l="What ran">Build the daemon for node24, or compare Node 24 builds with Node 22 builds</td><td data-l="Result">Both passed. esbuild writes the same file for both targets.</td></tr><tr><td class="k">Linux x64</td><td data-l="What ran">Build the daemon with no target, with the bundle test of this head and of fca92c8</td><td data-l="Result">The daemon row failed at its comparison in both. The code the daemon bundles holds <code>using</code> today.</td></tr><tr><td class="k">Linux x64</td><td data-l="What ran">Run npm run build with its native part, the pre-commit check and Rerail&#x27;s own rules at the head</td><td data-l="Result">All passed. The rules found nothing new.</td></tr></tbody></table></div></details>
+<details class="ev"><summary>Sources</summary><p>Issue #994, the reviews of fca92c8 and earlier heads, and earlier measurements of the individual changes.</p></details>
+</section>
+<footer><p>A figure we could not source is left out.</p></footer>
+</main>
+</div>
+<script>
+(function () {
+  var root = document.documentElement, key = "pr-report-theme";
+  try { var saved = localStorage.getItem(key); if (saved) root.setAttribute("data-theme", saved); } catch (e) {}
+  document.getElementById("theme-toggle").addEventListener("click", function () {
+    var dark = root.getAttribute("data-theme") === "dark" || (!root.getAttribute("data-theme") && window.matchMedia("(prefers-color-scheme: dark)").matches);
+    var next = dark ? "light" : "dark"; root.setAttribute("data-theme", next);
+    try { localStorage.setItem(key, next); } catch (e) {}
+  });
+})();
+</script>
+</body>
+</html>
