@@ -59,8 +59,8 @@ const STALE_STAGING_MS = 60 * 60 * 1000;
  * checked install then puts the prefix back. A pack is a few MB (the largest of Rerail's, python, is about 6 MB
  * unpacked): seconds on most lines, and still finishes when every pack downloads in parallel over a slow link. The
  * packs lock is held through a stopped install and its put-back, which can be an install and a removal: three npm
- * calls, each stopped at this plus `KILL_GRACE_MS`, about 4 min 15 s in all, under the `PACKS_LOCK_WAIT_MS` another
- * process waits.
+ * calls, each stopped at this plus `KILL_GRACE_MS`, about 4 min 15 s in all, under the share of another process's wait
+ * kept for npm (`PACKS_NPM_WAIT_MS`, in `packsLockWaitMs`).
  */
 export const PACK_INSTALL_TIMEOUT_MS = 80_000;
 /**

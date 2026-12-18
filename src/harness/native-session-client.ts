@@ -15,6 +15,7 @@ import {
 } from "../runtime/daemon-control.js";
 import { isMainRerailBuild } from "../engine/native/rerail-build.js";
 import { defaultRerailHome } from "../engine/storage/rerail-home.js";
+import { describeDeadlineMs } from "../engine/rr/rr-budgets.js";
 import { RULE_MODES } from "../engine/catalog/rule-mode.js";
 import { sentence } from "../engine/diagnostics/sentence.js";
 import { EVENTS_DROPPED_ENTRY_TYPE, type DroppedEvents } from "../runtime/session-state.js";
@@ -50,12 +51,14 @@ const RECORD_BACKOFF_CEILING_MS = 60_000;
 const REQUEST_TIMEOUT_MS = 30_000;
 /**
  * How long one operation may keep a live daemon working before the client gives up on it as an outage, so a session
- * whose daemon never finishes does not queue events without end. The daemon caps its own waits (the source walk, the
- * audits of a turn's edits) at seconds, so only a pathologically slow or stuck operation runs this long; the margin is
- * for a loaded machine. A poll does no work of its own: one still waiting is stuck behind an operation this client
- * already gave up on, so it gets the request timeout, and an outage probe costs the events behind it no more than that.
+ * whose daemon never finishes does not queue events without end. The daemon caps most of its own waits (the source
+ * walk, the audits of a turn's edits) at seconds, but an operation that builds the session's rules waits for its rule
+ * files to be read (`withRuleFilesRead`), and a pack read cold takes up to the describe's deadline
+ * (`describeDeadlineMs`, decision 0771 §8): the budget is that deadline and two minutes more, for a loaded machine. A
+ * poll does no work of its own: one still waiting is stuck behind an operation this client already gave up on, so it
+ * gets the request timeout, and an outage probe costs the events behind it no more than that.
  */
-const OPERATION_BUDGET_MS = 120_000;
+const OPERATION_BUDGET_MS = describeDeadlineMs() + 120_000;
 /** What a streamed request resolves to when the stream was shut and the event was counted in a gap instead of sent. */
 const DROPPED = Symbol("dropped");
 
