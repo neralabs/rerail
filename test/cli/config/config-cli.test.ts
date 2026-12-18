@@ -825,10 +825,13 @@ describe("rerail config install", () => {
       document: { bin: null, problems: [{ message: expect.stringContaining("@neralabs/rerail@0.3.3-canary.2 was not installed into") }] },
     });
     expect(readdirSync(prefix).filter(name => name.includes("core"))).toEqual([]);
+    // What a killed run would leave: the next run removes it under the lock before it stages its own.
+    mkdirSync(join(prefix, ".core.killed.staging", "node_modules"), { recursive: true });
     audit.fails = false;
     installs.length = 0;
     expect((await configWith(npm, root, "install", "--prefix", prefix)).status).toBe(0);
     expect(installs.map(specs => specs.filter(spec => spec.startsWith("@neralabs/rerail@")))).toEqual([["@neralabs/rerail@0.3.3-canary.2"]]);
+    expect(readdirSync(prefix).filter(name => name.includes("core"))).toEqual(["core"]);
   });
 
   it("installs nothing and exits 1 when the configuration does not resolve", async () => {

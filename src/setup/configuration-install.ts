@@ -143,6 +143,6 @@ export async function installResolution(
     mkdirSync(prefix, { recursive: true, mode: 0o700 });
     return await withPacksLock(prefix, installLocked, { waitMs: INSTALL_LOCK_WAIT_MS });
   } catch (error) {
-    return notInstalled(error);
+    return document(false, [{ file: "", message: `Nothing was installed into ${prefix}: the folder, or its install lock, could not be taken: ${reason(error)}` }]);
   }
 }

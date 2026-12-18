@@ -191,14 +191,29 @@ function leftOutPackLines(coreVersion: string, leftOut: readonly string[]): stri
  * moves each installed rule pack to the newest version it loads (`rerail packs update`), as its own CLI, so a pack made
  * for that core is checked by that core's engine. Nothing to do with no pack installed.
  */
-async function updatePacksWithActiveVersion(home: string, updater: ManagedUpdater, channel: string | undefined): Promise<number> {
+async function updatePacksWithActiveVersion(home: string, updater: ManagedUpdater, channel: string | undefined, profile: string | undefined): Promise<number> {
   if (installedPackDirectories(home).length === 0) return 0;
   // The packs follow the channel core was updated on: as the caller's channel (`RERAIL_CHANNEL`), which the checkout's
   // file outranks as it did for core, and a signed profile's recorded channel too. A dist-tag that is no channel is the
   // recorded one already.
   const environment = Object.fromEntries(Object.entries(process.env).filter(([name]) => name !== CHANNEL_VARIABLE));
   const env = channel !== undefined && isRerailChannel(channel) ? { ...environment, [CHANNEL_VARIABLE]: channel } : environment;
-  return await runChild(process.execPath, [join(updater.currentLink, ENTRY_POINTS.cli), MANAGED_CHILD_ARGUMENT, "packs", "update"], env);
+  // A profile `--profile` named for the update holds the packs too: the child reads it as this run did (a selected
+  // profile it reads on its own).
+  const held = profile === undefined ? [] : ["--profile", profile];
+  return await runChild(process.execPath, [join(updater.currentLink, ENTRY_POINTS.cli), MANAGED_CHILD_ARGUMENT, ...held, "packs", "update"], env);
+}
+
+/**
+ * Whether a signed profile restricts the update channel, so `packs update` keeps the recorded one. A selected profile
+ * that cannot be loaded (expired, not yet valid) counts as one: the recorded channel is kept, as before Decision 0807.
+ */
+async function restrictsChannel(context: CommandContext): Promise<boolean> {
+  try {
+    return await signedUpdatePolicy(context.activation, context.profileStore, context.profile) !== undefined;
+  } catch {
+    return true;
+  }
 }
 
 /** `rerail update --help`: the `rerail update` lines of `rerail help`, so the two cannot drift apart. */
@@ -676,6 +691,7 @@ async function runUpdateCommand(
   updater: ManagedUpdater,
   home: string,
   policy?: SignedUpdatePolicy,
+  profile?: string,
 ): Promise<number> {
   const action = args[0];
   if (action === "--help" || action === "-h" || action === "help") {
@@ -714,7 +730,7 @@ async function runUpdateCommand(
   ]);
   // The refresh's failure stays the last thing said, and the packs wait for a refresh that worked.
   if (refreshed !== 0) return refreshed;
-  return await updatePacksWithActiveVersion(home, updater, channel);
+  return await updatePacksWithActiveVersion(home, updater, channel, profile);
 }
 
 /**
@@ -1104,7 +1120,8 @@ interface CommandContext {
 /**
  * Internal testing: whether `command` needs activation profiles on. While they are off, `activate`, `activation`,
  * `profile select` and `--profile` refuse, but `profile status` and `profile remove` work: a profile stored earlier
- * still restricts `rerail update` and `rerail events`, so it can always be seen and taken away.
+ * still restricts `rerail update`, the channel of `rerail packs update` and `rerail events`, so it can always be seen
+ * and taken away.
  */
 function needsActivationProfiles(command: string, args: readonly string[], profile: string | undefined): boolean {
   if (command === "profile") return !["status", "remove"].includes(args[0] ?? "status");
@@ -1129,7 +1146,10 @@ async function runRulesFamilyCommand(args: readonly string[]): Promise<number> {
   return runRulesCommand(args, usage);
 }
 
-/** Every command that runs without the signed update policy; undefined for a word that is none of them. */
+/**
+ * Every command that runs without the signed update policy, but for `packs update`, which reads only whether one
+ * restricts the channel; undefined for a word that is none of them.
+ */
 async function runProjectCommand(command: string, args: readonly string[], context: CommandContext): Promise<number | undefined> {
   const { home, updater, packageVersion } = context;
   switch (command) {
@@ -1141,7 +1161,7 @@ async function runProjectCommand(command: string, args: readonly string[], conte
     case "show-me": return runShowMeCommand(args, usage);
     case "support-bundle": return await runSupportBundleCommand(args, usage, { packageVersion });
     // A signed profile keeps `packs update` on the channel it recorded, whatever a checkout's file names.
-    case "packs": return await runPacksCommand(args, usage, undefined, args[0] === "update" && await signedUpdatePolicy(context.activation, context.profileStore, context.profile) !== undefined);
+    case "packs": return await runPacksCommand(args, usage, undefined, args[0] === "update" && await restrictsChannel(context));
     // Reads the repository's `.rerail` files alone: no database, no daemon, no Rerail set up here.
     case "config": return await runConfigCommand(args, usage);
     case "reset": return runResetCommand(args, usage);
@@ -1193,7 +1213,7 @@ async function runReleaseCommand(command: string, args: readonly string[], conte
     requireExperiment("EVENT_STREAM");
     return await runEvents(policy);
   }
-  if (command === "update") return await runUpdateCommand(args, context.updater, context.home, policy);
+  if (command === "update") return await runUpdateCommand(args, context.updater, context.home, policy, context.profile);
   if (command === "help" || command === "--help" || command === "-h") {
     process.stdout.write(`${usage()}\n`);
     return 0;

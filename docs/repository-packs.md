@@ -51,8 +51,9 @@ its packs (decision 0800):
   (`--channel`, or `RERAIL_CHANNEL`), else `latest`. A caller's channel never overrides one the file names.
   `rerail update` and `rerail packs update` in the repository update on the file's channel too. A file that names a
   channel, or lists a published pack without `version`, needs `"core": ">=0.3.3-0"`; one without it is refused with
-  the line to write, and `rerail config migrate` writes it when it moves `.rerail/packs.json` in. Only the top level's
-  file has a `channel`, as only it has a `core`.
+  the line to write, and `rerail config migrate` writes it when it moves `.rerail/packs.json` in. A canary of 0.3.3
+  built before Rerail read the key refuses the file for a key it does not know. Only the top level's file has a
+  `channel`, as only it has a `core`.
 
 **`.rerail/packs.json`** is the earlier file, and is still read the same way: a repository whose `.rerail/rerail.json`
 has no `packs` key, or which has no `.rerail/rerail.json`, lists its packs there, with the same entries under a

@@ -77,8 +77,9 @@ export interface UpdateChannel {
  */
 export function updateChannelSlot(file: RerailChannel | undefined, flag: string | undefined, env: NodeJS.ProcessEnv, restricted: string | undefined): UpdateChannel {
   if (restricted !== undefined) {
-    const note = file !== undefined && file !== (flag ?? restricted)
-      ? `rerail: Rerail updates on ${flag ?? restricted}, as its signed profile allows, not on ${file}, which this repository's .rerail/rerail.json names.`
+    // An explicit `--channel` the profile refuses is refused for it; only the profile's own channel is said here.
+    const note = file !== undefined && flag === undefined && file !== restricted
+      ? `rerail: Rerail updates on ${restricted}, as its signed profile allows, not on ${file}, which this repository's .rerail/rerail.json names.`
       : undefined;
     return { channel: flag, ...(note === undefined ? {} : { note }) };
   }

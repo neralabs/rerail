@@ -62,7 +62,11 @@ practice each deployment chose differently for the same repository, so a scan's 
      present, and says so.
    - As with 0800 §2's floor for `packs`: 0.3.2 refuses `channel` as a key it does not know, and the floor turns that
      into `This repository needs Rerail >=0.3.3-0 (you have 0.3.2). Run rerail update.`
-   - The installer below never installs a core that cannot read the file it was run for.
+   - The installer below never installs a core that cannot read the file it was run for, except a canary of 0.3.3
+     built before this change (`0.3.3-canary.1`, from main before it merged). That one refuses the file for a key it
+     does not know (`unrecognized key(s): "channel"`), never misreads it, as 0800 §2 accepts for the canaries of 0.3.2.
+     The channel's tag moves past it with the next canary build. A consumer that needs the installer pins its
+     bootstrap to the first canary that has it.
 
 4. **Resolution is one function** (`resolveConfiguration`, `src/setup/configuration-resolution.ts`). Every consumer
    uses it, and the result is exact versions only:
