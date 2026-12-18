@@ -16,7 +16,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { SqliteAuditControlStore, type PolicyOwnerClaim } from "../../../src/engine/audit/audit-control.js";
 import type { AuditInput } from "../../../src/engine/audit/audit.js";
 import { SqliteAuditStore } from "../../../src/engine/audit/audit-store.js";
-import { BUSY_TIMEOUT_MS, failWhileWriteLocked, type RerailDatabase } from "../../../src/engine/storage/database.js";
+import { BUSY_TIMEOUT_MS, failWhileWriteLocked, openSqliteDatabase, type RerailDatabase } from "../../../src/engine/storage/database.js";
 import { hookFailureLines } from "../../../src/engine/storage/hook-records/hook-failures.js";
 import { lastObservedEventAt, SqliteSessionStore } from "../../../src/runtime/index.js";
 import { removeFolder } from "../../support/platform/remove-folder.js";
@@ -323,6 +323,18 @@ function rows(path: string, sql: string): unknown[] {
     database.close();
   }
 }
+
+it("lets SQLite work counters see calls on a connection opened before the counters", () => {
+  const { $client } = openSqliteDatabase(":memory:");
+  closers.push(() => { $client.close(); });
+  const methods = ["exec", "pragma", "prepare", "transaction"] as const;
+  const counters = methods.map(name => vi.spyOn(Database.prototype, name));
+  $client.pragma("busy_timeout = 0");
+  $client.exec("CREATE TABLE records (id INTEGER)");
+  const insert = $client.prepare("INSERT INTO records VALUES (?)");
+  $client.transaction(() => insert.run(1)).immediate();
+  expect(methods.filter((_, i) => counters[i]!.mock.calls.length === 0)).toEqual([]);
+});
 
 describe("record writes while another process holds the write lock", () => {
   it("return at once and are made in the order they were asked for once the lock is given back", async () => {

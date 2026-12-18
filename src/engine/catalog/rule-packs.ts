@@ -3,6 +3,7 @@ import { basename, extname, join, posix, win32 } from "node:path";
 import { z } from "zod";
 import { CodeRuleOptionError, resolveCodeRuleOptions } from "../code-rule/code-rule-options.js";
 import { duplicateClauseIdMessage } from "../code-rule/code-rule-schema.js";
+import { checkoutRecords } from "./checkouts/checkout-removal.js";
 import { loadRuleCatalog } from "./rule-catalog.js";
 import {
   entryBudget,
@@ -48,6 +49,7 @@ import type { RuleKind } from "../storage/schema.js";
 import type { RrDescription } from "../rr/rr-runner.js";
 import { isBeingRead } from "../rr/rr-rule-reads.js";
 import { RULE_MODES, type RuleMode } from "./rule-mode.js";
+import type { RuleFileReads } from "./watch/rule-file-reads.js";
 
 export type { RulePackMatch, RulePackSignal } from "./rule-pack-matcher.js";
 
@@ -669,12 +671,13 @@ const PACK_ENTRIES: readonly string[] = ["pack.json", "package.json", "rules"];
  * The first entry of the pack folder `directory` the pack is read from (`pack.json`, `package.json`, `rules/` and all
  * below it, the `.rerail` library files its rules include among them) that it must not be: a symbolic link, or what is
  * neither a folder nor a regular file ({@link unreadableEntryAt}). With none, every file the pack reads is a file in
- * its folder. Throws {@link TooManyRuleEntriesError} for a folder past the entries a read lists.
+ * its folder. Throws {@link TooManyRuleEntriesError} for a folder past the entries a read lists. Read through `reads`
+ * (the disk unless a freshness check passes its own).
  */
-export function unreadablePackEntry(directory: string): UnreadableEntry | undefined {
+export function unreadablePackEntry(directory: string, reads?: RuleFileReads): UnreadableEntry | undefined {
   const budget = entryBudget();
   for (const inside of PACK_ENTRIES) {
-    const found = unreadableEntryAt(directory, inside, budget);
+    const found = unreadableEntryAt(directory, inside, budget, reads);
     if (found !== undefined) return found;
   }
   return undefined;
@@ -890,6 +893,7 @@ export const RECOMMENDATION_CACHE_MS = 60_000;
 /** By the scan they were made from, so they go with it. */
 const recommendationCache = new WeakMap<RepositoryScan, { digest: string; recommendations: RulePackRecommendation[] }>();
 const scanCache = new Map<string, { at: number; scan: RepositoryScan }>();
+checkoutRecords(scanCache);
 
 /**
  * The scan of the repository at `repositoryRoot`, for the daemon, which answers synchronously: the scan blocks other

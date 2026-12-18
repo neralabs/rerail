@@ -16,8 +16,9 @@ import { channel } from "node:diagnostics_channel";
 import { lstat } from "node:fs/promises";
 import { join, sep } from "node:path";
 import { FolderPlaces } from "../catalog/checkouts/folder-places.js";
+import { watchRuleFiles } from "../catalog/watch/rule-file-reads.js";
 import { fileStamp } from "../file-stamp.js";
-import { gitFirstSightListing, GitReads, gitTrackedIgnoredReader, gitUnmergedReader, type HeadListing } from "../git.js";
+import { gitFirstSightListing, GitReads, type HeadListing } from "../git.js";
 import { readGitHead } from "../git-head-reader.js";
 import { CheckoutReaders } from "./attribution/checkout-reader.js";
 import { RepositoryClaims } from "./attribution/claims.js";
@@ -45,6 +46,18 @@ export const WORKTREE_WALK_GAP_MS = 5_000;
  */
 function pacingNow(): number {
   return performance.now();
+}
+
+/**
+ * `watcher`'s preparation for a walk, when it has one to make. A failure stays that session's: the walk every session
+ * shares goes on, and the session walks with the checkouts it holds, as when its take fails.
+ */
+function preparation(watcher: WorktreeWatcher): Promise<void> | undefined {
+  try {
+    return watcher.prepare?.()?.catch(() => undefined);
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -252,12 +265,19 @@ export type ReadTurn = <T>(read: () => Promise<T>) => Promise<T>;
 export interface WorktreeWatcher {
   /** The filesystem's clock (`filesystemClock`). */
   clock(): Promise<number>;
+  /**
+   * Looks for released checkouts before taking the walk's starting state. One that throws or rejects fails no walk: the
+   * session walks with the checkouts it holds (`preparation`).
+   */
+  prepare?(): Promise<void> | undefined;
   /** Called as each walk begins, before it reads anything; undefined once the session has closed or cannot say. */
   start(): WatcherWalk | undefined;
 }
 
 /** A session's watch of the shared walk. */
 export interface WorktreeWatch {
+  /** Drops index answers under a removed checkout even when a parent is still watched. */
+  forgetIndexes(roots: ReadonlySet<string>): void;
   /** The owner's existing snapshots, shared by all its watches. */
   readonly peerSources: (root: string, commonGit: string) => Iterable<ObservedFiles>;
   /**
@@ -555,8 +575,6 @@ export class WorktreeWalks {
    * through a closed session fills (`WatcherWalk.scan`), until the next walk or close drops it.
    */
   readonly #withdrawn = new Map<string, Set<string>>();
-  readonly #readUnmerged = gitUnmergedReader();
-  readonly #readTrackedIgnored = gitTrackedIgnoredReader();
   /**
    * Every Git the walks start, stopped once no session watches: a walk is never waited for, and on Windows a Git it left
    * running would hold a worktree after the last session ended. A new one serves the next session.
@@ -613,6 +631,7 @@ export class WorktreeWalks {
     if (this.#watching.length === 1) this.#onWatching?.(true);
     return {
       peerSources: this.#readPeers,
+      forgetIndexes: roots => this.#looks.forgetIndexes(roots),
       request: () => this.#request(watching),
       pending: () => !watching.closed && watching.answered < watching.asked,
       settled: () => this.#settled(watching),
@@ -817,36 +836,38 @@ export class WorktreeWalks {
 
   /** One walk, for every session asking and every session sharing a worktree with one; returns the sessions that asked. */
   async #walkOnce(): Promise<Watching[]> {
-    const starts = this.#start();
+    // A request during checkout lookup belongs to the next walk, as one during a scan does.
+    const requested = new Set(this.#watching.filter(watching => watching.requested));
+    const answers = new Map(this.#watching.map(watching => [watching, watching.asked]));
+    const preparing = [...answers.keys()].map(watching => preparation(watching.watcher)).filter(work => work !== undefined);
+    if (preparing.length > 0) await Promise.all(preparing);
+    const starts = this.#start(answers);
     this.#forget([...starts.values()].map(walk => walk.worktrees));
-    const askers = [...starts.keys()].filter(watching => watching.requested);
-    const walking = this.#walkers(starts);
+    const askers = [...starts.keys()].filter(watching => requested.has(watching));
+    const walking = this.#walkers(starts, requested);
     if (walking.size === 0) return askers;
-    // The asks each session had made as the walk began are what this walk answers.
-    const answers = new Map([...walking.keys()].map(watching => [watching, watching.asked]));
     const found = await this.#read(walking);
     for (const [watching, walk] of walking) this.#deliver(watching, { walk, found, answers: answers.get(watching)! });
     return askers;
   }
 
   /** Each open session's part in the walk beginning now; one that cannot say has its request dropped. */
-  #start(): Map<Watching, WatcherWalk> {
+  #start(answers: ReadonlyMap<Watching, number>): Map<Watching, WatcherWalk> {
     const starts = new Map<Watching, WatcherWalk>();
-    for (const watching of [...this.#watching]) {
+    for (const [watching, answered] of answers) {
+      if (watching.closed) continue;
       let walk: WatcherWalk | undefined;
       try {
         walk = watching.watcher.start();
       } catch {
         walk = undefined;
       }
-      if (walk === undefined) {
-        // Nothing is left for it to wait for.
-        watching.requested = false;
-        watching.answered = watching.asked;
-        continue;
+      if (watching.asked === answered) watching.requested = false;
+      if (walk === undefined) watching.answered = answered;
+      else {
+        watching.worktrees = walk.worktrees;
+        starts.set(watching, walk);
       }
-      watching.worktrees = walk.worktrees;
-      starts.set(watching, walk);
     }
     return starts;
   }
@@ -856,16 +877,10 @@ export class WorktreeWalks {
    * takes it too, so no session holds an older snapshot of a worktree than the walk has made. Each takes every
    * worktree it watches.
    */
-  #walkers(starts: ReadonlyMap<Watching, WatcherWalk>): Map<Watching, WatcherWalk> {
+  #walkers(starts: ReadonlyMap<Watching, WatcherWalk>, requested: ReadonlySet<Watching>): Map<Watching, WatcherWalk> {
     const asked = new Set<string>();
-    for (const [watching, walk] of starts) if (watching.requested) for (const root of walk.worktrees) asked.add(root);
-    const walking = new Map<Watching, WatcherWalk>();
-    for (const [watching, walk] of starts) {
-      if (!watching.requested && ![...walk.worktrees].some(root => asked.has(root))) continue;
-      watching.requested = false;
-      walking.set(watching, walk);
-    }
-    return walking;
+    for (const [watching, walk] of starts) if (requested.has(watching)) for (const root of walk.worktrees) asked.add(root);
+    return new Map([...starts].filter(([watching, walk]) => requested.has(watching) || [...walk.worktrees].some(root => asked.has(root))));
   }
 
   /**
@@ -954,7 +969,7 @@ export class WorktreeWalks {
         if (head === undefined) continue;
         heads.set(checkout, head);
       }
-      const entries = await git.run(signal => this.#readUnmerged(checkout, { signal }));
+      const entries = await git.run(signal => this.#looks.readUnmerged(checkout, { signal }));
       if (entries !== undefined) unmerged.set(checkout, entries);
     }
     return { heads, unmerged };
@@ -965,7 +980,7 @@ export class WorktreeWalks {
     const passed = new Map<string, ReadonlyMap<string, string>>();
     for (const checkout of checkouts) {
       if (checkout === root || before.unmerged.has(checkout)) continue;
-      const entries = await this.#git.run(signal => this.#readUnmerged(checkout, { signal }));
+      const entries = await this.#git.run(signal => this.#looks.readUnmerged(checkout, { signal }));
       if (entries !== undefined) passed.set(checkout, entries);
     }
     return { ...before, passed };
@@ -1037,8 +1052,8 @@ export class WorktreeWalks {
         checkouts.set(root, { head, unmerged: undefined, trackedIgnored: undefined });
         continue;
       }
-      const unmerged = await git.run(signal => this.#readUnmerged(root, { signal }));
-      const trackedIgnored = await git.run(signal => this.#readTrackedIgnored(root, { signal }));
+      const unmerged = await git.run(signal => this.#looks.readUnmerged(root, { signal }));
+      const trackedIgnored = await git.run(signal => this.#looks.readTrackedIgnored(root, { signal }));
       checkouts.set(root, { head, unmerged, trackedIgnored });
     }
     return checkouts;
@@ -1122,6 +1137,8 @@ export class WorktreeWalks {
 export class RepositoryWorktreeWalks {
   readonly #options: { gapMs?: number; fullWalkMs?: number };
   readonly #treeWatch: SharedTreeWatch | undefined;
+  /** Lets go of the rule file reads kept through this watch (`watchRuleFiles`), when it keeps them. */
+  readonly #releaseRuleFiles: (() => void) | undefined;
   /**
    * Where each checkout's top folder is on disk, for every session of every repository: kept while the watch shows
    * nothing moved it (`FolderPlaces`), through a user of the watch of its own, which watches each registered checkout.
@@ -1145,12 +1162,18 @@ export class RepositoryWorktreeWalks {
    */
   readonly #claims = new Map<string, RepositoryClaims>();
 
-  constructor(options: { gapMs?: number; fullWalkMs?: number; treeWatch?: TreeWatch | undefined } = {}) {
-    const { treeWatch, ...walks } = options;
+  constructor(options: { gapMs?: number; fullWalkMs?: number; treeWatch?: TreeWatch | undefined; keepRuleFileReads?: boolean } = {}) {
+    const { treeWatch, keepRuleFileReads, ...walks } = options;
     this.#options = walks;
     this.#treeWatch = treeWatch === undefined ? undefined : new SharedTreeWatch(treeWatch);
     this.places = new FolderPlaces({ watch: this.#treeWatch?.user({ flagsOnly: true }) });
     this.registrations = new CheckoutRegistrations(this.places);
+    this.#releaseRuleFiles = keepRuleFileReads === true && this.#treeWatch !== undefined ? watchRuleFiles(this.#treeWatch.user()) : undefined;
+  }
+
+  /** A session folder's watch shares the engine watch without looking up a repository walk. */
+  sessionWatch(): TreeWatch | undefined {
+    return this.#treeWatch?.user();
   }
 
   /** The walk of the repository `repository` names, the same for every checkout of it (its clone id). */
@@ -1160,8 +1183,7 @@ export class RepositoryWorktreeWalks {
     const walks: WorktreeWalks = new WorktreeWalks({
       ...this.#options,
       notices: new WorktreeNotices({ treeWatch: this.#treeWatch?.user() }),
-      // A session folder's watch is one more user of the engine watch the walks share (`SessionNotices`).
-      sessionWatch: () => this.#treeWatch?.user(),
+      sessionWatch: () => this.sessionWatch(),
       // A session handed this walk before it was dropped brings it back while no other took its place.
       onWatching: watching => {
         if (!watching && this.#walks.get(repository) === walks) this.#walks.delete(repository);
@@ -1181,6 +1203,7 @@ export class RepositoryWorktreeWalks {
 
   /** Releases the engine watch and every handle it holds; the sessions, closed first, have let go of their worktrees. */
   close(): void {
+    this.#releaseRuleFiles?.();
     this.#treeWatch?.close();
   }
 }

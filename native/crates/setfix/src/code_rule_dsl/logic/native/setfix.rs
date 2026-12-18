@@ -1775,6 +1775,9 @@ impl Rel {
                 killed.push(id);
             }
         }
+        // `gone`'s rows can match rows of `old` in any id order; keep `Origin::killed` ascending for `kill_row`
+        // (`partition_point`) and `Since`.
+        killed.sort_unstable();
         if ndead * 8 > old.n.max(1) {
             return None;
         }

@@ -38,7 +38,7 @@ The open pull requests:
 | --- | --- | --- |
 | C1 | The engine watches and reads every checkout a live session works in, and no other. | watched-checkouts: "are the one a session starts in…" |
 | C2 | A session works in its start folder's checkout, in each checkout a call ran in (by the folder the hook names, or a leading `cd`), and in each checkout an edit tool named a file in. | "take in a checkout at the first call…", "…first file an edit tool names…" |
-| C3 | A checkout stays registered while the session lives. Suspension and the session's end release it. The last release stops the watch. | "let a checkout go…", "let go at suspension…" |
+| C3 | A session releases a reached checkout when Git pruning removes its record or a walk finds its folder missing or replaced by a file. A session that started there keeps its starting checkout. An access refusal does not prove the folder is gone. Suspension and session end release every checkout the session holds. The last release stops the watch. Until Git prunes the record, a walk registers a returned checkout again for the sessions that held it. After pruning, walks stop checking that path. A call there can reach it again. | "stops probing released paths…", "walks again a worktree added again…", "let go at suspension…" |
 | C4 | After a restart, a session's next event registers its checkouts again, and its writes stay its own. | "after a restart…" (two cases) |
 | C5 | One reader per checkout. Sessions that join take it as last read. Boundaries that come together ask for one read. | "are read by one reader…" |
 | C6 | Claims belong to agents: a session's own agent, or a subagent (`agent_id`). A steer goes to the agent the change is attributed to, at that agent's next call or its `SubagentStop`. It never goes to the agent that dispatched it. | provenance: "a subagent's change…" (4 cases) |
@@ -349,8 +349,8 @@ takes the folder as last read and lists nothing. One that joins back from a susp
 the text the change the reader handed meanwhile left (`#replayHanded`): as its agents' own where their claim decided
 that change, else as another writer's, with no audit. Passes run through the first session still open
 (`#readingOf`), so one leaving hands the reading on. Asks that arrive while a pass runs are the next pass's, together;
-a turn or final boundary asks a whole read only where no whole read began after that session's last call ended
-(`#wholeReadSince`), so boundaries that come together read once. A boundary also asks for a pass of each other checkout
+a turn or final boundary asks for a new whole read unless one is planned and has not begun scanning (`wholePreparing`).
+Boundaries that arrive while it prepares share that read. A boundary also asks for a pass of each other checkout
 the session works in that another session's reader reads. The checkouts no session starts in are read by the shared
 walk of the other worktrees (`WorktreeWalks`), once for each reader watching them, and never one a reader reads. No walk
 reads Rerail's own state (the session records' folder, the database and its journal files: the runtime's

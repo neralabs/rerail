@@ -212,8 +212,8 @@ workflow.
 
 - **For `release.yml`:** merge the Release pull request that releases core within the 2 days and approve the `release`
   environment when asked, or push a `<version>-next.1` preview tag by hand ([release.md](release.md#tags-and-channels)).
-- **For `release-canary.yml`:** merge a core-changing pull request to `main`, or trigger a publish on demand with
-  `gh workflow run release-canary.yml --ref main` ([release.md](release.md#automatic-canary-builds)). It publishes all
+- **For `release-canary.yml`:** trigger a publish with `gh workflow run release-canary.yml --ref main` (the nightly run
+  publishes only after a core change; [release.md](release.md#automatic-canary-builds)). It publishes all
   18 packages under `canary` and never touches `next` or `latest`.
 
 <details>

@@ -3,6 +3,7 @@ import { join } from "node:path";
 import type { z } from "zod";
 import { installedPacksPrefix, loadRuleCatalog } from "../engine/catalog/rule-catalog.js";
 import { databaseInstalledAt, openRerailDatabase, openSqliteDatabase, type RerailDatabase } from "../engine/storage/database.js";
+import { recheckReportedDamage } from "../engine/storage/damage/database-damage.js";
 import { syncHistoryLog } from "../engine/storage/log-sync.js";
 import { onRecordsWritten, openRecordWriter, type RecordWrite, type RecordWriter } from "../engine/storage/record-writes.js";
 import { SqliteAuditReader } from "../engine/audit/audit-store.js";
@@ -79,7 +80,14 @@ export class DatabaseApiStores implements RerailApiStores {
     this.#path = path;
     this.#options = options;
     // The read-only views never upgrade, so bring an existing database to the current schema first.
-    if (existsSync(path)) openRerailDatabase(path).$client.close();
+    if (existsSync(path)) {
+      const { $client } = openRerailDatabase(path);
+      try {
+        recheckReportedDamage($client);
+      } finally {
+        $client.close();
+      }
+    }
     this.reader = new SqliteSessionReader(path);
     this.audits = new SqliteAuditReader(path);
   }

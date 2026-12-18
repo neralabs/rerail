@@ -1,5 +1,6 @@
 import { accessSync, constants, existsSync, mkdirSync } from "node:fs";
 import Database from "better-sqlite3";
+import { openObservedSqlite } from "./damage/observed-sqlite.js";
 import { basename, dirname } from "node:path";
 import { sql } from "drizzle-orm";
 import { drizzle, type BetterSQLite3Database } from "drizzle-orm/better-sqlite3";
@@ -46,7 +47,7 @@ function connectSqlite(path: string, readonly: boolean): RerailDatabase {
     // The folder too: SQLite writes its journal and WAL beside the file.
     for (const target of existsSync(path) ? [path, dirname(path)] : []) accessSync(target, constants.W_OK);
   }
-  const client = new Database(path, { readonly });
+  const client = openObservedSqlite(path, { readonly });
   try {
     const database = drizzle(client, { schema });
     client.pragma(`busy_timeout = ${String(BUSY_TIMEOUT_MS)}`);
@@ -470,7 +471,18 @@ function applySchema(database: RerailDatabase, path: string, migrations: readonl
   beginUpgrade(database, path, change);
   const said = runSteps(database, path, migrations, checkedStamp(database, path, supported).version);
   // Said only now that the steps committed; a failed open said only that the upgrade began.
-  for (const line of said) process.stderr.write(line);
+  for (const message of said) process.stderr.write(`${upgradeLine(database, message)}\n`);
+}
+
+/** The file can move after the upgrade. Name the database this process opened. */
+function upgradeLine(database: RerailDatabase, message: string): string {
+  return `rerail: ${database.$client.name}: ${message}`;
+}
+
+/** A hook can run the upgrade before any process whose error output the person sees. */
+export function upgradeNoticeLines(database: RerailDatabase): string[] {
+  return database.select().from(schema.upgradeNotices).orderBy(schema.upgradeNotices.id).all()
+    .map(row => upgradeLine(database, row.message));
 }
 
 /**
@@ -481,9 +493,11 @@ function applySchema(database: RerailDatabase, path: string, migrations: readonl
 function runSteps(database: RerailDatabase, path: string, migrations: readonly Migration[], version: number): string[] {
   const upgrading = version === 0 ? undefined : shapeChange(database, version, migrations);
   const ended = upgrading === undefined ? () => undefined : announceUpgrade(path, upgrading);
-  const said: string[] = [];
+  const said: (typeof schema.upgradeNotices.$inferInsert)[] = [];
   try {
-    const floor = migrate(database, { fresh: version === 0, floor: version, say: line => said.push(line) }, RERAIL_SCHEMA_STATEMENTS, migrations);
+    const floor = migrate(database, { fresh: version === 0, floor: version, say: (message, source) => said.push({ message, ...source }) }, RERAIL_SCHEMA_STATEMENTS, migrations);
+    // The DDL has created the table. Keep each omission in the same commit as the step that will not run again.
+    for (const notice of said) database.insert(schema.upgradeNotices).values(notice).run();
     if (floor !== version) database.run(sql.raw(`PRAGMA user_version = ${floor}`));
     database.run(sql.raw("COMMIT"));
   } catch (error) {
@@ -493,7 +507,7 @@ function runSteps(database: RerailDatabase, path: string, migrations: readonly M
   } finally {
     ended();
   }
-  return said;
+  return said.map(notice => notice.message);
 }
 
 /**

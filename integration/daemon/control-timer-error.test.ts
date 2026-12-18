@@ -7,7 +7,7 @@
  */
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
-import { closeSync, existsSync, openSync, readFileSync, writeSync } from "node:fs";
+import { closeSync, existsSync, openSync, readFileSync } from "node:fs";
 import { mkdir, mkdtemp, realpath } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -17,6 +17,7 @@ import Database from "better-sqlite3";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ENTRY_POINTS } from "../../src/engine/index.js";
 import { DAEMON_STATE_FILE } from "../../src/runtime/index.js";
+import { putBackDamagedTable } from "../../test/support/engine/damaged-page.js";
 import { removeFolder } from "../../test/support/platform/remove-folder.js";
 import { setUpTestRepository } from "../../test/support/repository-rules.js";
 
@@ -102,44 +103,6 @@ function recordedPrompts(home: string, sessionId: string): number {
   }
 }
 
-function withDatabase<T>(path: string, work: (database: Database.Database) => T): T {
-  const database = new Database(path);
-  try {
-    database.pragma("busy_timeout = 10000");
-    return work(database);
-  } finally {
-    database.close();
-  }
-}
-
-/**
- * A copy of the live database whose settings table's first page has a page type SQLite does not know, put back over
- * it through SQLite's backup API, as a restore of a damaged copy does while the daemon runs. A read finds a folder's
- * key in the table's index first, so only a folder with saved settings reads the damaged page.
- */
-async function putBackDamagedSettings(home: string): Promise<void> {
-  const live = join(home, "rerail.sqlite");
-  const copy = join(root!, "damaged.sqlite");
-  withDatabase(live, database => database.prepare("VACUUM INTO ?").run(copy));
-  // Read from the copy: VACUUM INTO numbers the pages afresh.
-  const { page, size } = withDatabase(copy, database => ({
-    page: database.prepare("SELECT rootpage FROM sqlite_master WHERE name = 'audit_settings'").pluck().get() as number,
-    size: database.pragma("page_size", { simple: true }) as number,
-  }));
-  const handle = openSync(copy, "r+");
-  try {
-    writeSync(handle, Buffer.from([0x07]), 0, 1, (page - 1) * size);
-  } finally {
-    closeSync(handle);
-  }
-  const source = new Database(copy, { readonly: true });
-  try {
-    await source.backup(live);
-  } finally {
-    source.close();
-  }
-}
-
 const daemonLog = (home: string): string => (existsSync(join(home, "daemon.log")) ? readFileSync(join(home, "daemon.log"), "utf8") : "");
 /** daemon.log's lines, each after its time stamp, that say the scan settings for `folder` could not be read. */
 const unreadLines = (home: string, folder: string): string[] =>
@@ -190,7 +153,8 @@ afterEach(async () => {
 describe("a daemon whose control timer cannot read a checkout's scan settings", () => {
   it("goes on after a damaged page of the settings table is put back, says why once for the checkout whose saved settings it reads, and answers and records the session in the other checkout", async () => {
     const { home, child, app, other } = await twoSessions();
-    await putBackDamagedSettings(home);
+    // Only the checkout with saved settings follows its index entry to the damaged page.
+    await putBackDamagedTable(join(home, "rerail.sqlite"), "audit_settings");
     await untilSaid(home, child, [app.folder]);
     const answers = { app: await prompt(home, app), other: await prompt(home, other) };
     const report = `answers: ${JSON.stringify(answers)}\ndaemon.log:\n${daemonLog(home).slice(-2_000)}`;

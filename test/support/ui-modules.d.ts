@@ -102,6 +102,8 @@ declare module "*/ui/poll.js" {
   export function startPolling(listener: (changed: boolean) => void): void;
   export function refresh(): Promise<void>;
   export function refreshNow(): Promise<void>;
+  /** Fetch slot `slot` in full on the next poll, not conditionally. */
+  export function refetch(slot: string): void;
   export function loadMoreFindings(): Promise<boolean>;
   export function loadMoreSessions(): Promise<boolean>;
   export function loadSessionFindings(id: string): Promise<boolean>;
@@ -188,7 +190,7 @@ declare module "*/ui/state.js" {
   /** A cursor-paged list as the page holds it. */
   export interface PagedList<Row> { key: string | null; owner: string | null; rows: Row[]; total: number; next: string | null; pages: number }
   export function pagedList<Row = never>(key?: string | null, owner?: string | null): PagedList<Row>;
-  export interface SessionDetail { head: object | null; gaps: object | null; declined?: { violations: number; notes: Array<{ ruleId: string; auditId: string | null; reason: string; recordedAt: number }> } | null; events: Array<{ sequence: number; observedAt: number; [k: string]: unknown }>; nextAfter: number; loaded: boolean; earlier: boolean; loading: Promise<unknown> | null }
+  export interface SessionDetail { head: object | null; gaps: object | null; declined?: { violations: number; notes: Array<{ ruleId: string; auditId: string | null; reason: string; recordedAt: number }> } | null; audit?: { status: string; failureCount: number; onlyFailure: { path: string | null; message: string } | null } | null; events: Array<{ sequence: number; observedAt: number; [k: string]: unknown }>; nextAfter: number; loaded: boolean; earlier: boolean; loading: Promise<unknown> | null }
   export type Violation = { id: string; auditId: string; ruleId: string; sessionId: string; mode?: string; at: number; host?: string | null };
   export const data: {
     rulesAnswered: boolean;
@@ -206,6 +208,7 @@ declare module "*/ui/state.js" {
     activityAllSessions: { started: number; active?: number; withViolations: number } | null;
     packs: unknown[];
     packsSkipped: unknown[];
+    quarantinedRules: Array<{ ruleId: string; kind: string; owner: string; reason: string }>;
     publishedPacks: { packs: unknown[]; unread: string | null } | null;
     attachedPacks: Map<string, string[]>;
     repository: { setUp: boolean; repositoryKey?: string; name?: string; state?: string } | null;
@@ -573,7 +576,7 @@ declare module "*/ui/render/rule-sheet-model.js" {
   export const ASK: ReadonlyArray<[AskIntent, string]>;
   export const ASK_OPEN: Partial<Record<AskIntent, boolean>>;
   export interface AskRule { id: string; title: string; scope: string; mode: string }
-  /** The toast once a rule's mode changed from `from` to `to` (the modes' names, Steer or Log). */
+  /** The toast once a rule's mode changed from `from` to `to` (the modes' names, Steer or Log only). */
   export function modeSetText(from: string, to: string): string;
   /** The toast when a change to mode `to` did not save, given the error and how many of its writes saved before it. */
   export function modeFailedText(to: string, error: unknown, saved: number): string;
@@ -613,6 +616,16 @@ declare module "*/ui/render/rules.js" {
 declare module "*/ui/views/overview.js" {
   /** The Overview's banner of the `.rerail` rules Rerail turned off for their budget (decision 0796). */
   export function renderBudgetStops(root: unknown): void;
+  /** The Overview's banner of left-out `.rerail/` files and quarantined custom library rules. */
+  export function renderLeftOut(root: unknown): void;
+}
+
+declare module "*/ui/views/sessions.js" {
+  /** Warning banner in the session header when the session's latest audit failed. */
+  export function renderAuditFailure(
+    root: unknown,
+    audit: { status: string; failureCount: number; onlyFailure: { path: string | null; message: string } | null } | null,
+  ): void;
 }
 
 declare module "*/ui/render/rule-sheet-actions.js" {
@@ -701,7 +714,7 @@ declare module "*/ui/render/rule-changes.js" {
   export function changedSince<T extends Changed>(rules: readonly T[], since: number): { added: T[]; edited: T[] };
   /** "2 added and 1 edited". */
   export function changeCounts(changes: { added: readonly object[]; edited: readonly object[] }): string;
-  /** "set to Steer", "set to Log", or the counts of each. */
+  /** "set to Steer", "set to Log only", or the counts of each. */
   export function setToText(rules: readonly Changed[]): string;
   /** When a rule created by you was last edited, if that was after it was added. */
   export function lastEditedAt(stored: Changed): number | null;

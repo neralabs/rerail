@@ -45,3 +45,23 @@ test("a pack rule that runs has no such notice in its sheet", async ({ page, rer
   await expect(sheet(page)).toContainText(RUNNING);
   await expect(sheet(page)).not.toContainText("On, but not running.");
 });
+
+test("a quarantined custom library rule appears on Overview and Custom rules with its error", async ({ page, rerail }) => {
+  await page.goto(await rerail.dashboard("pack-rule-not-running", { hash: "overview" }));
+  const overviewBanner = page.locator("#content .welcome.warn", { hasText: "storefront:broken-custom" });
+  await expect(overviewBanner).toBeVisible();
+  await expect(overviewBanner).toContainText("RR324");
+
+  await page.getByRole("navigation", { name: "Navigator" }).getByRole("button", { name: "Custom rules" }).click();
+  const customBanner = page.locator("#content .welcome.warn", { hasText: "storefront:broken-custom" });
+  await expect(customBanner).toBeVisible();
+  await expect(customBanner).toContainText("RR324");
+});
+
+test("a session whose audit failed shows the Audit failed banner", async ({ page, rerail }) => {
+  await page.goto(await rerail.dashboard("pack-rule-not-running", { hash: "sessions" }));
+  const auditBanner = page.locator("#content .welcome.warn", { hasText: "Audit failed" });
+  await expect(auditBanner).toBeVisible();
+  await expect(auditBanner).toContainText("storefront:broken-custom");
+  await expect(auditBanner).toContainText("RR324");
+});

@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { appendFile, mkdir, mkdtemp, realpath, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { IgnoreRuleFiles } from "../../../src/engine/code-rule/ignore-rule-files.js";
 import { removeFolder } from "../../support/platform/remove-folder.js";
 import { stubUserHome } from "../../support/user-home.js";
@@ -27,6 +27,12 @@ async function checkout(path: string): Promise<string> {
   return path;
 }
 
+async function watch(root: string, ...nested: string[]): Promise<IgnoreRuleFiles> {
+  const files = await IgnoreRuleFiles.open(root, [root, ...nested]);
+  onTestFinished(files.close);
+  return files;
+}
+
 const look = { named: [], observed: [] };
 
 describe("IgnoreRuleFiles", () => {
@@ -34,7 +40,7 @@ describe("IgnoreRuleFiles", () => {
     const root = await checkout(join(home, "repo"));
     const nested = await checkout(join(root, "vendor", "lib"));
     await appendFile(join(root, ".git", "info", "exclude"), "node_modules\n");
-    const files = await IgnoreRuleFiles.open(root, [root, nested]);
+    const files = await watch(root, nested);
 
     await appendFile(join(nested, ".git", "info", "exclude"), "scratch/\n");
     expect(await files.changes(look, [root, nested])).toEqual([{ path: "vendor/lib/.git/info/exclude", via: "observed", ignoresMore: ["scratch/"] }]);
@@ -48,7 +54,7 @@ describe("IgnoreRuleFiles", () => {
   it("reports a negation an exclude file lost, and nothing for a pattern it lost", async () => {
     const root = await checkout(join(home, "repo"));
     await writeFile(join(root, ".git", "info", "exclude"), "*.log\n!keep.log\nout/\n");
-    const files = await IgnoreRuleFiles.open(root, [root]);
+    const files = await watch(root);
     await writeFile(join(root, ".git", "info", "exclude"), "*.log\n");
     expect(await files.changes(look, [root])).toEqual([{ path: ".git/info/exclude", via: "observed", ignoresMore: ["!keep.log"] }]);
   });
@@ -57,7 +63,7 @@ describe("IgnoreRuleFiles", () => {
     const root = await checkout(join(home, "repo"));
     const exclude = join(root, ".git", "info", "exclude");
     await writeFile(exclude, "*.log\n!keep.log\n");
-    const files = await IgnoreRuleFiles.open(root, [root]);
+    const files = await watch(root);
     await appendFile(exclude, "*.log\n");
     expect(await files.changes(look, [root])).toEqual([{ path: ".git/info/exclude", via: "observed", ignoresMore: [], reordered: true }]);
     await writeFile(exclude, "!keep.log\n*.log\n");
@@ -66,7 +72,7 @@ describe("IgnoreRuleFiles", () => {
 
   it("follows `git config core.excludesFile` to a new file, compared from empty", async () => {
     const root = await checkout(join(home, "repo"));
-    const files = await IgnoreRuleFiles.open(root, [root]);
+    const files = await watch(root);
     await writeFile(join(root, "ig"), "cfg/\n");
     execFileSync("git", ["config", "core.excludesFile", "ig"], { cwd: root });
     expect(await files.changes(look, [root])).toEqual([{ path: "ig", via: "observed", ignoresMore: ["cfg/"] }]);
@@ -75,7 +81,7 @@ describe("IgnoreRuleFiles", () => {
 
   it("compares a .gitignore a tool edit names with what it held before the edit, and one a walk found with what it first held", async () => {
     const root = await checkout(join(home, "repo"));
-    const files = await IgnoreRuleFiles.open(root, [root]);
+    const files = await watch(root);
     await writeFile(join(root, ".gitignore"), "dist/\n");
     await files.remember([join(root, ".gitignore")]);
 
@@ -92,7 +98,7 @@ describe("IgnoreRuleFiles", () => {
 
   it("watches a checkout that appears later from what its exclude file holds then", async () => {
     const root = await checkout(join(home, "repo"));
-    const files = await IgnoreRuleFiles.open(root, [root]);
+    const files = await watch(root);
     const later = await checkout(join(root, "later"));
     await appendFile(join(later, ".git", "info", "exclude"), "before-watched/\n");
     expect(await files.changes(look, [root, later])).toEqual([]);
@@ -102,7 +108,7 @@ describe("IgnoreRuleFiles", () => {
 
   it("reports Git's default excludes file, outside the session folder, by its absolute path", async () => {
     const root = await checkout(join(home, "repo"));
-    const files = await IgnoreRuleFiles.open(root, [root]);
+    const files = await watch(root);
     await mkdir(join(home, ".config", "git"), { recursive: true });
     await appendFile(join(home, ".config", "git", "ignore"), "*.local\n");
     expect(await files.changes(look, [root])).toEqual([{ path: join(home, ".config", "git", "ignore"), via: "observed", ignoresMore: ["*.local"] }]);

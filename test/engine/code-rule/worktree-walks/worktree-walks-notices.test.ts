@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { subscribe, unsubscribe } from "node:diagnostics_channel";
 import { writeFileSync } from "node:fs";
 import { cp, lstat, mkdir, rename, rm, writeFile } from "node:fs/promises";
@@ -391,30 +392,37 @@ describe("a walk of the other worktrees with change notices", () => {
   });
 
   it("reads a worktree again when the system says it lost notices, or the watch of it ended", async () => {
-    const { main, worktrees, checkouts } = await repository();
-    const watch = new StampTreeWatch();
-    const watching = await session(worktrees[0]!, checkouts, noticedWalks(watch));
-    // The write's notice is lost: no take hands it, and the next says notices were lost. The session's command that
-    // makes it ends only then, so the walk it asks for reads `w3` for that.
-    await watching.bridge.begin("shell-1", effectOf("shell", { command: "./run.sh" }), { command: "./run.sh" }, undefined, worktrees[2]!);
-    await watch.unnoticed(worktrees[2]!, () => writeFile(join(worktrees[2]!, "src", "a.py"), "old\nmine\n"));
-    watch.lose(worktrees[2]!);
-    stats.length = 0;
-    await watching.bridge.finish("shell-1");
-    await turn(watching);
-    expect(statsUnder(main, worktrees[1]!, worktrees[2]!)).toEqual([0, 0, 3]);
-    await watching.bridge.begin("shell-2", effectOf("shell", { command: "./run.sh" }), { command: "./run.sh" }, undefined, worktrees[1]!);
-    await watch.unnoticed(worktrees[1]!, () => writeFile(join(worktrees[1]!, "src", "a.py"), "old\nmine\n"));
-    watch.end(worktrees[1]!);
-    stats.length = 0;
-    await watching.bridge.finish("shell-2");
-    await turn(watching);
-    // An ended watch has `w2` read whole (three looks) on every walk until it is watched again, each walk looking at
-    // its folder first to tell another folder there (`folderAt`), so a walk the notice pump asks for on a loaded
-    // machine reads it once more; the other worktrees stay unread.
-    const [mainStats, w2Stats, w3Stats] = statsUnder(main, worktrees[1]!, worktrees[2]!);
-    expect({ mainStats, w3Stats, w2ReadWhole: w2Stats! >= 4 && w2Stats! % 4 === 0 }).toEqual({ mainStats: 0, w3Stats: 0, w2ReadWhole: true });
-    expect(audited(watching)).toEqual([[["written ../w3/src/a.py"], undefined], [["written ../w2/src/a.py"], undefined]]);
+    // Only the walks the session's events ask for take the notices: the notice pump, every `WORKTREE_NOTICE_MS` of the
+    // machine's clock, would take them at any point of the case, a walk it asks for counting its looks from before
+    // the count was reset or after it was read.
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      const { main, worktrees, checkouts } = await repository();
+      const watch = new StampTreeWatch();
+      const watching = await session(worktrees[0]!, checkouts, noticedWalks(watch));
+      // The write's notice is lost: no take hands it, and the next says notices were lost. The session's command that
+      // makes it ends only then, so the walk it asks for reads `w3` for that.
+      await watching.bridge.begin("shell-1", effectOf("shell", { command: "./run.sh" }), { command: "./run.sh" }, undefined, worktrees[2]!);
+      await watch.unnoticed(worktrees[2]!, () => writeFile(join(worktrees[2]!, "src", "a.py"), "old\nmine\n"));
+      watch.lose(worktrees[2]!);
+      stats.length = 0;
+      await watching.bridge.finish("shell-1");
+      await turn(watching);
+      expect(statsUnder(main, worktrees[1]!, worktrees[2]!)).toEqual([0, 0, 3]);
+      await watching.bridge.begin("shell-2", effectOf("shell", { command: "./run.sh" }), { command: "./run.sh" }, undefined, worktrees[1]!);
+      await watch.unnoticed(worktrees[1]!, () => writeFile(join(worktrees[1]!, "src", "a.py"), "old\nmine\n"));
+      watch.end(worktrees[1]!);
+      stats.length = 0;
+      await watching.bridge.finish("shell-2");
+      await turn(watching);
+      // An ended watch has `w2` read whole (three looks), with a look at its folder first to tell another folder there
+      // (`folderAt`), on every walk until it is watched again: the command's end's and the turn's. The other worktrees
+      // stay unread.
+      expect(statsUnder(main, worktrees[1]!, worktrees[2]!)).toEqual([0, 8, 0]);
+      expect(audited(watching)).toEqual([[["written ../w3/src/a.py"], undefined], [["written ../w2/src/a.py"], undefined]]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("records a shell write in another worktree whose notice came after the walk took the notices, with no later event of the session", async () => {
@@ -560,6 +568,29 @@ describe("what a walk looks at in a watched worktree that no notice tells of", (
     stats.length = 0;
     await turn(watching);
     expect(statsUnder(main, worktrees[1]!, worktrees[2]!)).toEqual([3, 3, 3]);
+  });
+
+  it("drops both nested index answers when the walk releases a worktree but keeps its parent", async () => {
+    const { main, worktrees, checkouts } = await repository(["outer", "outer/lib"]);
+    const root = worktrees[0]!;
+    const nested = worktrees[1]!;
+    const looks = new WorktreeLooks();
+    const watching = await session(main, checkouts, noticedWalks(undefined, { looks }));
+    const reads = new GitReads();
+    const look = async () => {
+      const result = await looks.look(reads, looks.begin(), root, [nested]);
+      return [Array.from(result.nested.get(nested)!.keys()), result.forced.get(nested)];
+    };
+    expect(await look()).toEqual([[], ""]);
+    // Moving the checkout leaves its index intact under main. The replacement has a different index.
+    git(main, "worktree", "move", nested, join(dirname(main), "aside"));
+    await turn(watching);
+    expect(watching.checkouts.registered()).toEqual(new Set([main, root]));
+    git(main, "worktree", "add", "--quiet", "--detach", nested);
+    await writeFile(join(nested, ".gitignore"), "src/a.py\n");
+    const blob = execFileSync("git", ["rev-parse", "HEAD:src/a.py"], { cwd: nested, encoding: "utf8" }).trim();
+    execFileSync("git", ["update-index", "--index-info"], { cwd: nested, input: `100644 ${blob} 2\tconflict.py\n` });
+    expect(await look()).toEqual([["conflict.py"], "src/a.py\0"]);
   });
 
   it("asks Git for the ignore files again after it could not name them, so a later change to one counts", async () => {
@@ -966,6 +997,27 @@ describe("the sessions taking one walk", () => {
     await a.settled();
     await b.settled();
     expect(takes).toEqual(["a reads", "b reads", "b read"]);
+    await Promise.all([a.close(), b.close()]);
+  });
+
+  // The first walk fails `a`'s preparation; a walk failed whole would be walked again, preparing again.
+  it.each([
+    ["throws", (): Promise<void> => { throw new Error("the preparation failed"); }],
+    ["rejects", (): Promise<void> => Promise.reject(new Error("the preparation failed"))],
+  ])("walks once for every session when one session's preparation %s", async (_how, fail) => {
+    const { worktrees } = await repository(["w1"]);
+    const walks = new WorktreeWalks({ gapMs: 0 });
+    const took: string[] = [];
+    let tries = 0;
+    const a = walks.watch({
+      ...taken(watcherOf([worktrees[0]!], []), async () => { took.push("a"); }),
+      prepare: () => (tries++ === 0 ? fail() : undefined),
+    });
+    const b = walks.watch(taken(watcherOf([worktrees[0]!], []), async () => { took.push("b"); }));
+    a.request();
+    await a.settled();
+    await b.settled();
+    expect({ tries, took: took.toSorted() }).toEqual({ tries: 1, took: ["a", "b"] });
     await Promise.all([a.close(), b.close()]);
   });
 });

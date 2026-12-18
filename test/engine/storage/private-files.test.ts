@@ -137,7 +137,10 @@ describe.skipIf(process.platform === "win32")("what Rerail keeps private", () =>
     const home = join(await temporaryDirectory(), "home");
     await mkdir(home, { mode: 0o755 });
     await chmod(home, 0o755);
-    const privateFiles = ["rerail.sqlite.pre-update", "rerail.sqlite-wal", "harness.sqlite", "daemon.json", "access-token", "daemon.log"];
+    const privateFiles = [
+      "rerail.sqlite.pre-update", "rerail.sqlite-wal", "harness.sqlite", "daemon.json", "access-token", "daemon.log",
+      "hook-failures.jsonl", "hook-failures.jsonl.1",
+    ];
     for (const name of [...privateFiles, "notes.txt"]) {
       await writeFile(join(home, name), "x");
       await chmod(join(home, name), 0o644);

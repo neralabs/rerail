@@ -5,6 +5,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { ListToolsRequestSchema, type Tool } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
+import { checkoutRecords } from "../engine/catalog/checkouts/checkout-removal.js";
 import { checkoutRealpath, physicalPath } from "../engine/catalog/checkout-control.js";
 import { duplicateJsonKeyError } from "../engine/json-duplicate-keys.js";
 import { CALLER_CWD_HEADER, normalizeFolder, type ApiCaller, type CheckoutContext } from "../engine/catalog/repository-model.js";
@@ -125,6 +126,7 @@ const INVALID_CALLER = `${CALLER_CWD_HEADER} must be the URI-encoded absolute pa
  * change, so a folder that became a recorded checkout of its own resolves to it.
  */
 const callerCheckouts = new Map<string, { readonly kept: KeptLocation; readonly checkout: string }>();
+checkoutRecords(callerCheckouts);
 const CALLER_CACHE_LIMIT = 1_024;
 let callerCacheVersion: string | undefined;
 

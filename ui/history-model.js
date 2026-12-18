@@ -1,5 +1,5 @@
 /**
- * History by rule: which rules it lists (under its All · Log · Steered · Declined chips), which one it shows, and what it says
+ * History by rule: which rules it lists (under its All · Log only · Steered · Declined chips), which one it shows, and what it says
  * when there is nothing to list. `poll.js` reads `historyRuleId` to fetch that rule's violations in range.
  */
 import { data, ui, sinceFor, titleOf, attachedPackOf, packDefinitionPending, packOfRule, packsAnswer } from "./state.js";
@@ -7,12 +7,12 @@ import { fmt } from "./format.js";
 import { CUSTOM_RULES, isFromPack, packOriginName, UNKNOWN_PACK_ORIGIN, violationOutcomes, violationsOf } from "./derive.js";
 
 /**
- * History by rule's chips: the `ui.histOutcome` value and its label. The hash keeps `?outcome=logged` for Log.
+ * History by rule's chips: the `ui.histOutcome` value and its label. The hash keeps `?outcome=logged` for Log only.
  */
-export const OUTCOME_CHIPS = [["all", "All"], ["logged", "Log"], ["steered", "Steered"], ["declined", "Declined"]];
+export const OUTCOME_CHIPS = [["all", "All"], ["logged", "Log only"], ["steered", "Steered"], ["declined", "Declined"]];
 
 /**
- * Rule `id`'s violations in the range by outcome (`violationOutcomes`; "logged" is Log). Zeros for a
+ * Rule `id`'s violations in the range by outcome (`violationOutcomes`; "logged" is Log only). Zeros for a
  * rule the range has no activity for, or one not measured.
  * @returns {{ all: number, logged: number, steered: number, unsent: number, declined: number }}
  */
