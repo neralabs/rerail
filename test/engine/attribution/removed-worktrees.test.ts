@@ -159,6 +159,7 @@ it("leaves a running audit in the starting checkout alone when releasing a reach
     const audit = store.start({
       sessionId: a.id, workspaceRoot: s.main, scope: "repository", mode: "log",
       revision: 1, catalogRevision: null, ruleRevisions: [], paths: [],
+      attribution: "writer", claimants: [{ sessionId: a.id, basis: "tool-call", toolCallId: "edit" }],
     });
     await removeFolder(root);
     await a.turnEnd();
