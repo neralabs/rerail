@@ -711,13 +711,13 @@ jobs:
       contents: read
     steps:
       # Failed-jobs-only retries preserve successful upstream jobs. Refuse their stale check before any App token
-      # exists: rerun dispatch-set, whose dependent notice GitHub reruns with it, or rerun all jobs.
+      # exists: rerun dispatch-set, whose dependent notice GitHub reruns with it.
       - name: Require this attempt's canary set check
         env:
           CHECK_ATTEMPT: ${{ needs.dispatch-set.outputs.attempt }}
         run: |
           if [ "$CHECK_ATTEMPT" != "$GITHUB_RUN_ATTEMPT" ]; then
-            message="Dispatch withheld: the exact canary set was checked in attempt ${CHECK_ATTEMPT:-none}, not this attempt ${GITHUB_RUN_ATTEMPT}. Re-run 'Check the exact canary set before dispatch' and its dependent notice, or re-run all jobs."
+            message="Dispatch withheld: the exact canary set was checked in attempt ${CHECK_ATTEMPT:-none}, not this attempt ${GITHUB_RUN_ATTEMPT}. Re-run 'Check the exact canary set before dispatch' (its dependent notice re-runs with it)."
             echo "::error::${message}"
             echo "$message" >> "$GITHUB_STEP_SUMMARY"
             exit 1

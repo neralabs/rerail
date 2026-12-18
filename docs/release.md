@@ -395,8 +395,8 @@ A separate, environment-free `dispatch-set` job checks that same full-set hash b
 dependencies with only read permissions; the job holding the release App key and minting the dispatch token installs
 and imports none of them. A retried notice after a pack-only publish is refused even when core's version is unchanged.
 The notice also requires that check to have run in the current workflow attempt. A failed-notice-only retry cannot
-reuse an older successful check: it fails before minting a token and says to re-run the check job and its dependent
-notice, or re-run all jobs.
+reuse an older successful check: it fails before minting a token and says to re-run the check job. GitHub re-runs its
+dependent notice with it; re-running earlier planning jobs is not a retry of the published canary's notice.
 These gates govern these workflows, not npm access: anyone can still install the public `canary` tag themselves.
 
 ### Before promoting

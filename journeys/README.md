@@ -145,18 +145,21 @@ can set too; the updates from older releases then update on that channel.
 
 It resolves the candidate set once, runs the scripted tier on Linux x64, macOS arm64 and Windows x64 and the agent tier
 on Linux x64 (with S5's Claude Code session on macOS arm64 and Windows x64 too), and, when every job passes, records the
-set it tested as the artifact `journeys-pass-<hash>`, and, on the canary channel, as `journeys-pass-canary-<core version>`. Each promotion
-refuses unless a pass names the set npm holds once it is approved (`scripts/release/candidates/journeys-record.mjs
-check`; [docs/release.md](../docs/release.md#before-promoting)), and a release goes to `next` only once a canary of its
-core passed (`journeys-record.mjs canary`; [docs/release.md](../docs/release.md#before-publishing-to-next)).
+set it tested as the artifact `journeys-pass-<hash>`, and, on the canary channel, as `journeys-pass-canary-<hash>`.
+Each promotion refuses unless a pass names the set npm holds once it is approved
+(`scripts/release/candidates/journeys-record.mjs check`; [docs/release.md](../docs/release.md#before-promoting)).
+Core and pack releases reach `next` only after matching canary contents and an exact full-set journeys pass, then
+protected `release` approval (`journeys-record.mjs canary` / `packs-canary`;
+[docs/release.md](../docs/release.md#before-publishing-to-next)).
 The run summary lists only failures and the passed count, each agent journey that passed only on its retry, and the
 packs left out of the candidate set, so not tested, with why.
 
-`.github/workflows/release-canary.yml` runs it every night on `main`, on the canary build it published, or on npm's
-`canary` when it published none, and on every canary run by hand (docs/release.md, "Automatic canary builds"). A
-canary goes to the downstream consumers only once they pass on it. One issue tracks a nightly failure for as long as
-it lasts (`scripts/release/candidates/nightly-issue.mjs`): the first night that fails opens it, each later one
-comments on it and brings its description up to that night's failures and journey review, and the first night that
+`.github/workflows/release-canary.yml` runs it every night on `main`, on the canary build it published, or on the newest
+core on `canary`, `next` or `latest` on a quiet night, with the canary pack set, and on every canary run by hand
+(docs/release.md, "Automatic canary builds"). A canary goes to the downstream consumers only once they pass on it.
+One issue tracks a nightly failure for as long as it lasts (`scripts/release/candidates/nightly-issue.mjs`): the first
+night that fails opens it, each later one comments on it and brings its description up to that night's failures and
+journey review, and the first night that
 passes closes it; the next failure opens a new one. A re-run of an older night, once a newer one has reported, leaves
 the issue as it is. To test `main` again once a fix is merged, publish a canary of it, whose run runs the journeys:
 
