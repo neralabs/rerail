@@ -9,7 +9,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative } from "node:path";
 import { declaredPackRuleConfigs, type DeclaredRuleConfig } from "../engine/catalog/packs-file/pack-config.js";
 import type { RuleCatalog, RuleConfig } from "../engine/catalog/repository-model.js";
-import { activeCoreVersion, installedPacksPrefix } from "../engine/catalog/rule-catalog.js";
+import { runningCoreVersion, installedPacksPrefix } from "../engine/catalog/rule-catalog.js";
 import {
   checkPackFoldersAtCommit,
   isFolderAt,
@@ -144,7 +144,7 @@ export interface ScanChannel {
  * naming the file that lists it, when there is none.
  */
 async function publishedVersions(published: readonly PublishedPack[], declared: DeclaredPacks, { channel, registry }: ScanChannel): Promise<Map<PublishedPack, string>> {
-  const core = activeCoreVersion();
+  const core = runningCoreVersion();
   // Every lookup at once; a pack two files list follows the channel in both (`treeConfiguration`): one lookup.
   const following = new Map<string, Promise<ResolvedVersion>>();
   for (const pack of published) {
@@ -284,7 +284,7 @@ export async function declaredScanPacks(
   const directories = await declaredPackDirectories(root, declared, scratch, storeOf, versions);
   const conflicts = packConflicts(declared, identifiedFromFiles(declared, directories), declared.fileOf.size === 0 ? new Map() : topLevelRuleIds(root, declared.at));
   if (conflicts.length > 0) throw new PackConflictError(conflicts.map(conflict => conflict.problem));
-  const catalog = declaredPackCatalog(directories, pack => labelOf(declared, pack), { coreVersion: activeCoreVersion(), compile: true });
+  const catalog = declaredPackCatalog(directories, pack => labelOf(declared, pack), { coreVersion: runningCoreVersion(), compile: true });
   const loaded = loadedDeclaredPacks(catalog, directories, declared, versions);
   // A pack two files list runs once, at each one's folders, with the one `config` they agree on (`treeConfiguration`).
   const attachments = new Map(loaded.flatMap(({ pack, loaded: { id } }) => packAttachmentFolders(pack).map(folder => [`${id}\0${folder}`, { packId: id, folder }] as const)));

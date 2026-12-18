@@ -4,7 +4,7 @@ import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import type { RerailHost } from "../engine/adapter-contract.js";
 import { listRepositories, lookupCheckout, repositoryHistoryIds } from "../engine/catalog/repository-registry.js";
 import { gitExecutable } from "../engine/git.js";
-import { activeCoreVersion, installedPackDirectories, readRuleCatalog } from "../engine/catalog/rule-catalog.js";
+import { managedCoreVersion, installedPackDirectories, readRuleCatalog } from "../engine/catalog/rule-catalog.js";
 import { scrubSecrets } from "../engine/secret-scrub.js";
 import { defaultRerailDatabasePath, openRerailDatabase, type RerailDatabase } from "../engine/storage/database.js";
 import { defaultRerailHome } from "../engine/storage/rerail-home.js";
@@ -110,7 +110,7 @@ function record(database: RerailDatabase, ruleId: string, words: readonly string
   // Which installed pack lists the rule, from the packs' manifests: a note needs no compiled rule, and compiling every
   // installed pack's rules (`loadRulePacks`) would cost each `rerail feedback` seconds.
   const home = defaultRerailHome(context.env);
-  const catalog = readRuleCatalog(installedPackDirectories(home), { coreVersion: activeCoreVersion(home) });
+  const catalog = readRuleCatalog(installedPackDirectories(home), { coreVersion: managedCoreVersion(home) });
   const packId = catalog.packOf.get(ruleId) ?? null;
   const known = session !== undefined || packId !== null
     || database.select({ id: rules.id }).from(rules).where(eq(rules.id, ruleId)).get() !== undefined

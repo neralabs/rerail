@@ -30,7 +30,7 @@ import { isBusy } from "../../storage/sqlite-wal.js";
 import { checkoutManifests, checkoutRuleFiles, checkouts } from "../../storage/schema.js";
 import { compareDeterministicStrings, stableJsonText } from "../../stable-json.js";
 import type { CheckoutContext, RepositoryKey, RuleCatalog } from "../repository-model.js";
-import { activeCoreVersion } from "../rule-catalog.js";
+import { runningCoreVersion } from "../rule-catalog.js";
 import {
   checkRepositoryManifest,
   checkRepositoryManifestRange,
@@ -284,7 +284,7 @@ function recordCheckout(
 ): Recording {
   const memoKey = `${db.$client.name}\0${checkoutPath}`;
   const manifestStamp = repositoryManifestStamp(checkoutPath);
-  const resolvedCore = manifestStamp === "-" ? "" : (coreVersion ?? activeCoreVersion());
+  const resolvedCore = manifestStamp === "-" ? "" : (coreVersion ?? runningCoreVersion());
   const snapshot = readCheckoutRuleSnapshot(installed, checkoutPath, undefined, manifestStamp === "-" ? undefined : resolvedCore);
   const manifestKey = `${resolvedCore}\0${manifestStamp}`;
   const memo = lastRecorded.get(memoKey);
@@ -557,7 +557,7 @@ export function ruleFilesRecordedFor(
   const manifestGates: RuleFile[] = [];
   for (const checkoutPath of onDiskMain) {
     if (repositoryManifestStamp(checkoutPath) === "-") continue;
-    resolvedCore ??= activeCoreVersion();
+    resolvedCore ??= runningCoreVersion();
     const diskCheck = checkRepositoryManifest(checkoutPath, resolvedCore);
     if (diskCheck.ok) continue;
     let failed = diskCheck;
@@ -659,7 +659,7 @@ export class RecordedRuleCache {
     const now = this.#now();
     const readonly = this.#db.$client.readonly;
     let resolvedCore = coreVersion;
-    const ensureCore = (): string => (resolvedCore ??= activeCoreVersion());
+    const ensureCore = (): string => (resolvedCore ??= runningCoreVersion());
     let changed = false;
     const ownManifestStamp = repositoryManifestStamp(checkout.checkoutPath);
     if (!readonly && recordCheckout(this.#db, installed, checkout.checkoutPath, now, ownManifestStamp === "-" ? resolvedCore : ensureCore(), false) === "wrote") {

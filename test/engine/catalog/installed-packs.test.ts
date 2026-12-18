@@ -11,7 +11,7 @@ import {
 import type { RuleCatalog } from "../../../src/engine/catalog/repository-model.js";
 import { exportRulesDump, importRulesDump } from "../../../src/engine/catalog/rule-bootstrap.js";
 import { PACK_COMPILE_CHECKS_FILE } from "../../../src/engine/catalog/pack-compile-checks.js";
-import { activeCoreVersion, installedPackDirectories, installedPacksPrefix, loadRuleCatalog, readRuleCatalog } from "../../../src/engine/catalog/rule-catalog.js";
+import { managedCoreVersion, installedPackDirectories, installedPacksPrefix, loadRuleCatalog, readRuleCatalog } from "../../../src/engine/catalog/rule-catalog.js";
 import { copyRerailRuleToLibrary, getLibraryRule } from "../../../src/engine/catalog/rule-library.js";
 import type { RuleMode } from "../../../src/engine/catalog/rule-mode.js";
 import type { RerailDatabase } from "../../../src/engine/storage/database.js";
@@ -159,7 +159,7 @@ describe("the installed-pack catalog", () => {
       {
         name: "a core range that excludes the running core",
         breakPack: directory => editJson(directory, "package.json", manifest => ({ ...manifest, peerDependencies: { "@neralabs/rerail": ">=9.0.0" } })),
-        reason: new RegExp(`^it needs a newer Rerail \\(>=9\\.0\\.0\\) than this one \\(${activeCoreVersion().replace(/\./gu, "\\.")}\\); \`rerail update\` installs the newest$`, "u"),
+        reason: new RegExp(`^it needs a newer Rerail \\(>=9\\.0\\.0\\) than this one \\(${managedCoreVersion().replace(/\./gu, "\\.")}\\); \`rerail update\` installs the newest$`, "u"),
       },
       {
         name: "a pack.json the schema refuses",
@@ -224,7 +224,7 @@ describe("the installed-pack catalog", () => {
             forbid: { regex: { pattern: "(", source: "file.content" } },
           }],
         }),
-        reason: new RegExp(`^this Rerail \\(${activeCoreVersion().replace(/\./gu, "\\.")}\\) cannot run its rule ${PYTHON_RULE}, so the pack may need a newer Rerail \\(\`rerail update\` installs the newest\\)\\. The engine says: `, "u"),
+        reason: new RegExp(`^this Rerail \\(${managedCoreVersion().replace(/\./gu, "\\.")}\\) cannot run its rule ${PYTHON_RULE}, so the pack may need a newer Rerail \\(\`rerail update\` installs the newest\\)\\. The engine says: `, "u"),
       },
       {
         name: "a conversation rule whose pattern the engine rejects",
@@ -242,7 +242,7 @@ describe("the installed-pack catalog", () => {
             rules: (pack.rules as Json[]).map(({ examples, ...rule }) => (rule.id === PYTHON_RULE || examples === undefined ? rule : { ...rule, examples })),
           }));
         },
-        reason: new RegExp(`^this Rerail \\(${activeCoreVersion().replace(/\./gu, "\\.")}\\) cannot run its rule ${PYTHON_RULE}, so the pack may need a newer Rerail \\(\`rerail update\` installs the newest\\)\\. The engine says: match\\.regex `, "u"),
+        reason: new RegExp(`^this Rerail \\(${managedCoreVersion().replace(/\./gu, "\\.")}\\) cannot run its rule ${PYTHON_RULE}, so the pack may need a newer Rerail \\(\`rerail update\` installs the newest\\)\\. The engine says: match\\.regex `, "u"),
       },
     ];
 

@@ -49,7 +49,7 @@ import {
   type RulesRefTree,
   type TreeCore,
 } from "../../engine/catalog/repository-rules/tree-configuration.js";
-import { activeCoreVersion, readRuleCatalog } from "../../engine/catalog/rule-catalog.js";
+import { runningCoreVersion, readRuleCatalog } from "../../engine/catalog/rule-catalog.js";
 import type { RuleCatalog, RuleConfig } from "../../engine/catalog/repository-model.js";
 import { WORKTREE_PACK_ID, WORKTREE_RULES_FOLDER, worktreeScanCatalog } from "../../engine/catalog/worktree-pack.js";
 import { replaceFileSync } from "../../engine/file-replace.js";
@@ -257,7 +257,7 @@ async function checkedDocument(root: string, ref: string | undefined, cwd: strin
     return { schema: CONFIG_SCHEMA, valid: false, ref: ref ?? null, core: null, channel: null, packs: null, rules: { checked: false }, problems: [{ file: "", message }] };
   }
   try {
-    return await checkConfiguration(root, at, activeCoreVersion(), rules);
+    return await checkConfiguration(root, at, runningCoreVersion(), rules);
   } finally {
     at?.source.close?.();
   }
@@ -313,7 +313,7 @@ function say(out: ConfigPlace["out"], lines: readonly string[]): void {
 function runMigrate(args: readonly string[], usage: () => string, place: ConfigPlace): number {
   const { options } = parseArguments(args, { flags: [], options: ["--repo"] }, argument => `Unknown config migrate option: ${argument}\n\n${usage()}`);
   const root = topLevel(resolve(place.cwd, options.get("--repo") ?? "."));
-  const coreVersion = activeCoreVersion();
+  const coreVersion = runningCoreVersion();
   const read = checkRepositoryManifest(root, coreVersion);
   // A manifest refused only for a core below the channel floor is the one this command rewrites with the floor.
   const floored = read.ok ? undefined : read.floored;

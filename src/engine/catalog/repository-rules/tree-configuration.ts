@@ -7,7 +7,7 @@
  */
 import { join } from "node:path";
 import { loadNativeBinding, type NativeGitRevisionSource } from "../../native/native.js";
-import { activeCoreVersion, satisfiesCoreRange } from "../rule-catalog.js";
+import { runningCoreVersion, satisfiesCoreRange } from "../rule-catalog.js";
 import {
   checkPackFolders,
   declaredPackIdentity,
@@ -437,11 +437,11 @@ export interface TreeConfigurationOptions {
 
 /**
  * The configuration of the working tree at `root`, or of the tree `at` names (`--rules-ref`). `coreVersion` is the
- * running Rerail's; `activeCoreVersion()` when undefined, read only when the tree has a manifest.
+ * running Rerail's; `runningCoreVersion()` when undefined, read only when the tree has a manifest.
  */
 export function treeConfiguration(root: string, at?: RulesRefTree, coreVersion?: string, { anyCore = false }: TreeConfigurationOptions = {}): TreeConfiguration {
   let resolved = coreVersion;
-  const running = (): string => resolved ??= activeCoreVersion();
+  const running = (): string => resolved ??= runningCoreVersion();
   const manifestFile = at === undefined ? REPOSITORY_MANIFEST_FILE : `${at.ref}:${REPOSITORY_MANIFEST_FILE}`;
   const packsFile = at === undefined ? PACKS_FILE : `${at.ref}:${PACKS_FILE}`;
   const gate = anyCore ? null : coreVersion;

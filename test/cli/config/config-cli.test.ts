@@ -5,7 +5,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 vi.mock("node:fs", { spy: true });
+vi.mock("../../../src/engine/catalog/rule-catalog.js", { spy: true });
 import { runConfigCommand, type ConfigDocument } from "../../../src/cli/config/config-cli.js";
+import { runningCoreVersion } from "../../../src/engine/index.js";
 import type { NpmRunner } from "../../../src/runtime/index.js";
 import { removeFolderSync } from "../../support/platform/remove-folder.js";
 
@@ -13,6 +15,7 @@ const roots: string[] = [];
 afterEach(() => {
   vi.unstubAllEnvs();
   vi.mocked(fs.rmSync).mockRestore();
+  vi.mocked(runningCoreVersion).mockReset();
   for (const root of roots.splice(0)) removeFolderSync(root);
 });
 
@@ -26,12 +29,16 @@ function git(cwd: string, ...args: string[]): string {
   return execFileSync("git", ["-c", "user.email=test@example.com", "-c", "user.name=Test", ...args], { cwd, encoding: "utf8" }).trim();
 }
 
-/** The Rerail the command runs as: a home whose active install is core `version`, by default 0.3.2, the first that reads packs in the manifest. */
-function runningRerail(version = "0.3.2"): string {
+/**
+ * The Rerail the command runs as: core `version` (`runningCoreVersion()`), by default 0.3.2, the first that reads packs
+ * in the manifest, with a home whose managed install is core `managed`.
+ */
+function runningRerail(version = "0.3.2", managed = version): string {
   const home = folder("rerail-config-home-");
   mkdirSync(join(home, "current"));
-  writeFileSync(join(home, "current", "package.json"), JSON.stringify({ name: "@neralabs/rerail", version }));
+  writeFileSync(join(home, "current", "package.json"), JSON.stringify({ name: "@neralabs/rerail", version: managed }));
   vi.stubEnv("RERAIL_HOME", home);
+  vi.mocked(runningCoreVersion).mockReturnValue(version);
   return home;
 }
 
@@ -151,6 +158,13 @@ describe("rerail config check", () => {
     const { status, document } = await checkJson(repository({}));
     expect(status).toBe(0);
     expect(document).toMatchObject({ valid: true, core: null, packs: null, rules: { checked: true, files: 0 }, problems: [] });
+  });
+
+  it("checks core against the running Rerail, not the home's managed install of another version", async () => {
+    runningRerail("0.3.3", "0.2.7");
+    const { status, document } = await checkJson(repository({ ".rerail/rerail.json": manifest({ core: "^0.3.3-0", channel: "next" }) }));
+    expect(status).toBe(0);
+    expect(document).toMatchObject({ valid: true, core: { range: "^0.3.3-0", running: "0.3.3", satisfied: true }, problems: [] });
   });
 
   it("reports a core the running Rerail is outside, with the range it needs, and reads no rule", async () => {
