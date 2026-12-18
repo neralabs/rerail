@@ -387,13 +387,22 @@ the merge base's. Known limits:
 - When the merge base's scan fails, `mergeBase.status` is `failed`, no violation has `introduced`, and the text
   report says so.
 
-A completed scan of a working tree (not `--revision`, not `--rr`) records its violations in the history of the Rerail
-home it read, when Rerail has a record of the checkout and the home's database is at this Rerail's schema: one audit
+A completed scan of a working tree (not `--revision`, not `--rr`) that ran the Rerail home's configuration (`rulesSource`
+`home`: Rerail is started in the checkout, and no `--pack` or `--rules-ref`) records its violations in the history of
+that home, when Rerail has a record of the checkout and the home's database is at this Rerail's schema: one audit
 owned by the repository, each violation with its fingerprint and whether the merge base holds it. The violations it
 introduced count in the dashboard's rule and repository figures, never in a session's; those the merge base holds never
 count. A violation an agent's change was also checked for at the same place (rule, file, span, clause and code) is the
 same violation, counted once (decision 0793); after a line above it moved, it is counted again. A scan whose comparison
 failed records nothing, and a history it cannot write is told on stderr without changing the exit code.
+
+The daemon runs the same scan when a coding agent's session ends, in the checkout Rerail is started and set up in:
+`--scope git-diff` against the default branch, one scan at a time for the whole daemon, at the lowest priority, killed
+after 20 minutes. It records with origin `state` instead of `scan`, counted the same way. This is how changes no agent
+made, a person's edits, a script's or Git's, reach the history: an agent's edit checks judge only agents' changes. A
+checkout with no default branch is not scanned, since nothing could count. A session that ends nothing changed costs a
+few seconds; on this repository, a branch with 58 changed files took 2 to 3.5 minutes. `RERAIL_SESSION_END_SCANS=off`
+set for the daemon turns these scans off.
 
 The merge base's scan keeps nothing in the content cache, so a scan of a branch with violations in changed files runs
 the rules over those files twice.

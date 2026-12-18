@@ -176,6 +176,12 @@ The schema is [Drizzle](https://orm.drizzle.team) tables in `src/engine/storage/
 
 The daemon serves every repository on the machine; a coding agent on `/mcp` sees only its own repository ([Run](#run)).
 
+When a session ends, the daemon scans what changed in its checkout since the merge base with the default branch and
+records the violations there, owned by the repository and attributed to no one: changes no agent made reach the history
+this way. Only the violations the merge base lacks count, in rule and repository figures, never in a session's;
+`rerail scan` records and counts the same way ([headless scan](headless-scan.md#comparing-with-the-merge-base)).
+`RERAIL_SESSION_END_SCANS=off` set for the daemon turns the scans at sessions' ends off.
+
 <details>
 <summary>Filters and code-rule paths</summary>
 
