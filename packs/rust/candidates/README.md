@@ -3,8 +3,7 @@
 The ports in `rules/` here are still being evaluated: scored against the tools' expected findings and reported, never
 gated and never shipped. This file is not published; the pack's [README](../README.md) covers the rules it ships.
 
-The four that port a non-default `clippy.toml` (`-threshold`, `-no-fractions`, `-one-allowed`) stay candidates whatever
-they score, since their expected findings are Clippy's at its defaults. `clippy-option-env-unwrap`'s two disagreements
+`clippy-option-env-unwrap`'s two disagreements
 on `tests/ui/option_env_unwrap.rs` (an `external!` proc macro that rewrites its tokens' spans, which syntax alone cannot
 tell from a span-keeping macro) are the only ones `divergences.json` leaves undeclared.
 
