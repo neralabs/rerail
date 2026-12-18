@@ -60,7 +60,7 @@ describe("quotaCores", () => {
     ["a quota under one CPU", 1, 0.5, 4, 1],
     ["the CPUs the process may run on, as many as the quota's whole CPUs, bound it", 1, 1.5, 1, 1],
     ["the CPUs the process may run on, fewer than the quota's whole CPUs, bound it", 2, 3.5, 2, 2],
-    ["the online CPUs, fewer than a quota above them, bound it", 4, 6, 4, 4],
+    ["a whole quota above the allowed CPUs is bounded by them", 4, 6, 4, 4],
   ] as const)("%s", (_name, available, quota, allowed, cores) => {
     expect(quotaCores(available, quota, allowed)).toBe(cores);
   });
