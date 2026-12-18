@@ -448,10 +448,11 @@ async function canaryCommand(argv, io) {
       continue;
     }
     const set = await resolveCandidateSet({ core: canary, channel: "canary" }, io.view, io.packNames);
-    const pass = await readNamedPass(canaryPassArtifactName(candidateSetHash(set)), io);
+    const hash = candidateSetHash(set);
+    const pass = await readNamedPass(canaryPassArtifactName(hash), io);
     if (pass === undefined) return 2;
     if (pass.pass === undefined) {
-      const why = pass.refusals.length === 0 ? "no run of the release journeys recorded a pass on it" : `no record of a pass on it counts (${pass.refusals.join("; ")})`;
+      const why = pass.refusals.length === 0 ? `no run of the release journeys recorded a pass on the current canary set (${hash})` : `no record of a pass on the current canary set (${hash}) counts (${pass.refusals.join("; ")})`;
       refusals.push(`${canary}: built from ${gitHead}, which ships the same core, but ${why}`);
       continue;
     }

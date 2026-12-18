@@ -810,7 +810,7 @@ describe("release-canary.yml", () => {
       expect(jobs.journeys.if).toContain("!cancelled() && needs.plan.result == 'success'");
       expect(jobs.journeys.if).not.toMatch(/needs\.(prove|pack-[a-z-]+)\.result/u);
       const notify = jobs["notify-downstream"];
-      expect(notify.if).toBe("${{ !cancelled() && (needs.dist-tags.result == 'success' || needs.prove.result == 'success') && needs.journeys.result == 'success' }}");
+      expect(notify.if).toBe("${{ !cancelled() && (needs.dist-tags.result == 'success' || needs.prove.result == 'success') && needs.journeys.result == 'success' && needs.dispatch-set.result == 'success' }}");
     });
 
     it("runs the pack jobs only when the plan names packs, and fails the run for a pack it refused", () => {
@@ -904,11 +904,11 @@ describe("release-canary.yml", () => {
 
   it("notifies downstream consumers after dist-tags using CANARY_DISPATCH_TARGETS, derived repo list, and a downscoped actions:write app token, and parses (and so warns of no targets) on every publish", () => {
     const notify = jobs["notify-downstream"];
-    expect(notify.needs).toEqual(["plan", "pack-plan", "dist-tags", "prove", "journeys"]);
+    expect(notify.needs).toEqual(["plan", "pack-plan", "dist-tags", "prove", "journeys", "dispatch-set"]);
     expect(notify.if).toContain("needs.dist-tags.result == 'success'");
     expect(notify.if).toContain("needs.journeys.result == 'success'");
     expect(notify.environment).toBe("release-canary");
-    expect(notify.permissions).toEqual({ contents: "read", actions: "read" });
+    expect(notify.permissions).toEqual({ contents: "read" });
 
     const checkoutStep = notify.steps.find((step) => String(step.uses ?? "").startsWith("actions/checkout@"));
     expect(checkoutStep.uses).toMatch(/^actions\/checkout@[0-9a-f]{40}$/u);
@@ -986,7 +986,7 @@ describe("release-canary.yml", () => {
     expect(journeys.uses).toBe("./.github/workflows/journeys.yml");
     expect(journeys.needs).toEqual(["plan", "pack-plan", "dist-tags", "prove"]);
     expect(journeys.with).toEqual({
-      core: "${{ needs.dist-tags.result == 'success' && needs.plan.outputs.version || needs.prove.result == 'success' && needs.pack-plan.outputs.core || 'canary' }}",
+      core: "${{ needs.dist-tags.result == 'success' && needs.plan.outputs.version || needs.pack-plan.outputs.core || 'canary' }}",
       channel: "canary",
     });
     // A run whose core publish failed runs no journeys; one that published nothing runs them on npm's canary.
@@ -998,10 +998,17 @@ describe("release-canary.yml", () => {
     const notify = jobs["notify-downstream"];
     const dispatchStep = notify.steps.find((step) => String(step.run ?? "").includes("canary-dispatch.mjs dispatch"));
     expect(dispatchStep.env.VERSION).toBe("${{ needs.journeys.outputs.core }}");
-    const exact = jobs["notify-downstream"].steps.find((step) => step.name === "Require the exact canary set that passed the journeys");
+    const check = jobs["dispatch-set"];
+    const exact = check.steps.at(-1);
+    expect(check.environment).toBeUndefined();
+    expect(check.permissions).toEqual({ contents: "read", actions: "read" });
+    expect(check.needs).toEqual(["plan", "pack-plan", "dist-tags", "prove", "journeys"]);
     expect(exact.run).toBe('node scripts/release/candidates/journeys-record.mjs check --core "$VERSION" --channel canary --hash "$HASH"');
     expect(exact.env.HASH).toBe("${{ needs.journeys.outputs.hash }}");
-    expect(jobs["notify-downstream"].permissions.actions).toBe("read");
+    // No npm-installed dependency can write GITHUB_ENV beside the release App key or minted dispatch token.
+    expect(runs(jobs["notify-downstream"].steps, "npm ci")).toBe(-1);
+    expect(runs(jobs["notify-downstream"].steps, "journeys-record.mjs")).toBe(-1);
+    expect(jobs["notify-downstream"].if).toContain("needs.dispatch-set.result == 'success'");
     const packsStep = jobs["pack-plan"].steps.find((step) => step.id === "packs");
     expect(packsStep.run).toMatch(/if \[ "\$CORE_PUBLISH" = true \]; then core="\$CORE_VERSION"; fi[\s\S]*--core "\$core"/u);
   });

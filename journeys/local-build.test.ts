@@ -251,7 +251,7 @@ describe("the Claude Code plugin of a published candidate", () => {
   });
 
   it.each([
-    { manifest: { gitHead: undefined }, reason: /gitHead/u },
+    { manifest: { gitHead: undefined }, reason: /npm's @neralabs\/rerail@0\.3\.3-canary\.4 records no usable provenance \(gitHead:.*publish a canary/u },
     { manifest: { gitHead: "main" }, reason: /gitHead/u },
     { manifest: { gitHead: "a".repeat(40), version: "0.3.3-canary.5" }, reason: /version/u },
     { manifest: { gitHead: "a".repeat(40), name: "@other/core" }, reason: /name/u },

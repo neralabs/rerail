@@ -391,9 +391,10 @@ older packs under the same core never counts. A Release merge whose stable pack 
 produce a fresh canary after its changesets were consumed, including a changed release peer floor. Once that set's
 journeys pass, re-run the release's failed jobs and review the protected publish approval.
 
-Downstream dispatch checks that same full-set hash again immediately before minting its dispatch token. A retried
-notice after a pack-only publish is refused even when core's version is unchanged. These gates govern these workflows,
-not npm access: anyone can still install the public `canary` tag themselves.
+A separate, environment-free `dispatch-set` job checks that same full-set hash before notification. It runs the npm
+dependencies with only read permissions; the job holding the release App key and minting the dispatch token installs
+and imports none of them. A retried notice after a pack-only publish is refused even when core's version is unchanged.
+These gates govern these workflows, not npm access: anyone can still install the public `canary` tag themselves.
 
 ### Before promoting
 
@@ -439,8 +440,8 @@ promotion is refused unless the release journeys passed on what it would promote
 
   **Before a release candidate exists,** the same journeys run on every canary build of `main`, nightly and on demand
   ([Automatic canary builds](#automatic-canary-builds), **Release journeys**), so a journey `main` has broken is fixed
-  before the release is cut, not at its promotion; a night that publishes no canary runs them on npm's `canary`. Their
-  pass on a canary is what lets a release of its core go to `next` ([Before publishing to next](#before-publishing-to-next));
+  before the release is cut, not at its promotion; a quiet night uses the newest core on `canary`, `next` or `latest`.
+  Their pass on a canary is what lets a release of its core go to `next` ([Before publishing to next](#before-publishing-to-next));
   it never stands in for the gate above, whose set holds the release on `next`. A failing night opens one issue,
   "Nightly release journeys fail on main", which each later failing night comments on and brings up to date, its
   description always the latest failing night's failures and journey review, and the first passing night closes. Only
@@ -608,8 +609,8 @@ on those alone: the read-back of their dist-tags, and their promotion request (`
 nightly run publishes a `canary` build of core when what core ships (`coreChanges` in
 `scripts/release/core-paths.mjs`) changed since the last one, and one of each rule pack whose published files changed
 ([below](#automatic-canary-builds), **Rule packs**); a quiet day publishes nothing and notifies nobody, and runs the
-release journeys on npm's `canary`. Every canary then goes through the release journeys (**Release journeys**, below,
-decision 0808), and only one that passes them is sent downstream. A fix merged to `main` so reaches `canary` within a
+release journeys on the newest core on `canary`, `next` or `latest`, with the canary pack set. Every canary then goes
+through the release journeys (**Release journeys**, below, decision 0808), and only one that passes them is sent downstream. A fix merged to `main` so reaches `canary` within a
 day, or at once by a manual run, and the downstream consumers once the journeys pass on it. Channels progress
 `canary` → `next` → `latest`: `canary` carries nightly builds from `main`; `next` takes a curated `vX.Y.Z` release
 candidate only once a canary of its core passed the journeys and a person approved it
@@ -659,7 +660,8 @@ promote to `latest`.
 - **Release journeys.** Every run that gets past its plan runs the release journeys (`journeys.yml` with
   `channel: canary`, decision 0808) on the canary set: core at the canary the run published once its `dist-tags`
   read-back passed (after the pack jobs end, whatever they came to), else the core the run's proven pack canaries ship
-  beside, else, on a night that published nothing, npm's `canary`; and each published pack at the version a consumer on
+  beside; a quiet night also uses that newest core on `canary`, `next` or `latest`, so its pass matches the pack gate.
+  Each published pack is at the version a consumer on
   `canary` installs, its `canary`, else its `next`, else its `latest` (decision 0807's ladder). A run whose core publish
   failed runs none. They install from npm, so they test exactly what npm serves. Their pass is recorded as for any run
   (`journeys-pass-<hash>`, and `journeys-pass-canary-<hash>`, which [`next`](#before-publishing-to-next) needs), and

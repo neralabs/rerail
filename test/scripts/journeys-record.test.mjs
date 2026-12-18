@@ -418,7 +418,7 @@ describe("journeys-record canary", () => {
     assert.match(output, /^::error::No canary build of core carried what 0\.3\.3 ships/u);
     // A canary of other code never counts, whatever its journeys did.
     assert.match(output, /0\.3\.3-canary\.3: built from b{40}, whose core differs from c{40}'s beyond the version: src\/cli\/cli\.ts$/mu);
-    assert.match(output, /0\.3\.3-canary\.2: built from a{40}, which ships the same core, but no record of a pass on it counts \(run 77: a canary run whose release journeys recorded no pass\)/u);
+    assert.match(output, /0\.3\.3-canary\.2: built from a{40}, which ships the same core, but no record of a pass on the current canary set \([0-9a-f]{64}\) counts \(run 77: a canary run whose release journeys recorded no pass\)/u);
     // An older version's canary predates the release's version: it is not read.
     assert.doesNotMatch(output, /0\.3\.2-canary\.9/u);
     assert.ok(output.includes("gh workflow run release-canary.yml --ref main"), output);
@@ -463,7 +463,7 @@ describe("journeys-record canary", () => {
       registry: registry(["0.3.3-canary.2"]), git, npm: changed, fetch: github([recorded("0.3.3-canary.2")]).fetch,
     });
     assert.equal(result.code, 1, result.output);
-    assert.match(result.output, /no run of the release journeys recorded a pass/u);
+    assert.match(result.output, /no run of the release journeys recorded a pass on the current canary set \([0-9a-f]{64}\)/u);
   });
 
   it("refuses to run without the release's version", async () => {

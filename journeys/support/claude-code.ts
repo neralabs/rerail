@@ -157,8 +157,12 @@ export async function publishedPlugin(repositoryRoot: string, core: string, mani
   let ref = `refs/tags/v${core}`;
   if (canary) {
     const published = z.object({ name: z.literal(CORE_PACKAGE), version: z.literal(core), gitHead: z.string().regex(/^[0-9a-f]{40}$/u) })
-      .parse(await manifest(CORE_PACKAGE, core));
-    ref = published.gitHead;
+      .safeParse(await manifest(CORE_PACKAGE, core));
+    if (!published.success) {
+      const issues = published.error.issues.map((issue) => `${issue.path.join(".")}: ${issue.message}`).join("; ");
+      throw new Error(`npm's ${CORE_PACKAGE}@${core} records no usable provenance (${issues}); publish a canary with its build commit recorded`);
+    }
+    ref = published.data.gitHead;
   }
   if (spawnSync("git", ["cat-file", "-e", `${ref}^{commit}`], { cwd: repositoryRoot }).status !== 0) {
     throw new Error(`the candidate's source ${ref} is not in this checkout, so its Claude Code plugin cannot be read: ${canary ? `fetch its recorded commit (git fetch origin ${ref})` : "fetch the tags (git fetch --tags)"}`);

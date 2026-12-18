@@ -24,8 +24,8 @@ the gate before `latest`.
 
 1. **The journeys run on every canary.** `release-canary.yml` calls `journeys.yml` (job `journeys`) once what it
    published is read back: core at its canary version once `dist-tags` passed (after the pack jobs end, whatever they
-   came to); else, when only packs published, the core their proof ran with; else, on a run that published nothing,
-   npm's `canary`, so the journeys still run every night. A run whose core publish failed runs none. They install from
+   came to); else the newest core on `canary`, `next` or `latest` (pack-plan's `shippedCore`), including quiet nights,
+   so the nightly pass matches the pack release gate's set. A run whose core publish failed runs none. They install from
    npm, so they test exactly what npm serves. Nightly and manual runs alike.
 
 2. **The canary set.** A canary is tested with each pack at the version a consumer on `canary` installs: its `canary`
@@ -49,7 +49,7 @@ the gate before `latest`.
    gate waits for them and for the notice before it plans, which keeps notices in order. The gate's time limit rises
    from 4 to 6 hours (GitHub's limit for a job) to cover a run ahead's publish, read-backs, pack proof, journeys (about
    2.5 hours at their jobs' limits) and notice. A run that published nothing has started no publish job, so a run
-   that may supersede it (0806 §2) cancels it, journeys and all: its journeys only re-tested npm's `canary`, which the
+   that may supersede it (0806 §2) cancels it, journeys and all: its journeys only re-tested the current canary set, which the
    newer run's own journeys test again.
 
 5. **The nightly run is the canary run.** `journeys-nightly.yml` and its build of `main` are removed. The tracking
@@ -90,10 +90,11 @@ the gate before `latest`.
    needs the protected `release` approval. An unpublished stable pack version can receive canary builds after its
    changesets were consumed, so a Release merge that raises its peer floor can get that fresh pass.
 
-9. **A retried downstream notice checks the full set again.** Before minting its dispatch token, the notice resolves
-   the canary set and requires both its recorded canary-channel pass and the hash the journeys tested. A pack-only
-   publish invalidates the older notice even if core's version stayed unchanged. These checks govern the workflows,
-   not direct npm installs or other deployment paths.
+9. **A retried downstream notice checks the full set again.** A separate `dispatch-set` job resolves the canary set
+   and requires both its recorded canary-channel pass and the hash the journeys tested. It has no environment and only
+   read permissions; dependency code runs in neither the job holding the release App key nor the job minting the
+   dispatch token. A pack-only publish invalidates the older notice even if core's version stayed unchanged. These
+   checks govern the workflows, not direct npm installs or other deployment paths.
 
 ## Consequences
 
@@ -101,8 +102,8 @@ the gate before `latest`.
   journeys on the set npm holds + a person's approval → `latest`.
 - A canary reaches the consumers about 2.5 hours later than before, and one that breaks a journey never does. It stays
   on npm's `canary` tag all the same: anyone who installs `canary` themselves gets it.
-- Each night builds Rerail once, not twice: the canary, or nothing on a quiet night, when the journeys run on the
-  canary npm already has.
+- Each night builds Rerail once, not twice: the canary, or nothing on a quiet night, when the journeys run on the newest
+  core npm holds on `canary`, `next` or `latest` with the canary pack set.
 - The journeys on a canary record no pass for a release's own set: the promotion to `latest` still needs its own run
   on the set npm holds then (decision unchanged).
 - A Release pull request should merge when the last canary run on `main` passed its journeys and nothing core ships
