@@ -3,9 +3,9 @@ import { describe, expect, it } from "vitest";
 import { daemonMemoryBytes, describeBudgets, localWorkerBudgets, localWorkerCount, rrBudgets, rrMemoryBytes } from "../../../src/engine/rr/rr-budgets.js";
 
 describe("describeBudgets", () => {
-  it("reads rule files on every core, for at most 60 seconds", () => {
+  it("reads rule files on every core, for at most 5 minutes", () => {
     const budgets = describeBudgets({});
-    expect(budgets.deadlineMs).toBe(60_000);
+    expect(budgets.deadlineMs).toBe(5 * 60_000);
     expect(budgets.threads).toBe(availableParallelism());
   });
 

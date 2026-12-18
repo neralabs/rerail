@@ -36,25 +36,26 @@ export interface RrBudgets {
 const DEADLINE_MS = 10 * 60_000;
 
 /**
- * 60 seconds, for reading rule files without running them (`describeRerailPolicies`). A command waits for the read
- * (`describeRerailPoliciesOutcomeSync`, `rerail scan` and the rule commands among them), and a session's rules being built
- * wait for theirs, while the daemon's thread never does (`rr-rule-reads.ts`), so an engine that hangs on a file must
- * not hold either for a run's ten minutes; a file it was stopped on is not read again until it changes. A pack is read
- * cold once per pack version and engine build on a machine (decision 0724):
- * read again with its descriptions kept, any shipped pack takes under 0.2 s. Cold, on a 4-core Linux machine, the
- * Python pack's 538 rules took 7.7 s on 2 threads and 5.0 s on 4, and three such reads beside each other about 13 s
- * each; every other shipped pack takes under 5 s. CI's Windows runners read it about two to three times slower than
- * that, and a slower runner went past 30 s and left the whole pack out. A pack left out loses every rule in it until
- * the next load, which is worse than one slow first load, so the limit has room for a slow or busy machine. A run's
- * deadline (`RERAIL_RR_DEADLINE_MS`) never changes it: raising that for long runs would bring the long hold back.
+ * 5 minutes, for reading rule files without running them (`describeRerailPolicies`). A command waits for the read
+ * (`describeRerailPoliciesOutcomeSync`, `rerail scan`, `rerail packs add` and the rule commands among them), and a
+ * session's rules being built wait for theirs, while the daemon's thread never does (`rr-rule-reads.ts`), so an engine
+ * that hangs on a file must not hold either for a run's ten minutes; a file it was stopped on is not read again until
+ * it changes. A pack is read cold once per pack version and engine build on a machine (decision 0771): read again with
+ * its descriptions kept, any shipped pack takes under 0.2 s. A read stopped at the deadline keeps none of what it read,
+ * so on a machine slower than the deadline the pack is never read, however often it is tried. The Python pack's 541
+ * rules are the longest cold read: 26 s on 3 threads of a 3.5-CPU Linux container, 57 to 72 s (by CPU model) on the
+ * 1 thread a 1.5-CPU container gets, and 74 to 82 s in a hosted scanner's 2-CPU container; CI's Windows runners read
+ * it two to three times slower than Linux. A pack left out loses every rule in it until its files change, which is
+ * worse than one slow first load, so the limit has room for a small, slow or busy machine. A run's deadline
+ * (`RERAIL_RR_DEADLINE_MS`) never changes it: raising that for long runs would bring the long hold back.
  * `RERAIL_RR_DESCRIBE_DEADLINE_MS` replaces it.
  */
-const DESCRIBE_DEADLINE_MS = 60_000;
+const DESCRIBE_DEADLINE_MS = 5 * 60_000;
 
 /**
  * 60 seconds, for a file-local `.rerail` check (`rr-local-pool.ts`): single-file `inputFiles` runs take milliseconds
- * to ~1 second, so a minute is far past normal runtime (matching `ENGINE_CALL_DEADLINE_MS` and `DESCRIBE_DEADLINE_MS`)
- * while still bounding a pathological rule.
+ * to ~1 second, so a minute is far past normal runtime (matching `ENGINE_CALL_DEADLINE_MS`) while still bounding a
+ * pathological rule.
  */
 const LOCAL_CHECK_DEADLINE_MS = 60_000;
 
@@ -124,10 +125,9 @@ export function turnWaitMs(deadlineMs?: number, environment: NodeJS.ProcessEnv =
 
 /**
  * The budgets of reading rule files (`describeRerailPolicies`): a run's memory and store, with the describe's own
- * deadline, and every core by default. The read is a burst of seconds, once per pack version and engine build
- * (`DESCRIBE_DEADLINE_MS`), not a run beside the person's work: the Python pack's cold read took 5.0 s
- * on 4 threads against 7.7 s on 2. The runs' deadline is not read: a value it does not take fails runs, never the
- * catalog's reads.
+ * deadline, and every core by default. The read is a burst, once per pack version and engine build
+ * (`DESCRIBE_DEADLINE_MS`), not a run beside the person's work: the Python pack's cold read took 26 s on 3 threads
+ * against 57 s on 1. The runs' deadline is not read: a value it does not take fails runs, never the catalog's reads.
  */
 export function describeBudgets(environment: NodeJS.ProcessEnv = process.env): RrBudgets {
   return { deadlineMs: positive(environment, RR_DESCRIBE_DEADLINE) ?? DESCRIBE_DEADLINE_MS, ...childLimits(environment, availableParallelism()) };

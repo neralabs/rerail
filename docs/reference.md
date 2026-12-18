@@ -962,7 +962,7 @@ one and each worktree) share.
   engine's on-disk store of the checkout between runs over the whole checkout: faster on a small project, slower and
   heavier on a large one.
 - **Reading the rules.** Rerail reads what a pack's `.rerail` rules say when it loads the pack, on every core
-  (`RERAIL_RR_THREADS` replaces that), and waits at most 60 seconds for that; the runs' deadline does not change it,
+  (`RERAIL_RR_THREADS` replaces that), and waits at most 5 minutes for that; the runs' deadline does not change it,
   `RERAIL_RR_DESCRIBE_DEADLINE_MS` does. It keeps what it read, so only the first load of a pack version takes that
   long. The daemon reads them off the thread that answers hooks, two children at a time: a file not read yet is left
   out as still being read, only a session whose own rules it is waits for it (its tool-call rules included), and every

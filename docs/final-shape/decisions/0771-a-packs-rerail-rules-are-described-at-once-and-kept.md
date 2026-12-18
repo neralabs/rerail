@@ -72,6 +72,19 @@ on the calling thread, 12 s of CPU. Each file was also read and typed through `c
    for a daemon too busy to answer after 30 s, and a daemon that stops reading costs only the hooks that start in its
    first 12 s their wait (`in-session-surfaces.md`): a 60 s hold costs those hooks their wait, not the session. A
    `rerail scan` or other CLI command that loads the catalog in its own process waits for its own read the same way.
+8. **The deadline is 5 minutes** (`DESCRIBE_DEADLINE_MS`, amended after 0.3.0). The 0.3.0 engine reads and types each
+   file about 4.3 times as slowly as 0.2.7's, whichever pack version it reads (Measured, 0.3.0), so Python's cold read
+   went past 60 s on small machines: 57 to 72 s on the one thread a 1.5-CPU container gets, 74 to 82 s in a hosted
+   scanner's 2-CPU container, and `rerail packs add python` failed there. A read stopped at its deadline keeps nothing
+   (the waves of (6) are sealed only at the end): the same home read again starts cold, so a machine slower than the
+   deadline never reads the pack. 0.3.0's CI had already raised it to 180 s on Linux and 300 s on Windows, the
+   test-only override (7) argues against; both are gone, and the product's deadline is the Windows one. The daemon no
+   longer waits on its thread for a describe (`readRuleFilesInBackground`, `rr-rule-reads.ts`): a longer deadline holds
+   only what reads that pack, a command or a session waiting for its own rules.
+
+   The way to a faster cold read is still the one under Consequences: each file's read lowers the library it reaches
+   again (`lower_files_dropping`, one module of all its statements), which decision 0639 would link from module
+   images instead.
 
 ## Measured
 
@@ -95,6 +108,29 @@ on 4 cores). Cold: a fresh temporary directory. Warm: the same directory again, 
 | vue | 23 | 18.9 s | 2.2 s | 0.06 s |
 | django | 27 | 24.9 s | 2.4 s | 0.07 s |
 | python | 538 | 455.9 s | 21.1 s | 0.20 s |
+
+**0.3.0.** Cold reads of the Python pack's 541 rules with a fresh `RERAIL_HOME`, each the describe child's wall time
+(in `rerail packs add python@<pack>`, or the child run alone for a core and pack the command does not pair), two runs
+each (they agreed within 2%). A 1.5-CPU container (AMD EPYC 9R45, 1 thread, `availableParallelism`) and a 3.5-CPU one
+(EPYC 9R14, 3 threads), nothing beside either (load under 1.5):
+
+| core | python pack | 1.5 CPUs | 3.5 CPUs |
+|---|---|---:|---:|
+| 0.2.7 | 0.2.3 | 13.0 to 13.4 s | 5.9 s |
+| 0.2.7 | 0.3.0 | 12.1 to 12.3 s | |
+| 0.3.0 | 0.2.3 | 54.9 s | |
+| 0.3.0 | 0.3.0 | 56.3 to 57.0 s | 25.6 to 26.0 s |
+| 0.3.1 | 0.3.0 | 56.5 to 56.8 s | |
+| 0.3.2-canary.10 | 0.3.0 | 56.3 to 57.0 s | |
+| 0.3.2-canary.18 | 0.3.0 | 57.2 to 57.3 s | |
+| 0.3.2-canary.18 | 0.3.2 | 56.9 to 57.0 s | 25.9 to 26.0 s |
+
+The core sets the time, not the pack: every 0.3 core takes 54 to 55 s of CPU on either pack on the 9R45, 0.2.7 12 s.
+The 9R14 is slower a thread: canary.18 took 71.3 to 71.7 s there on 1 thread (`RERAIL_RR_THREADS=1`), and 22.1 s on
+4. On 2 threads in the 1.5-CPU container the read took 37.7 to 37.9 s. A profile of the 0.3 read (macOS, 1 thread)
+spends 65% of it in `rr::read_file`, lowering each file with the library it reaches (`lower_module_seeded_written`
+35%, `link_library_versions` and the tail 23%), and 30% in `tools::types_checked`; each step is 3 to 8 times its
+0.2.7 counterpart, with no one step to take back.
 
 Python's 21 s cold is its phase-0 run (6.3 s) and 12.5 s of CPU to read and type its files (read 6.5 s, combine 5.5 s,
 the rest under 0.6 s) on 2 threads, which the other work left about one core for: with its graphs kept, the files alone

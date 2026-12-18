@@ -1715,7 +1715,6 @@ jobs:
       - name: Unit tests
         env:
           RERAIL_PACK_FIXTURES_IN_CONFORMANCE: "1"
-          RERAIL_RR_DESCRIBE_DEADLINE_MS: "180000"
           TESTS: ${{ needs.select-tests.outputs.unit-tests }}
           UNIT: ${{ needs.select-tests.outputs.unit }}
         run: |
@@ -2025,7 +2024,6 @@ jobs:
         if: needs.select-tests.outputs.unit != 'none'
         env:
           RERAIL_PACK_FIXTURES_IN_CONFORMANCE: "1"
-          RERAIL_RR_DESCRIBE_DEADLINE_MS: "300000"
           TEMP: ${{ runner.temp }}
           TMP: ${{ runner.temp }}
           TESTS: ${{ needs.select-tests.outputs.unit-tests }}
