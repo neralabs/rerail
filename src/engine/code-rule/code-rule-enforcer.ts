@@ -54,7 +54,6 @@ import {
   type AuditMode,
   type AuditAttributed,
   type AuditOrigin,
-  type AuditOwner,
   type AuditResult,
   type AuditRuleProvenance,
   type AuditScope,
@@ -1126,12 +1125,9 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
     const attributed = batch.attributed ?? {};
     const own = batch.edits.filter(edit => this.#ownsEdit(edit.path));
     // The `.rerail` check of the edit runs in the checkout's session; its steer rides the edit's answer when it ends
-    // within the boundary's wait. A change no agent made (`unattributed`) is recorded as the repository's, as its JSON
-    // audit is, and steers no one; one only other sessions' agents claim is theirs to check.
-    if (attributed.attribution === "unattributed") this.#checkRerail(own, batch.revision, mode, "repository");
-    else if (attributed.claimants === undefined || attributed.claimants.some(claimant => claimant.sessionId === sessionId)) {
-      this.#checkRerail(own, batch.revision, mode, "session");
-    }
+    // within the boundary's wait. One only other sessions' agents claim is theirs to check.
+    if (attributed.claimants === undefined || attributed.claimants.some(claimant => claimant.sessionId === sessionId))
+      this.#checkRerail(own, batch.revision, mode);
     if (this.#scope === "repository") return this.#auditRepositoryEdits(batch, mode, attributed);
     const scope = this.#scope;
     for (const edit of own.filter(edit => this.#readsPath(edit.path))) {
@@ -1234,9 +1230,9 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
    * The `.rerail` check of a batch's edits (`CheckoutRerailRuns.gather`), waited for as an edit's own check is where
    * it may steer: a boundary's wait for the edit's checks waits for it too.
    */
-  #checkRerail(edits: readonly CodeRuleEdit[], revision: number, mode: AuditMode, owner: AuditOwner): void {
-    const check = this.#rerailRuns()?.gather(edits, revision, this.#scope, mode, owner);
-    if (check !== undefined) this.#trackAudit(check, owner === "session" && mode !== "log");
+  #checkRerail(edits: readonly CodeRuleEdit[], revision: number, mode: AuditMode): void {
+    const check = this.#rerailRuns()?.gather(edits, revision, this.#scope, mode);
+    if (check !== undefined) this.#trackAudit(check, mode !== "log");
   }
 
   /** Takes `revision` as the session's newest, with the rules as they are now. */

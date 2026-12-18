@@ -1670,24 +1670,21 @@ describe("mechanical code rule regressions", () => {
     } finally { await enforcer.close(); }
   });
 
-  // A change no agent made is checked for the repository, in Log (`rr-edit-checks.ts`): its owner goes with it. One only
-  // another session's agent claims is that session's to check.
+  // One only another session's agent claims is that session's to check.
   it.each([
-    ["writer", {}, "session"],
-    ["unattributed", { attribution: "unattributed" }, "repository"],
-    ["other", { attribution: "writer", claimants: [{ sessionId: "another" }] }, undefined],
-  ] as const)("checks a write attributed %s in the checkout's .rerail session, with its owner", async (name, attributed, owner) => {
+    ["writer", {}, true],
+    ["other", { attribution: "writer", claimants: [{ sessionId: "another" }] }, false],
+  ] as const)("checks a write attributed %s in the checkout's .rerail session where it is the session's", async (name, attributed, checked) => {
     const { recorder } = recordingAudits();
     const enforcer = await rerailOnlyFixture(recorder, "touched-files");
     const gather = vi.spyOn(CheckoutRerailRuns.prototype, "gather").mockImplementation(() => undefined);
     try {
       await enforcer.openWorkspace(`rerail-${name}`);
-      const mode = owner === "repository" ? "log" : "steer";
       const edits = [{ path: "lib/report.py", language: "python" as const, generatedText: "assert True\n" }];
-      await enforcer.auditGeneratedEdits(`rerail-${name}`, { revision: 1, checkpoints: ["edit"], mode, attributed, edits });
+      await enforcer.auditGeneratedEdits(`rerail-${name}`, { revision: 1, checkpoints: ["edit"], mode: "steer", attributed, edits });
       await enforcer.settleGeneratedEdits();
-      if (owner === undefined) expect(gather).not.toHaveBeenCalled();
-      else expect(gather).toHaveBeenCalledExactlyOnceWith(edits, 1, "touched-files", mode, owner);
+      if (!checked) expect(gather).not.toHaveBeenCalled();
+      else expect(gather).toHaveBeenCalledExactlyOnceWith(edits, 1, "touched-files", "steer");
     } finally {
       gather.mockRestore();
       await enforcer.close();

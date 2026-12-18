@@ -1463,8 +1463,6 @@ function withBase(edit: CodeRuleEdit, base: MadeFrom | undefined): CodeRuleEdit 
 interface HandedAudit {
   readonly edits: CodeRuleEdit[];
   readonly attributed: AuditAttributed;
-  /** `log` for a change no agent claims, which steers no one; the session's own mode otherwise. */
-  readonly mode: AuditMode | undefined;
   /** The session's revision once audited: a tie's other claimants take the change from that audit. */
   revision: number | undefined;
   /** By path (relative to the reader's folder), what the audit measured each change from, once it began. */
@@ -5360,7 +5358,7 @@ export class CodeRuleBridge {
       // The claimants with their evidence: an audit records one set of it, so changes claimed by other calls get their own.
       const key = JSON.stringify(agents);
       const audits = share(first).audits;
-      const audit = audits.get(key) ?? { edits: [], attributed, mode: undefined, revision: undefined };
+      const audit = audits.get(key) ?? { edits: [], attributed, revision: undefined };
       audits.set(key, audit);
       audit.edits.push(edit);
       for (const other of others) share(other).adopted.push({ edit, by: first.#sessionId!, audit });
@@ -5527,10 +5525,10 @@ export class CodeRuleBridge {
     }));
     for (const edit of edits) {
       // The audit speaks for every claimant: this session's agents, and for a tie those of the sessions it steers too.
-      if (audit.attributed.attribution !== "unattributed") this.#agentsOfPath.set(edit.path, audit.attributed.claimants ?? []);
+      this.#agentsOfPath.set(edit.path, audit.attributed.claimants ?? []);
       this.#adopted.delete(edit.path);
     }
-    await this.#auditEdits(discovery, edits, checkpoints, digests, audit.mode, audit.attributed, recovered => {
+    await this.#auditEdits(discovery, edits, checkpoints, digests, undefined, audit.attributed, recovered => {
       // What each change was made from, as the audit measured it: a tie's other claimants measure their next edit so.
       audit.preimages = new Map(audit.edits.map((edit, index) => [edit.path, reportBase(recovered[index] ?? edit)]));
     });

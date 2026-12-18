@@ -407,22 +407,6 @@ describe("a session's edits checked by its .rerail rules in the checkout's sessi
     expect(fake.finished).toEqual([{ status: "interrupted" }]);
   });
 
-  it("records a change no session made as the repository's, steers no one, and hands nothing to the runs after edits", async () => {
-    const assert = rule("assert");
-    const fake = checks([assert]);
-    await warmed(fake);
-    onDisk("shell.py", "assert x\n");
-    onDisk("moved.py", "written by someone else\n");
-    const checked = fake.edits.check([written("shell.py", "assert x\n"), written("moved.py", "y = 1\n", "")], 1, "ai-output", "log", "repository");
-    await vi.waitFor(() => expect(fake.runs).toHaveLength(2));
-    fake.runs[1]!(completed([finding("assert", "shell.py", 0, 0, 8)]));
-    await checked;
-    expect(fake.started).toMatchObject([{ owner: "repository", mode: "log", paths: ["shell.py"] }]);
-    expect(fake.finished[0]!.violations?.map(violation => violation.path)).toEqual(["shell.py"]);
-    expect(fake.steers).toEqual([]);
-    expect(fake.handedOver).toEqual([]);
-  });
-
   it("reports nothing once the session's checks end", async () => {
     const assert = rule("assert");
     const fake = checks([assert]);

@@ -255,8 +255,8 @@ export interface ClauseCoverage {
 }
 
 /**
- * Who an audit belongs to: the session whose work it checked, or the repository, for a change the walk of its other
- * worktrees found that no session made (`WorktreeWalks`), which is in the repository's history and in no session's.
+ * Who an audit belongs to: the session whose work it checked, or the repository, for a working tree's scan the history
+ * records (`recordScanFindings`), which is in the repository's history and in no session's.
  */
 export type AuditOwner = "session" | "repository";
 
