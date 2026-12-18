@@ -7,8 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { repositoryPacksStep } from "../../../src/cli/migration/steps/repository-packs-step.js";
-import { pendingMigrations } from "../../../src/engine/migration/pending-migrations.js";
-import { applyMigration, planMigration } from "../../../src/engine/migration/upgrade-migration.js";
+import { applyMigration, pendingMigrations, planMigration } from "../../../src/engine/index.js";
 import { removeFolderSync } from "../../support/platform/remove-folder.js";
 
 const roots: string[] = [];
