@@ -2,7 +2,9 @@ import { mkdirSync, mkdtempSync, readFileSync, truncateSync, writeFileSync } fro
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
-import { programKey } from "../../../../src/engine/rr/programs/rr-pack-program.js";
+import * as checks from "../../../../src/engine/catalog/pack-compile-checks.js";
+import * as fileLock from "../../../../src/engine/native/file-lock.js";
+import { prepareLocalProgram, programKey } from "../../../../src/engine/rr/programs/rr-pack-program.js";
 import { publishImage, restoreImage } from "../../../../src/engine/rr/programs/rr-program-image.js";
 import { removeFolder } from "../../../support/platform/remove-folder.js";
 
@@ -47,6 +49,29 @@ it("gives workers private copies, drops the oldest image and rejects a damaged s
     truncateSync(join(home, "rr-programs", keys[1]!, "store", store));
     expect(await worker("damaged", 1)).toBeUndefined();
   } finally {
+    await removeFolder(home);
+  }
+});
+
+const large = { policies: Array.from({ length: 128 }, (_, index) => `${index}.rerail`), options: {}, files: [] };
+
+it.each([
+  { lock: "fails", error: () => new Error("no space left on device"), tries: 1, said: ["no space left on device"] },
+  { lock: "is held by another process", error: (request: fileLock.LockRequest) => request.busy(undefined), tries: 2, said: [] },
+])("prepares a program again at the next opening only when its lock $lock", async ({ error, tries, said }) => {
+  const home = mkdtempSync(join(tmpdir(), "rr-unprepared-"));
+  vi.spyOn(checks, "engineBuild").mockReturnValue("engine");
+  const lock = vi.spyOn(fileLock, "withHomeLock").mockImplementation(async (_home, request) => {
+    throw error(request);
+  });
+  const log = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+  try {
+    expect([await prepareLocalProgram(home, large), await prepareLocalProgram(home, large)]).toEqual([false, false]);
+    expect(lock).toHaveBeenCalledTimes(tries);
+    expect(log.mock.calls).toEqual(said.map(why => [`rerail: .rerail: could not store the prepared program of 128 pack rules in ${
+      join(home, "rr-programs")}: ${why}. Until the rules change or Rerail restarts, each check of them prepares it in its own worker.\n`]));
+  } finally {
+    vi.restoreAllMocks();
     await removeFolder(home);
   }
 });

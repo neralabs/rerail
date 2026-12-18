@@ -8,7 +8,7 @@ import type { RerailRuleEntry } from "../../code-rule/code-rule-dsl-catalog.js";
 import { withHomeLock } from "../../native/file-lock.js";
 import { compareDeterministicStrings } from "../../stable-json.js";
 import { preparationBudgets } from "../rr-budgets.js";
-import { runChild } from "../rr-child-process.js";
+import { runChild, type RrChildOutcome } from "../rr-child-process.js";
 import { hasImage, publishImage } from "./rr-program-image.js";
 import { unchangedRules } from "../rr-rule-files.js";
 import { rrRunOptions, rrRunPolicies } from "../rr-runner.js";
@@ -63,12 +63,24 @@ async function build(home: string, key: string, program: LocalProgram): Promise<
   if (hasImage(home, key)) return;
   const policies = [...program.policies];
   // The preparer writes only its private image, even when checkout runs keep their store.
-  await runChild(out => ({ kind: "prepare", policies, options: program.options, out }),
-    { cwd: home, budgets: preparationBudgets() }, async (directory, outcome) => {
-      if (outcome.status !== "completed" || outcome.value !== true) return;
+  const outcome = await runChild(out => ({ kind: "prepare", policies, options: program.options, out }),
+    { cwd: home, budgets: preparationBudgets() }, async (directory, ended) => {
+      if (!prepared(ended)) return;
       if (unchangedRules([{ id: key, files: program.files! }]).failures.length !== 0) return;
       await publishImage(home, key, join(directory, "image"));
     });
+  if (!prepared(outcome)) throw new Error(notPrepared(outcome));
+}
+
+function prepared(outcome: RrChildOutcome): boolean {
+  return outcome.status === "completed" && outcome.value === true;
+}
+
+/** Why the engine's child left no program to store. */
+function notPrepared(outcome: RrChildOutcome): string {
+  if (outcome.status === "failed") return outcome.message;
+  if (outcome.status === "killed") return `the engine was stopped (${outcome.reason})`;
+  return "the engine did not prepare it";
 }
 
 /** Opening registers the work before yielding. An edit can join its own build without occupying a worker. */
@@ -85,7 +97,8 @@ export async function prepareLocalProgram(home: string, program: LocalProgram): 
   if (program.policies.length < LARGE_GROUP) return false;
   const key = programKey(program);
   if (key === undefined) return false;
-  if (hasImage(home, key)) return true;
+  const known = knownOutcome(home, key);
+  if (known !== undefined) return known;
   const builds = preparing.get(home) ?? new Map<string, Promise<boolean>>();
   const existing = builds.get(key);
   if (existing) return existing;
@@ -99,15 +112,37 @@ export async function prepareLocalProgram(home: string, program: LocalProgram): 
   return result;
 }
 
+/** Another process holds the home's preparation lock: no failure of this program. */
+class PreparingElsewhere extends Error {}
+
+// not checkout-keyed: Rerail homes, then program keys; a key names the engine and every rule file, so a change of either
+// is another key.
+const failures = new Map<string, Set<string>>();
+
+/** Stored, failed in this process, or neither. A failure is not tried again on an opening's or an edit's path. */
+function knownOutcome(home: string, key: string): boolean | undefined {
+  if (hasImage(home, key)) return true;
+  return failures.get(home)?.has(key) === true ? false : undefined;
+}
+
+/** A read-only home, a full disk or a failed preparation cannot invalidate a checked installation. */
 async function publish(home: string, key: string, program: LocalProgram): Promise<boolean> {
   try {
-    await withHomeLock(home, { name: "rr-programs", busy: () => new Error("Another pack is being prepared") },
+    await withHomeLock(home, { name: "rr-programs", busy: () => new PreparingElsewhere("Another pack is being prepared") },
       () => build(home, key, program));
     return hasImage(home, key);
-  } catch {
-    // A read-only home, a full disk or a concurrent preparation cannot invalidate a checked installation.
+  } catch (error) {
+    // The next opening finds the other process's image, or prepares then.
+    if (!(error instanceof PreparingElsewhere)) failedOnce(home, key, program, error);
     return false;
   }
+}
+
+function failedOnce(home: string, key: string, program: LocalProgram, error: unknown): void {
+  failures.set(home, (failures.get(home) ?? new Set<string>()).add(key));
+  const why = error instanceof Error ? error.message : String(error);
+  process.stderr.write(`rerail: .rerail: could not store the prepared program of ${program.policies.length} pack rules in `
+    + `${join(home, "rr-programs")}: ${why}. Until the rules change or Rerail restarts, each check of them prepares it in its own worker.\n`);
 }
 
 function installedRule(catalog: RuleCatalog, id: string): LocalRule[] {
