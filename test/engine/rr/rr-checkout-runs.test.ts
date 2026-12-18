@@ -2,11 +2,12 @@ import { mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { AuditRecorder } from "../../../src/engine/audit/audit.js";
+import type { AuditRecorder, AuditResult } from "../../../src/engine/audit/audit.js";
+import { ruleFileSha256 } from "../../../src/engine/rr/rr-rule-reads.js";
 import type { RuleSteerDelivery } from "../../../src/engine/code-rule/code-rule.js";
 import type { CodeRuleDslCatalog, RerailRuleEntry } from "../../../src/engine/code-rule/code-rule-dsl-catalog.js";
 import { CheckoutRerailRuns } from "../../../src/engine/rr/rr-checkout-runs.js";
-import { CheckoutRrSession, type ResidentRrSession } from "../../../src/engine/rr/rr-checkout-session.js";
+import { CheckoutRrSession, type ResidentRrSession, type RrSessionCheck } from "../../../src/engine/rr/rr-checkout-session.js";
 import { type BudgetStop, ruleSetFingerprints } from "../../../src/engine/rr/rr-over-budget.js";
 import { RerailEditChecks } from "../../../src/engine/rr/rr-edit-checks.js";
 import { RerailEditRuns } from "../../../src/engine/rr/rr-edit-runs.js";
@@ -25,10 +26,10 @@ afterEach(async () => {
 
 /** A session's `.rerail` runs of a checkout whose catalog's version stays `v1`, its edits waited for 1 s. */
 function checkoutRuns(
-  rerailRules: readonly RerailRuleEntry[] = [], localPool?: RrLocalPool, root = "/rr-checkout-runs", notes: string[] = [],
+  rerailRules: readonly RerailRuleEntry[] = [], localPool?: RrLocalPool, root = "/rr-checkout-runs", notes: string[] = [], results: AuditResult[] = [],
 ): CheckoutRerailRuns {
   const catalog = { status: { version: "v1" }, snapshot: () => ({ rerailRules }) } as unknown as CodeRuleDslCatalog;
-  const audits: AuditRecorder = { start: () => "audit", finish: () => undefined, progress: () => undefined, interrupt: () => undefined };
+  const audits: AuditRecorder = { start: () => "audit", finish: (_id, result) => void results.push(result), progress: () => undefined, interrupt: () => undefined };
   const delivery: RuleSteerDelivery = { requestSteer: async () => undefined, requestNote: (_sessionId, content) => void notes.push(content) };
   return new CheckoutRerailRuns({
     sessionId: "session", workspaceRoot: root, catalog, audits, nestedCheckouts: () => [], editCheckWaitMs: 1_000,
@@ -50,6 +51,68 @@ describe("a session's .rerail runs of one checkout", () => {
       runs.rulesChanged();
       expect(warm).toHaveBeenCalledTimes(2);
       expect(runs.takeRulesWarming()).toBeDefined();
+    } finally {
+      await runs.close();
+    }
+  });
+
+  it.each([true, false])("checks a waiting edit when the catalog reads the changed rule again (fileLocal: %s)", async fileLocal => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "rr-checkout-rule-")));
+    tempDirs.push(root);
+    const path = join(root, "check.rerail");
+    const readRule = (): RerailRuleEntry => ({
+      id: "check", fileLocal, files: [{ path, sha256: ruleFileSha256(path)! }], config: null, placement: [{ folder: "", mode: "steer" }],
+      documents: [{ path, scope: { include: ["**/*.ts"], exclude: [], text: [] }, language: "typescript" }],
+      provenance: { ruleId: "check", revision: 1, payloadHash: "h", source: { kind: "pack", id: "sample", packId: "sample" }, repositoryKey: "repo", checkoutPath: root, placement: [] },
+    });
+    writeFileSync(join(root, "a.ts"), "x\n");
+    writeFileSync(path, "first");
+    const rules = [readRule()];
+    const results: AuditResult[] = [];
+    const pool = new RrLocalPool();
+    const outcome = { status: "completed" as const, findings: [], failures: [], files: 1, wallMs: 1, peakRssBytes: 1 };
+    vi.spyOn(pool, "warm").mockResolvedValue(undefined);
+    vi.spyOn(pool, "run").mockResolvedValue(outcome);
+    vi.spyOn(CheckoutRrSession.prototype, "warm").mockResolvedValue(undefined);
+    vi.spyOn(CheckoutRrSession.prototype, "takesChecks", "get").mockReturnValue(true);
+    vi.spyOn(CheckoutRrSession.prototype, "check").mockResolvedValue({ outcome, before: undefined });
+    const runs = checkoutRuns(rules, pool, root, [], results);
+    try {
+      writeFileSync(path, "second");
+      // Repository edits cannot fall back to a queued session run. Each checker must release its own edit.
+      await runs.gather([{ path: "a.ts", language: "typescript", generatedText: "x\n" }], 1, "repository", "log", "repository");
+      expect(results).toMatchObject([{ status: "failed", failures: [{ ruleId: "check", code: "adapter-error" }] }]);
+      rules[0] = readRule();
+      runs.rulesChanged();
+      await new Promise(resolve => setImmediate(resolve));
+      expect(results.map(result => result.status)).toEqual(["failed", "completed"]);
+    } finally { await runs.close(); }
+  });
+
+  it("checks a change no session made again at the turn's end in the checkout's session, after its run there failed twice", async () => {
+    vi.spyOn(CheckoutRrSession.prototype, "warm").mockResolvedValue(undefined);
+    vi.spyOn(CheckoutRrSession.prototype, "takesChecks", "get").mockReturnValue(true);
+    vi.spyOn(CheckoutRrSession.prototype, "quickWithin").mockReturnValue(true);
+    const failed: RrSessionCheck = { outcome: { status: "failed", message: "the session's process ended" }, before: undefined };
+    const completed: RrSessionCheck = { outcome: { status: "completed", findings: [], failures: [], files: 1, wallMs: 1, peakRssBytes: 1 }, before: undefined };
+    const check = vi.spyOn(CheckoutRrSession.prototype, "check").mockResolvedValueOnce(failed).mockResolvedValueOnce(failed).mockResolvedValue(completed);
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "rr-checkout-turn-")));
+    tempDirs.push(root);
+    const crossRule: RerailRuleEntry = {
+      id: "cross-ts", fileLocal: false, files: [], config: null, placement: [{ folder: "", mode: "steer" }],
+      documents: [{ path: "/rules/cross-ts.rerail", scope: { include: ["**/*.ts"], exclude: [], text: [] }, language: "typescript" }],
+      provenance: { ruleId: "cross-ts", revision: 1, payloadHash: "h", source: { kind: "pack", id: "sample", packId: "sample" }, repositoryKey: "repo", checkoutPath: root, placement: [] },
+    };
+    const runs = checkoutRuns([crossRule], undefined, root);
+    try {
+      await runs.gather([{ path: "a.ts", language: "typescript", generatedText: "x\n" }], 1, "touched-files", "log", "repository");
+      // A first failure runs again at once, a second waits for the turn's end: each run settles within one turn of the
+      // event loop, as the session's answers are resolved promises.
+      await new Promise(resolve => setImmediate(resolve));
+      expect(check).toHaveBeenCalledTimes(2);
+      runs.turnEnded();
+      await new Promise(resolve => setImmediate(resolve));
+      expect(check).toHaveBeenCalledTimes(3);
     } finally {
       await runs.close();
     }
@@ -164,7 +227,7 @@ describe("a session's .rerail runs of one checkout", () => {
     };
 
     const localChecked = vi.spyOn(RerailLocalChecks.prototype, "check").mockResolvedValue(undefined);
-    const localQuick = vi.spyOn(RerailLocalChecks.prototype, "quickWithin").mockReturnValue(true);
+    vi.spyOn(RerailLocalChecks.prototype, "quickWithin").mockReturnValue(true);
     const crossChecked = vi.spyOn(RerailEditChecks.prototype, "check").mockResolvedValue(undefined);
     const warm = vi.spyOn(CheckoutRrSession.prototype, "warm").mockResolvedValue(undefined);
     vi.spyOn(CheckoutRrSession.prototype, "quickWithin").mockReturnValue(false);
@@ -185,11 +248,17 @@ describe("a session's .rerail runs of one checkout", () => {
       await waited;
       expect(localChecked).toHaveBeenCalledTimes(1);
       expect(crossChecked).toHaveBeenCalledTimes(1);
-      // A file-local check not known to end within the hook's wait goes on unwaited; the turn's end waits for it.
-      localQuick.mockReturnValue(false);
+      // A busy pool lets the tool result through. The turn's end still waits for the queued steer.
+      vi.spyOn(pool, "hasCapacity", "get").mockReturnValue(false);
+      const queued = Promise.withResolvers<void>();
+      localChecked.mockReturnValueOnce(queued.promise);
       expect(runs.gather([edit], 2, "touched-files", "steer", "session")).toBeUndefined();
-      expect(localChecked).toHaveBeenCalledTimes(2);
-      await runs.settleUnwaited();
+      let ended = false;
+      const settling = runs.settleUnwaited().then(() => { ended = true; });
+      await new Promise(resolve => setImmediate(resolve));
+      expect(ended).toBe(false);
+      queued.resolve();
+      await settling;
     } finally {
       release();
       await holding;
@@ -236,6 +305,44 @@ describe("a session's .rerail runs of one checkout", () => {
       expect(localWarm).toHaveBeenCalledTimes(2);
     } finally {
       await second.close();
+    }
+  });
+
+  it("waits for the quick shard at the edit and keeps its unwaited sibling for turn end", async () => {
+    vi.spyOn(CheckoutRrSession.prototype, "warm").mockResolvedValue(undefined);
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "rr-checkout-split-")));
+    tempDirs.push(root);
+    writeFileSync(join(root, "a.ts"), "x\n");
+    const rules = Array.from({ length: 49 }, (_, n): RerailRuleEntry => ({
+      id: `rule-${n}`, fileLocal: true, files: [], config: null, placement: [{ folder: "", mode: "steer" }],
+      documents: [{ path: `/rules/${n}.rerail`, scope: { include: [], exclude: [], text: [] }, language: "typescript" }],
+      provenance: { ruleId: `rule-${n}`, revision: 1, payloadHash: "h", source: { kind: "pack", id: "sample", packId: "sample" }, repositoryKey: "repo", checkoutPath: root, placement: [] },
+    }));
+    const held = Promise.withResolvers<void>();
+    const pool = new RrLocalPool(() => ({
+      lost: undefined, forget: () => undefined, close: async () => undefined,
+      async run(_root, run) {
+        const slow = run.policies.length > 1;
+        if (slow && run.inputFiles?.length) await held.promise;
+        return { status: "completed", findings: [], failures: [], files: 1, wallMs: slow ? 950 : 40, peakRssBytes: 1024 };
+      },
+    }), new PoolMemory(), () => 2);
+    const runs = checkoutRuns(rules, pool, root);
+    try {
+      await runs.open();
+      const edit = { path: "a.ts", language: "typescript", generatedText: "x\n" } as const;
+      const waited = runs.gather([edit], 1, "touched-files", "steer", "session");
+      expect(waited).toBeDefined();
+      await waited;
+      let ended = false;
+      const settling = runs.settleUnwaited().then(() => { ended = true; });
+      await new Promise(resolve => setImmediate(resolve));
+      expect(ended).toBe(false);
+      held.resolve();
+      await settling;
+    } finally {
+      held.resolve();
+      await runs.close();
     }
   });
 

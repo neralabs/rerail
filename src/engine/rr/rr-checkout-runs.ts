@@ -75,6 +75,7 @@ export class CheckoutRerailRuns {
   readonly #session: CheckoutRrSession;
   readonly #localPool: RrLocalPool;
   readonly #local: RerailLocalChecks;
+  readonly #invalidateRules: () => void;
   readonly #checks: RerailEditChecks;
   readonly #edits: RerailEditRuns;
   readonly #audits = new Map<string, RrAuditRun>();
@@ -90,15 +91,28 @@ export class CheckoutRerailRuns {
   constructor(host: CheckoutRerailHost, localPool: RrLocalPool = LOCAL_POOL) {
     this.#host = host;
     const allRules = (): readonly RerailRuleEntry[] => host.catalog.snapshot().rerailRules;
-    const localRules = (): readonly RerailRuleEntry[] => allRules().filter(rule => rule.fileLocal === true);
-    const crossRules = (): readonly RerailRuleEntry[] => allRules().filter(rule => rule.fileLocal !== true);
+    let previous: readonly RerailRuleEntry[] | undefined;
+    this.#invalidateRules = () => { previous = undefined; };
+    let local: readonly RerailRuleEntry[] = [];
+    let cross: readonly RerailRuleEntry[] = [];
+    const read = (): void => {
+      const current = allRules();
+      if (current === previous) return;
+      previous = current;
+      local = current.filter(rule => rule.fileLocal === true);
+      cross = current.filter(rule => rule.fileLocal !== true);
+    };
+    const localRules = (): readonly RerailRuleEntry[] => { read(); return local; };
+    const crossRules = (): readonly RerailRuleEntry[] => { read(); return cross; };
     const catalogRevision = (): string => host.catalog.status.version;
     this.#localPool = localPool;
     this.#localPool.hold();
     this.#local = new RerailLocalChecks({ ...host, rules: localRules, catalogRevision, pool: this.#localPool });
     this.#edits = new RerailEditRuns({ ...host, rules: crossRules, catalogRevision, queue: editQueue(host.workspaceRoot) });
     this.#session = holdCheckoutRrSession(host.workspaceRoot);
-    this.#checks = new RerailEditChecks({ ...host, rules: crossRules, catalogRevision, session: this.#session, fallBack: files => this.#fallBack(files) });
+    this.#checks = new RerailEditChecks({
+      ...host, rules: crossRules, catalogRevision, session: this.#session, fallBack: files => this.#fallBack(files),
+    }, this.#edits.owed);
   }
 
   /**
@@ -166,30 +180,40 @@ export class CheckoutRerailRuns {
 
     const localTaken = edits.filter(edit => this.#local.takes(edit.path));
     if (localTaken.length > 0) {
-      // Read before `check` starts, which takes a worker synchronously when one is free.
-      const waitLocal = waitMs !== undefined && this.#localPool.hasCapacity && this.#local.quickWithin(waitMs, localTaken);
-      const localCheck = this.#local.check(localTaken, revision, scope, mode, owner);
-      if (waitLocal) waited.push(localCheck);
-      else this.#leaveUnwaited(localCheck, owner === "session" && mode !== "log");
+      const split = this.#local.checkSplit(localTaken, revision, scope, mode, owner, waitMs);
+      if (split.waited) waited.push(split.waited);
+      this.#trackLocal(split, owner, mode);
     }
 
     const crossTaken = edits.filter(edit => this.#edits.takes(edit.path));
-    if (crossTaken.length > 0) {
-      if (!this.#session.takesChecks) {
-        if (owner === "session") this.#edits.gather(crossTaken, revision, scope, mode);
-      } else {
-        const waitCross = waitMs !== undefined && this.#session.quickWithin(waitMs);
-        const settled = this.#session.ready && owner === "session" && mode !== "log";
-        const checked = this.#checks.check(crossTaken, revision, scope, mode, owner);
-        const crossCheck = owner === "session" ? checked.then(() => this.#tellBudgetStop()) : checked;
-        if (waitCross) waited.push(crossCheck);
-        else this.#leaveUnwaited(crossCheck, settled);
-      }
+    if (crossTaken.length) {
+      const cross = this.#crossCheck(crossTaken, revision, scope, mode, owner);
+      if (cross) waited.push(cross);
     }
+    return waited.length ? Promise.all(waited).then(() => undefined) : undefined;
+  }
 
-    if (waited.length === 0) return undefined;
-    if (waited.length === 1) return waited[0];
-    return Promise.all(waited).then(() => undefined);
+  #trackLocal(split: ReturnType<RerailLocalChecks["checkSplit"]>, owner: AuditOwner, mode: AuditMode): void {
+    if (split.waited !== split.all) this.#leaveUnwaited(split.all, owner === "session" && mode !== "log");
+  }
+
+  #crossCheck(edits: readonly CodeRuleEdit[], revision: number, scope: AuditScope, mode: AuditMode, owner: AuditOwner): Promise<void> | undefined {
+    if (!this.#session.takesChecks) {
+      if (owner === "session") this.#edits.gather(edits, revision, scope, mode);
+      return undefined;
+    }
+    const waitMs = this.#host.editCheckWaitMs;
+    const wait = waitMs !== undefined && this.#session.quickWithin(waitMs);
+    return this.#runCross(edits, revision, scope, mode, owner, wait);
+  }
+
+  #runCross(edits: readonly CodeRuleEdit[], revision: number, scope: AuditScope, mode: AuditMode, owner: AuditOwner, wait: boolean): Promise<void> | undefined {
+    const settled = this.#session.ready && owner === "session" && mode !== "log";
+    const checked = this.#checks.check(edits, revision, scope, mode, owner);
+    const cross = owner === "session" ? checked.then(() => this.#tellBudgetStop()) : checked;
+    if (wait) return cross;
+    this.#leaveUnwaited(cross, settled);
+    return undefined;
   }
 
   /** `check`, which no boundary waits for, left to end; one a turn's end waits for (`settled`) is kept until it does. */
@@ -214,12 +238,16 @@ export class CheckoutRerailRuns {
    * The checkout's rules were read again: a run after edits that carries rules since changed starts again, and where
    * the rules changed, or the session starts again (`CheckoutRrSession.startsAgain`), the session runs them in the
    * background, a run the boundary that read them may wait for (`takeRulesWarming`). The first rules the session warms
-   * are opening's to wait for (`open`), not a boundary's.
+   * are opening's to wait for (`open`), not a boundary's. An edit whose check waited for this reading, as a rule of it
+   * had changed since the catalog's last one, is checked again, after the warm-up asked for its worker.
    */
   rulesChanged(): void {
+    this.#invalidateRules();
     this.#edits.rulesChanged();
     const changed = this.#warmed !== undefined;
     const warmed = this.#warm();
+    this.#local.rulesChanged();
+    this.#checks.rulesChanged();
     if (!changed || warmed === undefined) return;
     const runs = [warmed.cross, warmed.local].filter((run): run is Promise<void> => run !== undefined);
     if (runs.length > 0) this.#rulesWarming = runs.length === 1 ? runs[0] : Promise.all(runs).then(() => undefined);
@@ -257,6 +285,7 @@ export class CheckoutRerailRuns {
 
   /** The agent's turn ended: a run after edits waiting for quiet starts now, and deferred local edits retry if disk matches. */
   turnEnded(): void {
+    this.#checks.turnEnded();
     this.#edits.turnEnded();
     const retried = this.#local.turnEnded();
     if (retried !== undefined) this.#leaveUnwaited(retried, true);

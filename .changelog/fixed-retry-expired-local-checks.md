@@ -1,0 +1,1 @@
+Rerail retries missed checks without another edit and recovers dropped warnings, including those an edit caused in another file. Up to eight workers share large rule packs so quick warnings can arrive with the edit; files run separately after a batch timeout, and native checks follow rule changes and retry a timeout once.

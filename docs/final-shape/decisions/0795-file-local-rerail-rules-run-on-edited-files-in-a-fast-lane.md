@@ -1,6 +1,7 @@
 # 0795. File-local `.rerail` rules check edited files in a dedicated fast lane outside `PROCESS_SLOTS`
 
-Status: built. Builds on 0727 (resident `.rerail` sessions), 0781 (bounded `.rerail` checks and turn priority) and 0790 (one resident session per repository).
+Status: built. Decision 0799 revises §3's pool size and §4's warm-up and wait for large rule sets.
+It groups rules so one group can steer before another finishes. Builds on 0727 (resident `.rerail` sessions), 0781 (bounded `.rerail` checks and turn priority) and 0790 (one resident session per repository).
 
 ## Intro
 

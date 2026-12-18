@@ -13,18 +13,19 @@
  */
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { type AuditFailure, type AuditMode, type AuditRecorder, type AuditResult, type AuditScope, isCoverageGap } from "../audit/audit.js";
+import { type AuditFailure, type AuditMode, type AuditOwner, type AuditRecorder, type AuditResult, type AuditScope, isCoverageGap } from "../audit/audit.js";
 import type { CodeRuleEdit, CodeRuleViolation } from "../code-rule/code-rule.js";
 import type { RerailRuleEntry } from "../code-rule/code-rule-dsl-catalog.js";
-import { editViolations, reportsWholeFile, type ReportBase } from "../code-rule/edit-findings/generated-lines.js";
-import { deliverSteer, steerSourceOf, type SteerTarget } from "../code-rule/edit-findings/steer-publication.js";
+import { editViolations, hasSurvivingGeneratedLines, reportsWholeFile, type ReportBase } from "../code-rule/edit-findings/generated-lines.js";
+import { deliverEditSteer, steerByRevision, type SteerDeliveryReport, steerDropped, steerSourceOf, type SteerTarget } from "../code-rule/edit-findings/steer-publication.js";
+import { steers } from "../catalog/rule-mode.js";
 import type { RrClaim, RrRunOwner, RrRunQueue, RrRunTiming } from "./rr-run-queue.js";
 import { rrRunOptions, rrRunPolicies, type RrRunOutcome } from "./rr-runner.js";
 import { leftRun, type RrRunEnd, type RrWaited } from "./rr-run-slots.js";
 import { insideAny, takes } from "./rr-rule-scope.js";
 import { unchangedRules } from "./rr-rule-files.js";
 import { checkoutRemoved, removedCheckoutResult } from "./rr-removed-checkout.js";
-import { rrRunFailures, rrStoppedFailures, rrViolations } from "./rr-violations.js";
+import { rrRunFailures, type RrStopped, rrStoppedFailures, rrViolations } from "./rr-violations.js";
 import { stableJsonText } from "../stable-json.js";
 
 /**
@@ -71,6 +72,10 @@ export interface Gathered {
   readonly revision: number;
   readonly scope: AuditScope;
   readonly mode: AuditMode;
+  /** Disk snapshot verified during a retry after another writer modified the file while leaving some generated lines intact. */
+  readonly diskText?: string;
+  /** A file-local retry keeps its own turn even when projected onto newer disk text. */
+  alone?: boolean;
 }
 
 /** A run that carries this session's gathered files, made when its turn came. */
@@ -82,7 +87,7 @@ interface Flight {
   readonly rules: readonly RerailRuleEntry[];
   /** A failure for each rule taken but left out because a file of it changed (`rr-rule-files.ts`). */
   readonly changed: readonly AuditFailure[];
-  readonly auditId: string | undefined;
+  readonly attempt: OwedAttempt;
   /** Set when the rules changed while it ran: its files went back to be run with the new rules. */
   requeued: boolean;
 }
@@ -119,21 +124,521 @@ export function reportScope(file: Gathered): AuditScope {
 export function asWritten(root: string, file: Gathered): boolean {
   if (reportsWholeFile(reportScope(file), file.edit, file.base)) return true;
   try {
-    return readFileSync(resolve(root, file.edit.path), "utf8") === file.edit.generatedText;
+    return readFileSync(resolve(root, file.edit.path), "utf8") === (file.diskText ?? file.edit.generatedText);
   } catch {
     return false;
   }
 }
 
+/**
+ * Returns `file` if disk matches its written text, or a snapshot carrying `diskText` when another writer modified
+ * the file while leaving at least one line this edit added unchanged on disk; undefined otherwise.
+ */
+function survivingDisk(root: string, file: Gathered): Gathered | undefined {
+  if (asWritten(root, file)) return file;
+  try {
+    const diskText = readFileSync(resolve(root, file.edit.path), "utf8");
+    return hasSurvivingGeneratedLines(reportScope(file), file.edit, file.base, diskText) ? { ...file, diskText } : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+type Retry = (files: Gathered[]) => Promise<void>;
+
+/**
+ * A file whose check did not run, and what checks it again: the agent's turn end, or, where `rulesRead` names the
+ * catalog's reading of the rules when its check was held for them (`OwedEdits.awaitRules`), the catalog's next reading.
+ */
+interface Pending {
+  readonly file: Gathered;
+  readonly run: Retry;
+  readonly rulesRead: string | undefined;
+  /** Release a stored edit if a newer write or session close takes its turn away. */
+  readonly cancel?: () => void;
+}
+
+/** A check's files, the rules it runs, and a failure for each rule it leaves out as changed (`unchangedRules`). */
+interface RulesOfCheck {
+  readonly files: readonly Gathered[];
+  readonly rules: readonly RerailRuleEntry[];
+  readonly changed: readonly AuditFailure[];
+}
+
+/** The lane name the runtime keeps a checkout's cross-file steers' drops under: the resident checks' and the runs after edits'. */
+export const CHECKOUT_LANE = "rr-checkout";
+
+/** The files of `files` that steer one of `violations` of their own: each keeps its base until its steer is queued. */
+export function steeringFiles(files: readonly Gathered[], violations: readonly CodeRuleViolation[]): Gathered[] {
+  return files.filter(file => file.mode === "steer" && violations.some(violation => violation.path === file.edit.path && steers(violation.mode)));
+}
+
+/** An audit belongs to the caller. The attempt decides when it ends and which files still need checking. */
+interface AttemptHooks {
+  readonly finish: (result: AuditResult) => void;
+  /** Optional audit-only finish used when a queued check expires yet stays abortable until its turn leaves. */
+  readonly finishExpired?: (result: AuditResult) => void;
+  readonly retry: Retry;
+  readonly owner?: AuditOwner;
+  readonly cleanup?: () => void;
+}
+
+/**
+ * Single settlement handle for one check attempt. Every `.rerail` check settles through one of its explicit methods;
+ * any exit or thrown error that leaves it unsettled is caught by `ensureSettled`, which records a `failed` audit with
+ * the reason and schedules a retry so no exit can silently drop an owed edit.
+ */
+export class OwedAttempt {
+  readonly #owed: OwedEdits;
+  readonly #files: readonly Gathered[];
+  readonly #hooks: AttemptHooks;
+  readonly #owner: AuditOwner;
+  #settled = false;
+
+  constructor(owed: OwedEdits, files: readonly Gathered[], hooks: AttemptHooks) {
+    this.#owed = owed;
+    this.#files = files;
+    this.#hooks = hooks;
+    this.#owner = hooks.owner ?? "session";
+  }
+
+  get settled(): boolean {
+    return this.#settled;
+  }
+
+  current(): Gathered[] {
+    return this.#owed.current(this.#files);
+  }
+
+  /** Completes the check, forgets clean reported files, defers disk mismatches, and records the audit. */
+  complete(result: AuditResult, actions: { forget?: readonly Gathered[]; defer?: readonly Gathered[] } = {}): void {
+    if (this.#settled) return;
+    this.#settled = true;
+    if (this.#owner === "session") {
+      if (actions.forget !== undefined) this.#owed.forget(actions.forget);
+      if (actions.defer !== undefined) this.#owed.deferUnwritten(actions.defer, this.#hooks.retry);
+    }
+    this.#hooks.finish(result);
+  }
+
+  /** Records an unrun outcome and schedules a retry unless `reason` is `"stop"` (budget stop). */
+  unrun(failures: AuditFailure[], reason: "waited" | "failed" | "split" | "stop", forget = false): void {
+    if (this.#settled) return;
+    this.#settled = true;
+    const current = this.current();
+    if (reason === "stop") {
+      if (forget && this.#owner === "session") this.#owed.forget(current);
+      this.#hooks.finish(this.#owed.unrun(current, failures));
+      return;
+    }
+    this.#hooks.finish(this.#owed.unrun(current, failures));
+    void this.#owed.missed(current, reason, this.#hooks.retry);
+  }
+
+  /** Records a queue-expiry audit now while leaving retry ownership on the queued turn. */
+  expired(failures: AuditFailure[]): { run(): void; leave(): void } {
+    const current = this.current();
+    this.#settled = true;
+    (this.#hooks.finishExpired ?? this.#hooks.finish)(this.#owed.unrun(current, failures));
+    return {
+      run: () => void this.#owed.missed(this.#files, "waited", this.#hooks.retry),
+      leave: () => this.#hooks.cleanup?.(),
+    };
+  }
+
+  /** Records an interrupted/superseded check and retries if the session is still open and did not intentionally requeue. */
+  interrupted(status: "interrupted" | "superseded", retryIfOpen: boolean): void {
+    if (this.#settled) return;
+    this.#settled = true;
+    const current = this.current();
+    this.#hooks.finish({ status });
+    if (retryIfOpen && current.length > 0) void this.#owed.missed(current, "failed", this.#hooks.retry);
+  }
+
+  /** Holds the check for the catalog's next rules reading. */
+  awaitRules(version: string, result: AuditResult): void {
+    if (this.#settled) return;
+    this.#settled = true;
+    this.#hooks.finish(result);
+    this.#owed.awaitRules(this.#files, version, this.#hooks.retry);
+  }
+
+  /** Records failure/interruption and hands current files over to a fallback lane. */
+  handOff(result: AuditResult, deliver: (files: readonly Gathered[]) => void): void {
+    if (this.#settled) return;
+    deliver(this.current());
+    this.terminal(result);
+  }
+
+  /** Records an explicit terminal result (checkout removed, session closed, unread source). */
+  terminal(result: AuditResult, forget = false): void {
+    if (this.#settled) return;
+    this.#settled = true;
+    if (forget && this.#owner === "session") this.#owed.forget(this.current());
+    this.#hooks.finish(result);
+  }
+
+  /** The rules no longer take these files. There is no audit to finish. */
+  disabled(): void {
+    this.#settled = true;
+    this.#owed.forget(this.current());
+  }
+
+  /** Only a claim returned to the queue can postpone settlement until the queue calls back. */
+  guard(prepare: () => RrClaim | undefined): RrClaim | undefined {
+    let claim: RrClaim | undefined;
+    let problem: unknown;
+    try {
+      const ready = prepare();
+      if (ready === undefined) return undefined;
+      claim = { ...ready, settle: outcome => this.guard(() => {
+        ready.settle(outcome);
+        return undefined;
+      }) };
+      return claim;
+    } catch (error) {
+      problem = error;
+      return undefined;
+    } finally {
+      if (claim === undefined) this.ensureSettled(problem);
+    }
+  }
+
+  /** A thrown error or an early return owes the same files as a failed check. */
+  ensureSettled(error?: unknown): void {
+    if (this.#settled) return;
+    this.#settled = true;
+    const current = this.current();
+    const message = error === undefined
+      ? "The .rerail check exited without recording an outcome."
+      : `The .rerail check failed unexpectedly: ${error instanceof Error ? error.message : String(error)}`;
+    const failure: AuditFailure = { clauseId: "check", code: "adapter-error", message, stage: "evaluate" };
+    this.#hooks.finish({ status: current.length === 0 ? "superseded" : "failed", violations: [], failures: [failure] });
+    if (current.length > 0) void this.#owed.missed(current, "failed", this.#hooks.retry);
+  }
+}
+
+interface OwedReport {
+  readonly base: ReportBase;
+  /** The sources of one steer share its finding ids. The first retry takes them for the next report. */
+  elsewhere?: Set<string>;
+}
+
+interface CheckoutReport {
+  readonly steering: Gathered[];
+  readonly violations: CodeRuleViolation[];
+  readonly elsewhere: Set<string>;
+}
+
+/** A session's newest write owns all its unreported lines, even across a handoff to a run after edits.
+ * File-local and cross-file rules report independently, as do session and repository audits. */
+export class OwedEdits {
+  readonly #latest = new Map<string, number>();
+  readonly #bases = new Map<string, OwedReport>();
+  readonly #recovering = new WeakSet<Gathered>();
+  /** Files a reading of the rules released from a hold: their next check runs the rules unchanged by then (`holds`). */
+  readonly #released = new WeakSet<Gathered>();
+  readonly #pending = new Map<string, Pending>();
+  /**
+   * Per file, its last steer handed to the runtime: the file as checked, the base of the lines it reported, and what
+   * checks it again, until a write of the file or an event finds whether the runtime dropped or discarded it (`note`,
+   * `#recoverDropped`).
+   */
+  readonly #sent = new Map<string, { file: Gathered; report: OwedReport; run: Retry; discarded: boolean }>();
+  readonly #root: string;
+  readonly #dropped: (path: string, revision: number) => number | undefined;
+  readonly #allowDiskProjection: boolean;
+
+  /**
+   * `dropped` says where this record's steer of a file at a revision or later was dropped before reaching the agent: the
+   * revision the session holds the file at now (`steerDropped`); undefined where it was not.
+   */
+  constructor(
+    root: string,
+    dropped: (path: string, revision: number) => number | undefined = () => undefined,
+    allowDiskProjection = false,
+  ) {
+    this.#root = root;
+    this.#dropped = dropped;
+    this.#allowDiskProjection = allowDiskProjection;
+  }
+
+  /** An async check owns its edits until it records a result, even on an early return. */
+  async runAttempt(files: readonly Gathered[], hooks: AttemptHooks, body: (attempt: OwedAttempt) => Promise<void> | void): Promise<void> {
+    const attempt = new OwedAttempt(this, files, hooks);
+    let problem: unknown;
+    try {
+      await body(attempt);
+    } catch (error) {
+      problem = error;
+    } finally {
+      attempt.ensureSettled(problem);
+    }
+  }
+
+  /** A new write takes over the file. The native evaluator keeps the preimage across supersessions and ties. */
+  supersede(path: string): void {
+    this.#pending.get(path)?.cancel?.();
+    this.#pending.delete(path);
+    this.#sent.delete(path);
+    this.#latest.delete(path);
+    this.#bases.delete(path);
+  }
+
+  /** Wait for the next event rather than retry inside the failing evaluator's own pump. */
+  defer(file: Gathered, run: Retry, cancel: () => void): void {
+    this.supersede(file.edit.path);
+    this.#pending.set(file.edit.path, { file: this.note(file), run, rulesRead: undefined, cancel });
+  }
+
+  /** Keep edits whose disk text currently differs (`!asWritten`) in the single owed queue until `turnEnded()`. */
+  deferUnwritten(files: readonly Gathered[], run: Retry): void {
+    for (const file of this.current(files)) {
+      this.#pending.set(file.edit.path, { ...this.#pending.get(file.edit.path), file, run, rulesRead: undefined });
+    }
+  }
+
+  note(file: Gathered, owner: AuditOwner = "session"): Gathered {
+    const path = file.edit.path;
+    this.#latest.set(path, file.revision);
+    this.#pending.delete(path);
+    if (owner !== "session") return file;
+    const sent = this.#sent.get(path);
+    this.#sent.delete(path);
+    const report = this.#bases.get(path)
+      ?? (sent !== undefined && (sent.discarded || this.#dropped(path, sent.file.revision) !== undefined) ? sent.report : { base: file.base });
+    this.#bases.set(path, report);
+    return { ...file, base: report.base };
+  }
+
+  /**
+   * Records delivery outcomes for `files`:
+   * - `queued`: base set aside in `#sent` for `note` / `#recoverDropped` if dropped later.
+   * - `discarded`: base set aside in `#sent` with `discarded: true` so both `note` and `#recoverDropped` recover it
+   *   without requiring another session write.
+   * - `failed`: base kept in `#bases` and file parked in `#pending` so `turnEnded()` retries checking and steering it.
+   */
+  sent(files: readonly Gathered[], report: SteerDeliveryReport, run: Retry): void {
+    for (const file of this.current(files)) {
+      const path = file.edit.path;
+      const owed = this.#bases.get(path);
+      const delivery = report.get(path);
+      if (owed === undefined || delivery === undefined) continue;
+      if (delivery === "failed") {
+        this.deferUnwritten([file], run);
+      } else {
+        this.#sent.set(path, { file, report: owed, run, discarded: delivery === "discarded" });
+        this.#bases.delete(path);
+      }
+    }
+  }
+
+  /** The resident run identifies new findings elsewhere. Both it and its fallback can confirm an old
+   * one by id in the fresh result, even when the resident session already knows that finding. */
+  checkoutReport(files: Gathered[], found: CodeRuleViolation[], caused: CodeRuleViolation[] = []): CheckoutReport {
+    const own = files.flatMap(file => editViolations(reportScope(file), file.edit, found, file.base, file.diskText));
+    const previous = this.#takeElsewhere(files);
+    const other = new Set(caused);
+    if (previous.size > 0) {
+      const paths = new Set(files.map(file => file.edit.path));
+      for (const item of found) if (previous.has(item.id) && !paths.has(item.path!)) other.add(item);
+    }
+    const elsewhere = new Set([...other].filter(item => steers(item.mode)).map(item => item.id));
+    const steering = steeringFiles(files, own);
+    if (elsewhere.size > 0) this.#keepSources(files, steering, elsewhere);
+    return { steering, violations: [...own, ...other], elsewhere };
+  }
+
+  #keepSources(files: Gathered[], steering: Gathered[], elsewhere: Set<string>): void {
+    const sources = files.filter(file => file.mode === "steer");
+    const revision = newest(sources);
+    for (const file of sources) {
+      const report = this.#bases.get(file.edit.path);
+      if (!report || file.revision !== revision) continue;
+      report.elsewhere = elsewhere;
+      if (!steering.includes(file)) steering.push(file);
+    }
+  }
+
+  #takeElsewhere(files: Gathered[]): Set<string> {
+    const ids = new Set<string>();
+    for (const file of files) {
+      const shared = this.#bases.get(file.edit.path)?.elsewhere;
+      shared?.forEach(id => ids.add(id));
+      shared?.clear();
+    }
+    return ids;
+  }
+
+  /** Each revision owns its own delivery outcome. Findings caused elsewhere travel once, with the
+   * newest sources, so a failed send cannot repeat a warning already queued at an older revision. */
+  async steerCheckout(target: SteerTarget, rules: readonly RerailRuleEntry[], report: CheckoutReport, run: Retry): Promise<void> {
+    const { steering, violations, elsewhere } = report;
+    if (steering.length === 0) return;
+    const request = { sourceOf: steerSourceOf(rules.map(rule => rule.provenance)), lane: CHECKOUT_LANE };
+    const revision = newest(steering);
+    const earlier = steering.filter(file => file.revision !== revision);
+    if (earlier.length > 0) this.sent(earlier, await steerByRevision(target, earlier, violations, request), run);
+    const latest = steering.filter(file => file.revision === revision);
+    const paths = new Set(latest.map(file => file.edit.path));
+    const sending = violations.filter(item => paths.has(item.path!) || elsewhere.has(item.id));
+    const sent = await deliverEditSteer(target, { ...request, revision, sourceScope: [...paths], violations: sending });
+    if (sent !== "none") this.sent(latest, new Map([...paths].map(path => [path, sent])), run);
+  }
+
+  current(files: readonly Gathered[]): Gathered[] {
+    return files.filter(file => this.#latest.get(file.edit.path) === file.revision);
+  }
+
+  forget(files: readonly Gathered[]): void {
+    for (const file of files) {
+      this.#bases.delete(file.edit.path);
+      this.#pending.delete(file.edit.path);
+    }
+  }
+
+  /**
+   * How a check that gave no findings ends: `superseded` once a newer write owns every file, else `completed` when each
+   * failure is a coverage gap (a wait or a budget kill, decision 0781 section 5), else `failed`.
+   */
+  unrun(files: readonly Gathered[], failures: AuditFailure[]): AuditResult {
+    const status = this.current(files).length === 0 ? "superseded" : failures.every(isCoverageGap) ? "completed" : "failed";
+    return { status, violations: [], failures };
+  }
+
+  /** A fresh worker can recover a failed check. If it fails too, wait for turn end rather than starting
+   * workers in a loop. A queue wait consumed no worker. Neither retry extends the first attempt's promise.
+   * A split checks one part of a killed batch alone, never the same run at the same budget. */
+  missed(files: readonly Gathered[], reason: "waited" | "failed" | "split", run: Retry): Promise<void> | undefined {
+    const ready: Gathered[] = [];
+    for (const file of this.current(files)) {
+      const candidate = this.#retryFile(file, reason);
+      if (candidate === undefined) {
+        this.#pending.set(file.edit.path, { ...this.#pending.get(file.edit.path), file, run, rulesRead: undefined });
+      } else {
+        this.#recovering.add(file);
+        this.#recovering.add(candidate);
+        this.#pending.delete(file.edit.path);
+        ready.push(candidate);
+      }
+    }
+    return ready.length === 0 ? undefined : this.#retry(ready, run);
+  }
+
+  #retryFile(file: Gathered, reason: "waited" | "failed" | "split"): Gathered | undefined {
+    if (reason === "failed" && this.#recovering.has(file)) return undefined;
+    if (reason === "waited" && this.#allowDiskProjection) return survivingDisk(this.#root, file);
+    return asWritten(this.#root, file) ? file : undefined;
+  }
+
+  /** Start synchronously so expired checks can batch. If the launch fails, wait for a boundary. */
+  async #retry(files: Gathered[], run: Retry): Promise<void> {
+    try {
+      await run(files);
+    } catch (error) {
+      this.deferUnwritten(files, run);
+      process.stderr.write(`rerail: a .rerail edit retry failed: ${String(error)}\n`);
+    }
+  }
+
+  /**
+   * Whether `check` waits for the catalog's next reading of the rules rather than run: when some rule changed since the
+   * catalog read it (`changed.length > 0`) and either no unchanged rule remains or the files were not already released
+   * by a reading. Turning all rules off (`changed.length === 0`) never holds.
+   */
+  holds({ files, rules, changed }: RulesOfCheck): boolean {
+    return changed.length > 0 && (rules.length === 0 || !files.every(file => this.#released.has(file)));
+  }
+
+  /** `files`, whose check `holds` kept from running while the catalog's reading of the rules was `version`. */
+  awaitRules(files: readonly Gathered[], version: string, run: Retry): void {
+    for (const file of this.current(files)) this.#pending.set(file.edit.path, { file, run, rulesRead: version });
+  }
+
+  /**
+   * The catalog read the rules, as `version`: each held file is checked, whether or not the version moved, since a rule
+   * file changed and changed back leaves it as it was. A file held again after such a reading, none of its rules
+   * unchanged, waits for another version, so a rule the catalog does not read again fails no check at each reading.
+   * The session's checkout reads its rules at each event, so a dropped steer is also looked for here (`#recoverDropped`).
+   */
+  rulesChanged(version: string): void {
+    const due = [...this.#pending.values()].filter(item => item.rulesRead !== undefined && (item.rulesRead !== version || !this.#released.has(item.file)));
+    for (const item of due) this.#released.add(item.file);
+    void this.#checkAgain(due);
+    void this.#recoverDropped();
+  }
+
+  turnEnded(): Promise<void> | undefined {
+    const started: Promise<void>[] = [];
+    const pending = this.#checkAgain([...this.#pending.values()].filter(item => item.rulesRead === undefined));
+    if (pending !== undefined) started.push(pending);
+    const recovered = this.#recoverDropped();
+    if (recovered !== undefined) started.push(recovered);
+    if (started.length === 0) return undefined;
+    return started.length === 1 ? started[0] : Promise.all(started).then(() => undefined);
+  }
+
+  /**
+   * Each file whose steer the runtime dropped or discarded before the agent had it, as a change this session did not
+   * write moved the file to a newer revision, is checked again from that steer's base at the file's revision now: its
+   * lines steer at the next event that can carry them, not at a write of the file that may never come. One that no
+   * longer holds the text the session wrote waits for it (`missed`). A write of the file asks for itself (`note`).
+   */
+  #recoverDropped(): Promise<void> | undefined {
+    const due: Pending[] = [];
+    for (const [path, sent] of [...this.#sent]) {
+      const now = this.#dropped(path, sent.file.revision);
+      if (now === undefined || now <= sent.file.revision) continue;
+      this.#sent.delete(path);
+      this.#bases.set(path, sent.report);
+      this.#latest.set(path, now);
+      due.push({ file: { ...sent.file, revision: now }, run: sent.run, rulesRead: undefined });
+    }
+    return this.#checkAgain(due);
+  }
+
+  #checkAgain(due: readonly Pending[]): Promise<void> | undefined {
+    const started: Promise<void>[] = [];
+    for (const [run, pending] of Map.groupBy(due, item => item.run)) {
+      const ran = this.missed(pending.map(item => item.file), "waited", run);
+      if (ran !== undefined) started.push(ran);
+    }
+    if (started.length === 0) return undefined;
+    return started.length === 1 ? started[0] : Promise.all(started).then(() => undefined);
+  }
+
+  close(): void {
+    for (const pending of this.#pending.values()) pending.cancel?.();
+    this.#latest.clear();
+    this.#bases.clear();
+    this.#pending.clear();
+    this.#sent.clear();
+  }
+}
+
+/** The record the checkout's resident checks and its runs after edits share, asking `target` of their lane's drops. */
+export function checkoutOwedEdits(root: string, target: SteerTarget): OwedEdits {
+  return new OwedEdits(root, (path, revision) => steerDropped(target, path, revision, CHECKOUT_LANE));
+}
+
 export class RerailEditRuns implements RrRunOwner {
   readonly #host: RerailEditRunsHost;
   readonly #gathered = new Map<string, Gathered>();
+  readonly owed: OwedEdits;
   #flight: Flight | undefined;
   #closed = false;
 
   constructor(host: RerailEditRunsHost) {
     this.#host = host;
+    this.owed = checkoutOwedEdits(host.workspaceRoot, host.steerTarget);
   }
+
+  readonly #retry = async (files: Gathered[]): Promise<void> => {
+    for (const file of files) this.#gathered.set(file.edit.path, file);
+    // The queue clears its waiting owners after notifying them of a missed turn.
+    await Promise.resolve();
+    if (!this.#closed) this.#host.queue.want(this);
+  };
 
   /** Whether one of the checkout's `.rerail` rules takes a write of `path` (relative to the checkout). */
   takes(path: string): boolean {
@@ -147,10 +652,7 @@ export class RerailEditRuns implements RrRunOwner {
   gather(edits: readonly CodeRuleEdit[], revision: number, scope: AuditScope, mode: AuditMode): void {
     if (this.#closed) return;
     const taken = edits.filter(edit => this.takes(edit.path));
-    for (const edit of taken) {
-      const waiting = this.#gathered.get(edit.path);
-      this.#gathered.set(edit.path, { edit, base: waiting?.base ?? edit, revision, scope, mode });
-    }
+    for (const edit of taken) this.#gathered.set(edit.path, this.owed.note({ edit, base: edit, revision, scope, mode }));
     if (taken.length > 0) this.#host.queue.want(this);
   }
 
@@ -160,21 +662,24 @@ export class RerailEditRuns implements RrRunOwner {
    */
   fallBack(files: readonly Gathered[]): void {
     if (this.#closed || files.length === 0) return;
-    for (const file of files) this.#regather(file);
+    for (const file of files) this.#gathered.set(file.edit.path, file);
     this.#host.queue.want(this);
   }
 
   /**
    * After the checkout's rules were read again: where the rules that take a running run's files changed (one of them
    * changed or left, or another now takes them), that run is left (killed when no other session is in it) and its
-   * files wait for the next run, with the new rules. A change to rules the run does not carry leaves it running.
+   * files wait for the next run, with the new rules. A change to rules the run does not carry leaves it running. Files
+   * no run took because a rule that takes them had changed are gathered again (`OwedEdits.rulesChanged`).
    */
   rulesChanged(): void {
+    if (this.#closed) return;
+    this.owed.rulesChanged(this.#host.catalogRevision());
     const flight = this.#flight;
-    if (flight === undefined || this.#closed) return;
+    if (flight === undefined) return;
     if (rulesKey(this.#takenBy(flight.files)) === rulesKey(flight.taken)) return;
     flight.requeued = true;
-    for (const file of flight.files) this.#regather(file);
+    for (const file of this.owed.current(flight.files)) this.#gathered.set(file.edit.path, file);
     this.#host.queue.leave(this);
     this.#host.queue.want(this);
     // Its files had their quiet period: the run with the new rules starts without another.
@@ -183,48 +688,66 @@ export class RerailEditRuns implements RrRunOwner {
 
   /** The agent's turn ended: a run waiting for quiet starts now. */
   turnEnded(): void {
+    this.owed.turnEnded();
     this.#host.queue.flush();
   }
 
   /** The session ends: nothing more runs for it, and a run it is in is left, its audit interrupted. */
   close(): void {
     this.#closed = true;
+    this.owed.close();
     this.#gathered.clear();
     this.#host.queue.leave(this);
   }
 
-  /**
-   * The run this session waited for did not start within its wait (decision 0781): the files gathered by now are
-   * recorded as not checked, as an audit of their own whose rules each record the wait, and dropped; the session's next
-   * write of one gathers it again.
-   */
+  /** A missed turn has no later callback. Record it now and ask for a new turn. */
   missed(waited: RrWaited): void {
-    const files = [...this.#gathered.values()];
+    if (this.#closed) return;
+    const files = this.owed.current([...this.#gathered.values()]);
     this.#gathered.clear();
-    const taken = this.#takenBy(files);
-    if (this.#closed || taken.length === 0) return;
-    this.#finish({ auditId: this.#startAudit(files, taken) }, { status: "completed", violations: [], failures: rrStoppedFailures(waited, taken) });
+    this.#claim(files, waited);
   }
 
-  /**
-   * The files gathered by now, handed to a run as its turn comes, with the rules that take them: a rule whose file
-   * changed since the catalog read it is left out, with a failure, so the child never reads text the catalog did not read.
-   * None where the checkout was removed by then (`#removed`).
-   */
   claim(): RrClaim | undefined {
     if (this.#closed) return undefined;
     if (checkoutRemoved(this.#host.workspaceRoot)) return this.#removed();
-    const files = this.#takeAsWritten();
-    const taken = this.#takenBy(files);
-    if (taken.length === 0) return undefined;
+    return this.#claim(this.#takeAsWritten());
+  }
+
+  /** Take responsibility before looking up rules. A failed lookup has paths but no rule revisions. */
+  #claim(files: readonly Gathered[], waited?: RrWaited): RrClaim | undefined {
+    if (files.length === 0) return undefined;
+    let audit: { auditId: string | undefined } | undefined;
+    const attempt = new OwedAttempt(this.owed, files, {
+      finish: result => this.#finish(audit ?? { auditId: this.#startAudit(files, []) }, result),
+      retry: this.#retry,
+    });
+    return attempt.guard(() => {
+      const taken = this.#takenBy(files);
+      if (taken.length === 0) {
+        attempt.disabled();
+        return undefined;
+      }
+      audit = { auditId: this.#startAudit(files, taken) };
+      if (waited !== undefined) {
+        attempt.unrun(rrStoppedFailures(waited, taken), waited.status);
+        return undefined;
+      }
+      return this.#prepare(files, taken, attempt);
+    });
+  }
+
+  #prepare(files: readonly Gathered[], taken: readonly RerailRuleEntry[], attempt: OwedAttempt): RrClaim | undefined {
     const { rules, failures } = unchangedRules(taken);
-    const flight: Flight = { files, taken, rules, changed: failures, auditId: this.#startAudit(files, taken), requeued: false };
-    if (rules.length === 0) {
-      this.#finish(flight, { status: "failed", violations: [], failures });
+    const flight: Flight = { files, taken, rules, changed: failures, attempt, requeued: false };
+    if (this.owed.holds(flight)) {
+      attempt.awaitRules(this.#host.catalogRevision(), { status: "failed", violations: [], failures });
       return undefined;
     }
+    const policies = rrRunPolicies(rules);
+    const options = rrRunOptions(rules);
     this.#flight = flight;
-    return { policies: rrRunPolicies(rules), options: rrRunOptions(rules), settle: outcome => this.#settle(flight, outcome) };
+    return { policies, options, settle: outcome => this.#settle(flight, outcome) };
   }
 
   /** The checkout's rules now that take one of `files`. */
@@ -237,9 +760,9 @@ export class RerailEditRuns implements RrRunOwner {
    * another writer changed since stays gathered until this session writes it again.
    */
   #takeAsWritten(): Gathered[] {
-    const ready = [...this.#gathered.values()].filter(file => asWritten(this.#host.workspaceRoot, file));
-    for (const file of ready) this.#gathered.delete(file.edit.path);
-    return ready;
+    const current = this.owed.current([...this.#gathered.values()]);
+    this.#gathered.clear();
+    return this.#asWritten(current);
   }
 
   /**
@@ -248,17 +771,17 @@ export class RerailEditRuns implements RrRunOwner {
    * removed.
    */
   #removed(): undefined {
-    const files = [...this.#gathered.values()];
+    const files = this.owed.current([...this.#gathered.values()]);
     this.#gathered.clear();
     const taken = this.#takenBy(files);
     if (taken.length > 0) this.#finish({ auditId: this.#startAudit(files, taken) }, removedCheckoutResult(this.#host.workspaceRoot));
     return undefined;
   }
 
-  /** A file of a flight that was left goes back to wait, behind any newer edit of it, keeping the older preimage. */
-  #regather(file: Gathered): void {
-    const newer = this.#gathered.get(file.edit.path);
-    this.#gathered.set(file.edit.path, newer === undefined ? file : { ...newer, base: file.base });
+  #asWritten(current: readonly Gathered[]): Gathered[] {
+    const files = current.filter(file => asWritten(this.#host.workspaceRoot, file));
+    for (const file of current) if (!files.includes(file)) this.#gathered.set(file.edit.path, file);
+    return files;
   }
 
   /**
@@ -268,48 +791,36 @@ export class RerailEditRuns implements RrRunOwner {
    */
   #settle(flight: Flight, outcome: RrRunEnd): void {
     if (this.#flight === flight) this.#flight = undefined;
-    if (leftRun(outcome)) {
-      this.#finish(flight, { status: flight.requeued ? "superseded" : "interrupted" });
-      return;
-    }
-    if (outcome.status !== "completed" && checkoutRemoved(this.#host.workspaceRoot)) {
-      this.#finish(flight, removedCheckoutResult(this.#host.workspaceRoot));
-      return;
-    }
-    const reported = flight.files.filter(file => asWritten(this.#host.workspaceRoot, file));
-    for (const file of flight.files) if (!reported.includes(file)) this.#regather(file);
-    const result = this.#results(flight, reported, outcome);
-    this.#finish(flight, result);
-    if (!this.#closed) void this.#steer(flight, reported, result.violations);
+    if (leftRun(outcome)) return this.#left(flight);
+    if (outcome.status === "completed") return this.#report(flight, outcome);
+    if (checkoutRemoved(this.#host.workspaceRoot)) return flight.attempt.terminal(removedCheckoutResult(this.#host.workspaceRoot), true);
+    this.#unrun(flight, outcome);
   }
 
-  /**
-   * The violations each of `files`' edits reports (`editViolations`), and the rules' failures. A run that passed a
-   * budget, or did not start within its wait, leaves each rule a coverage gap, which fails no audit by itself.
-   */
-  #results(flight: Flight, files: readonly Gathered[], outcome: RrRunOutcome | RrWaited): AuditResult & Pick<Required<AuditResult>, "violations" | "failures"> {
-    if (outcome.status !== "completed") {
-      const failures = [...flight.changed, ...rrStoppedFailures(outcome, flight.rules)];
-      return { status: failures.every(isCoverageGap) ? "completed" : "failed", violations: [], failures };
-    }
+  #left(flight: Flight): void {
+    const retry = !flight.requeued && flight.attempt.current().length > 0;
+    flight.attempt.interrupted(this.#closed || retry ? "interrupted" : "superseded", retry && !this.#closed);
+  }
+
+  /** A run that gave no findings records why; one that waited or failed is checked again, a budget kill is final. */
+  #unrun(flight: Flight, outcome: Exclude<RrStopped, { status: "unrun" }>): void {
+    const failures = [...flight.changed, ...rrStoppedFailures(outcome, flight.rules)];
+    flight.attempt.unrun(failures, outcome.status === "killed" ? "stop" : outcome.status);
+  }
+
+  #report(flight: Flight, outcome: Extract<RrRunOutcome, { status: "completed" }>): void {
+    const current = flight.attempt.current();
+    if (current.length === 0) return flight.attempt.terminal({ status: "superseded" });
+    const files = this.#asWritten(current);
     const nested = this.#host.nestedCheckouts();
     const found = rrViolations(outcome.findings, flight.rules, path => !insideAny(nested, path));
-    const violations = files.flatMap(file => editViolations(reportScope(file), file.edit, found, file.base));
+    const report = this.owed.checkoutReport(files, found);
     const failures = [...flight.changed, ...rrRunFailures(outcome.failures, flight.rules)];
-    return { status: failures.length > 0 ? "failed" : "completed", violations, failures };
-  }
-
-  /** The steering findings of `files` whose audit steers, as one background steer at their newest revision. */
-  async #steer(flight: Flight, files: readonly Gathered[], violations: readonly CodeRuleViolation[]): Promise<void> {
-    const steering = files.filter(file => file.mode === "steer");
-    const paths = new Set(steering.map(file => file.edit.path));
-    const own = violations.filter(violation => violation.path !== undefined && paths.has(violation.path));
-    if (own.length === 0) return;
-    const sourceOf = steerSourceOf(flight.rules.map(rule => rule.provenance));
-    const request = { revision: newest(steering), sourceScope: [...paths], violations: own, trigger: { kind: "edit" } as const, sourceOf, generatedEdit: true };
-    await deliverSteer(this.#host.steerTarget, request).catch((error: unknown) => {
-      process.stderr.write(`rerail: a .rerail steer was not delivered: ${error instanceof Error ? error.message : String(error)}\n`);
-    });
+    flight.attempt.complete(
+      { status: failures.length > 0 ? "failed" : "completed", violations: report.violations, failures },
+      { forget: files.filter(file => !report.steering.includes(file)) },
+    );
+    if (!this.#closed && report.steering.length > 0) void this.owed.steerCheckout(this.#host.steerTarget, flight.rules, report, this.#retry);
   }
 
   /** The audit of a flight, started as it claims its files: the rules it carries and the files it was run for. */
@@ -328,7 +839,7 @@ export class RerailEditRuns implements RrRunOwner {
     }));
   }
 
-  #finish(flight: Pick<Flight, "auditId">, result: AuditResult): void {
+  #finish(flight: { auditId: string | undefined }, result: AuditResult): void {
     if (flight.auditId !== undefined) this.#record(() => this.#host.audits.finish(flight.auditId!, result));
   }
 

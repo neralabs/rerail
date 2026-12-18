@@ -52,11 +52,17 @@ const DEADLINE_MS = 10 * 60_000;
 const DESCRIBE_DEADLINE_MS = 5 * 60_000;
 
 /**
- * 60 seconds, for a file-local `.rerail` check (`rr-local-pool.ts`): single-file `inputFiles` runs take milliseconds
- * to ~1 second, so a minute is far past normal runtime (matching `ENGINE_CALL_DEADLINE_MS`) while still bounding a
- * pathological rule.
+ * 60 seconds, for a warm file-local `.rerail` check (`rr-local-pool.ts`): single-file `inputFiles` runs take
+ * milliseconds to seconds once compiled, so a minute bounds a pathological rule.
  */
 const LOCAL_CHECK_DEADLINE_MS = 60_000;
+
+/**
+ * 3 minutes, for a file-local worker's first (cold) run of a policy set: compiling a full shipped pack's file-local
+ * rules (over 250 Python rules) on 1 thread can pass 60 s under host load. Once compiled, warm runs use
+ * `LOCAL_CHECK_DEADLINE_MS`. `RERAIL_RR_DEADLINE_MS` replaces both when set.
+ */
+const LOCAL_COLD_DEADLINE_MS = 3 * LOCAL_CHECK_DEADLINE_MS;
 
 /** The variable that replaces the file-local worker pool size (`localWorkerCount`). */
 export const RR_LOCAL_WORKERS = "RERAIL_RR_LOCAL_WORKERS";
@@ -159,12 +165,21 @@ export function localWorkerBudgets(environment: NodeJS.ProcessEnv = process.env)
 }
 
 /**
- * How many 1-thread file-local `.rerail` workers the pool keeps at most: `RERAIL_RR_LOCAL_WORKERS` when set, else a
- * quarter of the machine's cores clamped to 1..4, so concurrent agent edits run in parallel without taking more than
- * half the machine beside the cross-file index lane.
+ * The cold-compile deadline of a file-local `.rerail` worker's first run of a policy set (`rr-local-pool.ts`):
+ * `RERAIL_RR_DEADLINE_MS` when set, else `LOCAL_COLD_DEADLINE_MS` (3 minutes).
  */
-export function localWorkerCount(environment: NodeJS.ProcessEnv = process.env): number {
-  return positive(environment, RR_LOCAL_WORKERS) ?? Math.max(1, Math.min(4, Math.floor(engineCores() / 4)));
+export function localColdDeadlineMs(environment: NodeJS.ProcessEnv = process.env): number {
+  return positive(environment, "RERAIL_RR_DEADLINE_MS") ?? LOCAL_COLD_DEADLINE_MS;
+}
+
+/**
+ * How many 1-thread file-local `.rerail` workers the pool starts at most: `RERAIL_RR_LOCAL_WORKERS` when set, else one
+ * per core up to 8. Eight sessions editing at once then each check on a worker of their own, where a quarter of the
+ * cores queued their checks for seconds; workers start only as checks ask for them, and the pool closes the ones past
+ * two after a minute without a check (`rr-local-pool.ts`).
+ */
+export function localWorkerCount(environment: NodeJS.ProcessEnv = process.env, cores = engineCores()): number {
+  return positive(environment, RR_LOCAL_WORKERS) ?? Math.max(1, Math.min(8, cores));
 }
 
 /**
