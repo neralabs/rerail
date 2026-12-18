@@ -865,16 +865,8 @@ async function installChecked(
         return { problem: `${sentence(fetchProblemReason(specs.join(", "), error))} ${await restorePrefix(store, before)}` };
       }
     }
-    const changed = changedPacks(before, prefixState(home));
-    const expected = expectedOf(changed);
-    const changedSet = new Set(changed);
-    const directories = installedPackDirectories(home);
-    // Packs being validated during installation are not installed yet: keep local-source reinstall advice only for
-    // already-installed packs so refused candidates report their direct validation reason cleanly.
-    const catalog = readRuleCatalog(directories, {
-      coreVersion: store.coreVersion ?? managedCoreVersion(home),
-      localSources: localSources(home, directories.filter(directory => !changedSet.has(installedPackageName(directory)))),
-    });
+    const expected = expectedOf(changedPacks(before, prefixState(home)));
+    const catalog = loadRuleCatalog(home, store.coreVersion);
     const loads = (id: string, packageName: string | null, version: string | null): boolean =>
       catalog.packs.get(id)?.packageName === packageName && catalog.packs.get(id)?.version === version;
     const named = new Set(expected.map(pack => pack.id));

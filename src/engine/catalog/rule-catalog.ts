@@ -580,8 +580,10 @@ function skippedPack(path: string, reason: string): SkippedRulePack {
   return { path, packageName: installedAs(path) ?? packageName, version, reason };
 }
 
-function installReasonOf(coreRange: string | undefined, error: unknown): { [packInstallReason]?: string } {
-  return coreRange === undefined && error instanceof PackSchemaError ? { [packInstallReason]: error.installReason } : {};
+function installReasonOf(coreRange: string | undefined, error: unknown, localSource?: RulePackLocalSource): { [packInstallReason]?: string } {
+  if (coreRange === undefined && error instanceof PackSchemaError) return { [packInstallReason]: error.installReason };
+  if (localSource !== undefined) return { [packInstallReason]: coreRange ?? (error instanceof Error ? error.message : String(error)) };
+  return {};
 }
 
 /**
@@ -729,7 +731,7 @@ export function readRuleCatalog(packDirectories: readonly string[], options: Rul
       const reason = localSource === undefined ? coreRange ?? errorMessage : localSourceProblem(coreRange ?? errorMessage, localSource);
       const entry = coreRange === undefined && error instanceof RulePackBeingReadError ? { ...skippedPack(directory, reason), beingRead: true as const } : skippedPack(directory, reason);
       reserve(directory, entry.packageName);
-      skipped.push({ at, entry: { ...entry, ...installReasonOf(coreRange, error), ...(coreRange === undefined ? {} : { [packCoreRange]: true as const }) } });
+      skipped.push({ at, entry: { ...entry, ...installReasonOf(coreRange, error, localSource), ...(coreRange === undefined ? {} : { [packCoreRange]: true as const }) } });
     }
   });
   const loaded: LoadedRulePack[] = [];
@@ -746,8 +748,16 @@ export function readRuleCatalog(packDirectories: readonly string[], options: Rul
     const problem = claimed?.reason ?? verdict?.problem ?? undefined;
     if (problem !== undefined) {
       reserve(directory, pack.pack.packageName);
-      const reason = claimed?.coreRange !== true || pack.pack.localSource === undefined ? problem : localSourceProblem(problem, pack.pack.localSource);
-      skipped.push({ at, entry: { ...skippedPack(directory, reason), ...(claimed?.coreRange === true ? { [packCoreRange]: true as const } : {}) } });
+      const localSource = claimed?.coreRange === true ? pack.pack.localSource : undefined;
+      const reason = localSource === undefined ? problem : localSourceProblem(problem, localSource);
+      skipped.push({
+        at,
+        entry: {
+          ...skippedPack(directory, reason),
+          ...(localSource === undefined ? {} : { [packInstallReason]: problem }),
+          ...(claimed?.coreRange === true ? { [packCoreRange]: true as const } : {}),
+        },
+      });
       continue;
     }
     for (const left of judged?.leftOut ?? []) {

@@ -7,6 +7,7 @@ import { codeRule, temporaryDirectory } from "../support/rule-configuration-buil
 
 interface SyncHooks {
   inSync: boolean;
+  beforeLock?: () => void;
   plan?: () => void;
   backup?: (kind: string, label?: string) => void;
   write?: (label: string) => void;
@@ -28,6 +29,7 @@ vi.mock("../../src/engine/catalog/home-rules/home-rule-sync.js", async () => {
     },
     async withHomeRulesLock(...args: Parameters<typeof actual.withHomeRulesLock>) {
       try {
+        hooks.beforeLock?.();
         return await actual.withHomeRulesLock(...args);
       } finally {
         const completed = hooks.completed;
@@ -69,6 +71,7 @@ vi.mock("../../src/engine/migration/upgrade-migration.js", async () => {
 });
 
 afterEach(() => {
+  delete hooks.beforeLock;
   delete hooks.plan;
   delete hooks.backup;
   delete hooks.write;
@@ -360,6 +363,50 @@ describe("the daemon's personal rules", () => {
       expect(JSON.stringify(savedRows["local:daemon"])).toContain("Version B");
       expect(JSON.stringify(savedRows["local:daemon"])).toContain("Version C");
       expect(log).not.toHaveBeenCalled();
+    } finally {
+      db.$client.close();
+    }
+  });
+
+  it("backs off before taking the lock when a failure happens before the stamp check, then recovers", async () => {
+    const home = await temporaryDirectory();
+    const path = join(home, "rerail.sqlite");
+    const db = openRerailDatabase(path);
+    const messages: string[] = [];
+    let lockCalls = 0;
+    let fail = true;
+    try {
+      upsertLibraryRule(db, loadRuleCatalog(home), codeRule("local:daemon", { message: "Pre-stamp retry" }), "code");
+      vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] });
+      const firstFailed = Promise.withResolvers<void>();
+      hooks.completed = firstFailed.resolve;
+      hooks.beforeLock = () => {
+        lockCalls += 1;
+        if (fail) throw new Error("Lock unavailable before stamp");
+      };
+      const sync = startHomeRulesSync(path, { intervalMs: 10, log: line => messages.push(line) });
+      try {
+        await firstFailed.promise;
+        expect(lockCalls).toBe(1);
+        expect(existsSync(join(home, "rules", "daemon.json"))).toBe(false);
+
+        // Next tick (10ms < 20ms backoff) must skip before taking the lock or reading the stamp.
+        fail = false;
+        await vi.advanceTimersByTimeAsync(10);
+        expect(lockCalls).toBe(1);
+        expect(existsSync(join(home, "rules", "daemon.json"))).toBe(false);
+
+        // At 20ms backoff expires: next pass acquires the lock, syncs the rule, and clears backoff.
+        const recovered = Promise.withResolvers<void>();
+        hooks.completed = recovered.resolve;
+        await vi.advanceTimersByTimeAsync(10);
+        await recovered.promise;
+        expect(lockCalls).toBe(2);
+        expect(readFileSync(join(home, "rules", "daemon.json"), "utf8")).toContain("Pre-stamp retry");
+      } finally {
+        await sync.stop();
+      }
+      expect(messages.filter(line => line.includes("Lock unavailable before stamp"))).toHaveLength(1);
     } finally {
       db.$client.close();
     }

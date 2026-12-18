@@ -610,6 +610,42 @@ describe("addPackSpecs", { timeout: COMPILING_TIMEOUT_MS }, () => {
     expect(installedPackVersion(name, home)).toBeNull();
   });
 
+  it("refuses a registry pack whose code rule the engine rejects and restores the prefix", async () => {
+    const home = temporaryHome();
+    const name = "@acme/rerail-pack-demo";
+    const folder = thirdPartyPack(join(home, "copies"), name, "demo");
+    writeFileSync(join(folder, "rules", "demo-pass-statement.json"), JSON.stringify({
+      format: "rerail.policy/v1", id: "demo-pass-statement", revision: 1, mode: "steer", description: "Broken regex.",
+      scope: { include: ["**/*.py"], exclude: [] },
+      clauses: [{ id: "broken", forbid: { regex: { pattern: "(", source: "file.content" } }, violation: { anchor: "witness.span", code: "BROKEN", message: "Broken" } }],
+    }));
+
+    const result = await addPackSpecs([`${name}@1.0.0`], linkingPackStore(home, { [name]: folder }));
+    expect(result).toEqual({ problem: expect.stringMatching(/cannot be used:.*cannot run its rule demo-pass-statement.*Nothing was changed\.$/su) });
+    expect(installedPackVersion(name, home)).toBeNull();
+  });
+
+  it("installs a local folder pack with one bad rule the same way runtime loads it, keeping its valid rule", async () => {
+    const home = temporaryHome();
+    const name = "rerail-pack-demo";
+    const folder = thirdPartyPack(join(home, "copies"), name, "demo");
+    writeFileSync(join(folder, "rules", "demo-broken.json"), JSON.stringify({
+      format: "rerail.policy/v1", id: "demo-broken", revision: 1, mode: "steer", description: "Broken regex.",
+      scope: { include: ["**/*.py"], exclude: [] },
+      clauses: [{ id: "broken", forbid: { regex: { pattern: "(", source: "file.content" } }, violation: { anchor: "witness.span", code: "BROKEN", message: "Broken" } }],
+    }));
+    const manifest = JSON.parse(readFileSync(join(folder, "pack.json"), "utf8")) as { rules: Record<string, unknown>[] };
+    manifest.rules.push({ ...manifest.rules[0], id: "demo-broken", title: "Broken", document: "rules/demo-broken.json" });
+    writeFileSync(join(folder, "pack.json"), JSON.stringify(manifest, null, 2));
+
+    const result = await addPackSpecs([folder], linkingPackStore(home, {}));
+    expect(result).toEqual({ installed: [{ packageName: name, id: "demo", version: "1.0.0" }], merged: [] });
+    const catalog = loadRuleCatalog(home);
+    expect(catalog.documents.has("demo-pass-statement")).toBe(true);
+    expect(catalog.documents.has("demo-broken")).toBe(false);
+    expect(catalog.skipped.some(entry => entry.reason.includes(folder) && entry.reason.includes("rerail packs add"))).toBe(true);
+  });
+
   it("puts back a loaded pack that the install replaced with one its core range leaves out, and says why", async () => {
     const home = temporaryHome();
     // What `rerail packs add typescript` installs once `latest` moves past this core.
