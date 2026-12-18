@@ -17,6 +17,7 @@ import { arch, homedir, hostname, platform, release, userInfo } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { and, asc, count, desc, eq, inArray, sql } from "drizzle-orm";
 import { parseArguments } from "../daemon/daemon.js";
+import { hasHelpFlag, writeCommandUsage } from "./usage/usage.js";
 import { SqliteAuditReader } from "../engine/audit/audit-store.js";
 import type { AuditAttribution, AuditRecord, LogReason } from "../engine/audit/audit.js";
 import { repositoryIdentityLocation } from "../engine/catalog/repository-identity.js";
@@ -986,6 +987,7 @@ export interface SupportBundleCommandIo {
 /** `rerail support-bundle [--session <id>] [--repo <dir>] [--output <file>] [--json]`. */
 export async function runSupportBundleCommand(args: readonly string[], usage: () => string, io: SupportBundleCommandIo): Promise<number> {
   const stdout = io.stdout ?? process.stdout;
+  if (hasHelpFlag(args)) return writeCommandUsage("support-bundle", undefined, stdout);
   const { flags, options } = parseArguments(
     args,
     { flags: ["--json"], options: ["--repo", "--session", "--output"] },

@@ -9,6 +9,7 @@ import { scrubSecrets } from "../engine/secret-scrub.js";
 import { defaultRerailDatabasePath, openRerailDatabase, type RerailDatabase } from "../engine/storage/database.js";
 import { defaultRerailHome } from "../engine/storage/rerail-home.js";
 import { checkoutRuleFiles, checkouts, events, libraryRules, rules, sessionInCheckout, sessions, steerFeedback } from "../engine/storage/schema.js";
+import { hasHelpFlag, isHelpFlag, writeCommandUsage } from "./usage/usage.js";
 
 /**
  * `rerail feedback`: a coding agent's one-line reason for not following a steer, kept in the Rerail database on this
@@ -41,6 +42,7 @@ export interface FeedbackContext {
 /** `rerail feedback <rule-id> <reason>` (or `-`, the reason on stdin), and `list [--rule <rule-id>]`. */
 export async function runFeedbackCommand(args: readonly string[], usage: () => string, context: FeedbackContext): Promise<number> {
   const [first, ...rest] = args;
+  if (isHelpFlag(first)) return writeCommandUsage("feedback", undefined, context.stdout);
   if (first === undefined) throw new Error(`rerail feedback needs a rule id and your reason\n\n${usage()}`);
   const databasePath = context.databasePath ?? defaultRerailDatabasePath(context.env);
   if (first === "list") return list(databasePath, rest, usage, context);
@@ -214,6 +216,7 @@ function record(database: RerailDatabase, ruleId: string, words: readonly string
  * repository, which an issue has no use for.
  */
 function list(databasePath: string, args: readonly string[], usage: () => string, context: FeedbackContext): number {
+  if (hasHelpFlag(args)) return writeCommandUsage("feedback", "list", context.stdout);
   const [flag, ruleId, ...extra] = args;
   if ((flag !== undefined && (flag !== "--rule" || ruleId === undefined)) || extra.length > 0) {
     throw new Error(`Usage: rerail feedback list [--rule <rule-id>]\n\n${usage()}`);

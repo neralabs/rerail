@@ -11,6 +11,7 @@ import type { NativeGitIgnoreMatcher } from "../engine/native/native.js";
 import { defaultRerailDatabasePath, openRerailDatabase, type RerailDatabase } from "../engine/storage/database.js";
 import { events, sessions } from "../engine/storage/schema.js";
 import { callNamesDeniedPath } from "../engine/transcript-boundary.js";
+import { hasHelpFlag, writeCommandUsage } from "./usage/usage.js";
 
 /**
  * `rerail rules evidence`: what this repository's own sessions say a rule should catch, for `/rerail-create`
@@ -570,6 +571,7 @@ export async function runRuleEvidenceCommand(
   usage: () => string,
   io: { stdout?: { write(text: string): unknown }; databasePath?: string } = {},
 ): Promise<number> {
+  if (hasHelpFlag(args)) return writeCommandUsage("rules", "evidence", io.stdout);
   const { flags, options } = parseArguments(
     args,
     { flags: ["--json"], options: ["--repo", "--days", "--limit"] },

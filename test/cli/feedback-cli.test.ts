@@ -261,6 +261,15 @@ describe("rerail feedback", () => {
     expect(existsSync(databasePath)).toBe(false);
   });
 
+  it("keeps -h and --help inside a feedback reason instead of printing usage", async () => {
+    const { run, notes } = await steeredRepository();
+
+    const output = await run(RULE, "the", "-h", "and", "--help", "flags", "stay", "text");
+
+    expect(output).toContain(`Rerail kept your note on ${RULE}`);
+    expect(notes()).toEqual([expect.objectContaining({ ruleId: RULE, reason: "the -h and --help flags stay text" })]);
+  });
+
   it("attributes multi-worktree concurrent steers to the running session or its checkout, never another worktree's", async () => {
     const { root, workspace, repositoryId, runIn, notes } = await steeredRepository();
     const { wt1, wt2, wt3 } = addWorktrees(workspace, root, ["wt1", "wt2", "wt3"]);

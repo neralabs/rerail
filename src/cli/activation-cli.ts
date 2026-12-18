@@ -7,6 +7,7 @@ import {
   flattenedJwsSchema,
   type VerifiedCustomerProfile,
 } from "../activation/customer-profile.js";
+import { hasHelpFlag, isHelpAction, writeCommandUsage } from "./usage/usage.js";
 
 export interface ParsedOption {
   args: string[];
@@ -97,6 +98,7 @@ export async function runActivateCommand(
   rerailVersion: string,
   profileName = "default",
 ): Promise<number> {
+  if (hasHelpFlag(args)) return writeCommandUsage("activate");
   const trustOption = requiredOption(args, "--trust-root");
   const trustRoots = activationTrustRootsSchema.parse(await readJson(trustOption.value));
   const fileOption = takeOption(trustOption.args, "--file");
@@ -142,6 +144,8 @@ export async function runActivationRequestCommand(
   explicitProfileName?: string,
 ): Promise<number> {
   const action = args[0];
+  if (isHelpAction(action)) return writeCommandUsage("activation");
+  if (action === "request" && hasHelpFlag(args.slice(1))) return writeCommandUsage("activation", "request");
   if (action !== "request") throw new Error(`Unknown activation action: ${action ?? "missing"}`);
   const deployment = requiredOption(args.slice(1), "--deployment");
   const output = requiredOption(deployment.args, "--output");
@@ -162,8 +166,13 @@ export async function runProfileCommand(
   store: CustomerProfileStore,
   explicitProfileName?: string,
 ): Promise<number> {
+  const [first, ...rest] = args;
+  if (isHelpAction(first)) return writeCommandUsage("profile");
+  if ((first === "status" || first === "select" || first === "remove") && hasHelpFlag(rest)) {
+    return writeCommandUsage("profile", first);
+  }
   if (args.length > 1) throw new Error(`Unknown profile argument: ${args[1]}`);
-  const action = args[0] ?? "status";
+  const action = first ?? "status";
   const profileName = explicitProfileName ?? await store.selectedProfileName();
   if (action === "status") {
     if (profileName === undefined) {
