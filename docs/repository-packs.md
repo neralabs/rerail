@@ -118,7 +118,7 @@ the file, the pack and the option, and the value a rule refuses.
 - One file, `.rerail/rerail.json`, with no `schema` key: `core` is its version. A key added to it later comes with a
   `core` that excludes the releases that do not read it, and Rerail checks `core` before it refuses a key it does not
   know, so an older Rerail says to update. `.rerail/packs.json`'s `schema` and `rerail.packs/1` stay the shape
-  repositories already commit (this one's own `.rerail/packs.json` among them), still read as it is (decision 0800).
+  repositories already commit, still read as it is (decision 0800).
 - `folders` is optional, so every file written before it keeps its meaning: each pack judges the whole repository. A
   reader that predates `folders` and ignores it runs such a pack on the whole repository, wider than the file says.
 - `id` takes a package name as well as an id, as `rerail packs add` and `--pack` do: a third party's pack has no
@@ -322,7 +322,7 @@ be removed once `.rerail/rerail.json` is written, it says so and to remove the f
 
 A Rerail release before 0.3.0 reads neither `.rerail/rerail.json` nor its packs: it scans a migrated repository with
 `.rerail/rules/` alone and can pass without the packs. Migrate a repository once every machine that scans it runs
-0.3.2 or later; this repository's own `.rerail/packs.json` stays until the hosted check that scans it does.
+0.3.2 or later. This repository has migrated: its own packs are in `.rerail/rerail.json`.
 
 `rerail config check --json` also reports `channel`: the one the file names, or `null`. A pack that follows the
 channel is listed without `version`.

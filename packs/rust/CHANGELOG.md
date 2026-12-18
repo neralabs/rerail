@@ -10,8 +10,7 @@ Versions are numbered as in [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- `clippy-inconsistent-digit-grouping-no-fractions` now starts off (was in Steer).
-- Turned `clippy-inconsistent-digit-grouping-no-fractions` off by default so it does not duplicate `clippy-inconsistent-digit-grouping` out of the box.
+- `clippy-inconsistent-digit-grouping-no-fractions` now starts off, so it does not duplicate `clippy-inconsistent-digit-grouping` out of the box.
 
 ### Fixed
 

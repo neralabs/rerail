@@ -6,6 +6,8 @@ Versions are numbered as in [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## 0.3.4 (2026-12-18)
 
+0.3.4 lets a repository choose its release channel, in `.rerail/rerail.json`, the one configuration file that now lists its rule packs and the Rerail it needs. A pack listed without a version follows the channel, and `rerail config install` installs exactly the Rerail and packs the file resolves to, so your machine, your pull request reviews and a hosted scanner all run the same versions. `.rerail`, the language rules are written in, changes in ways that break older rules, and the dashboard now lists packs by language and searches every rule. Before you update: run `rerail packs update` right after, and port your own `.rerail` rules with docs/writing-rules.md.
+
 ### Added
 
 - Added a shared Rust rule library (`rust/testing.rerail`) to detect test-only items (`#[test]`, `#[tokio::test]`, `#[cfg(test)]`, `#[cfg(all(..., test, ...))]`), test paths, and out-of-line test modules while preserving production code such as `#[cfg(any(test, ...))]`, `#[cfg_attr(test, ...)]`, and `#[cfg(not(test))]`, and reused it in `rust/rerail-native.rerail`.
@@ -22,7 +24,8 @@ Versions are numbered as in [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `rerail feedback` now records a declined steer against the session that ran it (from `RERAIL_SESSION_ID` or `CODEX_THREAD_ID`, or the session last steered for the rule in the current checkout), instead of the session steered last anywhere in the repository.
 - Rerail follows links in Git paths as Git does: walks skip nested worktrees of the same repository, removed worktrees disappear, stashes match the right entry and walks stop ignoring files Git tracks. A rule set over its budget now stops in a checkout whose `.git` links to its Git folder or whose `commondir` changed.
 - Set-up no longer compiles every rule of every pack it can recommend each time it runs: it reuses the rules an earlier read already checked, so it finishes sooner.
-- Rerail now sees edits even when a path gains a `.` or a doubled separator, or its Windows drive letter changes case. On the first run after upgrading, Rerail checks file stats once in folders it previously trusted through Watchman or FSEvents.
+- Rerail now sees edits even when a path gains a `.` or a doubled separator, or its Windows drive letter changes case.
+- On Windows, Rerail now retries for up to 2 seconds when an indexer, a virus scanner or a pending deletion briefly holds a file it is saving to its content store. Before, saving a segment file failed at once.
 
 ## 0.3.3 (2026-12-18)
 
