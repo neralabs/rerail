@@ -2,7 +2,6 @@ name: CI
 
 on:
   pull_request:
-  merge_group:
   push:
     branches:
       - main
@@ -40,7 +39,7 @@ env:
 
 concurrency:
   group: ci-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # Real-session jobs call hosted models with repository secrets. GitHub withholds secrets from fork and Dependabot pull
 # requests, so those jobs run on pushes and same-repository pull requests only; there a missing secret or variable is
@@ -63,32 +62,32 @@ concurrency:
 # one required check is ci-result ("CI result"), which needs every job and fails when any failed or was cancelled; a
 # job skipped by its own condition (forks, Dependabot, the Release pull request, the path filters) does not fail it.
 #
-# Two-tier CI split (activated once repository variable `MERGE_QUEUE_TIERED` is set to `on`, after Merge Queue is
-# enabled on `main` so there is no unprotected rollout window):
-#   - Tier 1 (`pull_request` without `ci:full` when `MERGE_QUEUE_TIERED == 'on'`): fast PR feedback (`licenses`,
-#     `lint`, `audit`, `changes`, `select-tests`, `test-data`, `test-data-in-s3`, `build`, `scripts`,
-#     `release-pack-validation`, Linux `unit`, plus `rust-clippy`, `rust-tests-build`, `rust`, `rust-tests-passed`
-#     when Rust inputs change; plus `conformance`, `tools`, `conformance-report` when `pack-publish` matches so
-#     pack-data upload approvers keep conformance evidence before S3 publication). Adding `ci:full` to a PR runs Tier 2
-#     on its next push (`gh pr edit N --add-label ci:full && git commit --allow-empty -m ci:full && git push`; "Re-run
-#     jobs" reuses the old event payload without the new label).
-#   - Tier 2 (`merge_group`, `push`, `workflow_dispatch`, `pull_request` before `MERGE_QUEUE_TIERED=on`, or
-#     `pull_request` labeled `ci:full`): adds Windows/macOS builds and tests, conformance, translations, dashboard e2e,
-#     integration, installed-packs, real-sessions, provider-smoke, rust-wasm, rust-profiling, rust-fuzz, and rust-tray,
-#     diff-scoped on `merge_group` against the cumulative batch root (`merge-base` with the target branch, with
-#     ALLGREEN / "Only merge non-failing pull requests" enabled in the ruleset).
+# Two-tier CI split for Mergify Merge Queue (activated once repository variable `MERGE_QUEUE_TIERED` is set to `on`,
+# after Mergify is enabled on `main` so there is no unprotected rollout window):
+#   - Tier 1 (`pull_request` outside `mergify/merge-queue/*` without `ci:full` when `MERGE_QUEUE_TIERED == 'on'`):
+#     fast PR feedback (`licenses`, `lint`, `audit`, `changes`, `select-tests`, `test-data`, `test-data-in-s3`,
+#     `build`, `scripts`, `release-pack-validation`, Linux `unit`, plus `rust-clippy`, `rust-tests-build`, `rust`,
+#     `rust-tests-passed` when Rust inputs change; plus `conformance`, `tools`, `conformance-report` when
+#     `pack-publish` matches so pack-data upload approvers keep conformance evidence before S3 publication). Adding
+#     `ci:full` to a PR runs Tier 2 on its next push (`gh pr edit N --add-label ci:full && git commit --allow-empty -m
+#     ci:full && git push`; "Re-run jobs" reuses the old event payload without the new label).
+#   - Tier 2 (same-repository Mergify queue PRs whose head branch starts with `mergify/merge-queue/`, `push`,
+#     `workflow_dispatch`, `pull_request` before `MERGE_QUEUE_TIERED=on`, or `pull_request` labeled `ci:full`): adds
+#     Windows/macOS builds and tests, conformance, translations, dashboard e2e, integration, installed-packs,
+#     real-sessions, provider-smoke, rust-wasm, rust-profiling, rust-fuzz, and rust-tray, diff-scoped by `changes` and
+#     `select-tests` against the PR's base (`main`).
 #
-# On a pull request or merge_group, the jobs that cost the most run only when it changes what they read: the Rust jobs,
-# the conformance shards with the tools job's conformance steps and the comment, the dashboard browser tests, the
-# integration tests with the rule packs from npm, and the real sessions (hosted models, paid per run). The changes job
-# decides, from the pull request's whole diff against its base (or `merge-base(target, HEAD)..HEAD` on `merge_group`),
-# so a pull request that ever touched an input runs the job on every later push; a push to main, and any other event,
-# runs everything. A job may be skipped only when nothing it reads changed: each filter is derived from its jobs'
-# imports and runtime reads, and scripts/check/check-ci-paths.mjs keeps the imports inside it (the changes job). The
-# licence, lint, audit, test data and build jobs, and the scripts job, run on every pull request. The unit jobs (on
-# Linux and on Windows) run the test files the change can affect (the select-tests job), and Windows' none for a change
-# of prose alone (scripts/check/ci/prose.mjs: changesets, changelog entries, the root's and docs/'s Markdown), which
-# changes no code and reads the same on Windows.
+# On a pull request (including Mergify queue PRs), the jobs that cost the most run only when it changes what they read:
+# the Rust jobs, the conformance shards with the tools job's conformance steps and the comment, the dashboard browser
+# tests, the integration tests with the rule packs from npm, and the real sessions (hosted models, paid per run). The
+# changes job decides, from the pull request's whole diff against its base, so a pull request that ever touched an
+# input runs the job on every later push; a push to main, and any other event, runs everything. A job may be skipped
+# only when nothing it reads changed: each filter is derived from its jobs' imports and runtime reads, and
+# scripts/check/check-ci-paths.mjs keeps the imports inside it (the changes job). The licence, lint, audit, test data
+# and build jobs, and the scripts job, run on every pull request. The unit jobs (on Linux and on Windows) run the test
+# files the change can affect (the select-tests job), and Windows' none for a change of prose alone
+# (scripts/check/ci/prose.mjs: changesets, changelog entries, the root's and docs/'s Markdown), which changes no code
+# and reads the same on Windows.
 #
 # The Release pull request (changeset-release/main, from release-pr.yml) changes versions (the packs', and core's in
 # package.json), changelogs and package-lock.json, and is rewritten on every push to main. CI skips ordinary test
@@ -218,33 +217,19 @@ jobs:
         with:
           tool: cargo-audit
 
-      # A pull request's base is its merge commit's first parent. A merge_group's base is its merge-base with the target
-      # branch (falling back to merge_group.base_sha), so a pre-existing advisory on main warns rather than freezing
-      # the merge queue. A Dependabot branch's dispatched run (dependabot-automerge.yml) is its pull request's too, so
-      # it is compared with main; any other run, a push to main or a manual one, fails on every finding.
+      # A pull request's base is its merge commit's first parent (including Mergify queue PRs, so a pre-existing
+      # advisory on main warns rather than freezing the merge queue). A Dependabot branch's dispatched run
+      # (dependabot-automerge.yml) is its pull request's too, so it is compared with main; any other run, a push to main
+      # or a manual one, fails on every finding.
       - name: npm audit and cargo audit
         env:
           EVENT: ${{ github.event_name }}
           REF: ${{ github.ref }}
-          MERGE_BASE_REF: ${{ github.event.merge_group.base_ref }}
-          MERGE_BASE_SHA: ${{ github.event.merge_group.base_sha }}
-          MERGE_HEAD_SHA: ${{ github.event.merge_group.head_sha }}
           TOKEN: ${{ github.token }}
         run: |
           base=""
           if [ "$EVENT" = pull_request ]; then
             base=HEAD^1
-          elif [ "$EVENT" = merge_group ] && [ -n "$MERGE_BASE_SHA" ]; then
-            auth="$(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')"
-            if [ -n "$MERGE_BASE_REF" ] && [ -n "$MERGE_HEAD_SHA" ] \
-              && git -c "http.${GITHUB_SERVER_URL}/.extraheader=AUTHORIZATION: basic ${auth}" fetch --no-tags --depth=64 origin "+${MERGE_BASE_REF}:refs/remotes/origin/merge-target" \
-              && git -c "http.${GITHUB_SERVER_URL}/.extraheader=AUTHORIZATION: basic ${auth}" fetch --no-tags --depth=64 origin "$MERGE_HEAD_SHA"; then
-              base="$(git merge-base refs/remotes/origin/merge-target HEAD || true)"
-            fi
-            if [ -z "$base" ]; then
-              git -c "http.${GITHUB_SERVER_URL}/.extraheader=AUTHORIZATION: basic ${auth}" fetch --no-tags --depth=1 origin "$MERGE_BASE_SHA"
-              base=FETCH_HEAD
-            fi
           elif [ "$EVENT" = workflow_dispatch ] && [[ "$REF" == refs/heads/dependabot/* ]]; then
             auth="$(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')"
             git -c "http.${GITHUB_SERVER_URL}/.extraheader=AUTHORIZATION: basic ${auth}" fetch --no-tags --depth=1 origin main
@@ -278,71 +263,31 @@ jobs:
       pull-requests: read
     outputs:
       release-pr: ${{ github.head_ref == 'changeset-release/main' }}
-      merge-base: ${{ github.event_name == 'merge_group' && steps.merge-base.outputs.sha || '' }}
-      rust: ${{ ((github.event_name == 'pull_request' && github.event.pull_request.changed_files < 3000) || (github.event_name == 'merge_group' && steps.merge-base.outputs.sha != '')) && steps.filter.outputs.rust || 'true' }}
-      fuzz: ${{ ((github.event_name == 'pull_request' && github.event.pull_request.changed_files < 3000) || (github.event_name == 'merge_group' && steps.merge-base.outputs.sha != '')) && steps.filter.outputs.fuzz || 'true' }}
-      conformance: ${{ ((github.event_name == 'pull_request' && github.event.pull_request.changed_files < 3000) || (github.event_name == 'merge_group' && steps.merge-base.outputs.sha != '')) && steps.filter.outputs.conformance || 'true' }}
-      pack-publish: ${{ ((github.event_name == 'pull_request' && github.event.pull_request.changed_files < 3000) || (github.event_name == 'merge_group' && steps.merge-base.outputs.sha != '')) && steps.filter.outputs.pack-publish || 'true' }}
-      e2e: ${{ ((github.event_name == 'pull_request' && github.event.pull_request.changed_files < 3000) || (github.event_name == 'merge_group' && steps.merge-base.outputs.sha != '')) && steps.filter.outputs.e2e || 'true' }}
-      integration: ${{ ((github.event_name == 'pull_request' && github.event.pull_request.changed_files < 3000) || (github.event_name == 'merge_group' && steps.merge-base.outputs.sha != '')) && steps.filter.outputs.integration || 'true' }}
-      sessions: ${{ ((github.event_name == 'pull_request' && github.event.pull_request.changed_files < 3000) || (github.event_name == 'merge_group' && steps.merge-base.outputs.sha != '')) && steps.filter.outputs.sessions || 'true' }}
-      translations: ${{ ((github.event_name == 'pull_request' && github.event.pull_request.changed_files < 3000) || (github.event_name == 'merge_group' && steps.merge-base.outputs.sha != '')) && steps.filter.outputs.translations || 'true' }}
+      rust: ${{ github.event_name == 'pull_request' && github.event.pull_request.changed_files < 3000 && steps.filter.outputs.rust || 'true' }}
+      fuzz: ${{ github.event_name == 'pull_request' && github.event.pull_request.changed_files < 3000 && steps.filter.outputs.fuzz || 'true' }}
+      conformance: ${{ github.event_name == 'pull_request' && github.event.pull_request.changed_files < 3000 && steps.filter.outputs.conformance || 'true' }}
+      pack-publish: ${{ github.event_name == 'pull_request' && github.event.pull_request.changed_files < 3000 && steps.filter.outputs.pack-publish || 'true' }}
+      e2e: ${{ github.event_name == 'pull_request' && github.event.pull_request.changed_files < 3000 && steps.filter.outputs.e2e || 'true' }}
+      integration: ${{ github.event_name == 'pull_request' && github.event.pull_request.changed_files < 3000 && steps.filter.outputs.integration || 'true' }}
+      sessions: ${{ github.event_name == 'pull_request' && github.event.pull_request.changed_files < 3000 && steps.filter.outputs.sessions || 'true' }}
+      translations: ${{ github.event_name == 'pull_request' && github.event.pull_request.changed_files < 3000 && steps.filter.outputs.translations || 'true' }}
       # Which Rust packages' tests the change can affect (scripts/check/ci/rust-selection.mjs): the changed crates and every
-      # crate that depends on one. Everything off pull requests and merge_group, past 3000 files, and when the step fails:
-      # rust-all 'true', rust-packages every package (or ["all"] when even the package list could not be read),
-      # rust-cargo-args `--workspace`, rust-nextest-filter `all()`, rust-engine 'true'. rust-packages '[]': no crate's
-      # tests to run.
+      # crate that depends on one. Everything off pull requests, past 3000 files, and when the step fails: rust-all
+      # 'true', rust-packages every package (or ["all"] when even the package list could not be read), rust-cargo-args
+      # `--workspace`, rust-nextest-filter `all()`, rust-engine 'true'. rust-packages '[]': no crate's tests to run.
       rust-all: ${{ steps.select.outputs.rust-all || 'true' }}
       rust-packages: ${{ steps.select.outputs.rust-packages || '["all"]' }}
       rust-cargo-args: ${{ steps.select.outputs.rust-all == 'false' && steps.select.outputs.rust-cargo-args || '--workspace' }}
       rust-nextest-filter: ${{ steps.select.outputs.rust-nextest-filter || 'all()' }}
       rust-engine: ${{ steps.select.outputs.rust-engine || 'true' }}
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 1
-          persist-credentials: false
-
-      # On merge_group, resolve the cumulative batch root (`merge-base` against the target branch, not just the parent
-      # queue entry `merge_group.base_sha`) and write a NUL-safe changed-file list atomically. Any error, empty diff,
-      # embedded newline, or >= 3000 files leaves `sha` empty so paths-filter and rust-selection fail open.
-      - id: merge-base
-        if: github.event_name == 'merge_group'
-        name: Resolve cumulative merge_group base
-        continue-on-error: true
-        env:
-          BASE_REF: ${{ github.event.merge_group.base_ref }}
-          HEAD_SHA: ${{ github.event.merge_group.head_sha }}
-          TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          if [ -z "$BASE_REF" ] || [ -z "$HEAD_SHA" ]; then exit 0; fi
-          auth="$(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')"
-          git -c "http.${GITHUB_SERVER_URL}/.extraheader=AUTHORIZATION: basic ${auth}" fetch --no-tags --depth=64 origin "+${BASE_REF}:refs/remotes/origin/merge-target"
-          git -c "http.${GITHUB_SERVER_URL}/.extraheader=AUTHORIZATION: basic ${auth}" fetch --no-tags --depth=64 origin "$HEAD_SHA"
-          batch_base="$(git merge-base refs/remotes/origin/merge-target HEAD)"
-          if [ -z "$batch_base" ]; then exit 0; fi
-          git diff --no-renames --name-only -z "$batch_base" HEAD | node -e '
-            const fs = require("node:fs");
-            const files = fs.readFileSync(0, "utf8").split("\0").filter(Boolean);
-            if (files.length === 0 || files.length >= 3000 || files.some((f) => /[\r\n]/u.test(f))) process.exit(1);
-            fs.writeFileSync(process.argv[1], files.join("\n") + "\n");
-          ' "$RUNNER_TEMP/merge-changed.txt.tmp"
-          mv "$RUNNER_TEMP/merge-changed.txt.tmp" "$RUNNER_TEMP/merge-changed.txt"
-          echo "sha=$batch_base" >> "$GITHUB_OUTPUT"
-
-      # paths-filter lists a pull request's files through the API, or diffs against `merge-base.outputs.sha` on
-      # merge_group via local `git diff --no-renames --name-status -z`; the Rust selection reads the crates' manifests
-      # and module trees from the checkout above.
+      # paths-filter lists a pull request's files through the API; the Rust selection reads the crates' manifests and
+      # module trees from a checkout.
       # `common`, `engine` and `package` are only shared by the filters below (YAML anchors); nothing reads their outputs.
       - id: filter
-        if: github.event_name == 'pull_request' || (github.event_name == 'merge_group' && steps.merge-base.outputs.sha != '')
-        continue-on-error: ${{ github.event_name == 'merge_group' }}
+        if: github.event_name == 'pull_request'
         uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         with:
-          base: ${{ github.event_name == 'merge_group' && steps.merge-base.outputs.sha || '' }}
-          ref: ${{ github.event_name == 'merge_group' && 'HEAD' || '' }}
           filters: |
             rust:
               - 'native/**'
@@ -548,8 +493,14 @@ jobs:
               - 'scripts/ship/corpora.json'
               - 'tsconfig.json'
 
-      # The pull request's (or merge_group's) files (a rename lists both names) against the crates; any other event, or
-      # a diff past 3000 files, selects everything (Cargo.lock reaches every package). The runner's stable cargo reads
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      # The pull request's files (a rename lists both names) against the crates; any other event, or a pull request the
+      # API cannot list whole, selects everything (Cargo.lock reaches every package). The runner's stable cargo reads
       # the manifests (`cargo metadata --no-deps`); rust-toolchain.toml's channel would be a download for nothing.
       - id: select
         name: Select the Rust packages to test
@@ -558,22 +509,15 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ github.event.pull_request.number }}
           BASE: ${{ github.event.pull_request.base.sha }}
-          MERGE_BASE: ${{ steps.merge-base.outputs.sha }}
           FILES: ${{ github.event.pull_request.changed_files || 0 }}
           RUSTUP_TOOLCHAIN: stable
-        # The base's package.json, when the change touches it: only the scripts that run cargo reach the crates.
+        # The base's package.json, when the pull request changes it: only the scripts that run cargo reach the crates.
         run: |
           base=()
           if [ "$GITHUB_EVENT_NAME" = pull_request ] && [ "$FILES" -lt 3000 ]; then
             gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --jq '.[] | .filename, (.previous_filename // empty)' > "$RUNNER_TEMP/changed.txt"
             if grep -qx package.json "$RUNNER_TEMP/changed.txt" \
               && gh api "repos/$GITHUB_REPOSITORY/contents/package.json?ref=$BASE" -H 'Accept: application/vnd.github.raw' > "$RUNNER_TEMP/base-package.json"; then
-              base=(--base-package-json "$RUNNER_TEMP/base-package.json")
-            fi
-          elif [ "$GITHUB_EVENT_NAME" = merge_group ] && [ -n "$MERGE_BASE" ] && [ -s "$RUNNER_TEMP/merge-changed.txt" ]; then
-            cp "$RUNNER_TEMP/merge-changed.txt" "$RUNNER_TEMP/changed.txt"
-            if grep -qx package.json "$RUNNER_TEMP/changed.txt" \
-              && git show "$MERGE_BASE:package.json" > "$RUNNER_TEMP/base-package.json"; then
               base=(--base-package-json "$RUNNER_TEMP/base-package.json")
             fi
           else
@@ -618,28 +562,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ github.event.pull_request.number }}
           FILES: ${{ github.event.pull_request.changed_files || 0 }}
-          MERGE_BASE_REF: ${{ github.event.merge_group.base_ref }}
-          MERGE_HEAD_SHA: ${{ github.event.merge_group.head_sha }}
         run: |
           if [ "$GITHUB_EVENT_NAME" = pull_request ] && [ "$FILES" -lt 3000 ]; then
             gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --jq '.[] | .filename, (.previous_filename // empty)' > "$RUNNER_TEMP/changed.txt"
-          elif [ "$GITHUB_EVENT_NAME" = merge_group ] && [ -n "$MERGE_BASE_REF" ] && [ -n "$MERGE_HEAD_SHA" ]; then
-            auth="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')"
-            batch_base=""
-            if git -c "http.${GITHUB_SERVER_URL}/.extraheader=AUTHORIZATION: basic ${auth}" fetch --no-tags --depth=64 origin "+${MERGE_BASE_REF}:refs/remotes/origin/merge-target" \
-              && git -c "http.${GITHUB_SERVER_URL}/.extraheader=AUTHORIZATION: basic ${auth}" fetch --no-tags --depth=64 origin "$MERGE_HEAD_SHA"; then
-              batch_base="$(git merge-base refs/remotes/origin/merge-target HEAD || true)"
-            fi
-            if [ -n "$batch_base" ] && git diff --no-renames --name-only -z "$batch_base" HEAD | node -e '
-              const fs = require("node:fs");
-              const files = fs.readFileSync(0, "utf8").split("\0").filter(Boolean);
-              if (files.length === 0 || files.length >= 3000 || files.some((f) => /[\r\n]/u.test(f))) process.exit(1);
-              fs.writeFileSync(process.argv[1], files.join("\n") + "\n");
-            ' "$RUNNER_TEMP/changed.txt.tmp"; then
-              mv "$RUNNER_TEMP/changed.txt.tmp" "$RUNNER_TEMP/changed.txt"
-            else
-              echo package-lock.json > "$RUNNER_TEMP/changed.txt"
-            fi
           else
             echo package-lock.json > "$RUNNER_TEMP/changed.txt"
           fi
@@ -944,7 +869,7 @@ jobs:
         (
           github.event_name != 'pull_request' ||
           (
-            (vars.MERGE_QUEUE_TIERED != 'on' || contains(github.event.pull_request.labels.*.name, 'ci:full')) &&
+            (vars.MERGE_QUEUE_TIERED != 'on' || startsWith(github.head_ref, 'mergify/merge-queue/') || contains(github.event.pull_request.labels.*.name, 'ci:full')) &&
             github.event.pull_request.head.repo.full_name == github.repository &&
             github.actor != 'dependabot[bot]'
           )
@@ -1288,7 +1213,7 @@ jobs:
         (
           github.event_name != 'pull_request' ||
           (
-            (vars.MERGE_QUEUE_TIERED != 'on' || contains(github.event.pull_request.labels.*.name, 'ci:full')) &&
+            (vars.MERGE_QUEUE_TIERED != 'on' || startsWith(github.head_ref, 'mergify/merge-queue/') || contains(github.event.pull_request.labels.*.name, 'ci:full')) &&
             github.event.pull_request.head.repo.full_name == github.repository &&
             github.actor != 'dependabot[bot]'
           )
@@ -1422,11 +1347,14 @@ jobs:
       ${{
         needs.changes.outputs.fuzz != 'false' && needs.changes.outputs.release-pr != 'true' &&
         (
-          github.event_name == 'merge_group' ||
           github.event_name == 'workflow_dispatch' ||
           (
             github.event_name == 'pull_request' &&
-            (vars.MERGE_QUEUE_TIERED != 'on' || contains(github.event.pull_request.labels.*.name, 'ci:full')) &&
+            (
+              vars.MERGE_QUEUE_TIERED != 'on' ||
+              (startsWith(github.head_ref, 'mergify/merge-queue/') && github.event.pull_request.head.repo.full_name == github.repository) ||
+              contains(github.event.pull_request.labels.*.name, 'ci:full')
+            ) &&
             github.actor != 'dependabot[bot]'
           )
         )
@@ -1475,7 +1403,7 @@ jobs:
         (
           github.event_name != 'pull_request' ||
           (
-            (vars.MERGE_QUEUE_TIERED != 'on' || contains(github.event.pull_request.labels.*.name, 'ci:full')) &&
+            (vars.MERGE_QUEUE_TIERED != 'on' || startsWith(github.head_ref, 'mergify/merge-queue/') || contains(github.event.pull_request.labels.*.name, 'ci:full')) &&
             github.event.pull_request.head.repo.full_name == github.repository &&
             github.actor != 'dependabot[bot]'
           )
@@ -1542,7 +1470,7 @@ jobs:
         (
           github.event_name != 'pull_request' ||
           (
-            (vars.MERGE_QUEUE_TIERED != 'on' || contains(github.event.pull_request.labels.*.name, 'ci:full')) &&
+            (vars.MERGE_QUEUE_TIERED != 'on' || startsWith(github.head_ref, 'mergify/merge-queue/') || contains(github.event.pull_request.labels.*.name, 'ci:full')) &&
             github.event.pull_request.head.repo.full_name == github.repository &&
             github.actor != 'dependabot[bot]'
           )
@@ -1863,7 +1791,7 @@ jobs:
         (
           github.event_name != 'pull_request' ||
           (
-            (vars.MERGE_QUEUE_TIERED != 'on' || contains(github.event.pull_request.labels.*.name, 'ci:full')) &&
+            (vars.MERGE_QUEUE_TIERED != 'on' || startsWith(github.head_ref, 'mergify/merge-queue/') || contains(github.event.pull_request.labels.*.name, 'ci:full')) &&
             github.event.pull_request.head.repo.full_name == github.repository &&
             github.actor != 'dependabot[bot]'
           )
@@ -1982,7 +1910,7 @@ jobs:
         (
           github.event_name != 'pull_request' ||
           (
-            (vars.MERGE_QUEUE_TIERED != 'on' || contains(github.event.pull_request.labels.*.name, 'ci:full')) &&
+            (vars.MERGE_QUEUE_TIERED != 'on' || startsWith(github.head_ref, 'mergify/merge-queue/') || contains(github.event.pull_request.labels.*.name, 'ci:full')) &&
             github.event.pull_request.head.repo.full_name == github.repository &&
             github.actor != 'dependabot[bot]'
           )
@@ -2093,7 +2021,7 @@ jobs:
         (
           github.event_name != 'pull_request' ||
           (
-            (vars.MERGE_QUEUE_TIERED != 'on' || contains(github.event.pull_request.labels.*.name, 'ci:full')) &&
+            (vars.MERGE_QUEUE_TIERED != 'on' || startsWith(github.head_ref, 'mergify/merge-queue/') || contains(github.event.pull_request.labels.*.name, 'ci:full')) &&
             github.event.pull_request.head.repo.full_name == github.repository &&
             github.actor != 'dependabot[bot]'
           )
@@ -2195,6 +2123,7 @@ jobs:
         (
           github.event_name != 'pull_request' ||
           vars.MERGE_QUEUE_TIERED != 'on' ||
+          (startsWith(github.head_ref, 'mergify/merge-queue/') && github.event.pull_request.head.repo.full_name == github.repository) ||
           contains(github.event.pull_request.labels.*.name, 'ci:full')
         )
       }}
@@ -2242,6 +2171,7 @@ jobs:
         (
           github.event_name != 'pull_request' ||
           vars.MERGE_QUEUE_TIERED != 'on' ||
+          (startsWith(github.head_ref, 'mergify/merge-queue/') && github.event.pull_request.head.repo.full_name == github.repository) ||
           contains(github.event.pull_request.labels.*.name, 'ci:full')
         )
       }}
@@ -2284,7 +2214,7 @@ jobs:
         (
           github.event_name != 'pull_request' ||
           (
-            (vars.MERGE_QUEUE_TIERED != 'on' || contains(github.event.pull_request.labels.*.name, 'ci:full')) &&
+            (vars.MERGE_QUEUE_TIERED != 'on' || startsWith(github.head_ref, 'mergify/merge-queue/') || contains(github.event.pull_request.labels.*.name, 'ci:full')) &&
             github.event.pull_request.head.repo.full_name == github.repository &&
             github.actor != 'dependabot[bot]' &&
             needs.changes.outputs.release-pr != 'true'
@@ -2331,6 +2261,7 @@ jobs:
           (
             (
               vars.MERGE_QUEUE_TIERED != 'on' ||
+              startsWith(github.head_ref, 'mergify/merge-queue/') ||
               needs.changes.outputs.pack-publish != 'false' ||
               contains(github.event.pull_request.labels.*.name, 'ci:full')
             ) &&
@@ -2428,6 +2359,7 @@ jobs:
           (
             (
               vars.MERGE_QUEUE_TIERED != 'on' ||
+              startsWith(github.head_ref, 'mergify/merge-queue/') ||
               needs.changes.outputs.pack-publish != 'false' ||
               contains(github.event.pull_request.labels.*.name, 'ci:full')
             ) &&
@@ -2459,13 +2391,13 @@ jobs:
         with:
           built: "true"
 
-      # The not-gated and pending lists may only shrink against the base: the pull request's base, the merge group's
-      # cumulative batch root (or parent base), or the push's previous head. The checkout keeps no credentials, so the
-      # base commit is fetched with the token; when it cannot be, the check fails closed.
+      # The not-gated and pending lists may only shrink against the base: the pull request's base, or the push's previous
+      # head. The checkout keeps no credentials, so the base commit is fetched with the token; when it cannot be, the
+      # check fails closed.
       - name: Fetch the base commit
-        if: needs.changes.outputs.conformance != 'false' && (github.event.pull_request.base.sha || needs.changes.outputs.merge-base || github.event.merge_group.base_sha || github.event.before) != '' && github.event.before != '0000000000000000000000000000000000000000'
+        if: needs.changes.outputs.conformance != 'false' && (github.event.pull_request.base.sha || github.event.before) != '' && github.event.before != '0000000000000000000000000000000000000000'
         env:
-          BASE: ${{ github.event.pull_request.base.sha || needs.changes.outputs.merge-base || github.event.merge_group.base_sha || github.event.before }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
           TOKEN: ${{ github.token }}
         run: |
           auth="$(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')"
@@ -2486,8 +2418,8 @@ jobs:
       - name: Conformance
         if: needs.changes.outputs.conformance != 'false'
         env:
-          BASE: ${{ github.event.pull_request.base.sha || needs.changes.outputs.merge-base || github.event.merge_group.base_sha || github.event.before }}
-          CONFORMANCE_COMMIT: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          CONFORMANCE_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
           CONFORMANCE_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           # A push that creates a branch has no previous head.
@@ -2514,6 +2446,7 @@ jobs:
       ${{
         always() && needs.changes.outputs.conformance != 'false' &&
         needs.tools.result != 'skipped' && needs.tools.result != 'cancelled' && github.event_name == 'pull_request' &&
+        !startsWith(github.head_ref, 'mergify/merge-queue/') &&
         github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]'
       }}
     runs-on: ubuntu-24.04
@@ -2567,6 +2500,7 @@ jobs:
         (
           github.event_name != 'pull_request' ||
           vars.MERGE_QUEUE_TIERED != 'on' ||
+          (startsWith(github.head_ref, 'mergify/merge-queue/') && github.event.pull_request.head.repo.full_name == github.repository) ||
           contains(github.event.pull_request.labels.*.name, 'ci:full')
         )
       }}
@@ -2673,7 +2607,7 @@ jobs:
         (
           github.event_name != 'pull_request' ||
           (
-            (vars.MERGE_QUEUE_TIERED != 'on' || contains(github.event.pull_request.labels.*.name, 'ci:full')) &&
+            (vars.MERGE_QUEUE_TIERED != 'on' || startsWith(github.head_ref, 'mergify/merge-queue/') || contains(github.event.pull_request.labels.*.name, 'ci:full')) &&
             github.event.pull_request.head.repo.full_name == github.repository &&
             github.actor != 'dependabot[bot]' &&
             needs.changes.outputs.release-pr != 'true'
@@ -2753,7 +2687,7 @@ jobs:
         (
           github.event_name != 'pull_request' ||
           (
-            (vars.MERGE_QUEUE_TIERED != 'on' || contains(github.event.pull_request.labels.*.name, 'ci:full')) &&
+            (vars.MERGE_QUEUE_TIERED != 'on' || startsWith(github.head_ref, 'mergify/merge-queue/') || contains(github.event.pull_request.labels.*.name, 'ci:full')) &&
             github.event.pull_request.head.repo.full_name == github.repository &&
             github.actor != 'dependabot[bot]' &&
             needs.changes.outputs.release-pr != 'true'
@@ -2848,7 +2782,7 @@ jobs:
         (
           github.event_name != 'pull_request' ||
           (
-            (vars.MERGE_QUEUE_TIERED != 'on' || contains(github.event.pull_request.labels.*.name, 'ci:full')) &&
+            (vars.MERGE_QUEUE_TIERED != 'on' || startsWith(github.head_ref, 'mergify/merge-queue/') || contains(github.event.pull_request.labels.*.name, 'ci:full')) &&
             github.event.pull_request.head.repo.full_name == github.repository &&
             github.actor != 'dependabot[bot]' &&
             needs.changes.outputs.release-pr != 'true'

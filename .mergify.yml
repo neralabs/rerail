@@ -1,0 +1,170 @@
+# Mergify Merge Queue configuration for neralabs/rerail.
+#
+# Parallel scopes let disjoint changes (docs, TypeScript/UI app, rule packs, native Rust) test and land in parallel
+# without blocking or contaminating each other. Multi-PR batching (batch_size: 3) cuts Tier-2 CI runs during bursts
+# and bisects automatically on failure.
+#
+# Security: fork PRs are excluded (`head-repo-full-name = neralabs/rerail`) so untrusted fork code never runs on a
+# same-repo queue branch with repository secrets or OIDC credentials.
+
+scopes:
+  source:
+    files:
+      docs:
+        include:
+          - docs/**
+          - "*.md"
+          - .changelog/**
+          - .changeset/**
+          - LICENSES/**
+          - REUSE.toml
+        exclude:
+          - docs/rule-syntax/**
+      app:
+        include:
+          - src/**
+          - ui/**
+          - e2e/**
+          - integration/**
+          - test/**
+          - journeys/**
+          - hooks/**
+          - skills/**
+          - plugins/**
+          - .claude-plugin/**
+          - .codex-plugin/**
+          - .cursor-plugin/**
+          - model/**
+          - scripts/build/**
+          - scripts/check/**
+          - scripts/deps/**
+          - scripts/dev/**
+          - scripts/feedback/**
+          - scripts/generate/**
+          - scripts/host/**
+          - scripts/hotspots/**
+          - scripts/release/**
+          - package.json
+          - package-lock.json
+          - tsconfig.json
+          - tsconfig.build.json
+          - vitest.config.ts
+          - playwright.config.ts
+          - .npmrc
+        exclude:
+          - src/engine/code-rule/code-rule-language-registry.generated.ts
+          - scripts/check/check-rustfmt.mjs
+          - scripts/check/check-rustfmt/**
+          - scripts/check/check-windows-rust.mjs
+          - scripts/check/ci/engine-inputs.mjs
+          - scripts/check/ci/job-inputs.mjs
+          - scripts/check/ci/native-test-legs.mjs
+          - scripts/check/ci/path-free-builds.mjs
+          - scripts/check/ci/rust-selection.mjs
+          - scripts/check/ci/trusted-artifact.mjs
+      packs:
+        include:
+          - packs/**
+          - conformance/**
+          - fixtures/**
+          - docs/rule-syntax/**
+          - gate/**
+          - scripts/s3/**
+          - scripts/samples/**
+          - scripts/ship/**
+      native:
+        include:
+          - native/**
+          - accel/**
+          - forest/**
+          - tools/bitlex/**
+          - tray/**
+          - languages/**
+          - src/engine/code-rule/code-rule-language-registry.generated.ts
+          - Cargo.toml
+          - Cargo.lock
+          - rust-toolchain.toml
+          - .cargo/**
+          - .config/nextest.toml
+          - .gitattributes
+          - scripts/check/check-rustfmt.mjs
+          - scripts/check/check-rustfmt/**
+          - scripts/check/check-windows-rust.mjs
+          - scripts/check/ci/engine-inputs.mjs
+          - scripts/check/ci/job-inputs.mjs
+          - scripts/check/ci/native-test-legs.mjs
+          - scripts/check/ci/path-free-builds.mjs
+          - scripts/check/ci/rust-selection.mjs
+          - scripts/check/ci/trusted-artifact.mjs
+          - scripts/profiling/**
+          - benchmark/**
+      ci:
+        include:
+          - .github/**
+          - .mergify.yml
+
+merge_queue:
+  mode: parallel
+  max_parallel_checks: 4
+
+priority_rules:
+  - name: Release pull request priority
+    conditions:
+      - head = changeset-release/main
+    priority: high
+
+queue_rules:
+  # Release PRs merge solo at high priority so no co-batched PR slips into a release push under a stale changelog.
+  - name: release
+    merge_method: squash
+    batch_size: 1
+    checks_timeout: 150 min
+    queue_conditions:
+      - base = main
+      - head = changeset-release/main
+      - head-repo-full-name = neralabs/rerail
+      - -draft
+      - "#approved-reviews-by >= 1"
+      - "#changes-requested-reviews-by = 0"
+      - check-success = CI result
+    merge_conditions:
+      - check-success = CI result
+
+  - name: default
+    merge_method: squash
+    batch_size: 3
+    batch_max_wait_time: 1 min
+    checks_timeout: 150 min
+    queue_conditions:
+      - base = main
+      - head != changeset-release/main
+      - head-repo-full-name = neralabs/rerail
+      - -draft
+      - "#approved-reviews-by >= 1"
+      - "#changes-requested-reviews-by = 0"
+      - check-success = CI result
+    merge_conditions:
+      - check-success = CI result
+
+pull_request_rules:
+  - name: Queue Release pull request when labeled merge-queue
+    conditions:
+      - base = main
+      - head = changeset-release/main
+      - head-repo-full-name = neralabs/rerail
+      - -draft
+      - label = merge-queue
+    actions:
+      queue:
+        name: release
+
+  - name: Queue pull request when labeled merge-queue
+    conditions:
+      - base = main
+      - head != changeset-release/main
+      - head-repo-full-name = neralabs/rerail
+      - -draft
+      - label = merge-queue
+    actions:
+      queue:
+        name: default

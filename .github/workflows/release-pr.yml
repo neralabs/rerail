@@ -151,12 +151,10 @@ jobs:
           set -euo pipefail
           number="$(gh pr list --head "$RELEASE_BRANCH" --base main --state open --json number --jq '.[0].number // empty')"
           if [ -n "$number" ]; then
-            # shellcheck disable=SC2016 # literal $variables: GraphQL's, not the shell's
-            in_queue="$(gh api graphql -F owner="${GITHUB_REPOSITORY%/*}" -F name="${GITHUB_REPOSITORY#*/}" -F pr="$number" \
-              -f query='query($owner: String!, $name: String!, $pr: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $pr) { isInMergeQueue } } }' \
-              --jq '.data.repository.pullRequest.isInMergeQueue // false')"
-            if [ "$in_queue" = "true" ]; then
-              echo "::notice::Release pull request #$number is in the merge queue; skipping rewrite until it lands or leaves the queue."
+            has_queue_label="$(gh pr view "$number" --json labels --jq 'any(.labels[]; .name == "merge-queue")')"
+            has_queue_pr="$(gh pr list --base main --state open --author "app/mergify" --limit 100 --json headRefName --jq "any(.[]; .headRefName | startswith(\"mergify/merge-queue/main/pr-${number}-\"))")"
+            if [ "$has_queue_label" = "true" ] || [ "$has_queue_pr" = "true" ]; then
+              echo "::notice::Release pull request #$number is queued in Mergify; skipping rewrite until it lands or leaves the queue."
               exit 0
             fi
           fi
