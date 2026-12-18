@@ -321,6 +321,119 @@ describe("rerail migrate's rule-syntax step", () => {
     }
   }, 120_000);
 
+  it.each([false, true])("propagates unchanged semantic-refused include to its consumer policy (with passing test: %s)", async withTest => {
+    const root = folder("rerail-rule-g1-direct-");
+    execFileSync("git", ["init", "--quiet", "--initial-branch=main"], { cwd: root });
+    const helper = ".decl third(d: number)\nthird(d) :- src_line(d, 3, _).\n";
+    const testBlock = withTest
+      ? [
+        ".test benign",
+        '    .fixture "a.ts" ```',
+        "        const a = 1;",
+        "        const b = 2;",
+        "        const c = 3;",
+        "    ```",
+        '    .expect V at "a.ts":1',
+        ".end",
+        "",
+      ].join("\n")
+      : "";
+    const policy = `${HEAD("uses-third", "**/*.ts")}#include "lib/third.rerail"\n.violation V(at: node) "Third line"\nV(n) :- kind(n, "program"), docof(n, d), third(d).\n${testBlock}`;
+    put(root, ".rerail/rules/lib/third.rerail", helper);
+    put(root, ".rerail/rules/uses-third.rerail", policy);
+
+    const applied = await applyMigration(options(root));
+    expect(applied.steps[0]!.files).toEqual([]);
+    expect(applied.steps[0]!.items).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: ".rerail/rules/lib/third.rerail", outcome: "refuse", reason: expect.stringContaining("one more line, empty") }),
+      expect.objectContaining({ id: "uses-third", outcome: "refuse", reason: expect.stringMatching(/lib\/third\.rerail.*one more line, empty/u) }),
+    ]));
+    expect(readFileSync(join(root, ".rerail/rules/lib/third.rerail"), "utf8")).toBe(helper);
+    expect(readFileSync(join(root, ".rerail/rules/uses-third.rerail"), "utf8")).toBe(policy);
+
+    const rerun = await planMigration(options(root));
+    expect(rerun.steps[0]!.pending).toBe(false);
+    expect(rerun.steps[0]!.files).toEqual([]);
+    expect(rerun.steps[0]!.items.find(item => item.id === "uses-third")?.outcome).toBe("refuse");
+  }, 120_000);
+
+  it("propagates unchanged semantic-refused include transitively across multiple consumers", async () => {
+    const root = folder("rerail-rule-g1-transitive-");
+    execFileSync("git", ["init", "--quiet", "--initial-branch=main"], { cwd: root });
+    const leaf = ".decl third(d: number)\nthird(d) :- src_line(d, 3, _).\n";
+    const wrapper = '#include "nested/third.rerail"\n.decl wrapped_line(d: doc, l: line)\nwrapped_line(d, l) :- tape_line(d, _, l).\n';
+    put(root, ".rerail/rules/lib/nested/third.rerail", leaf);
+    put(root, ".rerail/rules/lib/wrapper.rerail", wrapper);
+    const originals = new Map<string, string>([
+      [".rerail/rules/lib/nested/third.rerail", leaf],
+      [".rerail/rules/lib/wrapper.rerail", wrapper],
+    ]);
+    for (const id of ["consumer-one", "consumer-two"]) {
+      const text = `${HEAD(id, "**/*.ts")}#include "lib/wrapper.rerail"\n.violation V(at: node) "Third line"\nV(n) :- kind(n, "program"), docof(n, d), third(d).\n`;
+      put(root, `.rerail/rules/${id}.rerail`, text);
+      originals.set(`.rerail/rules/${id}.rerail`, text);
+    }
+
+    const applied = await applyMigration(options(root));
+    expect(applied.steps[0]!.files).toEqual([]);
+    for (const id of ["consumer-one", "consumer-two"]) {
+      expect(applied.steps[0]!.items.find(item => item.id === id)).toEqual(expect.objectContaining({
+        outcome: "refuse",
+        reason: expect.stringMatching(/lib\/nested\/third\.rerail.*one more line, empty/u),
+      }));
+    }
+    expect(applied.steps[0]!.items.find(item => item.id === ".rerail/rules/lib/wrapper.rerail")?.outcome).toBe("refuse");
+    expect(applied.steps[0]!.items.find(item => item.id === ".rerail/rules/lib/nested/third.rerail")?.outcome).toBe("refuse");
+    for (const [path, text] of originals) expect(readFileSync(join(root, path), "utf8")).toBe(text);
+
+    const rerun = await planMigration(options(root));
+    expect(rerun.steps[0]!.pending).toBe(false);
+    expect(rerun.steps[0]!.files).toEqual([]);
+  }, 120_000);
+
+  it("refuses node-bound per-document placeless reads while stamping unkeyed place-bearing controls", async () => {
+    const root = folder("rerail-rule-g2-dockey-");
+    execFileSync("git", ["init", "--quiet", "--initial-branch=main"], { cwd: root });
+    const fixtures = [
+      ".test two_files",
+      '    .fixture "a.ts" ```',
+      "        function foo() {}",
+      "    ```",
+      '    .fixture "b.ts" ```',
+      "        export const b = 1;",
+      "    ```",
+      '    .expect V at "a.ts":1',
+      ".end",
+      "",
+    ].join("\n");
+    const keyed = `${HEAD("node-bound-placeless", "**/*.ts")}${[
+      ".decl defs(x: symbol)",
+      'defs(x) :- kind(n, "function_declaration"), field(n, "name", m), text(m, x).',
+      ".decl seen(d: number, x: symbol)",
+      'seen(d, x) :- node(d, root, "program", _, _), defs(x).',
+      '.violation V(at: node) "Sees foo"',
+      'V(n) :- kind(n, "program"), docof(n, d), seen(d, "foo").',
+      "",
+    ].join("\n")}${fixtures}`;
+    const unkeyedControl = `${HEAD("unkeyed-place-finding", "**/*.ts")}${[
+      ".decl defs(x: symbol)",
+      'defs(x) :- kind(n, "function_declaration"), field(n, "name", m), text(m, x).',
+      '.violation V(at: node, d: number) "Sees foo {d}"',
+      'V(n, d) :- kind(n, "program"), docof(n, d), defs("foo").',
+      "",
+    ].join("\n")}${fixtures}`;
+    put(root, ".rerail/rules/node-bound.rerail", keyed);
+    put(root, ".rerail/rules/control.rerail", unkeyedControl);
+
+    const applied = await applyMigration(options(root));
+    expect(applied.steps[0]!.items).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: "node-bound-placeless", outcome: "refuse", reason: expect.stringContaining("`seen` binds a document and reads `defs`") }),
+      expect.objectContaining({ id: "unkeyed-place-finding", outcome: "rewrite" }),
+    ]));
+    expect(readFileSync(join(root, ".rerail/rules/node-bound.rerail"), "utf8")).toBe(keyed);
+    expect(readFileSync(join(root, ".rerail/rules/control.rerail"), "utf8")).toContain(`.engine "${PORTED_ENGINE_VERSION}"`);
+  }, 120_000);
+
   it("leaves missing fixtures, future-engine rules and invalid ports unchanged", async () => {
     const root = folder("rerail-rule-refusals-");
     execFileSync("git", ["init", "--quiet", "--initial-branch=main"], { cwd: root });

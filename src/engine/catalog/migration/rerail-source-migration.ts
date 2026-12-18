@@ -419,6 +419,41 @@ class RerailFile {
     return out;
   }
 
+  /** Relations this file declares as `cross_file`, `staged`, or `.input` (never keyed per file by `DocKey`). */
+  nonPerFileDeclarations(): Set<string> {
+    const out = new Set<string>();
+    for (const directive of this.directives) {
+      if (directive.inTest) continue;
+      if (directive.key === "input") {
+        for (let k = directive.first + 2; k <= directive.last; k += 1) {
+          const token = this.tokens[k]!;
+          if (token.kind === "id") out.add(token.text);
+        }
+        continue;
+      }
+      if (directive.key !== "decl") continue;
+      const name = this.tokens[directive.first + 2];
+      if (name?.kind !== "id" || this.tokens[directive.first + 3]?.text !== "(") continue;
+      const close = this.skipGroup(directive.first + 3) - 1;
+      for (let k = close + 1; k <= directive.last; k += 1) {
+        const qualifier = this.tokens[k]!.text;
+        if (qualifier === "cross_file" || qualifier === "staged") out.add(name.text);
+      }
+    }
+    return out;
+  }
+
+  /** Relations stated by at least one bare fact (`name(…).`, no `:-`): `DocKey` never keys fact-bearing relations. */
+  factHeads(): Set<string> {
+    const out = new Set<string>();
+    for (const clause of this.clauses) {
+      if (clause.neck !== -1) continue;
+      const head = this.tokens[clause.first];
+      if (head?.kind === "id" && this.tokens[clause.first + 1]?.text === "(") out.add(head.text);
+    }
+    return out;
+  }
+
   /** The words of a setting directive after its key, as written. */
   settingWords(directive: Directive): Token[] {
     return this.tokens.slice(directive.first + 2, directive.last + 1);
@@ -490,8 +525,47 @@ const REMOVED: Record<string, { code: string; reason: string }> = Object.fromEnt
   ["lf_line", { code: "RR403", reason: "`lf_line` (str.split('\\n')) was removed in Rerail 0.3.0: no 0.3 relation splits at \\n alone; read `document_source(d, s)`'s `line_text` and split it with a regex" }],
 ] as const);
 
-/** Column types that hold a place in 0.2 (and 0.3): a relation with none of them is placeless. */
-const PLACE_TYPES: Record<string, true> = { node: true, loc: true, span: true, place: true, line: true, token: true, match: true };
+/** Column types that hold a place or document in 0.2/0.3: a relation with none of them is placeless (`doc_key.rs`). */
+const PLACE_OR_DOC_TYPES: Record<string, true> = { node: true, loc: true, span: true, place: true, line: true, token: true, match: true, doc: true };
+
+/**
+ * Core relations that bind a document (`doc_key.rs::document_facts`: `front::document_column` plus core place-bearing
+ * relations). Used when `options.signatures` does not supply `core.rerail` declarations.
+ */
+// not checkout-keyed: static core relation names from front::document_column and core.rerail
+const CORE_DOCUMENT_BINDERS: ReadonlySet<string> = new Set([
+  "doc", "docof", "node", "pkg", "unpackaged", "tape_error", "path_part", "file_name",
+  "syntax_error", "cpython_syntax_error", "source", "src_line", "clone_line", "line_count",
+  "tape_of", "rr_program", "doc_grammar", "tape_line",
+  "kind", "field", "child", "text", "op", "line", "end_line", "col", "list_len",
+  "value", "str", "strprefix", "name", "comment", "static_value", "value_type_of", "static_value_type_of",
+  "fstring_piece", "fstring_template", "node_text", "op_at", "prev_token", "token",
+  "first_token", "last_token", "token_before", "token_after", "end_point",
+  "structural_before", "structural_after", "within", "inside", "has", "within_stop",
+  "nearest", "precedes", "next_sibling", "precedes_stop", "parsed", "sub_tape",
+  "host_node", "guest_of", "guest_place", "spread", "earlier", "def_digest",
+  "visit_index", "ast_depth", "def_unit", "dfs_first", "dfs_first_memo",
+  "match_all", "match_group",
+  "node_line_number", "node_end_line_number", "node_start_column", "node_to_line",
+  "node_to_end_line", "line_to_node", "node_to_first_token", "node_to_last_token",
+  "node_to_token_before", "node_to_token_after", "node_to_end_position", "match_to_node",
+  "document_line", "document_source", "document_line_by_number", "line_number", "line_text",
+  "line_document", "token_text", "token_document", "token_line_number", "token_end_line_number",
+  "token_start_column", "token_previous", "token_next", "match_text", "match_document",
+  "match_line_number", "match_end_line_number", "match_start_column", "place_to_node",
+  "place_text", "place_document", "place_line_number", "place_end_line_number",
+  "place_start_column", "place_to_first_token", "place_to_last_token", "place_to_token_before",
+  "place_to_token_after", "place_to_end_position",
+  "node_regex_match", "node_regex_group", "line_regex_match", "line_regex_group",
+  "token_regex_match", "token_regex_group", "match_regex_match", "match_regex_group",
+]);
+
+interface PlacelessContext {
+  readonly localRelations: ReadonlyMap<string, readonly string[]>;
+  readonly signatures: ReadonlyMap<string, readonly string[]> | undefined;
+  readonly nonPerFile: ReadonlySet<string>;
+  readonly facts: ReadonlySet<string>;
+}
 
 interface SourcePort {
   readonly changes: RerailSourceChange[];
@@ -541,6 +615,12 @@ function portClauses(file: RerailFile, options: RerailSourceOptions, legacySeman
     if (types !== undefined) localRelations.set(name, types);
   }
   const own = (name: string): boolean => declared.has(name) || options.declaredElsewhere?.has(name) === true;
+  const placelessCtx: PlacelessContext = {
+    localRelations,
+    signatures: options.signatures,
+    nonPerFile: file.nonPerFileDeclarations(),
+    facts: file.factHeads(),
+  };
   if (legacySemantics) {
     for (const include of file.includes) {
       if (include.path !== "vue/vue-01.rerail") continue;
@@ -605,7 +685,7 @@ function portClauses(file: RerailFile, options: RerailSourceOptions, legacySeman
         });
       }
     }
-    if (legacySemantics) placelessReads(file, clause, atoms, localRelations).forEach(difference => differences.push(difference));
+    if (legacySemantics) placelessReads(file, clause, atoms, placelessCtx).forEach(difference => differences.push(difference));
   }
 }
 
@@ -662,22 +742,41 @@ export function migrateRerailSource(source: string, options: RerailSourceOptions
   return { source: applySourceEdits(source, edits), changes: changes.sort((a, b) => a.line - b.line), gaps, differences };
 }
 
+function hasPlaceOrDoc(types: readonly string[] | undefined): boolean {
+  return types !== undefined && types.some(type => PLACE_OR_DOC_TYPES[type] === true);
+}
+
+function isLocalPlaceless(name: string, ctx: PlacelessContext): boolean {
+  const types = ctx.localRelations.get(name);
+  return types !== undefined && !hasPlaceOrDoc(types) && !ctx.nonPerFile.has(name) && !ctx.facts.has(name);
+}
+
+function bindsDocument(name: string, ctx: PlacelessContext): boolean {
+  const local = ctx.localRelations.get(name);
+  if (local !== undefined) return hasPlaceOrDoc(local);
+  const external = ctx.signatures?.get(name);
+  if (external !== undefined) return hasPlaceOrDoc(external);
+  return CORE_DOCUMENT_BINDERS.has(name);
+}
+
 /**
- * The reads of `clause` Rerail 0.3 keys to one document where 0.2 read every file (decision 0729, as amended by #1736):
- * a rule that binds a document (`doc`, `docof`) and reads a placeless relation sharing no variable with what binds it.
+ * The reads of `clause` Rerail 0.3 keys to one document where 0.2 read every file (decision 0729, `doc_key.rs`'s
+ * `within_doc`): a placeless per-file rule that binds a document (through a document fact or a place/`doc`-bearing
+ * relation) and positively reads a placeless per-file relation sharing no variable with what binds it.
  */
-function placelessReads(file: RerailFile, clause: Clause, atoms: readonly Atom[], declared: ReadonlyMap<string, readonly string[]>): RerailSourceGap[] {
+function placelessReads(file: RerailFile, clause: Clause, atoms: readonly Atom[], ctx: PlacelessContext): RerailSourceGap[] {
+  const head = file.tokens[clause.first]?.text;
+  if (head === undefined || !isLocalPlaceless(head, ctx)) return [];
   const body = atoms.filter(atom => atom.inBody && !atom.negated && !atom.nested);
-  const binders = body.filter(atom => atom.name.text === "doc" || atom.name.text === "docof");
+  const binders = body.filter(atom => bindsDocument(atom.name.text, ctx));
   if (binders.length === 0) return [];
   const bound = new Set(binders.flatMap(atom => atom.args.map(arg => file.variable(arg)).filter((v): v is string => v !== undefined)));
+  if (bound.size === 0) return [];
   const out: RerailSourceGap[] = [];
   for (const atom of body) {
-    const types = declared.get(atom.name.text);
-    if (types === undefined || types.some(type => PLACE_TYPES[type] === true)) continue;
+    if (!isLocalPlaceless(atom.name.text, ctx)) continue;
     const variables = atom.args.map(arg => file.variable(arg)).filter((v): v is string => v !== undefined);
     if (variables.some(variable => bound.has(variable))) continue;
-    const head = file.tokens[clause.first]!.text;
     out.push({
       line: file.lineOf(atom.name.start),
       code: "per-document",
