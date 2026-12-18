@@ -25,14 +25,13 @@ import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { expect as expectPage, type Page } from "@playwright/test";
-import { gt, lt, prerelease, satisfies } from "semver";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { APPROVAL_GUARD_SKIP_REASON, assertNothingAsksForApproval, candidatePredatesApprovalRemoval, skippedPart } from "../support/approvals.js";
 import { auditSettled } from "../support/audit.js";
 import { CORE_PACKAGE, type CandidateSet } from "../support/candidate-set.js";
 import { daemonClient } from "../support/daemon-client.js";
 import { openDashboard } from "../support/dashboard.js";
-import { addPack } from "../support/pack-add.js";
+import { addPack, compatibleEarlierRelease } from "../support/pack-add.js";
 import { setUpRerail } from "../support/install.js";
 import { sandboxReview } from "../review/sandbox-review.js";
 import { journeyCandidate } from "../support/run-config.js";
@@ -62,17 +61,13 @@ async function npmField<T>(spec: string, field: string): Promise<T | undefined> 
 }
 
 /**
- * The newest release of `npmName` older than `version` whose peer range on core takes `core`, or undefined when there is
- * none. A prerelease is never an earlier release: it is no state a user is upgrading from.
+ * The newest release of `npmName` older than `version` whose peer range on core takes `core` (excluding pre-0.3.0 packs
+ * rejected on 0.3.0+ cores), or undefined when there is none. A prerelease is never an earlier release: it is no state
+ * a user is upgrading from.
  */
 async function earlierRelease(npmName: string, version: string, core: string): Promise<string | undefined> {
   const published = await npmField<string | string[]>(npmName, "versions");
-  const earlier = [published ?? []].flat().filter((each) => prerelease(each) === null && lt(each, version)).sort((a, b) => (gt(a, b) ? -1 : 1));
-  for (const each of earlier) {
-    const range = (await npmField<string>(`${npmName}@${each}`, `peerDependencies.${CORE_PACKAGE}`)) ?? "*";
-    if (satisfies(core, range, { includePrerelease: true })) return each;
-  }
-  return undefined;
+  return compatibleEarlierRelease([published ?? []].flat(), version, core, (each) => npmField<string>(`${npmName}@${each}`, `peerDependencies.${CORE_PACKAGE}`));
 }
 
 /**

@@ -271,14 +271,24 @@ async function buildStart(rerail: Sandbox, previous: CandidateSet): Promise<void
   }
 
   // A session breaks it once, and is steered: in the write's own turn from FIRST_CORE_STEERING_A_NEW_SESSIONS_FIRST_EDIT.
-  // An older release may still be opening the new session's rules at its first write (#623), and steers at its next call.
+  // An older release may still be opening the new session's rules at its first write (#623), and steers at a later call
+  // once its evaluator finishes opening.
   const session = scriptedSession(rerail, "claude-code", "update-before");
   await session.start();
   const broken = await session.write("src/debug.ts", BREAKS_RULE);
   const steersLate = predatesRelease(previous.core, FIRST_CORE_STEERING_A_NEW_SESSIONS_FIRST_EDIT);
-  const next = steersLate && steerFor("src/debug.ts", broken) === undefined ? await session.shell("git status --short") : undefined;
-  const steer = steerFor("src/debug.ts", broken, next);
-  expect(steer, `${broken.output}\n${next?.output ?? ""}`).toBeDefined();
+  const followUps: Awaited<ReturnType<typeof session.shell>>[] = [];
+  let steer = steerFor("src/debug.ts", broken);
+  if (steersLate && steer === undefined) {
+    const deadline = Date.now() + 30_000;
+    while (steer === undefined && Date.now() < deadline) {
+      const next = await session.shell("git status --short");
+      followUps.push(next);
+      steer = steerFor("src/debug.ts", next);
+      if (steer === undefined && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 1000));
+    }
+  }
+  expect(steer, [broken.output, ...followUps.map((turn) => turn.output)].join("\n")).toBeDefined();
   expect(steer!.text).toContain(RULE_ID);
   await session.stop();
 }
