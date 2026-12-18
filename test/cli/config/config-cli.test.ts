@@ -90,9 +90,9 @@ async function configWith(npm: NpmRunner | undefined, root: string, ...args: str
 }
 
 /** `rerail config <args>` in `root` with `npm` for its registry and `env` for `RERAIL_CHANNEL`. */
-async function configIn({ npm, env }: { npm: NpmRunner | undefined; env: NodeJS.ProcessEnv }, root: string, ...args: string[]): Promise<{ status: number; out: string }> {
+async function configIn({ npm, env, home }: { npm: NpmRunner | undefined; env: NodeJS.ProcessEnv; home?: string }, root: string, ...args: string[]): Promise<{ status: number; out: string }> {
   const out: string[] = [];
-  const status = await runConfigCommand(args, () => "usage", { cwd: root, out: { write: text => out.push(text) }, env, ...(npm === undefined ? {} : { npm }) });
+  const status = await runConfigCommand(args, () => "usage", { cwd: root, out: { write: text => out.push(text) }, env, ...(npm === undefined ? {} : { npm }), ...(home === undefined ? {} : { home }) });
   return { status, out: out.join("") };
 }
 
@@ -610,8 +610,14 @@ describe("rerail config migrate", () => {
       files: { ".rerail/packs.json": packsFile([]), ".rerail/rerail.json": manifest({ core: ">=0.3.2-0", packs: [] }) },
       says: ".rerail/rerail.json lists packs, and so does .rerail/packs.json",
     },
-  ])("writes nothing for $name, and says why", async ({ files, says }) => {
-    runningRerail();
+    {
+      name: "a manifest whose core it raises to the channel's floor, and which references a folder without its file",
+      files: { ".rerail/packs.json": packsFile(ENTRIES), ".rerail/rerail.json": manifest({ core: ">=0.3.2-0", channel: "canary", configs: ["web"] }), ...OWN_PACK, "web/a.py": "" },
+      says: ".rerail/rerail.json lists web in configs, which holds no web/.rerail/rerail.json",
+      running: "0.3.3",
+    },
+  ])("writes nothing for $name, and says why", async ({ files, says, running }) => {
+    runningRerail(running);
     const root = repository(files);
     const { status, out } = await config(root, "migrate");
     expect(status).toBe(1);
@@ -789,6 +795,21 @@ describe("rerail config install", () => {
     expect((await configWith(npm, root, "install", "--prefix", prefix)).status).toBe(0);
     expect(installs).toEqual([]);
     expect(existsSync(join(prefix, "packs", "node_modules", "@neralabs", "rerail-pack-complexity"))).toBe(false);
+  });
+
+  it("installs without --prefix into a folder of the Rerail home's own for each repository", async () => {
+    vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    runningRerail("0.3.2");
+    const home = folder("rerail-config-install-home-");
+    const { npm } = registryNpm(REGISTRY);
+    const bins = [];
+    for (const root of [repository({ ".rerail/rerail.json": manifest(CANARY) }), repository({ ".rerail/rerail.json": manifest(CANARY) })]) {
+      const { status, out } = await configIn({ npm, env: {}, home }, root, "install", "--json");
+      expect(status).toBe(0);
+      bins.push((JSON.parse(out) as { bin: string }).bin);
+    }
+    expect(bins.map(bin => bin.startsWith(join(home, "rerail-config-installs")))).toEqual([true, true]);
+    expect(bins[0]).not.toBe(bins[1]);
   });
 
   it("leaves no core behind when its signature check fails, so the next run installs it again", async () => {

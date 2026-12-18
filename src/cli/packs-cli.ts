@@ -55,7 +55,7 @@ import {
   type PackUpdateRun,
   type PackVersion,
 } from "../setup/rule-pack-store.js";
-import { callerChannel, checkoutChannel } from "../setup/configuration-resolution.js";
+import { checkoutChannel, packsUpdateChannelSlot } from "../setup/configuration-resolution.js";
 import { withPacksLock } from "../setup/packs-lock.js";
 import { runPacksCalibrateCommand } from "./packs-calibrate.js";
 import { folderFromAnswer } from "./repository-setup.js";
@@ -769,15 +769,15 @@ function mergedPackLines(merged: readonly MergedPack[]): string[] {
  * loads, one at a time, each step on stderr as it starts. A pack npm could not be asked about is a warning; one that
  * could not be installed, or does not load, is put back and fails the command, naming why.
  */
-async function update(args: readonly string[], usage: () => string, store: PackStore): Promise<number> {
+async function update(args: readonly string[], usage: () => string, store: PackStore, restricted: boolean): Promise<number> {
   parseArguments(args, { flags: [], options: [] }, argument => `Unknown packs update option: ${argument}\n\n${usage()}`);
   if (installedPackDirectories(store.home).length === 0) {
     write(["No rule packs are installed. `rerail packs recommend` suggests them for what a repository is built with."]);
     return 0;
   }
   // The channel slot (Decision 0807): this checkout's `.rerail/rerail.json`'s, else `RERAIL_CHANNEL`, else the update
-  // channel `rerail update` recorded.
-  const channel = checkoutChannel(process.cwd()) ?? callerChannel(undefined) ?? updateChannel(store.home);
+  // channel `rerail update` recorded; under a signed profile, the recorded one.
+  const channel = packsUpdateChannelSlot(restricted ? undefined : checkoutChannel(process.cwd()), process.env, updateChannel(store.home), restricted);
   const run = await updatePacks(store, streamProgress(process.stderr), undefined, channel);
   if (run.problems.length > 0) {
     process.stderr.write(`warning: could not check every rule pack for a newer version: ${run.problems.map(clean).join("; ")}\n`);
@@ -791,7 +791,7 @@ async function update(args: readonly string[], usage: () => string, store: PackS
   return 1;
 }
 
-type PacksSubcommand = (args: readonly string[], usage: () => string, store: PackStore) => number | Promise<number>;
+type PacksSubcommand = (args: readonly string[], usage: () => string, store: PackStore, restricted: boolean) => number | Promise<number>;
 
 /** By the word a person types: a Map, so a word like `toString` is no subcommand. */
 const PACKS_SUBCOMMANDS: ReadonlyMap<string, PacksSubcommand> = new Map<string, PacksSubcommand>([
@@ -805,11 +805,13 @@ const PACKS_SUBCOMMANDS: ReadonlyMap<string, PacksSubcommand> = new Map<string, 
 
 /**
  * `rerail packs list|add|remove|update|recommend|calibrate`, on `store`'s home (`list` without a subcommand). `add`,
- * `remove` and `update` hold the packs lock while npm installs or removes.
+ * `remove` and `update` hold the packs lock while npm installs or removes. `restricted`: a signed profile restricts
+ * updates to a channel, which `packs update` then keeps (the channel `rerail update` recorded) whatever a checkout's
+ * file or the environment names.
  */
-export async function runPacksCommand(args: readonly string[], usage: () => string, store: PackStore = npmPackStore()): Promise<number> {
+export async function runPacksCommand(args: readonly string[], usage: () => string, store: PackStore = npmPackStore(), restricted = false): Promise<number> {
   const [subcommand = "list", ...rest] = args;
   const run = PACKS_SUBCOMMANDS.get(subcommand);
   if (run === undefined) throw new Error(`Unknown packs command: ${subcommand}\n\n${usage()}`);
-  return await run(rest, usage, store);
+  return await run(rest, usage, store, restricted);
 }

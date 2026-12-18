@@ -117,7 +117,8 @@ import {
   type UpdateStatus,
 } from "../setup/updater.js";
 import { packsLeftOutByCore } from "../setup/rule-pack-store.js";
-import { callerChannel, checkoutChannel } from "../setup/configuration-resolution.js";
+import { CHANNEL_VARIABLE, checkoutChannel, updateChannelSlot } from "../setup/configuration-resolution.js";
+import { isRerailChannel } from "../engine/catalog/repository-rules/repository-manifest.js";
 import { formatDuration, streamProgress } from "../runtime/progress.js";
 
 const MANAGED_CHILD_ARGUMENT = "--rerail-managed-child";
@@ -190,9 +191,14 @@ function leftOutPackLines(coreVersion: string, leftOut: readonly string[]): stri
  * moves each installed rule pack to the newest version it loads (`rerail packs update`), as its own CLI, so a pack made
  * for that core is checked by that core's engine. Nothing to do with no pack installed.
  */
-async function updatePacksWithActiveVersion(home: string, updater: ManagedUpdater): Promise<number> {
+async function updatePacksWithActiveVersion(home: string, updater: ManagedUpdater, channel: string | undefined): Promise<number> {
   if (installedPackDirectories(home).length === 0) return 0;
-  return await runChild(process.execPath, [join(updater.currentLink, ENTRY_POINTS.cli), MANAGED_CHILD_ARGUMENT, "packs", "update"]);
+  // The packs follow the channel core was updated on: as the caller's channel (`RERAIL_CHANNEL`), which the checkout's
+  // file outranks as it did for core, and a signed profile's recorded channel too. A dist-tag that is no channel is the
+  // recorded one already.
+  const environment = Object.fromEntries(Object.entries(process.env).filter(([name]) => name !== CHANNEL_VARIABLE));
+  const env = channel !== undefined && isRerailChannel(channel) ? { ...environment, [CHANNEL_VARIABLE]: channel } : environment;
+  return await runChild(process.execPath, [join(updater.currentLink, ENTRY_POINTS.cli), MANAGED_CHILD_ARGUMENT, "packs", "update"], env);
 }
 
 /** `rerail update --help`: the `rerail update` lines of `rerail help`, so the two cannot drift apart. */
@@ -681,13 +687,10 @@ async function runUpdateCommand(
     return 0;
   }
   // The channel slot (Decision 0807): the one this checkout's `.rerail/rerail.json` names, else `--channel` or
-  // `RERAIL_CHANNEL`, else `latest` (the updater's own default).
-  const named = checkoutChannel(process.cwd());
-  const given = selectedChannel(args) ?? callerChannel(undefined);
-  if (named !== undefined && given !== undefined && given !== named) {
-    process.stderr.write(`rerail: this repository's .rerail/rerail.json names the ${named} channel, so Rerail updates on ${named}, not ${given}.\n`);
-  }
-  const channel = authorizedUpdateChannel(policy, named ?? given);
+  // `RERAIL_CHANNEL`, else `latest` (the updater's own default); under a signed profile, its channel.
+  const slot = updateChannelSlot(checkoutChannel(process.cwd()), selectedChannel(args), process.env, policy?.channel);
+  if (slot.note !== undefined) process.stderr.write(`${slot.note}\n`);
+  const channel = authorizedUpdateChannel(policy, slot.channel);
   if (action === "check") {
     printUpdateCheck(await updater.check(channel));
     return 0;
@@ -711,7 +714,7 @@ async function runUpdateCommand(
   ]);
   // The refresh's failure stays the last thing said, and the packs wait for a refresh that worked.
   if (refreshed !== 0) return refreshed;
-  return await updatePacksWithActiveVersion(home, updater);
+  return await updatePacksWithActiveVersion(home, updater, channel);
 }
 
 /**
@@ -1127,7 +1130,8 @@ async function runRulesFamilyCommand(args: readonly string[]): Promise<number> {
 }
 
 /** Every command that runs without the signed update policy; undefined for a word that is none of them. */
-async function runProjectCommand(command: string, args: readonly string[], { home, updater, packageVersion }: CommandContext): Promise<number | undefined> {
+async function runProjectCommand(command: string, args: readonly string[], context: CommandContext): Promise<number | undefined> {
+  const { home, updater, packageVersion } = context;
   switch (command) {
     case "setup": return await runSetupCommand(args, { home, packageRoot, updater });
     case "install": return await runInstallCommand(args, { home, packageRoot, updater });
@@ -1136,7 +1140,8 @@ async function runProjectCommand(command: string, args: readonly string[], { hom
     case "rules": return await runRulesFamilyCommand(args);
     case "show-me": return runShowMeCommand(args, usage);
     case "support-bundle": return await runSupportBundleCommand(args, usage, { packageVersion });
-    case "packs": return await runPacksCommand(args, usage);
+    // A signed profile keeps `packs update` on the channel it recorded, whatever a checkout's file names.
+    case "packs": return await runPacksCommand(args, usage, undefined, args[0] === "update" && await signedUpdatePolicy(context.activation, context.profileStore, context.profile) !== undefined);
     // Reads the repository's `.rerail` files alone: no database, no daemon, no Rerail set up here.
     case "config": return await runConfigCommand(args, usage);
     case "reset": return runResetCommand(args, usage);

@@ -8,12 +8,13 @@
  * nothing. The packs lock of `<prefix>` holds the whole install, so two runs into one folder take turns.
  */
 import { createHash, randomUUID } from "node:crypto";
-import { mkdirSync, readFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { installedPackageName, installedPackDirectories, installedPacksPrefix } from "../engine/catalog/rule-catalog.js";
 import type { ConfigurationProblem } from "../engine/catalog/repository-rules/tree-configuration.js";
 import { removeScratch, removeWithRetry, renameWithRetry } from "../engine/file-replace.js";
 import { RERAIL_PACKAGE_NAME } from "../engine/package-root.js";
+import { CONFIG_INSTALLS_DIR } from "../engine/storage/rerail-home.js";
 import type { Progress } from "../runtime/progress.js";
 import type { Resolution } from "./configuration-resolution.js";
 import { withPacksLock } from "./packs-lock.js";
@@ -41,11 +42,20 @@ export interface InstallDocument {
 const CORE_FOLDER = "core";
 
 /**
+ * How long a run waits for another run into the same prefix: one may be installing core, which npm may take up to 20
+ * minutes to download (`NPM_INSTALL_TIMEOUT_MS`), and the packs after it.
+ */
+const INSTALL_LOCK_WAIT_MS = 25 * 60_000;
+
+/** Whether `name`, in an install's prefix, is a core staging folder: a run's that failed or was killed, once none is running. */
+const isCoreStaging = (name: string): boolean => name.startsWith(`.${CORE_FOLDER}.`) && name.endsWith(".staging");
+
+/**
  * Where `rerail config install` installs for the repository at `root` without `--prefix`: a folder of the Rerail home's
  * own for that repository, so two repositories never undo each other's packs.
  */
 export const defaultInstallPrefix = (home: string, root: string): string =>
-  join(home, "installs", createHash("sha256").update(root).digest("hex").slice(0, 16));
+  join(home, CONFIG_INSTALLS_DIR, createHash("sha256").update(root).digest("hex").slice(0, 16));
 
 /** The `rerail` npm links for the core installed in `prefix`. */
 export const installedBin = (prefix: string, platform: NodeJS.Platform = process.platform): string =>
@@ -66,6 +76,8 @@ function installedCoreVersion(prefix: string): string | undefined {
  * `installVersion` and its checks pass, and is removed whatever fails.
  */
 async function installCore(core: PackageRegistry, version: string, prefix: string, progress: Progress): Promise<void> {
+  // The lock is held: a staging folder here is one a run left that failed or was killed.
+  await Promise.all(readdirSync(prefix).filter(isCoreStaging).map(async name => await removeScratch(join(prefix, name))));
   const staging = join(prefix, `.${CORE_FOLDER}.${randomUUID()}.staging`);
   try {
     await core.installVersion(version, staging, progress);
@@ -96,12 +108,13 @@ export async function installResolution(
     problems,
   });
   if (version === null || resolution.problems.length > 0) return document(false, resolution.problems);
-  mkdirSync(prefix, { recursive: true, mode: 0o700 });
-  return await withPacksLock(prefix, async () => {
+  const notInstalled = (error: unknown): InstallDocument =>
+    document(false, [{ file: "", message: `${RERAIL_PACKAGE_NAME}@${version} was not installed into ${prefix}: ${reason(error)}` }]);
+  const installLocked = async (): Promise<InstallDocument> => {
     try {
       if (installedCoreVersion(prefix) !== version) await installCore(core, version, prefix, progress);
     } catch (error) {
-      return document(false, [{ file: "", message: `${RERAIL_PACKAGE_NAME}@${version} was not installed into ${prefix}: ${reason(error)}` }]);
+      return notInstalled(error);
     }
     const packs = resolution.packs.map(pack => ({ ...pack, version: pack.version! }));
     const store = storeOf(prefix);
@@ -125,5 +138,11 @@ export async function installResolution(
       }
     }
     return document(true, problems);
-  });
+  };
+  try {
+    mkdirSync(prefix, { recursive: true, mode: 0o700 });
+    return await withPacksLock(prefix, installLocked, { waitMs: INSTALL_LOCK_WAIT_MS });
+  } catch (error) {
+    return notInstalled(error);
+  }
 }

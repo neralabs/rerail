@@ -453,14 +453,35 @@ export function treeConfiguration(root: string, at?: RulesRefTree, coreVersion?:
   const label = at === undefined ? file : `${at.ref}:${file}`;
   const configs = manifest.manifest?.configs ?? [];
   if (configs.length === 0) return withChannel({ core, packs: packs === undefined ? undefined : { packs, file, label, fileOf: new Map(), files: [file], ...ref }, watched: [] });
-  const referenced = referencedConfigurations(root, at, configs, REPOSITORY_MANIFEST_FILE);
-  const named = (name: string): string => at === undefined ? name : `${at.ref}:${name}`;
-  const merged = referenced.problem === undefined ? withOwnRulesListed([...packs ?? [], ...referenced.packs], referenced, file, named) : undefined;
-  const problem = referenced.problem ?? merged!.problem ?? listedTwice(merged!.packs, referenced.fileOf, file, named)
-    ?? referencedBeforeChannelFloor(referenced, core?.range, named);
+  const { referenced, merged, problem } = withReferenced(root, at, configs, packs ?? [], file, core?.range);
   if (problem !== undefined) return withChannel({ core, packs: undefined, problem: { kind: "packs" as const, ...problem }, watched: referenced.watched });
   const files = [...new Set([file, REPOSITORY_MANIFEST_FILE, ...referenced.files])];
-  return withChannel({ core, packs: { packs: merged!.packs, file, label, fileOf: referenced.fileOf, files, ...ref }, watched: referenced.watched });
+  return withChannel({ core, packs: { packs: merged, file, label, fileOf: referenced.fileOf, files, ...ref }, watched: referenced.watched });
+}
+
+/**
+ * The folders `configs` references (Decision 0800 §9), read under the top level's `packs` (listed in `file`) and its
+ * `core` range `range`: what they give, the packs of every file together, and the first problem of reading them beside
+ * one another, naming its file.
+ */
+function withReferenced(
+  root: string, at: RulesRefTree | undefined, configs: readonly string[], packs: readonly DeclaredPack[], file: string, range: string | undefined,
+): { referenced: ReferencedConfigurations; merged: DeclaredPack[]; problem?: ConfigurationProblem } {
+  const referenced = referencedConfigurations(root, at, configs, REPOSITORY_MANIFEST_FILE);
+  if (referenced.problem !== undefined) return { referenced, merged: [], problem: referenced.problem };
+  const named = (name: string): string => at === undefined ? name : `${at.ref}:${name}`;
+  const merged = withOwnRulesListed([...packs, ...referenced.packs], referenced, file, named);
+  const problem = merged.problem ?? listedTwice(merged.packs, referenced.fileOf, file, named) ?? referencedBeforeChannelFloor(referenced, range, named);
+  return { referenced, merged: merged.packs, ...(problem === undefined ? {} : { problem }) };
+}
+
+/**
+ * Why the folders a top-level `.rerail/rerail.json` in the working tree at `root` would reference (`configs`) cannot be
+ * read beside the `packs` it would list under its `core`, as `treeConfiguration` reads them: for a command that writes
+ * that file (`rerail config migrate`) and checks the result before it does. Undefined when they can.
+ */
+export function referencedConfigurationProblem(root: string, configs: readonly string[], packs: readonly DeclaredPack[], core: string): ConfigurationProblem | undefined {
+  return configs.length === 0 ? undefined : withReferenced(root, undefined, configs, packs, REPOSITORY_MANIFEST_FILE, core).problem;
 }
 
 /**

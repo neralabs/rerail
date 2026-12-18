@@ -41,6 +41,7 @@ import {
 import {
   declaredFolderProblems,
   PackConflictError,
+  referencedConfigurationProblem,
   resolveRulesRef,
   treeConfiguration,
   type ConfigurationProblem,
@@ -353,8 +354,12 @@ function runMigrate(args: readonly string[], usage: () => string, place: ConfigP
     const check = checkRepositoryManifestText(text, path, coreVersion);
     if (!check.ok) problems.push(check.reason);
     else {
-      const declared = { packs: check.manifest!.packs!, file: REPOSITORY_MANIFEST_FILE, label: REPOSITORY_MANIFEST_FILE, fileOf: new Map(), files: [REPOSITORY_MANIFEST_FILE] };
+      const written = check.manifest!;
+      const declared = { packs: written.packs!, file: REPOSITORY_MANIFEST_FILE, label: REPOSITORY_MANIFEST_FILE, fileOf: new Map(), files: [REPOSITORY_MANIFEST_FILE] };
       problems.push(...declaredFolderProblems(root, declared).map(problem => problem.message));
+      // The folders it references, read as a scan reads them beside these packs: the check `treeConfiguration` makes.
+      const referenced = referencedConfigurationProblem(root, written.configs ?? [], written.packs!, written.core);
+      if (referenced !== undefined) problems.push(referenced.message);
     }
   }
   if (problems.length > 0) {
@@ -438,8 +443,9 @@ async function runResolve(args: readonly string[], usage: () => string, place: C
 
 /**
  * `rerail config install [--prefix <dir>] [--json] [--rules-ref <ref>] [--repo <dir>] [--channel <channel>]`:
- * what `config resolve` gives, installed into `--prefix` (default: the Rerail home's folder for that core version, as
- * `rerail update` installs it), the packs into its `packs/`. Prints the installed `rerail`, or `rerail.install/1`.
+ * what `config resolve` gives, installed into `--prefix` (default: a folder of the Rerail home's own for the
+ * repository), core into its `core/` and the packs into its `packs/`. Prints the installed `rerail`, or
+ * `rerail.install/1`.
  * Progress goes to stderr. Exit 0 when everything was installed, 1 otherwise.
  */
 async function runInstall(args: readonly string[], usage: () => string, place: ConfigPlace): Promise<number> {

@@ -11,7 +11,7 @@ import semver from "semver";
 import type { PublishedPack } from "../engine/catalog/packs-file/packs-file.js";
 import { RERAIL_PACKAGE_NAME } from "../engine/package-root.js";
 import { satisfiesCoreRange } from "../engine/catalog/rule-catalog.js";
-import { runGit } from "../engine/git.js";
+import { GitUnavailableError, runGit } from "../engine/git.js";
 import {
   checkRepositoryManifest,
   DEFAULT_RERAIL_CHANNEL,
@@ -49,10 +49,54 @@ export const channelSlot = (file: RerailChannel | undefined, caller: RerailChann
  * key, or for a file that cannot be read: its problem is `rerail config check`'s to report, not an update's.
  */
 export function checkoutChannel(cwd: string): RerailChannel | undefined {
-  const top = runGit(cwd, ["rev-parse", "--show-toplevel"]);
+  let top;
+  try {
+    top = runGit(cwd, ["rev-parse", "--show-toplevel"]);
+  } catch (error) {
+    // No Git on this machine: no checkout to read a channel from.
+    if (error instanceof GitUnavailableError) return undefined;
+    throw error;
+  }
   if (top.status !== 0) return undefined;
   const read = checkRepositoryManifest(top.stdout.replace(/\n$/u, ""), null);
   return read.ok ? read.manifest?.channel : read.floored?.channel;
+}
+
+/** The channel `rerail update` asks for, and what to say when it sets one aside. */
+export interface UpdateChannel {
+  /** The channel to ask for; undefined for the updater's own default (`latest`). */
+  readonly channel: string | undefined;
+  readonly note?: string;
+}
+
+/**
+ * `rerail update`'s channel slot: the checkout's file's (`file`), else `--channel` (`flag`, any dist-tag), else
+ * `RERAIL_CHANNEL` in `env`, else the updater's default. Under a signed profile that restricts updates to `restricted`,
+ * the file's channel and the environment's are defaults, not requests: only `--channel` is asked for, and the profile
+ * decides the rest. `RERAIL_CHANNEL` is read only where neither the file nor `--channel` names a channel.
+ */
+export function updateChannelSlot(file: RerailChannel | undefined, flag: string | undefined, env: NodeJS.ProcessEnv, restricted: string | undefined): UpdateChannel {
+  if (restricted !== undefined) {
+    const note = file !== undefined && file !== (flag ?? restricted)
+      ? `rerail: Rerail updates on ${flag ?? restricted}, as its signed profile allows, not on ${file}, which this repository's .rerail/rerail.json names.`
+      : undefined;
+    return { channel: flag, ...(note === undefined ? {} : { note }) };
+  }
+  if (file === undefined) return { channel: flag ?? callerChannel(undefined, env) };
+  const note = flag !== undefined && flag !== file
+    ? `rerail: this repository's .rerail/rerail.json names the ${file} channel, so Rerail updates on ${file}, not ${flag}.`
+    : undefined;
+  return { channel: file, ...(note === undefined ? {} : { note }) };
+}
+
+/**
+ * `rerail packs update`'s channel slot: the checkout's file's (`file`), else `RERAIL_CHANNEL` in `env`, else the channel
+ * `rerail update` recorded (`recorded`). Under a signed profile (`restricted`), the recorded channel, which the profile
+ * set, whatever the file or the environment name.
+ */
+export function packsUpdateChannelSlot(file: RerailChannel | undefined, env: NodeJS.ProcessEnv, recorded: string, restricted: boolean): string {
+  if (restricted) return recorded;
+  return file ?? callerChannel(undefined, env) ?? recorded;
 }
 
 /** A published pack as a resolution gives it: `version` null when none could be resolved, with a problem saying why. */
@@ -122,7 +166,11 @@ export async function resolvePackVersion(
     if (found === undefined) return problem(`${file} lists ${pack.packageName}, which has no version on the ${channel} channel. Pin a version, or change channel.`);
     const { version, from } = found;
     const viewed = (await registry.viewed(pack.packageName, [version])).get(version);
-    if (viewed === undefined) return problem(`${file} pins ${pack.packageName}@${version}, which npm does not have`);
+    if (viewed === undefined) {
+      return problem(from === null
+        ? `${file} pins ${pack.packageName}@${version}, which npm does not have`
+        : `${file} lists ${pack.packageName}, whose ${from} tag names ${version}, which npm does not have`);
+    }
     if (fitsCore(viewed, core, pack.packageName)) return found;
     return problem(from !== null
       ? `${file} lists ${pack.packageName}, whose ${channel} version ${onChannel(channel, version, from)} needs Rerail ${viewed.coreRange}, not ${core}. Pin a version for ${core}, or change channel.`

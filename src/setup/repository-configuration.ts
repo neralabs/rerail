@@ -78,11 +78,19 @@ export function repositoryConfiguration(
   const ownRules = ruleFilesIn(worktreeRulesDirectory(root))?.length ?? 0;
   const coreVersion = repositoryManifestStamp(root) === "-" ? undefined : options?.coreVersion ?? activeCoreVersion(options?.home);
   const { packs: declared, problem, channel: named } = treeConfiguration(root, undefined, coreVersion);
-  const channel = channelSlot(named, callerChannel(undefined));
-  if (problem?.kind === "manifest") return { ownRules, packs: [], channel, problem: problem.message };
+  if (problem?.kind === "manifest") return { ownRules, packs: [], channel: channelSlot(named, undefined), problem: problem.message };
   if (ownRules === 0 && declared === undefined && problem === undefined) return undefined;
+  // `RERAIL_CHANNEL` is read only for a file that names no channel; a value that is no channel is the configuration's problem.
+  let caller: RerailChannel | undefined;
+  let callerProblem: string | undefined;
+  try {
+    caller = named === undefined ? callerChannel(undefined) : undefined;
+  } catch (error) {
+    callerProblem = error instanceof Error ? error.message : String(error);
+  }
   const packs = declared === undefined ? [] : declared.packs.map((pack): ConfiguredPack => pack.kind === "published" ? { kind: "published", pack, file: labelOf(declared, pack) } : repositoryPackSummary(root, pack, labelOf(declared, pack)));
-  return { ownRules, packs, channel, ...(problem === undefined ? {} : { problem: problem.message }) };
+  const why = problem?.message ?? callerProblem;
+  return { ownRules, packs, channel: channelSlot(named, caller), ...(why === undefined ? {} : { problem: why }) };
 }
 
 /** Why the configuration cannot be used as it is: the file, or a listed folder, cannot be read. */

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { PublishedPack, RerailChannel, TreeConfiguration } from "../../src/engine/index.js";
-import { callerChannel, resolveConfiguration } from "../../src/setup/configuration-resolution.js";
+import { callerChannel, packsUpdateChannelSlot, resolveConfiguration, updateChannelSlot } from "../../src/setup/configuration-resolution.js";
 import type { ResolutionRegistry, ViewedPack } from "../../src/setup/index.js";
 
 /** A package on the fake registry: its dist-tags, and each version with the core range it names. */
@@ -141,6 +141,33 @@ describe("resolveConfiguration", () => {
     // latest takes only latest.
     const latest = await resolveConfiguration(tree(undefined, "latest", [published("react")]), REGISTRY);
     expect(latest.packs).toEqual([{ id: "react", packageName: "@neralabs/rerail-pack-react", version: "0.2.2", pinned: false, from: "latest" }]);
+  });
+
+  it("gives rerail update and rerail packs update the same slot, a signed profile's channel taking the place of the file's and the environment's", () => {
+    const env = { RERAIL_CHANNEL: "next" };
+    expect([
+      updateChannelSlot("canary", "next", env, undefined),
+      updateChannelSlot(undefined, "beta", env, undefined),
+      updateChannelSlot(undefined, undefined, env, undefined),
+      updateChannelSlot(undefined, undefined, {}, undefined),
+      updateChannelSlot("canary", undefined, { RERAIL_CHANNEL: "nope" }, undefined),
+      updateChannelSlot("canary", undefined, env, "latest"),
+      updateChannelSlot("latest", "latest", env, "latest"),
+    ]).toEqual([
+      { channel: "canary", note: "rerail: this repository's .rerail/rerail.json names the canary channel, so Rerail updates on canary, not next." },
+      { channel: "beta" },
+      { channel: "next" },
+      { channel: undefined },
+      { channel: "canary" },
+      { channel: undefined, note: "rerail: Rerail updates on latest, as its signed profile allows, not on canary, which this repository's .rerail/rerail.json names." },
+      { channel: "latest" },
+    ]);
+    expect([
+      packsUpdateChannelSlot("canary", env, "latest", false),
+      packsUpdateChannelSlot(undefined, env, "latest", false),
+      packsUpdateChannelSlot(undefined, {}, "latest", false),
+      packsUpdateChannelSlot("canary", env, "latest", true),
+    ]).toEqual(["canary", "next", "latest", "latest"]);
   });
 
   it("resolves nothing for a configuration that cannot be read, with its problem", async () => {

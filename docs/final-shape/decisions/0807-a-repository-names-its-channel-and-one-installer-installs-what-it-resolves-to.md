@@ -45,7 +45,12 @@ practice each deployment chose differently for the same repository, so a scan's 
    `rerail packs update` read the same slot. In a checkout whose file names a channel, both update on that channel.
    Otherwise `rerail update` takes `--channel` or `RERAIL_CHANNEL`, and `rerail packs update` takes `RERAIL_CHANNEL`
    or the channel `rerail update` recorded. When `rerail update --channel` differs from the file's channel, it says
-   which one it used.
+   which one it used. `rerail update` runs `rerail packs update` with its channel as `RERAIL_CHANNEL`, so the packs
+   follow core. Under a signed profile that restricts updates to a channel, the file's channel and `RERAIL_CHANNEL`
+   are defaults, not requests: `rerail update` asks only for an explicit `--channel` and otherwise takes the
+   profile's channel, saying when it set the file's aside, and `rerail packs update` keeps the recorded channel.
+   `RERAIL_CHANNEL` is read only where the file names no channel; a value that is no channel is an error there, and
+   set-up's configuration problem.
 
 3. **A floor.** A file that names a `channel`, or lists a published pack without `version` (its own, or one in a
    folder it references), must have a `core` that admits no release before 0.3.3, the first release that reads
@@ -114,8 +119,10 @@ practice each deployment chose differently for the same repository, so a scan's 
      install and its checks pass; a failed one is removed, so it is never taken for an installed core. The published
      packs go into `<dir>/packs`, through `rerail packs`'s store (`npmPackStore`). Nothing runs an install script.
    - Without `--prefix`, `<dir>` is a folder of the Rerail home's own for the repository
-     (`installs/<hash of its path>`), so two repositories never undo each other's packs.
-   - The packs lock of `<dir>` holds the whole install, so two runs into one folder take turns. What is already there
+     (`rerail-config-installs/<hash of its path>`), so two repositories never undo each other's packs. `rerail
+     uninstall --delete-data` removes it with the rest of the home.
+   - The packs lock of `<dir>` holds the whole install, so two runs into one folder take turns (one gives up after 25
+     minutes); a staging folder a killed run left is removed by the next. What is already there
      at the resolved version is kept, and a pack the resolution no longer lists is removed. A second run with nothing
      changed installs nothing.
    - It prints the installed `rerail` (`<dir>/core/node_modules/.bin/rerail`), or with `--json`:
@@ -168,6 +175,8 @@ practice each deployment chose differently for the same repository, so a scan's 
   - the ladder: a pack without a `canary` or `next` tag takes its `latest` on `canary`; core without a `canary` tag
     takes `next`'s, an error when `core` leaves it out; a pack whose `next` needs a newer core is an error, not its
     `latest`; `latest` takes `latest` only;
+  - `rerail update`'s and `rerail packs update`'s slot, a signed profile's channel taking the file's and the
+    environment's place;
   - the mismatch error when the channel's core is outside `core`;
   - the error naming the pack when its channel version needs another core, when it has no version on the channel,
     when its pin excludes the core, and when npm lacks it;
@@ -186,7 +195,9 @@ practice each deployment chose differently for the same repository, so a scan's 
   - `config install` into a temporary prefix from a fake npm registry: core, its engine and the packs at the resolved
     versions; a second run installs nothing; a dropped pack is removed; a core whose signature check fails leaves
     nothing behind and is installed by the next run; a configuration that does not resolve installs nothing;
-  - `config migrate` keeps `channel` and sets `core` to the floor;
+  - `config install` without `--prefix`, into a folder per repository in the Rerail home;
+  - `config migrate` keeps `channel` and sets `core` to the floor, and writes nothing when a folder the manifest
+    references is not valid;
   - a referenced folder's following pack under a `core` below the floor is refused.
 - `test/cli/headless-scan-packs.test.ts`: a scan runs a following pack at the version for the running core, on the
   file's channel, else `--channel`, else `latest`.

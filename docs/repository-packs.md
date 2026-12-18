@@ -51,8 +51,8 @@ its packs (decision 0800):
   (`--channel`, or `RERAIL_CHANNEL`), else `latest`. A caller's channel never overrides one the file names.
   `rerail update` and `rerail packs update` in the repository update on the file's channel too. A file that names a
   channel, or lists a published pack without `version`, needs `"core": ">=0.3.3-0"`; one without it is refused with
-  the line to write, and `rerail config migrate` writes it for you. Only the top level's file has a `channel`, as
-  only it has a `core`.
+  the line to write, and `rerail config migrate` writes it when it moves `.rerail/packs.json` in. Only the top level's
+  file has a `channel`, as only it has a `core`.
 
 **`.rerail/packs.json`** is the earlier file, and is still read the same way: a repository whose `.rerail/rerail.json`
 has no `packs` key, or which has no `.rerail/rerail.json`, lists its packs there, with the same entries under a
@@ -364,8 +364,8 @@ each. Each error above, a package npm does not have, or a file that is not valid
 and this machine's engine package go into `<dir>/core`, through the npm install `rerail update` runs (the engine held
 to the integrity core pins, the registry signatures checked), staged beside it and moved in only once that passes.
 The published packs go into `<dir>/packs`. No install script runs. Without `--prefix`, `<dir>` is a folder of the
-Rerail home's own for the repository. What is already there at its version is kept, so a second run installs
-nothing, and two runs into one folder take turns. The command prints the installed `rerail`,
+Rerail home's own for the repository, in its `rerail-config-installs` folder. What is already there at its version is
+kept, so a second run installs nothing. Two runs into one folder take turns; one gives up after waiting 25 minutes. The command prints the installed `rerail`,
 `<dir>/core/node_modules/.bin/rerail`, or `rerail.install/1` with `--json` (`prefix`, `bin`, `packsPrefix`, the
 `resolve` document, `problems`). The installed core then scans. A scan resolves each following pack again, with the
 same function for the core that runs, so it takes the versions the install took while the channel stays where it was.

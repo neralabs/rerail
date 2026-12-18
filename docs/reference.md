@@ -411,7 +411,7 @@ rerail update             # install and activate a newer version from latest
 rerail update --channel next   # the same from another dist-tag (next: release candidates)
 ```
 
-In a repository whose `.rerail/rerail.json` names a `channel`, `rerail update` and `rerail packs update` update on that channel, and `rerail update` says so when `--channel` names another. Elsewhere `--channel`, else `RERAIL_CHANNEL`, picks the channel.
+In a repository whose `.rerail/rerail.json` names a `channel`, `rerail update` and `rerail packs update` update on that channel (decision 0807 §2, [resolving and installing](repository-packs.md#resolving-and-installing)); under a signed profile, its channel instead.
 
 `rerail update` backs up the database, installs and validates the new version, activates it, and re-registers your connected coding agents. Without a channel from the file, `--channel` or `RERAIL_CHANNEL` it always installs from `latest`, even on a computer that `--channel next` moved to `next`, and moves that computer back to `latest` once `latest` has its version or a newer one. A `next` build `latest` has not reached stays, with its channel, and the update says so; it never moves a version back. It names each step on stderr as it starts, and ends by updating each installed rule pack to the newest version that fits the active core.
 
