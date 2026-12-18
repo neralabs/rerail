@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import { type BigIntStats, constants, type Dirent, statSync } from "node:fs";
-import { access, type FileHandle, lstat, mkdtemp, open, opendir, readFile, realpath, stat, unlink } from "node:fs/promises";
+import { access, type FileHandle, lstat, mkdtemp, open, opendir, realpath, stat, unlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
@@ -51,7 +51,6 @@ import { binaryPrefix } from "./binary-prefix.js";
 import { sensitiveByName } from "../path-boundary.js";
 import { ledgerPreimage, type Preimage } from "./tool-result/ledger-preimage.js";
 export { ledgerPreimage, type Preimage };
-import { containsSecret, scrubSecrets } from "../secret-scrub.js";
 import { IgnoreRuleFiles, type IgnoreRulesChange, shownIgnoreFile } from "./ignore-rule-files.js";
 import type { TreeWatch } from "./tree-watch.js";
 import { pathMissing as vanished, withinCheckout } from "../catalog/checkout-control.js";
