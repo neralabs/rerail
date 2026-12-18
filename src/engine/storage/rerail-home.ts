@@ -42,6 +42,11 @@ export const UPDATE_STATE_FILE = "update-state.json";
 export const UPDATE_CHECK_FILE = "update-check.json";
 /** In the Rerail home: the installed versions. */
 export const VERSIONS_DIR = "versions";
+/**
+ * In the Rerail home: what `rerail config install` installs without `--prefix`, one folder per repository (Decision
+ * 0807). A name no one else would give a folder: a Rerail home may be shared with other files (`RERAIL_HOME=$HOME`).
+ */
+export const CONFIG_INSTALLS_DIR = "rerail-config-installs";
 /** In the Rerail home: the link to the active package root. */
 export const CURRENT_LINK = "current";
 /** In the Rerail home: the folder holding the launcher. */

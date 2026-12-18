@@ -1,19 +1,22 @@
 name: Release canary
 
-# Automatically publishes a `canary` build of `@neralabs/rerail`, its six engine packages, and its eleven GPU kernels
-# packages on every push to `main` that changes what core ships (scripts/release/core-paths.mjs), reusing only
+# Publishes a `canary` build of `@neralabs/rerail`, its six engine packages, and its eleven GPU kernels packages nightly,
+# when what core ships (scripts/release/core-paths.mjs) changed since the last canary build, and on demand by
+# `workflow_dispatch` (decision 0806), reusing only
 # artifacts uploaded by earlier `release-canary.yml` runs on `main` (`reuse-engines: true`,
 # `trusted-workflow: .github/workflows/release-canary.yml`) verified by artifact zip SHA-256 digest and per-file
-# `SHA256SUMS`.
+# `SHA256SUMS`, and the engines ci.yml built from the same engine inputs on a push to main (`reuse-ci-engines`;
+# docs/release.md, "Automatic canary builds").
 #
 # Each build takes `<nextCoreVersion>-canary.<N>` (scripts/release/candidates/canary-build.mjs), `<N>` counting that
 # version's builds from 1, read from what npm has: strictly monotonic under `canary`, and strictly older than
 # `<nextCoreVersion>`, while leaving `next` untouched for curated `vX.Y.Z` releases waiting on journeys and promotion
 # to `latest` via release.yml.
 #
-# `plan` skips Release pull request merges (when `package.json`'s version changed) and pushes that change nothing core
-# ships. `workflow_dispatch` bypasses the commit diff check so maintainers can trigger a publish on demand, while still
-# enforcing `publishRefusal` (never trail `latest`, never move `canary` back).
+# On the nightly run, `plan` skips when nothing core ships changed since the commit the `canary` build was packed from,
+# or since the release tag after a Release pull request merge. `workflow_dispatch` bypasses the commit diff check so
+# maintainers can trigger a publish on demand, while still enforcing `publishRefusal` (never trail `latest`, never move
+# `canary` back).
 #
 # Trusted publishing: the `publish` job uses the `release-canary` GitHub environment (main-only deployment branch
 # policy, no required reviewers) paired with an npm Trusted Publisher allowing `npm publish` only. This workflow never
@@ -25,22 +28,52 @@ name: Release canary
 # fails the run in its own job, and core's canary still publishes and notifies downstream.
 
 on:
-  push:
-    branches: [main]
+  schedule:
+    - cron: "3 3 * * *"
   workflow_dispatch:
 
 permissions:
   contents: read
 
-# One publish at a time, queued rather than cancelled: never interrupt a mid-flight publish, and keep at most one
-# waiting run behind an active one.
-concurrency:
-  group: release-canary
-  cancel-in-progress: false
+# One run at a time goes past `supersede`, and a newer run supersedes an older one that has not started publishing
+# (decision 0806; scripts/release/candidates/canary-supersede.mjs). A run-wide concurrency group could only either
+# cancel a run mid-publish or keep a newer run waiting behind an older one's build. Instead `supersede` takes runs in the
+# order they reach it, re-runs included: it cancels each run ahead of this one that has started neither publish job,
+# when this run may (a manual run supersedes any run, a nightly one only a nightly one), and waits until every run ahead
+# has completed. So a plan reads npm only after every run ahead has published or stopped: no two runs take the same
+# canary number, and downstream notices arrive in order.
 
 jobs:
+  # Holds `actions: write` to cancel an older run, and runs nothing but the gate: no dependency is installed.
+  supersede:
+    name: Wait for or supersede older runs
+    if: github.repository == 'neralabs/rerail' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    # An older run that has started publishing can take this long to complete.
+    timeout-minutes: 240
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Set up Node.js v24
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+
+      - name: Cancel or wait for each older run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/release/candidates/canary-supersede.mjs gate
+
   plan:
     name: Plan canary release
+    needs: supersede
     if: github.repository == 'neralabs/rerail' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -71,19 +104,13 @@ jobs:
         name: Decide whether to publish canary
         env:
           EVENT: ${{ github.event_name }}
-          BEFORE: ${{ github.event.before }}
           AFTER: ${{ github.sha }}
         run: |
-          set -euo pipefail
-          if [ "$EVENT" = push ] && [ -n "$BEFORE" ] && [[ ! "$BEFORE" =~ ^0+$ ]] && ! git cat-file -e "${BEFORE}^{commit}" 2>/dev/null; then
-            git fetch --no-tags --depth=1 origin "$BEFORE"
-          fi
           node scripts/release/candidates/canary-build.mjs plan \
             --event "$EVENT" \
-            --before "$BEFORE" \
             --after "$AFTER"
 
-  # Plans the pack canary builds beside core's plan, whatever it decided: a merge that changes only packs publishes
+  # Plans the pack canary builds beside core's plan, whatever it decided: a night that changes only packs publishes
   # their canary builds alone. A job of its own, so an npm, git or changesets error here fails only the pack path, never
   # core's canary.
   pack-plan:
@@ -137,7 +164,9 @@ jobs:
       version: ${{ needs.plan.outputs.version }}
       reuse-engines: true
       trusted-workflow: .github/workflows/release-canary.yml
-    # package.yml's builds read main's compile cache store and earlier release-canary.yml runs' verified artifacts.
+      reuse-ci-engines: true
+    # package.yml's builds read main's compile cache store, earlier release-canary.yml runs' verified artifacts, and
+    # ci.yml's engines from its pushes to main.
     permissions:
       contents: read
       actions: read

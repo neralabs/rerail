@@ -387,30 +387,37 @@ describe("a walk of the other worktrees with change notices", () => {
   });
 
   it("reads a worktree again when the system says it lost notices, or the watch of it ended", async () => {
-    const { main, worktrees, checkouts } = await repository();
-    const watch = new StampTreeWatch();
-    const watching = await session(worktrees[0]!, checkouts, noticedWalks(watch));
-    // The write's notice is lost: no take hands it, and the next says notices were lost. The session's command that
-    // makes it ends only then, so the walk it asks for reads `w3` for that.
-    await watching.bridge.begin("shell-1", effectOf("shell", { command: "./run.sh" }), { command: "./run.sh" }, undefined, worktrees[2]!);
-    await watch.unnoticed(worktrees[2]!, () => writeFile(join(worktrees[2]!, "src", "a.py"), "old\nmine\n"));
-    watch.lose(worktrees[2]!);
-    stats.length = 0;
-    await watching.bridge.finish("shell-1");
-    await turn(watching);
-    expect(statsUnder(main, worktrees[1]!, worktrees[2]!)).toEqual([0, 0, 3]);
-    await watching.bridge.begin("shell-2", effectOf("shell", { command: "./run.sh" }), { command: "./run.sh" }, undefined, worktrees[1]!);
-    await watch.unnoticed(worktrees[1]!, () => writeFile(join(worktrees[1]!, "src", "a.py"), "old\nmine\n"));
-    watch.end(worktrees[1]!);
-    stats.length = 0;
-    await watching.bridge.finish("shell-2");
-    await turn(watching);
-    // An ended watch has `w2` read whole (three looks) on every walk until it is watched again, each walk looking at
-    // its folder first to tell another folder there (`folderAt`), so a walk the notice pump asks for on a loaded
-    // machine reads it once more; the other worktrees stay unread.
-    const [mainStats, w2Stats, w3Stats] = statsUnder(main, worktrees[1]!, worktrees[2]!);
-    expect({ mainStats, w3Stats, w2ReadWhole: w2Stats! >= 4 && w2Stats! % 4 === 0 }).toEqual({ mainStats: 0, w3Stats: 0, w2ReadWhole: true });
-    expect(audited(watching)).toEqual([[["written ../w3/src/a.py"], undefined], [["written ../w2/src/a.py"], undefined]]);
+    // Only the walks the session's events ask for take the notices: the notice pump, every `WORKTREE_NOTICE_MS` of the
+    // machine's clock, would take them at any point of the case, a walk it asks for counting its looks from before
+    // the count was reset or after it was read.
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      const { main, worktrees, checkouts } = await repository();
+      const watch = new StampTreeWatch();
+      const watching = await session(worktrees[0]!, checkouts, noticedWalks(watch));
+      // The write's notice is lost: no take hands it, and the next says notices were lost. The session's command that
+      // makes it ends only then, so the walk it asks for reads `w3` for that.
+      await watching.bridge.begin("shell-1", effectOf("shell", { command: "./run.sh" }), { command: "./run.sh" }, undefined, worktrees[2]!);
+      await watch.unnoticed(worktrees[2]!, () => writeFile(join(worktrees[2]!, "src", "a.py"), "old\nmine\n"));
+      watch.lose(worktrees[2]!);
+      stats.length = 0;
+      await watching.bridge.finish("shell-1");
+      await turn(watching);
+      expect(statsUnder(main, worktrees[1]!, worktrees[2]!)).toEqual([0, 0, 3]);
+      await watching.bridge.begin("shell-2", effectOf("shell", { command: "./run.sh" }), { command: "./run.sh" }, undefined, worktrees[1]!);
+      await watch.unnoticed(worktrees[1]!, () => writeFile(join(worktrees[1]!, "src", "a.py"), "old\nmine\n"));
+      watch.end(worktrees[1]!);
+      stats.length = 0;
+      await watching.bridge.finish("shell-2");
+      await turn(watching);
+      // An ended watch has `w2` read whole (three looks), with a look at its folder first to tell another folder there
+      // (`folderAt`), on every walk until it is watched again: the command's end's and the turn's. The other worktrees
+      // stay unread.
+      expect(statsUnder(main, worktrees[1]!, worktrees[2]!)).toEqual([0, 8, 0]);
+      expect(audited(watching)).toEqual([[["written ../w3/src/a.py"], undefined], [["written ../w2/src/a.py"], undefined]]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("records a shell write in another worktree whose notice came after the walk took the notices, with no later event of the session", async () => {

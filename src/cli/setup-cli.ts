@@ -25,7 +25,7 @@ import { INSTALLED_PACKS_DIR, installedPacksPrefix, loadRuleCatalog, packsWithRu
 import { PACK_COMPILE_CHECKS_FILE } from "../engine/catalog/pack-compile-checks.js";
 import { RR_CHILDREN_FOLDER } from "../engine/rr/rr-child-process.js";
 import { BUDGET_STOPS_FILE } from "../engine/rr/rr-over-budget.js";
-import { MACHINE_ID_FILE, REMOTE_CONFIG_FILE, REMOTE_OUTBOX_FILE, REMOTE_TOKENS_FOLDER, STATUS_LINES_FOLDER } from "../engine/storage/rerail-home.js";
+import { CONFIG_INSTALLS_DIR, MACHINE_ID_FILE, REMOTE_CONFIG_FILE, REMOTE_OUTBOX_FILE, REMOTE_TOKENS_FOLDER, STATUS_LINES_FOLDER } from "../engine/storage/rerail-home.js";
 import { MAIN_INSTANCE_HOLDER_FILE } from "../engine/native/main-instance.js";
 import { INSTALLED_KERNELS_DIR, installedKernelsPrefix, KERNELS_ASIDE_DIR, KERNELS_STAGING_DIR } from "../engine/native/gpu-kernels.js";
 import { LOCKS_DIR } from "../engine/native/file-lock.js";
@@ -548,6 +548,7 @@ const RERAIL_HOME_ENTRIES: readonly string[] = [
   UPDATE_CHECK_FILE,
   UPDATE_LOCK_DIR,
   VERSIONS_DIR,
+  CONFIG_INSTALLS_DIR,
   CURRENT_LINK,
   LAUNCHER_DIR,
   SCRUB_HINT_FILE,
