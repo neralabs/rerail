@@ -1,0 +1,160 @@
+/**
+ * `rerail migrate`: the one command a person runs after updating Rerail. It finds every migration this machine's Rerail
+ * home and the repository it runs in need (`UPGRADE_STEPS`), shows the plan, and applies it only when asked
+ * (`--apply`, or yes at a terminal): a backup first, then each step in order, each reported rule by rule with what moved
+ * and what was refused and why. Run again, it finds nothing to do. `rerail update` never runs it (Decision 0797 §3).
+ */
+import { relative, resolve } from "node:path";
+import { createInterface } from "node:readline/promises";
+import { parseArguments } from "../../daemon/daemon.js";
+import { agentSession } from "../../engine/agent-session.js";
+import { textRealPath } from "../../engine/catalog/checkout-control.js";
+import { runGit } from "../../engine/git.js";
+import { defaultRerailHome } from "../../engine/storage/rerail-home.js";
+import { clean } from "../../harness/setup-screens.js";
+import {
+  applyMigration,
+  planMigration,
+  UPGRADE_STEP_ORDER,
+  type MigrationDocument,
+  type MigrationItem,
+  type StepDocument,
+  type UpgradeStep,
+  type UpgradeStepId,
+} from "./upgrade-migration.js";
+import { UPGRADE_STEPS } from "./upgrade-steps.js";
+
+/** Where `rerail migrate` runs, what it writes to, and how it asks. */
+export interface MigratePlace {
+  readonly cwd: string;
+  readonly out: { write(text: string): unknown };
+  readonly env: NodeJS.ProcessEnv;
+  /** Asks the person a yes-or-no question at a terminal; undefined where no one can answer. */
+  readonly ask?: ((question: string) => Promise<string>) | undefined;
+  /** The steps; `UPGRADE_STEPS` unless a test passes its own. */
+  readonly steps?: readonly UpgradeStep[];
+}
+
+const MIGRATE_USAGE = [
+  "Usage: rerail migrate [--apply | --dry-run | --check] [--json] [--repo <dir>] [--only <step>[,<step>]] [--choose <question>=<answer>] [--all-repositories]",
+  "",
+  "Shows the migrations this computer's Rerail and the repository need after an update, and applies them with --apply.",
+  "--dry-run shows the plan only, --check exits 1 when a migration is pending. Steps, in order: " + UPGRADE_STEP_ORDER.join(", ") + ".",
+].join("\n");
+
+/** The `--choose <question>=<answer>` pairs of `args`, and the arguments left. */
+function takeAnswers(args: readonly string[]): { answers: Map<string, string>; rest: string[] } {
+  const answers = new Map<string, string>();
+  const rest: string[] = [];
+  for (let index = 0; index < args.length; index += 1) {
+    if (args[index] !== "--choose") {
+      rest.push(args[index]!);
+      continue;
+    }
+    const pair = args[index + 1] ?? "";
+    const equals = pair.indexOf("=");
+    if (equals <= 0) throw new Error(`--choose takes <question>=<answer>, not "${pair}".\n\n${MIGRATE_USAGE}`);
+    answers.set(pair.slice(0, equals), pair.slice(equals + 1));
+    index += 1;
+  }
+  return { answers, rest };
+}
+
+/** The top level of the Git checkout `folder` is in, or undefined outside Git. */
+function repositoryAt(folder: string): string | undefined {
+  const top = runGit(folder, ["rev-parse", "--show-toplevel"]);
+  return top.status === 0 ? textRealPath(top.stdout.replace(/\n$/u, "")) : undefined;
+}
+
+/** One item in a line: what happens to it, and where, and why. */
+function itemLine(item: MigrationItem): string {
+  const where = item.to === undefined ? item.from ?? "" : `${item.from ?? ""} -> ${item.to}`;
+  const why = [item.reason, item.fix].filter(part => part !== undefined).join(" ");
+  return `  ${item.outcome.padEnd(7)} ${item.kind} ${item.id}${where === "" ? "" : ` (${where})`}${why === "" ? "" : `: ${why}`}`;
+}
+
+/** What `step` will do or did, for a person. */
+function stepLines(step: StepDocument, root: string | undefined, diffs: boolean): string[] {
+  const shown = (path: string): string => root === undefined ? path : relative(root, path).split("\\").join("/") || path;
+  const state = step.stopped !== null ? "stopped" : step.applied ? step.converged ? "done" : "not finished" : step.pending ? "pending" : "nothing to do";
+  const lines = [`${step.title}: ${state}`, ...step.lines.map(line => `  ${line}`)];
+  if (step.stopped !== null) lines.push(`  ${step.stopped}`);
+  for (const question of step.questions) lines.push(`  Question ${question.id}: ${question.prompt} (${question.choices.join(", ")})`);
+  if (!step.applied) for (const file of step.files) lines.push(`  ${file.action === "write" ? "writes " : "removes"} ${shown(file.path)}`);
+  lines.push(...step.items.filter(item => item.outcome !== "keep" || step.applied).map(itemLine));
+  lines.push(...step.result.map(line => `  ${line}`));
+  if (step.applied && step.converged === false) lines.push("  This step left changes pending after it ran: please report this as a Rerail bug, with rerail migrate --json.");
+  if (diffs && !step.applied) for (const file of step.files) if (file.diff !== "") lines.push(...file.diff.trimEnd().split("\n"));
+  return lines;
+}
+
+/** `document` for a person: each step with something to say, then what to do next. */
+function report(document: MigrationDocument, check: boolean): string[] {
+  const root = document.repository ?? undefined;
+  const steps = document.steps.filter(step => step.pending || step.applied || step.stopped !== null || step.items.some(item => item.outcome !== "keep"));
+  const lines = steps.flatMap(step => stepLines(step, root, !document.applied));
+  if (steps.length === 0) lines.push(root === undefined ? "No migration is pending for this computer's Rerail." : `No migration is pending for this computer's Rerail or ${root}.`);
+  if (document.backup !== null) lines.push(`Copied what changed, as it was, into ${document.backup}.`);
+  if (!document.applied && document.pending && !check) lines.push("Run rerail migrate --apply to apply this.");
+  if (document.refused.length > 0) lines.push(`${document.refused.length === 1 ? "1 item was" : `${document.refused.length} items were`} not migrated; each says why above.`);
+  return lines;
+}
+
+/** The exit code: 1 when something was refused, a step stopped or did not finish, or (`--check`) a migration is pending. */
+function exitCode(document: MigrationDocument, check: boolean): number {
+  const failed = document.refused.length > 0 || document.steps.some(step => step.stopped !== null || step.converged === false);
+  return failed || (check && document.pending) ? 1 : 0;
+}
+
+/** `line` without the characters a terminal would act on; a tab, which a diff of a file may hold, stays. */
+const printable = (line: string): string => line.split("\t").map(clean).join("\t");
+
+/** `rerail migrate`. */
+export async function runMigrateCommand(args: readonly string[], place: MigratePlace): Promise<number> {
+  const { answers, rest } = takeAnswers(args);
+  const { flags, options } = parseArguments(rest, { flags: ["--apply", "--dry-run", "--check", "--json", "--all-repositories"], options: ["--repo", "--only"] }, argument => `Unknown migrate option: ${argument}\n\n${MIGRATE_USAGE}`);
+  const modes = ["--apply", "--dry-run", "--check"].filter(flag => flags.has(flag));
+  if (modes.length > 1) throw new Error(`${modes.join(" and ")} cannot be used together.\n\n${MIGRATE_USAGE}`);
+  const only = options.get("--only")?.split(",").map(step => step.trim()) as UpgradeStepId[] | undefined;
+  const unknown = only?.filter(step => !(UPGRADE_STEP_ORDER as readonly string[]).includes(step)) ?? [];
+  if (unknown.length > 0) throw new Error(`Unknown step ${unknown.join(", ")}: the steps are ${UPGRADE_STEP_ORDER.join(", ")}.`);
+  const repository = repositoryAt(resolve(place.cwd, options.get("--repo") ?? "."));
+  if (options.has("--repo") && repository === undefined) throw new Error(`${options.get("--repo")} is not in a Git repository.`);
+  const migration = {
+    home: defaultRerailHome(place.env),
+    repository,
+    env: place.env,
+    answers,
+    allRepositories: flags.has("--all-repositories"),
+    steps: place.steps ?? UPGRADE_STEPS,
+    ...only === undefined ? {} : { only },
+  };
+  const check = flags.has("--check");
+  let document = flags.has("--apply") ? await applyMigration(migration) : await planMigration(migration);
+  const mayAsk = !document.applied && document.pending && modes.length === 0 && !flags.has("--json") && place.ask !== undefined && agentSession(place.env) === undefined;
+  if (mayAsk) {
+    for (const line of report(document, true)) place.out.write(`${printable(line)}\n`);
+    const answer = await place.ask!("Apply these changes? [y/N] ");
+    if (!/^y(es)?$/iu.test(answer.trim())) {
+      place.out.write("Nothing was changed. Run rerail migrate --apply to apply it.\n");
+      return exitCode(document, false);
+    }
+    document = await applyMigration(migration);
+  }
+  if (flags.has("--json")) place.out.write(`${JSON.stringify(document, null, 2)}\n`);
+  else for (const line of report(document, check)) place.out.write(`${printable(line)}\n`);
+  return exitCode(document, check);
+}
+
+/** A yes-or-no question at this process's terminal, or undefined when it has none. */
+export function terminalAsk(): ((question: string) => Promise<string>) | undefined {
+  if (process.stdin.isTTY !== true || process.stdout.isTTY !== true) return undefined;
+  return async question => {
+    const terminal = createInterface({ input: process.stdin, output: process.stdout });
+    try {
+      return await terminal.question(question);
+    } finally {
+      terminal.close();
+    }
+  };
+}

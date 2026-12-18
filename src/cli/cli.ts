@@ -97,6 +97,7 @@ import { endOnceWritten, runMergeAssistCommand } from "./merge-assist-cli.js";
 import { runSupportBundleCommand } from "./support-bundle.js";
 import { runPacksCommand } from "./packs-cli.js";
 import { runConfigCommand } from "./config/config-cli.js";
+import { runMigrateCommand, terminalAsk } from "./migration/migrate-cli.js";
 import { runFeedbackCommand } from "./feedback-cli.js";
 import {
   CARRIED_FLAG_NAMES, carriedFlags, errorStep, JSON_FLAG, machinePlace, runInstallCommand, runSetupCommand, setupAnswerCommand, setupEnvironment, setupIo,
@@ -1167,6 +1168,7 @@ async function runProjectCommand(command: string, args: readonly string[], conte
     case "packs": return await runPacksCommand(args, usage, undefined, args[0] === "update" && await restrictsChannel(context));
     // Reads the repository's `.rerail` files alone: no database, no daemon, no Rerail set up here.
     case "config": return await runConfigCommand(args, usage);
+    case "migrate": return await runMigrateCommand(args, { cwd: process.cwd(), out: process.stdout, env: process.env, ask: terminalAsk() });
     case "reset": return runResetCommand(args, usage);
     case "feedback": return await runFeedbackCommand(args, usage, { packageVersion });
     case "engine": return runEngineCommand(args, usage);
