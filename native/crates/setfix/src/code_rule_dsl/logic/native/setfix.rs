@@ -12148,10 +12148,10 @@ impl InRel {
                     None => {
                         let r = rerail_exec::plan_at::read_at(&OverInputs::of(vec![(me.clone(), self)]), &me, cols, None).expect("a relation's read by a key");
                         if r.asked && mode == 0 {
-                            // Asked as the read's form asked it (`planned_read`), counted and said (`read_form`).
-                            let p = planned_form().map(|p| p.0);
-                            debug_assert_eq!(p, r.planned, "the planner's form for {cols:?}, as the read's form reads it");
-                            planned.set(p);
+                            // Count and log the planned form; concurrent chunks may file a new read between `read_at`
+                            // and `planned_form()`, so keep `r.planned` (the form `read_at` chose).
+                            let _ = planned_form();
+                            planned.set(r.planned);
                         }
                         r
                     }

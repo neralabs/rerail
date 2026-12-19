@@ -30,7 +30,10 @@ corpus = Path.cwd() / "corpus"
 corpus.mkdir(exist_ok=True)
 # Write a deterministic corpus entry so we can verify zero-data-loss persistence on preemption.
 sample = f"sample-{dialect}-{os.getpid()}".encode()
-(corpus / hashlib.sha1(sample).hexdigest()).write_bytes(sample)
+sample_path = corpus / hashlib.sha1(sample).hexdigest()
+sample_tmp = corpus / f".{sample_path.name}.tmp"
+sample_tmp.write_bytes(sample)
+sample_tmp.replace(sample_path)
 
 stop = False
 callbacks = 10
@@ -38,17 +41,23 @@ def on_sig(signum, _frame):
     global stop
     stop = True
 
+def write_summary(count):
+    tmp = out / ".summary.json.tmp"
+    tmp.write_text(json.dumps({"callbacks": count, "differences": 0}))
+    tmp.replace(out / "summary.json")
+
 signal.signal(signal.SIGUSR1, on_sig)
 signal.signal(signal.SIGTERM, on_sig)
 signal.signal(signal.SIGINT, on_sig)
 
 print("#10 INITED cov: 42 ft: 84 corp: 1/10b", flush=True)
+write_summary(callbacks)
 while not stop:
     callbacks += 1
-    (out / "summary.json").write_text(json.dumps({"callbacks": callbacks, "differences": 0}))
+    write_summary(callbacks)
     time.sleep(0.02)
 
-(out / "summary.json").write_text(json.dumps({"callbacks": callbacks, "differences": 0}))
+write_summary(callbacks)
 print(f"stat::number_of_executed_units: {callbacks}", flush=True)
 sys.exit(0)
 """
@@ -58,6 +67,21 @@ def _write_fake_driver(path: Path) -> Path:
     path.write_text(FAKE_DRIVER)
     path.chmod(0o755)
     return path
+
+
+def _wait_for_summaries(state_dir: Path, attempts: dict[str, int], timeout: float = 10.0) -> None:
+    """Wait until each started worker has installed its handlers and published summary.json."""
+    expected = [
+        state_dir / target / "findings" / str(attempt) / "summary.json"
+        for target, attempt in attempts.items()
+    ]
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if all(path.is_file() for path in expected):
+            return
+        time.sleep(0.01)
+    missing = [str(p) for p in expected if not p.is_file()]
+    raise AssertionError(f"Timed out waiting for driver summary files: {missing}")
 
 
 def _fake_seeds(_=None):
@@ -170,19 +194,18 @@ class BackgroundFuzzerTest(unittest.TestCase):
                     start_new_session=True,
                 )
                 events = []
-                started_targets = set()
-                deadline = time.monotonic() + 5.0
-                while len(started_targets) < 2 and time.monotonic() < deadline:
+                started_attempts = {}
+                deadline = time.monotonic() + 15.0
+                while len(started_attempts) < 2 and time.monotonic() < deadline:
                     line = proc.stdout.readline()
                     if not line:
                         break
                     ev = json.loads(line)
                     events.append(ev)
                     if ev["event"] == "turn_started":
-                        started_targets.add(ev["target"])
-                self.assertEqual(started_targets, {"json", "python"})
-                # Let fake drivers execute a few callbacks.
-                time.sleep(0.15)
+                        started_attempts[ev["target"]] = ev["attempt"]
+                self.assertEqual(set(started_attempts), {"json", "python"})
+                _wait_for_summaries(state, started_attempts)
                 t0 = time.monotonic()
                 if use_pgid:
                     os.killpg(proc.pid, signal.SIGTERM)
@@ -417,13 +440,13 @@ class BackgroundFuzzerTest(unittest.TestCase):
                 self.assertEqual(started_ev["event"], "started")
                 # 8 host cores -> auto workers = 4, capped to 3 eligible targets.
                 self.assertEqual(started_ev["workers"], 3)
-                started_targets = set()
-                while len(started_targets) < 3:
+                started_attempts = {}
+                while len(started_attempts) < 3:
                     ev = json.loads(proc.stdout.readline())
                     if ev["event"] == "turn_started":
-                        started_targets.add(ev["target"])
-                self.assertEqual(started_targets, {"json", "python", "rust"})
-                time.sleep(0.15)
+                        started_attempts[ev["target"]] = ev["attempt"]
+                self.assertEqual(set(started_attempts), {"json", "python", "rust"})
+                _wait_for_summaries(work / "state", started_attempts)
                 # Farm idle-shutdown writes `work/shutdown` alongside SIGTERM.
                 (work / "shutdown").write_text(f"{time.time()}\n")
                 out, err = proc.communicate(timeout=5.0)
@@ -508,8 +531,10 @@ class BackgroundFuzzerTest(unittest.TestCase):
                 "from pathlib import Path\n"
                 "out = Path(os.environ['RERAIL_FUZZ_FINDINGS'])\n"
                 "out.mkdir(parents=True, exist_ok=True)\n"
-                "(out / 'summary.json').write_text(json.dumps({'callbacks': 5, 'differences': 0}))\n"
                 "signal.signal(signal.SIGTERM, lambda *_: sys.exit(72))\n"
+                "tmp = out / '.summary.json.tmp'\n"
+                "tmp.write_text(json.dumps({'callbacks': 5, 'differences': 0}))\n"
+                "tmp.replace(out / 'summary.json')\n"
                 "print('#5 INITED cov: 12 ft: 20 corp: 1/5b', flush=True)\n"
                 "while True:\n"
                 "    time.sleep(0.02)\n"
@@ -538,13 +563,16 @@ class BackgroundFuzzerTest(unittest.TestCase):
                 text=True,
                 start_new_session=True,
             ) as proc:
-                # Wait until turn starts, then send SIGTERM to the entire process group (as farm-agent does).
+                # Wait until the worker installs its SIGTERM handler, then signal the process group.
+                attempt = None
                 while True:
                     line = proc.stdout.readline()
                     self.assertTrue(line)
-                    if json.loads(line).get("event") == "turn_started":
+                    ev = json.loads(line)
+                    if ev.get("event") == "turn_started":
+                        attempt = ev["attempt"]
                         break
-                time.sleep(0.15)
+                _wait_for_summaries(state_dir, {"json": attempt})
                 os.killpg(proc.pid, signal.SIGTERM)
                 out, err = proc.communicate(timeout=5.0)
                 self.assertEqual(proc.returncode, 0, msg=err)
