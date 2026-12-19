@@ -234,7 +234,7 @@ pub struct Image {
     base: *const u8,
     len: usize,
     regions: [(usize, usize); REGIONS],
-    /// Owned bytes are immutable after construction; their string bounds and UTF-8 were checked once.
+    /// Owned bytes are immutable; string bounds and UTF-8 were checked or carried from a typed `Strings` pool.
     /// Shared bytes retain the per-read check unless `trust-mapped` explicitly opts out.
     owned_utf8_checked: bool,
 }
@@ -458,7 +458,7 @@ impl Image {
     pub fn text(&self, a: AtomId) -> &str {
         let b = self.atom_bytes(a.0.checked_sub(self.atom_base()).expect("atom before atom_base") as usize);
         if self.owned_utf8_checked || cfg!(feature = "trust-mapped") {
-            // SAFETY: owned bytes cannot change after `checked` or `Placing::finish` validated their strings.
+            // SAFETY: owned bytes cannot change. Constructors check strings or copy the typed `Strings` pool last.
             // Shared bytes reach this branch only under the existing explicit `trust-mapped` contract.
             unsafe { std::str::from_utf8_unchecked(b) }
         } else {

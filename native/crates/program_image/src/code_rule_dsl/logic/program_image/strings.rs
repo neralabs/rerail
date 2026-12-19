@@ -225,7 +225,7 @@ impl Strings {
             .iter()
             .map(|&e| {
                 let text = &bytes[start..e as usize];
-                if !image.owned_utf8_checked {
+                if !image.owned_utf8_checked && !cfg!(feature = "trust-mapped") {
                     std::str::from_utf8(text).expect("a copied image string is valid UTF-8");
                 }
                 let h = hash(text);

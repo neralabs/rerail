@@ -46,7 +46,7 @@ fn copied_string_pools_drop_unused_region_bytes_before_interning() {
     let (written, _) = image(&["a"]);
     let mut bytes = written.bytes().to_vec();
     let header = 16 + 24 * R::StrBytes as usize;
-    let offset = u64::from_le_bytes(bytes[header + 16..header + 24].try_into().unwrap()) as usize;
+    let (offset, _) = written.region(R::StrBytes);
     bytes[header + 8..header + 16].copy_from_slice(&2u64.to_le_bytes());
     bytes[offset + 1] = b'x';
     let owned = Image::open(&bytes).expect("unused region bytes are allowed");
@@ -61,7 +61,7 @@ fn copied_string_pools_drop_unused_region_bytes_before_interning() {
 }
 
 #[test]
-fn release_writers_reject_every_invalid_single_byte_before_text_reads() {
+fn writers_reject_every_invalid_single_byte_before_text_reads() {
     for byte in 0x80..=0xff {
         let mut layout = Layout::default();
         layout.set(R::Meta, meta::WORDS);
@@ -76,7 +76,7 @@ fn release_writers_reject_every_invalid_single_byte_before_text_reads() {
 }
 
 #[test]
-fn release_writers_reject_atom_boundaries_inside_unicode_codepoints() {
+fn writers_reject_atom_boundaries_inside_unicode_codepoints() {
     for text in ["λ", "汉", "🦀"] {
         for split in 1..text.len() {
             let mut layout = Layout::default();
@@ -93,7 +93,7 @@ fn release_writers_reject_atom_boundaries_inside_unicode_codepoints() {
 }
 
 #[test]
-fn release_writers_refuse_out_of_bounds_and_descending_string_ends() {
+fn writers_refuse_out_of_bounds_and_descending_string_ends() {
     for ends in [[1, 3], [2, 1]] {
         let mut layout = Layout::default();
         layout.set(R::Meta, meta::WORDS);
