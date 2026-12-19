@@ -1185,10 +1185,9 @@ jobs:
           dirname "$(uv python find 3.13)" >> "$GITHUB_PATH"
 
       - name: Take the test binaries
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: native-tests
-          path: ${{ runner.temp }}/native-tests
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/check/ci/download-artifact.mjs --run "$GITHUB_RUN_ID" --name native-tests --dest "$RUNNER_TEMP/native-tests"
 
       - name: Run ${{ matrix.name }}
         run: node scripts/check/ci/native-test-legs.mjs run "${{ matrix.leg }}" "$RUNNER_TEMP/native-tests"
