@@ -52,6 +52,9 @@ pub mod show;
 pub mod strings;
 pub mod version;
 
+#[cfg(test)]
+mod text_tests;
+
 pub use about::{About, AboutData, ArchivedGateRef, ArchivedNativeRef, ArchivedNativeSpec, ArchivedShapeRef, ArchivedShapeWaitRef, GateRef, LatticeRef, NativeKind, NativeRef, NativeSpec, ShapeRef, ShapeWaitRef};
 pub use build::{Builder, Open, PartFields, Rel, Rewrite, RuleBuilder, Site, T, t_of};
 pub use extents::Extents;
@@ -231,6 +234,9 @@ pub struct Image {
     base: *const u8,
     len: usize,
     regions: [(usize, usize); REGIONS],
+    /// Owned bytes are immutable after construction; their string bounds and UTF-8 were checked once.
+    /// Shared bytes retain the per-read check unless `trust-mapped` explicitly opts out.
+    owned_utf8_checked: bool,
 }
 
 // SAFETY: `base` points into `buf`'s bytes, which are never written once the image is made and are held as long as
@@ -307,7 +313,7 @@ impl Image {
             Buf::Owned(b) => b.as_ptr().cast::<u8>(),
             Buf::Shared(b) => (**b).as_ref().as_ptr(),
         };
-        Image { buf, base, len, regions: [(0, 0); REGIONS] }
+        Image { buf, base, len, regions: [(0, 0); REGIONS], owned_utf8_checked: false }
     }
 
     /// Whether its bytes are shared, read where they are (`open_shared`), not a copy of its own.
@@ -346,6 +352,7 @@ impl Image {
             return Err(bad("no meta"));
         }
         image.check(if cfg!(debug_assertions) { Depth::Full } else { depth })?;
+        image.owned_utf8_checked = matches!(image.buf, Buf::Owned(_));
         Ok(image)
     }
 
@@ -450,8 +457,9 @@ impl Image {
     /// The text of atom `a`, one of this image's own.
     pub fn text(&self, a: AtomId) -> &str {
         let b = self.atom_bytes(a.0.checked_sub(self.atom_base()).expect("atom before atom_base") as usize);
-        if cfg!(feature = "trust-mapped") {
-            // SAFETY: `trust-mapped` enabled and `check` found every string UTF-8.
+        if self.owned_utf8_checked || cfg!(feature = "trust-mapped") {
+            // SAFETY: owned bytes cannot change after `checked` or `Placing::finish` validated their strings.
+            // Shared bytes reach this branch only under the existing explicit `trust-mapped` contract.
             unsafe { std::str::from_utf8_unchecked(b) }
         } else {
             std::str::from_utf8(b).expect("corrupt ProgramImage UTF-8")
@@ -605,14 +613,8 @@ impl Image {
         self.u32s(R::Outputs)
     }
 
-    // -- the check --
-
-    /// The image's references, each inside what it names: offsets ascending and in bounds, every atom, relation and
-    /// slot an id this image or its parent holds, tables sorted where they are searched, and every rule's nodes a
-    /// tree of the grammar (`check_rule`). A delta's references below its bases are its parent's, checked when it is
-    /// stacked on one (`Version::over`).
-    fn check(&self, depth: Depth) -> Result<(), String> {
-        let atoms = self.atoms();
+    /// String bounds and UTF-8, checked even for a release writer before owned reads may reuse the proof.
+    fn check_strings(&self) -> Result<(), String> {
         let mut last = 0;
         for &e in self.u32s(R::StrEnds) {
             if e < last || e as usize > self.u8s(R::StrBytes).len() {
@@ -620,11 +622,23 @@ impl Image {
             }
             last = e;
         }
-        for k in 0..atoms {
+        for k in 0..self.atoms() {
             if std::str::from_utf8(self.atom_bytes(k)).is_err() {
                 return Err(bad("a string is not UTF-8"));
             }
         }
+        Ok(())
+    }
+
+    // -- the check --
+
+    /// The image's references, each inside what it names: offsets ascending and in bounds, every atom, relation and
+    /// slot an id this image or its parent holds, tables sorted where they are searched, and every rule's nodes a
+    /// tree of the grammar (`check_rule`). A delta's references below its bases are its parent's, checked when it is
+    /// stacked on one (`Version::over`).
+    fn check(&self, depth: Depth) -> Result<(), String> {
+        self.check_strings()?;
+        let atoms = self.atoms();
         if !self.is_delta() && (self.atom_base() != 0 || self.rel_base() != 0 || self.rule_base() != 0) {
             return Err(bad("a base numbers from 0"));
         }
@@ -973,18 +987,20 @@ impl Placing {
     pub fn buckets(&mut self, r: R) -> &mut [[u64; 8]] {
         self.region(r)
     }
-    /// The image written: its own buffer, read where it was written. The writer wrote what an image may hold (its
-    /// strings interned from `&str`, its references its own), so a release build checks only its meta; a debug build
-    /// checks it whole, as `open` does, which is the tests' check of every writer.
+    /// The image written: its own immutable buffer. Release writers check meta and strings before reads reuse the
+    /// UTF-8 proof; debug writers also check every node and reference, as `open` does.
     pub fn finish(self) -> Result<Image, String> {
         let regions = self.regions;
-        let image = Image { regions, ..Image::over(Buf::Owned(self.buf), self.len) };
+        let mut image = Image { regions, ..Image::over(Buf::Owned(self.buf), self.len) };
         if image.u64s(R::Meta).len() != meta::WORDS {
             return Err(bad("no meta"));
         }
         if cfg!(debug_assertions) {
             image.check(Depth::Full)?;
+        } else {
+            image.check_strings()?;
         }
+        image.owned_utf8_checked = true;
         Ok(image)
     }
 }
