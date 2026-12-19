@@ -23,6 +23,7 @@ import {
   engineLink,
   engineRequestBody,
   EVENTS_PATH,
+  HOOK_START_HEADER,
   ingestEngineEvent,
   ingestEngineEventAnswer,
   RECEIPTS_PATH,
@@ -243,6 +244,8 @@ type EngineServiceOptions = Omit<RerailRuntimeOptions, "workspaceRoot"> & {
    * standalone service (tests, benchmarks) omits it.
    */
   accessToken?: string;
+  /** A daemon can tell the hook whether to send its event before the hook changes any session files. */
+  hookStarted?: (workspace: string, spelling?: string) => boolean;
   /**
    * The capabilities this home's earlier daemon starts recorded (each start mints its own): a daemon of this home still
    * holding the engine pipe proves itself with its own, so a start never runs beside it (`listenBesideHeldPipe`). Used
@@ -1068,8 +1071,8 @@ const STALLED_REQUEST_MS = 1_000;
 
 /**
  * While the service closes, cuts off each connection still sending a request ({@link awaitsRequest}) once two looks
- * `STALLED_REQUEST_MS` apart find it has sent nothing between them. A hook writes its whole request at once,
- * so one still arriving has stalled, and waiting for it would hold the close with no limit: `server.close()` stops the
+ * `STALLED_REQUEST_MS` apart find it has sent nothing between them. A hook can still be preparing its first event after
+ * a start check. Until it sends the body there is no event to drain, and waiting would hold the close: `server.close()` stops the
  * check that enforces the server's request and headers timeouts. A connection that owes an answer to a request whose
  * body has arrived is never cut, whatever came in after that request: its event runs and its hook gets the whole
  * answer; a next request that stalls is cut after that answer. Idle connections are left to `server.close()`, which
@@ -1236,6 +1239,7 @@ type EngineRoute = "proof" | "event" | "receipt";
 
 /** What the engine socket's requests reach: the service's events, and the receipts hooks hand over. */
 interface EngineAnswers {
+  readonly hookStarted: EngineServiceOptions["hookStarted"];
   /**
    * Runs the event of `request`, which `incoming` carried, for the hook that sent it, and writes its answer
    * (`answerEngineEvent`): `signal` aborts once the hook stops waiting, and the answer carries its facts when the hook
@@ -1306,6 +1310,27 @@ function untakenTaker(options: EngineServiceOptions, route: (request: EngineRequ
 }
 
 /**
+ * Only after authentication. Answer a stopped checkout here, before either side opens a session. A 102 lets the
+ * adapter prepare the event and send it on this request. The runtime still checks for a stop while the event waits.
+ */
+function awaitsEvent(incoming: IncomingMessage, response: ServerResponse, service: EngineAnswers): boolean {
+  const header = incoming.headers[HOOK_START_HEADER];
+  if (header === undefined) return true;
+  const fields = new URLSearchParams(String(header));
+  const workspace = fields.get("repository");
+  if (!workspace || fields.get("pid") !== String(process.pid) || service.hookStarted === undefined) {
+    response.writeHead(400).end();
+    return false;
+  }
+  if (!service.hookStarted(workspace, fields.get("spelling") ?? undefined)) {
+    response.writeHead(204).end();
+    return false;
+  }
+  response.writeProcessing();
+  return true;
+}
+
+/**
  * Runs the event a hook posted and answers with its deliveries, and the facts beside them for a hook that reads them.
  * The hook's request is watched from before its body is read, so the hook giving up at any point before its answer is
  * written counts; the runtime takes it with the event (`IngestOptions.signal`). Its answer is written as the service
@@ -1314,6 +1339,7 @@ function untakenTaker(options: EngineServiceOptions, route: (request: EngineRequ
  * the service's timing log saying what it waited for.
  */
 async function answerEvent(incoming: IncomingMessage, response: ServerResponse, service: EngineAnswers): Promise<void> {
+  if (!awaitsEvent(incoming, response, service)) return;
   const signal = hookRequestSignal(response);
   const timing = service.timeHookEvent?.();
   if (timing !== undefined) signal.addEventListener("abort", () => timing.gaveUp(), { once: true });
@@ -1541,6 +1567,7 @@ export async function startEngineService(options: EngineServiceOptions): Promise
     await Promise.all([untaken.taken(), sweepIdle(routing, options, databasePath)]);
   };
   const answers: EngineAnswers = {
+    hookStarted: options.hookStarted,
     ingest: async (incoming, request, { signal, answer, waits }) => {
       // Every event hooks left before this one was sent begins its check first, in its session's queue.
       await waitingFor(waits, "left-events", () => untaken.taken());

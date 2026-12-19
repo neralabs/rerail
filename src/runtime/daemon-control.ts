@@ -123,6 +123,21 @@ export interface DaemonState {
    * a state file an older daemon wrote: that one refuses a query value it does not know, so it is not sent one.
    */
   readsSpelling?: boolean;
+  /** The listener pair on which this daemon answers a hook's start check on the event itself. */
+  hookAddress?: string;
+}
+
+/** An older record, or one with either listener redirected, needs the full lookup through the dashboard. */
+export function hookAddress(state: Pick<DaemonState, "url" | "kernelSocketPath" | "pid" | "startedAt" | "packageRoot">): string {
+  return createHash("sha256").update(JSON.stringify([state.url, state.kernelSocketPath, state.pid, state.startedAt, state.packageRoot])).digest("hex");
+}
+
+/** As for the presentation read, check the process and prove the pipe before sending the capability. */
+export async function hookEventDaemon(): Promise<DaemonState | undefined> {
+  const state = await readDaemonState(join(defaultRerailHome(), DAEMON_STATE_FILE));
+  if (state?.accessToken === undefined || state.hookAddress !== hookAddress(state)) return undefined;
+  if (!await daemonUsesPackageRoot(state, PACKAGE_ROOT)) return undefined;
+  return await recordedDaemonStatusForEvent(state) === "alive" ? state : undefined;
 }
 
 /** Header a Rerail process, and the dashboard page, send the daemon's {@link DaemonState.accessToken} in. */
@@ -181,7 +196,7 @@ export interface EngineEndpoint {
   proofTookMs?: number;
 }
 
-function engineEndpointOf(state: Pick<DaemonState, "kernelSocketPath" | "accessToken">): EngineEndpoint {
+export function engineEndpointOf(state: Pick<DaemonState, "kernelSocketPath" | "accessToken">): EngineEndpoint {
   return state.accessToken === undefined ? { socketPath: state.kernelSocketPath } : { socketPath: state.kernelSocketPath, accessToken: state.accessToken };
 }
 

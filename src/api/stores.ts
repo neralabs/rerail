@@ -55,7 +55,7 @@ export class DatabaseApiStores implements RerailApiStores {
   /** {@link dataVersion}'s statement on its own connection (`#versionReader`), once asked for. */
   #dataVersion: { get(): number | undefined } | undefined;
   #versionReader: RerailDatabase | undefined;
-  #startStates: ((workspace: string, spelling?: string) => RepositoryStartState) | undefined;
+  #startStates: ReturnType<typeof startStateReader> | undefined;
   #checkouts: ((workspace: string) => CheckoutContext | undefined) | undefined;
   #mergeAssist: MergeAssistService | undefined;
   /** The Merge Assist this instance made itself (none was given), which {@link close} stops. */
@@ -219,11 +219,11 @@ export class DatabaseApiStores implements RerailApiStores {
     await syncHistoryLog(this.#path);
   }
 
-  repositoryState(workspace: string, spelling?: string): RepositoryStartState {
+  repositoryState(workspace: string, spelling?: string, forHook = false): RepositoryStartState {
     // A daemon with no sessions yet must not create the database to answer that nothing is started.
     if (!existsSync(this.#path)) return workspaceStartState(workspace, this.#path);
     this.#startStates ??= startStateReader(this.database());
-    return this.#startStates(workspace, spelling);
+    return this.#startStates(workspace, spelling, forHook);
   }
 
   close(): void {

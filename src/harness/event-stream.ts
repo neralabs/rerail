@@ -5,7 +5,7 @@ import { createInterface } from "node:readline";
 import type { Readable, Writable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { answeredFacts, type AdapterEvent, type EventAnswerFacts, type RerailEventLoop, type RerailHost } from "../engine/adapter-contract.js";
-import { autostartTurnedOff, DaemonUnreachableError, hookRerailStarted, lostEventReason, unreachable } from "./hook-host.js";
+import { autostartTurnedOff, DaemonUnreachableError, withHookStart, lostEventReason, unreachable } from "./hook-host.js";
 import { recordHookFailure, thrownReason } from "../engine/storage/hook-records/hook-failures.js";
 import { resolveSessionPaths } from "../runtime/session-paths.js";
 import {
@@ -27,7 +27,7 @@ import {
   type EngineEndpoint,
 } from "../runtime/daemon-control.js";
 import { HOOK_DAEMON_WAIT_MS } from "../runtime/daemon/daemon-waits.js";
-import { ingestEngineEventAnswer, type EngineRuntimeConfiguration } from "../runtime/engine-service.js";
+import { engineLink, type EngineRuntimeConfiguration } from "../runtime/engine-service.js";
 import { isMainRerailBuild } from "../engine/native/rerail-build.js";
 import { linkDeliveries } from "../presentation/session-presentation.js";
 
@@ -141,19 +141,22 @@ function daemonEventLoop(configuration: EngineRuntimeConfiguration & { workspace
       const deadline = Date.now() + HOOK_DAEMON_WAIT_MS;
       if (event.kind === "session-start") host = event.session.host;
       // As hooks do: where Rerail is off nothing is recorded, and asking for the socket would autostart the daemon.
-      if (!await hookRerailStarted(host, configuration.workspaceRoot, explicitDatabase, isRerailStarted)) return [];
-      try {
-        const endpoint = await eventEndpoint(event, replaceOtherPackage, deadline);
-        replaceOtherPackage = false;
-        const { eventId: _eventId, deliveries, ...facts } = await ingestEngineEventAnswer(endpoint, event, configuration).catch((error: unknown) => {
-          throw sendFailure(error);
-        });
-        answered = facts;
-        return deliveries;
-      } catch (error) {
-        recordLostEvent(event.session?.host ?? host, event.kind, error);
-        throw error;
-      }
+      const options = explicitDatabase === undefined ? {} : { databasePath: explicitDatabase };
+      return await withHookStart(host, configuration.workspaceRoot, options, async (started, { link }) => {
+        if (!started) return [];
+        try {
+          const active = link ?? engineLink(await eventEndpoint(event, replaceOtherPackage, deadline));
+          replaceOtherPackage = false;
+          const { eventId: _eventId, deliveries, ...facts } = await active.ingest(event, configuration).catch((error: unknown) => {
+            throw sendFailure(error);
+          });
+          answered = facts;
+          return deliveries;
+        } catch (error) {
+          recordLostEvent(event.session?.host ?? host, event.kind, error);
+          throw error;
+        }
+      }, isRerailStarted);
     },
   };
 }

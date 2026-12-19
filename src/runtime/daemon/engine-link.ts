@@ -1,6 +1,9 @@
 import { Agent, request, type ClientRequest } from "node:http";
+import { realpath } from "node:fs/promises";
+import { resolve } from "node:path";
 import type { AdapterDelivery, AdapterEvent } from "../../engine/adapter-contract.js";
-import { DAEMON_ACCESS_HEADER, ENGINE_ANSWER_WAIT_MS, type EngineEndpoint } from "../daemon-control.js";
+import { DAEMON_ACCESS_HEADER, ENGINE_ANSWER_WAIT_MS, engineEndpointOf, type DaemonState, type EngineEndpoint } from "../daemon-control.js";
+import { PROBE_TIMEOUT_MS } from "./daemon-waits.js";
 import {
   decodeEngineRefusal,
   decodeRerailEventResult,
@@ -19,6 +22,8 @@ export type { EngineRuntimeConfiguration };
 
 /** The path a hook posts its event to (`ingestEngineEvent`). */
 export const EVENTS_PATH = "/events";
+/** On a hook's first event, ask for the checkout's start state before sending the body. */
+export const HOOK_START_HEADER = "x-rerail-hook-start";
 /** The path a hook posts the receipt of a steer its answer carried to (`EngineLink.handReceipt`). */
 export const RECEIPTS_PATH = "/receipts";
 
@@ -68,10 +73,11 @@ interface EngineAnswer {
 interface EngineCall {
   agent: Agent | false;
   headers?: Record<string, string>;
+  opened?: ReturnType<typeof postEngine> | undefined;
 }
 
-/** Posts `body` to `path` on the engine socket at `endpoint`, with its capability, as `call` says. The request is the caller's to bound. */
-function postEngine(endpoint: EngineEndpoint, { agent, headers }: EngineCall, path: string, body: string): { sent: ClientRequest; answer: Promise<EngineAnswer> } {
+/** Without a body the hook sends just the headers, then finishes this same request with its first event. */
+function postEngine(endpoint: EngineEndpoint, { agent, headers }: EngineCall, path: string, body?: string): { sent: ClientRequest; answer: Promise<EngineAnswer> } {
   const answer = Promise.withResolvers<EngineAnswer>();
   const sent = request(
     {
@@ -81,7 +87,7 @@ function postEngine(endpoint: EngineEndpoint, { agent, headers }: EngineCall, pa
       agent,
       headers: {
         "content-type": "application/json",
-        "content-length": Buffer.byteLength(body),
+        ...(body === undefined ? {} : { "content-length": Buffer.byteLength(body) }),
         ...headers,
         ...(endpoint.accessToken === undefined ? {} : { [DAEMON_ACCESS_HEADER]: endpoint.accessToken }),
       },
@@ -94,8 +100,42 @@ function postEngine(endpoint: EngineEndpoint, { agent, headers }: EngineCall, pa
     },
   );
   sent.on("error", answer.reject);
-  sent.end(body);
+  if (body === undefined) sent.flushHeaders();
+  else sent.end(body);
   return { sent, answer: answer.promise };
+}
+
+interface HookRequest extends ReturnType<typeof postEngine> {
+  agent: Agent;
+  endpoint: EngineEndpoint;
+}
+
+/** The checkout travels as in a presentation query, including a mapped drive's spelling. */
+async function hookHeader(state: DaemonState, workspace: string): Promise<string> {
+  const repository = await realpath(workspace);
+  const fields = new URLSearchParams({ pid: String(state.pid), repository });
+  const spelling = resolve(workspace);
+  if (process.platform === "win32" && spelling !== repository) fields.set("spelling", spelling);
+  return fields.toString();
+}
+
+/**
+ * Send only the headers until the daemon says to proceed (102) or that Rerail is off (204). A timeout or a refusal
+ * here can use the ordinary lookup: no event has gone out. Once admitted, only the event's own answer ends the send.
+ */
+export async function openHookRequest(state: DaemonState, workspace: string): Promise<HookRequest | false | undefined> {
+  const endpoint = engineEndpointOf(state);
+  const agent = new Agent({ keepAlive: true });
+  const headers = { [HOOK_START_HEADER]: await hookHeader(state, workspace), [EVENT_ANSWER_HEADER]: String(EVENT_ANSWER_WITH_UNACCEPTED_NOTE) };
+  const { sent, answer } = postEngine(endpoint, { agent, headers }, EVENTS_PATH);
+  const ready = Promise.withResolvers<number>();
+  sent.once("information", info => ready.resolve(info.statusCode));
+  const timer = setTimeout(() => ready.resolve(0), PROBE_TIMEOUT_MS);
+  const status = await Promise.race([ready.promise, answer.then(result => result.status, () => 0)]);
+  clearTimeout(timer);
+  if (status === 102) return { sent, answer, agent, endpoint };
+  sent.destroy();
+  return status === 204 ? false : undefined;
 }
 
 /** A post to the engine socket on the link's connection. */
@@ -109,9 +149,10 @@ async function postEngineEvent(
   written?: () => void,
 ): Promise<RerailEventSuccessFrame> {
   const body = engineRequestBody(event, configuration);
-  const { sent, answer } = postEngine(endpoint, call, EVENTS_PATH, body);
-  // Once the whole body is handed to the connection.
+  const { sent, answer } = call.opened ?? postEngine(endpoint, call, EVENTS_PATH, body);
+  // Once the whole body is handed to the connection, not just the start check's headers.
   if (written !== undefined) sent.once("finish", written);
+  if (call.opened !== undefined) sent.end(body);
   sent.setTimeout(answerWaitMs(endpoint), () => sent.destroy(new Error("Kernel request timed out")));
   const { status, text } = await answer;
   if (status !== 200) throw failedAnswer(status, text);
@@ -182,10 +223,13 @@ export interface EngineLink {
   handReceipt(receipt: SteerReceipt, configuration?: EngineRuntimeConfiguration, signal?: AbortSignal): Promise<boolean>;
 }
 
-export function engineLink(endpoint: EngineEndpoint): EngineLink {
-  const agent = new Agent({ keepAlive: true });
+export function engineLink(endpoint: EngineEndpoint, first?: HookRequest): EngineLink {
+  const agent = first?.agent ?? new Agent({ keepAlive: true });
   return {
-    ingest: (event, configuration, written) => ingestEngineEventAnswer(endpoint, event, configuration, agent, written),
+    ingest: (event, configuration, written) => {
+      if (first === undefined || first.sent.writableEnded) return ingestEngineEventAnswer(endpoint, event, configuration, agent, written);
+      return postEngineEvent(endpoint, event, configuration, { agent, opened: first }, written);
+    },
     handReceipt: (receipt, configuration, signal) => handEngineReceipt((path, body) => postEngine(endpoint, { agent }, path, body), receipt, configuration, signal),
   };
 }

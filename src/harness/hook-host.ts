@@ -8,6 +8,7 @@ import { readRepositoryState } from "../presentation/session-presentation.js";
 import {
   engineLink,
   engineRequestBody,
+  openHookRequest,
   type EngineLink,
   type EngineRuntimeConfiguration,
 } from "../runtime/daemon/engine-link.js";
@@ -27,6 +28,7 @@ import {
   daemonLeftEventUntaken,
   daemonUpgrading,
   engineEndpointAt,
+  hookEventDaemon,
   runningDaemonEngineEndpoint,
   type DaemonState,
   type EngineEndpoint,
@@ -111,6 +113,8 @@ export async function hookRerailStarted(
 }
 
 export interface HookOptions {
+  /** The request whose headers already got the daemon's start answer. */
+  link?: EngineLink;
   storageRoot?: string;
   modelPath?: string;
   databasePath?: string;
@@ -132,6 +136,39 @@ export interface HookOptions {
    * hook that starts one.
    */
   waitsForDaemon?: boolean;
+}
+
+function usesHomeDaemon(options: HookOptions): boolean {
+  return options.databasePath === undefined && options.embedder === undefined && namedEngineSocket(options) === undefined;
+}
+
+/** Older daemons and explicitly managed endpoints still need the separate presentation and health reads. */
+async function checkHookStart(host: RerailHost, workspace: string, options: HookOptions, readStarted: ReadLocalStart) {
+  if (!usesHomeDaemon(options)) {
+    return await hookRerailStarted(host, workspace, options.databasePath, readStarted);
+  }
+  if (await daemonLeftEventUntaken() !== undefined || upgradingDaemon(options) !== undefined) return await readStarted(workspace);
+  const state = await hookEventDaemon().catch(() => undefined);
+  if (state === undefined) return await hookRerailStarted(host, workspace, undefined, readStarted);
+  const request = await openHookRequest(state, workspace).catch(() => undefined);
+  return request ?? await readStarted(workspace);
+}
+
+/**
+ * Ask before the session lock, so parallel hooks wait for the daemon together. Some adapters consume pending files
+ * even before their first event, and some produce no event at all. Close an unused request on every way out.
+ */
+export async function withHookStart<T>(
+  host: RerailHost, workspace: string, options: HookOptions,
+  run: (started: boolean, checked: HookOptions) => Promise<T>, readStarted: ReadLocalStart = readHookStart,
+): Promise<T> {
+  const start = await checkHookStart(host, workspace, options, readStarted);
+  if (typeof start === "boolean") return await run(start, options);
+  try {
+    return await run(true, { ...options, link: engineLink(start.endpoint, start) });
+  } finally {
+    if (!start.sent.writableEnded) start.sent.destroy();
+  }
 }
 
 /**
@@ -241,6 +278,7 @@ async function runHostHookOnce(
     arrivedAt: options.arrivedAt ?? Date.now(),
   };
   if (options.embedder !== undefined) return await runWithEmbedder(hook, options.embedder);
+  if (options.link !== undefined) return await runWithDaemon(hook, options.link);
   // A daemon upgrading in its start answers nothing for minutes, so every hook, a session's start too, leaves its event
   // for it at once instead of waiting and losing it.
   const upgrading = upgradingDaemon(options);
