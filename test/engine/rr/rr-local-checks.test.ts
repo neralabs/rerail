@@ -7,18 +7,16 @@ import type { CodeRuleEdit, RuleSteerDelivery, SteerMetadata } from "../../../sr
 import type { RerailRuleEntry } from "../../../src/engine/code-rule/code-rule-dsl-catalog.js";
 import type { ResidentRrSession } from "../../../src/engine/rr/rr-checkout-session.js";
 import { RerailLocalChecks } from "../../../src/engine/rr/rr-local-checks.js";
-import { pendingPreparation } from "../../../src/engine/rr/programs/rr-pack-program.js";
+import * as programs from "../../../src/engine/rr/programs/rr-pack-program.js";
 import { RrLocalPool, type RrLocalOutcome, type RrLocalRequest } from "../../../src/engine/rr/rr-local-pool.js";
 import { PoolMemory } from "../../../src/engine/rr/rr-run-slots.js";
 import { ruleFileSha256 } from "../../../src/engine/rr/rr-rule-reads.js";
 import { removeFolder } from "../../support/platform/remove-folder.js";
 
-// Every export keeps its own behaviour; a case makes an opening's build pending by its return value alone.
-vi.mock("../../../src/engine/rr/programs/rr-pack-program.js", { spy: true });
-
 const tempDirs: string[] = [];
 
 afterEach(async () => {
+  vi.restoreAllMocks();
   while (tempDirs.length > 0) await removeFolder(tempDirs.pop()!);
 });
 
@@ -281,7 +279,7 @@ describe("RerailLocalChecks", () => {
     // A pack of 128 rules is a group of its own, whose program an opening may still be preparing.
     const pack = Array.from({ length: 128 }, (_, index) => makeRule(ruleDir, `pack-${index}`, ["**/*.ts"], "typescript"));
     const build = Promise.withResolvers<boolean>();
-    vi.mocked(pendingPreparation).mockReturnValueOnce(build.promise);
+    vi.spyOn(programs, "pendingPreparation").mockReturnValueOnce(build.promise);
     const results: AuditResult[] = [];
     const checks = new RerailLocalChecks({
       sessionId: "s1",
