@@ -19,6 +19,7 @@ import {
 } from "../../../src/runtime/daemon-control.js";
 import { openRerailDatabase, recordCheckout } from "../../../src/engine/index.js";
 import { setRepositoryStarted } from "../../../src/runtime/repository-start.js";
+import { compileCacheFolder } from "../../../src/runtime/daemon/compile-cache.js";
 import { fakeMachine } from "../../support/platform/daemon-machine.js";
 import { removeFolder } from "../../support/platform/remove-folder.js";
 
@@ -68,10 +69,13 @@ describe("cold-start daemon launch latency", () => {
   });
 
   afterEach(async () => {
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
     await removeFolder(root);
   });
 
-  it("enables NODE_COMPILE_CACHE for launched daemons unless configured or disabled", async () => {
+  /** The environment `startDaemon` launches a daemon with from `env` on `platform`; the daemon exits at once. */
+  async function launchedEnv(env: NodeJS.ProcessEnv, platform: NodeJS.Platform = "linux"): Promise<NodeJS.ProcessEnv> {
     const captured: NodeJS.ProcessEnv[] = [];
     const spawn = (_command: string, _args: readonly string[], options: SpawnOptions): StartedChild => {
       captured.push(options.env ?? {});
@@ -80,38 +84,47 @@ describe("cold-start daemon launch latency", () => {
       return child;
     };
     const ensureSqlite = async (prefix: string) => ({ prefix, rebuilt: false });
+    const machine = fakeMachine(platform, {
+      env, spawn,
+      spawnDetached: launch => {
+        captured.push(launch.env);
+        return { pid: 4321, exitCode: () => 3 };
+      },
+    });
+    await expect(startDaemon({ home, packageRoot: "/nowhere/rerail", ensureSqlite }, { dev: true, cwd: root }, machine))
+      .rejects.toThrow(/exited with code 3/u);
+    return captured.at(-1)!;
+  }
 
-    const attempt = async (env: NodeJS.ProcessEnv, platform: NodeJS.Platform = "linux"): Promise<NodeJS.ProcessEnv> => {
-      const machine = fakeMachine(platform, {
-        env, spawn,
-        spawnDetached: launch => {
-          captured.push(launch.env);
-          return { pid: 4321, exitCode: () => 3 };
-        },
-      });
-      await expect(startDaemon({ home, packageRoot: "/nowhere/rerail", ensureSqlite }, { dev: true, cwd: root }, machine))
-        .rejects.toThrow(/exited with code 3/u);
-      return captured.at(-1)!;
-    };
-
+  it("enables NODE_COMPILE_CACHE for launched daemons unless configured or disabled", async () => {
     const baseEnv: NodeJS.ProcessEnv = { PATH: process.env.PATH, RERAIL_HOME: home };
-    const defaultEnv = await attempt(baseEnv);
-    expect(defaultEnv.NODE_COMPILE_CACHE).toBe(join(tmpdir(), "node-compile-cache"));
+    const defaultEnv = await launchedEnv(baseEnv);
+    expect(defaultEnv.NODE_COMPILE_CACHE).toBe(compileCacheFolder());
 
-    const sessionEnv = await attempt(sessionLaunchEnvironment(baseEnv));
-    expect(sessionEnv.NODE_COMPILE_CACHE).toBe(join(tmpdir(), "node-compile-cache"));
+    const sessionEnv = await launchedEnv(sessionLaunchEnvironment(baseEnv));
+    expect(sessionEnv.NODE_COMPILE_CACHE).toBe(compileCacheFolder());
 
-    const customEnv = await attempt({ ...baseEnv, NODE_COMPILE_CACHE: "/custom/compile-cache" });
+    const customEnv = await launchedEnv({ ...baseEnv, NODE_COMPILE_CACHE: "/custom/compile-cache" });
     expect(customEnv.NODE_COMPILE_CACHE).toBe("/custom/compile-cache");
 
-    const disabledEnv = await attempt({ ...baseEnv, NODE_DISABLE_COMPILE_CACHE: "1" });
+    const disabledEnv = await launchedEnv({ ...baseEnv, NODE_DISABLE_COMPILE_CACHE: "1" });
     expect(disabledEnv.NODE_COMPILE_CACHE).toBeUndefined();
 
     for (const setting of [{ Node_Compile_Cache: "custom" }, { Node_Disable_Compile_Cache: "1" }]) {
-      const windowsEnv = await attempt({ ...baseEnv, ...setting }, "win32");
+      const windowsEnv = await launchedEnv({ ...baseEnv, ...setting }, "win32");
       expect(windowsEnv).toMatchObject(setting);
       expect(windowsEnv).not.toHaveProperty("NODE_COMPILE_CACHE");
     }
+  });
+
+  // Windows' temporary folder is the account's own, and Windows has no uid to pose as another account with.
+  it.skipIf(process.platform === "win32")("launches a daemon with no compile cache in a temporary folder another account made first", async () => {
+    // This account made both folders, so to the account `other` they are another account's.
+    const other = process.getuid!() + 1;
+    vi.stubEnv("TMPDIR", root);
+    vi.spyOn(process, "getuid").mockReturnValue(other);
+    for (const name of ["node-compile-cache", `rerail-${other}`]) await mkdir(join(root, name));
+    expect((await launchedEnv({ PATH: process.env.PATH, RERAIL_HOME: home })).NODE_COMPILE_CACHE).toBeUndefined();
   });
 
   it.each(["new", "already holding the lock"])("polls at short intervals until a daemon answers: %s", async kind => {

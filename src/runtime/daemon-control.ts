@@ -4,7 +4,7 @@ import { mkdir, open, readFile, realpath, rm, stat } from "node:fs/promises";
 import type { IncomingMessage, RequestOptions as HttpRequestOptions } from "node:http";
 import type { Agent as HttpsAgent, RequestOptions as HttpsRequestOptions } from "node:https";
 import { createRequire } from "node:module";
-import { homedir, tmpdir } from "node:os";
+import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import type { Duplex } from "node:stream";
 import type { ConnectionOptions } from "node:tls";
@@ -24,6 +24,7 @@ import {
 import { forgetMainInstanceHolder, mainInstanceLockHeld } from "../engine/native/main-instance.js";
 import { withHomeLock } from "../engine/native/file-lock.js";
 import { ENTRY_POINTS, PACKAGE_ROOT } from "../engine/package-root.js";
+import { compileCacheFolder } from "./daemon/compile-cache.js";
 import { ensureSqlite, type SqliteRepairResult } from "./sqlite-repair.js";
 import { BUSY_DAEMON_WAIT_MS, HOOK_DAEMON_WAIT_MS, PROBE_TIMEOUT_MS, START_TIMEOUT_MS } from "./daemon/daemon-waits.js";
 import { engineCapabilityProof, type EngineProofAnswer, type EngineProofOptions } from "./daemon/engine-proof.js";
@@ -894,12 +895,14 @@ function hasEnvValue(env: NodeJS.ProcessEnv, name: string, platform: NodeJS.Plat
 }
 
 /**
- * Enables Node's compile cache for launched daemons unless already configured or explicitly disabled. Node owns what it
- * keeps there: it checks each entry against the module's source and Node's version, so an update is compiled afresh.
+ * Enables Node's compile cache for launched daemons, in this account's own folder ({@link compileCacheFolder}), unless
+ * already configured or explicitly disabled; with no such folder the daemon runs without it. Node owns what it keeps
+ * there: it checks each entry against the module's source and Node's version, so an update is compiled afresh.
  */
 function withDaemonCompileCache(env: NodeJS.ProcessEnv, platform: NodeJS.Platform): NodeJS.ProcessEnv {
   if (hasEnvValue(env, "NODE_COMPILE_CACHE", platform) || hasEnvValue(env, "NODE_DISABLE_COMPILE_CACHE", platform)) return env;
-  return { ...env, NODE_COMPILE_CACHE: join(tmpdir(), "node-compile-cache") };
+  const folder = compileCacheFolder();
+  return folder === undefined ? env : { ...env, NODE_COMPILE_CACHE: folder };
 }
 const MAX_MACOS_UNIX_SOCKET_PATH_BYTES = 103;
 

@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { readdirSync } from "node:fs";
 import { mkdtemp, symlink, writeFile } from "node:fs/promises";
 import { staticImports } from "../../runtime/support/static-imports.js";
 import { tmpdir } from "node:os";
@@ -103,6 +104,8 @@ describe("Claude Code hook lazy handler loading and compile cache", () => {
     expect(unsupportedRes.output).toEqual({});
     expect(unsupportedRes.loaded.some(u => u.includes("claude-hook-adapter"))).toBe(false);
     expect(unsupportedRes.cacheEnabled).toBe(true);
+    // The cache is in this account's own folder, never in the `node-compile-cache` another account can make first.
+    expect(readdirSync(tmpCacheRoot)).toEqual([process.platform === "win32" ? "node-compile-cache" : `rerail-${process.getuid!()}`]);
 
     // 2. Supported event in a folder where Rerail is not started: never loads claude-hook-adapter.
     const stopped = await execFileAsync(process.execPath, ["--input-type=module", "-e", probe], {

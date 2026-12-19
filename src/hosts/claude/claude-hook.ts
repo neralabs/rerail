@@ -1,5 +1,6 @@
 import * as nodeModule from "node:module";
 import { serveHookEntry, type HookInput, type HookOutput } from "../../harness/hook-adapter.js";
+import { compileCacheFolder } from "../../runtime/daemon/compile-cache.js";
 import type { HookOptions } from "../../harness/hook-host.js";
 import type * as ClaudeHookRunner from "./claude-hook-runner.js";
 import type * as ClaudeWarmHook from "./claude-warm-hook.js";
@@ -11,14 +12,16 @@ import type * as ClaudeWarmHook from "./claude-warm-hook.js";
 export const SESSION_END_ANSWER_MS = 500;
 
 /**
- * Turns on Node's compile cache before loading the hook body, on every platform: direct `node claude-hook.js`
- * launches on Linux and macOS benefit alongside Windows' `hook-launcher.js`. Node respects
- * `NODE_DISABLE_COMPILE_CACHE` on its own and throws on Node versions before 22.8. Node owns what it keeps: it checks
- * each entry against the module's source and Node's version, so an update is compiled afresh.
+ * Turns on Node's compile cache before loading the hook body, on every platform, in this account's own folder
+ * ({@link compileCacheFolder}): direct `node claude-hook.js` launches on Linux and macOS benefit alongside Windows'
+ * `hook-launcher.js`. Node keeps the folder `NODE_COMPILE_CACHE` names, which it turned the cache on in as it started,
+ * respects `NODE_DISABLE_COMPILE_CACHE` on its own and throws on Node versions before 22.8. Node owns what it keeps: it
+ * checks each entry against the module's source and Node's version, so an update is compiled afresh.
  */
 function turnOnCompileCache(): void {
   try {
-    nodeModule.enableCompileCache();
+    const folder = compileCacheFolder();
+    if (folder !== undefined) nodeModule.enableCompileCache(folder);
   } catch {
     // Run without compile cache on an older Node or an unwritable cache directory.
   }
