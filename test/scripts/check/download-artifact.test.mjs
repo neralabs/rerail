@@ -340,6 +340,46 @@ describe("downloadArtifact", () => {
     ).rejects.toThrow(/SHA-256 mismatch for gpu\/apple7\.metallib/);
     expect(existsSync(badDest)).toBe(false);
   });
+
+  it("retries a slow trickle stream when --attempt-timeout expires before the overall --timeout", async () => {
+    const dest = join(tempDir(), "out");
+    let attempts = 0;
+    const fetchImpl = async () => {
+      attempts += 1;
+      if (attempts === 1) {
+        // Trickles one byte every 15 ms (never tripping stallMs = 100 ms) until attemptTimeoutMs aborts it.
+        let timer;
+        return new Response(
+          new ReadableStream({
+            start(controller) {
+              timer = setInterval(() => controller.enqueue(new Uint8Array([97])), 15);
+            },
+            cancel() {
+              clearInterval(timer);
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(streamBody("ok"), { status: 200 });
+    };
+    const result = await downloadArtifact(
+      parseArgs(["--id", "77", "--dest", dest, "--timeout", "5", "--attempt-timeout", "1", "--retries", "2"]),
+      {
+        apiUrl: "https://api.github.com",
+        repo: "neralabs/rerail",
+        token: "tok",
+        fetchImpl,
+        extractImpl: fakeExtract({ "file.bin": "ok" }),
+        retryDelayMs: 1,
+        stallMs: 100,
+        attemptTimeoutMs: 60,
+      },
+    );
+    expect(result.id).toBe("77");
+    expect(attempts).toBe(2);
+    expect(readFileSync(join(dest, "file.bin"), "utf8")).toBe("ok");
+  });
 });
 
 describe("writeManifest and verifyManifest", () => {

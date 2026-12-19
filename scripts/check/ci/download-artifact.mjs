@@ -197,6 +197,7 @@ export function parseArgs(argv) {
     touch: "",
     cleanDest: false,
     timeoutSec: DEFAULT_TIMEOUT_SEC,
+    attemptTimeoutSec: 0,
     retries: DEFAULT_RETRIES,
   };
   for (let i = 0; i < argv.length; i++) {
@@ -213,6 +214,7 @@ export function parseArgs(argv) {
     else if (arg === "--touch") opts.touch = argv[++i] ?? "";
     else if (arg === "--clean-dest") opts.cleanDest = true;
     else if (arg === "--timeout") opts.timeoutSec = Number(argv[++i]);
+    else if (arg === "--attempt-timeout") opts.attemptTimeoutSec = Number(argv[++i]);
     else if (arg === "--retries") opts.retries = Number(argv[++i]);
     else if (opts.writeManifest && !arg.startsWith("-")) opts.manifestFiles.push(arg);
     else throw new Error(`download-artifact: unknown argument ${arg}`);
@@ -226,6 +228,9 @@ export function parseArgs(argv) {
   }
   if (!Number.isFinite(opts.timeoutSec) || opts.timeoutSec <= 0) {
     throw new Error(`download-artifact: invalid --timeout ${opts.timeoutSec}`);
+  }
+  if (!Number.isFinite(opts.attemptTimeoutSec) || opts.attemptTimeoutSec < 0) {
+    throw new Error(`download-artifact: invalid --attempt-timeout ${opts.attemptTimeoutSec}`);
   }
   return opts;
 }
@@ -340,11 +345,13 @@ async function resolveArtifactId({ apiUrl, repo, token, run, name, deadline, ret
 
 /**
  * Downloads the artifact zip to `zipPath`; sends `Authorization` only to the GitHub API, never to redirected storage.
- * A try that gets no response or no bytes for `stallMs` ends, and the next try starts within the deadline.
+ * A try that gets no response or no bytes for `stallMs`, or exceeds `attemptTimeoutMs` on a slow trickle, ends and the
+ * next try starts on a fresh connection within the overall deadline.
  */
-async function fetchZip({ apiUrl, repo, token, id, zipPath, deadline, retries, retryDelayMs, stallMs, fetchImpl }) {
+async function fetchZip({ apiUrl, repo, token, id, zipPath, deadline, retries, retryDelayMs, stallMs, attemptTimeoutMs, fetchImpl }) {
   const apiZipUrl = `${apiUrl}/repos/${repo}/actions/artifacts/${encodeURIComponent(id)}/zip`;
   await withDeadlineRetries(deadline, retries, retryDelayMs, async (remaining) => {
+    const attemptDeadline = Date.now() + (attemptTimeoutMs > 0 ? Math.min(remaining, attemptTimeoutMs) : remaining);
     const stalled = new AbortController();
     let timer;
     const heard = () => {
@@ -357,14 +364,14 @@ async function fetchZip({ apiUrl, repo, token, id, zipPath, deadline, retries, r
       const first = await fetchImpl(apiZipUrl, {
         headers: { Authorization: `Bearer ${token}` },
         redirect: "manual",
-        signal: signal(remaining),
+        signal: signal(Math.max(1, attemptDeadline - Date.now())),
       });
       let download = first;
       if (first.status >= 300 && first.status < 400) {
         const location = first.headers.get("location");
         await first.text().catch(() => "");
         if (!location) throw new Error(`HTTP ${first.status} without redirect Location for artifact ${id}`);
-        const left = deadline - Date.now();
+        const left = attemptDeadline - Date.now();
         if (left <= 0) throw new Error("download-artifact: timed out before storage download");
         heard();
         download = await fetchImpl(location, { signal: signal(left) });
@@ -373,14 +380,17 @@ async function fetchZip({ apiUrl, repo, token, id, zipPath, deadline, retries, r
         await download.text().catch(() => "");
         throw new Error(`HTTP ${download.status} downloading artifact ${id}`);
       }
+      const left = attemptDeadline - Date.now();
+      if (left <= 0) throw new Error("download-artifact: attempt timed out before reading storage body");
       heard();
+      const bodySignal = signal(left);
       const progress = new Transform({
         transform(chunk, _encoding, done) {
           heard();
           done(null, chunk);
         },
       });
-      await pipeline(Readable.fromWeb(download.body), progress, createWriteStream(zipPath), { signal: stalled.signal });
+      await pipeline(Readable.fromWeb(download.body), progress, createWriteStream(zipPath), { signal: bodySignal });
     } catch (error) {
       throw stalled.signal.aborted ? stalled.signal.reason : error;
     } finally {
@@ -409,6 +419,7 @@ export async function downloadArtifact(
     extractImpl = extractZip,
     retryDelayMs = RETRY_DELAY_MS,
     stallMs = STALL_TIMEOUT_MS,
+    attemptTimeoutMs = opts.attemptTimeoutSec ? opts.attemptTimeoutSec * 1_000 : 0,
   } = {},
 ) {
   if (!repo) throw new Error("download-artifact: GITHUB_REPOSITORY is required");
@@ -425,7 +436,7 @@ export async function downloadArtifact(
     const zipPath = join(workDir, "artifact.zip");
     const stagingDir = join(workDir, "in");
     mkdirSync(stagingDir, { recursive: true });
-    await fetchZip({ apiUrl, repo, token, id, zipPath, deadline, retries: opts.retries, retryDelayMs, stallMs, fetchImpl });
+    await fetchZip({ apiUrl, repo, token, id, zipPath, deadline, retries: opts.retries, retryDelayMs, stallMs, attemptTimeoutMs, fetchImpl });
     if (opts.expectedDigest) {
       if (!SHA256_DIGEST.test(opts.expectedDigest)) {
         throw new Error(`download-artifact: invalid --expected-digest ${opts.expectedDigest}`);
