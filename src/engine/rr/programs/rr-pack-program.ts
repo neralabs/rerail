@@ -46,6 +46,11 @@ export function localProgram(rules: readonly LocalRule[]): LocalProgram {
 
 type Grouped = { readonly provenance: { readonly source: { readonly packId: string | null } } };
 
+/** Whether a group's program is stored for others to read: only one of packs' rules is. */
+export function fromPacks(group: readonly Pick<RerailRuleEntry, "provenance">[]): boolean {
+  return group.every(rule => rule.provenance.source.kind === "pack");
+}
+
 /**
  * Keep the native batch stable across file scopes: each large pack is one group, which installation prepares, and the
  * smaller packs together are one more once their rules reach the same count, which session opening prepares. Packs

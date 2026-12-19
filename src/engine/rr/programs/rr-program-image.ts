@@ -2,14 +2,15 @@
  * A closed, empty-input program store. Only the preparer writes one. Each worker writes to its own copy. This module
  * is the one owner of the stored programs under `<home>/rr-programs`, and the only code that removes one: a key names
  * every input of its program, so a changed rule file or engine is another key, and the old image goes when the same
- * pack is prepared again (`makeRoom`), when its pack is removed (`endInstalledImages`), or when it is found damaged
- * (`restoreImage`).
+ * pack is prepared again or, for another program, once `KEPT_PROGRAMS` newer ones are stored (`makeRoom`), when its
+ * pack is removed (`endInstalledImages`), or when it is found damaged (`restoreImage`).
  */
 import { createHash } from "node:crypto";
 import { constants, createReadStream, existsSync } from "node:fs";
 import { copyFile, lstat, mkdir, readdir, readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { removeScratch, renameWithRetry, replaceFile } from "../../file-replace.js";
+import { compareDeterministicStrings } from "../../stable-json.js";
 
 const KEY = /^[0-9a-f]{64}$/u;
 // Bound a store's logical bytes, including sparse files a copy could fill: a bound of the image alone, apart from the
@@ -17,6 +18,14 @@ const KEY = /^[0-9a-f]{64}$/u;
 const STORE_SIZE_BOUND = 512 * 1024 ** 2;
 /** In an image an installation prepared: the pack's id. A session's image has none. */
 const PACK_FILE = "pack";
+/**
+ * How many images other than installations' the store keeps, the newest by the time each was stored, past those open
+ * sessions of this process use: each repository whose rule settings move a pack rule off the pack's own has a program
+ * of its own, and 8 keep as many such repositories prepared as the daemon builds the rules of ahead of a session (the
+ * repositories it edited last), so two opened in turn never replace each other's, and the store stays within 8 images
+ * of `STORE_SIZE_BOUND` beyond installations'.
+ */
+const KEPT_PROGRAMS = 8;
 
 /** Whose an image is, and the program keys this process's open sessions use, which every publish keeps. */
 export interface ImageOwner {
@@ -92,14 +101,37 @@ export async function publishImage(home: string, key: string, stage: string, own
 
 /**
  * An installation's image replaces the image an earlier installation prepared for the same pack, whatever engine
- * prepared it, and leaves sessions' images. A session's image replaces each other session's image no open session of
- * this process uses, and leaves installations' images. Sessions of another process on the same home are not known
- * here: a worker of theirs that starts after its image went prepares the program itself.
+ * prepared it, and leaves the others. Any other image (a session's, set-up's) keeps the newest `KEPT_PROGRAMS - 1` of
+ * the others like it that no open session of this process uses, and leaves installations' images. Sessions of another
+ * process on the same home are not known here: a worker of theirs that starts after its image went prepares the
+ * program itself.
  */
 async function makeRoom(folder: string, owner: ImageOwner): Promise<void> {
-  for (const name of (await readdir(folder)).filter(name => KEY.test(name) && !owner.used.has(name))) {
-    if (await installedFor(join(folder, name)) === owner.pack) await removeScratch(join(folder, name));
-  }
+  const unused = await unusedImages(folder, owner.used);
+  const removed = owner.pack !== undefined
+    ? unused.filter(other => other.pack === owner.pack)
+    : unused.filter(other => other.pack === undefined).sort(newestFirst).slice(KEPT_PROGRAMS - 1);
+  for (const { path } of removed) await removeScratch(path);
+}
+
+/** A stored image, the pack whose installation prepared it, if any, and when it was stored. */
+interface StoredImage {
+  readonly path: string;
+  readonly pack: string | undefined;
+  readonly storedMs: number;
+}
+
+const newestFirst = (left: StoredImage, right: StoredImage): number => right.storedMs - left.storedMs || compareDeterministicStrings(left.path, right.path);
+
+/** Every image in `folder` but those of `used`. One a worker removed as damaged meanwhile is left out. */
+async function unusedImages(folder: string, used: ReadonlySet<string>): Promise<StoredImage[]> {
+  const names = (await readdir(folder)).filter(name => KEY.test(name) && !used.has(name));
+  const images = await Promise.all(names.map(async (name): Promise<StoredImage | undefined> => {
+    const path = join(folder, name);
+    const stored = await lstat(path).catch(() => undefined);
+    return stored === undefined ? undefined : { path, pack: await installedFor(path), storedMs: stored.mtimeMs };
+  }));
+  return images.filter(image => image !== undefined);
 }
 
 /** The images installations prepared for packs `kept` does not name. Only the preparer holding the home lock calls this. */

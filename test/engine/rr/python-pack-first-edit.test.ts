@@ -1,9 +1,10 @@
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import type { AuditResult } from "../../../src/engine/audit/audit.js";
 import * as checks from "../../../src/engine/catalog/pack-compile-checks.js";
+import { readRepositoryLintConfig } from "../../../src/engine/catalog/lint-config/repository-lint-config.js";
 import { loadRuleCatalog } from "../../../src/engine/catalog/rule-catalog.js";
 import { setRuleSetting } from "../../../src/engine/catalog/rule-configuration.js";
 import { CheckoutCatalogs } from "../../../src/engine/code-rule/code-rule-dsl-catalog.js";
@@ -12,6 +13,7 @@ import { loadNativeBinding } from "../../../src/engine/native/native.js";
 import { localWorkerBudgets, preparationBudgets } from "../../../src/engine/rr/rr-budgets.js";
 import { CheckoutRerailRuns } from "../../../src/engine/rr/rr-checkout-runs.js";
 import { RrLocalPool } from "../../../src/engine/rr/rr-local-pool.js";
+import { prepareCheckoutPrograms } from "../../../src/engine/rr/programs/rr-checkout-programs.js";
 import { localProgram, prepareInstalledPacks } from "../../../src/engine/rr/programs/rr-pack-program.js";
 import { RrSession } from "../../../src/engine/rr/rr-session.js";
 import { addPackSpecs } from "../../../src/setup/index.js";
@@ -73,6 +75,10 @@ beforeAll(async () => {
   storedAtInstall = stored();
 }, PACK_RULE_TIMEOUT);
 
+// Each case's sessions, catalogs and preparations use the test's home.
+beforeEach(() => {
+  vi.stubEnv("RERAIL_HOME", home);
+});
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
@@ -134,6 +140,33 @@ it("adds the Python pack while another process prepares, and a repository's open
     expect(reports().some(line => line.startsWith("  - read from the store:"))).toBe(true);
     // Installation's one program, and no other: the opening asked for its key and started no build of its own.
     expect([storedAtInstall.map(([, pack]) => pack), stored()]).toEqual([["python"], storedAtInstall]);
+  } finally {
+    await runs.close();
+    catalogs.close();
+  }
+});
+
+it("prepares the program of a repository whose Ruff configuration turns a pack rule off, as set-up does, and its opening builds none", { timeout: PACK_RULE_TIMEOUT }, async () => {
+  const root = mkdtempSync(join(home, "checkout-"));
+  mkdirSync(join(root, "app"));
+  const repositoryKey = setUpTestRepository(root, { packs: ["python"] });
+  writeFileSync(join(root, "ruff.toml"), "[lint]\nselect = [\"ALL\"]\nignore = [\"F822\"]\n");
+  const before = stored();
+  const catalogs = new CheckoutCatalogs();
+  // The settings set-up and calibration write from the repository's lint config, then their preparation.
+  for (const { ruleId, folder, on, config } of readRepositoryLintConfig(root, loadRuleCatalog(), ["python"]).settings) {
+    setRuleSetting(catalogs.database, { owner: { kind: "repository", repositoryKey }, folder, targetKind: "rule", targetId: ruleId, on, mode: null, config, origin: "lint-config" });
+  }
+  await prepareCheckoutPrograms(catalogs.databasePath, root, home);
+  const calibrated = stored();
+  const { pool, reports } = workers(root);
+  const { runs, edit } = checkout(root, catalogs, pool, true);
+  try {
+    await runs.open();
+    expect(await edit("app/calibrated.py", source)).toEqual(expected);
+    expect(reports().some(line => line.startsWith("  - read from the store:"))).toBe(true);
+    // The repository's own program, stored by that preparation, is the one its opening asked for.
+    expect([calibrated.filter(image => !before.some(([key]) => key === image[0])).map(([, pack]) => pack), stored()]).toEqual([[undefined], calibrated]);
   } finally {
     await runs.close();
     catalogs.close();

@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, truncateSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, truncateSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
@@ -32,25 +32,25 @@ it("distinguishes the engine, the selected policies in group order, their files,
   }
 });
 
-it("keeps the images open sessions use and each pack's latest installation, gives workers private copies and rejects a damaged store", async () => {
+const store = "session.sqlite";
+/** Stores an image under `key` whose store holds the key's text. */
+async function publish(home: string, key: string, owner: ImageOwner): Promise<void> {
+  const stage = mkdtempSync(join(home, "empty-"));
+  mkdirSync(join(stage, "store"));
+  writeFileSync(join(stage, "store", store), key);
+  await publishImage(home, key, stage, owner);
+}
+
+it("keeps each pack's latest installation beside other programs, gives workers private copies and rejects a damaged store", async () => {
   const home = mkdtempSync(join(tmpdir(), "rr-images-"));
-  const store = "session.sqlite";
-  const [installed, open, closed, opened, reinstalled] = ["a", "b", "c", "d", "e"].map(letter => letter.repeat(64));
-  const publish = async (key: string, owner: ImageOwner) => {
-    const stage = mkdtempSync(join(home, "empty-"));
-    mkdirSync(join(stage, "store"));
-    writeFileSync(join(stage, "store", store), key);
-    await publishImage(home, key, stage, owner);
-  };
+  const [installed, open, opened, reinstalled] = ["a", "b", "d", "e"].map(letter => letter.repeat(64));
   const kept = () => readdirSync(join(home, "rr-programs")).sort();
   try {
-    await publish(installed!, { pack: "python", used: new Set() });
-    await publish(open!, { used: new Set() });
-    await publish(closed!, { used: new Set([open!]) });
-    expect(kept()).toEqual([installed, open, closed]);
-    await publish(opened!, { used: new Set([open!]) });
+    await publish(home, installed!, { pack: "python", used: new Set() });
+    await publish(home, open!, { used: new Set() });
+    await publish(home, opened!, { used: new Set() });
     expect(kept()).toEqual([installed, open, opened]);
-    await publish(reinstalled!, { pack: "python", used: new Set() });
+    await publish(home, reinstalled!, { pack: "python", used: new Set() });
     expect(kept()).toEqual([open, opened, reinstalled]);
     const worker = (name: string, key: string) => restoreImage(home, key, join(home, name));
     const first = (await worker("first", open!))!;
@@ -59,6 +59,21 @@ it("keeps the images open sessions use and each pack's latest installation, give
     expect(readFileSync(join(second, store), "utf8")).toBe(open);
     truncateSync(join(home, "rr-programs", opened!, "store", store));
     expect(await worker("damaged", opened!)).toBeUndefined();
+  } finally {
+    await removeFolder(home);
+  }
+});
+
+it("keeps the programs of repositories opened in turn: the 8 stored last, and any an open session uses", async () => {
+  const home = mkdtempSync(join(tmpdir(), "rr-kept-programs-"));
+  // The oldest is in use; each other is a repository of its own, stored a second after the one before.
+  const [inUse, ...opened] = Array.from({ length: 10 }, (_, index) => index.toString(16).repeat(64));
+  try {
+    for (const [index, key] of [inUse!, ...opened].entries()) {
+      await publish(home, key, { used: new Set([inUse!]) });
+      utimesSync(join(home, "rr-programs", key), index, index);
+    }
+    expect(readdirSync(join(home, "rr-programs")).sort()).toEqual([inUse, ...opened.slice(1)]);
   } finally {
     await removeFolder(home);
   }

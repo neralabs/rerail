@@ -32,6 +32,7 @@ import { loadRulePacks, packIdOfPackage, recommendRulePacks, RERAIL_PUBLISHER, r
 import { managedCoreVersion, loadRuleCatalog } from "../engine/catalog/rule-catalog.js";
 import type { RuleCatalog } from "../engine/catalog/repository-model.js";
 import { readRepositoryLintConfig } from "../engine/catalog/lint-config/repository-lint-config.js";
+import { prepareCheckoutPrograms } from "../engine/rr/programs/rr-checkout-programs.js";
 import {
   discoverPacks,
   installedPackVersion,
@@ -814,6 +815,8 @@ async function externalAlreadySetUp(run: Run, repository: Repository): Promise<S
 async function start(run: Run, repository: Repository, startWith: StartWith, openBrowser = true): Promise<SetupOutcome> {
   const agents = await connect(run, repository);
   if (turnOn(run, repository, startWith) === undefined) return alreadySetUp(run, repository, agents);
+  // Settings that move a pack rule off the pack's own make another program than installation stored: prepared now.
+  await prepareCheckoutPrograms(run.databasePath, repository.root, packsHome(run));
   return summary(run, repository, openBrowser, agents);
 }
 

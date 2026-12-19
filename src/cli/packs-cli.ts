@@ -24,6 +24,7 @@ import { isRepositoryManifestPath, REPOSITORY_MANIFEST_FILE } from "../engine/ca
 import { isWorktreePack, WORKTREE_PACK_ID, worktreeRuleCatalog, worktreeRulesDirectory, type RuleFile } from "../engine/catalog/worktree-pack.js";
 import { recordedRepositoryRules, recordedRuleFiles } from "../engine/catalog/repository-rules/recorded-rules.js";
 import { openRerailDatabase, RERAIL_DATABASE_FILE, type RerailDatabase } from "../engine/storage/database.js";
+import { prepareCheckoutPrograms } from "../engine/rr/programs/rr-checkout-programs.js";
 import { prepareInstalledPacks } from "../engine/rr/programs/rr-pack-program.js";
 import { streamProgress } from "../runtime/progress.js";
 import { workspacePacks, workspaceStartState, type WorkspacePacks } from "../runtime/repository-start.js";
@@ -798,6 +799,17 @@ async function update(args: readonly string[], usage: () => string, store: PackS
   return 1;
 }
 
+/**
+ * `rerail packs calibrate`, then the programs of the repository it calibrated: a change of its rule settings that moves
+ * a pack rule off the pack's own makes another program than installation stored, prepared here, not at its next edit.
+ */
+async function calibrate(args: readonly string[], usage: () => string, store: PackStore): Promise<number> {
+  const code = runPacksCalibrateCommand(args, usage, { home: store.home });
+  const { flags, options } = parseArguments(args, { flags: ["--dry-run", "--json"], options: ["--repo"] }, usage);
+  if (!flags.has("--dry-run")) await prepareCheckoutPrograms(join(store.home, RERAIL_DATABASE_FILE), resolve(options.get("--repo") ?? process.cwd()), store.home);
+  return code;
+}
+
 type PacksSubcommand = (args: readonly string[], usage: () => string, store: PackStore, restricted: boolean) => number | Promise<number>;
 
 /** By the word a person types: a Map, so a word like `toString` is no subcommand. */
@@ -807,7 +819,7 @@ const PACKS_SUBCOMMANDS: ReadonlyMap<string, PacksSubcommand> = new Map<string, 
   ["remove", remove],
   ["update", update],
   ["recommend", recommend],
-  ["calibrate", (args, usage, store) => runPacksCalibrateCommand(args, usage, { home: store.home })],
+  ["calibrate", calibrate],
 ]);
 
 /**
