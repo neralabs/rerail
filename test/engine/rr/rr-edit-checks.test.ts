@@ -198,14 +198,19 @@ describe("a session's edits checked by its .rerail rules in the checkout's sessi
     expect(fake.finished[1]!.violations?.map(violation => violation.span?.startLine)).toEqual(lines);
   });
 
-  it("recovers a discarded finding the edit caused in another file, once and without another write", async () => {
+  // Another program's write above the finding, before the check runs again, moves its bytes and not its line's text,
+  // and adds a finding of the same rule on the line it wrote. Its time is a minute on: a file's modified time can trail
+  // the clock by a few milliseconds, which would put the write before the run that came first.
+  it.each([
+    { where: "where it was", views: undefined, others: [], line: 0, start: 0 },
+    { where: "after another write moved it down a line", views: "c = C()\nc.hits += 1\nc.save()\n", others: [finding("models", "app/views.py", 0, 0, 7)], line: 1, start: 8 },
+  ])("recovers a discarded finding the edit caused in another file $where, once and without another write", async ({ views, others, line, start }) => {
     const fake = checks([rule("models")]);
     onDisk("app/views.py", "c.hits += 1\nc.save()\n", new Date(Date.now() - 60_000));
     await warmed(fake);
     const path = "app/models.py";
     const text = "class C:\n    hits = IntegerField()\n";
     onDisk(path, text);
-    const found = completed([finding("models", "app/views.py", 0, 0, 11)]);
     const violations = [{ ruleId: "models", path: "app/views.py", span: { startLine: 0 } }];
     const delivery = vi.spyOn(fake.delivery, "requestSteer").mockImplementationOnce(async (_s, _d, _text, meta) => {
       fake.drops.drop(meta, 2);
@@ -213,15 +218,17 @@ describe("a session's edits checked by its .rerail rules in the checkout's sessi
     });
     const checked = fake.check(1, written(path, text));
     await settled(() => expect(fake.runs).toHaveLength(2));
-    fake.runs[1]!(found);
+    fake.runs[1]!(completed([finding("models", "app/views.py", 0, 0, 11)]));
     await checked;
     expect(fake.finished[0]!.violations).toMatchObject(violations);
     expect(delivery.mock.calls[0]![3]?.generatedEdit?.violations).toMatchObject(violations);
+    if (views !== undefined) onDisk("app/views.py", views, new Date(Date.now() + 60_000));
+    const found = completed([...others, finding("models", "app/views.py", line, start, start + 11)]);
     fake.edits.rulesChanged();
     await settled(() => expect(fake.runs).toHaveLength(3));
     fake.runs[2]!(found);
     await settled(() => expect(fake.steers.map(s => s.metadata)).toMatchObject([
-      { revision: 2, scope: [path], generatedEdit: { violations } },
+      { revision: 2, scope: [path], generatedEdit: { violations: [{ ruleId: "models", path: "app/views.py", span: { startLine: line } }] } },
     ]));
     const next = fake.check(3, written(path, text));
     await settled(() => expect(fake.runs).toHaveLength(4));

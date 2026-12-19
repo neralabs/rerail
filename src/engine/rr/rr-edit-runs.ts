@@ -392,12 +392,41 @@ export class OwedAttempt {
   }
 }
 
+/** Findings a steer carried in files its edits did not write, by file: each by its `lineKeys` key. */
+type KeptElsewhere = Map<string, Set<string>>;
+
+/** `path`'s lines in the checkout at `root`; none where it cannot be read. */
+function linesAt(root: string, path: string): string[] | undefined {
+  try {
+    return readFileSync(resolve(root, path), "utf8").split("\n");
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * What a finding in another file is known by from one run to the next: its rule and the text of its lines, which a
+ * write above it in that file moves but does not change; its id (its rule and bytes) where it has no span or the file
+ * cannot be read. Each file under `root` is read once.
+ */
+function lineKeys(root: string): (finding: CodeRuleViolation) => string {
+  const texts = new Map<string, string[] | undefined>();
+  return finding => {
+    const path = finding.path!;
+    if (!texts.has(path)) texts.set(path, linesAt(root, path));
+    const lines = texts.get(path);
+    const span = finding.span;
+    if (lines === undefined || span === undefined) return finding.id;
+    return JSON.stringify([finding.ruleId, finding.clauseId, finding.code, lines.slice(span.startLine, span.endLine + 1)]);
+  };
+}
+
 interface OwedReport {
   readonly base: ReportBase;
   /** The text the session's newest write of the file left, which `base` measures its lines to; none if unknown. */
   written: string | undefined;
-  /** The sources of one steer share its finding ids. The first retry takes them for the next report. */
-  elsewhere?: Set<string>;
+  /** The sources of one steer share its findings elsewhere. The first retry takes them for the next report. */
+  elsewhere?: KeptElsewhere;
 }
 
 interface CheckoutReport {
@@ -510,23 +539,37 @@ export class OwedEdits {
     }
   }
 
-  /** The resident run identifies new findings elsewhere. Both it and its fallback can confirm an old
-   * one by id in the fresh result, even when the resident session already knows that finding. */
+  /** The resident run identifies new findings elsewhere. Both it and its fallback can confirm an old one by its rule
+   * and lines' text in the fresh result, even when the resident session already knows that finding. */
   checkoutReport(files: Gathered[], found: CodeRuleViolation[], caused: CodeRuleViolation[] = []): CheckoutReport {
     const own = files.flatMap(file => editViolations(reportScope(file), file.edit, found, file.base, file.diskText));
-    const previous = this.#takeElsewhere(files);
-    const other = new Set(caused);
-    if (previous.size > 0) {
-      const paths = new Set(files.map(file => file.edit.path));
-      for (const item of found) if (previous.has(item.id) && !paths.has(item.path!)) other.add(item);
-    }
-    const elsewhere = new Set([...other].filter(item => steers(item.mode)).map(item => item.id));
+    const other = new Set([...caused, ...this.#owedElsewhere(files, found)]);
+    const sending = [...other].filter(item => steers(item.mode));
     const steering = steeringFiles(files, own);
-    if (elsewhere.size > 0) this.#keepSources(files, steering, elsewhere);
-    return { steering, violations: [...own, ...other], elsewhere };
+    if (sending.length > 0) this.#keepSources(files, steering, this.#keep(sending));
+    return { steering, violations: [...own, ...other], elsewhere: new Set(sending.map(item => item.id)) };
   }
 
-  #keepSources(files: Gathered[], steering: Gathered[], elsewhere: Set<string>): void {
+  /**
+   * The findings of `found` in files other than `files` that a lost steer of theirs carried (`#keepSources`), matched
+   * by their rule and lines' text (`lineKeys`), so one a write above it moved is still found.
+   */
+  #owedElsewhere(files: Gathered[], found: CodeRuleViolation[]): CodeRuleViolation[] {
+    const kept = this.#takeElsewhere(files);
+    if (kept.size === 0) return [];
+    const paths = new Set(files.map(file => file.edit.path));
+    const keyOf = lineKeys(this.#root);
+    return found.filter(item => !paths.has(item.path!) && kept.get(item.path!)?.has(keyOf(item)) === true);
+  }
+
+  #keep(findings: readonly CodeRuleViolation[]): KeptElsewhere {
+    const keyOf = lineKeys(this.#root);
+    const kept: KeptElsewhere = new Map();
+    for (const item of findings) kept.set(item.path!, (kept.get(item.path!) ?? new Set<string>()).add(keyOf(item)));
+    return kept;
+  }
+
+  #keepSources(files: Gathered[], steering: Gathered[], elsewhere: KeptElsewhere): void {
     const sources = files.filter(file => file.mode === "steer");
     const revision = newest(sources);
     for (const file of sources) {
@@ -537,14 +580,14 @@ export class OwedEdits {
     }
   }
 
-  #takeElsewhere(files: Gathered[]): Set<string> {
-    const ids = new Set<string>();
+  #takeElsewhere(files: Gathered[]): KeptElsewhere {
+    const kept: KeptElsewhere = new Map();
     for (const file of files) {
       const shared = this.#bases.get(file.edit.path)?.elsewhere;
-      shared?.forEach(id => ids.add(id));
+      shared?.forEach((keys, path) => kept.set(path, new Set([...kept.get(path) ?? [], ...keys])));
       shared?.clear();
     }
-    return ids;
+    return kept;
   }
 
   /** Each revision owns its own delivery outcome. Findings caused elsewhere travel once, with the
