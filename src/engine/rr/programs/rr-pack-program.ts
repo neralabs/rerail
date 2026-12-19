@@ -6,7 +6,7 @@ import type { RuleCatalog } from "../../catalog/repository-model.js";
 import { rerailRuleDocuments, rerailRuleFiles, type RerailRuleFile } from "../../catalog/rerail-rules/rerail-rule.js";
 import { WORKTREE_PACK_ID } from "../../catalog/worktree-pack.js";
 import type { RerailRuleEntry } from "../../code-rule/code-rule-dsl-catalog.js";
-import { withHomeLock } from "../../native/file-lock.js";
+import { withHomeLock, type LockRequest } from "../../native/file-lock.js";
 import { compareDeterministicStrings } from "../../stable-json.js";
 import { preparationBudgets } from "../rr-budgets.js";
 import { runChild, type RrChildOutcome } from "../rr-child-process.js";
@@ -122,8 +122,26 @@ export function useProgram(home: string, program: LocalProgram): () => void {
   };
 }
 
-/** `pack`: the pack an installation prepares; a session's program has none. */
-export async function prepareLocalProgram(home: string, program: LocalProgram, pack?: string): Promise<boolean> {
+/**
+ * A command's preparation (installation, `rerail packs update`, set-up), as against a session opening's: it waits for
+ * the home's preparation lock (`preparationWaitMs`) and says what it still left unprepared. `pack`: the pack an
+ * installation prepares; set-up's program, like a session's, has none.
+ */
+export interface CommandPreparation {
+  readonly pack?: string | undefined;
+}
+
+/**
+ * How long a command waits for another process's preparation to let go of the home's lock: that preparation's own
+ * deadline (`preparationBudgets`), past which the engine stops it and its holder lets go. A session's opening tries
+ * once: its edits never wait on another process, and the next opening tries again.
+ */
+export function preparationWaitMs(): number {
+  return preparationBudgets().deadlineMs;
+}
+
+/** `command`: a command's preparation; a session's opening gives none. */
+export async function prepareLocalProgram(home: string, program: LocalProgram, command?: CommandPreparation): Promise<boolean> {
   if (program.policies.length < LARGE_GROUP) return false;
   const key = programKey(program);
   if (key === undefined) return false;
@@ -133,7 +151,7 @@ export async function prepareLocalProgram(home: string, program: LocalProgram, p
   const existing = builds.get(key);
   if (existing) return existing;
   // Only one child in this process spends the preparation budget for a home at a time.
-  const result = Promise.all(builds.values()).then(() => publish(home, key, program, pack)).finally(() => {
+  const result = Promise.all(builds.values()).then(() => publish(home, key, program, command)).finally(() => {
     builds.delete(key);
     if (builds.size === 0) preparing.delete(home);
   });
@@ -155,25 +173,37 @@ function knownOutcome(home: string, key: string): boolean | undefined {
   return failures.get(home)?.has(key) === true ? false : undefined;
 }
 
+/** The home's preparation lock: a command waits for it, a session's opening tries it once. */
+function programsLock(command: CommandPreparation | undefined): LockRequest {
+  const busy = (): Error => new PreparingElsewhere("Another pack is being prepared");
+  return { name: "rr-programs", waitMs: command === undefined ? 0 : preparationWaitMs(), busy };
+}
+
 /** A read-only home, a full disk or a failed preparation cannot invalidate a checked installation. */
-async function publish(home: string, key: string, program: LocalProgram, pack: string | undefined): Promise<boolean> {
+async function publish(home: string, key: string, program: LocalProgram, command: CommandPreparation | undefined): Promise<boolean> {
   try {
-    await withHomeLock(home, { name: "rr-programs", busy: () => new PreparingElsewhere("Another pack is being prepared") },
-      () => build(home, key, program, pack));
+    await withHomeLock(home, programsLock(command), () => build(home, key, program, command?.pack));
     return hasImage(home, key);
   } catch (error) {
     // The next opening finds the other process's image, or prepares then.
     if (!(error instanceof PreparingElsewhere)) failedOnce(home, key, program, error);
+    else if (command !== undefined) leftUnprepared(home, command);
     return false;
   }
+}
+
+/** A command that still found another process preparing past its wait says what it left to the next opening. */
+function leftUnprepared(home: string, command: CommandPreparation): void {
+  const rules = command.pack === undefined ? "this repository's pack rules are" : `the ${command.pack} pack's rules are`;
+  process.stderr.write(`rerail: ${rules} not prepared: another Rerail process was preparing rules in ${join(home, "rr-programs")} `
+    + `for all of ${preparationWaitMs() / 60_000} minutes. The next session that opens prepares them.\n`);
 }
 
 /** Under the lock a preparation holds; another process's preparation, or a failure here, leaves them to the next call. */
 async function endRemovedPacks(home: string, catalog: RuleCatalog): Promise<void> {
   const kept = new Set(catalog.packs.keys());
   try {
-    await withHomeLock(home, { name: "rr-programs", busy: () => new PreparingElsewhere("Another pack is being prepared") },
-      () => endInstalledImages(home, kept));
+    await withHomeLock(home, programsLock({}), () => endInstalledImages(home, kept));
   } catch (error) {
     if (error instanceof PreparingElsewhere) return;
     const why = error instanceof Error ? error.message : String(error);
@@ -207,6 +237,6 @@ export async function prepareInstalledPacks(home: string, catalog: RuleCatalog, 
     if (!pack || pack.rules.length < LARGE_GROUP) continue;
     const ids = pack.rules.filter(rule => rule.on && !catalog.notRun.has(rule.id)).map(rule => rule.id);
     const rules = ids.sort(compareDeterministicStrings).flatMap(rule => installedRule(catalog, rule));
-    await prepareLocalProgram(home, localProgram(rules), id);
+    await prepareLocalProgram(home, localProgram(rules), { pack: id });
   }
 }

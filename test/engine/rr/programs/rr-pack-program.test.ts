@@ -78,11 +78,16 @@ it.each([
 
 const large = { policies: Array.from({ length: 128 }, (_, index) => `${index}.rerail`), options: {}, files: [] };
 const preparedElsewhere = (request: fileLock.LockRequest) => request.busy(undefined);
+const failed = (home: string) => `rerail: .rerail: could not store the prepared program of 128 pack rules in ${join(home, "rr-programs")}: `
+  + "no space left on device. Until the rules change or Rerail restarts, each check of them prepares it in its own worker.\n";
+const unprepared = (home: string) => `rerail: the python pack's rules are not prepared: another Rerail process was preparing rules in ${
+  join(home, "rr-programs")} for all of 10 minutes. The next session that opens prepares them.\n`;
 
 it.each([
-  { lock: "fails", error: () => new Error("no space left on device"), tries: 1, said: ["no space left on device"] },
-  { lock: "is held by another process", error: preparedElsewhere, tries: 2, said: [] },
-])("prepares a program again at the next opening only when its lock $lock or its rules change", async ({ error, tries, said }) => {
+  { lock: "fails", command: undefined, error: () => new Error("no space left on device"), waits: [0], said: [failed] },
+  { lock: "is held by another process", command: undefined, error: preparedElsewhere, waits: [0, 0], said: [] },
+  { lock: "is held past installation's wait", command: { pack: "python" }, error: preparedElsewhere, waits: [600_000, 600_000], said: [unprepared, unprepared] },
+])("prepares a program again at the next call only when its lock $lock or its rules change", async ({ command, error, waits, said }) => {
   const home = mkdtempSync(join(tmpdir(), "rr-unprepared-"));
   vi.spyOn(checks, "engineBuild").mockReturnValue("engine");
   const lock = vi.spyOn(fileLock, "withHomeLock").mockImplementation(async (_home, request) => {
@@ -90,11 +95,11 @@ it.each([
   });
   const log = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
   try {
-    expect([await prepareLocalProgram(home, large), await prepareLocalProgram(home, large)]).toEqual([false, false]);
-    expect(lock).toHaveBeenCalledTimes(tries);
-    expect(log.mock.calls).toEqual(said.map(why => [`rerail: .rerail: could not store the prepared program of 128 pack rules in ${
-      join(home, "rr-programs")}: ${why}. Until the rules change or Rerail restarts, each check of them prepares it in its own worker.\n`]));
+    expect([await prepareLocalProgram(home, large, command), await prepareLocalProgram(home, large, command)]).toEqual([false, false]);
+    expect(lock.mock.calls.map(([, request]) => request.waitMs)).toEqual(waits);
+    expect(log.mock.calls).toEqual(said.map(line => [line(home)]));
     // A changed rule file is another program, which a failure of the old one does not stop.
+    const tries = waits.length;
     await prepareLocalProgram(home, { ...large, files: [{ path: "0.rerail", sha256: "changed" }] });
     expect(lock).toHaveBeenCalledTimes(tries + 1);
   } finally {

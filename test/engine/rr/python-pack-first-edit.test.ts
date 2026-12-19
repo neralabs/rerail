@@ -7,6 +7,8 @@ import * as checks from "../../../src/engine/catalog/pack-compile-checks.js";
 import { loadRuleCatalog } from "../../../src/engine/catalog/rule-catalog.js";
 import { setRuleSetting } from "../../../src/engine/catalog/rule-configuration.js";
 import { CheckoutCatalogs } from "../../../src/engine/code-rule/code-rule-dsl-catalog.js";
+import * as fileLock from "../../../src/engine/native/file-lock.js";
+import { loadNativeBinding } from "../../../src/engine/native/native.js";
 import { localWorkerBudgets, preparationBudgets } from "../../../src/engine/rr/rr-budgets.js";
 import { CheckoutRerailRuns } from "../../../src/engine/rr/rr-checkout-runs.js";
 import { RrLocalPool } from "../../../src/engine/rr/rr-local-pool.js";
@@ -22,8 +24,43 @@ import { setUpTestRepository } from "../../support/repository-rules.js";
 const home = realpathSync(mkdtempSync(join(tmpdir(), "rr-local-python-")));
 const source = "def run(code):\n    try:\n        return eval(code)\n    except:\n        pass\n";
 const expected = ["bandit-b110-try-except-pass", "bandit-b307-eval", "ruff-e722-bare-except"];
-/** The pack of each program stored once the pack was added, read before any case prepares one itself. */
-let storedAtInstall: string[] = [];
+/** Each stored program's key, and the pack whose installation prepared it: none for a session's or set-up's. */
+function stored(): [string, string | undefined][] {
+  const programs = join(home, "rr-programs");
+  if (!existsSync(programs)) return [];
+  return readdirSync(programs).sort().map(key => [key, existsSync(join(programs, key, "pack")) ? readFileSync(join(programs, key, "pack"), "utf8") : undefined]);
+}
+/** The programs stored once the pack was added, read before any case prepares one itself. */
+let storedAtInstall: [string, string | undefined][] = [];
+
+/**
+ * Runs `work` while another process's preparation holds the home's lock, as a daemon's opening of another repository
+ * would: the holder lets go once a preparation waits for the lock, so one that tries it only once finds it held.
+ */
+async function whileAnotherPrepares<T>(work: () => Promise<T>): Promise<T> {
+  const take = fileLock.withHomeLock;
+  const [holds, letGo] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+  const holder = take(home, { name: "rr-programs", busy: () => new Error("held") }, async () => {
+    holds.resolve();
+    await letGo.promise;
+  });
+  await holds.promise;
+  const native = loadNativeBinding();
+  const lockExclusive = (path: string, waitMs: number) => {
+    const waiting = native.lockExclusive(path, waitMs);
+    if (waitMs > 0) letGo.resolve();
+    return waiting;
+  };
+  vi.spyOn(fileLock, "withHomeLock").mockImplementation(async (lockHome, request, action) =>
+    await take(lockHome, request.name === "rr-programs" ? { ...request, engine: () => ({ lockExclusive }) } : request, action));
+  try {
+    return await work();
+  } finally {
+    letGo.resolve();
+    await holder;
+    vi.restoreAllMocks();
+  }
+}
 
 beforeAll(async () => {
   vi.stubEnv("RERAIL_HOME", home);
@@ -31,10 +68,9 @@ beforeAll(async () => {
   const python = pythonPackOf(join(home, "python"), [
     ...expected, "bandit-b101-assert-used", "ruff-f822-undefined-export", "ruff-pyi010-non-empty-stub-body", "ruff-c901-complex-structure",
   ], 160);
-  const added = await addPackSpecs([python], linkingPackStore(home, {}));
+  const added = await whileAnotherPrepares(async () => await addPackSpecs([python], linkingPackStore(home, {})));
   expect(added).not.toHaveProperty("problem");
-  const programs = join(home, "rr-programs");
-  storedAtInstall = existsSync(programs) ? readdirSync(programs).map(key => readFileSync(join(programs, key, "pack"), "utf8")) : [];
+  storedAtInstall = stored();
 }, PACK_RULE_TIMEOUT);
 
 afterEach(() => {
@@ -85,8 +121,23 @@ async function installedProgram(): Promise<void> {
   await prepareInstalledPacks(home, loadRuleCatalog(), [{ id: "python" }]);
 }
 
-it("stores the Python pack's program when the pack is added", () => {
-  expect(storedAtInstall).toEqual(["python"]);
+it("adds the Python pack while another process prepares, and a repository's opening asks for the program it stored", { timeout: PACK_RULE_TIMEOUT }, async () => {
+  const root = mkdtempSync(join(home, "checkout-"));
+  mkdirSync(join(root, "app"));
+  setUpTestRepository(root, { packs: ["python"] });
+  const catalogs = new CheckoutCatalogs();
+  const { pool, reports } = workers(root);
+  const { runs, edit } = checkout(root, catalogs, pool, true);
+  try {
+    await runs.open();
+    expect(await edit("app/first.py", source)).toEqual(expected);
+    expect(reports().some(line => line.startsWith("  - read from the store:"))).toBe(true);
+    // Installation's one program, and no other: the opening asked for its key and started no build of its own.
+    expect([storedAtInstall.map(([, pack]) => pack), stored()]).toEqual([["python"], storedAtInstall]);
+  } finally {
+    await runs.close();
+    catalogs.close();
+  }
 });
 
 it.each(["bad.py", "test_bad.py", "__init__.py", "bad.pyi", "reused.py", "configured.py", "upgraded.py", "slow.py"])(
