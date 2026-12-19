@@ -1184,10 +1184,12 @@ jobs:
           uv python install 3.13
           dirname "$(uv python find 3.13)" >> "$GITHUB_PATH"
 
+      # Bounded download with 30 s stall detection + retries (avoiding actions/download-artifact v8's fan-out hang);
+      # 900 s overall cap covers the ~790 MB archive under 18-way concurrent fan-out.
       - name: Take the test binaries
         env:
           GH_TOKEN: ${{ github.token }}
-        run: node scripts/check/ci/download-artifact.mjs --run "$GITHUB_RUN_ID" --name native-tests --dest "$RUNNER_TEMP/native-tests"
+        run: node scripts/check/ci/download-artifact.mjs --run "$GITHUB_RUN_ID" --name native-tests --dest "$RUNNER_TEMP/native-tests" --timeout 900
 
       - name: Run ${{ matrix.name }}
         run: node scripts/check/ci/native-test-legs.mjs run "${{ matrix.leg }}" "$RUNNER_TEMP/native-tests"
