@@ -1,4 +1,4 @@
-.policy "clippy-unneeded-wildcard-pattern" revision 3
+.policy "clippy-unneeded-wildcard-pattern" revision 4
 .engine "0.3.0"
 .description "Remove wildcard patterns next to a rest pattern in Rust; the rest pattern already ignores those elements."
 .language rust
@@ -6,7 +6,8 @@
 .scope include "**/*"
 
 #include "rust/syntax-patterns.rerail"
-//   rest_pat(p, r)   the `..` of a tuple pattern;   wild_before(x, w) / wild_after(x, w)   a `_` element next to x
+//   rest_pat(p, r)   the `..` of a tuple pattern
+//   wild_before_node(x, w) / wild_before_wild(x, w) / wild_after_node(x, w)   a `_` element next to x in a rest_pat
 //   wild_field(f)    a struct-pattern field `name: _`
 
 // Clippy's unneeded_wildcard_pattern (complexity): `_` elements next to a `..` in a tuple or tuple-struct
@@ -25,24 +26,49 @@ unneeded_wildcard_pattern(c, "Remove the _ wildcards after this ..; the rest pat
 .decl rest_next(r: node, c: token)
 rest_next(r, c) :- rest_pat(_, r), wild_after_node(r, _), node_to_token_after(r, c).
 unneeded_wildcard_pattern(f, "Remove the field: _ entries before this ..; the rest pattern already skips those fields.") :-
-    field_run(r, f), !next_field(_, f).
+    field_run(r, f), struct_rest(s, r), !next_field(s, _, f).
 unneeded_wildcard_pattern(f, "Remove the field: _ entries before this ..; the rest pattern already skips those fields.") :-
-    field_run(r, f), next_field(g, f), !field_run(r, g).
+    field_run(r, f), struct_rest(s, r), next_field(s, g, f), !field_run(r, g).
 
 // left_run(r, w): w is a `_` in the unbroken run of `_` elements before the `..` r.
 .decl left_run(r: node, w: token)
 left_run(r, w) :- rest_pat(_, r), wild_before_node(r, w).
 left_run(r, w) :- left_run(r, x), wild_before_wild(x, w).
+// struct_rest(s, r): struct pattern s has both a `..` r and at least one `name: _` field, so next_field and
+// skip_to only inspect candidate struct patterns rather than every sibling pair in the file.
+.decl struct_rest(s: node, r: node)
+struct_rest(s, r) :- kind(r, "remaining_field_pattern"), child(s, r, _), kind(s, "struct_pattern"),
+    child(s, wf, _), wild_field(wf).
 // field_run(r, f): f is a `name: _` field in the unbroken run before the struct pattern's `..` r (always last).
 .decl field_run(r: node, f: node)
-field_run(r, f) :- kind(r, "remaining_field_pattern"), child(s, r, _), kind(s, "struct_pattern"),
-    next_field(f, r), wild_field(f).
-field_run(r, f) :- field_run(r, x), next_field(f, x), wild_field(f).
-// next_field(f, g): g is the field (or `..`) after f, comments skipped.
-.decl next_field(f: node, g: node)
-next_field(f, g) :- child(s, f, _), kind(s, "struct_pattern"), !comment(f, _), next_sibling(f, g), !comment(g, _).
-next_field(f, g) :- child(s, f, _), kind(s, "struct_pattern"), !comment(f, _), next_sibling(f, c), comment(c, _),
-    skip_to(c, g).
-.decl skip_to(c: node, g: node)
-skip_to(c, g) :- next_sibling(c, g), !comment(g, _).
-skip_to(c, g) :- next_sibling(c, d), comment(d, _), skip_to(d, g).
+field_run(r, f) :- struct_rest(s, r), next_field(s, f, r), wild_field(f).
+field_run(r, f) :- field_run(r, x), struct_rest(s, r), next_field(s, f, x), wild_field(f).
+// next_field(s, f, g): g is the field (or `..`) after f in candidate struct pattern s, comments skipped.
+.decl next_field(s: node, f: node, g: node)
+next_field(s, f, g) :- struct_rest(s, _), child(s, f, _), !comment(f, _), next_sibling(f, g), !comment(g, _).
+next_field(s, f, g) :- struct_rest(s, _), child(s, f, _), !comment(f, _), next_sibling(f, c), comment(c, _),
+    skip_to(s, c, g).
+.decl skip_to(s: node, c: node, g: node)
+skip_to(s, c, g) :- struct_rest(s, _), child(s, c, _), comment(c, _), next_sibling(c, g), !comment(g, _).
+skip_to(s, c, g) :- struct_rest(s, _), child(s, c, _), comment(c, _), next_sibling(c, d), comment(d, _),
+    skip_to(s, d, g).
+
+.test wildcard_runs_and_comments_beside_rest exactly
+    .fixture "src/lib.rs" ```
+        struct S { a: i32, b: i32, c: i32, d: i32 }
+        fn f(t: (i32, i32, i32), s: S) {
+            let (0, _, ..) = t else { return };
+            let (0, .., _) = t else { return };
+            let (_, 0, ..) = t else { return };
+            let S { a, c: _, d: _, .. } = s;
+            let S { a: _, /* comment */ b: _, /* c2 */ .. } = s;
+            let S { a: _, b, .. } = s;
+            let S { a, d: _ } = s;
+            let _ = (a, b);
+        }
+        ```
+    .expect unneeded_wildcard_pattern at "src/lib.rs":3
+    .expect unneeded_wildcard_pattern at "src/lib.rs":4
+    .expect unneeded_wildcard_pattern at "src/lib.rs":6
+    .expect unneeded_wildcard_pattern at "src/lib.rs":7
+.end

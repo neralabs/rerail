@@ -56,8 +56,10 @@ const NOT_OUTPUTS: &[&str] = &["RERAIL_TAPE_CACHE", "RERAIL_PROFILE", "RERAIL_W_
     // outputs.
     "RERAIL_RACY_MS",
     // Product, daemon, test-harness, and thread-count settings that never change what a rule run or description
-    // outputs (leaving them in the key broke `warm-pack-descriptions.ts` sharing across per-test homes).
+    // outputs (leaving them in the key broke `warm-pack-descriptions.ts` sharing across per-test homes and
+    // child-process manifest reuse in `a_second_run_in_one_process_records_the_first_runs_manifest`).
     "RERAIL_HOME", "RERAIL_CONTENT_STORE_PATH", "RERAIL_TEST_PACKS_WARMED", "RERAIL_PACK_FIXTURES_IN_CONFORMANCE",
+    "RERAIL_CHILD_RUN", "RERAIL_CHILD_OUT", "RERAIL_CHILD_RUNS", "RERAIL_CHILD_PROGRAM", "RERAIL_CHILD_SESSION",
     "RERAIL_THREADS", "RERAIL_AUTOSTART", "RERAIL_DEVICE_SECRET_STORE", "RERAIL_MODIFY_PATH", "RERAIL_TRAY"];
 
 /// Whether a switch only measures a run, never changes what it outputs: left out of the run's key.

@@ -1,4 +1,4 @@
-.policy "clippy-redundant-at-rest-pattern" revision 2
+.policy "clippy-redundant-at-rest-pattern" revision 3
 .engine "0.3.0"
 .description "Bind a whole Rust slice directly instead of through a slice pattern holding only a rest binding."
 .language rust
@@ -11,10 +11,31 @@
 // Clippy's redundant_at_rest_pattern (complexity): a slice pattern holding only `name @ ..`, which binds
 // the whole slice; `name` alone says the same.
 //   [a @ ..]   [ref a @ ..]   [mut a @ ..]   [ref mut a @ ..]      reported
-//   [..]   [a]   [first, rest @ ..]                                 not reported
+//   [..]   [a]   [first, rest @ ..]   [_, rest @ ..]               not reported
+// `_` is an anonymous token in tree-sitter-rust (a pattern choice the tape keeps), not a named child,
+// so `!op(s, "_")` guards against `[_, rest @ ..]` and `[rest @ .., _]`.
+.stored redundant_at_rest_pattern "`_` is a pattern choice in the grammar, so the tape keeps it on slice_pattern"
 .violation redundant_at_rest_pattern(at: node) code "redundant_at_rest_pattern"
     "Bind the whole slice directly, e.g. rest instead of [rest @ ..]."
     suppress clippy "clippy::redundant_at_rest_pattern", "clippy::all", "clippy::complexity", "warnings"
-redundant_at_rest_pattern(s) :- kind(s, "slice_pattern"), child(s, e, 0), !child(s, _, 1), bare_pat(e, c),
-    kind(c, "captured_pattern"), child(c, x, 0), kind(x, "identifier"),
+redundant_at_rest_pattern(s) :- kind(s, "slice_pattern"), child(s, e, 0), !child(s, _, 1), !op(s, "_"),
+    bare_pat(e, c), kind(c, "captured_pattern"), child(c, x, 0), kind(x, "identifier"),
     child(c, r, 1), kind(r, "remaining_field_pattern").
+
+.test wildcard_beside_rest_is_not_reported exactly
+    .fixture "src/lib.rs" ```
+        fn check(slice: &[u8]) {
+            match slice {
+                [rest @ ..] => { let _ = rest; }
+                [ref mut rest @ ..] => { let _ = rest; }
+                [_, rest @ ..] => { let _ = rest; }
+                [rest @ .., _] => { let _ = rest; }
+                [_, rest @ .., _] => { let _ = rest; }
+                [first, rest @ ..] => { let _ = (first, rest); }
+                [..] => {}
+            }
+        }
+        ```
+    .expect redundant_at_rest_pattern at "src/lib.rs":3
+    .expect redundant_at_rest_pattern at "src/lib.rs":4
+.end

@@ -57,3 +57,5 @@ export const PLUGIN_PINS: string[];
 export function setPluginVersion(text: string, version: string): string;
 // The Rust file whose `CURRENT` is the engine's `.rerail` version (decision 0798), for the `.engine` tests.
 export const RUST_ENGINE_VERSION_FILE: string;
+/** The paths among `changed` that change what core ships, apart from the Release pull request's write of `version`. */
+export function coreChangesBesideVersion(changed: string[], read: (side: "base" | "head", path: string) => string, version: string): string[];
